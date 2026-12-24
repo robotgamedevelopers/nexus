@@ -4149,6 +4149,7 @@ std::string UnifiedServerEngine::handle_driver_rpc_async(
     if (on_reply) {
         wrapped = [this, user_reply = std::move(on_reply)](std::string late) mutable {
             if (!open_ || !fail_stop().ok()) return;
+            late = attach_starlark_error(std::move(late), starlark_last_error());
             if (shared_redactor_ && !late.empty()) {
                 late = shared_redactor_->scrub(late);
             }
@@ -5021,6 +5022,7 @@ std::string UnifiedServerEngine::handle_rpc_async(
     if (on_reply) {
         wrapped = [this, user_reply = std::move(on_reply)](std::string late) mutable {
             if (!open_ || !fail_stop().ok()) return;  // fail stop: a late answer is never sent
+            late = attach_starlark_error(std::move(late), starlark_last_error());
             if (shared_redactor_ && !late.empty()) {
                 late = shared_redactor_->scrub(late);
             }
