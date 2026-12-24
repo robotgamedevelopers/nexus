@@ -8,6 +8,7 @@
 
 #include "app/engine/remote_link.h"
 #include "app/engine/window_door.h"
+#include "app/engine/window_secrets.h"
 
 #include <atomic>
 #include <chrono>
@@ -525,10 +526,10 @@ void one_window(const char* repo_root) {
     const std::string ai = "alpha";
     const store::ByteSpan payload(reinterpret_cast<const std::uint8_t*>(ai.data()), ai.size());
     const auto made = [&] { return w.server->store().list("roster", "created:").size() + w.server->store().list("roster", "failed:").size(); };
-    require(one.send_command(sync::kCmdSessionCreate, payload).is_ok(), "a command");
+    require(one.send_command("session.create", payload).is_ok(), "a command");
     turn(one, a);
     require(made() == 1, "it ran");
-    require(again.send_command(sync::kCmdSessionCreate, payload).is_ok(), "the same one, said again on the new link");
+    require(again.send_command("session.create", payload).is_ok(), "the same one, said again on the new link");
     turn(again, b);
     require(made() == 1, "it did not run twice");
     require(w.server->window_sync(a) == nullptr && w.server->window_sync(b) != nullptr, "and the old link has ended");
