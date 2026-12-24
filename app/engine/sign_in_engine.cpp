@@ -3,6 +3,7 @@
 #include "app/engine/engine.h"
 
 #include "app/engine/claude_renewer.h"
+#include "app/engine/claude_token.h"
 #include "app/engine/secret_service.h"
 #include "app/engine/sign_in_runner.h"
 #include "app/signin/signin_gate.h"
@@ -125,7 +126,7 @@ void UnifiedServerEngine::open_sign_ins(const std::map<std::string, std::string>
         VaultClaudeSignInStore::Where where{cfg_.state_dir + "/vault", cfg_.vault_wrap_store, roster_mas_owner_, account,
                                             claude_sign_in_seats(claude_account_roster(account).holders)};
         return [where = std::move(where)](const signin::SecretValue& record, std::string* why) {
-            return store_claude_sign_in(where, vault::SecretBytes(record.view()), renewal_pause, *why);
+            return store_claude_sign_in(where, vault::SecretBytes(std::string_view(record.bytes())), renewal_pause, *why);
         };
     };
     env.now_ms = [this] { return bus_clock_ ? bus_clock_->now_ms() : std::uint64_t{0}; };
