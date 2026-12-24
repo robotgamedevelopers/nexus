@@ -105,6 +105,15 @@ inline constexpr std::uint32_t srgb = 1;
 inline constexpr std::uint32_t extended_srgb = 2;  // sRGB's curve, carried on past 1.0 for light brighter than white
 }
 
+// Surface::cursor: how the pointer looks over the window. A number core does not know, or cannot show, is the arrow.
+namespace cursor {
+inline constexpr std::uint32_t arrow = 0, none = 1, context_menu = 2, help = 3, hand = 4, progress = 5, wait = 6, cell = 7,
+    crosshair = 8, text = 9, vertical_text = 10, alias = 11, copy = 12, move = 13, no_drop = 14, not_allowed = 15, grab = 16,
+    grabbing = 17, resize_n = 18, resize_e = 19, resize_s = 20, resize_w = 21, resize_ne = 22, resize_nw = 23, resize_se = 24,
+    resize_sw = 25, resize_x = 26, resize_y = 27, resize_nesw = 28, resize_nwse = 29, resize_column = 30, resize_row = 31,
+    all_scroll = 32, zoom_in = 33, zoom_out = 34;
+}
+
 struct FrameTick {
     std::uint64_t frame_number = 0;
     std::uint32_t width_px = 0, height_px = 0;
@@ -126,6 +135,7 @@ struct Surface {
     std::uint32_t color_space = color_space::unspecified;
     // The prompt's caret in this surface, in pixels from its top left; no width or height: none.
     std::uint32_t caret_x = 0, caret_y = 0, caret_width = 0, caret_height = 0;
+    std::uint32_t cursor = cursor::arrow;
 };
 
 struct Input {

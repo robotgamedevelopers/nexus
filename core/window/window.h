@@ -86,6 +86,7 @@ struct SurfaceDesc {
     std::uint32_t stride = 0;
     PixelFormat format = PixelFormat::rgba8;
     TextCaret text_caret{};
+    std::uint32_t cursor = interface::cursor::arrow;
 };
 
 struct PresenterSnapshot {
