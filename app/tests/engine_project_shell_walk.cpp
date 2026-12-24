@@ -300,7 +300,7 @@ int main(int argc, char** argv) {
     emit("start", 0);
     if (args.faulty == "step") {
         emit("deliver", 0);
-        emit("end", 1);  // of a call never asked
+        while (!full()) emit("end", 1);  // of a call never asked
     } else {
         for (int guard = 0; !full() && guard < 100000; ++guard) step();
     }
