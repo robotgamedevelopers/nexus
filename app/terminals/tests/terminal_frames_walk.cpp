@@ -141,7 +141,7 @@ int main(int argc, char** argv) {
         v->title = "v" + std::to_string(version);
         v->history_first = v->history_end();
         auto lines = std::make_shared<std::vector<LineRef>>();
-        for (int i = 0; i <= version % kMost; ++i) {
+        for (int i = 0; i <= 2 * version % kMost; ++i) {
             lines->push_back(std::make_shared<const std::string>(v->title + std::string(kLine, 'c')));
         }
         v->history = lines;

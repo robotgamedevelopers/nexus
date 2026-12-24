@@ -21,7 +21,7 @@ VARIABLES ver, srv, win, s2w, w2s, links, extra
 
 vars == <<ver, srv, win, s2w, w2s, links, extra>>
 
-Size(v) == 1 + (v % Most)
+Size(v) == 1 + ((2 * v) % Most)
 Min(a, b) == IF a < b THEN a ELSE b
 Max(a, b) == IF a > b THEN a ELSE b
 From(q, i) == SubSeq(q, i, Len(q))
