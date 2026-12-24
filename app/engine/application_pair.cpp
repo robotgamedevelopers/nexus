@@ -238,7 +238,8 @@ void ApplicationPair::draw_rescue(const std::string& message) {
     std::vector<std::uint8_t> pixels(width * height * 4u);
     core::rescue::RenderTarget target{pixels.data(), width, height, width * 4u, 1,
                                       core::rescue::RenderTarget::PixelFormat::rgba8};
-    cp::Status st = display_.rescue().render(target);
+    const auto drawn = display_.rescue().render(target);
+    cp::Status st{drawn.code, drawn.os_error, drawn.what};
     if (st.ok()) st = display_.presenter().submit_rescue_rgba(width, height, target.stride_bytes, pixels.data());
     if (!st.ok() && display_status_.ok()) display_status_ = st;
 }
@@ -257,7 +258,7 @@ void ApplicationPair::show_failure(Child child) {
         return;
     }
     recovering_ = true;
-    const int again = static_cast<int>(keeper_.wait(child, AwakeClock::seconds()) + 0.999);
+    const int again = static_cast<int>(keeper_.due_in(child, AwakeClock::seconds()) + 0.999);
     draw_rescue("nexus lost a part of itself and starts it again in " + std::to_string(again) +
                 " s. See the client log.\r\n\r\n" + why_ + "\r\n");
 }
