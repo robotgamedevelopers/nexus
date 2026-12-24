@@ -89,7 +89,7 @@ add_library(nexus_app_broker STATIC
     broker/mcp_server.h
     broker/mcp_server.cpp)
 target_include_directories(nexus_app_broker PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)
-target_link_libraries(nexus_app_broker PUBLIC nexus_app_runtime nexus_core_platform)
+target_link_libraries(nexus_app_broker PUBLIC nexus_app_runtime nexus_core_platform nexus_core_crypto)
 target_compile_options(nexus_app_broker PRIVATE ${app_warnings})
 
 add_library(nexus_application SHARED runtime/application_entry.cpp)
@@ -120,6 +120,33 @@ include(cmake/app_inputs.cmake)
 app_check_link_libraries(nexus_app_runtime)
 app_check_link_libraries(nexus_app_async_jobs)
 app_check_link_libraries(nexus_app_broker)
+# app/broker keeps no hash code of its own: core/crypto is the one copy. Reads the library's sources only; the planted
+# run proves the guard sees an implementation (a copy of core's SHA-2 constants would trip it).
+add_test(NAME app_broker_no_own_crypto
+         COMMAND ${CMAKE_COMMAND} -DSOURCE_DIRS=${CMAKE_CURRENT_SOURCE_DIR}/broker
+                 -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/check_no_own_crypto.cmake)
+# Planted runs: each must report the marker named, so a run that fails for another reason (a path that is not a
+# directory, a broken script) does not pass.
+set(no_own_crypto_planted
+    "core_crypto|core/crypto|holds 0x428a2f98"
+    "ed25519_d|core/vendor/monocypher/src|holds -10913610,13857413"
+    "x25519_ladder|core/vendor/monocypher/src|holds 121666"
+    "keccak|core/vendor/pqclean/common|holds 0x800000000000808a"
+    "mldsa_q|core/vendor/pqclean/crypto_sign/ml-dsa-65/clean|holds 8380417")
+set(no_own_crypto_tests app_broker_no_own_crypto)
+foreach(planted IN LISTS no_own_crypto_planted)
+    string(REPLACE "|" ";" fields "${planted}")
+    list(GET fields 0 what)
+    list(GET fields 1 dir)
+    list(GET fields 2 marker)
+    add_test(NAME app_no_own_crypto_planted_${what}
+             COMMAND ${CMAKE_COMMAND} -DSOURCE_DIRS=${CMAKE_CURRENT_SOURCE_DIR}/../${dir}
+                     -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/check_no_own_crypto.cmake)
+    set_tests_properties(app_no_own_crypto_planted_${what} PROPERTIES PASS_REGULAR_EXPRESSION "${marker}")
+    list(APPEND no_own_crypto_tests app_no_own_crypto_planted_${what})
+endforeach()
+set_tests_properties(${no_own_crypto_tests} PROPERTIES LABELS check
+                     FAIL_REGULAR_EXPRESSION "AddressSanitizer;LeakSanitizer;UndefinedBehaviorSanitizer;runtime error:")
 app_check_link_libraries(nexus_application)
 app_check_link_libraries(nexus_app_host)
 app_check_link_libraries(nexus_broker_host)

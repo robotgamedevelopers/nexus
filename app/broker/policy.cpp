@@ -4,6 +4,7 @@
 #include "app/broker/board_tools.h"
 
 #include "app/common/ai_name.h"
+#include "crypto/pq_sign.h"
 
 #include <algorithm>
 #include <array>
@@ -144,83 +145,49 @@ std::string extract_repo_owner(std::string_view repo) {
     return slash == std::string_view::npos ? std::string() : to_lower(repo.substr(0, slash));
 }
 
-// Pure C++17 FIPS 180-4 SHA-256 + RFC 2104 HMAC-SHA256 for server-minted session authentication (F8).
-constexpr std::uint32_t rotr32(std::uint32_t x, unsigned n) { return (x >> n) | (x << (32u - n)); }
-
-std::array<std::uint8_t, 32> sha256_digest(const std::uint8_t* data, std::size_t len) {
-    static constexpr std::uint32_t k[64] = {
-        0x428a2f98u, 0x71374491u, 0xb5c0fbcfu, 0xe9b5dba5u, 0x3956c25bu, 0x59f111f1u, 0x923f82a4u, 0xab1c5ed5u,
-        0xd807aa98u, 0x12835b01u, 0x243185beu, 0x550c7dc3u, 0x72be5d74u, 0x80deb1feu, 0x9bdc06a7u, 0xc19bf174u,
-        0xe49b69c1u, 0xefbe4786u, 0x0fc19dc6u, 0x240ca1ccu, 0x2de92c6fu, 0x4a7484aau, 0x5cb0a9dcu, 0x76f988dau,
-        0x983e5152u, 0xa831c66du, 0xb00327c8u, 0xbf597fc7u, 0xc6e00bf3u, 0xd5a79147u, 0x06ca6351u, 0x14292967u,
-        0x27b70a85u, 0x2e1b2138u, 0x4d2c6dfcu, 0x53380d13u, 0x650a7354u, 0x766a0abbu, 0x81c2c92eu, 0x92722c85u,
-        0xa2bfe8a1u, 0xa81a664bu, 0xc24b8b70u, 0xc76c51a3u, 0xd192e819u, 0xd6990624u, 0xf40e3585u, 0x106aa070u,
-        0x19a4c116u, 0x1e376c08u, 0x2748774cu, 0x34b0bcb5u, 0x391c0cb3u, 0x4ed8aa4au, 0x5b9cca4fu, 0x682e6ff3u,
-        0x748f82eeu, 0x78a5636fu, 0x84c87814u, 0x8cc70208u, 0x90befffau, 0xa4506cebu, 0xbef9a3f7u, 0xc67178f2u,
-    };
-    std::uint32_t h[8] = {
-        0x6a09e667u, 0xbb67ae85u, 0x3c6ef372u, 0xa54ff53au, 0x510e527fu, 0x9b05688cu, 0x1f83d9abu, 0x5be0cd19u,
-    };
-    std::vector<std::uint8_t> msg(data, data + len);
-    msg.push_back(0x80u);
-    while ((msg.size() % 64u) != 56u) msg.push_back(0x00u);
-    const std::uint64_t bit_len = static_cast<std::uint64_t>(len) * 8u;
-    for (int i = 7; i >= 0; --i) msg.push_back(static_cast<std::uint8_t>((bit_len >> (i * 8)) & 0xFFu));
-
-    for (std::size_t off = 0; off < msg.size(); off += 64u) {
-        std::uint32_t w[64];
-        for (int i = 0; i < 16; ++i) {
-            const std::size_t j = off + static_cast<std::size_t>(i * 4);
-            w[i] = (static_cast<std::uint32_t>(msg[j]) << 24) | (static_cast<std::uint32_t>(msg[j + 1]) << 16) |
-                   (static_cast<std::uint32_t>(msg[j + 2]) << 8) | static_cast<std::uint32_t>(msg[j + 3]);
-        }
-        for (int i = 16; i < 64; ++i) {
-            const std::uint32_t s0 = rotr32(w[i - 15], 7) ^ rotr32(w[i - 15], 18) ^ (w[i - 15] >> 3);
-            const std::uint32_t s1 = rotr32(w[i - 2], 17) ^ rotr32(w[i - 2], 19) ^ (w[i - 2] >> 10);
-            w[i] = w[i - 16] + s0 + w[i - 7] + s1;
-        }
-        std::uint32_t a = h[0], b = h[1], c = h[2], d = h[3], e = h[4], f = h[5], g = h[6], hh = h[7];
-        for (int i = 0; i < 64; ++i) {
-            const std::uint32_t S1 = rotr32(e, 6) ^ rotr32(e, 11) ^ rotr32(e, 25);
-            const std::uint32_t ch = (e & f) ^ ((~e) & g);
-            const std::uint32_t t1 = hh + S1 + ch + k[i] + w[i];
-            const std::uint32_t S0 = rotr32(a, 2) ^ rotr32(a, 13) ^ rotr32(a, 22);
-            const std::uint32_t maj = (a & b) ^ (a & c) ^ (b & c);
-            const std::uint32_t t2 = S0 + maj;
-            hh = g; g = f; f = e; e = d + t1; d = c; c = b; b = a; a = t1 + t2;
-        }
-        h[0] += a; h[1] += b; h[2] += c; h[3] += d; h[4] += e; h[5] += f; h[6] += g; h[7] += hh;
-    }
-    std::array<std::uint8_t, 32> out{};
-    for (int i = 0; i < 8; ++i) {
-        out[static_cast<std::size_t>(i * 4)] = static_cast<std::uint8_t>((h[i] >> 24) & 0xFFu);
-        out[static_cast<std::size_t>(i * 4 + 1)] = static_cast<std::uint8_t>((h[i] >> 16) & 0xFFu);
-        out[static_cast<std::size_t>(i * 4 + 2)] = static_cast<std::uint8_t>((h[i] >> 8) & 0xFFu);
-        out[static_cast<std::size_t>(i * 4 + 3)] = static_cast<std::uint8_t>(h[i] & 0xFFu);
-    }
-    return out;
+// RFC 2104 HMAC-SHA256 for server-minted session authentication (F8). SHA-256 is core/crypto's, the one copy in
+// nexus; the broker keeps no hash implementation of its own (cmake/check_no_own_crypto.cmake).
+// The digest is copied out of core's vector, which is wiped before it frees (it may hash key material). False when
+// core answers anything but 32 bytes.
+bool sha256_digest(const std::uint8_t* data, std::size_t len, std::array<std::uint8_t, 32>& out) {
+    ::nexus::core::crypto::Bytes d = ::nexus::core::crypto::sha256(data, len);
+    const bool ok = d.size() == out.size();
+    if (ok) std::copy(d.begin(), d.end(), out.begin());
+    ::nexus::core::crypto::wipe_bytes(d.data(), d.size());
+    return ok;
 }
 
+// Every buffer that holds key material (the block, its hash when the key is long, key^ipad with the message, key^opad
+// with the inner hash) is wiped before it goes out of scope. Empty when a digest fails.
 std::string hmac_sha256_hex(std::string_view key, std::string_view msg) {
+    using ::nexus::core::crypto::wipe_bytes;
     std::array<std::uint8_t, 64> kblock{};
+    std::array<std::uint8_t, 32> kh{}, ih{}, oh{};
+    std::vector<std::uint8_t> inner(64u + msg.size());
+    std::array<std::uint8_t, 96> outer{};
+    bool ok = true;
     if (key.size() > 64u) {
-        const auto kh = sha256_digest(reinterpret_cast<const std::uint8_t*>(key.data()), key.size());
+        ok = sha256_digest(reinterpret_cast<const std::uint8_t*>(key.data()), key.size(), kh);
         std::copy(kh.begin(), kh.end(), kblock.begin());
     } else {
         std::memcpy(kblock.data(), key.data(), key.size());
     }
-    std::vector<std::uint8_t> inner(64u + msg.size());
     for (std::size_t i = 0; i < 64u; ++i) inner[i] = static_cast<std::uint8_t>(kblock[i] ^ 0x36u);
     if (!msg.empty()) std::memcpy(inner.data() + 64u, msg.data(), msg.size());
-    const auto ih = sha256_digest(inner.data(), inner.size());
-
-    std::array<std::uint8_t, 96> outer{};
+    ok = ok && sha256_digest(inner.data(), inner.size(), ih);
     for (std::size_t i = 0; i < 64u; ++i) outer[i] = static_cast<std::uint8_t>(kblock[i] ^ 0x5cu);
     std::copy(ih.begin(), ih.end(), outer.begin() + 64u);
-    const auto oh = sha256_digest(outer.data(), outer.size());
+    ok = ok && sha256_digest(outer.data(), outer.size(), oh);
 
-    volatile std::uint8_t* wk = kblock.data();
-    for (std::size_t i = 0; i < kblock.size(); ++i) wk[i] = 0;
+    wipe_bytes(kblock.data(), kblock.size());
+    wipe_bytes(kh.data(), kh.size());
+    wipe_bytes(inner.data(), inner.size());
+    wipe_bytes(outer.data(), outer.size());
+    wipe_bytes(ih.data(), ih.size());
+    if (!ok) {
+        wipe_bytes(oh.data(), oh.size());
+        return {};
+    }
 
     static constexpr char kHex[] = "0123456789abcdef";
     std::string hex;
@@ -229,6 +196,7 @@ std::string hmac_sha256_hex(std::string_view key, std::string_view msg) {
         hex.push_back(kHex[(b >> 4) & 0x0Fu]);
         hex.push_back(kHex[b & 0x0Fu]);
     }
+    wipe_bytes(oh.data(), oh.size());
     return hex;
 }
 
@@ -330,9 +298,12 @@ std::string mint_broker_session_token(std::string_view secret_key, const CallerC
     return hmac_sha256_hex(secret_key, canonical_caller_claim(caller));
 }
 
+std::string broker_hmac_sha256_hex(std::string_view key, std::string_view msg) { return hmac_sha256_hex(key, msg); }
+
 bool verify_broker_session_token(std::string_view secret_key, const CallerContext& caller, std::string_view token_hex) {
     if (secret_key.size() < 16u || token_hex.size() != 64u || !caller.is_valid()) return false;
     const std::string expected = hmac_sha256_hex(secret_key, canonical_caller_claim(caller));
+    if (expected.size() != 64u) return false;  // a digest failed: refuse
     unsigned char diff = 0;
     for (std::size_t i = 0; i < 64u; ++i) {
         const unsigned char a = static_cast<unsigned char>(std::tolower(static_cast<unsigned char>(token_hex[i])));
