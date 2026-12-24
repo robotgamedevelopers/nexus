@@ -460,8 +460,10 @@ cp::Status ApplicationPair::step(const ci::FrameTick& tick) {
         }
         for (cw::OverlayNotice notice{}; presenter.take_overlay_notice(notice);) to_window(oc::encode(notice));
     }
-    // What the person types while one window takes over from another waits for the new one.
-    const bool changing = keeper_.asked() || (keeper_.life(Child::window) == Life::starting && !recovering_);
+    // What the person types while one window follows another waits for the new one, and for its first frame: a prompt
+    // takes text once it has been drawn.
+    const bool undrawn = up && presenter.wants_frames() && !pacer_.has_surface();
+    const bool changing = keeper_.asked() || (!recovering_ && (undrawn || keeper_.life(Child::window) == Life::starting));
     for (int i = 0; i < 64 && !changing; ++i) {
         ci::Message input;
         cw::OwnerId target = cw::kRescueOwner;

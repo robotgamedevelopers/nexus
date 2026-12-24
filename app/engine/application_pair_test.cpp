@@ -37,6 +37,7 @@ int child(ci::Side side, const std::string& state, const std::string& root, bool
     ae::EngineConfig config;
     config.state_dir = state;
     config.repo_root = root;
+    config.login_home = state + "/home";
     config.day1_bridge_nova_clis = false;
     NexusAppRunOptions options{};
     options.struct_size = sizeof(options);
@@ -53,6 +54,7 @@ public:
     Program(std::string self, std::string root) : self_(std::move(self)), root_(std::move(root)) {
         nexus::app::test::write_roster_fixtures(state_.path,
             R"({"version":2,"ais":[{"name":"alpha","accounts":["fixture"],"admin":true}]})");
+        std::filesystem::create_directory(state_.path / "home");
         cw::WindowOptions window;
         window.initial = {640, 400, 1.0f, {}, true};
         require(display_.open(window, 3, cw::make_backend_host()).ok(), "open the window");
@@ -248,6 +250,7 @@ void run(const std::string& self, const std::string& root) {
     ae::EngineConfig config;
     config.state_dir = nexus.state().string();
     config.repo_root = root;
+    config.login_home = config.state_dir + "/home";
     config.day1_bridge_nova_clis = false;
     ae::UnifiedServerEngine again(config);
     const auto opened = again.open();
