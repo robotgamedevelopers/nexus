@@ -70,6 +70,11 @@ app_sync_tlc(app_sync_tlc_cmd_only AppSyncCmdHalf AppSyncCmdOnly.cfg pass)
 # command is answered with the queues toward the window filling up (two seqs), and both windows
 # (wire 2, and wire 1 with dedup-only transactions in the store) converge.
 app_sync_tlc(app_sync_tlc_live_cmd AppSync AppSyncLiveCmd.cfg pass)
+# Liveness with three seqs and no queue filling, so a command crosses the ack bound and its resend
+# may overtake the next link's hello: the server's own drops are not assumed finite.
+app_sync_tlc(app_sync_tlc_live_cmd3 AppSync AppSyncLiveCmd3.cfg pass)
+# A window that resends all at once (not ours) cannot push the server past its ack bound, or run one twice.
+app_sync_tlc(app_sync_tlc_resend_all_safe AppSync AppSyncResendAll.cfg pass)
 app_sync_tlc(app_sync_tlc_live_store AppSync AppSyncLiveStore.cfg pass)
 # The outbox cap alone (bug no-state-gate: sync.state read while its frames wait) keeps it bounded.
 app_sync_tlc(app_sync_tlc_cap_only AppSync AppSyncCapOnly.cfg pass)
@@ -102,6 +107,10 @@ app_sync_tlc(app_sync_tlc_hello_seen_before_reply AppSync witnesses/WAppSyncHell
 app_sync_tlc(app_sync_tlc_tick_skips_read AppSync witnesses/WAppSyncTickSkipsRead.cfg liveness PROPERTY CmdsAnswered)
 app_sync_tlc(app_sync_tlc_gapped_dedup AppSync witnesses/WAppSyncGappedDedup.cfg liveness PROPERTY WindowsConverge)
 app_sync_tlc(app_sync_tlc_unbounded_outbox AppSync witnesses/WAppSyncUnboundedOutbox.cfg invariant PROPERTY OutboxBounded)
+app_sync_tlc(app_sync_tlc_unbounded_acks AppSync witnesses/WAppSyncUnboundedAcks.cfg invariant PROPERTY AcksBounded)
+app_sync_tlc(app_sync_tlc_run_when_over AppSync witnesses/WAppSyncRunWhenOver.cfg invariant PROPERTY AcksBounded)
+app_sync_tlc(app_sync_tlc_drop_before_hello AppSync witnesses/WAppSyncDropBeforeHello.cfg liveness PROPERTY CmdsAnswered)
+app_sync_tlc(app_sync_tlc_resend_all AppSync witnesses/WAppSyncResendAll.cfg liveness PROPERTY CmdsAnswered)
 
 app_sync_tlc(app_sync_cursor_tlc_model AppSyncCursor AppSyncCursor.cfg pass)
 app_sync_tlc(app_sync_cursor_tlc_lazynotes AppSyncCursor witnesses/WAppSyncCursorLazyNotes.cfg invariant PROPERTY WaitingNeverGrey)
@@ -128,6 +137,27 @@ app_sync_tlc(app_sync_tlc_trace_faulty_wedge AppSyncTrace AppSyncTrace.cfg invar
              WALK app_sync_walk DATA AppSyncTraceData SEED 1 STEPS 1 FAULTY wedge)
 app_sync_tlc(app_sync_cursor_trace_faulty AppSyncCursorTrace AppSyncCursorTrace.cfg invariant PROPERTY Matches NODEADLOCK
              WALK app_sync_walk DATA AppSyncCursorTraceData SEED 1 STEPS 1 FAULTY pendinggrey MODE --cursor)
+
+# Row 3.7, the transcript's append-only layout and its record-by-record sync (AppTranscript.tla):
+# capacity 3, two transactions, both views; each reversed witness refused by its invariant; the
+# trace walk over the real TranscriptLog, Store, ServerSync and WindowSync at capacity 4. These run
+# wherever APP_SYNC_MODELS is ON (the nightly); app-sync.yml's pull-request legs pass it OFF, so a
+# pull request that changes them names its own run in its body.
+app_sync_tlc(app_transcript_tlc_model AppTranscript AppTranscript.cfg pass)
+app_sync_tlc(app_transcript_tlc_noerase AppTranscript witnesses/WAppTranscriptNoErase.cfg invariant
+             PROPERTY StoreHoldsPublished)
+app_sync_tlc(app_transcript_tlc_skiphidden AppTranscript witnesses/WAppTranscriptSkipHidden.cfg invariant
+             PROPERTY Converged)
+app_sync_tlc(app_transcript_tlc_stalecache AppTranscript witnesses/WAppTranscriptStaleCache.cfg invariant
+             PROPERTY CacheTruth)
+app_sync_tlc(app_transcript_tlc_rewriteall AppTranscript witnesses/WAppTranscriptRewriteAll.cfg invariant
+             PROPERTY MinimalWrites)
+foreach(seed 1 2 3)
+    app_sync_tlc(app_transcript_trace_${seed} AppTranscriptTrace AppTranscriptTrace.cfg pass
+                 WALK app_transcript_walk DATA AppTranscriptTraceData SEED ${seed} STEPS 120)
+endforeach()
+app_sync_tlc(app_transcript_trace_faulty AppTranscriptTrace AppTranscriptTrace.cfg invariant PROPERTY Matches
+             NODEADLOCK WALK app_transcript_walk DATA AppTranscriptTraceData SEED 1 STEPS 1 FAULTY stale)
 
 # A blob the server does not hold, answered by the engine's resolver now or later (reply images): the model at two
 # ids and two asks each, its two reversed witnesses, and the trace walk over the real ServerSync and WindowSync.

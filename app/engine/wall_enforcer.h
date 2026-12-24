@@ -105,6 +105,8 @@ public:
                                                         std::vector<std::string>& argv,
                                                         std::vector<std::string>& environment,
                                                         std::vector<int>& preserve_fds) const override;
+    // The provider's list as it is now (engine loop only); wrap_seat_argv takes it back in its request.
+    [[nodiscard]] std::vector<std::string> sibling_homes_of(std::string_view seat_name) const override;
 
     [[nodiscard]] core::platform::Status wrap(const jobs::WallSpec& spec,
                                               core::held::SpawnRequest& request) override;
@@ -142,6 +144,7 @@ private:
                                                                           bool is_write) const;
     [[nodiscard]] core::platform::Status build_driver_policy(const drivers::SessionConfig& scfg,
                                                              const drivers::WallOptions& wopts,
+                                                             const std::vector<std::string>& listed_siblings,
                                                              wall::WallPolicySpec& out_pspec) const;
     [[nodiscard]] core::platform::Status compute_expected_write_roots(const wall::WallPolicySpec& pspec,
                                                                       std::vector<std::string>& out_writes) const;
@@ -155,6 +158,7 @@ private:
                                                         std::vector<std::string>* out_env = nullptr,
                                                         const std::string& own_account = {}) const;
     void populate_sibling_homes(std::string_view seat_name, std::vector<std::string>& out) const;
+    static void keep_out_listed_siblings(const std::vector<std::string>& raw_listed, std::vector<std::string>& out);
     [[nodiscard]] bool is_allowed_external_account_home(const std::string& c_raw,
                                                         const std::string& exp_unres) const;
 

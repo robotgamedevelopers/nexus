@@ -157,6 +157,7 @@ int main(int argc, char** argv) {
         if (!reset_fault && args.faulty == "stackscheduled") eng->set_fault_for_test(BusFault::StackScheduled);
         if (!reset_fault && args.faulty == "migratedrop") eng->set_fault_for_test(BusFault::MigrateDrop);
         if (!reset_fault && args.faulty == "finishforget") eng->set_fault_for_test(BusFault::FinishForget);
+        if (!reset_fault && args.faulty == "dispatchbehind") eng->set_fault_for_test(BusFault::DispatchBehind);
         if (!reset_fault && args.faulty == "skipnotice") eng->set_fault_for_test(BusFault::SkipAsideNotice);
         return eng;
     };
@@ -568,6 +569,16 @@ int main(int argc, char** argv) {
                     if (took == Took::Wrong) return 1;
                     // Behind an unconfirmed batch there is nothing to record, and the step is a filler.
                     if (took == Took::Batch) {
+                        // dispatchbehind's fault is a batch taken while the session still holds an unconfirmed one.
+                        if (args.faulty == "dispatchbehind" &&
+                            std::any_of(st.messages.begin(), st.messages.end(), [&](const BusMessage& m) {
+                                return m.to_session == sid && m.stage == MessageStage::TakenPending;
+                            })) {
+                            // The dispatch record below is the trace's next; the trace check must stop just before it.
+                            if (!fault_reached)
+                                std::fprintf(stderr, "app_bus_walk: fault at record %zu\n", records.size() + 1);
+                            fault_reached = true;
+                        }
                         turn_open[sid] = true;
                         engine->on_driver_state(sid, DriverSessionState{true, true, 0, clock.now_ms(), false, false});
                         if (finish_refused) {
@@ -610,11 +621,11 @@ int main(int argc, char** argv) {
                 const std::uint64_t chosen_att = attempts[rng.below(static_cast<unsigned>(attempts.size()))];
                 const std::uint64_t osid = att_sess[chosen_att];
                 std::vector<int> batched;
+                // A confirmation delivers exactly the chosen attempt's messages, so the record names those alone: a
+                // message of another attempt (only a --faulty-dispatchbehind walk has two at once) stays pending.
                 for (const auto& bm : st.messages) {
-                    if (bm.stage == MessageStage::TakenPending && bm.origin_session == osid &&
-                        ((osid == s1 && bm.attempt == chosen_att) || osid == s2 || true)) {
-                        if (bm.attempt == chosen_att || rng.below(2) == 2) batched.push_back(static_cast<int>(bm.seq));
-                    }
+                    if (bm.stage == MessageStage::TakenPending && bm.origin_session == osid && bm.attempt == chosen_att)
+                        batched.push_back(static_cast<int>(bm.seq));
                 }
                 if (rng.below(2) == 0 && !batched.empty()) {
                     if (!engine->confirm_vendor_turn(osid, chosen_att, "vt-" + std::to_string(step)).ok) return 1;

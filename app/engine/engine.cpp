@@ -135,16 +135,37 @@ std::optional<bool> jv_bool(const nexus::starlark::detail::JsonValue& v) {
 // taking the coordinator seat, acting on another seat, and running run_tick / dashboard actions. admin implies it.
 constexpr std::string_view kSprintCoordinateGrant = "sprint.coordinate";
 
-// A sprint reservation claim's entry in the seat's owned ledger (nexus_own list shows it), and how it is found
-// again to be released: by both texts, so an entry the AI declared itself is never taken.
+// A sprint reservation claim's entry in the seat's owned ledger (nexus_own list shows it). It is found again by
+// its origin alone, which only this code sets: an entry the AI declared itself, however it is worded, is never taken.
 constexpr std::string_view kSprintClaimWhat = "sprint card ";
 constexpr std::string_view kSprintClaimHowToStop = "sprint release";
+constexpr std::string_view kSprintClaimOrigin = "sprint-claim";
+
+// The answer to an act a script asked for: a bus send, a reservation claim or its release. A caller that asked for
+// the answer as a value ("as_value": true, the try builtins) gets {"ok":...,"why":...} either way and goes on;
+// otherwise a refusal of the act is an error. Only the act's own refusal (the bus refuses the send, the ledger
+// refuses the entry) is ever a value: a missing caller, a seat that is not the caller, a missing grant and a
+// capability the host's policy switched off are always errors.
+bool act_answer(bool as_value, bool done, const std::string& why, std::string& out_json) {
+    if (as_value) {
+        out_json = std::string("{\"ok\":") + (done ? "true" : "false") +
+                   ",\"why\":" + nexus::starlark::detail::json_escape(done ? std::string() : why) + "}";
+        return true;
+    }
+    out_json = done ? "true" : why;
+    return done;
+}
+
+bool wants_value(const nexus::starlark::detail::JsonObject& obj) {
+    const auto it = obj.find("as_value");
+    return it != obj.end() && jv_bool(it->second).value_or(false);
+}
 
 // Releases every sprint claim entry the seat holds in the owned ledger. Empty when all went; otherwise the
 // ledger's own words for the first it refused.
 std::string release_sprint_claims(jobs::OwnedLedger& ledger, const std::string& seat) {
     for (const jobs::OwnedEntry& e : ledger.list(seat)) {
-        if (e.how_to_stop != kSprintClaimHowToStop || e.what.rfind(kSprintClaimWhat, 0) != 0) continue;
+        if (e.origin != kSprintClaimOrigin) continue;
         if (const auto rs = ledger.release(seat, e.id); !rs.ok()) return rs.what;
     }
     return {};
@@ -1086,6 +1107,28 @@ core::platform::Status load_configured_roster(const std::string& state_dir, Conf
 
 // ---------------------------------------------------------------------------
 
+A2StoreBusBackend::A2StoreBusBackend(store::Store& store)
+    : store_(store), outside_writes_(std::make_shared<std::atomic<std::uint64_t>>(0)) {
+    // Every bus commit writes bus.meta, so its version moves; a batch that writes another bus record without it
+    // is not the bus's own, and the bus's kept state may no longer be the store's.
+    watch_id_ = store_.watch(store::WatchFilter{}, [count = outside_writes_](const store::WatchBatch& batch) {
+        bool bus_record = false;
+        bool meta = false;
+        for (const auto& e : batch.events) {
+            if (e.kind == "bus.meta") {
+                meta = true;
+            } else if (e.kind.rfind("bus.", 0) == 0 || e.kind == "bus_state") {
+                bus_record = true;
+            }
+        }
+        if (bus_record && !meta) count->fetch_add(1, std::memory_order_acq_rel);
+    });
+}
+
+A2StoreBusBackend::~A2StoreBusBackend() {
+    store_.unwatch(watch_id_);
+}
+
 bus::Status A2StoreBusBackend::load(bus::StoredState& out) {
     store::Record rec;
     if (!store_.get_into("bus_state", "primary", rec)) {
@@ -1164,9 +1207,34 @@ bus::Status A2StoreBusBackend::commit_keyed(std::uint64_t expected_meta_version,
     return commit_keyed(expected_meta_version, delta, {});
 }
 
-bus::Status A2StoreBusBackend::commit_keyed(
+bool A2StoreBusBackend::peek_keyed_version(std::uint64_t& out_version) const {
+    store::Record meta;
+    if (!store_.get_into("bus.meta", "state", meta)) return false;
+    out_version = meta.version;
+    return true;
+}
+
+std::uint64_t A2StoreBusBackend::outside_generation() const {
+    return outside_writes_->load(std::memory_order_acquire);
+}
+
+// A record's version is the sequence of the batch that wrote it (store.cpp apply_batch_bytes), so the batch's
+// committed sequence is the meta record's new version.
+bus::Status A2StoreBusBackend::commit_keyed_versioned(std::uint64_t expected_meta_version,
+                                                      const bus::KeyedDelta& delta, std::uint64_t& new_meta_version) {
+    new_meta_version = 0;
+    return commit_keyed_staged(expected_meta_version, delta, {}, &new_meta_version);
+}
+
+bus::Status A2StoreBusBackend::commit_keyed(std::uint64_t expected_meta_version, const bus::KeyedDelta& delta,
+                                            const std::function<store::Status(store::Transaction&)>& stage) {
+    return commit_keyed_staged(expected_meta_version, delta, stage, nullptr);
+}
+
+bus::Status A2StoreBusBackend::commit_keyed_staged(
     std::uint64_t expected_meta_version, const bus::KeyedDelta& delta,
-    const std::function<store::Status(store::Transaction&)>& stage) {
+    const std::function<store::Status(store::Transaction&)>& stage, std::uint64_t* committed_version) {
+    std::uint64_t committed_seq = 0;
     const store::Status st = store_.transact([&](store::Transaction& tx) {
         if (const auto s = tx.put_if_version(
                 "bus.meta", "state", str_to_bytes(delta.meta_bytes), expected_meta_version);
@@ -1207,7 +1275,8 @@ bus::Status A2StoreBusBackend::commit_keyed(
             if (const auto s = tx.erase("bus_state", "primary"); !s.is_ok()) return s;
         }
         return stage ? stage(tx) : store::Status::ok();
-    });
+    }, &committed_seq);
+    if (st.is_ok() && committed_version != nullptr) *committed_version = committed_seq;
     return bus_status_from_store(st);
 }
 
@@ -2512,10 +2581,6 @@ Status UnifiedServerEngine::open_components(
         spec.make_timeout_reply = [tool_name]() {
             return "TIMEOUT: async tool '" + tool_name + "' exceeded deadline";
         };
-        spec.make_never_started_reply = [tool_name]() {
-            return "TIMEOUT: async tool '" + tool_name + "' waited its whole deadline for a free connection and never "
-                   "started: nothing was sent, so it is safe to call it again";
-        };
         spec.make_cancel_reply = [tool_name]() {
             return "CANCELLED: async tool '" + tool_name + "' was cancelled";
         };
@@ -2919,6 +2984,7 @@ void UnifiedServerEngine::close() {
     active_reserves_.clear();
     recover_prompts_ = true;
     published_activity_.clear();
+    transcript_log_.clear();
     if (store_) (void)store_->close();
 }
 
@@ -3365,7 +3431,7 @@ store::Status UnifiedServerEngine::record_prompt_result(const sync::PromptOutbox
         if (snap == nullptr) return store::Status::failed("session missing after prompt dispatch");
         auto input = driver_projection(*snap, numeric_session_id(row.session_id));
         apply_dispatch_status(input, status);
-        return sync::publish_session_projection(*store_, input);
+        return sync::publish_session_projection(*store_, input, nullptr, &transcript_log_);
     }
     if (clean_success) return store::Status::ok();
     // Recovery can encounter an outbox row whose session is no longer available.
@@ -3521,7 +3587,7 @@ store::Status UnifiedServerEngine::project_driver(const drivers::SessionSnapshot
         if (!sync::decode_session_status_record(old->value, prior)) return store::Status::failed("invalid session status");
         apply_dispatch_status(input, prior);
     }
-    auto published = sync::publish_session_projection(*store_, input);
+    auto published = sync::publish_session_projection(*store_, input, nullptr, &transcript_log_);
     if (!published.is_ok()) return published;
     if (!cursor_->is_open(sid)) {
         if (!cursor_->register_session(snap.config.ai_name, sid, false).is_ok())
@@ -4611,8 +4677,10 @@ bool UnifiedServerEngine::dispatch_starlark_capability(
         const std::uint64_t next_rev = store_->seq() + 1ULL;
         std::uint64_t committed_seq = 0;
         std::size_t op_idx = 0;
-        // A dry run stages exactly what the commit would, so it is refused for whatever the commit would
-        // be refused for, and then leaves the transaction without writing.
+        // A dry run stages the same ops the commit would, so it is refused for whatever staging refuses (an
+        // unknown op, a refused key or value), and then leaves the transaction without writing. Checks the store
+        // makes only at commit (schema writability, journal limits, a closed or failed store) do not run: a dry
+        // run that passes can still be refused by the commit.
         bool dry_run_staged = false;
         const store::Status st = store_->transact([&](store::Transaction& tx) -> store::Status {
             for (const auto& item : *ops) {
@@ -4757,19 +4825,16 @@ bool UnifiedServerEngine::dispatch_starlark_capability(
         req.subject = kind;
         req.body = body;
         const auto rcpt = bus_->send(req);
-        if (!rcpt.status.ok) {
-            // The bus refused it: the script is told so, by the bus's own code and words, never "sent".
-            out_json = "bus send refused: " + rcpt.status.code + ": " + rcpt.status.message;
-            return false;
-        }
-        out_json = "true";
-        return true;
+        // A refused send is told by the bus's own code and words, never "sent".
+        return act_answer(wants_value(obj), rcpt.status.ok,
+                          "bus send refused: " + rcpt.status.code + ": " + rcpt.status.message, out_json);
     }
 
     if (cap == "bus_who") {
         handled = true;
         const std::string seat = (obj.count("seat") && obj.at("seat").as_string()) ? *obj.at("seat").as_string() : "";
-        // Live means an AI of this bus, not removed, with an open session, on duty. A name the bus does not
+        // Live means a message sent now reaches it: an AI of this bus, not removed, with an open session, on duty or
+        // available (the bus delivers to an available AI whenever no turn is open; off, it holds the mail). A name the bus does not
         // know is not live: presence alone answers On for any name (audit 2026-12-22, 06 M6).
         bus::BusState bst;
         bool known = false;
@@ -4780,7 +4845,7 @@ bool UnifiedServerEngine::dispatch_starlark_capability(
                 }
             }
         }
-        const bool live = known && bus_->presence(seat).duty == bus::Duty::On;
+        const bool live = known && bus_->presence(seat).duty != bus::Duty::Off;
         out_json = jl::json_escape(live ? ("live-" + seat) : "");
         return true;
     }
@@ -4805,20 +4870,18 @@ bool UnifiedServerEngine::dispatch_starlark_capability(
         // One claim per seat, as active_reserves_ keeps it: the seat's earlier claim leaves its ledger first,
         // and the new one is declared before it is reported. A ledger that refuses is the answer.
         if (const std::string why = release_sprint_claims(*owned_ledger_, payload_seat); !why.empty()) {
-            out_json = "reservation claim failed: " + why;
-            return false;
+            return act_answer(wants_value(obj), false, "reservation claim failed: " + why, out_json);
         }
         active_reserves_.erase(payload_seat);
         jobs::OwnedEntry oe;
         if (const Status ds = owned_ledger_->declare(payload_seat, std::string(kSprintClaimWhat) + card, "",
-                                                     std::string(kSprintClaimHowToStop), oe);
+                                                     std::string(kSprintClaimHowToStop), oe,
+                                                     std::string(kSprintClaimOrigin));
             !ds.ok()) {
-            out_json = "reservation claim failed: " + ds.what;
-            return false;
+            return act_answer(wants_value(obj), false, "reservation claim failed: " + ds.what, out_json);
         }
         active_reserves_[payload_seat] = card;
-        out_json = "true";
-        return true;
+        return act_answer(wants_value(obj), true, {}, out_json);
     }
 
     if (cap == "jobs_reserve_release") {
@@ -4839,12 +4902,10 @@ bool UnifiedServerEngine::dispatch_starlark_capability(
         std::lock_guard<std::mutex> g(game_mu_);
         // The claim's ledger entry goes with it; one the ledger will not release is reported, not hidden.
         if (const std::string why = release_sprint_claims(*owned_ledger_, payload_seat); !why.empty()) {
-            out_json = "reservation release failed: " + why;
-            return false;
+            return act_answer(wants_value(obj), false, "reservation release failed: " + why, out_json);
         }
         active_reserves_.erase(payload_seat);
-        out_json = "true";
-        return true;
+        return act_answer(wants_value(obj), true, {}, out_json);
     }
 
     if (cap == "jobs_active_reserves") {

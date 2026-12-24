@@ -215,20 +215,29 @@ enum class TranscriptView : std::uint8_t { Full, HideBus, FoldPeers };
 struct ServerOptions {
     SyncVersion version;
     std::size_t max_chunk_bytes = kDefaultChunkBytes;
+    // Acks past this many move from the recent list to the spillover list; neither list drops an
+    // ack by count (row 3.9). An ack leaves only once the window's watermark is at or above its
+    // seq (apply_watermark_unlocked), so a retried command always gets its real outcome.
     std::size_t max_cmd_history_per_client = 64;
-    std::size_t max_spillover_acks_per_client = 4096;
-    // Durable dedup records kept, one per (client_id, client_epoch). A record is erased only once
-    // it is drained: its window reported (by hello or CommandWatermark) a watermark at or above the
-    // record's last seq, so every outcome in it was delivered and none can be asked for again.
-    // A new epoch of a client_id erases that client_id's drained older records. Past the cap, the
-    // drained record least recently written goes; undrained records are never dropped, and when
-    // only undrained ones are left over the cap, dedup_cap_overflows() counts it. 0 = no cap.
-    std::size_t max_durable_dedup_records = 256;
+    // Durable dedup records, one per (client_id, client_epoch). There is no count bound (row 3.9;
+    // v1 has none). A drained record (its window reported every outcome in it) keeps no ack, only its
+    // last seq, so a replay under that epoch is refused; a newer epoch of the client_id erases it.
+    // So drained records grow by one per fresh window lineage: production windows have no client_id
+    // of their own, so the newer-epoch erase never fires for them. Each is a few bytes; acceptable.
+    // Bytes of acks a wire-2 window has been sent but not reported, per window. Past this the server
+    // drops the link (as for max_outbox_bytes): it must not stop reading, since the report itself comes
+    // on sync.cmd. The window's next hello carries its watermark on sync.state and trims the list. A
+    // wire-1 window never reports, so past this its oldest acks go. v1 has no bound on held command
+    // outcomes (it holds none per command); 4 MiB is an analogue of v1's nearest bound, the largest
+    // diff a v1 window takes (src/sync/codec.h:108 kMaxDiffBytes). 0 = no bound.
+    std::size_t max_unreported_ack_bytes = 4u * 1024u * 1024u;
     // Commands held per client while their epoch waits for its hello (see handle_command), by
-    // count and by bytes (one command is always held, whatever its size). Past either bound the
-    // server stops reading sync.cmd until the hello is in: nothing is dropped or answered early.
-    std::size_t max_parked_cmds_per_client = 1024;
-    std::size_t max_parked_bytes_per_client = 8u * 1024u * 1024u;
+    // bytes, not by count (row 3.9; one command is always held, whatever its size). Past the bound
+    // the server stops reading sync.cmd until the hello is in: nothing is dropped or answered early.
+    // v1 holds no commands on the server, so it has no value here; 4 MiB is the same bound as the
+    // unreported acks above (an analogue of v1's kMaxDiffBytes), the most one window may make the
+    // server keep.
+    std::size_t max_parked_bytes_per_client = 4u * 1024u * 1024u;
     // Bytes the server may hold for the window in its outbox (frames the link refused), all
     // channels together. It reads no hello or resync request while sync.state frames wait, so a
     // slow window holds at most one snapshot (plus acks and blob chunks); a window that stops
@@ -328,10 +337,18 @@ public:
     std::uint64_t client_stream_seq(const std::string& client_id) const;
     std::uint64_t client_last_cmd_seq(const std::string& client_id) const;
     std::size_t durable_dedup_records() const;
+    // Acks kept in durable records whose every outcome was delivered: 0 always (the watermark trims them).
+    std::size_t drained_dedup_acks() const;
     // Pruning attempts that leave durable records above the soft cap.
-    std::uint64_t dedup_cap_overflows() const;
     // Times sync.cmd reading stopped because a client's held commands reached their bound.
     std::uint64_t cmd_read_stalls() const;
+    // Commands held for this client_id while its epoch waits for its hello.
+    std::size_t held_cmds(const std::string& client_id) const;
+    // Bytes of acks kept for this client_id's session that its window has not reported.
+    std::size_t held_ack_bytes(const std::string& client_id) const;
+    // The acks themselves (the model's srvLastCmd - drained), and the links dropped at that bound.
+    std::size_t held_acks(const std::string& client_id) const;
+    std::uint64_t unreported_ack_drops() const;
     // Frames the link refused (its queue full) and the server kept to send on a later tick.
     std::uint64_t sends_deferred() const;
     // Bytes waiting in the outbox now; links dropped because it passed max_outbox_bytes.
@@ -375,12 +392,18 @@ private:
     void flush_outbox_unlocked();
     bool outbox_holds_unlocked(const std::string& ch) const;
     Status drop_link_unlocked(std::size_t would_hold);
+    // Drops the link for one named cause: "outbox-full" (max_outbox_bytes) or "unreported-acks"
+    // (max_unreported_ack_bytes). The reason the transport and the log get starts with the cause.
+    Status drop_link_why_unlocked(const char* cause, const std::string& detail);
+    bool ack_bound_passed(const ClientSession& client) const;
+    Status drop_for_unreported_acks_unlocked(const ClientSession& client);
     Status handle_command(store::ByteSpan body, bool* stalled = nullptr);
     Status handle_resync(store::ByteSpan body);
     Status handle_watermark(store::ByteSpan body);
     void apply_watermark_unlocked(ClientSession& client, std::uint64_t watermark);
     Status handle_blob_request(store::ByteSpan body, const SyncVersion& asker);
     bool visible_kind(std::string_view kind) const;
+    bool project_head(const ClientSession& client, store::Bytes& value) const;
     Status send_snapshot(ClientSession& client);
     Status send_delta_range(ClientSession& client, std::uint64_t after_seq);
     Status send_blob_payload(const std::string& blob_id, const store::Bytes& data);
@@ -418,7 +441,6 @@ private:
     std::set<std::pair<std::string, std::uint64_t>> corrupt_dedup_;
     bool corrupt_dedup_unparseable_ = false;
     std::uint64_t touch_clock_ = 0;
-    std::uint64_t dedup_cap_overflows_ = 0;
     std::uint64_t cmd_read_stalls_ = 0;
     // A Command frame body the server could not hold (its client's bound is reached): sync.cmd is
     // not read past it until it is judged (handle_command), after that client's hello.
@@ -430,6 +452,7 @@ private:
     std::uint64_t sends_deferred_ = 0;
     std::size_t outbox_bytes_ = 0;
     std::uint64_t links_dropped_ = 0;
+    std::uint64_t unreported_ack_drops_ = 0;
     std::uint64_t active_conn_id_ = 0;  // unset: inherit a live handover, otherwise default to 1
     std::uint64_t buffered_conn_id_ = 0;
     std::string stream_client_;
@@ -605,6 +628,9 @@ private:
     std::uint16_t server_major_ = 0;  // the server's wire major, from its frames on this link (0 = none yet)
     std::uint16_t server_minor_ = 0;  // its wire minor, with that major
     bool refused_ = false;            // the server is incompatible: nothing is sent until a new link
+    // A new link with commands pending from before it: only the lowest goes out until an ack comes
+    // (flush_pending_commands).
+    bool resend_probe_ = false;
     bool resync_due_ = false;         // a ResyncRequest the link refused, sent again on the next tick
     std::uint64_t next_watcher_id_ = 1;
     std::map<store::RecordKey, store::Record> records_;

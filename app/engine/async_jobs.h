@@ -25,8 +25,10 @@
 
 namespace nexus::app::engine {
 
-// Running off-loop jobs are bounded only as children are (1024); no lower arbitrary cap.
-inline constexpr std::size_t kMaxRunningAsyncJobs = 1024;
+// At most this many worker threads run jobs' work (a bound on threads, not a refusal). A job submitted while every
+// worker is busy is queued, in submission order, and starts when a worker frees: the only limit in nexus is 1,024
+// children, and jobs are not children, so no job is refused for capacity (row 3.9).
+inline constexpr std::size_t kMaxAsyncWorkers = 1024;
 
 struct AsyncConnectionTag {
     std::uint64_t connection_id = 0;
@@ -47,6 +49,9 @@ enum class AsyncJobState : std::uint8_t {
     conn_closed = 5,
     ai_stopped = 6,
     engine_closed = 7,
+    // Submitted with work while every worker was busy: waits, in submission order, for a worker. It has no thread and
+    // no process group yet; cancel, AI stop, connection close and shutdown end it as they end a running job.
+    queued = 8,
 };
 
 const char* async_job_state_name(AsyncJobState state) noexcept;
@@ -73,20 +78,26 @@ struct AsyncJobSpec {
     std::string tool_name;
     std::uint64_t started_at_ms = 0;
     // 0 means unbounded until explicit completion, cancellation, connection close, AI stop, or shutdown.
+    // A deadline counts from the job's start, as v1.0.80's helper timeout starts when the helper is spawned
+    // (drivers/claude/src/nova.ts runNovaOn, tools/reserve/run.go runProject): a job that is queued has none while
+    // it waits, and when it starts (stamped by the next check_deadlines(now)) its started_at_ms becomes now and its
+    // deadline now + (deadline_ms - started_at_ms).
     std::uint64_t deadline_ms = 0;
 
     // Off-loop work callback (heap-owned; never capture stack locals by reference).
     // Empty for pure event-driven waits completed via AsyncJobCoordinator::complete(job_id, payload).
     using WorkFn = std::function<std::string(const std::atomic<bool>& cancel_requested)>;
     WorkFn work;
-    // The work holds a descriptor of its own for as long as it runs (an outbound call's socket). Such jobs run as many
-    // at once as set_descriptor_slots allows; the rest wait their turn (descriptor_slots.h), with no thread and not
-    // counted as running, and are never refused for it. The deadline bounds the wait, and once the work starts out of it
-    // the work has the same time again: the time spent waiting never cuts it short in the middle of what it does.
+    // The work holds a descriptor of its own for as long as it runs (an outbound call's socket). As many such jobs run
+    // at once as set_descriptor_slots allows; the rest are queued until it is their turn (descriptor_slots.h), then take
+    // their place in the queue for a worker. As for every queued job, the deadline counts from the start: the time spent
+    // waiting never cuts the work short in the middle of what it does.
     bool holds_descriptor = false;
 
-    // Invoked synchronously on cancel, timeout, worker exception, connection close, AI stop, or engine shutdown
-    // while the job's external resource / process group is still alive (PR A2 hooks Process::kill_group here).
+    // Invoked once, synchronously, when the job ends by cancel, timeout, worker exception, connection close, AI stop,
+    // or engine shutdown: for a running job while its external resource / process group may still be alive (PR A2
+    // hooks Process::kill_group here); for a queued job, which never started, there is no group yet, so it must
+    // tolerate having nothing to stop.
     using CancelFn = std::function<void()>;
     CancelFn on_cancel;
 
@@ -97,8 +108,6 @@ struct AsyncJobSpec {
 
     // Optional formatted reply factories when terminated while connection remains open (invoked outside mu_).
     std::function<std::string()> make_timeout_reply;
-    // In its place for a job that was still waiting for a descriptor slot: its work never began.
-    std::function<std::string()> make_never_started_reply;
     std::function<std::string()> make_cancel_reply;
     std::function<std::string()> make_stop_reply;
     std::function<std::string(const std::string& error)> make_error_reply;
@@ -131,20 +140,24 @@ public:
     [[nodiscard]] bool is_ai_stopped(std::string_view ai_name) const;
 
     // Submits a new async job. Fails immediately (affecting only this submission) if `conn` is closed/stale,
-    // `ai_name` is stopped, running jobs >= max_running_jobs_ (1024), or worker thread creation fails.
+    // `ai_name` is stopped, or the job could start now but its worker thread cannot be created. A job with work
+    // submitted while all max_workers_ (1024) workers are busy is never refused: it is queued and starts, in
+    // submission order, when a worker frees. A workerless wait (no `work`) never waits for a worker.
     [[nodiscard]] core::platform::Status submit(AsyncJobSpec spec, std::uint64_t* out_job_id = nullptr);
 
     // Completes a running job with `reply_payload` (thread-safe; returns false if already terminal).
     bool complete(std::uint64_t job_id, std::string reply_payload);
 
-    // Cancels a single running job, invoking `on_cancel` and queueing `make_cancel_reply` if connection is open.
+    // Cancels a single running or queued job, invoking `on_cancel` and queueing `make_cancel_reply` if connection is
+    // open. A queued job leaves the queue and never starts.
     bool cancel_job(std::uint64_t job_id);
 
     // Retires a running job silently without invoking `on_cancel` or queueing any completion reply
     // (used when post-submit setup rejects synchronously and the caller sends its own refusal reply).
     bool abort_without_reply(std::uint64_t job_id);
 
-    // Checks `deadline_ms` against `now_ms`, cancelling expired jobs and queueing timeout replies.
+    // Checks `deadline_ms` against `now_ms`, cancelling expired jobs and queueing timeout replies. First stamps each
+    // job started from the queue since the last call: its started_at_ms and deadline count from `now_ms`.
     std::size_t check_deadlines(std::uint64_t now_ms);
 
     // Drains non-blocking wakeup bytes and delivers all pending completions on the caller (engine loop) thread.
@@ -157,18 +170,24 @@ public:
     // drain_completions empties it. Loop thread only.
     [[nodiscard]] core::platform::native_handle wakeup_read_handle();
 
-    // Deterministic manual executor hooks for unit tests and trace walks (zero real threads or sleeps).
+    // Deterministic manual executor hooks for unit tests and trace walks (zero real threads or sleeps). The manual
+    // executor has max_workers_ simulated workers: a started job waits for one of these calls; finishing it frees its
+    // worker for the oldest queued job. finish_manual_worker refuses a queued job (it has no worker).
     bool run_next_manual_work();
     bool finish_manual_worker(std::uint64_t job_id);
 
     [[nodiscard]] std::size_t running_job_count() const;
+    [[nodiscard]] std::size_t queued_job_count() const;
+    // The queued jobs' ids, oldest first (the order they start in).
+    [[nodiscard]] std::vector<std::uint64_t> queued_job_ids() const;
     [[nodiscard]] std::size_t active_worker_count() const;
+    [[nodiscard]] std::size_t worker_thread_count() const;
     [[nodiscard]] bool has_active_work() const;
     [[nodiscard]] bool has_pending_completions() const;
     [[nodiscard]] std::size_t pending_completion_count() const;
     [[nodiscard]] std::size_t tracked_job_count_for_test() const;
 
-    // Non-empty iff any job is running, any worker is still unwinding, or completions await flush.
+    // Non-empty iff any job is running or queued, any worker is still unwinding, or completions await flush.
     [[nodiscard]] std::string format_drain_refusal(std::uint64_t now_ms) const;
 
     [[nodiscard]] std::vector<AsyncJobSnapshot> snapshot_jobs() const;
@@ -177,10 +196,12 @@ public:
     // How many jobs with holds_descriptor run at once (at least 1); before the first such job is submitted.
     void set_descriptor_slots(std::size_t slots);
 
-    void set_max_running_jobs_for_test(std::size_t cap);
+    // Sets the bound on workers (kMaxAsyncWorkers by default); raising it starts queued jobs.
+    void set_max_workers_for_test(std::size_t workers);
     void set_thread_spawn_fault_for_test(bool fail);
 
-    // Cancels all running jobs, drops undelivered completions, joins all worker threads, and closes wakeup handles.
+    // Ends all running and queued jobs, drops undelivered completions, joins all worker threads, and closes wakeup
+    // handles.
     void shutdown();
 
 private:
@@ -197,15 +218,18 @@ private:
         std::atomic<bool> cancel_requested{false};
         bool group_alive = true;
         bool worker_active = false;
-        bool holds_slot = false;  // a descriptor slot, until its worker is done
-        bool waiting = false;     // for one
-        bool deadline_restarts = false;  // it left the wait: its deadline runs again from the next check_deadlines
+        bool holds_slot = false;  // a descriptor slot, until its worker is released or it leaves the queue unstarted
+        bool waiting = false;     // for one: in waiting_work_, not in work_queue_
         bool reply_claimed = false;
+        // Started from the queue and not yet stamped by check_deadlines: started_at_ms and the deadline count from
+        // the stamp. `timeout_after_start_ms` is deadline_ms - started_at_ms as submitted (with_deadline: one given).
+        bool start_unstamped = false;
+        bool with_deadline = false;
+        std::uint64_t timeout_after_start_ms = 0;
         std::uint32_t replies_delivered = 0;
         AsyncJobSpec::CancelFn on_cancel;
         AsyncJobSpec::ReplyFn on_reply;
         std::function<std::string()> make_timeout_reply;
-        std::function<std::string()> make_never_started_reply;
         std::function<std::string()> make_cancel_reply;
         std::function<std::string()> make_stop_reply;
         std::function<std::string(const std::string&)> make_error_reply;
@@ -225,14 +249,15 @@ private:
     [[nodiscard]] bool is_connection_active_locked(AsyncConnectionTag conn) const;
     [[nodiscard]] std::size_t running_count_locked() const;
     void prune_retired_jobs_locked();
-    // Clears worker_active and gives a descriptor slot back; the job that gets it goes to work_queue_.
-    void worker_done_locked(JobRecord& rec);
-    // Waiting jobs that ended before their work began leave the wait, and count as done.
-    void drop_dead_waiting_locked();
-    [[nodiscard]] core::platform::Status ensure_worker_capacity_locked();
+    [[nodiscard]] core::platform::Status ensure_thread_for_start_locked();
+    void start_queued_locked(bool caller_takes_one);
+    void unqueue_ended_locked(std::vector<WorkItem>& dropped);
+    // Gives the job's descriptor slot back; the waiting job whose turn it is takes it and joins work_queue_.
+    void release_slot_locked(JobRecord& rec);
+    void release_worker_locked(const std::shared_ptr<JobRecord>& rec, bool caller_takes_one);
     void fail_worker(std::uint64_t job_id, const std::string& err_msg);
-    void clear_worker_active(const std::shared_ptr<JobRecord>& rec);
-    void execute_work_item(WorkItem& item);
+    void release_worker(const std::shared_ptr<JobRecord>& rec, bool caller_takes_one);
+    void execute_work_item(WorkItem& item, bool caller_takes_one);
     void worker_loop();
     void signal_wakeup();
     void drain_wake_pipe_nonblocking();
@@ -242,9 +267,11 @@ private:
     mutable std::mutex mu_;
     std::condition_variable worker_cv_;
     bool shutting_down_ = false;
-    std::size_t max_running_jobs_ = kMaxRunningAsyncJobs;
+    std::size_t max_workers_ = kMaxAsyncWorkers;
     bool force_thread_spawn_fault_ = false;
     std::size_t idle_workers_ = 0;
+    // Jobs whose worker_active is true: started and not yet released (at most max_workers_).
+    std::size_t busy_workers_ = 0;
 
     std::uint64_t next_generation_ = 0;
     std::map<std::uint64_t, std::uint64_t> active_connections_;
@@ -253,9 +280,14 @@ private:
     std::uint64_t next_job_id_ = 0;
     std::map<std::uint64_t, std::shared_ptr<JobRecord>> jobs_;
     std::deque<std::uint64_t> retired_order_;
+    // Queued jobs, oldest first: each is AsyncJobState::queued (every way a job ends takes it out). While a worker is
+    // free it is empty.
     std::deque<WorkItem> work_queue_;
-    DescriptorSlots descriptor_slots_{kMaxRunningAsyncJobs};
-    std::map<std::uint64_t, WorkItem> waiting_work_;  // by job id
+    // Queued jobs that wait for a descriptor slot before a worker, by job id. While a slot is free it is empty.
+    DescriptorSlots descriptor_slots_{kMaxAsyncWorkers};
+    std::map<std::uint64_t, WorkItem> waiting_work_;
+    // Started jobs waiting for a thread (or, with the manual executor, for run_next_manual_work/finish_manual_worker).
+    std::deque<WorkItem> ready_;
     std::deque<PendingCompletion> completions_;
     std::vector<std::thread> workers_;
 

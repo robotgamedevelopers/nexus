@@ -353,6 +353,7 @@ jobs:
           echo "=== Verified cancel_req & conn_closed trace steps in EngineAsyncJobsTraceData.tla ==="
           grep -n 'op |-> "cancel_req"' "$trace_data"
           grep -n '"conn_closed"' "$trace_data"
+          grep -n '"queued"' "$trace_data"
           wrun_trace="$NEXUS_BUILD/app/models/work/app_engine_tlc_walled_runner_trace/WalledRunnerTraceData.tla"
           echo "=== Verified spawn-window cancel, group sweep before reap, and close_conn in WalledRunnerTraceData.tla ==="
           grep -n 'op |-> "sweep_group"' "$wrun_trace"

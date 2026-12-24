@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <limits>
 #include <random>
+#include <tuple>
 
 namespace nexus::app::bus {
 
@@ -474,6 +475,39 @@ void write_board_record(Writer& w, const BoardNote& bn) {
     w.s(bn.text); w.s(bn.taken_by); w.u(bn.taken_at_ms); w.u(bn.files.size());
     for (const auto& f : bn.files) { w.s(f.name); w.s(f.content_id); w.u(f.size_bytes); w.s(f.sha256_hex); }
 }
+
+} // namespace
+
+// Equal exactly when write_*_record above writes the same bytes for both: every field those writers write, and no
+// other. Keep each beside its writer; bus_codec_same_record_test flips every byte of every field to hold them equal.
+bool same_message(const BusMessage& a, const BusMessage& b) {
+    return std::tie(a.seq, a.id, a.upstream_id, a.sent_at_ms, a.given_at_ms, a.delivered_at_ms, a.moved_at_ms,
+                    a.from_server, a.from_ai, a.from_address, a.from_session, a.to_address, a.to_ai, a.to_session,
+                    a.origin_session, a.moved_to, a.reply_to, a.subject, a.body, a.prompt, a.attempt, a.turn,
+                    a.vendor_turn, a.stage, a.hold_reason, a.wake_error, a.from_timer, a.own_moved, a.stuck_told,
+                    a.unknown_told_to_ai) ==
+           std::tie(b.seq, b.id, b.upstream_id, b.sent_at_ms, b.given_at_ms, b.delivered_at_ms, b.moved_at_ms,
+                    b.from_server, b.from_ai, b.from_address, b.from_session, b.to_address, b.to_ai, b.to_session,
+                    b.origin_session, b.moved_to, b.reply_to, b.subject, b.body, b.prompt, b.attempt, b.turn,
+                    b.vendor_turn, b.stage, b.hold_reason, b.wake_error, b.from_timer, b.own_moved, b.stuck_told,
+                    b.unknown_told_to_ai);
+}
+
+bool same_wake(const ScheduledWake& a, const ScheduledWake& b) {
+    return std::tie(a.id, a.author_ai, a.to_raw, a.target_identity, a.target_ai, a.target_is_bare_ai,
+                    a.author_session, a.posted_at_ms, a.due_at_ms, a.start_at_ms, a.every_ms, a.subject, a.body,
+                    a.key) ==
+           std::tie(b.id, b.author_ai, b.to_raw, b.target_identity, b.target_ai, b.target_is_bare_ai,
+                    b.author_session, b.posted_at_ms, b.due_at_ms, b.start_at_ms, b.every_ms, b.subject, b.body,
+                    b.key);
+}
+
+bool same_board_note(const BoardNote& a, const BoardNote& b) {
+    return std::tie(a.id, a.author_ai, a.to_ai, a.posted_at_ms, a.text, a.taken_by, a.taken_at_ms, a.files) ==
+           std::tie(b.id, b.author_ai, b.to_ai, b.posted_at_ms, b.text, b.taken_by, b.taken_at_ms, b.files);
+}
+
+namespace {
 
 bool read_msg_fields(Reader& r, BusMessage& m) {
     std::uint64_t stg = 0;
