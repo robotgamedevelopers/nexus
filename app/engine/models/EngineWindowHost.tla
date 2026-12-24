@@ -5,7 +5,7 @@
 \* window is locked. The state's tab is one the view draws ("a"), one the view fails on, or whose tree the engine
 \* refuses ("bad"). A paint calls the game only when what it is called with changed; a failure leaves the last good
 \* window with a line that says so; and a locked window never falls back to it, for it names a tab.
-EXTENDS Naturals
+EXTENDS Naturals, Sequences
 
 CONSTANT Bug    \* "none", or the fault a witness plants
 

@@ -429,11 +429,25 @@ bool PraxWindow::wants_frame(double time_s) const {
 bool PraxWindow::on_legacy(float x, float y) const {
     const Impl& w = *impl_;
     if (!w.ran || w.frame->legacy_nodes.empty()) return false;
-    PrLayoutNode top = kPrLayoutNodeNone;
-    if (prLayoutTreeHitTest(w.tree, prLayoutVecFromPx(PrVec2{x, y}), &top, 1) == 0) return false;
-    const auto& nodes = w.frame->legacy_nodes;
-    for (; top != kPrLayoutNodeNone; top = prLayoutNodeParent(w.tree, top)) {
-        if (std::find(nodes.begin(), nodes.end(), top) != nodes.end()) return true;
+    // The topmost node that takes the pointer there, as Prax routes it: one it was told to look through (its own
+    // overlay, which every layer is in, or all that is under such a node) is not it.
+    std::vector<PrLayoutNode> hits(32);
+    const PrLayoutVec at = prLayoutVecFromPx(PrVec2{x, y});
+    const std::uint32_t found = prLayoutTreeHitTest(w.tree, at, hits.data(), static_cast<std::uint32_t>(hits.size()));
+    if (found > hits.size()) {
+        hits.resize(found);
+        (void)prLayoutTreeHitTest(w.tree, at, hits.data(), found);
+    }
+    hits.resize(found);
+    const auto& pages = w.frame->legacy_nodes;
+    for (const PrLayoutNode hit : hits) {
+        if ((prUiFlags(w.ui, hit) & PrUiFlag_Transparent) != 0) continue;
+        bool through = false, page = false;
+        for (PrLayoutNode n = hit; n != kPrLayoutNodeNone; n = prLayoutNodeParent(w.tree, n)) {
+            through = through || (prUiFlags(w.ui, n) & PrUiFlag_SubtreeTransparent) != 0;
+            page = page || std::find(pages.begin(), pages.end(), n) != pages.end();
+        }
+        if (!through) return page;
     }
     return false;
 }
