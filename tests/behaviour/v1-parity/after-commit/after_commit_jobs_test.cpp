@@ -1,7 +1,8 @@
 // Roadmap row 3.8 (t-sp-after-commit), area `jobs`: in-memory side effects apply only after their commit succeeds.
-// Sweep of row 3.8 (its pull request lists every site): JOBS-1, JOBS-2. Each check injects one failed durable write with a knob
-// the tree already has (a JobStore double; a blocked temp path under core::platform::durable_replace) and asserts the
-// right outcome, so it fails on v2 at a172a85b1 and passes once the sweep's fix lands.
+// Sweep of row 3.8 (its pull request lists every site): JOBS-1, JOBS-2, JOBS-10 to JOBS-13. Each check injects one failed
+// durable write with a knob the tree already has (a JobStore, EndedWorkStore or AuditSink double; a blocked temp path
+// under core::platform::durable_replace) and asserts the right outcome, so it fails on v2 at a172a85b1 and passes once
+// the sweep's fix lands.
 // No real time (ManualClock), no sockets, no network, no sleeps; every wait is bounded. State lives only under
 // v1_parity_work_dir("after-commit-jobs"). Every name below is made up.
 
@@ -51,11 +52,16 @@ public:
     }
 };
 
-// A MemoryJobStore whose upsert is refused while `fail` is set: the failed terminal job-row write.
+// A MemoryJobStore whose upsert is refused while `fail` is set: the failed terminal job-row write. `refused` counts the
+// refusals, so a check can require that its fault fired.
 struct FailingJobStore final : jobs::MemoryJobStore {
     bool fail = false;
+    int refused = 0;
     jobs::Status upsert(const jobs::JobRecord& record) override {
-        if (fail) return jobs::Status{jobs::Code::os, 0, "after-commit: synthetic job row write failure"};
+        if (fail) {
+            ++refused;
+            return jobs::Status{jobs::Code::os, 0, "after-commit: synthetic job row write failure"};
+        }
         return jobs::MemoryJobStore::upsert(record);
     }
 };
@@ -66,8 +72,8 @@ struct FailingJobStore final : jobs::MemoryJobStore {
 // exited while the store row says running (after a restart adopt_swap marks the job lost).
 // Right outcome: after the failed terminal write the held exit is still held (not retired) and memory and the store
 // agree on the job's state, so the write can be retried.
-// Model: AppJobs.tla JobExit/RetireJob apply the exit with no durable row; reversed witness: JobExit+RetireJob with
-// the row commit failed, then EngineStopCrash, must violate ExitNeverLost (#1741 adds JobRetirementTrace.tla).
+// Model: AppJobs.tla FailStop("row") changes nothing but the store's health; reversed witness `retireafterfail`
+// (the exit applied and retired after the refused write) is refused by ExitHeldUntilStored.
 void check_jobs2_poll_keeps_exit_until_terminal_write() {
     jobs::ManualClock clock{1700000500};
     jobs::MemoryAuditSink sink;
@@ -152,6 +158,354 @@ void check_jobs2_poll_keeps_exit_until_terminal_write() {
     after_commit::check("JOBS-2 app/jobs/runner.cpp:807-820", exit_still_held && agree,
                         "after the refused terminal write the held exit is still held (exited, not retired) and "
                         "memory and the store row agree on the job's state",
+                        got);
+    (void)held.shutdown();
+}
+
+// =====================================================================================================================
+// JOBS-10 to JOBS-13: the same rig. A job is this test program in child mode, blocked on its stdin until told to go.
+
+// A MemoryEndedWorkStore whose upsert is refused while `fail` is set: a failed ended-work session write.
+struct FailingEndedStore final : jobs::MemoryEndedWorkStore {
+    bool fail = false;
+    int refused = 0;
+    jobs::Status upsert(const jobs::EndedSessionState& state) override {
+        if (fail) {
+            ++refused;
+            return jobs::Status{jobs::Code::os, 0, "after-commit: synthetic ended-work write failure"};
+        }
+        return jobs::MemoryEndedWorkStore::upsert(state);
+    }
+};
+
+// A MemoryAuditSink that refuses the record of a job's spawn (job_spawn, outcome "ok") while `fail` is set.
+struct FailingSpawnAuditSink final : jobs::MemoryAuditSink {
+    bool fail = false;
+    int refused = 0;
+    jobs::Status append(const jobs::AuditRecord& record) override {
+        if (fail && record.kind == jobs::AuditKind::job_spawn && record.outcome == "ok") {
+            ++refused;
+            return jobs::Status{jobs::Code::os, 0, "after-commit: synthetic audit write failure"};
+        }
+        return jobs::MemoryAuditSink::append(record);
+    }
+};
+
+jobs::JobSpec blocked_child_spec(const char* name, const std::string& session) {
+    jobs::JobSpec spec;
+    spec.principal = "ops-unit-7";
+    spec.name = name;
+    spec.session_id = session;
+    spec.argv = {g_self, kChildFlag};
+    spec.wall.admin_unwalled = true;
+    return spec;
+}
+
+// The store's row for `id`, and whether there is one.
+bool store_row(jobs::MemoryJobStore& store, std::uint64_t id, jobs::JobRecord& out, const char* site) {
+    std::uint64_t next_id = 0;
+    std::vector<jobs::JobRecord> rows;
+    after_commit::require(store.load(next_id, rows).ok(), site, "MemoryJobStore::load failed");
+    for (const jobs::JobRecord& r : rows) {
+        if (r.id == id) {
+            out = r;
+            return true;
+        }
+    }
+    return false;
+}
+
+// The store's session row for `session`, and whether there is one.
+bool stored_session(jobs::MemoryEndedWorkStore& store, const std::string& session, jobs::EndedSessionState& out,
+                    const char* site) {
+    std::vector<jobs::EndedSessionState> rows;
+    after_commit::require(store.load_all(rows).ok(), site, "MemoryEndedWorkStore::load_all failed");
+    for (const jobs::EndedSessionState& r : rows) {
+        if (r.session_id == session) {
+            out = r;
+            return true;
+        }
+    }
+    return false;
+}
+
+std::size_t audit_count(const jobs::AuditSink& sink, jobs::AuditKind kind, std::uint64_t job_id) {
+    std::size_t n = 0;
+    for (const jobs::AuditRecord& r : sink.all()) {
+        if (r.kind == kind && r.subject == "job-" + std::to_string(job_id)) ++n;
+    }
+    return n;
+}
+
+std::string held_state(nexus::core::held::Manager& held, std::uint64_t held_id, bool& exit_still_held) {
+    nexus::core::held::HeldInfo hi;
+    const bool found = held.get(held_id, hi).ok();
+    exit_still_held = found && hi.record.state == nexus::core::held::State::exited;
+    return found ? nexus::core::held::state_name(hi.record.state) : "not found";
+}
+
+// Tells the child to go and waits, bounded, for end of file on its stdout (its exit closes it). As JOBS-2 does.
+void release_child(jobs::JobManager& mgr, std::uint64_t id, const char* site) {
+    const auto lent = mgr.lent_handles(id);
+    after_commit::require(!lent.empty() && lent[0] != nullptr && lent[0]->valid(), site, "no lent stdin handle");
+    after_commit::require(nexus::core::platform::write_all(*lent[0], "go\n", 3).ok(), site,
+                          "could not write to the child's stdin");
+    const auto outs = mgr.output_handles(id);
+    after_commit::require(!outs.empty() && outs[0].handle != nullptr && outs[0].handle->valid(), site,
+                          "no output handle for the child");
+    bool eof = false;
+    for (int reads = 0; reads < 64 && !eof; ++reads) {
+        char buf[256];
+        std::size_t got = 0;
+        const auto rs = nexus::core::platform::read_some_timeout(*outs[0].handle, buf, sizeof buf, 10000, got);
+        if (!rs.ok()) break;
+        eof = got == 0;
+    }
+    after_commit::require(eof, site, "the child's stdout did not reach end of file within the bound");
+}
+
+// JOBS-10: app/jobs/runner.cpp:312-320 and :667 (a172a85b1). note_session_ended adds the ended line to the tracker's memory
+// before its persist, and record_end_line discards the result: when the session write fails, poll answers ok, memory holds
+// a line the store has not, and nothing retries it.
+// Right outcome: the refused ended-work write reaches poll's caller as a failure, and the tracker's memory agrees with its
+// store (no line in memory that the store lacks).
+// Model: AppJobs.tla JobExit gave the ended line in the same step as the exit; reversed witness `lineafterfail`.
+void check_jobs10_ended_line_is_committed_before_memory() {
+    const char* site = "JOBS-10";
+    jobs::ManualClock clock{1700000600};
+    jobs::MemoryAuditSink sink;
+    jobs::AuditLog audit(clock, &sink);
+    nexus::core::held::Manager held;
+    after_commit::require(held.open().ok(), site, "held Manager::open failed");
+    nexus::core::held::Epoch ep = 0;
+    after_commit::require(held.begin_app(ep).ok(), site, "held Manager::begin_app failed");
+    FailingJobStore store;
+    FailingEndedStore ended_store;
+    jobs::EndedWorkTracker ended(clock, audit, &ended_store);
+    UnwalledCaps caps;
+    jobs::JobManager mgr(held, clock, audit, &store, &caps, nullptr, &ended);
+
+    const std::string session = "sess-ten";
+    jobs::JobRecord rec;
+    after_commit::require(mgr.submit(blocked_child_spec("after-commit-ten", session), rec).ok(), site,
+                          "JobManager::submit failed");
+    after_commit::require(rec.state == jobs::JobState::running, site, "the submitted child is not running");
+
+    ended_store.fail = true;
+    release_child(mgr, rec.id, site);
+    jobs::Status ps{};
+    jobs::JobRecord seen = rec;
+    for (int i = 0; i < 1000000; ++i) {
+        ps = mgr.poll(rec.id, seen);
+        if (!ps.ok() || seen.state != jobs::JobState::running) break;
+        std::this_thread::yield();
+    }
+    after_commit::require(seen.state != jobs::JobState::running || !ps.ok(), site,
+                          "poll never saw the child's exit within the bound");
+    after_commit::require(ended_store.refused > 0, site, "the ended-work write was never attempted (fault did not fire)");
+    ended_store.fail = false;
+
+    jobs::EndedSessionState mem;
+    const std::size_t mem_lines = ended.inspect(session, mem) ? mem.pending_lines.size() : 0;
+    jobs::EndedSessionState dur;
+    const std::size_t dur_lines = stored_session(ended_store, session, dur, site) ? dur.pending_lines.size() : 0;
+    const bool told = !ps.ok();
+    const bool agree = mem_lines == dur_lines;
+    const std::string got = std::string("poll answered ") + (ps.ok() ? "ok" : "a failure") +
+                            ", ended lines in memory=" + std::to_string(mem_lines) +
+                            ", in the store=" + std::to_string(dur_lines);
+    after_commit::check("JOBS-10 app/jobs/runner.cpp:312-320, :667", told && agree,
+                        "the refused ended-work write is answered as a failure and the tracker's memory holds no line "
+                        "its store lacks",
+                        got);
+    (void)held.shutdown();
+}
+
+// JOBS-11: app/jobs/runner.cpp:849-861 (a172a85b1) JobManager::cancel. cancelled is set in memory and the held exit retired
+// before the terminal upsert: when it fails, memory says cancelled, the store says running, and the exit is gone.
+// Right outcome: after the refused write the held exit is still held (exited, not retired), memory and the store row agree,
+// and nothing is told (no job_cancel record, no ended-work line).
+// Model: AppJobs.tla FailStop at JobExit; reversed witness `retireafterfail` (ExitHeldUntilStored).
+void check_jobs11_cancel_keeps_exit_until_terminal_write() {
+    const char* site = "JOBS-11";
+    jobs::ManualClock clock{1700000700};
+    jobs::MemoryAuditSink sink;
+    jobs::AuditLog audit(clock, &sink);
+    nexus::core::held::Manager held;
+    after_commit::require(held.open().ok(), site, "held Manager::open failed");
+    nexus::core::held::Epoch ep = 0;
+    after_commit::require(held.begin_app(ep).ok(), site, "held Manager::begin_app failed");
+    FailingJobStore store;
+    jobs::MemoryEndedWorkStore ended_store;
+    jobs::EndedWorkTracker ended(clock, audit, &ended_store);
+    UnwalledCaps caps;
+    jobs::JobManager mgr(held, clock, audit, &store, &caps, nullptr, &ended);
+
+    const std::string session = "sess-eleven";
+    jobs::JobRecord rec;
+    after_commit::require(mgr.submit(blocked_child_spec("after-commit-eleven", session), rec).ok(), site,
+                          "JobManager::submit failed");
+    after_commit::require(rec.state == jobs::JobState::running && rec.held_id != 0, site,
+                          "the submitted child is not running (it blocks on stdin)");
+
+    store.fail = true;
+    jobs::JobRecord out;
+    const jobs::Status cs = mgr.cancel(rec.id, out);
+    after_commit::require(store.refused > 0, site, "cancel never reached the terminal write (fault did not fire)");
+    store.fail = false;
+
+    bool exit_still_held = false;
+    const std::string hs = held_state(held, rec.held_id, exit_still_held);
+    jobs::JobRecord mem;
+    const bool mem_found = mgr.get(rec.id, mem).ok();
+    jobs::JobRecord row;
+    const bool row_found = store_row(store, rec.id, row, site);
+    const bool agree = mem_found && row_found && mem.state == row.state;
+    const std::size_t cancel_records = audit_count(sink, jobs::AuditKind::job_cancel, rec.id);
+    jobs::EndedSessionState est;
+    const std::size_t lines = ended.inspect(session, est) ? est.pending_lines.size() : 0;
+    const bool nothing_told = !cs.ok() && cancel_records == 0 && lines == 0;
+    const std::string got = std::string("cancel answered ") + (cs.ok() ? "ok" : "a failure") + ", held state=" + hs +
+                            ", memory state=" + (mem_found ? jobs::job_state_name(mem.state) : "not found") +
+                            ", store row state=" + (row_found ? jobs::job_state_name(row.state) : "not found") +
+                            ", job_cancel records=" + std::to_string(cancel_records) +
+                            ", ended lines=" + std::to_string(lines);
+    after_commit::check("JOBS-11 app/jobs/runner.cpp:849-861", exit_still_held && agree && nothing_told,
+                        "after the refused terminal write the held exit is still held, memory and the store row agree, "
+                        "and the caller is told the failure and nothing else",
+                        got);
+    (void)held.shutdown();
+}
+
+// JOBS-12: app/jobs/runner.cpp:784-797 (a172a85b1) JobManager::submit. (a) The running row is committed and the job kept in
+// memory, then the spawn's audit record fails and submit answers that failure: the caller (pq.cpp:417) walks away from a
+// job that runs on with no deadline, and a retry spawns a second. (b) start_session's result is discarded: the session's
+// live flag is set in memory and its commit refused, and submit answers ok.
+// Right outcome: (a) a submit answered with a failure leaves no running job (memory, store row and held process all not
+// running); (b) the refused session write is answered as a failure and the tracker's memory agrees with its store.
+// Model: none in the sweep (an answer, not a state); AppJobs.tla's FailStop covers (b).
+void check_jobs12_submit_answer_matches_the_job() {
+    const char* site = "JOBS-12";
+    jobs::ManualClock clock{1700000800};
+    nexus::core::held::Manager held;
+    after_commit::require(held.open().ok(), site, "held Manager::open failed");
+    nexus::core::held::Epoch ep = 0;
+    after_commit::require(held.begin_app(ep).ok(), site, "held Manager::begin_app failed");
+    UnwalledCaps caps;
+
+    // (a) the spawn's audit record is refused.
+    FailingSpawnAuditSink sink_a;
+    jobs::AuditLog audit_a(clock, &sink_a);
+    FailingJobStore store_a;
+    jobs::JobManager mgr_a(held, clock, audit_a, &store_a, &caps, nullptr, nullptr);
+    sink_a.fail = true;
+    jobs::JobRecord rec_a;
+    const jobs::Status sa = mgr_a.submit(blocked_child_spec("after-commit-twelve-a", ""), rec_a);
+    after_commit::require(sink_a.refused > 0, site, "the spawn's audit record was never written (fault did not fire)");
+    sink_a.fail = false;
+    std::uint64_t next_id = 0;
+    std::vector<jobs::JobRecord> rows;
+    after_commit::require(store_a.load(next_id, rows).ok() && rows.size() == 1, site,
+                          "submit did not commit exactly one job row");
+    const jobs::JobRecord row_a = rows[0];
+    jobs::JobRecord mem_a;
+    const bool mem_a_running = mgr_a.get(row_a.id, mem_a).ok() && mem_a.state == jobs::JobState::running;
+    nexus::core::held::HeldInfo hi_a;
+    const bool held_a_running = row_a.held_id != 0 && held.get(row_a.held_id, hi_a).ok() &&
+                                hi_a.record.state == nexus::core::held::State::running;
+    const bool row_a_running = row_a.state == jobs::JobState::running;
+    const bool a_ok = sa.ok() || (!mem_a_running && !row_a_running && !held_a_running);
+
+    // (b) the session's live flag is refused.
+    jobs::MemoryAuditSink sink_b;
+    jobs::AuditLog audit_b(clock, &sink_b);
+    FailingJobStore store_b;
+    FailingEndedStore ended_store;
+    jobs::EndedWorkTracker ended(clock, audit_b, &ended_store);
+    jobs::JobManager mgr_b(held, clock, audit_b, &store_b, &caps, nullptr, &ended);
+    const std::string session = "sess-twelve";
+    ended_store.fail = true;
+    jobs::JobRecord rec_b;
+    const jobs::Status sb = mgr_b.submit(blocked_child_spec("after-commit-twelve-b", session), rec_b);
+    after_commit::require(ended_store.refused > 0, site, "the session's live flag was never written (fault did not fire)");
+    ended_store.fail = false;
+    jobs::EndedSessionState mem_s;
+    const bool mem_live = ended.inspect(session, mem_s) && mem_s.live;
+    jobs::EndedSessionState dur_s;
+    const bool dur_live = stored_session(ended_store, session, dur_s, site) && dur_s.live;
+    const bool b_ok = !sb.ok() && mem_live == dur_live;
+
+    const std::string got = std::string("(a) submit answered ") + (sa.ok() ? "ok" : "a failure") +
+                            "; running: memory=" + (mem_a_running ? "yes" : "no") +
+                            ", store row=" + (row_a_running ? "yes" : "no") +
+                            ", held process=" + (held_a_running ? "yes" : "no") +
+                            "; (b) submit answered " + (sb.ok() ? "ok" : "a failure") +
+                            ", session live in memory=" + (mem_live ? "yes" : "no") +
+                            ", in the store=" + (dur_live ? "yes" : "no");
+    after_commit::check("JOBS-12 app/jobs/runner.cpp:784-797", a_ok && b_ok,
+                        "(a) a submit answered with a failure leaves no job running; (b) a refused session write is "
+                        "answered as a failure and the tracker's memory agrees with its store",
+                        got);
+    (void)held.shutdown();
+}
+
+// JOBS-13: app/jobs/runner.cpp:892-898 (a172a85b1) JobManager::adopt_swap. An exit found when the held job is lent to a new
+// engine (a live-core swap) is retired before its terminal upsert: when the upsert fails, the open fails and the next open
+// finds the row running with no held exit, and marks it lost.
+// Right outcome: after the refused write the held exit is still held (exited, not retired), the store row is unchanged
+// (running), and nothing is told (no job_exit record).
+// Model: AppJobs.tla FailStop at JobExit; reversed witness `retireafterfail` (ExitHeldUntilStored).
+void check_jobs13_adopt_keeps_exit_until_terminal_write() {
+    const char* site = "JOBS-13";
+    jobs::ManualClock clock{1700000900};
+    jobs::MemoryAuditSink sink;
+    jobs::AuditLog audit(clock, &sink);
+    nexus::core::held::Manager held;
+    after_commit::require(held.open().ok(), site, "held Manager::open failed");
+    nexus::core::held::Epoch ep = 0;
+    after_commit::require(held.begin_app(ep).ok(), site, "held Manager::begin_app failed");
+    FailingJobStore store;
+    UnwalledCaps caps;
+    jobs::JobRecord rec;
+    {
+        jobs::JobManager first(held, clock, audit, &store, &caps, nullptr, nullptr);
+        after_commit::require(first.submit(blocked_child_spec("after-commit-thirteen", ""), rec).ok(), site,
+                              "JobManager::submit failed");
+        after_commit::require(rec.state == jobs::JobState::running && rec.held_id != 0, site,
+                              "the submitted child is not running (it blocks on stdin)");
+        release_child(first, rec.id, site);
+        // The exit reaches the held table only (the first engine never polls it), bounded in rounds.
+        nexus::core::held::HeldInfo hi;
+        bool exited = false;
+        for (int i = 0; i < 1000000 && !exited; ++i) {
+            after_commit::require(held.poll(rec.held_id, hi).ok(), site, "held Manager::poll failed");
+            exited = hi.record.state == nexus::core::held::State::exited;
+            if (!exited) std::this_thread::yield();
+        }
+        after_commit::require(exited, site, "the child did not exit within the bound");
+    }
+    // A live-core swap: the same held table, a new application epoch, a new engine whose terminal write is refused.
+    nexus::core::held::Epoch ep2 = 0;
+    after_commit::require(held.begin_app(ep2).ok(), site, "held Manager::begin_app (swap) failed");
+    jobs::JobManager second(held, clock, audit, &store, &caps, nullptr, nullptr);
+    store.fail = true;
+    const jobs::Status as = second.adopt_swap();
+    after_commit::require(store.refused > 0, site, "adopt_swap never reached the terminal write (fault did not fire)");
+    store.fail = false;
+
+    bool exit_still_held = false;
+    const std::string hs = held_state(held, rec.held_id, exit_still_held);
+    jobs::JobRecord row;
+    const bool row_found = store_row(store, rec.id, row, site);
+    const bool row_running = row_found && row.state == jobs::JobState::running;
+    const std::size_t exit_records = audit_count(sink, jobs::AuditKind::job_exit, rec.id);
+    const bool told_failure = !as.ok() && exit_records == 0;
+    const std::string got = std::string("adopt_swap answered ") + (as.ok() ? "ok" : "a failure") + ", held state=" + hs +
+                            ", store row state=" + (row_found ? jobs::job_state_name(row.state) : "not found") +
+                            ", job_exit records=" + std::to_string(exit_records);
+    after_commit::check("JOBS-13 app/jobs/runner.cpp:892-898", exit_still_held && row_running && told_failure,
+                        "after the refused terminal write the held exit is still held, the store row is unchanged and "
+                        "the open is told the failure and nothing else",
                         got);
     (void)held.shutdown();
 }
@@ -620,7 +974,7 @@ void check_jobs1_cutover_reports_ok_only_with_committed_marker(const fs::path& w
 }  // namespace
 
 int main(int argc, char** argv) {
-    // Child mode for JOBS-2: block on stdin until the parent says go, then exit 3.
+    // Child mode for JOBS-2 and JOBS-10 to JOBS-13: block on stdin until the parent says go, then exit 3.
     if (argc >= 2 && std::strcmp(argv[1], kChildFlag) == 0) {
         char line[16];
         const bool got_line = std::fgets(line, static_cast<int>(sizeof line), stdin) != nullptr;
@@ -640,6 +994,10 @@ int main(int argc, char** argv) {
 
     check_jobs1_cutover_reports_ok_only_with_committed_marker(work);
     check_jobs2_poll_keeps_exit_until_terminal_write();
+    check_jobs10_ended_line_is_committed_before_memory();
+    check_jobs11_cancel_keeps_exit_until_terminal_write();
+    check_jobs12_submit_answer_matches_the_job();
+    check_jobs13_adopt_keeps_exit_until_terminal_write();
 
     {
         std::error_code ec;

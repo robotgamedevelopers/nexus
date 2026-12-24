@@ -1,9 +1,9 @@
 # Roadmap row 3.8 (t-sp-after-commit): in-memory side effects apply only after their commit succeeds.
 # One suite per area. Each check injects a failed store commit with a fault knob the tree already has (MemFs
 # fail_next_write / a failing sync_dir, a refusing bus backend, the store's payload cap, a failing job store) and
-# asserts the right outcome. Every check fails on v2 today, so each suite carries v1-parity-expected-fail and a row
-# in ../expected-fail.tsv with its count of passing checks; the fix for a site raises that count in its own pull
-# request. The sites and why each was chosen are in the row's pull request. No real time, sockets or network.
+# asserts the right outcome. Every suite passes whole and is in the gate (../gate.txt). A new site's check that v2
+# does not meet yet makes its suite a marked one: no GATE, and a row in ../expected-fail.tsv with its count of passing
+# checks. The sites and why each was chosen are in the row's pull requests. No real time, sockets or network.
 
 # GATE (first after the source): every check of the suite passes, so it is a gate suite (in ../gate.txt, no row in
 # expected-fail.tsv) rather than a marked one.
@@ -43,5 +43,5 @@ after_commit_suite(bus     after_commit_bus_test.cpp     GATE nexus_app_engine)
 after_commit_suite(drivers after_commit_drivers_test.cpp GATE nexus_app_drivers)
 after_commit_suite(engine  after_commit_engine_test.cpp  GATE nexus_app_engine)
 after_commit_suite(sync    after_commit_sync_test.cpp    GATE nexus_app_sync Threads::Threads)
-after_commit_suite(jobs    after_commit_jobs_test.cpp    nexus_app_jobs nexus_app_migration_cutover_on)
+after_commit_suite(jobs    after_commit_jobs_test.cpp    GATE nexus_app_jobs nexus_app_migration_cutover_on)
 after_commit_suite(store   after_commit_store_test.cpp   GATE nexus_app_engine)

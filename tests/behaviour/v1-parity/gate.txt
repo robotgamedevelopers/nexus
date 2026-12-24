@@ -4,6 +4,7 @@ behaviour_v1_parity_usage
 v1_parity_after_commit_bus
 v1_parity_after_commit_drivers
 v1_parity_after_commit_engine
+v1_parity_after_commit_jobs
 v1_parity_after_commit_store
 v1_parity_after_commit_sync
 v1_parity_answer_keys
