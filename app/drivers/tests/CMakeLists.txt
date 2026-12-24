@@ -36,6 +36,11 @@ add_executable(app_drivers_muse_spawns_walk muse_spawns_walk.cpp)
 target_link_libraries(app_drivers_muse_spawns_walk PRIVATE nexus_app_drivers)
 target_compile_options(app_drivers_muse_spawns_walk PRIVATE ${app_drivers_test_warnings})
 
+# Keeping each vendor CLI up to date: the trace walk (models/VendorUpdateTrace.tla).
+add_executable(app_drivers_vendor_update_walk vendor_update_walk.cpp)
+target_link_libraries(app_drivers_vendor_update_walk PRIVATE nexus_app_drivers_base)
+target_compile_options(app_drivers_vendor_update_walk PRIVATE ${app_drivers_test_warnings})
+
 if(APP_DRIVERS_TESTS)
     # Muse's spawn calls (muse_spawns.h): a failed spawn's child, tied calls, the stuck line, through the adapter.
     add_executable(app_drivers_muse_spawns_test muse_spawns_test.cpp)
@@ -125,6 +130,16 @@ if(APP_DRIVERS_TESTS)
     target_compile_options(app_drivers_hook_calls_test PRIVATE ${app_drivers_test_warnings})
     add_test(NAME app_drivers_hook_calls COMMAND app_drivers_hook_calls_test)
     set_tests_properties(app_drivers_hook_calls PROPERTIES LABELS unit TIMEOUT 60)
+
+    # Keeping each vendor CLI up to date (vendor_update.h): the book and the steps over a fake vendor; one test per
+    # group, so they run in parallel.
+    add_executable(app_drivers_vendor_update_test vendor_update_test.cpp)
+    target_link_libraries(app_drivers_vendor_update_test PRIVATE nexus_app_drivers_base)
+    target_compile_options(app_drivers_vendor_update_test PRIVATE ${app_drivers_test_warnings})
+    foreach(group versions engine steps text)
+        add_test(NAME app_drivers_vendor_update_${group} COMMAND app_drivers_vendor_update_test ${group})
+        set_tests_properties(app_drivers_vendor_update_${group} PROPERTIES LABELS unit TIMEOUT 60)
+    endforeach()
 
     add_test(NAME app_drivers_mock_refused COMMAND app_drivers_mock_refused_test --mock-refused)
     set_tests_properties(app_drivers_mock_refused PROPERTIES LABELS unit TIMEOUT 60)
