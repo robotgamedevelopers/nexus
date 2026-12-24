@@ -123,6 +123,10 @@ void test_conversation(const char* repo_root) {
     layer(R"({"transcript_style":{"caption_padding_y":40}})");
     require(near(0x14, 0x79, 0xb0) > blue * 3 / 2, "and a layout");
     layer("{}");
+    // Another message, since the reply has taken the first one out of sight.
+    desktop.type_and_submit(alpha, "and once more");
+    desktop.pump(2);
+    draw();
     const auto file = game.path / "scripts" / "views" / "window_transcript.star";
     std::string source;
     {
