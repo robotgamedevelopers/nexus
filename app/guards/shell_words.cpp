@@ -90,7 +90,10 @@ std::string ansi_c_quoted(std::string_view line, size_t from, size_t& close) {
             case '\\': case '\'': case '"': case '?': out += e; break;
             case 'c':
                 // Never the closing quote: the shells end the string there whatever comes before it.
-                if (j < line.size() && line[j] != '\'') out += static_cast<char>(line[j++] & 0x1F);
+                // A backslash there takes the character after it too.
+                if (j + 1 < line.size() && line[j] == '\\') ++j;
+                else if (j < line.size() && line[j] == '\'') break;
+                if (j < line.size()) out += static_cast<char>(line[j++] & 0x1F);
                 break;
             case 'x': case 'u': case 'U': {
                 const int most = e == 'x' ? 2 : e == 'u' ? 4 : 8;
@@ -381,9 +384,10 @@ size_t command_start(const std::vector<std::string>& words, std::vector<std::pai
                 ++i;
             }
             // env and sudo set any NAME=value, a shell's name or not (a.b=1).
-            while ((base == "env" || base == "sudo") && i < words.size() && !is_assignment(words[i], eq) &&
-                   words[i].find('=') != std::string::npos) {
-                ++i;
+            for (; (base == "env" || base == "sudo") && i < words.size() && words[i].find('=') != std::string::npos; ++i) {
+                if (is_assignment(words[i], eq) && assigns != nullptr) {
+                    assigns->emplace_back(words[i].substr(0, eq), words[i].substr(eq + 1));
+                }
             }
             continue;
         }

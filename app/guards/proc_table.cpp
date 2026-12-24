@@ -17,6 +17,9 @@ namespace nexus::guards {
 
 namespace {
 
+/** All the command lines one reading takes, as v1 took of ps: past it the table is refused, whoever filled it. */
+[[maybe_unused]] constexpr size_t kMaxTableArgs = 64u << 20;
+
 /** NUL-separated words as one command line, blanks between, trailing blanks dropped. */
 [[maybe_unused]] std::string joined(const char* p, size_t n) {
     std::string out(p, n);
@@ -63,12 +66,18 @@ bool read_table(std::vector<ProcRow>& out, std::string& why) {
         procs.resize(len / sizeof(kinfo_proc));
         if (sysctl(mib, 4, procs.data(), &len, nullptr, 0) == 0) {
             procs.resize(len / sizeof(kinfo_proc));
+            size_t held = 0;
             for (const auto& kp : procs) {
                 ProcRow r;
                 r.pid = kp.kp_proc.p_pid;
                 r.ppid = kp.kp_eproc.e_ppid;
                 r.name = std::string(kp.kp_proc.p_comm, strnlen(kp.kp_proc.p_comm, sizeof(kp.kp_proc.p_comm)));
                 r.args = args_of(kp.kp_proc.p_pid, r.name);
+                held += r.args.size();
+                if (held > kMaxTableArgs) {
+                    why = "process_table";
+                    return false;
+                }
                 out.push_back(std::move(r));
             }
             return true;
@@ -102,6 +111,7 @@ bool read_table(std::vector<ProcRow>& out, std::string& why) {
         why = "process_table";
         return false;
     }
+    size_t held = 0;
     while (const dirent* e = ::readdir(dir)) {
         const char* n = e->d_name;
         if (*n == '\0' || std::strspn(n, "0123456789") != std::strlen(n)) continue;
@@ -122,6 +132,12 @@ bool read_table(std::vector<ProcRow>& out, std::string& why) {
         std::string cmdline;
         r.args = read_file(std::string("/proc/") + n + "/cmdline", cmdline) ? joined(cmdline.data(), cmdline.size()) : "";
         if (r.args.empty()) r.args = r.name;
+        held += r.args.size();
+        if (held > kMaxTableArgs) {
+            ::closedir(dir);
+            why = "process_table";
+            return false;
+        }
         out.push_back(std::move(r));
     }
     ::closedir(dir);

@@ -2809,7 +2809,7 @@ std::string DriverSessionManager::launch_key(const SessionConfig& c, bool admin)
 
 bool DriverSessionManager::guarded_launch(const SessionConfig& c, bool admin) const {
     // The admin's Claude alone, which no wall holds. A walled seat's wall keeps it from ~/.ssh and from signalling any
-    // process but its own; v1 judged its kills too, in that seat's own driver, but here the judgement runs in the
+    // process but its own (Seatbelt; Landlock from ABI 6, without which no seat starts); v1 judged its kills too, in that seat's own driver, but here the judgement runs in the
     // server every AI shares, and its input would be the seat's to craft.
     return admin && c.harness == Harness::Claude && static_cast<bool>(guard_judge_);
 }

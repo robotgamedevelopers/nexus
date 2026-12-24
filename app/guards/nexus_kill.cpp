@@ -28,6 +28,8 @@ std::string lower(std::string s) {
 
 std::string at_or_empty(const Words& w, size_t i) { return i < w.size() ? w[i] : std::string(); }
 
+constexpr size_t kMaxPatternBuilt = 1u << 18;
+
 /**
  * v1 regexOf: a pattern as pkill and killall read it, a POSIX extended regular expression (v1 used JavaScript's, the
  * nearest it had). A pattern that does not compile is taken as text, which errs toward refusing, as in v1.
@@ -35,8 +37,23 @@ std::string at_or_empty(const Words& w, size_t i) { return i < w.size() ? w[i] :
 std::function<bool(const std::string&)> regex_of(const std::string& pattern, bool ignore_case) {
     // regcomp copies what a {n} repeats and recurses into each (, in this process: a pattern past these is no name of a
     // process, and the call is refused as one that cannot be checked (judge.cpp).
-    const auto count = [&](char c) { return std::count(pattern.begin(), pattern.end(), c); };
-    if (pattern.size() > 1024 || count('{') > 2 || count('(') > 64) throw std::length_error("kill pattern");
+    // Every repeat count multiplied by the pattern's length bounds what is built; a back-reference has no bound.
+    size_t built = pattern.size();
+    for (size_t i = 0; i < pattern.size() && built <= kMaxPatternBuilt; ++i) {
+        if (pattern[i] == '\\' && i + 1 < pattern.size()) {
+            if (pattern[++i] >= '1' && pattern[i] <= '9') throw std::length_error("kill pattern");
+        } else if (pattern[i] == '{') {
+            size_t most = 1;
+            for (size_t n = 0, k = i + 1; k < pattern.size() && (std::isdigit(static_cast<unsigned char>(pattern[k])) || pattern[k] == ','); ++k) {
+                n = pattern[k] == ',' ? 0 : std::min<size_t>(n * 10 + static_cast<size_t>(pattern[k] - '0'), kMaxPatternBuilt + 1);
+                most = std::max(most, n);
+            }
+            built *= most;
+        }
+    }
+    if (pattern.size() > 1024 || built > kMaxPatternBuilt || std::count(pattern.begin(), pattern.end(), '(') > 64) {
+        throw std::length_error("kill pattern");
+    }
     auto raw = std::make_unique<regex_t>();
     const int flags = REG_EXTENDED | REG_NOSUB | (ignore_case ? REG_ICASE : 0);
     if (regcomp(raw.get(), pattern.c_str(), flags) == 0) {

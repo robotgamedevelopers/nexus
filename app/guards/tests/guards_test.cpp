@@ -509,6 +509,12 @@ void test_landing_reader_cases() {
     CHECK(judge("echo $$'a\\'b'; ssh root@h; echo '").kind == Kind::unchecked);
     CHECK(judge("echo $$ > pid").kind == Kind::allow);
     CHECK(judge("env a.b=1 pkill -f codex").kind == Kind::kill);
+    CHECK(judge("env C=2 a.b=1 D=3 pkill -f codex").kind == Kind::kill);
+    CHECK(judge("env C=2 a.b=1 ssh root@h").kind == Kind::ssh_identity);
+    CHECK(judge("echo $'\\c\\''; ssh root@h; echo 'x'").kind == Kind::ssh_identity);
+    CHECK(judge("pkill 'a{32767}{32767}'").kind == Kind::unchecked);
+    CHECK(judge("pkill '(" + std::string(900, 'a') + "){255}{255}'").kind == Kind::unchecked);
+    CHECK(judge("pkill '(a*)*\\1'").kind == Kind::unchecked);
     CHECK(judge("env a.b=1 ssh root@h").kind == Kind::ssh_identity);
     // The supervisor above the server is nexus's; the shell above that is not.
     CHECK(judge("kill 90").kind == Kind::kill);
@@ -644,6 +650,7 @@ void test_arbitrary_text_never_breaks_the_guards() {
         for (auto* r : {&a, &b}) {
             try {
                 *r = ssh_refusal(line);
+                (void)kill_refusal(line);
             } catch (const std::logic_error&) {
                 ++unchecked;
             }
@@ -655,7 +662,6 @@ void test_arbitrary_text_never_breaks_the_guards() {
             ++refused;
             CHECK_DETAIL(!a->frames.empty() && !a->frames.back().chain.empty(), line);
         }
-        (void)kill_refusal(line);
     }
     CHECK(refused > 0);
 }

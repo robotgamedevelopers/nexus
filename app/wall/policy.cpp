@@ -2958,6 +2958,11 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
     } else if (!plan.unwalled && host.os == TargetOS::linux_os) {
         if (!host.landlock_available || host.landlock_abi < 1) {
             plan.refusals.push_back({"no_sandbox", "kernel has no Landlock LSM; cannot enforce wall"});
+        } else if (host.landlock_abi < 6) {
+            // As v1 (tools/sandbox/rules.go planLinux, abi_too_old): below it nothing keeps a seat's signals inside.
+            plan.refusals.push_back({"abi_too_old",
+                                     "the wall needs Landlock ABI 6 (kernel 6.12) to keep a command's signals inside it; "
+                                     "this kernel reports ABI " + std::to_string(host.landlock_abi)});
         }
         if (!plan.deny_write.empty()) {
             // Landlock only adds access, so a read-only hole in a write grant would need the grant split by

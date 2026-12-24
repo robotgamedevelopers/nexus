@@ -413,7 +413,7 @@ Expanded expand(const Words& words, const Shell& sh) {
     size_t size = 0;
     for (const auto& w : words) {
         const Words more = expand_word(w, sh, e.unknown);
-        for (const auto& m : more) size += m.size();
+        for (const auto& m : more) size += m.size() + sizeof(m);
         check_expansion(size);
         e.argv.insert(e.argv.end(), more.begin(), more.end());
     }
