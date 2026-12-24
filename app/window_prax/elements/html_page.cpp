@@ -6,7 +6,9 @@
 #include "pr/kit_box.h"
 #include "pr/layout_query.h"
 
+#include <algorithm>
 #include <utility>
+#include <vector>
 
 namespace nexus::app::window_prax {
 
@@ -126,6 +128,9 @@ public:
         case PrAppEventKind_Text:
         case PrAppEventKind_CompositionUpdate:
         case PrAppEventKind_CompositionEnd: return false;
+        case PrAppEventKind_KeyUp:
+            // Only of a key whose press it had: the Return that sent a secret comes up when its card is gone.
+            return std::erase(down_, e.keyboard.key) != 0 && page_->event(e);
         case PrAppEventKind_PointerDown:
         case PrAppEventKind_Scroll: {
             PrVec2 at{};
@@ -159,6 +164,7 @@ public:
         // A page reads a printable key's value from its text, which core sends apart, after the press.
         const PrAppKey key = e.keyboard.key;
         if (e.kind == PrAppEventKind_KeyDown && !e.keyboard.composing) keyed_ = true;
+        if (e.kind == PrAppEventKind_KeyDown && std::find(down_.begin(), down_.end(), key) == down_.end()) down_.push_back(key);
         if (e.kind == PrAppEventKind_KeyDown && e.keyboard.text.size == 0 && key > 0x20 && key < 0x7f) {
             const bool letter = key >= 'A' && key <= 'Z';
             const bool upper = ((e.modifiers & PrAppModifierFlag_Shift) != 0) != ((e.modifiers & PrAppModifierFlag_CapsLock) != 0);
@@ -173,6 +179,7 @@ public:
     void let_go(Frame&) override {
         if (page_ == nullptr) return;
         end_composition({});
+        down_.clear();
         page_->letGo();
     }
 
@@ -278,6 +285,7 @@ private:
     PrLayoutNode box_ = kPrLayoutNodeNone;      // the last round's; none while it does not show
     PrVec2 extent_{};
     bool was_shown_ = false;
+    std::vector<PrAppKey> down_;                // the keys whose press the page had, and not yet their release
     bool keyed_ = false;                        // a key was pressed since the last text
     bool composing_ = false;                    // the page was given a composition that has not ended
 };
