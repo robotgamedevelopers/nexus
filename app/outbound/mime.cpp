@@ -164,6 +164,33 @@ bool is_ascii(std::string_view s) {
     return true;
 }
 
+// Charset names, lowercased.
+bool is_latin_1(std::string_view c) {
+    return c == "iso-8859-1" || c == "iso8859-1" || c == "latin1" || c == "latin-1" || c == "us-ascii" || c == "ascii";
+}
+bool is_windows_1252(std::string_view c) { return c == "windows-1252" || c == "cp1252"; }
+
+// A header's text as it is when it is ASCII with a space at least every 900 bytes, else as encoded words of at most 75
+// bytes (RFC 2047 2), each of whole characters, a space between them that a reader drops.
+std::string encode_words(std::string_view text) {
+    std::size_t run = 0;
+    bool plain = is_ascii(text);
+    for (const char c : text) {
+        run = c == ' ' ? 0 : run + 1;
+        if (run > 900) plain = false;
+    }
+    if (plain) return std::string(text);
+    std::string out;
+    for (std::size_t at = 0; at < text.size();) {
+        std::size_t end = std::min(at + 45, text.size());
+        while (end < text.size() && end > at + 1 && (static_cast<unsigned char>(text[end]) & 0xC0u) == 0x80u) --end;
+        if (!out.empty()) out.push_back(' ');
+        out += "=?utf-8?b?" + base64_encode(text.substr(at, end - at)) + "?=";
+        at = end;
+    }
+    return out;
+}
+
 // The parts of a multipart body, by its boundary (RFC 2046 5.1.1).
 std::vector<std::string_view> split_parts(std::string_view body, std::string_view boundary) {
     std::vector<std::string_view> parts;
@@ -194,6 +221,8 @@ std::vector<std::string_view> split_parts(std::string_view body, std::string_vie
         if (eol == std::string_view::npos) break;
         pos = eol + 1;
     }
+    // No closing delimiter (a message cut short): the last part runs to the end, as Python's parser reads it.
+    if (part_start != std::string_view::npos) parts.push_back(body.substr(part_start));
     return parts;
 }
 
@@ -201,7 +230,13 @@ std::string part_text(const Message& part) {
     // Line endings stay as they came (CRLF from IMAP), as Python's get_content() left them in v1; sanitize then makes
     // each CR a space, as v1's did.
     const std::string decoded = decode_transfer(part.body, get(part, "Content-Transfer-Encoding"));
-    return to_utf8(decoded, param(get(part, "Content-Type"), "charset"));
+    const std::string charset = param(get(part, "Content-Type"), "charset");
+    std::string text = to_utf8(decoded, charset);
+    if (!knows_charset(charset)) {
+        text += "\n[nexus: this text is in the charset " + clean_header_value(charset).substr(0, 40) +
+                ", which nexus cannot decode; characters it could not read are shown as U+FFFD or left out]";
+    }
+    return text;
 }
 
 // False when the message nests deeper than kMaxDepth or the walk was cancelled (out says which).
@@ -212,11 +247,13 @@ bool walk(const Message& m, int depth, std::vector<std::string>& plain, std::vec
         return false;
     }
     const std::string type = media_type(get(m, "Content-Type"));
-    if (type.rfind("multipart/", 0) == 0) {
+    if (type.rfind("multipart/", 0) == 0 || type == "message/rfc822") {
         if (depth >= kMaxDepth) {
             out.too_deep = true;
             return false;
         }
+        // A message inside this one (forwarded, or the original in a bounce): walked into, as msg.walk() did.
+        if (type == "message/rfc822") return walk(parse(m.body), depth + 1, plain, html, out, cancel);
         for (const std::string_view raw : split_parts(m.body, param(get(m, "Content-Type"), "boundary"))) {
             if (!walk(parse(raw), depth + 1, plain, html, out, cancel)) return false;
         }
@@ -380,13 +417,30 @@ std::string to_utf8(std::string_view bytes, std::string_view charset) {
     const std::string c = lower(trim(charset));
     std::string out;
     out.reserve(bytes.size());
-    if (c == "iso-8859-1" || c == "iso8859-1" || c == "latin1" || c == "latin-1" || c == "windows-1252" ||
-        c == "cp1252" || c == "us-ascii" || c == "ascii") {
+    if (is_windows_1252(c)) {
+        // Bytes 0x80 to 0x9F (the Unicode Consortium's CP1252.TXT); 0 where it defines none.
+        static constexpr std::array<std::uint16_t, 32> kHigh = {
+            0x20AC, 0,      0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021, 0x02C6, 0x2030, 0x0160,
+            0x2039, 0x0152, 0,      0x017D, 0,      0,      0x2018, 0x2019, 0x201C, 0x201D, 0x2022,
+            0x2013, 0x2014, 0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0,      0x017E, 0x0178};
+        for (const char ch : bytes) {
+            const unsigned char b = static_cast<unsigned char>(ch);
+            const std::uint32_t cp = b >= 0x80u && b <= 0x9Fu ? kHigh[b - 0x80u] : b;
+            put_utf8(out, cp == 0 && b != 0 ? 0xFFFDu : cp);
+        }
+        return out;
+    }
+    if (is_latin_1(c)) {
         for (const char ch : bytes) put_utf8(out, static_cast<unsigned char>(ch));
         return out;
     }
     for (std::size_t i = 0; i < bytes.size();) put_utf8(out, next_cp(bytes, i));
     return out;
+}
+
+bool knows_charset(std::string_view charset) {
+    const std::string c = lower(trim(charset));
+    return c.empty() || c == "utf-8" || c == "utf8" || is_latin_1(c) || is_windows_1252(c);
 }
 
 std::string decode_words(std::string_view raw) {
@@ -408,7 +462,7 @@ std::string decode_words(std::string_view raw) {
                 charset = charset.substr(0, charset.find('*'));  // RFC 2231 language
                 const char enc = lower_char(raw[q1 + 1]);
                 const std::string_view text = raw.substr(q2 + 1, end - q2 - 1);
-                if (enc == 'b' || enc == 'q') {
+                if ((enc == 'b' || enc == 'q') && knows_charset(charset)) {
                     if (!last_was_word) out += pending_space;
                     pending_space.clear();
                     out += to_utf8(enc == 'b' ? base64_decode(text) : qp_decode(text, true), charset);
@@ -453,7 +507,9 @@ Body extract_body(const Message& m, const std::atomic<bool>* cancel) {
     std::vector<std::string> plain, html;
     Body out;
     const std::string type = media_type(get(m, "Content-Type"));
-    if (type.rfind("multipart/", 0) == 0) {
+    const bool no_parts = type.rfind("multipart/", 0) == 0 &&
+                          split_parts(m.body, param(get(m, "Content-Type"), "boundary")).empty();
+    if (!no_parts && (type.rfind("multipart/", 0) == 0 || type == "message/rfc822")) {
         if (!walk(m, 0, plain, html, out, cancel)) return out;
     } else if (type == "text/html") {
         html.push_back(part_text(m));
@@ -562,6 +618,26 @@ std::string ai_from(std::string_view ai, std::string_view address) {
     return "\"" + std::string(ai) + " (AI)\" <" + std::string(address) + ">";
 }
 
+std::string fold_header(std::string_view name, std::string_view value) {
+    std::string out = std::string(name) + ": ";
+    std::size_t line = out.size();
+    for (std::size_t at = 0; at < value.size();) {
+        // A word and the spaces before it: a line may break only before a single space, so that unfolding gives the value.
+        std::size_t word = at;
+        while (word < value.size() && value[word] == ' ') ++word;
+        std::size_t end = value.find(' ', word);
+        if (end == std::string_view::npos) end = value.size();
+        if (at > 0 && word == at + 1 && word < value.size() && line + (end - at) > 78) {
+            out += "\r\n";
+            line = 0;
+        }
+        out.append(value.data() + at, end - at);
+        line += end - at;
+        at = end;
+    }
+    return out + "\r\n";
+}
+
 std::string build_ai_message(const Outgoing& m) {
     const std::string disclosure = "\n\n--\nSent by " + m.ai + ", an AI assistant in Nexus.";
     const std::string marker = "Sent by " + m.ai + ", an AI assistant";
@@ -581,12 +657,11 @@ std::string build_ai_message(const Outgoing& m) {
         if (i > 0) to += ", ";
         to += m.to[i];
     }
-    const std::string subject = is_ascii(m.subject) ? m.subject : "=?utf-8?b?" + base64_encode(m.subject) + "?=";
-    std::string out = "From: " + ai_from(m.ai, m.address) + "\r\nTo: " + to + "\r\nSubject: " + subject +
-                      "\r\nDate: " + m.date + "\r\nMessage-ID: " + m.message_id +
-                      "\r\nAuto-Submitted: auto-generated\r\nX-AI-Agent: " + m.ai + " (Nexus AI)\r\n";
-    if (!m.in_reply_to.empty() && !has_header_break(m.in_reply_to)) out += "In-Reply-To: " + m.in_reply_to + "\r\n";
-    if (!m.references.empty() && !has_header_break(m.references)) out += "References: " + m.references + "\r\n";
+    std::string out = "From: " + ai_from(m.ai, m.address) + "\r\n" + fold_header("To", to) +
+                      fold_header("Subject", encode_words(m.subject)) + "Date: " + m.date + "\r\nMessage-ID: " +
+                      m.message_id + "\r\nAuto-Submitted: auto-generated\r\nX-AI-Agent: " + m.ai + " (Nexus AI)\r\n";
+    if (!m.in_reply_to.empty() && !has_header_break(m.in_reply_to)) out += fold_header("In-Reply-To", m.in_reply_to);
+    if (!m.references.empty() && !has_header_break(m.references)) out += fold_header("References", m.references);
 
     bool seven_bit = is_ascii(body);
     std::size_t line = 0;

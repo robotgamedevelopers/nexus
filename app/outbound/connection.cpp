@@ -3,7 +3,9 @@
 
 #include <algorithm>
 #include <cctype>
+#include <functional>
 #include <string_view>
+#include <utility>
 
 #include "app/broker/policy.h"
 
@@ -104,6 +106,30 @@ void Connection::step(const char* name, Phase phase) {
 bool is_loopback(std::string_view host) { return host == "127.0.0.1" || host == "::1"; }
 
 namespace {
+// A plain stream whose every operation first asks whether the call has ended.
+class HeldPlain final : public PlainStream {
+public:
+    HeldPlain(PlainStream& inner, std::function<std::optional<Stop>()> stopped)
+        : inner_(inner), stopped_(std::move(stopped)) {}
+    IoResult write(const std::uint8_t* data, std::size_t size, std::uint64_t deadline,
+                   const std::atomic<bool>& cancel) override {
+        if (auto stop = stopped_()) return ended(*stop);
+        return inner_.write(data, size, deadline, cancel);
+    }
+    IoResult read(std::uint8_t* out, std::size_t capacity, std::uint64_t deadline,
+                  const std::atomic<bool>& cancel) override {
+        if (auto stop = stopped_()) return ended(*stop);
+        return inner_.read(out, capacity, deadline, cancel);
+    }
+
+private:
+    static IoResult ended(const Stop& stop) {
+        return IoResult{stop.outcome == Outcome::cancelled ? Io::cancelled : Io::timed_out, 0, stop.why};
+    }
+    PlainStream& inner_;
+    std::function<std::optional<Stop>()> stopped_;
+};
+
 bool same_host(std::string_view a, std::string_view b) {
     if (a.size() != b.size() || a.empty()) return false;
     for (std::size_t i = 0; i < a.size(); ++i) {
@@ -137,7 +163,15 @@ std::optional<Stop> Connection::open(const std::string& host, std::uint16_t port
     dial.deadline_ms = deadline_;
     dial.budget_ms = timeout_ms_;
     dial.cancel = &cancel_;
-    dial.before_tls = std::move(before_tls);
+    if (before_tls) {
+        // The exchange before the handshake is held to the call's deadline and cancel at every operation, as every one
+        // after it is: a peer that never stops sending would otherwise never let it end.
+        dial.before_tls = [this, inner = std::move(before_tls)](PlainStream& plain, std::uint64_t deadline,
+                                                                const std::atomic<bool>& cancel, std::string& why) {
+            HeldPlain held(plain, [this] { return stopped(); });
+            return inner(held, deadline, cancel, why);
+        };
+    }
     std::string why;
     stream_ = plaintext ? backend_.connect_plain(dial, why) : backend_.connect(dial, why);
     if (auto late = stopped()) return late;

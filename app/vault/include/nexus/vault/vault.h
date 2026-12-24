@@ -60,7 +60,9 @@ public:
     const std::string& root_dir() const noexcept { return root_dir_; }
 
     // Initializes or loads registry from <root_dir> safely.
-    Status load();
+    // With `recover` false it replays nothing: a change another store has in progress is left to it, and the registry and
+    // seat files are read as they were before that change (for a lease on a job's worker beside the engine's store).
+    Status load(bool recover = true);
 
     // Sets an optional PQ-only recovery recipient (refuses classical/invalid recipients loudly).
     Status set_recovery_recipient(std::string_view pq_recipient);

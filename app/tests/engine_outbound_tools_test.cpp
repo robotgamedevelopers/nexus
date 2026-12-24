@@ -193,7 +193,7 @@ void test_plan(Policy& policy) {
     CHECK(!eng::plan_outbound_tool(tools, caller("emma"), "nexus_bsky", json(R"({"action":"timeline"})")));
 
     auto plan = eng::plan_outbound_tool(tools, caller("emma"), "nexus_mail", json(R"({"action":"list"})"));
-    CHECK(plan && plan->work && plan->timeout_ms == ob::kMailTimeoutMs);
+    CHECK(plan && plan->work && plan->timeout_ms > ob::kMailTimeoutMs);
     CHECK(fake_backend.connects == 0);  // nothing is dialled on the loop
     const broker::BrokerInfraResult r = plan->work(cancel);
     CHECK_MSG(r.ok && r.text == std::string(ob::kMailBanner) + "\n(no messages in INBOX)", r.text);

@@ -39,7 +39,7 @@ std::string media_type(std::string_view content_type);
 
 // v1 sanitize: every control character but newline and tab becomes a space; DEL, C1 controls, U+2028 and U+2029 go.
 std::string sanitize(std::string_view text);
-// RFC 2047 encoded words decoded to UTF-8 (B and Q; UTF-8, US-ASCII and ISO-8859-1 charsets; others left as they are).
+// RFC 2047 encoded words decoded to UTF-8 (B and Q; the charsets knows_charset names; others left as they are).
 std::string decode_words(std::string_view raw);
 // v1 clean_header_value: decoded, sanitized, on one line, trimmed.
 std::string clean_header_value(std::string_view raw);
@@ -49,6 +49,9 @@ bool has_header_break(std::string_view s);
 // Content-Transfer-Encoding decoding (base64, quoted-printable; anything else as is) and charset to UTF-8.
 std::string decode_transfer(std::string_view body, std::string_view encoding);
 std::string to_utf8(std::string_view bytes, std::string_view charset);
+// The charsets to_utf8 converts: UTF-8, US-ASCII, ISO-8859-1 and windows-1252. Any other is read as UTF-8, and
+// extract_body says so after the text (v1's Python had a codec for most of them).
+bool knows_charset(std::string_view charset);
 
 // Python's recursion limit, which bounded how deep v1's email package followed nested multiparts. A message nested
 // deeper is refused whole (too_deep), never read with parts left out.
@@ -70,7 +73,10 @@ std::vector<std::string> addresses(std::string_view header_value);
 // RFC 5322 date in UTC as email.utils.formatdate(localtime=False) writes it: "Tue, 22 Dec 2026 16:05:01 -0000".
 std::string rfc5322_date(std::int64_t unix_seconds);
 
-// v1 build_ai_message, written out: the headers in v1's order, the disclosure footer unless the body has it, a UTF-8
+// "<name>: <value>" folded at spaces to lines of at most 78 bytes where the value has them (RFC 5322 2.2.3), CRLF-ended.
+std::string fold_header(std::string_view name, std::string_view value);
+
+// v1 build_ai_message, written out: the headers in v1's order, folded as Python's email folded them, the disclosure footer unless the body has it, a UTF-8
 // text/plain body (7bit when it is ASCII with short lines, else base64). Returns the message with CRLF line endings.
 struct Outgoing {
     std::string ai;

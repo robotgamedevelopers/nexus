@@ -45,6 +45,8 @@ struct Script {
     std::function<void(const char* op)> on_op;
     // What the server sends on the plain connection before the handshake (STARTTLS), when the dial asks for that.
     std::string plain_response;
+    std::string plain_endless;                // after plain_response, sent again and again, never blocking
+    std::function<void()> on_plain_read;  // called at the start of every plain read
 };
 
 // What the server was sent, kept in a buffer reserved once and wiped when it goes (the secret-scan test reads it).
@@ -113,13 +115,19 @@ private:
 // The plain connection before the handshake: the script's plain_response, and what was written to it.
 class Plain final : public nexus::app::outbound::PlainStream {
 public:
-    Plain(const std::string& response, std::string& sent) : response_(response), sent_(sent) {}
+    Plain(const Script& script, std::string& sent) : script_(script), response_(script.plain_response), sent_(sent) {}
     IoResult write(const std::uint8_t* data, std::size_t size, std::uint64_t, const std::atomic<bool>&) override {
         sent_.append(reinterpret_cast<const char*>(data), size);
         return IoResult{Io::ok, size, {}};
     }
     IoResult read(std::uint8_t* out, std::size_t capacity, std::uint64_t, const std::atomic<bool>&) override {
-        if (at_ >= response_.size()) return IoResult{Io::closed, 0, {}};
+        if (script_.on_plain_read) script_.on_plain_read();
+        if (at_ >= response_.size()) {
+            const std::string& more = script_.plain_endless;
+            if (more.empty() || capacity < more.size()) return IoResult{Io::closed, 0, {}};
+            std::copy(more.begin(), more.end(), out);
+            return IoResult{Io::ok, more.size(), {}};
+        }
         const std::size_t n = std::min(capacity, response_.size() - at_);
         std::copy(response_.begin() + static_cast<std::ptrdiff_t>(at_),
                   response_.begin() + static_cast<std::ptrdiff_t>(at_ + n), out);
@@ -128,6 +136,7 @@ public:
     }
 
 private:
+    const Script& script_;
     const std::string& response_;
     std::string& sent_;
     std::size_t at_ = 0;
@@ -153,7 +162,7 @@ public:
             return nullptr;
         }
         if (dial.before_tls) {
-            Plain plain(script.plain_response, plain_sent);
+            Plain plain(script, plain_sent);
             if (!dial.before_tls(plain, dial.deadline_ms, *dial.cancel, why)) return nullptr;
         }
         return stream(false, dial.host);

@@ -15,6 +15,7 @@
 // (tests/CMakeLists.txt), and exits 1.
 #include <atomic>
 #include <chrono>
+#include <csignal>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -165,7 +166,7 @@ struct Ca {
         add_ext(x, cert, NID_basic_constraints, "critical,CA:FALSE");
         add_ext(x, cert, NID_key_usage, "critical,digitalSignature");
         add_ext(x, cert, NID_ext_key_usage, "serverAuth");
-        add_ext(x, cert, NID_subject_alt_name, "DNS:" + name);
+        add_ext(x, cert, NID_subject_alt_name, (name == "127.0.0.1" ? "IP:" : "DNS:") + name);
         add_ext(x, cert, NID_authority_key_identifier, "keyid:always");
         X509_sign(x, key, EVP_sha256());
         Cert out{pem_of(x), pem_of(k)};
@@ -276,11 +277,12 @@ public:
     }
 };
 
-ob::HttpsAnswer call(ob::TlsBackend& backend, std::uint16_t port, bool with_credential) {
+ob::HttpsAnswer call(ob::TlsBackend& backend, std::uint16_t port, bool with_credential,
+                     const std::string& host = "localhost") {
     OneSecret secrets;
     ob::HttpsClient client(backend, &secrets, steady_ms);
     ob::HttpsCall c;
-    c.url = "https://localhost:" + std::to_string(port) + "/x";
+    c.url = "https://" + host + ":" + std::to_string(port) + "/x";
     c.timeout_ms = 10000;
     if (with_credential) {
         ob::Credential cred;
@@ -298,6 +300,8 @@ ob::HttpsAnswer call(ob::TlsBackend& backend, std::uint16_t port, bool with_cred
 
 int main() {
 #if defined(NEXUS_OUTBOUND_OPENSSL)
+    // As the engine does: a write to a connection the other side closed is an error, never a signal.
+    std::signal(SIGPIPE, SIG_IGN);
     // Before OpenSSL allocates anything.
     CHECK(CRYPTO_set_mem_functions(scan_malloc, scan_realloc, scan_free) == 1);
     Ca ca;
@@ -328,6 +332,19 @@ int main() {
             const ob::HttpsAnswer a = call(*system, s.port(), true);
             CHECK_MSG(a.outcome == ob::Outcome::failed && a.error.find("certificate") != std::string::npos, a.error);
             CHECK(s.received() != "credential");
+        }
+    }
+    // An address, verified by the certificate's IP entry: OpenSSL reports no peer name for one (nor the host for a
+    // wildcard), so this catches the name checked against the certificate's own entry instead of the host verified.
+    {
+        const Cert address = ca.leaf("127.0.0.1");
+        std::string awhy;
+        auto trusting = ob::make_test_tls_backend(ca.pem(), awhy);
+        CHECK_MSG(trusting != nullptr, awhy);
+        if (trusting) {
+            Server s(address, "X25519MLKEM768", false);
+            const ob::HttpsAnswer a = call(*trusting, s.port(), false, "127.0.0.1");
+            CHECK_MSG(a.outcome == ob::Outcome::ok && a.tls.verified_name == "127.0.0.1", a.error);
         }
     }
     {
