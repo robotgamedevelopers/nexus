@@ -295,7 +295,6 @@ sync::Status UnifiedWindowEngine::new_session(const std::string& name) {
         return sync::Status::make(sync::Code::Refused, "a new session is an AI's: none of its tabs is in front");
     }
     if (!open_ || !win_sync_ || awaiting_window_handover_) return sync::Status::make(sync::Code::Closed, "window disconnected");
-    if (checkpoint_blocked_) return sync::Status::make(sync::Code::Refused, "composer checkpoint could not be read");
     sync::NewSessionRequest asked;
     asked.ai = tab->title;
     if (tab->session_id != 0) asked.like = std::to_string(tab->session_id);
