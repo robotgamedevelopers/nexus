@@ -42,7 +42,7 @@ inline constexpr std::size_t kStartupMargin = 8u * 1024u;
 // ai_dirs.py memory_text, byte for byte: where the AI's memory is, how it reaches it (`reachable`: a tool of its own
 // writes it this conversation), and its index at most `cap` bytes, cut at a line's end. The index is opened once,
 // never through a link, and only as a regular file.
-// `dir_fd`: the directory, already open (open_home_memory), read in place of opening it by its path; -1 for none.
+// `dir_fd`: the directory, already open (open_own_memory), read in place of opening it by its path; -1 for none.
 std::string memory_text(const std::string& directory, bool reachable, std::size_t cap = kMemoryIndexCap,
                         int dir_fd = -1);
 

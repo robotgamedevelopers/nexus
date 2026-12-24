@@ -282,6 +282,8 @@ public:
     bool store_failed() const { return store_.failed(); }
     const HarnessAdapter* adapter(const std::string& session_id) const;
     std::vector<std::string> session_ids() const;
+    // Every directory the AI's sessions work in, and their account homes: where it can put a link.
+    std::vector<std::string> written_dirs(std::string_view ai_name) const;
     // Next in key order, wrapping to the beginning. Empty when there are no sessions.
     std::string next_session_id(const std::string& after) const;
     const std::vector<CorruptSessionRecord>& corrupt_sessions() const { return corrupt_sessions_; }

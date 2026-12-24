@@ -115,9 +115,8 @@ struct RosterContext {
                                             std::string_view login_home);
 
 // The AI's home made ready and by its real path: roster_home(), the default home ~/NexusWorkspaces/<AI> made when missing
-// (every level 0700, as v1's makeDefaultHome, ai_health.cpp:396-406), and one that is a link named as the directory it is a
-// link to (the wall grants real directories only, and a harness files its conversations by the real path). Empty as
-// roster_home() is.
+// (every level 0700, as v1's makeDefaultHome, ai_health.cpp:396-406). By its real path, since the wall
+// grants real directories only and a harness files its conversations by the real path. Empty as roster_home() is.
 [[nodiscard]] std::string ready_home(const RosterAiSettings& s, std::string_view ai_name, const RosterContext& ctx,
                                      std::vector<std::string>* notes = nullptr);
 

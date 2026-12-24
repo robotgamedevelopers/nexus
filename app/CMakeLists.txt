@@ -1133,12 +1133,14 @@ if(NEXUS_UNIFIED_ENGINE)
             engine_tlc(app_engine_tlc_imported_memory ImportedMemory ImportedMemory.cfg pass NODEADLOCK)
             engine_tlc(app_engine_tlc_imported_memory_follow ImportedMemory witnesses/WImportedMemoryFollow.cfg
                        invariant PROPERTY MemoryFound NODEADLOCK)
+            engine_tlc(app_engine_tlc_imported_memory_stay ImportedMemory witnesses/WImportedMemoryStay.cfg
+                       invariant PROPERTY MemoryFound NODEADLOCK)
             engine_tlc(app_engine_tlc_imported_memory_exists ImportedMemory witnesses/WImportedMemoryExists.cfg
                        invariant PROPERTY MemoryFound NODEADLOCK)
             engine_tlc(app_engine_tlc_imported_memory_over ImportedMemory witnesses/WImportedMemoryOver.cfg
                        action PROPERTY OthersKept NODEADLOCK)
             if(NOT WIN32)
-                foreach(seed 1 2 3 4 5 6)
+                foreach(seed 1 2 3 4 5 6 7 8 9 10)
                     engine_tlc(app_engine_tlc_imported_memory_trace_${seed} ImportedMemoryTrace ImportedMemoryTrace.cfg pass
                                WALK app_engine_imported_memory_walk DATA ImportedMemoryTraceData SEED ${seed} STEPS 40)
                 endforeach()

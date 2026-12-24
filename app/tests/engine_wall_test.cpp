@@ -1388,8 +1388,37 @@ void test_walled_job_and_driver_enforcement() {
                     a1 = {"/bin/sh"};
                     f1.clear();
                     const auto led_out = custom_enf.wrap_driver(n1, ada_lopts, a1, f1);
-                    CHECK(!led_out.is_ok() && led_out.message().find("leads this directory out") != std::string::npos);
+                    CHECK(!led_out.is_ok() && led_out.message().find("notes is a link") != std::string::npos);
+                    // By another way into the home, and from a session that works elsewhere, it is the same link.
+                    fs::create_directory_symlink(ada_work.parent_path(), root / "way-in", ec);
+                    const auto refused_for_link = [&](const drv::SessionConfig& c) {
+                        std::vector<std::string> a = {"/bin/sh"};
+                        std::vector<int> f;
+                        const auto st = custom_enf.wrap_driver(c, ada_lopts, a, f);
+                        for (int fd : f) ::close(fd);
+                        return !st.is_ok() && st.message().find("notes is a link") != std::string::npos;
+                    };
+                    n1.memory_dir = (root / "way-in" / ada_work.filename() / "notes/linked_mem").string();
+                    CHECK(refused_for_link(n1));
+                    const fs::path second = root / "ada-second";
+                    fs::create_directories(second, ec);
+                    drv::SessionConfig tab = n1;
+                    tab.project_dir = second.string();
+                    tab.memory_dir = (ada_work / "notes/linked_mem").string();
+                    CHECK(!refused_for_link(tab));  // nothing says yet that ada writes in ada_work
+                    custom_enf.set_written_dirs_provider([&](std::string_view seat) {
+                        return seat == "ada" ? std::vector<std::string>{ada_work.string(), second.string()}
+                                             : std::vector<std::string>{};
+                    });
+                    CHECK(refused_for_link(tab));
                     fs::remove(ada_work / "notes", ec);
+                    // A real directory in the other session's home is this session's grant.
+                    tab.memory_dir = nested_in_proj.string();
+                    a1 = {"/bin/sh"};
+                    f1.clear();
+                    CHECK(custom_enf.wrap_driver(tab, ada_lopts, a1, f1).is_ok());
+                    for (int fd : f1) ::close(fd);
+                    custom_enf.set_written_dirs_provider(nullptr);
 
                     drv::SessionConfig n2 = ada_dcfg;
                     n2.project_dir = nested_in_proj.string();

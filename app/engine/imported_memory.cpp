@@ -6,6 +6,12 @@
 #include <system_error>
 #include <utility>
 
+#if !defined(_WIN32)
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
+
 namespace nexus::app::engine {
 
 namespace fs = std::filesystem;
@@ -23,14 +29,40 @@ bool holds_something(const fs::path& p) {
     return real_dir(p) && (!fs::is_empty(p, ec) || ec);
 }
 
-bool make_private(const fs::path& p) {
-    std::error_code ec;
-    if (!fs::create_directory(p, ec) || ec) return false;
-    fs::permissions(p, fs::perms::owner_all, ec);
-    return !ec;
+#if !defined(_WIN32)
+bool synced(int fd) {
+#if defined(__APPLE__) && defined(F_FULLFSYNC)
+    if (::fcntl(fd, F_FULLFSYNC) == 0) return true;
+#endif
+    return ::fsync(fd) == 0;
 }
 
-// Replaced whole, so a stop leaves the old text or the new.
+bool sync_path(const fs::path& p) {
+    const int fd = ::open(p.c_str(), O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return false;
+    const bool ok = synced(fd);
+    ::close(fd);
+    return ok;
+}
+#endif
+
+// Made owner only. An AI at work in the home may put a link there at once: its mode is never set through one.
+bool make_private(const fs::path& p) {
+#if defined(_WIN32)
+    std::error_code ec;
+    return fs::create_directory(p, ec) && !ec;
+#else
+    if (::mkdir(p.c_str(), 0700) != 0) return false;
+    const int fd = ::open(p.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) return false;
+    const bool ok = ::fchmod(fd, 0700) == 0;
+    ::close(fd);
+    return ok;
+#endif
+}
+
+// Replaced whole and on the disk before the caller goes on, so a stop or a power loss leaves the old text or the new, and
+// never a moved memory whose place is not recorded.
 bool write_mark(const fs::path& mark, const std::string& text) {
     fs::path part = mark;
     part += ".new";
@@ -40,8 +72,16 @@ bool write_mark(const fs::path& mark, const std::string& text) {
         if (!out.flush()) return false;
     }
     std::error_code ec;
+#if !defined(_WIN32)
+    if (!sync_path(part)) return false;
+#endif
     fs::rename(part, mark, ec);
-    return !ec;
+    if (ec) return false;
+#if !defined(_WIN32)
+    return sync_path(mark.parent_path());
+#else
+    return true;
+#endif
 }
 
 } // namespace
@@ -61,9 +101,33 @@ std::string imported_memory_dir(const std::string& state_dir, const std::string&
         std::ifstream in(mark, std::ios::binary);
         std::string place((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
         while (!place.empty() && place.back() == '\n') place.pop_back();
-        const fs::path at = place.empty() ? brought : fs::path(place);
-        if (!fs::exists(fs::symlink_status(at, ec)) && make_private(at)) say("was gone from " + at.string() + ": made again, empty");
-        return at.string();
+        if (place.empty()) {
+            if (make_private(brought)) say("was gone from " + brought.string() + ": made again, empty");
+            return brought.string();
+        }
+        const fs::path at(place);
+        const bool gone = !fs::exists(fs::symlink_status(at, ec));
+        if (!gone && (!real_dir(at) || holds_something(at))) return place;
+        // Nothing is where it was put. The person may have moved the home, its memory with it.
+        const fs::path here = home.empty() ? fs::path() : fs::path(home) / "working-memory";
+        if (!here.empty() && here != at && holds_something(here) && write_mark(mark, here.string() + "\n")) {
+            say("is in " + here.string() + " now, not in " + place);
+            return here.string();
+        }
+        if (!gone) return place;
+        if (make_private(at)) {
+            say("was gone from " + place + ": made again, empty");
+            return place;
+        }
+        // The home it was in is gone too. An AI always has a memory: an empty one, where it works now.
+        const fs::path fresh = here.empty() ? brought : here;
+        if (fresh != at && (real_dir(fresh) || make_private(fresh)) &&
+            (here.empty() || write_mark(mark, here.string() + "\n"))) {
+            say("was gone from " + place + ", with the directory it was in: made again, empty, in " + fresh.string());
+            return fresh.string();
+        }
+        say("is gone from " + place + ", and cannot be made there: put it back, or name another in ais.json");
+        return place;
     }
     if (!may_move) return brought.string();
     if (home.empty()) {

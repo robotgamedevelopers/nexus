@@ -238,11 +238,7 @@ std::string ready_home(const RosterAiSettings& s, std::string_view ai_name, cons
             notes->push_back("nexus-server: cannot make " + ai + "'s home " + dir + " (" + why + ")");
         }
     }
-    if (fs::is_symlink(fs::symlink_status(dir, ec))) {
-        const fs::path real = fs::canonical(dir, ec);
-        if (!ec) return real.string();
-    }
-    return dir;
+    return canonical_or_plain(dir);
 }
 
 std::vector<std::string> login_temp_dirs(const char* tmpdir) {
@@ -342,10 +338,14 @@ void apply_roster_settings(const RosterAiSettings& s, std::string_view ai_name, 
     cfg.memory_dir.clear();
     if (s.memory_on) {
         cfg.memory_dir = roster_memory_dir(s, ai, ctx.login_home);
-        // Named through the home's own link, it is named by the home's real path, as v1's drivers give it (memory.ts
-        // openMemoryDir): the wall knows the home by that path alone.
+        // One in the home is named by the home's real path, however ais.json spells it, as v1's drivers give it (memory.ts
+        // openMemoryDir): the wall knows the home by that path alone. A link at its end is left for the start to refuse.
         if (!given.empty() && own != given && under(cfg.memory_dir, given)) {
             cfg.memory_dir = own + cfg.memory_dir.substr(given.size());
+        } else if (!own.empty() && !cfg.memory_dir.empty()) {
+            const fs::path at(trim_slashes(cfg.memory_dir));
+            const std::string real = (fs::path(canonical_or_plain(at.parent_path().string())) / at.filename()).string();
+            if (under(real, own)) cfg.memory_dir = real;
         }
         if (s.memory_dir.empty()) {
             std::error_code ec;

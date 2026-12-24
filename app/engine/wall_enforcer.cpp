@@ -1,4 +1,5 @@
 #include "app/engine/wall_enforcer.h"
+#include "app/drivers/memory_loader.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -577,32 +578,35 @@ Status ensure_owned_0700_subdir(const std::string& parent_dir,
 
 // Adds an AI's own further write directory (its memory). One inside its home (home/working-memory, where v1's
 // `home make` puts it: v1.0.80 src/server/one_home.cpp:193) is written through the home's grant already, so it is no
-// grant of its own; it is still refused when it is a link or another user's. One that holds the home is refused later,
-// with every other overlap (compute_expected_write_roots).
-Status add_own_write_dir(wall::WallPolicySpec& pspec, const std::string& dir) {
+// grant of its own; it is still refused when it is a link or another user's. `written`: every directory the AI's sessions
+// write (drivers::open_own_memory). A link in one of them is of the AI's making, and never leads to a grant. One that
+// holds the home is refused later, with every other overlap (compute_expected_write_roots).
+Status add_own_write_dir(wall::WallPolicySpec& pspec, const std::string& dir, std::vector<std::string> written) {
     if (dir.empty() || dir == pspec.ai_home) return Status{};
     std::string home;
     std::string own;
     if (Status s = expected_non_symlink_dir_path(pspec.ai_home, home); !s.ok()) return s;
     if (Status s = expected_non_symlink_dir_path(dir, own); !s.ok()) return s;
-    // Without case only where the home's own volume has none: on another, two spellings are two directories.
-    const bool fold = detect_path_case_fold(home);
-    if (is_same_or_under(own, home, fold)) {
 #if !defined(_WIN32)
-        return verify_real_dir_nofol(dir, false);
+    if (Status s = verify_real_dir_nofol(dir, false); !s.ok()) return s;
+    written.push_back(pspec.ai_home);
+    drivers::OwnMemory opened;
+    if (const auto s = drivers::open_own_memory(written, dir, opened); !s.is_ok()) {
+        return Status{Code::invalid, 0, "wall refused: " + s.message()};
+    }
+    struct stat held{};
+    struct stat named{};
+    const bool same = ::fstat(opened.fd, &held) == 0 && ::lstat(own.c_str(), &named) == 0 &&
+                      held.st_dev == named.st_dev && held.st_ino == named.st_ino;
+    ::close(opened.fd);
+    if (!same) return Status{Code::invalid, 0, "wall refused: the directory changed while it was opened: " + dir};
 #else
-        return Status{};
+    (void)written;
 #endif
-    }
-    // Written as inside the home and yet not in it: a link on the way, where the AI writes, names somewhere of its own
-    // choosing. Never a grant.
-    const std::string written = fs::path(dir).lexically_normal().generic_string();
-    for (const std::string& h : {fs::path(pspec.ai_home).lexically_normal().generic_string(), home}) {
-        if (is_same_or_under(written, h, fold)) {
-            return Status{Code::invalid, 0, "wall refused: a link inside the AI's home leads this directory out of it: " + dir};
-        }
-    }
-    pspec.extra_write_dirs.push_back(dir);
+    // Without case only where the home's own volume has none: on another, two spellings are two directories.
+    if (is_same_or_under(own, home, detect_path_case_fold(home))) return Status{};
+    pspec.extra_write_dirs.push_back(own);
+    pspec.real_write_dirs.push_back(std::move(own));
     return Status{};
 }
 
@@ -852,6 +856,20 @@ void PlatformWallEnforcer::wait_for_tmp_cleanup_for_test() const {
 void PlatformWallEnforcer::set_sibling_homes_provider(SiblingHomesProvider fn) {
     std::lock_guard<std::mutex> lk(config_mu_);
     sibling_homes_provider_ = std::move(fn);
+}
+
+void PlatformWallEnforcer::set_written_dirs_provider(SiblingHomesProvider fn) {
+    std::lock_guard<std::mutex> lk(config_mu_);
+    written_dirs_provider_ = std::move(fn);
+}
+
+std::vector<std::string> PlatformWallEnforcer::written_dirs(std::string_view seat_name) const {
+    SiblingHomesProvider fn;
+    {
+        std::lock_guard<std::mutex> lk(config_mu_);
+        fn = written_dirs_provider_;
+    }
+    return fn ? fn(seat_name) : std::vector<std::string>{};
 }
 
 void PlatformWallEnforcer::set_login_seed_policy(LoginSeedPolicy fn) {
@@ -1285,6 +1303,10 @@ Status PlatformWallEnforcer::compute_expected_write_roots(const wall::WallPolicy
         }
         std::string exp_w;
         if (Status s = expected_non_symlink_dir_path(w, exp_w); !s.ok()) return s;
+        if (exp_w != w && std::find(pspec.real_write_dirs.begin(), pspec.real_write_dirs.end(), w) !=
+                              pspec.real_write_dirs.end()) {
+            return Status{Code::invalid, 0, "wall refused: a link was put above the directory: " + w};
+        }
         if (std::find(out_writes.begin(), out_writes.end(), exp_w) != out_writes.end()) {
             continue;
         }
@@ -2142,7 +2164,7 @@ Status PlatformWallEnforcer::build_driver_policy(const drivers::SessionConfig& s
     if (!wopts.write_dirs.empty()) {
         pspec.ai_home = wopts.write_dirs.front();
         for (std::size_t i = 1; i < wopts.write_dirs.size(); ++i) {
-            if (Status ws = add_own_write_dir(pspec, wopts.write_dirs[i]); !ws.ok()) return ws;
+            if (Status ws = add_own_write_dir(pspec, wopts.write_dirs[i], written_dirs(pspec.seat_name)); !ws.ok()) return ws;
         }
     } else {
         if (!scfg.project_dir.empty()) {
@@ -2183,7 +2205,7 @@ Status PlatformWallEnforcer::build_driver_policy(const drivers::SessionConfig& s
 #endif
         }
         const std::string& mem = !wopts.memory_dir.empty() ? wopts.memory_dir : scfg.memory_dir;
-        if (Status ms = add_own_write_dir(pspec, mem); !ms.ok()) return ms;
+        if (Status ms = add_own_write_dir(pspec, mem, written_dirs(pspec.seat_name)); !ms.ok()) return ms;
     }
 
     if (Status ts = ensure_seat_tmp_dir(pspec.seat_name, pspec.tmp_dir); !ts.ok()) {
@@ -2393,7 +2415,9 @@ drivers::Status PlatformWallEnforcer::wrap_driver(const drivers::SessionConfig& 
     pspec.own_harness_home = seat_harness_home(pspec.login_home, scfg.harness, scfg.ai_name);
     populate_sibling_homes(pspec.seat_name, pspec.sibling_homes);
     pspec.extra_read_dirs = scfg.read_dirs;
-    if (Status ms = add_own_write_dir(pspec, scfg.memory_dir); !ms.ok()) return drivers::Status::refused(ms.what);
+    if (Status ms = add_own_write_dir(pspec, scfg.memory_dir, written_dirs(pspec.seat_name)); !ms.ok()) {
+        return drivers::Status::refused(ms.what);
+    }
     if (!scfg.account_home.empty()) {
         if (scfg.account_home[0] != '/' || scfg.account_home == "/" ||
             has_sensitive_cred_segment(scfg.account_home)) {
