@@ -1,3 +1,4 @@
+#include "app/tests/spoken_entries.h"
 #include "desktop_test_harness.h"
 
 #include <iostream>
@@ -164,9 +165,9 @@ void test_steer_with_queued_human_prompt_and_reopen(const char* repo_root) {
                     return drv && drv->open_turn == 1 && drv->queue.size() == 1u &&
                            desktop.shell().cursor_for_session(alpha_id).state().look == sync::CursorLook::Pulse &&
                            view && view->streaming_text().empty() &&
-                           view->committed_entries().size() == 2 &&
-                           view->committed_entries()[0].text == kTurn1Prompt &&
-                           view->committed_entries()[1].text == kTurn1Full;
+                           nexus::app::test::spoken(*view).size() == 2 &&
+                           nexus::app::test::spoken(*view)[0].text == kTurn1Prompt &&
+                           nexus::app::test::spoken(*view)[1].text == kTurn1Full;
                 }),
                 "pre-steer boundary kept Turn 1 open and preserved queued Turn 2");
         require(alpha_turn2_sends == 0u, "queued Turn 2 waited until steered Turn 1 finished");
@@ -198,11 +199,11 @@ void test_steer_with_queued_human_prompt_and_reopen(const char* repo_root) {
                     return alpha_turn2_sends == 1u && drv && drv->open_turn == 2 && drv->queue.empty() &&
                            desktop.shell().cursor_for_session(alpha_id).state().look == sync::CursorLook::Pulse &&
                            view && is_visible_stream_prefix(view->streaming_text(), kTurn2Partial) &&
-                           view->committed_entries().size() == 4 &&
-                           view->committed_entries()[0].text == kTurn1Prompt &&
-                           view->committed_entries()[1].text == kTurn1Full &&
-                           view->committed_entries()[2].text == kPeerReplyFull &&
-                           view->committed_entries()[3].text == kTurn2Prompt;
+                           nexus::app::test::spoken(*view).size() == 4 &&
+                           nexus::app::test::spoken(*view)[0].text == kTurn1Prompt &&
+                           nexus::app::test::spoken(*view)[1].text == kTurn1Full &&
+                           nexus::app::test::spoken(*view)[2].text == kPeerReplyFull &&
+                           nexus::app::test::spoken(*view)[3].text == kTurn2Prompt;
                 }, 64),
                 "queued human Turn 2 drained immediately on Turn 1 settlement and began streaming");
         desktop.verify_render_clean();
@@ -216,16 +217,16 @@ void test_steer_with_queued_human_prompt_and_reopen(const char* repo_root) {
                     return drv && drv->open_turn == 0 && drv->next_turn == 3 && drv->queue.empty() &&
                            cs.look == sync::CursorLook::Grey &&
                            view && view->streaming_text().empty() &&
-                           view->committed_entries().size() == 5 &&
-                           view->committed_entries()[0].text == kTurn1Prompt &&
-                           view->committed_entries()[1].text == kTurn1Full &&
-                           view->committed_entries()[2].text == kPeerReplyFull &&
-                           view->committed_entries()[3].text == kTurn2Prompt &&
-                           view->committed_entries()[4].text == kTurn2Full;
+                           nexus::app::test::spoken(*view).size() == 5 &&
+                           nexus::app::test::spoken(*view)[0].text == kTurn1Prompt &&
+                           nexus::app::test::spoken(*view)[1].text == kTurn1Full &&
+                           nexus::app::test::spoken(*view)[2].text == kPeerReplyFull &&
+                           nexus::app::test::spoken(*view)[3].text == kTurn2Prompt &&
+                           nexus::app::test::spoken(*view)[4].text == kTurn2Full;
                 }),
                 "queued Turn 2 settled cleanly in exact order after steered Turn 1");
         const auto* beta_view = desktop.transcript(beta_id);
-        require((!beta_view || (beta_view->committed_entries().empty() && beta_view->streaming_text().empty())) &&
+        require((!beta_view || (nexus::app::test::spoken(*beta_view).empty() && beta_view->streaming_text().empty())) &&
                     count_pending_outbox_rows(server.store()) == 0u && beta_sends == 0u,
                 "zero cross-session bleed onto beta and zero stuck outbox rows");
         desktop.verify_render_clean();
@@ -251,17 +252,17 @@ void test_steer_with_queued_human_prompt_and_reopen(const char* repo_root) {
         const auto* view = desktop.transcript(alpha_id);
         const auto* status = desktop.shell().session_status_for(alpha_id);
         require(view && view->streaming_text().empty() &&
-                    view->committed_entries().size() == 5 &&
-                    view->committed_entries()[0].text == kTurn1Prompt &&
-                    view->committed_entries()[1].text == kTurn1Full &&
-                    view->committed_entries()[2].text == kPeerReplyFull &&
-                    view->committed_entries()[3].text == kTurn2Prompt &&
-                    view->committed_entries()[4].text == kTurn2Full &&
+                    nexus::app::test::spoken(*view).size() == 5 &&
+                    nexus::app::test::spoken(*view)[0].text == kTurn1Prompt &&
+                    nexus::app::test::spoken(*view)[1].text == kTurn1Full &&
+                    nexus::app::test::spoken(*view)[2].text == kPeerReplyFull &&
+                    nexus::app::test::spoken(*view)[3].text == kTurn2Prompt &&
+                    nexus::app::test::spoken(*view)[4].text == kTurn2Full &&
                     desktop.shell().cursor_for_session(alpha_id).state().look != sync::CursorLook::Pulse &&
                     (!status || !status->has_terminal_error),
                 "reopen preserved settled history verbatim");
         const auto* beta_view = desktop.transcript(beta_id);
-        require(!beta_view || (beta_view->committed_entries().empty() && beta_view->streaming_text().empty()),
+        require(!beta_view || (nexus::app::test::spoken(*beta_view).empty() && beta_view->streaming_text().empty()),
                 "reopen kept beta clean with zero bleed");
         require(alpha_turn1_sends == 1u && alpha_peer_steers == 1u && alpha_turn2_sends == 1u &&
                     beta_sends == 0u && host.spawned_specs().size() == 1u &&

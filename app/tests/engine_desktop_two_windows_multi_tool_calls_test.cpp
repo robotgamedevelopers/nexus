@@ -1,3 +1,4 @@
+#include "app/tests/spoken_entries.h"
 #include "desktop_test_harness.h"
 
 #include <cstddef>
@@ -136,7 +137,7 @@ void require_entries(const WindowPeer& peer,
                      const char* context) {
     const auto* view = peer.transcript(sid);
     test::require(view != nullptr && view->streaming_text().empty(), context);
-    const auto& entries = view->committed_entries();
+    const auto& entries = nexus::app::test::spoken(*view);
     test::require(entries.size() == expected.size(), context);
     for (std::size_t i = 0; i < expected.size(); ++i) {
         test::require(entries[i].kind == expected[i].first &&
@@ -282,10 +283,10 @@ void test_desktop_two_windows_multi_tool_calls(const char* repo_root) {
                 const auto* vb = win_b.transcript(alpha_id);
                 if (drv && drv->open_turn == expected_open_turn &&
                     va && vb && va->streaming_text().empty() && vb->streaming_text().empty() &&
-                    va->committed_entries().size() == expected_entries &&
-                    vb->committed_entries().size() == expected_entries &&
-                    va->committed_entries().back().text == sealed_text &&
-                    vb->committed_entries().back().text == sealed_text) {
+                    nexus::app::test::spoken(*va).size() == expected_entries &&
+                    nexus::app::test::spoken(*vb).size() == expected_entries &&
+                    nexus::app::test::spoken(*va).back().text == sealed_text &&
+                    nexus::app::test::spoken(*vb).back().text == sealed_text) {
                     break;
                 }
             }
@@ -295,10 +296,10 @@ void test_desktop_two_windows_multi_tool_calls(const char* repo_root) {
                 const auto* vb = win_b.transcript(alpha_id);
                 test::require(drv && drv->open_turn == expected_open_turn &&
                                   va && vb && va->streaming_text().empty() && vb->streaming_text().empty() &&
-                                  va->committed_entries().size() == expected_entries &&
-                                  vb->committed_entries().size() == expected_entries &&
-                                  va->committed_entries().back().text == sealed_text &&
-                                  vb->committed_entries().back().text == sealed_text &&
+                                  nexus::app::test::spoken(*va).size() == expected_entries &&
+                                  nexus::app::test::spoken(*vb).size() == expected_entries &&
+                                  nexus::app::test::spoken(*va).back().text == sealed_text &&
+                                  nexus::app::test::spoken(*vb).back().text == sealed_text &&
                                   win_a.cursor_look(alpha_id) == sync::CursorLook::Pulse &&
                                   win_b.cursor_look(alpha_id) == sync::CursorLook::Pulse,
                               label);

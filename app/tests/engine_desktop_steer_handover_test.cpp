@@ -1,3 +1,4 @@
+#include "app/tests/spoken_entries.h"
 #include "desktop_test_harness.h"
 
 #include <iostream>
@@ -154,8 +155,8 @@ void test_steer_live_window_handover_and_reopen(const char* repo_root) {
                     const auto* view = window2.transcript(alpha_id);
                     return drv && drv->open_turn == 1 && cs.look == sync::CursorLook::Pulse &&
                            view && is_visible_stream_prefix(view->streaming_text(), kTurn1Partial) &&
-                           view->committed_entries().size() == 1 &&
-                           view->committed_entries()[0].text == kTurn1Prompt;
+                           nexus::app::test::spoken(*view).size() == 1 &&
+                           nexus::app::test::spoken(*view)[0].text == kTurn1Prompt;
                 }),
                 "Window 2 preserved open Turn 1, Pulse cursor, and partial stream across handover");
         require(alpha_human_sends == 1u && alpha_peer_steers == 1u && beta_sends == 0u &&
@@ -171,9 +172,9 @@ void test_steer_live_window_handover_and_reopen(const char* repo_root) {
                     const auto* view = window2.transcript(alpha_id);
                     return drv && drv->open_turn == 1 && cs.look == sync::CursorLook::Pulse &&
                            view && view->streaming_text().empty() &&
-                           view->committed_entries().size() == 2 &&
-                           view->committed_entries()[0].text == kTurn1Prompt &&
-                           view->committed_entries()[1].text == kTurn1Full;
+                           nexus::app::test::spoken(*view).size() == 2 &&
+                           nexus::app::test::spoken(*view)[0].text == kTurn1Prompt &&
+                           nexus::app::test::spoken(*view)[1].text == kTurn1Full;
                 }),
                 "pre-steer boundary settled on Window 2 while keeping turn open for steered peer reply");
         window2.verify_render_clean();
@@ -206,10 +207,10 @@ void test_steer_live_window_handover_and_reopen(const char* repo_root) {
                     return drv && drv->open_turn == 0 && drv->next_turn == 2 &&
                            cs.look == sync::CursorLook::Grey &&
                            view && view->streaming_text().empty() &&
-                           view->committed_entries().size() == 3 &&
-                           view->committed_entries()[0].text == kTurn1Prompt &&
-                           view->committed_entries()[1].text == kTurn1Full &&
-                           view->committed_entries()[2].text == kPeerReplyFull;
+                           nexus::app::test::spoken(*view).size() == 3 &&
+                           nexus::app::test::spoken(*view)[0].text == kTurn1Prompt &&
+                           nexus::app::test::spoken(*view)[1].text == kTurn1Full &&
+                           nexus::app::test::spoken(*view)[2].text == kPeerReplyFull;
                 }),
                 "Turn 1 settled cleanly on Window 2 after steered peer reply");
         window2.verify_render_clean();
@@ -233,16 +234,16 @@ void test_steer_live_window_handover_and_reopen(const char* repo_root) {
                     return drv && drv->open_turn == 0 && drv->next_turn == 3 &&
                            cs.look == sync::CursorLook::Grey &&
                            view && view->streaming_text().empty() &&
-                           view->committed_entries().size() == 5 &&
-                           view->committed_entries()[0].text == kTurn1Prompt &&
-                           view->committed_entries()[1].text == kTurn1Full &&
-                           view->committed_entries()[2].text == kPeerReplyFull &&
-                           view->committed_entries()[3].text == kTurn2Prompt &&
-                           view->committed_entries()[4].text == kTurn2Full;
+                           nexus::app::test::spoken(*view).size() == 5 &&
+                           nexus::app::test::spoken(*view)[0].text == kTurn1Prompt &&
+                           nexus::app::test::spoken(*view)[1].text == kTurn1Full &&
+                           nexus::app::test::spoken(*view)[2].text == kPeerReplyFull &&
+                           nexus::app::test::spoken(*view)[3].text == kTurn2Prompt &&
+                           nexus::app::test::spoken(*view)[4].text == kTurn2Full;
                 }),
                 "turn 2 settled cleanly on Window 2");
         const auto* beta_view = window2.transcript(beta_id);
-        require((!beta_view || (beta_view->committed_entries().empty() && beta_view->streaming_text().empty())) &&
+        require((!beta_view || (nexus::app::test::spoken(*beta_view).empty() && beta_view->streaming_text().empty())) &&
                     beta_sends == 0u,
                 "zero cross-session bleed onto beta");
         window2.verify_render_clean();
@@ -268,17 +269,17 @@ void test_steer_live_window_handover_and_reopen(const char* repo_root) {
         const auto* view = desktop.transcript(alpha_id);
         const auto* status = desktop.shell().session_status_for(alpha_id);
         require(view && view->streaming_text().empty() &&
-                    view->committed_entries().size() == 5 &&
-                    view->committed_entries()[0].text == kTurn1Prompt &&
-                    view->committed_entries()[1].text == kTurn1Full &&
-                    view->committed_entries()[2].text == kPeerReplyFull &&
-                    view->committed_entries()[3].text == kTurn2Prompt &&
-                    view->committed_entries()[4].text == kTurn2Full &&
+                    nexus::app::test::spoken(*view).size() == 5 &&
+                    nexus::app::test::spoken(*view)[0].text == kTurn1Prompt &&
+                    nexus::app::test::spoken(*view)[1].text == kTurn1Full &&
+                    nexus::app::test::spoken(*view)[2].text == kPeerReplyFull &&
+                    nexus::app::test::spoken(*view)[3].text == kTurn2Prompt &&
+                    nexus::app::test::spoken(*view)[4].text == kTurn2Full &&
                     desktop.shell().cursor_for_session(alpha_id).state().look != sync::CursorLook::Pulse &&
                     (!status || !status->has_terminal_error),
                 "reopen preserved settled history verbatim");
         const auto* beta_view = desktop.transcript(beta_id);
-        require(!beta_view || (beta_view->committed_entries().empty() && beta_view->streaming_text().empty()),
+        require(!beta_view || (nexus::app::test::spoken(*beta_view).empty() && beta_view->streaming_text().empty()),
                 "reopen kept beta clean with zero bleed");
         require(alpha_human_sends == 2u && alpha_peer_steers == 1u && beta_sends == 0u &&
                     host.spawned_specs().size() == 1u,
