@@ -63,9 +63,9 @@ Status DriverSessionManager::apply_settings(Runtime& rt) {
     if (!rt.proc || !rt.snap.driver_alive || rt.snap.open_turn != 0 || rt.closing_since_ms) return Status::ok();
     const auto& cfg = rt.snap.config;
     auto& used = rt.settings;
-    // With no model chosen Claude runs on the first it offers; started before any was known, it is told now (v1
-    // catalog.ts modelAfterStart).
-    const std::string wanted = cfg.harness == Harness::Claude ? catalog_value(cfg) : std::string();
+    // With no model chosen Claude runs on the first it offers: a driver started before that was known, or on another, is
+    // told now, once (v1 catalog.ts modelAfterStart).
+    const std::string wanted = cfg.harness == Harness::Claude ? model_given(rt) : std::string();
     const bool learned = used.model.empty() && cfg.model.empty() && !wanted.empty() && wanted != used.given;
     if (used.model == cfg.model && used.effort == cfg.effort && !learned) return Status::ok();
     const bool never_given = cfg.harness == Harness::Grok || cfg.harness == Harness::Antigravity;

@@ -163,7 +163,7 @@ void test_claude() {
 }
 
 // With no model chosen a session runs on the first offered: from its next turn where the driver started before any was
-// known, and from the start of every driver after. A change of the first is told once.
+// known, and from the start of every driver after. What another session of the account learns changes nothing under it.
 void test_none_chosen_is_the_first() {
     Rig r(Harness::Claude);
     const auto told = [&] {
@@ -193,6 +193,16 @@ void test_none_chosen_is_the_first() {
     bool given = false;
     for (std::size_t i = 0; i + 1 < argv.size(); ++i) given = given || (argv[i] == "--model" && argv[i + 1] == "claude-fable-5-2");
     CHECK(given);
+    // Another session's driver, of a newer Claude, names another model first.
+    r.add("2", Harness::Claude, "main");
+    r.host.set_reply_handler([&r](std::string_view line) -> std::vector<std::string> {
+        r.lines.emplace_back(line);
+        if (line.find("\"initialize\"") == std::string_view::npos) return {};
+        return {claude_models(R"({"value":"saga","resolvedModel":"claude-saga-6"})")};
+    });
+    CHECK(r.mgr->start_driver("2").is_ok());
+    CHECK(r.mgr->poll_session("2", 0, ++r.now).is_ok());
+    CHECK(r.known(Harness::Claude) == "saga>claude-saga-6[]");
     turn();
     CHECK(told() == "claude-fable-5-2;");
 }

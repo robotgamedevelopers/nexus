@@ -19,6 +19,7 @@ load("scripts/views/window_config.star", "client_config", "normal_chord", "ui_ke
 load("scripts/views/window_rules.star", "key_action", "picker_state", "window_answer")
 load("scripts/views/window_sounds.star", sound_event = "event")
 load("scripts/views/window_tabs.star", "strip_height")
+load("scripts/views/window_words.star", "say")
 
 # No __exports__: these are the window's own calls (StarlarkHost::call), not functions an AI may call by RPC.
 
@@ -46,7 +47,7 @@ def shown_as(account):
     """The name a person knows an account by: its email, else its label, else its name."""
     return account.get("email") or account.get("label") or account["name"]
 
-def _account_rows(picker, config):
+def _account_rows(picker, config, ai):
     """/account's rows: every linked account in the server's order, signed in or not; the lit one is `value`, else the one
     in use, else the first (src/view.cpp openAccountDialog)."""
     accounts = list({a["name"]: a for a in picker.get("accounts") or [] if usable(a)}.values())
@@ -55,14 +56,18 @@ def _account_rows(picker, config):
     if lit not in names and names:
         lit = names[0]
     text = config["ui_text"]
-    headings = [text["account_title"]] + ([] if accounts else [text["no_linked_accounts"]])
+    headings = [text["account_title"]]
+    if picker.get("accounts") == None:
+        headings.append(say(config, "account_switch_pending", ai = ai))
+    elif not accounts:
+        headings.append(text["no_linked_accounts"])
     return headings, [{"id": a["name"], "text": shown_as(a), "selected": a["name"] == lit} for a in accounts]
 
 def _choices(state, config):
     """The headings and the rows of the picker that is open."""
     picker = state["picker"]
     if picker["kind"] == "account":
-        return _account_rows(picker, config)
+        return _account_rows(picker, config, state.get("session", {}).get("ai", ""))
     headings = []
     rows = []
     for item in window_answer(picker_state(state), config).get("account_items", []):
@@ -241,6 +246,7 @@ def test_the_rows():
         ({"kind": "load", "archived": [], "archived_end": True, "archived_failed": True}, 1, []),
         ({"kind": "account", "account": "b", "accounts": [{"name": "auto"}, {"name": "a", "label": "Work", "email": ""}, {"name": "b", "label": "", "email": "b@example.com", "needs_sign_in": True}, {"name": "+add"}]}, 1, [("a", "Work", False), ("b", "b@example.com", True)]),
         ({"kind": "account", "accounts": []}, 2, []),
+        ({"kind": "account", "accounts": None}, 2, []),
     ]:
         got_headings, got = _rows(_state(**picker))
         if len(got_headings) != headings or got != rows:

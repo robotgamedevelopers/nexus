@@ -102,13 +102,15 @@ void test_pickers(const char* repo_root) {
         }
     };
 
-    const auto said = [&](const std::string& part) {
-        const auto* entries = desktop.transcript(sid);
+    const auto said_in = [&](std::uint64_t session, const std::string& part) {
+        const auto* entries = desktop.transcript(session);
         if (entries == nullptr) return false;
         for (const auto& e : entries->committed_entries())
             if (e.text.find(part) != std::string::npos) return true;
         return false;
     };
+
+    const auto said = [&](const std::string& part) { return said_in(sid, part); };
 
     // The server's facts.
     require(desktop.pump_until([&] { return info().has_value(); }), "the session's facts are here");
@@ -190,12 +192,16 @@ void test_pickers(const char* repo_root) {
             "one more is archived meanwhile");
     require(engine::window_state_json({shell, desktop.window_sync(), 640, 360}).find("one more") == std::string::npos,
             "the list stands as it opened");
-    // The server cannot load one until piece D3 is in: that it was asked, and said no, is what is seen here.
+    // A made-up session the server does not have: that it was asked, and said no, is what is seen here.
     const auto on_their_way = desktop.window_sync()->pending_command_count();
     key(kEnter);
     require(kind().empty() && desktop.window_sync()->pending_command_count() == on_their_way + 1, "Enter asks for it");
+    // The answer comes with another tab in front.
+    require(shell.select_tab(beta.tab_id, g_now).is_ok(), "beta");
     settle();
-    require(said("The session was not loaded: "), "what the server declines is said in the conversation");
+    require(said("The session was not loaded: ") && !said_in(beta.session_id, "not loaded"),
+            "what the server declines is said in the conversation it was asked in, and in no other");
+    desktop.select(alpha);
     key(kUp);
     require(draft() == "/load", "Up brings /load back");
     shell.draft_for_session(sid) = {};
@@ -222,7 +228,8 @@ void test_pickers(const char* repo_root) {
     key(kEnter);
     require(kind().empty(), "and picked");
     settle();
-    require(said("The account was not changed: "), "the server was asked, and what it declines is said");
+    // Before piece D3 the server knows no such act; with it, the session is on that account.
+    require(said("The account was not changed: ") || info()->account == "second", "the server was asked for it");
 
     // The strip is the person's over the other pickers, and a picker goes with its tab.
     const auto& tabs = shell.tab_strip().tabs();

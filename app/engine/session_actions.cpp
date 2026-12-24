@@ -102,7 +102,7 @@ sync::Status UnifiedWindowEngine::send_session_action(const char* command, std::
     std::uint64_t seq = 0;
     const auto sent = win_sync_->send_command(
         command, sync::encode_session_action_payload({std::to_string(session_id), text}), &seq);
-    if (sent.is_ok()) session_action_commands_.emplace(seq, SentAction{session_id, command});
+    if (sent.is_ok()) session_action_commands_.emplace(seq, SentAction{session_id, command, shown_session()});
     return sent;
 }
 
@@ -120,7 +120,7 @@ void UnifiedWindowEngine::apply_session_action_results() {
             // A stop that was not done is always said (handle_session_switch_key says one that could not be sent).
             if (it->second.command == sync::kCmdSessionStop)
                 shell_.append_session_command_notice(it->second.session_id, "Could not stop: " + why);
-            else act_refused(it->second.command, why);
+            else act_refused(it->second.asked_in != 0 ? it->second.asked_in : it->second.session_id, it->second.command, why);
         }
         it = session_action_commands_.erase(it);
     }

@@ -34,10 +34,20 @@ bool on_a_session(const WindowActionContext& c, std::string& why) {
 }
 
 // One that cannot be sent is said to the person, as one the server declines is (session_actions.cpp).
-bool ask_server(const WindowActionContext& c, const char* command, std::uint64_t session, const std::string& text) {
-    const auto status = c.engine->send_session_action(command, session, text);
-    if (!status.is_ok()) c.engine->act_refused(command, status.message);
+bool asked(const WindowActionContext& c, const char* command, const sync::Status& status) {
+    if (!status.is_ok()) c.engine->act_refused(c.engine->shown_session(), command, status.message);
     return true;
+}
+
+// The engine's own load (piece D3), which also shows the session in the tab in front once it is open; before D3 is in the
+// act alone is sent. Then the second of these goes, and the first is a plain call.
+template <class Engine>
+auto load(Engine& engine, std::uint64_t id, int) -> decltype(engine.load_session(id)) {
+    return engine.load_session(id);
+}
+template <class Engine>
+sync::Status load(Engine& engine, std::uint64_t id, long) {
+    return engine.send_session_action(kLoad, id);
 }
 
 }  // namespace
@@ -91,13 +101,13 @@ bool load_session(const WindowActionContext& c, const jl::JsonValue& action, std
         why = "that is no session's id";
         return false;
     }
-    return ask_server(c, kLoad, id, {});
+    return asked(c, kLoad, load(*c.engine, id, 0));
 }
 
 bool set_account(const WindowActionContext& c, const jl::JsonValue& action, std::string& why) {
     const auto* name = named_text(action, "name", why);
     if (name == nullptr || !on_a_session(c, why)) return false;
-    return ask_server(c, kSetAccount, c.engine->shown_session(), *name);
+    return asked(c, kSetAccount, c.engine->send_session_action(kSetAccount, c.engine->shown_session(), *name));
 }
 
 bool vault_open(const WindowActionContext& c, const jl::JsonValue& action, std::string& why) {
