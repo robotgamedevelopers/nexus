@@ -61,6 +61,7 @@ int main(int argc, char** argv) {
     test::ServerRig r(Harness::Mock, faults);
     if (!r.ok) return 1;
     std::uint64_t now = 1'000'000;  // moves only with a poll, by whole units
+    bool refused = false;           // the last poll's starts were refused
     bool stopping = false;          // the open turn was told to stop
     std::vector<std::string> trace;
     std::map<std::string, int> kinds;
@@ -142,13 +143,14 @@ int main(int argc, char** argv) {
             const std::uint32_t n = kWaits[next_rand() % std::size(kWaits)];
             now += n * kUnitMs;
             // Starts are refused in runs, so that three in a row come within a walk.
-            r.refusing.refuse = r.refusing.refuse ? next_rand() % 4 != 0 : next_rand() % 6 == 0;
-            const bool refused = r.refusing.refuse;
+            refused = refused ? next_rand() % 4 != 0 : next_rand() % 6 == 0;
+            r.refusing.refuse = refused;
             const bool alive = s.driver_alive;
             const bool kids = s.child_count > 0;
             const bool red = s.last_turn_errored && turn == 0 && !s.stopped_by_person && !s.starts_held;
             if (s.stopped_by_person && !alive && !s.queue.empty()) ++reached["stopped-owed"];
             (void)r.mgr->poll_session("s", 0, now);  // a start that fails is the poll's own answer
+            r.refusing.refuse = false;
             const SessionSnapshot& t = r.snap();
             if (t.starts_held) ++reached["held"];
             if (turn != 0 && stopping && !t.driver_alive) ++reached["hung-stop"];
