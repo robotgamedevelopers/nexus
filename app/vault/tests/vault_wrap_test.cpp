@@ -572,47 +572,58 @@ void test_file_store() {
     CHECK(identity_equal(back, a));
 }
 
+// An absolute path of this system: Windows' has a drive.
+std::string at(const char* path) {
+#if defined(_WIN32)
+    return std::string("C:") + path;
+#else
+    return path;
+#endif
+}
+
+bool same_dir(const std::string& got, const std::string& want) { return fs_std::path(got) == fs_std::path(want); }
+
 // Where the key is kept: a file beside the state dir by default on every platform, macOS included; the keychain only
 // when NEXUS_VAULT_WRAP=keychain asks for it; NEXUS_VAULT_WRAP_DIR names the file store's directory; never inside
 // the state dir.
 void test_resolve_wrap_location() {
     WrapLocation loc;
     // The default is the file beside the state dir, on macOS as elsewhere: never the keychain by itself.
-    CHECK_OK(resolve_wrap_location("/home/ada/.nexus", "", "", true, loc));
-    CHECK(loc.kind == WrapLocation::Kind::file && loc.dir == "/home/ada/.nexus-vault-wrap");
-    CHECK_OK(resolve_wrap_location("/home/ada/.nexus/", "", "file", false, loc));
-    CHECK(loc.kind == WrapLocation::Kind::file && loc.dir == "/home/ada/.nexus-vault-wrap");
-    CHECK_OK(resolve_wrap_location("/work/t1/home/.nexus", "", "", true, loc));
-    CHECK(loc.kind == WrapLocation::Kind::file && loc.dir == "/work/t1/home/.nexus-vault-wrap");
+    CHECK_OK(resolve_wrap_location(at("/home/ada/.nexus"), "", "", true, loc));
+    CHECK(loc.kind == WrapLocation::Kind::file && same_dir(loc.dir, at("/home/ada/.nexus-vault-wrap")));
+    CHECK_OK(resolve_wrap_location(at("/home/ada/.nexus/"), "", "file", false, loc));
+    CHECK(loc.kind == WrapLocation::Kind::file && same_dir(loc.dir, at("/home/ada/.nexus-vault-wrap")));
+    CHECK_OK(resolve_wrap_location(at("/work/t1/home/.nexus"), "", "", true, loc));
+    CHECK(loc.kind == WrapLocation::Kind::file && same_dir(loc.dir, at("/work/t1/home/.nexus-vault-wrap")));
     // The keychain only when asked for, only on macOS, and never together with a directory.
-    CHECK_OK(resolve_wrap_location("/home/ada/.nexus", "", "keychain", true, loc));
+    CHECK_OK(resolve_wrap_location(at("/home/ada/.nexus"), "", "keychain", true, loc));
     CHECK(loc.kind == WrapLocation::Kind::keychain);
-    CHECK_REFUSED(resolve_wrap_location("/home/ada/.nexus", "", "keychain", false, loc), ErrorCode::invalid_argument);
-    CHECK_REFUSED(resolve_wrap_location("/home/ada/.nexus", "/keys/nexus", "keychain", true, loc),
+    CHECK_REFUSED(resolve_wrap_location(at("/home/ada/.nexus"), "", "keychain", false, loc), ErrorCode::invalid_argument);
+    CHECK_REFUSED(resolve_wrap_location(at("/home/ada/.nexus"), at("/keys/nexus"), "keychain", true, loc),
                   ErrorCode::invalid_argument);
-    CHECK_REFUSED(resolve_wrap_location("/home/ada/.nexus", "", "tpm", true, loc), ErrorCode::invalid_argument);
+    CHECK_REFUSED(resolve_wrap_location(at("/home/ada/.nexus"), "", "tpm", true, loc), ErrorCode::invalid_argument);
     // NEXUS_VAULT_WRAP_DIR names the file store's directory.
-    CHECK_OK(resolve_wrap_location("/home/ada/.nexus", "/keys/nexus", "", true, loc));
-    CHECK(loc.kind == WrapLocation::Kind::file && loc.dir == "/keys/nexus");
+    CHECK_OK(resolve_wrap_location(at("/home/ada/.nexus"), at("/keys/nexus"), "", true, loc));
+    CHECK(loc.kind == WrapLocation::Kind::file && same_dir(loc.dir, at("/keys/nexus")));
     // Never inside the state dir, nor holding it; never relative.
-    CHECK_REFUSED(resolve_wrap_location("/home/ada/.nexus", "/home/ada/.nexus/wrap", "", false, loc),
+    CHECK_REFUSED(resolve_wrap_location(at("/home/ada/.nexus"), at("/home/ada/.nexus/wrap"), "", false, loc),
                   ErrorCode::invalid_argument);
-    CHECK_REFUSED(resolve_wrap_location("/home/ada/.nexus", "/home/ada/.nexus", "", false, loc),
+    CHECK_REFUSED(resolve_wrap_location(at("/home/ada/.nexus"), at("/home/ada/.nexus"), "", false, loc),
                   ErrorCode::invalid_argument);
-    CHECK_REFUSED(resolve_wrap_location("/home/ada/.nexus", "/home/ada/.nexus/../.nexus/x", "", false, loc),
+    CHECK_REFUSED(resolve_wrap_location(at("/home/ada/.nexus"), at("/home/ada/.nexus/../.nexus/x"), "", false, loc),
                   ErrorCode::invalid_argument);
-    CHECK_REFUSED(resolve_wrap_location("/home/ada/.nexus", "/home", "", false, loc), ErrorCode::invalid_argument);
-    CHECK_REFUSED(resolve_wrap_location("/home/ada/.nexus", "wrap", "", false, loc), ErrorCode::invalid_argument);
+    CHECK_REFUSED(resolve_wrap_location(at("/home/ada/.nexus"), at("/home"), "", false, loc), ErrorCode::invalid_argument);
+    CHECK_REFUSED(resolve_wrap_location(at("/home/ada/.nexus"), "wrap", "", false, loc), ErrorCode::invalid_argument);
     CHECK_REFUSED(resolve_wrap_location("relative/state", "", "", false, loc), ErrorCode::invalid_argument);
     CHECK_REFUSED(resolve_wrap_location("/", "", "", false, loc), ErrorCode::invalid_argument);
     // Never where every walled program may read; a name that only begins like a system root is not under it.
     for (const char* open_dir : {"/etc/nexus/wrap", "/usr/local/nexus", "/lib64/x", "/dev/shm/nexus", "/etc"}) {
-        CHECK_REFUSED(resolve_wrap_location("/home/ada/.nexus", open_dir, "", false, loc), ErrorCode::invalid_argument);
+        CHECK_REFUSED(resolve_wrap_location(at("/home/ada/.nexus"), open_dir, "", false, loc), ErrorCode::invalid_argument);
     }
-    CHECK_OK(resolve_wrap_location("/home/ada/.nexus", "/etcetera/keys", "", false, loc));
+    CHECK_OK(resolve_wrap_location(at("/home/ada/.nexus"), at("/etcetera/keys"), "", false, loc));
     for (const char* open_dir : {"/opt/homebrew/var/nexus-wrap", "/opt/local/x", "/Library/Developer/x", "/private/etc/x"}) {
         CHECK_REFUSED(resolve_wrap_location("/Users/ada/.nexus", open_dir, "", true, loc), ErrorCode::invalid_argument);
-        CHECK_OK(resolve_wrap_location("/home/ada/.nexus", open_dir, "", false, loc));
+        CHECK_OK(resolve_wrap_location(at("/home/ada/.nexus"), at(open_dir), "", false, loc));
     }
 }
 
