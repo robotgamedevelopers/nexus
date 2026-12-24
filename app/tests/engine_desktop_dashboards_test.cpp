@@ -81,6 +81,27 @@ void test_dashboards_reach_the_window(const char* repo_root) {
         require(shown.find(R"("title":"Sprint","url":"https://sprint.example.test/board","profile":"sprint")") != std::string::npos &&
                     shown.find(R"("title":"Fleet","url":"http://fleet.example.test:8080/","profile":"Fleet")") != std::string::npos,
                 ("the game reads each one's address and profile: " + shown).c_str());
+        // The one that showed when the window closed shows when it opens again, on a server that still lists it.
+        auto kept = config;
+        kept.roster_selection_path = (state.path / "l6-roster-selection.bin").string();
+        const auto showing = [](Desktop& window) {
+            const auto* tab = window.shell().tab_strip().active_tab();
+            return tab != nullptr ? tab->title : std::string();
+        };
+        const auto choose = [&](const char* title) {
+            Desktop window(server, kept);
+            const std::string began = showing(window);
+            for (const auto& tab : window.shell().tab_strip().tabs()) {
+                if (tab.title == title) require(window.shell().select_tab(tab.tab_id, 1.0).is_ok(), "a tab is chosen");
+            }
+            window.render_once();
+            require(showing(window) == title, "and shows");
+            return began;
+        };
+        require(choose("Fleet") == "Sprint", "the first shows at first");
+        require(choose("alpha") == "Fleet", "the second dashboard, chosen, is the one that shows again");
+        require(choose("Sprint") == "alpha", "and so is an AI's tab after it");
+        require(choose("Sprint") == "Sprint", "and the first dashboard after that");
     }
 
     // 3. A config that is there but cannot be read leaves the stored list alone (v1 stopped the server).
@@ -124,7 +145,9 @@ void test_dashboards_reach_the_window(const char* repo_root) {
                 "a config with no dashboards clears the record");
         Desktop desktop(server, config);
         require(window_dashboards(desktop).empty(), "the window holds no dashboards");
-        require(desktop.shell().tab_strip().tabs().front().title == engine::kBuiltinDashboardName, "and has its own tab");
+        const auto& tabs = desktop.shell().tab_strip().tabs();
+        require(tabs.size() == 1 && tabs.front().title == "alpha" && desktop.shell().tab_strip().active_tab_id() == tabs.front().tab_id,
+                "nor a tab for one: the first AI's stands first, and shows");
     }
 }
 

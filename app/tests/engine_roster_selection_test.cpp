@@ -217,29 +217,31 @@ void keep_layout() {
     constexpr char layout[] = "tab-layout-test.json";
     (void)std::remove(layout);
     std::vector<aw::TabPlace> places;
+    std::string shown;
     ae::TabLayoutFile kept(layout);
-    CHECK(kept.load(places).ok() && places.empty());
-    CHECK(kept.save(places).ok());
+    CHECK(kept.load(places, shown).ok() && places.empty());
+    CHECK(kept.save(places, "").ok());
     std::string text;
     CHECK(cp::read_file(layout, 4096, text).code == cp::Code::not_found);   // nothing placed, nothing to keep
     places = {{"ai:cy", "boards"}, {"tab:7", "boards"}, {"dashboard:A \"b\"", ""}};
-    CHECK(kept.save(places).ok());
+    CHECK(kept.save(places, "dashboard:Fleet").ok());
     CHECK(cp::read_file(layout, 4096, text).ok());
-    CHECK(text == "{\"version\":1,\"selected\":\"\",\"tabs\":[[\"ai:cy\",\"boards\",\"\"],[\"dashboard:A \\\"b\\\"\",\"\",\"\"]]}\n");
+    CHECK(text == "{\"version\":1,\"selected\":\"dashboard:Fleet\",\"tabs\":[[\"ai:cy\",\"boards\",\"\"],[\"dashboard:A \\\"b\\\"\",\"\",\"\"]]}\n");
     ae::TabLayoutFile again(layout);
     std::vector<aw::TabPlace> read;
-    CHECK(again.load(read).ok());
+    CHECK(again.load(read, shown).ok());
     places.erase(places.begin() + 1);
-    CHECK(read == places);
+    CHECK(read == places && shown == "dashboard:Fleet");
+    CHECK(again.save(read, "").ok() && ae::TabLayoutFile(layout).load(read, shown).ok() && read == places && shown.empty());
     // v1.0.80's own file: its AIs stand where they stood, and what v2 has no such tab for is passed over.
     const std::string v1 = R"({"version":1,"selected":"ai:bo","tabs":[["ai:bo","ais",""],["sprint","ais",""],["terminal:1","ais","/tmp"]]})";
     CHECK(cp::durable_replace(layout, v1.data(), v1.size()).ok());
-    CHECK(ae::TabLayoutFile(layout).load(read).ok() && read.size() == 1 && read[0].key == "ai:bo" && read[0].group == "ais");
+    CHECK(ae::TabLayoutFile(layout).load(read, shown).ok() && read.size() == 1 && read[0].key == "ai:bo" && read[0].group == "ais" && shown.empty());
     for (const char* bad : {"", "{}", "[]", R"({"version":2,"tabs":[]})", R"({"version":1,"tabs":[["ai:a","g"]]})",
                             R"({"version":1,"tabs":[["ai:a","g",""],["ai:a","h",""]]})", R"({"version":1,"tabs":[["ai:a",7,""]]})"}) {
         CHECK(cp::durable_replace(layout, bad, std::string_view(bad).size()).ok());
         std::vector<aw::TabPlace> none;
-        CHECK(!ae::TabLayoutFile(layout).load(none).ok() && none.empty());
+        CHECK(!ae::TabLayoutFile(layout).load(none, shown).ok() && none.empty());
     }
     CHECK(std::remove(layout) == 0);
 }

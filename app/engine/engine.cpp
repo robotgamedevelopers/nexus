@@ -5434,16 +5434,7 @@ Status UnifiedWindowEngine::open(sync::ChannelTransport* sync_transport, bool aw
         }
     }
 
-    window::TabState sprint_tab;
-    sprint_tab.tab_id = kBuiltinDashboardTab;
-    sprint_tab.group = window::TabGroup::Dashboard;
-    sprint_tab.title = kBuiltinDashboardName;
-    { auto _s = shell_.open_tab(sprint_tab); (void)_s; }
-
-    shell_.sounds().set_held(true);
-    { auto _s = shell_.select_tab(1, 0.0); (void)_s; }
-    shell_.sounds().set_held(false);
-
+    // No tab yet: the dashboards and the AIs are the server's, and come with its state (v1.0.80: src/main.cpp).
     if (!cfg_.roster_selection_path.empty()) {
         const auto home = std::filesystem::path(cfg_.roster_selection_path).parent_path();
         tab_order_ = std::make_unique<TabOrder>((home / "tab-order.txt").string());
@@ -5455,7 +5446,7 @@ Status UnifiedWindowEngine::open(sync::ChannelTransport* sync_transport, bool aw
             std::fprintf(stderr, "nexus window: the text scale: %s\n", status.what.c_str());
         }
         tab_layout_ = std::make_unique<TabLayoutFile>((home / "tab-layout.json").string());
-        if (const auto status = tab_layout_->load(shell_.tab_places()); !status.ok()) {
+        if (const auto status = tab_layout_->load(shell_.tab_places(), kept_dashboard_); !status.ok()) {
             std::fprintf(stderr, "nexus window: the groups of the tabs: %s\n", status.what.c_str());
         }
         roster_selection_ = std::make_unique<RosterSelection>(cfg_.roster_selection_path);
@@ -5623,6 +5614,15 @@ void UnifiedWindowEngine::sync_dashboard_tabs() {
     const auto list = sync::read_replicated_dashboards(*win_sync_);
     apply_dashboard_tabs(shell_.tab_strip(), shown_dashboards(list.value_or(std::vector<sync::Dashboard>{}), &problems));
     for (const auto& why : problems) std::fprintf(stderr, "nexus window: %s\n", why.c_str());
+    // The dashboard the last launch ended on shows again, with the first list that comes.
+    const std::string kept = std::exchange(kept_dashboard_, {});
+    for (const auto& tab : shell_.tab_strip().tabs()) {
+        if (kept.empty() || tab_key(tab) != kept) continue;
+        shell_.sounds().set_held(true);
+        (void)shell_.select_tab(tab.tab_id, 0.0);
+        shell_.sounds().set_held(false);
+        break;
+    }
 }
 
 void UnifiedWindowEngine::set_window_notch(float left, float top, float right, float bottom) {
@@ -5732,7 +5732,7 @@ void UnifiedWindowEngine::checkpoint_roster_selection() {
         std::fprintf(stderr, "nexus window: could not save the order of the tabs: %s\n", ordered.what.c_str());
     }
     reported_tab_order_write_error_ = !ordered.ok();
-    if (const auto placed = tab_layout_->save(shell_.tab_places()); !placed.ok()) {
+    if (const auto placed = tab_layout_->save(shell_.tab_places(), shown_dashboard(shell_.tab_strip())); !placed.ok()) {
         std::fprintf(stderr, "nexus window: could not save the groups of the tabs: %s\n", placed.what.c_str());
     }
 }
@@ -6290,6 +6290,8 @@ Status UnifiedWindowEngine::restore_handover(const std::vector<std::uint8_t>& da
     }
     shell_.restore_handover_state(std::move(shell_state));
     roster_revision_.reset();
+    dashboards_version_.reset();   // an older window's strip may hold a tab this one has none for
+    kept_dashboard_.clear();
     restore_roster_selection_ = false;
     roster_selection_ready_ = false;
     awaiting_window_handover_ = false;

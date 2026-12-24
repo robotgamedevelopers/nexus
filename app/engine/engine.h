@@ -757,6 +757,7 @@ private:
     std::unique_ptr<RosterSelection> roster_selection_;
     std::unique_ptr<TextScale> text_scale_;                // beside the selection
     std::unique_ptr<TabLayoutFile> tab_layout_;            // beside the selection
+    std::string kept_dashboard_;                           // the one the last launch ended on, until the list comes
     std::unique_ptr<TabOrder> tab_order_;                  // beside the selection
     bool reported_tab_order_write_error_ = false;
     bool restore_roster_selection_ = true;

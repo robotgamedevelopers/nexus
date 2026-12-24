@@ -147,7 +147,10 @@ Status TabStrip::add_background_tab(TabState tab) {
     if (tab.title.size() > 512) return Status::refused("tab title exceeds 512 bytes (R/3.2.5)");
     if (find_tab(tab.tab_id) != nullptr) return Status::refused("duplicate tab_id");
     const std::size_t idx = group_insert_index(tab.group);
+    const std::uint64_t tid = tab.tab_id;
     tabs_.insert(tabs_.begin() + static_cast<std::ptrdiff_t>(idx), std::move(tab));
+    if (active_tab_id_ == 0) active_tab_id_ = tid;   // the only tab shows (v1.0.80: src/model.cpp add_ai)
+    note_shown();
     return Status::ok();
 }
 

@@ -57,7 +57,7 @@ std::string tabs(const WindowStateInput& in) {
         out += ",\"ai\":" + jl::json_escape(tab.group == window::TabGroup::Ai ? tab.title : std::string());
         out += ",\"title\":" + jl::json_escape(tab.title);
         for (const auto& d : dashboards) {
-            if (tab.group != window::TabGroup::Dashboard || tab.tab_id == kBuiltinDashboardTab || d.name != tab.title) continue;
+            if (tab.group != window::TabGroup::Dashboard || d.name != tab.title) continue;
             out += ",\"url\":" + jl::json_escape(d.url) + ",\"profile\":" + jl::json_escape(dashboard_profile(d));
         }
         if (tab.tab_id == strip.active_tab_id()) out += account(in, tab);

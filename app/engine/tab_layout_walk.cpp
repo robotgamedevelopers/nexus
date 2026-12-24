@@ -58,7 +58,8 @@ int main(int argc, char** argv) {
     auto file = std::make_unique<ae::TabLayoutFile>(path);
     auto strip = std::make_unique<aw::TabStrip>();
     std::vector<aw::TabPlace> places;
-    if (!file->load(places).ok()) return 1;
+    std::string selected;
+    if (!file->load(places, selected).ok()) return 1;
     std::ofstream out(argv[3], std::ios::binary | std::ios::trunc);
     out << "---- MODULE EngineTabLayoutTraceData ----\nEXTENDS Integers, Sequences\nTrace == <<\n";
     for (int i = 0; i < steps; ++i) {
@@ -84,7 +85,7 @@ int main(int argc, char** argv) {
             // A disk that refuses: the window's directory is not there for the write.
             if (!ok) fs::rename(home, away);
             const bool taken = ae::arrange_tabs(*strip, places, asked);
-            (void)file->save(places);
+            (void)file->save(places, {});   // which dashboard shows is a field of its own, kept as the places are
             if (!ok) fs::rename(away, home);
             if (taken != whole) return 1;
             did = "op |-> \"arrange\", rows |-> <<" + said + ">>, ok |-> " + (ok ? "TRUE" : "FALSE");
@@ -92,11 +93,11 @@ int main(int argc, char** argv) {
             strip = std::make_unique<aw::TabStrip>();
             file = std::make_unique<ae::TabLayoutFile>(path);
             places.clear();
-            if (!unread && !file->load(places).ok()) return 1;
+            if (!unread && !file->load(places, selected).ok()) return 1;
             did = "op |-> \"restart\"";
         }
         std::vector<aw::TabPlace> on_disk;
-        if (!ae::TabLayoutFile(path).load(on_disk).ok()) return 1;
+        if (!ae::TabLayoutFile(path).load(on_disk, selected).ok()) return 1;
         out << (i > 0 ? ",\n" : "") << "    [" << did << ", places |-> " << rows(places) << ", file |-> " << rows(on_disk) << "]";
     }
     out << "\n>>\n====\n";
