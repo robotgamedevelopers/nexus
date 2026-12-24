@@ -7,7 +7,7 @@
 #include <string>
 #include <vector>
 
-#include "app/sync/sync.h"
+#include "sync.h"
 
 namespace nexus::app::sync {
 

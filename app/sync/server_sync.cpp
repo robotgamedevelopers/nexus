@@ -1055,13 +1055,9 @@ Status ServerSync::replay_parked_unlocked(ClientSession& client) {
 // window is not reading, and the link is dropped (drop_link_unlocked).
 namespace {
 bool is_snapshot_frame(const store::Bytes& frame) {
-    switch (wire::frame_type(frame)) {
-        case wire::MsgType::SnapshotBegin:
-        case wire::MsgType::SnapshotChunk:
-        case wire::MsgType::HistoryFloors:
-        case wire::MsgType::SnapshotEnd: return true;
-        default: return false;
-    }
+    const auto type = wire::frame_type(frame);
+    return type == wire::MsgType::SnapshotBegin || type == wire::MsgType::SnapshotChunk ||
+           type == wire::MsgType::HistoryFloors || type == wire::MsgType::SnapshotEnd;
 }
 }  // namespace
 
