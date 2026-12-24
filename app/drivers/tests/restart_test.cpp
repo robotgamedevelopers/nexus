@@ -449,6 +449,19 @@ void test_restart_reaches_every_session_of_the_ai() {
     CHECK(r.written.back().line.find("notice ended-work-") == std::string::npos);
     CHECK(r.mgr->submit_prompt("a2", "sibling replacement prompt").is_ok());
     CHECK(r.written.back().line.find("notice ended-work-") == std::string::npos);
+
+    // Two restarts, each ending sub-agents, before a turn confirms the first's notice: both are owed, in their order.
+    std::string first;
+    for (std::uint64_t at : {std::uint64_t{20000}, std::uint64_t{40000}}) {
+        r.host.enqueue_stdout_all(proto::encode_driver_message(kids));
+        CHECK(r.mgr->poll_session("a1", 0, at).is_ok());
+        CHECK(r.mgr->restart_driver("a1", at + 1, &notice).is_ok());
+        (void)r.seen({"a1", "a2"}, at + 2);
+        const std::string owed = r.mgr->session("a1")->last_return_notice;
+        CHECK(owed.rfind("nexus: notice ended-work-", 0) == 0);
+        if (first.empty()) first = owed;
+        else CHECK(owed.rfind(first + "]\n\n[nexus: notice ended-work-", 0) == 0);
+    }
     std::printf("  PASS test_restart_reaches_every_session_of_the_ai\n");
 }
 

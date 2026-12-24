@@ -37,6 +37,8 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <iomanip>
+#include <sstream>
 #include <map>
 #include <memory>
 #include <set>
@@ -250,6 +252,19 @@ int counts(const std::string& dir) {
                 mig::sha256_hex_str(slurp(dir + "/tab-order.txt")).c_str(),
                 mig::sha256_hex_str(slurp(dir + "/l6-roster-selection.bin")).c_str(),
                 mig::sha256_hex_str(slurp(dir + "/text-scale.txt")).c_str(), lines.size(), sorted_sha(lines).c_str());
+    // "<server> <session> <AI> <account>" and 0 or 1: without the server's id, drawn anew at each import, and the account.
+    lines.clear();
+    std::istringstream rows(slurp(dir + "/session-quiet.txt"));
+    std::string row;
+    bool quiet = false;
+    while (rows >> std::quoted(row) >> quiet) {
+        std::istringstream words(row);
+        std::string server, id, ai;
+        words >> server >> id >> ai;
+        lines.push_back(id + " " + ai + (quiet ? " 1\n" : " 0\n"));
+    }
+    std::printf("quiet %d conversations %zu sha256 %s\n", slurp(dir + "/quiet.txt") == "on\n" ? 1 : 0, lines.size(),
+                sorted_sha(lines).c_str());
     // The vault's names, seat by seat, each value decrypted (never printed): the receipt's own checksum for the kind.
     std::map<std::string, std::vector<std::string>> kept;
     std::error_code ec;

@@ -178,9 +178,19 @@ public:
         V1NotesState notes;
         if (const Status st = read_v1_notes(v1, kKind, notes); !st.ok()) return st;
         epoch_ = notes.epoch;
+        V1Registry roster;
+        bool has_roster = false;
+        if (const Status st = read_v1_roster(v1, kKind, roster, has_roster); !st.ok()) return st;
+        returned_.clear();
         std::map<std::string, std::vector<Found>> natives;
         for (const auto& [sid, s] : store_.sessions) {
-            const std::map<std::size_t, std::string> off_duty = v1_mail_off_duty(store_, sid, s);
+            const bool gone = v1_ai_gone(roster, has_roster, s.info.ai_name);
+            const std::map<std::size_t, std::string> off_duty = v1_mail_off_duty(store_, sid, s, gone);
+            std::set<std::string> back;  // written into a turn of an AI that is gone: its sender's again
+            if (gone) {
+                for (const auto& [mail, prompt] : v1_cut_mail(store_, sid, s)) back.insert(mail);
+            }
+            if (!back.empty()) returned_[s.info.ai_name] += back.size();
             for (std::size_t i = 0; i < s.transcript.size(); ++i) {
                 const V1Entry& e = s.transcript[i];
                 if (e.kind != 5u || e.bus_prompt.empty()) continue;
@@ -193,6 +203,7 @@ public:
                 f.ai = s.info.ai_name;
                 f.prompt = e.bus_prompt;
                 f.copy = copy_of(store_, f.header, sid);
+                if (f.header.native && back.count(f.header.id) != 0) f.copy = Copy::Returned;
                 if (const auto waits = off_duty.find(i); waits != off_duty.end()) {
                     f.copy = Copy::Held;
                     f.prompt = waits->second;
@@ -224,6 +235,12 @@ public:
 
     Status write(V1Source&, ImportSink& v2) override {
         notices_.clear();
+        for (const auto& [ai, n] : returned_) {
+            notices_.push_back(std::to_string(n) + (n == 1 ? " message" : " messages") + " in a turn of " + ai + ", an AI no "
+                               "longer on v1's roster, " + (n == 1 ? "is" : "are") + " returned, as v1's next start would have it: "
+                               "nobody tells the sender, who finds it where the message is asked after (nexus_bus_status "
+                               "delivery)");
+        }
         // Checksum: SHA-256 over "<kind>\n<id>\n<length>\n<bytes>" for each message written, in seq order, then the
         // registry rewritten with the next seq (commit_v2_bus). Count: the messages.
         std::string summed;
@@ -287,6 +304,7 @@ private:
     V1StoreState store_;
     std::string epoch_;
     std::vector<Found> found_;
+    std::map<std::string, std::size_t> returned_;  // by the AI that is gone: the messages its cut turn gives back
     std::size_t other_tabs_ = 0;  // sessions that have a message whose record is another session's
     std::vector<std::string> notices_;
     KindTally tally_;
@@ -294,10 +312,10 @@ private:
 
 }  // namespace
 
-std::map<std::size_t, std::string> v1_mail_off_duty(const V1StoreState& store, std::uint64_t id, const V1Session& s) {
+std::map<std::size_t, std::string> v1_mail_off_duty(const V1StoreState& store, std::uint64_t id, const V1Session& s, bool gone) {
     std::map<std::size_t, std::string> out;
     if (s.info.closed || s.info.archived || !v1_off_duty(store, s.info.ai_name)) return out;
-    const std::vector<std::string> waiting = v1_waiting_prompts(store, id, s);
+    const std::vector<std::string> waiting = v1_waiting_prompts(store, id, s, gone);
     std::set<std::string> taken;  // an outside message is given once, though two entries show it
     for (std::size_t i = 0; i < s.transcript.size(); ++i) {
         const V1Entry& e = s.transcript[i];

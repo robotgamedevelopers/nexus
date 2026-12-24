@@ -31,7 +31,7 @@ endif()
 foreach(line "sessions 3 next 4" "entries person 3 bus 6 ai 4 other 2" "messages 6 delivered 3 returned 0 held 3 "
              "notes 2 taken 1 files 1 bytes 17 " "wakes 2 repeating 1 " "owed sessions 2 open 2 waiting 4 queued 2 working 0"
              "duty 2 off 1 " "ended_work 2 " "own_work 3 next 4 " "credits 1 "
-             "session_facts goals 1 names 1 archived 1 automatic 1 clean 0 " "notes_off ais 1 kinds 2 " " changes 2 " " drafts 2 "
+             "session_facts goals 1 names 1 archived 1 automatic 1 clean 0 " "notes_off ais 1 kinds 2 " " changes 2 " " drafts 2 " "quiet 0 conversations 1 "
              "secrets 15 ")
     string(FIND "${v1_counts}" "${line}" at)
     if(at EQUAL -1)

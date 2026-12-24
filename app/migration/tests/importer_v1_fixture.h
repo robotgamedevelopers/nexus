@@ -366,14 +366,14 @@ inline constexpr const char* kFixtureLayer =
     "{\n  \"settings\": {\n    \"ui_colors\": {\n      \"clock_ink\": \"#ffcc00\"\n    },\n    \"ui_style\": {\n"
     "      \"body_size\": 17\n    }\n  },\n  \"version\": 1\n}\n";
 inline constexpr const char* kFixtureLayerLog =
-    "{\"n\":1,\"time\":\"2026-09-20T10:00:00Z\",\"who\":\"casey\",\"ai\":\"alder\",\"verb\":\"set\",\"key\":\"ui_colors.clock_ink\","
-    "\"before\":null,\"after\":\"#ffcc00\"}\n"
-    "{\"n\":2,\"time\":\"2026-09-21T10:00:00Z\",\"who\":\"casey\",\"ai\":\"alder\",\"verb\":\"set\",\"key\":\"ui_style.body_size\","
-    "\"before\":null,\"after\":17}\n";
+    "{\"after\":\"#ffcc00\",\"ai\":\"alder\",\"key\":\"ui_colors.clock_ink\",\"n\":0,\"time\":\"2026-09-20T10:00:00Z\","
+    "\"verb\":\"set\",\"who\":\"casey\"}\n"
+    "{\"after\":17,\"ai\":\"alder\",\"key\":\"ui_style.body_size\",\"n\":1,\"time\":\"2026-09-21T10:00:00Z\","
+    "\"verb\":\"set\",\"who\":\"casey\"}\n";
 
 inline void make_v1_window(const std::string& client) {
     fixture_put(client + "/ui-layer.json", kFixtureLayer);
-    fixture_put(client + "/ui-layer-history.jsonl", std::string(kFixtureLayerLog) + "{\"n\":3,\"cut");
+    fixture_put(client + "/ui-layer-history.jsonl", std::string(kFixtureLayerLog) + "{\"after\":3,\"cut");
     fixture_put(client + "/tab-layout.json",
                 "{\"version\":1,\"selected\":\"ai:birch\",\"tabs\":[[\"sprint\",\"sprint\",\"\"],[\"ai:birch\",\"ais\",\"\"],"
                 "[\"ai:alder\",\"ais\",\"\"],[\"terminal:1\",\"terminals\",\"/made/up\"]]}\n");
@@ -381,6 +381,9 @@ inline void make_v1_window(const std::string& client) {
     fixture_put(client + "/selected-tab.txt", "nexus selected tab 2\nai alder\n");
     fixture_put(client + "/text-scale.txt", "nexus text scale 1\n2\n");
     fixture_put(client + "/hide-mode.txt", "nexus hide mode 1\nshow\n");
+    // /quiet in alder's conversation and one in a conversation of another server; quiet.txt is the person's own
+    fixture_put(client + "/session-quiet.txt",
+                "\"elsewhere 1 alder acct-north\" 1\n\"localhost 1 alder acct-north\" 1\n");
     fixture_put(client + "/composers.txt",
                 "nexus composers 1\ncomposer localhost alder 15 14\nThe other gate?\nand its\nhinge\n\n"
                 "composer localhost birch 0 9\n\nHello bir\ncomposer localhost cedar 0 4\n\nHm. \n");

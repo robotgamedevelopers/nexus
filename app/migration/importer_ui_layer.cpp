@@ -4,7 +4,9 @@
 // What maps to what (app/engine/ui_layer_store.h, whose load() reads it): the document as it is, one record; each line of
 // the log as it is, one record each, numbered from 0, so that an undo in v2 takes back the last change made in v1. What v1
 // itself would refuse to read is not carried and is a notice: the window then has the shipped look, as in v1. Which of its
-// settings v2's window takes is decided by v2's own rules (scripts/views/theme.star) when it reads the layer.
+// settings v2's window takes is decided by v2's own rules (scripts/views/theme.star) when it reads the layer. One thing is
+// left out: `dashboards`, which neither lets a layer set (v1.0.80's window refuses the whole layer for it). The setting and
+// the changes that made it go, with a notice of their keys, and all the person's other settings come over.
 #include "importer.h"
 #include "importer_v1_state.h"
 #include "importer_v2_bus.h"
@@ -13,6 +15,8 @@
 #include "../store/schema.h"
 
 #include "v1_parsers.h"
+
+#include <algorithm>
 
 namespace nexus::app::migration {
 
@@ -43,6 +47,7 @@ public:
             return Status::Ok();
         }
         std::vector<std::string> lines;
+        std::size_t without = 0;
         V1ClientHomeState parsed;
         if (const Status st = parse_v1_ui_layer({}, log, parsed); !st.ok()) {
             notices_.push_back("v1's log of changes to the window is not carried, as it does not read: " + st.message);
@@ -51,8 +56,21 @@ public:
                 const std::size_t nl = log.find('\n', at);
                 if (nl == std::string::npos) break;  // a line v1 has not finished
                 if (nl != at) lines.push_back(log.substr(at, nl - at));
+                JsonValue change;
+                if (nl != at && parse_json(lines.back(), change).ok()) {
+                    const JsonValue* key = change.find("key");
+                    if (key != nullptr && key->is_string() && (key->s == "dashboards" || key->s.compare(0, 11, "dashboards.") == 0)) {
+                        lines.pop_back();
+                        ++without;
+                    }
+                }
                 at = nl + 1;
             }
+        }
+        if (dashboards_ || without != 0) {
+            notices_.push_back("the layer's setting `dashboards` is not carried" +
+                               (without == 0 ? std::string() : " (nor " + std::to_string(without) + " of its changes in the log)") +
+                               ": no layer may set it, in v1 or in v2; the other settings are carried");
         }
         for (std::size_t i = 0; i < lines.size(); ++i) {
             store::AdditiveRecordBuilder rec;
@@ -80,17 +98,23 @@ public:
     std::vector<std::string> notices() const override { return notices_; }
 
 private:
-    // v1's read_layer: version 1, settings an object, no dashboards in it. Why not, or empty.
-    std::string unreadable(const std::string& text, bool exists) {
+    // v1's read_layer: version 1, settings an object. Why not, or empty. Dashboards are taken out of `text`.
+    std::string unreadable(std::string& text, bool exists) {
         members_ = 0;
+        dashboards_ = false;
         if (!exists) return {};
         JsonValue doc;
         if (const Status st = parse_json(text, doc); !st.ok()) return st.message;
         const JsonValue* version = doc.find("version");
         if (!doc.is_object() || version == nullptr || !version->is_int() || version->i != 1) return "it is not version 1";
-        const JsonValue* settings = doc.find("settings");
-        if (settings != nullptr && !settings->is_object()) return "its settings are not an object";
-        if (settings != nullptr && settings->find("dashboards") != nullptr) return "it holds dashboards";
+        for (auto& [name, settings] : doc.obj) {
+            if (name != "settings") continue;
+            if (!settings.is_object()) return "its settings are not an object";
+            const auto at = std::remove_if(settings.obj.begin(), settings.obj.end(), [](const auto& m) { return m.first == "dashboards"; });
+            dashboards_ = at != settings.obj.end();
+            settings.obj.erase(at, settings.obj.end());
+        }
+        if (dashboards_) text = encode_json_canonical(doc);
         members_ = doc.obj.size();
         return {};
     }
@@ -103,6 +127,7 @@ private:
     std::vector<V2Put> puts_;
     std::vector<std::string> notices_;
     std::size_t members_ = 0;
+    bool dashboards_ = false;  // the layer set them
     std::size_t count_ = 0;
     KindTally tally_;
 };

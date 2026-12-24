@@ -70,9 +70,6 @@ inline constexpr const char* kV1GatedMailKind = "import.v1_mail";
 //                        (importer_ended_work.cpp).
 inline constexpr const char* kV1GatedEndedWorkKind = "import.v1_ended";
 
-// The receipt's note of v1's window directory, "window_dir\t<path>" (importer_window.cpp), for the gate.
-inline constexpr const char* kV1WindowDirNote = "window_dir";
-
 // What v1 kept of an AI that v2 has nothing to read yet (importer_session_facts.cpp): kept in the v2 store so that it is
 // not lost with v1's directory. Schema 1.0.1.
 //   kV1SessionFactsKind  per session (keyed by its id): str goal, u64 when its next reminder was due (ms), u64 1 when the

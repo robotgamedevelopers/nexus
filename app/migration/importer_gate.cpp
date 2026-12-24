@@ -207,7 +207,7 @@ Status window_since(store::Fs& os, const GateOptions& opts, std::vector<std::str
     if (const auto rs = os.read_whole(path, raw); !rs.is_ok()) {
         return Status::IoError("release: the import's receipt " + path + " does not read: " + rs.message());
     }
-    const std::string text = str_of(raw), note = std::string("note\t") + kV1WindowDirNote + "\t", read = "read\tclient:";
+    const std::string text = str_of(raw), note = "client\t", read = "read\tclient:";
     std::string dir;
     std::map<std::string, std::string> then;  // file -> "<size>\t<SHA-256>"
     for (std::size_t at = 0; at < text.size();) {
@@ -226,7 +226,7 @@ Status window_since(store::Fs& os, const GateOptions& opts, std::vector<std::str
         notices.push_back("v1's window directory " + dir + " does not open, so what was typed there since the import is not known");
         return Status::Ok();
     }
-    for (const char* rel : {"composers.txt", "kept-drafts.txt", "ui-layer.json", "tab-layout.json"}) {
+    for (const char* rel : {"composers.txt", "kept-drafts.txt", "ui-layer.json", "session-quiet.txt", "tab-layout.json"}) {
         std::string bytes, now;
         bool exists = false;
         const Status st = window->read_file(rel, bytes, exists);
@@ -420,8 +420,7 @@ private:
                                               o.waiting.front() != kV1SwitchedPrompt))) {  // v1 says it once
                 // In the words v2's own restart recovery uses (DriverSessionManager::recover_from_store).
                 ++snap.return_owed;
-                snap.last_return_notice =
-                    "RETURNED: nexus-server restarted before your previous driver/turn ended; verify background work.";
+                snap.owe_returned("RETURNED: nexus-server restarted before your previous driver/turn ended; verify background work.");
                 ++rep_.interrupted;
             }
             for (const std::string& p : o.waiting) {

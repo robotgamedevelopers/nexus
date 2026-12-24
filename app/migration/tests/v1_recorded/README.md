@@ -19,12 +19,20 @@ with instances, one of them then taken off the roster, 13 tabs on 11 accounts, e
 `Hub::returnCutMail`), notes with a file, timers, duty, own work, a conversation cleared, tabs archived.
 `importer_v1_hub_test.cpp` imports it and holds each message to `sent.tsv`.
 
+`hub` is a server that died (its store is what a kill or a loss of power leaves: turns open, drivers nobody saw end).
+`hub_stopped` is the same one stopped in the ordinary way, `Server::endDrivers`, which is what the switch does.
+
+What this proves and what it does not: `record_store.cpp` hands v1's store a state made by hand, so it shows how v1 writes a
+state and not that v1 reaches it. `record_hub.cpp` reaches its states by v1's own steps. In `sent.tsv` the state `moved` is a
+message that waited in the driver of a tab that was then archived: v1 has it as delivered, and gives it to nobody.
+
 How it was made, on a Linux machine with this repository and clang:
 
     git worktree add --detach v1tree v1.0.80
     cp app/migration/tests/v1_recorded/record_hub.cpp v1tree/tests/server/drivers_swap_test.cpp   # its target has what is needed
     cmake -S v1tree -B v1 -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++
     ninja -C v1 drivers_swap_test
+    ORDINARY_STOP=1 v1/tests/server/drivers_swap_test /tmp/stopped
     v1/tests/server/drivers_swap_test /tmp/garden          # and `... /tmp/garden 88` for one of the size of a real one
 
 The note store draws its epoch, and the bus each message's mark, at random: another run differs in those.

@@ -287,8 +287,9 @@ private:
             snap.transcript = transcript_of(s.transcript, turns);
             snap.next_turn = std::max<std::uint64_t>({1, s.driver.next_turn, turns + 1});
             records.emplace_back(snap.config.session_id, drivers::encode_session_record(snap));
-            std::vector<std::string> waiting = v1_waiting_prompts(store_, id, s);
-            for (const auto& [entry, prompt] : v1_mail_off_duty(store_, id, s)) {
+            const bool gone = v1_ai_gone(roster_, has_roster_, s.info.ai_name);
+            std::vector<std::string> waiting = v1_waiting_prompts(store_, id, s, gone);
+            for (const auto& [entry, prompt] : v1_mail_off_duty(store_, id, s, gone)) {
                 waiting.erase(std::remove(waiting.begin(), waiting.end(), prompt), waiting.end());
             }
             std::string continuation = s.driver.continuation_prompt;
@@ -339,12 +340,13 @@ private:
 
 }  // namespace
 
-// The prompts waiting for v1's driver as v1's next start finds them (src/server/drivers.cpp startSession): when a
-// turn is open, the nexus AIs' messages written in it are put back first, after a prompt of the server's own.
-std::vector<std::string> v1_waiting_prompts(const V1StoreState& store, std::uint64_t id, const V1Session& s) {
-    std::vector<std::string> waiting = s.driver.waiting;
-    if (s.driver.open_turn == 0) return waiting;
-    std::vector<std::string> again;
+bool v1_ai_gone(const V1Registry& roster, bool present, const std::string& ai) {
+    return present && std::none_of(roster.ais.begin(), roster.ais.end(), [&ai](const V1Ai& a) { return a.name == ai; });
+}
+
+std::vector<std::pair<std::string, std::string>> v1_cut_mail(const V1StoreState& store, std::uint64_t id, const V1Session& s) {
+    std::vector<std::pair<std::string, std::string>> cut;
+    if (s.driver.open_turn == 0) return cut;
     for (const std::string& mail : s.driver.turn_mail) {
         const std::string returned = "nexus:mail-returned:" + mail + ":" + std::to_string(id) + ":";
         const auto back = store.raw_applied.lower_bound(returned);
@@ -355,13 +357,25 @@ std::vector<std::string> v1_waiting_prompts(const V1StoreState& store, std::uint
         const auto e = std::find_if(s.transcript.begin(), s.transcript.end(), [&mail](const V1Entry& x) {
             return x.kind == 5u && v1_native_id(x.bus_prompt) == mail;
         });
-        if (e == s.transcript.end()) continue;
-        std::string p = e->bus_prompt + std::string(kV1ReplayNote);
+        if (e != s.transcript.end()) cut.emplace_back(mail, e->bus_prompt);
+    }
+    return cut;
+}
+
+// The prompts waiting for v1's driver as v1's next start finds them (src/server/drivers.cpp startSession): when a
+// turn is open, the nexus AIs' messages written in it are put back first, after a prompt of the server's own.
+std::vector<std::string> v1_waiting_prompts(const V1StoreState& store, std::uint64_t id, const V1Session& s, bool gone) {
+    std::vector<std::string> waiting = s.driver.waiting;
+    if (gone) return waiting;
+    std::vector<std::string> again;
+    for (const auto& [mail, prompt] : v1_cut_mail(store, id, s)) {
+        std::string p = prompt + std::string(kV1ReplayNote);
         if (std::find(waiting.begin(), waiting.end(), p) == waiting.end() &&
             std::find(again.begin(), again.end(), p) == again.end()) {
             again.push_back(std::move(p));
         }
     }
+    if (again.empty()) return waiting;
     const bool server_first = !waiting.empty() && (waiting.front() == kV1InterruptedPrompt ||
                                                    waiting.front() == kV1SwitchedPrompt);
     waiting.insert(waiting.begin() + (server_first ? 1 : 0), again.begin(), again.end());

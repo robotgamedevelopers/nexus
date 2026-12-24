@@ -98,6 +98,15 @@ public:
         std::ofstream(v1_ + "/nexus-config/ais.json") << accounts::aisText(registry_);
     }
     void close() { hub_.reset(), drivers_.reset(), store_.reset(); }
+    // The server stops in the ordinary way (src/server/server.cpp Server::endDrivers): each driver ended and waited for.
+    void stop() {
+        if (!drivers_->shutdown(now_)) fail("shutdown");
+        while (drivers_->alive()) {
+            now_ += 250;
+            if (!drivers_->serve(now_, nullptr)) fail("serve");
+        }
+        close();
+    }
 
     void serve() {
         for (int i = 0; i < 4; ++i) {
@@ -364,7 +373,8 @@ int main(int argc, char** argv) {
     w.say(birch, "Paint the fence.");
     const auto tin = w.send(alder, "birch", "The tin", "There is half a tin of green left.");
     w.mail[tin].state = "turn";
-    w.close();
+    if (std::getenv("ORDINARY_STOP") != nullptr) w.stop();
+    else w.close();
 
     std::ofstream(w.v1_ + "/drivers") << w.table_;
     std::ofstream(w.v1_ + "/config") << "machine box\n";
