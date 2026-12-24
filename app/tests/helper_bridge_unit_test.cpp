@@ -331,9 +331,9 @@ void test_v1_schemas_typed_fields_grants_and_ports(const fs::path& base) {
 
         // Non-cache directory without Go README is refused!
         const std::string bad_gc_json = "{\"action\":\"clean\",\"cache\":\"" + work_emma.generic_string() + "\"}";
-        HB_CHECK(broker::prepare_nova_bridge_call(
-                     non_admin, "nexus_go_cache_clean", parse_obj(bad_gc_json), policy, dir, env)
-                     .immediate.refused,
+        const auto not_go = broker::prepare_nova_bridge_call(
+                     non_admin, "nexus_go_cache_clean", parse_obj(bad_gc_json), policy, dir, env);
+        HB_CHECK(!not_go.has_immediate && not_go.check_before_start && !not_go.check_before_start().empty(),
                  "non-GOCACHE directory refused");
     }
 
