@@ -696,7 +696,10 @@ void Prompt::style_leaves(Frame& f, PrLayoutNode box, PrLayoutNode edit, PrLayou
         }
         if (now != styled_) {
             styled_ = std::move(now);
-            another_round(f, box);
+            for (const auto leaf : walked) {
+                PrVec2 extent{};
+                (void)prUiExtent(f.ui, leaf, PrUiAxisFlag_Both, &extent);
+            }
         }
         return;
     }
