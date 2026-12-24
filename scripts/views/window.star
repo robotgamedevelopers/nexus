@@ -20,20 +20,25 @@ view(state, layer), its nodes, and event(state, event, layer), its actions, [] f
 
 load("scripts/views/window_tabs.star", "kit_theme", "window_panel", tabs_event = "event", tabs_view = "view", tabs_with_error = "with_error")
 
+load("scripts/views/window_terminal.star", "selected_terminal", terminal_event = "event", terminal_view = "view")
+
 # No __exports__: these are the window's own calls (StarlarkHost::call), not functions an AI may call by RPC.
 
 # What is not ported yet is still drawn by hand: this node shows it, in the room the ported parts leave.
 HAND_DRAWN = {"kind": "legacy", "key": "page", "flex": "fill", "min_height": 0}
 
 # The parts' event functions, asked in this order until one answers.
-_EVENTS = [tabs_event]
+_EVENTS = [terminal_event, tabs_event]
 
 def frame(state, layer = {}):
     """The kit theme and the tree of the whole window."""
     if state["lock"]["locked"] or state["modal"]["covers"]:
         # The lock screen and the dialogs are drawn by hand still, over the whole window.
         return {"theme": kit_theme(layer), "view": window_panel([HAND_DRAWN])}
-    return {"theme": kit_theme(layer), "view": window_panel(tabs_view(state, layer) + [HAND_DRAWN])}
+    # A terminal's tab is the terminal alone, with no prompt; the hand-drawn page is every other tab's. The terminals that
+    # do not show stay in the tree, so that each keeps its place in its scrollback.
+    page = [] if selected_terminal(state) != None else [HAND_DRAWN]
+    return {"theme": kit_theme(layer), "view": window_panel(tabs_view(state, layer) + terminal_view(state, layer) + page)}
 
 def event(state, event, layer = {}):
     """The actions an event asks for, [] for none."""
@@ -59,6 +64,18 @@ def test_frame_shows_the_header_and_the_page():
     keys = [n["key"] for n in frame(_TEST_STATE)["view"]["children"]]
     if keys != ["header", "page"]:
         fail("the window is its header and its page")
+
+def test_a_terminal_takes_the_page():
+    state = dict(_TEST_STATE)
+    state["tabs"] = {"tabs": _TEST_STATE["tabs"]["tabs"] + [{"id": "9", "kind": "terminal", "title": ""}], "selected": "9"}
+    if [n["key"] for n in frame(state)["view"]["children"]] != ["header", "terminal_9"]:
+        fail("a terminal's tab has no page and no prompt")
+    state["tabs"]["selected"] = "1"
+    nodes = frame(state)["view"]["children"]
+    if [n["key"] for n in nodes] != ["header", "terminal_9", "page"] or nodes[1]["shown"]:
+        fail("a terminal that does not show keeps its node")
+    if event(state, {"kind": "key", "chord": "Command+T", "repeat": False}) != [{"do": "open_terminal"}]:
+        fail("Command-T opens a terminal from any tab")
 
 def test_a_locked_window_names_nothing():
     locked = {"window": _TEST_STATE["window"], "lock": {"locked": True}, "link": {"ready": True}}

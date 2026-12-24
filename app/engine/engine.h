@@ -17,6 +17,7 @@
 #include "app/engine/jobs_store.h"
 #include "app/engine/roster_settings.h"
 #include "app/engine/window_host.h"
+#include "app/engine/window_terminals.h"
 #include "app/engine/window_painter.h"
 #include "app/jobs/jobs.h"
 #include "app/migration/handover.h"
@@ -596,7 +597,6 @@ private:
         std::optional<TakenDraft> took_draft;
     };
     std::map<std::uint64_t, DraftSubmission> draft_submissions_;
-    std::string window_paint_error_;   // the window painter's last failure, said on stderr when it changes
     struct DraftUploadFile {
         std::string marker;
         std::string name;
@@ -618,6 +618,7 @@ private:
     std::string attachment_words(const char* fn, const std::string& args_json) const;
     std::unique_ptr<sync::WindowSync> win_sync_;
     std::unique_ptr<terminals::TerminalWindowLink> terminal_link_;
+    std::unique_ptr<WindowTerminals> terminal_tabs_;
     std::optional<std::pair<std::uint64_t, std::uint64_t>> roster_revision_;
     std::size_t roster_visible_tab_count_ = 0;
     std::unique_ptr<RosterSelection> roster_selection_;

@@ -5,6 +5,7 @@
 #pragma once
 
 #include "app/engine/window_element_facts.h"
+#include "app/engine/window_terminals.h"
 #include "app/sync/session_cursor.h"
 #include "app/sync/sync.h"
 #include "app/window/window_shell.h"
@@ -30,6 +31,8 @@ public:
     bool blob(std::string_view blob_id, const BytesFn& read) const override;
     std::string blob_refusal(std::string_view blob_id) const override;
     bool draft(std::uint64_t session_id, WindowDraft& out) const override;
+    std::shared_ptr<const terminals::TerminalView> terminal(std::uint64_t tab) const override;
+    void set_terminals(const WindowTerminals* terminals) { terminals_ = terminals; }
 
 private:
     struct Decoded {
@@ -39,6 +42,7 @@ private:
     };
     const sync::WindowSync* sync_ = nullptr;            // null while locked
     const window::WindowShell* shell_ = nullptr;        // null while locked
+    const WindowTerminals* terminals_ = nullptr;        // null: no server; not read while locked
     mutable std::map<std::uint64_t, Decoded> transcripts_;   // by session; dropped when locked or the server changes
 };
 
@@ -46,12 +50,16 @@ private:
 class WindowEditsWriter final : public WindowEdits {
 public:
     void set_target(window::WindowShell& shell) { shell_ = &shell; }
+    void set_terminals(WindowTerminals* terminals) { terminals_ = terminals; }
 
     bool set_draft(std::uint64_t session_id, const WindowDraft& draft) override;
     bool copy_text(std::string_view text) override;
+    bool terminal_input(std::uint64_t tab, std::string_view bytes) override;
+    bool terminal_resize(std::uint64_t tab, std::uint32_t columns, std::uint32_t rows) override;
 
 private:
     window::WindowShell* shell_ = nullptr;
+    WindowTerminals* terminals_ = nullptr;
 };
 
 }  // namespace nexus::app::engine

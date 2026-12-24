@@ -1,5 +1,6 @@
 #include "app/engine/window_actions.h"
 
+#include "app/engine/window_terminals.h"
 #include "app/starlark/json_lite.h"
 
 #include <algorithm>
@@ -113,6 +114,38 @@ bool open_session_menu(const WindowActionContext& c, const jl::JsonValue&, std::
     return true;
 }
 
+// {"do": "open_terminal", "directory"}: a new terminal on the server, in a tab of its own; without a directory its shell
+// starts in the home directory.
+bool open_terminal(const WindowActionContext& c, const jl::JsonValue& action, std::string& why) {
+    const auto* directory = text_field(action, "directory");
+    if (c.terminals == nullptr || !c.terminals->open(c.shell, directory != nullptr ? *directory : std::string(), c.now_s)) {
+        why = "this window has no server to run one";
+        return false;
+    }
+    return true;
+}
+
+// {"do": "close_terminal", "id", "keep_seconds", "keep_most"}: the tab goes, and its shell, kept that long for
+// reopen_terminal with at most that many kept; without them it ends at once.
+bool close_terminal(const WindowActionContext& c, const jl::JsonValue& action, std::string& why) {
+    const auto count = [&](const char* name) {
+        const auto value = number_field(action, name);
+        return value ? static_cast<std::uint32_t>(std::clamp<std::int64_t>(*value, 0, UINT32_MAX)) : 0u;
+    };
+    if (c.terminals == nullptr ||
+        !c.terminals->close(c.shell, id_field(action, "id"), count("keep_seconds"), count("keep_most"), c.now_s)) {
+        why = "there is no such terminal's tab";
+        return false;
+    }
+    return true;
+}
+
+// {"do": "reopen_terminal"}: the newest closed terminal whose shell is still kept; nothing when none is.
+bool reopen_terminal(const WindowActionContext& c, const jl::JsonValue&, std::string&) {
+    if (c.terminals != nullptr) c.terminals->reopen();
+    return true;
+}
+
 using ActionFn = bool (*)(const WindowActionContext&, const jl::JsonValue&, std::string& why);
 struct Action {
     std::string_view name;
@@ -124,6 +157,9 @@ constexpr Action kActions[] = {
     {"select_tab", select_tab},
     {"move_tab", move_tab},
     {"open_session_menu", open_session_menu},
+    {"open_terminal", open_terminal},
+    {"close_terminal", close_terminal},
+    {"reopen_terminal", reopen_terminal},
 };
 
 const Action* find_action(std::string_view name) {

@@ -148,6 +148,7 @@ public:
     // Shows the newest terminal kept again, its id its own and its opener `opener`; refused when none is.
     void reopen(const std::string& opener);
 
+    const std::string& token() const { return token_; }
     // Whether the server answered this link and runs terminals for it.
     bool served() const { return served_; }
     std::uint32_t epoch() const { return epoch_; }

@@ -88,6 +88,22 @@ bool WindowEditsWriter::set_draft(std::uint64_t session_id, const WindowDraft& d
     return true;
 }
 
+std::shared_ptr<const terminals::TerminalView> WindowFactsReader::terminal(std::uint64_t tab) const {
+    if (shell_ == nullptr || terminals_ == nullptr) return nullptr;
+    const auto* held = terminals_->find(tab);
+    return held != nullptr ? held->view : nullptr;
+}
+
+bool WindowEditsWriter::terminal_input(std::uint64_t tab, std::string_view bytes) {
+    return shell_ != nullptr && terminals_ != nullptr && shell_->client_lock().draws_content() &&
+           terminals_->input(tab, bytes);
+}
+
+bool WindowEditsWriter::terminal_resize(std::uint64_t tab, std::uint32_t columns, std::uint32_t rows) {
+    return shell_ != nullptr && terminals_ != nullptr && shell_->client_lock().draws_content() &&
+           terminals_->resize(tab, columns, rows);
+}
+
 bool WindowEditsWriter::copy_text(std::string_view text) {
     if (shell_ == nullptr || !shell_->client_lock().draws_content()) return false;
 #if defined(__APPLE__)

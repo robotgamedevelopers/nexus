@@ -19,13 +19,15 @@ add_library(nexus_app_terminals STATIC
     terminal_runner.cpp
     terminal_screen.h
     terminal_shells.h
-    terminal_shells.cpp
-    terminal_view.h
-    terminal_view.cpp)
+    terminal_shells.cpp)
+# What a window holds of a terminal and how it paints it, alone: the window's module links this and no more of the engine.
+add_library(nexus_app_terminal_view STATIC terminal_view.h terminal_view.cpp)
+target_include_directories(nexus_app_terminal_view PUBLIC ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/../..)
+target_compile_options(nexus_app_terminal_view PRIVATE ${terminals_warnings})
 target_include_directories(nexus_app_terminals PUBLIC ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/../..)
 set(THREADS_PREFER_PTHREAD_FLAG ON)
 find_package(Threads REQUIRED)
-target_link_libraries(nexus_app_terminals PUBLIC nexus_app_sync nexus_core_platform Threads::Threads)
+target_link_libraries(nexus_app_terminals PUBLIC nexus_app_terminal_view nexus_app_sync nexus_core_platform Threads::Threads)
 target_compile_options(nexus_app_terminals PRIVATE ${terminals_warnings})
 
 # Where the build has Prax (app/window_prax), the emulator: Prax's lib/vterm, v1.0.80's, in a module of its own whose

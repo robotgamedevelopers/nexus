@@ -47,6 +47,7 @@ public:
         const starlark::StarlarkHost& game;
         sync::WindowSync* sync = nullptr;          // null: no server yet
         UnifiedWindowEngine* engine = nullptr;     // for the actions that need it
+        WindowTerminals* terminals = nullptr;      // null: no server
         const std::string* layer_json = nullptr;   // the settings layer, for a test; null: the one the sync holds
         std::string script_error;                  // why the last edit of the scripts was not taken, empty for none
         std::uint64_t scripts = 0;                 // changes whenever the scripts in force do

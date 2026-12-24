@@ -73,9 +73,11 @@ bool WindowHost::draw_with(const Context& c, const std::string& layer, Good& out
 bool WindowHost::refresh(const Context& c, std::string& error) {
     facts_.set_source(c.sync, c.shell);
     edits_.set_target(c.shell);
+    edits_.set_terminals(c.terminals);
+    facts_.set_terminals(c.terminals);
     const std::uint64_t layer_version =
         c.sync != nullptr ? c.sync->record_version(ui_layer_store::kLayerKind, ui_layer_store::kLayerKey) : 0;
-    std::string state = window_state_json(WindowStateInput{c.shell, c.sync, width_, height_});
+    std::string state = window_state_json(WindowStateInput{c.shell, c.sync, width_, height_, c.terminals});
     const std::string* const given = c.layer_json;
     if (called_ && layer_version == layer_version_ && (given == nullptr || *given == layer_) && c.scripts == scripts_ &&
         c.script_error == script_error_ && event_error_ == drawn_event_error_ && state == state_) {
@@ -150,7 +152,7 @@ bool WindowHost::ask(const Context& c, const std::string& event, std::string& ac
 }
 
 void WindowHost::act(const Context& c, const std::string& actions) {
-    const auto result = run_window_actions(WindowActionContext{c.shell, c.time_s, c.sync, c.engine}, actions);
+    const auto result = run_window_actions(WindowActionContext{c.shell, c.time_s, c.sync, c.engine, c.terminals}, actions);
     for (const auto& why : result.refused) std::fprintf(stderr, "nexus window: %s\n", why.c_str());
 }
 
@@ -200,6 +202,8 @@ bool WindowHost::input(const Context& c, const core::interface::Input& input) {
     // First of all: nothing of the painter's runs with what a window that has locked since could read.
     facts_.set_source(c.sync, c.shell);
     edits_.set_target(c.shell);
+    edits_.set_terminals(c.terminals);
+    facts_.set_terminals(c.terminals);
     if (input.kind == InputKind::resize) return false;
     if (input.kind == InputKind::focus) {
         // The window lost the focus: a press it held is cancelled (a drag goes back) and its hover leaves. The

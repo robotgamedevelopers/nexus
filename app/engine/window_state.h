@@ -16,11 +16,14 @@
 
 namespace nexus::app::engine {
 
+class WindowTerminals;   // app/engine/window_terminals.h
+
 struct WindowStateInput {
     const window::WindowShell& shell;
     const sync::WindowSync* sync = nullptr;   // null: no server yet
     float width = 0.0f;                       // the window's size, logical px
     float height = 0.0f;
+    const WindowTerminals* terminals = nullptr;   // null: no server
 };
 
 // Each returns one JSON object.
@@ -34,7 +37,7 @@ std::string prompt(const WindowStateInput& in);     // {"empty", "focused"}
 std::string menu(const WindowStateInput& in);       // {"open": "" | "session" | "account" | ...}
 std::string modal(const WindowStateInput& in);      // {"open": "" | "secret" | "archive", "covers": it is hand-drawn and covers all}
 std::string find(const WindowStateInput& in);       // {"open"}
-std::string terminal(const WindowStateInput& in);   // {}
+std::string terminal(const WindowStateInput& in);   // {"served", "tabs": {id: {"problem", "ended"}}}
 }  // namespace window_sections
 
 // Every section, as {"<name>": <section>, ...}.

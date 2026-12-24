@@ -12,6 +12,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -19,6 +20,10 @@
 
 namespace nexus::app::sync {
 struct SyncedTranscriptEntry;   // app/sync/session_cursor.h
+}
+
+namespace nexus::app::terminals {
+struct TerminalView;            // app/terminals/terminal_view.h
 }
 
 namespace nexus::app::engine {
@@ -61,6 +66,9 @@ public:
     virtual bool blob(std::string_view blob_id, const BytesFn& read) const { (void)blob_id; (void)read; return false; }
     // Why the server refused a blob (a code, which the game words); empty for no refusal.
     virtual std::string blob_refusal(std::string_view blob_id) const { (void)blob_id; return {}; }
+    // The screen of the server's terminal that tab `tab` shows; null when it shows none yet. The same pointer is the same
+    // screen.
+    virtual std::shared_ptr<const terminals::TerminalView> terminal(std::uint64_t tab) const { (void)tab; return nullptr; }
     // A session's draft; false when it has none.
     virtual bool draft(std::uint64_t session_id, WindowDraft& out) const { (void)session_id; (void)out; return false; }
 };
@@ -74,6 +82,12 @@ public:
 
     // The session's draft is now this; its caret and anchor are held within its text. Its quoted images and blocks stay.
     virtual bool set_draft(std::uint64_t session_id, const WindowDraft& draft) { (void)session_id; (void)draft; return false; }
+    // What was typed into the terminal of tab `tab`, as its program reads it, and its view's new size in cells.
+    virtual bool terminal_input(std::uint64_t tab, std::string_view bytes) { (void)tab; (void)bytes; return false; }
+    virtual bool terminal_resize(std::uint64_t tab, std::uint32_t columns, std::uint32_t rows) {
+        (void)tab; (void)columns; (void)rows;
+        return false;
+    }
     // Puts plain text on the system's clipboard; false where the window cannot yet.
     virtual bool copy_text(std::string_view text) { (void)text; return false; }
 };

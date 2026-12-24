@@ -4830,6 +4830,7 @@ WindowHost::Context UnifiedWindowEngine::window_host_context(std::uint64_t frame
     WindowHost::Context context{shell_, *starlark_};
     context.sync = win_sync_.get();
     context.engine = this;
+    context.terminals = terminal_tabs_.get();
     context.script_error = starlark_last_error();
     context.scripts = script_changes_;
     context.time_s = std::chrono::duration<double>(at.time_since_epoch()).count();
@@ -4847,6 +4848,7 @@ Status UnifiedWindowEngine::open(sync::ChannelTransport* sync_transport, bool aw
         wopts.durable_commands = !cfg_.composer_checkpoint_path.empty();
         pending = std::make_unique<sync::WindowSync>(*sync_transport, wopts);
         terminal_link_ = std::make_unique<terminals::TerminalWindowLink>(*sync_transport);
+        terminal_tabs_ = std::make_unique<WindowTerminals>(*terminal_link_);
     }
 
     if (!cfg_.composer_checkpoint_path.empty()) {
@@ -5385,6 +5387,10 @@ Status UnifiedWindowEngine::flush_composer_checkpoint() {
 sync::Status UnifiedWindowEngine::tick_window_sync() {
     if (terminal_link_) terminal_link_->tick();
     if (!win_sync_ || awaiting_window_handover_) return sync::Status::ok();
+    if (terminal_tabs_) {
+        const auto at = cfg_.frame_time_override ? cfg_.frame_time_override(input_frame_seq_) : AnimationClock::Clock::now();
+        terminal_tabs_->follow(shell_, std::chrono::duration<double>(at.time_since_epoch()).count());
+    }
     if (composer_checkpoint_) {
         win_sync_->allow_checkpointed_commands(composer_checkpoint_->persisted_commands());
     }
