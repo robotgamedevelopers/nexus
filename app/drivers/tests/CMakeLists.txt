@@ -22,6 +22,11 @@ add_executable(app_drivers_sign_in_walk sign_in_walk.cpp)
 target_link_libraries(app_drivers_sign_in_walk PRIVATE nexus_app_drivers)
 target_compile_options(app_drivers_sign_in_walk PRIVATE ${app_drivers_test_warnings})
 
+# The Codex boot walk (models/CodexBootTrace.tla; row 2.5 part 3: the account read before the thread).
+add_executable(app_drivers_codex_boot_walk codex_boot_walk.cpp)
+target_link_libraries(app_drivers_codex_boot_walk PRIVATE nexus_app_drivers)
+target_compile_options(app_drivers_codex_boot_walk PRIVATE ${app_drivers_test_warnings})
+
 # The Grok child batch's trace walk (models/GrokChildBatchTrace.tla).
 add_executable(app_drivers_grok_batch_walk grok_batch_walk.cpp)
 target_link_libraries(app_drivers_grok_batch_walk PRIVATE nexus_app_drivers)
@@ -225,7 +230,16 @@ if(APP_DRIVERS_TESTS)
         grok_free_tier
         antigravity_free_tier
         paid_tiers_are_signed_in
-        antigravity_verification_is_not_sign_in)
+        antigravity_verification_is_not_sign_in
+        codex_account_read_error_keeps_the_login
+        codex_account_read_unreachable_keeps_the_login
+        codex_account_kinds
+        codex_account_read_never_answered
+        codex_account_answer_by_its_id_only
+        codex_sign_in_reads_the_account_again
+        codex_sign_in_sends_the_oldest_prompt
+        muse_account_read_answers
+        grok_billing_answers)
     # What v2 does not do yet, each case with why.
     set(app_drivers_sign_in_expected_fail
         # The held driver is left running: ending it waits for row 2.6 (a message starts a driver that is merely not
@@ -233,12 +247,7 @@ if(APP_DRIVERS_TESTS)
         held_driver_is_ended
         # v1's hub refuses the person's prompt on the primary chat of a signed-out account, whose sign-in card is the way
         # out. v2 runs no sign-in yet (row 2.5 part 4), so the prompt tries the login again (sign_in.cpp).
-        person_prompt_on_the_held_primary_is_refused
-        # Codex and Muse never send account/read (nor Muse usage/refresh), and Grok never _x.ai/billing: the
-        # account checks v1 makes before a turn (backends.py:1736-1745, muse_account.py:444-457, backends.py:2250).
-        codex_account_read_signed_out
-        muse_account_read_signed_out
-        grok_free_tier)
+        person_prompt_on_the_held_primary_is_refused)
     foreach(case IN LISTS app_drivers_sign_in_cases)
         add_test(NAME app_drivers_sign_in_${case} COMMAND app_drivers_sign_in_test ${case})
         set_tests_properties(app_drivers_sign_in_${case} PROPERTIES LABELS unit TIMEOUT 60)

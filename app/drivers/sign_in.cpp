@@ -24,7 +24,17 @@
 //     (recover, :2679-2702); any turn that opens first settles it (:2451-2452).
 // Kept in memory only, as v1 keeps refused_ and its owed recovery: a server restart forgets it (hub.h:1415).
 // The model is models/AppDriversSignIn.tla, bound to this code by tests/sign_in_walk.cpp.
+//
+// The account checks v1 makes before a turn (row 2.5 part 3; login_words.h says each answer's meaning):
+//   - Codex reads its account in its boot, after initialize and before the thread (v1 backends.py:1736-1745):
+//     codex_account_answered below. Signed out, the driver is ended and the session held, its queued prompts kept:
+//     the login landing starts a new driver, which reads the account again. The boot is models/CodexBoot.tla, bound to
+//     this code by tests/codex_boot_walk.cpp.
+//   - Muse's account/read and usage/refresh (muse_account.py:444-457) and Grok's _x.ai/billing (backends.py:2252-2253)
+//     are the adapter's (adapters.cpp, account checks): their refusal is a NoCredential like any other.
 #include "sessions.h"
+
+#include "login_words.h"
 
 #include "common/stop_rule.h"
 
@@ -108,6 +118,34 @@ Status DriverSessionManager::go_on_if_due(Runtime& rt, std::uint64_t now_ms) {
         return Status::ok();
     }
     return open_turn_internal(rt, std::string(kSignInGoOn), true, now_ms, nullptr);
+}
+
+Status DriverSessionManager::codex_account_answered(Runtime& rt, const JsonValue& reply, std::uint64_t now_ms) {
+    const auto refused = codex_account_answer(reply, std::nullopt);
+    if (!refused) return Status::ok();  // a paid ChatGPT account: the boot opens the thread
+    if (refused->code != proto::ErrorCode::NoCredential) {
+        return fail_codex_boot(rt, refused->cause + " Restart the driver to retry.");
+    }
+    // The login cannot be used: no thread, no prompt (v1 raises before thread/start). The driver ends as a failed
+    // boot does (its queued prompts stay), and the session and its account are held until the login lands.
+    (void)fail_codex_boot(rt, refused->cause);
+    hold_for_sign_in(rt, 0, now_ms);
+    rt.snap.last_error_code = "no_credential";
+    return persist_session(rt.snap);
+}
+
+std::string_view DriverSessionManager::codex_boot_state(const std::string& session_id) const {
+    const auto it = sessions_.find(session_id);
+    if (it == sessions_.end()) return {};
+    const Runtime& rt = it->second;
+    if (!rt.proc || rt.codex_boot_reaping || !rt.snap.driver_alive) return "none";
+    switch (rt.codex_boot) {
+        case Runtime::CodexBoot::Initialize: return "initialize";
+        case Runtime::CodexBoot::ReadAccount: return "account";
+        case Runtime::CodexBoot::OpenThread: return "thread";
+        case Runtime::CodexBoot::Ready: break;
+    }
+    return "ready";
 }
 
 } // namespace nexus::app::drivers

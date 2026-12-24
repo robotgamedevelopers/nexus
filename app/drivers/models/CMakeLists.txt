@@ -88,6 +88,27 @@ app_drivers_tlc(app_drivers_tlc_sign_in_trace_faulty_output AppDriversSignInTrac
                 PROPERTY Matches NODEADLOCK
                 WALK app_drivers_sign_in_walk DATA AppDriversSignInTraceData SEED 1 STEPS 200 FAULTY outputlifts)
 
+# A Codex session's start (row 2.5 part 3; sessions.cpp advance_codex_boot, sign_in.cpp codex_account_answered): the
+# model at four prompts, a reversed witness per invariant, and the seeded walk over the real manager checked against
+# it, with a faulty walk (the hold lifted by something other than the login) the model must refuse.
+app_drivers_tlc(app_drivers_tlc_codex_boot CodexBoot CodexBoot.cfg pass NODEADLOCK)
+foreach(w SkipAccount:ThreadOnlyAfterAccount OpenWhileBooting:PromptOnlyWhenReady KeepBooting:HeldHasNoDriver
+          DropQueue:NoPromptLost RequeueBack:OldestFirst)
+    string(REPLACE ":" ";" parts "${w}")
+    list(GET parts 0 witness)
+    list(GET parts 1 invariant)
+    string(TOLOWER "${witness}" lower)
+    app_drivers_tlc(app_drivers_tlc_codex_boot_${lower} CodexBoot witnesses/WCodexBoot${witness}.cfg
+                    invariant PROPERTY ${invariant} NODEADLOCK)
+endforeach()
+foreach(seed 1 2 3)
+    app_drivers_tlc(app_drivers_tlc_codex_boot_trace_${seed} CodexBootTrace CodexBootTrace.cfg pass
+                    WALK app_drivers_codex_boot_walk DATA CodexBootTraceData SEED ${seed} STEPS 200)
+endforeach()
+app_drivers_tlc(app_drivers_tlc_codex_boot_trace_faulty_signin CodexBootTrace CodexBootTrace.cfg invariant
+                PROPERTY Matches NODEADLOCK
+                WALK app_drivers_codex_boot_walk DATA CodexBootTraceData SEED 1 STEPS 200 FAULTY signinlifts)
+
 # The Grok child batch (nexus_child_batch, app/drivers/grok_batch.h), ported with v1's model (main 1.0.73, #2054).
 app_drivers_tlc(app_drivers_tlc_grok_batch GrokChildBatch GrokChildBatch.cfg pass)
 app_drivers_tlc(app_drivers_tlc_grok_batch_restart_wipes GrokChildBatch witnesses/WGrokBatchRestartWipes.cfg invariant PROPERTY NoSilentLoss)
