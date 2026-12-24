@@ -31,7 +31,6 @@ bool read_frame(const std::string& json, std::string& theme_json, std::string& v
     return true;
 }
 
-// What say() names a failure by: two that last together are each said once.
 constexpr const char* kLayerNotDrawn = "the settings layer is not drawn, the last good one is";
 constexpr const char* kLastGoodShown = "the last good window is shown";
 
@@ -74,8 +73,8 @@ bool WindowHost::draw_with(const Context& c, const std::string& layer, Good& out
     return read_frame(json, out.theme, out.view, why) && painter_->show(out.theme, out.view, why);
 }
 
-void WindowHost::say(const char* what, const std::string& why) {
-    std::string& said = said_[what];
+void WindowHost::say(const char* cause, const char* what, const std::string& why) {
+    std::string& said = said_[cause];
     if (said == why) return;
     std::fprintf(stderr, "nexus window: %s: %s\n", what, why.c_str());
     ++lines_said_;
@@ -117,18 +116,21 @@ bool WindowHost::refresh(const Context& c, std::string& error) {
         std::string again;
         if (last != layer_ && draw_with(c, last, made, again)) {
             ok = true;
-            say(kLayerNotDrawn, failure);
+            say("layer", kLayerNotDrawn, failure);
         }
     } else {
-        said_.erase(kLayerNotDrawn);
+        said_.erase("layer");
     }
+    if (ok) said_.erase("frame");
+    if (c.script_error.empty()) said_.erase("edit");
+    if (event_error_.empty()) said_.erase("event");
+    const char* const cause = !ok ? "frame" : !c.script_error.empty() ? "edit" : "event";
     const bool covered = hand_drawn_covers(c.shell);
     if (ok) {
         failure = !c.script_error.empty() ? c.script_error : event_error_;
         // The tree of a covered window is never the one a failing script falls back to, nor has it room for the line.
         if (!covered) good_ = std::move(made);
         if (covered || failure.empty()) {
-            if (failure.empty()) said_.erase(kLastGoodShown);
             drawable_ = true;
             failure_.clear();
             return true;
@@ -143,7 +145,7 @@ bool WindowHost::refresh(const Context& c, std::string& error) {
         error = failure_;
         return false;
     }
-    say(kLastGoodShown, failure);
+    say(cause, kLastGoodShown, failure);
     std::string shown, why;
     if (!call(c, "with_error", "[" + good_.view + "," + jl::json_escape(failure) + "," + good_.layer + "]", shown) ||
         !painter_->show(good_.theme, shown, why)) {
@@ -219,8 +221,11 @@ bool WindowHost::input(const Context& c, const core::interface::Input& input) {
     edits_.set_target(c.shell);
     if (input.kind == InputKind::resize) return false;
     // The text of a key that pressed a button goes nowhere, whatever that press opened, closed or gave the keyboard to.
-    // A pointer that moves meanwhile changes nothing of that.
-    if (input.kind != InputKind::pointer_move && std::exchange(drop_text_, false) && input.kind == InputKind::text) return true;
+    // So do its repeats (kept_key.h).
+    if (input.kind == InputKind::key_down && kept_key_.down(input.key_sym, input.repeated)) return true;
+    if (input.kind == InputKind::text && kept_key_.text(input.text, input.composing)) return true;
+    if (input.kind == InputKind::key_up) kept_key_.up(input.key_sym);
+    if (input.kind == InputKind::focus) kept_key_.forget();
     if (input.kind == InputKind::focus) {
         // The window lost the focus: a press it held is cancelled (a drag goes back) and its hover leaves. The
         // hand-drawn window hears of it too.
@@ -258,7 +263,7 @@ bool WindowHost::input(const Context& c, const core::interface::Input& input) {
     }
     if (!taken && (input.kind == InputKind::key_down || input.kind == InputKind::text)) {
         taken = painter_->focused_input(input, c.time_s, events);
-        drop_text_ = taken && input.kind == InputKind::key_down && painter_->keeps_text();
+        if (taken && input.kind == InputKind::key_down && painter_->keeps_text()) kept_key_.pressed(input.key_sym);
     }
     if (!taken) {
         dispatch(c, events);

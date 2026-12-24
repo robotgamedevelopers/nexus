@@ -179,8 +179,9 @@ struct Rig {
         if (why != nullptr) *why = error;
         return drawn;
     }
-    bool key(std::uint32_t sym, std::uint32_t modifiers = 0) {
+    bool key(std::uint32_t sym, std::uint32_t modifiers = 0, bool repeated = false) {
         ci::Input e;
+        e.repeated = repeated;
         e.kind = ci::InputKind::key_down;
         e.key_sym = sym;
         e.modifiers = modifiers;
@@ -331,10 +332,11 @@ void events_and_actions() {
 
     // The text of a key that pressed a button is dropped, though the button and its keyboard are gone by then; one
     // text, that key's: the next goes where the keyboard is.
-    const auto type = [&rig] {
+    const auto type = [&rig](const char* text = " ", bool composing = false) {
         ci::Input e;
         e.kind = ci::InputKind::text;
-        e.text = " ";
+        e.text = text;
+        e.composing = composing;
         return rig.host.input(rig.context(), e);
     };
     rig.painter->takes = false;
@@ -345,11 +347,32 @@ void events_and_actions() {
     check(type() && rig.painter->inputs == offered, "its text is dropped, and no element sees it");
     check(!type(), "text after that is the composer's");
     rig.painter->has_keyboard = rig.painter->keeps = true;
+    // Held, it repeats: the button is gone, and neither the repeats nor what they type reach the composer.
+    rig.painter->has_keyboard = rig.painter->keeps = true;
+    check(rig.key(' '), "Space on a button, held");
+    rig.painter->has_keyboard = rig.painter->keeps = false;
+    check(type(), "its text");
+    for (int i = 0; i < 3; ++i) check(rig.key(' ', 0, true) && type(), "a repeat and its text go nowhere");
+    ci::Input up;
+    up.kind = ci::InputKind::key_up;
+    up.key_sym = ' ';
+    (void)rig.host.input(rig.context(), up);
+    check(!rig.key(' ') && !type(), "let go and pressed again, it is the composer's space");
+    // Enter types nothing, and a paste or a composition has no key before it: neither is ever lost.
+    rig.painter->has_keyboard = rig.painter->keeps = true;
+    check(rig.key(0xFF0D), "Enter on a button");
+    rig.painter->has_keyboard = rig.painter->keeps = false;
+    check(!type("a paste of words"), "a paste before Enter is let go is the composer's");
+    rig.painter->has_keyboard = rig.painter->keeps = true;
+    check(rig.key(' '), "Space on a button");
+    rig.painter->has_keyboard = rig.painter->keeps = false;
+    check(!type(" ", true), "and so is a composition's first text");
+    rig.painter->has_keyboard = rig.painter->keeps = true;
     check(rig.key(' '), "Space on a button again");
     rig.painter->has_keyboard = rig.painter->keeps = false;
     check(!rig.key('q') && !type(), "another key's text is never dropped for it");
     rig.painter->has_keyboard = true;
-    check(rig.key('q') && type(), "a text field's key and text both reach it");
+    check(rig.key('q') && type("q"), "a text field's key and text both reach it");
 
     // Escape cancels a press the window holds, and no other: a drag of the page's is the page's.
     rig.painter->takes = false;
