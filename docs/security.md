@@ -151,18 +151,18 @@ driver's tests answer; `tests/driver/no_keychain_check.py`, run by hand, proves 
 
 ## v2: what a walled AI's wall does not keep
 
-nexus v2 puts one wall round an AI's whole harness (`sandbox-exec` on macOS, Landlock and seccomp on Linux), and turns
-the harness's own command sandbox off: macOS refuses a sandbox inside a sandbox. Known limits of that:
+nexus v2 puts one wall round an AI's whole harness (`sandbox-exec` on macOS, Landlock and seccomp on Linux). Codex's own
+sandbox, which would be a second one round each command, is off: macOS refuses a sandbox inside a sandbox. Known limits:
 
-- **An AI's shell can read its own harness login.** Codex keeps its login in a file in the AI's own account home, which the
-  harness must read, and the AI's commands run inside the same wall. v1 ran each Codex command in Codex's own sandbox,
-  which hid that file from it. No other AI's login can be read. Claude's token is handed over on a descriptor, never as
-  a file.
-- **Git hooks and git's config are kept from a limited AI on macOS only.** There it cannot write `.git/hooks`, `.git/config`
-  or `.git/commondir` of its work directory, nor move `.git` away, so nothing it leaves there runs when somebody else
-  uses git in it; its own commits, branches and tags work. This holds from the start after `.git` exists: a repository
-  the AI makes itself is its own until then, and one in a directory below its work directory is not covered. The Linux
-  wall cannot hold a read-only place inside a writable one, so there none of this is kept. Do not run git as yourself
-  in an AI's directory without looking at both first.
+- **An AI's shell can read its own harness login.** Codex, Grok, Antigravity and Muse keep theirs in a file in the AI's own
+  account home, which the harness must read, and the AI's commands run inside the same wall. v1 ran each Codex command
+  in Codex's own sandbox, which hid that file from it. No other AI's login can be read. Claude's token is handed over on
+  a descriptor, not as a file.
+- **What git runs is kept from a limited AI in one place only: the repository at the top of its work directory, on macOS.**
+  There it cannot write `.git/hooks`, `.git/config` or `.git/commondir`, nor a `.git` that is a file, nor move `.git`
+  away. Its own commits, branches and tags work. Not covered: a repository the AI makes there itself, until its next
+  start; any repository in a directory below, which git also enters from the top when it is a submodule; and everything on
+  Linux, whose wall cannot hold a read-only place inside a writable one. So using git as yourself in an AI's directory
+  can run what the AI wrote: look first, or work on a clone.
 - **`limit_keeps_out` inside an AI's own directory** is held on macOS and refused on Linux, for the same reason: the AI does
   not start, and says why.

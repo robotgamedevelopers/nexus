@@ -534,8 +534,9 @@ slot in the host's one ledger, counted with every other build on the machine, an
   path-based `deny file-write*` rule, in v1 (`profile.go`) and in the v2 engine wall alike. Being path-based, it falls
   to a rename: an AI that can write the grant can rename an ancestor of the denied directory that lies inside the
   grant, write beneath the new name, and rename it back. On Linux, Landlock only adds access, so the v2 engine wall
-  (`app/wall/`) refuses to start a walled process whose `deny_write` is not empty rather than run without it; nothing
-  in v2 sets one yet.
+  (`app/wall/`) refuses to start a walled process whose `deny_write` is not empty rather than run without it. v2
+  sets it for a limited AI's `.git/hooks`, `.git/config` and `.git/commondir`, on macOS, and keeps `.git` from being
+  renamed (docs/security.md, "what a walled AI's wall does not keep").
 - `ais.json` `admin` (`--no-sandbox`) is the one exception: that AI runs with no sandbox, as the person. So no other
   AI's wall writes the admin's directories on this machine (`policy::adminKeptOut`): what another AI left there would
   run as the person. A write directory that holds one (the work root, when the admin works under it) becomes read

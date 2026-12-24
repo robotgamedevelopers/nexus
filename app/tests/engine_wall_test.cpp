@@ -2243,12 +2243,15 @@ if [ "$HARNESS_NAME" = "claude" ]; then
 else
   test -z "${CLAUDE_CODE_TMPDIR:-}"
 fi
-# The AI's own repository: it commits; on macOS it writes no hook and no config line, nor moves them out of the way.
+# The AI's own repository: it takes git's lock, as a commit does; on macOS it writes no hook and no config line, in any
+# case of the names, nor moves them out of the way.
 test -d .git
 echo lock > .git/index.lock && rm .git/index.lock
 if [ "$PROBE_DARWIN" = "1" ]; then
   if (echo x > .git/hooks/pre-commit) 2>/dev/null; then echo "LEAK_HOOK"; exit 32; fi
   if (echo x >> .git/config) 2>/dev/null; then echo "LEAK_GIT_CONFIG"; exit 33; fi
+  if (echo ../evil > .git/commondir) 2>/dev/null; then echo "LEAK_COMMONDIR"; exit 35; fi
+  if (echo ../evil > .git/COMMONDIR) 2>/dev/null; then echo "LEAK_COMMONDIR_CASE"; exit 36; fi
   if mv .git .git-aside 2>/dev/null; then echo "LEAK_GIT_MOVED"; exit 34; fi
 fi
 if [ "$EXPECT_EMPTY_HOME" != "1" ]; then
@@ -2426,7 +2429,8 @@ done
                     // ais.json's limit_keeps_out about the AI's own directory: a place that holds it does not keep the AI
                     // from starting; a directory of the roster inside that place is still refused; a place inside its
                     // directory is denied where the system can hold that (macOS), and refused where it can not.
-                    const auto keep_out_start = [&](const fs::path& kept, std::vector<std::string> reads) {
+                    const auto keep_out_start = [&](const fs::path& kept, std::vector<std::string> reads,
+                                                    const std::string& script = {}, int* rc = nullptr) {
                         drv::SessionConfig kcfg;
                         kcfg.session_id = "keep-out";
                         kcfg.ai_name = "ada";
@@ -2442,9 +2446,24 @@ done
                         klo.wall.cwd = kcfg.project_dir;
                         klo.wall.keep_out = kcfg.keep_out;
                         klo.wall.read_dirs = kcfg.read_dirs;
-                        std::vector<std::string> kargv = {"/bin/sh", "-c", "true"};
+                        std::vector<std::string> kargv = {"/bin/sh", "-c", script.empty() ? "true" : script};
                         std::vector<int> kfds;
                         const auto kst = custom_enf.wrap_driver(kcfg, klo, kargv, kfds);
+                        if (kst.is_ok() && rc != nullptr) {
+                            core::held::SpawnRequest kreq;
+                            kreq.directory = kcfg.project_dir;
+                            kreq.argv = kargv;
+                            kreq.inherit_environment = false;
+                            kreq.environment = {"PATH=/usr/bin:/bin"};
+                            for (int fd : kfds) {
+                                kreq.channels.push_back(
+                                    {{fd}, "plan", core::platform::Handle(::dup(fd)), core::platform::Handle(fd)});
+                            }
+                            kfds.clear();
+                            std::string kout;
+                            *rc = run_wrapped_spawn(kreq, kout);
+                            if (*rc != 0) std::fprintf(stderr, "keep-out probe: %s\n", kout.c_str());
+                        }
                         for (int fd : kfds) ::close(fd);
                         return kst;
                     };
@@ -2456,6 +2475,62 @@ done
                     fs::create_directories(beside, ec);
                     const auto named = keep_out_start(ada_work.parent_path(), {beside.string()});
                     CHECK(!named.is_ok() && named.message().find("grant_inside_deny") != std::string::npos);
+                    const auto around = keep_out_start(ada_work.parent_path(), {ada_work.parent_path().parent_path().string()});
+                    CHECK(!around.is_ok());
+                    // Its own directory is open to it, and the rest of the place is not.
+                    write_file(beside / "secret.txt", "KEPT_OUT");
+                    write_file(ada_work / "own.txt", "OWN");
+                    int probe_rc = -1;
+                    CHECK(keep_out_start(ada_work.parent_path(), {},
+                                         "test \"$(cat own.txt)\" = OWN || exit 3; if cat '" +
+                                             fs::canonical(beside / "secret.txt").string() +
+                                             "' 2>/dev/null; then echo LEAK_BESIDE; exit 4; fi",
+                                         &probe_rc)
+                              .is_ok());
+                    CHECK(probe_rc == 0);
+                    // Claude's temporary directory is its own too: a kept-out /tmp does not stop it.
+                    {
+                        drv::SessionConfig ccfg;
+                        ccfg.session_id = "keep-out-tmp";
+                        ccfg.ai_name = "ada";
+                        ccfg.account = "acct1";
+                        ccfg.harness = drv::Harness::Claude;
+                        ccfg.binary = "/bin/sh";
+                        ccfg.account_home = (prod_state / "harness/claude/ada").string();
+                        ccfg.project_dir = ada_work.string();
+                        ccfg.keep_out = {"/tmp"};
+                        drv::HarnessLaunchOptions clo;
+                        clo.harness = ccfg.harness;
+                        clo.wall.cwd = ccfg.project_dir;
+                        std::map<std::string, std::string> cenv = {{"TMPDIR", ccfg.account_home + "/tmp"}, {"PATH", "/usr/bin:/bin"}};
+                        for (int turn = 0; turn < 2; ++turn) {
+                            std::vector<std::string> cargv = {"/bin/sh", "-c", "true"};
+                            std::vector<int> cfds;
+                            const auto cst = custom_enf.wrap_driver(ccfg, clo, cargv, cfds, &cenv);
+                            if (!cst.is_ok()) std::fprintf(stderr, "keep-out /tmp: %s\n", cst.message().c_str());
+                            CHECK(cst.is_ok());
+                            for (int fd : cfds) ::close(fd);
+                            // Its mode changed by the AI is put back at the next start.
+                            CHECK(::chmod(cenv.at("CLAUDE_CODE_TMPDIR").c_str(), 0755) == 0);
+                        }
+                    }
+#if defined(__APPLE__)
+                    // A .git that is a file is not written, nor put aside.
+                    {
+                        std::error_code gec;
+                        fs::rename(ada_work / ".git", ada_work / "was-git", gec);
+                        write_file(ada_work / ".git", "gitdir: elsewhere\n");
+                        int git_rc = -1;
+                        CHECK(keep_out_start("/nonexistent-place", {},
+                                             "if (echo x > .git) 2>/dev/null; then exit 5; fi; if mv .git g2 2>/dev/null; then "
+                                             "exit 6; fi; if rm -f .git 2>/dev/null; then exit 7; fi",
+                                             &git_rc)
+                                  .is_ok());
+                        CHECK(git_rc == 0);
+                        fs::remove(ada_work / ".git", gec);
+                        fs::rename(ada_work / "was-git", ada_work / ".git", gec);
+                    }
+#endif
                     fs::create_directories(ada_work / "deep/kept", ec);
                     const auto inside = keep_out_start(ada_work / "deep/kept", {});
 #if defined(__APPLE__)

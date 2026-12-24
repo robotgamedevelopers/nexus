@@ -2167,9 +2167,11 @@ namespace {
 // a kept-out place inside its directory is denied). The wall reads only what it names, so a place that holds the AI's own
 // directories is not denied whole, which would refuse them: nothing else in it is granted, and a directory of the AI's
 // roster entry that is, is refused here by name.
+// `more`: another directory of its own.
 Status place_keep_out(const std::vector<std::string>& kept_out, wall::WallPolicySpec& pspec,
-                      const drivers::SessionConfig& scfg) {
+                      const drivers::SessionConfig& scfg, const std::string& more = {}) {
     std::vector<std::string> own;
+    if (!more.empty()) own.push_back(more);
     for (const std::string& d : {pspec.ai_home, scfg.project_dir, scfg.account_home, scfg.memory_dir})
         if (!d.empty()) own.push_back(canonical_clean(d));
     const auto under = [](std::string p, std::string dir) {
@@ -2189,9 +2191,10 @@ Status place_keep_out(const std::vector<std::string>& kept_out, wall::WallPolicy
         if (std::any_of(own.begin(), own.end(), holds)) {
             for (const std::string& d : pspec.extra_read_dirs) {
                 const std::string named = canonical_clean(d);
-                if (holds(named) && std::none_of(own.begin(), own.end(), [&](const std::string& o) { return under(named, o); })) {
+                if ((holds(named) || under(place, named)) && std::none_of(own.begin(), own.end(), [&](const std::string& o) { return under(named, o); })) {
                     return Status{Code::invalid, 0, "wall refused: grant_inside_deny: the directory " + d +
-                                                        " is inside " + raw + ", which limit_keeps_out keeps out"};
+                                                        " is inside, or holds, " + raw +
+                                                        ", which limit_keeps_out keeps out"};
                 }
             }
             continue;
@@ -2220,14 +2223,9 @@ Status claude_short_tmp(const std::string& tmp, std::string& out) {
     char name[16];
     std::snprintf(name, sizeof(name), "/nx-%08x", h);
     char real[PATH_MAX];
-    out = std::string(::realpath("/tmp", real) != nullptr ? real : "/tmp") + name;
-    struct stat st{};
-    if ((::mkdir(out.c_str(), 0700) != 0 && errno != EEXIST) || ::lstat(out.c_str(), &st) != 0 || !S_ISDIR(st.st_mode) ||
-        st.st_uid != ::geteuid() || (st.st_mode & 077) != 0) {
-        return Status{Code::invalid, 0, "wall refused: " + out + " is not a private directory of this login: Claude's "
-                                            "temporary directory must be"};
-    }
-    return Status{};
+    // Made, or found, private (0700) and this login's, and never through a link; its mode is put back when it was
+    // changed, or an AI could stop its own next start.
+    return ensure_owned_0700_subdir(::realpath("/tmp", real) != nullptr ? real : "/tmp", name + 1, false, out);
 }
 #endif
 
@@ -2877,23 +2875,23 @@ drivers::Status PlatformWallEnforcer::wrap_driver(const drivers::SessionConfig& 
             (*driver_env)["npm_config_cache"] = fallback_cache + "/npm";
         }
     }
-    {
-        std::vector<std::string> kept_out = scfg.keep_out;
-        kept_out.insert(kept_out.end(), lopts.wall.keep_out.begin(), lopts.wall.keep_out.end());
-        if (const Status ks = place_keep_out(kept_out, pspec, scfg); !ks.ok()) return drivers::Status::refused(ks.what);
-    }
+    std::string claude_tmp;
 #if !defined(_WIN32)
     // Claude's own temporary directory, short and one an AI, over the account's: see claude_short_tmp.
     if (driver_env != nullptr && scfg.harness == drivers::Harness::Claude) {
         const auto tmp = driver_env->find("TMPDIR");
         if (tmp != driver_env->end() && !tmp->second.empty()) {
-            std::string dir;
-            if (const Status cs = claude_short_tmp(tmp->second, dir); !cs.ok()) return drivers::Status::refused(cs.what);
-            (*driver_env)["CLAUDE_CODE_TMPDIR"] = dir;
-            pspec.extra_write_dirs.push_back(dir);
+            if (const Status cs = claude_short_tmp(tmp->second, claude_tmp); !cs.ok()) return drivers::Status::refused(cs.what);
+            (*driver_env)["CLAUDE_CODE_TMPDIR"] = claude_tmp;
+            pspec.extra_write_dirs.push_back(claude_tmp);
         }
     }
 #endif
+    {
+        std::vector<std::string> kept_out = scfg.keep_out;
+        kept_out.insert(kept_out.end(), lopts.wall.keep_out.begin(), lopts.wall.keep_out.end());
+        if (const Status ks = place_keep_out(kept_out, pspec, scfg, claude_tmp); !ks.ok()) return drivers::Status::refused(ks.what);
+    }
     collect_core_homes(pspec.core_root, pspec.login_home, canonical_clean(state_dir_),
                        !scfg.account_home.empty() ? canonical_clean(scfg.account_home) : std::string{},
                        pspec.caller_env, pspec.deny_dirs);
@@ -3111,11 +3109,17 @@ drivers::Status PlatformWallEnforcer::wrap_driver(const drivers::SessionConfig& 
     // would run outside the wall when somebody else uses git there (v1 codex_account.py permission_settings, and
     // Claude's own sandbox). Where .git is there at the start, so that an AI can still make its first; and .git stays in
     // its place, or a rename would take these out from under their paths. Commits, branches, tags and gc are not touched.
+    // A .git that is no directory (a linked worktree's, a submodule's) names where the repository is: it is not written
+    // at all (v1 wall.ts). The rules hold for any case of the names, and for names not there yet.
     if (lopts.wall.limited) {
         const std::string git = canonical_clean(pspec.ai_home) + "/.git";
         struct stat st{};
-        if (::lstat(git.c_str(), &st) == 0 && S_ISDIR(st.st_mode)) {
-            for (const char* rel : {"/hooks", "/config", "/commondir"}) pspec.deny_write.push_back(git + rel);
+        if (::lstat(git.c_str(), &st) == 0) {
+            if (S_ISDIR(st.st_mode)) {
+                for (const char* rel : {"/hooks", "/config", "/commondir"}) pspec.deny_write.push_back(git + rel);
+            } else {
+                pspec.deny_write.push_back(git);
+            }
             pspec.keep_in_place.push_back(git);
         }
     }
