@@ -329,7 +329,7 @@ void test_press_over_handover(const char* repo_root) {
             input = {};
             input.kind = ci::InputKind::key_down;
             input.key_sym = 13;
-            send_with_enter(desktop.window(), input);
+            nexus::app::test::send_with_enter(desktop.window(), input);
         };
         // Beta's command is answered or not by the time alpha's prompt goes; alpha's is on its way: the server has not
         // run since.
