@@ -76,6 +76,7 @@ int main() {
         };
         play(Script::preedit, 45);
         CHECK(next_preview("ni", 2));
+        CHECK(output.selection_start == 1 && output.selection_end == 2);
         CHECK(view.hasMarkedText && NSEqualRanges(view.markedRange, NSMakeRange(0, 2)));
         CHECK(NSEqualRanges(view.selectedRange, NSMakeRange(1, 1)));
         NSRange actual{};
@@ -85,6 +86,7 @@ int main() {
 
         play(Script::update, 45);
         CHECK(next_preview("你😊", 3));
+        CHECK(output.selection_start == 3 && output.selection_end == 3);  // never inside the emoji's pair
         CHECK(![view popInput:output]);
         [view setTextCaretFraction:NSMakeRect(0.25, 0.50, 0.125, 0.10)];
         CHECK(NSEqualRects(view.textCaretRect, NSMakeRect(200, 200, 100, 50)));
