@@ -5,6 +5,7 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -62,7 +63,15 @@ struct Rig {
         cfg.ai_name = "ada";
         cfg.harness = harness;
         cfg.binary = "/bin/driver";
-        if (harness != Harness::Muse) cfg.account_home = "/srv/homes/ada";    // Muse would write its room there
+        // Grok writes its room at each start: a home of the test's own. Muse goes without one.
+        if (harness != Harness::Muse) cfg.account_home = "/srv/homes/ada";
+        if (harness == Harness::Grok) {
+            const auto home = std::filesystem::current_path() / "take-queue-home";
+            std::filesystem::remove_all(home);
+            std::filesystem::create_directory(home);
+            std::filesystem::permissions(home, std::filesystem::perms::owner_all);
+            cfg.account_home = home.string();
+        }
         CHECK(mgr->create_or_update_session(cfg).is_ok());
     }
 
