@@ -2004,9 +2004,19 @@ impl EvalWorker {
             Err(payload) => std::panic::resume_unwind(payload),
         }
     }
+
+    /// Ends the worker and waits until its thread is gone: for one made for a single task in an ordinary call. Its
+    /// stack is given back, and none of its code runs if this module is unloaded next.
+    fn join(mut self) {
+        let handle = self.handle.take();
+        drop(self);
+        if let Some(h) = handle {
+            let _ = h.join();
+        }
+    }
 }
 
-/// Tells the worker to stop and detaches it; never joins. The worker lives in a thread_local, so this runs
+/// Tells the worker to stop and detaches it; never joins. The lasting worker lives in a thread_local, so this runs
 /// during the caller's TLS teardown, and on Windows the main thread's TLS teardown runs inside ExitProcess,
 /// after the OS has already killed every other thread without unwinding. Joining a worker killed that way
 /// makes std's JoinHandle::join panic ("threads should not terminate unexpectedly": its result packet was
@@ -2072,7 +2082,10 @@ fn compile_bundle_impl(
     // was counted as up to 495 KB, by what had been loaded before it, and a load near its limit was refused now and
     // then for memory it did not use.
     let worker = EvalWorker::spawn(stack_size).map_err(|_| EVAL_WORKER_UNAVAILABLE_ERR.to_string())?;
-    worker.execute(|| compile_bundle_impl_inner(modules_in, limits_raw, callbacks, prev_schemas_raw, prev_pins_raw))
+    let loaded =
+        worker.execute(|| compile_bundle_impl_inner(modules_in, limits_raw, callbacks, prev_schemas_raw, prev_pins_raw));
+    worker.join();
+    loaded
 }
 
 fn compile_bundle_impl_inner(
