@@ -744,7 +744,7 @@ if(NEXUS_UNIFIED_ENGINE)
         target_compile_options(app_engine_window_sync_l3a_test PRIVATE ${app_warnings})
         add_test(NAME app_engine_window_sync_l3a_test COMMAND app_engine_window_sync_l3a_test)
         set_tests_properties(app_engine_window_sync_l3a_test PROPERTIES LABELS "unit;functional" TIMEOUT 60)
-        # Swap 2.15. Exercise the nightly probe offline in ordinary CI, once per adapter.
+        # Swap 2.15, offline only: each adapter through one scripted turn. No vendor, wall or endpoint; a real turn is separate.
         add_executable(app_engine_provider_turn_test tests/engine_provider_turn_test.cpp)
         target_link_libraries(app_engine_provider_turn_test PRIVATE nexus_app_drivers nexus_app_broker)
         target_compile_options(app_engine_provider_turn_test PRIVATE ${app_warnings})

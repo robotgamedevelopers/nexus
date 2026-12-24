@@ -4,6 +4,9 @@ Build target `app_bus_soak` on Linux. Run `ctest -R '^app_bus_soak_smoke$' -V`
 for four simulated two-hour rounds, a process restart halfway through and a
 same-build read-only reopen. Only the smoke test is registered.
 
+For the growth of the store without the wait, `run.sh simulated CURRENT` runs
+the paced mode's 36 rounds (72 hours) on the manual clock alone, in minutes.
+
 Once gate 3 is ready, from an empty disposable workspace on a long-lived bench,
 with the probe built against each of the two revisions, run
 

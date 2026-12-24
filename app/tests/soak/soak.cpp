@@ -127,8 +127,9 @@ void report_values(store::Store& db) {
 }
 
 void exercise(bus::BusEngine& engine, bus::ManualClock& clock, Sink& sink, store::Store& db,
-              bool paced, bool resume) {
-    const int half = paced ? 18 : 2;
+              const std::string& mode, bool resume) {
+    const bool paced = mode == "paced";
+    const int half = mode == "smoke" ? 2 : 18;
     if (!resume) {
         require(engine.init_home(guid));
         for (int i = 0; i < fleet; ++i) require(engine.add_ai(name(i)));
@@ -213,7 +214,7 @@ void exercise(bus::BusEngine& engine, bus::ManualClock& clock, Sink& sink, store
 int main(int argc, char** argv) try {
     check(argc == 3, "use run.sh");
     const std::string mode = argv[1], phase = argv[2];
-    check(mode == "paced" || mode == "smoke", "unknown mode");
+    check(mode == "paced" || mode == "simulated" || mode == "smoke", "unknown mode");
     check(phase == "first" || phase == "resume" || phase == "verify", "unknown phase");
     std::cout << "clock=" << (mode == "paced" ? "wall-paced" : "simulated")
               << " phase=" << phase << std::endl;
@@ -230,7 +231,7 @@ int main(int argc, char** argv) try {
     Sink sink;
     bus::BusEngine engine(backend, clock, scanner, sink);
     if (phase == "verify") checkpoint(engine, false);
-    else exercise(engine, clock, sink, *db, mode == "paced", phase == "resume");
+    else exercise(engine, clock, sink, *db, mode, phase == "resume");
     require(db->close());
     return 0;
 } catch (const std::exception& e) {
