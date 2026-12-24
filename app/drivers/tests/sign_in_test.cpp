@@ -637,7 +637,7 @@ void any_driver_started_after_the_refusal_proves_the_login() {
         r.add("s1", "ada", "acct-a");
         r.held("s1");
         std::string said;
-        REQUIRE(r.mgr->restart_driver("s1", true, 1300, &said).is_ok());
+        REQUIRE(r.mgr->restart_driver("s1", 1300, &said).is_ok());
         CHECK(!r.s("s1").sign_in_held && r.mgr->account_signed_out("acct-a"));
         const std::uint64_t turn = r.person("s1", "q-again", 1400);
         r.done("s1", turn, proto::Outcome::Ok, 1500);
