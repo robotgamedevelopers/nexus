@@ -2,8 +2,8 @@
 // and Grok 1.0.92, as v1.0.80's drivers read them (drivers/claude/src/driver.ts goalSaid; drivers/rpc/nexus_rpc/
 // codex_goal.py; backends.py grok_goal, with the recordings under drivers/rpc/fixtures).
 #include "adapters.h"
-#include "app/store/store.h"
 #include "sessions.h"
+#include "store.h"
 
 #include <cstdio>
 #include <memory>

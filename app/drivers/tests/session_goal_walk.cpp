@@ -7,7 +7,7 @@
 // driver asks when it attaches. After every step it records the goal the session shows and the one its stored record
 // holds. A pure function of its arguments. --faulty-late gives an overtaken answer the id of a question asked now, so
 // that the code takes it: TLC must refuse that trace.
-#include "app/store/store.h"
+#include "store.h"
 #include "json.h"
 #include "sessions.h"
 
