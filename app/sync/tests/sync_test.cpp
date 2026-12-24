@@ -3364,7 +3364,7 @@ void review_r3_held_bound_by_bytes() {
     h.srv->stop();
 }
 
-// One tick's share is time as well as frames: held commands and new ones cost what they cost, and the tick comes back.
+// One tick's share is a time: held commands and new ones cost what they cost, and the tick comes back.
 // None overtakes another.
 void test_a_ticks_share_is_time_too() {
     std::int64_t now = 0;

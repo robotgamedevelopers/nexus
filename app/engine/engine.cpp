@@ -7574,6 +7574,7 @@ int run_ssp_server_loop(
             sync::ServerOptions remote;
             remote.text_session = text_session;
             remote.expose_kind = remote_window_record_kind;
+            remote.now_ms = link_now_ms;
             if (engine.start_sync_channel(sync_bridge, std::move(remote)).ok()) {
                 sync_started = true;
                 window_link.started(now_ms());

@@ -1307,7 +1307,7 @@ Status ServerSync::pump_channel(const std::string& ch) {
 
     const std::uint64_t sent_before = bytes_sent_;
     for (int frames = 0;; ++frames) {
-        // One step's share of what a window sends (kFramesPerTick, sync.h): the rest is for the next, and more_to_read says
+        // One step's share of what a window sends (kMsPerTick, sync.h): the rest is for the next, and more_to_read says
         // that there is one. A whole snapshot is sync.state's share by itself.
         if (share_over_unlocked(frames) || (ch == kChannelState && snapshot_this_tick_) ||
             bytes_sent_ - sent_before > kBytesPerTick) {
