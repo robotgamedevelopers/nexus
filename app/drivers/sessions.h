@@ -570,7 +570,8 @@ private:
             std::optional<Asked> turn_changed;  // the model the open turn changed to
             std::uint64_t command_turn = 0;     // the turn a goal command opened: it carried nothing of nexus's
             std::uint64_t goal_turn = 0;        // the turn whose goal command the harness has not answered
-            bool goal_clears = false;           // that command is a clear
+            std::uint32_t goal_waits = 0;       // how many it has and has not answered
+            bool goal_clears = false;           // the last of them is a clear
             std::string first = {};             // with none chosen, the model this driver runs on: the first it was offered
             std::string given = {};             // Claude: the model it was last given, by its own value; empty: none
         };

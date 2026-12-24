@@ -24,6 +24,7 @@ Status DriverSessionManager::goal_reported(Runtime& rt, const proto::Goal& said)
         rt.snap.summary_owed += "[nexus: Your harness did not take the goal command: " + why + ". No goal is set.]\n\n";
         return persist_session(rt.snap);
     }
+    if (rt.settings.goal_waits != 0) --rt.settings.goal_waits;
     if (next.empty()) {
         // The harness holds none: nothing is owed there any more.
         if (std::exchange(rt.snap.goal_clear_owed, false) && rt.snap.goal.empty()) return persist_session(rt.snap);
@@ -34,7 +35,6 @@ Status DriverSessionManager::goal_reported(Runtime& rt, const proto::Goal& said)
         if (std::exchange(rt.snap.goal_clear_owed, true)) return Status::ok();
         return persist_session(rt.snap);
     } else {
-        rt.settings.goal_turn = 0;          // answered
         rt.snap.goal_clear_owed = false;    // the goal they set since stands in the other's place
     }
     if (rt.snap.goal == next && rt.snap.goal_next_ms == 0) return Status::ok();

@@ -2048,6 +2048,11 @@ Status DriverSessionManager::drain_queue_internal(Runtime& rt, std::uint64_t now
             rt.snap.driver_down || rt.snap.sign_in_held || !stop_rule::opensByItself(rt.snap.stopped_by_person)) {
             return Status::ok();
         }
+        // The account they chose first: what the queue holds may be meant for one harness alone (session_account.cpp).
+        if (rt.snap.next_account) {
+            if (Status as = apply_next_account(rt, effective_now); !as.is_ok()) return as;
+            if (rt.snap.queue.empty() || rt.snap.driver_down) return Status::ok();
+        }
         // The goal the person's stop ended is cleared in the harness right before their next prompt, as its own command,
         // once to a driver before each prompt: until the harness has carried it out it is owed before the one after too.
         // Another AI's message does not wait for it.

@@ -134,7 +134,9 @@ Status DriverSessionManager::goal_into_turn(Runtime& rt, const std::string& comm
 }
 
 void DriverSessionManager::note_goal_command(Runtime& rt, std::uint64_t turn, std::string_view command) const {
+    if (rt.settings.goal_turn != turn) rt.settings.goal_waits = 0;
     rt.settings.goal_turn = turn;
+    ++rt.settings.goal_waits;
     rt.settings.goal_clears = command == kGoalClear;
 }
 
@@ -150,7 +152,7 @@ void DriverSessionManager::end_goal_on_stop(Runtime& rt) const {
     // One the harness was given and has not answered may stand there all the same.
     auto& snap = rt.snap;
     const bool held = !snap.goal.empty() && snap.goal_next_ms == 0;
-    const bool asked = snap.open_turn != 0 && rt.settings.goal_turn == snap.open_turn;
+    const bool asked = snap.open_turn != 0 && rt.settings.goal_turn == snap.open_turn && rt.settings.goal_waits != 0;
     if ((held || asked) && harness_holds_goals(snap.config.harness)) snap.goal_clear_owed = true;
     snap.goal.clear();
     snap.goal_next_ms = 0;
