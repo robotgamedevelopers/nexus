@@ -424,7 +424,7 @@ int main(int argc, char** argv) {
         present_tick(session, core_end, presenter, reference, 2, 640, 400, 2.0f) &&
         present_tick(session, core_end, presenter, reference, 3, 640, 400, 1.0f) &&
         present_tick(session, core_end, presenter, reference, 4, 481, 300, 2.0f) &&
-#if !defined(NEXUS_TEST_PRAX_WINDOW)   // the drawn window moves here: its card's outline breathes with no server
+#if !defined(NEXUS_TEST_PRAX_WINDOW)   // the drawn window is never still here: its selected tab breathes, as v1's
         unchanged_tick(session, core_end, presenter, 5, 481, 300, 2.0f) &&
 #endif
         must_draw_tick(session, core_end, 6, 481, 300, 2.0f) &&
