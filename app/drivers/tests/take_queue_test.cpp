@@ -32,6 +32,11 @@ int g_checks = 0;
     } while (0)
 
 const char* const kResult = R"({"type":"result","subtype":"success","is_error":false,"result":"r"})";
+// Claude's usage limit with its reset ahead: the event says which limit, and the turn's own failing result ends the turn
+// (v1 driver.ts:2271-2283).
+const char* const kLimit =
+    R"({"type":"rate_limit_event","rate_limit_info":{"status":"rejected","rateLimitType":"five_hour","resetsAt":4000}})";
+const char* const kFailed = R"({"type":"result","subtype":"success","is_error":true,"result":"You've hit your limit"})";
 
 std::string delta(const std::string& text) {
     return R"({"type":"stream_event","parent_tool_use_id":null,"event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":")" +
@@ -178,13 +183,11 @@ void test_a_failed_turn_gives_it_back() {
         r.send("three");
         CHECK(r.mgr->take_queue("1", "\n\n", ++r.now).is_ok());
         CHECK(r.count(R"(two\n\nthree)") == 1);
-        // The event says which limit it is; the turn's own failing result is what ends the turn (v1 driver.ts:2271-2283).
-        r.say(std::string(R"({"type":"rate_limit_event","rate_limit_info":{"status":"rejected","rateLimitType":"five_hour")") +
-              (reset_ahead ? R"(,"resetsAt":4000)" : "") + "}}");
-        const char* const failed = R"({"type":"result","subtype":"success","is_error":true,"result":"You've hit your limit"})";
-        r.say(failed);
+        r.say(reset_ahead ? kLimit
+                          : R"({"type":"rate_limit_event","rate_limit_info":{"status":"rejected","rateLimitType":"five_hour"}})");
+        r.say(kFailed);
         CHECK(r.snap().open_turn == 1);     // the harness may still take it in
-        r.say(failed);
+        r.say(kFailed);
         if (reset_ahead) {
             CHECK(r.snap().open_turn == 0);
             CHECK(r.snap().queue.size() == 1 && r.snap().queue.front().text == "two\n\nthree");
@@ -230,7 +233,8 @@ void test_a_later_turn_leaves_it_alone() {
             r.host.exit_all(1);
             CHECK(r.mgr->poll_session("1", 0, ++r.now).is_ok());
         } else {
-            r.say(R"({"type":"rate_limit_event","rate_limit_info":{"status":"rejected","message":"out"}})");
+            r.say(kLimit);
+            r.say(kFailed);
         }
         CHECK(r.snap().open_turn == 0);
         CHECK(r.snap().queue.empty());
@@ -248,9 +252,10 @@ void test_given_back_then_failed_is_not_queued_twice() {
     r.say(kResult);
     r.say(kResult);
     CHECK(r.snap().open_turn == 2);
-    const std::string limit = R"({"type":"rate_limit_event","rate_limit_info":{"status":"rejected","message":"out"}})";
-    r.say(limit);
-    r.say(limit);       // once more, with no turn open
+    r.say(kLimit);
+    r.say(kFailed);
+    r.say(kLimit);
+    r.say(kFailed);       // once more, with no turn open
     CHECK(r.snap().queue.empty());
     CHECK(r.count("\"two\"") == 2);
     CHECK(r.shown() == "P:one|P:two|");
