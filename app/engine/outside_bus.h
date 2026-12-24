@@ -53,6 +53,10 @@ namespace nexus::app::engine {
 enum class OutsideNames : std::uint8_t { Off = 0, Bare = 1, Prefixed = 2 };
 // "off", "bare" or "prefixed"; false for anything else.
 bool parse_outside_names(std::string_view text, OutsideNames& out);
+// What --outside-bus and NEXUS_OUTSIDE_BUS give a server a person starts: empty, with `out` set; or why not, with `out`
+// off. Anything but off is refused while outside-bus-blocked-inbox is open: one message that can never be put in its
+// recipient's directory, or handed over in time, blocks that inbox for good.
+std::string outside_names_setting(std::string_view text, OutsideNames& out);
 
 // The sprint's name on the message bus (v1 src/server/bus_sprint.h kSprintBusName).
 inline constexpr std::string_view kSprintBusName = "sprint";

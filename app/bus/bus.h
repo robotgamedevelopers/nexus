@@ -166,7 +166,7 @@ public:
     // ever waits here for an AI.
     std::string outside_mail_waits(std::string_view ai_name) const;
     // Tells the recipient of a message from outside that can never be given to it (never_deliverable): who sent it, its
-    // subject and size, and why. In one commit with the message's own key, so that it is told once and the message is
+    // id and size, and why; never its subject, whose words would stand between nexus's own marks. In one commit with the message's own key, so that it is told once and the message is
     // then a duplicate.
     Status tell_undeliverable(const BridgeReceiveRequest& req, std::uint64_t bytes, std::string_view code);
     void set_redactor(RedactorFn fn);

@@ -7,7 +7,7 @@
 //               acknowledgement; anything else, or the pipe closed, and it exits nonzero: the message stays outside. One
 //               cut on the way (nova-bus's 8 s) leaves nothing in place, so nothing half given is ever read.
 //   the worker  pass(), at each look at the running hook (every 20 ms at most). It takes what is in place: decodes the
-//               message a buffer at a time, its text in memory only up to what the bus takes (kMaxBodyBytes) and in a
+//               message a buffer at a time, its text in memory only up to what the bus takes (kOutsideInlineBytes) and in a
 //               file past that, or when it is not text; and does what the loop asked since: keep a message's envelope
 //               in a private file, put a long text where its recipient can read it, answer the helper.
 //   the loop    is given the message as an event, and asks for a step or an answer by the message's number.
@@ -52,12 +52,16 @@ enum class PortFault : std::uint8_t {
     KeepUnkept = 3     // a keep that failed is said to have been done
 };
 
+// The longest text from outside that goes in a prompt (v1 src/server/bus_attachment.h kBusInlineBytes); a longer one is
+// whole in a file of its recipient's, which the prompt names.
+inline constexpr std::size_t kOutsideInlineBytes = 4096;
+
 class HookPort {
 public:
     struct Config {
         std::string state_dir, inbox, address;
         std::uint64_t generation = 0;
-        std::size_t text_limit = bus::kMaxBodyBytes;  // the longest text given in memory
+        std::size_t text_limit = kOutsideInlineBytes;  // the longest text given in memory
     };
     HookPort(Config config, std::function<void(OutsideEvent)> put) : cfg_(std::move(config)), put_(std::move(put)) {}
 

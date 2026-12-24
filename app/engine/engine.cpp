@@ -7032,9 +7032,9 @@ int run_unified_l6_side(
         if (env_nova && env_nova[0] != '\0') cfg.nova_bin_dir = env_nova;
     }
     if (const char* names = std::getenv("NEXUS_OUTSIDE_BUS"); names != nullptr && names[0] != '\0') {
-        // As --outside-bus; an unknown word leaves it off, said (a server with no message bus still serves).
-        if (!parse_outside_names(names, cfg.outside_bus)) {
-            std::fprintf(stderr, "nexus engine: NEXUS_OUTSIDE_BUS is off, bare or prefixed; the message bus is off\n");
+        // As --outside-bus; a refusal leaves it off, said (a server with no message bus still serves).
+        if (const std::string why = outside_names_setting(names, cfg.outside_bus); !why.empty()) {
+            std::fprintf(stderr, "nexus engine: NEXUS_OUTSIDE_BUS %s; the message bus is off\n", why.c_str());
         }
     }
     if (cfg.login_home.empty()) {

@@ -203,13 +203,13 @@ void run() {
 
     // In: a turn, whole, and only then dropped by the outside bus.
     const std::string longer(300000, 'x');
-    r.mail("beta", "1796003830024-0", "walnut", "hello", "from the other side\\nsecond line " + longer + " its end");
+    r.mail("beta", "1796003830024-0", "walnut", "hello", "from the other side\\nsecond line " + std::string(3000, 'x') + " its end");
     CHECK(r.until([&] { return r.said(r.beta, " its end"); }));
     CHECK(r.said(r.beta, "Message from walnut on the message bus (id 1796003830024-0)"));
     CHECK(r.said(r.beta, "from the other side\nsecond line xxx"));
     CHECK(r.until([&] { return !fs::exists(r.at("to.beta.1796003830024-0")); }));
 
-    // One over what the bus takes: a file in the AI's own directory, whole, named in the message.
+    // One too long for a prompt: a file in the AI's own directory, whole, named in the message.
     const std::string book(3u << 20, 'y');
     r.mail("beta", "1796003830124-0", "walnut", "a book", book + " its last word");
     // beta is in the first message's turn, which the mock never ends: this one waits for its next.

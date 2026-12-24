@@ -185,9 +185,22 @@ void the_script_drops_the_password() {
     CHECK(words.size() == 4 && words[0] == "/bin/sh" && words[2].rfind("unset NOVA_BUS_PASSWORD;", 0) == 0);
 }
 
+// v1's length for a prompt: 4,096 bytes of text go in it, one more is a file (no text_limit set, as the engine).
+void a_prompt_takes_four_kib() {
+    CHECK(HookPort::Config{}.text_limit == 4096);
+    for (const std::size_t length : {std::size_t{4096}, std::size_t{4097}}) {
+        Rig r("port_inline");
+        r.cfg.text_limit = HookPort::Config{}.text_limit;
+        r.port = std::make_unique<HookPort>(r.cfg, [&r](OutsideEvent ev) { r.events.push_back(std::move(ev)); });
+        (void)r.helper("1-0", std::string(length, 'x'));
+        CHECK(r.pass().in_file == (length > 4096));
+    }
+}
+
 }  // namespace
 
 int main() {
+    a_prompt_takes_four_kib();
     long_text_goes_to_a_file();
     places_through_no_link();
     keeps_the_whole_envelope();

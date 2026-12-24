@@ -104,8 +104,8 @@ int main(int argc, char** argv) {
         else if (arg == "--read-latest") read_latest = true;
         else if (arg == "--fold-peer-talk") cfg.fold_peer_talk = true;
         else if (arg == "--outside-bus") {
-            if (!nexus::app::engine::parse_outside_names(next_val(), cfg.outside_bus)) {
-                std::fprintf(stderr, "nexus-engine: --outside-bus takes off, bare or prefixed\n");
+            if (const auto why = nexus::app::engine::outside_names_setting(next_val(), cfg.outside_bus); !why.empty()) {
+                std::fprintf(stderr, "nexus-engine: --outside-bus %s\n", why.c_str());
                 return 2;
             }
         }

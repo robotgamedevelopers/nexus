@@ -117,6 +117,14 @@ bool parse_outside_names(std::string_view text, OutsideNames& out) {
     return true;
 }
 
+std::string outside_names_setting(std::string_view text, OutsideNames& out) {
+    out = OutsideNames::Off;
+    OutsideNames asked = OutsideNames::Off;
+    if (!parse_outside_names(text, asked)) return "takes off, bare or prefixed";
+    if (asked == OutsideNames::Off) return {};
+    return "is not ready to be turned on (outside-bus-blocked-inbox: one message can block an AI's inbox for good)";
+}
+
 bool sort_sprint_mail(std::string_view subject, std::string_view body, std::string& shown) {
     shown.clear();
     if (subject == "NUDGE") return false;

@@ -488,13 +488,13 @@ void an_old_nova_bus_is_not_tried_again() {
 
 void what_cannot_be_delivered_is_told() {
     Rig r("kept");
-    // A secret in it: kept, and its recipient told who sent it, what about and how long, and none of its text.
+    // A secret in it: kept, and its recipient told who sent it, how long it was and why, in none of the sender's words.
     const auto n = r.runner->deliver("beta", "1796003830024-0", "walnut", "a log", "access_token=tok_live_1234567890abcdef");
     for (int i = 0; i < 3; ++i) r.tick();
     CHECK(r.runner->kept_refused.size() == 1 && r.runner->kept.empty());
     CHECK(r.runner->answer_to(n) != nullptr && r.runner->answer_to(n)->take);
     CHECK(r.said(r.beta, "nexus did not give you a message from walnut on the message bus"));
-    CHECK(r.said(r.beta, "Its subject: a log") && r.said(r.beta, "It was 38 bytes"));
+    CHECK(!r.said(r.beta, "a log") && r.said(r.beta, "It was 38 bytes"));
     CHECK(!r.said(r.beta, "tok_live"));
     const auto told = r.eng->bus().messages_for_session(r.beta).size();
     const auto again = r.runner->deliver("beta", "1796003830024-0", "walnut", "a log", "access_token=tok_live_1234567890abcdef");
@@ -696,7 +696,20 @@ void unfinished_send_is_told() {
 
 }  // namespace
 
+// What a person starts the server with cannot turn it on while outside-bus-blocked-inbox is open.
+void turning_it_on_is_refused_by_name() {
+    for (const char* word : {"bare", "prefixed"}) {
+        OutsideNames names = OutsideNames::Bare;
+        const std::string why = outside_names_setting(word, names);
+        CHECK(names == OutsideNames::Off && why.find("outside-bus-blocked-inbox") != std::string::npos);
+    }
+    OutsideNames names = OutsideNames::Bare;
+    CHECK(outside_names_setting("off", names).empty() && names == OutsideNames::Off);
+    CHECK(outside_names_setting("on", names) == "takes off, bare or prefixed" && names == OutsideNames::Off);
+}
+
 int main() {
+    turning_it_on_is_refused_by_name();
     opens_a_turn();
     sends_out();
     refusals();

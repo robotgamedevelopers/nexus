@@ -1617,9 +1617,11 @@ std::string BusEngine::outside_mail_waits(std::string_view ai_name) const {
         }
     }
     for (const BusMessage& m : st.messages) {
-        if (from_outside(m.from_ai) && ascii_lower(m.to_ai) == low &&
-            (m.stage == MessageStage::Held || m.stage == MessageStage::Queued ||
-             m.stage == MessageStage::TakenPending)) {
+        // One whose driver could not be started waits as much as any; so does nexus's word of one it could not give.
+        const bool outside = from_outside(m.from_ai) || (!m.from_timer && m.from_ai == "nexus" && !m.upstream_id.empty());
+        if (outside && ascii_lower(m.to_ai) == low &&
+            (m.stage == MessageStage::Held || m.stage == MessageStage::Queued || m.stage == MessageStage::TakenPending ||
+             m.stage == MessageStage::WakeFailed)) {
             return "an earlier message from outside waits for its next turn";
         }
     }
@@ -1633,12 +1635,7 @@ Status BusEngine::tell_undeliverable(const BridgeReceiveRequest& req, std::uint6
     else if (code == "body_too_long") why = "it is too long";
     else if (code == "bad_utf8") why = "it is not text";
     else if (code == "retired_address") why = "it was sent to an address of yours that has ended";
-    std::string subject = "Its subject: " + bus_subject_line(req.subject);
     std::lock_guard<std::mutex> lock(mu_);
-    // What was found may be in the subject: it is then not repeated.
-    if (!utf8_valid(req.subject) || !scan_text(req.subject, SecretPolicy::Refuse, redactor_).clean) {
-        subject = "Its subject is not shown.";
-    }
     const std::string who = bus_peer_name(req.sender_name) ? req.sender_name : std::string("a sender with no bus name");
     const std::string id = req.upstream_id.substr(req.upstream_id.rfind('#') + 1);
     return mutate_writable([&](BusState& st) {
@@ -1650,10 +1647,12 @@ Status BusEngine::tell_undeliverable(const BridgeReceiveRequest& req, std::uint6
         if (ai == nullptr) return Status::Refused("unknown_ai", "no AI has the inbox " + req.stream_name, "name one");
         push_nexus_notice(st, ai->name, "A message from " + who + " was not given to you",
                           "nexus did not give you a message from " + who + " on the message bus" +
-                              (outside_bus_id(id) ? " (id " + id + ")" : std::string()) + ": " + why + ". " + subject +
-                              "\nIt was " + std::to_string(bytes) + " bytes, and nexus kept it. " + who +
+                              (outside_bus_id(id) ? " (id " + id + ")" : std::string()) + ": " + why +
+                              ".\nIt was " + std::to_string(bytes) + " bytes, and nexus kept it. " + who +
                               " was not told: ask for it another way if you need it.",
                           now_ms, false);
+        // It came of a message from outside, and waits as one (outside_mail_waits).
+        st.messages.edit(st.messages.size() - 1).upstream_id = req.upstream_id;
         st.seen_upstream_ids.edit().insert(req.upstream_id);
         return Status::Ok();
     });
