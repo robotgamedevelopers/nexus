@@ -240,7 +240,7 @@ struct Rig {
         CHECK(opened.ok());
         if (!opened.ok()) std::fprintf(stderr, "open: %s\n", opened.what.c_str());
         std::uint64_t n = 0;
-        auto on_bus = eng->bus().open_session("emma", n, "main", "local", true);
+        auto on_bus = eng->bus().open_session("emma", n, "shell", "local", true);
         if (!on_bus.ok) {
             std::fprintf(stderr, "bus session: %s; sessions now:", on_bus.message.c_str());
             for (const auto& id : eng->drivers().session_ids()) std::fprintf(stderr, " %s", id.c_str());
