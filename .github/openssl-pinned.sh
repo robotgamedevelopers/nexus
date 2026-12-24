@@ -73,11 +73,11 @@ tar -xzf "$work/openssl.tar.gz" -C "$work"
 jobs=${JOBS:-$(getconf _NPROCESSORS_ONLN 2>/dev/null || sysctl -n hw.ncpu)}
 extra=()
 if [ "$(uname -s)" = Darwin ]; then extra=("-mmacosx-version-min=$macos"); fi
+# shellcheck disable=SC2086 # the options are words
 (
-  cd "$work/openssl-$version"
-  # shellcheck disable=SC2086 # the options are words
-  perl ./Configure "$target" ${extra[@]+"${extra[@]}"} $options --prefix="$work/install" --libdir=lib >"$work/configure.log" 2>&1
-  make -j"$jobs" build_libs >"$work/build.log" 2>&1
+  cd "$work/openssl-$version" &&
+  perl ./Configure "$target" ${extra[@]+"${extra[@]}"} $options --prefix="$work/install" --libdir=lib >"$work/configure.log" 2>&1 &&
+  make -j"$jobs" build_libs >"$work/build.log" 2>&1 &&
   make install_dev >"$work/install.log" 2>&1
 ) || { tail -n 40 "$work"/*.log >&2; exit 1; }
 echo "$stamp" >"$work/install/nexus-openssl.stamp"
