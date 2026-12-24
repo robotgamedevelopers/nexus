@@ -297,6 +297,7 @@ private:
     // start afresh); only the ring's step is recorded.
     void loseOutput() {
         if (steps.pending() == 0) return;
+        if (!steps.look(false, now)) fail("an output just heard is not kept");
         now += 2 * kUiAudioStallMs;
         if (steps.look(true, now) || steps.why() != Check::Lost) fail("a dead output with a cue in hand is not lost");
         steps.takeBack();

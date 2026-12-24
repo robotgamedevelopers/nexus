@@ -213,8 +213,10 @@ QuietHoldsNothing == quiet => ~queued
 \* A tone plays only on an output that renders.
 PlaysAlive == playing => alive \/ phase = "open"
 
-\* An output that died is let go once there is a cue for it: none is held for ever with a cue in a dead device's hands.
-LostLetGo == (phase = "open" /\ ~alive /\ (inHand \/ playing \/ queued)) ~> phase # "open"
+\* An output that died is let go once there is a cue for it: none is held for ever with a cue in a dead device's hands
+\* (unless quiet dropped the cue while it still waited).
+HasWork == inHand \/ playing \/ queued
+LostLetGo == (phase = "open" /\ ~alive /\ HasWork) ~> (phase # "open" \/ ~HasWork)
 \* Every waiting cue is handed to an output or dropped, never left waiting.
 CueServed == queued ~> ~queued
 \* Once the device works and nothing more goes wrong, the newest cue asked for plays: no fault or quiet before it

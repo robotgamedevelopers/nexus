@@ -304,6 +304,7 @@ void run(const char* repo_root) {
         ear.hears("", "a cue in a quiet conversation");
         require(desktop.shell().select_tab(beta.tab_id, 0).is_ok(), "to beta");
         ear.hears("tab", "beta is loud");
+        desktop.select(beta);       // drawn, so that its prompt has the keyboard
         type(desktop, "/quiet please");
         press(desktop, kEnter);
         require(!desktop.window().sounds().quiet() &&
