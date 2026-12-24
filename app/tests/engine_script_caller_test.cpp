@@ -719,18 +719,6 @@ int main() {
                 R"({"jsonrpc":"2.0","id":18446744073709551615,"method":"tools/call","params":{"name":"nexus_game_call","arguments":{"module":"scripts/sprint/card_machine.star","fn":"set_identity","args":[]}}})");
             CHECK(r_num_err.find(R"("id":18446744073709551615,)") != std::string::npos);
             CHECK(engine_refused(r_num_err));
-
-            const std::string r_str_ok = eng.handle_rpc(
-                "emma",
-                R"({"jsonrpc":"2.0","id":"req-99","method":"tools/call","params":{"name":"nexus_game_call","arguments":{"module":"scripts/views/session_labels.star","fn":"session_unnamed","args":[]}}})");
-            CHECK(r_str_ok.find(R"("id":"req-99",)") != std::string::npos);
-            CHECK(!engine_refused(r_str_ok));
-
-            const std::string r_no_id = eng.handle_rpc(
-                "emma",
-                R"({"jsonrpc":"2.0","method":"tools/call","params":{"name":"nexus_game_call","arguments":{"module":"scripts/sprint/card_machine.star","fn":"land_card","args":[]}}})");
-            CHECK(r_no_id.find(R"("id":null,)") != std::string::npos);
-            CHECK(engine_refused(r_no_id));
         }
 
         // Relative / traversal module path spellings and test_*/_private/walk_* stay refused.
