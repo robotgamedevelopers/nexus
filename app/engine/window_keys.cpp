@@ -122,6 +122,14 @@ std::string key_chord(const core::interface::Input& input, KeyPlatform platform)
     return chord + key;
 }
 
+bool key_may_type(const core::interface::Input& input, KeyPlatform platform) {
+    namespace mod = core::interface::mod;
+    const std::string key = key_name(input, platform);
+    if (key.size() > 1 && key != "Space") return false;   // Enter, Escape, F5: a name, not a character
+    const auto command = platform == KeyPlatform::Mac ? mod::super : mod::alt;
+    return key.empty() || (input.modifiers & (mod::super | mod::alt | mod::control)) != command;
+}
+
 std::string window_key_event_json(const core::interface::Input& input) {
     return "{\"kind\":\"key\",\"chord\":" + nexus::starlark::detail::json_escape(key_chord(input)) +
            ",\"repeat\":" + (input.repeated ? "true}" : "false}");

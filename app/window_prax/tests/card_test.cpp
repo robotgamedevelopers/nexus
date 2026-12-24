@@ -166,6 +166,12 @@ void help() {
     check(rig.show(open, R"({"help":{"title":"KEYS","colors":{"title":"#ff0000"},"layout":{"max_columns":1}}})"), "a layer of its own");
     const auto narrow = rig.window.box("help");
     check(narrow && narrow->w < card->w, "one column is narrower");
+    // Another family for the interface, while the sheet is open, is measured and drawn at once.
+    check(rig.show(open), "v1's fonts");
+    const auto sans = rig.window.box("help");
+    check(rig.show(open, R"({"ui_fonts":{"ui":"monospace"}})"), "another family");
+    const auto mono = rig.window.box("help");
+    check(sans && mono && std::fabs(sans->w - mono->w) + std::fabs(sans->h - mono->h) > 1.0f, "the sheet follows it");
     const auto bad = rig.game.call("scripts/views/window.star", "frame", "[" + open + R"(,{"help":{"colors":{"title":"red"}}}])");
     nexus::starlark::detail::JsonValue value;
     std::string error;
@@ -188,6 +194,13 @@ void typing() {
     for (const auto& said : rig.window.take_events()) check(!has(said, kTyped), "no event holds it");
     check(!has(rig.view, kTyped) && has(rig.view, "secret_field"), "nor does the tree");
     for (const auto& box : rig.window.boxes()) check(!has(box.text, kTyped), "nor what the window says it shows");
+    check(rig.window.output().has_caret && rig.window.output().secret, "the platform is told a secret is typed");
+    // More than one line is refused whole, not joined; a line end at the end is only dropped.
+    text.text = "first\nsecond";
+    check(rig.window.offer(text) && rig.show(state(R"({"open":"secret"})", kAsk)) && rig.dialog.typed == kTyped &&
+              rig.dialog.writes == 1, "no part of two lines");
+    text.text = "\r\n";
+    check(!rig.window.offer(text), "a line end alone is the field's to drop");
     // One the dialog refuses stays as it was.
     rig.dialog.full = true;
     text.text = "more";

@@ -120,9 +120,11 @@ bool WindowHost::refresh(const Context& c, std::string& error) {
     }
     if (ok && c.script_error.empty() && event_error_.empty() && failure.empty()) said_.clear();
     const bool covered = hand_drawn_covers(c.shell);
-    // Whose cards the person sees: the game's, or the hand-drawn window's where the game has none to show.
-    c.shell.set_painter_cards(ok);
+    // Whose cards the person sees: the hand-drawn window's where the game has none to show, and the game's once it is
+    // drawn (paint).
+    if (!ok) c.shell.set_painter_cards(false);
     if (ok) {
+        drawn_layer_ = made.layer;
         failure = !c.script_error.empty() ? c.script_error : event_error_;
         // The tree of a covered window is never the one a failing script falls back to, nor has it room for the line.
         if (!covered) good_ = std::move(made);
@@ -142,6 +144,7 @@ bool WindowHost::refresh(const Context& c, std::string& error) {
         return false;
     }
     say("the last good window is shown", failure);
+    drawn_layer_ = good_.layer;
     std::string shown, why;
     if (!call(c, "with_error", "[" + good_.view + "," + jl::json_escape(failure) + "," + good_.layer + "]", shown) ||
         !painter_->show(good_.theme, shown, why)) {
@@ -154,7 +157,7 @@ bool WindowHost::refresh(const Context& c, std::string& error) {
 
 bool WindowHost::ask(const Context& c, const std::string& event, std::string& actions, const std::string* layer) {
     ++event_calls_;
-    if (call(c, "event", "[" + state_ + "," + event + "," + (layer != nullptr ? *layer : good_.layer.empty() ? "{}" : good_.layer) + "]", actions)) {
+    if (call(c, "event", "[" + state_ + "," + event + "," + (layer != nullptr ? *layer : drawn_layer_) + "]", actions)) {
         event_error_.clear();
         return true;
     }
@@ -210,13 +213,15 @@ bool WindowHost::paint(const Context& c, std::uint32_t width_px, std::uint32_t h
     painted_ = painter_->paint(paint, events, error);
     painted_locked_ = painted_ && !c.shell.client_lock().draws_content();
     if (painted_) rgba.swap(frame_);
+    // A card that was not drawn has no input: the hand-drawn window has its own again, drawn and answered there.
+    c.shell.set_painter_cards(painted_);
     dispatch(c, events);
     return painted_;
 }
 
-// A locked window's: its one card's press and its keys, and nothing of the rest. The game may only ask for what the table
-// lets a locked window do (window_actions.cpp): ask the system to unlock, or hide. Whatever it answers, the hand-drawn
-// window gets nothing, unless it is what shows.
+// A locked window's: its one card's press and the keys that type nothing (a password typed blindly is told to nobody), and
+// nothing of the rest. The game may only ask for what the table lets a locked window do (window_actions.cpp): ask the
+// system to unlock. Whatever it answers, the hand-drawn window gets nothing, unless it is what shows.
 bool WindowHost::locked_input(const Context& c, const core::interface::Input& input) {
     using core::interface::InputKind;
     std::string error;
@@ -229,7 +234,8 @@ bool WindowHost::locked_input(const Context& c, const core::interface::Input& in
     if (input.kind == InputKind::pointer_down) {
         (void)painter_->input(input, c.time_s, events);
         dispatch(c, events);
-    } else if (input.kind == InputKind::key_down && !input.composing) {
+        painter_->cancel(c.time_s, true, true);   // the press is over: nothing holds it once the window opens
+    } else if (input.kind == InputKind::key_down && !input.composing && !key_may_type(input)) {
         std::string actions;
         if (ask(c, window_key_event_json(input), actions)) act(c, actions);
         (void)refresh(c, error);
@@ -277,8 +283,12 @@ bool WindowHost::input(const Context& c, const core::interface::Input& input) {
     if (!taken && input.kind == InputKind::key_down && !input.composing) {
         dispatch(c, std::exchange(events, {}));
         std::string actions;
-        if (keys_.window_binds(c.game, c.sync, key_chord(input)) &&
-            ask(c, window_key_event_json(input), actions, &keys_.layer_json()) && actions != "[]" && actions != "null") {
+        // A card's keys are the ones its own script knows, not the bindings'; and what is typed for a secret is its
+        // field's alone.
+        const bool asked = card ? !(c.shell.secret_dialog_covers() && key_may_type(input))
+                                : keys_.window_binds(c.game, c.sync, key_chord(input));
+        if (asked && ask(c, window_key_event_json(input), actions, card ? nullptr : &keys_.layer_json()) &&
+            actions != "[]" && actions != "null") {
             if (c.shell.header_input(c.time_s, act_kind)) act(c, actions);
             (void)refresh(c, error);
             return true;

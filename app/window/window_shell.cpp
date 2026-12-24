@@ -1230,7 +1230,7 @@ bool WindowShell::tab_header_input_clear() const noexcept {
 
 bool WindowShell::header_input(double now_sec, HeaderInput what) {
     if (what == HeaderInput::Passing) {
-        lock_.tick(now_sec);
+        tick_lock(now_sec);
         return lock_.draws_content();
     }
     if (lock_.draws_content() && lock_.input(now_sec)) return true;

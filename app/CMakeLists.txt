@@ -720,6 +720,13 @@ if(NEXUS_UNIFIED_ENGINE)
             add_test(NAME app_engine_desktop_prax_window_test COMMAND app_engine_desktop_prax_window_test
                      "${CMAKE_CURRENT_SOURCE_DIR}/..")
             set_tests_properties(app_engine_desktop_prax_window_test PROPERTIES LABELS "e2e;functional" TIMEOUT 60)
+            # The cards from the keyboard, through the real engines and the Prax window.
+            add_executable(app_engine_desktop_cards_test tests/engine_desktop_cards_test.cpp)
+            target_link_libraries(app_engine_desktop_cards_test PRIVATE nexus_app_engine nexus_app_window_prax)
+            target_compile_options(app_engine_desktop_cards_test PRIVATE ${app_warnings})
+            add_test(NAME app_engine_desktop_cards_test COMMAND app_engine_desktop_cards_test
+                     "${CMAKE_CURRENT_SOURCE_DIR}/..")
+            set_tests_properties(app_engine_desktop_cards_test PROPERTIES LABELS "e2e;functional" TIMEOUT 60)
         endif()
         # Swap row 3.10 (t-sp-upgrade-keeps): an upgrade waits only for work, then stops every idle driver, which starts
         # again on its next prompt, as v1.0.80's drain (src/server/drain.h). One test a case, each in its own state

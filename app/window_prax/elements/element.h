@@ -142,6 +142,7 @@ public:
     float scale = 1.0f;                           // device px per logical px
     float width = 0.0f, height = 0.0f;            // the window, logical px
     std::uint64_t serial = 0;                     // one more each frame and each input, the same in all its rounds
+    std::uint64_t theme_serial = 0;               // one more each time the kit's theme (its fonts too) is another
     engine::LegacyPicture legacy;                 // the hand-drawn window's picture (elements/legacy.cpp)
     std::vector<PrLayoutNode> legacy_nodes;       // where it shows, the last round's: its input is not the window's
 
