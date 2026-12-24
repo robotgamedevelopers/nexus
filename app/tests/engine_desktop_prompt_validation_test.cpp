@@ -71,7 +71,7 @@ void test_prompt_validation_and_continuity(const char* repo_root) {
             nexus::core::interface::Input enter;
             enter.kind = nexus::core::interface::InputKind::key_down;
             enter.key_sym = 13;
-            desktop.window().route_input(enter);
+            nexus::app::test::send_with_enter(desktop.window(), enter);
             desktop.pump();
             require(outbox_row_count(server.store()) == 0u && sends == 0u && host.spawned_specs().empty(),
                     "empty composer Enter produced zero outbox rows and zero spawns");
@@ -90,7 +90,7 @@ void test_prompt_validation_and_continuity(const char* repo_root) {
             nexus::core::interface::Input enter;
             enter.kind = nexus::core::interface::InputKind::key_down;
             enter.key_sym = 13;
-            desktop.window().route_input(enter);
+            nexus::app::test::send_with_enter(desktop.window(), enter);
             desktop.pump();
             require(outbox_row_count(server.store()) == 0u && sends == 0u && host.spawned_specs().empty(),
                     "whitespace-only composer Enter produced zero outbox rows and zero spawns");

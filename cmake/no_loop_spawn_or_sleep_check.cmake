@@ -40,10 +40,16 @@ set(PINNED_ALLOW_ENTRIES
     "app/engine/walled_runner.cpp=6"
     # Dedicated background composer-checkpoint flusher thread (cv.wait x2 + debounce sleep_for; off the serving loop).
     "app/engine/composer_checkpoint.h=3"
+    # The window's quiet choices written by a thread of their own (cv.wait), and settled before a handover as the composer
+    # checkpoint is (cv.wait); the window's process, never the server's loop.
+    "app/engine/window_sounds.cpp=2"
     # UnifiedServerEngine::wait_for_async_wakeup header declaration (x1).
     "app/engine/engine.h=1"
     # Non-blocking child_batch_hooks_.wait member (x1), wait_for_async_wakeup wrapper + wait_for_wakeup delegation (x2), run_unified_l6_side outer loop wait_for_async_wakeup (x1), run_ssp_server_loop sleep_for polls (x3, Row 3.6), and standalone CLI/SSP probe sleep_for loops (x4).
     "app/engine/engine.cpp=11"
+    # run_unified_l6_side's own idle wait, between two steps with nothing to do: ::poll on the parent's connection (Windows: a slice of
+    # sleep_for). It takes the place of the blocking recv_once there, and ends at once when a message comes.
+    "app/engine/server_pace.cpp=2"
     # Client-side macOS app launcher (Process::spawn, ::poll, sleep_for x2), not the server RPC loop.
     "app/engine/macos_client_main.mm=4"
     # Event-loop wakeup multiplexer ::poll on non-blocking per-seat MCP listeners/streams (wait_for_io, <=5ms).

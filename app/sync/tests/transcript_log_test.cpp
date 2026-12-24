@@ -3,6 +3,7 @@
 // WindowSync on an in-memory channel pair. No real time, no sockets.
 #include "transcript_log.h"
 
+#include <algorithm>
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
@@ -77,6 +78,8 @@ bool same_entries(const std::vector<Entry>& a, const std::vector<Entry>& b) {
     for (std::size_t i = 0; i < a.size(); ++i) {
         if (a[i].entry_seq != b[i].entry_seq || a[i].turn_id != b[i].turn_id || a[i].kind != b[i].kind ||
             a[i].sealed != b[i].sealed || a[i].continues != b[i].continues || a[i].peer != b[i].peer ||
+            a[i].answer != b[i].answer || a[i].compaction != b[i].compaction ||
+            a[i].detail_start != b[i].detail_start || a[i].account_email_end != b[i].account_email_end ||
             a[i].text != b[i].text) {
             return false;
         }
@@ -162,7 +165,7 @@ void test_append_writes_one_entry_and_the_head() {
         if (ev.kind == sync_ns::kKindSessionTranscriptEntry) CHECK(ev.key == sync_ns::transcript_entry_key(7, 11));
     }
 
-    // A growing reply: each token writes the head alone, and the head holds only the tail.
+    // A growing reply: each token writes one piece, of that token alone, and the head.
     in.open_turn_id = 7;
     in.growing_text = "The rep";
     CHECK(sync_ns::publish_session_projection(*store, in, nullptr, &log).is_ok());
@@ -176,7 +179,16 @@ void test_append_writes_one_entry_and_the_head() {
     sync_ns::TranscriptHead head;
     CHECK(sync_ns::decode_transcript_head(head_rec->value, head));
     CHECK(head.sealed_count == 11 && head.tail.size() == 1 && head.tail[0].entry_seq == 12);
-    CHECK(head.tail[0].text == "The reply" && !head.tail[0].sealed);
+    CHECK(head.tail[0].text.empty() && !head.tail[0].sealed);
+    CHECK(head.growth_pieces == 2 && head.growth_bytes == 9);
+    CHECK(count_kind(evs, sync_ns::kKindSessionTranscriptGrowth, store_ns::HistoryOp::Put) == 1);
+    for (const auto& ev : evs) {
+        std::uint64_t sid = 0;
+        bool peer = true;
+        std::string text;
+        if (ev.kind == sync_ns::kKindSessionTranscriptGrowth)
+            CHECK(sync_ns::decode_transcript_growth(ev.value, sid, peer, text) && sid == 7 && !peer && text == "ly");
+    }
     CHECK(head_rec->value.size() < 128);
 
     // Unchanged: nothing is written.
@@ -547,7 +559,375 @@ void test_view_change_moves_the_head() {
 
 }  // namespace
 
+// Every kind and mark of v1's SessionEntry crosses the store and the link as it was; a mark past the text is refused.
+void test_kinds_and_marks_reach_the_window() {
+    store_ns::MemFs fs;
+    auto store = open_store(fs, "marks");
+    sync_ns::TranscriptLog log;
+    std::vector<Entry> entries{make(1, Kind::Person, "go"), make(1, Kind::Tool, "Bash: ls"),
+                               make(1, Kind::Bus, "nexus/rowan\nhello\n\nhi"), make(1, Kind::CommandNotice, "Plain.\n\nwhy"),
+                               make(1, Kind::CommandNotice, "Context compacted."),
+                               make(1, Kind::CommandNotice, "Switched to pat@example.org (work)")};
+    entries[3].detail_start = 8;
+    entries[3].answer = true;
+    entries[4].compaction = true;
+    entries[5].account_email_end = 27;
+    const auto in = input_of(3, entries);
+    CHECK(sync_ns::publish_session_projection(*store, in, nullptr, &log).is_ok());
+    sync_ns::MemoryChannelPair pair;
+    sync_ns::ServerSync srv(*store, pair.server_side());
+    CHECK(srv.start().is_ok());
+    sync_ns::WindowSync win(pair.window_side());
+    pump(srv, win);
+    std::uint64_t open = 9;
+    std::vector<Entry> got;
+    CHECK(sync_ns::read_session_transcript(win, 3, open, got));
+    CHECK(same_entries(got, whole_of(in)));
+    // A mark alone that changes rewrites its entry.
+    auto next = in;
+    next.transcript_entries[1].text = "Bash: ls";
+    next.transcript_entries[3].answer = false;
+    CHECK(sync_ns::publish_session_projection(*store, next, nullptr, &log).is_ok());
+    CHECK(count_kind(last_tx(*store), sync_ns::kKindSessionTranscriptEntry, store_ns::HistoryOp::Put) == 1);
+
+    Entry bad = entries[3];
+    bad.entry_seq = 4;
+    std::uint64_t sid = 0;
+    Entry out;
+    CHECK(sync_ns::decode_transcript_entry(sync_ns::encode_transcript_entry(3, bad, false), sid, out));
+    CHECK(out.detail_start == 8);
+    bad.detail_start = static_cast<std::uint32_t>(bad.text.size() + 1);
+    CHECK(!sync_ns::decode_transcript_entry(sync_ns::encode_transcript_entry(3, bad, false), sid, out));
+}
+
+// Which entries each view shows (v1 src/peer_talk.cpp peerShown and window.star's hide kinds).
+void test_views_of_tools_and_bus_messages() {
+    const auto shown = [](View view, const std::vector<Entry>& entries, std::uint64_t open) {
+        std::string out;
+        for (std::size_t i = 0; i < entries.size(); ++i) {
+            const Entry* next = i + 1 < entries.size() ? &entries[i + 1] : nullptr;
+            out += sync_ns::transcript_visible_in(view, entries[i],
+                                                  sync_ns::fold_shows_peer_reply(entries[i], next, open)) ? 'x' : '.';
+        }
+        return out;
+    };
+    const std::vector<Entry> peer{make(1, Kind::Bus, "nexus/a\nq", true), make(1, Kind::Tool, "Read: a", true),
+                                  make(1, Kind::Ai, "Shall I?", true)};
+    CHECK(shown(View::Full, peer, 0) == "xxx");
+    CHECK(shown(View::HideBus, peer, 0) == ".xx");
+    CHECK(shown(View::FoldPeers, peer, 0) == "..x");
+    CHECK(shown(View::FoldPeers, peer, 1) == "...");   // its turn is not over
+    auto more = peer;
+    more.push_back(make(1, Kind::Tool, "Read: b", true));
+    CHECK(shown(View::FoldPeers, more, 0) == "....");  // the turn went on: the question did not end it
+    more = peer;
+    more.push_back(make(1, Kind::Bus, "nexus/b\nz", true));
+    CHECK(shown(View::FoldPeers, more, 1) == "..x.");  // another message came after it
+    more = peer;
+    more.push_back(make(1, Kind::Ai, "On it."));
+    CHECK(shown(View::FoldPeers, more, 1) == "..xx");  // the person wrote into the turn
+    // The person's own turn: its tool line is the window's to hide, a message steered into it is not sent.
+    const std::vector<Entry> own{make(2, Kind::Person, "go"), make(2, Kind::Tool, "Read: a"), make(2, Kind::Bus, "x\ny")};
+    CHECK(shown(View::HideBus, own, 2) == "xx." && shown(View::FoldPeers, own, 2) == "xx.");
+}
+
+// A reply of 200 chunks: the window holds each at the next tick, the bytes sent stay in proportion to the text
+// (each chunk once, its small frame, and the whole once when it is sealed), and nothing of the pieces is left.
+void test_a_growing_reply_is_sent_by_change() {
+    store_ns::MemFs fs;
+    auto store = open_store(fs, "growth");
+    sync_ns::TranscriptLog log;
+    std::vector<Entry> old;
+    for (int i = 0; i < 500; ++i) old.push_back(make(1, Kind::Ai, std::string(400, 'o')));
+    auto in = input_of(7, old);
+    in.open_turn_id = 2;
+    CHECK(sync_ns::publish_session_projection(*store, in, nullptr, &log).is_ok());
+    sync_ns::MemoryChannelPair pair;
+    CountingTransport link(pair.server_side());
+    sync_ns::ServerSync srv(*store, link);
+    CHECK(srv.start().is_ok());
+    sync_ns::WindowSync win(pair.window_side());
+    pump(srv, win);
+
+    link.state_bytes = 0;
+    std::uint64_t largest = 0;
+    for (int i = 0; i < 200; ++i) {
+        in.growing_text += "chunk " + std::to_string(i) + std::string(90, '.');
+        CHECK(sync_ns::publish_session_projection(*store, in, nullptr, &log).is_ok());
+        const auto before = link.state_bytes;
+        CHECK(srv.tick().is_ok());
+        CHECK(win.tick().is_ok());
+        largest = std::max(largest, link.state_bytes - before);
+        std::uint64_t open = 0;
+        std::vector<Entry> got;
+        CHECK(sync_ns::read_session_transcript(win, 7, open, got));
+        CHECK(got.size() == 501 && got.back().text == in.growing_text && !got.back().sealed && open == 2);
+    }
+    const std::uint64_t text = in.growing_text.size();
+    CHECK(link.state_bytes < text + 200 * 600);
+    CHECK(largest < 800);   // the last chunk costs what the first did
+    in.transcript_entries.push_back(make(2, Kind::Ai, in.growing_text));
+    in.growing_text.clear();
+    in.open_turn_id = 0;
+    CHECK(sync_ns::publish_session_projection(*store, in, nullptr, &log).is_ok());
+    pump(srv, win);
+    CHECK(store->list(sync_ns::kKindSessionTranscriptGrowth).empty());
+    CHECK(win.list(sync_ns::kKindSessionTranscriptGrowth).empty());
+    std::uint64_t open = 9;
+    std::vector<Entry> got;
+    CHECK(sync_ns::read_session_transcript(win, 7, open, got) && same_entries(got, whole_of(in)));
+}
+
+// Text that changed before its end is written again whole; a failed commit, another log and a shorter text too.
+void test_growth_follows_the_store() {
+    store_ns::MemFs fs;
+    auto store = open_store(fs, "growth-store");
+    sync_ns::TranscriptLog log;
+    auto in = input_of(7, {make(1, Kind::Person, "go")});
+    in.open_turn_id = 1;
+    const auto publish = [&](sync_ns::TranscriptLog& by, const std::string& text) {
+        in.growing_text = text;
+        CHECK(sync_ns::publish_session_projection(*store, in, nullptr, &by).is_ok());
+        std::uint64_t open = 0;
+        std::vector<Entry> got;
+        CHECK(sync_ns::read_session_transcript(*store, 7, open, got) && same_entries(got, whole_of(in)));
+        return store->list(sync_ns::kKindSessionTranscriptGrowth).size();
+    };
+    CHECK(publish(log, "a") == 1);
+    CHECK(publish(log, "ab") == 2);
+    CHECK(publish(log, "abc") == 3);
+    CHECK(publish(log, "xbc") == 1);
+    CHECK(publish(log, "xbcd") == 2);
+    CHECK(publish(log, "xb") == 1);
+    in.growing_text = "xbz";
+    store->set_max_payload_for_test(1);
+    CHECK(!sync_ns::publish_session_projection(*store, in, nullptr, &log).is_ok());
+    store->set_max_payload_for_test(0x7FFFFFFFu);
+    CHECK(publish(log, "xbz!") == 2);
+    sync_ns::TranscriptLog other;
+    CHECK(publish(other, "xbz!?") == 3);    // read back from the store, and grown from there
+    CHECK(publish(other, "") == 0);
+}
+
+// FoldPeers is sent nothing while a peer turn's reply grows, and the next reply reads clean after it.
+void test_hidden_growth_costs_nothing() {
+    store_ns::MemFs fs;
+    auto store = open_store(fs, "growth-hidden");
+    sync_ns::TranscriptLog log;
+    auto in = input_of(7, {make(1, Kind::Person, "go")});
+    in.open_turn_id = 1;
+    in.growing_text = "shown";
+    CHECK(sync_ns::publish_session_projection(*store, in, nullptr, &log).is_ok());
+    sync_ns::MemoryChannelPair pair;
+    CountingTransport link(pair.server_side());
+    sync_ns::ServerSync srv(*store, link);
+    CHECK(srv.start().is_ok());
+    sync_ns::WindowOptions wo;
+    wo.view = View::FoldPeers;
+    sync_ns::WindowSync win(pair.window_side(), wo);
+    pump(srv, win);
+    const auto window_text = [&] {
+        std::uint64_t open = 0;
+        std::vector<Entry> got;
+        CHECK(sync_ns::read_session_transcript(win, 7, open, got));
+        return got.back().text;
+    };
+    CHECK(window_text() == "shown");
+    // In one step the reply is sealed and a peer turn's begins, in the same pieces.
+    in.transcript_entries.push_back(make(1, Kind::Ai, "shown"));
+    in.transcript_entries.push_back(make(2, Kind::Bus, "nexus/a\nhi", true));
+    in.open_turn_id = 2;
+    in.growing_peer = true;
+    in.growing_text = "hid";
+    CHECK(sync_ns::publish_session_projection(*store, in, nullptr, &log).is_ok());
+    pump(srv, win);
+    CHECK(window_text() == "shown");
+    link.state_bytes = 0;
+    in.growing_text += "den";
+    CHECK(sync_ns::publish_session_projection(*store, in, nullptr, &log).is_ok());
+    pump(srv, win);
+    CHECK(link.state_bytes == 0 && window_text() == "shown");
+    for (const auto& rec : win.list(sync_ns::kKindSessionTranscriptGrowth)) {
+        const std::string raw(rec.value.begin(), rec.value.end());
+        CHECK(raw.find("hid") == std::string::npos && raw.find("den") == std::string::npos);
+    }
+    in.transcript_entries.push_back(make(2, Kind::Ai, "hidden", true));
+    in.open_turn_id = 3;
+    in.growing_peer = false;
+    in.growing_text = "new";
+    CHECK(sync_ns::publish_session_projection(*store, in, nullptr, &log).is_ok());
+    pump(srv, win);
+    CHECK(window_text() == "new");
+}
+
+// Older entries on request: a first picture of the newest, the rest when wanted, and the same transcript in the end.
+void test_history_on_request() {
+    store_ns::MemFs fs;
+    auto store = open_store(fs, "history");
+    sync_ns::TranscriptLog log;
+    std::vector<Entry> entries;
+    for (int i = 0; i < 1000; ++i) entries.push_back(make(1, Kind::Ai, std::to_string(i) + std::string(400, '.')));
+    auto in = input_of(7, entries);
+    CHECK(sync_ns::publish_session_projection(*store, in, nullptr, &log).is_ok());
+    auto small = input_of(8, {make(1, Kind::Person, "short")});
+    CHECK(sync_ns::publish_session_projection(*store, small, nullptr, &log).is_ok());
+
+    sync_ns::MemoryChannelPair pair;
+    CountingTransport link(pair.server_side());
+    sync_ns::ServerSync srv(*store, link);
+    CHECK(srv.start().is_ok());
+    sync_ns::WindowOptions wo;
+    wo.history_on_request = true;
+    sync_ns::WindowSync win(pair.window_side(), wo);
+    pump(srv, win);
+    CHECK(win.ready());
+    CHECK(win.history_first(7) == 1000 - sync_ns::kHistoryTailEntries + 1);
+    CHECK(win.history_first(8) == 1);
+    CHECK(link.state_bytes < 16u * 600u);     // nothing of the other 984
+    pump(srv, win);
+    CHECK(win.history_first(7) > 1);          // and none of it unasked
+
+    // A change to an entry it does not hold is not kept; the entry comes with its page, as it is by then.
+    in.transcript_entries[3].text = "rewritten";
+    CHECK(sync_ns::publish_session_projection(*store, in, nullptr, &log).is_ok());
+    pump(srv, win);
+    CHECK(win.list(sync_ns::kKindSessionTranscriptEntry, sync_ns::transcript_entry_prefix(7)).size() == 16);
+
+    win.want_history(7);
+    pump(srv, win, 12);
+    CHECK(win.history_first(7) == 1);
+    std::uint64_t open = 9;
+    std::vector<Entry> got;
+    CHECK(sync_ns::read_session_transcript(win, 7, open, got) && same_entries(got, whole_of(in)));
+
+    // The conversation is cleared and begun again, far shorter than where another window starts: it asks by itself.
+    sync_ns::MemoryChannelPair pair2;
+    sync_ns::ServerSync srv2(*store, pair2.server_side());
+    CHECK(srv2.start().is_ok());
+    sync_ns::WindowSync win2(pair2.window_side(), wo);
+    pump(srv2, win2);
+    CHECK(win2.history_first(7) == 985);
+    in.transcript_entries = {make(5, Kind::Person, "again"), make(5, Kind::Ai, "yes")};
+    CHECK(sync_ns::publish_session_projection(*store, in, nullptr, &log).is_ok());
+    pump(srv2, win2);
+    CHECK(win2.history_first(7) == 1);
+    CHECK(sync_ns::read_session_transcript(win2, 7, open, got) && same_entries(got, whole_of(in)));
+}
+
+// A window's own handover keeps where it starts, and the server's keeps that it asked for tails.
+void test_history_survives_a_handover_of_either_end() {
+    store_ns::MemFs fs;
+    auto store = open_store(fs, "history-swap");
+    sync_ns::TranscriptLog log;
+    std::vector<Entry> entries;
+    for (int i = 0; i < 40; ++i) entries.push_back(make(1, Kind::Ai, std::to_string(i)));
+    const auto in = input_of(7, entries);
+    CHECK(sync_ns::publish_session_projection(*store, in, nullptr, &log).is_ok());
+    sync_ns::MemoryChannelPair pair;
+    auto srv = std::make_unique<sync_ns::ServerSync>(*store, pair.server_side());
+    CHECK(srv->start().is_ok());
+    sync_ns::WindowOptions wo;
+    wo.history_on_request = true;
+    auto win = std::make_unique<sync_ns::WindowSync>(pair.window_side(), wo);
+    pump(*srv, *win);
+    CHECK(win->history_first(7) == 25);
+
+    store_ns::Bytes server_state;
+    CHECK(srv->save_handover(server_state).is_ok());
+    srv = std::make_unique<sync_ns::ServerSync>(*store, pair.server_side());
+    CHECK(srv->start().is_ok() && srv->restore_handover(server_state).is_ok());
+    store_ns::Bytes window_state;
+    CHECK(win->save_handover(window_state).is_ok());
+    auto next = std::make_unique<sync_ns::WindowSync>(pair.window_side(), wo);
+    CHECK(next->restore_handover(window_state).is_ok());
+    CHECK(next->history_first(7) == 25);
+    win->want_history(7);
+    CHECK(win->tick().is_ok() && srv->tick().is_ok() && win->tick().is_ok());
+    CHECK(win->history_first(7) == 1);      // the swapped server answers a window that said no new hello
+    win.reset();
+    next->want_history(7);
+    pump(*srv, *next);
+    std::uint64_t open = 9;
+    std::vector<Entry> got;
+    CHECK(next->history_first(7) == 1);
+    CHECK(sync_ns::read_session_transcript(*next, 7, open, got) && same_entries(got, whole_of(in)));
+}
+
+// Pages for the views that hide entries: each is judged by itself, and hidden ones only leave gaps. A change of view
+// with a page on its way ends in the new view's transcript, whole, whichever of the two comes first.
+void test_history_in_every_view() {
+    store_ns::MemFs fs;
+    auto store = open_store(fs, "history-views");
+    sync_ns::TranscriptLog log;
+    std::vector<Entry> entries;
+    for (std::uint64_t turn = 1; turn <= 120; ++turn) {
+        const std::string n = std::to_string(turn);
+        const bool peer = turn % 2 == 0;
+        entries.push_back(peer ? make(turn, Kind::Bus, "nexus/a\nmail " + n, true) : make(turn, Kind::Person, "ask " + n));
+        entries.push_back(make(turn, Kind::Tool, "Read: " + n, peer));
+        entries.push_back(make(turn, Kind::Ai, turn % 6 == 0 ? "Shall I " + n + "?" : "said " + n, peer));
+    }
+    const auto in = input_of(7, entries);
+    CHECK(sync_ns::publish_session_projection(*store, in, nullptr, &log).is_ok());
+    const auto want = [&](View view) {
+        std::vector<Entry> out;
+        const auto all = whole_of(in);
+        for (std::size_t i = 0; i < all.size(); ++i) {
+            const Entry* next = i + 1 < all.size() ? &all[i + 1] : nullptr;
+            if (sync_ns::transcript_visible_in(view, all[i], sync_ns::fold_shows_peer_reply(all[i], next, 0)))
+                out.push_back(all[i]);
+        }
+        return out;
+    };
+    for (const View view : {View::Full, View::HideBus, View::FoldPeers}) {
+        sync_ns::MemoryChannelPair pair;
+        sync_ns::ServerSync srv(*store, pair.server_side());
+        CHECK(srv.start().is_ok());
+        sync_ns::WindowOptions wo;
+        wo.history_on_request = true;
+        wo.view = view;
+        sync_ns::WindowSync win(pair.window_side(), wo);
+        pump(srv, win, 2);
+        CHECK(win.history_first(7) > 1);
+        win.want_history(7);
+        pump(srv, win);
+        std::uint64_t open = 9;
+        std::vector<Entry> got;
+        CHECK(win.history_first(7) == 1);
+        CHECK(sync_ns::read_session_transcript(win, 7, open, got) && same_entries(got, want(view)));
+
+        for (const View next : {View::FoldPeers, View::Full, View::HideBus}) {
+            win.set_transcript_view(View::Full);
+            CHECK(win.tick().is_ok() && srv.tick().is_ok() && win.tick().is_ok());  // a snapshot in, an ask out
+            CHECK(srv.tick().is_ok());                                              // its page on the way
+            win.set_transcript_view(next);
+            pump(srv, win);
+            CHECK(win.history_first(7) == 1);
+            CHECK(sync_ns::read_session_transcript(win, 7, open, got) && same_entries(got, want(next)));
+        }
+    }
+}
+
+void test_entry_keys_parse() {
+    std::uint64_t sid = 0, seq = 0;
+    CHECK(sync_ns::parse_transcript_entry_key(sync_ns::transcript_entry_key(42, 0xABCDEF), sid, seq));
+    CHECK(sid == 42 && seq == 0xABCDEF);
+    for (const char* bad : {"", "/0000000000000001", "7/1", "7/000000000000000g", "x/0000000000000001",
+                            "7/00000000000000011", "70000000000000001"}) {
+        CHECK(!sync_ns::parse_transcript_entry_key(bad, sid, seq));
+    }
+}
+
 int main() {
+    test_history_on_request();
+    test_history_survives_a_handover_of_either_end();
+    test_history_in_every_view();
+    test_entry_keys_parse();
+    test_a_growing_reply_is_sent_by_change();
+    test_growth_follows_the_store();
+    test_hidden_growth_costs_nothing();
+    test_kinds_and_marks_reach_the_window();
+    test_views_of_tools_and_bus_messages();
     test_append_writes_one_entry_and_the_head();
     test_earlier_change_rewrites_that_position_only();
     test_session_keys_do_not_overlap();

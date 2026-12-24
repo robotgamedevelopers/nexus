@@ -3,15 +3,18 @@
 // as a pasted image is); a quoted text is a Markdown quote ahead of the typed text (v1 quoteForPrompt). Each
 // attachment is named in the prompt by a line of its own, `[<name> (<n> bytes) #<k>]`, ahead of the text; each is
 // uploaded to the server in turn (WindowSync::send_upload, placed by the server in the session's incoming/), and
-// its line becomes the path the server gives. When every one has landed the prompt is sent. While that runs the
-// draft stays as it is; a failed upload leaves it so and says why, and nothing is sent.
+// its line becomes the path the server gives. When every one has landed the prompt is sent. The message leaves the
+// prompt on the press; one that cannot go comes back, its text held and its images waiting, and the window says why.
 //
 // Every word the person reads here is the window's Starlark's (scripts/views/attachments.star).
 #include "app/engine/engine.h"
 #include "app/starlark/json_lite.h"
+#include "app/sync/session_action.h"
 
 #include <algorithm>
 #include <cstdio>
+#include <iterator>
+#include <utility>
 
 namespace nexus::app::engine {
 namespace {
@@ -40,30 +43,8 @@ std::string image_file_name(const window::QuotedImageRef& image, const std::vect
     return "image";
 }
 
-// v1 quoteForPrompt (src/chat_selection.cpp): `> ` lines, then a blank line, after a blank line from `before`.
-std::string quote_for_prompt(std::string_view selected, std::string_view before) {
-    while (!selected.empty() && (selected.back() == '\n' || selected.back() == '\r' || selected.back() == ' ' ||
-                                 selected.back() == '\t')) {
-        selected.remove_suffix(1);
-    }
-    while (!selected.empty() && (selected.front() == '\n' || selected.front() == '\r')) selected.remove_prefix(1);
-    if (selected.empty()) return {};
-    const bool ends_blank = before.size() >= 2 && before.substr(before.size() - 2) == "\n\n";
-    std::string out = before.empty() || ends_blank ? "" : before.back() == '\n' ? "\n" : "\n\n";
-    for (;;) {
-        const auto end = selected.find('\n');
-        auto line = selected.substr(0, end);
-        if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
-        out += line.empty() ? ">" : "> ";
-        out += line;
-        out += '\n';
-        if (end == std::string_view::npos) break;
-        selected.remove_prefix(end + 1);
-    }
-    return out + "\n";
-}
+}  // namespace
 
-// v1 View::goalSetText: the goal of a `/goal <text>` line, else empty.
 std::string goal_set_text(const std::string& text) {
     static constexpr std::string_view kGoal = "/goal ";
     if (text.compare(0, kGoal.size(), kGoal) != 0) return {};
@@ -71,33 +52,32 @@ std::string goal_set_text(const std::string& text) {
     return start == std::string::npos ? std::string() : text.substr(start);
 }
 
-}  // namespace
-
-void UnifiedWindowEngine::TakenDraft::leave(window::DraftState& draft) const {
-    for (const auto& image : images) {
-        const auto at =
-            std::find_if(draft.quoted_images.begin(), draft.quoted_images.end(),
-                         [&image](const auto& q) { return q.path == image.first && q.blob_id == image.second; });
-        if (at != draft.quoted_images.end()) draft.quoted_images.erase(at);
-    }
-    for (const auto& block : text_blocks) {
-        const auto at = std::find(draft.quoted_text_blocks.begin(), draft.quoted_text_blocks.end(), block);
-        if (at != draft.quoted_text_blocks.end()) draft.quoted_text_blocks.erase(at);
-    }
-    if (draft.text != typed) return;
-    draft.text.clear();
-    draft.caret = 0;
-    draft.selection_anchor = 0;
+std::string UnifiedWindowEngine::attachment_words(const char* fn, const std::string& args_json) const {
+    return view_words("scripts/views/attachments.star", fn, args_json);
 }
 
-std::string UnifiedWindowEngine::attachment_words(const char* fn, const std::string& args_json) const {
-    const auto said = call_view("scripts/views/attachments.star", fn, args_json);
+std::string UnifiedWindowEngine::view_words(const char* module, const char* fn, const std::string& args_json) const {
+    const auto said = call_view(module, fn, args_json);
     starlark::detail::JsonValue value;
     std::string why;
     if (said.ok && starlark::detail::parse_json(said.result_json, value, why)) {
         if (const auto* text = value.as_string()) return *text;
     }
-    std::fprintf(stderr, "nexus window: missing attachment words %s\n", fn);
+    std::fprintf(stderr, "nexus window: missing words %s\n", fn);
+    return {};
+}
+
+// The bytes of a quoted image, empty while the window does not hold them.
+std::vector<std::uint8_t> UnifiedWindowEngine::image_bytes(const window::QuotedImageRef& image) const {
+    if (!image.original_bytes.empty() || image.blob_id.empty() || !win_sync_) return image.original_bytes;
+    const auto held = win_sync_->get_blob(image.blob_id);
+    return held ? std::vector<std::uint8_t>(held->begin(), held->end()) : std::vector<std::uint8_t>{};
+}
+
+// The name of the first of the draft's images that cannot go yet, or empty.
+std::string UnifiedWindowEngine::image_not_loaded(const window::DraftState& draft) const {
+    for (const auto& image : draft.quoted_images)
+        if (const auto bytes = image_bytes(image); bytes.empty()) return image_file_name(image, bytes);
     return {};
 }
 
@@ -105,28 +85,32 @@ bool UnifiedWindowEngine::draft_upload_pending(std::uint64_t session_id) const {
     return draft_uploads_.count(session_id) != 0;
 }
 
-bool UnifiedWindowEngine::begin_draft_send_with_quotes(std::uint64_t sid) {
+// Takes the message out of the prompt and starts its first file. `interrupt`: the AI is woken to read it once it is sent.
+bool UnifiedWindowEngine::begin_draft_send_with_images(std::uint64_t sid, bool interrupt) {
     if (draft_uploads_.count(sid) != 0) {
         shell_.append_session_command_notice(sid, attachment_words("attachment_uploading_text", "[]"));
         return false;
     }
-    const auto& draft = shell_.draft_for_session(sid);
-    const std::string typed = draft.text;
-    TakenDraft taken{typed, {}, draft.quoted_text_blocks};
-    for (const auto& image : draft.quoted_images) taken.images.emplace_back(image.path, image.blob_id);
+    auto upload = take_draft_with_images(sid);
+    if (!upload) return false;
+    upload->take_after = interrupt;
+    return start_upload(sid, std::move(*upload));
+}
 
-    std::vector<DraftUploadFile> files;
+// The message with images, out of the prompt, its files read. Nothing, and why said, for one that is not loaded.
+std::optional<UnifiedWindowEngine::DraftUpload> UnifiedWindowEngine::take_draft_with_images(std::uint64_t sid) {
+    if (!win_sync_) return std::nullopt;
+    auto& draft = shell_.draft_for_session(sid);
+
+    DraftUpload upload;
     std::string markers;
     for (const auto& image : draft.quoted_images) {
-        std::vector<std::uint8_t> bytes = image.original_bytes;
-        if (bytes.empty() && win_sync_ && !image.blob_id.empty()) {
-            if (auto held = win_sync_->get_blob(image.blob_id)) bytes.assign(held->begin(), held->end());
-        }
+        auto bytes = image_bytes(image);
         const std::string name = image_file_name(image, bytes);
         if (bytes.empty()) {
             shell_.append_session_command_notice(
                 sid, attachment_words("attachment_not_loaded_text", "[" + jl::json_escape(name) + "]"));
-            return false;
+            return std::nullopt;
         }
         DraftUploadFile file;
         file.name = name;
@@ -134,36 +118,79 @@ bool UnifiedWindowEngine::begin_draft_send_with_quotes(std::uint64_t sid) {
                       std::to_string(++next_attachment_number_) + "]";
         file.bytes = std::move(bytes);
         markers += file.marker + "\n";
-        files.push_back(std::move(file));
+        upload.files.push_back(std::move(file));
     }
 
-    std::string quotes;
-    for (const auto& block : draft.quoted_text_blocks) quotes += quote_for_prompt(block, quotes);
-    const std::string body = quotes + typed;
-    if (files.empty() && body.find_first_not_of(" \t\n\r\f\v") == std::string::npos) return false;
-
-    std::string text = body.empty() && !markers.empty() ? markers.substr(0, markers.size() - 1) : markers + body;
-    const std::string goal = goal_set_text(body);
-    if (!files.empty() && !goal.empty()) text = "/goal " + markers + goal;
-    if (files.empty()) {
-        send_composed_draft(sid, std::move(taken), text);
-        return true;
+    // A goal set with files goes alone, as any command; what is held waits.
+    const std::string goal = goal_set_text(draft.text);
+    if (goal.empty()) {
+        upload.typed = window::composer::take(draft);
+    } else {
+        upload.typed = draft.text;
+        window::composer::clear_text(draft);
     }
-    if (!win_sync_) return false;
+    upload.text = upload.typed.empty() ? markers.substr(0, markers.size() - 1) : markers + upload.typed;
+    if (!goal.empty()) upload.text = "/goal " + markers + goal;
+    upload.shown = upload.text;
+    upload.images = window::composer::take_images(draft);
+    upload.order = pressed_now();
+    return upload;
+}
 
-    DraftUpload upload;
-    upload.taken = std::move(taken);
-    upload.text = std::move(text);
-    upload.files = std::move(files);
+bool UnifiedWindowEngine::start_upload(std::uint64_t sid, DraftUpload upload) {
+    upload.order = pressed_now();   // one that waited for another message comes after it
     const auto& first = upload.files.front();
     if (!win_sync_->send_upload(std::to_string(sid), first.name, first.bytes, &upload.upload_id).is_ok()) {
+        const std::string name = first.name;
+        take_back_upload(sid, std::move(upload));
         shell_.append_session_command_notice(
             sid, attachment_words("attachment_upload_failed_text",
-                                  "[" + jl::json_escape(first.name) + "," + jl::json_escape("malformed-upload") + "]"));
+                                  "[" + jl::json_escape(name) + "," + jl::json_escape("malformed-upload") + "]"));
         return false;
     }
     draft_uploads_.emplace(sid, std::move(upload));
+    shell_.press_prompt(sid, window::PressedPrompts::kUnsent);     // at work from the press, not from the files' arrival
     return true;
+}
+
+// A message whose files did not all land: the person's again, before what he held or quoted since.
+void UnifiedWindowEngine::take_back_upload(std::uint64_t sid, DraftUpload upload) {
+    shell_.pressed_for_session(sid).drop(window::PressedPrompts::kUnsent);
+    auto& draft = shell_.draft_for_session(sid);
+    window::composer::hold_again(draft, upload.order, std::move(upload.typed), std::move(upload.images));
+}
+
+// What waited for an upload and was not sent is in the prompt again, when nothing was typed since; a goal, whose words
+// are the person's to the AI, is held if something was.
+void UnifiedWindowEngine::take_back_waiting(window::DraftState& draft, AfterUpload next) const {
+    const auto order = next.upload ? next.upload->order : pressed_now();
+    if (next.upload) window::composer::hold_again(draft, order, {}, std::move(next.upload->images));
+    if (!draft.text.empty() && !goal_set_text(next.text).empty()) window::composer::hold_again(draft, order, std::move(next.text));
+    else window::composer::type_again(draft, std::move(next.text));
+}
+
+// The place of a message pressed now that no command carries yet.
+std::uint64_t UnifiedWindowEngine::pressed_now() const {
+    return window::composer::pressed_after(win_sync_ ? win_sync_->command_checkpoint_range().last_sequence : 0);
+}
+
+// The commands that waited for a session's files, once none are on their way, whether or not they landed (v1 pollUpload).
+// A goal with files of its own is the next upload, and the rest wait for that.
+void UnifiedWindowEngine::send_after_uploads() {
+    for (auto it = after_uploads_.begin(); it != after_uploads_.end();) {
+        const auto sid = it->first;
+        while (!it->second.empty() && draft_uploads_.count(sid) == 0) {
+            auto next = std::move(it->second.front());
+            it->second.pop_front();
+            if (next.upload) {
+                (void)start_upload(sid, std::move(*next.upload));
+            } else if (!send_prompt(sid, next.text, next.position)) {
+                window::composer::type_again(shell_.draft_for_session(sid), std::move(next.text));
+            }
+            checkpoint_composers();
+        }
+        it = it->second.empty() ? after_uploads_.erase(it) : std::next(it);
+    }
 }
 
 void UnifiedWindowEngine::advance_draft_uploads() {
@@ -181,6 +208,7 @@ void UnifiedWindowEngine::advance_draft_uploads() {
             shell_.append_session_command_notice(
                 sid, attachment_words("attachment_upload_failed_text",
                                       "[" + jl::json_escape(file.name) + "," + jl::json_escape(answer->text) + "]"));
+            take_back_upload(sid, std::move(up));
             it = draft_uploads_.erase(it);
             continue;
         }
@@ -196,33 +224,42 @@ void UnifiedWindowEngine::advance_draft_uploads() {
                     sid, attachment_words("attachment_upload_failed_text",
                                           "[" + jl::json_escape(next.name) + "," +
                                               jl::json_escape("malformed-upload") + "]"));
+                take_back_upload(sid, std::move(up));
                 it = draft_uploads_.erase(it);
                 continue;
             }
             ++it;
             continue;
         }
-        TakenDraft taken = std::move(up.taken);
-        const std::string text = std::move(up.text);
-        it = draft_uploads_.erase(it);
-        if (text.size() > sync::kMaxPromptBytes) {
+        if (up.text.size() > sync::kMaxPromptBytes) {
             shell_.append_session_command_notice(sid, attachment_words("attachment_paths_too_long_text", "[]"));
+            take_back_upload(sid, std::move(up));
+            it = draft_uploads_.erase(it);
             continue;
         }
-        send_composed_draft(sid, std::move(taken), text);
+        const bool take_after = up.take_after;
+        std::uint64_t seq = 0;
+        const auto result = submit_session_prompt(std::to_string(sid), up.text, &seq);
+        if (!result.is_ok()) {
+            shell_.append_session_command_notice(
+                sid, attachment_words("attachment_prompt_failed_text", "[" + jl::json_escape(result.message) + "]"));
+            take_back_upload(sid, std::move(up));
+            it = draft_uploads_.erase(it);
+            continue;
+        }
+        if (!shell_.pressed_for_session(sid).sent(seq)) shell_.press_prompt(sid, seq);
+        shell_.own_prompt_sent(sid);
+        window::SentPrompt sent{seq, sid, std::move(up.shown)};
+        sent.typed = std::move(up.typed);
+        sent.placed = std::move(up.text);
+        sent.images = std::move(up.images);
+        sent_prompts_.sent(std::move(sent));
+        it = draft_uploads_.erase(it);
+        // The session it went to, whichever shows now.
+        if (take_after) (void)send_session_action(sync::kCmdSessionTakeQueue, sid);
+        checkpoint_composers();
     }
-}
-
-void UnifiedWindowEngine::send_composed_draft(std::uint64_t sid, TakenDraft taken, const std::string& text) {
-    std::uint64_t seq = 0;
-    const auto result = submit_session_prompt(std::to_string(sid), text, &seq);
-    if (!result.is_ok()) {
-        shell_.append_session_command_notice(
-            sid, attachment_words("attachment_prompt_failed_text", "[" + jl::json_escape(result.message) + "]"));
-        return;
-    }
-    draft_submissions_.emplace(sid, DraftSubmission{seq, text, std::nullopt, std::move(taken)});
-    checkpoint_composers();
+    send_after_uploads();
 }
 
 }  // namespace nexus::app::engine

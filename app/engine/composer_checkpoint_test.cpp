@@ -19,6 +19,64 @@ namespace window = nexus::app::window;
     } \
 } while (false)
 
+// A file from before a draft could hold text, with its commands and without, and the same one written again.
+static int check_legacy_drafts(const std::string& path) {
+    namespace store = nexus::app::store;
+    for (const bool with_commands : {false, true}) {
+        store::Writer legacy;
+        legacy.u32(with_commands ? 0x3250434Eu : 0x3150434Eu);  // NCP2 or NCP1
+        legacy.u32(1);
+        legacy.u64(31);
+        legacy.str("unfinished");
+        legacy.u64(7);
+        legacy.u64(2);
+        legacy.u32(1);
+        legacy.str("old quote");
+        legacy.u32(0);
+        const store::Bytes commands = with_commands ? store::Bytes{5, 6, 7} : store::Bytes{};
+        if (with_commands) legacy.bytes(commands);
+        legacy.u32(store::crc32c(store::ByteSpan(legacy.out())));
+        CHECK(platform::durable_replace(path, legacy.out().data(), legacy.out().size()).ok());
+
+        ComposerCheckpoint checkpoint(path);
+        ComposerCheckpoint::Snapshot snapshot;
+        CHECK(checkpoint.load(snapshot).ok());
+        const auto& draft = snapshot.drafts.at(31);
+        CHECK(draft.text == "unfinished" && draft.held_text.empty());
+        CHECK(draft.caret == 7 && draft.selection_anchor == 2);
+        CHECK(draft.quoted_text_blocks == std::vector<std::string>{"old quote"});
+        CHECK(snapshot.command_recovery == commands);
+
+        // With nothing held it is written as it was read, for the build before this one: also after a message came back
+        // and was sent again.
+        window::composer::hold_again(snapshot.drafts[31], 8, "refused", {window::QuotedImageRef{}});
+        CHECK(!window::composer::take_images(snapshot.drafts[31]).empty());
+        snapshot.drafts[31].held_text.clear();
+        for (auto& message : snapshot.drafts[31].returned) message.bytes = 0;
+        window::composer::forget_sent(snapshot.drafts[31]);
+        const std::string before(reinterpret_cast<const char*>(legacy.out().data()), legacy.out().size());
+        checkpoint.save(snapshot);
+        CHECK(checkpoint.flush().ok());
+        std::string after;
+        CHECK(platform::read_file(path, ComposerCheckpoint::kMaxBytes, after).ok());
+        CHECK(after == before);
+
+        snapshot.drafts[31].held_text = "one\n\ntwo";
+        snapshot.drafts[31].returned = {{8, 3, 0}};
+        snapshot.drafts[32].held_text = "held only";
+        checkpoint.save(std::move(snapshot));
+        CHECK(checkpoint.flush().ok());
+        ComposerCheckpoint::Snapshot updated;
+        CHECK(checkpoint.load(updated).ok());
+        CHECK(updated.drafts.at(31).held_text == "one\n\ntwo" && updated.drafts.at(31).returned.size() == 1 &&
+              updated.drafts.at(31).returned[0].order == 8 && updated.drafts.at(31).returned[0].bytes == 3);
+        CHECK(updated.drafts.at(31).text == "unfinished");
+        CHECK(updated.drafts.at(32).held_text == "held only" && updated.drafts.at(32).text.empty());
+        CHECK(updated.command_recovery == commands);
+    }
+    return 0;
+}
+
 static int check_command_recovery(const std::string& path) {
     namespace store = nexus::app::store;
     namespace sync = nexus::app::sync;
@@ -135,6 +193,7 @@ int main(int argc, char** argv) {
         }
     } cleanup{dir};
     const auto path = (dir / "composers.bin").string();
+    CHECK(check_legacy_drafts((dir / "legacy.bin").string()) == 0);
     CHECK(check_command_recovery((dir / "pending.bin").string()) == 0);
 
     const pid_t child = fork();

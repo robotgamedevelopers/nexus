@@ -10,9 +10,10 @@ VARIABLE cursor
 allVars == <<cursor, vars>>
 
 Step(r) ==
-    CASE r.op = "q_hello" -> QueueHello(r.side, r.major, r.minMinor, r.size, r.truncated)
+    CASE r.op = "q_hello" -> QueueHello(r.side, r.major, r.minMinor, r.helloMinor, r.size, r.truncated)
       [] r.op = "q_msg"   -> QueueMsg(r.kind, r.size, r.truncated, r.rescue, r.hasHandle)
       [] r.op = "send_in" -> CoreSendInput(r.rescue, r.size)
+      [] r.op = "send_paste" -> CoreSendPaste(r.size, r.hasHandle)
       [] r.op = "recv"    -> RecvFrame
       [] r.op = "close"   -> CloseSession
       [] r.op = "new"     -> NewSession
@@ -34,4 +35,6 @@ Matches == LET r == Trace[cursor] IN
     /\ rescueDelivered = r.rescueDelivered
     /\ preHelloDelivered = r.preHelloDelivered
     /\ badFrameDelivered = r.badFrameDelivered
+    /\ minor = r.minor
+    /\ newToOld = r.newToOld
 =============================================================================

@@ -12,6 +12,8 @@
 //   event(state, event, layer) gives a list of actions (app/engine/window_actions.h). It is called for what an element
 //   says happened (a tab chosen, a link pressed) and for a key press that no element took and the key rules bind
 //   (app/engine/window_key_rules.h): typing calls nothing.
+//   Under one of its cards the game is asked about every key, except that a key that may type a character is never told
+//   to it while a secret's card is open or the window is locked (window_keys.h key_may_type).
 //
 // The order an input goes: something hand-drawn that is over the window has it first (a menu, a dialog, the lock); then
 // the elements and Prax's kit; then, for a key, the game's bindings, and then the node with the keyboard; and what is
@@ -21,6 +23,7 @@
 #include "app/engine/window_facts_reader.h"
 #include "app/engine/window_key_rules.h"
 #include "app/engine/window_painter.h"
+#include "app/engine/window_state.h"
 #include "app/starlark/starlark.h"
 #include "app/sync/sync.h"
 #include "app/window/window_shell.h"
@@ -28,6 +31,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -56,6 +60,8 @@ public:
         std::string script_error;                  // why the last edit of the scripts was not taken, empty for none
         std::uint64_t scripts = 0;                 // changes whenever the scripts in force do
         double time_s = 0.0;                       // the window's clock, in real seconds
+        std::optional<WindowCalendar> calendar;    // the person's date and time, none for a window that shows no clock
+        std::optional<WindowNotch> notch;          // the camera housing over the window
     };
 
     // Draws the whole window over `rgba`, which holds the hand-drawn picture of the same size (the game's `legacy` node
@@ -90,9 +96,10 @@ private:
     // Gives the game each event and carries out its actions; `asked` counts them.
     void dispatch(const Context& context, const WindowPainter::Events& events);
     // One event's actions, as the game's JSON; false when the call failed.
-    // `layer` is the settings layer it is asked with, the drawn one for null.
+    // `layer` is the settings layer it is asked with, the one that is drawn for null.
     bool ask(const Context& context, const std::string& event, std::string& actions, const std::string* layer = nullptr);
     void act(const Context& context, const std::string& actions);
+    bool locked_input(const Context& context, const core::interface::Input& input);
 
     std::shared_ptr<WindowPainter> painter_;
     WindowKeyRules keys_;   // which keys the game is asked about
@@ -107,8 +114,11 @@ private:
     std::uint64_t layer_version_ = 0;
     std::string drawn_event_error_;
 
+    std::string drawn_layer_ = "{}";   // the settings layer the painter's tree was made with, a card's too
     Good good_;                 // the last frame the game made and the engine took, with nothing hand-drawn over it
     bool painted_ = false;      // the last frame drawn is the window's, not the hand-drawn picture alone
+    bool covered_ = false;      // a card was over the page at the last frame
+    bool painted_locked_ = false;   // and it was the lock's
     bool drawable_ = false;     // the painter holds a tree for the state as it is
     std::string failure_;       // why not
     std::string said_;          // what say() last said, empty once it is over

@@ -186,6 +186,14 @@ HELP_ROWS = {
 }
 DOUBLE_CLICK = "double-click"
 
+# The control under the selected AI's title, where the accounts are not a card (v1.0.80: src/frame_host.cpp
+# accountCaption), and the button after the last tab.
+ACCOUNT_NAMED = "Account · {account}"
+ACCOUNT_AUTO = "Account · {auto}"
+ACCOUNT_AUTO_NAMED = "Account · {auto} ({account})"
+ACCOUNT_NONE = "Account · None"
+NEW_TERMINAL_BUTTON = "+"
+
 # How a chord reads, part by part, as a Mac keyboard prints it: a modifier by its symbol, any other key by the word on
 # it, arrows as arrows. A Mac's delete is Backspace, and forward delete has no key of its own, so both read "delete".
 HELP_KEY_NAMES = {
