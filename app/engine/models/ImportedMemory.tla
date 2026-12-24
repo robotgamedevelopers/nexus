@@ -69,10 +69,10 @@ Open(stop) ==
                  /\ IF stop = "recorded"
                     THEN used' = "-" /\ said' = FALSE /\ UNCHANGED <<staged, place>>
                     ELSE IF home \in there
-                    THEN /\ used' = home /\ staged' = "none" /\ Says(home)
-                         /\ place' = [place EXCEPT ![home] = staged]
-                    ELSE used' = "staged" /\ Says("staged") /\ UNCHANGED <<staged, place>>
-            ELSE stop = "end" /\ used' = "staged" /\ Says("staged") /\ UNCHANGED <<staged, place, mark>>
+                    THEN /\ used' = home /\ staged' = "none"
+                         /\ place' = [place EXCEPT ![home] = staged] /\ Says(home)
+                    ELSE used' = "staged" /\ UNCHANGED <<staged, place>> /\ Says("staged")
+            ELSE stop = "end" /\ used' = "staged" /\ UNCHANGED <<staged, place, mark>> /\ Says("staged")
        ELSE /\ stop = "end"
             /\ IF mark = <<>> THEN UseStaged /\ UNCHANGED mark ELSE Found
             /\ Says(used')
