@@ -803,6 +803,25 @@ void a_goal_stands_over_the_conversation() {
     r.frames(10);
     check(near(goal.at.top, top, 1.0f), "it stands where it did over a conversation taller than its page: " +
                                             std::to_string(top) + " then " + std::to_string(goal.at.top));
+    // It takes no pointer: a wheel turned over it scrolls the conversation under it.
+    core::interface::Input wheel;
+    wheel.kind = core::interface::InputKind::scroll;
+    wheel.x = 500;
+    wheel.y = (goal.at.top + goal.at.bottom) / 2;
+    wheel.dy = 120;
+    const float last = need("entry 59").at.top;
+    if (!r.window.offer(wheel)) r.window.push(wheel);
+    r.frames(60);
+    check(need("entry 59").at.top > last + 60, "a wheel over the goal scrolls the conversation");
+    // Its light moves while the AI rests, and stands still where the settings hold it.
+    check(r.window.wants_frame(r.time), "the outline breathes");
+    r.set_layer(R"({"transcript_style":{"idle_animations":false}})");
+    r.frames(60);
+    check(!r.window.wants_frame(r.time), "and asks for no frame when nothing may move");
+    // As bold as ui_style says, whatever a card's strong words are.
+    r.set_layer(R"({"ui_style":{"bold_weight":500},"message_card":{"email_weight":400}})");
+    check(need("Keep the build green").weight == 500, "its weight is ui_style.bold_weight");
+    r.set_layer("{}");
     // Longer than a third of the area is high: its last line ends with the mark.
     std::string words = "read";
     for (int i = 0; i < 200; ++i) words += " and then read";
