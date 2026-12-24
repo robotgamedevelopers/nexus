@@ -19,7 +19,8 @@
 // when it opens the store. The change is additive, as the store's guard asks (app/store/schema.h): an older build that
 // opens a moved store after a rollback runs the session on with an empty transcript, and writes "transcript" with its
 // own entries. That word beside a log says so, and the next open puts them behind the log's. What that cannot tell: a
-// conversation the person cleared under the older build has its old entries again when this one is back.
+// conversation the person cleared under the older build, or a session it made anew under a corrupt one's id, has the old
+// entries in front of it again when this one is back.
 // Model: models/AppSessionRecord.tla.
 #pragma once
 

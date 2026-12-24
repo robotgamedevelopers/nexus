@@ -239,21 +239,19 @@ void test_given_back_then_failed_is_not_queued_twice() {
     CHECK(r.shown() == "P:one|P:two|");
 }
 
-// No record the store ever holds lacks them: each write has them queued or shown, so a crash after any one loses none.
+// At no moment does the store lack them: after each write they are queued or shown, so a crash after any one loses none.
 void test_no_write_lacks_them() {
     Rig r;
     r.send("one");
     r.send("two");
     unsigned writes = 0;
     unsigned lacking = 0;
-    st::WatchFilter sessions;
-    sessions.kind = std::string(DriverSessionManager::kSessionKind);
-    const auto watcher = r.store->watch(sessions, [&](const st::WatchBatch& batch) {
-        for (const auto& event : batch.events) {
-            ++writes;
-            const std::string record(event.value.begin(), event.value.end());
-            lacking += record.find("\"two\"") == std::string::npos ? 1 : 0;
-        }
+    // After every transaction, whatever it wrote: what a server that opened the store then would find.
+    const auto watcher = r.store->watch({}, [&](const st::WatchBatch&) {
+        ++writes;
+        const auto stored = whole_session_record(*r.store, "1");
+        const std::string record = stored ? std::string(stored->value.begin(), stored->value.end()) : std::string();
+        lacking += record.find("\"two\"") == std::string::npos ? 1 : 0;
     });
     CHECK(r.mgr->take_queue("1", "\n\n", ++r.now).is_ok());
     r.store->unwatch(watcher);
