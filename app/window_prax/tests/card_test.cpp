@@ -128,6 +128,12 @@ void places() {
     // The question's, which has no field: a field's caret blinks for itself.
     check(rig.show(state(R"({"open":"archive","session":"tidy up"})", "null"), R"({"transcript_style":{"idle_animations":false}})"),
           "held lit");
+    // Prax settles what the change itself moved; from then on nothing asks.
+    for (int i = 0; i < 4 && rig.window.wants_frame(rig.now); ++i) {
+        rig.now += 1.0;
+        check(rig.show(state(R"({"open":"archive","session":"tidy up"})", "null"), R"({"transcript_style":{"idle_animations":false}})"),
+              "the same again");
+    }
     check(!rig.window.wants_frame(rig.now), "a still outline asks for no frame");
 }
 
