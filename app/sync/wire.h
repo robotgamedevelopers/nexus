@@ -31,7 +31,17 @@ enum class MsgType : std::uint8_t {
     // is a code the window words (scripts/views/reply_images.star). Sent only to a window whose
     // hello says wire minor 1 or later; an older window gets the SyncError it always got.
     BlobRefused = 14,
+    // window -> server (wire 2.2), on sync.blob: upload_id, session, name, total, offset, data. One chunk of a
+    // file the window sends (an attachment); the window sends the next only when the server has answered.
+    UploadChunk = 15,
+    // server -> window (wire 2.2), on sync.blob: upload_id, state (0 more, 1 placed, 2 refused), the bytes taken
+    // so far, text (placed: the path; refused: a code the window words, scripts/views/attachments.star).
+    UploadAnswer = 16,
 };
+
+inline constexpr std::uint8_t kUploadMore = 0;
+inline constexpr std::uint8_t kUploadPlaced = 1;
+inline constexpr std::uint8_t kUploadRefused = 2;
 
 struct FrameHeader {
     SyncVersion version;

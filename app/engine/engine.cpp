@@ -2719,8 +2719,8 @@ void UnifiedWindowEngine::submit_active_draft() {
     const auto sid = tab->session_id;
     if (draft_submissions_.find(sid) != draft_submissions_.end()) return;
     const auto& draft = shell_.draft_for_session(sid);
-    if (!draft.quoted_images.empty() || !draft.quoted_text_blocks.empty()) {
-        shell_.append_session_command_notice(sid, "Send requires a plain-text draft on this connection.");
+    if (draft_upload_pending(sid) || !draft.quoted_images.empty() || !draft.quoted_text_blocks.empty()) {
+        (void)begin_draft_send_with_quotes(sid);
         return;
     }
     if (draft.text.find_first_not_of(" \t\n\r\f\v") == std::string::npos) return;
@@ -2733,7 +2733,7 @@ void UnifiedWindowEngine::submit_active_draft() {
     }
     std::optional<std::size_t> slash_position;
     if (active_draft_is_slash_command()) slash_position = shell_.prompt_history_position(sid);
-    draft_submissions_.emplace(sid, DraftSubmission{seq, draft.text, slash_position});
+    draft_submissions_.emplace(sid, DraftSubmission{seq, draft.text, slash_position, std::nullopt});
     checkpoint_composers();
 }
 
@@ -2766,7 +2766,9 @@ void UnifiedWindowEngine::apply_draft_submission_results() {
                 shell_.show_session_name_answer(sid, *result, unnamed);
             }
             auto& draft = shell_.draft_for_session(sid);
-            if (draft.text == it->second.text && draft.quoted_images.empty() && draft.quoted_text_blocks.empty()) {
+            if (it->second.took_draft ? draft.text == *it->second.took_draft
+                                      : draft.text == it->second.text && draft.quoted_images.empty() &&
+                                            draft.quoted_text_blocks.empty()) {
                 draft = window::DraftState{};
             }
         } else {
@@ -3256,6 +3258,8 @@ Status UnifiedServerEngine::start_sync_channel(sync::ChannelTransport& transport
     server_sync_ = std::make_unique<sync::ServerSync>(*store_, transport, std::move(options));
     server_sync_->set_active_connection(active_sync_conn_id_);
     server_sync_->set_blob_resolver([this](const std::string& blob_id) { return resolve_window_blob(blob_id); });
+    server_sync_->set_upload_receiver(
+        [this](sync::ServerSync::Upload upload) { return receive_window_upload(std::move(upload)); });
     server_sync_->set_command_handler(sync::make_submit_prompt_command_handler(
         [this](const sync::SyncCommand&, const sync::SubmitPromptRequest& req, store::Transaction& tx) {
             if (!tx.get(drivers::DriverSessionManager::kSessionKind, req.session_id))
@@ -5353,6 +5357,7 @@ sync::Status UnifiedWindowEngine::tick_window_sync() {
     }
     win_sync_->set_transcript_view(transcript_view(shell_));
     const auto status = win_sync_->tick();
+    advance_draft_uploads();
     apply_draft_submission_results();
     checkpoint_composers();
     return status;
@@ -5470,7 +5475,7 @@ Status UnifiedWindowEngine::restore_command_recovery(sync::WindowSync& synchroni
         const auto seq = r.u64();
         auto text = r.str();
         if (!r.ok() || sid == 0 || seq == 0 || text.empty() || text.size() > sync::kMaxPromptBytes ||
-            !submissions.emplace(sid, DraftSubmission{seq, std::move(text), std::nullopt}).second) return invalid;
+            !submissions.emplace(sid, DraftSubmission{seq, std::move(text), std::nullopt, std::nullopt}).second) return invalid;
     }
     if (!r.done()) {
         const auto positions = r.u32();
