@@ -229,16 +229,16 @@ std::unique_ptr<LoginHome> LoginHome::open(const std::string& home, const std::s
         struct stat st{};
         const mode_t wrong = &fd == &in ? 0 : 077;
         if (::lstat(at.c_str(), &st) == 0 && S_ISDIR(st.st_mode) && st.st_uid == ::geteuid() &&
-            ((st.st_mode & 0700) != 0700 || (st.st_mode & wrong) != 0)) {
-            (void)::chmod(at.c_str(), 0700);
+            ((st.st_mode & 0700) != 0700 || (st.st_mode & wrong) != 0) && ::chmod(at.c_str(), 0700) != 0) {
+            return refuse("the account's home is shut");
         }
         fd.reset(::open(at.c_str(), kDirectory));
         if (fd.fd < 0 || !own_directory(fd.fd, &fd == &in ? 022 : 077)) return refuse("the account's home is no private directory");
     }
     struct stat st{};
     if (::fstatat(dir.fd, kLock, &st, AT_SYMLINK_NOFOLLOW) == 0 && S_ISREG(st.st_mode) && st.st_uid == ::geteuid() &&
-        (st.st_mode & 0777) != 0600) {
-        (void)::fchmodat(dir.fd, kLock, 0600, 0);
+        (st.st_mode & 0777) != 0600 && ::fchmodat(dir.fd, kLock, 0600, 0) != 0) {
+        return refuse("the account's sign-in lock is shut");
     }
     Fd lock(::openat(dir.fd, kLock, O_RDWR | O_CREAT | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0600));
     if (lock.fd < 0 || ::fstat(lock.fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_uid != ::geteuid() || st.st_nlink != 1 ||
