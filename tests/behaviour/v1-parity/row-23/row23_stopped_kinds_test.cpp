@@ -13,6 +13,7 @@
 // No real time, sockets or network: times are plain numbers handed to FriendNotes.
 #include "app/broker/mcp_server.h"
 #include "app/bus/presence.h"
+#include "../common/v1_check.h"
 
 #include <cstdio>
 #include <fstream>
@@ -29,17 +30,10 @@ namespace {
 
 namespace bus = nexus::app::bus;
 
-int g_cases = 0;
-int g_failed = 0;
-
+// One counted check; its case is the fixture id, the first word of id.
 void report(const std::string& id, bool ok, const std::string& want = {}, const std::string& got = {}) {
-    ++g_cases;
-    if (ok) {
-        std::printf("PASS %s\n", id.c_str());
-        return;
-    }
-    ++g_failed;
-    std::printf("FAIL %s\n  want: %s\n  got:  %s\n", id.c_str(), want.c_str(), got.c_str());
+    v1p::Case kase(id.substr(0, id.find(' ')));
+    if (CHECK_V1(ok, id + "\n  want: " + want + "\n  got:  " + got)) std::printf("PASS %s\n", id.c_str());
 }
 
 std::string unescape(const std::string& s) {
@@ -86,7 +80,7 @@ std::vector<std::vector<std::string>> rows(const std::string& file) {
     std::ifstream in(std::string(ROW23_FIXTURE_DIR) + "/" + file);
     std::vector<std::vector<std::string>> out;
     if (!in) {
-        report("open " + file, false, "the fixture file", "missing");
+        SETUP(false, "open " + file + ": the fixture file is missing");
         return out;
     }
     std::string line;
@@ -160,7 +154,7 @@ void test_kinds() {
 // changes.tsv: what one change of ada's tells, as `kind: line`.
 void test_changes() {
     for (const auto& r : rows("changes.tsv")) {
-        if (r.size() < 4) { report(r[0], false, "4 columns", std::to_string(r.size())); continue; }
+        SETUP(r.size() >= 4, r[0] + ": want 4 columns, got " + std::to_string(r.size()));
         bus::FriendNotes notes;
         std::string got;
         for (const auto& e : notes.changes({reading("ada", r[1])}, {reading("ada", r[2])}))
@@ -173,7 +167,7 @@ void test_changes() {
 // observe.tsv: what a recipient holds after observe, given the kinds it turned off and whether it relies on ada.
 void test_observe() {
     for (const auto& r : rows("observe.tsv")) {
-        if (r.size() < 7) { report(r[0], false, "7 columns", std::to_string(r.size())); continue; }
+        SETUP(r.size() >= 7, r[0] + ": want 7 columns, got " + std::to_string(r.size()));
         const std::string& to = r[1];
         std::string unknown;
         const auto off = kinds_off(r[2], &unknown);
@@ -227,7 +221,7 @@ void test_notify() {
 
     const std::string kinds = v2_kind_list();
     for (const auto& r : rows("notify.tsv")) {
-        if (r.size() < 4) { report(r[0], false, "4 columns", std::to_string(r.size())); continue; }
+        SETUP(r.size() >= 4, r[0] + ": want 4 columns, got " + std::to_string(r.size()));
         const std::string want = unescape(r[3]);
         const std::string refusal = "No kind named \"";
         if (want.compare(0, refusal.size(), refusal) == 0) {
@@ -257,13 +251,11 @@ void test_notify() {
 
 }  // namespace
 
-#include "../common/parity_line.h"
 int main() {
+    v1p::card("v1_parity_row23_test");
     test_kinds();
     test_changes();
     test_observe();
     test_notify();
-    std::printf("row 23: %d of %d cases failed\n", g_failed, g_cases);
-    parity_line("v1_parity_row23_test", g_cases - g_failed, g_failed);
-    return g_failed == 0 ? 0 : 1;
+    return v1p::finish();
 }
