@@ -212,7 +212,8 @@ def _tab(tab, index, selected, tabs, layer):
 
 def tab_view(state, layer = {}):
     """The window's header: its tabs (`state`, the window's own: {"tabs": [{"id", "kind", "ai", "title"}],
-    "selected": id}) in the strip's order."""
+    "selected": id}) in the strip's order. A tab shows no dot for work or unread messages: v1's strip has none (v1.0.80
+    src/view.cpp strip); work shows in the knight rider bar."""
     theme = _theme(layer)
     tabs = theme["tab_style"]
     selected = state.get("selected", "")

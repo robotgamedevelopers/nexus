@@ -201,6 +201,22 @@ public:
     ChromeConfig& chrome_config() noexcept { return chrome_; }
     const ChromeConfig& chrome_config() const noexcept { return chrome_; }
     TabStrip& tab_strip() noexcept { return tabs_; }
+    // The tab strip as the last frame laid it out (its header band, for the window's painter).
+    const StripLayout& rendered_tab_strip() const noexcept { return rendered_tab_strip_; }
+    // Whether the last frame showed the header with no lock screen and no dialog or scrim that covers it (the secret
+    // dialog, the archive question): the window's painter draws the header then. A menu or popup open below it keeps
+    // the painter's header drawn; it only stops the header taking input (tab_header_input_clear).
+    bool tab_header_shown() const noexcept { return tab_header_shown_; }
+    // Whether the header takes input now, read live (not latched by the last frame): unlocked, and no dialog,
+    // question, tab menu or popup is open.
+    bool tab_header_input_clear() const noexcept;
+    // An input of the window's painter goes through the lock as a click does: false when the window is locked or the
+    // lock refuses it (idle too long); otherwise it is the window's activity, and the idle time starts again. A
+    // refused press asks to unlock, as a click does (click); a refused move or release does not.
+    bool header_input(double now_sec, bool press);
+    // A click on the active tab, as the hand-drawn strip takes one (click_native_tab): on the desktop, an AI tab with
+    // two or more sessions opens its session menu (v1.0.80 src/view.cpp routeSessionMenu, anchored on the active tab).
+    UiAction click_active_tab(double now_sec);
     const TabStrip& tab_strip() const noexcept { return tabs_; }
     ClientLock& client_lock() noexcept { return lock_; }
     const ClientLock& client_lock() const noexcept { return lock_; }
@@ -362,6 +378,7 @@ private:
 
     StripLayout rendered_tab_strip_;
     bool native_tab_strip_drawn_ = false;
+    bool tab_header_shown_ = false;
 
     sync::LinkPhase session_menu_link_phase_ = sync::LinkPhase::Connected;
     std::uint64_t session_menu_heard_ms_ago_ = 0;

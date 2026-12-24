@@ -35,8 +35,10 @@ else()
 endif()
 
 # The Prax side: C++20, as Prax's headers are. Its header has no Prax in it, so C++17 code holds a PraxWindow.
-add_library(nexus_app_window_prax STATIC prax_window.h prax_window.cpp)
-target_include_directories(nexus_app_window_prax PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}
+# The painter (prax_painter.h) is what the window engine holds (app/engine/window_painter.h): only the window child's
+# application module links this layer (app/CMakeLists.txt, app_check_prax_only_through).
+add_library(nexus_app_window_prax STATIC prax_window.h prax_window.cpp prax_painter.h prax_painter.cpp)
+target_include_directories(nexus_app_window_prax PUBLIC ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/../..
     PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../starlark)
 set_target_properties(nexus_app_window_prax PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
 target_compile_options(nexus_app_window_prax PRIVATE ${window_prax_warnings})
@@ -79,4 +81,20 @@ if(NEXUS_APP_TESTS)
     add_test(NAME app_window_prax_test COMMAND app_window_prax_test
              WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_window_prax_test)
     set_tests_properties(app_window_prax_test PROPERTIES LABELS "unit;functional" TIMEOUT 60)
+endif()
+
+# application_window: the window role's own module (app/engine/window_module.h), the layer and Prax in one loadable
+# module, built here so that it takes this directory's macOS 26. The application module records its SHA-256 and loads
+# it in the window role only (app/CMakeLists.txt, engine/engine_entry.cpp).
+add_library(application_window MODULE window_module.cpp)
+target_link_libraries(application_window PRIVATE nexus_app_window_prax)
+target_compile_options(application_window PRIVATE ${window_prax_warnings})
+set_target_properties(application_window PROPERTIES
+    PREFIX ""
+    OUTPUT_NAME "application_window"
+    CXX_VISIBILITY_PRESET hidden
+    VISIBILITY_INLINES_HIDDEN ON
+    LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+if(APPLE)
+    nexus_core_sign_program(application_window)
 endif()
