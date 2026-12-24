@@ -277,29 +277,90 @@ void test_settings_say_nothing() {
     CHECK(r.snap().config.model == "sonnet" && r.snap().config.effort == "high");
 }
 
-// v1's driver tells a running Claude its model before the next turn's prompt (drivers/claude/src/driver.ts apply).
-// Expected to fail: v2's learns it only at its next start. Prints its line only at that one point.
-int running_claude_is_told() {
+std::string request_id(const std::string& line) {
+    const std::string open = "\"request_id\":\"";
+    const auto from = line.find(open) + open.size();
+    return line.substr(from, line.find('"', from) - from);
+}
+
+// A running Claude is told ahead of the next turn's prompt, once, by the same driver.
+void test_a_running_claude_is_told() {
+    Rig r;
+    r.send("one");
+    CHECK(r.mgr->set_model_or_effort("1", true, "opus").is_ok());
+    CHECK(r.mgr->set_model_or_effort("1", false, "high").is_ok());
+    CHECK(r.count("opus") == 0);        // the running turn is let be
+    r.say(kResult);
+    const auto lines = r.lines.size();
+    r.send("two");
+    CHECK(r.host.spawned_specs().size() == 1);
+    CHECK(r.lines.size() == lines + 3);
+    CHECK(r.lines[lines].find("\"set_model\"") != std::string::npos && r.lines[lines].find("opus") != std::string::npos);
+    CHECK(r.lines[lines + 1].find("\"apply_flag_settings\"") != std::string::npos);
+    CHECK(r.lines[lines + 1].find("\"effortLevel\":\"high\"") != std::string::npos);
+    CHECK(r.lines[lines + 2].find("two") != std::string::npos);
+    r.say(R"({"type":"control_response","response":{"subtype":"success","request_id":")" + request_id(r.lines[lines]) + R"("}})");
+    r.say(kResult);
+    r.send("three");
+    CHECK(r.count("\"set_model\"") == 1);
+    CHECK(r.shown() == "P:one|P:two|P:three|");
+}
+
+// Refused by Claude: the session says and uses the one before.
+void test_a_refused_model_goes_back() {
     Rig r;
     r.send("one");
     r.say(kResult);
-    CHECK(r.snap().open_turn == 0);
-    CHECK(r.mgr->set_model_or_effort("1", true, "opus").is_ok());
+    CHECK(r.mgr->set_model_or_effort("1", true, "sonnet").is_ok());
     r.send("two");
-    CHECK(r.count("two") == 1 && r.host.spawned_specs().size() == 1);
-    if (r.count("\"set_model\"") == 0) {
-        std::printf("SESSION-SETTINGS running-claude V1-NOT-MET\n");
-        return 1;
+    r.say(kResult);
+    CHECK(r.mgr->set_model_or_effort("1", true, "nope").is_ok());
+    const auto lines = r.lines.size();
+    r.send("three");
+    r.say(R"({"type":"control_response","response":{"subtype":"error","error":"unknown model","request_id":")" +
+          request_id(r.lines[lines]) + R"("}})");
+    CHECK(r.snap().config.model == "sonnet");
+    CHECK(r.shown().find("N:Claude did not take the model nope: unknown model; the model stays as it was|") !=
+          std::string::npos);
+    r.say(kResult);
+    r.send("four");
+    CHECK(r.count("\"set_model\"") == 2);       // nothing more is asked
+}
+
+bool has_arg(const HarnessLaunchSpec& spec, std::string_view arg) {
+    for (const auto& a : spec.argv) {
+        if (a == arg) return true;
     }
-    std::printf("a running Claude is told its model: take this case's expected failure off\n");
-    return 0;
+    return false;
+}
+
+// Back to the default, which no harness can be told: the idle driver ends, and the next one starts without it.
+void test_back_to_the_default_is_a_fresh_driver() {
+    Rig r;
+    CHECK(r.mgr->set_model_or_effort("1", true, "opus").is_ok());
+    r.send("one");
+    CHECK(has_arg(r.host.spawned_specs().back(), "opus"));
+    CHECK(r.mgr->set_model_or_effort("1", true, "").is_ok());
+    // Not while a child agent runs in it.
+    r.say(R"({"type":"system","subtype":"task_started","task_id":"t1","task_type":"local_agent","is_backgrounded":true,"description":"w"})");
+    r.say(kResult);
+    r.send("two");
+    CHECK(r.host.spawned_specs().size() == 1);
+    r.say(R"({"type":"system","subtype":"task_notification","task_id":"t1","status":"completed"})");
+    r.say(kResult);
+    r.send("three");
+    CHECK(r.host.spawned_specs().size() == 2);
+    CHECK(!has_arg(r.host.spawned_specs().back(), "opus"));
+    CHECK(r.shown() == "P:one|P:two|P:three|");
+    CHECK(r.count("three") == 1 && r.count("RETURNED") == 0);
 }
 
 } // namespace
 
-int main(int argc, char** argv) {
-    if (argc == 2 && std::string_view(argv[1]) == "--running-claude") return running_claude_is_told();
-    if (argc != 1) return 2;
+int main() {
+    test_a_running_claude_is_told();
+    test_a_refused_model_goes_back();
+    test_back_to_the_default_is_a_fresh_driver();
     test_a_failed_turn_gives_it_back();
     test_a_cut_turn_says_so();
     test_a_later_turn_leaves_it_alone();

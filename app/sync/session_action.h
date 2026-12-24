@@ -17,7 +17,8 @@ namespace nexus::app::sync {
 inline constexpr const char* kCmdSessionStop = "session.stop";
 // v1 ActionKind::TakeQueue: the AI is given every queued prompt as one message. No text.
 inline constexpr const char* kCmdSessionTakeQueue = "session.take_queue";
-// v1 ActionKind::SetModel and SetEffort: `text`, or the harness's default when it is empty, from the next turn on.
+// v1 ActionKind::SetModel and SetEffort: `text`, or the harness's default when it is empty, from the next turn on
+// (app/drivers/session_settings.cpp says which harnesses learn it).
 inline constexpr const char* kCmdSessionSetModel = "session.set_model";
 inline constexpr const char* kCmdSessionSetEffort = "session.set_effort";
 
