@@ -22,15 +22,33 @@ std::string children_count_text(std::size_t count);
 // never its arguments (a shell's command can hold a secret). "background program" where no name can be read.
 std::string program_label(std::string_view command);
 bool friend_signed_out(const FriendStatus& f);
-bool friend_blocked(const FriendStatus& f);
+// Working, as the strip shows it: a stalled AI is still working (its turn is open).
+bool friend_working(const FriendStatus& f);
 bool friend_down_or_signed_out(const FriendStatus& f);
 bool friend_zero_credits(const FriendStatus& f);
 bool friend_unavailable(const FriendStatus& f);
 std::string friend_unavailable_line(const FriendStatus& f, std::string_view duty_text = {});
+// "2026-12-24 21:05 UTC", as who says when credits come back; "no reset time known" for 0.
+std::string reset_text(std::uint64_t reset_at_s);
 bool relies_on_mention(std::string_view text, std::string_view collaborator);
 
 const char* kind_name(NoteKind kind);
 std::optional<NoteKind> kind_named(std::string_view name);
+
+// The kinds an AI turned off: what the store keeps (BusState::notify_off), and what a caller set for this run.
+KindsOff kinds_off_of(const BusState& state, const std::map<std::string, RuntimeAvailability>& avail_map,
+                      std::string_view ai_name);
+
+// Whether an AI waits on another: a message, a wake or a note of its that the other has not taken (bus.cpp).
+bool relies_on_by_mail(const BusState& state, const std::string& ai, const std::string& collaborator);
+
+// What starts the friend notes that ride after a prompt's own text (v1.0.80 friend_notes.h kNotesHeading).
+inline constexpr std::string_view kFriendNotesHeading =
+    "\n\nnexus friend status (from nexus itself; no reply is needed):";
+// The notes as they ride on a turn's prompt (Hub::notesBlock), and as the turn of their own a new AI's note opens
+// (Hub::wakeWithNotes: no colon there). Empty for none.
+std::string friend_notes_block(const std::vector<std::string>& notes);
+std::string friend_wake_prompt(const std::vector<std::string>& notes);
 
 // Returns empty when a session can receive peer mail now; otherwise a human-readable hold reason.
 // The hold reason of every message and wake for an AI the person stopped (v1 Hub::holdReason's STOPPED line).
@@ -38,10 +56,16 @@ std::string stopped_hold_reason(std::string_view ai_name);
 std::string compute_hold_reason(const BusState& state, const SessionEndpoint& sess,
                                 const std::map<std::string, RuntimeAvailability>& avail_map,
                                 std::uint64_t now_ms, bool from_timer = false,
-                                std::string_view timer_author = {}, bool older_held = false);
+                                std::string_view timer_author = {}, bool older_held = false,
+                                std::size_t person_queued = 0);
 
+// What one AI's friends are told of it without asking, as v1.0.80 (src/sync/friend_notes.h, read as the specification;
+// models/FriendPush.tla, bound to this class through BusEngine by tests/friend_push_walk.cpp).
 class FriendNotes {
 public:
+    // The AIs the bus did not know before this run: the first reading tells their friends of them, and of nothing else.
+    void new_at_start(std::set<std::string> ais) { new_at_start_ = std::move(ais); }
+
     struct Held {
         std::uint64_t first = 0;
         std::vector<FriendEvent> events;
@@ -65,11 +89,13 @@ public:
     void returned(std::uint64_t now_ms, const std::string& sender, const std::string& to);
 
     const std::map<std::string, Held>& held() const { return held_; }
+    const std::map<std::string, std::vector<FriendEvent>>& joined() const { return joined_; }
     const std::vector<FriendStatus>& last() const { return last_; }
 
 private:
     std::vector<FriendStatus> last_;
     bool read_ = false;
+    std::set<std::string> new_at_start_;
     std::map<std::string, Held> held_;
     std::map<std::string, std::vector<FriendEvent>> joined_;
     std::set<std::pair<std::string, std::string>> low_said_;

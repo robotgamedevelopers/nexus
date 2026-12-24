@@ -1,5 +1,7 @@
 #include "types.h"
 
+#include "presence.h"
+
 #include <algorithm>
 #include <array>
 #include <charconv>
@@ -452,6 +454,12 @@ void write_meta_records(Writer& w, const BusState& s) {
     for (const auto& n : s.session_notices) { w.rec("NOTICE"); w.s(n); }
     for (const auto& kv : s.stopped) { w.rec("STOP"); w.s(kv.first); w.u(kv.second); }
     for (const auto& ai : s.await_person) { w.rec("AWAIT"); w.s(ai); }
+    for (const auto& [ai, off] : s.notify_off) {
+        for (unsigned i = 0; i < static_cast<unsigned>(NoteKind::Count); ++i) {
+            const auto kind = static_cast<NoteKind>(i);
+            if ((off & bit(kind)) != 0) { w.rec("MUTE"); w.s(ai); w.s(kind_name(kind)); }
+        }
+    }
 }
 
 void write_msg_record(Writer& w, const BusMessage& m) {
@@ -620,6 +628,11 @@ Status decode_stream(std::string_view bytes, BusState& out, bool allow_items) {
             std::string ai; std::uint64_t since = 0;
             if (!(r.s(ai) && r.u(since)) || ai.empty() || ai != ascii_lower(ai)) return bad("malformed STOP");
             out.stopped[std::move(ai)] = since;
+        } else if (tag == "MUTE") {
+            std::string ai, kind;
+            if (!r.s(ai) || !r.s(kind) || ai.empty() || ai != ascii_lower(ai)) return bad("malformed MUTE");
+            // A kind this build does not have is one it never tells: nothing to turn off.
+            if (const auto k = kind_named(kind)) out.notify_off[ai] |= bit(*k);
         } else if (tag == "AWAIT") {
             std::string ai;
             if (!r.s(ai) || ai.empty() || ai != ascii_lower(ai)) return bad("malformed AWAIT");

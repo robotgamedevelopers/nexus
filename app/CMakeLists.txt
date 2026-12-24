@@ -313,6 +313,7 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/claude_token.h
         engine/claude_token.cpp
         engine/engine_grants.cpp
+        engine/engine_friends.cpp
         engine/broker_walled_run.h
         engine/broker_walled_run.cpp
         engine/composer_checkpoint.h
@@ -326,6 +327,9 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/ai_file_look.cpp
         engine/ai_facts.h
         engine/ai_facts.cpp
+        engine/friend_facts.h
+        engine/friend_facts.cpp
+        engine/turn_stall.h
         engine/attention_facts.h
         engine/attention_facts.cpp
         engine/server_dashboards.h
@@ -822,6 +826,42 @@ if(NEXUS_UNIFIED_ENGINE)
             NEXUS_TEST_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/..")
         add_test(NAME app_engine_bus_delivery_test COMMAND app_engine_bus_delivery_test)
         set_tests_properties(app_engine_bus_delivery_test PROPERTIES LABELS unit TIMEOUT 60)
+        # The AIs of a running server hear of each other (engine/engine_friends.cpp).
+        add_executable(app_engine_friends_test tests/engine_friends_test.cpp)
+        target_link_libraries(app_engine_friends_test PRIVATE nexus_app_engine)
+        target_compile_options(app_engine_friends_test PRIVATE ${app_warnings})
+        file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_friends_test)
+        add_test(NAME app_engine_friends_test COMMAND app_engine_friends_test
+                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_friends_test)
+        set_tests_properties(app_engine_friends_test PROPERTIES LABELS unit TIMEOUT 60)
+        # The same parts walked for v1's model of the notes, models/FriendPush.tla.
+        add_executable(app_friend_push_walk tests/friend_push_walk.cpp)
+        target_link_libraries(app_friend_push_walk PRIVATE nexus_app_engine)
+        target_include_directories(app_friend_push_walk PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/bus/tests)
+        target_compile_options(app_friend_push_walk PRIVATE ${app_warnings})
+        if(MSVC)
+            target_compile_definitions(app_friend_push_walk PRIVATE _CRT_SECURE_NO_WARNINGS)
+        endif()
+        if(NEXUS_ENGINE_MODELS)
+            function(friend_push_tlc name expect seed)
+                set(defs -DWORK=${CMAKE_CURRENT_BINARY_DIR}/models/work/${name}
+                         -DMODELS=${CMAKE_CURRENT_SOURCE_DIR}/../models
+                         -DMODULE=FriendPushTrace -DCFG=FriendPushTrace.cfg -DEXPECT=${expect}
+                         -DWALK=$<TARGET_FILE:app_friend_push_walk> -DDATA=FriendPushTraceData
+                         -DSEED=${seed} -DSTEPS=300)
+                if(ARGC GREATER 3)
+                    list(APPEND defs -DFAULTY=${ARGV3})
+                endif()
+                add_test(NAME ${name} COMMAND ${CMAKE_COMMAND} ${defs} -P ${CMAKE_CURRENT_SOURCE_DIR}/bus/cmake/tlc.cmake)
+                set_tests_properties(${name} PROPERTIES LABELS model TIMEOUT 120)
+            endfunction()
+            foreach(seed 1 2 3 4)
+                friend_push_tlc(app_engine_tlc_friend_push_trace_${seed} pass ${seed})
+            endforeach()
+            foreach(fault midturn pips early unfiltered stopunheld)
+                friend_push_tlc(app_engine_tlc_friend_push_trace_faulty_${fault} deadlock 1 ${fault})
+            endforeach()
+        endif()
         add_executable(app_engine_window_sync_l3a_test tests/engine_window_sync_l3a_test.cpp)
         target_link_libraries(app_engine_window_sync_l3a_test PRIVATE nexus_app_engine)
         target_compile_options(app_engine_window_sync_l3a_test PRIVATE ${app_warnings})
@@ -1133,7 +1173,7 @@ if(NEXUS_UNIFIED_ENGINE)
                      WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_descriptor_limit_test)
             set_tests_properties(app_engine_descriptor_limit_test PROPERTIES LABELS functional TIMEOUT 60)
         endif()
-        foreach(walk IN ITEMS ai_facts attention_facts)
+        foreach(walk IN ITEMS ai_facts attention_facts friend_facts)
             add_executable(app_engine_${walk}_walk tests/engine_${walk}_walk.cpp)
             target_link_libraries(app_engine_${walk}_walk PRIVATE nexus_app_engine)
             target_compile_options(app_engine_${walk}_walk PRIVATE ${app_warnings})
@@ -1517,7 +1557,18 @@ if(NEXUS_UNIFIED_ENGINE)
                        invariant PROPERTY NothingForgotten NODEADLOCK)
             engine_tlc(app_engine_tlc_attention_facts_down EngineAttentionFacts witnesses/WEngineAttentionDown.cfg
                        invariant PROPERTY DownIsNoFinish NODEADLOCK)
+            # What friends read of a session's driver: a turn that stopped answering, and the drivers started to recover one.
+            engine_tlc(app_engine_tlc_friend_facts EngineFriendFacts EngineFriendFacts.cfg pass NODEADLOCK)
+            engine_tlc(app_engine_tlc_friend_facts_deaf EngineFriendFacts witnesses/WEngineFriendFactsDeaf.cfg
+                       invariant PROPERTY StallTruthful NODEADLOCK)
+            engine_tlc(app_engine_tlc_friend_facts_any_start EngineFriendFacts witnesses/WEngineFriendFactsAnyStart.cfg
+                       invariant PROPERTY RestartsAreRecoveries NODEADLOCK)
+            engine_tlc(app_engine_tlc_friend_facts_trace_bad EngineFriendFactsTrace EngineFriendFactsTrace.cfg
+                       invariant PROPERTY Matches
+                       WALK app_engine_friend_facts_walk DATA EngineFriendFactsTraceData SEED 1 STEPS 200 FAULTY deaf)
             foreach(seed 1 2 3)
+                engine_tlc(app_engine_tlc_friend_facts_trace_${seed} EngineFriendFactsTrace EngineFriendFactsTrace.cfg pass
+                           WALK app_engine_friend_facts_walk DATA EngineFriendFactsTraceData SEED ${seed} STEPS 200)
                 engine_tlc(app_engine_tlc_ai_facts_trace_${seed} EngineAiFactsTrace EngineAiFactsTrace.cfg pass
                            WALK app_engine_ai_facts_walk DATA EngineAiFactsTraceData SEED ${seed} STEPS 200)
                 engine_tlc(app_engine_tlc_attention_facts_trace_${seed} EngineAttentionFactsTrace

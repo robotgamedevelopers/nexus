@@ -3,6 +3,8 @@
 #include "app/bus/types.h"
 #include "app/drivers/bus_given.h"
 
+#include <algorithm>
+
 namespace nexus::app::engine {
 
 bus::WakeDeliveryOutcome EngineBusWakeSink::deliver(const bus::WakeDeliveryRequest& req) {
@@ -14,11 +16,11 @@ bus::WakeDeliveryOutcome EngineBusWakeSink::deliver(const bus::WakeDeliveryReque
         return out;
     }
     const drivers::SessionSnapshot* snap = drivers_.session(sid);
-    // A waiting person goes first at the next turn boundary. A peer can still steer a
-    // running turn, unless that specific turn is unwinding after a stop (checked by the driver).
+    // A waiting person goes first, before a steer into the running turn too (v1 Hub::holdReason, src/sync/hub.cpp:2099).
+    // The bus holds such mail itself and says why; this is for a prompt queued since it last read the session.
     if (snap && (snap->stopped_by_person || snap->await_person ||
-                 (snap->open_turn == 0 && !snap->queue.empty() &&
-                  !snap->queue.front().is_peer && !snap->queue.front().is_wake))) {
+                 std::any_of(snap->queue.begin(), snap->queue.end(),
+                             [](const auto& q) { return !q.is_peer && !q.is_wake; }))) {
         out.kind = bus::WakeDeliveryOutcome::Kind::BusyRetryLater;
         out.detail = "waiting for the person's prompt: " + sid;
         return out;

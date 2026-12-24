@@ -245,7 +245,7 @@ void test_two_windows_steer_queued_prompt(const char* repo_root) {
         win_a.verify_render_clean();
         win_b.verify_render_clean();
 
-        // Phase 2: Window A submits Turn 1 -> both windows observe live stream -> Window B queues Turn 2.
+        // Phase 2: Window A submits Turn 1 -> both windows observe live stream.
         win_a.type_and_enter(alpha_a, kTurn1Prompt);
         test::require(pump_until([&] {
                           const auto* va = win_a.transcript(alpha_id);
@@ -258,6 +258,17 @@ void test_two_windows_steer_queued_prompt(const char* repo_root) {
                       }),
                       "both windows observed Turn 1 live stream with Pulse cursor");
 
+        // Phase 3: Beta's peer steer goes into the open Turn 1. Then Window B queues Turn 2 behind it, which stays
+        //          queued until Turn 1 completes and drains automatically. The other order holds the steer: the
+        //          person's queue goes before another AI's message, as v1 (engine_friends_test.cpp).
+        bus::SendRequest sreq;
+        sreq.from_ai = "beta";
+        sreq.to = "alpha";
+        sreq.subject = kPeerSubject;
+        sreq.body = kPeerBody;
+        test::require(server.bus().send(sreq).status.ok, "peer steer beta -> alpha sent");
+        test::require(pump_until([&] { return alpha_peer_steers == 1u && !peer_steer_uuid.empty(); }),
+                      "peer steer delivered cleanly to open Turn 1");
         win_b.type_and_enter(alpha_b, kTurn2Prompt);
         test::require(pump_until([&] {
                           const auto* drv = server.drivers().session(alpha_sid);
@@ -268,16 +279,6 @@ void test_two_windows_steer_queued_prompt(const char* repo_root) {
         win_a.verify_render_clean();
         win_b.verify_render_clean();
 
-        // Phase 3: Beta sends peer steer while Turn 1 open & Turn 2 queued -> steer delivers cleanly,
-        //          Turn 2 stays queued until Turn 1 completes, then Turn 2 drains automatically!
-        bus::SendRequest sreq;
-        sreq.from_ai = "beta";
-        sreq.to = "alpha";
-        sreq.subject = kPeerSubject;
-        sreq.body = kPeerBody;
-        test::require(server.bus().send(sreq).status.ok, "peer steer beta -> alpha sent");
-        test::require(pump_until([&] { return alpha_peer_steers == 1u && !peer_steer_uuid.empty(); }),
-                      "peer steer delivered cleanly to open Turn 1");
         const auto* mid_drv = server.drivers().session(alpha_sid);
         test::require(mid_drv && mid_drv->open_turn == 1 && mid_drv->queue.size() == 1u &&
                           turn2_sends == 0u,

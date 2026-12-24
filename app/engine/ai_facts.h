@@ -53,6 +53,8 @@ public:
     [[nodiscard]] store::Status tick(std::uint64_t now_ms);
     // Whether the last check found the AI cannot run (its idle sessions then show down, as v1 Hub::refresh).
     [[nodiscard]] bool not_ready(const std::string& ai) const;
+    // Whether the account's provider refused its login in this run, and nothing has shown it signed in since.
+    [[nodiscard]] bool signed_out(const std::string& account) const { return refused(account); }
 
     // What the next check of the AI would look at.
     [[nodiscard]] AiSubject subject(const std::string& ai) const;
