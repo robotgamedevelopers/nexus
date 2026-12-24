@@ -252,13 +252,13 @@ int counts(const std::string& dir) {
             for (const auto& [name, value] : payload.secrets) kept[seat.seat].push_back(name);
         }
     }
-    std::size_t names = 0;
+    std::size_t secrets = 0;
     std::string all_names;
     for (const auto& [seat, list] : kept) {
         for (const auto& name : list) all_names += seat + "\n" + name + "\n";
-        names += list.size();
+        secrets += list.size();
     }
-    std::printf("secrets %zu sha256 %s\n", names, mig::sha256_hex_str(all_names).c_str());
+    std::printf("secrets %zu sha256 %s\n", secrets, mig::sha256_hex_str(all_names).c_str());
     std::printf("roster %s\n", mig::sha256_hex_str(slurp(dir + "/nexus-config/accounts.json") + "\n" +
                                                    slurp(dir + "/nexus-config/ais.json")).c_str());
     return 0;
