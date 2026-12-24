@@ -403,9 +403,47 @@ void test_restart_reaches_every_session_of_the_ai() {
     std::printf("  PASS test_restart_reaches_every_session_of_the_ai\n");
 }
 
+// A notice of ended work no turn has confirmed: the engine killed with an idle driver, then the driver that exits in the turn
+// that carries it. Each time it goes again, once, with the newest RETURNED behind it; an answered turn ends both.
+void test_an_unconfirmed_notice_of_ended_work_goes_again() {
+    Rig r;
+    r.add("a1", "ada");
+    r.mgr.reset();
+    const std::string kind(DriverSessionManager::kSessionKind);
+    st::Record rec;
+    SessionSnapshot s;
+    CHECK(r.store->get_into(kind, "a1", rec));
+    CHECK(decode_session_record(st::ByteSpan(rec.value), s).is_ok());
+    s.return_owed = 1;
+    s.last_return_notice = "nexus: notice ended-work-7, made up:\n- sleep (pid 42)";
+    s.durable_live = true;
+    CHECK(r.store->transact([&](st::Transaction& tx) { return tx.put(kind, "a1", encode_session_record(s), rec.schema); }).is_ok());
+    CHECK(DriverSessionManager::open(*r.store, r.ends, "srv1", "/srv", r.mgr).is_ok());
+    r.mgr->set_wall_wrapper(pass_through_wall);
+    r.mgr->set_admin_authority([](const std::string&) { return true; });
+    CHECK(r.mgr->session("a1")->last_return_notice.rfind(s.last_return_notice + "]\n\n[RETURNED: nexus-server restarted", 0) == 0);
+
+    std::uint64_t turn = 0;
+    CHECK(r.mgr->submit_prompt("a1", "first", &turn).is_ok());
+    r.host.exit_all(1);
+    CHECK(r.mgr->poll_session("a1", 0, 1000).is_ok());
+    CHECK(r.mgr->session("a1")->last_return_notice == s.last_return_notice +
+                                                          "]\n\n[RETURNED: driver exited while turn/background work was open.");
+    CHECK(r.mgr->submit_prompt("a1", "second", &turn).is_ok());
+    CHECK(r.written.back().line.find("notice ended-work-7, ") != std::string::npos);
+    proto::Done done;
+    done.turn = turn;
+    done.outcome = proto::Outcome::Ok;
+    r.host.enqueue_stdout_all(proto::encode_driver_message(done));
+    CHECK(r.mgr->poll_session("a1", 0, 2000).is_ok());
+    CHECK(r.mgr->session("a1")->return_owed == 0 && r.mgr->session("a1")->last_return_notice.empty());
+    std::printf("  PASS test_an_unconfirmed_notice_of_ended_work_goes_again\n");
+}
+
 } // namespace
 
 int main() {
+    test_an_unconfirmed_notice_of_ended_work_goes_again();
     test_restart_queues_person_prompt_for_replacement();
     test_restart_stops_then_starts_only_its_ai();
     test_restart_is_never_refused();

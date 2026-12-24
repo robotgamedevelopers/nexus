@@ -360,16 +360,20 @@ private:
             // Told ahead of the session's next prompt, whoever's, and until a turn that carried it is answered. The word of a
             // turn the stop cut goes with it: v2's restart recovery, which writes that word, would put it in this one's
             // place, so the turn is cut here, as it cuts one.
-            if (snap.open_turn != 0) {
+            // So is one whose driver v2 had started on the import and never saw end.
+            const bool was_open = snap.open_turn != 0;
+            if (was_open || snap.durable_live) {
                 snap.open_turn = 0;
                 snap.open_turn_is_peer = false;
+                snap.durable_live = false;
                 snap.driver_down = true;
-                ++snap.return_owed;
+                if (was_open || snap.return_carried || snap.return_owed == 0) ++snap.return_owed;
                 snap.last_return_notice =
                     "RETURNED: nexus-server restarted before your previous driver/turn ended; verify background work.";
             }
             snap.last_return_notice = it->second + (snap.return_owed == 0 ? "" : "]\n\n[" + snap.last_return_notice);
             if (snap.return_owed == 0) snap.return_owed = 1;
+            snap.return_carried = false;
         }
         // v1's owed work is older than anything v2 queued for the session since the import: it goes first.
         for (auto q = front.rbegin(); q != front.rend(); ++q) snap.queue.push_front(std::move(*q));
