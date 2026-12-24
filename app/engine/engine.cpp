@@ -75,12 +75,14 @@ public:
     EngineBusWakeSink(drivers::DriverSessionManager& drivers, bus::Clock& clock)
         : drivers_(drivers), clock_(clock) {}
 
-    bus::WakeDeliveryOutcome deliver(const bus::WakeDeliveryRequest& req) override {
+    // Everything that keeps a delivery from being tried: asked before the bus takes the mail, and again by deliver().
+    std::optional<bus::WakeDeliveryOutcome> refuses_now(std::uint64_t session_id, const std::string& recipient_ai,
+                                                        bool steer) override {
         bus::WakeDeliveryOutcome out;
-        const std::string sid = resolve_session_id(req.session_id, req.recipient_ai);
+        const std::string sid = resolve_session_id(session_id, recipient_ai);
         if (sid.empty()) {
             out.kind = bus::WakeDeliveryOutcome::Kind::FailedStart;
-            out.detail = "no driver session for " + req.recipient_ai + "." + std::to_string(req.session_id);
+            out.detail = "no driver session for " + recipient_ai + "." + std::to_string(session_id);
             return out;
         }
         const drivers::SessionSnapshot* snap = drivers_.session(sid);
@@ -99,18 +101,7 @@ public:
             return out;
         }
         if (snap->open_turn != 0) {
-            if (req.is_turn_open_steer) {
-                const auto st = drivers_.steer_open_turn(sid, req.prompt, /*person=*/false);
-                if (st.is_ok()) {
-                    out.kind = bus::WakeDeliveryOutcome::Kind::AcceptedInTurn;
-                    out.vendor_turn_id = "turn-" + sid + "-" + std::to_string(snap->open_turn);
-                    out.detail = "steered open driver turn " + sid;
-                    return out;
-                }
-                out.kind = bus::WakeDeliveryOutcome::Kind::BusyRetryLater;
-                out.detail = st.message();
-                return out;
-            }
+            if (steer) return std::nullopt;
             out.kind = bus::WakeDeliveryOutcome::Kind::BusyRetryLater;
             out.detail = "driver turn already open: " + sid;
             return out;
@@ -118,6 +109,26 @@ public:
         if (!snap->credits.can_auto_send(clock_.now_ms(), snap->config.harness, snap->config.account_has_fallback)) {
             out.kind = bus::WakeDeliveryOutcome::Kind::BusyRetryLater;
             out.detail = "driver session held for credits: " + sid;
+            return out;
+        }
+        return std::nullopt;
+    }
+
+    bus::WakeDeliveryOutcome deliver(const bus::WakeDeliveryRequest& req) override {
+        if (auto refused = refuses_now(req.session_id, req.recipient_ai, req.is_turn_open_steer)) return *refused;
+        bus::WakeDeliveryOutcome out;
+        const std::string sid = resolve_session_id(req.session_id, req.recipient_ai);
+        const drivers::SessionSnapshot* snap = drivers_.session(sid);
+        if (snap->open_turn != 0) {
+            const auto st = drivers_.steer_open_turn(sid, req.prompt, /*person=*/false);
+            if (st.is_ok()) {
+                out.kind = bus::WakeDeliveryOutcome::Kind::AcceptedInTurn;
+                out.vendor_turn_id = "turn-" + sid + "-" + std::to_string(snap->open_turn);
+                out.detail = "steered open driver turn " + sid;
+                return out;
+            }
+            out.kind = bus::WakeDeliveryOutcome::Kind::BusyRetryLater;
+            out.detail = st.message();
             return out;
         }
         std::uint64_t turn_id = 0;
@@ -1705,7 +1716,7 @@ Status resolve_server_guid(store::Store& store, const EngineConfig& cfg, std::st
               })
             : store.transact([&](store::Transaction& tx) {
                   // encode_meta leaves these out: a meta from before bus.seen had them.
-                  for (const auto& id : to_write.seen_upstream_ids) {
+                  for (const auto& id : *to_write.seen_upstream_ids) {
                       if (const auto s = tx.put("bus.seen", id, str_to_bytes("1")); !s.is_ok()) return s;
                   }
                   if (has_meta) return tx.put_if_version("bus.meta", "state",

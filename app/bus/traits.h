@@ -369,6 +369,13 @@ public:
     enum class ReconcileProbe { StillPending, ConfirmedAccepted, ConfirmedNotAccepted };
     virtual ~WakeSink() = default;
     virtual WakeDeliveryOutcome deliver(const WakeDeliveryRequest& req) = 0;
+    // What deliver() would answer now without taking anything, where the sink knows it beforehand: FailedStart (no
+    // driver runs) or BusyRetryLater. Asked before a take, which writes every message it takes, twice: mail for an AI
+    // that is down is asked about on every pass and must not be written on every pass. Nothing: try.
+    virtual std::optional<WakeDeliveryOutcome> refuses_now(std::uint64_t /*session_id*/,
+                                                           const std::string& /*recipient_ai*/, bool /*steer*/) {
+        return std::nullopt;
+    }
     virtual ReconcileProbe probe_attempt(std::uint64_t session_id, std::uint64_t attempt_id,
                                          const std::string& message_id) = 0;
 };

@@ -192,7 +192,7 @@ void ids_in_an_older_meta_are_kept() {
         const Fleet f = make_fleet(bus);
         req.stream_name = "nexus/" + f.ais[0];
         BusState old = bus.snapshot();
-        old.seen_upstream_ids = {"1-0", "2-0"};
+        old.seen_upstream_ids = std::set<std::string>{"1-0", "2-0"};
         KeyedSnapshot snap;
         check(store.load_keyed(snap).ok, "older meta: read");
         KeyedDelta plant;

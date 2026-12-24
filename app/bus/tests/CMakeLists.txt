@@ -40,6 +40,14 @@ target_compile_options(app_bus_send_bytes_test PRIVATE ${app_bus_warnings})
 add_test(NAME app_bus_send_bytes_test COMMAND app_bus_send_bytes_test)
 set_tests_properties(app_bus_send_bytes_test PROPERTIES LABELS unit TIMEOUT 60)
 
+# What a pass and a send cost with much mail waiting; it fails when a quiet pass writes.
+add_executable(app_bus_kept_cost_bench kept_cost_bench.cpp)
+target_link_libraries(app_bus_kept_cost_bench PRIVATE nexus_app_bus)
+target_compile_definitions(app_bus_kept_cost_bench PRIVATE NEXUS_BUS_REFUSES_NOW)
+target_compile_options(app_bus_kept_cost_bench PRIVATE ${app_bus_warnings})
+add_test(NAME app_bus_kept_cost_bench COMMAND app_bus_kept_cost_bench 500 1000)
+set_tests_properties(app_bus_kept_cost_bench PROPERTIES LABELS bench TIMEOUT 60)
+
 # Swap row 3.1: an operation decodes only what it needs and encodes only what it changes (10,000 notes present).
 add_executable(app_bus_touch_test touch_test.cpp)
 target_link_libraries(app_bus_touch_test PRIVATE nexus_app_bus)

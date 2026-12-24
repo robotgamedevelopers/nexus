@@ -592,7 +592,7 @@ Status decode_stream(std::string_view bytes, BusState& out, bool allow_items) {
         } else if (tag == "SEEN") {
             std::string id;
             if (!r.s(id)) return bad("malformed SEEN");
-            out.seen_upstream_ids.insert(std::move(id));
+            out.seen_upstream_ids.edit().insert(std::move(id));
         } else if (tag == "PRES") {
             std::string ai; Presence p; std::uint64_t dv = 0;
             if (!(r.s(ai) && r.u(dv) && dv <= 2 && r.u(p.since_ms) && r.u(p.until_ms) &&
@@ -635,7 +635,7 @@ Status decode_stream(std::string_view bytes, BusState& out, bool allow_items) {
 std::string encode_state(const BusState& s) {
     Writer w;
     write_meta_records(w, s);
-    for (const auto& uid : s.seen_upstream_ids) { w.rec("SEEN"); w.s(uid); }
+    for (const auto& uid : *s.seen_upstream_ids) { w.rec("SEEN"); w.s(uid); }
     for (const auto& m : s.messages) write_msg_record(w, m);
     for (const auto& wk : s.wakes) write_wake_record(w, wk);
     for (const auto& bn : s.board) write_board_record(w, bn);

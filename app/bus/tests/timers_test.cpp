@@ -167,8 +167,9 @@ void busy_timer_lists_original_due_time_until_delivery() {
     CHECK(has(w.bus->scheduled("emma"), timer.id + "  " + utc_time(timer.due_at_ms + 5 * kMin)));
 }
 
-// v1 Drivers::serveWakes: what is on time goes first, one a turn; the overdue ones then share one.
-void overdue_notes_share_a_turn_after_the_one_on_time() {
+// v1 Drivers::serveWakes: overdue notes share a turn and one on time has a turn of its own. The overdue ones go first,
+// which v1 has the other way round: there a timer due again within every turn keeps them waiting for ever.
+void overdue_notes_share_a_turn_before_the_one_on_time() {
     World w;
     CHECK(w.schedule("emma", "Old one", "5m").status.ok);
     CHECK(w.schedule("emma", "Old two", "6m").status.ok);
@@ -183,10 +184,28 @@ void overdue_notes_share_a_turn_after_the_one_on_time() {
     }
     CHECK(turns.size() == 2);
     if (turns.size() == 2) {
-        CHECK(has(turns[0].prompt, "body of Fresh") && !has(turns[0].prompt, "OVERDUE"));
-        CHECK(turns[1].message_ids.size() == 2);
-        CHECK(has(turns[1].prompt, "body of Old one") && has(turns[1].prompt, "body of Old two"));
+        CHECK(turns[0].message_ids.size() == 2);
+        CHECK(has(turns[0].prompt, "body of Old one") && has(turns[0].prompt, "body of Old two"));
+        CHECK(has(turns[1].prompt, "body of Fresh") && !has(turns[1].prompt, "OVERDUE"));
     }
+}
+
+// Every turn takes six minutes and a timer comes due every five: a one-time note that came due meanwhile still goes.
+void a_timer_due_in_every_turn_starves_no_overdue_note() {
+    World w;
+    CHECK(w.schedule("emma", "Again", "", "5m", "again").status.ok);
+    CHECK(w.schedule("emma", "Once", "7m").status.ok);
+    std::size_t once = 0, again = 0;
+    for (int turn = 0; turn < 6; ++turn) {
+        w.minutes(6);  // the mock's turn stays open until it is closed here
+        w.emma_driver.turn_open = false;
+        w.pump();
+    }
+    for (const auto& t : w.emma_driver.turns) {
+        once += count_of(t.prompt, "body of Once");
+        again += count_of(t.prompt, "body of Again");
+    }
+    CHECK(once == 1 && again >= 3);
 }
 
 // v1 parseDuration takes no part of a duration over 1,000,000: the same span in larger units is taken.
@@ -571,7 +590,8 @@ int main() {
     wake_arrives_as_one_turn_at_its_time();
     simultaneous_on_time_notes_take_separate_turns();
     busy_timer_lists_original_due_time_until_delivery();
-    overdue_notes_share_a_turn_after_the_one_on_time();
+    overdue_notes_share_a_turn_before_the_one_on_time();
+    a_timer_due_in_every_turn_starves_no_overdue_note();
     a_duration_part_has_v1s_bound();
     wake_waits_for_the_turn_and_stays_pending();
     timer_repeats_and_missed_times_are_one_delivery();

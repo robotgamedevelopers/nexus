@@ -136,19 +136,15 @@ bool occurrence_undelivered(const BusState& state, std::string_view wake_id) {
 }
 
 std::size_t retract_undelivered_occurrences(BusState& state, std::string_view wake_id) {
-    for (auto& m : state.messages) {
+    for (std::size_t i = 0; i < state.messages.size(); ++i) {
+        const BusMessage& m = state.messages[i];
         if (m.stage == MessageStage::TakenPending && is_occurrence_of(m, wake_id))
-            m.hold_reason = kCancelledDuringDelivery;
+            state.messages.edit(i).hold_reason = kCancelledDuringDelivery;
     }
-    const auto before = state.messages.size();
-    state.messages.erase(std::remove_if(state.messages.begin(), state.messages.end(),
-                                        [&](const BusMessage& m) {
-                                            return is_occurrence_of(m, wake_id) &&
-                                                   (m.stage == MessageStage::Queued || m.stage == MessageStage::Held ||
-                                                    m.stage == MessageStage::WakeFailed);
-                                        }),
-                         state.messages.end());
-    return before - state.messages.size();
+    return state.messages.erase_if([&](const BusMessage& m) {
+        return is_occurrence_of(m, wake_id) && (m.stage == MessageStage::Queued || m.stage == MessageStage::Held ||
+                                                m.stage == MessageStage::WakeFailed);
+    });
 }
 
 bool wake_spent(const BusState& state, const ScheduledWake& w) {
@@ -156,20 +152,16 @@ bool wake_spent(const BusState& state, const ScheduledWake& w) {
            !occurrence_undelivered(state, w.id);
 }
 
-ScheduledWake* repeating_timer_for(BusState& state, const BusMessage& m) {
-    if (!m.from_timer) return nullptr;
-    for (auto& w : state.wakes) {
-        if (w.every_ms > 0 && is_occurrence_of(m, w.id)) return &w;
+std::optional<std::size_t> repeating_timer_for(const BusState& state, const BusMessage& m) {
+    if (!m.from_timer) return std::nullopt;
+    for (std::size_t i = 0; i < state.wakes.size(); ++i) {
+        if (state.wakes[i].every_ms > 0 && is_occurrence_of(m, state.wakes[i].id)) return i;
     }
-    return nullptr;
+    return std::nullopt;
 }
 
 std::size_t sweep_spent_wakes(BusState& state) {
-    const auto before = state.wakes.size();
-    state.wakes.erase(std::remove_if(state.wakes.begin(), state.wakes.end(),
-                                     [&](const ScheduledWake& w) { return wake_spent(state, w); }),
-                      state.wakes.end());
-    return before - state.wakes.size();
+    return state.wakes.erase_if([&](const ScheduledWake& w) { return wake_spent(state, w); });
 }
 
 const ScheduledWake* overdue_wake(const BusState& state, const BusMessage& m, std::uint64_t now_ms) {
@@ -360,9 +352,7 @@ ScheduleReceipt schedule_wake(BusState& state, const ScheduleRequest& req, std::
 
     if (!replaced_id.empty() && fault != BusFault::StackScheduled) {
         (void)retract_undelivered_occurrences(state, replaced_id);
-        state.wakes.erase(std::remove_if(state.wakes.begin(), state.wakes.end(),
-                                         [&](const ScheduledWake& w) { return w.id == replaced_id; }),
-                          state.wakes.end());
+        state.wakes.erase_if([&](const ScheduledWake& w) { return w.id == replaced_id; });
     }
 
     ScheduledWake wk;
@@ -583,7 +573,8 @@ BoardTakeReceipt take_board_note(BusState& state, std::string_view ai_name, std:
         rc.status = Status::Refused("unknown_ai", "taker AI is unknown or removed", "use an active AI");
         return rc;
     }
-    for (auto& n : state.board) {
+    for (std::size_t i = 0; i < state.board.size(); ++i) {
+        const BoardNote& n = state.board[i];
         if (n.id != note_id) continue;
         if (!board_can_take(n, ai->name)) {
             rc.status = Status::Refused("forbidden", "cannot take note '" + std::string(note_id) + "'",
@@ -598,10 +589,11 @@ BoardTakeReceipt take_board_note(BusState& state, std::string_view ai_name, std:
                                         "claim another open note from board");
             return rc;
         }
-        n.taken_by = ai->name;
-        n.taken_at_ms = now_ms;
+        BoardNote& taken = state.board.edit(i);
+        taken.taken_by = ai->name;
+        taken.taken_at_ms = now_ms;
         rc.status = Status::Ok();
-        rc.note = n;
+        rc.note = taken;
         return rc;
     }
     rc.status = Status::Refused("not_found", "no board note '" + std::string(note_id) + "'", "list notes with board");
@@ -609,12 +601,9 @@ BoardTakeReceipt take_board_note(BusState& state, std::string_view ai_name, std:
 }
 
 void drop_old_taken_notes(BusState& state, std::uint64_t now_ms) {
-    state.board.erase(
-        std::remove_if(state.board.begin(), state.board.end(),
-                       [&](const BoardNote& n) {
-                           return !n.taken_by.empty() && now_ms > n.taken_at_ms + kTakenKeptMs;
-                       }),
-        state.board.end());
+    state.board.erase_if([&](const BoardNote& n) {
+        return !n.taken_by.empty() && now_ms > n.taken_at_ms + kTakenKeptMs;
+    });
 }
 
 std::vector<BoardNote> list_visible_board_notes(const BusState& state, std::string_view ai_name, bool include_taken) {

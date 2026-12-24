@@ -221,6 +221,9 @@ private:
     mutable std::map<std::uint64_t, PipState> pips_;
     std::set<std::uint64_t> woke_from_off_;
     std::set<std::uint64_t> active_deliveries_;
+    // Sessions whose open turn did not take their mail: not tried again by dispatch_all in that turn before this time,
+    // since each try writes the mail twice.
+    std::map<std::uint64_t, std::uint64_t> steer_refused_until_;
     FriendNotes friend_notes_;
     ReliesOnFn relies_on_fn_;
     OutsideRelayFn outside_relay_fn_;

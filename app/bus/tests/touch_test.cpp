@@ -256,7 +256,7 @@ void test_set_aside_records_are_never_kept() {
 }
 
 bool same_state(const BusState& a, const BusState& b) {
-    if (encode_meta(a) != encode_meta(b)) return false;
+    if (encode_meta(a) != encode_meta(b) || *a.seen_upstream_ids != *b.seen_upstream_ids) return false;
     if (a.messages.size() != b.messages.size() || a.wakes.size() != b.wakes.size() || a.board.size() != b.board.size()) {
         return false;
     }
