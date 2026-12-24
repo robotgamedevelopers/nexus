@@ -102,12 +102,14 @@ bool make_home(const std::string& dir) {
            platform::durable_replace(dir + "/nexus-config/ais.json", ais.data(), ais.size()).ok();
 }
 
-// A sprint of this size, in one tick. Before the rows were read once per tick, 24 seats and 300 cards ran out of heap.
+// A sprint of this size, in one tick. When the seats were read again for every card, 24 seats and 300 cards ran out of
+// heap; when the cards were read again for every stream, 100 cards in 32 streams did.
 constexpr int kLargeSeats = 24;
 constexpr int kLargeCards = 400;
+constexpr int kLargeStreams = 32;
 
-// Seats and queued cards as emma's row and card c1 are, under other names.
-bool fill(engine::UnifiedServerEngine& eng, int seats, int cards) {
+// Seats, queued cards and streams as emma's row, card c1 and stream s1 are, under other names.
+bool fill(engine::UnifiedServerEngine& eng, int seats, int cards, int streams) {
     const auto copies = [&](const std::string& key, const std::string& name, const std::string& prefix, int n) {
         const auto rec = eng.store().get("sprint", key + name);
         if (!rec) return false;
@@ -123,6 +125,11 @@ bool fill(engine::UnifiedServerEngine& eng, int seats, int cards) {
                         v.replace(at, from.size(), end + as + "\"");
                     }
                 }
+                // The cards go round the streams.
+                const std::string of = "\"stream\":\"s1\"";
+                if (const auto at = v.find(of); at != std::string::npos) {
+                    v.replace(at, of.size(), "\"stream\":\"t" + std::to_string(1000 + i % streams) + "\"");
+                }
                 if (auto st = tx.put("sprint", key + as, {v.begin(), v.end()}); !st.is_ok()) return st;
             }
             return nexus::app::store::Status::ok();
@@ -133,7 +140,8 @@ bool fill(engine::UnifiedServerEngine& eng, int seats, int cards) {
         const std::string name = "w" + std::to_string(1000 + i);
         if (!eng.bus().add_ai(name).ok || !eng.bus().open_session(name, sid).ok) return false;
     }
-    return copies("sprint/row/", "emma", "w", seats) && copies("sprint/card/", "c1", "x", cards);
+    return copies("sprint/row/", "emma", "w", seats) && copies("sprint/card/", "c1", "x", cards) &&
+           copies("sprint/stream/", "s1", "t", streams);
 }
 
 struct Server {
@@ -294,7 +302,7 @@ int main() {
     {
         Server s;
         CHECK(make_home(dir + "/large") && s.open(dir + "/large") && s.make_sprint());
-        CHECK(fill(*s.eng, kLargeSeats, kLargeCards));
+        CHECK(fill(*s.eng, kLargeSeats, kLargeCards, kLargeStreams));
         const bool ok = tick(*s.eng, answer);
         if (!ok) std::fprintf(stderr, "large tick: %s\n", answer.c_str());
         CHECK(ok);

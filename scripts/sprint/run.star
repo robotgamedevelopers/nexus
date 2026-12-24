@@ -30,8 +30,6 @@ load(
     "judge_gates",
     "release_consumer",
     "set_identity",
-    "stream_active_count",
-    "stream_failed_count",
     "submit_read",
 )
 load("scripts/sprint/merge_queue.star", "process_merge_queue")
@@ -134,16 +132,23 @@ def run_tick(now_ms, policy_overrides = {}):
                 summary["reclaimed"].append(cons["id"])
 
     # 3. Run gates on judging cards.
+    to_land = {}
     for item in store_prefix(KEY_CARD):
         c = item["value"]
+        if c["state"] == "ready_to_land":
+            to_land[c["stream"]] = True
         if c["state"] == "judging":
             jg = judge_gates(c["id"], now_ms)
             if jg["ok"]:
                 summary["judged"].append(c["id"])
+                to_land[c["stream"]] = True
 
-    # 4. Run merge queues for each unparked stream.
+    # 4. Run the merge queue of each unparked stream that may have a card to land. It reads every card, so it is not
+    #    asked for the others.
     for s_item in store_prefix(KEY_STREAM):
         st = s_item["value"]
+        if st["name"] not in to_land:
+            continue
         mq = process_merge_queue(st["name"], cfg["merge_batch_size"], now_ms)
         if mq["ok"]:
             for l in mq["landed"]:
@@ -223,17 +228,27 @@ def run_tick(now_ms, policy_overrides = {}):
     #    closing open land-rate judgements without looping retries. The mark and the coordinator's notice are committed
     #    together with the rest of the tick. A notice the bus refuses leaves the stream as it was, and the next tick
     #    sends it again (as v1 keeps its queue and resends).
+    #    Counted in one pass over the cards as step 5 read them: a deal, or its undoing, leaves an active card active.
+    active_in = {}
+    failed_in = {}
+    for c in cards:
+        if c["state"] in ACTIVE_CARD_STATES:
+            active_in[c["stream"]] = active_in.get(c["stream"], 0) + 1
+        elif c["state"] == "failed":
+            failed_in[c["stream"]] = failed_in.get(c["stream"], 0) + 1
+    judge_items = None
     for s_item in store_prefix(KEY_STREAM):
         st = dict(s_item["value"])
-        active = stream_active_count(st["name"])
-        if active == 0 and not st["done_emitted"]:
-            failed_n = stream_failed_count(st["name"])
+        if active_in.get(st["name"], 0) == 0 and not st["done_emitted"]:
+            failed_n = failed_in.get(st["name"], 0)
             outcome = "STREAM DONE WITH FAILURES" if failed_n > 0 else "STREAM DONE"
             st["done_emitted"] = True
             st["done_outcome"] = outcome
             expected = {s_item["key"]: s_item["version"]}
             writes = {s_item["key"]: st}
-            for j_item in store_prefix(KEY_JUDGE):
+            if judge_items == None:
+                judge_items = store_prefix(KEY_JUDGE)
+            for j_item in judge_items:
                 jv = j_item["value"]
                 if jv["stream"] == st["name"] and jv["state"] == "open" and jv["kind"] == "land-rate":
                     jc = dict(jv)
@@ -248,8 +263,11 @@ def run_tick(now_ms, policy_overrides = {}):
                 if not sent["ok"]:
                     summary["refused"].append({"stream": st["name"], "seat": coord, "step": "stream_done", "why": sent["why"]})
                     continue
-            if store_cas_tx(expected, writes)["ok"]:
-                summary["streams_done"].append({"stream": st["name"], "outcome": outcome})
+            if not store_cas_tx(expected, writes)["ok"]:
+                # Its records were read in this call, so only a write from elsewhere can do this. The notice is staged
+                # already: an error leaves all of the tick undone, rather than a notice without its mark.
+                fail("stream " + st["name"] + " changed while the tick ran")
+            summary["streams_done"].append({"stream": st["name"], "outcome": outcome})
 
     return summary
 
