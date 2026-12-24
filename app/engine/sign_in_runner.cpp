@@ -325,7 +325,10 @@ std::pair<std::uint64_t, std::uint64_t> SignInRunner::state_of(const std::string
 
 void SignInRunner::tick() {
     // Moved out first: the hub may stop another while it is told.
-    for (const auto& [name, id] : std::exchange(never_started_, {})) hub_.sign_in_exited(name, id, "it was ended");
+    for (const auto& [name, id] : std::exchange(never_started_, {})) {
+        hub_.sign_in_exited(name, id, "it was ended");
+        if (env_.no_login) env_.no_login(name);
+    }
     std::vector<std::string> names;
     for (const auto& [name, run] : runs_) names.push_back(name);
     for (const std::string& name : names) {
@@ -362,6 +365,7 @@ void SignInRunner::ended(const std::string& name, const Run& run, LoginEnd end) 
     switch (end.kind) {
         case LoginEnd::Kind::Ended:
             hub_.sign_in_exited(name, run.id, end.why);
+            if (env_.no_login) env_.no_login(name);
             return;
         case LoginEnd::Kind::SignedIn:
             signed_in(name, name, run);

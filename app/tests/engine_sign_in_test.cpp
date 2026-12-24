@@ -433,6 +433,47 @@ void claude_verified(const std::string& root, const std::string& who) {
     r.nothing_left({});
 }
 
+// A start that waits for the account's login hears of the sign-in's end: given up, it is refused and the prompt stays;
+// done, it goes. It never waits for a sign-in that is over.
+void waiting_start(const std::string& root) {
+    Rig r("engine-sign-in-waits", "codex", "if [ -e \"${0%/*}/ready\" ]; then printf '%s' '" + kCodex +
+          "' > \"$CODEX_HOME/auth.json\"; exit 0; fi\nexit 1", root, {}, true);
+    auto& drivers = r.server->drivers();
+    using Answer = drivers::DriverSessionManager::StartAnswer;
+    Answer now = Answer::Waits;
+    drivers.set_login_gate([&](const drivers::SessionConfig&, std::string& why) {
+        if (now == Answer::Refused) why = "the account is signed out";
+        return now;
+    });
+    const std::string sid = r.session("alpha").config.session_id;
+    const auto prompt = [&](const char* words) {
+        require(drivers.submit_prompt(sid, words, nullptr, false, r.clock.now_ms()).is_ok(), "the prompt is taken");
+    };
+    const auto sign_in = [&] {
+        r.server->secrets()->hub().report_signed_in("acct-one", false);
+        r.until([&] { return r.offered(); }, "the offer");
+        r.press();
+        r.until([&] { return !r.pages.empty(); }, "the page");
+        (void)fetch(r.pages.back());
+        r.pages.clear();
+    };
+    prompt("hello");
+    r.until([&] { return drivers.start_waits(sid); }, "the wait");
+    now = Answer::Refused;
+    sign_in();
+    r.until([&] { return !drivers.start_waits(sid); }, "a sign-in given up ends the wait");
+    require(r.session("alpha").queue.size() == 1 && r.host.spawned_specs().empty(), "the prompt stays, and nothing started");
+    now = Answer::Waits;
+    prompt("again");
+    r.until([&] { return drivers.start_waits(sid); }, "the next wait");
+    test::write_fixture(r.base / "bin/ready", "x");
+    now = Answer::Ready;
+    sign_in();
+    r.until([&] { return !r.host.spawned_specs().empty(); }, "a login that came starts it");
+    require(!drivers.start_waits(sid) && r.host.spawned_specs().size() == 1, "once");
+    drivers.set_login_gate({});
+}
+
 // An AI's second Claude account: no home of the AI's stands in the way, as the login goes to the vault.
 void claude_second(const std::string& root) {
     Rig r("engine-sign-in-claude-second", "claude", "open '" + kCallback + "' || no opener\nprintf '%s\\r\\n' '" + kToken + "'", root);
@@ -500,6 +541,7 @@ int main(int argc, char** argv) {
     run("claude, no login at all", [&] { claude_missing(root); });
     run("claude, its own email", [&] { claude_verified(root, "Pat@Example.com"); });
     run("claude, another account's", [&] { claude_verified(root, "ada@example.com"); });
+    run("a start that waits", [&] { waiting_start(root); });
     run("claude, a second account", [&] { claude_second(root); });
     run("claude, nobody's", [&] { claude_verified(root, "eve@example.com"); });
     run("restart", [&] { restart(root); });

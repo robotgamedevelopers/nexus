@@ -199,7 +199,7 @@ SecretService::SecretService(Env env, const std::string& state_dir) : env_(std::
             // A login that was stored just now. Claude's renewal learns of it first. A driver that runs on the login before
             // it is replaced at its next turn: it may be another person's, or no longer good.
             const bool claude = a != accounts_.end() && a->facts.provider == "claude";
-            if (claude && env_.claude_stored && env_.claude_stored(account)) return;
+            if (env_.stored && env_.stored(account, claude)) return;
             (void)env_.drivers->login_renewed(account, true, env_.now_ms ? env_.now_ms() : 0);
             return;
         }

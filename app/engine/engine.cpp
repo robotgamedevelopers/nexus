@@ -2430,8 +2430,9 @@ Status UnifiedServerEngine::open_components(
                            },
                            [this](const std::string& account) { return sign_ins_ && sign_ins_->confirms(account); },
                            cfg_.login_reaches_drivers,
-                           [this](const std::string& account) {
-                               if (!claude_desk_) return false;
+                           [this](const std::string& account, bool claude) {
+                               if (ai_facts_) ai_facts_->signed_in(account);
+                               if (!claude || !claude_desk_) return false;
                                claude_sign_in_stored(account);
                                return true;
                            }},
