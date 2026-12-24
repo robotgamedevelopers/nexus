@@ -1569,9 +1569,9 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
     if (it == sessions_.end()) return Status::not_found("unknown session: " + session_id);
     // What a start stores is stored before the process is there, so not with the rest of in_one_commit.
     struct CommitNow {
-        std::map<std::string, Bytes>*& slot;
-        std::map<std::string, Bytes>* const was;
-        explicit CommitNow(std::map<std::string, Bytes>*& s) : slot(s), was(std::exchange(s, nullptr)) {}
+        std::set<std::string>*& slot;
+        std::set<std::string>* const was;
+        explicit CommitNow(std::set<std::string>*& s) : slot(s), was(std::exchange(s, nullptr)) {}
         ~CommitNow() { slot = was; }
     } commit_now(one_commit_);
     if (commit_now.was != nullptr) {
@@ -2541,7 +2541,7 @@ Status DriverSessionManager::keep_refused_prompt(Runtime& rt, std::string_view p
     if (!ps.is_ok()) {
         if (first) rt.snap.queue.pop_front();
         else rt.snap.queue.pop_back();
-        rt.snap.transcript.pop_back();
+        rt.snap.transcript.resize(rt.snap.transcript.size() - 1);
         rt.snap.stopped_by_person = stopped;
         rt.snap.await_person = await;
         rt.snap.last_turn_errored = errored;
