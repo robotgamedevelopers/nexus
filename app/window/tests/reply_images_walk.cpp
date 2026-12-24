@@ -153,5 +153,6 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "reply_images_walk: the fault never fired (no trim let anything go)\n");
         return 1;
     }
+    std::printf("reply_images_walk: seed %s records %d%s\n", argv[1], records, faulty ? " (faulty)" : "");
     return out ? 0 : 1;
 }
