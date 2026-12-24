@@ -1,5 +1,7 @@
 #include "terminal_shells.h"
 
+#include "foreground.h"
+
 #include <pwd.h>
 #include <signal.h>
 #include <sys/stat.h>
@@ -32,6 +34,11 @@ struct TerminalShells::Running {
     bool output_ended = false;
     std::vector<std::pair<std::uint64_t, LineRef>> lines;   // each row's revision and painted text
     KeptLines history;
+    std::string title;              // the program's, at the last look
+    int foreground = -1;            // the foreground process group at the last look
+    bool looked = false;
+    std::string remote;             // where that group's ssh goes; empty when it is not ssh
+    TabLabel label;
     std::uint32_t columns = 0, rows = 0;
     TerminalRef shown;              // the view last given, while nothing it shows changed
     std::uint64_t shown_revision = 0;
@@ -249,10 +256,30 @@ void TerminalShells::fds(std::vector<pollfd>& out) const {
 }
 
 int TerminalShells::wait_ms() const {
+    bool running = false;
     for (const auto& [id, t] : running_) {
         if (t->output_ended && t->process) return 50;
+        running = running || t->process;
     }
-    return closing_.empty() ? -1 : 50;
+    if (!closing_.empty()) return 50;
+    if (!running) return -1;
+    const auto left = std::chrono::ceil<std::chrono::milliseconds>(watch_at_ - Clock::now()).count();
+    return static_cast<int>(std::clamp<std::int64_t>(left, 0, kWatchEvery.count()));
+}
+
+// Reads what runs in the terminal's foreground, for its title. A group's arguments are read again at each look until it
+// is the shell itself or ssh: its leader may not have run its program yet (v1: src/terminal_watch.h foregroundSettled).
+void TerminalShells::watch(Running& t) {
+    const int shell = static_cast<int>(t.process->pid());
+    const int group = foreground_group(shell);
+    if (!t.looked || group != t.foreground || (group != shell && group >= 0 && t.remote.empty())) {
+        t.remote = remote_label(ssh_destination(process_arguments(group)), launch_.machines);
+    }
+    t.looked = true;
+    t.foreground = group;
+    t.title = t.screen->title();
+    t.label.observe(t.remote, t.title, std::chrono::duration<double>(Clock::now().time_since_epoch()).count());
+    if (t.shown && t.shown->title != t.label.label(t.title)) changed_ = true;
 }
 
 bool TerminalShells::serve() {
@@ -295,6 +322,7 @@ bool TerminalShells::serve() {
                 t.pending.insert(t.pending.end(), answer_.begin(), answer_.end());
             }
             flush(t);
+            if (!exited && t.screen->title() != t.title) watch(t);      // whose title it is, told as it comes
         }
         if (exited) {
             t.process.reset();
@@ -302,6 +330,12 @@ bool TerminalShells::serve() {
         }
     }
     const auto now = Clock::now();
+    if (now >= watch_at_) {
+        for (auto& [id, t] : running_) {
+            if (t->process && t->screen) watch(*t);
+        }
+        watch_at_ = now + kWatchEvery;
+    }
     for (auto it = closing_.begin(); it != closing_.end();) {
         platform::ExitStatus status;
         if (gone(*it->process, status)) {
@@ -325,19 +359,20 @@ bool TerminalShells::serve() {
 TerminalRef TerminalShells::view(Running& t) {
     const std::string modes = t.modes.text();
     const std::uint64_t revision = t.screen ? t.screen->revision() : 0;
-    if (t.shown && t.shown_revision == revision && t.shown->modes == modes && t.shown->ended == t.ended &&
+    const std::string title = t.screen ? t.label.label(t.screen->title()) : std::string();
+    if (t.shown && t.shown_revision == revision && t.shown->title == title && t.shown->modes == modes && t.shown->ended == t.ended &&
         t.shown->columns == t.columns && t.shown->rows == t.rows) {
         return t.shown;
     }
     auto v = std::make_shared<TerminalView>();
     v->id = t.id;
     v->opener = t.opener;
+    v->title = title;
     v->modes = modes;
     v->ended = t.ended;
     v->columns = t.columns;
     v->rows = t.rows;
     if (t.screen) {
-        v->title = t.screen->title();
         const auto cursor = t.screen->cursor();
         v->cursor_column = cursor.column;
         v->cursor_row = cursor.row;

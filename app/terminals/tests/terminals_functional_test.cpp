@@ -12,6 +12,7 @@
 //   flood    a shell that writes without end leaves the others and the window's keys alone
 //   stop     the server's end ends every shell
 //   asks     a program that asks the emulator and never reads the answers (Prax only)
+//   ssh      the title of a terminal whose shell runs ssh is where that goes (Prax only)
 //   held     a terminals' thread the system holds does not hold the server's end
 //   none     a server with no emulator, or whose shell is missing, says so in the terminal
 //
@@ -415,13 +416,43 @@ void test_none() {
     CHECK(m.until([&] { return m.find(id)->ended.rfind("failed ", 0) == 0; }));
 }
 
+// While ssh runs in the foreground the title is where it goes, whatever is set beyond; then the shell's own again. The
+// ssh is a shell by that name, given a command and a destination.
+void test_ssh() {
+    Rig r([] {
+        ShellLaunch s = shell();
+        s.machines = {{"host-a", "100.64.0.2"}};
+        return s;
+    });
+    const auto titled = [&](TerminalId id, const std::string& title) {
+        const bool ok = r.until([&] { const auto v = r.find(id); return v && v->title == title; });
+        if (!ok) std::fprintf(stderr, "no title '%s' but '%s'\n", title.c_str(), r.find(id) ? r.find(id)->title.c_str() : "");
+        return ok;
+    };
+    const auto title = [](const std::string& t) { return "printf '\\033]2;" + t + "\\007'"; };
+    CHECK(::symlink("/bin/sh", (work + "/ssh").c_str()) == 0);
+    const TerminalId id = r.open();
+    r.window.input(id, title("own") + "\r");
+    CHECK(titled(id, "own"));
+    r.window.input(id, work + "/ssh -c \"" + title("beyond") + "; read x; " + title("left") + "\" nova@space.example\r");
+    CHECK(titled(id, "space.example"));
+    r.window.input(id, "\r");
+    CHECK(titled(id, "own"));
+    r.window.input(id, work + "/ssh -c 'read x' nova@100.64.0.2\r");
+    CHECK(titled(id, "host-a"));       // a machine of the fleet, by its name
+    r.window.input(id, "\r");
+    CHECK(titled(id, "own"));
+    r.window.input(id, "sleep 0.7; " + title("later") + "\r");
+    CHECK(titled(id, "later"));
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
     const std::vector<std::pair<std::string, void (*)()>> groups = {
         {"create", test_create}, {"modes", test_modes}, {"resize", test_resize}, {"exit", test_exit},
         {"close", test_close}, {"env", test_env}, {"relink", test_relink}, {"flood", test_flood},
-        {"stop", test_stop}, {"asks", test_asks}, {"held", test_held}, {"none", test_none}};
+        {"stop", test_stop}, {"asks", test_asks}, {"ssh", test_ssh}, {"held", test_held}, {"none", test_none}};
     ::signal(SIGPIPE, SIG_IGN);
     for (const auto& [name, run] : groups) {
         if (argc != 2 || name != argv[1]) continue;
@@ -430,7 +461,7 @@ int main(int argc, char** argv) {
         if (::mkdtemp(dir) == nullptr || ::realpath(dir, real) == nullptr) return 2;
         work = real;
         run();
-        for (const char* f : {"/pid", "/stubborn", "/while", "/stop", "/asked"}) ::unlink((work + f).c_str());
+        for (const char* f : {"/pid", "/stubborn", "/while", "/stop", "/asked", "/ssh"}) ::unlink((work + f).c_str());
         ::rmdir(work.c_str());
         if (failures != 0) return 1;
         std::printf("app_terminals_functional_test %s: ok\n", name.c_str());
