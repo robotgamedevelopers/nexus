@@ -2016,6 +2016,41 @@ void forge_ci_status_reads_every_page() {
     }
 }
 
+// A cancelled check (a newer push superseded its run, or a person stopped it) or one that timed out finished on no
+// verdict of its own: never red, never passed. It reads "not verified (cancelled)" or "not verified (timed out)" and
+// the merge is refused, to be run again. A red check beside it still makes the commit red.
+void forge_cancelled_and_timed_out_checks_are_not_verified() {
+    phase("forge_cancelled_and_timed_out_checks_are_not_verified");
+    ManualClock clock{1700037000};
+    MemoryAuditSink sink;
+    AuditLog audit(clock, &sink);
+    StaticCreds creds;
+    CallerIdentity emma{"emma", "EMMA", AiOwner::glenn, "sc", "mas-bandwidth"};
+    RepoRef repo{"mas-bandwidth", "nexus"};
+    const struct {
+        const char* conclusion;
+        const char* reads;
+    } cases[] = {{"cancelled", "not verified (cancelled)"}, {"timed_out", "not verified (timed out)"}};
+    for (const auto& c : cases) {
+        PagedChecksHttp http;
+        http.runs = {{"app-edges-everywhere", "completed", "success"}, {"app-edges (linux)", "completed", c.conclusion}};
+        ForgeClient forge(http, creds, audit);
+        CiStatusReport ci;
+        CHECK_OK(forge.ci_status(emma, repo, http.sha, ci));
+        CHECK(!ci.all_passed && ci.overall_state == "not_verified");
+        MergePrRequest m{repo, 7, http.sha, MergeMethod::squash, "merge", true, {"app-edges-everywhere"}};
+        MergeResult res;
+        const Status s = forge.merge_pr(emma, m, res);
+        CHECK(!s.ok() && !res.merged && http.merges == 0);
+        CHECK(s.what.find(c.reads) != std::string::npos);
+        CHECK(s.what.find("not green") == std::string::npos);
+
+        http.runs.push_back({"app-vault (linux)", "completed", "failure"});
+        CHECK_OK(forge.ci_status(emma, repo, http.sha, ci));
+        CHECK(!ci.all_passed && ci.overall_state == "failure");
+    }
+}
+
 void headless_bench_worker_reserve_wall_and_paths(const std::string& git_bin) {
     phase("headless_bench_worker_reserve_wall_and_paths");
     const std::string base = abs_work("work_bench");
@@ -2360,6 +2395,7 @@ int main(int argc, char** argv) {
         real_git_clone_branch_merge_push_and_push_guard(git_bin, ssh_bin);
         native_forge_pq_tls_ci_and_merge_gate();
         forge_ci_status_reads_every_page();
+        forge_cancelled_and_timed_out_checks_are_not_verified();
         headless_bench_worker_reserve_wall_and_paths(git_bin);
         pinned_plays_runner_inventory_check_idempotency_and_cancel(git_bin, ssh_bin);
     }
