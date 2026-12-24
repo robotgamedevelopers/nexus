@@ -12,7 +12,7 @@ foreach(program vendor_login_test)
 endforeach()
 if(NOT WIN32)
     # What runs a vendor's sign-in is the server's, on macOS and Linux.
-    foreach(program login_run_test)
+    foreach(program login_run_test login_journal_walk)
         add_executable(app_signin_${program} ${program}.cpp)
         target_link_libraries(app_signin_${program} PRIVATE nexus_app_signin)
         target_compile_options(app_signin_${program} PRIVATE ${app_signin_warnings})

@@ -293,7 +293,7 @@ void held(const std::string& repo_root, bool works) {
     key(desktop.window(), 13);
     desktop.pump();
     require(!dialog.is_open() &&
-                vault_value(server, "alpha", migration::canonical_vault_secret_name("acct-alpha", "oauth-token")) == kLogin,
+                vault_value(server, "server", migration::canonical_vault_secret_name("acct-alpha", "oauth-token")) == kLogin,
             "the value is stored");
     desktop.pump();
     require(!server.drivers().session(sid)->sign_in_held && !dialog.is_open(), "the session goes on, and nothing more is asked");

@@ -62,6 +62,8 @@ public:
     // The stamp of the login that is there; empty for none. For the tests and the walk.
     std::string login_stamp();
     bool journalled() const;
+    // The walk's alone: this run goes as a killed one does, cleaning nothing up.
+    void killed() { stage_name_.clear(); }
 
 private:
     struct Record {

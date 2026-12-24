@@ -176,3 +176,22 @@ foreach(seed 1 2 3 4)
 endforeach()
 app_signin_tlc(app_signin_private_link_trace_faulty PrivateLinkTrace PrivateLinkTrace.cfg invariant PROPERTY Matches
                WALK app_signin_private_link_walk DATA PrivateLinkTraceData SEED 1 STEPS 300 FAULTY resend)
+
+# An account's home while its vendor signs it in (login_home.h): the spec with a vendor that confirms a login and one
+# that does not, a reversed witness for each of its rules, and seeded walks over the real thing on a real directory.
+app_signin_tlc(app_signin_tlc_login_journal_spec LoginJournal LoginJournal.cfg pass)
+app_signin_tlc(app_signin_tlc_login_journal_spec_plain LoginJournal LoginJournalPlain.cfg pass)
+app_signin_tlc(app_signin_tlc_login_journal_witness_no_sweep LoginJournal witnesses/WLoginJournalNoSweep.cfg invariant PROPERTY NoStageLeft)
+app_signin_tlc(app_signin_tlc_login_journal_witness_keep_record LoginJournal witnesses/WLoginJournalKeepRecord.cfg invariant PROPERTY NoRecordLeft)
+app_signin_tlc(app_signin_tlc_login_journal_witness_unchecked LoginJournal witnesses/WLoginJournalUnchecked.cfg action PROPERTY NeverOverNewer)
+app_signin_tlc(app_signin_tlc_login_journal_witness_unconfirmed LoginJournal witnesses/WLoginJournalUnconfirmed.cfg action PROPERTY NeverUnapproved)
+if(NOT WIN32)
+    foreach(seed 1 2 3)
+        app_signin_tlc(app_signin_tlc_login_journal_trace_${seed} LoginJournalTrace LoginJournalTrace.cfg pass
+                       WALK app_signin_login_journal_walk DATA LoginJournalTraceData SEED ${seed} STEPS 300 MODE confirms)
+        app_signin_tlc(app_signin_tlc_login_journal_trace_plain_${seed} LoginJournalTrace LoginJournalTrace.cfg pass
+                       WALK app_signin_login_journal_walk DATA LoginJournalTraceData SEED ${seed} STEPS 300)
+    endforeach()
+    app_signin_tlc(app_signin_tlc_login_journal_trace_faulty_silent LoginJournalTrace LoginJournalTrace.cfg deadlock
+                   WALK app_signin_login_journal_walk DATA LoginJournalTraceData SEED 1 STEPS 300 FAULTY silent)
+endif()
