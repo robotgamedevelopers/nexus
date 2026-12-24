@@ -622,6 +622,13 @@ if(NEXUS_UNIFIED_ENGINE)
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_window_host_test)
         set_tests_properties(app_engine_window_host_test PROPERTIES LABELS "unit" TIMEOUT 60)
 
+        add_executable(app_engine_window_layout_parity_test engine/window_layout_parity_test.cpp)
+        target_link_libraries(app_engine_window_layout_parity_test PRIVATE nexus_app_engine)
+        target_compile_options(app_engine_window_layout_parity_test PRIVATE ${app_warnings})
+        add_test(NAME app_engine_window_layout_drop COMMAND app_engine_window_layout_parity_test drop
+                 WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/..")   # the scripts are read there, as they are now
+        set_tests_properties(app_engine_window_layout_drop PROPERTIES LABELS "unit" TIMEOUT 30)
+
         add_executable(app_engine_window_press_walk engine/window_press_walk.cpp)
         target_include_directories(app_engine_window_press_walk PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)
         target_compile_options(app_engine_window_press_walk PRIVATE ${app_warnings})
