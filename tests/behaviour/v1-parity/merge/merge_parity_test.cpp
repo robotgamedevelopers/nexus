@@ -49,7 +49,7 @@ std::string str(const JsonValue& v, const char* key) {
 }
 bool has(const std::string& text, const std::string& part) { return text.find(part) != std::string::npos; }
 bool startsWith(const std::string& text, const std::string& head) { return text.compare(0, head.size(), head) == 0; }
-std::string quoted(const std::string& s) { return dump_json(JsonValue::make_string(s)); }
+std::string in_quotes(const std::string& s) { return dump_json(JsonValue::make_string(s)); }
 
 // ---- aliases: "one", "made", ... stand for the ids the world gives ----
 
@@ -99,23 +99,23 @@ bool same(const JsonValue& a, const JsonValue& b) { return dump_json(a) == dump_
 bool matchText(const JsonValue& expect, const std::string& text, std::string& why) {
     std::string want;
     if (expect.get_string("text", want) && text != want) {
-        why = "text: expected " + quoted(want) + ", got " + quoted(text);
+        why = "text: expected " + in_quotes(want) + ", got " + in_quotes(text);
         return false;
     }
     if (expect.get_string("starts_with", want) && !startsWith(text, want)) {
-        why = "expected to start with " + quoted(want) + ", got " + quoted(text);
+        why = "expected to start with " + in_quotes(want) + ", got " + in_quotes(text);
         return false;
     }
     if (const JsonValue* list = expect.find("contains"))
         for (const auto& p : list->array_val)
             if (!has(text, p.string_val)) {
-                why = "expected to contain " + quoted(p.string_val) + ", got " + quoted(text);
+                why = "expected to contain " + in_quotes(p.string_val) + ", got " + in_quotes(text);
                 return false;
             }
     if (const JsonValue* list = expect.find("lacks"))
         for (const auto& p : list->array_val)
             if (has(text, p.string_val)) {
-                why = "expected not to contain " + quoted(p.string_val) + ", got " + quoted(text);
+                why = "expected not to contain " + in_quotes(p.string_val) + ", got " + in_quotes(text);
                 return false;
             }
     if (const JsonValue* list = expect.find("in_order")) {
@@ -123,7 +123,7 @@ bool matchText(const JsonValue& expect, const std::string& text, std::string& wh
         for (const auto& p : list->array_val) {
             const std::size_t at = text.find(p.string_val, from);
             if (at == std::string::npos) {
-                why = "expected " + quoted(p.string_val) + " after the parts before it, got " + quoted(text);
+                why = "expected " + in_quotes(p.string_val) + " after the parts before it, got " + in_quotes(text);
                 return false;
             }
             from = at + p.string_val.size();
@@ -176,14 +176,14 @@ bool matchObserved(const JsonValue& expect, const JsonValue& got, std::string& w
         } else if (k == "no_kind") {
             for (const auto& e : list)
                 if (str(e, "kind") == v.string_val) {
-                    why = "an entry of kind " + v.string_val + ": " + quoted(str(e, "text"));
+                    why = "an entry of kind " + v.string_val + ": " + in_quotes(str(e, "text"));
                     return false;
                 }
         } else if (k == "lacks_text") {
             for (const auto& e : list)
                 for (const auto& p : v.array_val)
                     if (has(str(e, "text"), p.string_val)) {
-                        why = "an entry says " + quoted(p.string_val) + ": " + quoted(str(e, "text"));
+                        why = "an entry says " + in_quotes(p.string_val) + ": " + in_quotes(str(e, "text"));
                         return false;
                     }
         } else {
@@ -254,7 +254,7 @@ bool matchReply(const JsonValue& expect, const Reply& r, std::string& why) {
     bool wantError = false;
     if (expect.get_bool("is_error", wantError) && wantError != r.isError) {
         why = std::string("is_error: expected ") + (wantError ? "true" : "false") + ", got " + (r.isError ? "true" : "false") +
-              " (" + quoted(r.text) + ")";
+              " (" + in_quotes(r.text) + ")";
         return false;
     }
     return matchText(expect, r.text, why);
@@ -411,20 +411,20 @@ bool runMcp(Run& r, Fallback& fb, const JsonValue& c, std::string& why) {
             if (actions && actions->is_array())
                 for (const auto& a : actions->array_val) found = found || a.string_val == want.string_val;
             if (!found) {
-                why = "inputSchema action enum lacks " + quoted(want.string_val) + ": " +
+                why = "inputSchema action enum lacks " + in_quotes(want.string_val) + ": " +
                       (actions ? dump_json(*actions) : std::string("(no enum)"));
                 return false;
             }
         }
         for (const auto& want : expect.find("properties_have")->array_val)
             if (!props || !props->find(want.string_val)) {
-                why = "inputSchema has no property " + quoted(want.string_val);
+                why = "inputSchema has no property " + in_quotes(want.string_val);
                 return false;
             }
         const std::string desc = str(*tool, "description");
         for (const auto& want : expect.find("description_contains")->array_val)
             if (!has(desc, want.string_val)) {
-                why = "description lacks " + quoted(want.string_val) + ": " + quoted(desc);
+                why = "description lacks " + in_quotes(want.string_val) + ": " + in_quotes(desc);
                 return false;
             }
         return true;
@@ -442,7 +442,7 @@ bool runMcp(Run& r, Fallback& fb, const JsonValue& c, std::string& why) {
         observe.set("session", JsonValue::make_int(session));
         if (!world->step(observe, got, why)) return false;
         if (str(got, "name") != kept) {
-            why = "session name: expected " + quoted(kept) + ", got " + quoted(str(got, "name"));
+            why = "session name: expected " + in_quotes(kept) + ", got " + in_quotes(str(got, "name"));
             return false;
         }
     }
