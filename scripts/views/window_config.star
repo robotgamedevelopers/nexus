@@ -491,13 +491,15 @@ def send_chords(config):
     keys = config.get("ui_keys", {})
     return [keys.get("submit", "Enter"), keys.get("queue", "Command+Enter"), keys.get("force_send", "Command+Shift+Enter")]
 
+# The tests here and in window_rules.star read no shipped key or value, so that changing one is never refused.
+
 def test_layer_lies_over_the_shipped_settings():
     config = client_config({"find_keys": {"Command+J": "open"}, "copy_message_keys": ["Command+Y"]})
-    if config["find_keys"].get("Command+F") != "open" or config["find_keys"].get("Command+J") != "open":
+    if config["find_keys"] != dict(client_config({})["find_keys"], **{"Command+J": "open"}):
         fail("a shipped map keeps its keys under the layer's")
     if config["copy_message_keys"] != ["Command+Y"]:
         fail("a list is replaced")
-    if client_config({})["ui_keys"]["queue"] != "Command+Enter":
+    if client_config({}) != _SHIPPED_CONFIG:
         fail("the shipped settings stand with no layer")
 
 def test_normal_chord():

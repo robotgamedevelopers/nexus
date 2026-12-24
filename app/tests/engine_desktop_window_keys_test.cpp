@@ -128,14 +128,7 @@ void test_live_keys(const char* repo_root) {
     const std::string shipped = "\"Command+ArrowDown\": \"next_session\"";
     const auto where = text.find(shipped);
     require(where != std::string::npos, "the shipped key is in window_config.star");
-    // Its own test of the shipped keys is in window_rules.star; a person who rebinds a key edits that too.
-    fs::path rules = game / "scripts/views/window_rules.star";
-    std::string rules_text = read_text(rules);
-    for (std::size_t at = rules_text.find("def test_"); at != std::string::npos; at = rules_text.find("def test_", at)) {
-        rules_text.replace(at, 9, "def off_");
-    }
     text.replace(where, shipped.size(), "\"Command+G\": \"next_session\"");
-    edit(rules, rules_text, 2);
     edit(script, text, 2);
     bool changed = false;
     const auto reload = desktop.window().reload_starlark_if_changed(&changed);

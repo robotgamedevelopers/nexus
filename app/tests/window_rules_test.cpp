@@ -20,6 +20,7 @@
 #include <map>
 #include <stdexcept>
 #include <string>
+#include <variant>
 #include <vector>
 
 namespace {
@@ -46,10 +47,24 @@ std::string read_file(const std::string& path) {
     return {std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
 }
 
+// A whole number is one value however it was written: 2.0 in a script is 2 in a record.
+void whole_numbers(JsonValue& value) {
+    if (const auto* d = std::get_if<double>(&value.data)) {
+        if (*d > -1e15 && *d < 1e15 && *d == static_cast<double>(static_cast<std::int64_t>(*d))) {
+            value = JsonValue(static_cast<std::int64_t>(*d));
+        }
+    } else if (auto* list = std::get_if<JsonArray>(&value.data)) {
+        for (auto& item : *list) whole_numbers(item);
+    } else if (auto* object = std::get_if<JsonObject>(&value.data)) {
+        for (auto& [key, item] : *object) whole_numbers(item);
+    }
+}
+
 JsonValue parse(const std::string& text, const std::string& what) {
     JsonValue out;
     std::string why;
     if (!detail::parse_json(text, out, why)) throw std::runtime_error(what + ": " + why);
+    whole_numbers(out);
     return out;
 }
 

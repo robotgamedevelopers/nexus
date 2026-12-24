@@ -755,8 +755,29 @@ def handle(event, state, config):
         return prompt_key(state, config)
     return []
 
+# Every key a test below presses, bound here and not by the shipped maps: changing a shipped key fails no test.
+_TEST_LAYER = {
+    "window_keys": {
+        "Command+2": "tab_2", "Command+3": "tab_3", "Command+W": "close_tab", "Command+N": "new_session",
+        "Command+T": "open_terminal", "Command+ArrowUp": "previous_session", "Command+ArrowDown": "next_session",
+        "Command+Escape": "stop",
+    },
+    "tab_navigation": {"Command+ArrowLeft": -1},
+    "tab_navigation_wrap": True,
+    "session_menu_passes": ["new_session", "archive_session", "select_tab"],
+    "repeating_keys": [],
+    "ui_keys": {
+        "submit": "Enter", "queue": "Command+Enter", "previous": "ArrowUp", "next": "ArrowDown", "confirm": "Enter",
+        "dismiss": "Escape",
+    },
+    "ui_flags": {
+        "session_menu_repeats": True, "session_menu_wrap_sessions": True, "session_menu_follows_tab_step": True,
+        "selector_wrap": True,
+    },
+}
+
 def test_keys_by_state():
-    config = client_config({})
+    config = client_config(_TEST_LAYER)
     ai = {"tab": "ai", "active_tab": 0, "tab_count": 3, "prompt_open": True, "has_status": False}
     terminal = dict(ai, tab = "terminal", prompt_open = False)
     menu = dict(ai, session_menu_open = True)
@@ -785,7 +806,7 @@ def test_keys_by_state():
             fail(what + ": " + str(got) + ", not " + str(want))
 
 def test_a_card_takes_the_keys():
-    config = client_config({})
+    config = client_config(_TEST_LAYER)
     state = {"tab": "ai", "active_tab": 0, "tab_count": 2, "prompt_open": True, "has_status": False,
              "ui": {"choice_kind": "effort", "model": "m", "effort": "low", "catalog": {"order": ["m"], "models": {"m": ["low", "high"]}}}}
     for chord, want in [
@@ -801,13 +822,13 @@ def test_a_card_takes_the_keys():
 
 def test_session_key():
     for what, args, want in [
-        ("down", ["Command+ArrowDown", False, False, False], {"do": "step_session", "by": 1, "wrap": True}),
-        ("held down", ["Command+ArrowDown", True, False, False], {"do": "none"}),
-        ("under a card", ["Command+ArrowDown", False, False, True], {"do": "none"}),
-        ("stop", ["Command+Escape", False, False, False], {"do": "stop"}),
-        ("Escape in the menu", ["Escape", False, True, False], {"do": "menu_close"}),
-        ("arrows with no menu", ["ArrowDown", False, False, False], None),
-        ("another window key in the menu", ["Command+N", False, True, False], None),
+        ("down", ["Command+ArrowDown", False, False, False, _TEST_LAYER], {"do": "step_session", "by": 1, "wrap": True}),
+        ("held down", ["Command+ArrowDown", True, False, False, _TEST_LAYER], {"do": "none"}),
+        ("under a card", ["Command+ArrowDown", False, False, True, _TEST_LAYER], {"do": "none"}),
+        ("stop", ["Command+Escape", False, False, False, _TEST_LAYER], {"do": "stop"}),
+        ("Escape in the menu", ["Escape", False, True, False, _TEST_LAYER], {"do": "menu_close"}),
+        ("arrows with no menu", ["ArrowDown", False, False, False, _TEST_LAYER], None),
+        ("another window key in the menu", ["Command+N", False, True, False, _TEST_LAYER], None),
         ("rebound", ["Command+J", False, False, False, {"window_keys": {"Command+J": "next_session"}}], {"do": "step_session", "by": 1, "wrap": True}),
         ("unbound", ["Command+ArrowDown", False, False, False, {"window_keys": {"Command+J": "next_session"}}], None),
     ]:
