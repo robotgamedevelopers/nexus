@@ -97,6 +97,12 @@ struct Server {
         CHECK(eng->drivers().create_or_update_session(cfg).is_ok());
         return cfg.session_id;
     }
+    // Claude's account is at its limit: the event, then the result that ends the turn.
+    void limit() {
+        host.enqueue_stdout_all(R"({"type":"system","subtype":"init","claude_code_version":"2.1.322","session_id":"v"})");
+        host.enqueue_stdout_all(R"({"type":"rate_limit_event","rate_limit_info":{"status":"rejected","message":"5h usage limit reached","resetsAt":1800009000}})");
+        host.enqueue_stdout_all(R"({"type":"result","subtype":"success","is_error":true,"result":"5h usage limit reached","session_id":"v"})");
+    }
     void set(const std::string& id, const std::function<void(drv::SessionConfig&)>& change) {
         auto cfg = snap(id).config;
         change(cfg);
@@ -168,7 +174,7 @@ void what_waited_for_the_old_account_goes_on() {
     const auto now = [&] { return s.clock.now_ms(); };
     CHECK(s.eng->drivers().submit_prompt(id, "first-words", nullptr, false, now()).is_ok());
     CHECK(s.eng->drivers().submit_prompt(id, "second-words", nullptr, false, now()).is_ok());
-    s.host.enqueue_stdout_all(R"({"type":"rate_limit_event","rate_limit_info":{"status":"rejected","message":"5h usage limit reached","resetsAt":1800009000}})");
+    s.limit();
     CHECK(s.eng->drivers().poll_session(id, 0, now()).is_ok());
     CHECK(s.snap(id).credits.out() && s.snap(id).driver_down && s.host.sent("second-words") == 0);
     CHECK(s.snap(id).last_error_code == "usage-limit");
@@ -191,7 +197,7 @@ void what_waited_for_the_old_account_goes_on() {
     for (const std::string& each : {one, two}) {
         CHECK(t.eng->drivers().submit_prompt(each, "first-words", nullptr, false, t.clock.now_ms()).is_ok());
     }
-    t.host.enqueue_stdout_all(R"({"type":"rate_limit_event","rate_limit_info":{"status":"rejected","message":"5h usage limit reached","resetsAt":1800009000}})");
+    t.limit();
     for (const std::string& each : {one, two}) CHECK(t.eng->drivers().poll_session(each, 0, t.clock.now_ms()).is_ok());
     CHECK(t.snap(one).credits.out() && t.snap(two).credits.out());
     const std::size_t lines = t.host.lines.size();
