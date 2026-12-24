@@ -693,6 +693,22 @@ void targets() {
     rig.painter->loses_gpu = true;
     (void)rig.press();
     check(paint(true) == Drawn::Pixels && rig.rgba[0] == 7, "a lost GPU's frame is drawn as pixels in the same call");
+
+    // Time passing over a still window draws nothing, and is asked about all the same: the frame at which the idle lock
+    // falls due is drawn (as the engine asks for it before each one, engine.cpp render_surface_rgba).
+    auto& lock = rig.shell.client_lock();
+    lock = window::ClientLock(60.0, true);
+    check(lock.answer(lock.prompt(), window::LockAnswer::Granted, rig.now), "unlocked, for a minute");
+    const auto tick = [&](double seconds) {
+        rig.now += seconds;
+        rig.shell.tick_lock(rig.now);
+        return paint(true);
+    };
+    (void)tick(0.0);
+    const int drawn = rig.painter->paints;
+    for (int i = 0; i < 59; ++i) check(tick(1.0) == Drawn::Unchanged, "a second of a still window draws nothing");
+    check(rig.painter->paints == drawn && tick(2.0) != Drawn::Unchanged && !lock.draws_content() && has(rig.painter->shown, "locked"),
+          "the window locks by itself, and shows it in that frame");
 }
 
 }  // namespace
