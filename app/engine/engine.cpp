@@ -3437,6 +3437,8 @@ void UnifiedServerEngine::pump_sync() {
     }
     if (bus_) {
         (void)tick_bus();
+        // What the drivers just said goes in this step, not the next.
+        if (server_sync_) (void)server_sync_->tick();
     }
 }
 

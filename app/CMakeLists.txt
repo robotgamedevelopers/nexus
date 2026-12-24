@@ -576,6 +576,14 @@ if(NEXUS_UNIFIED_ENGINE)
         target_compile_options(app_engine_bridge_test PRIVATE ${app_warnings})
         add_test(NAME app_engine_bridge_test COMMAND app_engine_bridge_test)
         set_tests_properties(app_engine_bridge_test PROPERTIES LABELS "unit;functional" TIMEOUT 30)
+        if(NOT WIN32)
+            # Functional: the server child's loop pushes a driver's words with no message from its parent (piece D1).
+            add_executable(app_engine_server_pace_test tests/engine_server_pace_test.cpp)
+            target_link_libraries(app_engine_server_pace_test PRIVATE nexus_app_engine)
+            target_compile_options(app_engine_server_pace_test PRIVATE ${app_warnings})
+            add_test(NAME app_engine_server_pace_test COMMAND app_engine_server_pace_test "${CMAKE_CURRENT_SOURCE_DIR}/..")
+            set_tests_properties(app_engine_server_pace_test PROPERTIES LABELS functional TIMEOUT 60)
+        endif()
         add_executable(app_engine_starlark_reload_test engine/engine_starlark_reload_test.cpp)
         target_link_libraries(app_engine_starlark_reload_test PRIVATE nexus_app_engine)
         target_compile_options(app_engine_starlark_reload_test PRIVATE ${app_warnings})
@@ -622,7 +630,7 @@ if(NEXUS_UNIFIED_ENGINE)
                 model_effort_switch scheduled_wake slash_commands board_roundtrip
                 repeating_wake_cancel turn_interrupt
                 child_agents tool_call_lifecycle starlark_reload image_sync usage_meter session_facts sync_facts dashboards
-                session_name reply_image attachment
+                session_name reply_image attachment transcript
                 three_ai_concurrent window_handover resize_keyboard session_waits
                 secret_dialog multiline_composer transcript_scroll client_lock
                 prompt_validation reconnect_churn outbox_crash_recovery tab_focus_return
