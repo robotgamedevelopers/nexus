@@ -441,6 +441,57 @@ jobs:
           NEXUS_TLC_CORES=8 bash .github/ctest.sh --test-dir "$NEXUS_BUILD" -R '^app_engine_tlc_seat_' -LE '^nightly$' -j 2 \
             --output-on-failure
 
+  # The live cutover is off in every other build (NEXUS_ENABLE_CUTOVER, app/migration/CMakeLists.txt). This leg turns it
+  # on and runs the end-to-end test that performs one, against a made-up v1 directory and a stand-in service control.
+  # Without it that path compiled and ran nowhere, and the test's fixture had been wrong for as long as nobody ran it.
+  cutover-on:
+    name: v2-unified (cutover on)
+    if: ${{ !inputs.prime && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
+    runs-on: [self-hosted, nexus-pr, Linux, X64]
+    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && 2 || 6 }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Build directory and Rust/Cargo cache
+        uses: ./.github/actions/fleet-build
+        with:
+          name: v2-unified-cutover-on
+          rust: "true"
+      - name: Build with the live cutover on and run v2_full_stack_e2e_test
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo_bin=$(dirname "$(rustup which --toolchain "$RUSTUP_TOOLCHAIN" cargo)")
+          export PATH="$cargo_bin:$PATH"
+          if [ ! -d "$NEXUS_CARGO_TARGET_DIR/release/deps" ]; then
+            for warm in "$NEXUS_BUILD_ROOT/cargo-target-v2-unified-linux-clang" \
+                        "$NEXUS_BUILD_ROOT/cargo-target-v2-unified-linux-gcc" \
+                        "$NEXUS_BUILD_ROOT/cargo-target-linux-release" \
+                        "$NEXUS_BUILD_ROOT/cargo-target-app-cutover-linux-clang" \
+                        "$NEXUS_BUILD_ROOT/cargo-target-app-starlark-linux"; do
+              if [ -d "$warm/release/deps" ]; then
+                cp -a --reflink=auto "$warm/release" "$NEXUS_CARGO_TARGET_DIR/"
+                break
+              fi
+            done
+          fi
+          cmake -S . -B "$NEXUS_BUILD" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER=clang \
+            -DCMAKE_CXX_COMPILER=clang++ \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            -DNEXUS_ENGINE_MODELS=OFF \
+            -DNEXUS_ENABLE_CUTOVER=ON
+          cmake --build "$NEXUS_BUILD" --parallel "$JOBS" --target v2_full_stack_e2e_test
+          n=$(ctest --test-dir "$NEXUS_BUILD" -N -R '^v2_full_stack_e2e_test$' | sed -n 's/^Total Tests: //p')
+          if [ "$n" != 1 ]; then
+            echo "::error::v2_full_stack_e2e_test is not registered in the build with the live cutover on"
+            exit 1
+          fi
+          bash .github/ctest.sh --test-dir "$NEXUS_BUILD" --output-on-failure -R '^v2_full_stack_e2e_test$'
+
   # The verdict on every leg of this run (.github/everywhere.py, its cases in .github/everywhere_test.py). A timeout
   # is never a failure: this check is red only when a leg finished on its own and was red (or NEEDS is unreadable). A
   # leg that did not finish (timed out, did not run, cancelled, did not finish, missing) is named by its true cause in
@@ -453,7 +504,7 @@ jobs:
   # check merge tools read takes its title from it, and is not verified when the -legs job gave no verdict.
   v2-unified-everywhere-legs:
     name: v2-unified-everywhere-legs
-    needs: [linux, macos, engine-grant-models, async-jobs-models, seat-streams-models]
+    needs: [linux, macos, engine-grant-models, async-jobs-models, seat-streams-models, cutover-on]
     if: ${{ !cancelled() && !inputs.prime && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
     runs-on: [self-hosted, nexus-pr, Linux, X64]
     timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && 2 || 6 }}

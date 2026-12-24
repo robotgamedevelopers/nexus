@@ -780,7 +780,17 @@ void run_whole_stack_3tier_e2e(
         ucfg.subprocess_service_cfg.launchd_domain = "gui/501";
         mig::HandoverReport live_rep;
         if (mig::HandoverEngine::cutover_enabled_in_build()) {
-            E2E_CHECK(ae::run_unified_cutover(ucfg, live_rep).ok());
+            // The live cutover refuses until v2's boot and core are installed under <v2_root>/core.
+            const std::string l3 = ucfg.handover.v2_root_dir + "/core";
+            const std::string build_id = "0123456789abcdef";
+            mk0700(ucfg.handover.v2_root_dir);
+            wr0600(l3 + "/boot", "#!/bin/sh\nexit 0\n", true);
+            wr0600(l3 + "/cores/" + build_id + "/core", "#!/bin/sh\nexit 0\n", true);
+            wr0600(l3 + "/current", build_id + "\n");
+            ucfg.handover.v2_boot_executable = l3 + "/boot";
+            const auto live = ae::run_unified_cutover(ucfg, live_rep);
+            if (!live.ok()) std::fprintf(stderr, "live cutover: %s\n", live.what.c_str());
+            E2E_CHECK(live.ok());
             E2E_CHECK(live_rep.phase == mig::HandoverPhase::V2Committed);
             E2E_CHECK(live_rep.service_owner == mig::ServiceOwner::V2);
             E2E_CHECK(live_rep.v1_byte_identical);
