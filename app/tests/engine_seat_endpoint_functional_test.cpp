@@ -1393,7 +1393,7 @@ void test_per_endpoint_memory_bounds_line_limit_and_stalled_reader() {
         for (int p = 0; p < 4; ++p) eng.pump_seat_endpoints();
     }
 
-    // ---- (r) The same socket inside another, inside the one that is passed, where no option can be set on it: the close
+    // ---- (r) The same socket inside the one that is passed, where no option can be set on it: the close
     //          waits out the linger, and only this AI's own closes and reads wait with it ----
     {
         drivers::SessionConfig sa;
@@ -1410,11 +1410,10 @@ void test_per_endpoint_memory_bounds_line_limit_and_stalled_reader() {
         const int other = connect_unix_stream(b2.mcp_socket);
         CHECK(cfd >= 0 && other >= 0);
         eng.pump_seat_endpoints();
-        int l = -1, p = -1, in[2] = {-1, -1}, out[2] = {-1, -1};
-        CHECK(::socketpair(AF_UNIX, SOCK_STREAM, 0, in) == 0 && ::socketpair(AF_UNIX, SOCK_STREAM, 0, out) == 0);
-        CHECK(send_with_fd(in[1], "x", lingering_tcp(l, p, 20)));
-        CHECK(send_with_fd(out[1], "x", in[0]));
-        ::close(in[1]);
+        int l = -1, p = -1, out[2] = {-1, -1};
+        // One deep: a Unix socket that is itself in flight may be closed by Linux's own collector, not by who closes last.
+        CHECK(::socketpair(AF_UNIX, SOCK_STREAM, 0, out) == 0);
+        CHECK(send_with_fd(out[1], "x", lingering_tcp(l, p, 20)));
         CHECK(send_with_fd(cfd, "{\"jsonrpc\":\"2.0\",\"id\":81,\"method\":\"tools/list\"}\n", out[0]));
         ::close(out[1]);
         const auto t0 = std::chrono::steady_clock::now();
