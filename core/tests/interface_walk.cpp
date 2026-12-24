@@ -52,6 +52,7 @@ struct Trace {
     bool pre_hello_delivered = false;
     bool bad_frame_delivered = false;
     std::uint32_t minor = 0;
+    bool new_to_old = false;   // a message of minor 1 passed between two sides that speak minor 0
     bool faulted = false;
 
     void sync(const Session& s) {
@@ -71,7 +72,7 @@ struct Trace {
                           ", size |-> " + std::to_string(sz) + ", truncated |-> " + walk::boolean(trunc) +
                           ", rescue |-> " + walk::boolean(res) + ", hasHandle |-> " + walk::boolean(hdl) +
                           ", helloMinor |-> " + std::to_string(hello_minor) + ", minor |-> " + std::to_string(minor) +
-                          ", newToOld |-> FALSE, phase |-> \"" + phase + "\", peerMajor |-> " + std::to_string(peer_major) +
+                          ", newToOld |-> " + walk::boolean(new_to_old) + ", phase |-> \"" + phase + "\", peerMajor |-> " + std::to_string(peer_major) +
                           ", peerMinMinor |-> " + std::to_string(peer_min_minor) +
                           ", peerSide |-> " + side_str(has_peer, peer_side) +
                           ", helloCount |-> " + std::to_string(hello_count) +
@@ -320,7 +321,9 @@ int main(int argc, char** argv) {
             if (!spoken && !send_raw_frame(app_end, same)) return 1;
             t.emit("q_msg", "unchanged", "window", 0, 0, enc.size());
             Message got;
-            if (core.recv(core_end, got).ok() != spoken) return 1;
+            const bool taken = core.recv(core_end, got).ok();
+            if (spoken && !taken) return 1;
+            t.new_to_old = t.new_to_old || (taken && !spoken);
             t.sync(core);
             t.emit("recv");
         } else if (action == 11 && peer == Side::window) {
@@ -339,7 +342,9 @@ int main(int argc, char** argv) {
             std::vector<std::uint8_t> enc;
             if (!encode_message(paste, kWalkMaxFrame, enc).ok()) return 1;
             const bool spoken = core.agreed_minor() >= 1;
-            if (core.send(core_end, paste).ok() != spoken) return 1;
+            const bool sent = core.send(core_end, paste).ok();
+            if (spoken && !sent) return 1;
+            t.new_to_old = t.new_to_old || (sent && !spoken);
             t.emit("send_paste", "paste", "window", 0, 0, enc.size(), false, false, image);
             if (spoken) {
                 Message got;

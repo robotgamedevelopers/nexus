@@ -81,11 +81,14 @@ inline std::uint32_t mac_scroll_phase(NSEventPhase phase, NSEventPhase momentum)
     return sp::none;
 }
 
-inline bool translate_mac_scroll(NSView* view, NSPoint window_point, CGFloat dx, CGFloat dy,
+// `began_inside` is kept between calls: a gesture that began in the content is followed to its end, wherever the pointer
+// went, and one that began outside (on the title bar) is not the application's.
+inline bool translate_mac_scroll(NSView* view, bool& began_inside, NSPoint window_point, CGFloat dx, CGFloat dy,
                                  bool precise, std::uint32_t phase, WindowEvent& out) {
     if (view == nil) return false;
-    // A gesture that began in the content is followed to its end, wherever the pointer went.
-    if (!mac_content_point(view, window_point, out) && phase == interface::scroll_phase::none) return false;
+    const bool inside = mac_content_point(view, window_point, out);
+    if (phase == interface::scroll_phase::none || phase == interface::scroll_phase::begin) began_inside = inside;
+    if (!began_inside) return false;
     out.scroll_phase = phase;
     const CGFloat units = precise ? 1.0 : static_cast<CGFloat>(interface::kScrollLinePoints);
     out.scroll_lines = !precise;

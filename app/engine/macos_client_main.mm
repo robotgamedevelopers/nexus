@@ -239,7 +239,8 @@ public:
             }
             if (!received) break;
             if (target == kWindowOwner && ci::input_for_minor(input, window_.agreed_minor())) {
-                if (auto st = window_.send(input); !st.ok()) return st;
+                // An input larger than a frame holds was not sent, and the window goes on without it.
+                if (auto st = window_.send(input); !st.ok() && st.code != cp::Code::too_long) return st;
             }
         }
 

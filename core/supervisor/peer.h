@@ -67,6 +67,7 @@ private:
         // Messages sent since the side last said anything: core sends a tick only while few are unanswered, so a
         // side that stops reading never fills its connection and never holds up core's frame.
         int unanswered = 0;
+        bool must_draw = false;  // the presenter did not take its last surface
         std::uint64_t round = 0;
         std::vector<std::uint8_t> handover;
         bool drain_pending = false;
