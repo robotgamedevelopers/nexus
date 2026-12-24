@@ -161,7 +161,7 @@ struct RenewalAsk {
     bool busy = false;    // work runs on the account's access token: renewed only at the token's end
     bool forced = false;  // a driver's token was refused: renewed though not due (v1 --now)
     double now_ms = 0;    // wall clock, milliseconds since 1970
-    std::string email;    // the account's configured email; a login of another is left alone (v1's exit 11)
+    std::string email = {};  // the account's configured email; a login of another is left alone (v1's exit 11)
 };
 
 struct RenewalPorts {
