@@ -178,6 +178,7 @@ add_library(nexus_app_importer STATIC
     importer_own_work.cpp
     importer_credits.cpp
     importer_session_facts.cpp
+    importer_registry.cpp
     importer_gate.h
     importer_gate.cpp
 )
