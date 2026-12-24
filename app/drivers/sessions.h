@@ -121,6 +121,7 @@ struct SessionSnapshot {
         std::optional<std::vector<std::string>> bus_shown{};
     };
     std::deque<PendingSteer> pending_steers;
+    std::vector<PendingSteer> peer_steers_sent;  // other AIs' messages written into this turn; in memory only
     std::vector<std::uint64_t> in_flight_steers;
     std::vector<std::uint64_t> delivered_steers;
     std::vector<std::uint64_t> refused_steers;
@@ -143,7 +144,8 @@ struct SessionSnapshot {
         std::uint32_t account_email_end = 0;
     };
     std::vector<TranscriptItem> transcript;
-    // Moves with every message applied and every save: a reader that saw this number and the lengths has seen the texts.
+    // Moves with every message applied and every save: a reader that saw this number and the lengths has seen the texts
+    // (engine.cpp projection_stamp). An entry changed in place, its length the same, must move it.
     mutable std::uint64_t revision = 0;
     bool compacting = false;    // the harness compacts the AI's context now; in memory only, as in v1
     std::optional<SessionMeter> meter;
@@ -375,7 +377,6 @@ public:
 private:
     friend struct DriverContinuation;
     struct Runtime {
-        std::vector<SessionSnapshot::PendingSteer> peer_steers_sent;  // other AIs' messages written into this turn
         SessionSnapshot snap;
         std::unique_ptr<ProcessHandle> proc;
         std::unique_ptr<HarnessAdapter> adapter;
