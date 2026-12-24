@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <initializer_list>
+#include <tuple>
 
 #if !defined(_WIN32)
 #include <dirent.h>
@@ -1103,7 +1104,8 @@ std::optional<HarnessCatalog> read_catalog(const store::Bytes& raw, Harness harn
             e.is_default = item.get_bool("is_default").value_or(false);
             e.default_effort = item.get_str("default_effort").value_or("");
             e.resolved = item.get_str("resolved").value_or("");
-            e.label = item.get_str("label").value_or("");
+            e.family = item.get_str("family").value_or("");
+            e.context = item.get_str("context").value_or("");
             e.value = item.get_str("value").value_or("");
             if (const JsonValue* ea = item.get("efforts"); ea && ea->as_array()) {
                 for (const auto& ev : *ea->as_array()) {
@@ -1130,7 +1132,8 @@ std::string ModelCatalogStore::encode(const HarnessCatalog& cat) {
         mo["is_default"] = m.is_default;
         if (!m.default_effort.empty()) mo["default_effort"] = m.default_effort;
         if (!m.resolved.empty()) mo["resolved"] = m.resolved;
-        if (!m.label.empty()) mo["label"] = m.label;
+        if (!m.family.empty()) mo["family"] = m.family;
+        if (!m.context.empty()) mo["context"] = m.context;
         if (!m.value.empty()) mo["value"] = m.value;
         JsonValue::Array ea;
         for (const auto& e : m.efforts) ea.emplace_back(e);
@@ -1216,16 +1219,14 @@ Status parse_claude_catalog(const JsonValue& init_response, std::uint64_t now_ms
         if (row.value != row.resolved && row.value.rfind(row.resolved + "[", 0) != 0) continue;
         groups[row.resolved].push_back(&row);
     }
-    std::map<std::string, std::string> labels;
+    std::map<std::string, std::pair<std::string, std::string>> told_apart;   // the family and the context
     for (const auto& [id, same] : groups) {
         std::set<std::string> tags;
         for (const Row* row : same) tags.insert(claude_context_tag(row->value));
         if (same.size() < 2 || tags.size() != same.size()) continue;
         for (const Row* row : same) {
             std::string tag = claude_context_tag(row->value);
-            std::transform(tag.begin(), tag.end(), tag.begin(),
-                           [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
-            labels[row->key] = claude_family(id) + " (" + (tag.empty() ? std::string("standard") : tag) + ")";
+            told_apart[row->key] = {claude_family(id), std::move(tag)};
         }
     }
     out = HarnessCatalog{Harness::Claude, now_ms, {}};
@@ -1236,7 +1237,7 @@ Status parse_claude_catalog(const JsonValue& init_response, std::uint64_t now_ms
         e.efforts = std::move(row.efforts);
         if (is_valid_catalog_id(row.resolved)) e.resolved = row.resolved;
         if (row.key != row.value) e.value = row.value;
-        if (const auto label = labels.find(row.key); label != labels.end()) e.label = label->second;
+        if (const auto of = told_apart.find(row.key); of != told_apart.end()) std::tie(e.family, e.context) = of->second;
         out.models.push_back(std::move(e));
     }
     return out.models.empty() ? Status::refused("Claude catalog had zero valid models") : Status::ok();

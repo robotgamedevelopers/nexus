@@ -65,7 +65,7 @@ void test_picker_facts(const char* repo_root) {
     config.local_roster_window = true;
 
     const std::string catalog =
-        R"([{"account":"fixture","default_efforts":{},"harness":"claude","labels":{},"models":{"fable":[],"opus":["low","high"]},)"
+        R"([{"account":"fixture","contexts":{},"default_efforts":{},"harness":"claude","models":{"fable":[],"opus":["low","high"]},)"
         R"("order":["opus","fable"],"resolved":{"fable":"claude-fable-5-2","opus":"claude-opus-5-6"}}])";
     std::uint64_t named = 0;
     {

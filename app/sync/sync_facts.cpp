@@ -240,13 +240,13 @@ std::optional<std::string> catalog_facts(const store::Record& r) {
     ModelCatalogRecord c;
     if (!decode_model_catalog_record(r.value, c)) return std::nullopt;
     std::vector<std::string> order;
-    Obj models, labels, resolved, defaults;
+    Obj models, contexts, resolved, defaults;
     for (const CatalogModel& m : c.models) {
         order.push_back(quoted(m.id));
         std::vector<std::string> efforts;
         for (const auto& e : m.efforts) efforts.push_back(quoted(e));
         models.raw(m.id, array_of(efforts));
-        if (!m.label.empty()) labels.str(m.id, m.label);
+        if (!m.family.empty()) contexts.raw(m.id, Obj().str("family", m.family).str("context", m.context).done());
         if (!m.resolved.empty()) resolved.str(m.id, m.resolved);
         if (!m.default_effort.empty()) defaults.str(m.id, m.default_effort);
     }
@@ -255,7 +255,7 @@ std::optional<std::string> catalog_facts(const store::Record& r) {
         .str("account", c.account)
         .raw("order", array_of(order))
         .raw("models", models.done())
-        .raw("labels", labels.done())
+        .raw("contexts", contexts.done())
         .raw("resolved", resolved.done())
         .raw("default_efforts", defaults.done())
         .done();

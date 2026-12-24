@@ -28,7 +28,7 @@ static int g_failed = 0;
 
 namespace {
 
-// A catalog in one line: each model's name, then =value, ~label, >resolved, !default effort where it has them, and its
+// A catalog in one line: each model's name, then =value, ~family/context, >resolved, !default effort where it has them, and its
 // levels in brackets.
 std::string line_of(const HarnessCatalog* c) {
     if (c == nullptr) return "none";
@@ -36,7 +36,7 @@ std::string line_of(const HarnessCatalog* c) {
     for (const auto& m : c->models) {
         out += (out.empty() ? "" : " ") + m.id;
         if (!m.value.empty()) out += "=" + m.value;
-        if (!m.label.empty()) out += "~" + m.label;
+        if (!m.family.empty()) out += "~" + m.family + "/" + m.context;
         if (!m.resolved.empty()) out += ">" + m.resolved;
         if (!m.default_effort.empty()) out += "!" + m.default_effort;
         out += "[";
@@ -122,11 +122,11 @@ void test_claude() {
     r.say(claude_models(kFable, "stop-1"));             // not the answer to initialize
     CHECK(r.known(Harness::Claude) == "none");
     r.say(claude_models(kFable));
-    // Clean names stay; the larger context takes the family's plain name; the two of one id are told apart by a label;
+    // Clean names stay; the larger context takes the family's plain name; the two of one id are told apart by their context;
     // "default" and a row with no name to give are left out, as is a level that is none.
     CHECK(r.known(Harness::Claude) ==
-          "claude-fable-5-2~fable (standard)>claude-fable-5-2[low,high] "
-          "fable=claude-fable-5-2[1m]~fable (1M)>claude-fable-5-2[low,max] haiku>claude-haiku-4-5[]");
+          "claude-fable-5-2~fable/>claude-fable-5-2[low,high] "
+          "fable=claude-fable-5-2[1m]~fable/1m>claude-fable-5-2[low,max] haiku>claude-haiku-4-5[]");
     CHECK(r.mgr->catalogs_version() == 1);
     r.say(claude_models(kFable));                       // the same again is no news
     CHECK(r.mgr->catalogs_version() == 1);
@@ -162,6 +162,41 @@ void test_claude() {
     CHECK(changes == "haiku;claude-fable-5-2[1m];");
 }
 
+// With no model chosen a session runs on the first offered: from its next turn where the driver started before any was
+// known, and from the start of every driver after. A change of the first is told once.
+void test_none_chosen_is_the_first() {
+    Rig r(Harness::Claude);
+    const auto told = [&] {
+        std::string all;
+        for (const auto& l : r.lines) {
+            JsonValue doc;
+            const JsonValue* q = parse_json(l, doc).is_ok() ? doc.get("request") : nullptr;
+            if (q && q->get_str("subtype") == "set_model") all += q->get_str("model").value_or("-") + ";";
+        }
+        return all;
+    };
+    const auto turn = [&] {
+        CHECK(r.mgr->submit_prompt("1", "go", nullptr, false, ++r.now).is_ok());
+        r.say(R"({"type":"result","subtype":"success","is_error":false,"result":"done"})");
+    };
+    turn();
+    CHECK(told().empty());
+    r.say(claude_models(kFable));
+    CHECK(told().empty());
+    turn();
+    turn();
+    CHECK(told() == "claude-fable-5-2;");
+    CHECK(r.mgr->session("1")->config.model.empty() && r.mgr->session("1")->transcript.back().text != "claude-fable-5-2");
+    CHECK(r.mgr->handle_driver_crash("1", "ended").is_ok());
+    CHECK(r.mgr->start_driver("1").is_ok());
+    const auto& argv = r.host.spawned_specs().back().argv;
+    bool given = false;
+    for (std::size_t i = 0; i + 1 < argv.size(); ++i) given = given || (argv[i] == "--model" && argv[i + 1] == "claude-fable-5-2");
+    CHECK(given);
+    turn();
+    CHECK(told() == "claude-fable-5-2;");
+}
+
 void test_codex() {
     Rig r(Harness::Codex);
     r.say("{\"id\":" + r.id_of("initialize") + ",\"result\":{}}");
@@ -176,7 +211,9 @@ void test_codex() {
            R"("supportedReasoningEfforts":[{"reasoningEffort":"medium"},{"reasoningEffort":"high"}]},{"id":"old","hidden":true}],"nextCursor":"p2"})");
     CHECK(r.known(Harness::Codex) == "none");
     CHECK(r.lines.back().find("\"cursor\":\"p2\"") != std::string::npos);
-    answer(R"("result":{"data":[{"id":"gpt-5.3-mini"}],"nextCursor":null})");
+    // The list moved between the pages: the first model comes again.
+    answer(R"("result":{"data":[{"id":"gpt-5.3","model":"gpt-5.3-2026","defaultReasoningEffort":"high","supportedReasoningEfforts":)"
+           R"([{"reasoningEffort":"medium"},{"reasoningEffort":"high"}]},{"id":"gpt-5.3-mini"}],"nextCursor":null})");
     CHECK(r.known(Harness::Codex) == "gpt-5.3>gpt-5.3-2026!high[medium,high] gpt-5.3-mini[]");
     // A harness that has no such question: no error of the turn that runs, and what was known stays.
     CHECK(r.mgr->handle_driver_crash("1", "ended").is_ok());
@@ -188,6 +225,7 @@ void test_codex() {
     CHECK(open != 0);
     answer(R"("error":{"code":-32601,"message":"unknown method"})");
     CHECK(turn() == open && !r.mgr->session("1")->last_turn_errored);
+    CHECK(r.lines.back().find("\"model\":\"gpt-5.3\"") != std::string::npos);     // none chosen: the first
     CHECK(r.known(Harness::Codex) == "gpt-5.3>gpt-5.3-2026!high[medium,high] gpt-5.3-mini[]");
 }
 
@@ -219,6 +257,23 @@ void test_antigravity() {
     CHECK(r.known(Harness::Antigravity, "") == "neon!high[low,high] carbon!max[max]");
 }
 
+// Muse is asked as Codex is, in one page; and a running Grok model that has no levels any more keeps none.
+void test_muse_and_grok() {
+    Rig m(Harness::Muse);
+    m.say("{\"id\":" + m.id_of("model/list") + R"(,"result":{"models":[{"modelId":"muse-spark","defaultReasoningEffort":"high",)"
+          R"("variants":["low","high"]},{"modelId":"muse-wonder"}]}})");
+    CHECK(m.known(Harness::Muse) == "muse-spark!high[low,high] muse-wonder[]");
+    Rig g(Harness::Grok);
+    const auto opened = [&](const std::string& effort) {
+        g.say(R"({"jsonrpc":"2.0","id":2,"result":{"sessionId":"s","configOptions":[{"id":"model","category":"model","currentValue":"grok-4",)"
+              R"("options":[{"value":"grok-4"}]})" + effort + "]}}");
+    };
+    opened(R"(,{"id":"effort","category":"thought_level","currentValue":"high","options":[{"value":"low"},{"value":"high"}]})");
+    CHECK(g.known(Harness::Grok) == "grok-4!high[low,high]");
+    opened("");
+    CHECK(g.known(Harness::Grok) == "grok-4[]");
+}
+
 void test_too_large_is_not_kept() {
     Rig r(Harness::Claude);
     std::string rows;
@@ -233,9 +288,11 @@ void test_too_large_is_not_kept() {
 
 int main() {
     test_claude();
+    test_none_chosen_is_the_first();
     test_codex();
     test_a_list_that_goes_round();
     test_antigravity();
+    test_muse_and_grok();
     test_too_large_is_not_kept();
     std::printf("app_drivers_model_catalog_test: %d checks, %d failed\n", g_checks, g_failed);
     return g_failed == 0 ? 0 : 1;
