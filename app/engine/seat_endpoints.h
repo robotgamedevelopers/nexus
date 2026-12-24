@@ -6,8 +6,10 @@
 #include "app/broker/mcp_server.h"
 #include "app/drivers/sessions.h"
 #include "app/engine/async_jobs.h"
+#include "app/engine/seat_streams.h"
 #include "core/platform/platform.h"
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
@@ -71,6 +73,9 @@ public:
     // request line: v1 has none, and the line limit bounds its memory.
     static constexpr std::uint64_t kStalledReaderMs = 120000ULL;
     static constexpr std::uint64_t kMaxCountedPumpGapMs = 1000ULL;
+    // A connection whose stream ended waits this long (loop time) for its calls still running, then is closed and they
+    // are cancelled: v1's answer_each waits for them, and a call with no deadline must not hold it forever.
+    static constexpr std::uint64_t kEndOfStreamWaitMs = 120000ULL;
 
     SeatEndpointManager(UnifiedServerEngine& engine,
                         std::string state_dir,
@@ -107,7 +112,7 @@ public:
     // Unread request bytes and unsent answer bytes the endpoint holds across its connections (its budget's measure).
     [[nodiscard]] std::size_t endpoint_held_bytes(const std::string& session_id, bool is_child) const;
     // Tests only: a smaller budget, so a test can reach it with a few connections.
-    void set_endpoint_memory_budget_for_test(std::size_t bytes) noexcept { endpoint_budget_bytes_ = bytes; }
+    void set_endpoint_memory_budget_for_test(std::size_t bytes) noexcept;
     [[nodiscard]] std::size_t endpoint_memory_budget() const noexcept { return endpoint_budget_bytes_; }
     // Tests only: the open-file limit and reserve the accept path judges by (the real limit is read at start).
     void set_fd_limit_for_test(std::uint64_t soft_limit, std::uint64_t reserve) noexcept {
@@ -126,26 +131,14 @@ public:
 private:
     using EndpointKey = std::pair<std::string, bool>; // (session_id, is_child)
 
+    struct DeferredItem {
+        std::uint64_t conn_id = 0;
+        std::string payload;  // the answer, or "" for a call dropped unanswered
+        bool closes_call = false;  // it ends one of the connection's open calls
+    };
     struct DeferredQueue {
         std::mutex mu;
-        std::deque<std::pair<std::uint64_t, std::string>> items;
-    };
-
-    struct ClientStream {
-        int fd = -1;
-        std::uint64_t conn_id = 0;
-        AsyncConnectionTag tag{};
-        std::string rx_buf;
-        std::size_t rx_off = 0;
-        std::size_t partial_from = 0;  // where the unfinished line starts in rx_buf (rx_off <= partial_from)
-        bool skipping = false;         // passing over a request it will refuse, to its newline
-        bool skip_over_budget = false; // why: the endpoint's budget (else the line limit)
-        std::string skip_head;         // that request's first kOversizeLineHeadBytes, for its id
-        std::string tx_buf;
-        std::size_t tx_off = 0;
-        std::uint64_t stall_ms = 0;    // loop time with answers waiting and none taken
-        bool peer_eof = false;
-        bool peer_err = false;
+        std::deque<DeferredItem> items;
     };
 
     struct EndpointRecord {
@@ -161,10 +154,14 @@ private:
         int server_dial_fd = -1;
         std::uint64_t virtual_conn_id = 0;
         AsyncConnectionTag virtual_tag{};
-        std::vector<ClientStream> clients;
-        std::size_t held_bytes = 0;  // recounted at the start of every pump
+        SeatStreams streams{SeatStreamLimits{}};  // its connections (ids are engine async connection ids)
         std::uint64_t accept_paused_until_ms = 0;  // after accept ran out of descriptors
     };
+
+    class SocketHost;
+    friend class SocketHost;
+    [[nodiscard]] SeatStreamLimits stream_limits() const noexcept;
+    void close_stream(SeatStream& s);
 
     void close_endpoint_record(EndpointRecord& ep);
     [[nodiscard]] std::string choose_socket_dir(const std::string& ai_name, std::string& out_error) const;
