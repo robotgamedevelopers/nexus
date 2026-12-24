@@ -2696,7 +2696,7 @@ void test_h9_no_tmp_defaults_for_github_and_ssh() {
         CHECK(r_good.specs[0].cwd == good_dir);
         bool saw_cfg = false, saw_nonexistent_home = false, saw_no_git_disc = false;
         for (const auto& e : r_good.specs[0].env) {
-            if (e == "GH_CONFIG_DIR=" + good_dir) saw_cfg = true;
+            if (e == "GH_CONFIG_DIR=.") saw_cfg = true;  // its working directory: good_dir here, checked above
             if (e == "HOME=/nonexistent") saw_nonexistent_home = true;
             if (e == "GIT_DISCOVERY_ACROSS_FILESYSTEM=0") saw_no_git_disc = true;
             CHECK(e != "HOME=/tmp");
