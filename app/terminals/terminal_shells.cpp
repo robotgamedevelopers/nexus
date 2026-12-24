@@ -25,6 +25,7 @@ struct TerminalShells::Running {
     TerminalModes modes;
     InputBytes pending;             // input the pseudoterminal has not taken yet, in order
     std::size_t taken = 0;          // of `pending`, from its start: what it took, wiped
+    std::size_t answers = 0;        // bytes of the emulator's put in `pending` since it was last empty
     std::size_t waiting() const { return pending.size() - taken; }
     std::string ended;
     bool output_ended = false;
@@ -215,7 +216,7 @@ void TerminalShells::flush(Running& t) {
     }
     if (t.taken == t.pending.size()) {
         t.pending.clear();
-        t.taken = 0;
+        t.taken = t.answers = 0;
     } else if (t.taken > kPendingLimit) {
         t.pending.erase(t.pending.begin(), t.pending.begin() + static_cast<std::ptrdiff_t>(t.taken));
         t.taken = 0;
@@ -287,7 +288,8 @@ bool TerminalShells::serve() {
             // The emulator's answers to the program go back to it, unless it asks without reading them.
             answer_.clear();
             t.screen->take_answer(answer_);
-            if (t.waiting() + answer_.size() <= kAnswerLimit) {
+            if (t.answers + answer_.size() <= kAnswerLimit) {
+                t.answers += answer_.size();
                 t.pending.insert(t.pending.end(), answer_.begin(), answer_.end());
             }
             flush(t);

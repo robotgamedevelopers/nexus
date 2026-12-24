@@ -331,7 +331,7 @@ void test_stop() {
         CHECK(r.shows(id, "ready-42"));
         pid = pid_in(work + "/stop");
     }
-    CHECK(pid > 0 && ::kill(pid, 0) != 0);  // reaped before the runner is gone
+    CHECK(gone(pid));       // one that ignores the hang-up is killed, and reaped behind the runner
 }
 
 // A program that asks and asks, and never reads the answers: they are not kept without end, and keys still reach it.
@@ -361,7 +361,7 @@ void test_held() {
         for (int i = 0; i < 5; ++i) r.step();
     }
     const auto took = Clock::now() - began;
-    CHECK(took >= TerminalRunner::kStopWait && took < std::chrono::seconds(8));
+    CHECK(took >= TerminalRunner::kStopWait && took < std::chrono::seconds(3));
     release = true;
     ::usleep(300 * 1000);       // the thread ends by itself before what it reads here goes
 }

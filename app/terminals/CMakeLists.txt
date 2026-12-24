@@ -25,7 +25,7 @@ add_library(nexus_app_terminals STATIC
 target_include_directories(nexus_app_terminals PUBLIC ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/../..)
 set(THREADS_PREFER_PTHREAD_FLAG ON)
 find_package(Threads REQUIRED)
-target_link_libraries(nexus_app_terminals PUBLIC nexus_app_sync nexus_core_platform Threads::Threads)
+target_link_libraries(nexus_app_terminals PUBLIC nexus_app_sync nexus_core_platform Threads::Threads ${CMAKE_DL_LIBS})
 target_compile_options(nexus_app_terminals PRIVATE ${terminals_warnings})
 
 # Where the build has Prax (app/window_prax), the emulator: Prax's lib/vterm, v1.0.80's, in a module of its own whose
