@@ -500,6 +500,10 @@ private:
                               const SessionSnapshot::QueuedPrompt* queued = nullptr);
     Status drain_queue_internal(Runtime& rt, std::uint64_t now_ms, std::uint64_t* turn_out = nullptr);
     // session_settings.cpp: before a turn's prompt, and for each line of the driver's (true: it was an answer to it).
+    // model_limit.h: the person chose another model. In memory, for the caller's own write: false when nothing waited.
+    bool take_model_choice(Runtime& rt);
+    // After that write: what was held goes now, the queue, then a held wake.
+    Status go_on_after_choice(const std::string& session_id, Runtime& rt);
     Status apply_settings(Runtime& rt);
     bool settings_answered(Runtime& rt, std::string_view line);
     void model_of_turn_is_none(Runtime& rt);

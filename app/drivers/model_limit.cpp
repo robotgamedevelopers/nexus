@@ -3,40 +3,43 @@
 #include "sessions.h"
 
 #include <algorithm>
-#include <optional>
+#include <utility>
 
 namespace nexus::app::drivers {
-
-bool fable_only_limit(const std::vector<MeterQuota>& quota, std::string_view model) {
-    std::string lower(model);
-    for (char& c : lower) {
-        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
-    }
-    if (!lower.empty() && lower.find("fable") == std::string::npos) return false;
-    const auto used = [&](unsigned minutes, std::string_view name) -> std::optional<double> {
-        for (const auto& q : quota) {
-            if (q.minutes == minutes && q.model == name) return q.used_percent;
-        }
-        return std::nullopt;
-    };
-    const auto fable = used(10080, "Fable"), week = used(10080, ""), hours = used(300, "");
-    return fable && *fable >= 100 && week && *week < 100 && (!hours || *hours < 100);
-}
 
 void note_model_limit(SessionSnapshot& snap) {
     if (snap.config.account.empty()) return;    // v1 holds nothing for a session with no account
     auto& limit = snap.model_limit;
+    limit.waiting = true;
     limit.request = snap.next_turn;
     limit.account = snap.config.account;
-    limit.model = snap.config.model;
     auto& spent = limit.spent_accounts;
     if (std::find(spent.begin(), spent.end(), limit.account) == spent.end()) spent.push_back(limit.account);
 }
 
 bool awaits_choice(const SessionSnapshot& snap) {
-    const auto& limit = snap.model_limit;
-    return limit.request != 0 && limit.request == snap.next_turn && snap.open_turn == 0 && !snap.stopped_by_person &&
-           limit.account == snap.config.account && limit.model == snap.config.model;
+    return snap.model_limit.waiting && snap.model_limit.account == snap.config.account;
+}
+
+bool DriverSessionManager::take_model_choice(Runtime& rt) {
+    if (!awaits_choice(rt.snap)) return false;
+    auto& limit = rt.snap.model_limit;
+    limit.waiting = false;
+    // This account may be offered again: it is another model's limit that would come next (v1 hub.cpp:3154).
+    auto& spent = limit.spent_accounts;
+    spent.erase(std::remove(spent.begin(), spent.end(), limit.account), spent.end());
+    // The person's act, as their prompt: a driver a restart left down starts again.
+    if (!rt.snap.sign_in_held && !rt.snap.credits.out()) rt.snap.driver_down = false;
+    return true;
+}
+
+Status DriverSessionManager::go_on_after_choice(const std::string& session_id, Runtime& rt) {
+    if (Status ds = drain_queue_internal(rt, last_now_ms_); !ds.is_ok()) return ds;
+    if (rt.snap.open_turn == 0 && rt.snap.wake_pending && !rt.snap.driver_down && !rt.snap.sign_in_held &&
+        !rt.snap.stopped_by_person) {
+        return send_automated_wake(session_id, "Automated wake: another model was chosen; resuming held work.", last_now_ms_);
+    }
+    return Status::ok();
 }
 
 } // namespace nexus::app::drivers

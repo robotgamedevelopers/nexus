@@ -36,15 +36,20 @@ Status DriverSessionManager::set_model_or_effort(const std::string& session_id, 
     std::string next = scrub_text(text);
     if (setting == next) return Status::ok();
     std::swap(setting, next);
+    const auto previous_limit = rt.snap.model_limit;
+    const bool was_down = rt.snap.driver_down;
+    const bool chosen = model && take_model_choice(rt);
     const Status ps = persist_session(rt.snap);
     if (!ps.is_ok()) {
         std::swap(setting, next);
+        rt.snap.model_limit = previous_limit;
+        rt.snap.driver_down = was_down;
         return ps;
     }
     if (rt.adapter) rt.adapter->set_parent_model_effort(cfg.model, cfg.effort);
     log_line("nexus drivers[" + session_id + "]: model: " + (cfg.model.empty() ? "default" : cfg.model) + ", effort " +
              (cfg.effort.empty() ? "default" : cfg.effort));
-    return Status::ok();
+    return chosen ? go_on_after_choice(session_id, rt) : Status::ok();
 }
 
 namespace {

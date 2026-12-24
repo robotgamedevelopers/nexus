@@ -16,6 +16,10 @@ target_compile_options(app_drivers_walk PRIVATE ${app_drivers_test_warnings})
 add_executable(app_drivers_take_queue_walk take_queue_walk.cpp)
 target_link_libraries(app_drivers_take_queue_walk PRIVATE nexus_app_drivers)
 target_compile_options(app_drivers_take_queue_walk PRIVATE ${app_drivers_test_warnings})
+# A model at its limit: its trace walk (models/AppModelLimitTrace.tla).
+add_executable(app_drivers_model_limit_walk model_limit_walk.cpp)
+target_link_libraries(app_drivers_model_limit_walk PRIVATE nexus_app_drivers)
+target_compile_options(app_drivers_model_limit_walk PRIVATE ${app_drivers_test_warnings})
 
 # The Grok child batch's trace walk (models/GrokChildBatchTrace.tla).
 add_executable(app_drivers_grok_batch_walk grok_batch_walk.cpp)

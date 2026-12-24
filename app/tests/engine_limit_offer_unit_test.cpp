@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -80,8 +81,10 @@ void the_offer() {
     engine::LimitOffers offers;
     int asked = 0;
     std::string account = "two", model = "opus", told;
-    const auto ask = [&](const char* fn, const std::string& args) {
+    bool fails = false;
+    const auto ask = [&](const char* fn, const std::string& args) -> std::optional<std::string> {
         ++asked;
+        if (fails) return std::nullopt;
         if (std::string(fn) == "account_after_limit") {
             told = args;
             return account;
@@ -118,8 +121,18 @@ void the_offer() {
     const auto codex = offers.offer(at_limit(drivers::Harness::Codex), 8, in, 1, ask);
     check(codex && codex->owner == "one" && codex->account.empty() && codex->model.empty() && asked == 0, "Claude's alone");
 
-    snap.open_turn = snap.next_turn++;
-    check(!offers.offer(snap, 7, in, 5, ask), "a turn runs: nothing waits");
+    // A script that fails is asked again, and not for ever.
+    fails = true;
+    check(offers.offer(snap, 7, in, 6, ask)->model.empty(), "nothing to offer from a script that failed");
+    fails = false;
+    check(offers.offer(snap, 7, in, 6, ask)->model == "opus", "asked again at the next look");
+    fails = true;
+    asked = 0;
+    for (int i = 0; i < 40; ++i) (void)offers.offer(snap, 7, in, 7, ask);
+    check(asked == 10, "five times in all");
+
+    snap.model_limit.waiting = false;
+    check(!offers.offer(snap, 7, in, 5, ask), "nothing waits");
 }
 
 }  // namespace

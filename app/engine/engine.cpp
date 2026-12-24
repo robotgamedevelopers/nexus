@@ -3674,8 +3674,8 @@ store::Status UnifiedServerEngine::publish_limit_offer(const drivers::SessionSna
             if (drivers::CreditsBook::until(*store_, name, now_s) == 0) in.usable.push_back(std::move(name));
         }
     }
-    const auto ask = [this](const char* fn, const std::string& args) -> std::string {
-        if (!starlark_) return {};
+    const auto ask = [this](const char* fn, const std::string& args) -> std::optional<std::string> {
+        if (!starlark_) return std::string();
         const auto said = starlark_->call("scripts/policy/after_limit.star", fn, args);
         nexus::starlark::detail::JsonValue value;
         std::string why;
@@ -3684,7 +3684,7 @@ store::Status UnifiedServerEngine::publish_limit_offer(const drivers::SessionSna
             return text != nullptr ? *text : std::string();
         }
         std::fprintf(stderr, "nexus engine: %s failed: %s\n", fn, said.ok ? why.c_str() : said.error.c_str());
-        return {};
+        return std::nullopt;
     };
     const auto rec = limit_offers_.offer(snap, sid, in, starlark_ ? starlark_->live_generation() : 0, ask);
     const auto key = std::to_string(sid);
@@ -3734,6 +3734,7 @@ store::Status UnifiedServerEngine::project_driver(const drivers::SessionSnapshot
     activity.queued_prompts = ready && !snap.queue.empty();
     activity.queued_wakeable_bus = ready && snap.wake_pending;
     activity.held = snap.sign_in_held;
+    activity.model_limit_pending = drivers::awaits_choice(snap);
     activity.crashed = snap.driver_down || (!snap.driver_alive && snap.last_exit_status.value_or(0) != 0);
     // An idle session of an AI the health check found cannot run shows down, not grey (v1 Hub::refresh).
     if (!activity.open_turn && !activity.queued_prompts && !activity.queued_wakeable_bus && activity.child_agents == 0 &&
@@ -3746,7 +3747,7 @@ store::Status UnifiedServerEngine::project_driver(const drivers::SessionSnapshot
     // Child and queue activity can change without a transcript or status update.
     const auto fields = [](const sync::SessionActivityInputs& a) {
         return std::tie(a.ai, a.open_turn, a.child_agents, a.queued_prompts, a.queued_wakeable_bus, a.held,
-                        a.crashed, a.turn_errored, a.credits_out, a.account, a.stopped);
+                        a.crashed, a.turn_errored, a.credits_out, a.account, a.stopped, a.model_limit_pending);
     };
     const auto prev = published_activity_.find(sid);
     if (prev != published_activity_.end() && fields(prev->second) == fields(activity)) return store::Status::ok();

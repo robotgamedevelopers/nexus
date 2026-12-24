@@ -109,9 +109,9 @@ Bytes serialize_session(const SessionSnapshot& s) {
     o["credits_last_woke"] = JsonValue(s.credits.last_woke_reset_at());
     if (s.model_limit.request != 0) {
         JsonValue::Object limit;
+        limit["waiting"] = s.model_limit.waiting;
         limit["request"] = JsonValue(s.model_limit.request);
         limit["account"] = s.model_limit.account;
-        limit["model"] = s.model_limit.model;
         limit["spent_accounts"] = serialize_string_list(s.model_limit.spent_accounts);
         o["model_limit"] = JsonValue(std::move(limit));
     }
@@ -257,9 +257,9 @@ Status deserialize_session(ByteSpan raw, SessionSnapshot& out) {
                         doc.get_str("credits_account").value_or(""),
                         doc.get_u64("credits_last_woke").value_or(0));
     if (const auto* limit = doc.get("model_limit")) {
+        out.model_limit.waiting = limit->get_bool("waiting").value_or(false);
         out.model_limit.request = limit->get_u64("request").value_or(0);
         out.model_limit.account = limit->get_str("account").value_or("");
-        out.model_limit.model = limit->get_str("model").value_or("");
         wall = deserialize_string_list(limit->get("spent_accounts"), "spent_accounts", out.model_limit.spent_accounts);
         if (!wall.is_ok()) return wall;
     }
@@ -1726,7 +1726,8 @@ Status DriverSessionManager::drain_queue_internal(Runtime& rt, std::uint64_t now
     while (true) {
         settle_take(rt);
         if (rt.closing_since_ms || rt.restart_pending || rt.snap.queue.empty() || rt.snap.open_turn != 0 ||
-            rt.snap.driver_down || rt.snap.sign_in_held || !stop_rule::opensByItself(rt.snap.stopped_by_person)) {
+            rt.snap.driver_down || rt.snap.sign_in_held || !stop_rule::opensByItself(rt.snap.stopped_by_person) ||
+            awaits_choice(rt.snap)) {
             return Status::ok();
         }
         const SessionSnapshot::QueuedPrompt& front = rt.snap.queue.front();
@@ -1826,7 +1827,8 @@ Status DriverSessionManager::submit_prompt(const std::string& session_id, std::s
 
     // With a turn open, the prompt goes behind the queue; one that could never be sent is refused now, before it
     // is queued. A failed persist takes it back out, so a prompt the caller is told failed is never sent later.
-    if (rt.closing_since_ms || (rt.snap.open_turn != 0 && !faults_.allow_overlapping_turns)) {
+    // While a model's limit waits for the person's choice, the same (model_limit.h).
+    if (rt.closing_since_ms || awaits_choice(rt.snap) || (rt.snap.open_turn != 0 && !faults_.allow_overlapping_turns)) {
         std::string scrubbed = scrub_text(prompt);
         if (!queued_prompt_fits(rt, scrubbed, is_peer)) return Status::refused(std::string(kPromptLineTooLarge));
         rt.snap.queue.push_back(SessionSnapshot::QueuedPrompt{std::move(scrubbed), is_peer, false, bus_shown});
@@ -2146,6 +2148,7 @@ Status DriverSessionManager::blank_slate(const std::string& session_id, DriverBl
     DriverBlankSlate rep;
     const bool was_stopped = rt.snap.stopped_by_person;
     const bool wake_pending = rt.snap.wake_pending;
+    auto previous_limit = std::exchange(rt.snap.model_limit, {});
     auto previous_queue = std::move(rt.snap.queue);
     auto previous_steers = std::move(rt.snap.pending_steers);
     // The stop first: nothing below, and nothing after, opens a turn until the person prompts.
@@ -2178,6 +2181,7 @@ Status DriverSessionManager::blank_slate(const std::string& session_id, DriverBl
         rt.snap.queue = std::move(previous_queue);
         rt.snap.pending_steers = std::move(previous_steers);
         rt.snap.wake_pending = wake_pending;
+        rt.snap.model_limit = std::move(previous_limit);
         return ps;
     }
     if (rt.adapter) rt.adapter->set_has_pending_steers(false);
@@ -2272,6 +2276,11 @@ Status DriverSessionManager::send_automated_wake(const std::string& session_id, 
         rt.snap.wake_pending = true;
         (void)persist_session(rt.snap);
         return Status::refused("stopped by the person: the wake is held until the person prompts");
+    }
+    if (awaits_choice(rt.snap)) {
+        rt.snap.wake_pending = true;
+        (void)persist_session(rt.snap);
+        return Status::refused("the model is at its limit: the wake is held until the person chooses");
     }
     if (!faults_.wake_while_throttled &&
         !rt.snap.credits.can_auto_send(now_ms, rt.snap.config.harness, rt.snap.config.account_has_fallback)) {
@@ -2592,14 +2601,6 @@ Status DriverSessionManager::apply_driver_message(Runtime& rt, const proto::Driv
     if (const auto* er = std::get_if<proto::Error>(&msg)) {
         if (er->turn && *er->turn != rt.snap.open_turn) return Status::ok();
         const auto failed_turn = rt.snap.open_turn;
-        // Fable's own limit is that model's, never the account's (model_limit.h).
-        proto::Error judged;
-        if (er->code == proto::ErrorCode::UsageLimit && rt.snap.meter &&
-            fable_only_limit(rt.snap.meter->quota, rt.snap.config.model)) {
-            judged = *er;
-            judged.code = proto::ErrorCode::ModelLimit;
-            er = &judged;
-        }
         if (er->code == proto::ErrorCode::ModelLimit && failed_turn != 0 && rt.discard_steers_for_turn != failed_turn)
             note_model_limit(rt.snap);
         give_back_failed_turn(rt);
@@ -2681,7 +2682,8 @@ Status DriverSessionManager::apply_driver_message(Runtime& rt, const proto::Driv
         // try, so it is sent at a later event; one that can never be sent is dropped by the drain with a notice.
         std::optional<Status> open_failed;
         if (rt.snap.credits.can_auto_send(now_ms, rt.snap.config.harness, rt.snap.config.account_has_fallback)) {
-            if (!rt.closing_since_ms && rt.snap.open_turn == 0 && !rt.snap.driver_down && rt.snap.queue.empty()) {
+            if (!rt.closing_since_ms && rt.snap.open_turn == 0 && !rt.snap.driver_down && rt.snap.queue.empty() &&
+                !awaits_choice(rt.snap)) {
                 Status os = open_turn_internal(rt, wk->prompt, true, now_ms, nullptr);
                 if (os.is_ok()) return os;
                 open_failed = std::move(os);
@@ -3028,6 +3030,7 @@ Status DriverSessionManager::admin_start(const std::string& session_id, bool req
         chk.is_requester_admin = requester_is_admin;
         // Prompts queued with no turn open (an earlier open failed) are something to start, driver down or not.
         chk.driver_down = rt.snap.driver_down || (rt.snap.open_turn == 0 && !rt.snap.queue.empty());
+        chk.model_limit_pending = awaits_choice(rt.snap);
         chk.sign_in_held = rt.snap.sign_in_held;
         chk.credits_out = rt.snap.credits.holds(now_ms, account_has_fallback_credits(
                                                             rt.snap.config.harness,
@@ -3063,7 +3066,7 @@ Status DriverSessionManager::check_session_credit_reset(const std::string& sessi
     }
     if (!rt.snap.sign_in_held) rt.snap.driver_down = false;
     woke = true;
-    if (rt.snap.wake_pending && rt.snap.open_turn == 0 && !rt.snap.sign_in_held &&
+    if (rt.snap.wake_pending && rt.snap.open_turn == 0 && !rt.snap.sign_in_held && !awaits_choice(rt.snap) &&
         stop_rule::opensByItself(rt.snap.stopped_by_person)) {
         return open_turn_internal(rt, "Credits have reset; resuming queued/pending work.",
                                   true, now_ms, nullptr);
@@ -3232,7 +3235,10 @@ Status DriverSessionManager::apply_model_effort_command(const std::string& sessi
 
     const std::string previous_model = cfg.model;
     const std::string previous_effort = cfg.effort;
+    const auto previous_limit = rt.snap.model_limit;
+    const bool was_down = rt.snap.driver_down;
     if (!model.empty()) cfg.model = scrub_text(model);
+    const bool chosen = cfg.model != previous_model && take_model_choice(rt);
     if (!effort.empty()) cfg.effort = scrub_text(effort);
     std::string notice = model_command ? "Model set to `" + cfg.model + "`" : "Effort set to `" + cfg.effort + "`";
     if (model_command && !effort.empty()) notice += " with `" + cfg.effort + "` effort";
@@ -3248,10 +3254,12 @@ Status DriverSessionManager::apply_model_effort_command(const std::string& sessi
         rt.snap.growing_text = std::move(previous_text);
         rt.snap.growing_continuing = previous_continuing;
         rt.snap.transcript.resize(previous_transcript_size);
+        rt.snap.model_limit = previous_limit;
+        rt.snap.driver_down = was_down;
         return status;
     }
     if (rt.adapter) rt.adapter->set_parent_model_effort(cfg.model, cfg.effort);
-    return status;
+    return chosen ? go_on_after_choice(session_id, rt) : status;
 }
 
 Status DriverSessionManager::submit_user_command(const std::string& session_id, std::string command_text,
@@ -3391,14 +3399,14 @@ SessionActivity DriverSessionManager::session_activity(const std::string& sessio
     const bool credits_out = s.credits.out() && !fallback;
     // v1.0.44 (453d6804): passive wakes held behind Out of credits MUST NOT report Busy! Nor while stopped by the
     // person (stop_rule.h pendingShowsWork): what only waits shows grey.
-    if (stop_rule::pendingShowsWork(s.stopped_by_person, credits_out) && !s.driver_down && !s.sign_in_held &&
+    if (stop_rule::pendingShowsWork(s.stopped_by_person, credits_out) && !awaits_choice(s) && !s.driver_down && !s.sign_in_held &&
         !s.turn_errored) {
         if ((s.wake_pending || !s.queue.empty()) &&
             s.credits.can_auto_send(now_ms, s.config.harness, s.config.account_has_fallback)) {
             return SessionActivity::Busy;
         }
     }
-    if (s.driver_down || s.sign_in_held || s.turn_errored || credits_out) return SessionActivity::Down;
+    if (s.driver_down || s.sign_in_held || s.turn_errored || credits_out || awaits_choice(s)) return SessionActivity::Down;
     return SessionActivity::Idle;
 }
 

@@ -53,15 +53,22 @@ std::optional<sync::SessionLimitRecord> LimitOffers::offer(const drivers::Sessio
     std::string key = std::to_string(scripts) + " " + std::to_string(rec.request) + " " +
                       (in.current_usable ? "1 " : "0 ") + account_args + model_args;
     auto& held = asked_[sid];
-    if (held.key == key) return held.record;
+    if (held.key != key) held = {std::move(key), {}, 0};
+    else if (held.failures == 0 || held.failures == kTries) return held.record;
 
-    std::string account = ask("account_after_limit", account_args);
-    if (std::find(eligible.begin(), eligible.end(), account) != eligible.end()) rec.account = std::move(account);
-    if (in.current_usable) {
-        std::string model = ask("model_after_limit", model_args);
-        if (fit_model(model) && model != cfg.model) rec.model = std::move(model);
+    bool failed = false;
+    if (auto account = ask("account_after_limit", account_args)) {
+        if (std::find(eligible.begin(), eligible.end(), *account) != eligible.end()) rec.account = std::move(*account);
+    } else {
+        failed = true;
     }
-    held = {std::move(key), rec};
+    if (in.current_usable) {
+        auto model = ask("model_after_limit", model_args);
+        failed = failed || !model;
+        if (model && fit_model(*model) && *model != cfg.model) rec.model = std::move(*model);
+    }
+    held.record = rec;
+    held.failures = failed ? held.failures + 1 : 0;
     return rec;
 }
 
