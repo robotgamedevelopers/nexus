@@ -81,7 +81,7 @@ void carried_or_none() {
     check(tally != nullptr && tally->count == 0 && !fs::exists(t.path + "/none/nexus-config/nova-registry.json"),
           "none in v1: none in v2");
     int n = 0;
-    for (const std::string text : {std::string("{\"dsn\": \"postgres://reader@db.example/fleet\",\n \"passwordSecret\": \"PW\"}\n"),
+    for (const std::string& text : {std::string("{\"dsn\": \"postgres://reader@db.example/fleet\",\n \"passwordSecret\": \"PW\"}\n"),
                                    std::string("not json")}) {
         const std::string to = t.path + "/v2-" + std::to_string(++n);
         fixture_put(v1 + "/nova-registry.json", text);
