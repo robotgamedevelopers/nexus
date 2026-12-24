@@ -1356,6 +1356,18 @@ if(NEXUS_UNIFIED_ENGINE)
             set_tests_properties(app_broker_walled_run_functional_test PROPERTIES LABELS functional TIMEOUT 60)
         endif()
 
+        if(NOT WIN32)
+            # Row 6.1: the outside message bus with real programs: a stand-in nova-bus and nova-config, run by the real
+            # walled runner. Functional: real processes and real time.
+            add_executable(app_engine_outside_bus_functional_test tests/engine_outside_bus_functional_test.cpp)
+            target_link_libraries(app_engine_outside_bus_functional_test PRIVATE nexus_app_engine)
+            target_compile_options(app_engine_outside_bus_functional_test PRIVATE ${app_warnings})
+            file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_outside_bus_functional_test)
+            add_test(NAME app_engine_outside_bus_functional_test COMMAND app_engine_outside_bus_functional_test
+                     WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_outside_bus_functional_test)
+            set_tests_properties(app_engine_outside_bus_functional_test PROPERTIES LABELS functional TIMEOUT 60)
+        endif()
+
         # The registry query behind BusGrants (engine/bus_roster_query.h): v1's policy part, the request, a run's end.
         add_executable(app_engine_bus_roster_query_test tests/bus_roster_query_test.cpp)
         target_link_libraries(app_engine_bus_roster_query_test PRIVATE nexus_app_bus_roster_query)

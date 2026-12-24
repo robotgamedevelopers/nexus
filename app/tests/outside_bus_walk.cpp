@@ -176,9 +176,9 @@ int main(int argc, char** argv) {
     while (static_cast<int>(records.size()) <= args.steps && after_release < 12) {
         const auto in = outside.grants().inspect("ada");
         const int before = runner.answers;
-        store_fails = rnd.below(4) == 0;
-        switch (rnd.below(released ? 6 : 13)) {
-            case 0: case 6: case 7: {  // Offer, OfferLate
+        store_fails = rnd.below(6) == 0;
+        switch (rnd.below(released ? 6 : 14)) {
+            case 0: case 6: case 7: case 8: case 9: {  // Offer, OfferLate
                 const auto view = outside.hooks().view("ada");
                 const bool told = view && view->refused;
                 if (runner.hook == "none" || told || !outside.waiting("ada").empty()) continue;
@@ -215,7 +215,10 @@ int main(int argc, char** argv) {
                 break;
             }
             case 2: {  // HookEnds
+                // One that serves on ends now and then; one told no, or asked to go, ends soon.
                 if (runner.hook == "none") continue;
+                const auto view = outside.hooks().view("ada");
+                if (runner.hook == "run" && !(view && view->refused) && rnd.below(5) != 0) continue;
                 OutsideEvent ev;
                 ev.kind = OutsideEvent::Kind::HookEnded;
                 ev.inbox = "ada";
@@ -225,7 +228,8 @@ int main(int argc, char** argv) {
                 (void)outside.pump(now);
                 break;
             }
-            case 3:  // Goes
+            case 3:  // Goes: here more than away
+                if (!away && rnd.below(3) != 0) continue;
                 away = !away;
                 break;
             case 4: {  // SendEnds
