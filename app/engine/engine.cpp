@@ -4090,7 +4090,7 @@ std::size_t UnifiedServerEngine::tick_bus() {
                 }
                 dstate.is_human_turn = snap->open_turn != 0 && !snap->open_turn_is_peer && !snap->open_turn_is_wake;
                 // A restart that has become ready: the bus's stop becomes its hold for the person (AppRestart.tla TickHold).
-                if (snap->await_person && !snap->stopped_by_person &&
+                if (snap->await_person && !snap->stopped_by_person && !snap->closed &&
                     bus_->stopped(bus::ascii_lower(snap->config.ai_name))) {
                     const auto held = bus_->hold_for_person(bus::ascii_lower(snap->config.ai_name));
                     if (held.ok && cursor_) (void)cursor_->prompted_by_person(snap->config.ai_name);

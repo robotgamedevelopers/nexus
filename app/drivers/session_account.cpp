@@ -63,8 +63,11 @@ std::string summary_of(const SessionSnapshot& snap) {
     std::vector<std::string> parts;
     std::size_t left = kSummaryBytes;
     for (auto it = snap.transcript.rbegin(); it != snap.transcript.rend(); ++it) {
+        // By its kind first: a tool's line, or another AI's message taken into the person's turn, is not the person's word.
         const std::string who = it->kind == Item::Kind::AiText   ? "You: "
                                 : it->kind == Item::Kind::Notice ? "nexus: "
+                                : it->kind == Item::Kind::Tool   ? "Tool activity: "
+                                : it->kind == Item::Kind::Bus    ? "Message bus: "
                                 : it->peer                       ? "Message bus: "
                                                                  : "The person: ";
         if (left <= who.size() + 1) break;
@@ -206,17 +209,17 @@ Status DriverSessionManager::set_aside_session(const std::string& session_id, st
     rt.started_key.clear();
     std::vector<std::string> unsent;
     std::size_t carried = 0;
-    const auto leave = [&](std::string text, bool persons) {
+    const auto leave = [&](std::string text, bool persons, std::optional<std::vector<std::string>> shows) {
         if (persons || heir == sessions_.end()) {
             unsent.push_back(std::move(text));
         } else {
-            heir->second.snap.queue.push_back(SessionSnapshot::QueuedPrompt{std::move(text), true, false});
+            heir->second.snap.queue.push_back(SessionSnapshot::QueuedPrompt{std::move(text), true, false, false, std::move(shows)});
             ++carried;
         }
     };
-    for (auto& steer : snap.pending_steers) leave(std::move(steer.text), steer.person);
+    for (auto& steer : snap.pending_steers) leave(std::move(steer.text), steer.person, std::move(steer.bus_shown));
     for (auto& prompt : snap.queue) {
-        if (!prompt.is_wake) leave(std::move(prompt.text), !prompt.is_peer);
+        if (!prompt.is_wake) leave(std::move(prompt.text), !prompt.is_peer, std::move(prompt.bus_shown));
     }
     snap.pending_steers.clear();
     snap.queue.clear();
@@ -227,6 +230,7 @@ Status DriverSessionManager::set_aside_session(const std::string& session_id, st
     rt.start_owed = false;
     rt.start_owed_since_ms.reset();
     snap.closed = true;
+    snap.await_person = false;
     snap.wake_pending = false;
     snap.return_owed = 0;
     snap.return_carried = false;

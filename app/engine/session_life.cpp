@@ -112,8 +112,11 @@ drivers::Status UnifiedServerEngine::close_session(const std::string& sid) {
     }
     const std::uint64_t next = heir();
     if (next == 0) return drivers::Status::failed("no fresh session was made for " + ai);
-    // A stopped AI's session holds what it is handed until the person prompts.
-    if (bus_->stopped(bus::ascii_lower(ai))) {
+    // A stopped AI's session holds what it is handed until the person prompts, and so does one that waits for him after a
+    // restart. One that holds already is left alone: a restart still starting would be given up.
+    const auto* takes = drivers_->session(std::to_string(next));
+    const bool holds = takes != nullptr && (takes->stopped_by_person || takes->await_person);
+    if (!holds && (bus_->stopped(bus::ascii_lower(ai)) || bus_->awaiting_person(bus::ascii_lower(ai)))) {
         if (const auto held = drivers_->blank_slate(std::to_string(next)); !held.is_ok()) return held;
     }
     if (const auto aside = drivers_->set_aside_session(sid, unsent_heading(), std::to_string(next)); !aside.is_ok()) {
@@ -276,14 +279,18 @@ void UnifiedWindowEngine::wire_session_archive() {
             if (!win_sync_ || tab == nullptr || tab->group != window::TabGroup::Ai || open == nullptr) return std::nullopt;
             const auto id = asked != 0 ? asked : tab->session_id;
             if (id == 0 || std::find(open->begin(), open->end(), id) == open->end()) return std::nullopt;
-            // Work in it is what the person or another AI said; v1 sync::archivesWithoutAsking.
-            const auto* said = shell_.find_transcript_for_session(id);
+            // Work in it is what the person or another AI said; v1 sync::archivesWithoutAsking. It is read from what the
+            // server sent, for the session may be one lit in the menu that no tab shows: one whose turn runs, or that is
+            // not all here, is asked about. In hide mode other AIs' messages are not sent; a reply with no prompt of the
+            // person's before it is an answer to one.
             bool dirty = !sending_bubbles(id).empty();
-            if (said != nullptr) {
-                const auto& entries = said->committed_entries();
-                dirty = dirty || std::any_of(entries.begin(), entries.end(), [](const auto& e) {
-                    return e.kind == window::TranscriptEntryKind::Person || e.peer;
-                });
+            std::uint64_t turn = 0;
+            std::vector<sync::SyncedTranscriptEntry> entries;
+            if (win_sync_->record_version(sync::kKindSessionTranscript, std::to_string(id)) != 0) {
+                using Kind = sync::SyncedTranscriptKind;
+                dirty = dirty || !sync::read_replicated_session_transcript(*win_sync_, id, turn, entries) || turn != 0 ||
+                        win_sync_->history_first(id) > 1 ||
+                        std::any_of(entries.begin(), entries.end(), [](const auto& e) { return e.kind != Kind::CommandNotice || e.peer; });
             }
             std::vector<std::string> prompts;
             if (const auto held = win_sync_->get(sync::kKindSessionPromptQueue, std::to_string(id));

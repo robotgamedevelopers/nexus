@@ -322,6 +322,12 @@ Status DriverSessionManager::restart_driver(const std::string& session_id, std::
             say_failed(sid, ps.message());
             continue;
         }
+        // The account chosen while the turn ran is the fresh driver's (session_account.cpp).
+        rt.start_owed = false;
+        if (Status as = apply_next_account(rt, now); !as.is_ok()) {
+            say_failed(sid, as.message());
+            continue;
+        }
         poll_reaps(now);
         if (old_driver_ending(sid)) {
             rt.start_owed = true;  // started by the poll that sees it gone (start_after_old_driver)
