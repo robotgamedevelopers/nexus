@@ -613,6 +613,8 @@ private:
     void send_composed_draft(std::uint64_t session_id, TakenDraft taken, const std::string& text);
     std::string attachment_words(const char* fn, const std::string& args_json) const;
     std::unique_ptr<sync::WindowSync> win_sync_;
+    sync::ChannelTransport* sync_transport_ = nullptr;   // the one win_sync_ borrows
+    std::uint64_t sync_link_id_ = 0;                     // its connection when win_sync_ last spoke on it
     std::optional<std::pair<std::uint64_t, std::uint64_t>> roster_revision_;
     std::size_t roster_visible_tab_count_ = 0;
     std::unique_ptr<RosterSelection> roster_selection_;

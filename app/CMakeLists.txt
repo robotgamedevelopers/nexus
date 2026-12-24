@@ -700,6 +700,16 @@ if(NEXUS_UNIFIED_ENGINE)
             set_tests_properties(${target} PROPERTIES LABELS "e2e;functional" TIMEOUT 60)
         endforeach()
         unset(target)
+        if(NOT WIN32)
+            # The window's link comes back after its server restarted, with answers lost: real link sessions in memory.
+            # Not on Windows, whose server reads no reply image from its disk yet.
+            add_executable(app_engine_desktop_link_reconnect_test tests/engine_desktop_link_reconnect_test.cpp)
+            target_link_libraries(app_engine_desktop_link_reconnect_test PRIVATE nexus_app_engine)
+            target_compile_options(app_engine_desktop_link_reconnect_test PRIVATE ${app_warnings})
+            add_test(NAME app_engine_desktop_link_reconnect_test COMMAND app_engine_desktop_link_reconnect_test
+                     "${CMAKE_CURRENT_SOURCE_DIR}/..")
+            set_tests_properties(app_engine_desktop_link_reconnect_test PROPERTIES LABELS "e2e;functional" TIMEOUT 60)
+        endif()
         # The window child's header drawn by the Prax window, and a click on it (row 4.3, part 2).
         if(TARGET nexus_app_window_prax)
             add_executable(app_engine_desktop_prax_window_test tests/engine_desktop_prax_window_test.cpp)
