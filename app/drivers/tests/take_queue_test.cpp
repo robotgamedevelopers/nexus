@@ -62,7 +62,7 @@ struct Rig {
         cfg.ai_name = "ada";
         cfg.harness = harness;
         cfg.binary = "/bin/driver";
-        cfg.account_home = "/srv/homes/ada";
+        if (harness != Harness::Muse) cfg.account_home = "/srv/homes/ada";    // Muse would write its room there
         CHECK(mgr->create_or_update_session(cfg).is_ok());
     }
 
