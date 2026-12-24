@@ -256,6 +256,13 @@ void test_a_refusal_is_told_to_the_ai() {
     r.say(kResult);
     r.send("four");
     CHECK(r.lines.back().find("without running its /goal command") != std::string::npos);
+    r.done("four");
+    r.claude_says("Compacted");                 // idle, and long after it: no answer to that goal
+    CHECK(r.snap().note_owed.empty());
+    // A long reason is cut between characters.
+    r.goal("lose");
+    r.claude_says(std::string(399, 'x') + "\u00e9\u00e9");
+    CHECK(r.snap().note_owed.find(std::string(399, 'x') + ". No goal") != std::string::npos);
 }
 
 // Written into a turn that hits a limit, it waits for the next one, a command still; into one whose driver goes, the person

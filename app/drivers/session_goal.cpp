@@ -21,7 +21,14 @@ Status DriverSessionManager::goal_reported(Runtime& rt, const proto::Goal& said)
         if (said.state == "said" && (rt.settings.goal_waits == 0 || rt.settings.goal_turn != rt.snap.open_turn)) return Status::ok();
         if (rt.settings.goal_waits != 0) --rt.settings.goal_waits;
         rt.settings.codex_asked = false;
-        goal_refused(rt, said.text.empty() ? std::string("it gave no reason") : scrub_text(said.text));
+        // Redacted whole, then cut, between characters: a secret cut in two would pass for none.
+        std::string why = said.text.empty() ? std::string("it gave no reason") : scrub_text(said.text);
+        if (constexpr std::size_t kMost = 400; why.size() > kMost) {
+            std::size_t end = kMost;
+            while (end > 0 && (static_cast<unsigned char>(why[end]) & 0xC0) == 0x80) --end;
+            why.resize(end);
+        }
+        goal_refused(rt, why);
         return persist_session(rt.snap);
     }
     rt.settings.codex_asked = false;

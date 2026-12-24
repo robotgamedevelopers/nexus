@@ -153,6 +153,7 @@ void DriverSessionManager::settle_goal_turn(Runtime& rt, std::uint64_t turn, boo
     if (carried_out && rt.settings.goal_clears && rt.settings.command_turn == turn && !cut)
         rt.snap.goal_clear_owed = false;
     rt.settings.goal_turn = 0;
+    rt.settings.goal_waits = 0;
 }
 
 void DriverSessionManager::goal_refused(Runtime& rt, const std::string& why) const {
