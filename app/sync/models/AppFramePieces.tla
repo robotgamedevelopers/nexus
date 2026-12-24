@@ -38,7 +38,7 @@ Put(st, f, p) ==
 
 FlushTo(st) == IF st.rest = <<>> THEN st ELSE Put(st, st.rest[1], st.rest[2])
 SendTo(st) ==
-    LET a == FlushTo(st) IN
+    LET a == IF Bug = "passes" THEN st ELSE FlushTo(st) IN
     IF (a.rest # <<>> /\ Bug # "passes") \/ Taken(a.next, 1, a.room) = 0
     THEN a                                              \* Busy: the sender keeps the frame
     ELSE [Put(a, a.next, 1) EXCEPT !.next = a.next + 1]

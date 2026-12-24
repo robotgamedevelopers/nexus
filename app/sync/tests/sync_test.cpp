@@ -3889,6 +3889,7 @@ void test_an_ask_waits_for_the_changes_before_its_page() {
     add(1);
     add(1);
     add(1);
+    add(1);
     CHECK(srv->tick().is_ok());
     CHECK(srv->history_ask_stalls() == 1);
     CHECK(srv->tick().is_ok());
@@ -3901,7 +3902,7 @@ void test_an_ask_waits_for_the_changes_before_its_page() {
     CHECK(srv->start().is_ok() && srv->restore_handover(ho).is_ok());
     link.refuse_all[sync_ns::kChannelState] = false;
     // One frame a tick: the ask is tried again each time and waits until the last change has gone.
-    for (int i = 0; i < 2; ++i) {
+    for (int i = 0; i < 3; ++i) {
         link.take_only[sync_ns::kChannelState] = 1;
         CHECK(srv->tick().is_ok() && win.tick().is_ok());
         CHECK(win.history_first(kSid) > 1 && srv->stream_frames_waiting() >= 1);
@@ -3911,7 +3912,7 @@ void test_an_ask_waits_for_the_changes_before_its_page() {
     CHECK(win.history_first(kSid) == 1);
     std::uint64_t open = 0;
     std::vector<sync_ns::SyncedTranscriptEntry> got;
-    CHECK(sync_ns::read_session_transcript(win, kSid, open, got) && got.size() == 43);
+    CHECK(sync_ns::read_session_transcript(win, kSid, open, got) && got.size() == 44);
     for (std::size_t i = 0; i < got.size(); ++i) CHECK(got[i].text == "line " + std::to_string(i + 1));
     CHECK(srv->snapshots_sent() == 0);
     srv->stop();
@@ -4005,14 +4006,17 @@ void test_a_flood_behind_a_stall_stays_on_the_link() {
     for (int i = 0; i < 200000; ++i) flood.insert(flood.end(), mark.begin(), mark.end());
     r.ch.inject_window_to_server(sync_ns::kChannelState, flood);
     // The link takes each snapshot, then refuses the next one's first frame: one hello a tick, the rest behind it.
-    const std::size_t frames = 64;
+    const int frames = 11;  // one snapshot of this store with its hello
     std::size_t most = 0;
+    int stalled = 0;
     for (int i = 0; i < 40; ++i) {
         r.flaky->refuse_all[sync_ns::kChannelState] = false;
-        r.flaky->take_only[sync_ns::kChannelState] = static_cast<int>(frames);
+        r.flaky->take_only[sync_ns::kChannelState] = frames;
         CHECK(r.srv->tick().is_ok());
+        if (r.srv->outbox_bytes() > 0) ++stalled;
         most = std::max(most, r.srv->unread_bytes());
     }
+    CHECK(stalled >= 2);
     r.flaky->take_only.clear();
     for (int i = 0; i < 20; ++i) CHECK(r.srv->tick().is_ok());
     CHECK(r.srv->unread_bytes() == 0 && r.srv->snapshots_sent() == 4);
