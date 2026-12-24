@@ -12,11 +12,20 @@
 #include "common/stop_rule.h"
 #include "sessions.h"
 
+#include <algorithm>
 #include <deque>
+#include <optional>
+#include <string>
 #include <utility>
 #include <vector>
 
 namespace nexus::app::drivers {
+
+// What a steer shows when it becomes a prompt: nothing more, if its entry was made when it was steered.
+inline std::optional<std::vector<std::string>> shown_already(const SessionSnapshot::PendingSteer& steer) {
+    if (!steer.bus_shown) return std::nullopt;
+    return std::vector<std::string>{};
+}
 
 // Returns how many were given back.
 inline std::size_t give_back_steers(SessionSnapshot& snap, bool stopped_turn,
@@ -25,11 +34,18 @@ inline std::size_t give_back_steers(SessionSnapshot& snap, bool stopped_turn,
     std::deque<SessionSnapshot::QueuedPrompt> back;
     for (auto& u : untaken) {
         if (stopped_turn && !stop_rule::keptByStop(!u.person)) continue;
-        back.push_back(SessionSnapshot::QueuedPrompt{std::move(u.text), !u.person, false});
+        std::optional<std::vector<std::string>> shown;
+        if (!u.person) {
+            const auto sent = std::find_if(snap.peer_steers_sent.begin(), snap.peer_steers_sent.end(),
+                                           [&](const auto& s) { return s.text == u.text; });
+            if (sent != snap.peer_steers_sent.end()) shown = shown_already(*sent);
+        }
+        back.push_back(SessionSnapshot::QueuedPrompt{std::move(u.text), !u.person, false, false, std::move(shown)});
     }
     for (auto& p : unwritten) {
         if (stopped_turn && !stop_rule::keptByStop(!p.person)) continue;
-        back.push_back(SessionSnapshot::QueuedPrompt{std::move(p.text), !p.person, false});
+        auto shown = shown_already(p);
+        back.push_back(SessionSnapshot::QueuedPrompt{std::move(p.text), !p.person, false, false, std::move(shown)});
     }
     // The person who prompted after the stop, before the stopped turn closed, still goes first.
     auto at = snap.queue.begin();

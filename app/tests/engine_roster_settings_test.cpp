@@ -103,6 +103,9 @@ public:
         launches.push_back(std::move(l));
         return inner.spawn(spec, preserve_fds, out);
     }
+    drv::Status adopt(const drv::HandoverProcessState& state, std::unique_ptr<drv::ProcessHandle>& out) override {
+        return inner.adopt(state, out);
+    }
 };
 
 bool has_arg(const std::vector<std::string>& argv, const std::string& a) {
@@ -1009,6 +1012,55 @@ void committed_restart() {
     eng.close();
 }
 
+// A swap hands an idle driver over, and the drivers file names another program since it started: the new server ends that
+// driver and starts it again as it opens, and that start reads the definition too.
+void committed_swap() {
+    CommittedRig r;
+    r.host.inner.set_reply_handler([&](std::string_view line) -> std::vector<std::string> {
+        r.written.emplace_back(line);
+        drv::JsonValue doc;
+        if (!drv::parse_json(line, doc).is_ok() || !doc.get_u64("id").has_value()) return {};
+        const std::string method = doc.get_str("method").value_or("");
+        std::string result = "{}";
+        if (method == "account/read") result = R"({"account":{"type":"chatgpt","planType":"plus"}})";
+        else if (method == "thread/start" || method == "thread/resume") result = R"({"thread":{"id":"made-up-thread"}})";
+        else if (method != "initialize") return {};
+        return {"{\"jsonrpc\":\"2.0\",\"id\":" + std::to_string(*doc.get_u64("id")) + ",\"result\":" + result + "}"};
+    });
+    std::map<std::string, drv::HandoverProcessState> live;
+    std::string id;
+    {
+        engine::UnifiedServerEngine eng(r.config);
+        CHECK(eng.open().ok());
+        id = session_of(eng, "cx1");
+        CHECK(r.start_cx1(eng).find("CX1-README-WORD") != std::string::npos);
+        CHECK(r.host.launches.size() == 1);
+        const auto detached = eng.drivers().detach_session_for_handover(id, live[id]);
+        CHECK(detached.is_ok());
+        if (!detached.is_ok()) std::fprintf(stderr, "swap: %s\n", detached.message().c_str());
+        std::vector<std::uint8_t> cursor;
+        CHECK(eng.save_handover(cursor).ok());
+        eng.close();
+    }
+    const fs::path other = r.s.root / "another-program";
+    fs::copy_file(true_binary(), other);
+    write_roster(r.s, other.string(), 7);
+    r.written.clear();
+    engine::UnifiedServerEngine after(r.config);
+    CHECK(after.open(false, &live).ok());
+    CHECK(r.host.launches.size() == 1 && after.drivers().start_waits(id));
+    (void)r.settle(after);
+    CHECK(r.host.launches.size() == 2);
+    std::uint64_t now = 5000;
+    for (int i = 0; i < 4; ++i) (void)after.drivers().poll_session(id, 0, now += 10);
+    bool told = false;
+    for (const auto& l : r.written) {
+        told = told || (l.find("\"thread/") != std::string::npos && l.find("CX1-README-WORD") != std::string::npos);
+    }
+    CHECK(told);
+    after.close();
+}
+
 // The production path: <state>/nexus-config/identities.json names the registry command, which is run off the loop as
 // v1 ran it (`<nova-config> friend show <AI> --json <its arguments>`), and its row gives the home and files.
 void committed_from_the_registry() {
@@ -1210,6 +1262,8 @@ int main(int argc, char** argv) {
         committed_refused();
     } else if (mode == "committed-restart") {
         committed_restart();
+    } else if (mode == "committed-swap") {
+        committed_swap();
     } else if (mode == "committed-registry") {
         committed_from_the_registry();
     } else if (mode == "real-wall") {

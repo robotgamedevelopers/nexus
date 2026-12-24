@@ -701,6 +701,7 @@ void test_a_handover_before_the_first_prompt_keeps_the_definition() {
     rig.mgr->set_wall_wrapper(pass_through_wall);
     rig.mgr->set_definition_required(needed);
     CHECK(rig.mgr->session("s1")->driver_alive);
+    CHECK(rig.mgr->starts_again_first("s1"));  // so the bus keeps a message for it until it is up (bus_wake_sink.cpp)
     // Another AI's message is what starts it again: taken into the queue, so the bus never gives it twice.
     std::uint64_t turn = 9;
     CHECK(rig.mgr->submit_bus_prompt("s1", "one", BusGive{1, 1}, &turn, true).is_ok());

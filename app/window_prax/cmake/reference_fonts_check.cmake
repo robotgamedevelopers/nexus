@@ -1,0 +1,27 @@
+# The font files the window's reference pictures were set in are the ones here, by the hashes RECORD.txt holds: with others,
+# app_window_prax_reference_test would compare the fonts and not the window.
+#
+#   cmake -DRECORD=<tests/fixtures/window-reference/RECORD.txt> -P reference_fonts_check.cmake
+file(STRINGS "${RECORD}" lines REGEX "^[0-9a-f]+  /")
+list(LENGTH lines count)
+if(count EQUAL 0)
+    message(FATAL_ERROR "reference_fonts_check: ${RECORD} names no font file")
+endif()
+set(wrong "")
+foreach(line IN LISTS lines)
+    string(REGEX MATCH "^([0-9a-f]+)  (/.*)$" matched "${line}")
+    set(hash "${CMAKE_MATCH_1}")
+    set(file "${CMAKE_MATCH_2}")
+    if(NOT EXISTS "${file}")
+        string(APPEND wrong "\n  ${file} is not here (Debian and Ubuntu: fonts-dejavu-core)")
+        continue()
+    endif()
+    file(SHA256 "${file}" got)
+    if(NOT got STREQUAL hash)
+        string(APPEND wrong "\n  ${file} is another file: ${got}, not ${hash}")
+    endif()
+endforeach()
+if(NOT wrong STREQUAL "")
+    message(FATAL_ERROR "reference_fonts_check: the reference pictures' fonts are not this machine's:${wrong}")
+endif()
+message("reference_fonts_check: ${count} font files are the recorded ones")

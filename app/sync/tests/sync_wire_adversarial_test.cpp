@@ -85,7 +85,7 @@ void test_session_cursor_decoders_adversarial() {
             w.u32(0u);
             CHECK(!sync_ns::decode_synced_transcript(w.out(), sid, open_t, out));
         }
-        for (std::uint8_t bad_kind : {static_cast<std::uint8_t>(3u), static_cast<std::uint8_t>(255u)}) {
+        for (std::uint8_t bad_kind : {static_cast<std::uint8_t>(5u), static_cast<std::uint8_t>(255u)}) {
             store_ns::Writer w;
             w.u8(1u);
             w.u64(7u);
@@ -381,8 +381,8 @@ void test_wire_frame_and_handover_decoders_adversarial() {
         CHECK(!got && frame.empty());
     }
 
-    // Invalid MsgType with valid CRC (0, 17: the first past UploadAnswer, 255)
-    for (std::uint8_t bad_type : {static_cast<std::uint8_t>(0u), static_cast<std::uint8_t>(17u), static_cast<std::uint8_t>(255u)}) {
+    // Invalid MsgType with valid CRC (0, 20: the first past HistoryPage, 255)
+    for (std::uint8_t bad_type : {static_cast<std::uint8_t>(0u), static_cast<std::uint8_t>(20u), static_cast<std::uint8_t>(255u)}) {
         store_ns::Bytes frame =
             wire_ns::encode_frame(ver, static_cast<wire_ns::MsgType>(bad_type), store_ns::ByteSpan{});
         wire_ns::FrameHeader hdr{};

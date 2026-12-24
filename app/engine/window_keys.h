@@ -34,6 +34,11 @@ std::string key_name(const core::interface::Input& input, KeyPlatform platform =
 // The key with its modifiers, Command, Option, Control, Shift in that order; caps lock is none. Empty as key_name's.
 std::string key_chord(const core::interface::Input& input, KeyPlatform platform = kHostKeyPlatform);
 
+// Whether the key may type a character, on any layout: a character's key, or Space, unless Command alone is held with it
+// (with Option or Control beside it, a key may type one too: Option on a Mac, AltGr on a PC), or, on Windows, Alt (Alt codes). A key with no name counts.
+// What is typed where a secret goes, or at a locked window, is never given to the game.
+bool key_may_type(const core::interface::Input& input, KeyPlatform platform = kHostKeyPlatform);
+
 // The key press as the game's event takes it (scripts/views/window.star): {"kind": "key", "chord", "repeat"}, a held
 // key's repeats marked, for the rules to leave alone.
 std::string window_key_event_json(const core::interface::Input& input);

@@ -1,0 +1,462 @@
+#include "app/engine/window_secrets.h"
+
+#include "app/starlark/json_lite.h"
+
+#include <algorithm>
+#include <string_view>
+#include <utility>
+
+namespace nexus::app::engine {
+
+namespace {
+
+namespace jl = nexus::starlark::detail;
+using signin::PrivateAction;
+using signin::PrivateActionKind;
+using signin::SecretValue;
+using signin::SignInOffer;
+
+// The value with what a paste brings at its ends cut: spaces and line breaks.
+SecretValue trimmed(const SecretValue& value) {
+    const std::string_view b = value.bytes();
+    constexpr std::string_view kBlank = " \t\r\n";
+    const std::size_t first = b.find_first_not_of(kBlank);
+    if (first == std::string_view::npos) return {};
+    return SecretValue(b.substr(first, b.find_last_not_of(kBlank) - first + 1));
+}
+
+// A code as a page's own copy button or a chat gives it: a pair of quote marks around it goes too, straight, curly or a
+// backtick, however many times (v1 src/view.cpp askValue).
+SecretValue code_of(const SecretValue& value) {
+    constexpr std::pair<std::string_view, std::string_view> kQuotes[] = {
+        {"\"", "\""}, {"'", "'"}, {"`", "`"}, {"\xe2\x80\x9c", "\xe2\x80\x9d"}, {"\xe2\x80\x98", "\xe2\x80\x99"}};
+    SecretValue out = trimmed(value);
+    for (bool again = true; again;) {
+        again = false;
+        for (const auto& [open, close] : kQuotes) {
+            const std::string_view b = out.bytes();
+            if (b.size() < open.size() + close.size() || b.substr(0, open.size()) != open ||
+                b.substr(b.size() - close.size()) != close) {
+                continue;
+            }
+            out = trimmed(SecretValue(b.substr(open.size(), b.size() - open.size() - close.size())));
+            again = true;
+        }
+    }
+    return out;
+}
+
+std::string field(const char* name, const std::string& value) {
+    return "\"" + std::string(name) + "\":" + jl::json_escape(value);
+}
+
+std::string flag(const char* name, bool value) { return "\"" + std::string(name) + "\":" + (value ? "true" : "false"); }
+
+}  // namespace
+
+WindowSecrets::WindowSecrets(sync::ChannelTransport& transport, Env env)
+    : env_(std::move(env)), link_(transport), seen_(link_.revision()) {}
+
+void WindowSecrets::link_lost() {
+    link_.lost();
+    took_state();
+}
+
+// v1 LinkSignIn::lost and LinkSecrets on a link not connected: what the window was shown, typed and was doing goes. What
+// it claimed and opened stays, so nothing is claimed or opened twice.
+void WindowSecrets::took_state() {
+    seen_ = link_.revision();
+    opener_.setToken(token());
+    if (!link_.linked()) {
+        prompt_.lost();
+        opener_.lost();
+        close_gate();
+        active_account_.reset();
+        claim_sessions_.clear();
+        pending_claims_.clear();
+        codes_sent_.clear();
+        codes_put_away_.clear();
+        notices_.clear();
+        return;
+    }
+    prompt_.received(link_.state().requests);
+    opener_.received(link_.state().offers);
+    // A flow that is gone takes what this window kept of it.
+    const auto live = [&](std::uint64_t id) {
+        const auto& offers = link_.state().offers;
+        return std::any_of(offers.begin(), offers.end(), [&](const SignInOffer& o) { return o.id == id; });
+    };
+    for (auto it = codes_put_away_.begin(); it != codes_put_away_.end();) it = live(*it) ? std::next(it) : codes_put_away_.erase(it);
+    for (auto it = codes_sent_.begin(); it != codes_sent_.end();) it = live(it->first) ? std::next(it) : codes_sent_.erase(it);
+    for (auto it = claim_sessions_.begin(); it != claim_sessions_.end();) {
+        const bool kept = pending_claims_.count(it->first) != 0 || offer_for(it->first) != nullptr;
+        it = kept ? std::next(it) : claim_sessions_.erase(it);
+    }
+}
+
+void WindowSecrets::lock() {
+    if (locked_) return;
+    locked_ = true;
+    opener_.hidden();
+    prompt_.type({});
+    ++revision_;
+}
+
+bool WindowSecrets::here(const SignInOffer& offer) const {
+    if (signin::signsInByPastedCode(offer.provider)) return true;   // its pages are the vendor's own: nothing to bind
+    if (signin::usesLocalSignInPage(offer.provider)) return can_open_private_page();
+    return env_.same_machine || signin::sameMachine(std::string_view(), offer.host, env_.host_name);
+}
+
+bool WindowSecrets::off_machine(const std::string& provider) const {
+    return signin::usesLocalSignInPage(provider) && !can_open_private_page();
+}
+
+bool WindowSecrets::owns_active(const std::string& account) const {
+    const auto it = claim_sessions_.find(account);
+    return it == claim_sessions_.end() || (env_.active && env_.active().first == it->second);
+}
+
+const SignInOffer* WindowSecrets::offer_for(const std::string& account) const {
+    for (const SignInOffer& o : link_.state().offers) {
+        if (o.account == account) return &o;
+    }
+    return nullptr;
+}
+
+// models/SignInPaste.tla Paste: held by this window, opened here, a code wanted, none sent from here, and its tab shows.
+const SignInOffer* WindowSecrets::code_offer() const {
+    if (locked_ || token().empty() || !env_.active) return nullptr;
+    const auto [session, account] = env_.active();
+    if (session == 0 || account.empty()) return nullptr;
+    for (const SignInOffer& o : link_.state().offers) {
+        if (mine(o) && o.codeWanted && owns_active(o.account) && opener_.pasting().count(o.id) != 0 &&
+            codes_sent_.count(o.id) == 0 && codes_put_away_.count(o.id) == 0 &&
+            (o.account == account || claim_sessions_.count(o.account) != 0)) {
+            return &o;
+        }
+    }
+    return nullptr;
+}
+
+std::optional<WindowSecrets::Ask> WindowSecrets::ask() const {
+    if (locked_) return std::nullopt;
+    if (const SignInOffer* o = code_offer()) {
+        Ask a;
+        a.kind = AskKind::Code;
+        a.id = o->id;
+        a.account = o->account;
+        a.provider = o->provider;
+        return a;
+    }
+    const signin::SecretRequest* r = prompt_.showing();
+    if (r == nullptr) return std::nullopt;
+    Ask a;
+    a.id = r->id;
+    a.account = r->account;
+    a.what = r->what;
+    a.asker = r->askerName;
+    a.why = r->why;
+    a.own = r->own;
+    return a;
+}
+
+std::uint64_t WindowSecrets::send(PrivateActionKind kind, std::uint64_t request, SecretValue value) {
+    PrivateAction a;
+    a.kind = kind;
+    a.request = request;
+    a.secret = std::move(value);
+    return link_.send(std::move(a));
+}
+
+bool WindowSecrets::answer(const Ask& asked, SecretValue value) {
+    const auto now = ask();
+    if (!now || now->kind != asked.kind || now->id != asked.id) return false;
+    if (asked.kind == AskKind::Secret) {
+        prompt_.type(value.bytes());
+        std::uint64_t id = 0;
+        SecretValue sent;
+        if (!prompt_.submit(&id, &sent)) return false;
+        (void)send(PrivateActionKind::SecretAnswer, id, std::move(sent));
+        return true;
+    }
+    SecretValue code = code_of(value);
+    if (code.empty()) return false;
+    if (!signin::isSignInCode(code)) {
+        say_for(asked.account, false, signin::code_refusal::kNotACode);
+        return false;
+    }
+    PrivateAction a;
+    a.kind = PrivateActionKind::SignInCode;
+    a.request = asked.id;
+    a.session = env_.active().first;
+    a.account = asked.account;
+    a.secret = std::move(code);
+    codes_sent_[asked.id] = SentCode{link_.send(std::move(a)), asked.id, asked.account};
+    return true;
+}
+
+void WindowSecrets::cancel(const Ask& asked) {
+    const auto now = ask();
+    if (!now || now->kind != asked.kind || now->id != asked.id) return;
+    if (asked.kind == AskKind::Code) {
+        codes_put_away_.insert(asked.id);   // the flow goes on to its deadline; Sign in asks again
+        return;
+    }
+    std::uint64_t id = 0;
+    if (prompt_.cancel(&id)) (void)send(PrivateActionKind::SecretCancel, id);
+}
+
+void WindowSecrets::close_gate() {
+    gate_.reset();
+    gate_flow_ = 0;
+}
+
+void WindowSecrets::poll_gate() {
+    // The gate's flow left the state (it ended, or another window took it), or the link was lost: the gate closes.
+    if (gate_ && opener_.gate() != gate_flow_) close_gate();
+    if (!gate_) return;
+    SecretValue query;
+    std::string why;
+    if (gate_->take(&query)) {
+        (void)send(PrivateActionKind::SignInCallback, gate_flow_, std::move(query));
+        close_gate();
+        opener_.gateClosed();
+    } else if (gate_->failed(&why)) {
+        // The flow stays where it is and ends at its deadline; the window says why its browser cannot finish.
+        for (const SignInOffer& o : opener_.view()) {
+            if (o.id == gate_flow_) say_for(o.account, false, "gate-failed", why);
+        }
+        close_gate();
+        opener_.gateClosed();
+    }
+}
+
+// The person's newest choice ends this tab's other sign-ins (v1 LinkSignIn::choose): a callback already received goes to
+// its own account first, and a page still open elsewhere is declined, as declining in the browser does.
+void WindowSecrets::choose(const std::string& account) {
+    poll_gate();
+    for (const SignInOffer& o : opener_.view()) {
+        if (o.account == account || !mine(o) || !owns_active(o.account) || !o.cancelSupported) continue;
+        if (gate_ && o.id == gate_flow_) {
+            SecretValue late;
+            if (gate_->stopAndTake(&late)) {
+                (void)send(PrivateActionKind::SignInCallback, gate_flow_, std::move(late));
+            } else {
+                (void)send(PrivateActionKind::SignInCancel, o.id);
+            }
+            close_gate();
+            opener_.gateClosed();
+            continue;
+        }
+        (void)send(PrivateActionKind::SignInCancel, o.id);
+    }
+    active_account_ = account;
+}
+
+bool WindowSecrets::open_page(const SignInOffer& offer, const SecretValue& url) {
+    if (!env_.open_url) return false;
+    if (offer.provider == "claude" && env_.choose_email) {
+        if (const std::string email = env_.choose_email(offer.account); !email.empty()) {
+            return env_.open_url(signin::claudeChooseAccountUrl(url.bytes(), email));
+        }
+    }
+    return env_.open_url(url.bytes());
+}
+
+// The page again, on an explicit press (v1 LinkSignIn::reopen). The notice's code, or empty.
+std::string WindowSecrets::reopen(const SignInOffer& offer) {
+    if (!owns_active(offer.account)) return "other-tab";
+    codes_put_away_.erase(offer.id);
+    if (offer.url.empty() || opener_.opened().count(offer.id) == 0) return "opening";
+    const bool device = signin::signsInOnDevicePage(offer.provider) && !offer.pasteUrl.empty() && !can_open_private_page();
+    const bool paste = opener_.pasting().count(offer.id) != 0 && !offer.pasteUrl.empty();
+    const SecretValue& page = device || paste ? offer.pasteUrl : offer.url;
+    signin::SignInTarget target;
+    if (!signin::parseOfferedSignInUrl(offer.provider, page.bytes(), &target)) return "bad-address";
+    if (!device && !paste) {
+        if (signin::usesLocalSignInPage(offer.provider) && !can_open_private_page()) return "server-machine";
+        if (!here(offer) && opener_.gate() != offer.id) return "callback-gone";
+    }
+    if (!open_page(offer, page)) return "no-browser";
+    return device ? "device-code" : std::string();
+}
+
+void WindowSecrets::sign_in(std::uint64_t session, const std::string& account, const std::string& provider,
+                            const std::string& ai) {
+    if (locked_ || session == 0 || account.empty()) return;
+    const auto tell = [&](const std::string& code, bool progress) {
+        if (code.empty()) notices_.end(session);
+        else say(session, progress, Notice{code, account, provider, {}});
+    };
+    if (!link_.linked()) return tell("reconnect", false);
+    if (signin::usesLocalSignInPage(provider) && !signin::signsInOnDevicePage(provider) && !can_open_private_page()) {
+        return tell("server-machine", false);
+    }
+    const SignInOffer* offer = offer_for(account);
+    if (offer != nullptr && !offer->opener.empty()) {
+        if (!mine(*offer)) return tell("other-window", false);
+        if (!owns_active(account)) return tell("other-tab", false);
+        choose(account);
+        return tell(reopen(*offer), true);
+    }
+    choose(account);
+    if (pending_claims_.count(account) != 0) return;    // on its way
+    PrivateAction a;
+    a.kind = PrivateActionKind::SignInClaim;
+    a.request = offer != nullptr ? offer->id : 0;
+    a.session = session;
+    a.account = account;
+    a.ai = ai;
+    a.pastes_code = true;
+    a.off_machine = off_machine(provider);
+    claim_sessions_[account] = session;
+    pending_claims_[account] = link_.send(std::move(a));
+}
+
+std::string WindowSecrets::device_code(const std::string& account) const {
+    if (locked_) return {};
+    const SignInOffer* o = offer_for(account);
+    if (o == nullptr || !mine(*o) || opener_.opened().count(o->id) == 0 || can_open_private_page() ||
+        !signin::devicePage(o->provider, o->pasteUrl.bytes())) {
+        return {};
+    }
+    return signin::deviceCode(o->pasteUrl.bytes());
+}
+
+void WindowSecrets::settle_answers() {
+    for (auto it = pending_claims_.begin(); it != pending_claims_.end();) {
+        const auto said = link_.take_answer(it->second);
+        if (!said) {
+            ++it;
+            continue;
+        }
+        const std::string account = it->first;
+        it = pending_claims_.erase(it);
+        if (!said->empty() && *said != signin::kLinkLost) say_for(account, false, *said);
+    }
+    for (auto it = codes_sent_.begin(); it != codes_sent_.end();) {
+        const auto said = it->second.action != 0 ? link_.take_answer(it->second.action) : std::nullopt;
+        if (!said) {
+            ++it;
+            continue;
+        }
+        if (said->empty()) {
+            it->second.action = 0;  // taken: this flow asks for no other
+            ++it;
+            continue;
+        }
+        // Refused: the card opens again, so the person can paste the right one, and the window says why.
+        if (*said != signin::kLinkLost) say_for(it->second.account, false, *said);
+        it = codes_sent_.erase(it);
+    }
+}
+
+void WindowSecrets::step() {
+    poll_gate();
+    // Only what the person chose here is claimed or opened: with nothing chosen, no page opens by itself.
+    if (!active_account_ || !owns_active(*active_account_)) return;
+    const auto same = [](const SignInOffer& o, const void* self) {
+        return static_cast<const WindowSecrets*>(self)->here(o);
+    };
+    signin::SignInOpener::Step next = opener_.next(same, this, &*active_account_);
+    using Kind = signin::SignInOpener::Step::Kind;
+    if (next.kind == Kind::Refused) {
+        // The window's own check of the page's host: nothing is opened, and the address is never shown.
+        say_for(next.account, false, "bad-address");
+    } else if (next.kind == Kind::Open) {
+        const SignInOffer* offer = offer_for(next.account);
+        if (offer == nullptr) return;
+        if (next.gate) {
+            gate_ = env_.open_gate ? env_.open_gate(next.target) : std::make_unique<signin::SignInGate>(next.target);
+            gate_flow_ = next.id;
+        }
+        if (!open_page(*offer, next.url)) {
+            say_for(next.account, false, "no-browser");
+        } else if (next.devicePage) {
+            say_for(next.account, true, "device-code");
+        } else {
+            say_for(next.account, true, std::string());
+        }
+        (void)send(PrivateActionKind::SignInOpened, next.id);
+    } else {
+        // A device flow held off the server's machine, whose vendor page has not come yet: said once, never silent.
+        for (const SignInOffer& o : opener_.view()) {
+            if (mine(o) && signin::signsInOnDevicePage(o.provider) && !o.url.empty() && o.pasteUrl.empty() && !here(o) &&
+                device_wait_said_.insert(o.id).second) {
+                say_for(o.account, true, "device-wait");
+                break;
+            }
+        }
+    }
+}
+
+void WindowSecrets::say(std::uint64_t session, bool progress, const Notice& n) {
+    const std::string text = "{" + field("code", n.code) + "," + field("account", n.account) + "," +
+                             field("provider", n.provider) + "," + field("detail", n.detail) + "}";
+    if (progress) notices_.progress(session, text);
+    else notices_.outcome(session, text);
+}
+
+void WindowSecrets::say_for(const std::string& account, bool progress, const std::string& code, const std::string& detail) {
+    const auto it = claim_sessions_.find(account);
+    if (it == claim_sessions_.end()) return;
+    if (code.empty()) {
+        notices_.end(it->second);
+        return;
+    }
+    const SignInOffer* o = offer_for(account);
+    say(it->second, progress, Notice{code, account, o != nullptr ? o->provider : std::string(), detail});
+}
+
+void WindowSecrets::tick() {
+    link_.tick();
+    if (link_.revision() != seen_) took_state();
+    if (link_.linked() && !locked_) {
+        settle_answers();
+        step();
+        // A progress notice whose sign-in is over ends by itself (models/SignInNotice.tla Sweep).
+        notices_.sweep([this](std::uint64_t session) {
+            return std::any_of(claim_sessions_.begin(), claim_sessions_.end(),
+                               [&](const auto& claim) { return claim.second == session; });
+        });
+    }
+    std::string facts = facts_json();
+    if (facts != last_facts_) {
+        last_facts_ = std::move(facts);
+        ++revision_;
+    }
+}
+
+std::string WindowSecrets::facts_json() const {
+    if (locked_) return "{}";
+    std::string out = "{" + flag("linked", link_.linked()) + ",\"ask\":";
+    if (const auto a = ask()) {
+        out += "{" + field("kind", a->kind == AskKind::Code ? "code" : "secret") + "," + field("id", std::to_string(a->id)) +
+               "," + field("account", a->account) + "," + field("what", a->what) + "," + field("asker", a->asker) + "," +
+               field("why", a->why) + "," + field("own", a->own) + "," + field("provider", a->provider) + "}";
+    } else {
+        out += "null";
+    }
+    out += ",\"sign_ins\":[";
+    bool first = true;
+    for (const SignInOffer& o : link_.state().offers) {
+        if (!first) out += ",";
+        first = false;
+        const bool opened = mine(o) && opener_.opened().count(o.id) != 0;
+        out += "{" + field("id", std::to_string(o.id)) + "," + field("account", o.account) + "," +
+               field("provider", o.provider) + "," + field("holder", o.opener.empty() ? "none" : mine(o) ? "here" : "elsewhere") +
+               "," + flag("opened", opened) + "," + flag("code_wanted", mine(o) && o.codeWanted) + "," +
+               flag("device", !device_code(o.account).empty()) + "}";
+    }
+    out += "],\"notices\":{";
+    first = true;
+    for (const auto& [session, notice] : notices_.shown) {
+        if (!first) out += ",";
+        first = false;
+        out += "\"" + std::to_string(session) + "\":" + notice.text;
+    }
+    return out + "}}";
+}
+
+}  // namespace nexus::app::engine

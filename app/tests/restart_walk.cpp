@@ -36,7 +36,7 @@
 //
 // usage: app_engine_restart_walk SEED STEPS OUT.tla [--faulty-KIND] [--script=op:tab,op:tab,...]
 // A script replaces the seeded choice with the operations given (for one finding's shortest sequence); the
-// operations are prompt, stop, restart, mail, out, done, exit, bootok, booterr, timeout, stdinclose, queuefull,
+// operations are prompt, enter, stop, restart, mail, out, done, exit, bootok, booterr, timeout, stdinclose, queuefull,
 // queuedrain, arrive and refuse, the tabs a1, a2 and b1.
 //
 // The four --faulty-KIND switches make this build do one wrong thing a real bug would, in the walk only (the
@@ -50,6 +50,7 @@
 #include "app/engine/claude_token.h"
 #include "app/engine/engine.h"
 #include "app/sync/prompt_outbox.h"
+#include "app/sync/session_action.h"
 
 #include <algorithm>
 #include <array>
@@ -371,12 +372,14 @@ private:
 };
 
 enum class Op {
-    Prompt, Stop, Restart, Mail, Out, Done, Exit, BootOk, BootErr, Timeout, StdinClose, QueueFull, QueueDrain, Arrive, Refuse
+    Prompt, Enter, Stop, Restart, Mail, Out, Done, Exit, BootOk, BootErr, Timeout, StdinClose, QueueFull, QueueDrain,
+    Arrive, Refuse
 };
 
 const char* op_name(Op op) {
     switch (op) {
     case Op::Prompt: return "prompt";
+    case Op::Enter: return "enter";
     case Op::Stop: return "stop";
     case Op::Restart: return "restart";
     case Op::Mail: return "mail";
@@ -713,6 +716,19 @@ struct Walk {
         }).is_ok();
     }
 
+    // The person's empty Enter in the tab, as the window sends it.
+    bool window_enter(int t) {
+        sync::SyncCommand command;
+        command.client_id = "walk";
+        command.client_epoch = 1;
+        command.cmd_seq = ++cmd_seq;
+        command.name = sync::kCmdSessionTakeQueue;
+        std::string id;
+        return eng->store().transact([&](store::Transaction& tx) {
+            return sync::enqueue_action_in_tx(tx, command, sid[t], {}, id);
+        }).is_ok();
+    }
+
     // The answer a /restart gave the person in the tab: the last notice it added to the transcript.
     std::string restart_answer(int t, std::size_t from) {
         const dr::SessionSnapshot* snap = eng->drivers().session(sid[t]);
@@ -740,6 +756,12 @@ struct Walk {
         const bool running = x.live && p != nullptr && !p->ghost;
         switch (op) {
         case Op::Prompt: return x.queue.size() < kQueueMax;
+        case Op::Enter: {
+            const auto* snap = eng->drivers().session(sid[t]);
+            if (!snap->stopped_by_person && !snap->await_person) return false;
+            return std::none_of(snap->queue.begin(), snap->queue.end(),
+                                [](const auto& q) { return !q.is_peer && !q.is_wake; });
+        }
         case Op::Stop:
         case Op::Restart: return true;
         case Op::Mail: return x.queue.size() < kQueueMax && x.live_ids().size() < static_cast<std::size_t>(kMailMax);
@@ -791,6 +813,9 @@ struct Walk {
             (void)window_prompt(t, host.person_token);
             break;
         }
+        case Op::Enter:
+            (void)window_enter(t);
+            break;
         case Op::Stop:
             (void)window_prompt(t, "/stop");
             break;
@@ -932,6 +957,10 @@ struct Walk {
         settle();
         // The person's prompt of this step was accepted: it was written to the tab's driver, or it waits in its queue.
         bool took = host.person_written;
+        if (op == Op::Enter) {
+            const auto* snap = eng->drivers().session(sid[t]);
+            took = !snap->stopped_by_person && !snap->await_person;
+        }
         if (op == Op::Prompt && !took) {
             for (const auto& q : eng->drivers().session(sid[t])->queue) {
                 if (!q.is_peer && q.text.find(host.person_token) != std::string::npos) took = true;
@@ -962,11 +991,11 @@ struct Choice {
 
 // By weight; an operation that is not possible in the state is drawn again. Done and BootOk are the heaviest, so that
 // turns end and boots finish often enough for mail to flow between the stops and restarts.
-constexpr std::array<Choice, 15> kChoices = {{
+constexpr std::array<Choice, 16> kChoices = {{
     {Op::Prompt, 8, true},   {Op::Stop, 3, true},      {Op::Restart, 5, true},    {Op::Mail, 8, true},
     {Op::Out, 3, true},      {Op::Done, 20, true},     {Op::Exit, 2, true},       {Op::BootOk, 16, true},
     {Op::BootErr, 1, true},  {Op::Timeout, 1, false},  {Op::StdinClose, 1, true}, {Op::QueueFull, 2, true},
-    {Op::QueueDrain, 4, true}, {Op::Arrive, 24, true},   {Op::Refuse, 2, true},
+    {Op::QueueDrain, 4, true}, {Op::Arrive, 24, true},   {Op::Refuse, 2, true},  {Op::Enter, 3, true},
 }};
 
 }  // namespace
