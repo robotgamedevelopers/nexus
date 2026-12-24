@@ -6,6 +6,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <map>
 #include <set>
 #include <stdexcept>
 #include <thread>
@@ -83,6 +84,48 @@ void checkpoint(bus::BusEngine& engine, bool save) {
     }
 }
 
+// Value bytes exclude snapshot framing, keys and any floor records. A repeated
+// put is counted only when the previous retained value at that key was identical.
+void report_values(store::Store& db) {
+    struct Totals {
+        std::size_t records = 0, live = 0, entries = 0, history = 0, repeated = 0;
+    };
+    std::map<std::string, Totals> totals;
+    for (const auto* kind : {"bus.meta", "bus.msg", "bus.wake", "bus.board"}) {
+        auto& t = totals[kind];
+        for (const auto& rec : db.list(kind)) {
+            ++t.records;
+            t.live += rec.value.size();
+        }
+    }
+    std::map<store::RecordKey, store::Bytes> prior;
+    std::uint64_t cursor = 0;
+    for (;;) {
+        auto page = db.history({}, {}, cursor);
+        if (page.empty()) break;
+        check(page.back().tx_seq > cursor, "history cursor did not advance");
+        cursor = page.back().tx_seq;
+        for (auto& h : page) {
+            auto& t = totals[h.kind];
+            ++t.entries;
+            t.history += h.value.size();
+            const store::RecordKey key{h.kind, h.key};
+            if (h.op == store::HistoryOp::Erase) {
+                prior.erase(key);
+            } else {
+                const auto it = prior.find(key);
+                if (it != prior.end() && it->second == h.value) t.repeated += h.value.size();
+                prior[key] = std::move(h.value);
+            }
+        }
+    }
+    for (const auto& [kind, t] : totals)
+        if (t.records || t.entries)
+            std::cout << "kind=" << kind << " records=" << t.records << " live_bytes=" << t.live
+                      << " entries=" << t.entries << " history_bytes=" << t.history
+                      << " repeated_bytes=" << t.repeated << std::endl;
+}
+
 void exercise(bus::BusEngine& engine, bus::ManualClock& clock, Sink& sink, store::Store& db,
               bool paced, bool resume) {
     const int half = paced ? 18 : 2;
@@ -156,8 +199,12 @@ void exercise(bus::BusEngine& engine, bus::ManualClock& clock, Sink& sink, store
         check(engine.tick() == 0, "repeated timer");
         const auto raw = size_bytes();
         require(db.compact());
+        const auto compact = size_bytes();
+        require(db.compact());
+        check(size_bytes() == compact, "unchanged compaction changed store size");
         std::cout << "hour=" << 2 * round + 2 << " timers=10 store_bytes=" << raw
-                  << " compact_bytes=" << size_bytes() << std::endl;
+                  << " compact_bytes=" << compact << " history_floor=" << db.history_floor_seq() << std::endl;
+        report_values(db);
     }
     checkpoint(engine, true);
 }

@@ -29,3 +29,11 @@ the long-term size judgment to the gate review. It exercises the keyed bus
 backend and store, with a synthetic delivery sink, a clean process exit and
 minute ticks. It cannot establish whole-server performance, crash recovery or
 an installed application rollback.
+
+After each compaction the probe repeats it without mutations and checks that
+the store size stays the same. Per-kind counts separate current record values
+from the transaction history preserved by compaction. The repeated byte count
+is the subset of history values identical to the preceding retained put at
+that key without an intervening erase. These value counts exclude keys, framing
+and any history floor records. Once the floor advances, earlier history no
+longer contributes to these counts.
