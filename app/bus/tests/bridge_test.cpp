@@ -641,7 +641,23 @@ void test_inbound_sender_must_be_an_outside_name() {
 
 }  // namespace
 
+// A store that failed, or may have, is no refusal of the message: it stays on the outside bus (row 3.8's codes).
+static void test_failed_store_is_not_acknowledged() {
+    std::printf("-- failed_store_is_not_acknowledged\n");
+    MemoryStoreBackend store;
+    for (const char* code : {kStoreFailed, kStoreUncertain}) {
+        OutsideBridge bridge(store, [code](const BridgeReceiveRequest&) {
+            SendReceipt rc;
+            rc.status = Status::Refused(code, "the made-up store failed");
+            return rc;
+        });
+        const InboundResult r = bridge.receive(InboundMail{"nexus/ada", "1796003830024-0", "mill", "s", "b", {}});
+        check(r.kind == InboundResult::Kind::Retry && !r.acknowledge(), "a failed store withholds the message");
+    }
+}
+
 int main() {
+    test_failed_store_is_not_acknowledged();
     test_key_recorded_only_after_relay();
     test_failed_relay_does_not_burn_upstream_id();
     test_unknown_is_never_resent_and_its_sender_is_told();

@@ -100,7 +100,7 @@ public:
     }
     bool running() const override { return !lost && (!live.empty() || sends.size() > sends_ended); }
     std::string mark_problem() const override { return mark; }
-    std::string helper_signature() const override { return "1"; }
+    std::string helper_signature() const override { return signature; }
     std::string mark_signature() const override { return "1"; }
 
     std::uint64_t generation_of(const std::string& inbox) const {
@@ -157,6 +157,7 @@ public:
 
     std::string roster = kRoster;
     std::string mark;
+    std::string signature = "1";
     bool answer_queries = true;
     bool sends_start = true;
     bool deaf = false;
@@ -172,11 +173,12 @@ public:
 };
 
 struct Rig {
-    explicit Rig(const char* name, engine::OutsideNames names = engine::OutsideNames::Bare)
+    explicit Rig(const char* name, engine::OutsideNames names = engine::OutsideNames::Bare, const char* mark = "")
         : dir(std::filesystem::current_path() / (std::string("outside_bus_") + name)) {
         std::error_code ec;
         std::filesystem::remove_all(dir, ec);
         std::filesystem::create_directories(dir, ec);
+        runner->mark = mark;
         cfg.state_dir = dir.string();
         cfg.server_guid = "0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4";
         cfg.clock_override = &clock;
@@ -442,6 +444,58 @@ void prefixed_names_need_the_mark() {
     CHECK(a.size() > 3 && a[2] == "nexus/beta" && a[3] == "--nexus-server");
 }
 
+void prefixed_names_wait_for_the_mark() {
+    Rig r("nomark", engine::OutsideNames::Prefixed, "the made-up mark is missing");
+    for (int i = 0; i < 4; ++i) r.tick(3000);
+    CHECK(r.runner->started.empty());  // without the server's mark no inbox is hooked by a prefixed name
+    r.runner->mark.clear();
+    for (int i = 0; i < 2; ++i) r.tick(3000);
+    CHECK(r.runner->live.size() == 2);
+}
+
+void an_old_nova_bus_is_not_tried_again() {
+    Rig r("old", engine::OutsideNames::Prefixed);
+    r.runner->line("beta", "nova-bus hook: unknown flag --nexus-server; run: nova-bus hook -h");
+    r.runner->end_hook(r.runner->generation_of("beta"));
+    for (int i = 0; i < 5; ++i) r.tick(31000);
+    CHECK(r.runner->generation_of("beta") == 0);  // never a silent retry
+    r.runner->signature = "2";                    // nova-bus was replaced
+    for (int i = 0; i < 2; ++i) r.tick(3000);
+    CHECK(r.runner->generation_of("beta") != 0);
+}
+
+void what_cannot_be_delivered_is_kept() {
+    Rig r("kept");
+    const auto n = r.runner->deliver("beta", "1796003830024-0", "walnut", "hello", std::string((1u << 20) + 1, 'x'));
+    r.tick();
+    r.tick();
+    CHECK(r.runner->answer_to(n) != nullptr && r.runner->answer_to(n)->reply == OutsideReply::KeepAndAcknowledge);
+    CHECK(r.eng->bus().messages_for_session(r.beta).empty());
+    // A subject the outside bus takes and this one does not: on one line, or said to be none.
+    (void)r.runner->deliver("beta", "1796003830025-0", "walnut", "two\nlines\there", "first");
+    r.tick();
+    r.tick();
+    (void)r.runner->deliver("gamma", "1796003830026-0", "walnut", "", "no subject at all");
+    r.tick();
+    r.tick();
+    CHECK(r.said(r.beta, "Subject: two lines here"));
+    CHECK(r.said(r.gamma, "no subject at all"));
+}
+
+void a_registry_that_fails_takes_nothing() {
+    Rig r("registry");
+    r.runner->roster = "not a roster";
+    r.tick(31000);
+    r.tick();
+    CHECK(r.runner->live.empty() && r.runner->released.size() == 2);  // as v1: no address, no hook
+    CHECK(r.send("beta", "walnut", "x") ==
+          "Not sent to walnut: temporary message bus lookup failure for beta (Cannot read the message bus roster from the "
+          "registry: not_a_roster). Send it again shortly.");
+    r.runner->roster = kRoster;
+    for (int i = 0; i < 3; ++i) r.tick(6000);
+    CHECK(r.runner->live.size() == 2);
+}
+
 void outside_names() {
     Rig r("names");
     CHECK(r.eng->outside_names("beta") == std::set<std::string>{"walnut"});  // never this server's own
@@ -490,6 +544,10 @@ int main() {
     stays_outside_while_away();
     beside_another_server();
     prefixed_names_need_the_mark();
+    prefixed_names_wait_for_the_mark();
+    an_old_nova_bus_is_not_tried_again();
+    what_cannot_be_delivered_is_kept();
+    a_registry_that_fails_takes_nothing();
     outside_names();
     close_releases();
     unfinished_send_is_told();

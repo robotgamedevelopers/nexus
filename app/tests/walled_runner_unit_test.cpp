@@ -9,6 +9,8 @@
 #include <filesystem>
 #include <cerrno>
 #include <fstream>
+#include <iterator>
+#include <optional>
 #include <limits>
 #include <map>
 #include <memory>
@@ -108,6 +110,8 @@ public:
     bool secrets_cleared_right_after_spawn = false;
     int check_fd_closed_during_run = -1;
     bool preserve_fd_closed_during_run = false;
+    std::string last_stdin;
+    bool asked_to_end = false;
 
     Status execute(const WalledPreparedSpawn& prepared,
                    const std::vector<std::pair<std::string, vault::SecretBytes>>& injected_secrets,
@@ -147,6 +151,12 @@ public:
         for (const auto& [kind, bytes] : next_script.chunks) {
             if (callbacks.on_raw_chunk) callbacks.on_raw_chunk(kind, bytes);
         }
+
+        if (!prepared.stdin_file.empty()) {
+            std::ifstream f(prepared.stdin_file, std::ios::binary);
+            last_stdin.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
+        }
+        if (callbacks.on_pass) asked_to_end = callbacks.on_pass();
 
         if (killed || cancel_requested.load() || next_script.hold_until_cancelled) {
             out.cancelled = true;
@@ -1284,8 +1294,123 @@ void test_default_home_server_memory_layout_and_short_secrets() {
 
 }  // namespace
 
+// The server's own runs of its bus programs (WalledRunMode::ServerHelper, row 6.1): for no AI, of no other program, and
+// nothing of a caller's in them; and a standing one is no work in flight.
+#if !defined(_WIN32)
+void test_server_helper_is_the_servers_alone() {
+    ScopedTempDir tmp;
+    std::error_code ec;
+    const fs::path bin_dir = tmp.path / "bin";
+    fs::create_directories(bin_dir, ec);
+    CHECK_TRUE(::chmod(bin_dir.c_str(), 0755) == 0);
+    write_regular_file(bin_dir / "nova-bus", "#!/bin/sh\nexit 0\n", 0755);
+    write_regular_file(bin_dir / "nova-secrets", "#!/bin/sh\nexit 0\n", 0755);
+    const fs::path broker = tmp.path / "state" / "broker";
+    fs::create_directories(broker, ec);
+    CHECK_TRUE(::chmod(broker.c_str(), 0700) == 0);
+    AsyncJobCoordinator coord(/*manual_executor=*/true);
+    auto backend = std::make_shared<FakeProcessBackend>();
+    int lookups = 0;
+    WalledRunnerConfig cfg;
+    cfg.state_dir = (tmp.path / "state").string();
+    cfg.pinned_helper_dir = bin_dir.string();
+    cfg.broker_root = broker.string();
+    cfg.backend = backend;
+    cfg.seat_lookup = [&](std::string_view, AsyncConnectionTag) -> std::optional<WalledSeatConfig> {
+        ++lookups;
+        WalledSeatConfig sc;
+        sc.seat_name = "rowan";
+        sc.is_admin = true;
+        sc.rw_roots = {tmp.path.string()};
+        return sc;
+    };
+    WalledProcessRunner runner(coord, cfg);
+    const auto request = [&] {
+        WalledRunRequest req;
+        req.caller_ai = "server";
+        req.conn = coord.ensure_connection(9);
+        req.mode = WalledRunMode::ServerHelper;
+        req.helper_name = "nova-bus";
+        // What an AI wrote is in the arguments as it wrote it, however much it looks like a key.
+        req.argv = {"send", "--as", "ada", "--to", "mill", "--", "disk-nova-space-timer-fix", "-"};
+        req.server_env = {"NOVA_BUS_USER=bus"};
+        req.server_stdin = "the body\n";
+        return req;
+    };
+    const auto refused = [&](WalledRunRequest req) { return !runner.submit(std::move(req), [](WalledRunResult) {}).ok(); };
+    // An AI is never the server, the admin AI neither; and "server" is none of the other modes' caller.
+    WalledRunRequest bad = request();
+    bad.caller_ai = "rowan";
+    CHECK_TRUE(refused(bad));
+    bad = request();
+    bad.mode = WalledRunMode::PinnedHelper;
+    bad.server_stdin.clear();
+    CHECK_TRUE(refused(bad));
+    // No other program, no path, no caller's environment or directory.
+    bad = request();
+    bad.helper_name = "nova-secrets";
+    CHECK_TRUE(refused(bad));
+    bad = request();
+    bad.helper_name = "../bin/nova-bus";
+    CHECK_TRUE(refused(bad));
+    bad = request();
+    bad.untrusted_env = {"LANG=C"};
+    CHECK_TRUE(refused(bad));
+    bad = request();
+    bad.working_directory = tmp.path.string();
+    CHECK_TRUE(refused(bad));
+    // What is a server helper's is no other mode's.
+    bad = request();
+    bad.caller_ai = "rowan";
+    bad.mode = WalledRunMode::PinnedHelper;
+    CHECK_TRUE(refused(bad));
+    CHECK_TRUE(lookups == 0 || backend->execute_calls == 0);
+
+    // A secret the server holds is never an argument.
+    WalledRunRequest leak = request();
+    name_secrets(leak, {{"NOVA_BUS_PASSWORD", "disk-nova-space-timer-fix"}});
+    std::optional<WalledRunResult> got;
+    CHECK_TRUE(runner.submit(std::move(leak), [&](WalledRunResult r) { got = std::move(r); }).ok());
+    CHECK_TRUE(coord.run_next_manual_work() && coord.drain_completions() == 1);
+    CHECK_TRUE(got && !got->launched && backend->execute_calls == 0);
+
+    // The run itself: the pinned program, its input, a scratch directory of its own that is gone after.
+    WalledRunRequest req = request();
+    name_secrets(req, {{"NOVA_BUS_PASSWORD", "made-up-bus-word-7"}});
+    std::string scratch;
+    req.server_pass = [&](const std::string& dir) {
+        scratch = dir;
+        CHECK_TRUE(fs::is_directory(dir));
+        return true;
+    };
+    req.standing = true;
+    got.reset();
+    CHECK_TRUE(runner.submit(std::move(req), [&](WalledRunResult r) { got = std::move(r); }).ok());
+    CHECK_TRUE(coord.running_job_count() == 1);
+    CHECK_TRUE(!coord.has_active_work() && coord.format_drain_refusal(0).empty());
+    CHECK_TRUE(coord.run_next_manual_work() && coord.drain_completions() == 1);
+    CHECK_TRUE(got && got->ok && got->launched);
+    CHECK_TRUE(backend->last_prepared.argv.front() == fs::canonical(bin_dir / "nova-bus").string());
+    CHECK_TRUE(backend->last_stdin == "the body\n" && backend->asked_to_end);
+    CHECK_TRUE(backend->last_injected_secret_Snapshot.at("NOVA_BUS_PASSWORD") == "made-up-bus-word-7");
+    bool named = false;
+    for (const std::string& kv : backend->last_prepared.base_environment) {
+        CHECK_TRUE(kv.find("made-up-bus-word-7") == std::string::npos);
+        named = named || kv == "NEXUS_RUN_DIR=" + scratch;
+    }
+    CHECK_TRUE(named && !scratch.empty() && !fs::exists(scratch));
+    // One that is not standing is work in flight, as any run.
+    CHECK_TRUE(runner.submit(request(), [](WalledRunResult) {}).ok());
+    CHECK_TRUE(coord.has_active_work() && !coord.format_drain_refusal(0).empty());
+    coord.shutdown();
+}
+#endif
+
 int main() {
     test_seat_workspace_confinement_and_modes();
+#if !defined(_WIN32)
+    test_server_helper_is_the_servers_alone();
+#endif
     test_pinned_helper_trust();
     test_bounded_output_capture_v1_markers();
     test_secrets_env_guard_and_split_chunk_redaction();
