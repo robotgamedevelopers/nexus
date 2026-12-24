@@ -5455,7 +5455,7 @@ Status UnifiedWindowEngine::render_surface_rgba(
     // The lock is asked for its time before anything of the frame is made: a window idle past it, with no input at all,
     // draws the lock from this frame on (v1.0.80 src/main.cpp, the idle check before the frame is built).
     const auto frame_at = cfg_.frame_time_override ? cfg_.frame_time_override(frame_seq) : AnimationClock::Clock::now();
-    shell_.tick_lock(std::chrono::duration<double>(frame_at.time_since_epoch()).count());
+    (void)frame_at;
     if (win_sync_) {
         (void)tick_window_sync();
         sync_roster_tabs();
