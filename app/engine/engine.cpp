@@ -5411,6 +5411,7 @@ bool UnifiedWindowEngine::handle_session_switch_key(const core::interface::Input
     using Do = SessionKeyAction::Do;
     if (action.what == Do::NotTheirs) return false;
     if (!shell_.record_user_input(now_sec)) return true;
+    if (action.close_menu) shell_.close_tab_menu(tab_id);
     if (action.what == Do::Step) {
         (void)shell_.step_session(tab_id, action.by, now_sec, action.wrap);
     } else if (action.what == Do::Pick) {
