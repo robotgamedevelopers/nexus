@@ -1185,6 +1185,9 @@ void test_reconcile_and_wake_failures() {
     bus.on_driver_state(unauth_s, DriverSessionState{true, false, 0, clock.now_ms(), false, false});
     sink.next_kind = WakeDeliveryOutcome::Kind::AcceptedInTurn;
     check(bus.dispatch_session(unauth_s).delivered_messages == 1, "retry delivers only the new message");
+    check(bus.delivery_status("emma", m2.message_id) ==
+              "DELIVERED at " + utc_time(clock.now_ms()) + ": rowan was given it in a turn.",
+          "delivery after a busy retry does not report the take count as a driver turn");
     check(sink.delivered.back().message_ids == std::vector<std::string>{m2.message_id} &&
           !sink.delivered.back().is_turn_open_steer, "idle retry preserves identity without replaying unknown mail");
     check(sink.delivered.back().prompt.find("unknown status and may have been accepted") != std::string::npos,
