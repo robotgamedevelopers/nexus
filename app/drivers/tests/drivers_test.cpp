@@ -5149,9 +5149,11 @@ void test_h10_ratelimit_drain_wake_preserve_and_peer_flag() {
         CHECK(open_test_mgr(*store2, host2, "g-h10", "/srv", mgr2).is_ok());
         const auto* snap = mgr2->session("s-atom");
         CHECK(snap != nullptr);
-        CHECK(snap->queue.size() == 1);
-        CHECK(snap->queue.front().text == "person-C");
-        CHECK(!snap->queue.front().is_peer);
+        // The turn the crash cut is told to go on, ahead of what waits; peer-B itself never comes back.
+        CHECK(snap->queue.size() == 2);
+        CHECK(snap->queue[0].is_wake && snap->queue[0].text == "The session was interrupted. Please continue");
+        CHECK(snap->queue[1].text == "person-C");
+        CHECK(!snap->queue[1].is_peer);
     }
 
     std::printf("  PASS test_h10_ratelimit_drain_wake_preserve_and_peer_flag\n");
