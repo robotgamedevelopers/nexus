@@ -150,7 +150,8 @@ int run(const std::string& repo_root) {
     require(!server.secrets()->window_linked(), "the window is gone");
     {
         Desktop desktop(server, config);
-        desktop.select(desktop.tab("alpha"));
+        // Its dialog has the keyboard already, so the tab's prompt never gets it (Desktop::select waits for that).
+        require(desktop.shell().select_tab(desktop.tab("alpha").tab_id, 0).is_ok(), "alpha's tab");
         auto& dialog = desktop.shell().secret_dialog();
         require(desktop.pump_until([&] { return dialog.is_open(); }), "the next window shows it");
         key(desktop.window(), 27);

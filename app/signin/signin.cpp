@@ -176,6 +176,13 @@ std::string queryValue(std::string_view query, std::string_view name) {
     return std::string();
 }
 
+SecretValue querySecret(std::string_view query, std::string_view name) {
+    std::string decoded = queryValue(query, name);
+    SecretValue out(decoded);
+    wipeBytes(decoded);
+    return out;
+}
+
 namespace {
 
 // The hosts each harness's sign-in sends the browser to: the one list, which the server checks when the process hands
@@ -384,7 +391,7 @@ bool parseSignInUrl(std::string_view provider, std::string_view url, SignInTarge
     std::string_view query = url.substr(q + 1);
     query = query.substr(0, query.find('#'));
     const std::string redirect = queryValue(query, "redirect_uri");
-    const std::string state = queryValue(query, "state");
+    SecretValue state = querySecret(query, "state");
     if (state.empty() || state.size() > 512) {
         return false;
     }
@@ -415,7 +422,7 @@ bool parseSignInUrl(std::string_view provider, std::string_view url, SignInTarge
     }
     out->port = static_cast<std::uint16_t>(port);
     out->path = std::string(path);
-    out->state = state;
+    out->state = std::move(state);
     out->host = std::string(host);
     return true;
 }
@@ -681,13 +688,11 @@ SignInEffects SignInDesk::callback(std::uint64_t id, const std::string& opener, 
         out.log.push_back(line(id, f->account, "a callback with bytes no query holds, dropped"));
         return out;
     }
-    const std::string state = queryValue(query.bytes(), "state");
-    // The code is a value: its decoded copy is wiped here (v1 freed it as it was).
-    std::string decoded = queryValue(query.bytes(), "code");
-    const bool code = !decoded.empty();
-    wipeBytes(decoded);
+    // The state and the code are values: their decoded copies are wiped (v1 freed them as they were).
+    const SecretValue state = querySecret(query.bytes(), "state");
+    const bool code = !querySecret(query.bytes(), "code").empty();
     const bool error = !queryValue(query.bytes(), "error").empty();
-    if (!callbackFault_ && (!sameBytes(state, f->target.state) || (!code && !error))) {
+    if (!callbackFault_ && (!sameBytes(state.bytes(), f->target.state.bytes()) || (!code && !error))) {
         out.log.push_back(line(id, f->account, "a callback whose state did not match, dropped"));
         return out;
     }
@@ -997,13 +1002,15 @@ std::uint64_t SignInOpener::cancelFor(const std::string& account, SecretValue* q
         SignInTarget target;
         if (!parseSignInUrl(offer.provider, offer.url.bytes(), &target) || target.state.empty()) return 0;
         std::string denial = "error=access_denied&state=";
+        denial.reserve(denial.size() + 3 * target.state.size());    // never moved, so that no copy is left behind
         constexpr char hex[] = "0123456789ABCDEF";
-        for (const unsigned char c : target.state) {
+        for (const unsigned char c : target.state.bytes()) {
             if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
                 c == '-' || c == '_' || c == '.' || c == '~') denial += static_cast<char>(c);
             else { denial += '%'; denial += hex[c >> 4]; denial += hex[c & 15]; }
         }
         *query = SecretValue(denial);
+        wipeBytes(denial);
         const auto id = gate_;
         gateClosed();
         return id;
@@ -1202,9 +1209,9 @@ CallbackGate::Verdict CallbackGate::take(std::string_view bytes, SecretValue* qu
     const std::size_t q = target.find('?');
     const std::string_view path = target.substr(0, q);
     const std::string_view rawQuery = q == std::string_view::npos ? std::string_view() : target.substr(q + 1);
-    const bool code = !queryValue(rawQuery, "code").empty();
+    const bool code = !querySecret(rawQuery, "code").empty();
     const bool error = !queryValue(rawQuery, "error").empty();
-    const bool match = path == target_.path && sameBytes(queryValue(rawQuery, "state"), target_.state) &&
+    const bool match = path == target_.path && sameBytes(querySecret(rawQuery, "state").bytes(), target_.state.bytes()) &&
         (code || error) && rawQuery.size() <= kSignInQueryBytes && isQueryBytes(rawQuery);
     if (!match && !strayFault_) {
         *response = kNotFound;

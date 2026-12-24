@@ -83,7 +83,7 @@ bool isSignInCode(const SecretValue& code);
 struct SignInTarget {
     std::uint16_t port = 0;
     std::string path;           // the redirect's path, such as /callback
-    std::string state;          // the URL's state
+    SecretValue state;          // the URL's state, wiped with the target
     std::string host;           // the redirect's host: localhost or 127.0.0.1
     bool operator==(const SignInTarget& x) const {
         return port == x.port && path == x.path && state == x.state && host == x.host;
@@ -137,6 +137,8 @@ bool sameBytes(std::string_view a, std::string_view b);
 bool isQueryBytes(std::string_view query);
 // The value of `name` in a URL's query (the part after '?', without it), percent-decoded; empty when absent.
 std::string queryValue(std::string_view query, std::string_view name);
+// The same for a value that is a secret (a state, a code): no copy of it is left behind.
+SecretValue querySecret(std::string_view query, std::string_view name);
 // Claude's authorize page takes whichever account the browser is signed in to Claude as, and says so only in small
 // print ("Logged in as ..."): the login_hint is not read while a session is there (the owner, 2026-12-01: "it's a
 // footgun"). This is the form of the same sign-in that asks which account first: Claude's own login page with

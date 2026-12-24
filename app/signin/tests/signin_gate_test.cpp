@@ -96,7 +96,7 @@ int main() {
     SignInTarget target;
     target.port = port;
     target.path = "/callback";
-    target.state = "fakeState";
+    target.state = SecretValue("fakeState");
     target.host = "localhost";
     std::string why;
     {
