@@ -56,6 +56,9 @@ public:
     const std::string& stage() const { return stage_path_; }
     // The vendor ended well, or may have: the stage's login takes its place. login_status, or kAgain.
     int commit();
+    // The end of the run: its own stage goes, unless the record names it (the next run settles it then). So does the
+    // object's end.
+    void close();
     // The last error's words, for the server's log alone: never a path's content.
     const std::string& trouble() const { return trouble_; }
 

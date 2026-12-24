@@ -163,12 +163,15 @@ LoginHome::LoginHome(int fd, int lock, std::string path, std::string provider, E
     : fd_(fd), lock_(lock), path_(std::move(path)), provider_(std::move(provider)),
       file_(vendor_login_file(provider_).value_or(LoginFile{})), env_(std::move(env)) {}
 
+void LoginHome::close() {
+    if (stage_name_.empty()) return;
+    const auto record = read_record(nullptr);
+    if (!record || record->stage != stage_name_) remove_stage(stage_name_);
+    stage_name_.clear();
+}
+
 LoginHome::~LoginHome() {
-    // This run's own stage, unless the record names it: then the next run settles it.
-    if (!stage_name_.empty()) {
-        const auto record = read_record(nullptr);
-        if (!record || record->stage != stage_name_) remove_stage(stage_name_);
-    }
+    close();
     if (lock_ >= 0) ::close(lock_);
     if (fd_ >= 0) ::close(fd_);
 }

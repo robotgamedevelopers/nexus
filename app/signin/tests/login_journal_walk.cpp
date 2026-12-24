@@ -145,8 +145,9 @@ struct Walk {
         return true;
     }
     void end(bool done) {
-        run.reset();
+        run->close();
         flush();
+        run.reset();
         record("end", std::string(", done |-> ") + (done ? "TRUE" : "FALSE"));
     }
     // One run, from its start to its end, or to where it is killed.
