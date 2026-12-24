@@ -159,9 +159,11 @@ namespace {
 // program's of this login to read on macOS.
 class PasswordFile {
 public:
-    ~PasswordFile() {
+    ~PasswordFile() { remove(); }
+    void remove() {
         std::error_code ec;
         if (!path_.empty()) std::filesystem::remove(path_, ec);
+        path_.clear();
     }
     const std::string& path() const { return path_; }
     bool make(const std::string& dir, std::string_view password, std::string& why) {
@@ -169,10 +171,13 @@ public:
             why = "there is no private place for its password";
             return false;
         }
-        std::error_code ec;
-        std::filesystem::create_directories(dir, ec);
 #if !defined(_WIN32)
-        (void)::chmod(dir.c_str(), 0700);
+        struct stat st {};
+        (void)::mkdir(dir.c_str(), 0700);
+        if (::lstat(dir.c_str(), &st) != 0 || !S_ISDIR(st.st_mode) || st.st_uid != ::geteuid() || (st.st_mode & 0077) != 0) {
+            why = "the place for its password is not the server's alone";
+            return false;
+        }
         std::string made = dir + "/pg-XXXXXX";
         const int fd = ::mkostemp(made.data(), O_CLOEXEC);  // 0600
         if (fd < 0) {
@@ -181,7 +186,9 @@ public:
         }
         path_ = made;
         core::platform::Handle h(fd);
-        std::string text = "*:*:*:*:";
+        std::string text;
+        text.reserve(2 * password.size() + 16);  // it never grows, so no part of it is left behind in freed memory
+        text = "*:*:*:*:";
         for (const char c : password) {
             if (c == ':' || c == '\\') text.push_back('\\');
             text.push_back(c);
@@ -249,13 +256,8 @@ bool submit_fleet_read(AsyncJobCoordinator& jobs, AsyncConnectionTag conn, const
             spec->env.push_back("PGPASSFILE=" + password.path());
         }
         *slot = broker::read_fleet_for(host, *spec, registry_seconds, *with.registry_runner, with.probe, source, dest,
-                                       want_types);
-        if (with.password && !with.password->empty()) {
-            const std::string_view pw = with.password->view_utf8();
-            for (std::size_t at = slot->why.find(pw); at != std::string::npos; at = slot->why.find(pw)) {
-                slot->why.replace(at, pw.size(), "<password>");
-            }
-        }
+                                       want_types, with.password ? with.password->view_utf8() : std::string_view(),
+                                       [&password] { password.remove(); });
         for (std::string& kv : spec->env) vault::wipe_memory(kv.data(), kv.size());
         if (want_types && !slot->key_types.empty()) {
             std::lock_guard<std::mutex> lock(*with.key_types_mu);

@@ -667,24 +667,24 @@ Status place_broker_key(WalledPreparedSpawn& prepared, const vault::SecretBytes&
 // One of a broker run's secret files (WalledRunRequest::BrokerSecretFile): new, this login's alone, never through a link.
 Status place_secret_file(const std::string& scratch, const WalledRunRequest::BrokerSecretFile& f) {
     const std::string path = scratch + "/" + f.file;
-    vault::SecretBytes text;
-    text.assign_utf8(f.before + std::string(f.value.view_utf8()) + f.after);
+    // In three pieces: put together, the value would be in memory nobody wipes.
+    const std::string_view pieces[] = {f.before, f.value.view_utf8(), f.after};
 #if !defined(_WIN32)
     const int fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
     if (fd < 0) return Status{Code::os, errno, "the run's file " + f.file + " could not be made"};
     core::platform::Handle h(fd);
-    std::size_t done = 0;
-    while (done < text.size()) {
-        const ssize_t n = ::write(fd, text.data() + done, text.size() - done);
-        if (n < 0 && errno == EINTR) continue;
-        if (n <= 0) return Status{Code::os, errno, "the run's file " + f.file + " could not be written"};
-        done += static_cast<std::size_t>(n);
+    for (std::string_view piece : pieces) {
+        while (!piece.empty()) {
+            const ssize_t n = ::write(fd, piece.data(), piece.size());
+            if (n < 0 && errno == EINTR) continue;
+            if (n <= 0) return Status{Code::os, errno, "the run's file " + f.file + " could not be written"};
+            piece.remove_prefix(static_cast<std::size_t>(n));
+        }
     }
     return Status{};
 #else
     std::ofstream out(path, std::ios::binary | std::ios::trunc);
-    const std::string_view all = text.view_utf8();
-    out.write(all.data(), static_cast<std::streamsize>(all.size()));
+    for (const std::string_view piece : pieces) out.write(piece.data(), static_cast<std::streamsize>(piece.size()));
     out.close();
     return out ? Status{} : Status{Code::os, 0, "the run's file " + f.file + " could not be written"};
 #endif

@@ -1119,7 +1119,7 @@ static bool is_api_search(const std::vector<std::string>& args) {
         return at != std::string::npos && a.compare(at, 7, "search/") == 0;
     });
 }
-static void leave_out_of_api_search(std::string& arg) {
+static bool leave_out_of_api_search(std::string& arg) {
     static const std::string out_of_it = "-user:mas-bandwidth";
     std::string_view path = arg;
     while (!path.empty() && path.front() == '/') path.remove_prefix(1);
@@ -1127,16 +1127,17 @@ static void leave_out_of_api_search(std::string& arg) {
         for (std::size_t at = arg.find('?'); at != std::string::npos; at = arg.find('&', at + 1)) {
             if (arg.compare(at + 1, 2, "q=") != 0) continue;
             arg.insert(at + 3, out_of_it + "+");
-            return;
+            return true;
         }
-        return;
+        return false;
     }
     for (const std::string_view field : {"q=", "-fq=", "-f=q=", "--raw-field=q="}) {
         if (arg.rfind(field, 0) == 0) {
             arg.insert(field.size(), out_of_it + " ");
-            return;
+            return true;
         }
     }
+    return false;
 }
 
 bool read_github_secret_name(const std::string& path, const std::string& ai, std::string& name, std::string& why) {
@@ -1206,7 +1207,12 @@ BrokerRunPlan plan_github(const CallerContext& caller, const JsonValue& args, co
             gh_args.emplace_back("-user:mas-bandwidth");
         }
         if (gh_args[0] == "api" && is_api_search(gh_args)) {
-            for (std::size_t i = 1; i < gh_args.size(); ++i) leave_out_of_api_search(gh_args[i]);
+            bool left_out = false;
+            for (std::size_t i = 1; i < gh_args.size() && !left_out; ++i) left_out = leave_out_of_api_search(gh_args[i]);
+            if (!left_out) {
+                return refused_plan(make_refusal(gh_args[0], repo, "github", caller.access_domain(), {},
+                    "SEC-02 REFUSED: gh api search: give the query as q=, in the endpoint or with -f"));
+            }
         }
         if (std::find(also.begin(), also.end(), kGithubById) != also.end()) {
             return refused_plan(make_refusal(gh_args[0], repo, "github.write", caller.access_domain(), {},

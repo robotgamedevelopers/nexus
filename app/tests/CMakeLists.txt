@@ -143,6 +143,9 @@ target_include_directories(app_github_reach_test PRIVATE ${PROJECT_SOURCE_DIR}/.
 target_compile_options(app_github_reach_test PRIVATE ${test_warnings})
 add_test(NAME app_github_reach_test COMMAND app_github_reach_test)
 set_tests_properties(app_github_reach_test PROPERTIES LABELS unit TIMEOUT 30)
+# Real time: a call as long as a line may be is not read in a time that grows with its square.
+add_test(NAME app_github_reach_long_calls_test COMMAND app_github_reach_test long)
+set_tests_properties(app_github_reach_long_calls_test PROPERTIES LABELS functional TIMEOUT 60)
 if(NOT WIN32)
     add_test(NAME app_github_reach_nightly_test COMMAND app_github_reach_test stub)
     set_tests_properties(app_github_reach_nightly_test PROPERTIES LABELS "functional;nightly" TIMEOUT 300)

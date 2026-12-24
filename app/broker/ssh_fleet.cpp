@@ -357,10 +357,12 @@ std::string this_machine_words(std::string_view host) {
 
 FleetSnapshot read_fleet_for(const std::string& host, const CommandSpec& registry_read, int registry_timeout_seconds,
                              ProcessRunner& runner, const HereProbe& probe, const std::string& known_hosts_source,
-                             const std::string& known_hosts_dest, bool want_key_types) {
+                             const std::string& known_hosts_dest, bool want_key_types,
+                             std::string_view password, const std::function<void()>& registry_read_done) {
     FleetSnapshot snap;
     snap.host = host;
     const CommandOutput out = runner.run(registry_read, registry_timeout_seconds, {});
+    if (registry_read_done) registry_read_done();
     std::string why;
     if (!out.spawn_error.empty() || out.timed_out || out.exit_code != 0 ||
         !parse_fleet_rows(out.stdout_text, snap.rows, why)) {
@@ -369,15 +371,20 @@ FleetSnapshot read_fleet_for(const std::string& host, const CommandSpec& registr
         std::string said = !out.spawn_error.empty() || out.timed_out ? std::string()
                                                                       : (out.stderr_text.empty() ? out.stdout_text
                                                                                                  : out.stderr_text);
-        // The registry's address and password, which only this run's environment holds, are never the AI's to read.
-        for (const std::string& kv : registry_read.env) {
-            const std::size_t eq = kv.find('=');
-            const std::string name = kv.substr(0, eq);
-            if (eq == std::string::npos || (name != "NOVA_PG_PASSWORD" && name != "NOVA_PG_DSN")) continue;
-            const std::string value = kv.substr(eq + 1);
+        // The registry's address and password, which only this run holds, are never the AI's to read: hidden while the
+        // text is whole.
+        const auto hide = [&said](std::string_view value, const std::string& name) {
             for (std::size_t at = value.empty() ? std::string::npos : said.find(value); at != std::string::npos;
                  at = said.find(value, at + name.size() + 2)) {
                 said.replace(at, value.size(), "<" + name + ">");
+            }
+        };
+        hide(password, "NOVA_PG_PASSWORD");
+        for (const std::string& kv : registry_read.env) {
+            const std::size_t eq = kv.find('=');
+            const std::string name = kv.substr(0, eq);
+            if (eq != std::string::npos && (name == "NOVA_PG_PASSWORD" || name == "NOVA_PG_DSN")) {
+                hide(std::string_view(kv).substr(eq + 1), name);
             }
         }
         while (!said.empty() && (said.back() == '\n' || said.back() == '\r')) said.pop_back();

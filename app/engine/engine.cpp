@@ -2122,6 +2122,7 @@ Status UnifiedServerEngine::open_components(
             // Scratch directories a server that died left behind (copies of AIs' files): no run of this one exists yet.
             std::error_code swept;
             std::filesystem::remove_all(broker_dir + "/runs", swept);
+            std::filesystem::remove_all(broker_dir + "/registry", swept);
         }
         std::error_code ec;
         std::filesystem::create_directories(gh_empty, ec);
@@ -2513,7 +2514,7 @@ Status UnifiedServerEngine::open_components(
             auto password = std::make_shared<vault::SecretBytes>();
             if (vault_ && vault_->unwrap_secret("server", "server", reg.password_secret, server_pq_id_, *password).ok()) {
                 read.password = std::move(password);
-                read.private_dir = cfg_.state_dir + "/broker/runs/registry";  // swept at the start, as the runs are
+                read.private_dir = cfg_.state_dir + "/broker/registry";
             }
             // The read ends on the loop, after the call that asked for it: what is submitted then is still that call's,
             // on its own connection, so closing it ends the run too.

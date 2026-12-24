@@ -697,7 +697,7 @@ public:
     std::vector<CommandSpec> seen;
     std::vector<int> seen_timeouts;
     std::string password_path, password_file, registry_password;  // libpq's file, as the program would read it
-    unsigned password_mode = 0;
+    unsigned password_mode = 0, registry_mode = 0;
     CommandOutput run(const CommandSpec& spec, int timeout_seconds, std::string_view) override {
         seen.push_back(spec);
         seen_timeouts.push_back(timeout_seconds);
@@ -713,7 +713,10 @@ public:
             if (::stat(password_path.c_str(), &st) == 0) password_mode = st.st_mode & 0777;
 #endif
         }
-        if (spec.argv.size() >= 2 && spec.argv[1] == "machine") registry_password = password_file;
+        if (spec.argv.size() >= 2 && spec.argv[1] == "machine") {
+            registry_password = password_file;
+            registry_mode = password_mode;
+        }
         if (spec.argv.size() >= 2 && spec.argv[1] == "-Q") {
             CommandOutput o;
             o.exit_code = 0;
@@ -960,14 +963,30 @@ void test_registry_password_by_a_file() {
     (void)reply_text(f.rig->call(admin_named("ada"), 1, "nexus_ssh", call, deferred), is_err);
     CHECK(f.fleet->registry_reads() == 1 && f.rig->backend->calls == 1);
     CHECK(f.fleet->registry_password == "*:*:*:*:made\\:up\\\\pass\n");
-    CHECK(f.fleet->password_mode == 0600 || f.fleet->seen.back().argv[1] == "-Q");
+    CHECK(f.fleet->registry_mode == 0600);
+    CHECK(f.fleet->seen.back().argv[1] != "-Q" || f.fleet->password_file.empty());  // gone once nova-config has ended
     for (const CommandSpec& c : f.fleet->seen) CHECK(!any_holds(c.env, "made:up") && !any_holds(c.argv, "made:up"));
     CHECK(!f.fleet->password_path.empty() && !fs::exists(f.fleet->password_path));
     // What the program says with it in is not the AI's to read.
     f.fleet->registry.exit_code = 2;
     f.fleet->registry.stderr_text = "refused made:up\\pass";
     const std::string text = reply_text(f.rig->call(admin_named("ada"), 2, "nexus_ssh", call, deferred), is_err);
-    CHECK(is_err && contains(text, "refused <password>") && !contains(text, "made:up"));
+    CHECK(is_err && contains(text, "refused <NOVA_PG_PASSWORD>") && !contains(text, "made:up"));
+    // Hidden before what it said is cut to 200 characters.
+    f.fleet->registry.stderr_text = std::string(195, 'x') + "made:up\\pass";
+    CHECK(!contains(reply_text(f.rig->call(admin_named("ada"), 3, "nexus_ssh", call, deferred), is_err), "made"));
+    // A password that is part of the words put in its place.
+    FleetRig small("PASS");
+    small.fleet->registry.exit_code = 2;
+    small.fleet->registry.stderr_text = "no PASS, PASS";
+    CHECK(contains(reply_text(small.rig->call(admin_named("ada"), 1, "nexus_ssh", call, deferred), is_err),
+                   "no <NOVA_PG_PASSWORD>, <NOVA_PG_PASSWORD>"));
+    // A login whose new directories others may write (umask 002): the runs after the first fleet read still have theirs.
+    const mode_t was = ::umask(0002);
+    FleetRig loose("made:up");
+    (void)reply_text(loose.rig->call(admin_named("ada"), 1, "nexus_ssh", call, deferred), is_err);
+    ::umask(was);
+    CHECK(loose.fleet->registry_mode == 0600 && loose.rig->backend->calls == 1);
 }
 #endif
 

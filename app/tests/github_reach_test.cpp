@@ -196,6 +196,8 @@ const std::vector<Case>& cases() {
         {{"api", "repos/acme/open/compare/main..mas-bandwidth:main"}, nullptr},
         {{"api", "repos/acme/open/compare/main....x"}, nullptr},
         {{"search", "issues", "crash NOT ."}, nullptr},
+        {{"api", "search/issues?%71=crash+user:acme"}, nullptr},
+        {{"api", "-X", "GET", "search/issues", "-ifq=crash user:acme"}, nullptr},
         // Ordinary work, as v1 lets it.
         {{"pr", "merge", "5", "-R", "acme/open", "-s", "-t", "fix env"}, "acme/open"},
         {{"release", "edit", "v1", "-R", "acme/open", "--draft=false"}, "acme/open"},
@@ -506,8 +508,9 @@ void test_what_reaches_github() {
     fs::create_directories(dir / "to-stub");
     CHECK(::chmod((dir / "gh-empty").c_str(), 0700) == 0);
     put(dir / "to-stub" / "config.yml", "version: \"1\"\nhttp_unix_socket: " + (dir / "api").string() + "\n", 0600);
-    // The real gh, whose own configuration sends its calls to the stand-in.
-    put(dir / "gh", "#!/bin/sh\nGH_CONFIG_DIR=" + (dir / "to-stub").string() + "\nexport GH_CONFIG_DIR\nexec /usr/bin/gh \"$@\"\n", 0755);
+    // The real gh, in a directory with the files nexus plans for it (and one line more, which sends its calls to the
+    // stand-in), named to it as nexus names it.
+    put(dir / "gh", "#!/bin/sh\ncd " + (dir / "to-stub").string() + " || exit 1\nexec /usr/bin/gh \"$@\"\n", 0755);
     {
         GitHub github((dir / "api").string());
         BrokerDirectory bd;
@@ -536,6 +539,16 @@ void test_what_reaches_github() {
             // The token as nexus gives it: gh's hosts.yml, never its environment.
             const auto hosts = std::find_if(plan.secret_files.begin(), plan.secret_files.end(), [](const auto& f) { return f.file == "hosts.yml"; });
             CHECK(!plan.ready || hosts != plan.secret_files.end());
+            if (plan.ready) {
+                CHECK(std::find(spec.env.begin(), spec.env.end(), "GH_CONFIG_DIR=.") != spec.env.end());
+                const auto own = std::find_if(plan.secret_files.begin(), plan.secret_files.end(), [](const auto& f) { return f.file == "config.yml"; });
+                CHECK(own != plan.secret_files.end());
+                if (own != plan.secret_files.end()) {
+                    put(dir / "to-stub" / "config.yml", own->before + "http_unix_socket: " + (dir / "api").string() + "\n", 0600);
+                }
+            } else {
+                spec.env.push_back("GH_CONFIG_DIR=.");
+            }
             put(dir / "to-stub" / "hosts.yml",
                 hosts != plan.secret_files.end() ? hosts->before + "made-up-token" + hosts->after
                                                  : std::string("github.com:\n    oauth_token: \"made-up-token\"\n"), 0600);
@@ -583,6 +596,10 @@ void test_what_reaches_github() {
 }  // namespace
 
 int main(int argc, char** argv) {
+    if (argc > 1 && std::string(argv[1]) == "long") {
+        test_long_calls_are_read_once();
+        return check::finish("app_github_reach_long_calls_test");
+    }
 #if !defined(_WIN32)
     if (argc > 1 && std::string(argv[1]) == "stub") {
         test_what_reaches_github();
@@ -593,7 +610,6 @@ int main(int argc, char** argv) {
     (void)argv;
     test_the_table();
     test_a_deep_document_does_not_deepen_the_stack();
-    test_long_calls_are_read_once();
     test_the_guarded_owner_is_refused_alone_too();
     test_every_ai_does_the_work_when_the_engine_says_so();
 #if !defined(_WIN32)
