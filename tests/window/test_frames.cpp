@@ -780,10 +780,10 @@ void bigPaste(Window& w) {
     const std::string pasted = "x" + quoteForPrompt("small paste", "x");   // "x\n\n> small paste\n\n"
     CHECK(w.model.tab(1).draft == pasted);
     w.key(PrAppKey_Enter, PrAppKeyCode_Enter);     // held in the window (the shipped hold_on_enter)
-    const std::string held = w.model.tab(1).held;
-    CHECK(held.starts_with("x\n\n> small paste") && (w.link.sent.empty() || w.link.sent.back().text != held));
+    // Model::hold_draft moves the draft into the held bubble unchanged.
+    CHECK(w.model.tab(1).held == pasted && (w.link.sent.empty() || w.link.sent.back().text != pasted));
     w.key(PrAppKey_Enter, PrAppKeyCode_Enter);     // released
-    CHECK(!w.link.sent.empty() && w.link.sent.back().text == held);
+    CHECK(!w.link.sent.empty() && w.link.sent.back().text == pasted);
 }
 
 // A screenshot of a 5K display (5120 x 2880) as a PNG, of the bytes a real one comes to (several MB, under the 10 MiB an
@@ -910,6 +910,9 @@ void attachAndSend(Window& w, const char* name, Arrives how, const std::string& 
     };
     w.key(PrAppKey_Enter, PrAppKeyCode_Enter, style::kCommand);
     CHECK(w.until([&] { return message() && message()->text.starts_with("incoming/u1/"); }, 1200));
+    // The full send's TakeQueue follows the message, for the same session.
+    CHECK(message() && message() + 1 != w.link.sent.data() + w.link.sent.size() &&
+          (message() + 1)->kind == sync::ActionKind::TakeQueue && (message() + 1)->session == message()->session);
     CHECK(w.host.attachments().of(tab).empty());
     w.frames(10, true);
     w.link.set(connected(withPersonEntry(w.model, message() ? message()->text : std::string())));
