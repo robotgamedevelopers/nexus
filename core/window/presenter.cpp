@@ -535,7 +535,7 @@ bool Presenter::pop_input(interface::Message& scratch_msg, OwnerId& out_target, 
         --ev_count_;
         // The rescue terminal has no bracketed-paste handling for clipboard text.
         const bool clipboard = ev.kind == interface::InputKind::paste || ev.kind == interface::InputKind::drop;
-        if ((clipboard || !ev.paste_text.empty()) && (rescue_active_ || active_owner_ == kRescueOwner)) continue;
+        if (clipboard && (rescue_active_ || active_owner_ == kRescueOwner)) continue;
         if (is_platform_rescue_chord(ev, opts_.interface_rescue, opts_.intercept_platform_rescue)) {
             if (fault_leak_rescue_) {
                 rescue_leaked_ = true; scratch_msg.kind = interface::MessageKind::input;

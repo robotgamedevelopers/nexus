@@ -433,6 +433,24 @@ def client_config(layer = {}):
     """The shipped settings with a person's layer over them, as v1's rules read their config."""
     return _merge(_SHIPPED_CONFIG, layer if type(layer) == "dict" else {})
 
+def text_steps(state, config, by = 0):
+    """The text scale's steps from 1, `by` more: the person's (state "text"), or where a window begins, within how far the
+    text goes (v1.0.80: src/ui_settings.h stepsDown, stepsUp, defaultSteps)."""
+    ui = config["ui_style"]
+    steps = state.get("text", {}).get("steps")
+    if steps == None:
+        mobile = state.get("window", {}).get("platform") in ["ios", "android"]
+        begins = (ui["default_zoom_mobile" if mobile else "default_zoom_desktop"] - 1) / ui["zoom_step"]
+        steps = int(begins + 0.5) if begins >= 0 else -int(0.5 - begins)
+    low = -int((1 - ui["zoom_min"]) / ui["zoom_step"] + 0.0001)
+    high = int((ui["zoom_max"] - 1) / ui["zoom_step"] + 0.0001)
+    return max(low, min(max(low, min(steps, high)) + by, high))
+
+def text_scale(state, config):
+    """How large text is drawn, 1 as shipped (v1.0.80: src/ui_settings.h scale)."""
+    ui = config["ui_style"]
+    return max(ui["zoom_min"], min(1 + text_steps(state, config) * ui["zoom_step"], ui["zoom_max"]))
+
 # Chords. A chord is a key with its modifiers, modifiers first: "Command+Shift+C". Modifiers go by key position:
 # Command is the key left of the space bar (Command on a Mac, Alt on a PC keyboard) and Option the key left of that
 # (Option on a Mac, the Windows key on a PC). The key is one printable character, a letter in capitals, or a name below.
@@ -520,6 +538,17 @@ def test_layer_lies_over_the_shipped_settings():
         fail("a list is replaced")
     if client_config({}) != _SHIPPED_CONFIG:
         fail("the shipped settings stand with no layer")
+
+def test_text_scale():
+    config = client_config({"ui_style": {"zoom_step": 0.25, "zoom_min": 0.5, "zoom_max": 2, "default_zoom_desktop": 1, "default_zoom_mobile": 0.75}})
+    def at(steps):
+        return {"text": {"steps": steps}} if steps != None else {}
+    if [text_scale(at(s), config) for s in [None, 0, 1, -1, 4, -2]] != [1, 1, 1.25, 0.75, 2, 0.5]:
+        fail("the scale is its steps from 1")
+    if [text_steps(at(s), config, by) for s, by in [(9, 0), (-9, 0), (9, -1), (4, 1), (-2, -1), (None, 1)]] != [4, -2, 3, 4, -2, 1]:
+        fail("the steps stop where the text does, and step back from there")
+    if text_steps({"window": {"platform": "ios"}}, config) != -1:
+        fail("a phone begins smaller")
 
 def test_normal_chord():
     for chord, platform, want in [

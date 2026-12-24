@@ -21,10 +21,10 @@ once the files on their way are there), take_queue, clear_prompt, prompt_notice 
 picker_open (kind), set_account (name). v1.0.80: src/view.cpp promptKey, src/frame_host.cpp submit and sendRefused.
 """
 
-load("scripts/views/attachments.star", "attachment_not_loaded_text", "attachment_uploading_text")
+load("scripts/views/attachments.star", "attachment_not_loaded_text", "attachment_uploading_text", "paste_too_long_text")
 load("scripts/views/commands.star", "PROMPT_SEND_KEYS", "prompt_key", "slash_command")
 load("scripts/views/window_accounts.star", "open_picker", "shown_as", "usable")
-load("scripts/views/window_config.star", "CLEAR_DRAFT_KEYS", "client_config", "normal_chord", "prompt_style", "send_chords", "ui_keys")
+load("scripts/views/window_config.star", "CLEAR_DRAFT_KEYS", "PROMPT_SELECTION_SHORTCUTS", "client_config", "normal_chord", "prompt_style", "send_chords", "ui_keys")
 load("scripts/views/window_reply.star", "IMAGE_CORNER_SHARE", "PROMPT_PADDING_X", "reply_look")
 load("scripts/views/window_transcript.star", "CARET_HEIGHT", "PROMPT_HEIGHT", "entry_look")
 load("scripts/views/window_sounds.star", "EVENT_CUES", sound_event = "event")
@@ -76,6 +76,10 @@ def act_refused_text(command, reason, connected):
     if not connected:
         return ACT_NEEDS_SERVER
     return fill(ACT_REFUSED.get(command, ACT_REFUSED[""]), reason = reason)
+
+def stop_refused_text(reason):
+    """A stop that was not done."""
+    return "Could not stop: " + reason
 
 def cancelled_text(ai):
     """The AI was stopped with commands still waiting for a message's files."""
@@ -177,6 +181,8 @@ def prompt_actions(state, layer = {}):
 # of a setting of the same name.
 MAX_LINES = 8                        # prompt_style.max_lines: it grows this far, then scrolls
 TEXT_LIMIT = 32 * 1024               # bytes of a draft, the server's own limit
+PASTE_FILE_BYTES = 4096              # a paste this long goes with the message as pasted.txt
+PASTE_FILE_MOST = 32 * 1024 * 1024   # and no longer than this, the server's limit on a file
 STYLED_SPANS = 64                    # the Markdown spans that take their faces
 BOLD_WEIGHT = 700                    # ui_style.bold_weight
 PENDING_DASH_SECONDS = 2             # transcript_style.pending_dash_seconds: the held bubble's dashes, a step
@@ -200,6 +206,11 @@ def _chords(config, name, platform):
     chord = normal_chord(ui_keys(config, platform).get(name, ""), platform)
     return [chord] if chord else []
 
+def _edge_chords(config, edge, platform):
+    # The chords that take the selection on to an end of the text (the layer's prompt_selection_shortcuts).
+    bound = config.get("prompt_selection_shortcuts", PROMPT_SELECTION_SHORTCUTS)
+    return [normal_chord(chord, platform) for chord, to in bound.items() if to == edge and chord]
+
 def prompt_node(state, layer = {}, scale = 1):
     """The prompt of the session the window shows."""
     config = client_config(layer)
@@ -214,7 +225,13 @@ def prompt_node(state, layer = {}, scale = 1):
         # Typing anywhere in an AI's tab types here, but while the find bar or a selected message has the keys.
         "focus": not state.get("find", {}).get("open", False) and not state.get("transcript", {}).get("selected", False),
         "animate": style["idle_animations"] == True,
+        "battery_idle_seconds": style["battery_animation_idle_seconds"],
         "limit": TEXT_LIMIT,
+        "paste": {
+            "file_bytes": PASTE_FILE_BYTES,
+            "quote": config["ui_flags"]["paste_as_quote"],
+            "link": config["ui_flags"]["paste_link_plain"],
+        },
         "spans": STYLED_SPANS,
         "width_percent": prompt["width"],
         "height": prompt.get("height", PROMPT_HEIGHT) * scale,
@@ -236,6 +253,8 @@ def prompt_node(state, layer = {}, scale = 1):
         "text": reply_look(layer, "person", scale),
         "copy": _chords(config, "copy", platform),
         "cut": _chords(config, "cut", platform),
+        "select_start": _edge_chords(config, "start", platform),
+        "select_end": _edge_chords(config, "end", platform),
         "caret": {
             "ink": prompt["caret_ink"],
             "off": prompt["fill"],
@@ -318,7 +337,7 @@ def bubbles(state, layer = {}, scale = 1):
     out = []
     for name in ["queued", "sending"]:
         for i, text in enumerate(prompt.get(name, [])):
-            out.append({"kind": "bubble", "key": name + "." + str(i), "look": look, "text": text})
+            out.append({"kind": "bubble", "key": name + "." + str(i), "look": look, "text": text, "session": state["session"]["id"]})
     held = prompt.get("held", "")
     if held:
         pending = {
@@ -344,6 +363,10 @@ def event(state, event, layer = {}):
     kind = event["kind"]
     if kind == "prompt_cut":
         return [{"do": "prompt_cut", "given": event["given"], "kept": event["kept"]}]
+    if kind == "prompt_pasted":
+        if event["bytes"] > PASTE_FILE_MOST:
+            return [_notice(paste_too_long_text())]
+        return [{"do": "attach_text", "clip": event["clip"]}]
     if kind == "prompt_copied":
         return _sound("copied")
     if kind != "key" or state.get("find", {}).get("open", False):
@@ -376,6 +399,9 @@ def test_the_box():
         fail("the card of a lost server takes the caret")
     if prompt_node(_STATE, {"prompt_style": {"fill": "#123456"}})["fill"] != "#123456":
         fail("the layer's fill")
+    node = prompt_node(_STATE, {"prompt_selection_shortcuts": {"Control+J": "end"}})
+    if node["select_end"] != ["Control+J"] or node["select_start"] != []:
+        fail("the layer's keys take the selection to an end: " + str([node["select_start"], node["select_end"]]))
 
 def test_the_tray():
     state = dict(_STATE, prompt = {"images": 6})
@@ -424,6 +450,16 @@ def _press(key, text = "", held = False, busy = False, queued = 0, **more):
         name = action["do"]
         out.append(action["cue"] if name == "sound" else name + ("+interrupt" if action.get("interrupt") else "") + ("+after" if action.get("after_files") else ""))
     return out
+
+def test_a_long_paste_is_a_file():
+    pasted = {"kind": "prompt_pasted", "clip": "paste-1", "bytes": PASTE_FILE_BYTES}
+    if event(_STATE, pasted) != [{"do": "attach_text", "clip": "paste-1"}]:
+        fail("a long paste goes with the message")
+    if event(_STATE, dict(pasted, bytes = PASTE_FILE_MOST + 1))[0]["do"] != "prompt_notice":
+        fail("one past the server's limit is said")
+    flags = prompt_node(_STATE, {"ui_flags": {"paste_as_quote": False}})["paste"]
+    if flags["quote"] or not flags["link"]:
+        fail("each setting is the prompt's: " + str(flags))
 
 def test_help_opens_its_sheet():
     if _press("Enter", "/help") != ["show_help", "clear_draft"]:

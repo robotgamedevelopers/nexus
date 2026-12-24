@@ -40,8 +40,12 @@ def attachment_upload_failed_text(name, reason):
     return "Attachment upload failed for " + name + ". " + said[0].upper() + said[1:]
 
 def attachment_uploading_text():
-    """A prompt sent while an attachment of the same conversation is still uploading."""
+    """A prompt sent while an earlier message's attachment is still uploading, in any conversation."""
     return "An attachment is uploading. Send this bubble when it finishes."
+
+def paste_too_long_text():
+    """A paste larger than one attachment may be."""
+    return "The paste exceeds the 32 MiB attachment limit."
 
 def attachment_paths_too_long_text():
     """The prompt, its attachments' paths in, is past the prompt limit."""

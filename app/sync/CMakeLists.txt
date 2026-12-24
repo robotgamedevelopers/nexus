@@ -38,7 +38,12 @@ add_library(nexus_app_sync STATIC
     session_action.h
     session_action.cpp
     session_cursor.h
+    link_heard.h
+    link_heard.cpp
     session_cursor.cpp
+    window_claims.h
+    redial.h
+    redial.cpp
     sync_facts.h
     sync_facts.cpp
     session_info.h

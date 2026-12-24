@@ -23,6 +23,8 @@ using platform::Status;
 // a minor 0 peer is sent the very bytes a minor 0 build sends, and a message it has no form for is refused at send.
 inline constexpr std::uint32_t kInterfaceMajor = 1, kInterfaceMinor = 1;
 inline constexpr std::size_t kMaxFrameBytes = std::size_t(16) << 20;
+// The most text, or paths, one paste or drop carries: half a frame, so that what is refused is said and never lost.
+inline constexpr std::size_t kMaxPasteBytes = kMaxFrameBytes / 2;
 
 std::uint64_t schema_build();
 
@@ -140,6 +142,11 @@ struct Surface {
     // The prompt's caret in this surface, in pixels from its top left; no width or height: none.
     std::uint32_t caret_x = 0, caret_y = 0, caret_width = 0, caret_height = 0;
     std::uint32_t cursor = cursor::arrow;
+    // What is typed goes into a secret: the platform's secure keyboard entry, while the window has the keyboard.
+    bool secret_input = false;
+    // Another number whenever what is typed goes somewhere else than before: what an input method has under way was for
+    // the place before, and core has it given up.
+    std::uint32_t text_epoch = 0;
 };
 
 struct Input {

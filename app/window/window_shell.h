@@ -14,6 +14,8 @@
 #include "dashboard_page.h"
 #include "terminal_audio.h"
 #include "prompt_notes.h"
+#include "sent_pictures.h"
+#include "problem_lines.h"
 #include "transcript_control.h"
 #include "transcript.h"
 #include "widget_renderer.h"
@@ -82,6 +84,8 @@ struct WindowHandoverState {
     std::vector<TerminalHandoverState> terminals;
     std::map<std::uint64_t, TranscriptHandoverState> session_transcripts;
     std::map<std::uint64_t, OutOfCreditsStatus> session_credits;
+    std::optional<int> text_steps;
+    std::vector<TabPlace> tab_places;
 };
 
 [[nodiscard]] store::Bytes encode_window_handover(const WindowHandoverState& st);
@@ -250,6 +254,12 @@ public:
     const SessionMenuOverlay& session_menu() const noexcept { return session_menu_overlay_; }
     DashboardPageAsks& dashboard_page() noexcept { return dashboard_page_; }
     const DashboardPageAsks& dashboard_page() const noexcept { return dashboard_page_; }
+    // The text scale the person chose, in whole steps from 1; none until they choose one (app/engine/text_scale.h).
+    std::optional<int>& text_steps() noexcept { return text_steps_; }
+    const std::optional<int>& text_steps() const noexcept { return text_steps_; }
+    // Every tab's place, once one was moved into another group (app/engine/tab_layout.h); empty until then.
+    std::vector<TabPlace>& tab_places() noexcept { return tab_places_; }
+    const std::vector<TabPlace>& tab_places() const noexcept { return tab_places_; }
     // The tab strip as the last frame laid it out (its header band, for the window's painter).
     const StripLayout& rendered_tab_strip() const noexcept { return rendered_tab_strip_; }
     // Whether the last frame showed the header with no lock screen and no dialog or scrim that covers it (the secret
@@ -259,6 +269,8 @@ public:
     // Whether the header takes input now, read live (not latched by the last frame): unlocked, and no dialog,
     // question, tab menu or popup is open.
     bool tab_header_input_clear() const noexcept;
+    // Whether a menu or popup drawn by hand is open: the session menu too, where the painter draws none.
+    bool hand_menu_open() const noexcept;
     // Whether the secret dialog is open over the active tab, read live: it covers the whole window, the header too.
     bool secret_dialog_covers() const noexcept {
         return secrets_.is_open() && (secrets_.card().tab_id == 0 || secrets_.card().tab_id == tabs_.active_tab_id());
@@ -288,6 +300,8 @@ public:
     const TranscriptControl& transcript_control() const noexcept { return transcript_control_; }
     PromptNotes& prompt_notes() noexcept { return prompt_notes_; }
     const PromptNotes& prompt_notes() const noexcept { return prompt_notes_; }
+    SentPictures& sent_pictures() noexcept { return sent_pictures_; }
+    const SentPictures& sent_pictures() const noexcept { return sent_pictures_; }
     // `given` bytes were to go into the session's draft and `kept` did: the conversation says so at its end, and goes there.
     void prompt_was_cut(std::uint64_t session_id, std::size_t given, std::size_t kept) {
         prompt_notes_.cut(session_id, given, kept, draft_for_session(session_id).text);
@@ -295,6 +309,10 @@ public:
     }
     ClientLock& client_lock() noexcept { return lock_; }
     const ClientLock& client_lock() const noexcept { return lock_; }
+    ProblemLines& problem_lines() noexcept { return problem_lines_; }
+    const ProblemLines& problem_lines() const noexcept { return problem_lines_; }
+    // The tabs, or their sessions, changed.
+    void keep_problem_lines();
     ReplyImageCache& image_cache() noexcept { return images_; }
     const ReplyImageCache& image_cache() const noexcept { return images_; }
     SoundEvents& sounds() noexcept { return sounds_; }
@@ -356,8 +374,6 @@ public:
     // supplies its UI policy's unnamed label.
     [[nodiscard]] std::string session_menu_label(const sync::WindowSync& win, std::uint64_t session_id,
                                                   std::string_view unnamed) const;
-    void show_session_name_answer(std::uint64_t session_id, const sync::CommandResult& result,
-                                  std::string_view unnamed);
     SessionTranscript& transcript_for_session(std::uint64_t session_id);
     const SessionTranscript* find_transcript_for_session(std::uint64_t session_id) const noexcept;
     const sync::SessionMeter* meter_for_session(std::uint64_t session_id) const noexcept;
@@ -409,11 +425,13 @@ private:
     std::uint64_t prompt_drag_session_ = 0;
     std::uint32_t prompt_drag_widget_ = kInvalidNode;
 
+    std::vector<TabPlace> tab_places_;
     std::map<std::uint64_t, KnightRiderBar> cursors_;
     std::map<std::uint64_t, PressedPrompts> pressed_;
     std::map<std::uint64_t, std::uint64_t> nudges_;
     std::map<std::uint64_t, TerminalTabView> terminals_;
     DashboardPageAsks dashboard_page_;
+    std::optional<int> text_steps_;
     std::map<std::uint64_t, DraftState> drafts_;
     std::uint64_t composer_revision_ = 0;
     std::map<std::uint64_t, TranscriptSelection> selections_;
@@ -428,6 +446,8 @@ private:
     std::optional<TranscriptFindBar> transcript_find_;
     TranscriptControl transcript_control_;
     PromptNotes prompt_notes_;
+    SentPictures sent_pictures_;
+    ProblemLines problem_lines_;
     std::uint64_t transcript_find_tab_ = 0;
     std::uint64_t transcript_find_session_ = 0;
     std::map<std::uint64_t, TranscriptLayoutCache> layout_caches_;

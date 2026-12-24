@@ -63,12 +63,12 @@ The engine names one module, `scripts/views/window.star`, and calls it only when
 
 `state` has one section for each part of the window (`app/engine/window_state.h` lists them): `window`, `lock`, `link`,
 `clock` (the date and time, which change once a second and so call `frame` once a second), `tabs`, `dashboard` (how often
-the page was asked to go home and to reload), `session`, `prompt`, `menu`, `picker`, `modal`, `find`, `terminal`. While the window is locked only the first three are
+the page was asked to go home and to reload), `text` (the text scale's `steps`), `session`, `prompt`, `menu`, `picker`, `modal`, `find`, `terminal`. While the window is locked only the first three and `text` are
 there. Long data (a transcript's text, an image's bytes) is not in it: the element that shows it reads it from the
 window's sync.
 
 An action is `{"do": name, ...}`; the table is `app/engine/window_actions.cpp`: `select_tab` (`id`), `move_tab` (`id`,
-`to`, `strip`, `select`), `menu_shown`, `menu_hidden`, `select_session` (`id`), `archive_lit` (`id`), `reload_dashboard`, `open_link` (`url`, a web address, in the system's browser), `sound` (`cue`), and the prompt's: `nudge`, `hold`, `release`
+`to`, `strip`, `select`), `arrange_tabs` (`tabs`, every tab as `[id, group]` in order), `menu_shown`, `menu_hidden`, `select_session` (`id`), `archive_lit` (`id`), `reload_dashboard`, `open_link` (`url`, a web address, in the system's browser), `zoom` (`steps`, the text scale), `sound` (`cue`), and the prompt's: `nudge`, `hold`, `release`
 (`interrupt`), `send_draft`, `take_queue`, `clear_prompt`, `prompt_notice` (`text`); and the pickers': `picker_open` (`kind`), `picker_point` (`value`), `picker_close`, `enter_command` (`text`), `command_ran` (`remember`), `load_session` (`id`), `set_account` (`name`). One the engine does not know is refused with a line in the log, and the rest go on.
 
 Each part of the window is a module of its own, `scripts/views/window_<name>.star`, with `view(state, layer)`, its nodes,
@@ -129,8 +129,23 @@ one slot whatever the surface settings say, set it in `ui_palette`.
 The rules module answers for every key and every card, and is checked against v1.0.80's own recorded answers. Today the
 window's keys that go through it are the tab keys, hide mode, the session menu's keys and the stop; the hand-drawn window
 still decides the rest. A piece that adds an action to `app/engine/window_actions.cpp` adds its name to `_CARRIED_OUT`
-there, and its keys follow the rules from then on. `nexus_ui set` takes `tab_navigation` and
-`tab_navigation_wrap`; it still refuses `repeating_keys`, `sounds` and `ui_keys`: until it takes them, change their shipped values in the script. A key's name is made in one place, `app/engine/window_keys.h`, for macOS, Linux and Windows.
+there, and its keys follow the rules from then on. A key's name is made in one place, `app/engine/window_keys.h`, for macOS, Linux and Windows.
+
+## The text scale
+
+Command-plus and Command-minus make the whole window's text larger or smaller, by `ui_style` `zoom_step` between `zoom_min` and
+`zoom_max`. A part knows nothing of it: `window.star` gives each its settings with every length that goes with the text already
+multiplied, by the table in `scripts/views/window_zoom.star`. Add a new such setting there, or it stays as it is at every scale.
+A length that is no setting is multiplied where it is used, by `ui_style.text_scale` (1 when it is not there).
+
+## Tabs moved between groups
+
+`tab_groups` says which kinds of tab each group holds and, in `accepts_from`, from which other groups it takes one:
+`{"id": "ais", "types": ["ai"], "accepts_from": ["terminals"]}` lets a terminal's tab be dragged, or moved with the
+`tab_reorder` keys, in among the AIs. Shipped, no group takes any. Where the person left the tabs is kept across launches in
+the window's home (`tab-layout.json`), but for a terminal's. Of the tabs only one moved out of its kind's group stays where
+it is when `tab_groups` is edited, and a group that no longer accepts it gives it back.
+`scripts/views/window_layout.star` has the rules.
 
 ## What happens on an edit
 
@@ -144,9 +159,27 @@ The window watches `scripts/`. When a `.star` file changes, the window compiles 
 - If it compiles but the view fails when it runs, or the engine refuses the tree it returns, or `event` fails, the last
   good view is drawn with that line too.
 
-A change to the settings layer is drawn on the next frame. If a layer does not resolve (a `tab_style.tab_height` above
-`tab_style.height`), or gives what the engine refuses (a `ui_style.body_size` of 5000), the window goes on with the last
-layer that drew, or with v1's own settings if none has yet.
+A change to the settings layer is drawn on the next frame, and its keys and sounds act at the next press. One check
+decides, `check_layer` in `scripts/views/window_settings.star`: `nexus_ui` asks it before it keeps a change, and the window
+before it goes by a layer it has not met.
+
+- What v1.0.80's window refused is refused, in its words, setting by setting
+  (`tests/fixtures/v1-parity/window-settings` is what it said). A layer with such a value, a record that is damaged or of
+  another version, or one that brings a dashboard's script, is not taken: the last good layer stands, or v1's own settings
+  if there was none, and the client's log says why.
+- What v1 took and then went on without is refused when it is set, and put aside alone when it is in the layer already, so
+  that a layer from v1 loads: a value of the wrong kind for `help`, `command_help`, `tab_labels`, `quote_style`,
+  `clock.format`, `account_menu` and the maps of a card's keys; `overlay_opacity` given as `true`; `lock_idle_minutes`
+  outside 1 to 240. So is a `ui_style` size, weight or light that v1 drew and Prax cannot (`_DRAWN`), and text sizes that
+  come to more than Prax takes together (a `body_size` of 800 with the shipped `title_scale`).
+- `nexus_ui set` refuses, by name, what nothing in the window reads or no press runs yet: `NOT_YET` in the same file has
+  each setting by the part that will read it, and `window_keys` is refused by the action. `show`, `unset` and `undo` work
+  on all of them. `app_window_settings_apply_test` asks the scripts for what the window asks them for, with and without
+  each setting, and fails when that list is wrong either way: a script that starts to read a setting takes it off the list
+  in the same change.
+
+If a layer passes and a view still fails with it, the picture alone goes on with the last layer that drew, and the log
+says so.
 
 The script-error line's words are in `window_tabs.star` for the Prax window. The hand-drawn window's panels still have
 their own copy in `app/engine/engine.cpp`. That copy goes when the hand-drawn window does (row 4.3, part 3).
@@ -176,7 +209,8 @@ hand-drawn page (`app/engine/window_host.cpp`, `app/window_prax/prax_painter.cpp
 - the clock at the row's end, which gives a wide selected tab its room in a narrow window;
 - no dot for work or unread messages, as v1's strip has none (work shows in the knight rider bar);
 - the session menu, which a click on the selected tab or Command-Up and Down opens, one shape with its tab;
-- a drag stays within its group (dashboards, AIs, terminals): a move out of it is refused, and Escape cancels a drag;
+- a drag stays within its group (shipped: dashboards, AIs, terminals) but for a group that accepts it (below), and Escape
+  cancels a drag;
 - the line under it, across the window (v1's `TabDivider`);
 - its theme: palette and text roles, with letter spacing and the `ui_fonts` families.
 
@@ -185,18 +219,23 @@ lives in a module of its own (`application_window`), which only the window role 
 build made.
 
 Not yet ported, from v1's `windowTheme` and the strip:
-- the text zoom factor `k` (every size is at zoom 1);
+- the text scale in what is still drawn by hand (the prompt; a page of its own, a terminal's, whose top the taller header
+  covers), and in the few lengths that are no setting (the find bar's gaps, an image's
+  greatest height, the stroke of a lamp that is out, a table's rules);
 - the overlay's faded `bg0` (`overlay_opacity`);
 - the selected pill's HDR lift (only SDR);
-- the camera housing's place, which the Mac window does not measure yet, and the name of the account for the control
-  under the selected tab (`centered_account_menu` false), which the state does not carry yet: the header draws both;
-- of a dashboard's page: a link opens nothing until the window has an opener for the system's browser; its fields have no
-  clipboard (core owns the window); the text zoom; staying as it was drawn while the window says it is disconnected;
+- the camera housing's place, which the Mac window does not measure yet: the header draws it;
+- a link opens in the browser with the overlay left as it is: hiding it first, and showing it again when nothing opened, comes
+  with the overlay's own piece;
+- of a dashboard's page: its fields have no clipboard (core owns the window), as on v1's Mac, where Command stays with the
+  window; staying as it was drawn while the window says it is disconnected;
   the link's own line under a page that failed; suspending it behind a hidden overlay when
-  `ui_flags.dashboard_background_updates` is off; the order of the dashboards' tabs across launches; and,
-  when the dashboard that shows leaves the server's list, going back to the tab selected before it (its neighbour is
-  shown);
-- moving a tab into another group (`tab_groups` `accepts_from`), and tabs of a fork's own types (v1's
+  `ui_flags.dashboard_background_updates` is off; the order of the dashboards' tabs across launches, kept only once a
+  tab was moved between groups;
+- the account under the selected tab (`centered_account_menu` false) is named, but a click on it opens no picker yet (the
+  action `account_picker` is refused, with a line in the log), and an account the session picks by itself is not said to
+  be ("Account · auto (name)"): the state has no such mark;
+- tabs of a fork's own types (v1's
   `src/native_tabs.*`);
 - a closed terminal kept for a while and brought back (v1's `src/terminal_undo.h`), and a terminal's title through an ssh
   session: with the terminals (row 4.19);

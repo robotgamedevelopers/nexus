@@ -252,6 +252,15 @@ public:
 
     sync::MemoryChannelPair& link() { return link_; }
 
+    // A dashboard's tab with no server's list behind it, for a test that needs a tab that is no AI's.
+    void open_board() {
+        window::TabState board;
+        board.tab_id = 1;
+        board.group = window::TabGroup::Dashboard;
+        board.title = "Dashboard";
+        require(window_.shell().open_tab(board).is_ok(), "open a dashboard's tab");
+    }
+
     void render_once() {
         require(window_.render_surface_rgba("scripts/sprint/dashboard.star", "build_sprint_dashboard",
                                             "", ++frame_, 640, 360, rgba_, 1.0f, nullptr, true)

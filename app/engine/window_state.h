@@ -6,7 +6,7 @@
 // The clock is the one thing that moves by itself, once a second, as v1.0.80 asked its rules (src/window_clock.h). Long data (a
 // transcript's text, terminal cells, image bytes, a draft) never goes here: its element reads it through WindowFacts.
 //
-// While the window is locked only `window`, `lock` and `link` are made: nothing of the conversation, not even a tab's
+// While the window is locked only `window`, `lock`, `link` and `text` are made: nothing of the conversation, not even a tab's
 // name, reaches the game.
 #pragma once
 
@@ -19,6 +19,8 @@
 #include <vector>
 
 namespace nexus::app::engine {
+
+class WindowTerminals;   // app/engine/window_terminals.h
 
 // The person's calendar now, in their own time zone (v1.0.80: src/window_clock.h WindowCalendar).
 struct WindowCalendar {
@@ -36,6 +38,13 @@ struct WindowNotch {
 
 class WindowSecrets;
 
+// The link to a server on another machine, while this window has not had its first state yet or has lost it.
+struct WindowLinkElsewhere {
+    std::string host;
+    bool connected = false;
+    std::string problem;    // why the latest attempt failed; empty while one is on its way
+};
+
 struct WindowStateInput {
     const window::WindowShell& shell;
     const sync::WindowSync* sync = nullptr;   // null: no server yet
@@ -43,9 +52,11 @@ struct WindowStateInput {
     float height = 0.0f;
     std::optional<WindowCalendar> calendar{};   // none: the window shows no clock
     std::optional<WindowNotch> notch{};         // none: nothing covers the window
+    std::optional<WindowLinkElsewhere> elsewhere{};   // none: core's own server child, on this machine
     const WindowSecrets* secrets = nullptr;   // null: no server, or a test without one
     std::string version{};                      // this nexus's own
     std::vector<std::string> sending = {};    // the shown session's messages on their way, oldest first
+    const WindowTerminals* terminals = nullptr;   // null: no server
 };
 
 // Each returns one JSON object.
@@ -55,12 +66,18 @@ std::string window(const WindowStateInput& in);     // {"width", "height", "plat
 std::string clock(const WindowStateInput& in);      // {"weekday" (Sunday 0), "day", "month" (from 1), "year", "hour",
                                                     // "minute", "second"}, {} for none
 std::string lock(const WindowStateInput& in);       // {"locked"}, and while it is {"prompting", "reason", "detail"}
-std::string link(const WindowStateInput& in);       // {"ready"}: the window holds the server's state
+std::string link(const WindowStateInput& in);       // {"ready", "holds", "refusal"}: the window holds the server's state, its Disconnected card stands; of a server on
+                                                    // another machine also {"host", "phase": "connecting"|"connected"|
+                                                    // "failed", "problem"}
 std::string tabs(const WindowStateInput& in);       // {"tabs": [{"id", "kind", "ai", "title"}], "selected": id}; a
-                                                    // server's dashboard has its "url" and "profile" too
+                                                    // server's dashboard has its "url" and "profile" too, the selected
+                                                    // AI's "account": {"label", "auto"}; "layout": [[id, group]] once
+                                                    // the person moved a tab into another group
 std::string dashboard(const WindowStateInput& in);  // {"home", "reload"}: how often each was asked (app/window/dashboard_page.h)
+std::string text(const WindowStateInput& in);       // {"steps"}: the text scale the person chose, {} for none
 std::string session(const WindowStateInput& in);    // the selected tab's session: {"id", "ai", "hide", "problem", "goal", "credits":
-                                                    // {"account", "resets"} while it is out of them}, {} for none
+                                                    // {"account", "email", "label", "resets"} while it is out of them, "compacting": true while its
+                                                    // context is compacted}, {} for none
 // What the state cursor shows: the selected tab's session, {"session", "look": "none"|"grey"|"pulse"|"red"|"outline",
 // "agents", "nudges"}, and "others", every other session of the window's tabs, {"session", "look", "agents"}.
 std::string cursor(const WindowStateInput& in);
@@ -79,7 +96,7 @@ std::string modal(const WindowStateInput& in);      // {"open": "" | "help" | "s
 std::string secrets(const WindowStateInput& in);    // what the server asks for and the sign-ins (window_secrets.h facts_json)
 std::string find(const WindowStateInput& in);       // {"open"}, and while it is: "query", "focus", "current", "total", "capped", "loading"
 std::string transcript(const WindowStateInput& in); // {"serial", "session", "what", "selected"}: the last thing asked of it
-std::string terminal(const WindowStateInput& in);   // {}
+std::string terminal(const WindowStateInput& in);   // {"served", "tabs": {id: {"problem", "ended"}}}
 }  // namespace window_sections
 
 // Every section, as {"<name>": <section>, ...}.

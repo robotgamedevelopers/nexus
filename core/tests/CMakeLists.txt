@@ -65,6 +65,13 @@ if(APPLE AND NOT IOS)
         PROPERTIES LANGUAGE OBJCXX COMPILE_OPTIONS "-fobjc-arc")
     set_target_properties(core_apple_pointer_test core_apple_text_input_test core_apple_clipboard_test
         PROPERTIES OBJCXX_STANDARD 17 OBJCXX_STANDARD_REQUIRED ON)
+    # By hand on a Mac nobody is at (it opens a window): not a test of ctest's.
+    add_executable(core_apple_frame_rate_bench apple_frame_rate_bench.mm)
+    set_source_files_properties(apple_frame_rate_bench.mm PROPERTIES LANGUAGE OBJCXX COMPILE_OPTIONS "-fobjc-arc")
+    set_target_properties(core_apple_frame_rate_bench PROPERTIES OBJCXX_STANDARD 17 OBJCXX_STANDARD_REQUIRED ON)
+    target_link_libraries(core_apple_frame_rate_bench PRIVATE nexus_core_window)
+    target_include_directories(core_apple_frame_rate_bench PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_compile_options(core_apple_frame_rate_bench PRIVATE ${core_warnings})
     # The macOS overlay on the window server. Always built, and registered with no ctest: the Macs that run v2's jobs
     # are a person's own (display_guard.h). It is run by hand on a fleet Mac: NEXUS_TEST_DISPLAY=1
     # core_apple_overlay_test, then core_apple_overlay_test --screen.

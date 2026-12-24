@@ -40,6 +40,7 @@ private:
     struct Lamp {
         PrColor ink{};
         bool still = false;
+        double battery_idle_seconds = 0;    // Frame::idle_animation
         window::MotionCurve curve;
         window::Motion motion = window::Motion::Ease;
         double seconds = 1.5, floor = 0, dim = 0, peak = 1, glow_strength = 0;

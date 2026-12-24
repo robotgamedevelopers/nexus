@@ -3,6 +3,14 @@
 #include <algorithm>
 #include <cmath>
 
+// The numbers core knows cursors by are Prax's (core/interface/interface.h cursor): WindowOutput::cursor goes to it as it is.
+namespace {
+namespace shapes = nexus::core::interface::cursor;
+static_assert(shapes::arrow == PrAppCursor_Arrow && shapes::hand == PrAppCursor_Hand && shapes::text == PrAppCursor_Text &&
+              shapes::grabbing == PrAppCursor_Grabbing && shapes::resize_x == PrAppCursor_ResizeX &&
+              shapes::resize_column == PrAppCursor_ResizeColumn && shapes::zoom_out == PrAppCursor_ZoomOut);
+}  // namespace
+
 namespace nexus::app::window_prax {
 
 namespace {
@@ -34,8 +42,12 @@ PrAppKey key_of_symbol(std::uint32_t sym) {
     case 0xFF08u: case 8u: case 127u: return PrAppKey_Backspace;
     case 0xFFFFu: case 0xF728u: return PrAppKey_Delete;
     case 0xFF09u: case '\t': return PrAppKey_Tab;
+    case 0xFF63u: case 0xF727u: return PrAppKey_Insert;
     default: break;
     }
+    // F1 to F12: X11's, and AppKit's function keys.
+    if (sym >= 0xFFBEu && sym <= 0xFFC9u) return static_cast<PrAppKey>(PrAppKey_F1 + (sym - 0xFFBEu));
+    if (sym >= 0xF704u && sym <= 0xF70Fu) return static_cast<PrAppKey>(PrAppKey_F1 + (sym - 0xF704u));
     // A printable key is its ASCII character, uppercase for letters.
     if (sym >= 'a' && sym <= 'z') return static_cast<PrAppKey>(sym - 'a' + 'A');
     if (sym >= 32u && sym < 127u) return static_cast<PrAppKey>(sym);
@@ -78,7 +90,8 @@ bool prax_event(const core::interface::Input& input, PrAppEvent& out) {
         out.pointer.button = static_cast<std::uint8_t>(std::min(input.button, 255u));
         out.pointer.primary = true;
         out.pointer.type = PrAppPointerType_Mouse;
-        out.pointer.clicks = kind == PrAppEventKind_PointerDown ? std::max(1u, input.clicks) : 0u;
+        // A core before interface minor 1 counts no clicks: each press is a first one.
+        out.pointer.clicks = kind == PrAppEventKind_PointerDown ? static_cast<std::uint8_t>(std::clamp(input.clicks, 1u, 255u)) : 0u;
         return true;
     };
     const PrStringView text(input.text.data(), input.text.size());
@@ -113,12 +126,15 @@ bool prax_event(const core::interface::Input& input, PrAppEvent& out) {
         out.keyboard.text = text;
         return true;
     case InputKind::text:
-        out.kind = input.composing ? PrAppEventKind_CompositionUpdate : PrAppEventKind_Text;
+        // Typed text holds no line break (Enter is a key): one that does was pasted, which a terminal asks about first
+        // and gives to a program that wants to know. Until core says itself what is a paste (piece P2).
+        out.kind = input.composing ? PrAppEventKind_CompositionUpdate
+                   : input.text.find_first_of("\r\n") != std::string::npos ? PrAppEventKind_Paste : PrAppEventKind_Text;
         out.input.text = text;
         if (input.composing) {
-            // The composition's selection: its start and its caret, in bytes (engine.cpp route_input).
+            // The composition's selection: its start and its caret, in bytes of the whole of it.
             const auto end = static_cast<std::uint32_t>(input.text.size());
-            const std::uint32_t a = std::min(input.key_code, end), b = std::min(input.key_sym, end);
+            const std::uint32_t a = std::min(input.selection_start, end), b = std::min(input.key_sym, end);
             out.input.selection = PrAppTextRange{std::min(a, b), std::max(a, b)};
         }
         return true;

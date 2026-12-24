@@ -64,6 +64,7 @@ inline constexpr std::size_t kDefaultChunkBytes = 32u * 1024u;
 inline constexpr std::size_t kMaxUploadBytes = 32u * 1024u * 1024u;
 inline constexpr std::size_t kUploadChunkBytes = 128u * 1024u;
 inline constexpr std::size_t kMaxUploadNameBytes = 255u;
+inline constexpr std::size_t kMaxBlobIdBytes = 4096u + 64u;   // a path (Linux's PATH_MAX, the longest) and its session
 inline constexpr std::size_t kMaxUploadSessionBytes = 128u;
 
 enum class Code {
@@ -120,6 +121,27 @@ public:
     // The server gives up on this link (its outbox passed ServerOptions::max_outbox_bytes): a
     // transport that can closes it, so the window reconnects and says hello anew. why is one line.
     virtual void drop_link(const std::string& why) { (void)why; }
+    // The two ends speak versions of the sync that do not go together (version_refusal): why, and whether the
+    // window is the one to update, by the versions themselves. The words may be the other end's.
+    virtual void refused(const std::string& why, bool window_too_old) { (void)why; (void)window_too_old; }
+    // How the link to the server stands, for a transport that knows: one to another machine (app/engine/remote_link.h).
+    // Core's own two children are one pair on one machine: their transport says nothing, and is never quiet.
+    struct Standing {
+        bool connected = false;         // a session whose server is heard; false from the first moment it is lost
+        std::uint64_t heard_ms_ago = 0; // with connected
+        std::string problem;            // why the latest attempt failed, while there is no session
+        std::string host;               // the machine, as the person named it
+    };
+    virtual std::optional<Standing> standing() const { return std::nullopt; }
+    // How the link to the server stands, for a transport that knows: one to another machine (app/engine/remote_link.h).
+    // Core's own two children are one pair on one machine: their transport says nothing, and is never quiet.
+    struct Standing {
+        bool connected = false;         // a session whose server is heard; false from the first moment it is lost
+        std::uint64_t heard_ms_ago = 0; // with connected
+        std::string problem;            // why the latest attempt failed, while there is no session
+        std::string host;               // the machine, as the person named it
+    };
+    virtual std::optional<Standing> standing() const { return std::nullopt; }
 };
 
 // In-memory bidirectional named-channel pair supporting outage/drop/partial-read simulation for tests and walks.
@@ -185,6 +207,9 @@ struct SyncCommand {
     std::string name;
     store::Bytes payload;
     std::uint64_t client_epoch = 0;
+    // The window's name for what others may read (ServerOptions::public_name), set for a handler. Its client_id and epoch
+    // are its own secret: a handler decides by them, and writes them nowhere a window or a log reads.
+    std::string public_name{};
 };
 
 struct CommandResult {
@@ -264,6 +289,17 @@ struct ServerOptions {
     std::function<bool(std::string_view)> expose_kind;
     // Optional dedicated text listener, scoped by the server to one conversation.
     std::string text_session;
+    // Several windows on one store, each with a ServerSync of its own. A client_id is the window's own secret: who says it
+    // is that window, and its commands are answered from its durable record. Asked once a link, before the first hello or
+    // command of an id is taken, with this ServerSync's lock held: false refuses the link; true says no other ServerSync
+    // speaks for the id from here on, and what the last one recorded is then read again from the store.
+    std::function<bool(const std::string& client_id)> claim;
+    // The name a command handler is given for a window beside its client_id and epoch, for what it writes where every
+    // window reads (SyncCommand::public_name; prompt_outbox.h command_request_id). Unset: there is none.
+    std::function<std::string(const std::string& client_id, std::uint64_t client_epoch)> public_name;
+    // Files on their way from one link at once, by bytes, each with an allowance for its names. A window sends one file at
+    // a time (at most kMaxUploadBytes), so this is met only by one that begins files and leaves them: its link is dropped.
+    std::size_t max_arriving_bytes = 2u * kMaxUploadBytes;
 };
 
 class ServerSync {
@@ -539,6 +575,13 @@ public:
     std::uint64_t history_first(std::uint64_t session_id) const;
     [[nodiscard]] Status tick();
     void on_link_reconnected();
+    // After a VersionMismatch: whether it is this window that is too old for its server.
+    bool too_old() const { std::lock_guard<std::mutex> g(mu_); return too_old_; }
+    // How often the link has brought anything, and a question that brings something from any server that runs:
+    // what LinkHeard goes by (link_heard.h). The question is a blob no server has, whose refusal is the answer, so
+    // it needs no new message; a server of wire 2.0 refuses with a SyncError that names it, which is an answer as well.
+    std::uint64_t arrivals() const;
+    void ask_heard();
 
     std::uint64_t applied_seq() const;
     std::uint64_t client_epoch() const;
@@ -555,6 +598,9 @@ public:
     // Zero-allocation read view over a replicated record's raw value bytes.
     bool read_record_span(std::string_view kind, std::string_view key,
                           bool (*fn)(store::ByteSpan, void*), void* ctx) const;
+    // One more each time something arrives that applied_seq does not count: a blob or its refusal, or a page of a transcript's
+    // older entries. What draws either looks again when it changes.
+    std::uint64_t uncounted_arrivals() const;
     // A replicated record's version, without its bytes; 0 for none.
     std::uint64_t record_version(std::string_view kind, std::string_view key) const;
     std::vector<store::Record> list(const std::string& kind, const std::string& key_prefix = {}) const;
@@ -590,6 +636,15 @@ public:
     std::size_t pending_command_count() const;
     CommandCheckpointRange command_checkpoint_range() const;
     void allow_checkpointed_commands(CommandCheckpointRange range);
+    // The record of the window's commands cannot be written (WindowOptions::durable_commands): they go without it, under
+    // a lineage (client_epoch) that no record has, so that a later start from an old one neither takes a command's
+    // number a second time nor runs one twice. False, and to be asked again, while a command is unanswered that the
+    // server may have run under the present lineage, or that the record has, whose next reader would send it; those go
+    // meanwhile. models/AppUnsentFile.tla.
+    [[nodiscard]] bool leave_checkpoint();
+    // The record can be written again: from now on a command waits for it as before. It has none of this lineage yet, so
+    // allow_checkpointed_commands follows with the first that is written.
+    void rejoin_checkpoint();
 
     // A shell that already saves rendered state can keep just the command lineage.
     [[nodiscard]] Status save_handover(store::Bytes& out, bool include_replica = true) const;
@@ -605,6 +660,7 @@ private:
         std::string name;
         store::Bytes payload;
         bool sent = false;
+        bool ever_sent = false;   // on this link or one before it, or by the window this one goes on from
     };
 
     struct Watcher {
@@ -677,9 +733,14 @@ private:
     std::uint64_t next_cmd_seq_ = 0;
     std::uint64_t reported_watermark_ = 0;
     CommandCheckpointRange checkpointed_commands_;
+    bool leaving_checkpoint_ = false;   // leave_checkpoint waits for the answers of what was sent
+    std::uint64_t arrivals_ = 0;
+    bool heard_ask_due_ = false;  // asked and not sent yet: the link refused it
+    void send_heard_ask_unlocked();
     std::uint16_t server_major_ = 0;  // the server's wire major, from its frames on this link (0 = none yet)
     std::uint16_t server_minor_ = 0;  // its wire minor, with that major
     bool refused_ = false;            // the server is incompatible: nothing is sent until a new link
+    bool too_old_ = false;     // with refused_
     // A new link with commands pending from before it: only the lowest goes out until an ack comes
     // (flush_pending_commands).
     bool resend_probe_ = false;
@@ -693,6 +754,7 @@ private:
     std::map<std::string, StagingBlob> staging_blobs_;
     std::set<std::string> blob_asks_;   // asked for on this link, and not answered yet
     std::map<std::string, std::string> blob_refusals_;
+    std::uint64_t uncounted_arrivals_ = 0;
     struct UploadOut {
         std::uint64_t id = 0;
         std::string session;

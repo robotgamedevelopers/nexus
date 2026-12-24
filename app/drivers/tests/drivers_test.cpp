@@ -1110,6 +1110,42 @@ void test_all_five_harness_wall_and_launch_specs() {
     std::printf("  PASS test_all_five_harness_wall_and_launch_specs\n");
 }
 
+// What the conversation holds is the AI's own last message's usage (v1 driver.ts meterContextUsed), which Claude's result
+// leaves out: a sub-agent's message is not it, and the result changes nothing in it.
+void test_claude_context_is_its_last_messages() {
+    HarnessAdapter a(Harness::Claude);
+    const auto held = [&](std::string_view line) {
+        std::vector<proto::DriverMessage> out;
+        CHECK(a.feed_vendor_line(line, 1, out, 1).is_ok());
+        std::string all;
+        for (const auto& m : out) {
+            if (const auto* mu = std::get_if<proto::MeterUpdate>(&m)) {
+                if (mu->context_used) all += std::to_string(*mu->context_used) + (mu->context_window ? " " : ";");
+                if (mu->context_window) all += "of " + std::to_string(*mu->context_window) + ";";
+            }
+            if (const auto* dn = std::get_if<proto::Done>(&m)) all += dn->usage && dn->usage->context_used ? "done with it;" : "done;";
+        }
+        return all;
+    };
+    CHECK(held(R"({"type":"assistant","message":{"id":"m1","content":[],"usage":{"input_tokens":100,"output_tokens":20,"cache_read_input_tokens":30,"cache_creation_input_tokens":10}}})") == "160;");
+    CHECK(held(R"({"type":"assistant","parent_tool_use_id":"t1","message":{"id":"m2","content":[],"usage":{"input_tokens":999}}})").empty());
+    CHECK(held(R"({"type":"assistant","message":{"id":"m3","content":[]}})").empty());
+    CHECK(held(R"({"type":"result","subtype":"success","is_error":false,"result":"done","usage":{"input_tokens":100,"output_tokens":20}})") == "done;");
+    // Its size is the answering model's, among those that ran.
+    CHECK(held(R"({"type":"assistant","message":{"id":"m4","model":"claude-opus-5-6","content":[],"usage":{"input_tokens":5}}})") == "5;");
+    CHECK(held(R"({"type":"result","subtype":"success","is_error":false,"result":"done","usage":{},"modelUsage":{"claude-haiku-4-5":{"contextWindow":200000},"claude-opus-5-6":{"contextWindow":1000000}}})") == "of 1000000;done;");
+    // Another model's size shows from its first word on, once a result has told it: at the turn's start, or at its message
+    // with or without a usage. One no result has told yet leaves the size as it is.
+    CHECK(held(R"({"type":"system","subtype":"init","session_id":"s1","model":"claude-haiku-4-5"})") == "of 200000;");
+    CHECK(held(R"({"type":"assistant","message":{"id":"m5","model":"claude-opus-5-6","content":[],"usage":{"input_tokens":7}}})") == "7 of 1000000;");
+    CHECK(held(R"({"type":"assistant","message":{"id":"m6","model":"claude-haiku-4-5","content":[]}})") == "of 200000;");
+    CHECK(held(R"({"type":"assistant","parent_tool_use_id":"t1","message":{"id":"m7","model":"claude-opus-5-6","content":[]}})").empty());
+    CHECK(held(R"({"type":"assistant","message":{"id":"m8","model":"claude-fable-5-2","content":[],"usage":{"input_tokens":3}}})") == "3;");
+    // A result that leaves the answering model out goes by what an earlier one told of it.
+    CHECK(held(R"({"type":"assistant","message":{"id":"m9","model":"claude-opus-5-6","content":[]}})") == "of 1000000;");
+    CHECK(held(R"({"type":"result","subtype":"success","is_error":false,"result":"done","usage":{},"modelUsage":{"claude-haiku-4-5":{"contextWindow":200000}}})") == "of 1000000;done;");
+}
+
 void test_harness_adapters_and_catalog_sweep() {
     // 1. Claude adapter: init, stream delta, child Task start/end, rate_limit_event, result cost/usage.
     HarnessAdapter claude(Harness::Claude);
@@ -3868,6 +3904,39 @@ void test_v1_0_38_to_42_ports_and_slice2_inline_fixes() {
                                                         "check incoming/" + hex24 + "/shot.png please");
         CHECK(steer_json.find(R"("type":"image")") != std::string::npos);
         CHECK(steer_json.find(R"("mimeType":"image/png")") != std::string::npos);
+        // Claude is given it too, after the words, in its own shape: with a new prompt and with one sent into a turn.
+        const std::string named = "check incoming/" + hex24 + "/shot.png please";
+        HarnessAdapter claude(Harness::Claude);
+        claude.set_image_scope(CodexImageScope{tmp.path.string(), "", {}});
+        for (const auto& line : {claude.encode_turn_start(1, 1, "sid", named, "", ""), claude.encode_steer(2, 1, 43, "sid", named)}) {
+            const auto words = line.find("{\"text\":\"" + named + "\",\"type\":\"text\"}");
+            const auto image = line.find(R"("source":{"data":"iVBORw0KGgo)");
+            CHECK(words != std::string::npos && image != std::string::npos && words < image);
+            CHECK(line.find(R"("media_type":"image/png","type":"base64"},"type":"image"}])") != std::string::npos);
+        }
+        // One past 2000 pixels a side, and those past what one line takes together, go as their paths, which the text says.
+        const auto place = [&](const std::string& name, std::uint32_t side, std::size_t bytes) {
+            std::string file(reinterpret_cast<const char*>(png1x1), sizeof(png1x1));
+            for (int i = 0; i < 4; ++i) file[16 + i] = file[20 + i] = static_cast<char>(side >> (24 - 8 * i));
+            file.resize(std::max(file.size(), bytes), '\0');
+            std::ofstream(img_dir / name, std::ios::binary) << file;
+            return "incoming/" + hex24 + "/" + name + "\n";
+        };
+        const auto images = [](const std::string& line) {
+            std::size_t n = 0;
+            for (auto at = line.find(R"("type":"image")"); at != line.npos; at = line.find(R"("type":"image")", at + 1)) ++n;
+            return n;
+        };
+        const auto wide = claude.encode_turn_start(4, 3, "sid", place("wide.png", 2001, 0) + place("fits.png", 2000, 0), "", "");
+        CHECK(images(wide) == 1 && wide.find("wide.png is 2001 x 2001 pixels, past the 2000 a side") != std::string::npos);
+        std::string four;
+        for (int i = 0; i < 4; ++i) four += place("big" + std::to_string(i) + ".png", 100, 3500u * 1024u);
+        const auto many = claude.encode_turn_start(5, 4, "sid", four + "which one?", "", "");
+        CHECK(images(many) == 3 && many.find("big3.png takes this prompt's images past") != std::string::npos);
+        CHECK(many.find("which one?") != std::string::npos && many.size() < max_write_line_bytes(Harness::Claude));
+        for (const std::string& plain : {std::string("hello"), "see incoming/" + hex24 + "/gone.png"}) {
+            CHECK(claude.encode_turn_start(3, 2, "sid", plain, "", "").find("\"content\":\"" + plain + "\"") != std::string::npos);
+        }
     }
 
     // 4. v1.0.41 (63e052dd): Antigravity .gemini/config/config.json useAiCredits + dust credit filtering!
@@ -9235,6 +9304,7 @@ int main(int argc, char** argv) {
         test_antigravity_settings_and_worker_agent();
         test_all_five_harness_wall_and_launch_specs();
         test_harness_adapters_and_catalog_sweep();
+        test_claude_context_is_its_last_messages();
         test_session_meter_and_nexus_health();
         test_credits_reset_at_hold_and_auto_wake();
         test_poll_session_reaps_eof_on_a_later_poll_without_sleeping();

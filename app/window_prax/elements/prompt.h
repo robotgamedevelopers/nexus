@@ -9,12 +9,15 @@
 //   {"kind": "prompt", "key", "session": "7", "active": true, "focus": true, "animate": true, "limit": 32768,
 //    "width_percent", "height", "padding_x", "line_pitch", "max_lines", "fill", "border", "border_width", "radius",
 //    "bold", "bold_weight", "strong_weight", "normal_weight", "spans", "markup_opacity", "text_peak",
-//    "text": <reply_look>,  "copy": ["Command+C"], "cut": ["Command+X"],
+//    "text": <reply_look>,  "copy": ["Command+C"], "cut": ["Command+X"],  "select_start": [...],  "select_end": [...],
 //    "caret": {...}, "selection": {...}}
 //
 //   active      false while a menu, a card or a dialog has the keys: no caret and no selection show, and both come back
 //   focus       it takes the keyboard whenever nothing else has it (not on a phone, nor while find or a selected
 //               message has it)
+//   paste       {"file_bytes", "quote", "link"}: a paste of file_bytes or more is handed over for a file ({"kind":
+//               "prompt_pasted", "clip", "bytes"}), 0 for never; `quote`: a shorter one goes in at the caret as a quote,
+//               but for text that is one already and for a link alone; `link`: a link alone loses the space around it
 //   limit       the most bytes a draft holds; more is cut before a character, and said ({"kind": "prompt_cut", "given",
 //               "kept"})
 //   spans       how many of the draft's Markdown spans take their faces; later ones show as typed, markers dimmed

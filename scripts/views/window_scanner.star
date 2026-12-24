@@ -6,7 +6,7 @@ a light with no strip has, the session menu's. Nothing here moves: the engine dr
 edit of one, here or in the layer, is on the next frame.
 """
 
-load("scripts/views/theme.star", "V1_LAYER_DEFAULTS", "resolve_theme")
+load("scripts/views/theme.star", "V1_LAYER_DEFAULTS", "drawn_theme")
 
 # v1.0.80's shipped values (policy/rules/config.json, and src/window_app.h for those it leaves out), by the settings a
 # layer changes them with.
@@ -25,6 +25,7 @@ V1_TRANSCRIPT_STYLE = {
     "scanner_nudge_seconds": 0.3,
     "scanner_nudge_dark_seconds": 0.055,
     "idle_animations": True,
+    "battery_animation_idle_seconds": 0,
     "fill": "#252525",
     "radius": 25.2,
     "caption_padding_x": 14.98,
@@ -59,7 +60,7 @@ def _section(layer, name, defaults):
     return out
 
 def _tabs(layer):
-    resolved = resolve_theme(layer if type(layer) == "dict" else {})
+    resolved = drawn_theme(layer if type(layer) == "dict" else {})
     if not resolved["ok"]:
         fail("the settings layer does not resolve: " + resolved["error"])
     return resolved["theme"]["tab_style"]
@@ -96,6 +97,7 @@ def scanner(state, layer, room):
         "nudges": cursor["nudges"],
         "others": cursor.get("others", []),
         "still": transcript["idle_animations"] != True,
+        "battery_idle_seconds": transcript["battery_animation_idle_seconds"],
         "room": room,
         "share_percent": ui["scanner_share_percent"],
         "person_max_percent": ui["person_bubble_max_percent"],

@@ -6,6 +6,7 @@
 // balancedSentMaxWidth (:3432-3647).
 //
 //   {"kind": "bubble", "key", "look": <a look>, "text": "..."}                         text, drawn as an entry's is
+//   with "session": "7", a message to it: the images it was sent with stand above it
 //   {"kind": "bubble", "key", "look": <a look>, "lines": [{"text", "role", "ink"}]}    a label a line
 //
 // A look (scripts/views/window_transcript.star entry_look), lengths in logical px at the text's scale:
@@ -15,6 +16,7 @@
 //   fill, radius, outline_width, outline_ink, padding_x, padding_y, max_width_percent
 //   balanced                 its width is narrowed so its lines are even; `room_inset` px of the column are not its
 //   role, ink                of its one line, where what it shows is a line and not a message
+//   image_gap                between the images a person sent with a message, and between them and its text
 //   text                     how a message in it is drawn (window_reply.star reply_look)
 //   pending                  it is not sent yet: a dashed outline marches round it and its text breathes (v1:
 //                            pendingBubble, paintBubbleOutline). width, ink; dash and gap, in widths of the line; seconds,
@@ -51,6 +53,7 @@ struct BubbleLook {
     float max_width_percent = 100;
     bool balanced = false;
     float room_inset = 0;
+    float image_gap = 0;   // between the images a message was sent with, and between them and its text
     PrKitTextRole role = PrKitTextRole_Body;
     std::optional<PrColor> ink;
     ReplyLook text;
@@ -78,6 +81,11 @@ struct BoxStyles {
 PrLayoutNode declare_entry_row(Frame& f, PrLayoutNode column, const BubbleLook& look, PrUiKey key, float margin_top = 0);
 // The bubble in it. `max_width`, px, in place of the look's percentage.
 PrLayoutNode declare_bubble(Frame& f, PrLayoutNode row, const BubbleLook& look, float max_width = 0);
+// The images a person's message was sent with, in the order it names them, each its own rounded picture above the text's
+// bubble. `text` is the message as sent, a line for each. Returns what the bubble says: an image drawn takes its line out;
+// one this window does not hold, or that did not decode, is still named. Empty: nothing is left for a bubble.
+std::string declare_sent_pictures(Frame& f, ReplyDrawer& drawer, PrLayoutNode row, const BubbleLook& look,
+                                  std::uint64_t session, const std::string& text, float column_width);
 // A label with its spaces and line feeds kept, as every line of the transcript is set.
 PrLayoutNode declare_line(Frame& f, PrLayoutNode parent, std::string_view text, PrKitTextRole role,
                           const std::optional<PrColor>& ink);
@@ -132,6 +140,7 @@ private:
     };
     struct Spec {
         BubbleLook look;
+        std::uint64_t session = 0;
         std::string text;
         std::vector<Line> lines;
     };

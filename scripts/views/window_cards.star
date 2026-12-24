@@ -29,6 +29,7 @@ def _outline(config):
         "width": transcript["modal_outline_width"],
         "ink": config["prompt_style"]["caret_ink"],
         "still": not transcript["idle_animations"],
+        "battery_idle_seconds": transcript["battery_animation_idle_seconds"],
         "curve": transcript["scanner_curve"],
         "motion": transcript["scanner_motion"],
         "seconds": transcript["scanner_seconds"] * max(1, transcript["modal_pulse_slowdown"]),

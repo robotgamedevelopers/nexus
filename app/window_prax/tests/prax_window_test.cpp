@@ -5,6 +5,7 @@
 // what the person did as events (roadmap row 4.3; docs/ui-customization.md).
 //
 // Unit test: no clock, no socket, no network; it works in its own directory (a copy of the two scripts it drives).
+#include "input_events.h"
 #include "prax_painter.h"
 #include "prax_window.h"
 #include "starlark.h"
@@ -25,6 +26,7 @@
 #include <optional>
 #include <sstream>
 #include <string>
+#include <utility>
 #include <vector>
 
 #ifndef NEXUS_REPO_ROOT
@@ -324,9 +326,65 @@ void header_row(const fs::path& repo) {
     check(!lit(), "and stays dark at the next step");
 }
 
+// The selected tab breathes, and stands still under the system's reduced motion, and on battery once the person has been
+// away for the setting's time (v1: src/view.cpp idleAnimation).
+void motion(Game& game) {
+    PraxWindow window(2.0f);
+    const std::string state = R"({"tabs":[{"id":"2","kind":"ai","ai":"ada","title":"ada"}],"selected":"2"})";
+    const std::string layer = R"({"tab_style":{"selected_fill":"#ffffff","selected_opacity":0.5},"transcript_style":)"
+                              R"({"highlight_energy":1,"highlight_seconds":4,"battery_animation_idle_seconds":10}})";
+    // A pixel of the fill, left of the title, at `time`.
+    const auto fill_at = [&](double time) {
+        Pixels p;
+        if (!draw(game, window, state, layer, time, p)) return -1;
+        const auto box = window.box("tab:2");
+        check(box.has_value(), "the tab is laid out");
+        if (!box) return -1;
+        const auto x = static_cast<std::size_t>((box->x + 4) * 2), y = static_cast<std::size_t>((box->y + box->h / 2) * 2);
+        return static_cast<int>(p.rgba[(y * p.width_px + x) * 4u]);
+    };
+    (void)fill_at(0.0);
+    const int high = fill_at(5.0), low = fill_at(7.0);   // a quarter and three quarters of a breath
+    check(high > low + 8, "the selected tab breathes: " + std::to_string(high) + ", " + std::to_string(low));
+    check(window.wants_frame(7.0), "and wants frames for it");
+
+    nexus::app::engine::WindowComfort system;
+    system.reduced_motion = true;
+    window.set_comfort(system, 11.0);
+    const int still = fill_at(9.0);
+    check(still == fill_at(11.0) && still < high && still > low, "still under reduced motion, at its own opacity: " + std::to_string(still));
+    check(!window.wants_frame(11.0), "and no frame is wanted");
+
+    system = {};
+    system.saving_power = true;
+    window.set_comfort(system, 11.0);
+    check(fill_at(13.0) != still && window.wants_frame(13.0), "on battery it breathes for a while after a key");
+    check(fill_at(21.5) == still && !window.wants_frame(21.5), "and stands still ten seconds after the last one");
+    system.saving_power = false;
+    window.set_comfort(system, 11.0);
+    check(fill_at(25.0) != still, "on the mains it goes on");
+}
+
 }  // namespace
 
 int main() {
+    // A press carries its place in a double click to Prax (v1's tabs open their menu on a first click alone); a core that
+    // counts none sends 0, and each of its presses is a first one. Moves and releases have none.
+    {
+        namespace ci = nexus::core::interface;
+        ci::Input press;
+        press.kind = ci::InputKind::pointer_down;
+        PrAppEvent told{};
+        for (const auto& [sent, clicks] : {std::pair{0u, 1u}, std::pair{1u, 1u}, std::pair{2u, 2u}, std::pair{3u, 3u}, std::pair{300u, 255u}}) {
+            press.clicks = sent;
+            check(nexus::app::window_prax::prax_event(press, told) && told.pointer.clicks == clicks,
+                  "a press of count " + std::to_string(sent) + " is Prax's count " + std::to_string(clicks));
+        }
+        press.kind = ci::InputKind::pointer_up;
+        press.clicks = 2;
+        check(nexus::app::window_prax::prax_event(press, told) && told.pointer.clicks == 0, "a release has no count");
+    }
+
     constexpr float kRatio = 2.0f;
 
     // The window's own state, as the engine gives it (app/engine/window_sections/tabs.cpp): its tabs in the strip's order
@@ -430,8 +488,9 @@ int main() {
     const auto palette_first = game.must("kit_theme", R"([{"ui_palette":{"bg1":"#123456"}}])");
     check(palette_first.find("\"bg1\":\"#123456\"") != std::string::npos,
           "a person's ui_palette slot wins over the surface settings: " + palette_first);
-    // A layer that does not resolve fails the call: the window keeps drawing with the last good one.
-    const auto bad_layer = game.call("kit_theme", R"([{"tab_style":{"tab_height":500,"height":52}}])");
+    // A layer that cannot be put together fails the call: the window keeps drawing with the last good one. One with a value
+    // out of its range never comes here (window_settings.star check_layer, app/engine/window_layer.h).
+    const auto bad_layer = game.call("kit_theme", R"([{"tab_style":5}])");
     check(!bad_layer.ok && bad_layer.error.find("does not resolve") != std::string::npos,
           "a broken settings layer is refused, not replaced by the defaults: " + bad_layer.error);
 
@@ -762,6 +821,57 @@ int main() {
         check(still.rgba == before_refusal.rgba, "with the tree and the theme it had before they were refused");
         check(show(state) && paint(17.1), "and takes the next good one: " + paint_error);
 
+        // A tab dropped on another group's strip, where that group accepts it: said once, by the strip it is on, with
+        // nothing chosen; where it does not, nothing is said.
+        const std::string three = R"({"tabs":[{"id":"1","kind":"dashboard","title":"d"},{"id":"2","kind":"ai","ai":"ada"},)"
+                                  R"({"id":"3","kind":"ai","ai":"bo"}],"selected":"2"})";
+        for (const bool accepted : {true, false}) {
+            const std::string layer = std::string(R"({"tab_groups":[{"id":"boards","types":["dashboard"],"accepts_from":[)") +
+                                      (accepted ? "\"ais\"" : "") + R"(]},{"id":"ais","types":["ai"]}]})";
+            const std::string header = game.must("header", R"([{"tabs":)" + three + "}," + layer + "]");
+            const std::string whole = R"({"kind":"panel","key":"window","width_percent":100,"height_percent":100,"children":[)" + header + "]}";
+            const double at = accepted ? 18.0 : 19.0;
+            check(painter->show(game.must("kit_theme", "[{}]"), whole, paint_error) && paint(at), "two groups: " + paint_error);
+            if (!window.set_tree(whole, error) || !window.run(at, 640.0f, 200.0f, error)) return 1;
+            const auto board = window.box("tab:1"), ada = window.box("tab:2");
+            check(board && ada && board->x < ada->x, "a strip each");
+            if (!board || !ada) return 1;
+            const float ax = ada->x + ada->w / 2.0f, tx = board->x + 3.0f;
+            std::string heard;
+            const auto hear = [&] {
+                for (const auto& e : events) heard += e;
+            };
+            (void)send(Kind::pointer_down, ax, cy, at + 0.1);
+            for (int step = 1; step <= 12; ++step) {
+                (void)send(Kind::pointer_move, ax + (tx - ax) * static_cast<float>(step) / 12.0f, cy, at + 0.1 + step * 0.01);
+                hear();
+            }
+            (void)send(Kind::pointer_up, tx, cy, at + 0.3);
+            hear();
+            events.clear();
+            check(paint(at + 0.4), "drawn after the drop: " + paint_error);
+            hear();
+            const std::string want = accepted ? R"({"kind":"tab_received","strip":"tabs:boards","id":"2","to":0})" : "";
+            check(heard == want, "dropped on the other strip: " + heard);
+        }
+
+        // A window with no tab: its one line in its own middle, whatever it says.
+        PraxWindow alone(1.0f);
+        check(alone.set_theme(game.must("kit_theme", "[{}]"), error), "its theme: " + error);
+        for (const bool ready : {false, true}) {
+            const auto made = game.host.call("scripts/views/window_empty.star", "view",
+                                             std::string(R"([{"tabs":{"tabs":[]},"link":{"ready":)") + (ready ? "true" : "false") + "}},{}]");
+            check(made.ok, "the page of no tab: " + made.error);
+            const std::string whole = R"({"kind":"panel","key":"window","width_percent":100,"height_percent":100,"children":)" + made.result_json + "}";
+            if (!alone.set_tree(whole, error) || !alone.run(20.0, 640.0f, 200.0f, error)) {
+                check(false, "it is laid out: " + error);
+                return 1;
+            }
+            const auto line = alone.box("no_tabs_line");
+            check(line && std::abs(line->x + line->w / 2.0f - 320.0f) < 1.0f && std::abs(line->y + line->h / 2.0f - 100.0f) < 1.0f &&
+                      line->w <= 640.0f, "in the middle: " + (line ? std::to_string(line->x) + ", " + std::to_string(line->y) : "none"));
+        }
+
         // The tab under a layer's button is not pressed through it.
         check(show(state, R"(,{"kind":"layer","key":"over","align":"start","children":[)"
                           R"({"kind":"panel","key":"cover","fill":"#202020","width":640,"height":55}]})") &&
@@ -873,6 +983,7 @@ int main() {
     }
     check(window.frame(two_tabs, 15.9, 640.0f, 200.0f, error), "back to the strip: " + error);
     header_row(repo);
+    motion(game);
 
     // 8. A strip the tree no longer declares is let go.
     const std::string two_strips =

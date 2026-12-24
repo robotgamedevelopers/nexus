@@ -18,6 +18,7 @@
 #include "app/engine/window_keys.h"
 
 #include "pr/app_display.h"
+#include "pr/app_user_preferences.h"
 #include "pr/app_window.h"
 #include "pr/compress_select.h"
 #include "pr/draw.h"
@@ -39,6 +40,10 @@
 #include <string>
 #include <utility>
 #include <vector>
+
+#if defined(__APPLE__)
+#include "gpu_frame.h"
+#endif
 
 namespace nexus::app::window_prax {
 
@@ -98,12 +103,21 @@ struct PraxWindow::Impl {
     PrTextureCache* textures = nullptr;
     PrDrawGlyphDecoder* glyphs = nullptr;
     PrDrawRenderer* renderer = nullptr;
+#if defined(__APPLE__)
+    std::unique_ptr<GpuFrame> gpu;                       // the window is drawn by the GPU: `device` is its device
+    bool warmed[2] = {false, false};                     // its pipelines are made, for 8 bits a channel and for half floats
+#endif
     PrAppDisplay display{};
+    PrAppUserPreferences preferences = prAppUserPreferencesDefault();
     PrVec2 extent{0, 0};
     double time_s = 0.0;
     bool themed = false;                                 // a theme has been set: no frame is drawn before one
     bool ran = false;                                    // a tree has been laid out
     Element* captured = nullptr;                         // the element whose event() took the press being held
+    std::optional<engine::KeyHolder> told_keys;          // who has the keys, as the host says; none told: the first of what is open here
+    engine::KeyHolder keys = engine::KeyHolder::Window;  // for the input being offered
+    std::string field;                                   // the name of the field that has, or last had, the keyboard
+    std::string kept_field;                              // the name of the field that had the keyboard before something came over it
     bool stale = false;                                  // the tree in force is newer than the one laid out
     std::string theme_json;                              // the theme in force, as the game wrote it
     std::string ui_family, mono_family, default_family;  // the theme's families name these (PrFontFamily holds a view)
@@ -115,6 +129,9 @@ struct PraxWindow::Impl {
     ~Impl() {
         elements.reset();   // what they hold of the kit's and the cache's goes first
         frame.reset();
+#if defined(__APPLE__)
+        if (gpu) gpu->stop();
+#endif
         prDrawRendererDestroy(renderer);
         prKitDestroy(kit);
         prUiDestroy(ui);
@@ -122,12 +139,31 @@ struct PraxWindow::Impl {
         prLayoutTreeDestroy(tree);
         prDrawGlyphDecoderDestroy(glyphs);
         prTextureCacheDestroy(textures);
+#if defined(__APPLE__)
+        if (gpu) device = nullptr;   // its own to destroy
+#endif
         prGpuDeviceDestroy(device);
         prImageCodecSetDestroy(images);
         prCompressCodecSetDestroy(compress);
         prTextShaperDestroy(shaper);
         prFontSetDestroy(fonts);
         prFontSystemDestroy(system);
+    }
+
+    // The texts Prax shaped in the layout of the round just over: its own counts are of the last layout alone.
+    void count_layout() {
+        if (laid_out) inlines_shaped += prLayoutTreeStats(tree).inlinesShaped;
+        laid_out = false;
+    }
+    std::uint64_t inlines_shaped = 0;
+    bool laid_out = false;
+
+    // Whether an element is told of this input: a key, text or paste, only what hears it now.
+    bool hears(const Element& element, const core::interface::Input& input) const {
+        using core::interface::InputKind;
+        const bool key = input.kind == InputKind::key_down || input.kind == InputKind::key_up ||
+                         input.kind == InputKind::text || input.kind == InputKind::paste;
+        return !key || engine::hears_keys(element.key_part(), keys);
     }
 
     void build() {
@@ -137,7 +173,7 @@ struct PraxWindow::Impl {
     }
 };
 
-PraxWindow::PraxWindow(float pixel_ratio) : impl_(std::make_unique<Impl>()) {
+PraxWindow::PraxWindow(float pixel_ratio, bool gpu) : impl_(std::make_unique<Impl>()) {
     Impl& w = *impl_;
     w.ratio = pixel_ratio > 0.0f ? pixel_ratio : 1.0f;
     w.system = prFontSystemCreate(PrFontSystemBackend_Default);
@@ -148,7 +184,17 @@ PraxWindow::PraxWindow(float pixel_ratio) : impl_(std::make_unique<Impl>()) {
     tree_desc.shaper = w.shaper;
     tree_desc.targetPixelRatio = w.ratio;
     w.tree = prLayoutTreeCreate(&tree_desc);
-    w.device = prGpuDeviceCreate(PrGpuBackend_Memory, nullptr);
+#if defined(__APPLE__)
+    if (gpu) {
+        std::string why;
+        w.gpu = GpuFrame::create(why);
+        if (w.gpu) w.device = w.gpu->device();
+        else std::fprintf(stderr, "nexus window: drawn on the CPU: %s\n", why.c_str());
+    }
+#else
+    (void)gpu;
+#endif
+    if (w.device == nullptr) w.device = prGpuDeviceCreate(PrGpuBackend_Memory, nullptr);
     if (w.device != nullptr) {
         const PrTextureCacheDesc cache = prTextureCacheDescDefault(w.device);
         w.textures = prTextureCacheCreate(&cache);
@@ -159,6 +205,11 @@ PraxWindow::PraxWindow(float pixel_ratio) : impl_(std::make_unique<Impl>()) {
         w.glyphs = w.images != nullptr ? prSvgGlyphDecoderCreate(w.images, w.compress, w.textures) : nullptr;
         PrDrawRendererOptions options = prDrawRendererOptionsDefault();
         options.glyphDecoder = w.glyphs;
+#if defined(__APPLE__)
+        std::string why;
+        if (w.gpu && !w.gpu->start(w.glyphs, why)) std::fprintf(stderr, "nexus window: %s\n", why.c_str());
+        if (!w.gpu)
+#endif
         if (prDrawRendererCreate(PrDrawRendererBackend_Cpu, w.device, &options, &w.renderer) != PrStatus_Ok) {
             w.renderer = nullptr;
         }
@@ -201,7 +252,21 @@ PraxWindow::~PraxWindow() = default;
 bool PraxWindow::ready() const noexcept {
     const Impl& w = *impl_;
     return w.system != nullptr && w.fonts != nullptr && w.shaper != nullptr && w.tree != nullptr && w.ui != nullptr &&
-           w.kit != nullptr && w.renderer != nullptr;
+           w.kit != nullptr && (w.renderer != nullptr || on_gpu());
+}
+
+bool PraxWindow::on_gpu() const noexcept {
+#if defined(__APPLE__)
+    return impl_->gpu != nullptr && impl_->gpu->started();
+#else
+    return false;
+#endif
+}
+
+void PraxWindow::set_display(float headroom, float potential_headroom) {
+    // As Prax's app reports a display: 1 for one that shows nothing brighter than white.
+    impl_->display.headroom = headroom > 1.0f ? headroom : 1.0f;
+    impl_->display.potentialHeadroom = potential_headroom > 1.0f ? potential_headroom : 1.0f;
 }
 
 bool PraxWindow::set_theme(std::string_view theme_json, std::string& error) {
@@ -323,6 +388,16 @@ void PraxWindow::commit_tree() {
     if (std::find(live.begin(), live.end(), w.captured) == live.end()) w.captured = nullptr;
 }
 
+void PraxWindow::set_comfort(const engine::WindowComfort& comfort, double last_input_s) {
+    auto& p = impl_->preferences;
+    p.reducedMotion = comfort.reduced_motion;
+    // As Prax's app reports them for macOS: one setting decides both.
+    p.scrollbarsTakeSpace = !comfort.overlay_scrollbars;
+    p.scrollbarVisibility = comfort.overlay_scrollbars ? PrAppScrollbarVisibility_WhileActive : PrAppScrollbarVisibility_Always;
+    impl_->frame->saving_power = comfort.saving_power;
+    impl_->frame->last_input_s = last_input_s;
+}
+
 void PraxWindow::set_scale(float pixel_ratio) {
     Impl& w = *impl_;
     if (!(pixel_ratio > 0.0f) || pixel_ratio == w.ratio) return;
@@ -373,18 +448,30 @@ bool PraxWindow::run(double time_s, float width, float height, std::string& erro
         desc.delta = 0.0;
         desc.extent = w.extent;
         desc.display = w.display;
+        desc.preferences = w.preferences;
 #if defined(NEXUS_PRAX_UPSTREAM)
         prUiSetRoundLimit(w.ui, 4);
 #else
         desc.maxRounds = 4;
 #endif
-        prUiFrame(w.ui, &desc, [](void* context, PrUi*, const PrUiRound*) { static_cast<Impl*>(context)->build(); }, &w);
+        w.laid_out = false;
+        prUiFrame(w.ui, &desc, [](void* context, PrUi*, const PrUiRound*) {
+            auto& impl = *static_cast<Impl*>(context);
+            impl.count_layout();
+            impl.build();
+            impl.laid_out = true;   // Prax lays it out once this returns
+        }, &w);
+        w.count_layout();
         for (Element* element : w.elements->elements()) element->laid_out(f);
         if (!f.again_) break;
     }
     w.elements->release();
     w.ran = true;
     w.stale = false;
+    settle_keys();
+    for (const Element* element : w.elements->elements()) {
+        if (element->key_part() == engine::KeyHolder::FindBar && element->keys_open(f)) w.field = element->given_key();
+    }
     return true;
 }
 
@@ -405,7 +492,9 @@ bool PraxWindow::offer(const core::interface::Input& input) {
     if (!w.ran) return false;
     // A tree put in force since is laid out first: what an element knows of its nodes is of the tree it draws.
     std::string error;
-    if (w.stale && !refresh(w.time_s, error)) return false;
+    const auto& live = w.elements->elements();
+    const bool behind = std::any_of(live.begin(), live.end(), [&](const Element* e) { return e->behind(*w.frame); });
+    if ((w.stale || behind) && !refresh(w.time_s, error)) return false;
     PrAppEvent event{};
     if (!prax_event(input, event)) return false;
     if (event.kind == PrAppEventKind_KeyDown) w.frame->keys_last = true;
@@ -428,9 +517,10 @@ bool PraxWindow::offer(const core::interface::Input& input) {
         if (w.frame->press_to_kit) w.captured = nullptr;
         return true;
     }
+    settle_keys();
     const auto& elements = w.elements->elements();
     for (std::size_t i = elements.size(); i-- > 0;) {
-        if (!elements[i]->event(*w.frame, event)) continue;
+        if (!w.hears(*elements[i], input) || !elements[i]->event(*w.frame, event)) continue;
         if (input.kind == InputKind::pointer_down && input.button == 0) w.captured = elements[i];
         return true;
     }
@@ -442,13 +532,55 @@ void PraxWindow::let_go() {
     for (Element* element : impl_->elements->elements()) element->let_go(*impl_->frame);
 }
 
+// A window with no host to say who has the keys (a test's) goes by its own parts, in the same order.
+void PraxWindow::settle_keys() {
+    impl_->keys = impl_->told_keys ? *impl_->told_keys : keys_open().holder();
+}
+
+engine::KeysOpen PraxWindow::keys_open() {
+    Impl& w = *impl_;
+    engine::KeysOpen open;
+    std::string error;
+    if (!w.ran || (w.stale && !refresh(w.time_s, error))) return open;
+    for (const Element* element : w.elements->elements()) {
+        if (element->keys_open(*w.frame)) open.set(element->key_part());
+    }
+    return open;
+}
+
+void PraxWindow::keys_go_to(engine::KeyHolder holder) {
+    Impl& w = *impl_;
+    if (w.told_keys == holder) return;
+    const auto before = std::exchange(w.told_keys, holder).value_or(engine::KeyHolder::Window);
+    w.keys = holder;
+    if (!w.ran) return;
+    for (Element* element : w.elements->elements()) {
+        if (element->key_part() == before) element->let_go(*w.frame);
+    }
+    // The field that had the keyboard when something came over it has it again after: by its name, for what stood over it
+    // may have taken it out of the tree meanwhile. Unless the person has gone somewhere else.
+    if (engine::tab_has_keys(before)) {
+        w.kept_field = before == engine::KeyHolder::FindBar && !engine::tab_has_keys(holder) ? w.field : std::string();
+    } else if (engine::tab_has_keys(holder) && !w.kept_field.empty()) {
+        const PrLayoutNode kept = w.frame->find(std::exchange(w.kept_field, {}));
+        const PrLayoutNode now = prUiFocus(w.ui);
+        const bool gone = now == kPrLayoutNodeNone || !prLayoutNodeIsValid(w.tree, now);
+        if (gone && kept != kPrLayoutNodeNone && prLayoutNodeIsValid(w.tree, kept)) {
+            prUiSetFocus(w.ui, kept);
+            std::string error;
+            (void)refresh(w.time_s, error);
+        }
+    }
+}
+
 bool PraxWindow::typed(const core::interface::Input& input) {
     Impl& w = *impl_;
     PrAppEvent event{};
     if (!w.ran || !prax_event(input, event)) return false;
+    settle_keys();
     const auto& elements = w.elements->elements();
     for (std::size_t i = elements.size(); i-- > 0;) {
-        if (elements[i]->typed(*w.frame, event)) return true;
+        if (w.hears(*elements[i], input) && elements[i]->typed(*w.frame, event)) return true;
     }
     return false;
 }
@@ -479,7 +611,7 @@ const Element* PraxWindow::Impl::key_taker(const core::interface::Input& input) 
     PrAppEvent event{};
     if (!ran || prUiFocus(ui) == kPrLayoutNodeNone || !prax_event(input, event)) return nullptr;
     for (const Element* element : elements->elements()) {
-        if (element->keyboard(*frame, event)) return element;
+        if (hears(*element, input) && element->keyboard(*frame, event)) return element;
     }
     return nullptr;
 }
@@ -518,7 +650,9 @@ bool PraxWindow::wants_frame(double time_s) const {
     for (const Element* element : w.elements->elements()) {
         if (element->wants_frame(time_s)) return true;
     }
-    return prUiOutput(w.ui).wantsFrame;
+    // Prax's own: a frame at once, or one at a time it names, for what changes by itself then.
+    const auto out = prUiOutput(w.ui);
+    return out.wantsFrame || (out.frameTime != 0.0 && time_s >= out.frameTime);
 }
 
 bool PraxWindow::on_legacy(float x, float y) const {
@@ -531,22 +665,56 @@ bool PraxWindow::on_legacy(float x, float y) const {
     return false;
 }
 
+std::uint64_t PraxWindow::shapings() const {
+    std::uint64_t made = impl_->frame->advances() + impl_->inlines_shaped;
+    for (const Element* element : impl_->elements->elements()) made += element->shapings();
+    return made;
+}
+
 std::size_t PraxWindow::count(std::string_view kind) const { return impl_->elements->count(kind); }
+
+namespace {
+// The last frame's picture, released by the caller. The last frame committed the tree's scene to the compositor, whose
+// frame records it in the target's pixels (v1: src/offscreen.cpp render).
+PrDrawList* picture_of(PrUi* ui) {
+    PrDrawList* list = prDrawListCreate();
+#if defined(NEXUS_PRAX_UPSTREAM)
+    prLayoutCompositorPlay(prUiCompositor(ui), 0, prAffine2Identity(), list);
+#else
+    prLayoutCompositorPlay(prUiCompositor(ui), 0, list);
+#endif
+    return list;
+}
+}  // namespace
+
+bool PraxWindow::render_to(const engine::FrameSurface& surface, std::string& error) {
+#if defined(__APPLE__)
+    Impl& w = *impl_;
+    if (!on_gpu() || !w.ran) {
+        error = "nothing drawn yet, or no GPU to draw it";
+        return false;
+    }
+    // The pipelines first, once for each depth of surface: before the first frame, not in one a person waits for.
+    if (!std::exchange(w.warmed[surface.half_float ? 1 : 0], true) && !w.gpu->warm(surface.half_float, error)) return false;
+    PrDrawList* list = picture_of(w.ui);
+    const bool drawn = w.gpu->draw(list, GpuTarget{surface.slot, surface.io_surface, surface.generation, surface.half_float}, error);
+    prDrawListRelease(list);
+    prTextureCacheTrim(w.textures);
+    return drawn;
+#else
+    (void)surface;
+    error = "no GPU surfaces here";
+    return false;
+#endif
+}
 
 bool PraxWindow::render(Pixels& out, std::string& error) {
     Impl& w = *impl_;
-    if (!ready() || !w.ran) {
+    if (!ready() || !w.ran || w.renderer == nullptr) {
         error = "nothing drawn yet";
         return false;
     }
-    PrDrawList* list = prDrawListCreate();
-    // The last frame committed the tree's scene to the compositor, whose frame records it in the target's pixels
-    // (v1: src/offscreen.cpp render).
-#if defined(NEXUS_PRAX_UPSTREAM)
-    prLayoutCompositorPlay(prUiCompositor(w.ui), 0, prAffine2Identity(), list);
-#else
-    prLayoutCompositorPlay(prUiCompositor(w.ui), 0, list);
-#endif
+    PrDrawList* list = picture_of(w.ui);
     out.width_px = static_cast<std::uint32_t>(std::lround(w.extent.x * w.ratio));
     out.height_px = static_cast<std::uint32_t>(std::lround(w.extent.y * w.ratio));
     out.rgba.assign(static_cast<std::size_t>(out.width_px) * out.height_px * 4u, 0);

@@ -3539,6 +3539,7 @@ Status DriverSessionManager::poll_session(const std::string& session_id, int tim
             if (rt.snap.config.harness != Harness::Codex && catalog_answered(rt, ln, now_ms)) continue;
             Status bs = advance_codex_boot(rt, ln, now_ms);
             if (!bs.is_ok()) return bs;
+            if (rt.driver_number != reading) return Status::ok();
             continue;
         }
         if (settings_answered(rt, ln) || catalog_answered(rt, ln, now_ms)) continue;

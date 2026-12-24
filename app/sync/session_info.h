@@ -44,8 +44,13 @@ struct SessionCreditsRecord {
     bool out = false;
     std::uint64_t reset_at = 0;
     std::string account;
+    // How accounts.json knows that account besides its name: its sign-in address and its label, each empty when it has
+    // none. The bubble names it by the first there is (v1 Hub::creditsAccountText).
+    std::string account_email{};
+    std::string account_label{};
     bool operator==(const SessionCreditsRecord& o) const noexcept {
-        return session_id == o.session_id && out == o.out && reset_at == o.reset_at && account == o.account;
+        return session_id == o.session_id && out == o.out && reset_at == o.reset_at && account == o.account &&
+               account_email == o.account_email && account_label == o.account_label;
     }
 };
 
@@ -64,6 +69,15 @@ struct SessionGoalRecord {
 [[nodiscard]] bool decode_session_goal_record(store::ByteSpan data, SessionGoalRecord& out);
 [[nodiscard]] std::optional<SessionGoalRecord> read_replicated_session_goal(const WindowSync& win,
                                                                             std::uint64_t session_id);
+
+// That the session's harness compacts its AI's context now (v1.0.80 SessionView::compacting): the record is there while it
+// does, and only then. Written by the server from the driver's session, which has it in memory alone, so none outlives the
+// harness that said it; erased when the session closes.
+inline constexpr const char* kKindSessionCompacting = "session_compacting";
+
+[[nodiscard]] store::Bytes encode_session_compacting_record(std::uint64_t session_id);
+[[nodiscard]] bool decode_session_compacting_record(store::ByteSpan data, std::uint64_t& session_id);
+[[nodiscard]] bool read_replicated_session_compacting(const WindowSync& win, std::uint64_t session_id);
 
 [[nodiscard]] store::Bytes encode_session_credits_record(const SessionCreditsRecord& rec);
 [[nodiscard]] bool decode_session_credits_record(store::ByteSpan data, SessionCreditsRecord& out);

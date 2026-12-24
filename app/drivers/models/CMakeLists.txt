@@ -165,3 +165,20 @@ endforeach()
 # A faulty walk: the session's record changes account under its running driver.
 app_drivers_tlc(app_drivers_tlc_session_account_trace_faulty_relabel AppSessionAccountTrace AppSessionAccountTrace.cfg deadlock
                 WALK app_drivers_session_account_walk DATA AppSessionAccountTraceData SEED 1 STEPS 120 FAULTY relabel)
+
+# The models Codex offers, asked for page by page (app/drivers/model_catalog.cpp): one driver's whole list or none.
+app_drivers_tlc(app_drivers_tlc_catalog_ask AppCatalogAsk AppCatalogAsk.cfg pass NODEADLOCK)
+app_drivers_tlc(app_drivers_tlc_catalog_ask_any_id AppCatalogAsk witnesses/WAppCatalogAskAnyId.cfg
+                invariant PROPERTY Learned NODEADLOCK)
+app_drivers_tlc(app_drivers_tlc_catalog_ask_keep AppCatalogAsk witnesses/WAppCatalogAskKeep.cfg
+                invariant PROPERTY Learned NODEADLOCK)
+app_drivers_tlc(app_drivers_tlc_catalog_ask_round AppCatalogAsk witnesses/WAppCatalogAskRound.cfg
+                invariant PROPERTY AsksEnd NODEADLOCK)
+foreach(seed 1 2 3)
+    app_drivers_tlc(app_drivers_tlc_catalog_ask_trace_${seed} AppCatalogAskTrace AppCatalogAskTrace.cfg pass
+                    WALK app_drivers_catalog_ask_walk DATA AppCatalogAskTraceData SEED ${seed} STEPS 400)
+endforeach()
+# The walk gives an answer said again the open question's id, so that the code takes it: the model refuses the trace.
+app_drivers_tlc(app_drivers_tlc_catalog_ask_trace_faulty_late AppCatalogAskTrace AppCatalogAskTrace.cfg
+                invariant PROPERTY Matches
+                WALK app_drivers_catalog_ask_walk DATA AppCatalogAskTraceData SEED 1 STEPS 400 FAULTY late)

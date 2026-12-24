@@ -7,15 +7,16 @@ colour, size or choice of its own, and refuses a value it does not know.
 
 v1.0.80 is the specification: the strip is src/view.cpp's strip() and its theme is windowTheme() (src/view.cpp), with
 the values of policy/rules/config.json. Every value comes from the settings layer over the defaults here and in
-theme.star (resolve_theme), so a change to the layer, or to this file or theme.star, is drawn on the next frame with no
+theme.star (drawn_theme), so a change to the layer, or to this file or theme.star, is drawn on the next frame with no
 restart (docs/ui-customization.md).
 """
 
-load("scripts/views/theme.star", "resolve_theme")
+load("scripts/views/theme.star", "drawn_theme")
 load("scripts/views/window_accounts.star", "open_picker")
 load("scripts/views/window_config.star", "TAB_NAVIGATION", "client_config")
 load("scripts/views/window_dashboard.star", "shows_page")
-load("scripts/views/window_rules.star", "clock_text", "tab_groups")
+load("scripts/views/window_layout.star", "accepts", "move", "placed")
+load("scripts/views/window_rules.star", "arrow_step", "clock_text", "tab_groups")
 load("scripts/views/window_words.star", "ACCOUNT_AUTO", "ACCOUNT_AUTO_NAMED", "ACCOUNT_NAMED", "ACCOUNT_NONE", "NEW_TERMINAL_BUTTON", "fill")
 
 # No __exports__: these are the window's own calls (StarlarkHost::call), not functions an AI may call by RPC.
@@ -46,12 +47,16 @@ V1_UI_STYLE = {
     "display_line_height": 1.42,
     "highlight_sdr_pulse": 0.1,
     "highlight_sdr_flash": 0.19,
+    "highlight_hdr_floor": 0.1,
+    "highlight_hdr_pulse": 0.1,
+    "highlight_hdr_flash": 1.25,
 }
 V1_TRANSCRIPT_STYLE = {
     "highlight_energy": 2.5,
     "highlight_seconds": 4,
     "flash_seconds": 0.22,
     "idle_animations": True,
+    "battery_animation_idle_seconds": 0,
     "ink": "#ffffff",
     "person_ink": "#ffffff",
     "notice_ink": "#ffffff",
@@ -89,7 +94,7 @@ SCRIPT_ERROR_SUFFIX = " - showing the last good version"
 def _theme(layer):
     """The resolved theme of the settings layer. A layer that does not resolve fails the call, and the window keeps
     the last good layer it drew with."""
-    resolved = resolve_theme(layer if type(layer) == "dict" else {})
+    resolved = drawn_theme(layer if type(layer) == "dict" else {})
     if not resolved["ok"]:
         fail("the settings layer does not resolve: " + resolved["error"])
     return resolved["theme"]
@@ -197,14 +202,11 @@ def tab_title(tab, layer = {}):
 def in_groups(state, layer = {}):
     """`state` with its tabs in the order the window shows them, each with its "group": the groups in the layer's
     tab_groups order, then those of the kinds none of them takes (v1: src/model.cpp set_tab_groups). The window's own
-    order holds within a group."""
+    order holds within a group, until the person moves a tab into another (window_layout.star)."""
     if not state.get("tabs", {}).get("tabs"):
         return state
-    groups = tab_groups(client_config(layer), [])
-    shown = []
-    for group in groups:
-        shown.extend([dict(t, group = group["id"]) for t in state["tabs"]["tabs"] if t.get("kind", "ai") in group["types"]])
-    return dict(state, tabs = dict(state["tabs"], tabs = shown))
+    tabs = state["tabs"]
+    return dict(state, tabs = dict(tabs, tabs = placed(tabs["tabs"], tabs.get("layout", []), tab_groups(client_config(layer), []))))
 
 def account_caption(account, auto):
     """What the control under a tab's title says: `account` is {"label", "auto": the session picks it by itself},
@@ -257,7 +259,7 @@ def _tab(tab, index, selected, tabs, layer):
         result["height"] = tabs["height"]
     if selected:
         # The selected tab is a filled, rounded pill with no accent rule under it; it breathes, and flashes when chosen
-        # (src/view.cpp strip and highlight, the SDR branch), unless idle animations are off.
+        # (src/view.cpp strip and highlight), unless idle animations are off.
         result["radius"] = tabs["selected_radius"]
         result["bottom_rule"] = False
         energy = transcript["highlight_energy"] if transcript["idle_animations"] else 0
@@ -270,14 +272,20 @@ def _tab(tab, index, selected, tabs, layer):
                 "flash": ui["highlight_sdr_flash"],
                 "period": transcript["highlight_seconds"],
                 "flash_seconds": transcript["flash_seconds"],
+                "battery_idle_seconds": transcript["battery_animation_idle_seconds"],
+                "hdr_floor": ui["highlight_hdr_floor"],
+                "hdr_pulse": ui["highlight_hdr_pulse"],
+                "hdr_flash": ui["highlight_hdr_flash"],
             }
         else:
             result["background"] = _with_opacity(tabs["selected_fill"], tabs["selected_opacity"])
     return result
 
 def _strips(shown, selected, theme, layer, last_grows):
-    """One strip for each group of tabs, side by side: a tab is dragged within its own (v1: src/view.cpp strips)."""
+    """One strip for each group of tabs, side by side: a tab is dragged within its own, or into another where a group
+    accepts it (v1: src/view.cpp strips)."""
     tabs = theme["tab_style"]
+    exchange = any([g["accepts_from"] for g in tab_groups(client_config(layer), [])])
     reorder = layer.get("reorder_tabs", V1_REORDER_TABS) if type(layer) == "dict" else V1_REORDER_TABS
     strips = []
     for i, tab in enumerate(shown):
@@ -290,9 +298,10 @@ def _strips(shown, selected, theme, layer, last_grows):
                 "direction": "row",
                 "flex": "fixed",
                 "reorderable": reorder == True,
+                "exchange": exchange,
                 # An AI's tab has a prompt and a terminal's a shell, which hold the keyboard whatever was clicked: Left and
                 # Right are the caret's there (v1: the prompt takes the focus back every round). A
-                # dashboard's page has them too; only the window's own tab, which has no page, leaves them to the strip.
+                # dashboard's page has them too; only one with no page leaves them to the strip.
                 "keys": any([t["id"] == selected and t.get("kind") == "dashboard" and not t.get("url") for t in shown]),
                 "height": tabs["height"] + theme["strip_border_height"],
                 "tabs": [],
@@ -417,18 +426,23 @@ def tab_view(state, layer = {}):
 # (tab_navigation), round the ends unless tab_navigation_wrap is false (v1.0.80: src/view.cpp strip, "the key steps as its
 # Command chord does"; policy/rules/client/window.star). Where the kit stops, the strip says strip_end and the game
 # answers here.
-def _strip_end(tabs, key, layer):
-    config = client_config(layer)
-    step = 0
-    for chord, by in config.get("tab_navigation", TAB_NAVIGATION).items():
-        if chord.split("+")[-1] == {"left": "ArrowLeft", "right": "ArrowRight"}[key]:
-            step = by
+def _strip_end(state, key, layer):
+    tabs = state.get("tabs", {})
     ids = [t["id"] for t in tabs.get("tabs", [])]
-    if step == 0 or tabs.get("selected") not in ids:
+    to = arrow_step(state, {"left": "ArrowLeft", "right": "ArrowRight"}[key], layer)
+    if to == None or to >= len(ids) or tabs.get("selected") not in ids or ids[to] == tabs["selected"]:
         return []
-    at = ids.index(tabs["selected"])
-    to = (at + step) % len(ids) if config.get("tab_navigation_wrap", True) else max(0, min(at + step, len(ids) - 1))
-    return [{"do": "select_tab", "id": ids[to]}] if to != at else []
+    return [{"do": "select_tab", "id": ids[to]}]
+
+def _moved(state, event, layer, select):
+    shown = in_groups(state, layer)["tabs"]["tabs"]
+    group = event["strip"][len("tabs:"):]
+    source = [t["group"] for t in shown if t["id"] == event["id"]]
+    if not source or not accepts(tab_groups(client_config(layer), []), source[0], group):
+        return []
+    actions = move(shown, state["tabs"].get("layout", []), event["id"], group, event["to"], select)
+    # The tab in front stays so: chosen again, a dashboard's would go back to its own address.
+    return [a for a in actions if a != {"do": "select_tab", "id": state["tabs"].get("selected")}]
 
 def event(state, event, layer = {}):
     """What the strip's events do (app/window_prax/elements/tab_strip.h); [] for another's event."""
@@ -436,7 +450,10 @@ def event(state, event, layer = {}):
     if kind == "tab_chosen":
         return [{"do": "select_tab", "id": event["id"]}]
     if kind == "tab_moved":
-        return [{"do": "move_tab", "id": event["id"], "to": event["to"], "strip": event["order"], "select": True}]
+        return _moved(state, event, layer, True)
+    if kind == "tab_received":
+        # Dropped on another group's strip. What shows stays, as in v1.
+        return _moved(state, event, layer, False)
     if kind == "tab_clicked" and shows_page(state):
         # A click on the selected dashboard goes back to its own address (v1: src/view.cpp select).
         return [{"do": "select_tab", "id": event["id"]}]
@@ -445,14 +462,14 @@ def event(state, event, layer = {}):
     if kind == "pressed" and event["key"] == "new_terminal":
         return [{"do": "open_terminal"}]
     if kind == "strip_end":
-        return _strip_end(state.get("tabs", {}), event["key"], layer)
+        return _strip_end(state, event["key"], layer)
     return []
 
 def with_error(view, error, layer = {}):
     """`view`, the last good one, with one line under its header naming a script that failed to compile or to run."""
-    palette = resolve_theme(layer if type(layer) == "dict" else {})
+    palette = drawn_theme(layer if type(layer) == "dict" else {})
     if not palette["ok"]:
-        palette = resolve_theme({})
+        palette = drawn_theme({})
     first = error.split("\n")[0]
     out = dict(view)
     children = list(view.get("children", []))
@@ -557,10 +574,27 @@ def test_strip_events():
     state = {"tabs": {"tabs": [{"id": "1"}, {"id": "2"}, {"id": "3"}], "selected": "1"}}
     if event(state, {"kind": "tab_chosen", "id": "2"}) != [{"do": "select_tab", "id": "2"}]:
         fail("a tab chosen is selected")
-    if event(state, {"kind": "tab_moved", "id": "1", "to": 2, "order": ["1", "2", "3"]}) != [
+    if event(state, {"kind": "tab_moved", "strip": "tabs:ais", "id": "1", "to": 2, "order": ["1", "2", "3"]}, _TEST_LAYER) != [
         {"do": "move_tab", "id": "1", "to": 2, "strip": ["1", "2", "3"], "select": True},
     ]:
         fail("a tab dragged is moved")
+    mixed = {"tabs": {"tabs": [{"id": "1"}, {"id": "4", "kind": "dashboard"}], "selected": "1"}}
+    dropped = {"kind": "tab_received", "strip": "tabs:boards", "id": "1", "to": 0}
+    if event(mixed, dropped, _TEST_LAYER) != []:
+        fail("a group that accepts none takes none")
+    open_layer = dict(_TEST_LAYER, tab_groups = [{"id": "boards", "types": ["dashboard"], "accepts_from": ["ais"]}, {"id": "ais", "types": ["ai"]}])
+    if event(mixed, dropped, open_layer) != [{"do": "arrange_tabs", "tabs": [["1", "boards"], ["4", ""]]}]:
+        fail("one that accepts it has it where it was dropped")
+    # The dashboard in front, dragged among the tabs it now stands with, is not chosen again; another is chosen.
+    beside = {"tabs": dict(mixed["tabs"], layout = [["1", "boards"], ["4", ""]], selected = "4")}
+    drag = {"kind": "tab_moved", "strip": "tabs:boards", "order": ["1", "4"]}
+    if event(beside, dict(drag, id = "4", to = 0), open_layer) != [{"do": "arrange_tabs", "tabs": [["4", ""], ["1", "boards"]]}]:
+        fail("a drag of the dashboard in front is no ask for its own address")
+    if event(beside, dict(drag, id = "1", to = 1), open_layer)[1:] != [{"do": "select_tab", "id": "1"}]:
+        fail("a tab dragged is chosen")
+    for change, want in [(_TEST_LAYER, False), (open_layer, True)]:
+        if [s["exchange"] for s in header(mixed, change)["children"][0]["children"]] != [want, want]:
+            fail("strips exchange tabs only where a group accepts some")
     if event(state, {"kind": "strip_end", "key": "left"}, _TEST_LAYER) != [{"do": "select_tab", "id": "3"}]:
         fail("Left on the first tab steps round to the last")
     if event(state, {"kind": "strip_end", "key": "right"}, _TEST_LAYER) != [{"do": "select_tab", "id": "2"}]:
@@ -569,6 +603,11 @@ def test_strip_events():
         fail("tab_navigation_wrap false stops at the ends")
     if event(state, {"kind": "strip_end", "key": "left"}, dict(_TEST_LAYER, tab_navigation = {})) != []:
         fail("an arrow the person bound to nothing steps nowhere")
+    last = {"tabs": dict(state["tabs"], selected = "3")}
+    if event(last, {"kind": "strip_end", "key": "right"}, dict(_TEST_LAYER, tab_navigation = {
+        "Command+ArrowRight": 2, "Command+Shift+ArrowRight": 1,
+    })) != [{"do": "select_tab", "id": "2"}]:
+        fail("of two keys on the arrow, the first says how far it steps")
     if event(state, {"kind": "key", "chord": "A", "repeat": False}) != []:
         fail("another view's event is not the strip's")
 

@@ -1,10 +1,11 @@
 // The window's own sync replica as the elements of its painter read it (app/engine/window_element_facts.h).
 //
-// Locked, it answers as if there were nothing. A transcript is decoded once for each version of its record and kept, by
-// session, until the window locks or its server changes.
+// Locked, it answers as if there were nothing. A transcript is decoded once for each version of its record, and again
+// when older entries of it or a new snapshot came, and kept, by session, until the window locks or its server changes.
 #pragma once
 
 #include "app/engine/window_element_facts.h"
+#include "app/engine/window_terminals.h"
 #include "app/sync/session_cursor.h"
 #include "app/sync/sync.h"
 #include "app/sync/transcript_log.h"
@@ -37,10 +38,17 @@ public:
     void set_home(std::string home) { home_ = std::move(home); }
     bool draft(std::uint64_t session_id, WindowDraft& out) const override;
     bool draft_image(std::uint64_t session_id, std::size_t index, const BytesFn& read) const override;
+    const window::SentPicture* sent_picture(std::uint64_t session_id, std::string_view line) const override;
+    std::string_view sent_message(std::uint64_t session_id, const std::string& text) const override;
+    std::shared_ptr<const terminals::TerminalView> terminal(std::uint64_t tab) const override;
+    void set_terminals(const WindowTerminals* terminals) { terminals_ = terminals; }
 
 private:
     struct Decoded {
-        std::uint64_t revision = 0;
+        std::uint64_t revision = 0;                  // another each time it is read
+        // The record's version, the oldest entry the window held, and the snapshots it had taken: one made for another view
+        // (hide mode) has other entries at the same version.
+        std::uint64_t version = 0, first = 0, snapshots = 0;
         std::uint64_t open_turn_id = 0;
         std::vector<sync::SyncedTranscriptEntry> entries;
         std::uint64_t sealed_revision = 0;           // another each time they are read whole
@@ -48,10 +56,11 @@ private:
         std::optional<sync::TranscriptHead> head;    // none for a transcript kept whole in one record
     };
     bool read_tail(const sync::TranscriptHead& head, Decoded& held) const;
-    mutable std::uint64_t whole_reads_ = 0;             // never starts again: who reads outlives a lock, and compares
+    mutable std::uint64_t reads_ = 0, whole_reads_ = 0;   // never start again: who reads outlives a lock, and compares
     const sync::WindowSync* sync_ = nullptr;            // null while locked
     window::WindowShell* shell_ = nullptr;              // null while locked
     std::string home_;
+    const WindowTerminals* terminals_ = nullptr;        // null: no server; not read while locked
     mutable std::map<std::uint64_t, Decoded> transcripts_;   // by session; dropped when locked or the server changes
 };
 
@@ -62,6 +71,7 @@ public:
         shell_ = &shell;
         if (!shell.client_lock().draws_content()) clips_.clear();
     }
+    void set_terminals(WindowTerminals* terminals) { terminals_ = terminals; }
 
     bool set_draft(std::uint64_t session_id, const WindowDraft& draft) override;
     bool set_secret(std::string_view text) override;
@@ -72,10 +82,13 @@ public:
     // What an element handed over under `id`, or null; and letting all of it go.
     const WindowClip* clip(const std::string& id) const;
     void forget_clips() { clips_.clear(); }
+    bool terminal_input(std::uint64_t tab, std::string_view bytes) override;
+    bool terminal_resize(std::uint64_t tab, std::uint32_t columns, std::uint32_t rows) override;
 
 private:
     window::WindowShell* shell_ = nullptr;
     std::map<std::string, WindowClip> clips_;
+    WindowTerminals* terminals_ = nullptr;
 };
 
 }  // namespace nexus::app::engine

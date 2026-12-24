@@ -115,6 +115,8 @@ struct SurfaceDesc {
     std::uint32_t color_space = interface::color_space::unspecified;
     // The presenter's tick this frame answers (FrameTick::frame_number); 0 when its owner numbers frames on its own.
     std::uint64_t answers_tick = 0;
+    bool secret_input = false;  // interface::Surface::secret_input
+    std::uint32_t text_epoch = 0;
 };
 
 struct PresenterSnapshot {

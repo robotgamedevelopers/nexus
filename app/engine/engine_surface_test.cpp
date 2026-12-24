@@ -36,6 +36,11 @@ bool stock_ai_composer(const ae::EngineConfig& config) {
     if (!expect(engine.open().ok(), "open stock script tree")) return false;
     auto& shell = engine.shell();
 
+    nexus::app::window::TabState board;
+    board.tab_id = 1;
+    board.group = nexus::app::window::TabGroup::Dashboard;
+    board.title = "Dashboard";
+    if (!expect(shell.open_tab(board).is_ok(), "open a dashboard's tab")) return false;
     nexus::app::window::TabState tab;
     tab.tab_id = 2;
     tab.session_id = 101;
@@ -106,6 +111,11 @@ bool live_selected_tab_opacity(const ae::EngineConfig& config) {
     ae::UnifiedWindowEngine window(config);
     if (!expect(server.start().is_ok() && window.open(&link.window_side()).ok(),
                 "open window with a live settings connection")) return false;
+    nexus::app::window::TabState shown;   // a tab no server's list takes away
+    shown.tab_id = 7;
+    shown.group = nexus::app::window::TabGroup::Terminal;
+    shown.title = "Terminal";
+    if (!expect(window.shell().open_tab(shown).is_ok(), "open a tab to show")) return false;
 
     constexpr std::uint32_t width = 160;
     constexpr std::uint32_t height = 96;
@@ -141,15 +151,15 @@ bool live_selected_tab_opacity(const ae::EngineConfig& config) {
     constexpr std::array<std::uint8_t, 4> opaque{134, 197, 255, 255};
     constexpr std::array<std::uint8_t, 4> transparent{0, 0, 0, 255};
     return paint(stock, "use stock selected tab opacity") &&
-           put_layer(R"({"settings":{"tab_style":{"selected_opacity":1}}})") &&
+           put_layer(R"({"version":1,"settings":{"tab_style":{"selected_opacity":1}}})") &&
            paint(opaque, "apply an opaque highlight on the next frame") &&
-           put_layer(R"({"settings":{"tab_style":{"selected_opacity":2}}})") &&
+           put_layer(R"({"version":1,"settings":{"tab_style":{"selected_opacity":2}}})") &&
            paint(opaque, "keep the last good highlight when validation refuses a value") &&
-           put_layer(R"({"settings":{"tab_style":{"selected_opacity":0}}})") &&
+           put_layer(R"({"version":1,"settings":{"tab_style":{"selected_opacity":0}}})") &&
            paint(transparent, "apply a transparent highlight without restarting the window") &&
-           put_layer(R"({"settings":{"tab_style":{}}})") &&
+           put_layer(R"({"version":1,"settings":{"tab_style":{}}})") &&
            paint(stock, "restore stock opacity when the setting is unset") &&
-           put_layer(R"({"settings":{"tab_style":{"selected_opacity":1}}})") &&
+           put_layer(R"({"version":1,"settings":{"tab_style":{"selected_opacity":1}}})") &&
            paint(opaque, "apply a new highlight after resetting") &&
            erase_layer() && paint(stock, "restore stock opacity when the layer is removed");
 }
@@ -208,7 +218,7 @@ bool present_tick(ci::Session& session, const cp::Handle& connection, cw::Presen
     std::vector<std::uint8_t> expected;
     if (!expect(presenter.readback_presented(actual_width, actual_height, actual).ok(), "read presented pixels") ||
         !expect(reference.render_surface_rgba("scripts/sprint/dashboard.star", "build_sprint_dashboard",
-                                              "", sequence, width, height, expected, scale).ok(), "render reference") ||
+                                              "", sequence, width, height, expected, scale, nullptr, true).ok(), "render reference") ||
         !expect(actual_width == width && actual_height == height && actual == expected,
                 "match presented RGBA pixels to rendered frame")) return false;
 
@@ -337,7 +347,7 @@ bool refused_wire(ci::Session& session, const cp::Handle& connection, cw::Presen
     const auto alien = sync::wire::encode_frame(newer, sync::wire::MsgType::DeltaBatch, {});
     std::vector<std::uint8_t> before;
     if (!expect(reference.render_surface_rgba("scripts/sprint/dashboard.star", "build_sprint_dashboard", "", 7, 640, 400,
-                                              before, 1.0f).ok(), "the reference before")) return false;
+                                              before, 1.0f, nullptr, true).ok(), "the reference before")) return false;
     reference_link.inject_server_to_window(sync::kChannelState, nexus::app::store::ByteSpan(alien));
     ci::Message message{};
     message.kind = ci::MessageKind::channel;
@@ -365,7 +375,7 @@ bool refused_wire(ci::Session& session, const cp::Handle& connection, cw::Presen
     std::vector<std::uint8_t> after;
     if (!expect(reference.shell().disconnected_holds(), "its card is up") ||
         !expect(reference.render_surface_rgba("scripts/sprint/dashboard.star", "build_sprint_dashboard", "", 10, 640, 400,
-                                              after, 1.0f).ok() && after != before, "and drawn")) return false;
+                                              after, 1.0f, nullptr, true).ok() && after != before, "and drawn")) return false;
 #endif
     return true;
 }
@@ -415,11 +425,16 @@ int main(int argc, char** argv) {
     ci::Session session(ci::Role::core);
     ci::Hello hello{};
     ci::Message ready{};
+    ci::Channel state;
     const bool passed = expect(session.accept_hello(core_end, hello).ok(), "negotiate L6 interface") &&
         receive(session, core_end, ready) && expect(ready.kind == ci::MessageKind::ready, "wait for app readiness") &&
         receive(session, core_end, ready) &&
         expect(ready.kind == ci::MessageKind::channel && ready.channel.name == "app.pair.sync.state" &&
                !ready.channel.payload.empty(), "receive the window sync hello") &&
+        (state = ready.channel, true) &&
+        receive(session, core_end, ready) &&
+        expect(ready.kind == ci::MessageKind::channel && ready.channel.name == "app.pair.sync.term" &&
+               !ready.channel.payload.empty(), "and the hello of its end of the server's terminals") &&
         present_tick(session, core_end, presenter, reference, 1, 320, 200, 1.0f) &&
         present_tick(session, core_end, presenter, reference, 2, 640, 400, 2.0f) &&
         present_tick(session, core_end, presenter, reference, 3, 640, 400, 1.0f) &&
@@ -429,7 +444,7 @@ int main(int argc, char** argv) {
 #endif
         must_draw_tick(session, core_end, 6, 481, 300, 2.0f) &&
         present_tick(session, core_end, presenter, reference, 7, 640, 400, 2.0f) &&
-        refused_wire(session, core_end, presenter, reference, reference_link, ready.channel);
+        refused_wire(session, core_end, presenter, reference, reference_link, state);
     core_end.reset();
     app.join();
     if (!passed && app_options.error_buf[0] != '\0') std::fprintf(stderr, "%s\n", app_options.error_buf);

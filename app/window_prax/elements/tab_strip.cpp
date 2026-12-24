@@ -4,10 +4,12 @@
 #include "label.h"
 #include "pulse.h"
 
+#include "pr/color_space.h"
 #include "pr/kit_button.h"
 #include "pr/kit_icon.h"
 
 #include <algorithm>
+#include <cmath>
 #include <set>
 #include <utility>
 
@@ -18,6 +20,9 @@ namespace {
 // A held tab no tree declares, selected while the tree selects none, so the kit never keeps a choice of its own
 // (v1: src/view.cpp kNoTab).
 constexpr std::uint64_t kNoTab = ~std::uint64_t(0);
+
+// The kit's group of the strips that exchange tabs (v1: src/view.cpp strip).
+constexpr std::uint64_t kExchange = 0x4e78546162477270u;
 
 // A kit tab's id: nonzero and never the held empty tab, from the game's id for it.
 std::uint64_t kit_id_of(std::string_view id) {
@@ -94,7 +99,7 @@ struct Spec {
     std::optional<PrKitControlSize> size;
     std::optional<PrKitDirection> direction;
     std::optional<PrKitFlex> flex;
-    std::optional<bool> reorderable, grow, keys;
+    std::optional<bool> reorderable, grow, keys, exchange;
     std::optional<float> height;
     std::vector<TabSpec> tabs;
 
@@ -119,7 +124,7 @@ public:
             !r.choice(node, "direction", kDirections, next_.direction, where) ||
             !r.choice(node, "flex", kFlexes, next_.flex, where) ||
             !r.flag(node, "reorderable", next_.reorderable, where) || !r.flag(node, "grow", next_.grow, where) ||
-            !r.flag(node, "keys", next_.keys, where) ||
+            !r.flag(node, "keys", next_.keys, where) || !r.flag(node, "exchange", next_.exchange, where) ||
             !r.length(node, "height", next_.height, where)) {
             return false;
         }
@@ -140,6 +145,7 @@ public:
     void commit() override { spec_ = std::move(next_); }
 
     void declare(Frame& f, PrLayoutNode parent) override {
+        pulsing_ = false;
         const std::size_t at = spec_.selected();
         const std::uint64_t selected = at < spec_.tabs.size() ? spec_.tabs[at].kit_id : 0;
         const std::string& selected_id = at < spec_.tabs.size() ? spec_.tabs[at].id : key();
@@ -153,10 +159,12 @@ public:
         if (spec_.size) choice.size = *spec_.size;
         if (spec_.direction) choice.direction = *spec_.direction;
         const PrLayoutNode strip = prKitTabStrip(f.kit, parent,
-            PrKitTabStrip{.key = ui_key(), .tabs = tabs_, .group = 0,
+            PrKitTabStrip{.key = ui_key(), .tabs = tabs_, .group = spec_.exchange.value_or(false) ? kExchange : 0,
                           .reorderable = spec_.reorderable.value_or(false), .collapsesSingle = false,
                           .disabled = false},
             choice);
+        dropped_ = {};
+        if (prKitTabMoved(f.kit, strip, &dropped_)) moved_ = f.serial;
         report_move(f);
         PrKitPlace place{};
         if (spec_.height) place.height = prKitPx(*spec_.height);
@@ -240,10 +248,7 @@ public:
         return e.kind == PrAppEventKind_KeyDown && has_keys(f) && arrow(e);
     }
 
-    bool wants_frame(double) const override {
-        const std::size_t at = spec_.selected();
-        return at < spec_.tabs.size() && spec_.tabs[at].pulse.has_value();
-    }
+    bool wants_frame(double) const override { return pulsing_; }
 
     void add_to(TabSpan& span) const override {
         for (std::size_t i = 0; i < spec_.tabs.size() && i < widths_.size(); ++i) {
@@ -273,6 +278,20 @@ public:
     const std::string& chosen_id() const override { return chosen_; }
 
     bool settled(const Frame& f) const override { return press_.empty() && said_ != f.serial; }
+
+    bool received(std::uint64_t& kit_id, std::size_t& to) const override {
+        if (dropped_.id == 0 || dropped_.kind != PrKitTabMoveKind_Received) return false;
+        kit_id = dropped_.id;
+        to = std::min<std::size_t>(dropped_.index, spec_.tabs.size());   // past the held empty tab is past the last
+        return true;
+    }
+
+    const std::string* id_of(std::uint64_t kit_id) const override {
+        for (const auto& tab : spec_.tabs) {
+            if (tab.kit_id == kit_id) return &tab.id;
+        }
+        return nullptr;
+    }
 
     void set_quiet(bool quiet) override { quiet_ = quiet; }
 
@@ -372,7 +391,10 @@ private:
     PrLayoutNode declare_tab(Frame& f, PrLayoutNode strip, const TabSpec& spec) {
         const PrLayoutNode tab = prKitTab(f.kit, strip, PrKitTab{.id = spec.kit_id, .disabled = false});
         std::optional<PrColor> fill = spec.background;
-        if (spec.pulse) fill = spec.pulse->at(f.time_s, since_s_);
+        if (spec.pulse) {
+            pulsing_ = f.idle_animation(spec.pulse->battery_idle_seconds, since_s_);
+            fill = pulsing_ ? spec.pulse->at(f.time_s, since_s_, prUiDisplay(f.ui).headroom) : spec.pulse->still();
+        }
         const bool quiet = quiet_ && !spec.selected;
         if (fill || spec.radius || !spec.bottom_rule || quiet) {
             f.restyle_decoration(tab, [&](PrLayoutDecorationStyle& decoration) {
@@ -451,8 +473,10 @@ private:
     std::vector<PrLayoutNode> nodes_;   // the last round's tabs, in the tree's order
     std::vector<std::optional<float>> widths_;   // theirs, where the tree reserves them
     std::string chosen_;                // the tab the kit last chose
+    PrKitTabMove dropped_{};            // the tab that left a strip for this one, or this one for none, this round
     bool quiet_ = false;
     std::string since_id_;              // the selected tab, and since when
+    bool pulsing_ = false;      // the selected tab's fill moved in the last round
     double since_s_ = 0.0;
     std::string press_;                 // the tab a held press began on, empty for none
     bool press_selected_ = false;

@@ -276,6 +276,12 @@ if(NEXUS_UNIFIED_ENGINE)
     else()
         message(STATUS "nexus: the Prax window layer (app/window_prax) is off (NEXUS_PRAX_WINDOW=OFF)")
     endif()
+    # Loads nexus's own modules from checked bytes (engine/private_module.h): the window's and the terminals' emulator.
+    add_library(nexus_app_private_module STATIC engine/private_module.h engine/private_module.cpp)
+    target_include_directories(nexus_app_private_module PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)
+    target_link_libraries(nexus_app_private_module PUBLIC ${CMAKE_DL_LIBS})
+    target_compile_options(nexus_app_private_module PRIVATE ${app_warnings})
+    add_subdirectory(terminals)
     add_subdirectory(ui_kit)
     add_subdirectory(migration)
     add_subdirectory(application)
@@ -320,9 +326,13 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/broker_walled_run.cpp
         engine/composer_checkpoint.h
         engine/roster_selection.h
+        engine/tab_layout.h
         engine/tab_order.h
         engine/dashboard_tabs.h
         engine/dashboard_tabs.cpp
+        engine/text_scale.h
+        engine/url_opener.h
+        engine/url_opener.cpp
         engine/roster_settings.h
         engine/roster_settings.cpp
         engine/session_facts.h
@@ -354,13 +364,23 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/window_element_facts.h
         engine/window_facts_reader.h
         engine/window_facts_reader.cpp
+        engine/terminals_file.h
+        engine/window_terminals.h
+        engine/window_terminals.cpp
         engine/window_host.h
         engine/window_host.cpp
         engine/window_edit_keys.h
         engine/window_key_rules.h
         engine/window_key_rules.cpp
+        engine/window_layer.h
+        engine/window_layer.cpp
         engine/window_keys.h
         engine/window_keys.cpp
+        engine/window_comfort.h
+        engine/remote_link.h
+        engine/remote_link.cpp
+        engine/window_door.h
+        engine/window_door.cpp
         engine/window_state.h
         engine/window_state.cpp
         engine/window_sections/cursor.cpp
@@ -376,6 +396,7 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/window_sections/clock.cpp
         engine/window_sections/dashboard.cpp
         engine/window_sections/tabs.cpp
+        engine/window_sections/text.cpp
         engine/window_sections/terminal.cpp
         engine/window_sections/picker.cpp
         engine/window_sections/window.cpp
@@ -393,6 +414,7 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/overlay_channel.h
         engine/window_overlay.h
         engine/window_overlay.cpp
+        engine/terminals_engine.cpp
         engine/wall_enforcer.h
         engine/wall_enforcer.cpp
         engine/jobs_store.h
@@ -448,6 +470,8 @@ if(NEXUS_UNIFIED_ENGINE)
         nexus_app_drivers
         nexus_app_bus
         nexus_app_sync
+        nexus_app_terminals
+        nexus_app_private_module
         nexus_app_window
         nexus_app_window_audio
         nexus_app_starlark
@@ -470,6 +494,14 @@ if(NEXUS_UNIFIED_ENGINE)
     if(APPLE)
         # ai_file_look.cpp asks macOS privacy's preflight with a CFString.
         target_link_libraries(nexus_app_engine PRIVATE "-framework CoreFoundation")
+        target_link_libraries(nexus_app_engine PUBLIC "-framework CoreServices")   # url_opener.cpp
+    endif()
+    if(APPLE)
+        target_sources(nexus_app_engine PRIVATE engine/window_comfort_mac.mm)
+        set_source_files_properties(engine/window_comfort_mac.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+        target_link_libraries(nexus_app_engine PUBLIC "-framework AppKit" "-framework IOKit")
+    else()
+        target_sources(nexus_app_engine PRIVATE engine/window_comfort.cpp)
     endif()
     if(NEXUS_APP_TESTS)
         target_compile_definitions(nexus_app_engine PUBLIC NEXUS_APP_ENGINE_TESTS=1)
@@ -493,6 +525,11 @@ if(NEXUS_UNIFIED_ENGINE)
         NEXUS_APP_VERSION_STR="${nexus_v2_app_version}")
     target_link_libraries(application PRIVATE nexus_app_engine)
     target_compile_options(application PRIVATE ${app_warnings})
+    if(TARGET nexus_app_terminal_screens)
+        # The server role's terminals' emulator, inside this module (terminals/vterm/vterm_module.h).
+        target_link_libraries(application PRIVATE nexus_app_terminal_screens)
+        target_compile_definitions(application PRIVATE NEXUS_TERMINAL_MODULE=1)
+    endif()
     # The window role draws with the Prax window (row 4.3) from a module of its own, application_window, which only the
     # window role's entry loads (engine/engine_entry.cpp, app/engine/window_module.h): the application module itself,
     # which the server role loads too, holds no Prax and needs none of Prax's libraries. The window module's SHA-256 is
@@ -545,7 +582,7 @@ if(NEXUS_UNIFIED_ENGINE)
             target_sources(app_window_module_load_test PRIVATE "${window_module_sha_header}")
             target_include_directories(app_window_module_load_test PRIVATE
                 ${CMAKE_CURRENT_SOURCE_DIR}/.. ${CMAKE_CURRENT_SOURCE_DIR}/../core "${window_module_sha_dir}")
-            target_link_libraries(app_window_module_load_test PRIVATE nexus_core_crypto nexus_core_platform ${CMAKE_DL_LIBS})
+            target_link_libraries(app_window_module_load_test PRIVATE nexus_app_private_module nexus_core_crypto nexus_core_platform ${CMAKE_DL_LIBS})
             target_compile_options(app_window_module_load_test PRIVATE ${app_warnings})
             target_compile_definitions(app_window_module_load_test PRIVATE
                 NEXUS_WINDOW_MODULE_PATH="$<TARGET_FILE:application_window>")
@@ -553,6 +590,27 @@ if(NEXUS_UNIFIED_ENGINE)
             add_test(NAME app_window_module_load_test COMMAND app_window_module_load_test
                      WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_window_module_load_test)
             set_tests_properties(app_window_module_load_test PROPERTIES LABELS "unit" TIMEOUT 30)
+
+            # The window role by its own entry (engine/engine_entry.cpp, compiled into the test), with the real window module
+            # beside it: what the entry gives the engine is what a run of the role shows, and a line lost there fails here.
+            if(NOT WIN32)
+                add_executable(app_window_entry_test tests/window_entry_test.cpp engine/engine_entry.cpp
+                    "${window_module_sha_header}")
+                target_include_directories(app_window_entry_test PRIVATE "${window_module_sha_dir}")
+                target_compile_definitions(app_window_entry_test PRIVATE NEXUS_WINDOW_MODULE=1 NEXUS_APP_MODULE_EXPORTS
+                    NEXUS_APP_VERSION_STR="${nexus_v2_app_version}")
+                target_link_libraries(app_window_entry_test PRIVATE nexus_app_engine ${CMAKE_DL_LIBS})
+                target_compile_options(app_window_entry_test PRIVATE ${app_warnings})
+                add_dependencies(app_window_entry_test application_window)
+                set(window_entry_dir ${CMAKE_CURRENT_BINARY_DIR}/run/app_window_entry_test)
+                file(MAKE_DIRECTORY ${window_entry_dir}/state)
+                set_target_properties(app_window_entry_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${window_entry_dir})
+                add_custom_command(TARGET app_window_entry_test POST_BUILD
+                    COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:application_window> ${window_entry_dir})
+                add_test(NAME app_window_entry_test COMMAND app_window_entry_test "${CMAKE_CURRENT_SOURCE_DIR}/.."
+                         WORKING_DIRECTORY ${window_entry_dir})
+                set_tests_properties(app_window_entry_test PROPERTIES LABELS "functional" TIMEOUT 30)
+            endif()
 
             # The module in a real install: core's signed package carries it (core place-app --window-module), core
             # places it in apps/<build id>/ beside the application, and the window role core starts there loads it.
@@ -832,6 +890,18 @@ if(NEXUS_UNIFIED_ENGINE)
         # Functional: it forks real tools and drivers and reads the real clock.
         set_tests_properties(app_engine_bridge_test PROPERTIES LABELS "functional" TIMEOUT 30)
         # The window's host: when the game is called, and what comes of its answer (app/engine/window_host.h).
+        add_executable(app_engine_url_opener_test engine/url_opener_test.cpp)
+        target_link_libraries(app_engine_url_opener_test PRIVATE nexus_app_engine)
+        target_compile_options(app_engine_url_opener_test PRIVATE ${app_warnings})
+        file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_url_opener_test)
+        add_test(NAME app_engine_url_opener_test COMMAND app_engine_url_opener_test rules
+                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_url_opener_test)
+        set_tests_properties(app_engine_url_opener_test PROPERTIES LABELS "unit" TIMEOUT 60)
+        # Its thread is a real one, and so are its waits.
+        add_test(NAME app_engine_url_opener_functional_test COMMAND app_engine_url_opener_test thread
+                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_url_opener_test)
+        set_tests_properties(app_engine_url_opener_functional_test PROPERTIES LABELS "functional" TIMEOUT 60)
+
         add_executable(app_engine_window_host_test engine/window_host_test.cpp)
         target_link_libraries(app_engine_window_host_test PRIVATE nexus_app_engine)
         target_compile_options(app_engine_window_host_test PRIVATE ${app_warnings})
@@ -839,6 +909,13 @@ if(NEXUS_UNIFIED_ENGINE)
         add_test(NAME app_engine_window_host_test COMMAND app_engine_window_host_test
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_window_host_test)
         set_tests_properties(app_engine_window_host_test PROPERTIES LABELS "unit" TIMEOUT 60)
+        add_executable(app_engine_window_terminals_test engine/window_terminals_test.cpp)
+        target_link_libraries(app_engine_window_terminals_test PRIVATE nexus_app_engine)
+        target_compile_options(app_engine_window_terminals_test PRIVATE ${app_warnings})
+        file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_window_terminals_test)
+        add_test(NAME app_engine_window_terminals_test COMMAND app_engine_window_terminals_test
+                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_window_terminals_test)
+        set_tests_properties(app_engine_window_terminals_test PROPERTIES LABELS "unit" TIMEOUT 30)
 
         # The actions of the transcript's moving part: its requests, the find bar, a copy, a quote into the draft.
         add_executable(app_engine_window_transcript_actions_test engine/window_transcript_actions_test.cpp)
@@ -850,6 +927,14 @@ if(NEXUS_UNIFIED_ENGINE)
         add_executable(app_engine_window_kept_key_walk engine/window_kept_key_walk.cpp)
         target_include_directories(app_engine_window_kept_key_walk PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)
         target_compile_options(app_engine_window_kept_key_walk PRIVATE ${app_warnings})
+        add_executable(app_engine_window_layout_parity_test engine/window_layout_parity_test.cpp)
+        target_link_libraries(app_engine_window_layout_parity_test PRIVATE nexus_app_engine)
+        target_compile_options(app_engine_window_layout_parity_test PRIVATE ${app_warnings})
+        add_test(NAME app_engine_window_layout_drop COMMAND app_engine_window_layout_parity_test drop
+                 WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/..")   # the scripts are read there, as they are now
+        add_test(NAME app_engine_window_layout_close COMMAND app_engine_window_layout_parity_test close)
+        set_tests_properties(app_engine_window_layout_drop app_engine_window_layout_close PROPERTIES LABELS "unit" TIMEOUT 30)
+
         add_executable(app_engine_window_press_walk engine/window_press_walk.cpp)
         target_include_directories(app_engine_window_press_walk PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)
         target_compile_options(app_engine_window_press_walk PRIVATE ${app_warnings})
@@ -857,10 +942,25 @@ if(NEXUS_UNIFIED_ENGINE)
         add_executable(app_engine_tab_order_walk engine/tab_order_walk.cpp)
         target_link_libraries(app_engine_tab_order_walk PRIVATE nexus_app_engine)
         target_compile_options(app_engine_tab_order_walk PRIVATE ${app_warnings})
+        # And the places of all of them (app/engine/models/EngineTabLayoutTrace.tla).
+        add_executable(app_engine_tab_layout_walk engine/tab_layout_walk.cpp)
+        target_link_libraries(app_engine_tab_layout_walk PRIVATE nexus_app_engine)
+        target_compile_options(app_engine_tab_layout_walk PRIVATE ${app_warnings})
+        add_executable(app_engine_kept_dashboard_walk engine/kept_dashboard_walk.cpp)
+        target_link_libraries(app_engine_kept_dashboard_walk PRIVATE nexus_app_engine)
+        target_compile_options(app_engine_kept_dashboard_walk PRIVATE ${app_warnings})
         # Its walk (app/engine/models/EngineWindowHostTrace.tla).
+        # Who gets a key (app/engine/models/EngineWindowKeysTrace.tla).
+        add_executable(app_engine_window_keys_walk engine/window_keys_walk.cpp)
+        target_link_libraries(app_engine_window_keys_walk PRIVATE nexus_app_engine)
+        target_compile_options(app_engine_window_keys_walk PRIVATE ${app_warnings})
         add_executable(app_engine_window_host_walk engine/window_host_walk.cpp)
         target_link_libraries(app_engine_window_host_walk PRIVATE nexus_app_engine)
         target_compile_options(app_engine_window_host_walk PRIVATE ${app_warnings})
+        # A still window's frames (app/engine/models/EngineWindowStillTrace.tla).
+        add_executable(app_engine_window_still_walk engine/window_still_walk.cpp)
+        target_link_libraries(app_engine_window_still_walk PRIVATE nexus_app_engine)
+        target_compile_options(app_engine_window_still_walk PRIVATE ${app_warnings})
 
         if(NOT WIN32)
             # Functional: the server child's loop pushes a driver's words with no message from its parent (piece D1).
@@ -915,8 +1015,8 @@ if(NEXUS_UNIFIED_ENGINE)
                 cursor_meter bus_peer_notice secret_redaction
                 model_effort_switch scheduled_wake slash_commands board_roundtrip
                 repeating_wake_cancel turn_interrupt
-                child_agents tool_call_lifecycle starlark_reload image_sync usage_meter session_facts sync_facts ai_facts attention picker_facts dashboards window_keys
-                session_name reply_image attachment transcript
+                child_agents tool_call_lifecycle starlark_reload image_sync usage_meter session_facts sync_facts ai_facts attention picker_facts dashboards window_keys window_kept terminals
+                session_name reply_image attachment transcript unsent_file
                 three_ai_concurrent window_handover resize_keyboard session_waits
                 secret_dialog secrets multiline_composer transcript_scroll client_lock
                 prompt_validation reconnect_churn outbox_crash_recovery tab_focus_return
@@ -955,6 +1055,26 @@ if(NEXUS_UNIFIED_ENGINE)
             set_tests_properties(${target} PROPERTIES LABELS "e2e;functional" TIMEOUT 60)
         endforeach()
         unset(target)
+        if(NOT WIN32)
+            # The window's link comes back after its server restarted, with answers lost: real link sessions in memory.
+            # Not on Windows, whose server reads no reply image from its disk yet.
+            # A window on another machine: the real `core link` run by a stand-in ssh, the door, the link's thread and UDP
+            # on loopback. Real time: the link's own thread keeps it.
+            add_executable(app_engine_desktop_remote_window_test tests/engine_desktop_remote_window_test.cpp)
+            target_link_libraries(app_engine_desktop_remote_window_test PRIVATE nexus_app_engine)
+            target_compile_options(app_engine_desktop_remote_window_test PRIVATE ${app_warnings})
+            target_compile_definitions(app_engine_desktop_remote_window_test PRIVATE NEXUS_CORE_BIN="$<TARGET_FILE:nexus_core>")
+            add_dependencies(app_engine_desktop_remote_window_test nexus_core)
+            add_test(NAME app_engine_desktop_remote_window_test COMMAND app_engine_desktop_remote_window_test
+                "${CMAKE_CURRENT_SOURCE_DIR}/..")
+            set_tests_properties(app_engine_desktop_remote_window_test PROPERTIES LABELS "e2e;functional" TIMEOUT 60)
+            add_executable(app_engine_desktop_link_reconnect_test tests/engine_desktop_link_reconnect_test.cpp)
+            target_link_libraries(app_engine_desktop_link_reconnect_test PRIVATE nexus_app_engine)
+            target_compile_options(app_engine_desktop_link_reconnect_test PRIVATE ${app_warnings})
+            add_test(NAME app_engine_desktop_link_reconnect_test COMMAND app_engine_desktop_link_reconnect_test
+                     "${CMAKE_CURRENT_SOURCE_DIR}/..")
+            set_tests_properties(app_engine_desktop_link_reconnect_test PROPERTIES LABELS "e2e;functional" TIMEOUT 60)
+        endif()
         # The window child's header drawn by the Prax window, and a click on it (row 4.3, part 2).
         if(TARGET nexus_app_window_prax)
             # The prompt's test again, every key through the drawn prompt.
@@ -965,7 +1085,7 @@ if(NEXUS_UNIFIED_ENGINE)
             add_test(NAME app_engine_desktop_composer_prax_test COMMAND app_engine_desktop_composer_prax_test
                      "${CMAKE_CURRENT_SOURCE_DIR}/..")
             set_tests_properties(app_engine_desktop_composer_prax_test PROPERTIES LABELS "e2e;functional" TIMEOUT 60)
-            foreach(scenario prax_window prax_transcript prax_find session_menu cards page_card pickers)
+            foreach(scenario prax_window prax_transcript prax_find session_menu cards page_card pickers key_order prompt_files)
                 set(target app_engine_desktop_${scenario}_test)
                 add_executable(${target} tests/engine_desktop_${scenario}_test.cpp)
                 target_link_libraries(${target} PRIVATE nexus_app_engine nexus_app_window_prax)
@@ -975,6 +1095,7 @@ if(NEXUS_UNIFIED_ENGINE)
             endforeach()
             unset(target)
             target_link_libraries(app_engine_desktop_page_card_test PRIVATE nexus_app_window_prax_page_fixture)
+            target_link_libraries(app_engine_desktop_key_order_test PRIVATE nexus_app_window_prax_page_fixture)
             # The window role's own loop with the Prax window in it: a server of another wire leaves it running, its card up.
             add_executable(app_engine_surface_prax_test engine/engine_surface_test.cpp)
             target_link_libraries(app_engine_surface_prax_test PRIVATE nexus_app_engine nexus_app_window_prax)
@@ -982,6 +1103,13 @@ if(NEXUS_UNIFIED_ENGINE)
             target_compile_definitions(app_engine_surface_prax_test PRIVATE NEXUS_TEST_PRAX_WINDOW=1)
             add_test(NAME app_engine_surface_prax_test COMMAND app_engine_surface_prax_test "${CMAKE_CURRENT_SOURCE_DIR}/..")
             set_tests_properties(app_engine_surface_prax_test PROPERTIES LABELS "functional" TIMEOUT 60)
+            add_executable(app_engine_desktop_prax_terminal_test tests/engine_desktop_prax_terminal_test.cpp)
+            target_link_libraries(app_engine_desktop_prax_terminal_test PRIVATE nexus_app_engine nexus_app_window_prax
+                                  nexus_app_terminal_screens)
+            target_compile_options(app_engine_desktop_prax_terminal_test PRIVATE ${app_warnings})
+            add_test(NAME app_engine_desktop_prax_terminal_test COMMAND app_engine_desktop_prax_terminal_test
+                     "${CMAKE_CURRENT_SOURCE_DIR}/..")
+            set_tests_properties(app_engine_desktop_prax_terminal_test PROPERTIES LABELS "e2e;functional" TIMEOUT 90)
         endif()
         # Swap row 3.10 (t-sp-upgrade-keeps): an upgrade waits only for work, then stops every idle driver, which starts
         # again on its next prompt, as v1.0.80's drain (src/server/drain.h). One test a case, each in its own state
@@ -1657,6 +1785,18 @@ if(NEXUS_UNIFIED_ENGINE)
             engine_tlc(app_engine_tlc_line_buffer_trace_bad EngineLineBufferTrace EngineLineBufferTrace.cfg
                        invariant PROPERTY Matches
                        WALK app_engine_line_buffer_walk DATA EngineLineBufferTraceData SEED 1 STEPS 64 FAULTY count)
+            engine_tlc(app_engine_tlc_window_keys EngineWindowKeys EngineWindowKeys.cfg pass NODEADLOCK)
+            engine_tlc(app_engine_tlc_window_keys_order EngineWindowKeys witnesses/WEngineWindowKeysOrder.cfg
+                       invariant PROPERTY NothingUnder NODEADLOCK)
+            engine_tlc(app_engine_tlc_window_keys_release EngineWindowKeys witnesses/WEngineWindowKeysRelease.cfg
+                       invariant PROPERTY OneOwner NODEADLOCK)
+            engine_tlc(app_engine_tlc_window_keys_text EngineWindowKeys witnesses/WEngineWindowKeysText.cfg
+                       invariant PROPERTY SecretIsItsField NODEADLOCK)
+            engine_tlc(app_engine_tlc_window_keys_compose EngineWindowKeys witnesses/WEngineWindowKeysCompose.cfg
+                       invariant PROPERTY OneOwner NODEADLOCK)
+            engine_tlc(app_engine_tlc_window_keys_trace_bad EngineWindowKeysTrace EngineWindowKeysTrace.cfg
+                       invariant PROPERTY Matches
+                       WALK app_engine_window_keys_walk DATA EngineWindowKeysTraceData SEED 1 STEPS 20 FAULTY holder)
             engine_tlc(app_engine_tlc_window_host EngineWindowHost EngineWindowHost.cfg pass NODEADLOCK)
             engine_tlc(app_engine_tlc_window_host_calls EngineWindowHost witnesses/WEngineWindowHostAlwaysCalls.cfg
                        invariant PROPERTY StillIsFree NODEADLOCK)
@@ -1664,6 +1804,20 @@ if(NEXUS_UNIFIED_ENGINE)
                        invariant PROPERTY LockedNamesNothing NODEADLOCK)
             engine_tlc(app_engine_tlc_window_host_silent EngineWindowHost witnesses/WEngineWindowHostSilent.cfg
                        invariant PROPERTY SaysWhenItIsOld NODEADLOCK)
+            engine_tlc(app_engine_tlc_window_still EngineWindowStill EngineWindowStill.cfg pass NODEADLOCK)
+            engine_tlc(app_engine_tlc_window_still_input EngineWindowStill witnesses/WEngineWindowStillInput.cfg
+                       invariant PROPERTY NeverStale NODEADLOCK)
+            engine_tlc(app_engine_tlc_window_still_legacy EngineWindowStill witnesses/WEngineWindowStillLegacy.cfg
+                       invariant PROPERTY NeverStale NODEADLOCK)
+            engine_tlc(app_engine_tlc_window_still_animation EngineWindowStill witnesses/WEngineWindowStillAnimation.cfg
+                       invariant PROPERTY NeverStale NODEADLOCK)
+            engine_tlc(app_engine_tlc_window_still_last_step EngineWindowStill witnesses/WEngineWindowStillLastStep.cfg
+                       invariant PROPERTY NeverStale NODEADLOCK)
+            engine_tlc(app_engine_tlc_window_still_always EngineWindowStill witnesses/WEngineWindowStillAlways.cfg
+                       invariant PROPERTY StillDrawsNothing NODEADLOCK)
+            engine_tlc(app_engine_tlc_window_still_trace_bad EngineWindowStillTrace EngineWindowStillTrace.cfg
+                       invariant PROPERTY Matches
+                       WALK app_engine_window_still_walk DATA EngineWindowStillTraceData SEED 1 STEPS 20 FAULTY drawn)
             engine_tlc(app_engine_tlc_tab_order EngineTabOrder EngineTabOrder.cfg pass NODEADLOCK)
             engine_tlc(app_engine_tlc_tab_order_ignored EngineTabOrder witnesses/WEngineTabOrderIgnored.cfg
                        invariant PROPERTY FirstRoster NODEADLOCK)
@@ -1686,6 +1840,30 @@ if(NEXUS_UNIFIED_ENGINE)
             engine_tlc(app_engine_tlc_window_kept_key_trace_bad EngineWindowKeptKeyTrace EngineWindowKeptKeyTrace.cfg
                        invariant PROPERTY Matches
                        WALK app_engine_window_kept_key_walk DATA EngineWindowKeptKeyTraceData SEED 1 STEPS 20 FAULTY held)
+            engine_tlc(app_engine_tlc_kept_dashboard EngineKeptDashboard EngineKeptDashboard.cfg pass NODEADLOCK)
+            foreach(bug Early Overwrite Update)
+                engine_tlc(app_engine_tlc_kept_dashboard_${bug} EngineKeptDashboard witnesses/WEngineKeptDashboard${bug}.cfg
+                           invariant PROPERTY Waited NODEADLOCK)
+            endforeach()
+            foreach(seed 1 2 3)
+                engine_tlc(app_engine_tlc_kept_dashboard_trace_${seed} EngineKeptDashboardTrace EngineKeptDashboardTrace.cfg pass
+                           NODEADLOCK WALK app_engine_kept_dashboard_walk DATA EngineKeptDashboardTraceData SEED ${seed} STEPS 300)
+            endforeach()
+            engine_tlc(app_engine_tlc_kept_dashboard_trace_bad EngineKeptDashboardTrace EngineKeptDashboardTrace.cfg
+                       invariant PROPERTY Matches NODEADLOCK
+                       WALK app_engine_kept_dashboard_walk DATA EngineKeptDashboardTraceData SEED 1 STEPS 100 FAULTY unread)
+            engine_tlc(app_engine_tlc_tab_layout EngineTabLayout EngineTabLayout.cfg pass NODEADLOCK)
+            engine_tlc(app_engine_tlc_tab_layout_close_forgets EngineTabLayout witnesses/WEngineTabLayoutCloseForgets.cfg
+                       invariant PROPERTY PlacesStand NODEADLOCK)
+            engine_tlc(app_engine_tlc_tab_layout_passing EngineTabLayout witnesses/WEngineTabLayoutPassing.cfg
+                       invariant PROPERTY OfThisLaunch NODEADLOCK)
+            foreach(seed 1 2 3)
+                engine_tlc(app_engine_tlc_tab_layout_trace_${seed} EngineTabLayoutTrace EngineTabLayoutTrace.cfg pass NODEADLOCK
+                           WALK app_engine_tab_layout_walk DATA EngineTabLayoutTraceData SEED ${seed} STEPS 200)
+            endforeach()
+            engine_tlc(app_engine_tlc_tab_layout_trace_bad EngineTabLayoutTrace EngineTabLayoutTrace.cfg
+                       invariant PROPERTY Matches NODEADLOCK
+                       WALK app_engine_tab_layout_walk DATA EngineTabLayoutTraceData SEED 1 STEPS 60 FAULTY unread)
             engine_tlc(app_engine_tlc_window_press EngineWindowPress EngineWindowPress.cfg pass NODEADLOCK)
             engine_tlc(app_engine_tlc_window_press_cancel EngineWindowPress witnesses/WEngineWindowPressCancelForgets.cfg
                        invariant PROPERTY HeldWhereItBegan NODEADLOCK)
@@ -1701,6 +1879,10 @@ if(NEXUS_UNIFIED_ENGINE)
                            WALK app_engine_window_kept_key_walk DATA EngineWindowKeptKeyTraceData SEED ${seed} STEPS 300)
                 engine_tlc(app_engine_tlc_window_press_trace_${seed} EngineWindowPressTrace EngineWindowPressTrace.cfg pass
                            WALK app_engine_window_press_walk DATA EngineWindowPressTraceData SEED ${seed} STEPS 300)
+                engine_tlc(app_engine_tlc_window_keys_trace_${seed} EngineWindowKeysTrace EngineWindowKeysTrace.cfg pass
+                           WALK app_engine_window_keys_walk DATA EngineWindowKeysTraceData SEED ${seed} STEPS 300)
+                engine_tlc(app_engine_tlc_window_still_trace_${seed} EngineWindowStillTrace EngineWindowStillTrace.cfg pass
+                           WALK app_engine_window_still_walk DATA EngineWindowStillTraceData SEED ${seed} STEPS 300)
                 engine_tlc(app_engine_tlc_window_host_trace_${seed} EngineWindowHostTrace EngineWindowHostTrace.cfg pass
                            WALK app_engine_window_host_walk DATA EngineWindowHostTraceData SEED ${seed} STEPS 200)
             endforeach()

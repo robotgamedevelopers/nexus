@@ -321,6 +321,10 @@ private:
     std::string parent_model_;
     std::string parent_effort_;
     std::string session_model_;
+    std::string claude_model_;    // the model of Claude's own last message, whose window its result tells
+    std::map<std::string, std::uint64_t> claude_windows_;  // each model's context size, as the results so far told it
+    // `model` answers now: its context's size, when a result has told it before (v1 driver.ts applyPrimaryModel).
+    std::optional<std::uint64_t> claude_answers_as(const std::optional<std::string>& model);
     std::string session_effort_;
     std::vector<std::string> offered_models_;
     std::map<std::string, std::vector<std::string>> model_efforts_;

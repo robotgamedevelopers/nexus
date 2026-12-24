@@ -35,6 +35,10 @@ add_executable(app_window_walk window_walk.cpp)
 target_link_libraries(app_window_walk PRIVATE nexus_app_window)
 target_compile_options(app_window_walk PRIVATE ${app_window_warnings})
 
+add_executable(app_window_problem_lines_walk problem_lines_walk.cpp)
+target_link_libraries(app_window_problem_lines_walk PRIVATE nexus_app_window)
+target_compile_options(app_window_problem_lines_walk PRIVATE ${app_window_warnings})
+
 add_executable(app_window_reply_images_walk reply_images_walk.cpp)
 target_link_libraries(app_window_reply_images_walk PRIVATE nexus_app_window)
 target_compile_options(app_window_reply_images_walk PRIVATE ${app_window_warnings})

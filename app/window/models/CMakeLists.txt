@@ -227,13 +227,14 @@ endforeach()
 app_window_tlc(app_window_tlc_dashboards AppDashboardTabs AppDashboardTabs.cfg pass)
 app_window_tlc(app_window_tlc_dash_stale AppDashboardTabs witnesses/WDashStale.cfg invariant PROPERTY ShowsOne)
 app_window_tlc(app_window_tlc_dash_reorder AppDashboardTabs witnesses/WDashReorder.cfg invariant PROPERTY OrderKept)
-app_window_tlc(app_window_tlc_dash_first AppDashboardTabs witnesses/WDashFirst.cfg invariant PROPERTY Neighbour)
+app_window_tlc(app_window_tlc_dash_first AppDashboardTabs witnesses/WDashFirst.cfg invariant PROPERTY GoesBack)
+app_window_tlc(app_window_tlc_dash_neighbour AppDashboardTabs witnesses/WDashNeighbour.cfg invariant PROPERTY GoesBack)
 foreach(seed 1 2 3)
     app_window_tlc(app_window_tlc_dash_trace_${seed} AppDashboardTabsTrace AppDashboardTabsTrace.cfg pass NODEADLOCK
                    WALK app_dashboard_tabs_walk DATA AppDashboardTabsTraceData SEED ${seed} STEPS 200)
 endforeach()
 app_window_tlc(app_window_tlc_dash_trace_faulty AppDashboardTabsTrace AppDashboardTabsTrace.cfg invariant PROPERTY Matches
-               NODEADLOCK WALK app_dashboard_tabs_walk DATA AppDashboardTabsTraceData SEED 1 STEPS 1 FAULTY forgetactive)
+               NODEADLOCK WALK app_dashboard_tabs_walk DATA AppDashboardTabsTraceData SEED 1 STEPS 20 FAULTY forgetactive)
 
 app_window_tlc(app_window_tlc_page_turns AppPageTurns AppPageTurns.cfg pass NODEADLOCK)
 app_window_tlc(app_window_tlc_page_stop_early AppPageTurns witnesses/WPageStopEarly.cfg invariant PROPERTY NeverHeld NODEADLOCK)
@@ -260,3 +261,15 @@ app_window_tlc(app_window_tlc_disconnected_trace_no_grace DisconnectedTrace Disc
                WALK app_window_disconnected_walk DATA DisconnectedTraceData SEED 1 STEPS 600 FAULTY no-grace)
 app_window_tlc(app_window_tlc_disconnected_trace_terminal DisconnectedTrace DisconnectedTrace.cfg deadlock
                WALK app_window_disconnected_walk DATA DisconnectedTraceData SEED 1 STEPS 600 FAULTY terminal)
+
+# The window's own line, per conversation (app/window/problem_lines.h), over the real shell (tests/problem_lines_walk.cpp).
+app_window_tlc(app_window_tlc_problem_lines ProblemLines ProblemLines.cfg pass)
+app_window_tlc(app_window_tlc_problem_lines_global ProblemLines witnesses/WProblemLinesGlobal.cfg invariant PROPERTY DrawnIsOwn)
+app_window_tlc(app_window_tlc_problem_lines_send ProblemLines witnesses/WProblemLinesSendClears.cfg invariant PROPERTY NoneLost)
+app_window_tlc(app_window_tlc_problem_lines_sticks ProblemLines witnesses/WProblemLinesSticks.cfg invariant PROPERTY NoneLost)
+foreach(seed 1 2 3)
+    app_window_tlc(app_window_tlc_problem_lines_trace_${seed} ProblemLinesTrace ProblemLinesTrace.cfg pass NODEADLOCK
+                   WALK app_window_problem_lines_walk DATA ProblemLinesTraceData SEED ${seed} STEPS 300)
+endforeach()
+app_window_tlc(app_window_tlc_problem_lines_trace_bad ProblemLinesTrace ProblemLinesTrace.cfg invariant PROPERTY Matches NODEADLOCK
+               WALK app_window_problem_lines_walk DATA ProblemLinesTraceData SEED 1 STEPS 300 FAULTY sticks)

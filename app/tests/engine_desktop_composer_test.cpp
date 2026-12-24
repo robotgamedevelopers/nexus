@@ -204,11 +204,26 @@ void run(const char* repo_root) {
             p.press(kLeft);
             p.press(kEnter, kOption);
             is("ab\ncd", "Option-Return breaks the line");
+            p.type("abc");
+            p.press(kLeft);
+            p.press(kLeft, kForce);
+            p.type("X");
+            is("Xc", "Command-Shift-Left takes the selection to the start");
+            // A chord bound to nothing does nothing: no find of the hand-drawn window's, no session archived.
+            p.type("abc");
+            for (const auto held : {std::uint32_t(ci::mod::control), std::uint32_t(kForce)}) {
+                p.press('f', held);
+                p.press('w', held);
+            }
+            require(!desk.shell().transcript_find_open() && !desk.shell().archive_question_open() &&
+                        desk.shell().tab_strip().active_tab()->session_id == sid && desk.window_sync()->pending_command_count() == 0,
+                    "a chord bound to nothing");
+            is("abc", "and the draft stays");
             // A paste longer than the prompt holds is cut, and how much is said until the draft changes.
-            p.type("ab");
-            p.type(std::string(40000, 'x'), ci::InputKind::paste);
+            p.type(std::string(30000, 'x'));
+            p.type(">" + std::string(3999, 'x'), ci::InputKind::paste);
             const auto& cut = desk.shell().prompt_notes().cut();
-            require(draft().text.size() == 32768 && cut && cut->session == sid && cut->given == 40000 && cut->omitted == 7234,
+            require(draft().text.size() == 32768 && cut && cut->session == sid && cut->given == 4000 && cut->omitted == 1232,
                     "how much of a paste was cut");
             p.press(kBackspace);
             desk.render_once();
@@ -220,6 +235,8 @@ void run(const char* repo_root) {
             require(desk.shell().help_open() && draft().text.empty(), "/help opens its sheet and leaves the prompt");
             desk.shell().set_help(false);
             desk.render_once();
+            p.press(kUp);
+            is("/help", "Up brings the command back");
         }
 #endif
 
@@ -295,6 +312,39 @@ void run(const char* repo_root) {
         p.press(kEnter);
         require(p.press(kEnter, kCommand) == nudge && desk.pump_until([&] { return said.size() == 4; }), "before its echo");
         require(said.back() == "fifth", "the AI is given it");
+#if defined(__linux__)
+        // Keys faster than the frames: what is recalled is what the next letter edits, and what the next Backspace does,
+        // though no frame has shown it yet.
+        {
+            constexpr std::uint32_t kUp = 0xff52;
+            const auto older = [&](int times, bool drawn) {
+                for (int i = 0; i < times; ++i) {
+                    p.press(kUp);
+                    if (drawn || i == 0) desk.render_once();
+                }
+            };
+            const auto afresh = [&] {
+                desk.shell().end_prompt_history();
+                desk.shell().draft_for_session(sid) = window::DraftState{};
+                desk.render_once();
+            };
+            afresh();
+            older(3, true);
+            const std::string third = draft().text;
+            afresh();
+            older(1, true);
+            require(!third.empty() && third != draft().text, "three prompts to go back over");
+            afresh();
+            older(3, false);
+            p.type("x");
+            require(draft().text == third + "x", ("two Ups and a letter in one frame: " + draft().text).c_str());
+            afresh();
+            older(3, false);
+            p.press(kBackspace);
+            require(draft().text == third.substr(0, third.size() - 1), ("and a Backspace: " + draft().text).c_str());
+            afresh();
+        }
+#endif
 
         // Text held, with a new draft, Command-Enter: the full send.
         p.type("sixth");
@@ -333,8 +383,7 @@ void run(const char* repo_root) {
         p.type(std::string(window::kPromptBytes, 'x'));
         require(p.press(kEnter) == silent && draft().held_text == "kept" && draft().text.size() == window::kPromptBytes,
                 "the draft and the held text stay");
-        const auto& entries = desk.transcript(sid)->committed_entries();
-        require(!entries.empty() && entries.back().text.find("The combined message exceeds 32 KB.") == 0, "and why is said");
+        require(desk.shell().problem_lines().of(sid).find("The combined message exceeds 32 KB.") == 0, "and why is said");
 
         // Command-Delete clears it all, once; then there is nothing to clear.
         require(p.press(kBackspace, kCommand) == discard && draft().held_text.empty() && draft().text.empty(), "cleared");

@@ -1,11 +1,13 @@
 #include "prompt.h"
 
 #include "bubble.h"
+#include "app/engine/window_clip.h"
 #include "kit_names.h"
 #include "reply_look.h"
 #include "reply_markdown.h"
 
 #include "prompt_quotes.h"
+#include "quote_text.h"
 #include "scanner_glow.h"
 
 #include "pr/color.h"
@@ -141,6 +143,7 @@ struct SelectionLook {
 struct Spec {
     std::uint64_t session = 0;
     bool active = true, focus = true, animate = true, bold = false;
+    double battery_idle_seconds = 0;    // Frame::idle_animation
     std::size_t limit = 0;
     std::size_t spans = 0;
     float width_percent = 100, height = 0, padding_x = 0, line_pitch = 1, max_lines = 1, border_width = 0, radius = 0;
@@ -150,6 +153,11 @@ struct Spec {
     CaretLook caret;
     SelectionLook selection;
     std::vector<std::string> copy, cut;
+    // A paste of this many bytes or more is a file that goes with the message, 0 for none; a shorter one is a quote; and a
+    // link alone is that link, without the space around it.
+    std::size_t paste_file_bytes = 0;
+    bool paste_quote = false, paste_link = false;
+    std::vector<std::string> select_start, select_end;     // chords: the selection goes on to an end of the text
 };
 
 // The kit's styles of the area's text, by PrTextEditStyle: its own, a quote's lines, and the faces of the person's
@@ -172,6 +180,8 @@ public:
     }
     void declare(Frame& f, PrLayoutNode parent) override;
     bool event(Frame& f, const PrAppEvent& e) override;
+    bool paste(Frame& f, const PrAppEvent& e);
+    std::size_t room(const Frame& f) const;
     // Text, and the keys that edit it: the keys that move, delete and break a line, with whatever is held; the letters of
     // the edits with Command or Control; a character with nothing but Shift. Every other key is the window's.
     bool keyboard(const Frame& f, const PrAppEvent& e) const override {
@@ -187,6 +197,13 @@ public:
         }
     }
     bool wants_frame(double) const override { return pulsing_; }
+    // The window's draft is not the one shown: a prompt recalled, sent or quoted into since the last frame.
+    bool behind(const Frame& f) const override {
+        if (!entered_) return false;
+        engine::WindowDraft held;
+        (void)f.facts().draft(spec_.session, held);
+        return of_ != spec_.session || held.text != draft_;
+    }
 
 private:
     struct Leaf {
@@ -261,6 +278,7 @@ private:
     std::vector<ChatInlineSpan> spans_;
     std::size_t styled_to_ = 0;
 
+    std::uint64_t pastes_ = 0;
     bool dragging_ = false;
     std::uint32_t drag_anchor_ = 0;
     std::vector<Face> faces_;
@@ -316,6 +334,9 @@ bool Prompt::read(Reader& r, const JsonValue& node, const std::string& where) {
         return true;
     };
     std::optional<double> limit, spans;
+    std::optional<double> battery;
+    if (!r.number(node, "battery_idle_seconds", 0, 3600, battery, where)) return false;
+    s.battery_idle_seconds = battery.value_or(0);
     if (!flag("active", s.active) || !flag("focus", s.focus) || !flag("animate", s.animate) || !flag("bold", s.bold) ||
         !r.number(node, "limit", 1, 1024.0 * 1024.0, limit, where) || !r.number(node, "spans", 0, 4096, spans, where) ||
         !number(node, "width_percent", 1, 100, s.width_percent, where) || !length(node, "height", s.height, where) ||
@@ -328,11 +349,24 @@ bool Prompt::read(Reader& r, const JsonValue& node, const std::string& where) {
         !number(node, "normal_weight", 1, 1000, s.normal_weight, where) ||
         !number(node, "markup_opacity", 0, 1, s.markup_opacity, where) ||
         !number(node, "text_peak", 1, 100, s.text_peak, where) || !read_chords(r, node, "copy", s.copy, where) ||
-        !read_chords(r, node, "cut", s.cut, where)) {
+        !read_chords(r, node, "cut", s.cut, where) || !read_chords(r, node, "select_start", s.select_start, where) ||
+        !read_chords(r, node, "select_end", s.select_end, where)) {
         return false;
     }
     if (!limit) return r.fail(where + ".limit is missing");
     s.limit = static_cast<std::size_t>(*limit);
+    if (const auto* paste = Reader::field(node, "paste")) {
+        const std::string p = where + ".paste";
+        std::optional<double> file;
+        std::optional<bool> quote, link;
+        if (!r.number(*paste, "file_bytes", 0, 1024.0 * 1024.0 * 1024.0, file, p) || !r.flag(*paste, "quote", quote, p) ||
+            !r.flag(*paste, "link", link, p)) {
+            return false;
+        }
+        s.paste_file_bytes = static_cast<std::size_t>(file.value_or(0.0));
+        s.paste_quote = quote.value_or(false);
+        s.paste_link = link.value_or(false);
+    }
     s.spans = spans ? static_cast<std::size_t>(*spans) : 0;
     const auto* text = Reader::field(node, "text");
     const auto* caret = Reader::field(node, "caret");
@@ -912,8 +946,9 @@ void Prompt::caret(Frame& f, PrLayoutNode box, PrLayoutNode edit) {
 
     // Its light (v1: promptLamp, scannerLamp, lampGlow, glowShadows).
     const window::PipPulse pulse{&look.pulse.curve, look.pulse.seconds, look.floor, look.pulse.motion};
-    pulsing_ = pulsing_ || spec_.animate;
-    const double lit = spec_.animate ? pulse.opposite(f.scanner_strips.clock(window::ScannerStrips::session_key(spec_.session), f.time_s)) : 1.0;
+    const bool moves = spec_.animate && f.idle_animation(spec_.battery_idle_seconds);
+    pulsing_ = pulsing_ || moves;
+    const double lit = moves ? pulse.opposite(f.scanner_strips.clock(window::ScannerStrips::session_key(spec_.session), f.time_s)) : 1.0;
     const auto level = static_cast<std::uint8_t>(std::lround(std::clamp(lit, 0.0, 1.0) * 255));
     const double peak = std::lround(std::clamp(headroom(f), 1.0f, look.peak) * 64) / 64.0;
     const double light = level / 255.0;
@@ -1008,9 +1043,10 @@ void Prompt::declare(Frame& f, PrLayoutNode parent) {
     if (focused) {
         const auto& s = spec_.selection;
         const bool selected = prior.anchor != prior.caret;
-        pulsing_ = pulsing_ || (selected && spec_.animate);
+        const bool moves = spec_.animate && f.idle_animation(spec_.battery_idle_seconds);
+        pulsing_ = pulsing_ || (selected && moves);
         const double phase = std::fmod(f.time_s, s.pulse.seconds) / s.pulse.seconds;
-        const double wave = spec_.animate ? window::sampleCurve(s.pulse.curve, phase, s.pulse.motion) : 1.0;
+        const double wave = moves ? window::sampleCurve(s.pulse.curve, phase, s.pulse.motion) : 1.0;
         const double top = std::clamp(headroom(f), 1.0f, s.peak);
         const double gain = std::round(64 * (s.floor + (top - s.floor) * (0.5 + s.amplitude * (wave - 0.5)))) / 64;
         selection_fill = faded(linear_gain(spec_.caret.ink, gain), s.opacity);
@@ -1120,9 +1156,80 @@ std::string letter_chord(const PrAppEvent& e) {
     return out + static_cast<char>(e.keyboard.key);
 }
 
+// The link `text` is, with the space around it; empty when it is anything else (v1: src/view.cpp plainPastedLink).
+std::string_view lone_link(std::string_view text) {
+    constexpr std::string_view kSpace = " \t\r\n";
+    const auto first = text.find_first_not_of(kSpace);
+    if (first == text.npos) return {};
+    const auto link = text.substr(first, text.find_last_not_of(kSpace) - first + 1);
+    if (link.find_first_of("\r\n") != link.npos) return {};
+    const auto links = chat_links(link, false);
+    return links.size() == 1 && links.front().start == 0 && links.front().end == link.size() ? link : std::string_view();
+}
+
+// The bytes the draft has room for, those of the selection a text replaces counted.
+std::size_t Prompt::room(const Frame& f) const {
+    const auto at = prUiTextEditSelection(f.ui, edit_);
+    const std::size_t from = std::min(shown_.toDraft(std::min(at.anchor, at.caret)), draft_.size());
+    const std::size_t to = std::min(shown_.toDraft(std::max(at.anchor, at.caret)), draft_.size());
+    const std::size_t used = draft_.size() - (to - from);
+    return used < spec_.limit ? spec_.limit - used : 0;
+}
+
+// What a paste is, before the text's own rules (v1: src/frame_host.cpp, the prompt's paste). False: text at the caret.
+bool Prompt::paste(Frame& f, const PrAppEvent& e) {
+    const std::string_view text(e.input.text.data, e.input.text.size);
+    if (spec_.paste_file_bytes != 0 && text.size() >= spec_.paste_file_bytes) {
+        const std::string id = "paste-" + std::to_string(++pastes_);
+        engine::WindowClip clip;
+        clip.text.assign(text);
+        if (f.edits().hand_over(id, std::move(clip))) {
+            f.emit("{\"kind\":\"prompt_pasted\",\"clip\":\"" + id + "\",\"bytes\":" + std::to_string(text.size()) + "}");
+        }
+        return true;
+    }
+    const auto link = spec_.paste_link ? lone_link(text) : std::string_view();
+    const auto words = text.find_first_not_of("\r\n");
+    if (spec_.paste_quote && link.empty() && words != text.npos && text[words] != '>') {
+        // Where an edit of ours not yet laid out leaves the caret, else where it is.
+        const auto caret_at = caret_next_ ? *caret_next_ : prUiTextEditSelection(f.ui, edit_).caret;
+        const std::size_t at = std::min(shown_.toDraft(caret_at), draft_.size());
+        const std::string quote = window::quoteForPrompt(text, std::string_view(draft_).substr(0, at));
+        if (quote.empty()) return false;
+        const std::size_t kept = cut_to(quote, draft_.size() < spec_.limit ? spec_.limit - draft_.size() : 0);
+        std::string draft = draft_;
+        draft.insert(at, quote, 0, kept);
+        set_draft(std::move(draft));
+        const auto caret = static_cast<std::uint32_t>(shown_.toShown(at + kept));
+        caret_next_ = caret;
+        settled_.reset();
+        give_draft(f, caret, caret);
+        if (kept != quote.size()) {
+            f.emit("{\"kind\":\"prompt_cut\",\"given\":" + std::to_string(quote.size()) + ",\"kept\":" + std::to_string(kept) + "}");
+        }
+        prUiRequestFrame(f.ui);
+        return true;
+    }
+    if (link.empty() || link.size() == text.size() || link.size() > room(f)) return false;
+    PrAppEvent plain = e;       // the space around it goes, and it comes again as itself
+    plain.input.text = PrStringView{link.data(), link.size()};
+    prUiPushEvent(f.ui, kPrUiViewportMain, &plain);
+    return true;
+}
+
 bool Prompt::event(Frame& f, const PrAppEvent& e) {
     if (!spec_.active || !node_known(f, edit_) || !node_known(f, box_)) return false;
     if (e.kind == PrAppEventKind_KeyDown && f.has_keyboard(edit_) && !prUiTextEditIsComposing(f.ui, edit_)) {
+        const auto names = [&](const std::vector<std::string>& chords) {
+            return !f.chord.empty() && std::find(chords.begin(), chords.end(), f.chord) != chords.end();
+        };
+        if (const bool start = names(spec_.select_start); start || names(spec_.select_end)) {
+            auto to = prUiTextEditSelection(f.ui, edit_);
+            to.caret = start ? 0 : static_cast<std::uint32_t>(shown_.text.size());
+            prUiTextEditSetSelection(f.ui, edit_, to);
+            prUiRequestFrame(f.ui);
+            return true;
+        }
         const auto chord = letter_chord(e);
         const bool copy = !chord.empty() && std::find(spec_.copy.begin(), spec_.copy.end(), chord) != spec_.copy.end();
         const bool cut = !copy && !chord.empty() && std::find(spec_.cut.begin(), spec_.cut.end(), chord) != spec_.cut.end();
@@ -1143,17 +1250,14 @@ bool Prompt::event(Frame& f, const PrAppEvent& e) {
         }
         return true;
     }
+    if (e.kind == PrAppEventKind_Paste && f.has_keyboard(edit_) && !prUiTextEditIsComposing(f.ui, edit_) && paste(f, e)) return true;
     // Text past the room left, the selection it replaces counted, is cut to fit before the area has it: what the person
     // had stays.
     if ((e.kind == PrAppEventKind_Text || e.kind == PrAppEventKind_Paste) && f.has_keyboard(edit_)) {
-        const auto at = prUiTextEditSelection(f.ui, edit_);
-        const std::size_t from = std::min(shown_.toDraft(std::min(at.anchor, at.caret)), draft_.size());
-        const std::size_t to = std::min(shown_.toDraft(std::max(at.anchor, at.caret)), draft_.size());
-        const std::size_t used = draft_.size() - (to - from);
-        const std::size_t room = used < spec_.limit ? spec_.limit - used : 0;
+        const std::size_t left = room(f);
         const std::string_view text(e.input.text.data, e.input.text.size);
-        if (text.size() <= room) return false;
-        const std::size_t kept = cut_to(text, room);
+        if (text.size() <= left) return false;
+        const std::size_t kept = cut_to(text, left);
         f.emit("{\"kind\":\"prompt_cut\",\"given\":" + std::to_string(text.size()) + ",\"kept\":" + std::to_string(kept) + "}");
         if (kept != 0) {
             PrAppEvent cut = e;

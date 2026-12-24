@@ -990,7 +990,7 @@ void unit_minor0_bytes_both_ways() {
         later.frame_tick = message.frame_tick;
         later.frame_tick.present_at_ns = 77; later.frame_tick.headroom = 2.0f; later.frame_tick.potential_headroom = 4.0f; later.frame_tick.notch_right = 9.0f; later.frame_tick.must_draw = true;
         later.surface = message.surface;
-        later.surface.color_space = color_space::extended_srgb; later.surface.caret_x = 5; later.surface.caret_width = 2; later.surface.caret_height = 9; later.surface.cursor = cursor::text;
+        later.surface.color_space = color_space::extended_srgb; later.surface.caret_x = 5; later.surface.caret_width = 2; later.surface.caret_height = 9; later.surface.cursor = cursor::text; later.surface.secret_input = true; later.surface.text_epoch = 6;
         later.input = message.input;
         later.input.clicks = 2; later.input.scroll_lines = true; later.input.selection_end = 3; later.input.files = {"/a"};
         CHECK_OK(encode_message(later, kMaxFrameBytes, bytes, 0));
@@ -1006,7 +1006,7 @@ void unit_minor0_bytes_both_ways() {
         CHECK(read.frame_tick.frame_number == message.frame_tick.frame_number && read.frame_tick.scale == message.frame_tick.scale);
         CHECK(read.frame_tick.present_at_ns == 0 && read.frame_tick.headroom == 0.0f && read.frame_tick.potential_headroom == 0.0f);
         CHECK(read.surface.stride == message.surface.stride && read.surface.format == message.surface.format);
-        CHECK(!read.surface.unchanged && read.surface.color_space == color_space::unspecified && read.surface.caret_width == 0 && read.surface.cursor == cursor::arrow);
+        CHECK(!read.surface.unchanged && read.surface.color_space == color_space::unspecified && read.surface.caret_width == 0 && read.surface.cursor == cursor::arrow && !read.surface.secret_input && read.surface.text_epoch == 0);
         CHECK(read.input.kind == message.input.kind && read.input.text == message.input.text && read.input.dy == message.input.dy);
         CHECK(read.input.clicks == 0 && !read.input.scroll_lines && read.input.files.empty() && read.input.image_bytes == 0);
     }
@@ -1025,11 +1025,11 @@ void unit_minor1_messages() {
 
     m = Message{};
     m.kind = MessageKind::surface;
-    m.surface = {9, 2560, 1440, 2.0f, SurfaceKind::iosurface, 20480, surface_format::rgba16f, false, color_space::extended_srgb, 1, 2, 3, 4, cursor::hand};
+    m.surface = {9, 2560, 1440, 2.0f, SurfaceKind::iosurface, 20480, surface_format::rgba16f, false, color_space::extended_srgb, 1, 2, 3, 4, cursor::hand, true, 6};
     CHECK_OK(encode_message(m, kMaxFrameBytes, bytes));
     CHECK_OK(decode_message(bytes.data(), bytes.size(), o));
     CHECK(o.surface.format == surface_format::rgba16f && o.surface.color_space == color_space::extended_srgb);
-    CHECK(o.surface.caret_x == 1 && o.surface.caret_y == 2 && o.surface.caret_width == 3 && o.surface.caret_height == 4 && o.surface.cursor == cursor::hand);
+    CHECK(o.surface.caret_x == 1 && o.surface.caret_y == 2 && o.surface.caret_width == 3 && o.surface.caret_height == 4 && o.surface.cursor == cursor::hand && o.surface.secret_input && o.surface.text_epoch == 6);
     // Half floats, an unchanged answer, a paste and a drop have no form in minor 0.
     CHECK_REFUSED(encode_message(m, kMaxFrameBytes, bytes, 0), platform::Code::invalid);
     m.surface = Surface{};
@@ -1039,6 +1039,11 @@ void unit_minor1_messages() {
     m = Message{};
     m.kind = MessageKind::input;
     m.input.kind = InputKind::paste;
+    // The longest paste there is goes through whole.
+    m.input.text.assign(kMaxPasteBytes, 'x');
+    CHECK_OK(encode_message(m, kMaxFrameBytes, bytes));
+    CHECK_OK(decode_message(bytes.data(), bytes.size(), o));
+    CHECK(o.input.text == m.input.text);
     m.input.text = "words";
     m.input.files = {"/tmp/one.png", "/tmp/two words.txt"};
     m.input.image_bytes = 5ull << 30;

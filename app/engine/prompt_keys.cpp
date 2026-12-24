@@ -52,7 +52,7 @@ void UnifiedWindowEngine::read_prompt_chords() {
                 if (const auto* text = name.as_string()) out[chord] = *text;
     };
     const std::string platform = std::string(",\"") + key_platform_name(kHostKeyPlatform) + "\"]";
-    for (const auto& settings : {window_layer_json(win_sync_.get()), std::string("{}")}) {
+    for (const auto& settings : {window_layer(), std::string("{}")}) {
         const auto sends = starlark_->call(kPromptModule, "prompt_chords", "[" + settings + platform);
         const auto edits = starlark_->call(kPromptModule, "edit_chords", "[" + settings + platform);
         jl::JsonValue sent, edited;
@@ -85,7 +85,8 @@ bool UnifiedWindowEngine::prompt_edit_key(const core::interface::Input& input) {
     // Where the Prax window is drawn, the prompt has the keyboard only while a caret shows, and the find bar, while it is
     // open, has a caret of its own.
     if (sid == 0 || !starlark_ || input.composing || shell_.transcript_find_open() || shell_.transcript_control().find_open ||
-        (window_host_ && window_host_->frame_calls() != 0 && !window_host_->output().has_caret)) return false;
+        (window_host_ && window_host_->frame_calls() != 0 &&
+         (!window_host_->output().has_caret || window_host_->key_holder() != KeyHolder::Prompt))) return false;
     read_prompt_chords();
     const auto found = prompt_edit_chords_.find(key_chord(input));
     if (found == prompt_edit_chords_.end()) return false;
@@ -107,7 +108,12 @@ bool UnifiedWindowEngine::prompt_key(const std::string& key, double now_sec) {
     const auto& draft = shell_.draft_for_session(sid);
     const auto text = composer::body(draft);
     const bool waits = !composer::blank(text) || composer::holds(draft);
-    if (key != "clear" && waits) shell_.transcript_for_session(sid).jump_to_latest();
+    // A send key with anything typed or held takes the conversation to its end, where it will stand (v1.0.80 src/view.cpp
+    // promptKey, followEndTab).
+    if (key != "clear" && (!text.empty() || !draft.held_text.empty())) {
+        shell_.transcript_for_session(sid).jump_to_latest();
+        if (shell_.transcript_control().session() == sid) shell_.transcript_control().ask("bottom");
+    }
 
     std::size_t queued = 0;
     bool busy = false;
@@ -121,7 +127,9 @@ bool UnifiedWindowEngine::prompt_key(const std::string& key, double now_sec) {
         busy = served == sync::CursorState::Busy || served == sync::CursorState::Working;
     }
     // A full send counts what is still on its way too: the take goes after it.
-    const bool uploading = draft_upload_pending(sid);
+    // One message's files are on their way at a time, whichever conversation it is in: any other waits, as in v1
+    // (src/frame_host.cpp:2222).
+    const bool uploading = !draft_uploads_.empty();
     if (key == "Command+Enter" && !sending_bubbles(sid).empty()) ++queued;
 
     std::string state = "{\"key\":" + jl::json_escape(key) + ",\"text\":" + jl::json_escape(text);
@@ -133,7 +141,7 @@ bool UnifiedWindowEngine::prompt_key(const std::string& key, double now_sec) {
     state += ",\"ai\":" + jl::json_escape(front->title) + ",\"accounts\":" + window_sections::linked_accounts_json(win_sync_.get(), front->title);
     state += std::string(",\"too_long\":") + json_bool(composer::over_limit(draft));
     state += std::string(",\"cards\":") + json_bool(shell_.painter_cards()) + "}";
-    const auto said = call_view(kPromptModule, "prompt_actions", "[" + state + "," + window_layer_json(win_sync_.get()) + "]");
+    const auto said = call_view(kPromptModule, "prompt_actions", "[" + state + "," + window_layer() + "]");
     if (!said.ok) {
         // The press does nothing and the person's words stay where they are.
         std::fprintf(stderr, "nexus window: the prompt's rules failed: %s\n", said.error.c_str());
@@ -165,11 +173,16 @@ void UnifiedWindowEngine::clear_prompt() {
 }
 
 void UnifiedWindowEngine::clear_draft() {
-    if (const auto sid = shown_session(); sid != 0) composer::clear_text(shell_.draft_for_session(sid));
+    const auto sid = shown_session();
+    if (sid == 0) return;
+    auto& draft = shell_.draft_for_session(sid);
+    // Up brings it back, as it does a command that was sent.
+    if (!composer::blank(draft.text)) shell_.remember_slash_submission(sid, shell_.prompt_history_position(sid), draft.text);
+    composer::clear_text(draft);
 }
 
 void UnifiedWindowEngine::prompt_notice(const std::string& text) {
-    if (const auto sid = shown_session(); sid != 0) shell_.append_session_command_notice(sid, text);
+    if (const auto sid = shown_session(); sid != 0) shell_.problem_lines().say_too(sid, text);
 }
 
 void UnifiedWindowEngine::enter_command(const std::string& text, double now_sec) {
@@ -197,7 +210,7 @@ void UnifiedWindowEngine::enter_command(const std::string& text, double now_sec)
 }
 
 void UnifiedWindowEngine::act_refused(std::uint64_t session_id, const std::string& command, const std::string& why) {
-    shell_.append_session_command_notice(session_id, view_words(kPromptModule, "act_refused_text",
+    shell_.problem_lines().say(session_id, view_words(kPromptModule, "act_refused_text",
                              "[" + jl::json_escape(command) + "," + jl::json_escape(why) + "," +
                                  json_bool(win_sync_ != nullptr && win_sync_->ready()) + "]"));
 }
@@ -263,10 +276,11 @@ void UnifiedWindowEngine::send_draft(bool after_files) {
         return;
     }
     const bool with_images = !draft.quoted_images.empty() && !goal_set_text(text).empty();   // a goal takes its images with it
-    if (after_files && draft_upload_pending(sid)) {
+    if (after_files && !draft_uploads_.empty()) {
         AfterUpload next{text, shell_.prompt_history_position(sid), std::nullopt, entering_for_him_};
         if (with_images && !(next.upload = take_draft_with_images(sid))) return;
         composer::clear_text(draft);
+        next.pressed = ++after_upload_presses_;
         after_uploads_[sid].push_back(std::move(next));
         checkpoint_composers();
         return;
@@ -290,7 +304,7 @@ bool UnifiedWindowEngine::send_prompt(std::uint64_t sid, std::string text, std::
     std::uint64_t seq = 0;
     const auto result = submit_session_prompt(std::to_string(sid), text, &seq);
     if (!result.is_ok()) {
-        shell_.append_session_command_notice(sid, view_words(kPromptModule, "refused_text", "[" + jl::json_escape(result.message) + "]"));
+        shell_.problem_lines().say(sid, view_words(kPromptModule, "refused_text", "[" + jl::json_escape(result.message) + "]"));
         if (!slash_position) composer::hold_again(shell_.draft_for_session(sid), pressed_now(), std::move(text));
         return false;
     }
@@ -320,26 +334,13 @@ void UnifiedWindowEngine::apply_draft_submission_results() {
                 composer::take_back(draft, std::move(*back));
             }
             const std::string reason(result->payload.begin(), result->payload.end());
-            shell_.append_session_command_notice(
+            shell_.problem_lines().say(
                 sent.session, view_words(kPromptModule, "refused_text", "[" + jl::json_escape(reason) + "]"));
             continue;
         }
         if (!sent.slash_position) continue;
         if (entered_for_him_.erase(sent.id) == 0)
             shell_.remember_slash_submission(sent.session, *sent.slash_position, sent.text);
-        const auto name = sync::decode_session_name_answer(result->payload);
-        if (!name) continue;
-        std::string unnamed;
-        if (name->empty() && starlark_) {
-            const auto label = starlark_->call("scripts/views/session_labels.star", "session_unnamed", "[]");
-            jl::JsonValue value;
-            std::string why;
-            if (label.ok && jl::parse_json(label.result_json, value, why)) {
-                if (const auto* text = value.as_string()) unnamed = *text;
-            }
-            if (unnamed.empty()) std::fprintf(stderr, "nexus window: missing unnamed session label\n");
-        }
-        shell_.show_session_name_answer(sent.session, *result, unnamed);
     }
 }
 
@@ -348,6 +349,11 @@ void UnifiedWindowEngine::settle_sent_prompts() {
     std::set<std::uint64_t> sessions;
     for (const auto& sent : sent_prompts_.all()) sessions.insert(sent.session);
     for (const auto sid : sessions) sent_prompts_.settle(sid, shell_.pressed_for_session(sid).outgoing());
+    shell_.sent_pictures().settle([&](std::uint64_t sid, const std::string& marker) {
+        for (const auto& text : sending_bubbles(sid))
+            if (text.find(marker) != std::string::npos) return true;
+        return false;
+    });
 }
 
 std::vector<std::string> UnifiedWindowEngine::sending_bubbles(std::uint64_t session_id) const {

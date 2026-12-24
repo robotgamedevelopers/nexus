@@ -48,6 +48,8 @@ inline constexpr std::size_t kMaxStatusMessageBytes = 4096u;
 // Returns true iff `sid` is a canonical positive decimal uint64 string ("1", "42", ...; no leading '0', sign, or whitespace).
 [[nodiscard]] bool parse_canonical_session_id(std::string_view sid, std::uint64_t& out_sid) noexcept;
 
+// A command's request id, which goes where every window reads: by the window's public name when the server gives one.
+std::string command_request_id(const SyncCommand& cmd);
 [[nodiscard]] std::string make_prompt_request_id(std::string_view client_id,
                                                  std::uint64_t client_epoch,
                                                  std::uint64_t cmd_seq);
@@ -75,9 +77,10 @@ struct PromptValidationLimits {
 [[nodiscard]] store::Bytes encode_submit_prompt_ack(const SubmitPromptAck& ack);
 [[nodiscard]] bool decode_submit_prompt_ack(store::ByteSpan data, SubmitPromptAck& out);
 
-// A bare /name returns a distinct acknowledgement. An empty name selects the
-// same configured unnamed label as the session menu. Set and clear are silent.
-[[nodiscard]] std::optional<std::string> decode_session_name_answer(store::ByteSpan data);
+// The name the session menu shows, on the server and in a window: its own, else its first prompt's words; empty for
+// neither, which shows as the configured label. /name alone is answered with it, in the conversation; a name set or
+// cleared is silent.
+[[nodiscard]] std::string read_session_name(const store::Store& store, const std::string& session_id);
 // The name a session with none of its own takes from the person's prompt; empty for one that gives none (a command).
 [[nodiscard]] std::string session_name_of_prompt(std::string_view prompt);
 [[nodiscard]] std::string read_replicated_session_name(const WindowSync& win, std::uint64_t session_id);

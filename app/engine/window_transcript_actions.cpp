@@ -1,5 +1,6 @@
 #include "app/engine/window_transcript_actions.h"
 
+#include "app/engine/attachment_receive.h"
 #include "app/engine/window_facts_reader.h"
 #include "app/window/composer.h"
 #include "app/window/quote_text.h"
@@ -130,6 +131,21 @@ bool quote_clip(const WindowActionContext& c, const JsonValue& action, std::stri
         }
     }
     draft.caret = draft.selection_anchor = draft.text.size();
+    return true;
+}
+
+bool attach_text(const WindowActionContext& c, const JsonValue& action, std::string& why) {
+    const auto* clip = handed_over(c, action, why);
+    if (clip == nullptr || !shown(c, why)) return false;
+    if (clip->text.empty() || clip->text.size() > kMaxAttachmentBytes) {
+        why = "a file holds 1 byte to 32 MiB";
+        return false;
+    }
+    window::QuotedImageRef file;
+    file.path = window::kPastedName;
+    file.original_bytes.assign(clip->text.begin(), clip->text.end());
+    c.shell.end_prompt_history();
+    c.shell.draft_for_session(c.shell.transcript_control().session()).quoted_images.push_back(std::move(file));
     return true;
 }
 

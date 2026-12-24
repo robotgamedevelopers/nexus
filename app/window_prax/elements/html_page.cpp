@@ -18,7 +18,7 @@ struct Spec {
     std::string url, id;
     PageLook look;
     bool shown = false, held = false, background = true;
-    double home = 0, reload = 0, retry_seconds = 10;
+    double home = 0, reload = 0, retry_seconds = 10, zoom = 1;
     window::ScrollTuning scroll;
     Element* failed = nullptr;
     PlaceSpec place;
@@ -29,13 +29,13 @@ public:
     bool read(Reader& r, const JsonValue& node, const std::string& where) override {
         next_ = {};
         std::optional<bool> shown, held, background, prelude;
-        std::optional<double> home, reload, retry;
+        std::optional<double> home, reload, retry, zoom;
         PageLook& look = next_.look;
         if (!r.text(node, "url", next_.url, where) || !r.text(node, "id", next_.id, where) ||
             !r.flag(node, "shown", shown, where) || !r.flag(node, "held", held, where) ||
             !r.flag(node, "background_updates", background, where) || !r.flag(node, "prelude", prelude, where) ||
             !r.number(node, "home", 0, 1e15, home, where) || !r.number(node, "reload", 0, 1e15, reload, where) ||
-            !r.number(node, "retry_seconds", 0, 1e9, retry, where) || !r.text(node, "style", look.style, where) ||
+            !r.number(node, "zoom", 0.1, 8, zoom, where) || !r.number(node, "retry_seconds", 0, 1e9, retry, where) || !r.text(node, "style", look.style, where) ||
             !r.text(node, "script", look.script, where) || !r.text(node, "origin", look.origin, where) ||
             !r.text(node, "fit_selector", look.fit_selector, where) || !r.text(node, "fit_open", look.fit_open, where) ||
             !r.text(node, "fit_style", look.fit_style, where) || !r.text(node, "wait_child", look.wait_child, where) ||
@@ -51,6 +51,7 @@ public:
         next_.home = home.value_or(0);
         next_.reload = reload.value_or(0);
         next_.retry_seconds = retry.value_or(10);
+        next_.zoom = zoom.value_or(1);
         if (const auto* failed = Reader::field(node, "failed")) {
             next_.failed = r.child(*failed, where + ".failed");
             if (next_.failed == nullptr) return false;
@@ -117,6 +118,9 @@ public:
         f.again();
     }
 
+    engine::KeyHolder key_part() const override { return engine::KeyHolder::Page; }
+    bool keys_open(const Frame&) const override { return box_ != kPrLayoutNodeNone; }
+
     // Held (a card stands over the window, or its server is lost), the page is told nothing: no key, no release of one.
     // But the end of a press it had: a drag must not go on under the bare pointer once the card is gone.
     bool event(Frame& f, const PrAppEvent& e) override {
@@ -132,7 +136,7 @@ public:
         case PrAppEventKind_CompositionEnd: return false;
         case PrAppEventKind_KeyUp:
             // Only of a key whose press it had: the Return that sent a secret comes up when its card is gone.
-            return std::erase(down_, e.keyboard.key) != 0 && page_->event(e);
+            return std::erase(down_, e.keyboard.key) != 0 && keyed(e);
         case PrAppEventKind_PointerDown:
         case PrAppEventKind_Scroll: {
             PrVec2 at{};
@@ -167,14 +171,7 @@ public:
         const PrAppKey key = e.keyboard.key;
         if (e.kind == PrAppEventKind_KeyDown && !e.keyboard.composing) keyed_ = true;
         if (e.kind == PrAppEventKind_KeyDown && std::find(down_.begin(), down_.end(), key) == down_.end()) down_.push_back(key);
-        if (e.kind == PrAppEventKind_KeyDown && e.keyboard.text.size == 0 && key > 0x20 && key < 0x7f) {
-            const bool letter = key >= 'A' && key <= 'Z';
-            const bool upper = ((e.modifiers & PrAppModifierFlag_Shift) != 0) != ((e.modifiers & PrAppModifierFlag_CapsLock) != 0);
-            const char value = static_cast<char>(letter && !upper ? key + 0x20 : key);
-            PrAppEvent said = e;
-            said.keyboard.text = PrStringView{&value, 1};
-            return page_->event(said);   // which keeps a copy of it
-        }
+        if (e.kind == PrAppEventKind_KeyDown) return keyed(e);
         return page_->event(e);
     }
 
@@ -188,6 +185,19 @@ public:
     bool wants_frame(double now_s) const override { return page_ != nullptr && page_->wants_frame(now_s); }
 
 private:
+    // A press or a release with the character of its key, which a page reads as its value: core sends it apart, after the
+    // press, and with no release.
+    bool keyed(const PrAppEvent& e) {
+        const PrAppKey key = e.keyboard.key;
+        if (e.keyboard.text.size != 0 || key <= 0x20 || key >= 0x7f) return page_->event(e);
+        const bool letter = key >= 'A' && key <= 'Z';
+        const bool upper = ((e.modifiers & PrAppModifierFlag_Shift) != 0) != ((e.modifiers & PrAppModifierFlag_CapsLock) != 0);
+        const char value = static_cast<char>(letter && !upper ? key + 0x20 : key);
+        PrAppEvent said = e;
+        said.keyboard.text = PrStringView{&value, 1};
+        return page_->event(said);   // which keeps a copy of it
+    }
+
     void end_composition(PrStringView text) {
         if (!std::exchange(composing_, false)) return;
         PrAppEvent end{};
@@ -268,6 +278,7 @@ private:
         page_->setBackgroundUpdates(spec_.background);
         page_->setRetrySeconds(spec_.retry_seconds);
         page_->setScrollStyle(spec_.scroll);
+        page_->setTextScale(static_cast<float>(spec_.zoom));
         page_->hold(spec_.held);
     }
 

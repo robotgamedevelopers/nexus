@@ -27,24 +27,44 @@ public:
         // The tree is checked first and put in force last, so that a refused theme or tree leaves both as they were.
         if (!window_->read_tree(view_json, error) || !window_->set_theme(theme_json, error)) return false;
         window_->commit_tree();
+        theme_ = theme_json;
+        view_ = view_json;
         return true;
     }
 
+    bool draws_on_gpu() override {
+        if (!std::exchange(tried_gpu_, true)) {
+            auto window = std::make_unique<PraxWindow>(1.0f, true);
+            gpu_ = window->on_gpu();
+            if (gpu_) take_over(std::move(window));
+        }
+        return gpu_;
+    }
+
     bool paint(const engine::WindowPaint& f, Events& events, std::string& error) override {
-        if (f.rgba == nullptr || f.width_px == 0 || f.height_px == 0) {
+        if ((f.rgba == nullptr && f.surface == nullptr) || f.width_px == 0 || f.height_px == 0) {
             error = "nothing to paint";
             return false;
         }
+        // The device that draws is part of the window (its fonts' and pictures' textures are on it).
+        if (window_->on_gpu() != (f.surface != nullptr)) take_over(std::make_unique<PraxWindow>(1.0f, f.surface != nullptr));
+        if (f.surface != nullptr && !window_->on_gpu()) return lose_gpu("the GPU gave no renderer", error);
         const float scale = f.scale > 0.0f ? f.scale : 1.0f;
+        window_->set_display(f.headroom, f.potential_headroom);
         window_->set_scale(scale);
         window_->set_facts(f.facts);
         window_->set_edits(f.edits);
         window_->set_legacy(f.legacy);
+        window_->set_comfort(f.comfort, f.last_input_s);
         const bool ran = window_->run(f.time_s, static_cast<float>(f.width_px) / scale,
                                      static_cast<float>(f.height_px) / scale, error);
         window_->set_legacy({});   // its pixels are the caller's, and good for this call alone
         take(events);
-        if (!ran || !window_->render(pixels_, error)) return false;
+        if (!ran) return false;
+        if (f.surface != nullptr) {
+            return window_->render_to(*f.surface, error) || lose_gpu(error, error);
+        }
+        if (!window_->render(pixels_, error)) return false;
         if (pixels_.width_px != f.width_px || pixels_.height_px != f.height_px) {
             error = "the frame came out in another size than asked";
             return false;
@@ -107,6 +127,12 @@ public:
         return settle(time_s, events);
     }
 
+    engine::KeysOpen keys_open() const override { return window_->keys_open(); }
+    void keys_go_to(engine::KeyHolder holder) override {
+        keys_ = holder;
+        window_->keys_go_to(holder);
+    }
+
     bool keeps_text() const override { return keeps_text_; }
 
     bool holds_press() const override { return press_.held(); }
@@ -131,9 +157,9 @@ public:
     }
 
     void forget() override {
-        window_ = std::make_unique<PraxWindow>(1.0f);
-        window_->set_page_host(pages_);
-        press_ = {};
+        theme_.clear();   // first: the new window is given nothing of the old one's
+        view_.clear();
+        take_over(std::make_unique<PraxWindow>(1.0f, window_->on_gpu()));
     }
 
     bool draws_menus() const override { return window_->count("drop_menu") != 0; }
@@ -178,10 +204,31 @@ private:
         return true;
     }
 
+    // From here on the window is drawn on the CPU, starting with this frame (window_host.cpp asks again, for pixels).
+    bool lose_gpu(std::string why, std::string& error) {
+        gpu_ = false;
+        take_over(std::make_unique<PraxWindow>(1.0f, false));
+        error = std::move(why);
+        return false;
+    }
+
+    // Another window in this one's place, showing what this one was given.
+    void take_over(std::unique_ptr<PraxWindow> window) {
+        std::string error;
+        window->set_page_host(pages_);
+        if (!view_.empty() && window->read_tree(view_, error) && window->set_theme(theme_, error)) window->commit_tree();
+        window_ = std::move(window);
+        window_->keys_go_to(keys_);
+        press_ = {};
+    }
+
     std::unique_ptr<PraxWindow> window_ = std::make_unique<PraxWindow>(1.0f);
     const PageHost* const pages_;
+    std::string theme_, view_;   // what show was last given
+    bool tried_gpu_ = false, gpu_ = false;
     Pixels pixels_;
     engine::PressOwner press_;
+    engine::KeyHolder keys_ = engine::KeyHolder::Window;
     bool keeps_text_ = false;
 };
 

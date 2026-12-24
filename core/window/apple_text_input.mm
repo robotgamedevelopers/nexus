@@ -110,26 +110,24 @@ static std::size_t utf8Offset(NSString* string, NSUInteger index) {
 }
 
 - (void)queueText:(NSString*)string composing:(bool)composing caret:(std::size_t)caret selected:(std::size_t)selected {
+    // Whole, whatever its length: the application gives a text to one place, and a composition replaces the one before.
     NSData* utf8 = [string dataUsingEncoding:NSUTF8StringEncoding];
-    const auto* bytes = static_cast<const unsigned char*>(utf8.bytes);
-    for (std::size_t start = 0; start < utf8.length;) {
-        std::size_t end = start + std::min(kInputTextMaxBytes, utf8.length - start);
-        // Leave the complete scalar for the next event if it crosses the cap.
-        while (end < utf8.length && (bytes[end] & 0xc0) == 0x80) --end;
-        WindowEvent text{};
-        text.kind = InputKind::text;
-        text.composing = composing;
-        if (composing) {
-            text.key_code = static_cast<std::uint32_t>(start);
-            text.key_sym = static_cast<std::uint32_t>(caret);
-            text.selection_start = static_cast<std::uint32_t>(selected);
-            text.selection_end = static_cast<std::uint32_t>(caret);
-        }
-        text.text_len = static_cast<std::uint8_t>(end - start);
-        std::memcpy(text.text, bytes + start, text.text_len);
-        input_.push_back(text);
-        start = end;
+    if (utf8.length == 0) return;
+    WindowEvent text{};
+    text.kind = InputKind::text;
+    text.composing = composing;
+    if (composing) {
+        text.key_sym = static_cast<std::uint32_t>(caret);
+        text.selection_start = static_cast<std::uint32_t>(selected);
+        text.selection_end = static_cast<std::uint32_t>(caret);
     }
+    if (utf8.length <= kInputTextMaxBytes) {
+        text.text_len = static_cast<std::uint8_t>(utf8.length);
+        std::memcpy(text.text, utf8.bytes, utf8.length);
+    } else {
+        text.paste_text.assign(static_cast<const char*>(utf8.bytes), utf8.length);
+    }
+    input_.push_back(text);
 }
 
 - (void)doCommandBySelector:(SEL)selector {

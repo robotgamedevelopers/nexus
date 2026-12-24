@@ -603,6 +603,16 @@ constexpr std::size_t kMaxPastedImageBytes = (5u * 1024u * 1024u * 3u) / 4u;
 constexpr std::uint32_t kMaxPastedImageSide = 8000u;
 constexpr std::size_t kMaxPastedImageCount = 20u;
 
+// What a harness takes of a prompt's pictures: a side, in pixels, and all of them together, in bytes.
+struct PastedImageLimits {
+    std::uint32_t side = kMaxPastedImageSide;
+    std::size_t together = ~std::size_t(0);
+};
+// Claude's API takes 2000 pixels a side once a request holds more than 20 images, which a long conversation reaches (v1
+// drivers/claude/src/images.ts); and 11 MiB is under 15 of base64, which leaves the 16 MiB line room for the words. A
+// picture past either is named and not attached until large ones are scaled (t-v2-large-pasted-images).
+constexpr PastedImageLimits kClaudeImages{2000u, 11u * 1024u * 1024u};
+
 std::string base64_encode_bytes(const std::uint8_t* data, std::size_t len) {
     static constexpr char kTab[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     std::string out;
@@ -720,7 +730,7 @@ bool is_lower_hex24(std::string_view s) {
 }
 
 std::string collect_prompt_with_images(std::string_view source, std::string_view cwd, bool takes_images,
-                                       std::vector<PastedImagePart>& images_out) {
+                                       std::vector<PastedImagePart>& images_out, PastedImageLimits limits = {}) {
     images_out.clear();
     if (cwd.empty() || source.find("incoming/") == std::string_view::npos) {
         return std::string(source);
@@ -738,6 +748,7 @@ std::string collect_prompt_with_images(std::string_view source, std::string_view
     if (starts.empty()) return std::string(source);
 
     std::vector<std::string> refused;
+    std::size_t together = 0;
     struct Candidate {
         std::size_t where = 0;
         std::string relative;
@@ -758,13 +769,17 @@ std::string collect_prompt_with_images(std::string_view source, std::string_view
         }
         if (!ok_ext) {
             refused.push_back(relative + " is a damaged image: no size could be read");
-        } else if (std::max(w, h) > kMaxPastedImageSide) {
+        } else if (std::max(w, h) > limits.side) {
             refused.push_back(relative + " is " + std::to_string(w) + " x " + std::to_string(h) +
-                              " pixels, past the " + std::to_string(kMaxPastedImageSide) + " a side an image may be");
+                              " pixels, past the " + std::to_string(limits.side) + " a side an image may be");
         } else if (images_out.size() >= kMaxPastedImageCount) {
             refused.push_back(relative + " is past the " + std::to_string(kMaxPastedImageCount) +
                               " images one prompt gives");
+        } else if (buf.size() > limits.together - together) {
+            refused.push_back(relative + " takes this prompt's images past the " + std::to_string(limits.together) +
+                              " bytes they may be together");
         } else {
+            together += buf.size();
             images_out.push_back(PastedImagePart{relative, mime, base64_encode_bytes(buf.data(), buf.size()), w, h});
         }
     };
@@ -892,6 +907,33 @@ std::string collect_prompt_with_images(std::string_view source, std::string_view
     return out;
 }
 
+
+// Puts in `message` what a user says as Claude reads it: the text alone, or, with pictures placed in incoming/ that the
+// text names, the text and then each of them (v1.0.80 drivers/claude/src/images.ts).
+void set_claude_content(JsonValue::Object& message, std::string_view text, std::string_view cwd) {
+    std::vector<PastedImagePart> images;
+    std::string body = collect_prompt_with_images(text, cwd, true, images, kClaudeImages);
+    if (images.empty()) {
+        message["content"] = std::move(body);
+        return;
+    }
+    JsonValue::Array parts;
+    JsonValue::Object words;
+    words["type"] = "text";
+    words["text"] = std::move(body);
+    parts.emplace_back(std::move(words));
+    for (auto& image : images) {
+        JsonValue::Object source;
+        source["type"] = "base64";
+        source["media_type"] = image.mime_type;
+        source["data"] = std::move(image.base64_data);
+        JsonValue::Object part;
+        part["type"] = "image";
+        part["source"] = JsonValue(std::move(source));
+        parts.emplace_back(std::move(part));
+    }
+    message["content"] = JsonValue(std::move(parts));
+}
 
 bool is_valid_subagent_cid(std::string_view cid) {
     if (cid.empty() || cid.size() > 128) return false;
@@ -1984,6 +2026,13 @@ void HarnessAdapter::advance_clock(std::uint64_t now_ms) {
     }
 }
 
+std::optional<std::uint64_t> HarnessAdapter::claude_answers_as(const std::optional<std::string>& model) {
+    if (!model || model->empty()) return std::nullopt;
+    claude_model_ = *model;
+    const auto known = claude_windows_.find(claude_model_);
+    return known == claude_windows_.end() ? std::nullopt : std::optional(known->second);
+}
+
 void HarnessAdapter::check_claude_steer_timeout(std::uint64_t active_turn, std::uint64_t now_ms,
                                                 std::vector<proto::DriverMessage>& events_out) {
     if (harness_ != Harness::Claude || active_turn == 0 || !claude_awaiting_steer_ack_ || claude_steers_.empty()) {
@@ -2249,7 +2298,7 @@ std::string HarnessAdapter::encode_turn_start(std::uint64_t req_id, std::uint64_
         case Harness::Claude: {
             JsonValue::Object msg;
             msg["role"] = "user";
-            msg["content"] = std::string(prompt);
+            set_claude_content(msg, prompt, image_scope_.cwd);
             JsonValue::Object root;
             root["type"] = "user";
             root["message"] = JsonValue(std::move(msg));
@@ -2385,7 +2434,7 @@ std::string HarnessAdapter::encode_steer(std::uint64_t req_id, std::uint64_t tur
 
             JsonValue::Object msg;
             msg["role"] = "user";
-            msg["content"] = std::string(text);
+            set_claude_content(msg, text, image_scope_.cwd);
             JsonValue::Object root;
             root["type"] = "user";
             root["message"] = JsonValue(std::move(msg));
@@ -2593,7 +2642,6 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
         }
         if (type == "system") {
             const auto subtype = doc.get_str("subtype").value_or("");
-            note_claude_compaction(doc, subtype, events_out);
             if (subtype == "local_command_output") {
                 static constexpr std::string_view kSet = "Goal set: ";
                 const std::string content = trim_ascii_copy(doc.get_str("content").value_or(""));
@@ -2603,11 +2651,17 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
                     events_out.push_back(proto::Goal{"cleared", {}});
                 }
             }
+            note_claude_compaction(doc, subtype, events_out);
             if (subtype == "init") {
                 claude_init_version_ = doc.get_str("claude_code_version").value_or("");
                 if (auto sid = doc.get_str("session_id"); sid && !sid->empty()) {
                     vendor_sid_ = *sid;
                     events_out.push_back(proto::Session{*sid});
+                }
+                if (const auto window = claude_answers_as(doc.get_str("model"))) {
+                    proto::MeterUpdate meter;
+                    meter.context_window = window;
+                    events_out.push_back(std::move(meter));
                 }
                 return Status::ok();
             }
@@ -2826,6 +2880,21 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
                 return Status::ok();
             }
             if (const JsonValue* msg = doc.get("message")) {
+                // What the conversation holds, by the AI's own last message (v1 driver.ts meterContextUsed): Claude's
+                // result does not say it.
+                proto::MeterUpdate meter;
+                if (active_turn && !doc.get("error")) meter.context_window = claude_answers_as(msg->get_str("model"));
+                if (const JsonValue* u = msg->get("usage"); u && u->is_object() && active_turn && !doc.get("error")) {
+                    std::uint64_t held = 0;
+                    bool told = false;
+                    for (const char* part : {"input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"}) {
+                        const auto n = u->get_u64(part);
+                        told = told || n.has_value();
+                        held += n.value_or(0);
+                    }
+                    if (told) meter.context_used = held;
+                }
+                if (meter.context_used || meter.context_window) events_out.push_back(std::move(meter));
                 if (const JsonValue* content = msg->get("content"); content && content->as_array()) {
                     const auto mid = msg->get_str("id").value_or("");
                     const bool fallback = active_turn && !doc.get("error") &&
@@ -3001,6 +3070,25 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
             const bool is_err = doc.get_bool("is_error").value_or(false);
             done.outcome = is_err ? proto::Outcome::Error : proto::Outcome::Ok;
             done.session_cost_usd = doc.get_double("total_cost_usd");
+            // The context's size, by the model that answered, or by the only one there is (v1 driver.ts recordResultMeter).
+            if (const JsonValue* per = doc.get("modelUsage"); per && per->is_object()) {
+                constexpr std::size_t kMostModels = 64;  // far more than one harness offers
+                for (const auto& [model, use] : *per->as_object()) {
+                    const auto size = use.get_u64("contextWindow").value_or(0);
+                    if (size && !model.empty() && (claude_windows_.size() < kMostModels || claude_windows_.count(model)))
+                        claude_windows_[model] = size;
+                }
+                auto window = claude_answers_as(claude_model_);
+                if (!window && per->as_object()->size() == 1) {
+                    const auto only = claude_windows_.find(per->as_object()->begin()->first);
+                    if (only != claude_windows_.end()) window = only->second;
+                }
+                if (window) {
+                    proto::MeterUpdate meter;
+                    meter.context_window = window;
+                    events_out.push_back(std::move(meter));
+                }
+            }
             if (const JsonValue* u = doc.get("usage")) {
                 proto::Usage pu;
                 pu.input = u->get_u64("input_tokens");

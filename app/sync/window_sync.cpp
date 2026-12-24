@@ -117,9 +117,12 @@ WindowSync::WindowSync(ChannelTransport& transport, WindowOptions opts)
     : transport_(transport), opts_(std::move(opts)),
       client_epoch_(opts_.client_epoch != 0 ? opts_.client_epoch : next_window_epoch()) {
     if (opts_.client_id.empty()) {
-        // A unique id per WindowSync: windows never share a dedup lineage on the server.
-        char buf[32];
-        std::snprintf(buf, sizeof(buf), "window-%016llx", static_cast<unsigned long long>(client_epoch_));
+        // A unique id per WindowSync: windows never share a dedup lineage on the server. Whoever says it is this window
+        // (ServerOptions::claim), so it is 128 random bits of the system's and nothing of the epoch is in it. The window
+        // engine names its own (UnifiedWindowEngine::open); this is for a WindowSync with no engine.
+        std::random_device system;      // throws when the system has none to give
+        char buf[48];
+        std::snprintf(buf, sizeof(buf), "window-%08x%08x%08x%08x", system(), system(), system(), system());
         opts_.client_id = buf;
     }
     init_scratch_unlocked();
@@ -235,6 +238,7 @@ void WindowSync::on_link_reconnected() {
     staging_blobs_.clear();
     needs_hello_ = true;
     catching_up_unlocked();
+    heard_ask_due_ = false;
     resync_due_ = false;  // The new hello already requests catch-up from applied_seq_.
     server_major_ = 0;   // a new link may reach another server build
     server_minor_ = 0;
@@ -279,8 +283,14 @@ Status WindowSync::flush_uploads_unlocked() {
         uploads_out_.clear();
         return Status::ok();
     }
+    // One file's bytes at a time, in the order given (ServerOptions::max_arriving_bytes): the next begins once the last of
+    // the one before it is on its way, and does not wait for where it was put.
     for (auto& up : uploads_out_) {
-        if (up.in_flight) continue;
+        const bool last = up.bytes.size() - up.acked <= kUploadChunkBytes;
+        if (up.in_flight) {
+            if (last) continue;
+            return Status::ok();
+        }
         const std::size_t len = std::min<std::size_t>(kUploadChunkBytes, up.bytes.size() - up.acked);
         store::Writer w;
         w.u64(up.id);
@@ -293,6 +303,7 @@ Status WindowSync::flush_uploads_unlocked() {
         Status s = transport_.send(kChannelBlob, frame.data(), frame.size());
         if (!s.is_ok()) return s;  // the link refused it: sent again next tick
         up.in_flight = true;
+        if (!last) return Status::ok();
     }
     return Status::ok();
 }
@@ -357,7 +368,7 @@ Status WindowSync::send_command(const std::string& name, store::ByteSpan payload
     if (name.empty()) return Status::make(Code::Refused, "empty command name");
     std::lock_guard<std::mutex> g(mu_);
     std::uint64_t seq = ++next_cmd_seq_;
-    pending_cmds_.push_back(PendingCmd{seq, name, store::Bytes(payload.begin(), payload.end()), false});
+    pending_cmds_.push_back(PendingCmd{seq, name, store::Bytes(payload.begin(), payload.end()), false, false});
     if (out_cmd_seq) *out_cmd_seq = seq;
     observe(SyncStep::SendCmd, applied_seq_, seq, payload.size());
     // Queued: a send the link refuses now goes out on a later tick(), so this is not an error.
@@ -380,7 +391,8 @@ Status WindowSync::flush_pending_commands() {
         // what the checkpoint has saved: a link may then still drop unanswered, until the checkpoint,
         // which the window goes on writing whatever the link does, has caught up.
         if (resend_probe_ && &cmd != &pending_cmds_.front()) break;
-        if (opts_.durable_commands && cmd.cmd_seq > checkpointed_commands_.last_sequence) break;
+        if (opts_.durable_commands && cmd.cmd_seq > checkpointed_commands_.last_sequence &&
+            !(leaving_checkpoint_ && cmd.ever_sent)) break;
         if (cmd.sent) continue;
         store::Writer w;
         w.str(opts_.client_id);
@@ -391,7 +403,7 @@ Status WindowSync::flush_pending_commands() {
         store::Bytes frame = wire::encode_frame(opts_.version, wire::MsgType::Command, w.out());
         Status s = transport_.send(kChannelCmd, frame.data(), frame.size());
         if (!s.is_ok()) return s;
-        cmd.sent = true;
+        cmd.sent = cmd.ever_sent = true;
     }
     return Status::ok();
 }
@@ -415,6 +427,29 @@ Status WindowSync::request_blob(const std::string& blob_id) {
 }
 
 
+
+namespace {
+constexpr std::string_view kHeardBlob = "nexus-heard?";
+}
+
+std::uint64_t WindowSync::arrivals() const {
+    std::lock_guard<std::mutex> g(mu_);
+    return arrivals_;
+}
+
+void WindowSync::ask_heard() {
+    std::lock_guard<std::mutex> g(mu_);
+    heard_ask_due_ = true;
+    send_heard_ask_unlocked();
+}
+
+void WindowSync::send_heard_ask_unlocked() {
+    if (!heard_ask_due_) return;
+    store::Writer w;
+    w.str(std::string(kHeardBlob));
+    const store::Bytes frame = wire::encode_frame(opts_.version, wire::MsgType::BlobRequest, w.out());
+    if (transport_.send(kChannelBlob, frame.data(), frame.size()).is_ok()) heard_ask_due_ = false;
+}
 
 Status WindowSync::handle_server_hello(store::ByteSpan body) {
     store::Reader r(body);
@@ -595,6 +630,7 @@ Status WindowSync::handle_history_page(store::ByteSpan body) {
     }
     if (first == 1) history_first_.erase(held);
     else held->second = first;
+    ++uncounted_arrivals_;
     if (!events.empty()) queued_watches_.push_back({applied_seq_, std::move(events)});
     return Status::ok();
 }
@@ -783,6 +819,7 @@ Status WindowSync::handle_blob_chunk(store::ByteSpan body) {
             return Status::make(Code::Failed, "blob CRC mismatch");
         }
         blobs_[blob_id] = std::move(sb.bytes);
+        ++uncounted_arrivals_;
         blob_asks_.erase(blob_id);
         staging_blobs_.erase(blob_id);
         blob_refusals_.erase(blob_id);
@@ -798,8 +835,10 @@ Status WindowSync::handle_blob_refused(store::ByteSpan body) {
     if (!r.ok() || !r.done() || blob_id.empty() || reason.empty()) {
         return Status::make(Code::Failed, "malformed BlobRefused");
     }
+    if (blob_id == kHeardBlob) return Status::ok();  // the answer to ask_heard: that it came is all of it
     staging_blobs_.erase(blob_id);
     blob_refusals_[blob_id] = std::move(reason);
+    ++uncounted_arrivals_;
     blob_asks_.erase(blob_id);
     return Status::ok();
 }
@@ -812,9 +851,12 @@ Status WindowSync::handle_sync_error(store::ByteSpan body) {
         return Status::make(Code::Failed, "malformed SyncError");
     }
     Code code = static_cast<Code>(raw_code);
+    // What a server of wire 2.0 says of the blob ask_heard asked for: its answer, and no fault of the link.
+    if (code == Code::NotFound && msg == "blob not found: " + std::string(kHeardBlob)) return Status::ok();
     last_error_ = Status::make(code, std::move(msg));
     if (code == Code::VersionMismatch) {
         refused_ = true;
+        too_old_ = false;   // the two versions go together by their numbers: whatever the server means, asking on is right
         observe(SyncStep::VersionRefused, applied_seq_, 0, 1);
     }
     return last_error_;
@@ -828,6 +870,7 @@ Status WindowSync::pump_channel(const std::string& ch) {
         Status rs = transport_.receive(ch, scratch, sizeof(scratch), got);
         if (!rs.is_ok()) return rs;
         if (got == 0) break;
+        ++arrivals_;
         buf.insert(buf.end(), scratch, scratch + got);
         if (buf.size() > kMaxFrameBytes + 64u) {
             buf.clear();
@@ -846,6 +889,7 @@ Status WindowSync::pump_channel(const std::string& ch) {
             // is sent, and pending commands stay pending.
             observe(SyncStep::VersionRefused, applied_seq_, 0, 1);
             refused_ = true;
+            too_old_ = opts_.version.wire_major < hdr.version.min_reader_major;
             buf.clear();
             last_error_ = Status::make(Code::VersionMismatch, version_refusal(opts_.version, hdr.version, false));
             return last_error_;
@@ -903,6 +947,7 @@ Status WindowSync::tick() {
         if (needs_hello_) (void)send_hello_unlocked(false);
         (void)flush_pending_commands();
         if (resync_due_) (void)send_resync_unlocked();
+        send_heard_ask_unlocked();
         final_status = pump_channel(ch_state_str());
         if (final_status.is_ok()) final_status = pump_channel(ch_cmd_str());
         if (final_status.is_ok()) final_status = pump_channel(ch_blob_str());
@@ -936,6 +981,26 @@ CommandCheckpointRange WindowSync::command_checkpoint_range() const {
 void WindowSync::allow_checkpointed_commands(CommandCheckpointRange range) {
     std::lock_guard<std::mutex> g(mu_);
     checkpointed_commands_ = range;
+}
+
+bool WindowSync::leave_checkpoint() {
+    std::lock_guard<std::mutex> g(mu_);
+    if (!opts_.durable_commands) return true;
+    leaving_checkpoint_ = std::any_of(pending_cmds_.begin(), pending_cmds_.end(), [this](const auto& c) {
+        return c.ever_sent || c.cmd_seq <= checkpointed_commands_.last_sequence;
+    });
+    if (leaving_checkpoint_) return false;
+    opts_.durable_commands = false;
+    client_epoch_ = next_window_epoch();
+    needs_hello_ = true;   // names the new lineage, and what was answered, before any command of it
+    return true;
+}
+
+void WindowSync::rejoin_checkpoint() {
+    std::lock_guard<std::mutex> g(mu_);
+    if (opts_.durable_commands) return;
+    opts_.durable_commands = true;
+    checkpointed_commands_ = {0, acked_cmd_watermark_unlocked()};
 }
 
 Status WindowSync::save_handover(store::Bytes& out, bool include_replica) const {
@@ -1003,7 +1068,7 @@ Status WindowSync::restore_handover(store::ByteSpan data, bool force_snapshot) {
     reported_watermark_ = 0;
     checkpointed_commands_ = {};
     for (auto& cmd : cmds) {
-        pending_cmds_.push_back(PendingCmd{cmd.cmd_seq, std::move(cmd.name), std::move(cmd.payload), false});
+        pending_cmds_.push_back(PendingCmd{cmd.cmd_seq, std::move(cmd.name), std::move(cmd.payload), false, true});
     }
     staging_ = StagingSnapshot{};
     staging_blobs_.clear();
@@ -1043,6 +1108,11 @@ bool WindowSync::read_record_span(std::string_view kind, std::string_view key,
     auto it = records_.find(lookup_scratch_);
     if (it == records_.end()) return false;
     return fn(store::ByteSpan(it->second.value), ctx);
+}
+
+std::uint64_t WindowSync::uncounted_arrivals() const {
+    std::lock_guard<std::mutex> g(mu_);
+    return uncounted_arrivals_;
 }
 
 std::uint64_t WindowSync::record_version(std::string_view kind, std::string_view key) const {

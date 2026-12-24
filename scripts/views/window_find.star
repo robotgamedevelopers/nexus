@@ -126,13 +126,14 @@ def find_bar(state, layer = {}):
         return []
     config = client_config(layer)
     inset = config["ui_style"]["column_inset"]
+    scale = config["ui_style"].get("text_scale", 1)   # the person's (window_zoom.star)
     return [{
         "kind": "row",
         "key": "find-bar",
         "align": "center",
-        "gap": BAR_GAP,
-        "padding_top": BAR_PADDING,
-        "padding_bottom": BAR_PADDING,
+        "gap": BAR_GAP * scale,
+        "padding_top": BAR_PADDING * scale,
+        "padding_bottom": BAR_PADDING * scale,
         "padding_left": inset,
         "padding_right": inset,
         "children": [
@@ -226,8 +227,8 @@ def event(state, event, layer = {}):
         return [{"do": "quote", "clip": event["clip"]}]
     if kind != "key" or not event["chord"] or not state.get("session", {}).get("id"):
         return []
-    if state.get("menu", {}).get("open") or state.get("modal", {}).get("open"):
-        return []
+    if state.get("menu", {}).get("open") or state.get("modal", {}).get("open") or state.get("link", {}).get("holds"):
+        return []   # something stands over the conversation (app/engine/key_order.h)
     config = client_config(layer)
     actions = _key_actions(state, event["chord"], config)
     if actions == None:

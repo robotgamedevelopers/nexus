@@ -136,6 +136,9 @@ public:
         if (menu_.open()) draw(f, parent);
     }
 
+    engine::KeyHolder key_part() const override { return engine::KeyHolder::SessionMenu; }
+    bool keys_open(const Frame&) const override { return menu_.open(); }
+
     bool event(Frame& f, const PrAppEvent& e) override {
         const auto phase = menu_.gesture().phase();
         const bool standing = phase == window::SessionMenuGesture::Phase::Open;

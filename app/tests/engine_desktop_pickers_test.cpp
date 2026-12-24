@@ -104,6 +104,8 @@ void test_pickers(const char* repo_root) {
     };
 
     const auto said_in = [&](std::uint64_t session, const std::string& part) {
+        // What the window says for itself, or an entry of the conversation.
+        if (shell.problem_lines().of(session).find(part) != std::string::npos) return true;
         const auto* entries = desktop.transcript(session);
         if (entries == nullptr) return false;
         for (const auto& e : entries->committed_entries())

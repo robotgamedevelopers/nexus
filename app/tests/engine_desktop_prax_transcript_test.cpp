@@ -120,19 +120,24 @@ void test_conversation(const char* repo_root) {
     }
 
     host.enqueue_stdout("alpha", R"({"type":"system","subtype":"status","status":"compacting"})");
+    desktop.pump();
+    draw();
+    require(state_now().find("\"compacting\":true") != std::string::npos && near(0x14, 0x79, 0xb0) > 2000,
+            ("a compaction under way is said while it runs: " + state_now()).c_str());
     host.enqueue_stdout("alpha", R"({"type":"system","subtype":"status","status":null,"compact_result":"success"})");
     test::enqueue_completion(host, "alpha", "Done.", "Done.");
     desktop.pump();
     draw();
     const std::size_t blue = near(0x14, 0x79, 0xb0);
     require(blue > 2000, "a compaction is a light blue bubble");
+    require(state_now().find("\"compacting\"") == std::string::npos, "and is over once it ended");
 
     require(sealed() != whole, "an entry that came did");
 
     // The owner's goal: a word and a layout in the settings layer, then a colour in the script, each on the next frame.
     const auto layer = [&](const std::string& settings) {
         std::string error;
-        require(engine::ui_layer_store::save(server.store(), "{\"settings\":" + settings + "}", "[]", error), error.c_str());
+        require(engine::ui_layer_store::save(server.store(), "{\"version\":1,\"settings\":" + settings + "}", "[]", error), error.c_str());
         draw();
     };
     layer(R"({"transcript_style":{"compaction":{"done":"Compacted, and a good deal more is said"}}})");
@@ -155,23 +160,20 @@ void test_conversation(const char* repo_root) {
     require(magenta() > none + 100, ("the working light is in the page: " + std::to_string(none) + " then " +
                                      std::to_string(magenta())).c_str());
     layer("{}");
-    // Its goal stands over the conversation while its harness holds one, as Claude says it, and goes with it.
-    const auto goal = [&](const std::string& text) {
-        host.enqueue_stdout("alpha", text.empty()
-            ? std::string(R"({"type":"active_goal","value":null})")
-            : R"({"type":"system","subtype":"local_command_output","content":"Goal set: )" + text + R"("})");
-        const std::string key = std::to_string(alpha.session_id);
+    // Its goal stands over the conversation while its harness holds one, and goes with it.
+    const auto goal = [&](const std::string& said, bool held) {
+        host.enqueue_stdout("alpha", said);
         require(desktop.pump_until([&] {
-                    return desktop.window_sync()->get(sync::kKindSessionGoal, key).has_value() == !text.empty();
+                    return sync::read_replicated_session_goal(*desktop.window_sync(), alpha.session_id).has_value() == held;
                 }), "the goal's record follows the harness");
         draw();
     };
     layer(R"({"transcript_style":{"goal_fill":"#0a5a0a"}})");
     require(near(0x0a, 0x5a, 0x0a) == 0, "no goal, nothing over the conversation");
-    goal("Keep the build green");
+    goal(R"({"type":"system","subtype":"local_command_output","content":"Goal set: Keep the build green"})", true);
     require(near(0x0a, 0x5a, 0x0a) > 2000, ("a goal is over the conversation: " + state_now()).c_str());
-    goal("");
-    require(near(0x0a, 0x5a, 0x0a) == 0, "and gone with it");
+    goal(R"({"type":"active_goal","value":null})", false);
+    require(near(0x0a, 0x5a, 0x0a) == 0, "and gone with its record");
 
     // What the person says while the AI works is in the conversation from the press: held, on its way, waiting on the
     // server, and then an entry, and in no frame between is it gone.
@@ -271,6 +273,12 @@ void test_conversation(const char* repo_root) {
     draw();
 
     require(near(0x25, 0x25, 0x25) > 8000 && near(0x15, 0x17, 0x1b) > 100000, "the conversation is in sight");
+    desktop.shell().sent_pictures().keep(alpha.session_id, "incoming/a.png", std::make_shared<const std::string>("bytes"), 4, 3);
+    desktop.shell().sent_pictures().label(alpha.session_id, "incoming/a.png", "[a.png]");
+    const std::string sent_line = "incoming/a.png";
+    facts.set_source(desktop.window_sync(), desktop.shell());
+    require(facts.sent_picture(alpha.session_id, sent_line) != nullptr && facts.sent_message(alpha.session_id, sent_line) == "[a.png]",
+            "a sent picture and its name are there to draw");
     desktop.shell().client_lock() = window::ClientLock(60.0, true);
     desktop.shell().set_authenticator(window::make_platform_authenticator(
         window::PlatformAuthKind::LinuxPamPolkit, [](std::uint64_t attempt, window::LockAuthenticator::Callback cb) {
@@ -281,6 +289,8 @@ void test_conversation(const char* repo_root) {
             "locked, nothing of the conversation is drawn: no message, no panel");
     const auto before = sealed();
     require(before == 0, "nor read");
+    require(facts.sent_picture(alpha.session_id, sent_line) == nullptr && facts.sent_message(alpha.session_id, sent_line) == sent_line,
+            "nor a picture it was sent with, nor its name");
     desktop.shell().client_lock() = window::ClientLock(600.0, false);
     require(sealed() > whole + 1, "what is read after the lock never has a revision from before it");
 }

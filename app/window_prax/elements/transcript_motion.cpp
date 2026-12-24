@@ -334,6 +334,8 @@ public:
 
     // ---- An input ----
 
+    bool menu_open() const override { return menu_.open(); }
+
     bool event(Frame& f, const TranscriptColumn& column, const PrAppEvent& e) override {
         if (e.kind == PrAppEventKind_Scroll) {
             menu_.cancel();

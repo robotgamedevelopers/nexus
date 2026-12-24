@@ -1,7 +1,7 @@
 """Scripting Layer S3: Tab Strip, Group Routing, Command Palette, Key Dispatcher, and Responsive Layout."""
 
 load("scripts/views/ui_dsl.star", "ui")
-load("scripts/views/theme.star", "resolve_theme")
+load("scripts/views/theme.star", "drawn_theme")
 
 GROUP_ORDER = ["dashboards", "ais", "terminals", "apps"]
 KIND_TO_GROUP = {
@@ -403,8 +403,8 @@ def render_workspace(state, surfaces = [], palette_open = False, palette_query =
     idiom = state.get("idiom", "desktop")
     if idiom not in ["desktop", "tablet", "phone"]:
         idiom = "desktop"
-    theme_res = resolve_theme(theme_layer, state.get("theme_mode", "dark"))
-    theme = theme_res["theme"] if theme_res["ok"] else resolve_theme()["theme"]
+    theme_res = drawn_theme(theme_layer, state.get("theme_mode", "dark"))
+    theme = theme_res["theme"] if theme_res["ok"] else drawn_theme()["theme"]
     ordered = order_tabs(state.get("tabs", []), state.get("tab_labels", {"sprint": "Dashboard"}))
     active_id = str(state.get("active_tab", ordered[0]["id"] if ordered else ""))
     active_tab = ordered[0] if ordered else {"id": "", "kind": "dashboard", "title": "Workspace", "surface_id": ""}

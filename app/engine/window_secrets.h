@@ -55,8 +55,10 @@ public:
 
     void tick();
     // The link to the server ended, for whoever makes a window go on over a new one (sync::WindowSync::
-    // on_link_reconnected's moment, which nothing calls yet). A new server under the same link says so itself.
+    // on_link_reconnected's moment). A new server under the same link says so itself.
     void link_lost();
+    // Whether the exchange with the server is made: it can ask this window for a secret.
+    bool linked() const { return link_.linked(); }
     void lock();
     void unlock() { locked_ = false; }
 

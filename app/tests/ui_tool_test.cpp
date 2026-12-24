@@ -1,7 +1,7 @@
 // nexus application, layer A7: nexus_ui (app/broker/ui_tool.h), ported from v1 src/server/ui_call.cpp. The tool is
 // served on the MCP surface with v1's words; the AI is the bound caller, never an argument; a change needs who asked;
 // with no window it is refused saying so; and, with the Starlark host built, the window's own validator
-// (scripts/views/theme.star) decides every change: a locked rule is refused and nothing is kept, a good one is kept with
+// (scripts/views/window_settings.star) decides every change: a locked rule is refused and nothing is kept, a good one is kept with
 // who, which AI and when, and undo takes it back. No real time, sockets or network.
 #include "app/broker/json.h"
 #include "app/broker/mcp_server.h"
@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <array>
+#include <filesystem>
 #include <cstdio>
 #include <fstream>
 #include <sstream>
@@ -240,8 +241,7 @@ void test_missing_lock_decision_refuses_changes() {
         [](const std::string& fn, const std::string&, std::string& result, std::string&) {
             if (fn == "check_locked") result = "{}";
             else if (fn == "window_applies") result = R"({"applies":true})";
-            else if (fn == "check_setting") result = R"({"ok":true})";
-            else result = R"({"ok":true,"theme":{}})";
+            else result = R"({"ok":true})";
             return true;
         },
         [](std::string&, bool& le, std::string&, bool& he, std::string&) {
@@ -278,7 +278,18 @@ std::string read_file(const char* path) {
     return ss.str();
 }
 
-// The whole path: MCP call -> handle_ui -> ThemeStarUiLayer -> the real scripts/views/theme.star, over an in-memory store.
+// Every view module of the repository, as the engine loads them.
+std::vector<nexus::starlark::ModuleSource> view_modules() {
+    std::vector<nexus::starlark::ModuleSource> modules;
+    for (const auto& entry : std::filesystem::directory_iterator(NEXUS_UI_VIEWS)) {
+        if (entry.path().extension() == ".star") {
+            modules.push_back({"scripts/views/" + entry.path().filename().string(), read_file(entry.path().string().c_str())});
+        }
+    }
+    return modules;
+}
+
+// The whole path: MCP call -> handle_ui -> ThemeStarUiLayer -> the real scripts/views/window_settings.star, over an in-memory store.
 struct MemStore {
     std::string layer, history;
     bool layer_exists = false, history_exists = false;
@@ -289,7 +300,7 @@ ThemeStarUiLayer make_layer(nexus::starlark::StarlarkHost& star, MemStore& mem) 
     return ThemeStarUiLayer(
         UiPlace{"studio", "the store's client.ui_layer"},
         [&star](const std::string& fn, const std::string& args, std::string& out, std::string& error) {
-            return star.call_into("theme.star", fn, args, out, error);
+            return star.call_into("scripts/views/window_settings.star", fn, args, out, error);
         },
         [&mem](std::string& l, bool& le, std::string& h, bool& he, std::string&) {
             l = mem.layer;
@@ -307,15 +318,15 @@ ThemeStarUiLayer make_layer(nexus::starlark::StarlarkHost& star, MemStore& mem) 
         });
 }
 
-void test_theme_star_is_the_validator() {
+void test_the_windows_rules_are_the_validator() {
     nexus::starlark::CapabilityHost caps;
     nexus::starlark::StarlarkHost star(caps);
     // A probe module reads theme.star's own lists, so the mirrored ones cannot drift from it.
-    const auto loaded = star.load_modules(
-        {{"theme.star", read_file(NEXUS_UI_THEME_STAR)},
-         {"probe.star", "load(\"theme.star\", \"ALLOWED_ROOT_KEYS\", \"LOCKED_KEYS\")\n"
-                        "def roots():\n    return ALLOWED_ROOT_KEYS\n"
-                        "def locked():\n    return [[k, v] for k, v in LOCKED_KEYS.items()]\n"}});
+    auto modules = view_modules();
+    modules.push_back({"probe.star", "load(\"scripts/views/theme.star\", \"ALLOWED_ROOT_KEYS\", \"LOCKED_KEYS\")\n"
+                                     "def roots():\n    return ALLOWED_ROOT_KEYS\n"
+                                     "def locked():\n    return [[k, v] for k, v in LOCKED_KEYS.items()]\n"});
+    const auto loaded = star.load_modules(modules);
     CHECK(loaded.ok);
     {
         std::string out, err;
@@ -442,67 +453,29 @@ void test_theme_star_is_the_validator() {
     CHECK(!err);
     CHECK(t == pre + R"({"ok":true,"show":{"effective":"select","key":"sounds.tab","locked":null,"shipped":"select"}})");
     // Set is taken for a cue v1 would take, and refused, with the reason, for one it would not (roadmap row 4.6).
-    t = text_of(call_tool(srv, emma(), 189, R"({"action":"set","key":"sounds.tab","value":"ding","who":"Glenn"})"), err);
-    CHECK(err && has(t, "sounds.tab names \"ding\", which is no cue of its own"));
-    t = text_of(call_tool(srv, emma(), 190, R"({"action":"set","key":"sounds.send.gain","value":"2","who":"Glenn"})"), err);
-    CHECK(err && has(t, "sounds.send.gain must be a number from 0 to 1"));
-    // Every root the frame does not apply. The sentence names that root, so dropping one from theme.star fails here.
-    static const char* const kUnappliedRoots[] = {
-        "account_auto_label",
-        "account_picker_keys",
-        "account_picker_shortcuts",
-        "account_shortcuts",
-        "account_switch_keys",
-        "centered_account_menu",
-        "clear_draft_keys",
-        "close_session",
-        "command_help",
-        "copy_message_keys",
-        "find_bar_keys",
-        "find_keys",
-        "help",
-        "limit_choice_keys",
-        "message_card",
-        "modals",
-        "notification_quiet_ais",
-        "output_selection_keys",
-        "phone",
-        "prompt_commands",
-        "prompt_selection_shortcuts",
-        "prompt_style",
-        "quote_style",
-        "repeating_keys",
-        "sign_in_on_select",
-        "tab_types",
-        "terminal_undo_close_kept",
-        "terminal_undo_close_seconds",
-        "transcript_scroll_keys",
-        "ui_fonts",
-        "ui_keys",
-        "ui_text",
-    };
-    CHECK(sizeof kUnappliedRoots / sizeof kUnappliedRoots[0] == 32);
+    t = text_of(call_tool(srv, emma(), 189, R"({"action":"set","key":"sounds.tab","value":"ding","who":"Person"})"), err);
+    CHECK(err && has(t, "the window refuses it: sounds.tab has a value the window cannot take. Nothing changed"));
+    t = text_of(call_tool(srv, emma(), 190, R"({"action":"set","key":"sounds.send.gain","value":"2","who":"Person"})"), err);
+    CHECK(err && has(t, "sounds.send has a value the window cannot take"));
+    // A setting nothing in the window reads yet is refused by name, alone or in a section given whole; which those are is
+    // app_window_settings_test's. A lock is said first.
     int unapplied_id = 1000;
-    for (const char* root : kUnappliedRoots) {
-        const std::string args = std::string("{\"action\":\"set\",\"key\":\"") + root +
-                                 "\",\"value\":\"0\",\"who\":\"Person\"}";
-        t = text_of(call_tool(srv, emma(), unapplied_id++, args), err);
-        if (std::string(root) == "ui_keys") {
-            // The root holds a locked field, so the permanent refusal wins.
-            CHECK(err && t == refusal +
-                              "ui_keys holds ui_keys.dismiss, which is locked: Escape backs out one context and "
-                              "hides the overlay (AGENTS.md, \"Launch and the overlay\"). Set ui_keys's other fields "
-                              "one at a time, as ui_keys.<field>.");
-        } else {
-            CHECK(err && t == refusal + "v2's window does not apply " + root + " yet.");
-        }
+    for (const auto& [key, value, why] : {
+             std::array<const char*, 3>{"ui_style.zoom_max", "2", "v2's window does not apply ui_style.zoom_max yet."},
+             std::array<const char*, 3>{"tab_types", "[]", "v2's window does not apply tab_types yet."},
+             std::array<const char*, 3>{"prompt_style", "{\\\"fill\\\":\\\"#101010\\\",\\\"bold\\\":true}",
+                                        "v2's window does not apply prompt_style.bold yet."},
+             std::array<const char*, 3>{"ui_keys", "0", "ui_keys holds ui_keys.dismiss, which is locked: "}}) {
+        t = text_of(call_tool(srv, emma(), unapplied_id++, std::string(R"({"action":"set","who":"Person","key":")") + key +
+                                                               R"(","value":")" + value + "\"}"), err);
+        CHECK(err && has(t, refusal + why));
     }
     CHECK(mem.saves == 0 && !mem.layer_exists);
 
     // The validator's refusal, v1's words around it.
-    t = text_of(call_tool(srv, emma(), 83, R"({"action":"set","key":"overlay_opacity","value":"1.5","who":"Person"})"),
+    t = text_of(call_tool(srv, emma(), 83, R"({"action":"set","key":"tab_style.opacity","value":"1.5","who":"Person"})"),
                 err);
-    CHECK(err && has(t, "the window refuses it: overlay_opacity must be a number from 0 to 1") &&
+    CHECK(err && has(t, "the window refuses it: tab_style has a value the window cannot take") &&
           has(t, "Nothing changed; the last good setting stays"));
     CHECK(mem.saves == 0 && !mem.layer_exists);
 
@@ -514,37 +487,37 @@ void test_theme_star_is_the_validator() {
     // The session menu's settings apply, each with v1's range; a bad one is refused, so it never costs the window the
     // rest of the person's layer.
     int menu_id = 2000;
-    for (const auto& [key, value, why] : {std::array<const char*, 3>{"account_menu.fill", "blue", "account_menu.fill must be a #rrggbb colour"},
-                                          std::array<const char*, 3>{"account_menu.row_height", "12", "account_menu.row_height must be a number from 44 to 128"},
+    for (const auto& [key, value, why] : {std::array<const char*, 3>{"account_menu.fill", "blue", "account_menu has a value the window cannot take"},
+                                          std::array<const char*, 3>{"account_menu.row_height", "12", "account_menu has a value the window cannot take"},
                                           std::array<const char*, 3>{"session_menu_passes", "5", "session_menu_passes must be a list"}}) {
-        t = text_of(call_tool(srv, emma(), menu_id++, std::string(R"({"action":"set","who":"Glenn","key":")") + key +
+        t = text_of(call_tool(srv, emma(), menu_id++, std::string(R"({"action":"set","who":"Person","key":")") + key +
                                                      R"(","value":")" + value + "\"}"), err);
         CHECK(err && has(t, why));
     }
     CHECK(mem.saves == 0 && !mem.layer_exists);
 
     // A good change: v1's answer, number printed as 0.8, layer and log kept as v1 kept them.
-    t = text_of(call_tool(srv, emma(), 84, R"({"action":"set","key":"overlay_opacity","value":"0.8","who":"Person"})"),
+    t = text_of(call_tool(srv, emma(), 84, R"({"action":"set","key":"tab_style.opacity","value":"0.8","who":"Person"})"),
                 err);
     CHECK(!err);
-    CHECK(t == pre + R"({"entry":{"after":0.8,"ai":"emma","key":"overlay_opacity","n":0,"time":"2026-12-15T09:30:00Z",)"
-                     R"("verb":"set","who":"Person"},"ok":true,"text":"overlay_opacity: the shipped default -> 0.8."})");
+    CHECK(t == pre + R"({"entry":{"after":0.8,"ai":"emma","key":"tab_style.opacity","n":0,"time":"2026-12-15T09:30:00Z",)"
+                     R"("verb":"set","who":"Person"},"ok":true,"text":"tab_style.opacity: the shipped default -> 0.8."})");
     CHECK(mem.saves == 1);
-    CHECK(mem.layer == "{\n  \"settings\": {\n    \"overlay_opacity\": 0.8\n  },\n  \"version\": 1\n}\n");
-    CHECK(mem.history == R"({"after":0.8,"ai":"emma","key":"overlay_opacity","n":0,"time":"2026-12-15T09:30:00Z",)"
+    CHECK(mem.layer == "{\n  \"settings\": {\n    \"tab_style\": {\n      \"opacity\": 0.8\n    }\n  },\n  \"version\": 1\n}\n");
+    CHECK(mem.history == R"({"after":0.8,"ai":"emma","key":"tab_style.opacity","n":0,"time":"2026-12-15T09:30:00Z",)"
                          R"("verb":"set","who":"Person"})" "\n");
     t = text_of(call_tool(srv, emma(), 85, R"({"action":"set","key":"tab_style.selected_opacity","value":"0.75","who":"Person"})"),
                 err);
     CHECK(!err && has(t, "\"n\":1"));
 
     // show: v1's shape, a locked key's reason readable.
-    t = text_of(call_tool(srv, emma(), 86, R"({"action":"show","key":"overlay_opacity"})"), err);
+    t = text_of(call_tool(srv, emma(), 86, R"({"action":"show","key":"tab_style.opacity"})"), err);
     CHECK(!err);
-    CHECK(t == pre + R"({"ok":true,"show":{"effective":0.8,"key":"overlay_opacity","locked":null,"shipped":1,"yours":0.8}})");
+    CHECK(t == pre + R"({"ok":true,"show":{"effective":0.8,"key":"tab_style.opacity","locked":null,"shipped":1,"yours":0.8}})");
     t = text_of(call_tool(srv, emma(), 87, R"({"action":"show","key":"overlay_hotkey"})"), err);
     CHECK(!err && has(t, R"("locked":"overlay_hotkey is locked: the hotkey is Command-backtick (AGENTS.md, \"Launch and the overlay\").)"));
     t = text_of(call_tool(srv, emma(), 88, R"({"action":"show"})"), err);
-    CHECK(!err && has(t, R"("yours":{"overlay_opacity":0.8,"tab_style":{"selected_opacity":0.75}})") &&
+    CHECK(!err && has(t, R"("yours":{"tab_style":{"opacity":0.8,"selected_opacity":0.75}})") &&
           has(t, R"json({"key":"overlay_hotkey","why":"the hotkey is Command-backtick (AGENTS.md, \"Launch and the overlay\")"})json") && !has(t, "\"palette\""));
 
     // V2 keeps the fifteen v1 locks and adds eleven more. Check both visibility and enforcement.
@@ -565,7 +538,7 @@ void test_theme_star_is_the_validator() {
     CHECK(!err && has(t, "Undid change 1: tab_style.selected_opacity is the shipped default again.") &&
           has(t, "\"undoes\":1") && has(t, "\"n\":2"));
     t = text_of(call_tool(srv, emma(), 90, R"({"action":"undo","who":"Person"})"), err);
-    CHECK(!err && has(t, "Undid change 0: overlay_opacity is the shipped default again.") && has(t, "\"before\":0.8"));
+    CHECK(!err && has(t, "Undid change 0: tab_style.opacity is the shipped default again.") && has(t, "\"before\":0.8"));
     CHECK(mem.layer == "{\n  \"settings\": {},\n  \"version\": 1\n}\n");
     t = text_of(call_tool(srv, emma(), 91, R"({"action":"undo","who":"Person"})"), err);
     CHECK(err && has(t, "the last good settings: there is nothing to undo"));
@@ -586,14 +559,14 @@ void test_theme_star_is_the_validator() {
     CHECK(mem.layer == "{\"version\":1,\"settings\":null}\n" && mem.history == previous_history && mem.saves == 4);
 
     mem.layer = "{\"version\":1}\n";
-    t = text_of(call_tool(srv, emma(), 95, R"({"action":"show","key":"overlay_opacity"})"), err);
-    CHECK(!err && t == pre + R"({"ok":true,"show":{"effective":1,"key":"overlay_opacity","locked":null,"shipped":1}})");
+    t = text_of(call_tool(srv, emma(), 95, R"({"action":"show","key":"tab_style.opacity"})"), err);
+    CHECK(!err && t == pre + R"({"ok":true,"show":{"effective":1,"key":"tab_style.opacity","locked":null,"shipped":1}})");
     CHECK(mem.layer == "{\"version\":1}\n" && mem.history == previous_history && mem.saves == 4);
 
-    t = text_of(call_tool(srv, emma(), 96, R"({"action":"set","key":"overlay_opacity","value":"0.05","who":"Person"})"),
+    t = text_of(call_tool(srv, emma(), 96, R"({"action":"set","key":"tab_style.opacity","value":"0.05","who":"Person"})"),
                 err);
     CHECK(!err && has(t, R"("after":0.05)") && has(t, R"("n":4)"));
-    t = text_of(call_tool(srv, emma(), 97, R"({"action":"show","key":"overlay_opacity"})"), err);
+    t = text_of(call_tool(srv, emma(), 97, R"({"action":"show","key":"tab_style.opacity"})"), err);
     CHECK(!err && has(t, R"("effective":0.05)") && has(t, R"("yours":0.05)") && mem.saves == 5);
 
     t = text_of(call_tool(srv, emma(), 98, R"({"action":"set","key":"theme_mode","value":"high_contrast","who":"Person"})"),
@@ -603,31 +576,48 @@ void test_theme_star_is_the_validator() {
     CHECK(!err && t == pre + R"({"ok":true,"show":{"effective":"#000000","key":"ui_colors.background",)"
                              R"("locked":null,"shipped":"#0c0f13"}})");
 
+    // A layer the window cannot take, as one from elsewhere may be: nothing is set over it, as v1 checked the whole of it
+    // each time, and it can be taken back from a piece at a time.
+    mem.layer = "{\"settings\":{\"sounds\":{\"tab\":\"ding\"},\"message_card\":{\"radius\":65}},\"version\":1}\n";
+    const int saved = mem.saves;
+    t = text_of(call_tool(srv, emma(), 330, R"({"action":"set","key":"tab_style.opacity","value":"0.8","who":"Person"})"), err);
+    CHECK(err && has(t, "the window refuses it: sounds.tab has a value the window cannot take") && mem.saves == saved);
+    t = text_of(call_tool(srv, emma(), 331, R"({"action":"show","key":"sounds.tab"})"), err);
+    CHECK(!err && has(t, R"("yours":"ding")"));
+    t = text_of(call_tool(srv, emma(), 332, R"({"action":"unset","key":"sounds.tab","who":"Person"})"), err);
+    CHECK(!err && mem.saves == saved + 1);
+    t = text_of(call_tool(srv, emma(), 333, R"({"action":"unset","key":"message_card.radius","who":"Person"})"), err);
+    CHECK(!err && mem.saves == saved + 2);
+    // One that fits is never taken back to one that does not.
+    mem.layer = "{\"settings\":{\"sounds\":{\"mine\":{\"gain\":0.1},\"tab\":\"mine\"}},\"version\":1}\n";
+    t = text_of(call_tool(srv, emma(), 334, R"({"action":"unset","key":"sounds.mine","who":"Person"})"), err);
+    CHECK(err && has(t, "sounds.tab has a value the window cannot take") && mem.saves == saved + 2);
+
     // A write to one key keeps settings the person already had (the half of row 4.16 this test can prove).
-    mem.layer = "{\n  \"settings\": {\n    \"sounds\": {\n      \"tab\": \"ding\"\n    },\n    \"ui_colors\": {\n      \"clock_ink\": \"#ffffff\"\n    }\n  },\n  \"version\": 1\n}\n";
+    mem.layer = "{\n  \"settings\": {\n    \"sounds\": {\n      \"tab\": \"send\"\n    },\n    \"ui_colors\": {\n      \"clock_ink\": \"#ffffff\"\n    }\n  },\n  \"version\": 1\n}\n";
     mem.layer_exists = true;
     mem.history.clear();
     mem.history_exists = false;
-    t = text_of(call_tool(srv, emma(), 320, R"({"action":"set","key":"overlay_opacity","value":"0.8","who":"Person"})"), err);
-    CHECK(!err && has(t, "overlay_opacity: the shipped default -> 0.8."));
-    CHECK(mem.layer == "{\n  \"settings\": {\n    \"overlay_opacity\": 0.8,\n    \"sounds\": {\n      \"tab\": \"ding\"\n    },\n    \"ui_colors\": {\n      \"clock_ink\": \"#ffffff\"\n    }\n  },\n  \"version\": 1\n}\n");
+    t = text_of(call_tool(srv, emma(), 320, R"({"action":"set","key":"tab_style.opacity","value":"0.8","who":"Person"})"), err);
+    CHECK(!err && has(t, "tab_style.opacity: the shipped default -> 0.8."));
+    CHECK(mem.layer == "{\n  \"settings\": {\n    \"sounds\": {\n      \"tab\": \"send\"\n    },\n    \"tab_style\": {\n      \"opacity\": 0.8\n    },\n    \"ui_colors\": {\n      \"clock_ink\": \"#ffffff\"\n    }\n  },\n  \"version\": 1\n}\n");
     t = text_of(call_tool(srv, emma(), 321, R"({"action":"show","key":"sounds.tab"})"), err);
-    CHECK(!err && has(t, R"("key":"sounds.tab")") && has(t, R"("yours":"ding")") && has(t, R"("effective":"ding")"));
+    CHECK(!err && has(t, R"("key":"sounds.tab")") && has(t, R"("yours":"send")") && has(t, R"("effective":"send")"));
     t = text_of(call_tool(srv, emma(), 322, R"({"action":"show","key":"ui_colors.clock_ink"})"), err);
     CHECK(!err && has(t, R"("key":"ui_colors.clock_ink")") && has(t, R"("yours":"#ffffff")"));
 
     // Unset and undo of a v1-only key still change the stored layer.
-    mem.layer = "{\n  \"settings\": {\n    \"sounds\": {\n      \"tab\": \"ding\"\n    }\n  },\n  \"version\": 1\n}\n";
+    mem.layer = "{\n  \"settings\": {\n    \"sounds\": {\n      \"tab\": \"send\"\n    }\n  },\n  \"version\": 1\n}\n";
     mem.layer_exists = true;
     mem.history.clear();
     mem.history_exists = false;
     t = text_of(call_tool(srv, emma(), 311, R"({"action":"unset","key":"sounds.tab","who":"Person"})"), err);
-    CHECK(!err && has(t, R"(sounds.tab: \"ding\" -> the shipped default.)"));
+    CHECK(!err && has(t, R"(sounds.tab: \"send\" -> the shipped default.)"));
     CHECK(mem.layer == "{\n  \"settings\": {},\n  \"version\": 1\n}\n");
 
-    mem.layer = "{\n  \"settings\": {\n    \"sounds\": {\n      \"tab\": \"ding\"\n    }\n  },\n  \"version\": 1\n}\n";
+    mem.layer = "{\n  \"settings\": {\n    \"sounds\": {\n      \"tab\": \"send\"\n    }\n  },\n  \"version\": 1\n}\n";
     mem.layer_exists = true;
-    mem.history = "{\"after\":\"ding\",\"ai\":\"emma\",\"key\":\"sounds.tab\",\"n\":0,"
+    mem.history = "{\"after\":\"send\",\"ai\":\"emma\",\"key\":\"sounds.tab\",\"n\":0,"
                   "\"time\":\"2026-12-15T09:30:00Z\",\"verb\":\"set\",\"who\":\"Person\"}\n";
     mem.history_exists = true;
     t = text_of(call_tool(srv, emma(), 312, R"({"action":"undo","who":"Person"})"), err);
@@ -635,24 +625,92 @@ void test_theme_star_is_the_validator() {
     CHECK(mem.layer == "{\n  \"settings\": {},\n  \"version\": 1\n}\n");
     CHECK(has(mem.history, "\"verb\":\"undo\"") && has(mem.history, "\"key\":\"sounds.tab\""));
     // Undo on a root the frame does not apply restores the earlier value.
-    mem.layer = "{\n  \"settings\": {\n    \"sounds\": {\n      \"tab\": \"ding\"\n    }\n  },\n  \"version\": 1\n}\n";
+    mem.layer = "{\n  \"settings\": {\n    \"sounds\": {\n      \"tab\": \"send\"\n    }\n  },\n  \"version\": 1\n}\n";
     mem.layer_exists = true;
-    mem.history = "{\"after\":\"ding\",\"ai\":\"emma\",\"before\":\"beep\",\"key\":\"sounds.tab\",\"n\":0,\"time\":\"2026-12-15T09:30:00Z\",\"verb\":\"set\",\"who\":\"Person\"}\n";
+    mem.history = "{\"after\":\"send\",\"ai\":\"emma\",\"before\":\"chick\",\"key\":\"sounds.tab\",\"n\":0,\"time\":\"2026-12-15T09:30:00Z\",\"verb\":\"set\",\"who\":\"Person\"}\n";
     mem.history_exists = true;
     t = text_of(call_tool(srv, emma(), 313, "{\"action\":\"undo\",\"who\":\"Person\"}"), err);
-    CHECK(!err && has(t, R"(Undid change 0: sounds.tab is \"beep\" again.)"));
-    CHECK(mem.layer == "{\n  \"settings\": {\n    \"sounds\": {\n      \"tab\": \"beep\"\n    }\n  },\n  \"version\": 1\n}\n");
+    CHECK(!err && has(t, R"(Undid change 0: sounds.tab is \"chick\" again.)"));
+    CHECK(mem.layer == "{\n  \"settings\": {\n    \"sounds\": {\n      \"tab\": \"chick\"\n    }\n  },\n  \"version\": 1\n}\n");
     // A layer that fits is not broken by taking a value back: the cue "mine" goes only when nothing names it.
     const std::string mine = "{\n  \"settings\": {\n    \"sounds\": {\n      \"mine\": {\n        \"gain\": 0.1\n      },\n"
                              "      \"tab\": \"mine\"\n    }\n  },\n  \"version\": 1\n}\n";
     mem.layer = mine;
     mem.history = "{\"after\":{\"gain\":0.1},\"ai\":\"emma\",\"key\":\"sounds.mine\",\"n\":0,"
-                  "\"time\":\"2026-12-15T09:30:00Z\",\"verb\":\"set\",\"who\":\"Glenn\"}\n";
-    const std::string kept = "sounds.tab names \"mine\", which is no cue of its own";
-    t = text_of(call_tool(srv, emma(), 314, R"({"action":"unset","key":"sounds.mine","who":"Glenn"})"), err);
+                  "\"time\":\"2026-12-15T09:30:00Z\",\"verb\":\"set\",\"who\":\"Person\"}\n";
+    const std::string kept = "sounds.tab has a value the window cannot take";
+    t = text_of(call_tool(srv, emma(), 314, R"({"action":"unset","key":"sounds.mine","who":"Person"})"), err);
     CHECK(err && has(t, kept) && mem.layer == mine);
-    t = text_of(call_tool(srv, emma(), 315, R"({"action":"undo","who":"Glenn"})"), err);
+    t = text_of(call_tool(srv, emma(), 315, R"({"action":"undo","who":"Person"})"), err);
     CHECK(err && has(t, kept) && mem.layer == mine);
+}
+
+// The refusal of what nothing in the window reads, from the rules themselves.
+void test_not_yet() {
+    nexus::starlark::CapabilityHost caps;
+    nexus::starlark::StarlarkHost star(caps);
+    CHECK(star.load_modules(view_modules()).ok);
+    MemStore mem;
+    ThemeStarUiLayer layer = make_layer(star, mem);
+    McpServer srv = make_server(&layer);
+    bool err = false;
+    const auto said = text_of(call_tool(srv, emma(), 400, R"({"action":"set","key":"overlay_opacity","value":"0.8","who":"Person"})"), err);
+    CHECK(err && said == "nexus_ui refused on studio; the window keeps the last good settings: "
+                         "v2's window does not apply overlay_opacity yet.");
+    CHECK(mem.saves == 0 && !mem.layer_exists);
+    for (const auto& [args, want] : {
+             std::array<const char*, 2>{R"(["window_keys",{"Command+J":"new_session"}])", "v2's window does not apply window_keys new_session yet."},
+             std::array<const char*, 2>{R"(["limit_choice_keys",{}])", "v2's window does not apply limit_choice_keys yet."}}) {
+        std::string out, error;
+        CHECK(star.call_into("scripts/views/window_settings.star", "window_applies", args, out, error) && has(out, want));
+    }
+}
+
+// A check that is broken takes nothing, not even back.
+void test_a_broken_check_takes_nothing_back() {
+    int saves = 0;
+    ThemeStarUiLayer layer(
+        {"studio", "test"},
+        [](const std::string& fn, const std::string&, std::string& result, std::string& error) {
+            if (fn == "check_layer") {
+                error = "window_settings.star:1: fail";
+                return false;
+            }
+            result = R"({"ok":true,"applies":true})";
+            return true;
+        },
+        [](std::string& l, bool& le, std::string& h, bool& he, std::string&) {
+            l = R"({"settings":{"sounds":{"tab":"send"}},"version":1})";
+            h = R"({"after":"send","ai":"emma","before":"nonsense","key":"sounds.tab","n":0,"time":"t","verb":"set","who":"p"})" "\n";
+            le = he = true;
+            return true;
+        },
+        [&saves](const std::string&, const std::string&, std::string&) { return ++saves > 0; });
+    for (const char* request : {R"({"verb":"undo","who":"p","ai":"a","time":"t"})",
+                                R"({"verb":"unset","key":"sounds.tab","who":"p","ai":"a","time":"t"})"}) {
+        CHECK(has(layer.call(request), "the window's settings cannot be checked"));
+    }
+    CHECK(saves == 0);
+}
+
+// v1.0.80 accepts ui_fonts.mono in the client layer. No system font lookup is needed here.
+void test_set_mono_font() {
+    nexus::starlark::CapabilityHost caps;
+    nexus::starlark::StarlarkHost star(caps);
+    CHECK(star.load_modules(view_modules()).ok);
+    MemStore mem;
+    ThemeStarUiLayer layer = make_layer(star, mem);
+    McpServer srv = make_server(&layer);
+    bool err = false;
+    const auto reply = text_of(call_tool(srv, emma(), 200,
+        R"({"action":"set","key":"ui_fonts.mono","value":"Menlo","who":"tester"})"), err);
+    if (err) std::fprintf(stderr, "ui_fonts.mono: %s\n", reply.c_str());
+    CHECK(!err && mem.saves == 1);
+    JsonValue saved;
+    std::string why, mono;
+    const auto* settings = parse_json(mem.layer, saved, why) ? saved.find("settings") : nullptr;
+    const auto* fonts = settings ? settings->find("ui_fonts") : nullptr;
+    CHECK(fonts && fonts->get_string("mono", mono) && mono == "Menlo");
 }
 
 void test_large_history_is_returned_without_saving() {
@@ -711,7 +769,10 @@ int main() {
     test_missing_lock_decision_refuses_changes();
     test_policy_rule_blocks_before_the_layer();
 #if defined(NEXUS_UI_TOOL_STARLARK)
-    test_theme_star_is_the_validator();
+    test_the_windows_rules_are_the_validator();
+    test_set_mono_font();
+    test_not_yet();
+    test_a_broken_check_takes_nothing_back();
     test_large_history_is_returned_without_saving();
 #endif
     test_ui_json_numbers();

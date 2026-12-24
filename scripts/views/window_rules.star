@@ -43,11 +43,13 @@ load(
     "WINDOW_KEYS",
     "client_config",
     "normal_chord",
+    "text_steps",
     "prompt_style",
     "send_chords",
     "ui_keys",
 )
 load("scripts/views/window_help.star", "chord_label", "help_config", "help_sheet")
+load("scripts/views/window_layout.star", "accepts", "move", "placed")
 load("scripts/views/window_prompt.star", "prompt_chords")
 load(
     "scripts/views/window_words.star",
@@ -693,15 +695,32 @@ def key_action(state, key, config):
 
 # The actions the engine carries out from here today (app/engine/window_actions.cpp). A binding whose action is not here is
 # left to the hand-drawn window, which has its own key for it, until the piece that owns it adds the action and its name.
-_CARRIED_OUT = ["select_tab", "move_tab", "hide_mode", "account_action", "archived_sessions", "reload_dashboard"]
+_CARRIED_OUT = ["select_tab", "move_tab", "hide_mode", "account_action", "archived_sessions", "reload_dashboard", "zoom", "open_terminal", "reopen_terminal", "close_tab"]
+
+def window_action_acts(action):
+    """Whether a chord bound to this window_keys action does something when it is pressed, or is of none the window knows."""
+    command = _window_command(action)
+    if command == None:
+        return action == "archived_sessions" or action not in WINDOW_KEYS.values()
+    return command[0] in _CARRIED_OUT + ["step_session", "stop"]
 
 # The hand-drawn window's own fixed keys for an action above. Where the rules bind such a chord to something else, or to
 # nothing, the window takes it, so that an unbound key does not act all the same.
-_HAND_DRAWN = {
-    command + option + control + shift + "H": "hide_mode"
+_HELD = [
+    command + option + control + shift
     for command in ["Command+", ""] for option in ["Option+", ""] for control in ["Control+", ""] for shift in ["Shift+", ""]
     if command or control
-}
+]
+_HAND_DRAWN = {held + "H": "hide_mode" for held in _HELD}
+
+# Its other fixed keys, the same way, over a conversation, whose prompt leaves them alone; on another tab they are a
+# terminal's or a page's. window_find.star has the find keys and is asked first.
+for _held in _HELD:
+    _HAND_DRAWN[_held + "F"] = "find"
+    _HAND_DRAWN[_held + "K"] = "quick_switcher"
+    _HAND_DRAWN[_held + "N"] = "new_session"
+    _HAND_DRAWN[_held + "T"] = "reopen_terminal" if "Shift+" in _held else "open_terminal"
+    _HAND_DRAWN[_held + "W"] = "close_tab"
 
 def _rules_state(state):
     """The rules' state from the window's sections (app/engine/window_state.h)."""
@@ -709,7 +728,7 @@ def _rules_state(state):
     tabs = strip.get("tabs", [])
     ids = [t["id"] for t in tabs]
     at = ids.index(strip["selected"]) if strip.get("selected") in ids else 0
-    kind = tabs[at]["kind"] if tabs else "empty"
+    kind = tabs[at].get("kind", "ai") if tabs else "empty"
     return {
         "tab": kind,
         "active_tab": at,
@@ -720,12 +739,22 @@ def _rules_state(state):
         "ui": {
             # The draft's words are not in the state: whether there are any is.
             "draft": "" if state.get("prompt", {}).get("empty", True) else "-",
-            "find_open": state.get("find", {}).get("open", False),
+            # Under the Disconnected card the bar is out of reach: Escape there hides the window.
+            "find_open": state.get("find", {}).get("open", False) and not state.get("link", {}).get("holds"),
         },
     }
 
 def _dismiss_chord(config, platform):
     return normal_chord(ui_keys(config, platform).get("dismiss", ""), platform)
+
+def arrow_step(state, key, layer = {}):
+    """The place of the tab that the window's own key on this arrow ("ArrowLeft" or "ArrowRight") goes to, None for none: the
+    first binding on it that selects a tab, whatever its modifiers (v1.0.80: src/view.cpp strip)."""
+    rules = _rules_state(state)
+    for binding in _tab_bindings(rules, client_config(layer)):
+        if binding[1] == "select_tab" and normal_chord(binding[0], rules["platform"]).split("+")[-1] == key:
+            return binding[2]
+    return None
 
 def event(state, event, layer = {}):
     """The actions of a key press (window.star event), [] for one that is not this module's."""
@@ -745,7 +774,8 @@ def event(state, event, layer = {}):
         binding = own if own != None and own[1] == "archived_sessions" else None
     if binding != None and rules["tab"] == "ai" and binding[1] in ["step_session", "stop"]:
         return []   # session_key's, which the engine asks next
-    if chord in _HAND_DRAWN and (binding == None or binding[1] != _HAND_DRAWN[chord]):
+    if (chord in _HAND_DRAWN and (binding == None or binding[1] != _HAND_DRAWN[chord]) and
+        (rules["tab"] == "ai" or _HAND_DRAWN[chord] == "hide_mode")):
         return [{"do": "none"}]
     if binding == None or binding[1] not in _CARRIED_OUT:
         return []
@@ -761,6 +791,11 @@ def event(state, event, layer = {}):
     if action["do"] == "account_action":
         what, _, kind = action["what"].partition(":")
         return open_picker(kind) if what == "picker" and kind != "close" else [{"do": "none"}]
+    if action["do"] == "zoom":
+        steps = text_steps(state, config, action["by"])
+        return [{"do": "zoom", "steps": steps}] if steps != text_steps(state, config) else [{"do": "none"}]
+    if action["do"] == "close_tab" and rules["tab"] != "terminal":
+        return []   # an AI's page or a session: the hand-drawn window's still
     if action["do"] == "select_tab":
         # A number with no tab does nothing, nor does the number of the tab already in front.
         # But for a dashboard's: chosen again, it goes back to its own address (v1.0.80: src/view.cpp select).
@@ -769,13 +804,19 @@ def event(state, event, layer = {}):
             return [{"do": "none"}]
         return [{"do": "select_tab", "id": tabs[action["index"]]["id"]}]
     if action["do"] == "move_tab":
-        # One place along its group; at the group's end it stays.
-        front = tabs[rules["active_tab"]] if tabs else None
-        group = [t["id"] for t in tabs if t.get("group", t["kind"]) == front.get("group", front["kind"])] if front != None else []
-        to = group.index(front["id"]) + action["by"] if group else -1
-        if to < 0 or to >= len(group):
+        # One place along; at its group's end it stays, unless the next group accepts it (v1.0.80: src/model.cpp move_tab).
+        groups = tab_groups(config, [])
+        layout = state["tabs"].get("layout", [])
+        shown = placed(tabs, layout, groups)
+        ids = [t["id"] for t in shown]
+        at = ids.index(state["tabs"]["selected"]) if state["tabs"].get("selected") in ids else -1
+        to = at + action["by"]
+        if at < 0 or to < 0 or to >= len(ids) or not accepts(groups, shown[at]["group"], shown[to]["group"]):
             return [{"do": "none"}]
-        return [{"do": "move_tab", "id": front["id"], "to": to, "strip": group}]
+        group = shown[to]["group"]
+        rest = [t["id"] for t in shown if t["group"] == group and t["id"] != ids[at]]
+        place = rest.index(ids[to]) + (1 if action["by"] > 0 else 0)
+        return move(shown, layout, ids[at], group, place)
     return actions
 
 # ---- The pickers ------------------------------------------------------------------------------------------------------
@@ -930,7 +971,7 @@ _TEST_LAYER = {
     "window_keys": {
         "Command+2": "tab_2", "Command+3": "tab_3", "Command+W": "close_tab", "Command+N": "new_session",
         "Command+T": "open_terminal", "Command+ArrowUp": "previous_session", "Command+ArrowDown": "next_session",
-        "Command+Escape": "stop",
+        "Command+Escape": "stop", "Command+=": "zoom_in", "Command+-": "zoom_out",
     },
     "tab_navigation": {"Command+ArrowLeft": -1},
     "tab_navigation_wrap": True,
@@ -979,7 +1020,7 @@ def test_event():
     tabs = [{"id": "7", "kind": "dashboard"}, {"id": "8", "kind": "ai"}, {"id": "9", "kind": "ai"}]
     state = {"window": {"platform": "linux"}, "tabs": {"tabs": tabs, "selected": "8"}, "session": {"id": "31"},
              "prompt": {"empty": False}, "menu": {"open": ""}, "modal": {"open": ""}, "find": {"open": False}}
-    layer = dict(_TEST_LAYER, tab_reorder = {"Command+Shift+PageUp": -1, "Command+Shift+PageDown": 1}, hide_mode_keys = ["Command+H"])
+    layer = dict(_TEST_LAYER, tab_reorder = {"Command+Shift+PageUp": -1, "Command+Shift+PageDown": 1}, hide_mode_keys = ["Command+H"], ui_style = {"zoom_step": 0.5, "zoom_min": 1, "zoom_max": 2, "default_zoom_desktop": 1})
     for chord, repeat, want in [
         ("Command+3", False, [{"do": "select_tab", "id": "9"}]),
         ("Command+3", True, [{"do": "none"}]),
@@ -989,6 +1030,8 @@ def test_event():
         ("Command+Shift+PageDown", False, [{"do": "move_tab", "id": "8", "to": 1, "strip": ["8", "9"]}]),
         ("Command+Shift+PageUp", False, [{"do": "none"}]),
         ("Command+H", False, [{"do": "hide_mode"}]),
+        ("Command+=", False, [{"do": "zoom", "steps": 1}]),
+        ("Command+-", False, [{"do": "none"}]),
         ("Command+N", False, []),
         ("Command+ArrowDown", False, []),
         ("Escape", False, [{"do": "hide_window"}]),
@@ -1008,6 +1051,19 @@ def test_event():
     ]:
         if event(dict(state, **open), escape, layer) != []:
             fail("Escape is " + what + "'s, and hides nothing")
+    for chord in ["Control+F", "Command+Shift+F", "Control+W", "Command+Shift+W", "Control+T", "Command+K"]:
+        if event(state, {"kind": "key", "chord": chord, "repeat": False}, layer) != [{"do": "none"}]:
+            fail(chord + " is bound to nothing, and does nothing")
+        if chord not in key_chords(layer, "linux")["window"]:
+            fail("the engine asks about " + chord)
+    if event(state, {"kind": "key", "chord": "Command+W", "repeat": False}, layer) != []:
+        fail("a bound one is the hand-drawn window's to carry out")
+    if event(dict(state, tabs = {"tabs": tabs + [{"id": "10", "kind": "terminal"}], "selected": "10"}),
+             {"kind": "key", "chord": "Control+W", "repeat": False}, layer) != []:
+        fail("Control+W is a terminal's own")
+    lost = dict(state, find = {"open": True}, link = {"ready": False, "holds": True})
+    if event(lost, escape, layer) != [{"do": "hide_window"}]:
+        fail("under the Disconnected card Escape hides the window, and closes no find bar")
     if "Escape" not in key_chords(layer, "linux")["window"]:
         fail("the engine asks about Escape")
     if event(state, {"kind": "key", "chord": "Command+H", "repeat": False}, dict(layer, hide_mode_keys = [])) != [{"do": "none"}]:

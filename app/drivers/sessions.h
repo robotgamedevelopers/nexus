@@ -462,6 +462,9 @@ public:
     // The session's model (or its effort) becomes `text` from its next turn on, said nowhere; empty is the harness's
     // default (session_settings.cpp).
     Status set_model_or_effort(const std::string& session_id, bool model, std::string_view text);
+    // The same for both, in one commit; one not given stays as it is.
+    Status set_model_and_effort(const std::string& session_id, std::optional<std::string_view> model,
+                                std::optional<std::string_view> effort);
 
     // The session's account (session_account.cpp): from its next turn on. `notice` is said now; `go_on` is what an idle
     // AI is told after the switch, empty for nothing.

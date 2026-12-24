@@ -52,6 +52,7 @@ public:
             since_s_ = f.time_s;
             seen_ = true;
         }
+        pulsing_ = spec_.pulse && lit < spec_.rows.size() && f.idle_animation(spec_.pulse->battery_idle_seconds, since_s_);
         scroll(lit < spec_.rows.size() ? lit : 0);
         for (std::size_t i = 0; i < spec_.headings.size(); ++i) {
             const std::string name = given_key() + ":heading:" + std::to_string(i);
@@ -62,7 +63,7 @@ public:
     }
 
     bool wants_frame(double) const override {
-        return spec_.pulse && std::any_of(spec_.rows.begin(), spec_.rows.end(), [](const Row& r) { return r.selected; });
+        return pulsing_;
     }
 
 private:
@@ -153,7 +154,9 @@ private:
         (void)words.declare(f, node, key_of("label"), name + ":label");
         f.remember(name, node, words.text);
         if (row.selected) {
-            const auto fill = spec_.pulse ? std::optional<PrColor>(spec_.pulse->at(f.time_s, since_s_)) : spec_.fill;
+            const auto fill = spec_.pulse ? std::optional<PrColor>(pulsing_ ? spec_.pulse->at(f.time_s, since_s_, prUiDisplay(f.ui).headroom)
+                                                                         : spec_.pulse->still())
+                                          : spec_.fill;
             f.restyle_decoration(node, [&](PrLayoutDecorationStyle& d) {
                 if (fill) d.background = prColor16FromColor(*fill);
                 d.outlineWidth = prLayoutUnitFromPx(0);
@@ -172,6 +175,7 @@ private:
     std::string since_id_;     // the lit row, and since when
     double since_s_ = 0.0;
     bool seen_ = false;
+    bool pulsing_ = false;     // the lit row breathes; on a battery it stops, as the selected tab does
 };
 
 }  // namespace

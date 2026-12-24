@@ -104,6 +104,10 @@ def view(state, layer = {}):
         "flash": style["highlight_sdr_flash"],
         "period": transcript.get("highlight_seconds", 4),
         "flash_seconds": transcript.get("flash_seconds", 0.22),
+        "battery_idle_seconds": transcript.get("battery_animation_idle_seconds", 0),
+        "hdr_floor": style.get("highlight_hdr_floor", 0.1),
+        "hdr_pulse": style.get("highlight_hdr_pulse", 0.1),
+        "hdr_flash": style.get("highlight_hdr_flash", 1.25),
     }
     strip = 0 if state["picker"]["kind"] == "account" else strip_height(state, layer)
     return [rows_card(config, PICKER + "_card", state["window"], message, selector, strip)]

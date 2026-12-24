@@ -15,12 +15,15 @@
 //   Under one of its cards the game is asked about every key, except that a key that may type a character is never told
 //   to it while a secret's card is open or the window is locked (window_keys.h key_may_type).
 //
-// The order an input goes: something hand-drawn that is over the window has it first (a menu, a dialog, the lock); then
-// what a key that pressed a button types or repeats goes nowhere (kept_key.h); then the elements and Prax's kit; then,
-// for a key, the game's bindings, and then the node with the keyboard; and what is left is the hand-drawn window's (the
-// caller's), until its pieces are ported.
+// Who gets a key, a text or a paste is said by one order, in key_order.h, and asked here once an input: the lock, help, a
+// secret's field, a card, the lost server's card, a menu, the page, the find bar, the terminal, the prompt, the window.
+// Its holder alone is told of it. What a key that pressed a button types or repeats goes nowhere (kept_key.h).
+//
+// Within that, an input goes to the elements and Prax's kit first; then, for a key, to the game's bindings, and then to the
+// node with the keyboard; and what is left is the hand-drawn window's (the caller's), until its pieces are ported.
 #pragma once
 
+#include "app/engine/key_order.h"
 #include "app/engine/kept_key.h"
 #include "app/engine/window_actions.h"
 #include "app/engine/window_facts_reader.h"
@@ -46,9 +49,6 @@ class UnifiedWindowEngine;
 
 inline constexpr char kWindowViewModule[] = "scripts/views/window.star";
 
-// The settings of the layer this window's sync holds, as JSON; {} for none.
-std::string window_layer_json(const sync::WindowSync* sync);
-
 class WindowHost {
 public:
     explicit WindowHost(std::shared_ptr<WindowPainter> painter) : painter_(std::move(painter)) {}
@@ -63,18 +63,38 @@ public:
         const OpenUrl* open_url = nullptr;         // what opens a link, null for none
         std::string version;                       // this nexus's own, as the window says it
         std::string home;                          // the window's own directory, empty for none
-        const std::string* layer_json = nullptr;   // the settings layer, for a test; null: the one the sync holds
+        WindowTerminals* terminals = nullptr;      // null: no server
+        const std::string* layer_json = nullptr;   // the settings layer in force (window_layer.h); null: the shipped settings
         std::string script_error;                  // why the last edit of the scripts was not taken, empty for none
         std::uint64_t scripts = 0;                 // changes whenever the scripts in force do
         double time_s = 0.0;                       // the window's clock, in real seconds
         std::optional<WindowCalendar> calendar;    // the person's date and time, none for a window that shows no clock
         std::optional<WindowNotch> notch;          // the camera housing over the window
+        WindowComfort comfort;                     // what the system says of moving pictures
+        std::optional<WindowLinkElsewhere> elsewhere;   // the link to a server on another machine
+    };
+
+    // Who has the keys, as of the last frame or input (key_order.h).
+    KeyHolder key_holder() const noexcept { return order_.holder(); }
+    // Another number whenever what is typed goes somewhere else: another holder, tab or session.
+    std::uint32_t text_epoch() const noexcept { return text_epoch_; }
+    // Whose the last key, text or paste was; none when nobody was given it.
+    std::optional<KeyHolder> key_given() const noexcept { return given_; }
+
+    // Where the frame goes, when the caller can take more than pixels in memory.
+    struct Target {
+        enum class Drawn : std::uint8_t { Pixels, Surface, Unchanged };
+        const FrameSurface* surface = nullptr;   // for the GPU, if the painter has one (draws_on_gpu); null: pixels
+        float headroom = 1.0f, potential_headroom = 1.0f;
+        bool may_skip = false;                   // the last frame is still on the screen: say Unchanged and draw nothing
+        Drawn drawn = Drawn::Pixels;             // out
     };
 
     // Draws the whole window over `rgba`, which holds the hand-drawn picture of the same size (the game's `legacy` node
     // shows it). False, with the reason in `error`, when the window was not drawn: the hand-drawn picture is left.
     bool paint(const Context& context, std::uint32_t width_px, std::uint32_t height_px, float scale,
-               std::vector<std::uint8_t>& rgba, std::string& error);
+               std::vector<std::uint8_t>& rgba, std::string& error, Target* target = nullptr);
+    bool draws_on_gpu() const { return painter_->draws_on_gpu(); }
 
     // Whether the window took the input; what it does not take is the hand-drawn window's.
     bool input(const Context& context, const core::interface::Input& input);
@@ -112,17 +132,25 @@ private:
     bool rescue_key(const Context& context, const core::interface::Input& input);
     bool locked_input(const Context& context, const core::interface::Input& input);
 
+    // What is open now, and the holder of the keys told to the painter.
+    KeysOpen keys_open(const Context& context) const;
+    void order_keys(const Context& context);
+
     std::shared_ptr<WindowPainter> painter_;
+    KeyOrder order_;        // who gets a key: the only place that says
+    std::optional<KeyHolder> given_;
+    std::uint32_t text_epoch_ = 0;
+    std::pair<std::uint64_t, std::uint64_t> typed_tab_{};   // the tab and session it goes to
     WindowKeyRules keys_;   // which keys the game is asked about
     WindowFactsReader facts_;
     WindowEditsWriter edits_;
+    double last_input_s_ = -100.0;         // when the person last typed or pressed (v1.0.80 src/view.h lastInput)
     float width_ = 0.0f, height_ = 0.0f;   // the last frame's size, logical px
 
     // What the last frame call was made with.
     bool called_ = false;
     std::string state_, layer_ = "{}", script_error_, event_error_;
     std::uint64_t scripts_ = 0;
-    std::uint64_t layer_version_ = 0;
     std::string drawn_event_error_;
 
     std::string drawn_layer_ = "{}";   // the settings layer the painter's tree was made with, a card's too
@@ -133,10 +161,29 @@ private:
     bool painted_locked_ = false;   // and it was the lock's
     bool drawable_ = false;     // the painter holds a tree for the state as it is
     std::string failure_;       // why not
+    bool mac_mode_ = true;      // the game's: a PC keyboard's text fields edit as a Mac's (window_edit_keys.h)
     std::map<std::string, std::string> said_;   // what say() last said of each cause, until it is over
     KeptKey kept_key_;          // the key that pressed a button, until it is let go
-    bool mac_mode_ = true;      // the game's: a PC keyboard's text fields edit as a Mac's (window_edit_keys.h)
     std::vector<std::uint8_t> frame_;
+
+    // What the last frame drawn was drawn from: with all of it the same, and no animation running, the next is the same.
+    struct Drawn {
+        std::uint32_t width_px = 0, height_px = 0;
+        float scale = 0.0f, headroom = 0.0f, potential_headroom = 0.0f;
+        std::uint64_t frame_calls = 0, synced = 0, uncounted = 0, drafts = 0, terminals = 0;
+        WindowComfort comfort;
+        bool operator==(const Drawn& o) const noexcept {
+            return width_px == o.width_px && height_px == o.height_px && scale == o.scale && headroom == o.headroom &&
+                   potential_headroom == o.potential_headroom && frame_calls == o.frame_calls && synced == o.synced &&
+                   uncounted == o.uncounted && drafts == o.drafts && terminals == o.terminals &&
+                   comfort.reduced_motion == o.comfort.reduced_motion && comfort.saving_power == o.comfort.saving_power &&
+                   comfort.overlay_scrollbars == o.comfort.overlay_scrollbars;
+        }
+    };
+    Drawn drawn_{};
+    std::vector<std::uint8_t> drawn_legacy_;   // the hand-drawn picture under it
+    bool drawn_moving_ = false;                // an animation was running in it, so its last step may be still to draw
+    bool touched_ = true;                      // an input, or something that covers the window, came since
     std::uint64_t frame_calls_ = 0;
     std::uint64_t event_calls_ = 0;
     std::uint64_t lines_said_ = 0;
