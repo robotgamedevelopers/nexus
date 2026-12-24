@@ -9,6 +9,7 @@
 // today). When v2 ports the v1 scroll lane it must report the drawn positions (x minus the lane's scroll), or this
 // test must be taught the new field; either way the expectations below stay v1's.
 #include "chrome.h"
+#include "../common/v1_check.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -22,15 +23,9 @@ namespace {
 
 using namespace nexus::app::window;
 
-int failures = 0;
-int checks = 0;
-
 void check(bool ok, const std::string& kase, const std::string& what) {
-    ++checks;
-    if (!ok) {
-        ++failures;
-        std::printf("FAIL %s: %s\n", kase.c_str(), what.c_str());
-    }
+    v1p::Case c(kase);
+    CHECK_V1(ok, what);
 }
 
 using Row = std::map<std::string, std::string>;
@@ -87,19 +82,18 @@ void layoutCase(const Row& r) {
         t.tab_id = id++;
         t.group = TabGroup::Dashboard;
         t.title = "Dashboard";
-        check(strip.add_tab(t).is_ok(), kase, "add Dashboard tab");
+        SETUP(strip.add_tab(t).is_ok(), kase + ": add Dashboard tab");
     }
     for (int i = 1; i <= aiCount; ++i) {
         TabState t;
         t.tab_id = id++;
         t.group = TabGroup::Ai;
         t.title = "F" + std::to_string(i);  // v1 titled(aisNamed(18))
-        check(strip.add_tab(t).is_ok(), kase, "add AI tab");
+        SETUP(strip.add_tab(t).is_ok(), kase + ": add AI tab");
     }
-    check(selected < strip.tabs().size(), kase, "selected index in range");
-    if (selected >= strip.tabs().size()) return;
+    SETUP(selected < strip.tabs().size(), kase + ": selected index in range");
     const std::uint64_t selectedId = strip.tabs()[selected].tab_id;
-    check(strip.select_tab(selectedId).is_ok(), kase, "select tab");
+    SETUP(strip.select_tab(selectedId).is_ok(), kase + ": select tab");
 
     // A resize: one layout at the prior width, then ONE at the new width (v1: the reveal holds on that frame).
     if (r.at("prior_width") != "-") {
@@ -160,19 +154,14 @@ void layoutCase(const Row& r) {
 
 }  // namespace
 
-#include "../common/parity_line.h"
 int main(int argc, char** argv) {
-    if (argc != 2) {
-        std::fprintf(stderr, "usage: %s <fixture-dir>\n", argv[0]);
-        return 2;
-    }
+    v1p::card("v1_parity_row40_narrow_header");
+    SETUP(argc == 2, std::string("usage: ") + argv[0] + " <fixture-dir>");
     const std::string dir = argv[1];
     std::vector<Row> layouts, budget, reveal;
-    if (!readTsv(dir + "/layout-cases.tsv", &layouts) || !readTsv(dir + "/clock-budget.tsv", &budget) ||
-        !readTsv(dir + "/reveal-offset.tsv", &reveal)) {
-        std::fprintf(stderr, "cannot read the row-40 fixture in %s\n", dir.c_str());
-        return 2;
-    }
+    SETUP(readTsv(dir + "/layout-cases.tsv", &layouts) && readTsv(dir + "/clock-budget.tsv", &budget) &&
+              readTsv(dir + "/reveal-offset.tsv", &reveal),
+          "cannot read the row-40 fixture in " + dir);
     for (const Row& r : layouts) layoutCase(r);
 
     // v1's exact clock budget (view.cpp 2397-2406) and reveal offset (2420) need v2 to expose the clock's width and
@@ -186,8 +175,7 @@ int main(int argc, char** argv) {
         check(false, "reveal-offset/" + r.at("case"),
               "v2 StripLayout has no lane scroll offset (want offset=" + r.at("offset") + ")");
 
-    std::printf("row 40: %d checks, %d failed (%zu layout, %zu clock-budget, %zu reveal cases)\n", checks, failures,
-                layouts.size(), budget.size(), reveal.size());
-    parity_line("v1_parity_row40_narrow_header", checks - failures, failures);
-    return failures ? 1 : 0;
+    std::printf("row 40: %zu layout, %zu clock-budget, %zu reveal cases\n", layouts.size(), budget.size(),
+                reveal.size());
+    return v1p::finish();
 }
