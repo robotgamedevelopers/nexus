@@ -402,7 +402,10 @@ enum class BusFault : std::uint8_t {
     TimerBurst = 9, // a timer fires again while its last occurrence still waits (RepeatWakes.tla Bug "burst")
     // A commit moves set-aside records into bus.quarantine and reports none of them, so no one is told
     // (AppBus.tla Mode "skipnotice"; the trace walk's --faulty-skipnotice).
-    SkipAsideNotice = 10
+    SkipAsideNotice = 10,
+    // A delivery's refused finish is forgotten, as before row 3.8 (AppBus.tla Mode "finishforget"): the tab is
+    // held behind a take the driver already answered.
+    FinishForget = 11
 };
 
 // Codec & pure string/time helpers (codec.cpp).

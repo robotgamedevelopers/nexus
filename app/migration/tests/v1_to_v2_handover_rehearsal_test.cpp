@@ -7,6 +7,7 @@
 #include "../v1_parsers.h"
 #include "../../vault/include/nexus/vault/vault.h"
 #include "../../vault/include/nexus/vault/wrap.h"
+#include "../../../core/record/record.h"
 
 #include <atomic>
 #include <chrono>
@@ -765,6 +766,195 @@ void check_rollback_staged_and_retry_h4(const std::string& root) {
     }
 }
 
+#if !defined(_WIN32)
+// Row 3.8 (JOBS-1): after the L3 commit the cutover removes v2.fenced and writes cutover.marker "committed\n", and is
+// reported Ok only when both landed. A double activates v2 and plants a non-empty directory where the next of those
+// writes goes (the marker's temporary path, or the fence itself), which core::platform::durable_replace and
+// fs::remove refuse. The cutover then fails stop; the boot's recover_interrupted rolls back. With clear_on_restore the
+// fault is one-shot: restore_v1, which that rollback calls before it writes rolled_back, takes the blocker away (and
+// puts the fence file back).
+class CommitBlockingController final : public ServiceController {
+public:
+    CommitBlockingController(bool fence, bool clear_on_restore) : fence_(fence), clear_(clear_on_restore) {}
+    Status activate_v2(const HandoverOptions& opts, std::vector<std::string>&) override {
+        std::error_code ec;
+        if (fence_) fs::remove(opts.v2_root_dir + "/v2.fenced", ec);
+        fs::create_directories(blocker(opts) + "/keep", ec);
+        planted = !ec;
+        return Status::Ok();
+    }
+    Status restore_v1(const HandoverOptions& opts, std::vector<std::string>&) override {
+        ++restore_calls;
+        if (clear_) {
+            std::error_code ec;
+            fs::remove_all(blocker(opts), ec);
+            if (fence_) write_file_mode(opts.v2_root_dir + "/v2.fenced", "restored by the test double\n");
+        }
+        return Status::Ok();
+    }
+    bool planted = false;
+    int restore_calls = 0;
+
+private:
+    std::string blocker(const HandoverOptions& opts) const {
+        return opts.v2_root_dir + (fence_ ? "/v2.fenced" : "/cutover.marker.tmp");
+    }
+    bool fence_;
+    bool clear_;
+};
+
+void check_commit_reported_only_with_committed_marker(const std::string& root) {
+    auto read_all = [](const std::string& path) -> std::string {
+        std::ifstream in(path, std::ios::binary);
+        if (!in) return "(absent)";
+        return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    };
+    const auto healthy = [](const std::string&, std::string&) { return true; };
+
+    // 1. The "committed" marker write fails: the failure is reported by name and the cutover fails stop, never
+    //    committed: the marker on disk still says "probation", nothing is rolled back in place, and neither v1 nor v2
+    //    takes a live write. The boot after it (a fresh engine) rolls back to v1.
+    {
+        auto fx = build_realistic_v1039_tree(root + "_marker_once", HostKind::Linux);
+        CommitBlockingController ctrl(/*fence=*/false, /*clear_on_restore=*/true);
+        fx.opts.service_controller = &ctrl;
+        HandoverEngine eng;
+        const HandoverReport rep = eng.execute_cutover(fx.opts, healthy);
+        CHECK(ctrl.planted);
+        CHECK(!rep.status.ok());
+        CHECK(rep.status.message.find("cutover.marker") != std::string::npos);
+        CHECK(rep.phase == HandoverPhase::CutoverProbation && rep.marker == CutoverMarker::Probation);
+        CHECK(ctrl.restore_calls == 0);
+        CHECK(read_all(fx.opts.v2_root_dir + "/cutover.marker") == "probation\n");
+        CHECK(!eng.accept_v2_live_write(fx.opts.v2_root_dir).ok());
+        CHECK(!eng.accept_v1_live_write().ok());
+        HandoverEngine booted;
+        const HandoverReport rec = booted.recover_interrupted(fx.opts);
+        CHECK(rec.phase == HandoverPhase::RolledBackToV1 && rec.v2_fenced);
+        CHECK(ctrl.restore_calls == 1);
+        CHECK(read_all(fx.opts.v2_root_dir + "/cutover.marker") == "rolled_back\n");
+        CHECK(fs::exists(fx.opts.v2_root_dir + "/v2.fenced"));
+        // L3 was committed to v2 before the stop: the rollback steps last_good back to v1 and shuns v2 (never a
+        // shunned v2 left as last_good).
+        nexus::core::record::CoreRecord l3;
+        CHECK(nexus::core::record::load(fx.opts.v2_root_dir + "/core", l3).ok());
+        CHECK(l3.last_good.id == fx.opts.v1_build_id);
+        CHECK(nexus::core::record::is_shunned(l3, fx.opts.v2_build_id));
+        CHECK(booted.l3_last_good() == "v1");
+    }
+
+    // 2. The marker stays unwritable through the first boot too: that boot cannot write rolled_back and ends in L9
+    //    Rescue with "probation" still on disk; the boot after the blocker is gone rolls back to v1. Never committed.
+    {
+        auto fx = build_realistic_v1039_tree(root + "_marker_stuck", HostKind::Linux);
+        CommitBlockingController ctrl(/*fence=*/false, /*clear_on_restore=*/false);
+        fx.opts.service_controller = &ctrl;
+        HandoverEngine eng;
+        const HandoverReport rep = eng.execute_cutover(fx.opts, healthy);
+        CHECK(ctrl.planted);
+        CHECK(!rep.status.ok());
+        CHECK(rep.status.message.find("cutover.marker") != std::string::npos);
+        CHECK(rep.phase == HandoverPhase::CutoverProbation);
+        HandoverEngine first_boot;
+        const HandoverReport rec1 = first_boot.recover_interrupted(fx.opts);
+        CHECK(rec1.phase != HandoverPhase::V2Committed && rec1.v2_fenced);
+        CHECK(read_all(fx.opts.v2_root_dir + "/cutover.marker") == "probation\n");
+        std::error_code ec;
+        fs::remove_all(fx.opts.v2_root_dir + "/cutover.marker.tmp", ec);
+        HandoverEngine second_boot;
+        const HandoverReport rec2 = second_boot.recover_interrupted(fx.opts);
+        CHECK(rec2.phase == HandoverPhase::RolledBackToV1 && rec2.v2_fenced);
+        CHECK(read_all(fx.opts.v2_root_dir + "/cutover.marker") == "rolled_back\n");
+    }
+
+    // 3. v2.fenced cannot be removed: reported by name, failed stop before any marker says committed (a cutover told
+    //    Ok with the fence still on disk would refuse every v2 write); the boot rolls back.
+    {
+        auto fx = build_realistic_v1039_tree(root + "_fence", HostKind::Linux);
+        CommitBlockingController ctrl(/*fence=*/true, /*clear_on_restore=*/true);
+        fx.opts.service_controller = &ctrl;
+        HandoverEngine eng;
+        const HandoverReport rep = eng.execute_cutover(fx.opts, healthy);
+        CHECK(ctrl.planted);
+        CHECK(!rep.status.ok());
+        CHECK(rep.status.message.find("v2.fenced") != std::string::npos);
+        CHECK(rep.phase == HandoverPhase::CutoverProbation && rep.v2_fenced);
+        CHECK(read_all(fx.opts.v2_root_dir + "/cutover.marker") == "probation\n");
+        HandoverEngine booted;
+        const HandoverReport rec = booted.recover_interrupted(fx.opts);
+        CHECK(rec.phase == HandoverPhase::RolledBackToV1 && rec.v2_fenced);
+        CHECK(read_all(fx.opts.v2_root_dir + "/cutover.marker") == "rolled_back\n");
+    }
+
+    // 6. The marker's rename lands but its directory sync fails (the v2 root made writable but unreadable after the
+    //    fence comes off, so the sync's open of the directory fails): "committed" is on disk, not known durable.
+    //    Reported uncertain, never "not written" and never Ok; the engine stops in probation, and the boot reads
+    //    "committed" and keeps v2.
+    //    Root ignores the mode: this check needs an unprivileged user, as CI and the benches run it.
+    {
+        CHECK(::geteuid() != 0);
+        auto fx = build_realistic_v1039_tree(root + "_uncertain", HostKind::Linux);
+        DryRunServiceController ctrl;
+        fx.opts.service_controller = &ctrl;
+        // Planted at the "unfence" step, after the L3 commit (whose own saves sync the v2 root) and before the marker.
+        class UnreadableAtUnfence final : public HandoverObserver {
+        public:
+            explicit UnreadableAtUnfence(std::string dir) : dir_(std::move(dir)) {}
+            void on_step(std::string_view op, std::string_view) override {
+                if (op != "unfence") return;
+                std::error_code ec;
+                fs::permissions(dir_, fs::perms::owner_write | fs::perms::owner_exec, fs::perm_options::replace, ec);
+                planted = !ec;
+            }
+            bool planted = false;
+
+        private:
+            std::string dir_;
+        } plant(fx.opts.v2_root_dir);
+        HandoverEngine eng(&plant);
+        const HandoverReport rep = eng.execute_cutover(fx.opts, healthy);
+        CHECK(plant.planted);
+        std::error_code ec;
+        fs::permissions(fx.opts.v2_root_dir, fs::perms::owner_all, fs::perm_options::replace, ec);
+        CHECK(rep.status.code == StatusCode::Uncertain);
+        CHECK(rep.status.message.find("cutover.marker") != std::string::npos);
+        CHECK(rep.phase == HandoverPhase::CutoverProbation && rep.marker == CutoverMarker::Committed);
+        CHECK(!eng.accept_v2_live_write(fx.opts.v2_root_dir).ok());
+        CHECK(read_all(fx.opts.v2_root_dir + "/cutover.marker") == "committed\n");
+        HandoverEngine booted;
+        const HandoverReport rec = booted.recover_interrupted(fx.opts);
+        CHECK(rec.phase == HandoverPhase::V2Committed && !rec.v2_fenced);
+        CHECK(booted.accept_v2_live_write(fx.opts.v2_root_dir).ok());
+    }
+
+    // 4. A committed cutover: the marker says so, the fence is gone, and a boot (a fresh engine) keeps v2 and takes
+    //    its writes. 5. A fence put back on disk later (a rollback that could not finish) keeps v2 fenced on boot.
+    {
+        auto fx = build_realistic_v1039_tree(root + "_committed", HostKind::Linux);
+        DryRunServiceController ctrl;
+        fx.opts.service_controller = &ctrl;
+        HandoverEngine eng;
+        const HandoverReport rep = eng.execute_cutover(fx.opts, healthy);
+        CHECK(rep.status.ok() && rep.phase == HandoverPhase::V2Committed && !rep.v2_fenced);
+        CHECK(read_all(fx.opts.v2_root_dir + "/cutover.marker") == "committed\n");
+        CHECK(!fs::exists(fx.opts.v2_root_dir + "/v2.fenced"));
+        CHECK(eng.accept_v2_live_write(fx.opts.v2_root_dir).ok());
+        HandoverEngine booted;
+        const HandoverReport rec = booted.recover_interrupted(fx.opts);
+        CHECK(rec.status.ok() && rec.phase == HandoverPhase::V2Committed && !rec.v2_fenced);
+        CHECK(booted.l3_last_good() == "v2" && booted.l3_probation() == "none");
+        CHECK(booted.accept_v2_live_write(fx.opts.v2_root_dir).ok());
+
+        write_file_mode(fx.opts.v2_root_dir + "/v2.fenced", "a rollback that did not finish\n");
+        HandoverEngine fenced;
+        const HandoverReport rec2 = fenced.recover_interrupted(fx.opts);
+        CHECK(rec2.phase == HandoverPhase::V2Committed && rec2.v2_fenced);
+        CHECK(!fenced.accept_v2_live_write(fx.opts.v2_root_dir).ok());
+    }
+    std::printf("[PASS] cutover is reported Ok only with cutover.marker \"committed\" and v2.fenced gone (row 3.8)\n");
+}
+#endif  // The planted blockers rely on POSIX durable_replace refusing a non-empty directory at its temporary path.
+
 // recover_interrupted refuses a DryRunServiceController unless the test seam allows one, as execute_cutover and
 // rollback_to_v1 do: before any marker, record or unit is touched (#2254 cold read).
 void check_recover_refuses_dry_run_controller(const std::string& root) {
@@ -796,6 +986,10 @@ void check_recover_refuses_dry_run_controller(const std::string& root) {
 }
 
 void run_unit_tests() {
+#if !defined(_WIN32)
+    ScopedTempDir commit_dir("unit_commit_marker");
+    check_commit_reported_only_with_committed_marker(commit_dir.str());
+#endif
     {
         ScopedTempDir recover_dir("unit_recover_dry_ctrl");
         check_recover_refuses_dry_run_controller(recover_dir.str());

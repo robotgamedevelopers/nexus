@@ -44,6 +44,7 @@ const char* safe_secret_save_error(Status::Code code) noexcept {
     case Status::Code::Busy: return "Vault busy. Press Enter to retry.";
     case Status::Code::Conflict: return "Vault state changed. Press Enter to retry.";
     case Status::Code::Failed: break;
+    case Status::Code::Uncertain: break;  // a resend of the same secret is harmless, so the Failed answer holds
     }
     return "Could not save secret. Press Enter to retry.";
 }

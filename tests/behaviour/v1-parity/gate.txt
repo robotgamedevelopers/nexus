@@ -3,6 +3,12 @@
 # Every gate test is a card (common/v1_check.h) and must print one V1-CARD line and one PARITY line, both with
 # failed=0 (inverse_step.py --gate), unless a second, tab-separated field says why it is not a card.
 behaviour_v1_parity_usage
+v1_parity_after_commit_bus
+v1_parity_after_commit_drivers
+v1_parity_after_commit_engine
+v1_parity_after_commit_jobs
+v1_parity_after_commit_store
+v1_parity_after_commit_sync
 v1_parity_answer_keys
 v1_parity_board
 v1_parity_duty_test

@@ -1170,6 +1170,15 @@ SendReceipt BusEngine::send_shown(const SendRequest& req, std::string_view shown
         });
     }
 
+    if (!mst.ok && mst.code == kStoreUncertain) {
+        // The message may be durable (BUS-9): never stage Refused; the id is the one it has if it landed. The
+        // engine fails stop on it, so no RPC caller is answered (no ack, as v1): after the restart the message is
+        // there or not, and a resend is the caller's, as for a lost ack.
+        rc.status = std::move(mst);
+        rc.stage = MessageStage::Unknown;
+        rc.status_line.clear();
+        return rc;
+    }
     if (!mst.ok) return fail(mst);
     if (!pending_outside_endpoint.empty()) {
         OutsideRelayFn relay_fn;
@@ -1756,6 +1765,12 @@ DispatchReport BusEngine::dispatch_session(std::uint64_t session_id, DispatchScr
     {
         std::lock_guard<std::mutex> lock(mu_);
         active_redactor = redactor_;
+        // A delivery the driver answered whose finish was refused is recorded first: until it is, the take guard
+        // below holds the tab, and it is never taken or given again (audit 06 M1, row 3.8 BUS-1).
+        if (const Status rs = record_unrecorded_finish_locked(session_id); !rs.ok) {
+            rep.status = rs;
+            return rep;
+        }
         // Zero-alloc fast check on unchanged state when no Held messages require clock-based release.
         if (fault_ == BusFault::None) {
             if (store_.supports_keyed()) {
@@ -2048,7 +2063,37 @@ DispatchReport BusEngine::dispatch_session(std::uint64_t session_id, DispatchScr
     }
 
     std::lock_guard<std::mutex> lock(mu_);
-    const std::uint64_t finish_ms = clock_.now_ms();
+    UnrecordedFinish fin{attempt_id, std::move(outcome), clock_.now_ms(), std::move(included_unknown)};
+    const Status finish_st = record_finish_locked(session_id, fin, rep);
+
+    if (!finish_st.ok) {
+        // The take is durable and the driver has answered, but the answer is not stored. It is kept and recorded
+        // with the next commit for this tab (record_unrecorded_finish_locked), so the take guard does not hold the
+        // tab behind it and no probe requeues it to be given twice. Do not promise an immediate retry.
+        rep.delivered_messages = 0;
+        rep.wake_failed_messages = 0;
+        rep.failure_detail = fin.outcome.detail;
+        rep.status = finish_st;
+        if (fault_ != BusFault::FinishForget) unrecorded_finishes_[session_id] = std::move(fin);
+        return rep;
+    }
+    if (fin.outcome.kind == WakeDeliveryOutcome::Kind::FailedStart) {
+        rep.failure_detail = fin.outcome.detail;
+        rep.status = Status::Refused("wake_failed", fin.outcome.detail.empty() ? "wake sink failed to start" : fin.outcome.detail,
+                                     rep.wake_failed_messages ? "message remains queued; retry dispatch when driver recovers"
+                                                              : "check the delivery status before retrying");
+    } else {
+        rep.status = finish_st;
+    }
+    return rep;
+}
+
+// The finish commit of one delivery: the driver's answer, recorded. drivers_ follows only a committed finish.
+Status BusEngine::record_finish_locked(std::uint64_t session_id, const UnrecordedFinish& fin, DispatchReport& rep) {
+    const std::uint64_t attempt_id = fin.attempt_id;
+    const WakeDeliveryOutcome& outcome = fin.outcome;
+    const std::uint64_t finish_ms = fin.finish_ms;
+    const std::optional<std::set<std::uint64_t>>& included_unknown = fin.included_unknown;
     const Status finish_st = mutate([&](BusState& st) {
         // A conflict reruns this callback. Report only the committed pass.
         rep.delivered_messages = 0;
@@ -2101,29 +2146,24 @@ DispatchReport BusEngine::dispatch_session(std::uint64_t session_id, DispatchScr
         }
         if (outcome.kind == WakeDeliveryOutcome::Kind::AcceptedInTurn) {
             if (auto* s = find_session_mut(st, session_id)) s->has_replied = true;
-            drivers_[session_id].last_turn_at_ms = finish_ms;
-            drivers_[session_id].restarted_since_last_turn = false;
         }
         return Status::Ok();
     });
+    if (finish_st.ok && outcome.kind == WakeDeliveryOutcome::Kind::AcceptedInTurn) {
+        drivers_[session_id].last_turn_at_ms = finish_ms;
+        drivers_[session_id].restarted_since_last_turn = false;
+    }
+    return finish_st;
+}
 
-    if (!finish_st.ok) {
-        // A failed final write leaves the take pending. Do not promise an immediate retry.
-        rep.delivered_messages = 0;
-        rep.wake_failed_messages = 0;
-        rep.failure_detail = outcome.detail;
-        rep.status = finish_st;
-        return rep;
-    }
-    if (outcome.kind == WakeDeliveryOutcome::Kind::FailedStart) {
-        rep.failure_detail = outcome.detail;
-        rep.status = Status::Refused("wake_failed", outcome.detail.empty() ? "wake sink failed to start" : outcome.detail,
-                                     rep.wake_failed_messages ? "message remains queued; retry dispatch when driver recovers"
-                                                              : "check the delivery status before retrying");
-    } else {
-        rep.status = finish_st;
-    }
-    return rep;
+// Records the tab's kept answer (UnrecordedFinish), if it has one; forgets it only once it is committed.
+Status BusEngine::record_unrecorded_finish_locked(std::uint64_t session_id) {
+    const auto it = unrecorded_finishes_.find(session_id);
+    if (it == unrecorded_finishes_.end()) return Status::Ok();
+    DispatchReport ignored;
+    const Status st = record_finish_locked(session_id, it->second, ignored);
+    if (st.ok) unrecorded_finishes_.erase(it);
+    return st;
 }
 
 std::size_t BusEngine::dispatch_all() {
@@ -2186,8 +2226,12 @@ Status BusEngine::reconcile_state_locked(BusState& st, std::uint64_t session_id,
     if (!origin) return Status::Ok();
     const bool authoritative = origin->authoritative_acceptance;
 
+    const auto unrecorded = unrecorded_finishes_.find(session_id);
     for (auto& m : st.messages) {
         if (m.origin_session != session_id || m.stage != MessageStage::TakenPending) continue;
+        // The driver answered this attempt and only its finish is not stored yet: the bus records that answer
+        // (record_unrecorded_finish_locked), never a probe's guess, which could give the message twice.
+        if (unrecorded != unrecorded_finishes_.end() && unrecorded->second.attempt_id == m.attempt) continue;
         // A negative probe before the sink finishes cannot rule out later acceptance.
         if (active_deliveries_.count(m.attempt)) {
             return Status::Refused("delivery_in_progress", "the wake sink is still handling this attempt",
@@ -2204,6 +2248,8 @@ Status BusEngine::reconcile_state_locked(BusState& st, std::uint64_t session_id,
             m.delivered_at_ms = now_ms;
             advance_delivered_timer(st, m, now_ms);
             m.vendor_turn = "reconciled-positive";
+        } else if (probe == WakeSink::ReconcileProbe::MayHaveAccepted) {
+            m.stage = MessageStage::Unknown;
         } else if (probe == WakeSink::ReconcileProbe::ConfirmedNotAccepted) {
             if (cancelled_take(m)) {
                 m.stage = MessageStage::Returned;
@@ -2241,6 +2287,7 @@ Status BusEngine::on_driver_exit(std::uint64_t session_id) {
     drivers_[session_id].driver_running = false;
     drivers_[session_id].turn_open = false;
     drivers_[session_id].restarted_since_last_turn = true;
+    if (const Status rs = record_unrecorded_finish_locked(session_id); !rs.ok) return rs;
     return mutate([&](BusState& st) {
         if (st.read_only) return Status::Ok();
         return reconcile_state_locked(st, session_id, true, now_ms);
@@ -2258,6 +2305,10 @@ Status BusEngine::simulate_restart_recovery() {
         drv.driver_running = false;
         drv.turn_open = false;
         drv.restarted_since_last_turn = true;
+    }
+    for (auto it = unrecorded_finishes_.begin(); it != unrecorded_finishes_.end();) {
+        const std::uint64_t sid = (it++)->first;  // recording erases the entry
+        if (const Status rs = record_unrecorded_finish_locked(sid); !rs.ok) return rs;
     }
     return mutate_writable([&](BusState& st) {
         for (const auto& s : st.sessions) {
@@ -2516,7 +2567,7 @@ std::size_t BusEngine::tick() {
     return fired_count;
 }
 
-BoardPostReceipt BusEngine::board_post(const BoardPostRequest& req) {
+BoardPostReceipt BusEngine::board_post(const BoardPostRequest& req, const BoardCommit& commit) {
     BoardPostReceipt rc;
     BusFault active_fault = BusFault::None;
     RedactorFn active_redactor;
@@ -2541,6 +2592,11 @@ BoardPostReceipt BusEngine::board_post(const BoardPostRequest& req) {
         }
     }
     const std::uint64_t now_ms = clock_.now_ms();
+    KeyedCommit board_commit;
+    if (commit) {
+        // rc holds the attempt being committed: post_board_note set its id just before this commit.
+        board_commit = [&](std::uint64_t version, const KeyedDelta& delta) { return commit(version, delta, rc.id); };
+    }
     std::lock_guard<std::mutex> lock(mu_);
     const Status mst = mutate_writable([&](BusState& st) {
         BoardPostRequest cleaned = req;
@@ -2553,7 +2609,7 @@ BoardPostReceipt BusEngine::board_post(const BoardPostRequest& req) {
         }
         rc = post_board_note(st, cleaned, now_ms);
         return rc.status;
-    });
+    }, board_commit);
     if (!mst.ok && rc.status.ok) rc.status = mst;
     return rc;
 }

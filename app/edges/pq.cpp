@@ -1,4 +1,5 @@
 #include "edges/edges.h"
+#include "jobs/audit_gate.h"
 #include "common/structural_scan.h"
 
 #include <algorithm>
@@ -9,6 +10,7 @@
 #include <poll.h>
 #endif
 #include <cctype>
+#include <cstdio>
 #include <cstring>
 
 namespace nexus::app::edges {
@@ -413,9 +415,18 @@ Status run_walled_command(JobManager& jobs, Clock& clock, const std::string& pri
     js.directory = directory;
     js.wall = wall;
 
+    // True when the command's end stands: the answer is ok, or only the end's audit record failed (kept in out).
+    const auto stands = [&out](const Status& st) {
+        if (st.ok()) return true;
+        if (!nexus::app::jobs::audit_gate::is_done_unrecorded(st)) return false;
+        out.audit_failure = st.what;
+        std::fprintf(stderr, "nexus edges: %s\n", st.what.c_str());  // said here, whatever a caller does with it
+        return true;
+    };
+
     JobRecord rec;
     Status s = jobs.submit(js, rec);
-    if (!s.ok()) return s;
+    if (!stands(s)) return s;
     out.job_id = rec.id;
 
     // Drain stdout and stderr pipes simultaneously inside the deadline loop using non-blocking
@@ -451,7 +462,7 @@ Status run_walled_command(JobManager& jobs, Clock& clock, const std::string& pri
             out.timed_out = true;
             JobRecord canceled;
             Status cs = jobs.cancel(rec.id, canceled);
-            if (!cs.ok()) {
+            if (!stands(cs)) {
                 return cs;
             }
             rec = canceled;
@@ -483,7 +494,7 @@ Status run_walled_command(JobManager& jobs, Clock& clock, const std::string& pri
         }
 
         Status ps = jobs.poll(rec.id, rec);
-        if (!ps.ok()) {
+        if (!stands(ps)) {
             return ps;
         }
         if (rec.state != JobState::running) {
