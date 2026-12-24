@@ -120,11 +120,12 @@ ClaudeRenewals::Ended ClaudeRenewals::ended(const std::string& account, RenewalO
     return out;
 }
 
-ClaudeRenewals::View ClaudeRenewals::view(const std::string& account) const {
+ClaudeRenewals::View ClaudeRenewals::view(const std::string& account, std::uint64_t now_ms) const {
     const auto it = accounts_.find(account);
     if (it == accounts_.end()) return {};
     const Account& a = it->second;
-    return {a.running, a.forced, a.asked, a.owed, a.caught, a.replaced, a.answers};
+    return {a.running, a.forced, a.asked, a.owed, a.caught, a.start, a.replaced,
+            now_ms - a.last_answer_ms >= kWindowMs ? 0 : a.answers};
 }
 
 }  // namespace nexus::app::engine

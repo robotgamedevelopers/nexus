@@ -1346,6 +1346,27 @@ if(NEXUS_UNIFIED_ENGINE)
                        WALK app_engine_claude_renewal_walk DATA ClaudeRenewalTraceData SEED 1 STEPS 400
                        FAULTY forget-journal)
 
+            # When they are renewed and who waits (claude_renewals.h), and its trace walk.
+            engine_tlc(app_engine_tlc_claude_renewals ClaudeRenewals ClaudeRenewals.cfg pass NODEADLOCK)
+            engine_tlc(app_engine_tlc_claude_renewals_lost_catch ClaudeRenewals witnesses/WClaudeRenewalsLostCatch.cfg
+                       invariant PROPERTY OwedIsKept NODEADLOCK)
+            engine_tlc(app_engine_tlc_claude_renewals_drop_owed ClaudeRenewals witnesses/WClaudeRenewalsDropOwed.cfg
+                       invariant PROPERTY OwedIsKept NODEADLOCK)
+            engine_tlc(app_engine_tlc_claude_renewals_ask_early ClaudeRenewals witnesses/WClaudeRenewalsAskEarly.cfg
+                       invariant PROPERTY NeverAskedEarly NODEADLOCK)
+            engine_tlc(app_engine_tlc_claude_renewals_stale ClaudeRenewals witnesses/WClaudeRenewalsStale.cfg
+                       invariant PROPERTY NeverAskedEarly NODEADLOCK)
+            engine_tlc(app_engine_tlc_claude_renewals_no_wait ClaudeRenewals witnesses/WClaudeRenewalsNoWait.cfg
+                       invariant PROPERTY NeverOnAnEndingToken NODEADLOCK)
+            foreach(seed 1 2 3)
+                engine_tlc(app_engine_tlc_claude_renewals_trace_${seed} ClaudeRenewalsTrace ClaudeRenewalsTrace.cfg pass
+                           WALK app_engine_claude_renewals_walk DATA ClaudeRenewalsTraceData SEED ${seed} STEPS 600)
+            endforeach()
+            engine_tlc(app_engine_tlc_claude_renewals_trace_bad ClaudeRenewalsTrace ClaudeRenewalsTrace.cfg
+                       invariant PROPERTY Matches
+                       WALK app_engine_claude_renewals_walk DATA ClaudeRenewalsTraceData SEED 1 STEPS 600
+                       FAULTY forget-refusal)
+
             # Which jobs that hold a descriptor run and which wait (descriptor_slots.h), and its trace walk.
             engine_tlc(app_engine_tlc_descriptor_slots DescriptorSlots DescriptorSlots.cfg pass NODEADLOCK)
             engine_tlc(app_engine_tlc_descriptor_slots_over DescriptorSlots witnesses/WDescriptorSlotsOverSlots.cfg
@@ -1544,7 +1565,8 @@ if(NEXUS_UNIFIED_ENGINE)
         # and a real vault on disk, and the trace walk of engine/models/ClaudeRenewal.tla, run here too.
         add_executable(app_engine_claude_renewal_test tests/claude_renewal_test.cpp)
         add_executable(app_engine_claude_renewal_walk tests/claude_renewal_walk.cpp)
-        foreach(t app_engine_claude_renewal_test app_engine_claude_renewal_walk)
+        add_executable(app_engine_claude_renewals_walk tests/claude_renewals_walk.cpp)
+        foreach(t app_engine_claude_renewal_test app_engine_claude_renewal_walk app_engine_claude_renewals_walk)
             target_link_libraries(${t} PRIVATE nexus_app_engine)
             target_compile_options(${t} PRIVATE ${app_warnings})
             if(MSVC)
@@ -1557,7 +1579,11 @@ if(NEXUS_UNIFIED_ENGINE)
         add_test(NAME app_engine_claude_renewal_walk_test
                  COMMAND app_engine_claude_renewal_walk 1 300 ClaudeRenewalTraceData.tla
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_claude_renewal_walk)
+        add_test(NAME app_engine_claude_renewals_walk_test
+                 COMMAND app_engine_claude_renewals_walk 1 600 ClaudeRenewalsTraceData.tla
+                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_claude_renewals_walk)
         set_tests_properties(app_engine_claude_renewal_test app_engine_claude_renewal_walk_test
+                             app_engine_claude_renewals_walk_test
                              PROPERTIES LABELS unit TIMEOUT 60)
 
         # The board's MCP verbs end to end: McpServer -> handle_board -> BusBoardHost -> BusEngine over the engine's

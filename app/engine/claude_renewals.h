@@ -75,10 +75,11 @@ public:
     Ended ended(const std::string& account, RenewalOutcome outcome, std::uint64_t now_ms);
 
     struct View {
-        bool running = false, forced = false, asked = false, owed = false, caught = false, replaced = false;
-        int answers = 0;
+        bool running = false, forced = false, asked = false, owed = false, caught = false, start = false;
+        bool replaced = false;
+        int answers = 0;  // within the window at that time
     };
-    View view(const std::string& account) const;  // the walk's
+    View view(const std::string& account, std::uint64_t now_ms) const;  // the walk's
 
 private:
     struct Account {
