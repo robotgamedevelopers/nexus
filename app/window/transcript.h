@@ -80,6 +80,7 @@ struct ReplyImageSlot {
     std::vector<std::uint8_t> original_bytes;
     ImageHeader header;
     std::uint64_t last_drawn_frame = 0;
+    std::uint64_t version = 0;   // shown: another each time bytes came, for whoever keeps something made of them
     unsigned tries = 0;
 };
 
@@ -100,8 +101,11 @@ public:
     void deliver_blob(const std::string& key, std::vector<std::uint8_t> bytes);
     void deliver_refusal(const std::string& key, std::string reason);
     void deliver_unreachable(const std::string& key, std::string reason);
-    void trim(std::uint64_t current_frame);
-    void sync_with_window(sync::WindowSync& win, std::uint64_t current_frame);
+    // Lets go of the shown images the newest frame that drew any did not draw, the least recently drawn first, until
+    // what is held is within kMaxHeldBytes; and past kMaxSlots, of the refusals it did not draw. Never of one asked for.
+    // One drawn again is asked for again, and the server reads its file again (v1.0.80 src/reply_images.cpp trim).
+    void trim();
+    void sync_with_window(sync::WindowSync& win);
 
     const ReplyImageSlot* find(const std::string& key) const noexcept;
     std::size_t in_flight_count() const noexcept;
@@ -109,7 +113,9 @@ public:
 
 private:
     std::map<std::string, ReplyImageSlot> slots_;
-    std::vector<std::string> order_;
+    std::vector<std::string> order_;     // those wanted, oldest first
+    std::uint64_t newest_frame_ = 0;     // the newest frame that drew an image
+    std::uint64_t versions_ = 0;
 };
 
 struct QuotedImageRef {
@@ -120,8 +126,17 @@ struct QuotedImageRef {
     ImageHeader header;
 };
 
+// A message that was sent and came back to the prompt: how much of what is held there is its.
+struct ReturnedMessage {
+    std::uint64_t order = 0;     // when it was pressed, among the session's others (composer.h pressed_after)
+    std::uint64_t bytes = 0;     // of the held text, without the blank line after it
+    std::uint64_t images = 0;
+};
+
 struct DraftState {
     std::string text;
+    std::string held_text{};   // held above the prompt until it is sent (composer.h), its lines one text
+    std::vector<ReturnedMessage> returned{};   // the messages held_text and quoted_images begin with, in the order pressed
     std::size_t caret = 0;
     std::size_t selection_anchor = 0;
     std::vector<QuotedImageRef> quoted_images;
@@ -371,6 +386,8 @@ public:
     void append_bus_message(std::string text, bool peer = true);
     void append_tool_line(std::string text, bool peer = false);
     void append_peer_ai(std::string text, bool continues = false);
+    // A finished piece of the AI's text, as synced; `continues`: it goes on the block a message cut before it.
+    void append_sealed_ai(std::uint64_t turn_id, std::string text, bool continues);
     void append_command_notice(std::string text,
                                bool is_answer = true,
                                std::string_view harness = {},
@@ -591,12 +608,6 @@ public:
     void set_layout_policy(float scanner_share_percent, float person_bubble_max_percent) noexcept;
     void set_row_width(float row_width_pt, float zoom_k = 1.0f) noexcept;
     void apply_sync_cursor(sync::CursorState state, std::uint32_t active_agents, bool suppressed_reset = false) noexcept;
-    void apply_window_sync(const sync::WindowSync& win,
-                           std::uint64_t session_id,
-                           sync::LinkPhase phase,
-                           std::uint64_t heard_ms_ago) noexcept;
-    void on_optimistic_prompt_send() noexcept;
-    void clear_optimistic_send() noexcept { optimistic_working_ = false; }
     // Returns true iff a nudge poke should be forwarded to the server (only when prompts wait).
     bool on_nudge(bool has_queued_prompts) noexcept;
     void tick(double dt_sec, const AnimationPolicy& anim);
@@ -612,7 +623,6 @@ private:
     float zoom_k_ = 1.0f;
     float scanner_share_percent_ = 66.666667f;
     float person_bubble_max_percent_ = 50.0f;
-    bool optimistic_working_ = false;
     double phase_sec_ = 0.0;
     float direction_ = 1.0f;
     double nudge_timer_sec_ = 0.0;

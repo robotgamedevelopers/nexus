@@ -21,17 +21,18 @@ function(run what out)
 endfunction()
 
 run("the fixture" ignored "${ACCEPT}" fixture "${v1}")
-run("the import" ignored "${ENGINE}" import --from "${v1}" --to "${to}" --client "${v1}-client")
-run("v1's counts" v1_counts "${PYTHON3}" -I "${COUNT}" "${v1}" "${v1}-client")
+run("the import" ignored "${ENGINE}" import --from "${v1}" --to "${to}" --home "${v1}-home" --client "${v1}-client")
+run("v1's counts" v1_counts "${PYTHON3}" -I "${COUNT}" "${v1}" "${v1}-home" "${v1}-client")
 run("the import's counts" v2_counts "${ACCEPT}" counts "${to}")
 if(NOT v1_counts STREQUAL v2_counts)
     message(FATAL_ERROR "engine_import_accept_test: the counts differ:\n--- v1\n${v1_counts}--- the import\n${v2_counts}")
 endif()
 # The two agree on something: every kind the made-up v1 holds.
-foreach(line "sessions 3 next 4" "entries person 3 bus 5 ai 4 other 2" "messages 5 delivered 2 returned 0 held 3 "
+foreach(line "sessions 3 next 4" "entries person 3 bus 6 ai 4 other 2" "messages 6 delivered 3 returned 0 held 3 "
              "notes 2 taken 1 files 1 bytes 17 " "wakes 2 repeating 1 " "owed sessions 2 open 2 waiting 4 queued 2 working 0"
              "duty 2 off 1 " "ended_work 2 " "own_work 3 next 4 " "credits 1 "
-             "session_facts goals 1 names 1 archived 1 automatic 1 clean 0 " "notes_off ais 1 kinds 2 " " changes 2 " " drafts 2 " "driver_launch 2 " "reserve capacity 8 "
+             "session_facts goals 1 names 1 archived 1 automatic 1 clean 0 " "notes_off ais 1 kinds 2 " " changes 2 " " drafts 2 " "quiet 0 conversations 1 " "secrets 15 "
+             "driver_launch 2 " "reserve capacity 8 "
              "files cairn 3 " "files fleet-config 5 " "files nexus-config/credentials.json 1 " "files nova-registry.json 1 "
              "files services.json 1 " "files tool-grants 1 " "left_behind 6 " "asked_every 7\n")
     string(FIND "${v1_counts}" "${line}" at)
@@ -50,7 +51,7 @@ endif()
 file(READ "${v1}/notes/notes" notes)
 string(REPLACE "Take the ladder back." "Take the ladder down." notes "${notes}")
 file(WRITE "${v1}/notes/notes" "${notes}")
-run("v1's counts again" changed "${PYTHON3}" -I "${COUNT}" "${v1}" "${v1}-client")
+run("v1's counts again" changed "${PYTHON3}" -I "${COUNT}" "${v1}" "${v1}-home" "${v1}-client")
 if(changed STREQUAL v2_counts)
     message(FATAL_ERROR "engine_import_accept_test: a changed note is not seen")
 endif()

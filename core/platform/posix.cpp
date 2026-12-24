@@ -486,6 +486,40 @@ Status read_lock_holder_pid(const std::string& path, bool& held, std::int64_t& p
 }
 
 namespace internal {
+int group_then_open_gate(int pid, SetGroup set_group, int gate_fd) {
+    int answer;
+    while ((answer = set_group(pid, pid)) != 0 && errno == EINTR) {}
+    if (answer != 0) return errno;
+    // The caller has SIGPIPE blocked. A child killed before it read leaves the gate with no reader: the write answers
+    // EPIPE and raises a SIGPIPE that would stay pending and kill this process once the mask is put back, so a SIGPIPE
+    // that this write raised (none was pending before it) is taken here.
+    sigset_t pipe_only, pending_before;
+    sigemptyset(&pipe_only);
+    sigaddset(&pipe_only, SIGPIPE);
+    sigemptyset(&pending_before);
+    (void)::sigpending(&pending_before);
+    const char go = 'G';
+    ssize_t n;
+    while ((n = ::write(gate_fd, &go, 1)) < 0 && errno == EINTR) {}
+    if (n == 1) return 0;
+    const int err = n < 0 ? errno : EIO;
+    sigset_t pending_after;
+    sigemptyset(&pending_after);
+    if (err == EPIPE && !sigismember(&pending_before, SIGPIPE) && ::sigpending(&pending_after) == 0 &&
+        sigismember(&pending_after, SIGPIPE)) {
+        int taken = 0;
+        (void)::sigwait(&pipe_only, &taken);
+    }
+    return err;
+}
+
+bool wait_for_gate(int gate_fd) {
+    char go = 0;
+    ssize_t n;
+    while ((n = ::read(gate_fd, &go, 1)) < 0 && errno == EINTR) {}
+    return n == 1 && go == 'G';
+}
+
 Status open_spare_handle(Handle& out) {
     int fd = ::open("/dev/null", O_RDONLY | O_CLOEXEC);
     if (fd < 0) return from_errno("reserve_fd: open /dev/null");
@@ -576,6 +610,11 @@ void close_span(int low, int high, int open_max) {
 #endif
     int last = std::min(high, open_max - 1);
     for (int fd = low; fd <= last; ++fd) ::close(fd);
+}
+
+// setpgid, as internal::group_then_open_gate takes it.
+int set_group(int pid, int pgid) {
+    return ::setpgid(static_cast<pid_t>(pid), static_cast<pid_t>(pgid));
 }
 
 [[noreturn]] void child_fail(int report, int err) {
@@ -848,6 +887,23 @@ Status Process::spawn(const SpawnOptions& options, Process& out) {
     ::close(report[1]);
     if (report_fd < 0) return refuse(code_for(pipe_err), pipe_err, call + ": pipe");
     Handle report_write(report_fd);
+    // The gate the child waits at before exec while the parent alone sets its group (internal.h). A terminal child
+    // makes its own session, and so its own group, and needs none.
+    int gate[2] = {-1, -1};
+    if (!options.terminal) {
+#if defined(__APPLE__)
+        if (::pipe(gate) != 0) return from_errno(call + ": gate pipe");
+        if (set_cloexec(gate[0]) < 0 || set_cloexec(gate[1]) < 0) {
+            const int err = errno;
+            ::close(gate[0]);
+            ::close(gate[1]);
+            return refuse(code_for(err), err, call + ": gate close-on-exec");
+        }
+#else
+        if (::pipe2(gate, O_CLOEXEC) != 0) return from_errno(call + ": gate pipe");
+#endif
+    }
+    Handle gate_read(gate[0]), gate_write(gate[1]);
     struct rlimit limit;
     int open_max = ::getrlimit(RLIMIT_NOFILE, &limit) == 0 && limit.rlim_cur != RLIM_INFINITY &&
                            limit.rlim_cur < static_cast<rlim_t>(INT_MAX) ? static_cast<int>(limit.rlim_cur) : 65536;
@@ -880,7 +936,11 @@ Status Process::spawn(const SpawnOptions& options, Process& out) {
     }
     if (pid == 0) {
         if (!terminal) {
-            ::setpgid(0, 0);
+            // Wait, before anything else, for the parent to set this child's group; a shut gate ends it here.
+            ::close(gate[1]);
+            const bool go = internal::wait_for_gate(gate[0]);
+            ::close(gate[0]);
+            if (!go) ::_exit(127);
         } else if (::setsid() < 0) {
             child_fail(report_fd, errno);
         }
@@ -904,13 +964,26 @@ Status Process::spawn(const SpawnOptions& options, Process& out) {
         ::execve(argv[0], argv.data(), env);
         child_fail(report_fd, errno);
     }
-    ::pthread_sigmask(SIG_SETMASK, &before, nullptr);
+    // The parent alone sets the child's group, while the child waits at the gate with every signal still blocked (so
+    // it holds the gate's reading end until it reads: only SIGKILL ends it sooner). This is before the mask is put
+    // back. A terminal child made its own session, and so its own group.
+    int group_err = 0;
     if (!terminal) {
-        ::setpgid(pid, pid);  // (a terminal child makes its own session, and so its own group)
+        gate_read.reset();
+        group_err = internal::group_then_open_gate(static_cast<int>(pid), set_group, static_cast<int>(gate_write.get()));
+        gate_write.reset();
+        // A refused child is ended now, not left at its gate: another thread's child forked meanwhile may hold this
+        // gate's write end until its own exec, and two such spawns would each wait on the other's child below.
+        if (group_err != 0) (void)::kill(pid, SIGKILL);
     }
+    ::pthread_sigmask(SIG_SETMASK, &before, nullptr);
     report_write.reset();
     int child_err = 0; ssize_t n;
     while ((n = ::read(static_cast<int>(report_read.get()), &child_err, sizeof child_err)) < 0 && errno == EINTR) {}
+    if (group_err != 0) {
+        int raw; while (::waitpid(pid, &raw, 0) < 0 && errno == EINTR) {}
+        return refuse(code_for(group_err), group_err, call + ": setpgid");
+    }
     if (n > 0) { int raw; while (::waitpid(pid, &raw, 0) < 0 && errno == EINTR) {} return refuse(code_for(child_err), child_err, call); }
     out = Process();
     out.pid_ = pid;

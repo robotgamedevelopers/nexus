@@ -41,6 +41,7 @@ Matches ==
     /\ drainAllowed = r.drainAllowed
     /\ Cardinality(queued) = r.queuedCount
     /\ Cardinality(deliveredLog) = r.deliveredCount
+    /\ waiting = r.waiting
     /\ \A c \in ConnSlots :
         /\ connOpen[c] = r.connOpen[c]
         /\ connGen[c] = r.connGen[c]

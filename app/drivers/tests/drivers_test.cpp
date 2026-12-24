@@ -135,6 +135,30 @@ std::uint32_t current_pid() {
 #endif
 }
 
+// Row 2.3: a Grok, Antigravity or Muse driver boots as Codex does, so no turn opens until its session open answers.
+// A test about turns starts the driver and answers that open (request 2, after initialize's 1) with vendor_sid, as
+// the vendor would, before its first prompt. Any other harness is left as it is.
+void open_vendor_session(DriverSessionManager& mgr, MockProcessHost& host, const std::string& id,
+                         const std::string& vendor_sid, std::uint64_t now_ms = 1) {
+    const auto h = mgr.session(id)->config.harness;
+    if (h != Harness::Grok && h != Harness::Antigravity && h != Harness::Muse) return;
+    CHECK(mgr.start_driver(id).is_ok());
+    host.enqueue_stdout_all(R"({"jsonrpc":"2.0","id":2,"result":{"sessionId":")" + vendor_sid + R"("}})");
+    CHECK(mgr.poll_session(id, 0, now_ms).is_ok());
+    CHECK(mgr.session(id)->vendor_session_id == vendor_sid);
+}
+
+// The same over a real process whose script answers the open itself: start it and read until the id has come
+// (bounded: 2000 polls 1 ms apart).
+void wait_posix_session_open(DriverSessionManager& mgr, const std::string& id) {
+    CHECK(mgr.start_driver(id).is_ok());
+    for (int i = 0; i < 2000 && mgr.session(id)->vendor_session_id.empty(); ++i) {
+        CHECK(mgr.poll_session(id, 0, static_cast<std::uint64_t>(1 + i)).is_ok());
+        if (mgr.session(id)->vendor_session_id.empty()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    CHECK(!mgr.session(id)->vendor_session_id.empty());
+}
+
 struct TempDir {
     fs::path path;
     explicit TempDir(const std::string& tag) {
@@ -643,6 +667,7 @@ void test_session_manager_ignores_unowned_text_and_preserves_background_activity
         cfg.account_home = (fixture_home.path / "account").string();
         cfg.include_project_tools = false;
         CHECK(mgr->create_or_update_session(cfg).is_ok());
+        open_vendor_session(*mgr, host, "idle", "root");
 
         const char* chunk = R"({"method":"session/update","params":{"sessionId":"root","update":{"sessionUpdate":"agent_message_chunk","content":{"text":"reply"}}}})";
         const char* done = R"({"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}})";
@@ -1703,9 +1728,14 @@ void test_real_os_subprocess_cli() {
     cfg.include_project_tools = false;
     CHECK(mgr->create_or_update_session(cfg).is_ok());
     CHECK(mgr->start_driver("1").is_ok());
+    // Row 2.3: the real process answers its session open in its own time; a boot's poll does not wait, so wait here
+    // (bounded) for the id before the prompt.
+    wait_posix_session_open(*mgr, "1");
+    CHECK(mgr->session("1")->vendor_session_id == "fake-acp-sid-1");
 
     CHECK(mgr->submit_prompt("1", "real subprocess ping", nullptr, false).is_ok());
-    for (int i = 0; i < 50 && mgr->session("1")->open_turn != 0; ++i) {
+    // Row 2.3: the prompt waits in the queue until the session opens, then runs as a turn.
+    for (int i = 0; i < 50 && (mgr->session("1")->open_turn != 0 || !mgr->session("1")->queue.empty()); ++i) {
         CHECK(mgr->poll_session("1", 50, static_cast<std::uint64_t>(1000 + i)).is_ok());
     }
     CHECK(mgr->session("1")->open_turn == 0);
@@ -1990,7 +2020,8 @@ void test_claude_steer_emits_stream_json() {
     }
     // Case A (timeout): boundary result with NO command_lifecycle ack must close turn after timeout,
     // requeue the untaken steer, and drain it immediately as turn 2 in that same poll_session call.
-    for (bool swap : {false, true}) {
+    // Another AI's message comes back as that AI's, through a swap too, and its entry is not made twice.
+    for (const auto& [swap, person] : {std::pair{false, true}, {true, true}, {false, false}, {true, false}}) {
         st::MemFs mem;
         std::unique_ptr<st::Store> store;
         CHECK(st::Store::open(mem, "/srv/claude-steer-timeout", st::OpenOptions{}, store).is_ok());
@@ -2011,7 +2042,9 @@ void test_claude_steer_emits_stream_json() {
         CHECK(mgr->create_or_update_session(sc).is_ok());
         CHECK(mgr->submit_prompt("s-cl-to", "initial prompt", nullptr, false).is_ok());
         CHECK(mgr->session("s-cl-to")->open_turn == 1);
-        CHECK(mgr->steer_open_turn("s-cl-to", "untaken-timeout-steer", true, nullptr, 1500).is_ok());
+        CHECK(mgr->steer_open_turn("s-cl-to", "untaken-timeout-steer", person, nullptr, 1500,
+                                   person ? std::nullopt
+                                          : std::optional(std::vector<std::string>{"nexus/rowan\nhi\n\nthere"})).is_ok());
         const std::size_t sent_before_close = sent.size();
 
         // Feed pre-steer boundary result (no command_lifecycle ack, no matching user_message_uuid).
@@ -2042,6 +2075,13 @@ void test_claude_steer_emits_stream_json() {
         CHECK(snap->queue.empty());
         CHECK(sent.size() > sent_before_close);
         CHECK(sent.back().find("untaken-timeout-steer") != std::string::npos);
+        CHECK(snap->open_turn_is_peer == !person);
+        std::size_t bus = 0, raw = 0;
+        for (const auto& item : snap->transcript) {
+            bus += item.kind == SessionSnapshot::TranscriptItem::Kind::Bus ? 1u : 0u;
+            raw += item.text == "untaken-timeout-steer" ? 1u : 0u;
+        }
+        CHECK(bus == (person ? 0u : 1u) && raw == (person ? 1u : 0u));
     }
 
     // Case B (second result without ack): a second result arriving while still awaiting ack for an
@@ -2442,7 +2482,8 @@ void test_codex_failed_turn_keeps_driver_and_child() {
     CHECK(recovered->transcript.back().text == "Recovered");
     CHECK(mgr->driver_pid(cfg.session_id) == pid);
     CHECK(host.spawned_specs().size() == 1);
-    CHECK(methods == (std::vector<std::string>{"initialize", "initialized", "thread/start", "turn/start", "turn/start"}));
+    CHECK(methods == (std::vector<std::string>{"initialize", "initialized", "thread/start", "thread/goal/get", "turn/start",
+                                                "turn/start"}));
 }
 
 void test_codex_boot_waits_for_thread_before_first_prompt() {
@@ -2502,9 +2543,10 @@ void test_codex_boot_waits_for_thread_before_first_prompt() {
     host.enqueue_stdout_all("{\"id\":" + std::to_string(*start_id) + ",\"result\":{\"thread\":{\"id\":\"th-42\"}}}");
     host.enqueue_stdout_all(R"({"id":999,"result":{"thread":{"id":"stale"}}})");
     pump(13);
-    CHECK(writes.size() == 4);
-    CHECK(writes[3].get_str("method") == "turn/start");
-    const auto* params = writes[3].get("params");
+    CHECK(writes.size() == 5);
+    CHECK(writes[3].get_str("method") == "thread/goal/get");
+    CHECK(writes[4].get_str("method") == "turn/start");
+    const auto* params = writes[4].get("params");
     CHECK(params && params->get_str("threadId") == "th-42");
     CHECK(mgr->session("42")->vendor_session_id == "th-42");
     CHECK(mgr->session("42")->open_turn != 0);
@@ -2516,26 +2558,26 @@ void test_codex_boot_waits_for_thread_before_first_prompt() {
     host.enqueue_stdout_all(
         R"({"method":"turn/completed","params":{"threadId":"stale","turn":{"id":"wrong","status":"completed"}}})");
     pump(13);
-    CHECK(writes.size() == 4);
+    CHECK(writes.size() == 5);
     CHECK(mgr->session("42")->open_turn != 0);
     CHECK(mgr->handle_driver_crash("42", "fixture stopped").is_ok());
     CHECK(mgr->admin_start("42", true, 14).is_ok());
-    CHECK(writes.size() == 5);
+    CHECK(writes.size() == 6);
     CHECK(writes.back().get_str("method") == "initialize");
     const auto retry_init = writes.back().get_u64("id");
     CHECK(retry_init && retry_init != init_id);
     host.enqueue_stdout_all("{\"id\":" + std::to_string(*retry_init) + ",\"result\":{}}");
     pump(15);
-    CHECK(writes.size() == 7);
-    CHECK(writes[5].get_str("method") == "initialized");
-    CHECK(writes[6].get_str("method") == "thread/resume");
-    CHECK(writes[6].get("params")->get_str("threadId") == "th-42");
-    const auto resume_id = writes[6].get_u64("id");
+    CHECK(writes.size() == 8);
+    CHECK(writes[6].get_str("method") == "initialized");
+    CHECK(writes[7].get_str("method") == "thread/resume");
+    CHECK(writes[7].get("params")->get_str("threadId") == "th-42");
+    const auto resume_id = writes[7].get_u64("id");
     CHECK(resume_id);
     host.enqueue_stdout_all("{\"id\":" + std::to_string(*resume_id) +
                             R"(,"error":{"code":-1,"message":"synthetic failure"}})");
     CHECK(!mgr->poll_session("42", 0, 16).is_ok());
-    CHECK(writes.size() == 7);
+    CHECK(writes.size() == 8);
     CHECK(mgr->session("42")->driver_down);
     CHECK(mgr->session("42")->open_turn == 0);
     CHECK(mgr->session("42")->last_error_code == "codex_startup");
@@ -2613,13 +2655,13 @@ void test_codex_boot_timeout_preserves_queued_prompt() {
         std::uint64_t phase_start = 100;
         if (wait_for_thread) {
             host.answer(R"({"userAgent":"fixture"})");
-            phase_start += 29'999;
+            phase_start += 44'999;
             CHECK(mgr->poll_session("42", 5000, phase_start).is_ok());
         }
         CHECK(host.writes.size() == (wait_for_thread ? 3u : 1u));
-        CHECK(mgr->poll_session("42", 5000, phase_start + 29'999).is_ok());
+        CHECK(mgr->poll_session("42", 5000, phase_start + 44'999).is_ok());
         CHECK(host.terminated == 0);
-        CHECK(!mgr->poll_session("42", 5000, phase_start + 30'000).is_ok());
+        CHECK(!mgr->poll_session("42", 5000, phase_start + 45'000).is_ok());
         CHECK(host.terminated == 1);
         const auto* snap = mgr->session("42");
         CHECK(snap->driver_down);
@@ -2632,17 +2674,17 @@ void test_codex_boot_timeout_preserves_queued_prompt() {
 
         CHECK(host.destroyed == 0);
         const auto reads_at_timeout = host.read_timeouts.size();
-        CHECK(mgr->poll_session("42", 5000, phase_start + 30'001).is_ok());
+        CHECK(mgr->poll_session("42", 5000, phase_start + 45'001).is_ok());
         CHECK(host.read_timeouts.size() == reads_at_timeout);
         CHECK(host.destroyed == 0);
         host.exit_ready = true;
-        CHECK(mgr->poll_session("42", 5000, phase_start + 30'001).is_ok());
+        CHECK(mgr->poll_session("42", 5000, phase_start + 45'001).is_ok());
         CHECK(host.destroyed == 1);
-        CHECK(mgr->admin_start("42", true, phase_start + 30'001).is_ok());
+        CHECK(mgr->admin_start("42", true, phase_start + 45'001).is_ok());
         host.answer(R"({"userAgent":"fixture"})");
-        CHECK(mgr->poll_session("42", 5000, phase_start + 30'002).is_ok());
+        CHECK(mgr->poll_session("42", 5000, phase_start + 45'002).is_ok());
         host.answer(R"({"thread":{"id":"retry-th"}})");
-        CHECK(mgr->poll_session("42", 5000, phase_start + 30'003).is_ok());
+        CHECK(mgr->poll_session("42", 5000, phase_start + 45'003).is_ok());
         CHECK(snap->queue.empty());
         CHECK(snap->open_turn == 1);
         unsigned turns = 0;
@@ -3068,6 +3110,7 @@ void test_person_steer_preempts_antigravity_mcp_without_cancel() {
     cfg.project_dir = tmp.path.string();
     cfg.include_project_tools = false;
     CHECK(mgr->create_or_update_session(cfg).is_ok());
+    open_vendor_session(*mgr, host, "agy-1", "agy-root");
 
     // Open a peer turn on Antigravity (QUEUES) with an active background subagent + blocked BusQuery MCP wait.
     std::uint64_t turn_num = 0;
@@ -3154,6 +3197,7 @@ void test_r244_antigravity_quota_usage_update_and_usage_report() {
     CHECK(mgr->create_or_update_session(cfg).is_ok());
 
     CHECK(mgr->apply_antigravity_quota_json("agy-u1", cloud_code_json, 1796500000000ULL).is_ok());
+    open_vendor_session(*mgr, host, "agy-u1", "agy-s1");
     CHECK(mgr->submit_prompt("agy-u1", "report usage", nullptr, false).is_ok());
     host.enqueue_stdout_all(
         R"({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"agy-s1","update":{"sessionUpdate":"usage_update","used":42000,"size":1000000,"cost":{"currency":"USD","amount":0.0},"usage":{"inputTokens":12000,"outputTokens":850,"cachedTokens":9000}}}})");
@@ -3195,6 +3239,7 @@ void test_r243_seal_growing_text_before_mid_turn_commands() {
     cfg.project_dir = tmp.path.string();
     cfg.include_project_tools = false;
     CHECK(mgr->create_or_update_session(cfg).is_ok());
+    open_vendor_session(*mgr, host, "agy-seal", "agy-seal-root");
     CHECK(mgr->submit_prompt("agy-seal", "write a long reply", nullptr, false).is_ok());
 
     // Stream first partial chunk (held in `growing_text`, unsealed).
@@ -3253,6 +3298,7 @@ void test_r249_antigravity_silent_empty_output_and_whitespace_reply_filter() {
     cfg.include_project_tools = false;
     CHECK(mgr->create_or_update_session(cfg).is_ok());
 
+    open_vendor_session(*mgr, host, "agy-silent", "agy-silent-root");
     // 1. Direct human prompt with zero tools and zero text MUST still surface ErrorCode::Harness!
     CHECK(mgr->submit_prompt("agy-silent", "Hello Emma", nullptr, false).is_ok());
     host.enqueue_stdout_all(
@@ -3364,14 +3410,14 @@ void test_r250_antigravity_back_to_back_steer_fifo_no_midflight_cancel() {
     cfg.project_dir = tmp.path.string();
     cfg.include_project_tools = false;
     CHECK(mgr->create_or_update_session(cfg).is_ok());
-    CHECK(mgr->start_driver("agy-fifo").is_ok());
+    // The session opens (session/new, id 2, answers sid-1) before the first prompt is written (row 2.3).
+    open_vendor_session(*mgr, host, "agy-fifo", "sid-1");
 
     // 1. P0 (id: 3) opens, spawns background subagent, replies, and parks waiting on subagent at t=1300ms.
     std::uint64_t turn_id = 0;
     CHECK(mgr->submit_prompt("agy-fifo", "Run sprint workers", &turn_id, false).is_ok());
     CHECK(prompt_writes.size() == 1);
 
-    host.enqueue_stdout_all(R"({"jsonrpc":"2.0","id":2,"result":{"sessionId":"sid-1"}})");
     host.enqueue_stdout_all(
         R"({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sid-1","update":{"sessionUpdate":"tool_call","toolCallId":"inv-1","name":"invoke_subagent","status":"in_progress","rawInput":{"Role":"Worker 1"}}}})");
     host.enqueue_stdout_all(
@@ -4717,6 +4763,7 @@ void test_adapter_exception_closes_only_its_turn() {
     TempDir fixture_home("driver-exception-home");
     cfg.account_home = (fixture_home.path / "account").string();
     CHECK(mgr->create_or_update_session(cfg).is_ok());
+    open_vendor_session(*mgr, host, cfg.session_id, "grok-root");
     CHECK(mgr->submit_prompt(cfg.session_id, "first prompt").is_ok());
     const auto after_first_send = sent.size();
     JsonValue first_request;
@@ -5174,7 +5221,9 @@ void test_h3_large_prompt_and_write_failure_rollback() {
         const fs::path sink_sh = sink_tmp.path / "sink.sh";
         {
             std::ofstream f(sink_sh);
-            f << "#!/bin/sh\ncat >/dev/null\n";
+            // Row 2.3: the sink answers the session open (initialize is 1, session/new 2), then reads everything.
+            f << "#!/bin/sh\nread -r a\nread -r b\necho '{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"sessionId\":\"sink-1\"}}'\n"
+                 "cat >/dev/null\n";
         }
         ::chmod(sink_sh.c_str(), 0755);
 
@@ -5194,6 +5243,7 @@ void test_h3_large_prompt_and_write_failure_rollback() {
         cfg.project_dir = sink_tmp.path.string();
         cfg.include_project_tools = false;
         CHECK(mgr->create_or_update_session(cfg).is_ok());
+        wait_posix_session_open(*mgr, "h3-large");
 
         const std::string big_prompt(1536u * 1024u, 'A');
         std::uint64_t turn = 0;
@@ -5222,7 +5272,9 @@ void test_h3_large_prompt_and_write_failure_rollback() {
         const fs::path oc_sink = oc_tmp.path / "sink.sh";
         {
             std::ofstream f(oc_sink);
-            f << "#!/bin/sh\ncat >/dev/null\n";
+            // Row 2.3: the sink answers the session open (initialize is 1, session/new 2), then reads everything.
+            f << "#!/bin/sh\nread -r a\nread -r b\necho '{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"sessionId\":\"sink-1\"}}'\n"
+                 "cat >/dev/null\n";
         }
         ::chmod(oc_sink.c_str(), 0755);
         cfg.binary = oc_sink.string();
@@ -5230,6 +5282,7 @@ void test_h3_large_prompt_and_write_failure_rollback() {
         cfg.project_dir = oc_tmp.path.string();
         cfg.include_project_tools = false;
         CHECK(mgr->create_or_update_session(cfg).is_ok());
+        wait_posix_session_open(*mgr, "h3-overcap");
 
         const std::string huge_prompt(17u * 1024u * 1024u, 'B');
         std::uint64_t turn = 99;
@@ -5407,6 +5460,7 @@ void test_h3_large_prompt_and_write_failure_rollback() {
         public:
             bool fail_turn = true;
             std::vector<std::string> written;
+            std::vector<std::string> stdout_lines;  // what the harness says next (the session open's answer)
             Status write_line(std::string_view line) override {
                 if (fail_turn && line.find("session/prompt") != std::string_view::npos) {
                     return Status::failed("simulated turn EPIPE");
@@ -5416,7 +5470,10 @@ void test_h3_large_prompt_and_write_failure_rollback() {
             }
             Status close_stdin() override { return Status::ok(); }
             Status read_lines(int, std::vector<std::string>& lines_out, bool& eof_out) override {
-                lines_out.clear(); eof_out = false; return Status::ok();
+                lines_out = std::move(stdout_lines);
+                stdout_lines.clear();
+                eof_out = false;
+                return Status::ok();
             }
             ProcessExit poll_exit() override { return {}; }
             Status terminate(bool) override { return Status::ok(); }
@@ -5452,6 +5509,10 @@ void test_h3_large_prompt_and_write_failure_rollback() {
         cfg.include_project_tools = false;
         CHECK(mgr->create_or_update_session(cfg).is_ok());
         CHECK(mgr->start_driver("h3-agy").is_ok());
+        // The session opens before any turn is written (row 2.3).
+        host.last->stdout_lines.push_back(R"({"jsonrpc":"2.0","id":2,"result":{"sessionId":"h3-agy-root"}})");
+        CHECK(mgr->poll_session("h3-agy", 0, 1).is_ok());
+        CHECK(mgr->session("h3-agy")->vendor_session_id == "h3-agy-root");
 
         const Status bad = mgr->submit_prompt("h3-agy", "will fail write");
         CHECK(!bad.is_ok());
@@ -6096,13 +6157,16 @@ void test_dead_pipe_start_and_preempt_propagate_failed() {
             return Status::ok();
         }
         Status close_stdin() override { return Status::ok(); }
-        Status read_lines(int, std::vector<std::string>&, bool& eof) override {
+        Status read_lines(int, std::vector<std::string>& lines, bool& eof) override {
+            lines = std::move(stdout_lines);
+            stdout_lines.clear();
             eof = false;
             return Status::ok();
         }
         ProcessExit poll_exit() override { return ProcessExit{}; }
         Status terminate(bool) override { return Status::ok(); }
         std::int64_t pid() const override { return 4242; }
+        std::vector<std::string> stdout_lines;  // what the harness says next (the session open's answer)
     private:
         int fail_after_ = 0;
         int writes_ = 0;
@@ -6110,9 +6174,12 @@ void test_dead_pipe_start_and_preempt_propagate_failed() {
     class DeadPipeHost final : public ProcessHost {
     public:
         explicit DeadPipeHost(int fail_after) : fail_after_(fail_after) {}
+        DeadPipeHandle* last = nullptr;
         Status spawn(const HarnessLaunchSpec&, const std::vector<int>&,
                      std::unique_ptr<ProcessHandle>& out) override {
-            out = std::make_unique<DeadPipeHandle>(fail_after_);
+            auto h = std::make_unique<DeadPipeHandle>(fail_after_);
+            last = h.get();
+            out = std::move(h);
             return Status::ok();
         }
     private:
@@ -6180,6 +6247,10 @@ void test_dead_pipe_start_and_preempt_propagate_failed() {
         cfg.project_dir = tmp.path.string();
         cfg.include_project_tools = false;
         CHECK(mgr->create_or_update_session(cfg).is_ok());
+        // The session opens before any turn is written (row 2.3).
+        CHECK(mgr->start_driver("dp-preempt").is_ok());
+        host.last->stdout_lines.push_back(R"({"jsonrpc":"2.0","id":2,"result":{"sessionId":"dp-root"}})");
+        CHECK(mgr->poll_session("dp-preempt", 0, 1).is_ok());
         CHECK(mgr->submit_prompt("dp-preempt", "start work", nullptr, false).is_ok());
         CHECK(mgr->begin_mcp_wait("dp-preempt", "", "nexus_bus_status").is_ok());
         const Status st_steer = mgr->steer_open_turn("dp-preempt", "stop now", /*person=*/true);
@@ -6696,7 +6767,7 @@ void test_vendor_line_over_cap_turn_rule_edges() {
     if (log.size() == 1) CHECK(log[0].find("the driver is already stopping") != std::string::npos);
     CHECK(!noticed("s-closing", "nexus reads"));
 
-    // Restarting: the person's /restart waits for the open turn.
+    // Restarting: the person's /restart ended the turn and its driver; the fresh one's line meets no turn.
     log.clear();
     {
         SessionConfig rc = mock_cfg("s-restart");
@@ -6706,12 +6777,13 @@ void test_vendor_line_over_cap_turn_rule_edges() {
     CHECK(mgr->submit_prompt("s-restart", "turn 1", nullptr, false).is_ok());
     CHECK(mgr->session("s-restart")->open_turn == 1);
     std::string answer;
-    CHECK(mgr->restart_driver("s-restart", true, ++now, &answer).is_ok());
-    CHECK(answer.find("waiting for open turns") != std::string::npos);
+    CHECK(mgr->restart_driver("s-restart", ++now, &answer).is_ok());
+    CHECK(answer.find("a fresh driver is starting") != std::string::npos);
+    CHECK(mgr->session("s-restart")->open_turn == 0);
     host.enqueue_stdout_bytes_all(std::string(70, 'r') + "\n");
     CHECK(mgr->poll_session("s-restart", 0, ++now).is_ok());
     CHECK(log.size() == 1);
-    if (log.size() == 1) CHECK(log[0].find("the driver is already stopping") != std::string::npos);
+    if (log.size() == 1) CHECK(log[0].find("no turn is open") != std::string::npos);
     CHECK(!noticed("s-restart", "nexus reads"));
     std::printf("  PASS test_vendor_line_over_cap_turn_rule_edges\n");
 }

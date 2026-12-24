@@ -8,6 +8,7 @@
 #include <CoreFoundation/CoreFoundation.h>
 #include <Security/Security.h>
 
+#include <mutex>
 #include <string>
 
 // The legacy keychain calls below (SecKeychainOpen, SecKeychainGetStatus,
@@ -68,9 +69,16 @@ CFMutableDictionaryRef item_query(CFStringRef service, CFStringRef account) {
 // No dialog of any kind while one of these is held: a file keychain asks for its password and for an item's access
 // list through securityd, which kSecUseAuthenticationUIFail is not documented to stop; this switch, for the whole
 // process, is. The earlier setting comes back at the end of the scope.
+// One at a time: the switch is the whole process's, and a mail call's worker reads the wrapping key beside others
+// (app/outbound/vault_secrets.cpp), so one that ended would turn the dialogs back on under another.
+std::mutex& dialog_mutex() {
+    static std::mutex mu;
+    return mu;
+}
+
 class NoKeychainDialog {
 public:
-    NoKeychainDialog() {
+    NoKeychainDialog() : one_at_a_time_(dialog_mutex()) {
         Boolean was = true;
         if (SecKeychainGetUserInteractionAllowed(&was) == errSecSuccess) was_ = was;
         off_ = SecKeychainSetUserInteractionAllowed(false) == errSecSuccess;
@@ -83,6 +91,7 @@ public:
     bool off() const { return off_; }
 
 private:
+    std::lock_guard<std::mutex> one_at_a_time_;
     Boolean was_ = true;
     bool off_ = false;
 };

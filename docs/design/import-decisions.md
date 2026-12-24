@@ -38,7 +38,7 @@ kind; the receipt's `left_behind` lines name what none takes).
 | 11. Fleet config | `<S>/fleet-config/`, `<S>/nova-registry.json`. Secrets possible | Reads `<server-dir>/fleet-config`, which is v1's today | **Import** at the switch (shared until then) |
 | 12. Services | `<S>/services.json` | Nothing runs services | **Import** at the switch, never shared |
 | 13. Kept drafts and composers | `<C>/kept-drafts.txt`, `<C>/composers.txt` | Its own composer checkpoint (`l6-composers.bin`) | **Import** |
-| 14. Window preferences | `<C>/tab-order.txt` and five more | Its own roster selection and layout | **Import** order, selection and scale; **drop** the rest. Owner's taste |
+| 14. Window preferences | `<C>/tab-order.txt` and five more | Its own roster selection and layout | **Import** order, selection, scale, `/quiet` and the settings layer; **drop** the rest. Owner's taste |
 | 15. Server settings | `<S>/config`, `<S>/drivers` | Read by the migration, used by nothing | **Import** each setting v2 has |
 | 16. Credential names and friends | `<S>/nexus-config/credentials.json`, `friends.json` | Read by the migration, used by nothing | **Import** |
 | 17. Rough edges and asked rounds | `<S>/house/` | No such tools yet; the importer carries the files into `<V2>/house/` in v1's format | **Import**; read once v2 has the two tools |
@@ -69,7 +69,7 @@ kind; the receipt's `left_behind` lines name what none takes).
   `src/server/discord_call.cpp:513-547`).
 - **Who writes it:** the person, with the nova-secrets command. The server only reads it.
 - **v2 today:** none. `nexus_secrets exec` passes only `raw_secrets_for_tests` (`app/broker/ssh_github.cpp:937-944`).
-  v2 has an importer for these files: `import_sops_classic` and `migrate_entries_to_pq_vault`
+  v2 has an importer for these files: `import_sops` and `migrate_entries_to_pq_vault`
   (`app/vault/include/nexus/vault/compat.h`).
 - **Import:** decrypt with `nexus-server.key` and write each name into a v2 seat. Nothing is lost. The values become
   post-quantum encrypted.
@@ -80,6 +80,11 @@ kind; the receipt's `left_behind` lines name what none takes).
   login; the importer brings that store into the admin's seat of the vault, and nexus_secrets exec reads the vault
   only (row 1.7)."
 - **Recommendation: Import**, as proposed. One store, one wall, and a secret no AI can reach in a file.
+- **As carried** (`app/migration/importer_secrets.cpp`): v1 reads two seats of this store, the machine's own (for `exec`) and
+  `nexus-server` (for its own calls). Both go into the admin's seat, and into v2's `server` seat too, which is where v2's
+  server looks for what it uses itself: the fleet registry's password and the GitHub logins' tokens. The secret of an AI's
+  own mailbox, bot or account (`credentials.json`, `ais.<ai>.mail`, `discord`, `bsky`) goes into that AI's seat as well,
+  where v2's mail and Discord calls read it.
 
 ### 2. Each AI's vault
 
@@ -127,6 +132,9 @@ kind; the receipt's `left_behind` lines name what none takes).
 - **Drop:** the person signs in again on every account, for five providers.
 - **Recommendation: Import, at the switch, one account at a time.** Before the switch, an account v2 runs gets its own
   sign-in on v2.
+- **As carried:** only by an import that holds v1's store lock, and only such an import is released. Claude's go into the
+  `server` seat of the vault, never an AI's: `verified-claude.json` for an account with an email, `oauth-token` for one
+  without, as v1 reads them. A verified one with a renewal v1 did not finish is left out, and the receipt says so.
 
 ### 5. Vendor CLI homes (settings and the CLIs' own transcripts)
 
@@ -270,11 +278,33 @@ kind; the receipt's `left_behind` lines name what none takes).
 ### 14. Window preferences
 
 - **What:** `tab-order.txt`, `tab-layout.json`, `selected-tab.txt`, `text-scale.txt`, `hide-mode.txt` and
-  `terminals.txt` (`src/client_home_keep.cpp:67-72`), and the sound choices in `quiet.txt` and `session-quiet.txt`.
-- **v2 today:** its own roster selection and layout. The migration reads the tab files, and nothing uses them.
-- **Import:** order, selection and text scale. Each has a place in v2.
-- **Drop:** terminals (a shell does not survive the switch), hide mode and sounds. The person sets those once more.
+  `terminals.txt` (`src/client_home_keep.cpp:67-72`), the choices of `/quiet` and `/loud` in `quiet.txt` and
+  `session-quiet.txt` (`src/ui_sounds.cpp:18-20`), and the settings layer (`policy/native/src/ui_layer.rs`).
+- **v2 today:** its window reads `tab-order.txt` (`app/engine/tab_order.h`), its own roster selection, the two quiet files
+  (`app/engine/window_sounds.h`, under a key of its own) and the layer from its store. The text size waits for #2424
+  (`app/engine/text_scale.h`).
+- **Import:** order, selection, text scale, the quiet choices of the server the window is linked to, and the layer with its
+  log. Each has a place in v2. A layer that sets `dashboards`, which no layer may, comes over without that one setting.
+- **Drop:** terminals (a shell does not survive the switch) and hide mode. The person sets those once more.
 - **Recommendation:** as above. **Owner's taste.**
+
+Every file v1.0.80 keeps in the window's directory, `~/.nexus/client`, and what becomes of it:
+
+| File | Written by (v1.0.80) | The import |
+|---|---|---|
+| `composers.txt`, `kept-drafts.txt` | `src/client_home_keep.cpp:40,32` | carried into `l6-composers.bin` |
+| `tab-layout.json`, `tab-order.txt`, `selected-tab.txt` | `src/client_home_keep.cpp:67-69` | carried: `tab-order.txt`, `l6-roster-selection.bin` |
+| `text-scale.txt` | `src/client_home_keep.cpp:71` | carried |
+| `quiet.txt`, `session-quiet.txt` | the person (v1 only reads it); `src/ui_sounds.cpp:20` | carried |
+| `ui-layer.json`, `ui-layer-history.jsonl` | `policy/native/src/ui_layer.rs` | carried into v2's store |
+| `config` | the person | read for the server's name alone; v2's window is told its server by its own set-up |
+| `hide-mode.txt`, `terminals.txt` | `src/client_home_keep.cpp:72,70` | dropped, with a notice |
+| `policy.bundle.json`, `policy.bundle.json.server` | `src/client_bundle.cpp:15-18` | dropped: v1's rules (kind 9), v2's are its scripts |
+| `dashboard-storage/` | `src/main.cpp:845` | dropped: what a dashboard's page kept in v1's web view, sign-ins among it; the person signs in there once more |
+| `restart.txt` | `src/client_restart.h:51` | dropped: read by the next start of v1's window, seconds later |
+| `performance.jsonl` | `src/main.cpp:1881` | dropped: frame times |
+| `client.lock`, `composers.txt.lock`, `kept-drafts.txt.lock`, `toggle.sock` | `src/client_home.cpp:171`, `src/tab_order.cpp`, `src/overlay_toggle.cpp:122` | dropped: of a running window |
+| `server.txt`, `ssh-key`, `known_hosts` | `src/server_choice.cpp:131`, `src/link/inapp_ssh.cpp:749,328` (the phones' apps) | not on this machine: a phone's own (kind 21) |
 
 ### 15. Server settings
 

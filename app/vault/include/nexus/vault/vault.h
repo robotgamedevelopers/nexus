@@ -118,6 +118,8 @@ public:
                          const PqIdentity& seat_key, std::size_t symmetric_bits = 256);
 
     Status flush_pending(const std::map<std::string, PqIdentity>& seat_keys, std::size_t* flushed_out = nullptr);
+    // Lets go of a held value, wiped, whose caller keeps it itself or has told its asker it was not stored.
+    void forget_pending(std::string_view seat, std::string_view name);
     std::size_t pending_count() const noexcept { return pending_.size(); }
     bool has_pending_for(std::string_view seat, std::string_view name) const noexcept;
 
@@ -186,6 +188,11 @@ private:
     // Seats with a keys/<seat>.nxkey, sorted; a vault with no keys directory yet has none. Refused when the
     // directory is there but cannot be listed (a seat key left unread would be left unwrapped).
     Status seat_key_files(std::vector<std::string>& seats) const;
+    // One plaintext seat key file (`raw`) of a vault made before keys were wrapped: the seat gets a new identity, its
+    // secrets resealed to it and its key written only wrapped, so the plaintext key in an older backup of the state
+    // directory opens nothing written from now on. A seat whose vault file does not open is unusable, its key left for the next
+    // open; a key that is no registered seat's is wrapped as it is.
+    Status wrap_plain_seat_key(const std::string& seat, const SecretBytes& raw);
     Status to_seat_key_file(std::string_view seat, std::string& encoded) const;
     Status from_seat_key_file(std::string_view seat, SecretBytes& file_bytes) const;
 

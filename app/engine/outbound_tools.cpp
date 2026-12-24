@@ -350,6 +350,7 @@ std::optional<AsyncMcpToolPlan> plan_outbound_tool(const std::shared_ptr<Outboun
     }
     AsyncMcpToolPlan plan;
     plan.timeout_ms = tools->mail->timeout_ms() + kDeadlineSlackMs;
+    plan.holds_descriptor = true;
     plan.work = [tools, ai = caller.ai_name, account, req, caller](const std::atomic<bool>& cancel) {
         const outbound::MailAnswer a = tools->mail->run(ai, account, req, cancel);
         const bool ok = a.outcome == outbound::Outcome::ok;

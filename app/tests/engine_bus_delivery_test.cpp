@@ -411,13 +411,18 @@ void test_window_prompt_turn(bool recover_uncertain) {
     CHECK(window.submit_session_prompt("43", "other tab", &refused).is_ok());
     window.submit_active_draft();
     window.submit_active_draft();
-    CHECK(draft.text == "window question");
+    // Out of the prompt on the press, its bubble shown; the second press had nothing to send.
+    CHECK(draft.text.empty() && window.sending_bubbles(42) == std::vector<std::string>{"window question"});
     CHECK(replica->pending_command_count() == 2);
     // Check every durable version, including transient states between dispatch and
     // projection that a latest-state assertion would miss.
     const auto before_dispatch = server.store().seq();
     // Lose both replies after the server has dispatched but before the window ticks.
+    // Finish the two-session poll rotation if the 2 ms poll slice yielded on session 43.
     server.pump_sync();
+    if (server.last_driver_poll_slice().time_budget_reached) {
+        (void)server.tick_bus();
+    }
     const auto statuses = server.store().history(sync::kKindSessionStatus, "42", before_dispatch);
     CHECK(statuses.size() == 1);
     for (const auto& change : statuses) {
@@ -452,8 +457,7 @@ void test_window_prompt_turn(bool recover_uncertain) {
     replica = candidate.window_sync();
     CHECK(replica->pending_command_count() == 2);
     auto& restored = candidate.shell().draft_for_session(42);
-    CHECK(restored.text == "window question");
-    CHECK(restored.caret == restored.text.size());
+    CHECK(restored.text.empty() && candidate.sending_bubbles(42) == std::vector<std::string>{"window question"});
     auto& restored_quote = candidate.shell().draft_for_session(43);
     CHECK(restored_quote.text == "separate draft");
     CHECK(restored_quote.caret == 3 && restored_quote.selection_anchor == 1);
@@ -471,6 +475,7 @@ void test_window_prompt_turn(bool recover_uncertain) {
     denied_draft.quoted_text_blocks.clear();
     candidate.apply_draft_submission_results();
     CHECK(restored.text.empty() && restored.caret == 0);
+    CHECK(candidate.sent_prompts().unanswered().empty());
     CHECK(denied_draft.text == "denied question");
     const auto results = replica->take_command_results();
     CHECK(results.size() == 1);
@@ -483,7 +488,9 @@ void test_window_prompt_turn(bool recover_uncertain) {
     engine::UnifiedWindowEngine next(cfg);
     CHECK(next.open(&link.window_side(), true).ok());
     CHECK(next.restore_handover(handover).ok());
-    CHECK(next.shell().draft_for_session(43).text == "denied question");
+    // The server refused it: held again, and by the next window too.
+    CHECK(next.shell().draft_for_session(43).text.empty());
+    CHECK(next.shell().draft_for_session(43).held_text == "denied question");
     CHECK(next.window_sync()->pending_command_count() == 0);
     CHECK(replica->pending_command_count() == 0);
     // Only the replacement owns the restored sequence after handover.
@@ -590,11 +597,28 @@ void test_cold_window_prompt_receipt() {
         tab.title = "test";
         CHECK(before.shell().open_tab(tab).is_ok());
         CHECK(before.shell().select_tab(tab.tab_id, 0).is_ok());
-        before.shell().draft_for_session(tab.session_id).text = "send once";
         before.shell().draft_for_session(43).text = "retain me";
+        // Another session's message whose image is still going when the window dies: it was not sent.
+        auto pictured = tab;
+        pictured.tab_id = pictured.session_id = 44;
+        CHECK(before.shell().open_tab(pictured).is_ok());
+        CHECK(before.shell().select_tab(44, 0).is_ok());
+        window::QuotedImageRef image;
+        image.path = "/work/plot.png";
+        image.original_bytes = {1, 2, 3};
+        before.shell().draft_for_session(44).text = "with an image";
+        before.shell().draft_for_session(44).quoted_images.push_back(image);
         before.submit_active_draft();
-        std::vector<std::uint8_t> transfer;
-        CHECK(before.save_handover(transfer).ok());  // Wait for the worker's pending commit.
+        CHECK(before.draft_upload_pending(44) && before.shell().draft_for_session(44).quoted_images.empty());
+        CHECK(before.shell().select_tab(tab.tab_id, 0).is_ok());
+        auto& taken = before.shell().draft_for_session(tab.session_id);
+        taken.text = "send once";
+        taken.quoted_text_blocks = {"what you said"};
+        before.submit_active_draft();
+        // The message took its quote with it; one quoted since is the next message's.
+        CHECK(before.shell().draft_for_session(tab.session_id).quoted_text_blocks.empty());
+        before.shell().draft_for_session(tab.session_id).quoted_text_blocks = {"said since"};
+        CHECK(before.flush_composer_checkpoint_for_test().ok());  // Wait for the worker's pending commit.
         CHECK(before.tick_window_sync().is_ok());
         CHECK(server.tick().is_ok());
         CHECK(executions == 1);
@@ -612,12 +636,21 @@ void test_cold_window_prompt_receipt() {
         CHECK(recovered.open(&link.window_side()).ok());
         CHECK(recovered.window_sync()->client_id() == client_id);
         CHECK(recovered.window_sync()->client_epoch() == epoch);
-        CHECK(recovered.shell().draft_for_session(42).text == "send once");
+        const auto quoted_since = [&recovered] {
+            const auto& draft = recovered.shell().draft_for_session(42);
+            return draft.text.empty() && draft.held_text.empty() &&
+                   draft.quoted_text_blocks == std::vector<std::string>{"said since"};
+        };
+        CHECK(quoted_since());
+        CHECK(recovered.sending_bubbles(42) == std::vector<std::string>{"> what you said\n\nsend once"});
+        const auto& pictured = recovered.shell().draft_for_session(44);
+        CHECK(pictured.held_text == "with an image" && pictured.quoted_images.size() == 1);
+        CHECK(recovered.sending_bubbles(44).empty());
         CHECK(recovered.tick_window_sync().is_ok());
         CHECK(server.tick().is_ok());
         CHECK(recovered.tick_window_sync().is_ok());
         CHECK(executions == 1 && server.deduped_cmds() == 1);
-        CHECK(recovered.shell().draft_for_session(42).text.empty());
+        CHECK(quoted_since() && recovered.sent_prompts().unanswered().empty());
         CHECK(recovered.shell().draft_for_session(43).text == "retain me");
         std::vector<std::uint8_t> transfer;
         CHECK(recovered.save_handover(transfer).ok());

@@ -1,6 +1,7 @@
 #include "adapters.h"
 #include "agent_requests.h"
 #include "grok_batch.h"
+#include "tool_line.h"
 
 #include <algorithm>
 #include <cctype>
@@ -1313,14 +1314,8 @@ Status CodexGoalTracker::on_notification(std::string_view method, const JsonValu
             if (changed) *changed = ch;
             return Status::ok();
         }
-        auto obj = g->get_str("objective");
-        auto st = g->get_str("status");
-        if (!obj || obj->empty() || !st) return Status::refused("invalid Codex goal notification");
-        const bool ch = (*st != status || *obj != objective);
-        status = *st;
-        objective = *obj;
+        if (Status rs = read(*g, changed); !rs.is_ok()) return rs;
         ++revision;
-        if (changed) *changed = ch;
     }
     return Status::ok();
 }
@@ -1346,13 +1341,22 @@ Status CodexGoalTracker::on_answer(std::string_view method, const JsonValue& res
         if (changed) *changed = ch;
         return Status::ok();
     }
-    auto obj = g->get_str("objective");
-    auto st = g->get_str("status");
-    if (!obj || obj->empty() || !st) return Status::refused("invalid Codex goal answer");
-    const bool ch = (*st != status || *obj != objective);
+    return read(*g, changed);
+}
+
+// A goal as v1 takes one (drivers/rpc/nexus_rpc/codex_goal.py updated): of this thread, with an objective and a status
+// it knows.
+Status CodexGoalTracker::read(const JsonValue& goal, bool* changed) {
+    const auto obj = goal.get_str("objective");
+    const auto st = goal.get_str("status");
+    static constexpr std::string_view kStatuses[] = {"active", "paused", "blocked", "usageLimited", "budgetLimited", "complete"};
+    if (goal.get_str("threadId").value_or("") != thread_id || !obj || obj->empty() || !st ||
+        std::find(std::begin(kStatuses), std::end(kStatuses), *st) == std::end(kStatuses)) {
+        return Status::refused("Codex returned an invalid goal for this thread");
+    }
+    if (changed) *changed = *st != status || *obj != objective;
     status = *st;
     objective = *obj;
-    if (changed) *changed = ch;
     return Status::ok();
 }
 
@@ -1387,6 +1391,31 @@ std::optional<std::string> format_grok_permission_refusal(const JsonValue& param
 }
 
 HarnessAdapter::HarnessAdapter(Harness harness) : harness_(harness) {}
+
+// Claude Code's status "compacting" begins it (said again every 30 s: one start), and its next status that is neither
+// that nor "requesting" ends it. An end with no compact_result counts as compacted only when a compact_boundary came
+// while it ran (v1 drivers/claude/src/driver.ts:1208).
+void HarnessAdapter::note_claude_compaction(const JsonValue& doc, std::string_view subtype,
+                                            std::vector<proto::DriverMessage>& events_out) {
+    if (subtype == "compact_boundary") {
+        if (compacting_) compact_boundary_ = true;
+        return;
+    }
+    if (subtype != "status") return;
+    const auto status = doc.get_str("status").value_or("");
+    if (status == "compacting") {
+        if (!compacting_) events_out.push_back(proto::Compaction{true, false});
+        if (!compacting_) compact_boundary_ = false;
+        compacting_ = true;
+        return;
+    }
+    if (status == "requesting" || !compacting_) return;
+    const JsonValue* result = doc.get("compact_result");
+    const bool ok = result != nullptr ? doc.get_str("compact_result") == "success" : compact_boundary_;
+    compacting_ = false;
+    compact_boundary_ = false;
+    events_out.push_back(proto::Compaction{false, ok});
+}
 
 void HarnessAdapter::set_agent_parent_context(AgentParentContext ctx) {
     parent_model_ = std::move(ctx.model);
@@ -1944,6 +1973,7 @@ std::string HarnessAdapter::encode_initialize(std::uint64_t req_id, std::string_
             JsonValue::Object req;
             req["subtype"] = "initialize";
             if (!startup_context.empty()) req["appendSystemPrompt"] = std::string(startup_context);
+            if (guard_hooks_) req["hooks"] = claude_guard_hooks();
             JsonValue::Object root;
             root["type"] = "control_request";
             root["request_id"] = "init-" + std::to_string(req_id);
@@ -1962,8 +1992,11 @@ std::string HarnessAdapter::encode_initialize(std::uint64_t req_id, std::string_
             JsonValue::Object ci;
             ci["name"] = "nexus";
             ci["version"] = "2";
+            JsonValue::Array req_caps;
+            req_caps.emplace_back("sessionMcp");
             JsonValue::Object caps;
             caps["experimentalApi"] = true;
+            caps["requestedCapabilities"] = JsonValue(std::move(req_caps));
             JsonValue::Object p;
             p["clientInfo"] = JsonValue(std::move(ci));
             p["capabilities"] = JsonValue(std::move(caps));
@@ -1973,6 +2006,10 @@ std::string HarnessAdapter::encode_initialize(std::uint64_t req_id, std::string_
             return proto::encode_server_message(proto::ServerInfo{{}, "", "", "2.0", "", "", ""});
     }
     return "{}";
+}
+
+void HarnessAdapter::bind_loaded_session(const std::string& id) {
+    if (harness_ == Harness::Grok) vendor_sid_ = id;
 }
 
 void HarnessAdapter::bind_codex_thread(const std::string& id) {
@@ -1985,11 +2022,19 @@ std::string HarnessAdapter::encode_initialized() const {
     return R"({"jsonrpc":"2.0","method":"initialized","params":{}})";
 }
 
+bool HarnessAdapter::is_load_replay(Harness h, std::string_view method) {
+    if (method.empty() || (h != Harness::Grok && h != Harness::Antigravity)) return false;
+    return !(h == Harness::Grok && method == "_x.ai/models/update");
+}
+
 std::string HarnessAdapter::encode_session_open(std::uint64_t req_id, std::string_view cwd,
                                                 std::string_view resume_id, bool include_mcp,
                                                 std::string_view model, std::string_view effort,
                                                 const grok_batch::McpCommand* project_tools) const {
     if (harness_ == Harness::Antigravity || harness_ == Harness::Grok) {
+        open_req_id_ = req_id;
+        open_loaded_id_ = std::string(resume_id);
+        open_recorded_ = true;
         auto params = grok_batch::acp_session_params(cwd, include_mcp ? project_tools : nullptr);
         if (!resume_id.empty()) {
             (*params.as_object_mut())["sessionId"] = std::string(resume_id);
@@ -2004,15 +2049,48 @@ std::string HarnessAdapter::encode_session_open(std::uint64_t req_id, std::strin
         if (!effort.empty()) p["effort"] = std::string(effort);
         if (!resume_id.empty()) {
             p["threadId"] = std::string(resume_id);
+            // v1 backends.py:1766-1769: nothing of the thread's history is read, and Codex otherwise sends all of it
+            // in this one answer line.
+            p["excludeTurns"] = true;
             return build_jsonrpc_req(req_id, "thread/resume", JsonValue(std::move(p)));
         }
         return build_jsonrpc_req(req_id, "thread/start", JsonValue(std::move(p)));
     }
     if (harness_ == Harness::Muse) {
+        open_req_id_ = req_id;
+        open_loaded_id_ = std::string(resume_id);
+        open_recorded_ = true;
+        auto make_muse_mcp_config = [&]() -> JsonValue {
+            JsonValue::Array args_arr;
+            for (const auto& a : project_tools->args) args_arr.emplace_back(a);
+            JsonValue::Object srv;
+            srv["transport"] = "stdio";
+            srv["command"] = project_tools->command;
+            srv["args"] = JsonValue(std::move(args_arr));
+            srv["framing"] = "lineDelimitedJson";
+            JsonValue::Object servers;
+            servers["nexus"] = JsonValue(std::move(srv));
+            JsonValue::Object cfg_obj;
+            cfg_obj["mcpServers"] = JsonValue(std::move(servers));
+            return JsonValue(std::move(cfg_obj));
+        };
+        if (!resume_id.empty()) {
+            JsonValue::Object p;
+            p["sessionId"] = std::string(resume_id);
+            p["excludeItems"] = true;
+            p["missingInputAssets"] = "report";
+            if (include_mcp && project_tools != nullptr) {
+                p["config"] = make_muse_mcp_config();
+            }
+            return build_jsonrpc_req(req_id, "session/resume", JsonValue(std::move(p)));
+        }
         JsonValue::Object p;
         p["workspaceRoot"] = std::string(cwd);
-        p["approvalMode"] = "denyUnmatched";
-        if (!resume_id.empty()) p["sessionId"] = std::string(resume_id);
+        p["approvalMode"] = (include_mcp && project_tools != nullptr) ? "promptUnmatched" : "denyUnmatched";
+        if (!model.empty()) p["modelId"] = std::string(model);
+        if (include_mcp && project_tools != nullptr) {
+            p["config"] = make_muse_mcp_config();
+        }
         return build_jsonrpc_req(req_id, "session/start", JsonValue(std::move(p)));
     }
     return {};
@@ -2207,6 +2285,40 @@ std::string HarnessAdapter::encode_stop(std::uint64_t req_id, std::uint64_t turn
     return {};
 }
 
+namespace {
+constexpr std::string_view kGoalQueryId = "goal-get-";
+}
+
+std::string HarnessAdapter::encode_goal_query() const {
+    JsonValue::Object params;
+    params["threadId"] = goal_.thread_id;
+    JsonValue::Object root;
+    root["jsonrpc"] = "2.0";
+    root["id"] = std::string(kGoalQueryId) + std::to_string(goal_.revision);
+    root["method"] = "thread/goal/get";
+    root["params"] = JsonValue(std::move(params));
+    return JsonValue(std::move(root)).dump();
+}
+
+// True for the answer to encode_goal_query, whatever it says: a Codex with no goals refuses the question, which is no
+// error of the turn that runs.
+bool HarnessAdapter::take_codex_goal_answer(const JsonValue& doc, std::vector<proto::DriverMessage>& events_out) {
+    if (harness_ != Harness::Codex || doc.get("method") != nullptr) return false;
+    const auto id = doc.get_str("id");
+    if (!id || id->compare(0, kGoalQueryId.size(), kGoalQueryId) != 0) return false;
+    const JsonValue* result = doc.get("result");
+    if (result == nullptr || result->get("goal") == nullptr) return true;
+    bool changed = false;
+    const std::uint64_t asked_at = std::strtoull(id->c_str() + kGoalQueryId.size(), nullptr, 10);
+    if (goal_.on_answer("thread/goal/get", *result, asked_at, &changed).is_ok() && changed) report_codex_goal(events_out);
+    return true;
+}
+
+// Only an active goal is one the AI works at (v1 codex_goal.py: any other status reports "cleared").
+void HarnessAdapter::report_codex_goal(std::vector<proto::DriverMessage>& events_out) const {
+    events_out.push_back(goal_.active() ? proto::Goal{"set", goal_.objective} : proto::Goal{"cleared", {}});
+}
+
 std::string HarnessAdapter::encode_catalog_query(std::uint64_t req_id) const {
     if (harness_ == Harness::Codex || harness_ == Harness::Muse) {
         return build_jsonrpc_req(req_id, "model/list", JsonValue::object());
@@ -2304,8 +2416,17 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
     Status ps = parse_json(line, doc, proto::kMaxVendorLineBytes);
     if (!ps.is_ok()) return ps;
     if (!doc.is_object()) return Status::refused("vendor stream line must be a JSON object");
+    // A guard's hook call Claude waits on (hook_calls.h): no event of the turn; the session manager has it judged.
+    if (harness_ == Harness::Claude) {
+        HookCall call;
+        if (take_claude_hook_callback(doc, call)) {
+            hook_calls_.push_back(std::move(call));
+            return Status::ok();
+        }
+    }
     // A request the harness waits on is answered at once and is no event of the turn (swap row 2.4).
     if (answer_agent_request(doc, now_ms)) return Status::ok();
+    if (take_codex_goal_answer(doc, events_out)) return Status::ok();
 
     if ((harness_ == Harness::Claude || harness_ == Harness::Codex) && active_turn != reply_turn_) {
         reply_turn_ = active_turn;
@@ -2320,9 +2441,27 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
 
     if (harness_ == Harness::Claude) {
         const auto type = doc.get_str("type").value_or("");
+        // Claude's own goal (v1 drivers/claude/src/driver.ts goalSaid): an active_goal of null says it was met.
+        if (type == "active_goal") {
+            if (const JsonValue* value = doc.get("value"); value != nullptr && value->is_null()) {
+                events_out.push_back(proto::Goal{"cleared", {}});
+            }
+            return Status::ok();
+        }
         if (type == "system") {
             const auto subtype = doc.get_str("subtype").value_or("");
+            if (subtype == "local_command_output") {
+                static constexpr std::string_view kSet = "Goal set: ";
+                const std::string content = trim_ascii_copy(doc.get_str("content").value_or(""));
+                if (content.compare(0, kSet.size(), kSet) == 0) {
+                    events_out.push_back(proto::Goal{"set", content.substr(kSet.size())});
+                } else if (content.compare(0, 12, "Goal cleared") == 0 || content == "No goal set") {
+                    events_out.push_back(proto::Goal{"cleared", {}});
+                }
+            }
+            note_claude_compaction(doc, subtype, events_out);
             if (subtype == "init") {
+                claude_init_version_ = doc.get_str("claude_code_version").value_or("");
                 if (auto sid = doc.get_str("session_id"); sid && !sid->empty()) {
                     vendor_sid_ = *sid;
                     events_out.push_back(proto::Session{*sid});
@@ -2549,7 +2688,11 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
                     const bool fallback = active_turn && !doc.get("error") &&
                         doc.get_str("parent_tool_use_id").value_or("").empty() &&
                         !claude_reported_messages_.count(mid);
+                    const std::string_view raw_blocks = raw_member(raw_member(line, "message"), "content");
+                    std::size_t block = 0;
                     for (const auto& blk : *content->as_array()) {
+                        const std::size_t block_index = block++;
+                        const auto block_type = blk.get_str("type").value_or("");
                         if (fallback && blk.get_str("type") == "text") {
                             const auto text = blk.get_str("text").value_or("");
                             if (text.empty()) continue;
@@ -2557,7 +2700,8 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
                             (void)seal_text_block(active_turn, events_out);
                             events_out.push_back(proto::Text{active_turn, text});
                             events_out.push_back(proto::TextEnd{active_turn});
-                        } else if (blk.get_str("type").value_or("") == "tool_use") {
+                        } else if (block_type == "tool_use" || block_type == "server_tool_use" ||
+                                   block_type == "mcp_tool_use") {
                             if (active_turn) (void)seal_text_block(active_turn, events_out);
                             const auto name = blk.get_str("name").value_or("tool");
                             const auto id = blk.get_str("id").value_or("");
@@ -2568,7 +2712,16 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
                                               .value_or(inp->get_str("command").value_or(inp->get_str("path").value_or("")));
                                 run_in_bg = inp->get_bool("run_in_background").value_or(false);
                             }
-                            events_out.push_back(proto::Tool{active_turn, name, safe_label_trunc(summary)});
+                            // A bus send is no tool line (v1 drivers/claude/src/driver.ts:2404): the other AI's
+                            // transcript shows it.
+                            if (name != "mcp__nexus__nexus_bus_send" && name != "nexus_bus_send") {
+                                std::string shown = one_line(name);
+                                if (shown.empty()) shown = "tool";
+                                events_out.push_back(proto::Tool{
+                                    active_turn, std::move(shown),
+                                    claude_tool_summary(name, blk.get("input"),
+                                                        raw_member(raw_element(raw_blocks, block_index), "input"))});
+                            }
                             if (!id.empty() &&
                                 ((name == "Task" || name == "Agent") || (name == "Bash" && run_in_bg) || name == "Monitor")) {
                                 if (run_in_bg || name == "Monitor") claude_bg_tool_uses_.insert(id);
@@ -2727,6 +2880,34 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
     const JsonValue* result = doc.get("result");
     const JsonValue* error_obj = doc.get("error");
 
+    // Row 2.3: the session-open's answer binds the session id; until it comes, an ACP load's notifications are its
+    // replay of the conversation and are dropped, all but Grok's model list (v1 backends.py capture_replay, 2197-2202).
+    bool open_answered = false;
+    if (open_req_id_ != 0 && method.empty() && doc.get_u64("id") == open_req_id_) {
+        open_req_id_ = 0;
+        const std::string loaded = std::move(open_loaded_id_);
+        open_loaded_id_.clear();
+        if (result && result->is_object() && !codex_thread_bound_) {
+            std::string id = result->get_str("sessionId").value_or("");
+            if (id.empty() && harness_ == Harness::Muse) {
+                // Muse names it session.sessionId (v1 backends.py:2888; fixtures/muse-1.4.25-steer-wait.json).
+                if (const JsonValue* ses = result->get("session"); ses && ses->is_object()) {
+                    id = ses->get_str("sessionId").value_or(ses->get_str("id").value_or(""));
+                }
+            }
+            if (id.empty()) id = loaded;  // an ACP load answers with no id: the one loaded (v1 backends.py:2256)
+            if (!id.empty()) {
+                vendor_sid_ = id;
+                events_out.push_back(proto::Session{id});
+                open_answered = true;
+            }
+        }
+    } else if (open_req_id_ != 0 && !open_loaded_id_.empty() && !doc.get("id") && is_load_replay(harness_, method)) {
+        // Only notifications are replay. A request (id and method) is the agent waiting on an answer, during a load
+        // as at any time (v1 driver.py Rpc.read 393-414); answer_agent_request above answers it.
+        return Status::ok();
+    }
+
     if (error_obj && error_obj->is_object()) {
         const auto cause = error_obj->get_str("message").value_or("harness JSON-RPC error");
         if (cause.rfind("The driver failed the turn: ", 0) == 0) {
@@ -2829,7 +3010,8 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
             if (const auto id = result->get_str("turnId"); id && *id != muse_closed_turn_id_)
                 muse_turn_id_ = *id;
         }
-        if (auto sid = result->get_str("sessionId"); !codex_thread_bound_ && sid && !sid->empty()) {
+        if (auto sid = result->get_str("sessionId");
+            !open_answered && !open_recorded_ && !codex_thread_bound_ && sid && !sid->empty()) {
             vendor_sid_ = *sid;
             events_out.push_back(proto::Session{*sid});
         } else if (const JsonValue* thr = result->get("thread")) {
@@ -2840,7 +3022,9 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
             }
         } else if (harness_ == Harness::Muse) {
             if (const JsonValue* ses = result->get("session"); ses && ses->is_object()) {
-                if (auto msid = ses->get_str("id"); msid && !msid->empty()) {
+                auto msid = ses->get_str("sessionId");
+                if (!msid || msid->empty()) msid = ses->get_str("id");
+                if (!open_answered && !open_recorded_ && msid && !msid->empty()) {
                     vendor_sid_ = *msid;
                     events_out.push_back(proto::Session{*msid});
                 }
@@ -2977,6 +3161,16 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
             record_child_end(thread);
             events_out.push_back(make_child_agents_msg(active_children_.empty() && active_turn == 0));
             return Status::ok();
+        }
+        if (thread == vendor_sid_ && (method == "item/started" || method == "item/completed")) {
+            // Codex compacting its own context (v1 drivers/rpc/nexus_rpc/backends.py codex_compaction): a completed one
+            // with no start seen is still one compaction.
+            if (const auto* item = params->get("item"); item && item->get_str("type") == "contextCompaction") {
+                const bool start = method == "item/started";
+                if (!start || !compacting_) events_out.push_back(proto::Compaction{start, !start});
+                compacting_ = start;
+                return Status::ok();
+            }
         }
         if (thread == vendor_sid_ && method == "item/completed") {
             const auto* item = params->get("item");
@@ -3459,6 +3653,18 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
                 }
             }
         }
+        // Grok's own goal (v1 backends.py grok_goal): a running or a paused one is held; one that is met or cleared is
+        // gone; any other status, budget_limited among them, changes nothing.
+        if (harness_ == Harness::Grok && u && u->is_object() && su == "goal_updated" && !vendor_sid_.empty() &&
+            params->get_str("sessionId").value_or("") == vendor_sid_) {
+            const auto status = u->get_str("status").value_or("");
+            const auto objective = u->get_str("objective").value_or("");
+            if ((status == "active" || status == "user_paused") && !objective.empty()) {
+                events_out.push_back(proto::Goal{"set", objective});
+            } else if (status == "cleared" || status == "complete") {
+                events_out.push_back(proto::Goal{"cleared", {}});
+            }
+        }
         // Native Grok reports children under update, including after the parent
         // reply ends. Grok queues its own follow-up, so never submit a second prompt.
         if (harness_ == Harness::Grok && u && u->is_object() &&
@@ -3670,8 +3876,10 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
             }
         }
     } else if ((method == "thread/goal/updated" || method == "thread/goal/cleared") && params) {
-        Status gs = goal_.on_notification(method, *params);
+        bool changed = false;
+        Status gs = goal_.on_notification(method, *params, &changed);
         if (!gs.is_ok()) return gs;
+        if (changed) report_codex_goal(events_out);
     }
 
     return Status::ok();

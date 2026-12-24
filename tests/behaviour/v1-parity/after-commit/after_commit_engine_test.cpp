@@ -12,7 +12,7 @@
 
 #include "app/bus/traits.h"
 #include "app/bus/types.h"
-#include "app/drivers/process.h"
+#include "app/drivers/child_process.h"
 #include "app/engine/engine.h"
 #include "app/starlark/starlark.h"
 #include "app/store/journal.h"

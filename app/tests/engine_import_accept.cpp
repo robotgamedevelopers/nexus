@@ -30,12 +30,17 @@
 #include "app/migration/tests/importer_v1_fixture.h"
 #include "app/store/schema.h"
 #include "app/store/store.h"
+#include "app/vault/include/nexus/vault/vault.h"
+#include "app/vault/include/nexus/vault/wrap.h"
+#include "app/vault/tests/v1_store_fixture.h"
 
 #include <algorithm>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <iomanip>
+#include <sstream>
 #include <map>
 #include <memory>
 #include <set>
@@ -48,6 +53,7 @@ namespace mig = nexus::app::migration;
 namespace bus = nexus::app::bus;
 namespace drivers = nexus::app::drivers;
 namespace store = nexus::app::store;
+namespace vault = nexus::app::vault;
 
 unsigned long long ull(std::uint64_t v) { return static_cast<unsigned long long>(v); }
 
@@ -248,6 +254,44 @@ int counts(const std::string& dir) {
                 mig::sha256_hex_str(slurp(dir + "/tab-order.txt")).c_str(),
                 mig::sha256_hex_str(slurp(dir + "/l6-roster-selection.bin")).c_str(),
                 mig::sha256_hex_str(slurp(dir + "/text-scale.txt")).c_str(), lines.size(), sorted_sha(lines).c_str());
+    // "<server> <session> <AI> <account>" and 0 or 1: without the server's id, drawn anew at each import, and the account.
+    lines.clear();
+    std::istringstream rows(slurp(dir + "/session-quiet.txt"));
+    std::string row;
+    bool quiet = false;
+    while (rows >> std::quoted(row) >> quiet) {
+        std::istringstream words(row);
+        std::string server, id, ai;
+        words >> server >> id >> ai;
+        lines.push_back(id + " " + ai + (quiet ? " 1\n" : " 0\n"));
+    }
+    std::printf("quiet %d conversations %zu sha256 %s\n", slurp(dir + "/quiet.txt") == "on\n" ? 1 : 0, lines.size(),
+                sorted_sha(lines).c_str());
+    // The vault's names, seat by seat, each value decrypted (never printed): the receipt's own checksum for the kind.
+    std::map<std::string, std::vector<std::string>> kept;
+    std::error_code ec;
+    if (std::filesystem::exists(dir + "/vault", ec)) {
+        std::shared_ptr<vault::WrapKeyStore> wrap;
+        if (const auto ws = vault::make_file_server_wrap_key_store(dir, wrap); !ws.ok()) return fail(ws.message);
+        vault::VaultStore seats(dir + "/vault", wrap);
+        if (const auto ls = seats.load(); !ls.ok()) return fail("the vault does not open: " + ls.message);
+        for (const auto& seat : seats.list_seats()) {
+            vault::PqIdentity key;
+            vault::VaultPayload payload;
+            if (!seats.load_local_identity(seat.seat, key).ok() ||
+                !seats.load_seat_payload({}, seat.seat, key, payload, true).ok()) {
+                return fail("a seat does not open");
+            }
+            for (const auto& [name, value] : payload.secrets) kept[seat.seat].push_back(name);
+        }
+    }
+    std::size_t secrets = 0;
+    std::string all_names;
+    for (const auto& [seat, list] : kept) {
+        for (const auto& name : list) all_names += seat + "\n" + name + "\n";
+        secrets += list.size();
+    }
+    std::printf("secrets %zu sha256 %s\n", secrets, mig::sha256_hex_str(all_names).c_str());
     mig::JsonValue launch;
     std::string programs;
     if (const std::string text = slurp(dir + "/nexus-config/driver-launch.json"); !text.empty()) {
@@ -389,9 +433,22 @@ int main(int argc, char** argv) {
     if (mode == "counts") return counts(argv[2]);
     if (mode == "resolve") return resolve(argv[2]);
     if (mode == "fixture") {
-        mig::testing::make_v1_whole(argv[2]);
-        mig::testing::make_v1_given(argv[2]);
-        mig::testing::make_v1_window(std::string(argv[2]) + "-client");
+        const std::string v1 = argv[2];
+        mig::testing::make_v1_whole(v1);
+        mig::testing::make_v1_given(v1);
+        mig::testing::make_v1_window(v1 + "-client");
+        // A login's store beside it, a vault of birch's and a Claude sign-in of alder's: v1's own tools' files, made up.
+        namespace fx = vault::testing;
+        const std::string login = v1 + "-home/.config/nova-secrets/", slot = v1 + "/vault/birch/acct-north/.config/nova-secrets/";
+        mig::testing::fixture_put(login + fx::kStoreSeat + ".key", fx::key_file_text(fx::kStoreSeatKeyHex, true));
+        mig::testing::fixture_put(login + "store/" + fx::kStoreSeat + ".yaml", fx::kStoreFile);
+        mig::testing::fixture_put(login + "nexus-server.key", fx::key_file_text(fx::kOtherKeyHex, false));
+        mig::testing::fixture_put(login + "store/nexus-server.yaml", fx::kOtherFile);
+        mig::testing::fixture_put(v1 + "/nexus-config/credentials.json",
+                                  "{\"mail\":{\"box\":{\"secret\":\"MOX_BIRCH\"}},\"ais\":{\"birch\":{\"mail\":\"box\"}}}\n");
+        mig::testing::fixture_put(slot + "owner.key", fx::key_file_text(fx::kClassicKeyHex, false));
+        mig::testing::fixture_put(slot + "store/owner.yaml", fx::kClassicFile);
+        mig::testing::fixture_put(v1 + "/accounts/acct-north/oauth-token", "made-up-claude-token-0009\n");
         return 0;
     }
     std::fprintf(stderr, "usage: app_engine_import_accept counts|resolve|fixture <directory>\n");

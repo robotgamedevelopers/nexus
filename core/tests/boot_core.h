@@ -5,6 +5,8 @@
 //   crash   exits 3 without its mark
 //   hang    reads its input until it ends (the launcher's lifeline) or its group is killed
 //   hold    takes the lock ROOT/held.lock, then as hang (the lifeline test watches the lock)
+//   deaf    as hang, then stays up past its input's end until its group is killed (at most 60 s), so a graceful stop
+//           waits its whole time (the launch test's stop waits)
 #pragma once
 
 #include <chrono>
@@ -42,6 +44,9 @@ inline int run(int argc, char** argv) {
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
     children::drain_input();
+    for (int waited = 0; plan == "deaf" && waited < 60000; waited += 10) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
     return 0;
 }
 

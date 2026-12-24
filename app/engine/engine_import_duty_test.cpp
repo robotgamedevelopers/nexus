@@ -70,6 +70,8 @@ int main() {
         mig::ImportOptions o;
         o.from = v1;
         o.to = to;
+        o.home_dir = base + "/home";  // a release needs an import given one
+        fs::create_directories(o.home_dir);
         mig::ImportReport rep;
         const auto imported = mig::run_import(o, rep);
         check(imported.ok(), "the import succeeds: " + imported.message);

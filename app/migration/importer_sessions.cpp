@@ -4,8 +4,8 @@
 // predecessor (importer.h, importer_v1_state.h).
 //
 // What maps to what (v1.0.80 src/store/store.h; v2 app/drivers/sessions.h, app/bus/types.h):
-//   a session's id          kept: v1's ids are the bus's ids, and the bus's next id is v1's next. v2 mints its own
-//                           server id at its first open (engine.cpp resolve_server_guid); v1's sessions stay reachable
+//   a session's id          kept: v1's ids are the bus's ids, and the bus's next id is v1's next. v2's own
+//                           server id is drawn here, as the engine would at its first open (server_guid.h); v1's sessions stay reachable
 //                           as <v1 server id>.<id> through the predecessor, below v1's next id.
 //   info                    the AI, the harness, the account, the model and the effort; the instance (v1's empty is
 //                           the default, "local"); /name as the bus slug; closed or archived as archived. The AI's
@@ -42,6 +42,7 @@
 
 #include "../bus/types.h"
 #include "../drivers/sessions.h"
+#include "../engine/server_guid.h"
 #include "../store/schema.h"
 #include "../store/store.h"
 
@@ -99,6 +100,9 @@ std::vector<Item> transcript_of(const std::vector<V1Entry>& entries, std::uint64
     return out;
 }
 
+// Where a session's record names v2's server, until write() has its id: as long as one.
+constexpr char kNoServer[] = "00000000-0000-4000-8000-000000000000";
+
 class SessionsKind final : public ImportKind {
 public:
     std::string_view name() const noexcept override { return kKind; }
@@ -141,7 +145,7 @@ public:
 
     Status write(V1Source&, ImportSink& v2) override {
         // Checksum: SHA-256 over "<kind>\n<key>\n<length>\n<bytes>" for each record written, in the order written
-        // (the driver session records by id, what v1 still owes by id, then bus.meta). Count: the sessions.
+        // (the driver session records by id, what v1 still owes by id, then bus.meta), as they are without v2's server id (importer.h KindTally). Count: the sessions.
         std::string summed;
         tally_ = KindTally{};
         notices_ = read_notices_;
@@ -158,13 +162,33 @@ public:
                                "id was minted for this import: " + v1_id);
         }
         bs_.predecessors.assign(1, bus::PredecessorServer{v1_id, bs_.next_session_id});
+        // The id v2's server is to have, which the engine would else mint at its first open and stamp every session's record
+        // with, a commit each (engine.cpp resolve_server_guid, DriverSessionManager::recover_from_store). The checksum is
+        // over what comes of v1 alone, so that two imports of one v1 agree (importer.h KindTally).
         const std::string meta = bus::encode_meta(bs_);
+        std::string guid;
+        if (const auto minted = engine::generate_server_guid(guid); !minted.ok()) {
+            return Status::IoError("import: sessions: no id for v2's server: " + minted.what);
+        }
+        bs_.server_guid = guid;
+        const std::string stamped_meta = bus::encode_meta(bs_);
+        // The one place of that key in a record: a quote in any text of it is escaped.
+        const std::string named = std::string("\"global_id\":\"") + kNoServer;
+        const auto stamp = [&](store::Bytes& bytes) {
+            const auto at = std::search(bytes.begin(), bytes.end(), named.begin(), named.end());
+            if (at == bytes.end()) return false;
+            std::copy(guid.begin(), guid.end(), at + static_cast<std::ptrdiff_t>(named.size() - guid.size()));
+            return true;
+        };
 
         std::unique_ptr<store::Store> st;
         if (const Status os = open_v2_store(v2, kKind, st); !os.ok()) return os;
         const auto committed = st->transact([&](store::Transaction& tx) {
             for (auto& [key, bytes] : records_) {
-                if (auto s = tx.put(std::string(drivers::DriverSessionManager::kSessionKind), key, bytes,
+                store::Bytes named_ours = bytes;
+                // v2 sets aside a session whose record names another server than its registry.
+                if (!stamp(named_ours)) return store::Status::failed("session " + key + "'s record has no place for the server's id");
+                if (auto s = tx.put(std::string(drivers::DriverSessionManager::kSessionKind), key, named_ours,
                                     store::SchemaVersion{1, 1, 1});
                     !s.is_ok()) {
                     return s;
@@ -173,7 +197,7 @@ public:
             for (auto& [key, bytes] : pending_) {
                 if (auto s = tx.put(kV1PendingKind, key, bytes, kPendingSchema); !s.is_ok()) return s;
             }
-            return tx.put("bus.meta", "state", store::Bytes(meta.begin(), meta.end()));
+            return tx.put("bus.meta", "state", store::Bytes(stamped_meta.begin(), stamped_meta.end()));
         });
         if (!committed.is_ok()) return Status::IoError("import: sessions: " + committed.message());
         for (const auto& [key, bytes] : records_) {
@@ -247,6 +271,7 @@ private:
 
             drivers::SessionSnapshot snap;
             snap.config.session_id = std::to_string(id);
+            snap.global_id = std::string(kNoServer) + "." + snap.config.session_id;  // write() puts the id in
             snap.config.ai_name = s.info.ai_name;
             snap.config.harness = *drivers::parse_harness(s.info.harness);
             snap.config.account = s.info.account;
@@ -262,8 +287,9 @@ private:
             snap.transcript = transcript_of(s.transcript, turns);
             snap.next_turn = std::max<std::uint64_t>({1, s.driver.next_turn, turns + 1});
             records.emplace_back(snap.config.session_id, drivers::encode_session_record(snap));
-            std::vector<std::string> waiting = v1_waiting_prompts(store_, id, s);
-            for (const auto& [entry, prompt] : v1_mail_off_duty(store_, id, s)) {
+            const bool gone = v1_ai_gone(roster_, has_roster_, s.info.ai_name);
+            std::vector<std::string> waiting = v1_waiting_prompts(store_, id, s, gone);
+            for (const auto& [entry, prompt] : v1_mail_off_duty(store_, id, s, gone)) {
                 waiting.erase(std::remove(waiting.begin(), waiting.end(), prompt), waiting.end());
             }
             std::string continuation = s.driver.continuation_prompt;
@@ -314,12 +340,13 @@ private:
 
 }  // namespace
 
-// The prompts waiting for v1's driver as v1's next start finds them (src/server/drivers.cpp startSession): when a
-// turn is open, the nexus AIs' messages written in it are put back first, after a prompt of the server's own.
-std::vector<std::string> v1_waiting_prompts(const V1StoreState& store, std::uint64_t id, const V1Session& s) {
-    std::vector<std::string> waiting = s.driver.waiting;
-    if (s.driver.open_turn == 0) return waiting;
-    std::vector<std::string> again;
+bool v1_ai_gone(const V1Registry& roster, bool present, const std::string& ai) {
+    return present && std::none_of(roster.ais.begin(), roster.ais.end(), [&ai](const V1Ai& a) { return a.name == ai; });
+}
+
+std::vector<std::pair<std::string, std::string>> v1_cut_mail(const V1StoreState& store, std::uint64_t id, const V1Session& s) {
+    std::vector<std::pair<std::string, std::string>> cut;
+    if (s.driver.open_turn == 0) return cut;
     for (const std::string& mail : s.driver.turn_mail) {
         const std::string returned = "nexus:mail-returned:" + mail + ":" + std::to_string(id) + ":";
         const auto back = store.raw_applied.lower_bound(returned);
@@ -330,13 +357,25 @@ std::vector<std::string> v1_waiting_prompts(const V1StoreState& store, std::uint
         const auto e = std::find_if(s.transcript.begin(), s.transcript.end(), [&mail](const V1Entry& x) {
             return x.kind == 5u && v1_native_id(x.bus_prompt) == mail;
         });
-        if (e == s.transcript.end()) continue;
-        std::string p = e->bus_prompt + std::string(kV1ReplayNote);
+        if (e != s.transcript.end()) cut.emplace_back(mail, e->bus_prompt);
+    }
+    return cut;
+}
+
+// The prompts waiting for v1's driver as v1's next start finds them (src/server/drivers.cpp startSession): when a
+// turn is open, the nexus AIs' messages written in it are put back first, after a prompt of the server's own.
+std::vector<std::string> v1_waiting_prompts(const V1StoreState& store, std::uint64_t id, const V1Session& s, bool gone) {
+    std::vector<std::string> waiting = s.driver.waiting;
+    if (gone) return waiting;
+    std::vector<std::string> again;
+    for (const auto& [mail, prompt] : v1_cut_mail(store, id, s)) {
+        std::string p = prompt + std::string(kV1ReplayNote);
         if (std::find(waiting.begin(), waiting.end(), p) == waiting.end() &&
             std::find(again.begin(), again.end(), p) == again.end()) {
             again.push_back(std::move(p));
         }
     }
+    if (again.empty()) return waiting;
     const bool server_first = !waiting.empty() && (waiting.front() == kV1InterruptedPrompt ||
                                                    waiting.front() == kV1SwitchedPrompt);
     waiting.insert(waiting.begin() + (server_first ? 1 : 0), again.begin(), again.end());

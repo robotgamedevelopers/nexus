@@ -197,7 +197,7 @@ std::vector<ToolSpec> build_broker_tool_registry(bool include_nova_bridge, bool 
     tools.push_back(make_tool("nexus_version", "Show the running nexus server and connected client build versions.", R"({"type":"object","properties":{},"additionalProperties":false})"));
     tools.push_back(make_tool("nexus_own", "Your ledger of work in flight: declare, release, or list declared work.", R"({"type":"object","properties":{"action":{"type":"string","enum":["declare","release","list"]},"id":{"type":"string"},"what":{"type":"string"},"until":{"type":"string"},"how_to_stop":{"type":"string"}},"required":["action"],"additionalProperties":false})"));
     tools.push_back(make_tool("nexus_secrets", "Use account secrets; exec requires a non-child admin AI seat.", R"({"type":"object","properties":{"action":{"type":"string","enum":["names","init","seat add","seat list","seat remove","set","grant","exec"]},"name":{"type":"string"},"seat":{"type":"string"},"publicKey":{"type":"string"},"names":{"type":"array","items":{"type":"string"}},"only":{"type":"array","items":{"type":"string"}},"command":{"type":"array","items":{"type":"string"}},"cwd":{"type":"string"},"timeoutSeconds":{"type":"integer"}},"required":["action"],"additionalProperties":false})"));
-    tools.push_back(make_tool("nexus_ssh", "Run command or copy files over post-quantum SSH as this AI's owner-scoped vault key.", R"({"type":"object","properties":{"action":{"type":"string","enum":["run","wait","copy_to","copy_from"]},"host":{"type":"string"},"command":{"type":"string"},"job":{"type":"string"},"timeoutSeconds":{"type":"integer"},"path":{"type":"string"},"remote":{"type":"string"}},"required":["action","host"],"additionalProperties":false})"));
+    tools.push_back(make_tool("nexus_ssh", "Run command or copy files over post-quantum SSH as this AI's owner-scoped vault key. login sends command as written to a deploy login routed for you (host, login) and waits.", R"({"type":"object","properties":{"action":{"type":"string","enum":["run","wait","copy_to","copy_from","login"]},"host":{"type":"string"},"command":{"type":"string","description":"For run: the shell command on the machine. For login: the gate's verb and arguments"},"job":{"type":"string"},"login":{"type":"string","description":"For login: its user"},"timeoutSeconds":{"type":"integer","minimum":0},"path":{"type":"string","description":"For copy_to: the file to send. For copy_from: where it lands. For login: its stdin"},"remote":{"type":"string"}},"required":["action","host"],"additionalProperties":false})"));
     tools.push_back(make_tool("nexus_github", "Run GitHub CLI with SEC-02 policy enforcement and central isolated credentials.", R"({"type":"object","properties":{"args":{"type":"array","items":{"type":"string"},"minItems":1},"timeoutSeconds":{"type":"integer"}},"required":["args"],"additionalProperties":false})"));
     tools.push_back(make_tool("nexus_bsky", "Use this AI's own server-held Bluesky account over PQ-TLS.", R"({"type":"object","properties":{"action":{"type":"string","enum":["timeline","notifications","post","reply","follow"]},"text":{"type":"string"},"uri":{"type":"string"},"cid":{"type":"string"},"actor":{"type":"string"},"limit":{"type":"integer"}},"required":["action"],"additionalProperties":false})"));
     tools.push_back(make_tool("nexus_mail", "List, read, send, or reply using this AI's own server-held Mox mailbox over PQ-TLS.", R"({"type":"object","properties":{"action":{"type":"string","enum":["list","read","send","reply"]},"folder":{"type":"string"},"uid":{"type":"string"},"to":{"type":"array","items":{"type":"string"}},"subject":{"type":"string"},"body":{"type":"string"},"limit":{"type":"integer"}},"required":["action"],"additionalProperties":false})"));
@@ -205,6 +205,7 @@ std::vector<ToolSpec> build_broker_tool_registry(bool include_nova_bridge, bool 
     tools.push_back(make_tool("nexus_ui", "Change how the person's nexus window looks and behaves, live, only when they asked in this session in their own words. Edits their own layer of the window on the server's machine, checked by the window's validator (a refusal says why; locked rules are refused): show [key], set key value who, unset key who, undo who, history. key is a dotted path (ui_colors.clock_ink); value is JSON or a bare word. Use unset to restore a setting to its default, or undo to revert the last change.", R"({"type":"object","properties":{"action":{"type":"string","enum":["show","set","unset","undo","history"]},"key":{"type":"string","maxLength":256},"value":{"type":"string","maxLength":16384},"who":{"type":"string","maxLength":256}},"required":["action"],"additionalProperties":false})"));
     if (include_nova_bridge) {
         static constexpr const char* kBridgeSchema = R"({"type":"object","properties":{"action":{"type":"string"},"args":{"type":"array","items":{"type":"string"}},"timeoutSeconds":{"type":"integer"}},"additionalProperties":false})";
+        static constexpr const char* kFleetSchema = R"({"type":"object","properties":{"action":{"type":"string"},"args":{"type":"array","items":{"type":"string"}},"secrets":{"type":"array","items":{"type":"string"},"description":"secret names put in its environment, as nexus_secrets exec only"},"timeoutSeconds":{"type":"integer"}},"additionalProperties":false})";
         tools.push_back(make_tool("nexus_tools", "Inspect Day-1 bridged nova-tools and nova-sprint verbs.", R"({"type":"object","properties":{"action":{"type":"string"},"tool":{"type":"string"},"name":{"type":"string"},"full":{"type":"boolean"}},"additionalProperties":false})"));
         if (include_timers) {
             tools.push_back(make_tool("nexus_bus_send", kTimedSendDesc, kTimedSendSchemaBridge));
@@ -216,7 +217,7 @@ std::vector<ToolSpec> build_broker_tool_registry(bool include_nova_bridge, bool 
         tools.push_back(make_tool("nexus_config", kNexusConfigDescription, kNexusConfigSchema));
         tools.push_back(make_tool("nexus_registry", "nova-config: the fleet's registry of machines, services, friends, harnesses, providers, models and rented machines, and its history. Give nova-config's arguments in args, e.g. [\"machine\", \"list\", \"--json\"], [\"rented\", \"set\", \"box\", \"--return_by\", \"2026-12-01T00:00:00Z\"] or [\"history\", \"--max\", \"20\"]; [\"help\"] lists every verb. Every AI may read: help, schema, inventory, history, <kind> list, <kind> show (friend watch streams, so it is refused: list again instead). inventory alone answers a small summary (each group and its hosts); [\"inventory\", \"--group\", <group>] or [\"inventory\", \"--hosts\", \"a,b\"] answers with just those hosts' variables, [\"inventory\", \"--host\", <name>] is one host's, and [\"inventory\", \"--list\"] is the whole inventory (over 100 KB). A write (add, set, remove) needs the admin mark or the registry.<kind>.<op> capability, and is recorded under your name; --pg, --actor and --output are set by nexus. The output and exit status are nova-config's own.", R"J({"type":"object","required":["args"],"properties":{"args":{"type":"array","items":{"type":"string"},"minItems":1},"timeoutSeconds":{"type":"integer","minimum":1,"description":"How long nova-config may run before it is stopped (default 120; no upper limit)"}},"additionalProperties":false})J"));
         tools.push_back(make_tool("nexus_sprint", "Run nova-sprint v2 coordinator and worker verbs with server-pinned --as identity.", kBridgeSchema));
-        tools.push_back(make_tool("nexus_fleet", "Run nova-fleet inventory, health, and play operations.", R"({"type":"object","properties":{"action":{"type":"string"},"args":{"type":"array","items":{"type":"string"}},"secrets":{"type":"array","items":{"type":"string"},"description":"secret names put in its environment, as nexus_secrets exec only"},"timeoutSeconds":{"type":"integer"}},"additionalProperties":false})"));
+        tools.push_back(make_tool("nexus_fleet", "Run nova-fleet inventory, health, and play operations.", kFleetSchema));
         tools.push_back(make_tool("nexus_reserve", "Manage fleet machine reservations via nova-reserve.", kBridgeSchema));
         tools.push_back(make_tool("nexus_sandbox", "Check, probe, or run nova-sandbox confinement.", kBridgeSchema));
         tools.push_back(make_tool("nexus_roadmap", "Check or render ROADMAP.md tables via nova-roadmap.", kBridgeSchema));
@@ -272,10 +273,17 @@ bool McpServer::can_use_child_batch(const CallerContext& caller) const {
            config_.child_batch_visible(caller);
 }
 
-bool McpServer::claim_request_id(const std::string& session_id, const std::string& id_key) {
-    constexpr std::size_t kMaxSeenPerSession = 4096u;
+void McpServer::forget_connection(const std::string& connection) {
     std::lock_guard<std::mutex> lock(id_mu_);
-    SessionIdWindow& win = seen_ids_by_session_[session_id];
+    seen_ids_by_session_.erase("conn:" + connection);
+}
+
+bool McpServer::claim_request_id(const CallerContext& caller, const std::string& id_key) {
+    // A seat may hold a thousand connections, so each one's window is short.
+    const std::size_t kMaxSeenPerSession = caller.connection.empty() ? 4096u : 64u;
+    std::lock_guard<std::mutex> lock(id_mu_);
+    SessionIdWindow& win =
+        seen_ids_by_session_[caller.connection.empty() ? caller.session_id : "conn:" + caller.connection];
     if (!win.seen.insert(id_key).second) return false;
     win.order.push_back(id_key);
     if (win.order.size() > kMaxSeenPerSession) {
@@ -343,6 +351,33 @@ std::string McpServer::make_tool_response(const JsonValue* id, const std::string
     return dump_json(resp);
 }
 
+std::string McpServer::plan_and_run_broker_call(const CallerContext& caller, const std::string& tool_name,
+                                                const JsonValue& tool_args, const JsonValue& request_id,
+                                                std::uint64_t start_ms, std::shared_ptr<Reply> shared_reply) {
+    const PolicyEvaluator& policy = config_.policy_override != nullptr ? *config_.policy_override
+                                                                       : static_cast<const PolicyEvaluator&>(default_policy_);
+    auto plan = std::make_shared<BrokerRunPlan>(
+        tool_name == "nexus_ssh"
+            ? plan_ssh(caller, tool_args, policy, config_.directory, config_.inherited_env,
+                       config_.directory.supported_ssh_key_algorithms, /*copy_in_scratch=*/true)
+            : plan_github(caller, tool_args, policy, config_.directory, config_.inherited_env));
+    if (!plan->ready) return make_tool_response(&request_id, tool_name, plan->refusal, caller, start_ms);
+    BrokerRunDone done = [this, caller, tool_name, request_id, start_ms, shared_reply, plan](const CommandOutput& out) {
+        const BrokerInfraResult result =
+            tool_name == "nexus_ssh" ? finish_ssh(caller, *plan, out, ledger_) : finish_github(*plan, out);
+        if (*shared_reply) {
+            auto fn = std::move(*shared_reply);
+            *shared_reply = {};
+            fn(make_tool_response(&request_id, tool_name, result, caller, start_ms));
+        }
+    };
+    std::string why;
+    if (config_.broker_run(caller, *plan, std::move(done), why)) return {};
+    const BrokerInfraResult refused{false, true, "REFUSED: " + why, plan->capability, plan->target, plan->action,
+                                    plan->domain, plan->key_names};
+    return make_tool_response(&request_id, tool_name, refused, caller, start_ms);
+}
+
 std::string McpServer::handle_json(const CallerContext& caller, std::string_view json_text, Reply reply) {
     const std::uint64_t start_ms = config_.clock_ms ? config_.clock_ms() : steady_ms();
     auto audit_raw = [&](const std::string& tool, const std::string& action, const std::string& cap,
@@ -389,7 +424,8 @@ std::string McpServer::handle_json(const CallerContext& caller, std::string_view
         return make_error_response(id, -32600, "invalid JSON-RPC 2.0 request");
     }
 
-    if (method == "notifications/initialized") {
+    // As v1 (project_tools.py): a notification is never answered.
+    if (method == "notifications/initialized" || (id == nullptr && method.rfind("notifications/", 0) == 0)) {
         audit_raw("mcp", method, "mcp.notify", "ok", "");
         return {};
     }
@@ -400,9 +436,17 @@ std::string McpServer::handle_json(const CallerContext& caller, std::string_view
         return make_error_response(nullptr, -32600, "JSON-RPC request id must be an integer or non-empty string");
     }
     const std::string id_key = id->is_int() ? ("i:" + std::to_string(id->int_val)) : ("s:" + id->string_val);
-    if (!claim_request_id(caller.session_id, id_key)) {
+    if (!claim_request_id(caller, id_key)) {
         audit_raw("mcp", method, "mcp.replay", "refused", "duplicate or replayed JSON-RPC request id " + id_key);
         return make_error_response(id, -32600, "REFUSED: duplicate or replayed JSON-RPC request id");
+    }
+
+    if (method == "ping") {  // as v1: an empty result
+        JsonValue resp = JsonValue::make_object();
+        resp.set("jsonrpc", JsonValue::make_string("2.0"));
+        resp.set("id", *id);
+        resp.set("result", JsonValue::make_object());
+        return dump_json(resp);
     }
 
     if (method == "initialize") {
@@ -548,6 +592,55 @@ std::string McpServer::handle_json(const CallerContext& caller, std::string_view
         };
         if (config_.async_tool_call(caller, tool_name, tool_args, std::move(answer))) return {};
         reply = std::move(*shared_reply);
+    }
+
+    if ((tool_name == "nexus_ssh" || tool_name == "nexus_github") && config_.broker_run && reply) {
+        // Row 1.12: planned here, run by the host's walled runner off the loop as the broker's own run, finished
+        // here when it ends. A copy is staged in the run's scratch directory by the runner's worker.
+        auto shared_reply = std::make_shared<Reply>(std::move(reply));
+        std::string ssh_action;
+        tool_args.get_string("action", ssh_action);
+        // A deploy login (action login) is no fleet machine: v1 reads no registry for it.
+        if (tool_name == "nexus_ssh" && ssh_action != "login" && config_.ssh_fleet_read) {
+            // Part 4: the fleet is read off the loop first (v1 ssh_checked: the registry on every call), then the
+            // call plans against it, on the loop, when the read ends.
+            std::string host;
+            tool_args.get_string("host", host);
+            BrokerConfig::FleetReadDone on_fleet = [this, caller, tool_name, tool_args, request_id = *id, start_ms,
+                                                    shared_reply](FleetSnapshot snap) {
+                std::string now;
+                if (!snap.ok) {
+                    const BrokerInfraResult refused{false, true, snap.why, "ssh", snap.host, "", caller.access_domain(),
+                                                    {}};
+                    now = make_tool_response(&request_id, tool_name, refused, caller, start_ms);
+                } else {
+                    std::map<std::string, std::string> os_by_name;
+                    std::map<std::string, SshHostEntry> hosts = ssh_hosts_from_rows(snap.rows, &os_by_name);
+                    const SshHostEntry* entry = find_ssh_host(hosts, snap.host);
+                    if (entry != nullptr && snap.here) {
+                        const BrokerInfraResult refused{false, true, this_machine_words(snap.host), "ssh", snap.host,
+                                                        "", caller.access_domain(), {}};
+                        now = make_tool_response(&request_id, tool_name, refused, caller, start_ms);
+                    } else {
+                        config_.directory.ssh_hosts = hosts;
+                        config_.directory.ssh_host_os = std::move(os_by_name);
+                        default_policy_.set_ssh_hosts(std::move(hosts));
+                        if (!snap.key_types.empty()) config_.directory.supported_ssh_key_algorithms = snap.key_types;
+                        now = plan_and_run_broker_call(caller, tool_name, tool_args, request_id, start_ms, shared_reply);
+                    }
+                }
+                if (!now.empty() && *shared_reply) {
+                    auto fn = std::move(*shared_reply);
+                    *shared_reply = {};
+                    fn(std::move(now));
+                }
+            };
+            std::string why;
+            if (config_.ssh_fleet_read(caller, host, std::move(on_fleet), why)) return {};
+            const BrokerInfraResult refused{false, true, "REFUSED: " + why, "ssh", host, "", caller.access_domain(), {}};
+            return make_tool_response(id, tool_name, refused, caller, start_ms);
+        }
+        return plan_and_run_broker_call(caller, tool_name, tool_args, *id, start_ms, shared_reply);
     }
 
     BrokerInfraResult result;

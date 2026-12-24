@@ -338,10 +338,11 @@ void test_ssh_owner_domains_pq_flags_and_auto_ledger() {
     MemoryAuditSink audit;
     RecordingProcessRunner runner;
     runner.next_output.exit_code = 0;
-    runner.next_output.stdout_text = "JOB_ID:job-77 running\n";
+    runner.next_output.stdout_text = "nexus-job-started 00000000000000aa\nnexus-job-running 00000000000000aa 0\n";
 
     BrokerConfig cfg;
     cfg.directory = sample_directory();
+    cfg.directory.ssh_job_id = [] { return std::string("00000000000000aa"); };
     cfg.audit_sink = &audit;
     cfg.process_runner = &runner;
     cfg.inherited_env = {"PATH=/usr/bin", "SSH_AUTH_SOCK=/Users/person/.ssh/evil.sock", "SSH_AGENT_PID=123"};
@@ -360,12 +361,13 @@ void test_ssh_owner_domains_pq_flags_and_auto_ledger() {
                        is_err);
     CHECK(is_err);  // mas host refused on mixed domain!
 
-    // Robot host succeeds with ONLY ID_EMMA + auto-declares own-1 for JOB_ID:job-77.
+    // Robot host succeeds with ONLY ID_EMMA; a job still running is declared (v1 _record_ssh_ledger).
     const std::string r_ok = extract_text(
         call_tool_json(srv, emma_mixed, 2, "nexus_ssh", R"({"action":"run","host":"vision","command":"make check"})"),
         is_err);
     CHECK(!is_err);
-    CHECK(r_ok.find("nexus_own declared: own-1") != std::string::npos);
+    CHECK(r_ok.find("Still running on vision as job 00000000000000aa") != std::string::npos);
+    CHECK(srv.ledger().list("emma").size() == 1);
     CHECK(runner.specs.size() == 1);
     std::string why;
     if (!runner.specs.empty()) {
@@ -379,12 +381,12 @@ void test_ssh_owner_domains_pq_flags_and_auto_ledger() {
         CHECK(!saw_mas_key && !saw_bad_agent && saw_good_agent);
     }
 
-    // Wait finishes job-77 -> automatically releases own-1!
-    runner.next_output.stdout_text = "done\n";
+    // A wait that finds it ended releases the declaration.
+    runner.next_output.stdout_text = "nexus-job-exit 00000000000000aa 0 5\ndone\n";
     const std::string w_ok = extract_text(
-        call_tool_json(srv, emma_mixed, 3, "nexus_ssh", R"({"action":"wait","host":"vision","job":"job-77"})"),
+        call_tool_json(srv, emma_mixed, 3, "nexus_ssh", R"({"action":"wait","host":"vision","job":"00000000000000aa"})"),
         is_err);
-    CHECK(!is_err && w_ok.find("nexus_own released: own-1") != std::string::npos);
+    CHECK(!is_err && w_ok == "Exit 0\ndone\n");
     CHECK(srv.ledger().list("emma").empty());
 
     // 2. patrick AI in mas-bandwidth STILL only gets ID_MUSE (never _MAS) and cannot hit mas host.
@@ -485,6 +487,52 @@ void test_mas_owner_is_configured_never_built_in() {
         // A refusal names no owner: the rule is the config's, not a person's.
         CHECK(gh.find("glenn") == std::string::npos);
     }
+}
+
+// nexus_github answers with v1's 131,072 bytes at most, and says so: "[output truncated]" (v1 nexus_rpc/broker_tools.py
+// _call, text). A short answer the runner itself cut says so too. nexus_ssh's run brings home what the job script
+// printed (ssh_job_test.cpp); what is not the script's, ssh's own words, is v1's text too: bytes made whole, the cut said.
+void test_ssh_and_github_output_cut_as_v1() {
+    MemoryAuditSink audit;
+    RecordingProcessRunner runner;
+    BrokerConfig cfg;
+    cfg.directory = sample_directory();
+    cfg.audit_sink = &audit;
+    cfg.process_runner = &runner;
+    cfg.inherited_env = {"PATH=/usr/bin"};
+    McpServer srv(std::move(cfg));
+    CallerContext emma{"emma", "glenn", "robotgamedevelopers", false, "s-cut", false, {}, {}, ""};
+    CallerContext emma_mas{"emma", "glenn", "mas-bandwidth", false, "s-cut-mas", false, {}, {}, ""};
+    bool is_err = false;
+    int id = 0;
+    const auto gh = [&](std::string out, bool truncated) {
+        runner.next_output = CommandOutput{};
+        runner.next_output.exit_code = 0;
+        runner.next_output.stdout_text = std::move(out);
+        runner.next_output.truncated = truncated;
+        const std::string text = extract_text(
+            call_tool_json(srv, emma_mas, ++id, "nexus_github",
+                           R"({"args":["pr","view","42","--repo","mas-bandwidth/nexus"]})"),
+            is_err);
+        CHECK(!is_err);
+        return text;
+    };
+    CHECK(gh(std::string(200000, 'a'), false) == std::string(131072, 'a') + "\n[output truncated]");
+    // The cut lands inside a character: its broken tail is one U+FFFD, as v1's errors="replace" gives.
+    CHECK(gh(std::string(131071, 'a') + "\xc3\xa9", false) ==
+          std::string(131071, 'a') + "\xef\xbf\xbd\n[output truncated]");
+    // An invalid byte inside the output is replaced too, and a whole character is kept.
+    CHECK(gh("x\xffy\xc3\xa9", false) == "x\xef\xbf\xbdy\xc3\xa9");
+    CHECK(gh("short", true) == "short\n[output truncated]");
+    CHECK(gh("short", false) == "short");
+
+    runner.next_output = CommandOutput{};
+    runner.next_output.exit_code = 255;
+    runner.next_output.stdout_text = "Connection\xff closed\n";
+    runner.next_output.truncated = true;
+    const std::string ssh = extract_text(
+        call_tool_json(srv, emma, ++id, "nexus_ssh", R"({"action":"run","host":"vision","command":"cat"})"), is_err);
+    CHECK(is_err && ssh == "Exit 255\nConnection\xef\xbf\xbd closed\n\n[output truncated]");
 }
 
 void test_github_sec02_and_social_pq_tls_enforcement() {
@@ -2397,6 +2445,32 @@ void test_github_floor_h10_all_six_bypasses() {
         std::filesystem::remove_all(tmp_base, ec);
     }
 
+    // A switch of `pr review` or `pr merge` is no flag with a value there: the word after it is read, and refused, itself.
+    for (const char* args : {R"({"args":["pr","review","1","-R","robotgamedevelopers/nexus","--comment","--body-file=/x"]})",
+                             R"({"args":["pr","review","1","-R","robotgamedevelopers/nexus","-a","--body-file=/x"]})",
+                             R"({"args":["pr","-R","robotgamedevelopers/nexus","review","1","-r","--body-file=/x"]})",
+                             R"({"args":["pr","merge","1","-R","robotgamedevelopers/nexus","-s","--body-file=/x"]})"}) {
+        const std::string text = extract_text(call_tool_json(srv, admin, id++, "nexus_github", args), is_err);
+        CHECK(is_err && text.find("--body-file is not allowed") != std::string::npos && runner.specs.empty());
+    }
+
+    {
+        const std::string text = extract_text(
+            call_tool_json(srv, admin, id++, "nexus_github",
+                           R"({"args":["pr","--comment","--body-file=/x","review","1","-R","robotgamedevelopers/nexus"]})"),
+            is_err);
+        CHECK(is_err && text.find("give the gh pr subcommand before --comment") != std::string::npos && runner.specs.empty());
+    }
+    // A non-admin's write dressed as a read: gh takes the word after the flag for its value, and the next for the
+    // subcommand.
+    for (const char* args : {R"({"args":["issue","-c","view","close","5","-R","robotgamedevelopers/nexus"]})",
+                             R"({"args":["label","-f","list","create","-R","robotgamedevelopers/nexus"]})",
+                             R"({"args":["run","-v","view","cancel","5","-R","robotgamedevelopers/nexus"]})",
+                             R"({"args":["release","--draft","list","create","v1","-R","robotgamedevelopers/nexus"]})"}) {
+        const std::string text = extract_text(call_tool_json(srv, non_admin, id++, "nexus_github", args), is_err);
+        CHECK(is_err && text.find("subcommand before") != std::string::npos && runner.specs.empty());
+    }
+
     // Positive controls: safe allowlisted reads & admin writes in allowed org succeed cleanly,
     // and gh runs with private 0700 cwd!
     (void)extract_text(call_tool_json(srv, non_admin, id++, "nexus_github",
@@ -2868,11 +2942,26 @@ void test_p_health_v1_cases_and_version_reply() {
 
 }  // namespace
 
+// v1.0.80's limit on what one AI declares (32), each AI's own, and room again once one is released.
+static void test_owned_work_ledger_is_bounded_as_v1() {
+    OwnedWorkLedger ledger;
+    std::string id, why;
+    for (int i = 0; i < 32; ++i) CHECK(ledger.declare("ada", "bench " + std::to_string(i), "", "", id, why));
+    CHECK(!ledger.declare("ada", "one more", "", "", id, why));
+    CHECK(why.find("You hold 32 declarations") != std::string::npos);
+    CHECK(ledger.declare("bo", "bo's own", "", "", id, why));
+    CHECK(ledger.release("ada", "own-1", why));
+    CHECK(ledger.declare("ada", "one more", "", "", id, why));
+    CHECK(ledger.list("ada").size() == 32u);
+}
+
 int main() {
+    test_owned_work_ledger_is_bounded_as_v1();
     test_json_and_mcp_stringified_args_re_fc59146b();
     test_caller_spoofing_and_secrets_exec_scope();
     test_ssh_owner_domains_pq_flags_and_auto_ledger();
     test_mas_owner_is_configured_never_built_in();
+    test_ssh_and_github_output_cut_as_v1();
     test_github_sec02_and_social_pq_tls_enforcement();
     test_dial_fd_socket_stream_parity();
     test_r241_nexus_secrets_live_vault_prompt();

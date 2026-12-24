@@ -101,8 +101,22 @@ hash_tree("${to}" to_after_release)
 if(NOT to_before STREQUAL to_after_release)
     message(FATAL_ERROR "engine_import_cli_test: the refused release changed --to")
 endif()
-# With v1's store directory there and no v1 holding its lock: released, and this import held nothing back.
+# The same with the store directory there now: the import was made when v1 could not be confirmed stopped, so it carries no
+# sign-in and is not released.
 file(MAKE_DIRECTORY "${v1}/store")
+execute_process(COMMAND "${ENGINE}" import --release-v1 --from "${v1}" --to "${to}"
+                RESULT_VARIABLE rc OUTPUT_VARIABLE out ERROR_VARIABLE err)
+if(NOT rc EQUAL 1 OR NOT err MATCHES "made while v1 ran")
+    message(FATAL_ERROR "engine_import_cli_test: an import made with v1 not stopped should not be released; got ${rc}: ${out}${err}")
+endif()
+# A new import, with no v1 holding its lock: released, and it held nothing back.
+set(to "${to}-stopped")
+file(MAKE_DIRECTORY "${v1}-home")
+execute_process(COMMAND "${ENGINE}" import --from "${v1}" --to "${to}" --home "${v1}-home"
+                RESULT_VARIABLE rc OUTPUT_VARIABLE out ERROR_VARIABLE err)
+if(NOT rc EQUAL 0)
+    message(FATAL_ERROR "engine_import_cli_test: the import of a stopped v1 exited ${rc}: ${out}${err}")
+endif()
 execute_process(COMMAND "${ENGINE}" import --release-v1 --from "${v1}" --to "${to}"
                 RESULT_VARIABLE rc OUTPUT_VARIABLE out ERROR_VARIABLE err)
 if(NOT rc EQUAL 0 OR NOT out MATCHES "nexus-engine import --release-v1 ok: wakes=0 sessions=0 open_turns=0 shown_prompts=0 person_prompts=0 held_messages=0")

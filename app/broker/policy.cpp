@@ -2,6 +2,7 @@
 #include "app/broker/policy.h"
 
 #include "app/broker/board_tools.h"
+#include "app/broker/ssh_fleet.h"
 
 #include "app/common/ai_name.h"
 #include "crypto/pq_sign.h"
@@ -955,8 +956,12 @@ bool valid_key_alg_option(const std::vector<std::string>& argv, std::string_view
 
 bool verify_pq_ssh_argv(const std::vector<std::string>& argv, std::string& why) {
     why.clear();
-    if (!has_option(argv, "/dev/null") || !has_option(argv, "IdentitiesOnly=yes") ||
-        !has_option(argv, "IdentityFile=none") || !has_option(argv, "BatchMode=yes") ||
+    // IdentityFile=none, or the broker run's own key file (row 1.12 part 5: the token the walled runner fills), and then
+    // never an agent.
+    const bool key_ok = has_option(argv, "IdentityFile=none") ||
+                        (has_option(argv, std::string("IdentityFile=") + kBrokerKeyFileToken) &&
+                         has_option(argv, "IdentityAgent=none"));
+    if (!has_option(argv, "/dev/null") || !has_option(argv, "IdentitiesOnly=yes") || !key_ok || !has_option(argv, "BatchMode=yes") ||
         !has_option(argv, "StrictHostKeyChecking=yes") || !has_option(argv, "ForwardAgent=no") ||
         !has_option(argv, "ClearAllForwardings=yes")) {
         why = "PQ-SSH refused: missing mandatory SSH isolation options";
@@ -1090,7 +1095,8 @@ struct GhCmdSpec {
     bool writes;
 };
 
-bool find_gh_flag(std::string_view cmd0, std::string_view long_flag, char short_flag, GhFlagSpec& out) {
+bool find_gh_flag(std::string_view cmd0, std::string_view sub, std::string_view long_flag, char short_flag,
+                  GhFlagSpec& out) {
     auto scan = [&](const GhFlagSpec* tbl, std::size_t n) -> bool {
         for (std::size_t i = 0; i < n; ++i) {
             if (!long_flag.empty() && tbl[i].long_name != nullptr && long_flag == tbl[i].long_name) {
@@ -1120,6 +1126,22 @@ bool find_gh_flag(std::string_view cmd0, std::string_view long_flag, char short_
     };
     if (scan(kCommonFlags, sizeof(kCommonFlags) / sizeof(kCommonFlags[0]))) return true;
 
+    // A letter or word that is a switch in one pr command and takes a value in another: read as gh reads it for this
+    // one, or the word after a switch would pass unchecked as its value.
+    if (cmd0 == "pr" && sub == "review") {
+        static constexpr GhFlagSpec kReviewFlags[] = {
+            {"--comment", 'c', false}, {"--approve", 'a', false}, {"--request-changes", 'r', false}, {"--body", 'b', true},
+        };
+        return scan(kReviewFlags, sizeof(kReviewFlags) / sizeof(kReviewFlags[0]));
+    }
+    if (cmd0 == "pr" && sub == "merge") {
+        static constexpr GhFlagSpec kMergeFlags[] = {
+            {"--merge", 'm', false}, {"--rebase", 'r', false}, {"--squash", 's', false}, {"--delete-branch", 'd', false},
+            {"--auto", 0, false}, {"--disable-auto", 0, false}, {"--admin", 0, false}, {"--body", 'b', true},
+            {"--subject", 't', true}, {"--match-head-commit", 0, true},
+        };
+        return scan(kMergeFlags, sizeof(kMergeFlags) / sizeof(kMergeFlags[0]));
+    }
     if (cmd0 == "pr") {
         static constexpr GhFlagSpec kPrFlags[] = {
             {"--state", 's', true}, {"--base", 'B', true}, {"--head", 'H', true}, {"--author", 'A', true},
@@ -1251,6 +1273,15 @@ std::string github_security_floor(const std::vector<std::string>& args, std::str
     positionals.push_back(args[0]);
     std::string repo_err;
 
+    // The subcommand, once it has been read: gh reads a flag after it by its own table.
+    const auto subcommand = [&]() { return positionals.size() > 1 ? to_lower(positionals[1]) : std::string(); };
+    // Before the subcommand is known, whether a flag takes the next word is not, and a word taken for the subcommand here
+    // may be a flag's value to gh (`issue -c view close 5` closes an issue): only --repo, one thing everywhere, may come
+    // first. `api` has no subcommand.
+    const bool has_subcommand = cmd0 != "api";
+    const auto early_flag = [&cmd0](const std::string& flag) {
+        return "SEC-02 REFUSED: give the gh " + cmd0 + " subcommand before " + flag;
+    };
     auto handle_flag_value = [&](const GhFlagSpec& spec, const std::string& val) -> std::string {
         const std::string lname = spec.long_name != nullptr ? std::string(spec.long_name) : std::string();
         if (lname == "--repo") {
@@ -1300,7 +1331,8 @@ std::string github_security_floor(const std::vector<std::string>& args, std::str
             const std::string flag = (eq == std::string::npos) ? low : low.substr(0, eq);
             const bool has_eq = (eq != std::string::npos);
             GhFlagSpec spec{};
-            if (!find_gh_flag(cmd0, flag, 0, spec)) {
+            if (has_subcommand && positionals.size() < 2 && flag != "--repo") return early_flag(flag);
+            if (!find_gh_flag(cmd0, subcommand(), flag, 0, spec)) {
                 return "SEC-02 REFUSED: flag " + flag + " is not allowed for gh " + cmd0;
             }
             if (!spec.takes_value) {
@@ -1326,7 +1358,8 @@ std::string github_security_floor(const std::vector<std::string>& args, std::str
             for (std::size_t j = 1; j < a.size(); ++j) {
                 const char ch = a[j];
                 GhFlagSpec spec{};
-                if (!find_gh_flag(cmd0, {}, ch, spec)) {
+                if (has_subcommand && positionals.size() < 2 && ch != 'R') return early_flag("-" + std::string(1, ch));
+                if (!find_gh_flag(cmd0, subcommand(), {}, ch, spec)) {
                     return "SEC-02 REFUSED: short flag -" + std::string(1, ch) + " is not allowed for gh " + cmd0;
                 }
                 if (!spec.takes_value) continue;
@@ -1420,6 +1453,12 @@ std::string github_security_floor(const std::vector<std::string>& args, std::str
     return {};
 }
 
+static const char* secrets_exec_scope_refusal() noexcept {
+    return "SEC REFUSED (v2-secrets-exec-scope): nexus_secrets exec is allowed only for "
+           "non-child admin AIs; use brokered tools (nexus_ssh, nexus_github, nexus_bsky, "
+           "nexus_mail, nexus_discord) instead.";
+}
+
 bool is_nova_bridge_tool_name(std::string_view tool_name) {
     static constexpr std::array<const char*, 12> kBridgeTools = {
         "nexus_tools", "nexus_bus_send", "nexus_bus_status", "nexus_cairn",
@@ -1451,9 +1490,7 @@ PolicyDecision DefaultPolicyEvaluator::evaluate(const PolicyQuery& query) const 
         if (query.action == "exec") {
             if (!query.caller.is_admin || query.caller.is_child) {
                 dec.allowed = false;
-                dec.reason = "SEC REFUSED (v2-secrets-exec-scope): nexus_secrets exec is allowed only for "
-                             "non-child admin AIs; use brokered tools (nexus_ssh, nexus_github, nexus_bsky, "
-                             "nexus_mail, nexus_discord) instead.";
+                dec.reason = secrets_exec_scope_refusal();
                 return dec;
             }
             if (query.arguments.is_object() && !query.arguments.object_val.empty()) {
@@ -1498,6 +1535,11 @@ PolicyDecision DefaultPolicyEvaluator::evaluate(const PolicyQuery& query) const 
             dec.reason = "SEC REFUSED: unknown nexus_secrets action '" + query.action + "'";
             return dec;
         }
+    } else if (query.tool == "nexus_ssh" && query.action == "login") {
+        // A deploy login is no fleet machine and takes no vault key: its route, owner and key files are checked by
+        // handle_ssh_login (app/broker/ssh_login.h) against the configured list, for the caller this connection is.
+        dec.capability = "ssh.login";
+        dec.allowed = true;
     } else if (query.tool == "nexus_ssh") {
         dec.capability = "ssh." + query.action;
         std::string why;
@@ -1506,13 +1548,13 @@ PolicyDecision DefaultPolicyEvaluator::evaluate(const PolicyQuery& query) const 
             dec.reason = why;
             return dec;
         }
-        const auto it = dir_.ssh_hosts.find(query.target);
-        if (it == dir_.ssh_hosts.end()) {
+        const SshHostEntry* host_entry = find_ssh_host(dir_.ssh_hosts, query.target);
+        if (host_entry == nullptr) {
             dec.allowed = false;
-            dec.reason = "SSH REFUSED: unknown fleet host '" + query.target + "'";
+            dec.reason = not_a_fleet_machine_words(query.target);
             return dec;
         }
-        if (it->second.domain == AccessDomain::mas_bandwidth && !holds_mas_domain(query.caller, dir_.mas_owner)) {
+        if (host_entry->domain == AccessDomain::mas_bandwidth && !holds_mas_domain(query.caller, dir_.mas_owner)) {
             dec.allowed = false;
             dec.reason = "SSH REFUSED: host '" + query.target +
                          "' requires the mas-bandwidth owner in mas-bandwidth domain "
@@ -1590,23 +1632,21 @@ PolicyDecision DefaultPolicyEvaluator::evaluate(const PolicyQuery& query) const 
         if (!dec.allowed) dec.reason = "Ask from a configured nexus AI's conversation.";
     } else if (dir_.enable_host_nova_bridge && is_nova_bridge_tool_name(query.tool)) {
         dec.capability = "bridge." + query.tool + (query.action.empty() ? "" : "." + query.action);
+        if (query.tool == "nexus_fleet") {
+            const JsonValue* secrets = query.arguments.is_object() ? query.arguments.find("secrets") : nullptr;
+            // A non-empty secrets list is nexus_secrets exec (tools.json: "as nexus_secrets exec only").
+            const bool hands_secrets = secrets != nullptr && !(secrets->is_array() && secrets->array_val.empty());
+            if (hands_secrets && (!query.caller.is_admin || query.caller.is_child)) {
+                dec.allowed = false;
+                dec.reason = secrets_exec_scope_refusal();
+                return dec;
+            }
+        }
         if (query.tool == "nexus_cairn" && query.caller.is_child &&
             (query.action == "open" || query.action == "append")) {
             dec.allowed = false;
             dec.reason = "SEC REFUSED: child subagents cannot open or append session cairns";
             return dec;
-        }
-        // A play handed secrets runs a command with them, as nexus_secrets exec does: the same scope as exec
-        // (v1 076cbed36 asks secrets.exec besides the fleet's grant; v2 grants exec to no other seat yet, row 5.7).
-        if (query.tool == "nexus_fleet" && query.arguments.is_object()) {
-            const JsonValue* sv = query.arguments.find("secrets");
-            if (sv != nullptr && sv->is_array() && !sv->array_val.empty() &&
-                (!query.caller.is_admin || query.caller.is_child)) {
-                dec.allowed = false;
-                dec.reason = "SEC REFUSED (v2-secrets-exec-scope): a play handed secrets runs a command with them, "
-                             "as nexus_secrets exec does, which is allowed only for non-child admin AIs";
-                return dec;
-            }
         }
         dec.allowed = true;
     } else {

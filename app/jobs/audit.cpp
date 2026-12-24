@@ -115,9 +115,14 @@ FileAuditSink::FileAuditSink(std::string path) : path_(std::move(path)) {
         rec.outcome = cols[5];
         if (cols.size() >= 7) rec.detail = cols[6];
         if (cache_.empty() || rec.seq > cache_.back().seq) {
-            cache_.push_back(std::move(rec));
+            keep(std::move(rec));
         }
     }
+}
+
+void FileAuditSink::keep(AuditRecord record) {
+    if (cache_.size() >= 2u * kCached) cache_.erase(cache_.begin(), cache_.begin() + static_cast<std::ptrdiff_t>(kCached));
+    cache_.push_back(std::move(record));
 }
 
 Status FileAuditSink::append(const AuditRecord& record) {
@@ -131,7 +136,7 @@ Status FileAuditSink::append(const AuditRecord& record) {
         << sanitize_field(record.outcome) << '\t' << sanitize_field(record.detail) << '\n';
     out.flush();
     if (!out) return Status{Code::os, 0, "audit: write failed on " + path_};
-    cache_.push_back(record);
+    keep(record);
     return Status{};
 }
 

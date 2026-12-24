@@ -76,6 +76,8 @@ struct Run {
         ImportOptions o;
         o.from = v1;
         o.to = to;
+        o.home_dir = path + "/home";
+        fs::create_directories(o.home_dir);
         const Status st = run_import(o, rep);
         check(st.ok(), "the import succeeds: " + st.message);
     }
@@ -93,16 +95,12 @@ struct Run {
         check(false, "the report has the kind " + kind);
         return 0;
     }
-    std::string released() const {
+    Status release() const {
         GateOptions g;
         g.from = v1;
         g.to = to;
         GateReport gate;
-        const Status st = release_v1_gate(g, gate);
-        check(st.ok(), "the release succeeds: " + st.message);
-        std::string all;
-        for (const auto& line : gate.notices) all += line + "\n";
-        return all;
+        return release_v1_gate(g, gate);
     }
     bool same(const std::string& rel) const {
         struct stat st {};
@@ -174,10 +172,13 @@ void running() {
     }
     check(!state_dir_owns_grants(r.to), "v2 still reads v1's grants");
     ::close(lock);
-    check(r.released().find("made while v1 ran") != std::string::npos, "and the release says what such an import lacks");
+    const Status refused = r.release();
+    check(refused.code == StatusCode::Refused && refused.message.find("made while v1 ran") != std::string::npos,
+          "and such an import is not released: " + refused.message);
     Run whole;
     whole.import();
-    check(whole.released().find("made while v1 ran") == std::string::npos, "but not of an import of a stopped v1");
+    const Status st = whole.release();
+    check(st.ok(), "one of a stopped v1 is: " + st.message);
 }
 
 void grants() {

@@ -475,17 +475,12 @@ SyntheticFixture build_realistic_v1039_tree(const std::string& root, HostKind ho
                     "{\"who\":\"person\",\"ai\":\"emma\",\"key\":\"transcript_style.scanner_motion\",\"to\":\"linear\"}\n",
                     0600);
     write_file_mode(cli + "/tab-order.txt", "nexus tab order 1\nrowan\nemma\njohnny\nstella\n", 0600);
-    write_file_mode(cli + "/tab-layout.json", R"({
-  "selected": "ai:emma",
-  "tabs": [
-    { "key": "ai:rowan", "group": "main" },
-    { "key": "ai:emma", "group": "main" },
-    { "key": "term:1", "group": "shells", "detail": "/tmp/emma-v2-handover" }
-  ]
-}
-)", 0600);
+    write_file_mode(cli + "/tab-layout.json",
+                    "{\"version\":1,\"selected\":\"ai:emma\",\"tabs\":[[\"ai:rowan\",\"ais\",\"\"],[\"ai:emma\",\"ais\",\"\"],"
+                    "[\"terminal:1\",\"terminals\",\"/tmp/emma-v2-handover\"]]}\n",
+                    0600);
     write_file_mode(cli + "/selected-tab.txt", "nexus selected tab 2\nai emma\n", 0600);
-    write_file_mode(cli + "/text-scale.txt", "nexus text scale 1\n1.15\n", 0600);
+    write_file_mode(cli + "/text-scale.txt", "nexus text scale 1\n2\n", 0600);
     write_file_mode(cli + "/hide-mode.txt", "nexus hide mode 1\nhide\n", 0600);
     write_file_mode(cli + "/terminals.txt", "nexus terminals 1\nterminal\nterminal /tmp/emma-v2-handover\n", 0600);
     write_file_mode(cli + "/restart.txt", "nexus restart 1\noverlay visible\n", 0600);
@@ -1397,6 +1392,20 @@ void run_functional_rehearsal_for_host(HostKind host) {
         CHECK(!HandoverEngine::verify_v2_parity(no_secrets, fx.opts).ok());
         fs::rename(key + ".aside", key);
         CHECK(HandoverEngine::verify_v2_parity(no_secrets, fx.opts).ok());
+        // Once the configured mas_owner's seat holds a _MAS key, the handover opens the vault as the server does, with
+        // that owner; told of no mas_owner it is refused.
+        {
+            namespace nv = nexus::app::vault;
+            nv::VaultStore v(fx.opts.v2_root_dir + "/vault",
+                             std::make_shared<nv::FileWrapKeyStore>(fx.opts.v2_root_dir + "-vault-wrap"), "quill");
+            nv::PqIdentity id;
+            CHECK(v.load().ok() && v.load_local_identity("server", id).ok());
+            CHECK(v.mint_identity_keys("server", id).ok());
+        }
+        CHECK(!HandoverEngine::verify_v2_parity(no_secrets, fx.opts).ok());
+        HandoverOptions with_mas_owner = fx.opts;
+        with_mas_owner.mas_owner = "quill";
+        CHECK(HandoverEngine::verify_v2_parity(no_secrets, with_mas_owner).ok());
     }
 
     // Verify staged v2 service unit contents

@@ -153,6 +153,10 @@ bool receive(ci::Session& session, const cp::Handle& connection, ci::Message& me
         bool has_message = false;
         const auto status = session.poll_recv(connection, message, has_message);
         if (!expect(status.ok(), status.what.c_str())) return false;
+        // The window's side of the exchange for secrets and sign-ins comes when it will (app/signin/private_link.h).
+        if (has_message && message.kind == ci::MessageKind::channel && message.channel.name == "app.pair.sync.private") {
+            continue;
+        }
         if (has_message) return true;
         std::this_thread::sleep_for(1ms);
     }

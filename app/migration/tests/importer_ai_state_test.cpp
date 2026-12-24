@@ -66,6 +66,8 @@ Status import(const std::string& from, const std::string& to, ImportReport& rep)
     ImportOptions o;
     o.from = from;
     o.to = to;
+    o.home_dir = from + "-home";  // a release needs an import given one
+    fs::create_directories(o.home_dir);
     return run_import(o, rep);
 }
 
@@ -173,7 +175,7 @@ void whole() {
             check(a == "nexus: notice ended-work-2, what became of your previous driver's background work; possibly "
                             "repeated (nexus restarted before it was confirmed). nexus started none of it again for you, and "
                             "reading this starts nothing; start again only what you still need, after checking that it is not "
-                            "still running:\n- sh (pid 41): nexus asked it to stop, and it was gone at 2026-09-21T13:00:05Z "
+                            "still running:\n- sh (pid 41): ended: nexus asked it to stop at 2026-09-21T13:00:00Z, and it was gone at 2026-09-21T13:00:05Z "
                             "(an update: newer evidence than an earlier notice gave)\n- sleep (pid 42): finished on its own "
                             "before 2026-09-21T13:00:00Z",
                   "alder's in v1's words: " + a);

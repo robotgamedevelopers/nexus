@@ -4,26 +4,35 @@
 //   as_he_left_it   the layer and its log are v1's, byte for byte, and v2's next change is numbered after them; each AI's
 //                   unsent text is in its open conversation's prompt, in v1's order; birch's tab is selected; the order is
 //                   the layout's, not the older file's; what is dropped is named, no text of his is
+//   quiet           v2's own reader of /quiet finds alder's conversation quiet by v2's key, and nothing else of the file
+//   dashboards      a layer that sets them comes over without them, its log too, and v2's reader takes it
 //   older_files     with no tab-layout.json: tab-order.txt and selected-tab.txt count
 //   as_v1_reads_them  a layout v1 does not take is not taken, an order v1 reads is; the primary conversation is a notice
 //   typed_since     text typed in v1's window after the import is a notice of the release
 //   damaged         files v1 would not read are left, each with a notice, and the import goes on
 //   not_given       with no --client: nothing written, one notice a kind
+#include "app/bus/types.h"
+#include "app/drivers/sessions.h"
 #include "app/engine/composer_checkpoint.h"
 #include "app/engine/roster_selection.h"
+#include "app/engine/tab_order.h"
+#include "app/engine/text_scale.h"
 #include "app/engine/ui_layer_store.h"
 #include "app/migration/importer.h"
 #include "app/migration/importer_gate.h"
 #include "app/migration/tests/importer_v1_fixture.h"
 #include "app/store/fs.h"
 #include "app/store/store.h"
+#include "app/window_audio/sound_choices.h"
 
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <memory>
+#include <optional>
 #include <string>
+#include <vector>
 
 #include <stdlib.h>
 
@@ -63,6 +72,8 @@ struct TempDir {
         mig::ImportOptions o;
         o.from = path + "/v1";
         o.to = path + "/v2";
+        o.home_dir = path + "/home";
+        fs::create_directories(o.home_dir);
         if (client) o.client_dir = path + "/client";
         mig::ImportReport rep;
         const auto st = mig::run_import(o, rep);
@@ -140,15 +151,89 @@ void as_he_left_it() {
           "alder's prompt has the held message, the draft and the kept one: " + typed.drafts[1].text);
     check(typed.drafts[2].text == "Hello bir", "birch's has its draft");
     check(selected(to) == 2, "birch's tab is selected");
-    check(slurp(to + "/tab-order.txt") == "nexus tab order 1\nbirch\nalder\n", "the order is the layout's");
-    check(slurp(to + "/text-scale.txt") == "nexus text scale 1\n2\n", "the text size is v1's");
+    ae::TabOrder order(to + "/tab-order.txt");
+    std::vector<aw::TabState> tabs{tab(11, 1, "alder"), tab(12, 2, "birch")};
+    check(order.load().ok(), "v2's window reads the order");
+    order.arrange(tabs);
+    check(tabs[0].title == "birch" && tabs[1].title == "alder", "the order is the layout's");
+    std::optional<int> steps;
+    check(ae::TextScale(to + "/text-scale.txt").load(steps).ok() && steps == 2, "the text is two steps up");
     const std::string said = notices_of(rep, "window");
     check(said.find("no open conversation is not carried (cedar)") != std::string::npos &&
               said.find("1 unsent text typed in a window linked to another server") != std::string::npos &&
-              said.find("hide-mode.txt") != std::string::npos && said.find("order of the tabs is carried") != std::string::npos &&
-              said.find("text size is carried") != std::string::npos && said.find("primary") == std::string::npos,
+              said.find("hide-mode.txt") != std::string::npos && said.find("order of the tabs") == std::string::npos &&
+              said.find("1 /quiet or /loud choice not carried") != std::string::npos && said.find("text size is carried") != std::string::npos && said.find("primary") == std::string::npos,
           "what is left is named: " + said);
     check(said.find("Hm.") == std::string::npos && said.find("There") == std::string::npos, "without his words");
+}
+
+void quiet() {
+    TempDir t;
+    (void)t.import();
+    const std::string to = t.path + "/v2";
+    std::string server, account;
+    {
+        auto os = store::make_os_fs();
+        std::unique_ptr<store::Store> st;
+        store::OpenOptions opts;
+        opts.create_if_missing = false;
+        check(store::Store::open(*os, to + "/store", opts, st).is_ok(), "the v2 store opens");
+        store::Record rec;
+        nexus::app::bus::BusState meta;
+        check(st->get_into("bus.meta", "state", rec) &&
+                  nexus::app::bus::decode_meta(std::string(rec.value.begin(), rec.value.end()), meta).ok,
+              "the registry decodes");
+        server = meta.server_guid;
+        nexus::app::drivers::SessionSnapshot snap;
+        check(st->get_into(nexus::app::drivers::DriverSessionManager::kSessionKind, "1", rec) &&
+                  nexus::app::drivers::decode_session_record(store::ByteSpan(rec.value), snap).is_ok(),
+              "alder's session decodes");
+        account = snap.config.account;
+    }
+    using nexus::app::window_audio::SoundChoices;
+    SoundChoices choices;
+    choices.load(slurp(to + "/quiet.txt"), slurp(to + "/session-quiet.txt"));
+    check(!server.empty() && choices.quiet(SoundChoices::key(server, "1 alder " + account)), "alder's conversation is quiet");
+    check(!choices.quiet(SoundChoices::key(server, "2 birch " + account)) && !choices.defaultQuiet(), "birch's is not");
+    check(slurp(to + "/session-quiet.txt").find("elsewhere") == std::string::npos, "another server's is left");
+
+    // quiet unless said otherwise, and /loud in one
+    TempDir all;
+    mig::testing::fixture_put(all.path + "/client/quiet.txt", "on\n");
+    mig::testing::fixture_put(all.path + "/client/session-quiet.txt", "\"localhost 1 alder acct-north\" 0\n");
+    (void)all.import();
+    choices.load(slurp(all.path + "/v2/quiet.txt"), slurp(all.path + "/v2/session-quiet.txt"));
+    check(choices.defaultQuiet() && slurp(all.path + "/v2/session-quiet.txt").find(" 1 alder ") != std::string::npos &&
+              slurp(all.path + "/v2/session-quiet.txt").find("\" 0\n") != std::string::npos,
+          "the default is quiet, and alder's is loud");
+}
+
+void dashboards() {
+    TempDir t;
+    std::string layer = mig::testing::kFixtureLayer, log = mig::testing::kFixtureLayerLog;
+    layer.insert(layer.find("\"ui_colors\""), "\"dashboards\": {\"Garden\": {\"script\": \"made up\"}},\n    ");
+    mig::testing::fixture_put(t.path + "/client/ui-layer.json", layer);
+    mig::testing::fixture_put(t.path + "/client/ui-layer-history.jsonl",
+                              log + "{\"after\":\"made up\",\"ai\":\"alder\",\"key\":\"dashboards.Garden.script\",\"n\":2,\"time\":"
+                                    "\"2026-09-22T10:00:00Z\",\"verb\":\"set\",\"who\":\"casey\"}\n");
+    const auto rep = t.import();
+    const std::string said = notices_of(rep, "ui_layer");
+    check(said.find("`dashboards` is not carried (nor 1 of its changes") != std::string::npos && said.find("made up") == std::string::npos,
+          "the setting is named and not told: " + said);
+    auto os = store::make_os_fs();
+    std::unique_ptr<store::Store> st;
+    store::OpenOptions opts;
+    opts.create_if_missing = false;
+    check(store::Store::open(*os, t.path + "/v2/store", opts, st).is_ok(), "the v2 store opens");
+    std::string kept, changes, why;
+    bool has_layer = false, has_log = false;
+    nexus::app::broker::JsonValue settings;
+    check(ae::ui_layer_store::load(*st, kept, has_layer, changes, has_log, why) && has_layer &&
+              nexus::app::broker::decode_ui_layer(kept, true, settings, why),
+          "v2 reads the layer: " + why);
+    check(settings.find("dashboards") == nullptr && settings.find("ui_colors") != nullptr && settings.find("ui_style") != nullptr &&
+              changes == log,
+          "every other setting and change is there");
 }
 
 void older_files() {
@@ -244,6 +329,8 @@ void not_given() {
 
 int main() {
     as_he_left_it();
+    quiet();
+    dashboards();
     older_files();
     as_v1_reads_them();
     typed_since();

@@ -85,39 +85,70 @@ Status decode_owed(const std::string& key, const store::Bytes& raw, Owed& out) {
 std::string str_of(const store::Bytes& b) { return std::string(b.begin(), b.end()); }
 store::Bytes bytes_of(const std::string& s) { return store::Bytes(s.begin(), s.end()); }
 
+constexpr const char* kImportAgain =
+    "with v1 stopped, import into a new directory and release that one; remove this one and its <directory>-vault-wrap, which "
+    "hold every AI's secrets where v1's walls do not keep its AIs out";
+
 // Whether opts.from is the directory the import was made from (its receipt's `from` line: a copy of a running v1 has a
 // free lock and the same bytes), and what the import read there is byte for byte as it was (the `read` lines; a file with
-// no line was not there). v1 went on working if not: it may have given the held mail, sent a wake or run a prompt since,
+// no line was not there; one that holds a secret has a stamp in place of a hash, and is not opened to read: its inode and
+// times say whether it was written since; a directory of secrets has the names in it). v1 went on working if not: it may have given the held mail, sent a wake or run a prompt since,
 // and what the import holds back would then run twice, and what v1 wrote since would be missing from v2. Not looked at
 // again: a placed build and a note's files, which v1 never changes once written (a note is in notes/notes).
-Status v1_as_imported(store::Fs& os, const GateOptions& opts) {
+Status v1_as_imported(store::Fs& os, const GateOptions& opts, std::vector<std::string>& notices) {
     const std::string path = opts.to + "/" + kImportReceiptName;
     store::Bytes raw;
     if (const auto rs = os.read_whole(path, raw); !rs.is_ok()) {
         return Status::IoError("release: the import's receipt " + path + " does not read: " + rs.message());
     }
-    std::string from;
-    std::map<std::string, std::pair<std::uint64_t, std::string>, std::less<>> read;  // path -> size, SHA-256
+    std::string from, home, client;
+    bool whole = false;
+    struct Then {
+        std::uint64_t size = 0;
+        std::string sha256;
+        std::string stamp;
+    };
+    std::map<std::string, Then, std::less<>> read;
     const std::string text = str_of(raw);
     for (std::size_t at = 0; at < text.size();) {
         const std::size_t nl = std::min(text.find('\n', at), text.size());
         const std::string line = text.substr(at, nl - at);
         at = nl + 1;
         if (line.rfind("from\t", 0) == 0) from = line.substr(5);
+        if (line.rfind("home\t", 0) == 0) home = line.substr(5);
+        if (line.rfind("client\t", 0) == 0) client = line.substr(7);
+        if (line == "stopped\t1") whole = true;
         if (line.rfind("read\t", 0) != 0) continue;
         const std::size_t size_at = line.find('\t', 5);
         const std::size_t sha_at = size_at == std::string::npos ? size_at : line.find('\t', size_at + 1);
         if (sha_at == std::string::npos) return Status::Corrupt("release: " + path + " has a read line cut short");
         const std::string rel = line.substr(5, size_at - 5);
         const std::uint64_t size = std::strtoull(line.c_str() + size_at + 1, nullptr, 10);
+        const std::size_t sha_end = std::min(line.find('\t', sha_at + 1), line.size());
+        const std::string sha = line.substr(sha_at + 1, sha_end - sha_at - 1);
+        const std::string stamp = line.substr(std::min(sha_end + 1, line.size()));
+        // Of the two other directories, the secrets only: the rest of them v1's server does not write.
         if (rel.rfind("builds/", 0) == 0 || rel.rfind("notes/files/", 0) == 0 || rel.rfind("client:", 0) == 0 ||
-            rel.rfind("home:", 0) == 0) {
+            (rel.rfind("home:", 0) == 0 && sha != "-" && sha != kV1Absent && rel.back() != '/')) {
             continue;
         }
         // A file read twice: its longest read is the whole of it (a house file is read again only as far as its last
         // whole line).
         auto& seen = read[rel];
-        if (seen.second.empty() || size > seen.first) seen = {size, line.substr(sha_at + 1)};
+        if (seen.sha256.empty() || size > seen.size) seen = {size, sha, stamp};
+    }
+    if (!whole) {
+        return Status::Refused("release: this import was made while v1 ran (or could not be confirmed stopped), so it carries "
+                               "no secret, no sign-in, no grant, no fleet configuration and no service",
+                               kImportAgain);
+    }
+    if (home.empty()) {
+        return Status::Refused("release: this import was made without --home, so it carries nothing of the login's secret "
+                               "store: the admin's secrets, and what v2's server and the AIs' mailboxes and bots sign in with",
+                               kImportAgain);
+    }
+    if (client.empty()) {
+        notices.push_back("this import was made without --client, so nothing of v1's window is in it");
     }
     std::unique_ptr<V1Source> v1;
     if (const Status st = V1Source::open(opts.from, v1); !st.ok()) return st;
@@ -131,19 +162,38 @@ Status v1_as_imported(store::Fs& os, const GateOptions& opts) {
                                "name the v1 directory that was imported");
     }
     for (const char* rel : {"store/snapshot", "store/log", "notes/notes", "config", "nexus-config/accounts.json",
-                            "nexus-config/ais.json", "nexus-config/friends.json", "credits"}) {
+                            "nexus-config/ais.json", "nexus-config/friends.json",
+                            "nexus-config/credentials.json", "credits"}) {
         read[rel];  // not read: must not be there
     }
+    std::unique_ptr<V1Source> person;
     for (const auto& [rel, then] : read) {
-        bool exists = false;
-        if (const Status st = v1->stream_file(rel, [](std::string_view) { return Status::Ok(); }, exists); !st.ok()) {
-            return st;
+        bool exists = false, same = false;
+        const bool at_home = rel.rfind("home:", 0) == 0;
+        if (at_home && !person) {
+            if (const Status st = V1Source::open(home, person); !st.ok()) return st;
         }
-        if (exists == then.second.empty() ||
-            (exists && (v1->reads().back().size != then.first || v1->reads().back().sha256 != then.second))) {
+        V1Source& in = at_home ? *person : *v1;
+        const std::string path = at_home ? rel.substr(5) : rel;
+        if (!path.empty() && path.back() == '/') {
+            std::vector<V1DirEntry> now;
+            if (const Status st = in.list_secrets_dir(path.substr(0, path.size() - 1), now, exists); !st.ok()) return st;
+            same = in.reads().back().sha256 == then.sha256;
+        } else if (then.sha256 == "-" || then.sha256 == kV1Absent) {
+            std::uint64_t size = 0;
+            std::string stamp;
+            if (const Status st = in.stamp_file(path, size, stamp, exists); !st.ok()) return st;
+            same = then.sha256 == kV1Absent ? !exists : exists && size == then.size && stamp == then.stamp;
+        } else {
+            const Status st = v1->stream_file(rel, [](std::string_view) { return Status::Ok(); }, exists);
+            if (!st.ok()) return st;
+            same = exists ? v1->reads().back().size == then.size && v1->reads().back().sha256 == then.sha256
+                          : then.sha256.empty();
+        }
+        if (!same) {
             return Status::Refused("release: v1's " + rel + " is not what this import read: v1 went on "
                                    "working after the import",
-                                   "with v1 stopped, import into a new directory and release that one");
+                                   kImportAgain);
         }
     }
     return Status::Ok();
@@ -157,7 +207,7 @@ Status window_since(store::Fs& os, const GateOptions& opts, std::vector<std::str
     if (const auto rs = os.read_whole(path, raw); !rs.is_ok()) {
         return Status::IoError("release: the import's receipt " + path + " does not read: " + rs.message());
     }
-    const std::string text = str_of(raw), note = std::string("note\t") + kV1WindowDirNote + "\t", read = "read\tclient:";
+    const std::string text = str_of(raw), note = "client\t", read = "read\tclient:";
     std::string dir;
     std::map<std::string, std::string> then;  // file -> "<size>\t<SHA-256>"
     for (std::size_t at = 0; at < text.size();) {
@@ -169,11 +219,6 @@ Status window_since(store::Fs& os, const GateOptions& opts, std::vector<std::str
         const std::size_t tab = std::min(line.find('\t', read.size()), line.size() - 1);
         then[line.substr(read.size(), tab - read.size())] = line.substr(tab + 1);
     }
-    if (text.find(std::string("\nnote\t") + kV1RunningNote + "\n") != std::string::npos) {
-        notices.push_back("this import was made while v1 ran, so what is carried at the switch only is not in v2 (each kind left "
-                          "out has a notice in " + path + "), and v2 still reads v1's tool-grants: to have it, import into a new "
-                          "directory now that v1 is stopped, and release that one");
-    }
     if (dir.empty()) return Status::Ok();
     std::string typed, tabs;
     std::unique_ptr<V1Source> window;
@@ -181,7 +226,7 @@ Status window_since(store::Fs& os, const GateOptions& opts, std::vector<std::str
         notices.push_back("v1's window directory " + dir + " does not open, so what was typed there since the import is not known");
         return Status::Ok();
     }
-    for (const char* rel : {"composers.txt", "kept-drafts.txt", "ui-layer.json", "tab-layout.json"}) {
+    for (const char* rel : {"composers.txt", "kept-drafts.txt", "ui-layer.json", "session-quiet.txt", "tab-layout.json"}) {
         std::string bytes, now;
         bool exists = false;
         const Status st = window->read_file(rel, bytes, exists);
@@ -323,6 +368,11 @@ public:
             }
             return store::Status::ok();
         });
+        if (done.code() == store::Status::Code::Uncertain) {
+            return Status::Uncertain("release: it is not known whether the v2 store kept the release: " + done.message(),
+                                     "do not start v1: v2 may hold what v1 owed. Run the release again: it finds what is "
+                                     "left, or nothing, and says so");
+        }
         if (!done.is_ok()) return Status::IoError("release: the v2 store refused the release: " + done.message());
         rep_.wakes = wakes_.size();
         rep_.ended_work = ended_.size();
@@ -346,14 +396,16 @@ private:
         if (const auto it = owed_.find(id); it != owed_.end()) {
             const Owed& o = it->second;
             if (o.open_turn != 0) {
-                // v2's restart recovery (DriverSessionManager::recover_from_store) cuts it and owes RETURNED. A turn
-                // v2 opened itself and never closed is cut there already; v1's is owed as one more.
+                // Cut, and its RETURNED owed, exactly as v2's restart recovery cuts one (the same code): here, so that v2's
+                // first start has no session's record to write again. A turn v2 opened itself and never closed is cut with
+                // it; v1's is owed as one more.
                 if (snap.open_turn == 0) {
                     snap.open_turn = o.open_turn;
                     snap.next_turn = std::max(snap.next_turn, o.open_turn + 1);
                 } else {
                     ++snap.return_owed;
                 }
+                snap.cut_by_restart();
                 ++rep_.open_turns;
             }
             // As v1's own start (src/server/supervisor.cpp, the constructor): the request a turn that was open had been
@@ -368,8 +420,7 @@ private:
                                               o.waiting.front() != kV1SwitchedPrompt))) {  // v1 says it once
                 // In the words v2's own restart recovery uses (DriverSessionManager::recover_from_store).
                 ++snap.return_owed;
-                snap.last_return_notice =
-                    "RETURNED: nexus-server restarted before your previous driver/turn ended; verify background work.";
+                snap.owe_returned("RETURNED: nexus-server restarted before your previous driver/turn ended; verify background work.");
                 ++rep_.interrupted;
             }
             for (const std::string& p : o.waiting) {
@@ -410,20 +461,9 @@ private:
             }
         }
         if (const auto it = ended_.find(id); it != ended_.end()) {
-            // Told ahead of the session's next prompt, whoever's, and until a turn that carried it is answered. The word of a
-            // turn the stop cut goes with it: v2's restart recovery, which writes that word, would put it in this one's
-            // place, so the turn is cut here, as it cuts one.
-            // So is one whose driver v2 had started on the import and never saw end.
-            const bool was_open = snap.open_turn != 0;
-            if (was_open || snap.durable_live) {
-                snap.open_turn = 0;
-                snap.open_turn_is_peer = false;
-                snap.durable_live = false;
-                snap.driver_down = true;
-                if (was_open || snap.return_carried || snap.return_owed == 0) ++snap.return_owed;
-                snap.last_return_notice =
-                    "RETURNED: nexus-server restarted before your previous driver/turn ended; verify background work.";
-            }
+            // Told ahead of the session's next prompt, whoever's, and until a turn that carried it is answered, with the word
+            // of a turn the stop cut behind it. A driver v2 had started on the import and never saw end is cut with it.
+            if (snap.open_turn != 0 || snap.durable_live) snap.cut_by_restart();
             snap.last_return_notice = it->second + (snap.return_owed == 0 ? "" : "]\n\n[" + snap.last_return_notice);
             if (snap.return_owed == 0) snap.return_owed = 1;
             snap.return_carried = false;
@@ -476,8 +516,9 @@ Status release_v1_gate(const GateOptions& opts, GateReport& report) {
     if (const Status s = lock.take(opts.from); !s.ok()) return s;
     if (opts.observer) opts.observer->on_step("locked", nullptr);
 
-    if (const Status s = v1_as_imported(*os, opts); !s.ok()) return s;
+    if (const Status s = v1_as_imported(*os, opts, report.notices); !s.ok()) return s;
     GateReport rep;
+    rep.notices = report.notices;
     if (const Status s = window_since(*os, opts, rep.notices); !s.ok()) return s;
 
     // An import that wrote no records (a v1 with neither a session store nor notes) held nothing back.
@@ -489,7 +530,7 @@ Status release_v1_gate(const GateOptions& opts, GateReport& report) {
     std::unique_ptr<store::Store> st;
     store::OpenOptions so;
     so.create_if_missing = false;
-    if (const auto s = store::Store::open(*os, opts.to + "/store", so, st); !s.is_ok()) {
+    if (const auto s = store::Store::open(opts.store_fs != nullptr ? *opts.store_fs : *os, opts.to + "/store", so, st); !s.is_ok()) {
         return Status::Refused("release: the v2 store does not open (a v2 engine that has it open holds it): " +
                                s.message());
     }

@@ -12,9 +12,11 @@
 #endif
 #include <fcntl.h>
 #include <map>
+#include <mutex>
 #include <sys/file.h>
 #include <sys/stat.h>
 #include <thread>
+#include <vector>
 #include <unistd.h>
 #if defined(__APPLE__)
 #include <sys/mount.h>
@@ -489,7 +491,7 @@ public:
         if (it != roots_->end()) {
             return full_sync(it->second, dir);
         }
-        Fd dfd(::open(dir.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC));
+        Fd dfd(opened_or_spare([&] { return ::open(dir.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC); }));
         if (dfd.get() < 0) {
             return os_error("open", dir);
         }
@@ -503,10 +505,12 @@ public:
         Fd temp;
         const int dirfd = dir_handle(dir, temp);
         if (dirfd < 0) return os_error("open", dir);
-        Fd parent(::fcntl(dirfd, F_DUPFD_CLOEXEC, 0));
+        Fd parent(opened_or_spare([&] { return ::fcntl(dirfd, F_DUPFD_CLOEXEC, 0); }));
         if (parent.get() < 0) return os_error("fcntl F_DUPFD_CLOEXEC", dir);
-        Fd opened(::openat(parent.get(), name_of(path).c_str(),
-                           O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW | O_CLOEXEC, 0600));
+        const std::string name = name_of(path);
+        Fd opened(opened_or_spare([&] {
+            return ::openat(parent.get(), name.c_str(), O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW | O_CLOEXEC, 0600);
+        }));
         if (opened.get() < 0) return os_error("openat", path);
         struct stat st{};
         if (::fstat(opened.get(), &st) != 0) {
@@ -649,13 +653,46 @@ public:
         return Status::ok();
     }
 
+    // Spare descriptors, given up one at a time when the process has no other left (opened below) and taken again here.
+    // A commit needs one at a time; compaction two.
+    Status ready_to_commit() override {
+        std::lock_guard<std::mutex> lock(spares_mu_);
+        while (spares_.size() < kSpares) {
+            // Opened, never duplicated: a duplicate of the store's directory shares its flock, and would hold it on
+            // after the store closed.
+            Fd spare(roots_->empty() ? ::open("/", O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+                                     : ::openat(roots_->begin()->second, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC));
+            if (spare.get() < 0) break;
+            spares_.push_back(std::move(spare));
+        }
+        if (spares_.size() >= kSparesNeeded) return Status::ok();
+        return Status::refused("the server has no descriptor left for the store; nothing was written, retry");
+    }
+
 private:
+    static constexpr std::size_t kSpares = 4;
+    static constexpr std::size_t kSparesNeeded = 2;
+
+    // `open_call`'s descriptor; when the process (or the system) has none left, with a spare one given up for it.
+    template <class OpenCall>
+    int opened_or_spare(OpenCall&& open_call) const {
+        int fd = open_call();
+        if (fd >= 0 || (errno != EMFILE && errno != ENFILE)) return fd;
+        std::lock_guard<std::mutex> lock(spares_mu_);
+        while (!spares_.empty()) {
+            spares_.pop_back();
+            fd = open_call();
+            if (fd >= 0 || (errno != EMFILE && errno != ENFILE)) return fd;
+        }
+        return fd;
+    }
+
     int dir_handle(const std::string& dir, Fd& owned_temp) const {
         auto it = roots_->find(dir);
         if (it != roots_->end()) {
             return it->second;
         }
-        owned_temp.reset(::open(dir.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC));
+        owned_temp.reset(opened_or_spare([&] { return ::open(dir.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC); }));
         return owned_temp.get();
     }
 
@@ -676,9 +713,11 @@ private:
         if (dfd < 0) {
             return os_error("open", d);
         }
-        const int r = (flags & O_CREAT) != 0
-            ? ::openat(dfd, name_of(path).c_str(), flags, mode)
-            : ::openat(dfd, name_of(path).c_str(), flags);
+        const std::string name = name_of(path);
+        const int r = opened_or_spare([&] {
+            return (flags & O_CREAT) != 0 ? ::openat(dfd, name.c_str(), flags, mode)
+                                          : ::openat(dfd, name.c_str(), flags);
+        });
         if (r < 0) {
             return os_error("openat", path);
         }
@@ -688,6 +727,8 @@ private:
 
     PosixFsOptions options_;
     std::shared_ptr<Roots> roots_;
+    mutable std::mutex spares_mu_;
+    mutable std::vector<Fd> spares_;
 };
 
 } // namespace

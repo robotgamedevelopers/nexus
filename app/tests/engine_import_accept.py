@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
 """Counts what a v1.0.80 server directory holds, for the import's acceptance (roadmap row 5.8).
 
-Usage: python3 -I engine_import_accept.py <v1 server directory> [<v1 window directory>]
+Usage: python3 -I engine_import_accept.py <v1 server directory> [<the home of v1's login> [<v1 window directory>]]
+
+What a directory it is not given would hold is said to be not looked at, never counted as none.
 
 It shares no code with the importer: it reads v1's files with its own reader, written from v1.0.80's
 src/store/store.h, src/store/journal.h and src/sync/notes.h, and prints the lines
 `app_engine_import_accept counts <v2 state dir>` prints for the import, so that the two outputs are compared with diff.
-It only reads. It never prints a name, a text or an address: counts and checksums only.
+It only reads. It never prints a name, a text or an address: counts and checksums only. Of the secret stores it reads the
+names, which sops leaves in the clear, and never a value or a key: that each value arrived is the import's own check.
 """
 import hashlib
 import json
@@ -162,7 +165,7 @@ def tags(r, d):
 class Session:
     def __init__(self):
         self.entries, self.queue, self.driver, self.ai, self.info = [], 0, Driver(), b"", Info()
-        self.instance = b""
+        self.instance = self.account = b""
 
 
 def framed(r, what, newest):
@@ -184,9 +187,7 @@ def store(v1):
         for _ in range(r.u32()):
             f, s = Reader(r.str()), Session()
             sid = f.u64()
-            s.ai = f.str()
-            for _ in range(4):
-                f.str()
+            s.ai, _harness, s.account, _model, _effort = (f.str() for _ in range(5))
             s.entries = [entry(f.str()) for _ in range(f.u32())]
             s.queue = f.u32()
             for _ in range(s.queue):
@@ -233,9 +234,7 @@ def store(v1):
             elif kind == 4:
                 s.queue -= 1
             elif kind == 5:
-                s.ai = f.str()
-                for _ in range(4):
-                    f.str()
+                s.ai, _harness, s.account, _model, _effort = (f.str() for _ in range(5))
                 s.instance = f.str()
                 clean, s.info = s.info.clean, tags(f, Driver())
                 s.info.clean = not s.info.closed and (s.info.clean if made else clean)
@@ -331,6 +330,69 @@ def kept(applied, head, parts):
                 yield ai, own, fields, count
 
 
+def sops_names(path):
+    """The names a nova-secrets file holds: its top-level keys with a value sealed in them (tools/secrets plainTop)."""
+    text = read(path) or b""
+    return set(re.findall(rb"^([A-Za-z_][A-Za-z0-9_]{0,127}): ENC\[", text, re.M))
+
+
+def folded(account, what):
+    return ("ACCT_" + re.sub("[^A-Za-z0-9]", "_", account) + "_" + re.sub("[^A-Za-z0-9]", "_", what)).upper()[:120].encode()
+
+
+def spent(folder):
+    """Whether v1 left a renewal of the account's grant unfinished (nexus-claude-auth): any record but a guard's."""
+    record = read(os.path.join(folder, ".verified-claude-renew", "source.json"))
+    try:
+        return record is not None and json.loads(record).get("phase") != "guard"
+    except (ValueError, AttributeError):
+        return True
+
+
+def secrets(v1, home):
+    """Every (seat, name) the import should hold (docs/design/import-decisions.md kinds 1, 2 and 4)."""
+    config, out = os.path.join(v1, "nexus-config"), set()
+
+    def settings(name):
+        return json.loads(read(os.path.join(config, name)) or b"{}")
+
+    ais, given = settings("ais.json"), settings("credentials.json")
+    ais = ais.get("ais", ais.get("friends", []))  # v1.0.80 reads the older name too
+    store = os.path.join(home or "", ".config", "nova-secrets")
+    admin = next((a["name"] for a in ais if a.get("admin")), None)
+    held, servers = set(), set()
+    has_server_key = os.path.exists(os.path.join(store, "nexus-server.key"))
+    if home and admin and os.path.isdir(store):
+        seats = {f[:-4] for f in os.listdir(store) if f.endswith(".key") and f != "recovery.key"}
+        machines, host = seats - {"nexus-server"}, os.uname().nodename.split(".")[0]
+        for seat in (seats & {"nexus-server"}) | (machines if len(machines) == 1 else machines & {host}):
+            for tail in (".yaml", ".grants.yaml"):
+                names = sops_names(os.path.join(store, "store", seat + tail))
+                held |= names
+                servers |= names if seat == "nexus-server" else set()  # what v1's own Discord, mail and Bluesky calls read
+        out |= {(who, name) for who in (admin.encode(), b"server") for name in held}
+    for a in ais:
+        mine = given.get("ais", {}).get(a["name"], {})
+        for service, kind in (("discord", b"DISCORD_"), ("mail", b"MOX_"), ("bsky", b"BSKY_")):
+            name = given.get(service, {}).get(mine.get(service), {}).get("secret", "").encode()
+            seat = held if service == "discord" and not has_server_key else servers
+            if name in seat and name.startswith(kind):
+                out.add((a["name"].encode(), name))
+        vault = os.path.join(v1, "vault", a["name"])
+        for account in os.listdir(vault) if os.path.isdir(vault) else []:
+            for tail in ("owner.yaml", "owner.grants.yaml"):
+                path = os.path.join(vault, account, ".config", "nova-secrets", "store", tail)
+                out |= {(a["name"].encode(), n) for n in sops_names(path)}
+    for account in settings("accounts.json").get("accounts", []):
+        if account["provider"] != "claude":
+            continue
+        folder = os.path.join(v1, "accounts", account["name"])
+        what = "verified-claude.json" if account.get("email") else "oauth-token"
+        if (read(os.path.join(folder, what)) or b"").strip() and not (account.get("email") and spent(folder)):
+            out.add((b"server", folded(account["name"], what)))
+    return out
+
+
 def read(path):
     try:
         with open(path, "rb") as f:
@@ -360,15 +422,23 @@ def blocks(text, header, word):
         yield server, ai, texts
 
 
-def window(client, sessions):
+def window(client, sessions, listed):
     """What of v1's window directory v2's window starts with (src/tab_order.h, policy/native/src/ui_layer.rs)."""
     get = (lambda name: read(os.path.join(client, name))) if client else (lambda name: None)
     layer, log = get("ui-layer.json"), get("ui-layer-history.jsonl") or b""
-    log = b"".join(line + b"\n" for line in log[:log.rfind(b"\n") + 1].split(b"\n") if line)
+    lines = [line for line in log[:log.rfind(b"\n") + 1].split(b"\n") if line]
+    # No layer sets dashboards: v1 reads none that does, and the import leaves that setting and its changes out.
+    lines = [line for line in lines if json.loads(line).get("key", "").split(".")[0] != "dashboards"]
+    log = b"".join(line + b"\n" for line in lines)
+    parsed = json.loads(layer) if layer is not None else {}
+    if "dashboards" in parsed.get("settings", {}):
+        del parsed["settings"]["dashboards"]
+        layer = json.dumps(parsed, separators=(",", ":"), sort_keys=True, ensure_ascii=False).encode()
     print("ui_layer", int(layer is not None), "sha256", sha(layer or b""), "changes", log.count(b"\n"), "sha256", sha(log))
     tabs = {}
     for sid, s in sorted(sessions.items()):
-        if not s.info.closed and s.instance in (b"", b"local"):
+        others = [i["name"].encode() for i in listed.get(s.ai, {}).get("instances", [])[1:]]
+        if not s.info.closed and s.instance not in others:  # its AI's default one, or one the roster no longer has
             tabs.setdefault(s.ai, sid)
     order, selected, layout = [], b"", get("tab-layout.json")
     if layout is not None:
@@ -387,7 +457,10 @@ def window(client, sessions):
     told = re.search(rb"(?m)^\s*server\s+(\S+)", get("config") or b"")
     typed = [*blocks(get("composers.txt"), b"nexus composers 1\n", b"composer"),
              *blocks(get("kept-drafts.txt"), b"nexus kept drafts 2\n", b"draft")]
-    server, known = told[1] if told else b"localhost", {t[0] for t in typed}
+    quiet = {}
+    for key, value in re.findall(rb'"((?:[^"\\]|\\.)*)" ([01])\n', get("session-quiet.txt") or b""):
+        quiet[re.sub(rb"\\(.)", rb"\1", key)] = value
+    server, known = told[1] if told else b"localhost", {t[0] for t in typed} | {key.split(b" ")[0] for key in quiet}
     if server not in known and len(known) == 1:
         server = known.pop()
     drafts = {}
@@ -398,11 +471,17 @@ def window(client, sessions):
     lines = [b"%d %s\n" % (tabs[ai], sha(b"\n\n".join(texts)).encode()) for ai, texts in drafts.items() if texts]
     print("window order", sha(order), "selected", sha(selected), "scale", sha(get("text-scale.txt") or b""), "drafts",
           len(lines), "sha256", sha(b"".join(sorted(lines))))
+    lines = []
+    for sid, s in sessions.items():
+        value = quiet.get(b"%s %d %s %s" % (server, sid, s.ai, s.account))
+        if value is not None:
+            lines.append(b"%d %s %s\n" % (sid, s.ai, value))
+    print("quiet", int(get("quiet.txt") == b"on\n"), "conversations", len(lines), "sha256", sha(b"".join(sorted(lines))))
 
 
 def main():
-    if len(sys.argv) not in (2, 3):
-        sys.exit("usage: python3 -I engine_import_accept.py <v1 server directory> [<v1 window directory>]")
+    if len(sys.argv) not in (2, 3, 4):
+        sys.exit("usage: python3 -I engine_import_accept.py <v1 server directory> [<the home of v1's login> [<v1 window directory>]]")
     v1 = sys.argv[1]
     sessions, following, applied = store(v1)
     letter = {0: b"P", 5: b"B", 1: b"A"}
@@ -423,8 +502,14 @@ def main():
         if int(n) >= duty.get(ai, (0,))[0]:
             duty[ai] = int(n), what, b"%s %s %s %s %s\n" % (ai.lower(), what, since, until, sha(note).encode())
 
+    roster = json.loads(read(os.path.join(v1, "nexus-config", "ais.json")) or read(os.path.join(v1, "nexus-config", "friends.json")) or b"null")
+    listed = {a["name"].encode(): a for a in (roster or {}).get("ais", (roster or {}).get("friends", []))}
+    gone = {s.ai for s in sessions.values()} - set(listed) if roster is not None else set()
+
     def waits(sid, s):
         """The prompts waiting for a session's driver at v1's next start: those of the turn cut there again, then the rest."""
+        if s.ai in gone:  # its turn's go back to their senders
+            return [], s.driver.waiting
         d, prompts = s.driver, {message(e[2])[0]: e[2] for e in reversed(s.entries) if e[0] == 5 and message(e[2])}
         return [prompts[m] for m in dict.fromkeys(d.mail) if d.turn and m in prompts
                 and applied.get(b"nexus:mail:%d:%s" % (sid, m))
@@ -442,7 +527,8 @@ def main():
     # Each session's copy of each message, as v1's next start would find it (src/sync/hub.cpp readHeld, holds).
     copies, lines, stage = {}, [], {"delivered": 0, "returned": 0, "held": 0}
     for sid in sorted(sessions):
-        for kind, _text, prompt, _at in sessions[sid].entries:
+        s = sessions[sid]
+        for kind, _text, prompt, _at in s.entries:
             found = message(prompt) if kind == 5 and prompt else None
             if found is None:
                 continue
@@ -454,6 +540,8 @@ def main():
             elif native and applied.get(b"nexus:held:" + at) and not applied.get(b"nexus:mail:" + at):
                 left = applied.get(b"nexus:merge-moved:" + at, 0) % 2 or applied.get(b"nexus:merge-mail-back:" + at)
                 became = "elsewhere" if left else "held"
+            elif native and s.ai in gone and s.driver.turn and mid in s.driver.mail and applied.get(b"nexus:mail:" + at):
+                became = "returned"
             if became == "delivered" and any(w.startswith(prompt) for w in kept_back(sid, sessions[sid])):
                 became = "held"
             copies.setdefault(mid if native else (mid, len(copies)), {}).setdefault(sid, (became, mid))
@@ -541,7 +629,9 @@ def main():
              if key.startswith(b"nexus:notify:") and count % 2]
     print("notes_off ais", len({line.rsplit(b":", 1)[0] for line in lines}), "kinds", len(lines), "sha256",
           sha(b"".join(sorted(lines))))
-    window(sys.argv[2] if len(sys.argv) == 3 else None, sessions)
+    if len(sys.argv) < 4:
+        print("v1's window: not looked at (its directory was not given)", file=sys.stderr)
+    window(sys.argv[3] if len(sys.argv) == 4 else None, sessions, listed)
     programs, settings = {}, (read(os.path.join(v1, "config")) or b"").split(b"\n")
     commands = {b"driver": {}, b"primary-driver": {}}
     for line in (read(os.path.join(v1, "drivers")) or b"").split(b"\n"):
@@ -573,7 +663,7 @@ def main():
             found.setdefault(kind, b"")  # once v1 is stopped, v2 has a file of its own, whatever v1 had
         lines = sorted(b"%s %s\n" % (os.fsencode(rel), of(data)) for rel, data in found.items())
         print("files", kind, len(lines), "sha256", sha(b"".join(lines)))
-    client, left = sys.argv[2] if len(sys.argv) == 3 else None, []
+    client, left = sys.argv[3] if len(sys.argv) == 4 else None, []
     for n, line in enumerate(settings, 1):
         word = line.split()[:1]
         if word and word[0] in (b"bus-launcher", b"bus-names", b"retire-at-idle", b"mock-provider"):
@@ -598,6 +688,10 @@ def main():
     asked = [w[1] for w in map(bytes.split, settings) if w[:1] == [b"asked-every"] and len(w) == 2]
     print("asked_every", (asked or [b"none"])[0].decode())
     config = os.path.join(v1, "nexus-config")
+    if len(sys.argv) == 2:
+        print("the login's own secrets: not looked at (its home was not given)", file=sys.stderr)
+    held = secrets(v1, sys.argv[2] if len(sys.argv) > 2 else None)
+    print("secrets", len(held), "sha256", sha(b"".join(b"%s\n%s\n" % k for k in sorted(held))))
     roster = read(os.path.join(config, "ais.json"))
     if roster is None:
         roster = read(os.path.join(config, "friends.json"))

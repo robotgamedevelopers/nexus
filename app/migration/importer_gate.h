@@ -7,6 +7,10 @@
 // v1 that starts meanwhile cannot open its store. Lock busy: refused, "v1 is still running", nothing changed. Nothing
 // is ever written in v1's directory.
 //
+// The whole of v1: an import made while v1 ran carries no secret, no sign-in and nothing else that moves only at the
+// switch (importer.h V1Source::stopped); one made without --home carries nothing of the login's secret store. The receipt
+// says so of both, and neither is ever released.
+//
 // v1 as it was imported: under that lock, --from must be the directory the import was made from, and what the import read
 // of its store, notes, config and house must be byte for byte what the import's receipt says it read. An import may be taken from a running v1, but v1 then goes on: it gives held mail, sends
 // wakes and runs prompts itself, and releasing the older import would do those again and miss what v1 wrote since. So
@@ -22,8 +26,8 @@
 //                         given, so v1's goes. Mail for an archived session is Held, as v1 keeps it, with a notice.
 //   what v1's driver owed  each kV1PendingKind record into its driver session record, as v1's own start would have it
 //                         (src/server/drivers.cpp startSession, src/server/supervisor.cpp the constructor): v1's open
-//                         turn (when it had one) as the record's open turn, so v2's restart recovery cuts it and owes
-//                         the AI its RETURNED notice exactly as after a v2 restart; then, at the front of the driver's
+//                         turn (when it had one) cut, and the AI owed its RETURNED notice, by the code v2's restart
+//                         recovery uses (SessionSnapshot::cut_by_restart); then, at the front of the driver's
 //                         queue, in order: a request still to be continued (only when no turn was open: one that was may
 //                         have run already), the prompts waiting for v1's driver, the person's queued prompts. The first
 //                         two have their transcript entries already (v1 wrote them: src/server/supervisor.cpp
@@ -48,6 +52,7 @@
 #include <vector>
 
 namespace nexus::app::store {
+class Fs;
 class Store;
 }
 
@@ -67,12 +72,13 @@ struct GateOptions {
     std::string from;          // the v1 server directory
     std::string to;            // the v2 state directory the import wrote (complete)
     GateObserver* observer = nullptr;
+    store::Fs* store_fs = nullptr;  // the v2 store's file system in a test that makes one of its writes fail
 };
 
 struct GateReport {
     std::uint64_t wakes = 0;          // wakes and timers moved into the live bus
     std::uint64_t sessions = 0;       // driver session records given what v1 owed
-    std::uint64_t open_turns = 0;     // v1 open turns handed to v2's restart recovery
+    std::uint64_t open_turns = 0;     // v1 open turns cut, their RETURNED owed
     std::uint64_t shown_prompts = 0;  // queued with their entry already written (continuation, waiting)
     std::uint64_t person_prompts = 0; // the person's queued prompts
     std::uint64_t held_messages = 0;  // held mail put into the bus

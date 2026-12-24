@@ -454,6 +454,11 @@ void test_sprint_write_refusal_every_branch(const std::string& base_dir, FixedCl
     expect_refusal("scripts/tools/verb_cas.star", exp_wc,
                    "{" + close_w_json + ",\"sprint/card/c1\":" + mut_card("\"read_ok_count\":0", "\"read_ok_count\":1") + "}",
                    "raising read_ok_count on sprint/card/c1");
+    // Above INT64_MAX it is still a raise, not a count the guard cannot read and takes for 0.
+    expect_refusal("scripts/tools/verb_cas.star", exp_wc,
+                   "{" + close_w_json + ",\"sprint/card/c1\":" +
+                       mut_card("\"read_ok_count\":0", "\"read_ok_count\":18446744073709551615") + "}",
+                   "raising read_ok_count on sprint/card/c1");
     expect_refusal("scripts/tools/verb_cas.star", exp_wc,
                    "{" + close_w_json + ",\"sprint/card/c1\":" + mut_card("\"author_seats\":[]", "\"author_seats\":[\"stella\"]") + "}",
                    "adding author stella to sprint/card/c1");
@@ -690,6 +695,7 @@ int main() {
                  {"scripts/policy/housekeeping.star", "plan_housekeeping"},
                  {"scripts/policy/fleet_hooks.star", "decide_fleet_play"},
                  {"scripts/policy/fleet_hooks.star", "decide_reserve_grant"},
+                 {"scripts/policy/fleet_hooks.star", "decide_fleet_secrets"},
              }) {
             CHECK(engine_refused(rpc_starlark(eng, "rowan", pmod, pfn, "[{}]")));
             CHECK(engine_refused(mcp_game_call(eng, "rowan", pmod, pfn, "[{}]")));
@@ -715,6 +721,13 @@ int main() {
                 R"({"jsonrpc":"2.0","method":"tools/call","params":{"name":"nexus_game_call","arguments":{"module":"scripts/sprint/card_machine.star","fn":"land_card","args":[]}}})");
             CHECK(r_no_id.find(R"("id":null,)") != std::string::npos);
             CHECK(engine_refused(r_no_id));
+        }
+        {
+            const std::string r_num_err = eng.handle_rpc(
+                "emma",
+                R"({"jsonrpc":"2.0","id":18446744073709551615,"method":"tools/call","params":{"name":"nexus_game_call","arguments":{"module":"scripts/sprint/card_machine.star","fn":"set_identity","args":[]}}})");
+            CHECK(r_num_err.find(R"("id":18446744073709551615,)") != std::string::npos);
+            CHECK(engine_refused(r_num_err));
         }
 
         // Relative / traversal module path spellings and test_*/_private/walk_* stay refused.
@@ -799,7 +812,9 @@ int main() {
         // Hold stella so run_tick deals c1.w1 deterministically to emma.
         CHECK(verb_succeeded(rpc_starlark(
             eng, "rowan", kVerbs, "dispatch", R"(["hold",{"kind":"row","target":"stella","reason":"pin"}])")));
-        CHECK(!engine_refused(rpc_starlark(eng, "rowan", kRun, "run_tick", "[1000]")));
+        const std::string r_tick = rpc_starlark(eng, "rowan", kRun, "run_tick", "[1000]");
+        if (engine_refused(r_tick)) std::fprintf(stderr, "run_tick refused: %s\n", r_tick.c_str());
+        CHECK(!engine_refused(r_tick));
         CHECK(sprint_val(eng, "sprint/consumer/c1.w1").find(R"("seat":"emma")") != std::string::npos);
 
         clock.set(1'796'000'042'000ULL);
