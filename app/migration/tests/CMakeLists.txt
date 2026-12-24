@@ -189,6 +189,16 @@ add_test(NAME app_migration_importer_recorded_test
          WORKING_DIRECTORY ${run_dir}/app_migration_importer_recorded_test)
 set_tests_properties(app_migration_importer_recorded_test PROPERTIES LABELS unit TIMEOUT 60)
 
+# A server directory v1.0.80's own code wrote (v1_recorded/hub), with every message held to what was sent.
+add_executable(app_migration_importer_v1_hub_test importer_v1_hub_test.cpp)
+target_link_libraries(app_migration_importer_v1_hub_test PRIVATE nexus_app_importer)
+target_compile_options(app_migration_importer_v1_hub_test PRIVATE ${app_migration_warnings})
+file(MAKE_DIRECTORY ${run_dir}/app_migration_importer_v1_hub_test)
+add_test(NAME app_migration_importer_v1_hub_test
+         COMMAND app_migration_importer_v1_hub_test ${CMAKE_CURRENT_SOURCE_DIR}/v1_recorded/hub
+         WORKING_DIRECTORY ${run_dir}/app_migration_importer_v1_hub_test)
+set_tests_properties(app_migration_importer_v1_hub_test PROPERTIES LABELS unit TIMEOUT 60)
+
 add_executable(app_migration_importer_walk importer_walk.cpp)
 target_link_libraries(app_migration_importer_walk PRIVATE nexus_app_importer)
 target_compile_options(app_migration_importer_walk PRIVATE ${app_migration_warnings})
