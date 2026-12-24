@@ -1,12 +1,10 @@
-// Engine Layer A11: Held-PTY Terminal Tab View, Kinetic Scroll Physics,
-// and Subtle UI Audio Cue Synthesizer & Session Policy (docs/ui-spec/09-sound.md, docs/terminals.md).
+// Engine Layer A11: Held-PTY Terminal Tab View and Kinetic Scroll Physics (docs/terminals.md).
 #pragma once
 
 #include "status.h"
 
 #include <cstddef>
 #include <cstdint>
-#include <functional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -153,79 +151,6 @@ private:
     ScrollPhysics scroll_;
     TerminalSelection selection_;
     TerminalCell blank_cell_{};
-};
-
-// ---- UI Audio Cue Synthesizer & Session Integration (09-sound.md) ----
-
-enum class CueSlot : std::uint8_t {
-    Tab,
-    Select,
-    Send,
-    Open,
-    Close,
-    Copy,
-    Step,
-    Nudge,
-    Discard,
-    Confirm,
-    Startup,
-    SignIn,
-};
-
-struct CueSpec {
-    float from_hz = 0.0f;
-    float to_hz = 0.0f;
-    float duration_ms = 0.0f;
-    float gain = 0.0f;
-    std::uint8_t notes = 1;
-    bool synth = false;
-    float gap_ms = 0.0f;
-};
-
-struct PackedCue {
-    std::uint64_t word = 0;
-};
-
-struct SynthesizedCue {
-    std::uint32_t sample_rate = 48000;
-    float peak_abs = 0.0f;
-    std::vector<float> samples;
-};
-
-PackedCue pack_cue(const CueSpec& spec) noexcept;
-CueSpec unpack_cue(PackedCue packed) noexcept;
-SynthesizedCue synthesize_cue(const CueSpec& spec, std::uint32_t sample_rate = 48000);
-CueSpec default_cue_for(CueSlot slot) noexcept;
-
-class UiAudioEngine {
-public:
-    using SinkFn = std::function<void(CueSlot slot, const SynthesizedCue& pcm)>;
-
-    void set_sink(SinkFn sink) { sink_ = std::move(sink); }
-    void set_slot(CueSlot slot, CueSpec spec);
-    void set_muted(bool muted) noexcept { muted_ = muted; }
-    bool muted() const noexcept { return muted_; }
-
-    // Triggers a cue ONLY when window is unlocked (`draws_content == true`) and gain > 0.
-    // Interruption fades prior cue over 5 ms; rapid bursts apply gentle gain ducking.
-    bool play(CueSlot slot, bool draws_content, double now_sec, std::uint32_t sample_rate = 48000);
-    std::uint64_t played_count() const noexcept { return played_count_; }
-    std::uint64_t suppressed_count() const noexcept { return suppressed_count_; }
-
-private:
-    CueSpec slot_specs_[12] = {
-        default_cue_for(CueSlot::Tab),     default_cue_for(CueSlot::Select),
-        default_cue_for(CueSlot::Send),    default_cue_for(CueSlot::Open),
-        default_cue_for(CueSlot::Close),   default_cue_for(CueSlot::Copy),
-        default_cue_for(CueSlot::Step),    default_cue_for(CueSlot::Nudge),
-        default_cue_for(CueSlot::Discard), default_cue_for(CueSlot::Confirm),
-        default_cue_for(CueSlot::Startup), default_cue_for(CueSlot::SignIn),
-    };
-    SinkFn sink_;
-    bool muted_ = false;
-    double last_play_sec_ = -10.0;
-    std::uint64_t played_count_ = 0;
-    std::uint64_t suppressed_count_ = 0;
 };
 
 }  // namespace nexus::app::window

@@ -435,10 +435,15 @@ void test_theme_star_is_the_validator() {
             R"json(","locked":null,"note":"not in the config: the window's rules (scripts/views/theme.star) give its default"}})json");
     }
 
-    // A migrated key shows its shipped default. Set is refused: the frame does not apply it.
+    // A migrated key shows its shipped default.
     t = text_of(call_tool(srv, emma(), 188, R"({"action":"show","key":"sounds.tab"})"), err);
     CHECK(!err);
     CHECK(t == pre + R"({"ok":true,"show":{"effective":"select","key":"sounds.tab","locked":null,"shipped":"select"}})");
+    // Set is taken for a cue v1 would take, and refused, with the reason, for one it would not (roadmap row 4.6).
+    t = text_of(call_tool(srv, emma(), 189, R"({"action":"set","key":"sounds.tab","value":"ding","who":"Glenn"})"), err);
+    CHECK(err && has(t, "sounds.tab names \"ding\", which is no cue of its own"));
+    t = text_of(call_tool(srv, emma(), 190, R"({"action":"set","key":"sounds.send.gain","value":"2","who":"Glenn"})"), err);
+    CHECK(err && has(t, "sounds.send.gain must be a number from 0 to 1"));
     // Every root the frame does not apply. The sentence names that root, so dropping one from theme.star fails here.
     static const char* const kUnappliedRoots[] = {
         "account_auto_label",
@@ -472,7 +477,6 @@ void test_theme_star_is_the_validator() {
         "session_menu_passes",
         "show_tabs",
         "sign_in_on_select",
-        "sounds",
         "tab_navigation",
         "tab_navigation_wrap",
         "tab_types",
@@ -483,7 +487,7 @@ void test_theme_star_is_the_validator() {
         "ui_keys",
         "ui_text",
     };
-    CHECK(sizeof kUnappliedRoots / sizeof kUnappliedRoots[0] == 41);
+    CHECK(sizeof kUnappliedRoots / sizeof kUnappliedRoots[0] == 40);
     int unapplied_id = 1000;
     for (const char* root : kUnappliedRoots) {
         const std::string args = std::string("{\"action\":\"set\",\"key\":\"") + root +

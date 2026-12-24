@@ -62,15 +62,14 @@ std::string quote_for_prompt(std::string_view selected, std::string_view before)
     return out + "\n";
 }
 
-// v1 View::goalSetText: the goal of a `/goal <text>` line, else empty.
+}  // namespace
+
 std::string goal_set_text(const std::string& text) {
     static constexpr std::string_view kGoal = "/goal ";
     if (text.compare(0, kGoal.size(), kGoal) != 0) return {};
     const auto start = text.find_first_not_of(" \t", kGoal.size());
     return start == std::string::npos ? std::string() : text.substr(start);
 }
-
-}  // namespace
 
 std::string UnifiedWindowEngine::attachment_words(const char* fn, const std::string& args_json) const {
     const auto said = call_view("scripts/views/attachments.star", fn, args_json);

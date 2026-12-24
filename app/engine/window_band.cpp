@@ -23,8 +23,9 @@ const char* kind_name(window::TabGroup group) {
     return "ai";
 }
 
-// The settings of the layer this window's sync holds, as JSON; {} for none.
-std::string layer_settings_json(const sync::WindowSync* win) {
+}  // namespace
+
+std::string window_layer_settings_json(const sync::WindowSync* win) {
     if (win == nullptr) return "{}";
     const auto record = win->get(ui_layer_store::kLayerKind, ui_layer_store::kLayerKey);
     if (!record) return "{}";
@@ -35,8 +36,6 @@ std::string layer_settings_json(const sync::WindowSync* win) {
     const auto* settings = layer.find("settings");
     return settings != nullptr && settings->is_object() ? broker::ui_json(*settings) : "{}";
 }
-
-}  // namespace
 
 std::string window_band_state_json(const window::WindowShell& shell) {
     namespace jl = nexus::starlark::detail;
@@ -77,7 +76,7 @@ bool paint_window_band(WindowPainter& painter, const window::WindowShell& shell,
     };
     paint.view_module = kWindowViewModule;
     paint.state_json = window_band_state_json(shell);
-    paint.layer_json = layer_settings_json(win);
+    paint.layer_json = window_layer_settings_json(win);
     paint.script_error = script_error;
     paint.time_s = time_s;
     paint.width_px = width_px;
