@@ -1,3 +1,4 @@
+#include "../common/image_extent.h"
 #include "../common/peer_question.h"
 #include "transcript.h"
 #include "reply_image_id.h"
@@ -12,10 +13,6 @@
 namespace nexus::app::window {
 
 namespace {
-
-std::uint16_t read_be16(const std::uint8_t* p) noexcept {
-    return static_cast<std::uint16_t>((static_cast<std::uint16_t>(p[0]) << 8) | p[1]);
-}
 
 std::uint32_t read_be32(const std::uint8_t* p) noexcept {
     return (static_cast<std::uint32_t>(p[0]) << 24) | (static_cast<std::uint32_t>(p[1]) << 16) |
@@ -366,39 +363,13 @@ ImageHeader inspect_image_header(const std::vector<std::uint8_t>& bytes) noexcep
     if (bytes.size() >= 30 && bytes[0] == 'R' && bytes[1] == 'I' && bytes[2] == 'F' && bytes[3] == 'F' &&
         bytes[8] == 'W' && bytes[9] == 'E' && bytes[10] == 'B' && bytes[11] == 'P') {
         hdr.format = ImageFormat::Webp;
-        if (bytes[12] == 'V' && bytes[13] == 'P' && bytes[14] == '8' && bytes[15] == 'X' && bytes.size() >= 30) {
-            hdr.width_px = 1u + (static_cast<std::uint32_t>(bytes[24]) | (static_cast<std::uint32_t>(bytes[25]) << 8) |
-                                 (static_cast<std::uint32_t>(bytes[26]) << 16));
-            hdr.height_px = 1u + (static_cast<std::uint32_t>(bytes[27]) | (static_cast<std::uint32_t>(bytes[28]) << 8) |
-                                  (static_cast<std::uint32_t>(bytes[29]) << 16));
-        } else {
-            hdr.width_px = 1;
-            hdr.height_px = 1;
-        }
+        // A header that gives no extent leaves none: such bytes are no picture.
+        if (!common::image_extent::webp_extent(bytes, &hdr.width_px, &hdr.height_px)) hdr.width_px = hdr.height_px = 0;
         return hdr;
     }
     if (bytes.size() >= 4 && bytes[0] == 0xFF && bytes[1] == 0xD8) {
         hdr.format = ImageFormat::Jpeg;
-        std::size_t i = 2;
-        while (i + 4 < bytes.size()) {
-            if (bytes[i] != 0xFF) break;
-            const std::uint8_t marker = bytes[i + 1];
-            if (marker == 0xD9 || marker == 0xDA) break;
-            if (marker == 0x00 || (marker >= 0xD0 && marker <= 0xD7)) {
-                i += 2;
-                continue;
-            }
-            const std::uint16_t seg_len = read_be16(bytes.data() + i + 2);
-            if (seg_len < 2 || i + 2 + seg_len > bytes.size()) break;
-            if ((marker == 0xC0 || marker == 0xC2) && seg_len >= 7) {
-                hdr.height_px = read_be16(bytes.data() + i + 5);
-                hdr.width_px = read_be16(bytes.data() + i + 7);
-                return hdr;
-            }
-            i += 2 + seg_len;
-        }
-        hdr.width_px = 1;
-        hdr.height_px = 1;
+        if (!common::image_extent::jpeg_extent(bytes, &hdr.width_px, &hdr.height_px)) hdr.width_px = hdr.height_px = 0;
         return hdr;
     }
     return hdr;
