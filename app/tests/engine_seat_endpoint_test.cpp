@@ -438,7 +438,7 @@ void test_all_five_harnesses_receive_per_seat_endpoints() {
 
         const auto lines_after = written_stdin;
         drivers::JsonValue resume_doc;
-        CHECK(drivers::parse_json(lines_after.back(), resume_doc).is_ok());
+        CHECK(drivers::parse_json(last_open(lines_after), resume_doc).is_ok());
         CHECK(resume_doc.get_str("method").value_or("") == "session/resume");
         const auto* rp = resume_doc.get("params");
         CHECK(rp != nullptr);
