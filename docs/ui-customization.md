@@ -36,6 +36,8 @@ each lists its fields. The game also describes a **kit theme**: the variant, the
 | `button`, `image`, `spacer` | the small generic nodes | `elements/controls.h` |
 | `tab_strip` | a strip of tabs | `elements/tab_strip.h` |
 | `reply` | the text of one message: Markdown, code, tables, quotes, links and images | `elements/reply.h`, and its look's in `elements/reply_look.h` |
+| `transcript` | a session's conversation, whole: it reads and lays out the entries itself | `elements/transcript.h` |
+| `bubble` | one box of text as a conversation's, for what stands under it | `elements/bubble.h` |
 | `legacy` | the hand-drawn window, where the node's box is | `elements/legacy.h` |
 
 Where any node sits in its parent (sizes, margins, `flex`, `self`) is the same for all of them: `elements/place.h`.

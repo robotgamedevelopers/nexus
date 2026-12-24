@@ -1021,10 +1021,10 @@ void Transcript::declare_notice(Frame& f, PrLayoutNode row, std::size_t i) {
     std::string_view plain = std::string_view(e.text).substr(0, start);
     while (!plain.empty() && (plain.back() == '\n' || plain.back() == ' ')) plain.remove_suffix(1);
     message(open ? std::string_view(e.text) : plain);
-    const auto toggle = prKitButton(f.kit, bubble,
-                                    PrKitButton{.key = prHashMixKeys(prHashMixKeys(key_of("details"), spec_.session), e.entry_seq),
-                                                .text = view_of(open ? spec_.hide_details : spec_.show_details)},
-                                    PrKitButtonStyle{});
+    PrKitButton button{};
+    button.key = prHashMixKeys(prHashMixKeys(key_of("details"), spec_.session), e.entry_seq);
+    button.text = view_of(open ? spec_.hide_details : spec_.show_details);
+    const auto toggle = prKitButton(f.kit, bubble, button, PrKitButtonStyle{});
     motion_->aside(toggle);
     if (prKitActivated(f.kit, toggle)) {
         if (open) open_details_.erase(id);
@@ -1059,11 +1059,14 @@ PrLayoutNode Transcript::declare_tools(Frame& f, PrLayoutNode column, std::size_
     s.outline(look.outline_width, look.outline_ink);
     const auto tools = s.declare(f, column, key);
     if (tool.chevron_size) {
-        const auto icon = prKitPathIcon(f.kit, tools,
-                                        PrKitPathIcon{.key = key_of("tool-chevron"),
-                                                      .path = prKitIconPath(f.kit, PrStudioIconKind_ChevronRight),
-                                                      .color = tool.chevron_ink, .stroked = true},
-                                        PrKitIconStyle{.size = *tool.chevron_size, .tone = PrKitTone_Auto, ._pad = {}});
+        PrKitPathIcon arrow{};
+        arrow.key = key_of("tool-chevron");
+        arrow.path = prKitIconPath(f.kit, PrStudioIconKind_ChevronRight);
+        arrow.color = tool.chevron_ink;
+        arrow.stroked = true;
+        PrKitIconStyle size{};
+        size.size = *tool.chevron_size;
+        const auto icon = prKitPathIcon(f.kit, tools, arrow, size);
         f.restyle_box(icon, [&](PrLayoutBoxStyle& box) {
             box.position = PrLayoutPosition_Absolute;
             box.inset[PrRectSide_Left] = prLayoutLengthPx(look.padding_x);
