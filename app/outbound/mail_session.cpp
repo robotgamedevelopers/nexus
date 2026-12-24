@@ -514,9 +514,21 @@ public:
         if (auto stop = exchange("EHLO " + helo, 250, reply)) return stop;
         if (auto stop = login(reply)) return stop;
         if (auto stop = exchange("MAIL FROM:<" + account_.address + ">", 250, reply)) return stop;
+        // As smtplib's sendmail: the message goes to every recipient the server takes, and fails when it takes none.
+        std::size_t taken = 0;
+        std::optional<Stop> last;
         for (const std::string& r : to) {
-            if (auto stop = exchange("RCPT TO:<" + r + ">", 250, reply, 251)) return stop;
+            auto stop = exchange("RCPT TO:<" + r + ">", 250, reply, 251);
+            if (!stop) {
+                ++taken;
+                continue;
+            }
+            const bool refused = stop->outcome == Outcome::failed && stop->why.rfind("SMTP send failed: RCPT: ", 0) == 0;
+            if (!refused || reply.code == 421) return stop;
+            not_taken_.push_back(r + " (" + reply_words(reply) + ")");
+            last = std::move(stop);
         }
+        if (taken == 0) return last;
         if (auto stop = exchange("DATA", 354, reply)) return stop;
         const std::string data = mime::smtp_data(message);
         if (auto stop = conn_.send(reinterpret_cast<const std::uint8_t*>(data.data()), data.size(), true)) {
@@ -524,9 +536,16 @@ public:
         }
         if (auto stop = read_reply(read_line, reply)) return failed(*stop);
         if (reply.code != 250) return Stop{Outcome::failed, "SMTP send failed: DATA: " + reply_words(reply)};
-        // QUIT, as smtplib's close: a failure to say it is no failure of the call.
-        if (auto stop = send_text(conn_, "QUIT\r\n"); stop && stop->outcome != Outcome::failed) return stop;
+        // The server has the message: nothing after this makes the call a failure, or the AI would send it twice.
+        (void)send_text(conn_, "QUIT\r\n");
         return std::nullopt;
+    }
+
+    // " Not delivered to: ..." for recipients the server refused while it took others, or empty.
+    std::string not_delivered() const {
+        std::string out;
+        for (const std::string& r : not_taken_) out += (out.empty() ? " Not delivered to: " : ", ") + r;
+        return out;
     }
 
 private:
@@ -680,6 +699,7 @@ private:
     std::optional<Credential> credential_;
     Connection conn_;
     Wire wire_;
+    std::vector<std::string> not_taken_;
 };
 
 MailAnswer answer_ok(std::string text) {
@@ -1003,11 +1023,13 @@ MailAnswer MailClient::run_sessions(const std::string& ai, const MailAccount& ac
     const std::string from = mime::ai_from(ai, account.address);
     if (req.action == "send") {
         return end(s, std::nullopt,
-                   "Sent email from " + from + " to " + join(out.to, ", ") + " (Message-ID: " + out.message_id + ")");
+                   "Sent email from " + from + " to " + join(out.to, ", ") + " (Message-ID: " + out.message_id + ")" +
+                       s.not_delivered());
     }
     return end(s, std::nullopt,
                "Replied from " + from + " to " + join(out.to, ", ") + " (In-Reply-To: " +
-                   (orig_id.empty() ? std::string("none") : orig_id) + ", Message-ID: " + out.message_id + ")");
+                   (orig_id.empty() ? std::string("none") : orig_id) + ", Message-ID: " + out.message_id + ")" +
+                   s.not_delivered());
 }
 
 engine::AsyncJobSpec make_mail_job(std::shared_ptr<const MailClient> client, std::string ai, MailAccount account,

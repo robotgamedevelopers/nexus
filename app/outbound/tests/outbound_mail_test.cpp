@@ -423,6 +423,36 @@ void test_send_implicit() {
     CHECK(other.run(send_req()).error == "SMTP send failed: No suitable authentication method found.");
 }
 
+// Recipients as smtplib's sendmail took them: the message goes to those the server accepts and the answer names the
+// others; none accepted is a failure and no DATA. Once the server has the message, a call that ends while saying QUIT is
+// not a failure. Catches one refused recipient stopping the rest, a refusal hidden, and an AI told to send twice.
+void test_send_recipients() {
+    const std::string to_mail = "220 hi\r\n250-x\r\n250 AUTH PLAIN\r\n235 ok\r\n250 ok\r\n";
+    ob::MailRequest two = send_req();
+    two.to = {"gone@y.org", "bob@y.org"};
+    Rig some;
+    some.backend.script.response = to_mail + "550 no such user\r\n250 ok\r\n354 go\r\n250 queued\r\n";
+    const ob::MailAnswer a = some.run(two);
+    CHECK_MSG(a.outcome == ob::Outcome::ok, a.error);
+    CHECK_MSG(has(a.text, "@mail.example>) Not delivered to: gone@y.org (550 no such user)"), a.text);
+    CHECK(has(some.backend.sent.str(), "RCPT TO:<gone@y.org>\r\nRCPT TO:<bob@y.org>\r\nDATA\r\n"));
+
+    Rig none;
+    none.backend.script.response = to_mail + "550 no such user\r\n551 nor here\r\n";
+    const ob::MailAnswer n = none.run(two);
+    CHECK_MSG(n.outcome == ob::Outcome::failed && n.error == "SMTP send failed: RCPT: 551 nor here", n.error);
+    CHECK(!has(none.backend.sent.str(), "DATA"));
+
+    Rig quit;
+    quit.backend.script.response = "220 hi\r\n" + kSmtpAfterGreeting;
+    quit.backend.script.on_op = [&](const char* op) {
+        if (std::string(op) == "write" && has(quit.backend.sent.str(), "\r\n.\r\n")) quit.cancel = true;
+    };
+    const ob::MailAnswer q = quit.run(send_req());
+    CHECK(quit.cancel.load());
+    CHECK_MSG(q.outcome == ob::Outcome::ok && q.text.rfind("Sent email from ", 0) == 0, q.error);
+}
+
 // The AUTH mechanisms v1's smtplib tried, in its order: CRAM-MD5, PLAIN, LOGIN; a refused one falls to the next.
 // Catches a wrong HMAC, a wrong LOGIN dialogue, or no fallback.
 void test_smtp_auth_mechanisms() {
@@ -604,6 +634,7 @@ int main() {
     test_imap_failures();
     test_session_limits();
     test_send_implicit();
+    test_send_recipients();
     test_smtp_auth_mechanisms();
     test_loopback_plaintext();
     test_send_starttls();
