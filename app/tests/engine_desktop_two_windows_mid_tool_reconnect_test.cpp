@@ -1,3 +1,4 @@
+#include "app/tests/spoken_entries.h"
 #include "desktop_test_harness.h"
 
 #include <cstddef>
@@ -99,7 +100,7 @@ public:
         ci::Input enter;
         enter.kind = ci::InputKind::key_down;
         enter.key_sym = 13u;
-        window_.route_input(enter);
+        nexus::app::test::send_with_enter(window_, enter);
         pump_all();
         test::require(window_.shell().draft_for_session(t.session_id).text.empty(),
                       "accepted command cleared draft on window peer");
@@ -128,8 +129,8 @@ struct TranscriptSnapshot {
 std::vector<TranscriptSnapshot> snapshot_transcript(const window::SessionTranscript* tx) {
     test::require(tx != nullptr && tx->streaming_text().empty(), "settled transcript exists");
     std::vector<TranscriptSnapshot> out;
-    out.reserve(tx->committed_entries().size());
-    for (const auto& entry : tx->committed_entries()) {
+    out.reserve(nexus::app::test::spoken(*tx).size());
+    for (const auto& entry : nexus::app::test::spoken(*tx)) {
         out.push_back(TranscriptSnapshot{entry.kind, entry.closed, entry.text});
     }
     return out;
@@ -139,7 +140,7 @@ void verify_transcript_matches(const window::SessionTranscript* tx,
                                const std::vector<TranscriptSnapshot>& expected,
                                const char* label) {
     test::require(tx != nullptr && tx->streaming_text().empty(), label);
-    const auto& entries = tx->committed_entries();
+    const auto& entries = nexus::app::test::spoken(*tx);
     test::require(entries.size() == expected.size(), label);
     for (std::size_t i = 0; i < expected.size(); ++i) {
         test::require(entries[i].kind == expected[i].kind &&
@@ -298,10 +299,10 @@ void test_two_windows_mid_tool_reconnect(const char* repo_root) {
                           return drv && drv->open_turn == 1 &&
                                  win_a->cursor_look(alpha_id) == sync::CursorLook::Pulse &&
                                  win_b.cursor_look(alpha_id) == sync::CursorLook::Pulse &&
-                                 ta && ta->streaming_text().empty() && ta->committed_entries().size() == 2u &&
-                                 tb && tb->streaming_text().empty() && tb->committed_entries().size() == 2u &&
-                                 ta->committed_entries()[1].text == kPreToolText &&
-                                 tb->committed_entries()[1].text == kPreToolText;
+                                 ta && ta->streaming_text().empty() && nexus::app::test::spoken(*ta).size() == 2u &&
+                                 tb && tb->streaming_text().empty() && nexus::app::test::spoken(*tb).size() == 2u &&
+                                 nexus::app::test::spoken(*ta)[1].text == kPreToolText &&
+                                 nexus::app::test::spoken(*tb)[1].text == kPreToolText;
                       }),
                       "BOTH windows observed tool_use sealing pre-tool text with open_turn == 1");
         win_a->verify_render_clean();
@@ -353,12 +354,12 @@ void test_two_windows_mid_tool_reconnect(const char* repo_root) {
                           return drv && drv->open_turn == 0 && drv->next_turn == 2 &&
                                  win_a->cursor_look(alpha_id) == sync::CursorLook::Grey &&
                                  win_b.cursor_look(alpha_id) == sync::CursorLook::Grey &&
-                                 ta && ta->streaming_text().empty() && ta->committed_entries().size() == 3u &&
-                                 tb && tb->streaming_text().empty() && tb->committed_entries().size() == 3u &&
-                                 ta->committed_entries()[0].text == kTurn1Prompt &&
-                                 ta->committed_entries()[1].text == kPreToolText &&
-                                 ta->committed_entries()[2].text == kPostToolFull &&
-                                 tb->committed_entries()[2].text == kPostToolFull;
+                                 ta && ta->streaming_text().empty() && nexus::app::test::spoken(*ta).size() == 3u &&
+                                 tb && tb->streaming_text().empty() && nexus::app::test::spoken(*tb).size() == 3u &&
+                                 nexus::app::test::spoken(*ta)[0].text == kTurn1Prompt &&
+                                 nexus::app::test::spoken(*ta)[1].text == kPreToolText &&
+                                 nexus::app::test::spoken(*ta)[2].text == kPostToolFull &&
+                                 nexus::app::test::spoken(*tb)[2].text == kPostToolFull;
                       }),
                       "BOTH windows converged identically on Turn 1 settlement after mid-tool reconnect");
         test::require(host.spawned_specs().size() == 1u && turn1_sends == 1u &&
@@ -391,10 +392,10 @@ void test_two_windows_mid_tool_reconnect(const char* repo_root) {
                           return drv && drv->open_turn == 0 && drv->next_turn == 3 &&
                                  win_a->cursor_look(alpha_id) == sync::CursorLook::Grey &&
                                  win_b.cursor_look(alpha_id) == sync::CursorLook::Grey &&
-                                 ta && ta->streaming_text().empty() && ta->committed_entries().size() == 5u &&
-                                 tb && tb->streaming_text().empty() && tb->committed_entries().size() == 5u &&
-                                 ta->committed_entries()[3].text == kTurn2Prompt &&
-                                 ta->committed_entries()[4].text == kTurn2Full;
+                                 ta && ta->streaming_text().empty() && nexus::app::test::spoken(*ta).size() == 5u &&
+                                 tb && tb->streaming_text().empty() && nexus::app::test::spoken(*tb).size() == 5u &&
+                                 nexus::app::test::spoken(*ta)[3].text == kTurn2Prompt &&
+                                 nexus::app::test::spoken(*ta)[4].text == kTurn2Full;
                       }),
                       "BOTH windows settled Turn 2 identically");
 
@@ -476,8 +477,8 @@ void test_two_windows_mid_tool_reconnect(const char* repo_root) {
         test::require(pump_until([&] {
                           const auto* ta = win_a.transcript(alpha_id);
                           const auto* tb = win_b.transcript(alpha_id);
-                          return ta && ta->committed_entries().size() == settled_transcript.size() &&
-                                 tb && tb->committed_entries().size() == settled_transcript.size();
+                          return ta && nexus::app::test::spoken(*ta).size() == settled_transcript.size() &&
+                                 tb && nexus::app::test::spoken(*tb).size() == settled_transcript.size();
                       }),
                       "both reopened windows loaded full settled transcript");
 

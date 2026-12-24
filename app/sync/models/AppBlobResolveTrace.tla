@@ -8,10 +8,14 @@
      start  a fresh server and window: every id idle, nothing held, awaited or open;
      ask    the window asks for an id not shown: an awaited id waits for the same answer (no new call, no new
             job); any other is refused at once (one call) or gets a job (one call, one job, now awaited);
-     job    an open job ends: its id is shown and held, or refused; either way no longer awaited.
+     job    an open job ends: its id is shown, with the file as it was then, or refused; either way no longer
+            awaited, and nothing held;
+     letgo  the window lets a shown id's bytes go: idle again, to be asked for again.
+
+   Between steps the walk writes the files again (`file` counts how often); `have` is the one the window shows.
 
    Each record must follow its predecessor by its step, and keep AppBlobResolve's invariants at a quiet link:
-   asked iff awaited iff one job open (AnswerOwed, AwaitedHasJob, OneJob), shown only when held (ShownIsHeld). *)
+   asked iff awaited iff one job open (AnswerOwed, AwaitedHasJob, OneJob), nothing held (NothingKept). *)
 EXTENDS Sequences, Integers, FiniteSets, TLC, AppBlobResolveTraceData
 
 VARIABLES cursor, ok
@@ -25,7 +29,7 @@ Quiet(r) ==
     /\ \A i \in Ids : (r.win[i] = "asked") <=> (i \in r.awaited)
     /\ \A i \in Ids : (i \in r.awaited) <=> (r.jobs[i] = 1)
     /\ \A i \in Ids : r.jobs[i] <= 1
-    /\ \A i \in Ids : r.win[i] = "shown" => i \in r.held
+    /\ r.held = {}
 
 Fresh(r) ==
     /\ \A i \in Ids : r.win[i] = "idle" /\ r.jobs[i] = 0 /\ r.calls[i] = 0
@@ -56,13 +60,20 @@ JobStep(p, r) ==
     /\ r.calls[i] = p.calls[i]
     /\ \A k \in Ids \ {i} : r.win[k] = p.win[k] /\ r.jobs[k] = p.jobs[k] /\ r.calls[k] = p.calls[k]
     /\ IF r.outcome = "ok"
-       THEN r.held = p.held \cup {i} /\ r.win[i] = "shown"
+       THEN r.held = p.held /\ r.win[i] = "shown" /\ r.have[i] = r.file[i]
        ELSE r.held = p.held /\ r.win[i] = "refused"
+
+LetGoStep(p, r) ==
+    LET i == r.id IN
+    /\ p.win[i] = "shown" /\ r.win[i] = "idle"
+    /\ r.jobs = p.jobs /\ r.calls = p.calls /\ r.held = p.held /\ r.awaited = p.awaited
+    /\ \A k \in Ids \ {i} : r.win[k] = p.win[k]
 
 Step(p, r) ==
     CASE r.op = "start" -> Fresh(r)
       [] r.op = "ask" -> AskStep(p, r)
       [] r.op = "job" -> JobStep(p, r)
+      [] r.op = "letgo" -> LetGoStep(p, r)
       [] OTHER -> FALSE
 
 Init ==

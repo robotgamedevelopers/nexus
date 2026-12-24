@@ -160,8 +160,11 @@ app_sync_tlc(app_transcript_trace_faulty AppTranscriptTrace AppTranscriptTrace.c
              NODEADLOCK WALK app_transcript_walk DATA AppTranscriptTraceData SEED 1 STEPS 1 FAULTY stale)
 
 # A blob the server does not hold, answered by the engine's resolver now or later (reply images): the model at two
-# ids and two asks each, its two reversed witnesses, and the trace walk over the real ServerSync and WindowSync.
+# ids and two asks each, with a file written again between them, its reversed witnesses, and the trace walk over the real ServerSync and WindowSync.
 app_sync_tlc(app_sync_blob_tlc_model AppBlobResolve AppBlobResolve.cfg pass NODEADLOCK)
+app_sync_tlc(app_sync_blob_tlc_rewrite AppBlobResolve AppBlobRewrite.cfg pass NODEADLOCK)
+app_sync_tlc(app_sync_blob_tlc_kept AppBlobResolve witnesses/WAppBlobKept.cfg invariant PROPERTY NothingKept NODEADLOCK)
+app_sync_tlc(app_sync_blob_tlc_kept_stale AppBlobResolve witnesses/WAppBlobKeptStale.cfg invariant PROPERTY Fresh NODEADLOCK)
 app_sync_tlc(app_sync_blob_tlc_resolve_twice AppBlobResolve witnesses/WAppBlobResolveTwice.cfg invariant PROPERTY OneJob NODEADLOCK)
 app_sync_tlc(app_sync_blob_tlc_silent_refusal AppBlobResolve witnesses/WAppBlobSilentRefusal.cfg invariant PROPERTY AnswerOwed NODEADLOCK)
 foreach(seed 1 2 3)
@@ -170,6 +173,8 @@ foreach(seed 1 2 3)
 endforeach()
 app_sync_tlc(app_sync_blob_trace_faulty AppBlobResolveTrace AppBlobResolveTrace.cfg invariant PROPERTY Matches NODEADLOCK
              WALK app_sync_blob_walk DATA AppBlobResolveTraceData SEED 1 STEPS 1 FAULTY resolvetwice)
+app_sync_tlc(app_sync_blob_trace_faulty_keep AppBlobResolveTrace AppBlobResolveTrace.cfg invariant PROPERTY Matches NODEADLOCK
+             WALK app_sync_blob_walk DATA AppBlobResolveTraceData SEED 1 STEPS 1 FAULTY keep)
 
 # A file the window sends the server (attachments), in chunks one at a time, answered now or later by the engine's
 # receiver: the model at two uploads of two chunks and one dropped link or new window, its three reversed witnesses, and the trace
@@ -227,3 +232,50 @@ foreach(fault local nomend postviewed keepseen)
     app_sync_tlc(app_sync_attention_trace_${fault} AppAttentionTrace AppAttentionTrace.cfg invariant PROPERTY Matches NODEADLOCK
                  WALK app_sync_attention_walk DATA AppAttentionTraceData SEED 1 STEPS 600 FAULTY ${fault})
 endforeach()
+
+# Port piece D1, the growing reply in pieces (AppTranscriptGrowth.tla), both views: capacity 3 over two transactions,
+# and capacity 2 over three (a piece left by one reply, hidden growth over it, then another reply). Both at 3 pass the
+# two minutes of a check. Each reversed witness is refused by its invariant; the trace walk over the real objects runs
+# at capacity 4.
+app_sync_tlc(app_transcript_growth_tlc_model AppTranscriptGrowth AppTranscriptGrowth.cfg pass)
+app_sync_tlc(app_transcript_growth_tlc_long AppTranscriptGrowth AppTranscriptGrowthLong.cfg pass)
+app_sync_tlc(app_transcript_growth_tlc_noprefix AppTranscriptGrowth witnesses/WAppTranscriptGrowthNoPrefix.cfg invariant
+             PROPERTY StoreReads)
+app_sync_tlc(app_transcript_growth_tlc_noerase AppTranscriptGrowth witnesses/WAppTranscriptGrowthNoErase.cfg invariant
+             PROPERTY NoStray)
+app_sync_tlc(app_transcript_growth_tlc_stalecache AppTranscriptGrowth witnesses/WAppTranscriptGrowthStaleCache.cfg invariant
+             PROPERTY CacheTruth)
+app_sync_tlc(app_transcript_growth_tlc_whole AppTranscriptGrowth witnesses/WAppTranscriptGrowthWhole.cfg invariant
+             PROPERTY OnlyNew)
+app_sync_tlc(app_transcript_growth_tlc_readall AppTranscriptGrowth witnesses/WAppTranscriptGrowthReadAll.cfg invariant
+             PROPERTY WindowReads)
+foreach(seed 1 2 3)
+    app_sync_tlc(app_transcript_growth_trace_${seed} AppTranscriptGrowthTrace AppTranscriptGrowthTrace.cfg pass
+                 WALK app_transcript_growth_walk DATA AppTranscriptGrowthTraceData SEED ${seed} STEPS 200)
+endforeach()
+app_sync_tlc(app_transcript_growth_trace_faulty AppTranscriptGrowthTrace AppTranscriptGrowthTrace.cfg invariant
+             PROPERTY Matches NODEADLOCK WALK app_transcript_growth_walk DATA AppTranscriptGrowthTraceData SEED 1
+             STEPS 1 FAULTY extra)
+
+# Port piece D1, older entries on request (AppTranscriptHistory.tla): capacity 3, a tail and a page of one entry;
+# the liveness of the asks on its own at one transaction less; each reversed witness refused by its property; the
+# trace walk over the real ServerSync and WindowSync at the code's own tail.
+app_sync_tlc(app_transcript_history_tlc_model AppTranscriptHistory AppTranscriptHistory.cfg pass)
+app_sync_tlc(app_transcript_history_tlc_live AppTranscriptHistory AppTranscriptHistoryLive.cfg pass)
+app_sync_tlc(app_transcript_history_tlc_pageahead AppTranscriptHistory witnesses/WAppTranscriptHistoryPageAhead.cfg invariant
+             PROPERTY Held)
+app_sync_tlc(app_transcript_history_tlc_keepbelow AppTranscriptHistory witnesses/WAppTranscriptHistoryKeepBelow.cfg invariant
+             PROPERTY Held)
+app_sync_tlc(app_transcript_history_tlc_shrinkstays AppTranscriptHistory witnesses/WAppTranscriptHistoryShrinkStays.cfg invariant
+             PROPERTY Bounds)
+app_sync_tlc(app_transcript_history_tlc_stalepage AppTranscriptHistory witnesses/WAppTranscriptHistoryStalePage.cfg invariant
+             PROPERTY Held)
+app_sync_tlc(app_transcript_history_tlc_lostask AppTranscriptHistory witnesses/WAppTranscriptHistoryLostAsk.cfg liveness
+             PROPERTY Whole)
+foreach(seed 1 2 3)
+    app_sync_tlc(app_transcript_history_trace_${seed} AppTranscriptHistoryTrace AppTranscriptHistoryTrace.cfg pass
+                 WALK app_transcript_history_walk DATA AppTranscriptHistoryTraceData SEED ${seed} STEPS 200)
+endforeach()
+app_sync_tlc(app_transcript_history_trace_faulty AppTranscriptHistoryTrace AppTranscriptHistoryTrace.cfg invariant
+             PROPERTY Matches NODEADLOCK WALK app_transcript_history_walk DATA AppTranscriptHistoryTraceData SEED 1
+             STEPS 3 FAULTY below)

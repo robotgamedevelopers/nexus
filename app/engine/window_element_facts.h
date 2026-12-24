@@ -9,6 +9,8 @@
 // To carry a new long datum: a virtual here with an empty default, and its answer in window_facts_reader.cpp.
 #pragma once
 
+#include "app/engine/window_clip.h"
+
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -28,6 +30,19 @@ struct TranscriptFacts {
     std::uint64_t revision = 0;
     std::uint64_t open_turn_id = 0;   // the turn that is still growing, 0 for none
     const std::vector<sync::SyncedTranscriptEntry>* entries = nullptr;   // never null in an answer
+    // Changes when a whole entry does, and not when a reply grows; 0 when that is not known.
+    std::uint64_t sealed_revision = 0;
+};
+
+// An image a reply names by its path, as the window has it so far.
+struct ReplyImageHeld {
+    enum class State : std::uint8_t { Asking, Shown, Refused };
+    State state = State::Asking;
+    std::string refusal;                   // refused: the server's code (and detail), which the game words
+    const std::uint8_t* data = nullptr;    // shown: the file's own bytes
+    std::size_t size = 0;
+    std::uint64_t version = 0;             // shown: another when its bytes came again, as from a rewritten file
+    std::uint32_t width_px = 0, height_px = 0;
 };
 
 // A session's draft as its composer holds it: its typed text, and the caret and the selection's other end, in bytes.
@@ -61,6 +76,16 @@ public:
     virtual bool blob(std::string_view blob_id, const BytesFn& read) const { (void)blob_id; (void)read; return false; }
     // Why the server refused a blob (a code, which the game words); empty for no refusal.
     virtual std::string blob_refusal(std::string_view blob_id) const { (void)blob_id; return {}; }
+    // The image a reply of `session_id` names by `path`. Asking is what has the server asked: call it for each image
+    // drawn, in every frame that draws it, and one no frame has drawn for a while may be let go.
+    virtual ReplyImageHeld reply_image(std::uint64_t session_id, std::string_view path, std::string_view alt) const {
+        (void)session_id; (void)path; (void)alt;
+        return {};
+    }
+    // What is typed so far in the open secret dialog, for its field alone (elements/card.h secret_field): the dialog's own
+    // bytes, borrowed until the next edit. Empty while locked, and when no dialog is open. Never copied, logged or given
+    // to the game.
+    virtual std::string_view secret_text() const { return {}; }
     // A session's draft; false when it has none.
     virtual bool draft(std::uint64_t session_id, WindowDraft& out) const { (void)session_id; (void)out; return false; }
 };
@@ -74,8 +99,16 @@ public:
 
     // The session's draft is now this; its caret and anchor are held within its text. Its quoted images and blocks stay.
     virtual bool set_draft(std::uint64_t session_id, const WindowDraft& draft) { (void)session_id; (void)draft; return false; }
+    // What is typed in the open secret dialog is now this; false, and unchanged, when it cannot hold it.
+    virtual bool set_secret(std::string_view text) { (void)text; return false; }
     // Puts plain text on the system's clipboard; false where the window cannot yet.
     virtual bool copy_text(std::string_view text) { (void)text; return false; }
+    // Puts a copy on the system's clipboard in every flavour it has: its text, its HTML, an image's own bytes. False
+    // where the window cannot, or the system refused.
+    virtual bool copy(const WindowClip& clip) { (void)clip; return false; }
+    // Text or an image for an action to put into the draft (window_clip.h), under the id the
+    // element's event names it by; kept until that event's actions are done.
+    virtual bool hand_over(const std::string& id, WindowClip clip) { (void)id; (void)clip; return false; }
 };
 
 // The part of the window that is still drawn by hand (app/window/widget_renderer.*), whole, as RGBA8 in the frame's own

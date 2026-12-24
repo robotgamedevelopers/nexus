@@ -741,6 +741,8 @@ public:
                 if (!window::handle_window_clipboard_key(shell_, input, now_sec) && !input.composing) {
                     (void)shell_.key_press(window::window_key_event(input), now_sec);
                 }
+            } else if (input.kind == InputKind::paste && !shell_.archive_question_open()) {
+                if (!input.text.empty()) (void)shell_.insert_committed_text(input.text, static_cast<double>(++frame_seq_) * 0.016);
             } else if (input.kind == core::interface::InputKind::text && !shell_.archive_question_open()) {
                 if (input.composing) shell_.update_composing_text(input.text, input.key_code, input.key_sym);
                 else (void)shell_.insert_committed_text(input.text, static_cast<double>(++frame_seq_) * 0.016);

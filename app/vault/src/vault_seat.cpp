@@ -748,6 +748,17 @@ Status VaultStore::flush_pending(const std::map<std::string, PqIdentity>& seat_k
     return Status::success();
 }
 
+void VaultStore::forget_pending(std::string_view seat, std::string_view name) {
+    for (auto& p : pending_) {
+        if (!p.is_key_seed && p.seat == seat && p.name == name) p.value.clear();
+    }
+    pending_.erase(std::remove_if(pending_.begin(), pending_.end(),
+                                  [&](const PendingSecret& p) {
+                                      return !p.is_key_seed && p.seat == seat && p.name == name;
+                                  }),
+                   pending_.end());
+}
+
 bool VaultStore::has_pending_for(std::string_view seat, std::string_view name) const noexcept {
     for (const auto& p : pending_) {
         if (p.seat == seat && p.name == name) return true;

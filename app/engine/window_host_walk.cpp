@@ -1,6 +1,6 @@
 // A seeded walk over the real window host (window_host.h), for app/engine/models/EngineWindowHostTrace.tla: the window
 // locks and unlocks, its state changes to one the game draws or one it cannot, the scripts are edited and broken, and it
-// paints; after every step, what the painter holds, whether the frame was drawn and how often the game was called.
+// paints; after every step, what the painter holds, whether the frame was drawn, whose an open card is, and how often the game was called.
 //
 //   app_engine_window_host_walk <seed> <steps> <out.tla> [--faulty-<name>]
 #include "app/engine/window_host.h"
@@ -32,7 +32,11 @@ public:
         shown = view;
         return true;
     }
-    bool paint(const engine::WindowPaint& f, Events&, std::string&) override {
+    bool paint(const engine::WindowPaint& f, Events&, std::string& error) override {
+        if (fails) {
+            error = "made to fail";
+            return false;
+        }
         f.rgba->assign(static_cast<std::size_t>(f.width_px) * f.height_px * 4u, 1);
         return true;
     }
@@ -44,6 +48,7 @@ public:
     engine::WindowOutput output() const override { return {}; }
     bool wants_frame(double) const override { return false; }
     std::string shown;
+    bool fails = false;
 };
 
 std::string script(int live) {
@@ -121,7 +126,8 @@ int main(int argc, char** argv) {
         case 8: op = "setting_good"; layer = "{}"; break;
         case 9: op = "setting_bad"; layer = "{\"bad\":true}"; break;
         default: {
-            op = "paint";
+            painter->fails = rng() % 5u == 0;
+            op = painter->fails ? "paint_fails" : "paint";
             engine::WindowHost::Context context{shell, game};
             context.scripts = scripts;
             context.script_error = script_error;
@@ -151,7 +157,7 @@ int main(int argc, char** argv) {
         }
         if (faulty && records == 0) calls += 1;
         out << (records++ > 0 ? ",\n" : "") << "    [op |-> \"" << op << "\", calls |-> " << calls << ", drawn |-> "
-            << (drawn ? "TRUE" : "FALSE") << ", kind |-> \"" << kind << "\", tab |-> \"" << tab << "\", live |-> " << live
+            << (drawn ? "TRUE" : "FALSE") << ", cards |-> " << (shell.painter_cards() ? "TRUE" : "FALSE") << ", kind |-> \"" << kind << "\", tab |-> \"" << tab << "\", live |-> " << live
             << ", line |-> " << (line ? "TRUE" : "FALSE") << "]";
     }
     out << "\n>>\n====\n";
