@@ -156,10 +156,12 @@ WindowSendCmd ==
 \* alone, and the rest once an ack has come. The hello reports every seq below the lowest, so the
 \* server answers the lowest whatever its ack bound says, and each link moves the watermark. Bug
 \* "resend-all": all go at once, and the server's drop at the bound (a new seq behind the resent
-\* ones) loses their answers with the link, on every link.
+\* ones) loses their answers with the link, on every link. "run-when-over" has that window too: the
+\* server's check before a run is what bounds the acks kept for a window that does not follow this rule
+\* (AppSyncResendAll.cfg: with the check, the bound holds for it).
 WindowFlush ==
     /\ ~winNeedsHello /\ winUnsent # {}
-    /\ LET now == IF winProbe /\ Bug # "resend-all" THEN winUnsent \cap {Min(winPendingCmds)} ELSE winUnsent
+    /\ LET now == IF winProbe /\ Bug \notin {"resend-all", "run-when-over"} THEN winUnsent \cap {Min(winPendingCmds)} ELSE winUnsent
        IN /\ now # {}
           /\ cmdWire' = cmdWire \cup now
           /\ winUnsent' = winUnsent \ now
@@ -353,7 +355,8 @@ ServerRestartCmd ==
     /\ UNCHANGED <<winNextCmd, winPendingCmds, cmdExecCount, durVars, fails, takes, clientEpoch, connClient>>
 
 \* A window restart without handover: a new epoch, starting at seq 1; the old one never returns.
-\* The stream is not touched: the window keeps its replica.
+\* The stream is not touched here. In the code the new window also starts with an empty replica; the store half
+\* reaches that pair (nothing applied, the stream clear) at any store state without this step.
 WindowRestart ==
     /\ clientEpoch < 2
     /\ clientEpoch' = clientEpoch + 1
