@@ -812,9 +812,16 @@ std::string local_host_name() {
     return {};
 }
 
+// The account a stored session of the roster's AI `i` runs on: its own while the AI has it, else the roster's choice.
+std::string session_account(const ConfiguredRoster& roster, std::size_t i, const std::string& stored) {
+    const auto& linked = roster.account_lists[i];
+    const bool keeps = stored == roster.accounts[i] || std::find(linked.begin(), linked.end(), stored) != linked.end();
+    return keeps ? stored : roster.accounts[i];
+}
+
 // What provision_primary_drivers may change in a stored session: unchanged, the session is not written again.
 bool same_launch_settings(const drivers::SessionConfig& a, const drivers::SessionConfig& b) {
-    return a.binary == b.binary && a.account_home == b.account_home && a.project_dir == b.project_dir &&
+    return a.account == b.account && a.harness == b.harness && a.binary == b.binary && a.account_home == b.account_home && a.project_dir == b.project_dir &&
            a.limited == b.limited && a.max_subagents == b.max_subagents && a.memory_dir == b.memory_dir &&
            a.memory_off == b.memory_off && a.read_dirs == b.read_dirs && a.keep_out == b.keep_out;
 }
@@ -861,9 +868,20 @@ Status provision_primary_drivers(const ConfiguredRoster& roster, const DriverBin
     }
     for (std::size_t i = 0; i < roster.ais.size(); ++i) {
         const std::string& ai = roster.ais[i];
-        const auto binary = binaries.find(roster.account_providers[i]);
         const auto session = primary.find(ai);
-        if (binary == binaries.end() || session == primary.end()) continue;
+        if (session == primary.end()) continue;
+        // The session keeps the account it runs on for as long as the AI has it: the roster's choice (preferred, or the
+        // first) is a new session's. One taken from the AI is left for that choice (v1 Hub::settleOne, hub.cpp:3523-3537;
+        // resolve, drivers.cpp:687-760).
+        const auto* existing = manager.session(std::to_string(session->second));
+        if (existing != nullptr && existing->config.ai_name != ai) {
+            return Status{Code::invalid, 0, "stored primary driver belongs to another AI than " + ai};
+        }
+        const std::string account =
+            existing != nullptr ? session_account(roster, i, existing->config.account) : roster.accounts[i];
+        const auto provider = roster.account_providers_by_name.find(account);
+        const auto binary = binaries.find(provider == roster.account_providers_by_name.end() ? "" : provider->second);
+        if (binary == binaries.end()) continue;
         const auto harness = drivers::parse_harness(binary->first);
         if (!harness) return Status{Code::invalid, 0, "driver launch provider no longer has a harness"};
 
@@ -871,22 +889,29 @@ Status provision_primary_drivers(const ConfiguredRoster& roster, const DriverBin
         config.session_id = std::to_string(session->second);
         config.ai_name = ai;
         config.harness = *harness;
-        config.account = roster.accounts[i];
+        config.account = account;
         config.binary = binary->second;
         const std::string legacy_account_home = (root / "accounts" / config.account).string();
         config.account_home =
             (root / "harness" / std::string(drivers::harness_name(config.harness)) / ai).string();
         config.project_dir = (root / "work" / ai).string();
-        const auto* existing = manager.session(config.session_id);
-        if (existing != nullptr) {
-            if (existing->config.ai_name != ai || existing->config.account != config.account ||
-                existing->config.harness != config.harness) {
-                return Status{Code::invalid, 0, "stored primary driver disagrees with the configured AI or account for " + ai};
+        if (existing != nullptr && existing->config.harness != config.harness) {
+            // Its account's provider changed, or its new account is another's: another harness, and nothing of the old
+            // one's (program, home, model, effort) goes with it.
+            std::fprintf(stderr, "nexus-server: %s's session %s now runs %s on the account %s (accounts.json, ais.json)\n",
+                         ai.c_str(), config.session_id.c_str(), std::string(drivers::harness_name(config.harness)).c_str(),
+                         config.account.c_str());
+            config.project_dir = existing->config.project_dir.empty() ? config.project_dir : existing->config.project_dir;
+        } else if (existing != nullptr) {
+            if (existing->config.account != config.account) {
+                std::fprintf(stderr, "nexus-server: the account %s is no longer one of %s's: session %s now runs on %s\n",
+                             existing->config.account.c_str(), ai.c_str(), config.session_id.c_str(), config.account.c_str());
             }
             // Keep what the session holds (its model, effort and history); complete the launch settings it lacks
             // (or upgrade a retired shared accounts/<acct> default to per-AI harness/<drv>/<ai>).
             const bool upgrade_legacy_home = (existing->config.account_home == legacy_account_home);
             auto completed = existing->config;
+            completed.account = config.account;
             if (completed.binary.empty()) completed.binary = std::move(config.binary);
             if (completed.account_home.empty() || upgrade_legacy_home) {
                 completed.account_home = std::move(config.account_home);
@@ -1065,6 +1090,7 @@ Status fill_roster_from_config(const std::string& state_dir, ConfiguredRoster& o
     }
     for (const auto& entry : reg.accounts) {
         out.account_names.push_back(entry.name);
+        out.account_providers_by_name[entry.name] = entry.provider;
         if (!entry.email.empty()) out.account_emails[entry.name] = entry.email;
     }
     if (out.ais.empty()) {

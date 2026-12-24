@@ -1326,6 +1326,8 @@ Status DriverSessionManager::create_or_update_session(const SessionConfig& cfg) 
         }
     }
     if (it->second.snap.config.harness != cfg.harness || !it->second.adapter) {
+        // Another harness knows nothing of the conversation the old one kept: its first start makes a new one.
+        if (it->second.snap.config.harness != cfg.harness) it->second.snap.vendor_session_id.clear();
         it->second.adapter = std::make_unique<HarnessAdapter>(cfg.harness);
     }
     it->second.snap.config = cfg;

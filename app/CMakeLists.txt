@@ -1617,6 +1617,15 @@ if(NEXUS_UNIFIED_ENGINE)
                              app_engine_claude_renewals_walk_test
                              PROPERTIES LABELS unit TIMEOUT 60)
 
+        # A stored session's account when the roster changes between two starts of the server.
+        add_executable(app_engine_account_choice_test tests/engine_account_choice_test.cpp)
+        target_link_libraries(app_engine_account_choice_test PRIVATE nexus_app_engine)
+        target_compile_options(app_engine_account_choice_test PRIVATE ${app_warnings})
+        file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_account_choice_test)
+        add_test(NAME app_engine_account_choice_test COMMAND app_engine_account_choice_test
+                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_account_choice_test)
+        set_tests_properties(app_engine_account_choice_test PROPERTIES LABELS unit TIMEOUT 60)
+
         # The board's MCP verbs end to end: McpServer -> handle_board -> BusBoardHost -> BusEngine over the engine's
         # A2StoreBusBackend and a real A2 store on disk, callers bound as the server binds them.
         add_executable(app_engine_board_mcp_test tests/engine_board_mcp_test.cpp)

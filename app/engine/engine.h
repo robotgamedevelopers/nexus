@@ -203,6 +203,7 @@ struct ConfiguredRoster {
     // The configured email of each account that has one: a Claude account with an email signs in with the renewed
     // login (claude_token.h), one without with its long-lived token.
     std::map<std::string, std::string> account_emails;
+    std::map<std::string, std::string> account_providers_by_name;  // every account's provider
 };
 
 [[nodiscard]] core::platform::Status load_configured_roster(const std::string& state_dir, ConfiguredRoster& out);
