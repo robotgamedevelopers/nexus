@@ -13,6 +13,7 @@ import hashlib
 import json
 import os
 import re
+import socket
 import struct
 import sys
 import urllib.parse
@@ -354,6 +355,9 @@ def homes(v1, sessions):
     provider = {a["name"]: a.get("provider", "") for a in accounts.get("accounts", [])}
     ais = {a["name"]: a for a in roster.get("ais", roster.get("friends", []))}
     free, first = stopped(v1), {}
+    host = socket.gethostname()
+    machines = {host.lower().encode(), host.split(".")[0].lower().encode()}
+    machines.update(re.findall(rb"^machine[ \t]+(\S+)", (read(os.path.join(v1, "config")) or b"").lower(), re.M))
     for sid in sorted(sessions):
         if not sessions[sid].closed and not sessions[sid].instance:
             first.setdefault(sessions[sid].ai, sid)
@@ -374,7 +378,7 @@ def homes(v1, sessions):
             elif kind == "grok":
                 own = [urllib.parse.quote(os.path.join(account_home, "room"), safe="")]
             held = conversation(os.path.join(account_home, HELD_IN[kind]), d.session.decode(), own,
-                                kind == "grok" or (kind == "claude" and not named))
+                                kind == "grok" or (kind == "claude" and not (named and named[0]["machine"].lower().encode() in machines)))
         if held:
             going, files = going + 1, files + len(held)
             lines += ["%d %s %s" % (sid, d.session.decode(), h) for h in held]

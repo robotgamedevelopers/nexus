@@ -39,6 +39,10 @@
 #include <string>
 #include <vector>
 
+#if !defined(_WIN32)
+#include <unistd.h>
+#endif
+
 namespace {
 
 namespace mig = nexus::app::migration;
@@ -140,6 +144,15 @@ void count_homes(const std::string& dir, const std::map<std::uint64_t, drivers::
         }
     }
     std::printf("memories %zu files %zu bytes %llu sha256 %s\n", brought, files, ull(size), sorted_sha(lines).c_str());
+}
+
+std::string this_host() {
+    char name[256] = {};
+#if !defined(_WIN32)
+    if (::gethostname(name, sizeof name - 1) != 0) name[0] = '\0';
+#endif
+    const std::string host = name;
+    return host.substr(0, host.find('.'));
 }
 
 int counts(const std::string& dir) {
@@ -353,7 +366,7 @@ int main(int argc, char** argv) {
     }
     if (mode == "fixture-homes") {
         const std::string v1 = std::filesystem::absolute(argv[2]).string(), homes = v1 + "-homes";
-        auto st = mig::testing::make_v1_with_homes(v1, homes, "made-up-machine");
+        auto st = mig::testing::make_v1_with_homes(v1, homes, this_host());
         // One held elsewhere, one of another account, and one filed under two directories.
         st.sessions[3].driver.session_dir = homes + "/elsewhere";
         st.sessions[4].driver.session_account = "acct-other";
