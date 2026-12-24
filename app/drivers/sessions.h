@@ -121,6 +121,10 @@ struct SessionSnapshot {
         if (instructions_carried) instructions_owed = true;
         instructions_carried = false;
     }
+    // A driver nobody saw end, and the turn it had open if any: ended by a restart of the server, and the AI owed the word
+    // of it. recover_from_store does it at a start; the import's gate for a turn v1 had open, so that v2's first start has
+    // nothing of it left to write.
+    void cut_by_restart();
     bool loaded_from_dirty_tree = false;
     bool open_turn_is_peer = false;
     bool open_turn_is_wake = false;

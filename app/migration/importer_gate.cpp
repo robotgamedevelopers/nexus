@@ -285,14 +285,16 @@ private:
         if (const auto it = owed_.find(id); it != owed_.end()) {
             const Owed& o = it->second;
             if (o.open_turn != 0) {
-                // v2's restart recovery (DriverSessionManager::recover_from_store) cuts it and owes RETURNED. A turn
-                // v2 opened itself and never closed is cut there already; v1's is owed as one more.
+                // Cut, and its RETURNED owed, exactly as v2's restart recovery cuts one (the same code): here, so that v2's
+                // first start has no session's record to write again. A turn v2 opened itself and never closed is cut with
+                // it; v1's is owed as one more.
                 if (snap.open_turn == 0) {
                     snap.open_turn = o.open_turn;
                     snap.next_turn = std::max(snap.next_turn, o.open_turn + 1);
                 } else {
                     ++snap.return_owed;
                 }
+                snap.cut_by_restart();
                 ++rep_.open_turns;
             }
             // As v1's own start (src/server/supervisor.cpp, the constructor): the request a turn that was open had been

@@ -284,7 +284,9 @@ void gate() {
         check(drivers::decode_session_record(store::ByteSpan(b), birch_imported).is_ok(),
               "the imported record decodes");
     }
-    check(birch.open_turn == 2 && birch.next_turn >= 3, "birch's record has v1's open turn, for v2's recovery");
+    check(birch.open_turn == 0 && birch.next_turn >= 3 && birch.return_owed == 1 && birch.driver_down &&
+              birch.last_return_notice.find("RETURNED: nexus-server restarted") == 0,
+          "birch's open turn is cut, and the word of it owed, as v2's own restart does");
     check(birch.transcript.size() == birch_imported.transcript.size(), "birch's transcript is as imported");
     const std::vector<std::pair<std::string, std::pair<bool, bool>>> want{
         {fixture_turn_mail_entry().bus_prompt + std::string(kV1ReplayNote), {true, true}},
