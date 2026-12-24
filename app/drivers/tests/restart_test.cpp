@@ -134,6 +134,8 @@ struct Rig {
         cfg.harness = h;
         cfg.binary = "/bin/driver";
         if (project && project[0]) cfg.project_dir = project;
+        if (h == Harness::Grok) cfg.account_home = "/srv/fixture-grok";
+        if (h == Harness::Antigravity) cfg.account_home = "/srv/fixture-agy";
         CHECK(mgr->create_or_update_session(cfg).is_ok());
     }
 
