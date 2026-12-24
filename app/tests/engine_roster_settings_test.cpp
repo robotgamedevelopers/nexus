@@ -856,11 +856,13 @@ void committed_from_the_registry() {
         std::vector<std::vector<std::string>> argvs;
         std::string answer;
         int exit_code = 0;
+        bool hangs = false;
         nexus::app::broker::CommandOutput run(const nexus::app::broker::CommandSpec& spec, int seconds,
                                               std::string_view) override {
             CHECK(seconds == 10);
             argvs.push_back(spec.argv);
             nexus::app::broker::CommandOutput out;
+            out.timed_out = hangs;
             out.exit_code = exit_code;
             out.stdout_text = answer;
             return out;
@@ -884,8 +886,37 @@ void committed_from_the_registry() {
     CHECK((registry.argvs == std::vector<std::vector<std::string>>{
               {"/opt/made-up/nova-config", "friend", "show", "cx1", "--json", "--db", "/made/up"}}));
 
-    // The registry down, then naming another harness: each refuses the start with its reason.
+    // An outage of the registry, as v1.0.80 has it (policy/ai_identity.py:25-30, nexus_policy.py:972-1009; the server
+    // then holds the start until the next prompt, src/server/supervisor.cpp:1916-1926): a driver that runs is not
+    // touched and asks nothing; a start needed meanwhile is refused with the reason, never made on an older definition
+    // or none, and its prompt is kept; the first prompt once the registry answers starts the AI, and both go in order.
     const std::string id = session_of(eng, "cx1");
+    {
+        const std::size_t asked = registry.argvs.size();
+        const std::size_t up = r.host.launches.size();
+        registry.hangs = true;
+        CHECK(eng.drivers().start_driver(id).is_ok());
+        (void)r.settle(eng);
+        CHECK(eng.drivers().session(id)->driver_alive && registry.argvs.size() == asked);
+        CHECK(eng.drivers().handle_driver_crash(id, "the rig ends it").is_ok());
+        CHECK(eng.drivers().submit_prompt(id, "in the outage").is_ok());
+        (void)r.settle(eng);
+        const auto* down = eng.drivers().session(id);
+        CHECK(r.host.launches.size() == up && !down->driver_alive && down->driver_down);
+        CHECK(down->last_error_message.find("it did not answer in 10 s") != std::string::npos);
+        CHECK(down->queue.size() == 1 && down->queue.front().text == "in the outage");
+        registry.hangs = false;
+        CHECK(eng.drivers().submit_prompt(id, "after it").is_ok());
+        (void)r.settle(eng);
+        for (int i = 0; i < 6; ++i) (void)eng.drivers().poll_session(id, 0, 3000 + 10 * static_cast<std::uint64_t>(i));
+        const auto* back = eng.drivers().session(id);
+        CHECK(r.host.launches.size() == up + 1 && back->driver_alive && !back->driver_down);
+        CHECK(back->queue.empty() || back->queue.back().text == "after it");
+        CHECK(back->queue.empty() || back->queue.front().text != "after it" || back->open_turn != 0);
+        CHECK(eng.drivers().blank_slate(id).is_ok());
+        CHECK(eng.drivers().end_stop_by_person(id, 4000).is_ok());
+    }
+    // The registry failing, then naming another harness: each refuses the start with its reason.
     const std::size_t launched = r.host.launches.size();
     registry.exit_code = 1;
     CHECK(eng.drivers().handle_driver_crash(id, "the rig ends it").is_ok());
