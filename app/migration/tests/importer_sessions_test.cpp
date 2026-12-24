@@ -160,7 +160,7 @@ void sessions_end_to_end() {
         drivers::SessionSnapshot snap;
         check(drivers::decode_session_record(store::ByteSpan(r.value), snap).is_ok(),
               "the record " + r.key + " decodes with the manager's own reader");
-        check(snap.global_id.empty(), "the record carries no server id: v2 stamps its own at its first open");
+        check(snap.global_id.size() > 37 && snap.global_id.substr(37) == snap.config.session_id, "the record names v2's server, as v2 itself stamps one");
         snaps[r.key] = snap;
     }
     using K = drivers::SessionSnapshot::TranscriptItem::Kind;
@@ -237,7 +237,13 @@ void sessions_end_to_end() {
     check(s2->get_into("bus.meta", "state", meta), "the bus registry is written");
     bus::BusState bs;
     check(bus::decode_meta(std::string(meta.value.begin(), meta.value.end()), bs).ok, "the registry decodes");
-    check(bs.server_guid.empty(), "no v2 server id is minted by the import");
+    check(bs.server_guid.size() == 36, "v2's server has its id: " + bs.server_guid);
+    for (const auto& r : s2->list(std::string(drivers::DriverSessionManager::kSessionKind))) {
+        drivers::SessionSnapshot snap;
+        check(drivers::decode_session_record(store::ByteSpan(r.value), snap).is_ok() &&
+                  snap.global_id == bs.server_guid + "." + r.key,
+              "and session " + r.key + " names it: " + snap.global_id);
+    }
     check(bs.next_session_id == 4, "the next session id is v1's");
     check(bs.predecessors.size() == 1 && bs.predecessors[0].guid == v1_server_id(kFixtureEpoch) &&
               bs.predecessors[0].next_session == 4,

@@ -1023,6 +1023,22 @@ bool DriverSessionManager::apply_credits_book_if_idle(SessionSnapshot& s, std::u
     return true;
 }
 
+void SessionSnapshot::cut_by_restart() {
+    const bool was_open = open_turn != 0;
+    durable_live = false;
+    open_turn = 0;
+    open_turn_is_peer = false;
+    mcp_wait_active = false;
+    mcp_wait_nonce.clear();
+    mcp_wait_tool.clear();
+    driver_alive = false;
+    driver_down = true;
+    if (was_open || return_carried || return_owed == 0) ++return_owed;
+    last_return_notice = "RETURNED: nexus-server restarted before your previous driver/turn ended; verify background work.";
+    return_carried = false;
+    owe_cut_instructions();
+}
+
 Status DriverSessionManager::recover_from_store(
     const std::map<std::string, HandoverProcessState>* live_handovers, std::uint64_t now_ms) {
     if (now_ms > 0) last_now_ms_ = now_ms;
@@ -1111,26 +1127,8 @@ Status DriverSessionManager::recover_from_store(
         // EndedWork / cut-turn recovery: an un-adopted driver started before crash with no observed exit MUST emit
         // an explicit RETURNED notice and never silently drop unconfirmed notices!
         if (!adopted_proc && (s.durable_live || s.open_turn != 0)) {
-            s.durable_live = false;
-            const bool was_open = (s.open_turn != 0);
-            s.open_turn = 0;
-            s.open_turn_is_peer = false;
-            s.mcp_wait_active = false;
-            s.mcp_wait_nonce.clear();
-            s.mcp_wait_tool.clear();
-            s.driver_alive = false;
-            s.driver_down = true;
-            if (!faults_.drop_turn_return_on_crash) {
-                if (was_open || s.return_carried || s.return_owed == 0) {
-                    ++s.return_owed;
-                }
-                s.last_return_notice =
-                    "RETURNED: nexus-server restarted before your previous driver/turn ended; verify background work.";
-            } else {
-                s.return_owed = 0;
-            }
-            s.return_carried = false;
-            s.owe_cut_instructions();
+            s.cut_by_restart();
+            if (faults_.drop_turn_return_on_crash) s.return_owed = 0;
             mutated = true;
         }
         if (!adopted_proc && s.last_driver_pid != 0 && !os_pid_is_alive(s.last_driver_pid)) {
