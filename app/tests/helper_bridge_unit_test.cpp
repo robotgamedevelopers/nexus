@@ -383,6 +383,19 @@ void test_v1_schemas_typed_fields_grants_and_ports(const fs::path& base) {
                      "the admin's relative paths are its own directory's, and only paths change");
         }
 
+        const std::string admin_dir = fs::path(sp_admin.working_directory).lexically_normal().generic_string();
+        const auto prepared_argv = [&](const char* tool, const char* call) {
+            return broker::prepare_nova_bridge_call(admin_seat, tool, parse_obj(call), policy, dir, env).argv_after_bin;
+        };
+        HB_CHECK(vec_has(prepared_argv("nexus_sprint", R"({"action":"policy check","args":["p.star"]})"), admin_dir + "/p.star") &&
+                     vec_has(prepared_argv("nexus_sprint", R"({"action":"policy check","args":["12"]})"), "12"),
+                 "policy check takes a file or a version");
+        const auto play = prepared_argv(
+            "nexus_fleet", R"({"action":"health","args":["--inventory","inv.ini","--","-l","web","-e","@vars.yml","-i","/i"]})");
+        HB_CHECK(vec_has(play, admin_dir + "/inv.ini") && vec_has(play, "@" + admin_dir + "/vars.yml") && vec_has(play, "web") &&
+                     vec_has(play, "/i"),
+                 "a play's relative files are the admin's own directory's");
+
         // Non-admin --brief-file outside workspace refused!
         HB_CHECK(broker::prepare_nova_bridge_call(
                      non_admin, "nexus_sprint", parse_obj(std::string("{\"action\":\"work add\",\"args\":[\"--brief-file\",\"") + (base / "outside_secret.txt").generic_string() + "\"]}"),
