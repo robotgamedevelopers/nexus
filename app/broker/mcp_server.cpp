@@ -332,7 +332,7 @@ std::string McpServer::make_tool_response(const JsonValue* id, const std::string
                                           const CallerContext& caller, std::uint64_t start_ms) {
     const std::uint64_t end_ms = config_.clock_ms ? config_.clock_ms() : steady_ms();
     const std::uint64_t dur = end_ms >= start_ms ? (end_ms - start_ms) : 0;
-    const std::string outcome = res.ok ? "ok" : (res.refused ? "refused" : "error");
+    const std::string outcome = res.ok && !res.audit_refused ? "ok" : res.refused || res.audit_refused ? "refused" : "error";
 
     BrokerInfraResult scrubbed = res;
     scrubbed.text = redactor().redact(res.text);
@@ -571,7 +571,9 @@ std::string McpServer::handle_json(const CallerContext& caller, std::string_view
         std::string refusal;
         // A refusal is the tool's text like any other answer, never a tool error, as v1's.
         const auto said = [caller](std::string text, std::string account) {
-            return BrokerInfraResult{true, false, std::move(text), "secrets.ask", std::move(account), "ask", caller.access_domain(), {}};
+            BrokerInfraResult r{true, false, std::move(text), "secrets.ask", std::move(account), "ask", caller.access_domain(), {}};
+            r.audit_refused = r.text != "stored";
+            return r;
         };
         if (!read_ask_secret(tool_args, ask, refusal)) {
             return make_tool_response(id, tool_name, said(refusal, {}), caller, start_ms);

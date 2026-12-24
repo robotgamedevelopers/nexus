@@ -3700,6 +3700,12 @@ store::Status UnifiedServerEngine::dispatch_window_prompts(std::uint64_t now_ms)
                 if (!seat_ai.empty() && (stop_or_restart || (bus_ && bus_->stopped(seat_ai)))) {
                     stop_ai_async_jobs(seat_ai);
                 }
+                if (secrets_ && stop_or_restart) {
+                    for (const auto& id : drivers_->session_ids()) {
+                        const auto* its = drivers_->session(id);
+                        if (its && bus::ascii_lower(its->config.ai_name) == seat_ai) secrets_->stopped(id);
+                    }
+                }
             }
             if (stop_or_restart && !submitted.is_ok()) {
                 std::fprintf(stderr, "nexus engine: could not %s session %s: %s\n",

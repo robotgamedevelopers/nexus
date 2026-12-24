@@ -63,6 +63,7 @@ struct BrokerInfraResult {
     std::string action;
     AccessDomain domain = AccessDomain::robotgamedevelopers;
     std::vector<std::string> key_names;
+    bool audit_refused = false;     // answered as text, no tool error, yet a refusal to whoever reads the audit
 };
 
 BrokerInfraResult handle_own(const CallerContext& caller, const JsonValue& args, OwnedWorkLedger& ledger);

@@ -307,10 +307,19 @@ void tool(const std::string& repo_root) {
             desktop.pump(1);
         }
         require(late.size() == 1 && says(late[0], "refused: cancelled") && dialog.is_open(), "the turn's end ends the wait");
-        typed(desktop.window(), kLogin);
+        const std::string other = "sk-ant-oat01-fakeLateQ8wX3cV6bN9mA2sD5fG7hJ1kL4pO0iU" + std::string(55, 'z') + "AA";
+        typed(desktop.window(), other);
         key(desktop.window(), 13);
         desktop.pump();
-        require(late.size() == 1 && !dialog.is_open(), "a late answer is stored, and told to nobody");
+        require(late.size() == 1 && !dialog.is_open() &&
+                    vault_value(server, "alpha", migration::canonical_vault_secret_name("fixture", "oauth-token")) == other,
+                "a late answer is stored, and told to nobody");
+        // The person prompts again while the stopped turn may still be closing: it asks for nothing more.
+        require(server.drivers().submit_prompt(sid, "go on", &turn, false, clock.now_ms()).is_ok(), "the next prompt");
+        if (server.drivers().session(sid)->open_turn != 0) {
+            require(says(ask(), "refused: cancelled"), "a stopped turn stays stopped");
+            require(!dialog.is_open(), "and no card opens");
+        }
     }
     server.close();
     nothing_on_disk(state.path, "after the tool");

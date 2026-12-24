@@ -287,10 +287,7 @@ void SecretService::follow_holds() {
 }
 
 void SecretService::tick() {
-    // A turn that ended, was stopped or was followed by another ends its tool's wait.
-    tool_asks_.settle([this](const std::string& session) {
-        return tool_turn(session);
-    }, "refused: cancelled");
+    settle_tool_asks();
     follow_holds();
     if (link_) link_->tick();
     const auto at = hub_->wake_at();
@@ -324,10 +321,30 @@ std::string SecretService::ask_vault(std::uint64_t session, const std::string& n
     return refused;
 }
 
-// The turn in which `session`'s AI may ask: its open one, until the person stops it (v1's Asker.closed); 0 for none.
-std::uint64_t SecretService::tool_turn(const std::string& session) const {
+// The turn in which `session`'s AI may ask: its open one, until the person stops it (v1's Asker.closed); 0 for none. The
+// manager's word for the stop ends with the person's next prompt, while the stopped turn may still be closing: the turn's
+// number is what stays stopped.
+std::uint64_t SecretService::tool_turn(const std::string& session) {
     const drivers::SessionSnapshot* s = env_.drivers != nullptr ? env_.drivers->session(session) : nullptr;
-    return s == nullptr || s->stopped_by_person ? 0 : s->open_turn;
+    if (s == nullptr || s->open_turn == 0) {
+        stopped_turns_.erase(session);
+        return 0;
+    }
+    if (s->stopped_by_person) stopped_turns_[session] = s->open_turn;
+    const auto stopped = stopped_turns_.find(session);
+    if (stopped != stopped_turns_.end() && stopped->second == s->open_turn) return 0;
+    if (stopped != stopped_turns_.end()) stopped_turns_.erase(stopped);
+    return s->open_turn;
+}
+
+void SecretService::stopped(const std::string& session) {
+    (void)tool_turn(session);
+    settle_tool_asks();
+}
+
+// A turn that ended, was stopped or was followed by another ends its tool's wait.
+void SecretService::settle_tool_asks() {
+    tool_asks_.settle([this](const std::string& session) { return tool_turn(session); }, "refused: cancelled");
 }
 
 void SecretService::ask_for_tool(const std::string& session, const std::string& account, const std::string& what,
@@ -344,6 +361,7 @@ void SecretService::ask_for_tool(const std::string& session, const std::string& 
     // Refused before a request was made: to v1's server such an ask was malformed (docs/secrets.md).
     if (refused.empty()) return;
     const bool nobody = refused == signin::refusal::kNoStore || refused == signin::refusal::kNoId;
+    std::fprintf(stderr, "nexus engine: an ask by session %s's tool was refused: %s\n", session.c_str(), refused.c_str());
     tool_asks_.answered(n, std::string("refused: ") + (nobody ? signin::reason::kNoClient : signin::reason::kMalformed));
 }
 

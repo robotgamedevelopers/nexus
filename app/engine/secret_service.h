@@ -110,6 +110,8 @@ public:
     // value is stored all the same (v1.0.80 docs/secrets.md, "A request outlives its asker").
     void ask_for_tool(const std::string& session, const std::string& account, const std::string& what, const std::string& why,
                       ToolAsks::Done done);
+    // The person stopped this session's turn, just now: before a prompt of theirs can end the stop.
+    void stopped(const std::string& session);
     // The session's asker went (its connection closed): its answer is told to nobody.
     void forget_asker(std::uint64_t session);
 
@@ -124,7 +126,9 @@ private:
     };
     void ask_again(const std::string& account);
     void follow_holds();
-    std::uint64_t tool_turn(const std::string& session) const;
+    std::uint64_t tool_turn(const std::string& session);
+    void settle_tool_asks();
+    std::map<std::string, std::uint64_t> stopped_turns_;    // by session: the turn the person stopped, until it is over
     std::string session_name(signin::SessionId id) const;
 
     Env env_;

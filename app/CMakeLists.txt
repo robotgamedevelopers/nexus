@@ -843,11 +843,11 @@ if(NEXUS_UNIFIED_ENGINE)
         add_executable(app_engine_tab_order_walk engine/tab_order_walk.cpp)
         target_link_libraries(app_engine_tab_order_walk PRIVATE nexus_app_engine)
         target_compile_options(app_engine_tab_order_walk PRIVATE ${app_warnings})
-        # Its walk (app/engine/models/EngineWindowHostTrace.tla).
         # nexus_ask_secret's walk (app/engine/models/ToolAskTrace.tla).
         add_executable(app_engine_tool_asks_walk engine/tool_asks_walk.cpp)
         target_link_libraries(app_engine_tool_asks_walk PRIVATE nexus_app_engine)
         target_compile_options(app_engine_tool_asks_walk PRIVATE ${app_warnings})
+        # Its walk (app/engine/models/EngineWindowHostTrace.tla).
         add_executable(app_engine_window_host_walk engine/window_host_walk.cpp)
         target_link_libraries(app_engine_window_host_walk PRIVATE nexus_app_engine)
         target_compile_options(app_engine_window_host_walk PRIVATE ${app_warnings})
