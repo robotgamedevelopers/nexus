@@ -5,7 +5,7 @@
 // no new link.
 //
 // The real server and window engines over a real pair of link::Sessions, joined by queues in memory and a clock the test
-// advances: no socket and no real time.
+// advances: no socket, and nothing checked here depends on real time (the frames it renders read the real clock).
 #include "desktop_test_harness.h"
 #include "reply_image_id.h"
 
