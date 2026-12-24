@@ -5,6 +5,7 @@
 
 #include "app/bus/traits.h"
 #include "app/bus/types.h"
+#include "app/drivers/peer_start.h"
 #include "app/drivers/sessions.h"
 
 #include <cstdint>
