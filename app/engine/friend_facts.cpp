@@ -229,11 +229,12 @@ void FriendFacts::read_session(bus::FriendStatus& f, const Seen& s, std::uint64_
 
 std::vector<bus::FriendStatus> FriendFacts::read(std::uint64_t now_ms) {
     std::vector<FriendSeat> seats = config_.seats;
-    for (const auto& [sid, s] : sessions_) {
-        if (std::none_of(seats.begin(), seats.end(), [&](const FriendSeat& seat) { return seat.ai == s.ai; })) {
+    for (const auto& held : sessions_) {
+        const std::string& ai = held.second.ai;
+        if (std::none_of(seats.begin(), seats.end(), [&](const FriendSeat& seat) { return seat.ai == ai; })) {
             FriendSeat seat;
-            seat.ai = s.ai;
-            seat.admin = config_.is_admin && config_.is_admin(s.ai);
+            seat.ai = ai;
+            seat.admin = config_.is_admin && config_.is_admin(ai);
             seats.push_back(std::move(seat));
         }
     }
