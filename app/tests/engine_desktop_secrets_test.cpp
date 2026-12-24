@@ -165,6 +165,7 @@ int run(const std::string& repo_root) {
         require(desktop.pump_until([&] { return dialog.is_open(); }), "the next window shows it");
         key(desktop.window(), 27);
         desktop.pump();
+        desktop.select(desktop.tab("alpha"));
 
         // A sign-in: the provider refused the account; the person presses Sign in; the page opens in this window's
         // browser; the program's login is stored, and the account's sessions go on.
