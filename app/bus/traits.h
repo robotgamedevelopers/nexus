@@ -349,6 +349,9 @@ struct WakeDeliveryRequest {
     std::string recipient_address;
     std::vector<std::string> message_ids;
     std::string prompt;
+    // What the person sees of each message in it: its sender on the first line, then its text (scheduler.h
+    // shown_messages).
+    std::vector<std::string> bus_shown;
     bool peer_talk = true;
     bool is_turn_open_steer = false;
     std::uint64_t expected_attempt = 0;

@@ -11,9 +11,11 @@
 #include "app/migration/tests/importer_homes_fixture.h"
 #include "app/tests/claude_token_fixture.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <filesystem>
 #include <map>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -119,6 +121,16 @@ int main() {
         check(here.size() == tabs.size(), at + "this server has the " + std::to_string(tabs.size()) + " tabs of v1 and no other, not " +
                                                std::to_string(here.size()));
         check(bs.continuing_sessions.size() == 5, at + "each AI has its main tab");
+        if (open == 1) {
+            // What the first open gives the tabs is stored in one commit: at a store of a real size each one is slow.
+            std::map<std::string, std::uint64_t> last;
+            for (const auto& h : eng.store().history(std::string(drivers::DriverSessionManager::kSessionKind))) {
+                last[h.key] = std::max(last[h.key], h.tx_seq);
+            }
+            std::set<std::uint64_t> commits;
+            for (const Tab& t : kTabs) commits.insert(last[std::to_string(t.id)]);
+            check(commits.size() == 1, at + "the tabs' settings are stored in one commit, not " + std::to_string(commits.size()));
+        }
         std::size_t started = 0;
         for (const mig::testing::LiveRow& t : tabs) {
             const std::string id = std::to_string(t.id), who = at + t.ai + "'s tab " + id;

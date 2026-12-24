@@ -19,6 +19,7 @@ binding means) and src/view.cpp (routeSessionMenu, captureShortcuts).
 
 load("scripts/views/commands.star", "NEXUS_COMMANDS", "nexus_command", "prompt_key")
 load("scripts/views/window_accounts.star", "describe_accounts")
+load("scripts/views/window_find.star", find_chords = "key_chords")
 load(
     "scripts/views/window_config.star",
     "ACCOUNT_PICKER_KEYS",
@@ -136,7 +137,7 @@ _BUILTINS = [
     {"id": "terminals", "types": ["terminal"], "closable": True},
 ]
 
-def _tab_groups(config, plugins):
+def tab_groups(config, plugins):
     """The strip's groups in order: the layer's tab_groups, then a group for each type none of them takes."""
     groups = []
     by_id = {}
@@ -230,8 +231,8 @@ def _phone(window, state, config):
 
 # ---- What the settings become before the window draws with them -----------------------------------------------------
 
-def _clock(state, config):
-    clock = state.get("ui", {}).get("clock")
+def clock_text(clock, config):
+    """The header's clock for the person's calendar (app/engine/window_state.h, `clock`); "" shows none."""
     settings = config.get("clock", {})
     if not clock or not settings.get("visible", True):
         return ""
@@ -306,7 +307,7 @@ _MODAL_DEFAULTS = {
     "title_size": "large",
 }
 
-def _modals(config):
+def modals(config):
     text = config.get("ui_text", {})
     declared = {
         "archive_session": {"title": ARCHIVE_SESSION, "action": "archive_session", "accept_cue": "select", "open_cue": True},
@@ -326,12 +327,12 @@ def _modals(config):
         merged = dict(declared.get(name, {}))
         merged.update(change)
         declared[name] = merged
-    modals = {}
+    out = {}
     for name, declaration in declared.items():
         modal = dict(_MODAL_DEFAULTS)
         modal.update(declaration)
-        modals[name] = modal
-    return modals
+        out[name] = modal
+    return out
 
 # ---- Cards, pickers and the prompt's keys ---------------------------------------------------------------------------
 
@@ -516,7 +517,7 @@ def window_answer(state, config):
     """Everything the window shows by rule for this state."""
     shortcuts = _tab_bindings(state, config)
     types = config.get("tab_types", [])
-    groups = _tab_groups(config, types)
+    groups = tab_groups(config, types)
     group, closable = _group_closable(state, groups)
     panels = _panels(state)
     caption = ""
@@ -567,7 +568,7 @@ def window_answer(state, config):
         "ui_flags": config.get("ui_flags", {}),
         "ui_fonts": config.get("ui_fonts", {}),
         "ui_scroll": config.get("ui_scroll", {}),
-        "clock_text": _clock(state, config),
+        "clock_text": clock_text(state.get("ui", {}).get("clock"), config),
         "clock": config.get("clock", {}),
         "message_card": config.get("message_card", {}),
         "transcript_style": _transcript_style(config),
@@ -581,7 +582,7 @@ def window_answer(state, config):
         "notification_quiet_ais": config.get("notification_quiet_ais", []),
         "hide_when_apps_open": config.get("hide_when_apps_open", []),
         "account_menu": _account_menu(config),
-        "modals": _modals(config),
+        "modals": modals(config),
         "overlay_opacity": config.get("overlay_opacity", 1),
         "tab_groups": groups,
         "closable": closable,
@@ -740,7 +741,7 @@ def _rules_state(state):
 
 def event(state, event, layer = {}):
     """The actions of a key press (window.star event), [] for one that is not this module's."""
-    if event["kind"] != "key" or state.get("menu", {}).get("open") or state.get("modal", {}).get("open"):
+    if event["kind"] != "key" or state.get("menu", {}).get("open", "") not in ["", "session"] or state.get("modal", {}).get("open"):
         return []
     rules = _rules_state(state)
     config = client_config(layer)
@@ -767,12 +768,49 @@ def event(state, event, layer = {}):
     if action["do"] == "move_tab":
         # One place along its group; at the group's end it stays.
         front = tabs[rules["active_tab"]] if tabs else None
-        group = [t["id"] for t in tabs if t["kind"] == front["kind"]] if front != None else []
+        group = [t["id"] for t in tabs if t.get("group", t["kind"]) == front.get("group", front["kind"])] if front != None else []
         to = group.index(front["id"]) + action["by"] if group else -1
         if to < 0 or to >= len(group):
             return [{"do": "none"}]
         return [{"do": "move_tab", "id": front["id"], "to": to, "strip": group}]
     return actions
+
+# ---- The session menu's keys, as its element takes them -----------------------------------------------------------------
+
+def session_menu_chords(state, config):
+    """The chords of the session menu on the selected tab, by what they do (app/window_prax/elements/drop_menu.h, "keys"):
+    the same rules as _session_menu_key's, given once so that a press needs no call. `state` is the window's."""
+    rules = _rules_state(state)
+    platform = rules["platform"]
+    flags = config.get("ui_flags", {})
+    passes = config.get("session_menu_passes", SESSION_MENU_PASSES)
+    out = {"open_previous": [], "open_next": [], "previous": [], "next": [], "confirm": [], "dismiss": [], "carry": [], "pass": []}
+    for binding in window_answer(rules, config)["shortcuts"]:
+        chord = normal_chord(binding[0], platform)
+        if chord == "":
+            continue
+        if binding[1] == "select_tab" and flags.get("session_menu_follows_tab_step", True):
+            out["carry"].append(chord)
+        elif binding[1] in passes:
+            out["pass"].append(chord)
+        elif binding[1] == "step_session":
+            out["open_previous" if binding[2] < 0 else "open_next"].append(chord)
+    keys = ui_keys(config, platform)
+    for name in ["previous", "next", "confirm", "dismiss"]:
+        own = normal_chord(keys.get(name, ""), platform)
+        if own == "":
+            continue
+        out[name].append(own)
+        if name in ["confirm", "dismiss"]:
+            # Enter and Escape answer the menu with Command still held too, as Command-Up and Down opened it.
+            out[name].append(normal_chord("Command+" + own, platform))
+    return out
+
+def archive_chord(state, chord, config):
+    """Whether `chord` archives a session on the selected tab."""
+    rules = _rules_state(state)
+    binding = _bound(window_answer(rules, config)["shortcuts"], chord, rules["platform"])
+    return binding != None and binding[1] == "archive_session"
 
 # ---- The session menu's keys, for the window that is not drawn by these rules yet -------------------------------------
 
@@ -797,6 +835,7 @@ def key_chords(layer = {}, platform = "macos"):
                 window.append(chord)
             if binding[1] in ["step_session", "stop"] and chord and chord not in session:
                 session.append(chord)
+    window += [chord for chord in find_chords(config, platform) if chord not in window]
     return {"window": window, "session": session}
 
 def session_key(chord, repeated, menu_open, modal_open, layer = {}, platform = "macos"):
@@ -915,8 +954,30 @@ def test_event():
         fail("a key unbound from hide mode does nothing, the hand-drawn window's own too")
     if event(state, {"kind": "key", "chord": "Control+H", "repeat": False}, dict(layer, window_keys = {"Control+H": "stop"})) != []:
         fail("a stop on one of the hand-drawn keys is the stop")
-    if event(dict(state, menu = {"open": "session"}), {"kind": "key", "chord": "Command+3", "repeat": False}, layer) != []:
+    if event(dict(state, menu = {"open": "account"}), {"kind": "key", "chord": "Command+3", "repeat": False}, layer) != []:
         fail("an open menu's keys are not these")
+    if event(dict(state, menu = {"open": "session"}), {"kind": "key", "chord": "Command+3", "repeat": False}, layer) != [{"do": "select_tab", "id": "9"}]:
+        fail("a tab key the session menu lets by selects its tab")
+
+def test_session_menu_chords():
+    state = {"window": {"platform": "linux"}, "tabs": {"tabs": [{"id": "8", "kind": "ai"}, {"id": "9", "kind": "ai"}, {"id": "10", "kind": "ai"}], "selected": "8"},
+             "session": {"id": "31"}, "prompt": {"empty": False}, "find": {"open": False}}
+    layer = dict(_TEST_LAYER, tab_navigation = {"Command+ArrowLeft": -1}, tab_reorder = {}, hide_mode_keys = [])
+    keys = session_menu_chords(state, client_config(layer))
+    want = {
+        "open_previous": ["Command+ArrowUp"], "open_next": ["Command+ArrowDown"], "previous": ["ArrowUp"], "next": ["ArrowDown"],
+        "confirm": ["Enter", "Command+Enter"], "dismiss": ["Escape", "Command+Escape"],
+        "carry": ["Command+2", "Command+3", "Command+ArrowLeft"], "pass": ["Command+N", "Command+W"],
+    }
+    if {k: sorted(v) for k, v in keys.items()} != {k: sorted(v) for k, v in want.items()}:
+        fail("the session menu's chords: " + str(keys))
+    flags = dict(_TEST_LAYER["ui_flags"], session_menu_follows_tab_step = False)
+    keys = session_menu_chords(state, client_config(dict(layer, ui_flags = flags)))
+    if keys["carry"] or "Command+2" not in keys["pass"]:
+        fail("tab keys that do not carry the menu close it")
+    keys = session_menu_chords(dict(state, session = {"id": "31"}), client_config(dict(layer, window_keys = {"Command+J": "next_session"})))
+    if keys["open_next"] != ["Command+J"] or keys["open_previous"]:
+        fail("a rebound session key opens the menu")
 
 def test_a_card_takes_the_keys():
     config = client_config(_TEST_LAYER)

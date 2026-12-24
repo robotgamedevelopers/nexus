@@ -1,3 +1,4 @@
+#include "app/tests/spoken_entries.h"
 #include "desktop_test_harness.h"
 
 #include <iostream>
@@ -96,8 +97,8 @@ void test_tool_call_lifecycle(const char* repo_root) {
                     const auto* view = desktop.transcript(alpha_id);
                     const auto* drv = server.drivers().session(alpha_sid);
                     return drv && drv->open_turn == 1 && view && view->streaming_text().empty() &&
-                           view->committed_entries().size() >= 2 &&
-                           view->committed_entries()[1].text == kPreToolText;
+                           nexus::app::test::spoken(*view).size() >= 2 &&
+                           nexus::app::test::spoken(*view)[1].text == kPreToolText;
                 }),
                 "ToolCall sealed pre-tool text while keeping turn 1 open");
         require_clean_render(desktop, anim_step, "in-flight ToolCall render succeeded");
@@ -127,10 +128,10 @@ void test_tool_call_lifecycle(const char* repo_root) {
                     const auto* view = desktop.transcript(alpha_id);
                     return drv && drv->open_turn == 0 && drv->next_turn == 2 &&
                            view && view->streaming_text().empty() &&
-                           view->committed_entries().size() == 3 &&
-                           view->committed_entries()[0].text == kTurn1Prompt &&
-                           view->committed_entries()[1].text == kPreToolText &&
-                           view->committed_entries()[2].text == kPostToolFull;
+                           nexus::app::test::spoken(*view).size() == 3 &&
+                           nexus::app::test::spoken(*view)[0].text == kTurn1Prompt &&
+                           nexus::app::test::spoken(*view)[1].text == kPreToolText &&
+                           nexus::app::test::spoken(*view)[2].text == kPostToolFull;
                 }),
                 "turn 1 settled cleanly with pre-tool and post-tool entries in order");
         require_clean_render(desktop, anim_step, "post-turn-1 settled render succeeded");
@@ -147,12 +148,12 @@ void test_tool_call_lifecycle(const char* repo_root) {
                     const auto* view = desktop.transcript(alpha_id);
                     return drv && drv->open_turn == 0 && drv->next_turn == 3 &&
                            view && view->streaming_text().empty() &&
-                           view->committed_entries().size() == 5 &&
-                           view->committed_entries()[3].text == kTurn2Prompt &&
-                           view->committed_entries()[4].text == kTurn2Full;
+                           nexus::app::test::spoken(*view).size() == 5 &&
+                           nexus::app::test::spoken(*view)[3].text == kTurn2Prompt &&
+                           nexus::app::test::spoken(*view)[4].text == kTurn2Full;
                 }),
                 "turn 2 settled cleanly with 5 total entries");
-        expected_entries = desktop.transcript(alpha_id)->committed_entries().size();
+        expected_entries = nexus::app::test::spoken(*desktop.transcript(alpha_id)).size();
         require(sends == 2 && host.spawned_specs().size() == 1,
                 "single live driver handled both turns with exact send count");
     }
@@ -170,16 +171,16 @@ void test_tool_call_lifecycle(const char* repo_root) {
 
         const auto* view = desktop.transcript(alpha_id);
         require(view && view->streaming_text().empty() &&
-                    view->committed_entries().size() == expected_entries &&
-                    view->committed_entries()[0].text == kTurn1Prompt &&
-                    view->committed_entries()[1].text == kPreToolText &&
-                    view->committed_entries()[2].text == kPostToolFull &&
-                    view->committed_entries()[3].text == kTurn2Prompt &&
-                    view->committed_entries()[4].text == kTurn2Full,
+                    nexus::app::test::spoken(*view).size() == expected_entries &&
+                    nexus::app::test::spoken(*view)[0].text == kTurn1Prompt &&
+                    nexus::app::test::spoken(*view)[1].text == kPreToolText &&
+                    nexus::app::test::spoken(*view)[2].text == kPostToolFull &&
+                    nexus::app::test::spoken(*view)[3].text == kTurn2Prompt &&
+                    nexus::app::test::spoken(*view)[4].text == kTurn2Full,
                 "reopened desktop window preserved both turns verbatim");
         const auto* durable = server.drivers().session(std::to_string(alpha_id));
         require(durable && durable->open_turn == 0 && durable->next_turn == 3 &&
-                    durable->transcript.size() == expected_entries,
+                    nexus::app::test::spoken(durable->transcript).size() == expected_entries,
                 "reopened driver store preserved both completed turns");
         require(sends == 2 && host.spawned_specs().size() == 1,
                 "reopen did not replay Turn 1 or Turn 2");

@@ -205,6 +205,61 @@ void lost(Harness harness, bool is_peer) {
                         [](const Item& i) { return i.text == "Water them."; }) == 1);
 }
 
+// Claude says it only once it has been given the prompt, and here another AI's message steered in behind it: both go into the
+// new conversation, once each, the prompt first and after the summary.
+void lost_by_claude() {
+    st::MemFs mem;
+    std::unique_ptr<st::Store> store;
+    CHECK(st::Store::open(mem, "lost-claude", st::OpenOptions{}, store).is_ok());
+    SessionSnapshot s = owing();
+    s.config.harness = Harness::Claude;
+    s.config.binary = "/usr/bin/claude";
+    s.config.account_home = (std::filesystem::current_path() / "lost-home").string();
+    std::filesystem::create_directories(s.config.account_home);
+    s.summary_owed = false;
+    s.vendor_session_id = "0a51aaaa-1111-4aaa-8aaa-000000000001";
+    CHECK(store->transact([&](st::Transaction& tx) {
+        return tx.put(std::string(DriverSessionManager::kSessionKind), "7", encode_session_record(s),
+                      st::SchemaVersion{1, 1, 1});
+    }).is_ok());
+    std::vector<std::string> writes;
+    MockProcessHost host([&](std::string_view line) -> std::vector<std::string> {
+        writes.emplace_back(line);
+        return {};
+    });
+    std::unique_ptr<DriverSessionManager> mgr;
+    CHECK(DriverSessionManager::open(*store, host, "guid-c", "/srv", mgr, {}, 1000).is_ok());
+    mgr->set_admin_authority([](const std::string& ai) { return ai == "ada"; });
+    std::uint64_t now = 2000;
+    const auto pump = [&]() {
+        for (int i = 0; i < 20; ++i) (void)mgr->poll_session("7", 0, now += 10);
+    };
+    CHECK(mgr->submit_prompt("7", "Water them.", nullptr, false, now).is_ok());
+    CHECK(mgr->steer_open_turn("7", "And the kale.", false, nullptr, now).is_ok());
+    const std::size_t to_the_lost_one = writes.size();
+    host.enqueue_stderr_bytes_all("No conversation found with session ID: 0a51aaaa-1111-4aaa-8aaa-000000000001\n");
+    host.exit_all(1);
+    pump();
+    CHECK(host.spawned_specs().size() == 2 && !mgr->session("7")->driver_down);
+    for (int turn = 0; turn < 3; ++turn) {
+        host.enqueue_stdout_all(R"({"type":"system","subtype":"init","session_id":"new-one"})");
+        host.enqueue_stdout_all(R"({"type":"result","subtype":"success","is_error":false,"result":"ok","session_id":"new-one"})");
+        pump();
+    }
+    std::string after;
+    for (std::size_t i = to_the_lost_one; i < writes.size(); ++i) after += writes[i] + "\n";
+    const auto times = [&](const std::string& what) {
+        std::size_t n = 0;
+        for (std::size_t at = after.find(what); at != std::string::npos; at = after.find(what, at + 1)) ++n;
+        return n;
+    };
+    if (times("Water them.") != 1 || times("And the kale.") != 1) std::fprintf(stderr, "%s", after.c_str());
+    CHECK(times("Water them.") == 1 && times("And the kale.") == 1 && times("fresh harness session") == 1);
+    CHECK(after.find("fresh harness session") < after.find("Water them.") &&
+          after.find("Water them.") < after.find("And the kale."));
+    CHECK(mgr->session("7")->queue.empty() && mgr->session("7")->return_owed == 0);
+}
+
 void record() {
     SessionSnapshot s = owing();
     s.vendor_session_dir = "/srv/ada";
@@ -234,6 +289,7 @@ int main() {
     for (const bool is_peer : {false, true}) {
         for (const Harness h : {Harness::Codex, Harness::Grok, Harness::Antigravity, Harness::Muse}) lost(h, is_peer);
     }
+    lost_by_claude();
     record();
     std::printf("fresh_summary_test: all passed\n");
     return 0;

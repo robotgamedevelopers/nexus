@@ -171,6 +171,9 @@ pub struct NexusA13Bundle {
     test_count: usize,
     schemas_json: String,
     pins_json: String,
+    // The most memory the heap limit counted for one module's load.
+    #[cfg(test)]
+    counted_bytes: usize,
 }
 
 // Compile-time assertion that compiled frozen bundles are Sync + Send across reader threads.
@@ -2001,9 +2004,19 @@ impl EvalWorker {
             Err(payload) => std::panic::resume_unwind(payload),
         }
     }
+
+    /// Ends the worker and waits until its thread is gone: for one made for a single task in an ordinary call. Its
+    /// stack is given back, and none of its code runs if this module is unloaded next.
+    fn join(mut self) {
+        let handle = self.handle.take();
+        drop(self);
+        if let Some(h) = handle {
+            let _ = h.join();
+        }
+    }
 }
 
-/// Tells the worker to stop and detaches it; never joins. The worker lives in a thread_local, so this runs
+/// Tells the worker to stop and detaches it; never joins. The lasting worker lives in a thread_local, so this runs
 /// during the caller's TLS teardown, and on Windows the main thread's TLS teardown runs inside ExitProcess,
 /// after the OS has already killed every other thread without unwinding. Joining a worker killed that way
 /// makes std's JoinHandle::join panic ("threads should not terminate unexpectedly": its result packet was
@@ -2063,12 +2076,16 @@ fn compile_bundle_impl(
     prev_pins_raw: Option<&str>,
 ) -> Result<(NexusA13Bundle, usize, String, String), String> {
     let stack_size = eval_stack_size_for_heap(ResolvedLimits::from_ffi(&limits_raw).max_heap_bytes);
-    match run_on_eval_stack(stack_size, || {
-        compile_bundle_impl_inner(modules_in, limits_raw, callbacks, prev_schemas_raw, prev_pins_raw)
-    }) {
-        Ok(r) => r,
-        Err(e) => Err(e.to_string()),
-    }
+    // On a thread of its own, which ends with the load, as v1.0.80 compiles its policy (policy/native/src/lib.rs,
+    // compile_alone). Starlark keeps the unused tails of each thread's frozen-heap chunks for the next frozen heap made
+    // on that thread, and a heap counts every chunk it takes whole: on the caller's lasting worker, a load of 4.6 KB
+    // was counted as up to 495 KB, by what had been loaded before it, and a load near its limit was refused now and
+    // then for memory it did not use.
+    let worker = EvalWorker::spawn(stack_size).map_err(|_| EVAL_WORKER_UNAVAILABLE_ERR.to_string())?;
+    let loaded =
+        worker.execute(|| compile_bundle_impl_inner(modules_in, limits_raw, callbacks, prev_schemas_raw, prev_pins_raw));
+    worker.join();
+    loaded
 }
 
 fn compile_bundle_impl_inner(
@@ -2103,6 +2120,8 @@ fn compile_bundle_impl_inner(
     let load_order = topo_sort_modules(&names, &parsed)?;
 
     let mut frozen_modules: HashMap<String, FrozenModule> = HashMap::new();
+    #[cfg(test)]
+    let mut counted_bytes = 0usize;
     let mut all_schemas: BTreeMap<String, SchemaSpec> = BTreeMap::new();
     let mut schema_locs: HashMap<String, (String, FileSpan)> = HashMap::new();
     let mut all_pins: BTreeMap<String, PinSpec> = BTreeMap::new();
@@ -2137,6 +2156,12 @@ fn compile_bundle_impl_inner(
                     .map_err(|e| limiter.format_err(&e, mod_name))?;
                 eval.eval_module(ast, shared_globals())
                     .map_err(|e| limiter.format_err(&e, mod_name))?;
+                #[cfg(test)]
+                {
+                    // As Evaluator::check_heap_size_limit counts it.
+                    counted_bytes = counted_bytes
+                        .max(eval.heap().peak_allocated_bytes() + eval.frozen_heap().allocated_bytes());
+                }
             }
             module.freeze().map_err(|e| {
                 format_located_error(None, mod_name, format!("freeze failed: {:?}", e))
@@ -2265,6 +2290,8 @@ fn compile_bundle_impl_inner(
             test_count,
             schemas_json: schemas_json.clone(),
             pins_json: pins_json.clone(),
+            #[cfg(test)]
+            counted_bytes,
         },
         test_count,
         schemas_json,
@@ -3371,5 +3398,32 @@ def deep_repr():
         }
         // Before the fix this drop joined the dead worker and panicked.
         drop(worker);
+    }
+
+    // A load is counted for its own memory, whatever the calling thread's worker loaded before (compile_bundle_impl).
+    #[test]
+    fn a_load_counts_its_own_memory_whatever_was_loaded_before() {
+        let limits = NexusA13EvalLimits { max_steps: 0, max_ticks: 0, max_duration_ms: 0, max_heap_bytes: 0, max_callstack_depth: 0 };
+        let cbs = NexusA13HostCallbacks { host_ctx: std::ptr::null_mut(), host_invoke: None, test_reset: None, clock: NexusA13EvalClock::MACHINE };
+        let load = |src: &str| {
+            compile_bundle_impl(&[("m.star", src)], limits, cbs, None, None).expect("loads").0
+        };
+        let small = "def f(n):\n    return [n, n + 1]\nX = f(1)\n";
+        // The process's first load makes Starlark's own statics.
+        load(small);
+        let first = load(small).counted_bytes;
+        let mut kept = Vec::new();
+        let mut counted = Vec::new();
+        for round in 0..40usize {
+            let other = format!("Y = [str(i) + 'x' * {} for i in range({})]\n", round * 7, 20 + round * 40);
+            let b = load(&other);
+            if round % 2 == 0 {
+                kept.push(b);
+            }
+            counted.push(load(small).counted_bytes);
+        }
+        eprintln!("a small load counts {first} bytes; after others: {counted:?}");
+        assert!(first > 0);
+        assert!(counted.iter().all(|&c| c == first), "first {first}, then {counted:?}");
     }
 }

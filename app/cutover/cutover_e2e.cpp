@@ -1126,6 +1126,7 @@ std::vector<std::string> clean_isolated_env(const std::string& home_dir, const s
         "NEXUS_CORE_HOME=" + core_home,
         "NEXUS_APPLICATION_REPO_ROOT=" NEXUS_CUTOVER_REPO_ROOT,
         "PATH=/usr/bin:/bin:/usr/sbin:/sbin",
+        "NEXUS_SILENT=1",  // no test plays a sound
     };
     if (const char* td = std::getenv("TMPDIR"); td && *td) {
         env.push_back(std::string("TMPDIR=") + td);
