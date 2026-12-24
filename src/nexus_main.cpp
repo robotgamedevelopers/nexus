@@ -12,6 +12,9 @@
 
 #include "launch_mode.h"
 #include "program_modes.h"
+#ifndef NEXUS_VERSION
+#define NEXUS_VERSION "unknown"   // CMake's PROJECT_VERSION, the string the rest of nexus reports
+#endif
 #if NEXUS_HAS_CLIENT
 #include "ui_layer.h"
 #endif
@@ -27,6 +30,11 @@ int main(int argc, char** argv) {
 #endif
     int n = argc;
     char** args = nexus::modeArguments(launch, argc, argv, &n);
+    // `nexus --version` (and -V): the version, exit 0, before a window, a display, a lock or any state is touched.
+    if (nexus::isVersionRequest(launch, n, args)) {
+        std::printf("nexus %s\n", NEXUS_VERSION);
+        return 0;
+    }
     switch (launch.mode) {
     case nexus::LaunchMode::Server:
 #if NEXUS_HAS_SERVER

@@ -38,6 +38,17 @@ std::vector<std::string> seen(std::vector<std::string> args) {
     return result;
 }
 
+// Whether the program, started with these arguments, is asked only for its version.
+bool versionRequested(std::vector<std::string> args) {
+    std::vector<char*> argv;
+    for (std::string& a : args) argv.push_back(a.data());
+    argv.push_back(nullptr);
+    const Launch l = launchModeOf(args[0], args.size() > 1 ? args[1] : std::string());
+    int n = 0;
+    char** out = modeArguments(l, int(args.size()), argv.data(), &n);
+    return isVersionRequest(l, n, out);
+}
+
 } // namespace
 
 int main() {
@@ -78,6 +89,14 @@ int main() {
     CHECK((seen({app}) == std::vector<std::string>{app}));
     // No ui word any more: the window sees what it was given, untouched.
     CHECK((seen({app, "ui", "show"}) == std::vector<std::string>{app, "ui", "show"}));
+
+    // `--version` and `-V`, alone, in the window or the server; anything else is the mode's own to refuse.
+    CHECK(versionRequested({app, "--version"}) && versionRequested({app, "-V"}));
+    CHECK(versionRequested({"nexus-server", "--version"}) && versionRequested({app, "server", "--version"}));
+    CHECK(!versionRequested({app}) && !versionRequested({app, "--bogus"}) && !versionRequested({app, "-v"}));
+    CHECK(!versionRequested({app, "--version", "x"}) && !versionRequested({app, "--windowed", "--version"}));
+    CHECK(!versionRequested({app, "server"}) && !versionRequested({app, "server", "serve", "--version"}));
+    CHECK(!versionRequested({"nexus-signin-open", "--version"}) && !versionRequested({"nexus-link-relay", "-V"}));
 
     if (failures != 0) {
         std::fprintf(stderr, "launch_mode_test: %d failed\n", failures);
