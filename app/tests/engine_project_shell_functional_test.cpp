@@ -236,6 +236,8 @@ struct Rig {
         engine::EngineConfig cfg;
         cfg.state_dir = state;
         cfg.repo_root = NEXUS_REPO_ROOT;
+        cfg.game_dir = NEXUS_REPO_ROOT;  // the slash commands' words
+        cfg.allow_window_prompt = [](const std::string&, const std::string&) { return true; };
         eng = std::make_unique<engine::UnifiedServerEngine>(cfg);
         const auto opened = eng->open();
         CHECK(opened.ok());
