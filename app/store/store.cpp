@@ -514,6 +514,15 @@ std::vector<Record> Store::list(const std::string& kind, const std::string& key_
     return out;
 }
 
+std::vector<std::string> Store::keys(const std::string& kind) const {
+    std::lock_guard<std::mutex> g(mu_);
+    std::vector<std::string> out;
+    for (auto it = records_.lower_bound(RecordKeyView{kind, {}}); it != records_.end() && it->first.kind == kind; ++it) {
+        out.push_back(it->first.key);
+    }
+    return out;
+}
+
 std::vector<HistoryEntry> Store::history(const std::string& kind, const std::string& key,
                                          std::uint64_t after_tx_seq, std::size_t limit) const {
     std::lock_guard<std::mutex> g(mu_);

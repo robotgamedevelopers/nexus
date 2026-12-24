@@ -208,6 +208,17 @@ private:
     std::map<std::string, Handle*> handles_;
 };
 
+// Every byte the store holds of a driver session: its record and its transcript's entries, live or not.
+inline std::string stored_session_bytes(engine::UnifiedServerEngine& server, const std::string& sid) {
+    const auto head = server.store().get(drivers::DriverSessionManager::kSessionKind, sid);
+    require(head.has_value(), "the driver session is in the store");
+    std::string out(head->value.begin(), head->value.end());
+    for (const auto& entry : server.store().list(drivers::kTranscriptEntryKind, sid + "/")) {
+        out.append(entry.value.begin(), entry.value.end());
+    }
+    return out;
+}
+
 inline std::string make_text_delta(std::string_view delta) {
     return std::string(R"({"type":"stream_event","parent_tool_use_id":null,"event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":")") +
            std::string(delta) + R"("}}})";

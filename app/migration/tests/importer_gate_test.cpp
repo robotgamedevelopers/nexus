@@ -273,9 +273,8 @@ void gate() {
     }
 
     const auto snap_of = [&](const char* id, drivers::SessionSnapshot& s) {
-        store::Record rec;
-        return st->get_into(drivers::DriverSessionManager::kSessionKind, id, rec) &&
-               drivers::decode_session_record(store::ByteSpan(rec.value), s).is_ok();
+        const auto rec = drivers::whole_session_record(*st, id);
+        return rec && drivers::decode_session_record(store::ByteSpan(rec->value), s).is_ok();
     };
     drivers::SessionSnapshot birch, birch_imported, alder;
     check(snap_of("2", birch), "birch's record decodes");
