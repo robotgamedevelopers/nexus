@@ -270,7 +270,7 @@ void test_a_build_that_stops_an_ai_is_asked_about() {
     CHECK(!has(rig.call(eng, rig.emma, "nexus_asked", {{"action", "show"}}), "Is nexus comfortable for you?"));
     (void)rig.call(eng, rig.emma, "nexus_bus_send", {{"to", "rowan"}, {"subject", "plan"}, {"body", "ready?"}});
     CHECK(eng.drivers().session(std::to_string(rig.rowan))->open_turn != 0);
-    rig.host.enqueue_stdout("rowan", R"({"type":"result","subtype":"error_during_execution","is_error":true,"result":"it broke"})");
+    rig.host.enqueue_stdout_all(R"({"type":"result","subtype":"error_during_execution","is_error":true,"result":"it broke"})");
     (void)eng.tick_bus();
     CHECK(eng.drivers().session(std::to_string(rig.rowan))->last_turn_errored);
     std::size_t asked = 0;
