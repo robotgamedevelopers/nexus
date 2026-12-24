@@ -48,6 +48,8 @@ inline constexpr std::size_t kMaxStatusMessageBytes = 4096u;
 // Returns true iff `sid` is a canonical positive decimal uint64 string ("1", "42", ...; no leading '0', sign, or whitespace).
 [[nodiscard]] bool parse_canonical_session_id(std::string_view sid, std::uint64_t& out_sid) noexcept;
 
+// A command's request id, which goes where every window reads: by the window's public name when the server gives one.
+std::string command_request_id(const SyncCommand& cmd);
 [[nodiscard]] std::string make_prompt_request_id(std::string_view client_id,
                                                  std::uint64_t client_epoch,
                                                  std::uint64_t cmd_seq);

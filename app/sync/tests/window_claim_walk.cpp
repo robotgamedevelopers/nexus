@@ -109,7 +109,7 @@ int main(int argc, char** argv) {
         record();
     }
     std::ofstream out(argv[3]);
-    out << "---- MODULE WindowClaimTraceData ----\nTraceLinks == 1 .. " << kLinks << "\nTraceCmds == " << kCmds
+    out << "---- MODULE WindowClaimTraceData ----\nEXTENDS Naturals\nTraceLinks == 1 .. " << kLinks << "\nTraceCmds == " << kCmds
         << "\nTrace == <<\n" << trace << "\n>>\n====\n";
     std::printf("window_claim_walk: records %d\n", records);
     return out ? 0 : 1;

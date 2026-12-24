@@ -1283,10 +1283,7 @@ Status ServerSync::handle_command(store::ByteSpan body, bool* stalled) {
             res.cmd_seq = cmd.cmd_seq;
             if (cmd_handler_) {
                 SyncCommand named = cmd;
-                if (opts_.public_name) {
-                    named.client_id = opts_.public_name(cmd.client_id, client.client_epoch);
-                    named.client_epoch = 0;
-                }
+                if (opts_.public_name) named.public_name = opts_.public_name(cmd.client_id, client.client_epoch);
                 store::Status hst = cmd_handler_(named, tx, res);
                 res.cmd_seq = cmd.cmd_seq;
                 if (!hst.is_ok()) return hst;

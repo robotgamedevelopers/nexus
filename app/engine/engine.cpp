@@ -3245,7 +3245,7 @@ store::Status UnifiedServerEngine::queue_session_create(
     if (!roster_session_template(ai, sid))
         return refuse("configure the AI's primary driver before creating another session");
 
-    const std::string key = sync::make_prompt_request_id(cmd.client_id, cmd.client_epoch, cmd.cmd_seq);
+    const std::string key = sync::command_request_id(cmd);
     if (key.size() + sizeof("created:") > store::kMaxKeyBytes) return refuse("session request ID is too long");
     auto status = tx.put(kKindSessionCreate, key, encode_session_create({ai, numeric_session_id(sid), 0}));
     if (status.is_ok()) res.payload = str_to_bytes(key);

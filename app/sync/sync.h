@@ -198,6 +198,9 @@ struct SyncCommand {
     std::string name;
     store::Bytes payload;
     std::uint64_t client_epoch = 0;
+    // The window's name for what others may read (ServerOptions::public_name), set for a handler. Its client_id and epoch
+    // are its own secret: a handler decides by them, and writes them nowhere a window or a log reads.
+    std::string public_name;
 };
 
 struct CommandResult {
@@ -282,8 +285,8 @@ struct ServerOptions {
     // command of an id is taken, with this ServerSync's lock held: false refuses the link; true says no other ServerSync
     // speaks for the id from here on, and what the last one recorded is then read again from the store.
     std::function<bool(const std::string& client_id)> claim;
-    // The name a command handler is given for a window in place of its client_id and epoch, for what it writes where
-    // every window reads. Unset: the client_id itself.
+    // The name a command handler is given for a window beside its client_id and epoch, for what it writes where every
+    // window reads (SyncCommand::public_name; prompt_outbox.h command_request_id). Unset: there is none.
     std::function<std::string(const std::string& client_id, std::uint64_t client_epoch)> public_name;
     // Files on their way from one link at once, by bytes, each with an allowance for its names. A window sends one file at
     // a time (at most kMaxUploadBytes), so this is met only by one that begins files and leaves them: its link is dropped.
