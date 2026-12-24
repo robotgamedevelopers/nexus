@@ -67,6 +67,9 @@ struct BrokerConfig {
     // Optional off-loop tool dispatcher. Returns true when accepted for deferred completion on the broker's owner
     // thread before destroying the broker; returns false for synchronous tools.
     std::function<bool(const CallerContext&, const std::string&, const JsonValue&, AsyncToolAnswer)> async_tool_call;
+    // Runs a board verb's file work off the loop, then its finish on it (board_tools.h). True: the answer comes later,
+    // once, as async_tool_call's does. Unset, or false: the verb copies its files before it answers.
+    std::function<bool(const CallerContext&, BoardFileJob, AsyncToolAnswer)> board_file_job;
     // Runs a planned nexus_ssh or nexus_github call off the loop (the engine's walled runner, row 1.12). True: `done`
     // is called once, on the broker's owner thread, before the broker is destroyed. False: nothing ran, and `why`
     // says what refused it. Unset: those tools take the synchronous process_runner path.

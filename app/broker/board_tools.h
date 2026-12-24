@@ -5,10 +5,15 @@
 // field of the call.
 #pragma once
 
+#include <atomic>
 #include <cstdint>
+#include <functional>
+#include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
+#include "app/broker/board_files.h"
 #include "app/broker/json.h"
 #include "app/broker/policy.h"
 #include "app/broker/ssh_github.h"
@@ -19,10 +24,14 @@ namespace nexus::app::broker {
 inline constexpr std::size_t kBoardShownNotes = 20;                     // board lists the newest this many open notes
 inline constexpr std::size_t kBoardMaxFilesPerNote = 20;
 inline constexpr std::uint64_t kBoardMaxFileBytes = 10ull * 1024 * 1024;  // 10 MB each attached file
+inline constexpr std::uint64_t kBoardMaxNoteBytes = 50ull * 1024 * 1024;  // 50 MB all of a note's
 
 struct BoardFileInfo {
     std::string name;
     std::uint64_t size = 0;
+    std::string sha256;
+    std::string place;  // in BoardFiles
+    std::string stuck;  // why the start could not move it there (BusBoardHost::open_files): it cannot be copied out
 };
 
 struct BoardNoteInfo {
@@ -34,10 +43,6 @@ struct BoardNoteInfo {
     std::uint64_t taken_ms = 0;
 };
 
-struct BoardUpload {
-    std::string name, bytes;
-};
-
 // What the board's notes and files are kept in. Every call names the caller's AI as the server bound it.
 class BoardHost {
 public:
@@ -46,22 +51,38 @@ public:
     virtual bool visible(const std::string& ai, std::vector<BoardNoteInfo>& out, std::string& why) = 0;
     // The configured AI `name` names (canonical spelling into `canonical`), or false.
     virtual bool is_ai(const std::string& name, std::string& canonical) = 0;
-    // Puts a note on (to empty: shared; to == ai: private) with its files kept beside it; its id into `id`.
+    // Whether a note of `ai` could be posted, but for its files: asked before any file is copied.
+    virtual bool may_post(const std::string& ai, const std::string& to, const std::string& text, std::string& why) = 0;
+    // Puts a note on (to empty: shared; to == ai: private), naming `files`, which are staged and synced in `stage`
+    // (null for none) and stay there when the note is, or may be, on; its id into `id`.
     virtual bool post(const std::string& ai, const std::string& to, const std::string& text,
-                      const std::vector<BoardUpload>& files, std::string& id, std::string& why) = 0;
-    // The bytes of a note's file.
-    virtual bool file(const std::string& note_id, const std::string& name, std::string& bytes, std::string& why) = 0;
+                      const std::vector<BoardFileInfo>& files, BoardFiles::Stage* stage, std::string& id,
+                      std::string& why) = 0;
+    // Where the notes' files are; null when this board keeps none. A worker may hold it past the host's end.
+    virtual std::shared_ptr<BoardFiles> files() = 0;
     // Takes a note off, in one step: of any number of takers exactly one gets true. A loser's why names the taker.
     virtual bool take(const std::string& ai, const std::string& note_id, std::string& why) = 0;
-    // Drops the files of a note taken off (their bytes are in the taker's work directory).
-    virtual void drop_files(const std::string& note_id) = 0;
     // The caller's own temporary directory, as an attach source beside its work directory; empty when none.
     virtual std::string own_temp(const CallerContext& caller) = 0;
 };
 
 bool is_board_action(const std::string& action);
 
-// One board verb for `caller`. `dir` gives the caller's work directory (dir.ai_work_root_base/<ai>) and the fences.
+// A board verb that copies files, in two steps: `work` on a worker thread, which touches only files, and then `finish`
+// on the loop. A job dropped before `finish` leaves no file of a post behind.
+struct BoardFileJob {
+    std::function<void(const std::atomic<bool>& cancel)> work;
+    std::function<BrokerInfraResult()> finish;
+    // In place of both, when the work could not be run: what is so, for the caller.
+    std::function<BrokerInfraResult(const std::string& why)> not_run;
+};
+// Begins one board verb on the loop: its answer, or nothing and the job that is left.
+std::optional<BrokerInfraResult> begin_board(const CallerContext& caller, const std::string& action,
+                                             const JsonValue& args, const BrokerDirectory& dir, BoardHost* host,
+                                             BoardFileJob& job);
+
+// One board verb for `caller`, its files copied before it answers (a transport with no deferred replies). `dir` gives
+// the caller's work directory (dir.ai_work_root_base/<ai>) and the fences.
 BrokerInfraResult handle_board(const CallerContext& caller, const std::string& action, const JsonValue& args,
                                const BrokerDirectory& dir, BoardHost* host);
 

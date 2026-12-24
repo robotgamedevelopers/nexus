@@ -150,13 +150,12 @@ public:
     std::size_t tick();
 
     // Shared / Directed / Private Board
-    // A keyed backend may put the note's own records (its files) in the same commit as the note: the committer
-    // receives the CAS version, the bus delta and the new note's id, and must commit the delta itself.
-    using BoardCommit = std::function<Status(std::uint64_t, const KeyedDelta&, const std::string&)>;
-    BoardPostReceipt board_post(const BoardPostRequest& req, const BoardCommit& commit = {});
+    BoardPostReceipt board_post(const BoardPostRequest& req);
     std::string board(std::string_view ai_name, bool all = false) const;
     Status board_read(std::string_view ai_name, std::string_view note_id,
                       BoardNote& note_out, std::string& formatted_out) const;
+    // The notes ticks have dropped since the last call (taken 30 days ago), once their records are gone.
+    std::vector<BoardNote> dropped_notes();
     BoardTakeReceipt board_take(std::string_view ai_name, std::string_view note_id);
 
     // Raw stored BusState for tests and migration (app/migration/handover.cpp) only — not an AI/user read surface.
@@ -166,9 +165,6 @@ public:
 
     // Test-only fault injection (for TLA+ trace walk rejection witnesses).
     void set_fault_for_test(BusFault fault);
-    // The backend this bus commits through, for a caller that adds its own records to a bus commit
-    // (app/broker/board_bus_host.cpp: a note and its files in one store transaction).
-    StoreBackend& store_backend() { return store_; }
 
     // Set-aside records (AppBus.tla SetAside, Revive, NoticeAside). settle_set_aside makes the one commit that
     // moves every record this load sets aside into bus.quarantine and drops the quarantine copy of every record
@@ -232,6 +228,7 @@ private:
     BusOptions opts_;
 
     mutable std::mutex mu_;
+    std::vector<BoardNote> dropped_notes_;
     bool aside_owed_maybe_ = true;  // false only after a load found no owed notice and no commit wrote one since
     std::map<std::string, RuntimeAvailability> avail_;
     std::map<std::uint64_t, DriverSessionState> drivers_;

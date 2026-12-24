@@ -3,6 +3,7 @@
 #include "addressing.h"
 
 #include <algorithm>
+#include <iterator>
 #include <limits>
 #include <set>
 
@@ -593,13 +594,13 @@ BoardTakeReceipt take_board_note(BusState& state, std::string_view ai_name, std:
     return rc;
 }
 
-void drop_old_taken_notes(BusState& state, std::uint64_t now_ms) {
-    state.board.erase(
-        std::remove_if(state.board.begin(), state.board.end(),
-                       [&](const BoardNote& n) {
-                           return !n.taken_by.empty() && now_ms > n.taken_at_ms + kTakenKeptMs;
-                       }),
-        state.board.end());
+std::vector<BoardNote> drop_old_taken_notes(BusState& state, std::uint64_t now_ms) {
+    const auto old = std::stable_partition(state.board.begin(), state.board.end(), [&](const BoardNote& n) {
+        return n.taken_by.empty() || now_ms <= n.taken_at_ms + kTakenKeptMs;
+    });
+    std::vector<BoardNote> out(std::make_move_iterator(old), std::make_move_iterator(state.board.end()));
+    state.board.erase(old, state.board.end());
+    return out;
 }
 
 std::vector<BoardNote> list_visible_board_notes(const BusState& state, std::string_view ai_name, bool include_taken) {

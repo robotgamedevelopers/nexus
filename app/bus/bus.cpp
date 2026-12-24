@@ -5,6 +5,8 @@
 #include "common/stop_rule.h"
 
 #include <algorithm>
+#include <utility>
+#include <iterator>
 #include <exception>
 #include <optional>
 #include <random>
@@ -2608,6 +2610,7 @@ std::string BusEngine::scheduled(std::string_view ai_name, std::uint64_t caller_
 std::size_t BusEngine::tick() {
     const std::uint64_t now_ms = clock_.now_ms();
     std::size_t fired_count = 0;
+    std::vector<BoardNote> dropped;
 
     struct ScrubbedWake {
         std::string subject;
@@ -2643,7 +2646,7 @@ std::size_t BusEngine::tick() {
             // Count only the committed attempt when a conflict retries this mutation.
             fired_count = 0;
             if (st.read_only) return Status::Ok();
-            drop_old_taken_notes(st, now_ms);
+            dropped = drop_old_taken_notes(st, now_ms);
             prune_retired_bridges(st, now_ms);
             release_held_if_ready_locked(st, now_ms);
 
@@ -2776,13 +2779,14 @@ std::size_t BusEngine::tick() {
             return Status::Ok();
         });
         if (!mst.ok) return 0;
+        std::move(dropped.begin(), dropped.end(), std::back_inserter(dropped_notes_));
     }
 
     if (opts_.auto_dispatch) dispatch_all();
     return fired_count;
 }
 
-BoardPostReceipt BusEngine::board_post(const BoardPostRequest& req, const BoardCommit& commit) {
+BoardPostReceipt BusEngine::board_post(const BoardPostRequest& req) {
     BoardPostReceipt rc;
     BusFault active_fault = BusFault::None;
     RedactorFn active_redactor;
@@ -2807,11 +2811,6 @@ BoardPostReceipt BusEngine::board_post(const BoardPostRequest& req, const BoardC
         }
     }
     const std::uint64_t now_ms = clock_.now_ms();
-    KeyedCommit board_commit;
-    if (commit) {
-        // rc holds the attempt being committed: post_board_note set its id just before this commit.
-        board_commit = [&](std::uint64_t version, const KeyedDelta& delta) { return commit(version, delta, rc.id); };
-    }
     std::lock_guard<std::mutex> lock(mu_);
     const Status mst = mutate_writable([&](BusState& st) {
         BoardPostRequest cleaned = req;
@@ -2824,7 +2823,7 @@ BoardPostReceipt BusEngine::board_post(const BoardPostRequest& req, const BoardC
         }
         rc = post_board_note(st, cleaned, now_ms);
         return rc.status;
-    }, board_commit);
+    });
     if (!mst.ok && rc.status.ok) rc.status = mst;
     return rc;
 }
@@ -2862,6 +2861,11 @@ Status BusEngine::board_read(std::string_view ai_name, std::string_view note_id,
         formatted_out = active_redactor(formatted_out);
     }
     return st_res;
+}
+
+std::vector<BoardNote> BusEngine::dropped_notes() {
+    std::lock_guard<std::mutex> lock(mu_);
+    return std::exchange(dropped_notes_, {});
 }
 
 BoardTakeReceipt BusEngine::board_take(std::string_view ai_name, std::string_view note_id) {

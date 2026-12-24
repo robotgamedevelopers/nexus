@@ -2431,6 +2431,9 @@ Status UnifiedServerEngine::open_components(
         bcfg.ui_layer_host = ui_layer_host_.get();
     }
     board_host_ = std::make_unique<broker::BusBoardHost>(*bus_, *store_);
+    board_cleaning_ = false;
+    if (std::string why; !board_host_->open_files(cfg_.state_dir + "/notes/files", why) || !why.empty())
+        std::fprintf(stderr, "nexus engine: the board: %s\n", why.c_str());
     bcfg.board_host = board_host_.get();
     bcfg.redactor_override = broker_redactor_.get();
     broker_timer_port_ = std::make_unique<broker::BusTimerPort>(*bus_);
@@ -2760,23 +2763,18 @@ Status UnifiedServerEngine::open_components(
             return sent;
         };
     }
-    bcfg.async_tool_call = [this](const broker::CallerContext& caller,
-                                  const std::string& tool_name,
-                                  const broker::JsonValue& args,
-                                  broker::BrokerConfig::AsyncToolAnswer answer) -> bool {
+    // Runs a planned call off the loop; its answer comes on the loop. False when nothing can run it.
+    const auto submit_tool_plan = [this](const broker::CallerContext& caller, const std::string& tool_name,
+                                         AsyncMcpToolPlan plan, broker::BrokerConfig::AsyncToolAnswer answer) -> bool {
         const auto jobs = shared_async_jobs();
         if (!jobs) return false;
-        std::optional<AsyncMcpToolPlan> plan;
-        if (async_mcp_planner_) plan = async_mcp_planner_(caller, tool_name, args);
-        if (!plan && outbound_tools_) plan = plan_outbound_tool(outbound_tools_, caller, tool_name, args);
-        if (!plan || !plan->work) return false;
         if (bus_ && bus_->stopped(bus::ascii_lower(caller.ai_name))) {
             jobs->on_ai_stopped(caller.ai_name);
         }
         const std::uint64_t now_ms = bus_clock_ ? bus_clock_->now_ms() : 0ULL;
         auto slot = std::make_shared<broker::BrokerInfraResult>();
         const auto domain = caller.access_domain();
-        auto on_submitted = std::move(plan->on_submitted);
+        auto on_submitted = std::move(plan.on_submitted);
 
         AsyncJobSpec spec;
         spec.ai_name = caller.ai_name;
@@ -2784,16 +2782,21 @@ Status UnifiedServerEngine::open_components(
         spec.conn = active_async_conn_;
         spec.tool_name = tool_name;
         spec.started_at_ms = now_ms;
-        spec.deadline_ms = plan->timeout_ms > 0 ? (now_ms + plan->timeout_ms) : 0ULL;
-        spec.work = [work = std::move(plan->work), slot](const std::atomic<bool>& cancel_req) -> std::string {
+        spec.deadline_ms = plan.timeout_ms > 0 ? (now_ms + plan.timeout_ms) : 0ULL;
+        spec.work = [work = std::move(plan.work), slot](const std::atomic<bool>& cancel_req) -> std::string {
             *slot = work(cancel_req);
             return "ok";
         };
-        spec.holds_descriptor = plan->holds_descriptor;
-        spec.on_cancel = std::move(plan->on_cancel);
-        spec.on_reply = [answer, slot, tool_name, domain](std::string kind) {
+        spec.holds_descriptor = plan.holds_descriptor;
+        spec.on_cancel = std::move(plan.on_cancel);
+        spec.on_reply = [answer, slot, tool_name, domain, finish = std::move(plan.finish),
+                         not_run = plan.not_run](std::string kind) {
             if (kind == "ok") {
-                answer(*slot);
+                answer(finish ? finish() : *slot);
+                return;
+            }
+            if (not_run) {
+                answer(not_run(kind));
                 return;
             }
             broker::BrokerInfraResult err;
@@ -2820,6 +2823,10 @@ Status UnifiedServerEngine::open_components(
         std::uint64_t job_id = 0;
         const Status st = jobs->submit(std::move(spec), &job_id);
         if (!st.ok()) {
+            if (plan.not_run) {
+                answer(plan.not_run(st.what));
+                return true;
+            }
             broker::BrokerInfraResult refused;
             refused.ok = false;
             refused.refused = true;
@@ -2833,6 +2840,32 @@ Status UnifiedServerEngine::open_components(
             on_submitted(job_id);
         }
         return true;
+    };
+
+    bcfg.async_tool_call = [this, submit_tool_plan](const broker::CallerContext& caller,
+                                  const std::string& tool_name,
+                                  const broker::JsonValue& args,
+                                  broker::BrokerConfig::AsyncToolAnswer answer) -> bool {
+        const auto jobs = shared_async_jobs();
+        if (!jobs) return false;
+        std::optional<AsyncMcpToolPlan> plan;
+        if (async_mcp_planner_) plan = async_mcp_planner_(caller, tool_name, args);
+        if (!plan && outbound_tools_) plan = plan_outbound_tool(outbound_tools_, caller, tool_name, args);
+        if (!plan || !plan->work) return false;
+        return submit_tool_plan(caller, tool_name, std::move(*plan), std::move(answer));
+    };
+    // A board verb's files are copied off the loop, as v1's startFileJob did; the verb ends on the loop.
+    bcfg.board_file_job = [submit_tool_plan](const broker::CallerContext& caller, broker::BoardFileJob job,
+                                             broker::BrokerConfig::AsyncToolAnswer answer) {
+        AsyncMcpToolPlan plan;
+        plan.work = [work = std::move(job.work)](const std::atomic<bool>& cancel) {
+            work(cancel);
+            return broker::BrokerInfraResult{};
+        };
+        plan.finish = std::move(job.finish);
+        plan.not_run = std::move(job.not_run);
+        plan.holds_descriptor = true;  // a few, one file at a time
+        return submit_tool_plan(caller, "nexus_bus_status", std::move(plan), std::move(answer));
     };
 
     broker_ = std::make_unique<broker::McpServer>(std::move(bcfg));
@@ -4000,8 +4033,27 @@ std::size_t UnifiedServerEngine::tick_bus() {
     (void)announce_bus_set_aside();
     std::size_t progressed = pump_seat_endpoints();
     progressed += bus_->tick();
+    if (board_host_ && !board_cleaning_ && board_host_->doom_outdated()) clean_board_files();
     progressed += bus_->dispatch_all();
     return progressed;
+}
+
+// The directories the board is done with, removed by a worker, one job at a time. One that cannot be submitted, or is cut
+// short, leaves them to the next tick or the next start's sweep.
+void UnifiedServerEngine::clean_board_files() {
+    const auto jobs = shared_async_jobs();
+    if (!jobs) return;
+    AsyncJobSpec spec;
+    spec.ai_name = "server";
+    spec.conn = default_async_conn_;
+    spec.tool_name = "board clean-up";
+    spec.started_at_ms = bus_clock_ ? bus_clock_->now_ms() : 0ULL;
+    spec.work = [files = board_host_->files()](const std::atomic<bool>&) {
+        files->remove_doomed();
+        return std::string();
+    };
+    spec.on_reply = [this](std::string) { board_cleaning_ = false; };
+    board_cleaning_ = jobs->submit(std::move(spec)).ok();
 }
 
 void UnifiedServerEngine::pump_sync() {

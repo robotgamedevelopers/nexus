@@ -22,6 +22,8 @@
 
 #include <cstdio>
 #include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <string>
 #include <vector>
 
@@ -120,10 +122,16 @@ int main() {
                   "a reply to v1's message reaches its sender's session: " + replied.status.message);
 
             // The board's notes and their files read as the board reads them.
+            // The engine moved them out of the store as it opened (BusBoardHost::open_files).
             nexus::app::broker::BusBoardHost board(eng.bus(), eng.store());
             std::string bytes, why;
-            check(board.file(mig::testing::kSharedNoteId, "seeds.txt", bytes, why) && bytes == mig::testing::kSeedsFile,
-                  "the shared note's file reads whole through the board: " + why);
+            {
+                std::ifstream in(std::string(to) + "/notes/files/" + std::string(mig::testing::kSharedNoteId) + "/seeds.txt",
+                                 std::ios::binary);
+                bytes.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+            }
+            check(bytes == mig::testing::kSeedsFile, "the shared note's file is whole beside the store");
+            check(eng.store().list("bus.board_attachment").empty(), "no board file is left in the store");
             std::vector<nexus::app::broker::BoardNoteInfo> notes;
             check(board.visible("alder", notes, why) && !notes.empty(), "alder's board lists the imported notes");
 

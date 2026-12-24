@@ -74,6 +74,10 @@ struct AsyncMcpToolPlan {
     AsyncJobSpec::CancelFn on_cancel;
     std::function<void(std::uint64_t job_id)> on_submitted;
     bool holds_descriptor = false;  // AsyncJobSpec::holds_descriptor: the work has a socket open while it runs
+    // The answer, made on the loop once the work is done, in place of the work's own.
+    std::function<broker::BrokerInfraResult()> finish;
+    // The answer when the work was refused, cancelled or cut short, in place of the coordinator's words.
+    std::function<broker::BrokerInfraResult(const std::string& why)> not_run;
 };
 using AsyncMcpToolPlanner = std::function<std::optional<AsyncMcpToolPlan>(
     const broker::CallerContext& caller, const std::string& tool_name, const broker::JsonValue& arguments)>;
@@ -219,13 +223,12 @@ struct ConfiguredRoster {
 [[nodiscard]] core::platform::Status load_configured_roster(const std::string& state_dir, ConfiguredRoster& out);
 
 // Durable A9 BusEngine StoreBackend persisted atomically inside A2 Store ("bus_state" kind).
-class A2StoreBusBackend final : public bus::StoreBackend, public broker::BusStoreTransaction {
+class A2StoreBusBackend final : public bus::StoreBackend {
 public:
     explicit A2StoreBusBackend(store::Store& store);
     ~A2StoreBusBackend() override;
     A2StoreBusBackend(const A2StoreBusBackend&) = delete;
     A2StoreBusBackend& operator=(const A2StoreBusBackend&) = delete;
-    [[nodiscard]] const store::Store& bus_store() const override { return store_; }
 
     [[nodiscard]] bus::Status load(bus::StoredState& out) override;
     [[nodiscard]] bus::Status commit(std::uint64_t expected_version, const bus::StoredState& next) override;
@@ -233,8 +236,9 @@ public:
     [[nodiscard]] bus::Status load_keyed(bus::KeyedSnapshot& out) override;
     [[nodiscard]] bus::Status load_keyed_message(const std::string& message_id, bus::KeyedSnapshot& out) override;
     [[nodiscard]] bus::Status commit_keyed(std::uint64_t expected_meta_version, const bus::KeyedDelta& delta) override;
+    // The delta and what `stage` adds to it, in one store transaction.
     [[nodiscard]] bus::Status commit_keyed(std::uint64_t expected_meta_version, const bus::KeyedDelta& delta,
-                                          const std::function<store::Status(store::Transaction&)>& stage) override;
+                                          const std::function<store::Status(store::Transaction&)>& stage);
     // Swap row 3.1: the meta record's version alone, and a commit that says the version it made, so the bus
     // keeps what it wrote decoded instead of reading every record again.
     [[nodiscard]] bool peek_keyed_version(std::uint64_t& out_version) const override;
@@ -576,6 +580,8 @@ private:
     std::unique_ptr<starlark::CapabilityHost> starlark_caps_;
     std::unique_ptr<starlark::StarlarkHost> starlark_;
     std::unique_ptr<broker::BusBoardHost> board_host_;
+    bool board_cleaning_ = false;  // a job is removing the board's doomed directories
+    void clean_board_files();
     std::unique_ptr<broker::SecretRedactor> broker_redactor_;
     std::unique_ptr<broker::TimerPort> broker_timer_port_;
     std::unique_ptr<broker::DutyHost> duty_host_;
