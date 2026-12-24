@@ -413,6 +413,27 @@ if(NEXUS_UNIFIED_ENGINE)
                      WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_window_module_load_test)
             set_tests_properties(app_window_module_load_test PROPERTIES LABELS "unit" TIMEOUT 30)
 
+            # The window role by its own entry (engine/engine_entry.cpp, compiled into the test), with the real window module
+            # beside it: what the entry gives the engine is what a run of the role shows, and a line lost there fails here.
+            if(NOT WIN32)
+                add_executable(app_window_entry_test tests/window_entry_test.cpp engine/engine_entry.cpp
+                    "${window_module_sha_header}")
+                target_include_directories(app_window_entry_test PRIVATE "${window_module_sha_dir}")
+                target_compile_definitions(app_window_entry_test PRIVATE NEXUS_WINDOW_MODULE=1 NEXUS_APP_MODULE_EXPORTS
+                    NEXUS_APP_VERSION_STR="${nexus_v2_app_version}")
+                target_link_libraries(app_window_entry_test PRIVATE nexus_app_engine ${CMAKE_DL_LIBS})
+                target_compile_options(app_window_entry_test PRIVATE ${app_warnings})
+                add_dependencies(app_window_entry_test application_window)
+                set(window_entry_dir ${CMAKE_CURRENT_BINARY_DIR}/run/app_window_entry_test)
+                file(MAKE_DIRECTORY ${window_entry_dir}/state)
+                set_target_properties(app_window_entry_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${window_entry_dir})
+                add_custom_command(TARGET app_window_entry_test POST_BUILD
+                    COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:application_window> ${window_entry_dir})
+                add_test(NAME app_window_entry_test COMMAND app_window_entry_test "${CMAKE_CURRENT_SOURCE_DIR}/.."
+                         WORKING_DIRECTORY ${window_entry_dir})
+                set_tests_properties(app_window_entry_test PROPERTIES LABELS "functional" TIMEOUT 30)
+            endif()
+
             # The module in a real install: core's signed package carries it (core place-app --window-module), core
             # places it in apps/<build id>/ beside the application, and the window role core starts there loads it.
             # POSIX only, as engine_state_dir_test: it hands core's child its connection on descriptor 0.
