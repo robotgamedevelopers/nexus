@@ -118,6 +118,8 @@ Status v1_as_imported(store::Fs& os, const GateOptions& opts, std::vector<std::s
         if (line.rfind("home\t", 0) == 0) home = line.substr(5);
         if (line.rfind("client\t", 0) == 0) client = line.substr(7);
         if (line == "stopped\t1") whole = true;
+        // Who starts with no definition, and what is to be checked of it, is said again here: the last word before v2 runs.
+        if (line.rfind("notice\tidentities\t", 0) == 0) notices.push_back(line.substr(18));
         if (line.rfind("read\t", 0) != 0) continue;
         const std::size_t size_at = line.find('\t', 5);
         const std::size_t sha_at = size_at == std::string::npos ? size_at : line.find('\t', size_at + 1);
@@ -175,6 +177,17 @@ Status v1_as_imported(store::Fs& os, const GateOptions& opts, std::vector<std::s
         }
         V1Source& in = at_home ? *person : *v1;
         const std::string path = at_home ? rel.substr(5) : rel;
+        if (rel.rfind("profile:", 0) == 0) {
+            const std::string whole_path = rel.substr(8);
+            const auto slash = whole_path.rfind('/');
+            std::string bytes;
+            if (const Status st = v1->read_profile_file(whole_path.substr(0, slash), whole_path.substr(slash + 1),
+                                                        static_cast<std::size_t>(then.size), bytes, exists);
+                !st.ok() && st.code != StatusCode::Refused) {
+                return st;
+            }
+            same = exists && sha256_hex_str(bytes) == then.sha256;
+        } else
         if (!path.empty() && path.back() == '/') {
             std::vector<V1DirEntry> now;
             if (const Status st = in.list_secrets_dir(path.substr(0, path.size() - 1), now, exists); !st.ok()) return st;

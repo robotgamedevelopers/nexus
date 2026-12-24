@@ -29,7 +29,8 @@ if(NOT v1_counts STREQUAL v2_counts)
 endif()
 # The two agree on something: every kind the made-up v1 holds.
 foreach(line "sessions 3 next 4" "entries person 3 bus 3 ai 4 other 2" "messages 3 delivered 2 returned 0 held 1 "
-             "notes 2 taken 1 files 1 bytes 17 " "wakes 2 repeating 1 " "owed sessions 2 open 1 waiting 4 queued 2 working 0" "secrets 15 ")
+             "notes 2 taken 1 files 1 bytes 17 " "wakes 2 repeating 1 " "owed sessions 2 open 1 waiting 4 queued 2 working 0" "secrets 15 "
+             "identities 1 " " ais 2 without_definition 0\n")
     string(FIND "${v1_counts}" "${line}" at)
     if(at EQUAL -1)
         message(FATAL_ERROR "engine_import_accept_test: no line \"${line}\" in:\n${v1_counts}")

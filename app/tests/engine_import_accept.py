@@ -451,6 +451,22 @@ def main():
     roster = read(os.path.join(config, "ais.json"))
     if roster is None:
         roster = read(os.path.join(config, "friends.json"))
+    # The profile each AI's driver starts by (docs/policy.md, "AI identity at startup"): its identities.json.
+    lines = [line.split() for line in (read(os.path.join(v1, "drivers")) or b"").split(b"\n")]
+    by = {w[1]: w for w in lines if w[:1] == [b"driver"] and len(w) > 2}
+    says = {w[1]: w[2] for w in lines if w[:1] in ([b"ai"], [b"friend"]) and len(w) in (3, 4)}
+    provider = {a["name"]: a["provider"] for a in
+                json.loads(read(os.path.join(config, "accounts.json")) or b"{}").get("accounts", [])}
+    known = json.loads(roster or b"{}")
+    known, files = known.get("ais", known.get("friends", [])), []
+    for ai in known:
+        account = ai.get("default") or (ai.get("accounts") or [""])[0]
+        words = by.get(says.get(ai["name"].encode(), provider.get(account, "").encode()), [])
+        cut = next((n for n in range(len(words) - 6) if words[n:n + 3] == [b"-I", b"-m", b"nexus_policy"] and
+                    words[n + 3] in (b"ai-driver", b"friend-driver")), None)
+        files.append(read(os.path.join(words[cut + 4], b"identities.json")) if cut is not None else None)
+    one = next((f for f in files if f), b"")
+    print("identities", int(bool(one)), "sha256", sha(one), "ais", len(known), "without_definition", sum(not f for f in files))
     print("roster", sha((read(os.path.join(config, "accounts.json")) or b"") + b"\n" + (roster or b"")))
 
 

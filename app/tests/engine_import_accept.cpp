@@ -21,6 +21,7 @@
 #include "app/engine/engine.h"
 #include "app/migration/importer.h"
 #include "app/migration/importer_v1_state.h"
+#include "app/migration/v1_json.h"
 #include "app/migration/tests/importer_v1_fixture.h"
 #include "app/store/schema.h"
 #include "app/store/store.h"
@@ -199,6 +200,16 @@ int counts(const std::string& dir) {
         names += list.size();
     }
     std::printf("secrets %zu sha256 %s\n", names, mig::sha256_hex_str(all_names).c_str());
+    std::ifstream receipt(dir + "/" + mig::kImportReceiptName);
+    std::size_t undefined = 0;
+    for (std::string line; std::getline(receipt, line);) undefined += line.rfind("note\tno_definition\t", 0) == 0 ? 1 : 0;
+    const std::string identities = slurp(dir + "/nexus-config/identities.json");
+    mig::JsonValue ais;
+    const std::string ais_text = slurp(dir + "/nexus-config/ais.json");
+    if (!ais_text.empty() && !mig::parse_json(ais_text, ais).ok()) return fail("ais.json does not read");
+    const mig::JsonValue* list = ais.find("ais") != nullptr ? ais.find("ais") : ais.find("friends");
+    std::printf("identities %d sha256 %s ais %zu without_definition %zu\n", identities.empty() ? 0 : 1,
+                mig::sha256_hex_str(identities).c_str(), list == nullptr ? std::size_t{0} : list->arr.size(), undefined);
     std::printf("roster %s\n", mig::sha256_hex_str(slurp(dir + "/nexus-config/accounts.json") + "\n" +
                                                    slurp(dir + "/nexus-config/ais.json")).c_str());
     return 0;
@@ -300,6 +311,7 @@ int main(int argc, char** argv) {
     if (mode == "fixture") {
         const std::string v1 = argv[2];
         mig::testing::make_v1_for_gate(v1);
+        mig::testing::make_v1_profile(v1);
         // A login's store beside it, a vault of birch's and a Claude sign-in of alder's: v1's own tools' files, made up.
         namespace fx = vault::testing;
         const std::string login = v1 + "-home/.config/nova-secrets/", slot = v1 + "/vault/birch/acct-north/.config/nova-secrets/";

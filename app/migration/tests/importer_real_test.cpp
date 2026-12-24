@@ -1222,7 +1222,7 @@ void real_shaped_v1() {
     const Status st = import(v1, to, rep);
     check(st.ok(), "a real-shaped v1 imports: " + st.message);
     check(tree_hash(v1) == before, "and v1 is byte for byte unchanged");
-    for (const char* never : {"server.sock", "server.log", "accounts/acct-north/token", "drivers"}) {
+    for (const char* never : {"server.sock", "server.log", "accounts/acct-north/token"}) {
         check(!read_listed(rep, never), std::string("the importer did not read ") + never);
     }
     ImportState s = ImportState::NotStarted;
