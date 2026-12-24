@@ -55,15 +55,19 @@ std::string read(const fs::path& p) {
     return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
 }
 
-// One sign-in on a thread of its own, as the engine runs it.
-// A run that was killed may have left a directory nobody may enter (way-directory).
+// Removes a test's directory, with those in it that nobody may enter (way-directory, and what it is moved aside to).
 void clear(const std::filesystem::path& base) {
     std::error_code ec;
-    std::filesystem::permissions(base / "home/.gemini/antigravity-cli", std::filesystem::perms::owner_all, ec);
     std::filesystem::permissions(base / ".signin-home", std::filesystem::perms::owner_all, ec);
+    std::filesystem::permissions(base / "home/.gemini", std::filesystem::perms::owner_all, ec);
+    for (std::filesystem::directory_iterator it(base / "home/.gemini", ec), end; !ec && it != end; it.increment(ec)) {
+        std::error_code one;
+        if (it->is_directory(one)) std::filesystem::permissions(it->path(), std::filesystem::perms::owner_all, one);
+    }
     std::filesystem::remove_all(base);
 }
 
+// One sign-in on a thread of its own, as the engine runs it.
 struct Rig {
     fs::path base;
     fs::path home;
@@ -104,7 +108,7 @@ struct Rig {
             job.inbox->stop();
             thread.join();
         }
-        fs::remove_all(base);
+        clear(base);
     }
     void script(const std::string& name, const std::string& text) { std::ofstream(base / name) << "umask 077\n" << text << "\n"; }
     void go() { thread = std::thread([this] { end = run_login(job); }); }
