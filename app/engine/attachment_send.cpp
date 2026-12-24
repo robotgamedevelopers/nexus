@@ -10,6 +10,7 @@
 #include "app/engine/engine.h"
 #include "app/starlark/json_lite.h"
 
+#include <algorithm>
 #include <cstdio>
 
 namespace nexus::app::engine {
@@ -72,6 +73,22 @@ std::string goal_set_text(const std::string& text) {
 
 }  // namespace
 
+void UnifiedWindowEngine::TakenDraft::leave(window::DraftState& draft) const {
+    for (const auto& [path, blob_id] : images) {
+        const auto at = std::find_if(draft.quoted_images.begin(), draft.quoted_images.end(),
+                                     [&](const auto& q) { return q.path == path && q.blob_id == blob_id; });
+        if (at != draft.quoted_images.end()) draft.quoted_images.erase(at);
+    }
+    for (const auto& block : text_blocks) {
+        const auto at = std::find(draft.quoted_text_blocks.begin(), draft.quoted_text_blocks.end(), block);
+        if (at != draft.quoted_text_blocks.end()) draft.quoted_text_blocks.erase(at);
+    }
+    if (draft.text != typed) return;
+    draft.text.clear();
+    draft.caret = 0;
+    draft.selection_anchor = 0;
+}
+
 std::string UnifiedWindowEngine::attachment_words(const char* fn, const std::string& args_json) const {
     const auto said = call_view("scripts/views/attachments.star", fn, args_json);
     starlark::detail::JsonValue value;
@@ -94,6 +111,8 @@ bool UnifiedWindowEngine::begin_draft_send_with_quotes(std::uint64_t sid) {
     }
     const auto& draft = shell_.draft_for_session(sid);
     const std::string typed = draft.text;
+    TakenDraft taken{typed, {}, draft.quoted_text_blocks};
+    for (const auto& image : draft.quoted_images) taken.images.emplace_back(image.path, image.blob_id);
 
     std::vector<DraftUploadFile> files;
     std::string markers;
@@ -126,13 +145,13 @@ bool UnifiedWindowEngine::begin_draft_send_with_quotes(std::uint64_t sid) {
     const std::string goal = goal_set_text(body);
     if (!files.empty() && !goal.empty()) text = "/goal " + markers + goal;
     if (files.empty()) {
-        send_composed_draft(sid, typed, text);
+        send_composed_draft(sid, std::move(taken), text);
         return true;
     }
     if (!win_sync_) return false;
 
     DraftUpload upload;
-    upload.typed = typed;
+    upload.taken = std::move(taken);
     upload.text = std::move(text);
     upload.files = std::move(files);
     const auto& first = upload.files.front();
@@ -182,18 +201,18 @@ void UnifiedWindowEngine::advance_draft_uploads() {
             ++it;
             continue;
         }
-        const std::string typed = std::move(up.typed);
+        TakenDraft taken = std::move(up.taken);
         const std::string text = std::move(up.text);
         it = draft_uploads_.erase(it);
         if (text.size() > sync::kMaxPromptBytes) {
             shell_.append_session_command_notice(sid, attachment_words("attachment_paths_too_long_text", "[]"));
             continue;
         }
-        send_composed_draft(sid, typed, text);
+        send_composed_draft(sid, std::move(taken), text);
     }
 }
 
-void UnifiedWindowEngine::send_composed_draft(std::uint64_t sid, const std::string& typed, const std::string& text) {
+void UnifiedWindowEngine::send_composed_draft(std::uint64_t sid, TakenDraft taken, const std::string& text) {
     std::uint64_t seq = 0;
     const auto result = submit_session_prompt(std::to_string(sid), text, &seq);
     if (!result.is_ok()) {
@@ -201,7 +220,7 @@ void UnifiedWindowEngine::send_composed_draft(std::uint64_t sid, const std::stri
             sid, attachment_words("attachment_prompt_failed_text", "[" + jl::json_escape(result.message) + "]"));
         return;
     }
-    draft_submissions_.emplace(sid, DraftSubmission{seq, text, std::nullopt, typed});
+    draft_submissions_.emplace(sid, DraftSubmission{seq, text, std::nullopt, std::move(taken)});
     checkpoint_composers();
 }
 
