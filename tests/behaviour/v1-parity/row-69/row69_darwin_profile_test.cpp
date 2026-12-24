@@ -15,22 +15,14 @@
 #include <vector>
 
 #include "wall.h"
+#include "../common/v1_check.h"
 
 using namespace nexus::app::wall;
 namespace fs = std::filesystem;
 
 namespace {
 
-int g_checks = 0;
-int g_failed = 0;
-
-void check(bool ok, const std::string& what) {
-    ++g_checks;
-    if (!ok) {
-        ++g_failed;
-        std::fprintf(stderr, "FAILED: %s\n", what.c_str());
-    }
-}
+void check(bool ok, const std::string& what) { CHECK_V1(ok, what); }
 
 std::string read_file(const fs::path& p) {
     std::ifstream in(p, std::ios::binary);
@@ -91,25 +83,22 @@ std::vector<std::string> global_names(const std::string& text) {
 
 }  // namespace
 
-#include "../common/parity_line.h"
 int main(int argc, char** argv) {
+    v1p::card("v1_parity_row_69");
 #ifdef NEXUS_ROW69_FIXTURE_DIR
     fs::path fixture = NEXUS_ROW69_FIXTURE_DIR;
 #else
     fs::path fixture = "tests/fixtures/v1-parity/row-69";
 #endif
     if (argc > 1) fixture = argv[1];
-    if (!fs::exists(fixture / "cases.tsv")) {
-        std::fprintf(stderr, "row69: no fixture at %s\n", fixture.string().c_str());
-        return 2;
-    }
+    SETUP(fs::exists(fixture / "cases.tsv"), "no fixture at " + fixture.string());
 
     std::string floor = read_file(fixture / "floor-mach-lookup.sbpl");
     while (!floor.empty() && floor.back() == '\n') floor.pop_back();
     const std::vector<std::string> forbidden = rules(fixture / "forbidden.txt");
     const std::vector<std::string> required = rules(fixture / "required.txt");
     const std::vector<std::string> cases = rules(fixture / "cases.tsv");
-    check(!floor.empty() && !forbidden.empty() && !required.empty() && !cases.empty(), "fixture files are non-empty");
+    SETUP(!floor.empty() && !forbidden.empty() && !required.empty() && !cases.empty(), "fixture files are non-empty");
 
     // The floor's own global names, from the fixture, for the floor-only cases.
     const std::vector<std::string> floor_names = global_names(floor);
@@ -130,11 +119,9 @@ int main(int argc, char** argv) {
 
     for (const std::string& line : cases) {
         const std::vector<std::string> f = split_tab(line);
-        if (f.size() != 4) {
-            check(false, "cases.tsv row has 4 fields: " + line);
-            continue;
-        }
+        SETUP(f.size() == 4, "cases.tsv row has 4 fields: " + line);
         const std::string& name = f[0];
+        v1p::Case c(name);
         const std::string& net = f[1];
         const bool gpu = f[2] == "yes";
         const bool floor_only = f[3] == "yes";
@@ -159,8 +146,7 @@ int main(int argc, char** argv) {
         } else if (net == "open") {
             s.net_deny = false;
         } else {
-            check(false, name + ": unknown net mode " + net);
-            continue;
+            SETUP(false, name + ": unknown net mode " + net);
         }
 
         const WallPlan p = build_plan(s, mac);
@@ -184,7 +170,5 @@ int main(int argc, char** argv) {
     }
 
     fs::remove_all(base);
-    std::printf("row69_darwin_profile_test: %d checks, %d failed\n", g_checks, g_failed);
-    parity_line("v1_parity_row_69", g_checks - g_failed, g_failed);
-    return g_failed == 0 ? 0 : 1;
+    return v1p::finish();
 }
