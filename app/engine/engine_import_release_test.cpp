@@ -355,14 +355,14 @@ int main(int argc, char** argv) {
             check(snapshot(v1) == before, "the original v1 tree is unchanged on return");
             if (large) check(read_v1(v1, round, "returned") == expected, "v1 checksums on return");
             mig::testing::v1_appends_message(v1, round == 1 ? 3 : 4);
-            check(snapshot(v1) != before, "v1 accepts another record on return");
+            check(snapshot(v1) != before, "v1's log takes another record on return");
             ::close(fd);
             if (failures) break;
             if (large) {
                 const std::chrono::duration<double> elapsed = std::chrono::steady_clock::now() - start;
                 std::printf("offline round %d including verification and v1 append: %.3f seconds\n", round, elapsed.count());
             }
-            std::printf("offline round %d: imported, answered in v2, returned to writable v1\n", round);
+            std::printf("offline round %d: imported, answered in v2; v1 unchanged, its lock free, its log appended\n", round);
         }
     } else {
         run_release(base, v1, base + "/v2", 0);

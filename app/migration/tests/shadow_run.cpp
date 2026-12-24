@@ -110,7 +110,7 @@ void run(bool with_roster) {
     };
     check_roster();
 
-    // Exercise the engine's A2 store path both with journal replay and with a compacted snapshot.
+    // The store library at the path the engine opens (no engine runs), with journal replay and with a compacted snapshot.
     auto disk = store::make_os_fs();
     const auto path = (next / "store").string();
     std::unique_ptr<store::Store> db;

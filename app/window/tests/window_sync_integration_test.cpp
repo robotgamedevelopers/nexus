@@ -98,7 +98,10 @@ void test_mobile_conversation(window::FormFactor form) {
     window::WindowShell shell(chrome, window::PlatformAuthKind::AppleLocalAuthentication, 600.0, false);
     const float width = phone ? 402.0f : 1032.0f;
     const float height = phone ? 874.0f : 1376.0f;
-    shell.set_viewport(form, width, height, {24, 0, 20, 0}, phone);
+    // What the device says, kept here: the shell's own metrics are held to it, never taken for it.
+    window::SafeInsets safe{24, 0, 20, 0};
+    float screen_w = width, screen_h = height;
+    shell.set_viewport(form, screen_w, screen_h, safe, phone);
     CHECK(shell.open_tab(make_ai_tab(1, 11, "Alpha")).is_ok());
     CHECK(shell.open_tab(make_ai_tab(2, 22, "Beta")).is_ok());
     CHECK(shell.select_tab(2, 0.0).is_ok());
@@ -114,11 +117,16 @@ void test_mobile_conversation(window::FormFactor form) {
     // A matching string alone could be offscreen or inside a clipped-out row.
     // Check its box against the safe viewport and every enclosing clip. Keep
     // reporting even clipped matches so negative assertions reject them too.
-    const auto has_text = [&shell](const window::RenderedFrame& frame, std::string_view text) {
+    // A line's box is its whole column: text wider than its column is not seen here.
+    const auto has_text = [&](const window::RenderedFrame& frame, std::string_view text) {
         const auto m = shell.responsive_metrics();
-        std::vector<window::Rect> clips{{m.safe.left, m.safe.top,
-                                        m.viewport_w - m.safe.left - m.safe.right,
-                                        m.viewport_h - m.safe.top - m.safe.bottom}};
+        CHECK(m.viewport_w == screen_w && m.viewport_h == screen_h);
+        CHECK(m.safe.top == safe.top && m.safe.left == safe.left);
+        CHECK(m.safe.bottom == safe.bottom && m.safe.right == safe.right);
+        // Under the phone's back bar or the tablet's strip, and above the home bar.
+        CHECK(m.content_top >= safe.top + 44.0f && m.content_bottom <= screen_h - safe.bottom);
+        std::vector<window::Rect> clips{{safe.left, safe.top, screen_w - safe.left - safe.right,
+                                        screen_h - safe.top - safe.bottom}};
         for (std::size_t i = 0; i < frame.cmd_count; ++i) {
             const auto& cmd = frame.cmds[i];
             if (cmd.kind == window::DrawCmdKind::ClipPush) {
@@ -145,7 +153,9 @@ void test_mobile_conversation(window::FormFactor form) {
     CHECK(has_text(portrait, "Beta") == !phone);
 
     // A reply delivered during rotation stays with its own conversation.
-    shell.set_viewport(form, height, width, {0, 32, 16, 32}, phone);
+    safe = {0, 32, 16, 32};
+    std::swap(screen_w, screen_h);
+    shell.set_viewport(form, screen_w, screen_h, safe, phone);
     second.transcript_entries.push_back({2, 1, sync::SyncedTranscriptKind::Ai, true, false, "second reply"});
     CHECK(sync::publish_session_projection(*st, second).is_ok());
     pump(srv, win, shell);

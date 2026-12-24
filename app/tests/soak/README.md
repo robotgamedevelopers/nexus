@@ -30,7 +30,7 @@ rounds, especially after forced compaction. Growth after compaction points to
 retained state. Report growth even if the command succeeds. This probe leaves
 the long-term size judgment to the gate review. It exercises the keyed bus
 backend and store, with a synthetic delivery sink, a clean process exit and
-minute ticks. It cannot establish whole-server performance, crash recovery or
+minute ticks, without the engine's own polls of each driver. It cannot establish whole-server performance, crash recovery or
 an installed application rollback.
 
 After each compaction the probe repeats it without mutations and checks that

@@ -679,6 +679,12 @@ if(NEXUS_UNIFIED_ENGINE)
         add_test(NAME app_engine_import_rehearsal COMMAND app_engine_import_release_test --rehearsal
                  WORKING_DIRECTORY "${rehearsal_dir}")
         set_tests_properties(app_engine_import_rehearsal PROPERTIES LABELS "functional" TIMEOUT 60)
+        # The same with 30 sessions, one conversation of 60 MB and 3,000 messages, all compared by checksum (20 s).
+        set(rehearsal_size_dir "${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_import_rehearsal_size")
+        file(MAKE_DIRECTORY "${rehearsal_size_dir}")
+        add_test(NAME app_engine_import_rehearsal_size COMMAND app_engine_import_release_test --rehearsal-size
+                 WORKING_DIRECTORY "${rehearsal_size_dir}")
+        set_tests_properties(app_engine_import_rehearsal_size PROPERTIES LABELS "functional;nightly" TIMEOUT 300)
         # Row 5.1: `nexus-engine import` end to end: a made-up v1 directory, a run, a refused second run.
         add_test(NAME nexus_engine_import_cli
                  COMMAND ${CMAKE_COMMAND} "-DENGINE=$<TARGET_FILE:nexus-engine>"

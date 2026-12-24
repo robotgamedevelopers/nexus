@@ -1,5 +1,7 @@
 // Run the Linux host through its client API without a display server. Observe the
-// buffer the compositor would get. This does not test mapping or native input.
+// buffer the compositor would get. This does not test mapping, native input, the
+// versions bound, or when the pool, buffers and surface are destroyed. Build it
+// plain or with gcc's sanitizers: clang's take the wrapped dlsym for their own.
 #include "check.h"
 #include "window/window.h"
 

@@ -26,3 +26,4 @@ nightly game_starlark_tests_time
 nightly game_fleet_reload_bench
 nightly game_views_reload_bench
 nightly game_sprint_reload_bench
+nightly app_engine_import_rehearsal_size
