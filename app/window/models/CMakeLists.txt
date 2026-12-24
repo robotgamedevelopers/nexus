@@ -124,3 +124,16 @@ foreach(seed 1 2 3 4)
 endforeach()
 app_window_tlc(app_window_tlc_items_trace_faulty AppTranscriptItemsTrace AppTranscriptItemsTrace.cfg deadlock
                WALK app_window_transcript_items_walk DATA AppTranscriptItemsTraceData SEED 1 STEPS 400 FAULTY switch)
+
+# The images AI replies name by path (transcript.h ReplyImageCache): v1's model, its three reversed witnesses, and the
+# walk over the real cache.
+app_window_tlc(app_window_tlc_reply_images AppReplyImages AppReplyImages.cfg pass)
+app_window_tlc(app_window_tlc_reply_images_norecheck AppReplyImages witnesses/WReplyImagesNoRecheck.cfg invariant PROPERTY ShownOnlyAllowed)
+app_window_tlc(app_window_tlc_reply_images_nocap AppReplyImages witnesses/WReplyImagesNoCap.cfg invariant PROPERTY InFlightBound)
+app_window_tlc(app_window_tlc_reply_images_endless AppReplyImages witnesses/WReplyImagesEndlessRetry.cfg liveness PROPERTY NeverSilent)
+foreach(seed 1 2 3)
+    app_window_tlc(app_window_tlc_reply_images_trace_${seed} AppReplyImagesTrace AppReplyImagesTrace.cfg pass
+                   WALK app_window_reply_images_walk DATA AppReplyImagesTraceData SEED ${seed} STEPS 300)
+endforeach()
+app_window_tlc(app_window_tlc_reply_images_trace_faulty AppReplyImagesTrace AppReplyImagesTrace.cfg invariant PROPERTY Matches NODEADLOCK
+               WALK app_window_reply_images_walk DATA AppReplyImagesTraceData SEED 1 STEPS 300 FAULTY keepsunseen)

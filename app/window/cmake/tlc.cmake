@@ -6,6 +6,7 @@
 #   CFG       the configuration, relative to MODELS
 #   EXPECT    pass | invariant | deadlock | action | liveness (the last two: a property of steps, named, or a temporal one): pass needs TLC's "No error has been found"; invariant needs PROPERTY named
 #             as the invariant TLC found violated; deadlock needs TLC's "Deadlock reached"
+#             (liveness: "Temporal properties were violated", with a cfg that checks the one property alone)
 #   PROPERTY  with invariant: the invariant whose violation is expected
 #   WALK      optional: a walk program, run first as `WALK SEED STEPS WORK/DATA.tla [--faulty-FAULTY]`; it writes the
 #             trace module DATA (the module name, e.g. CoreLockTraceData) and must write at least STEPS records

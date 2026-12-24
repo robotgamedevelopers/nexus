@@ -159,6 +159,21 @@ if(NEXUS_APP_TESTS)
             FIXTURES_REQUIRED window_reference_fonts
             ENVIRONMENT "FONTCONFIG_FILE=${window_references}/fonts.conf;XDG_CACHE_HOME=${window_reference_run}/cache")
     endif()
+
+    # The text of a message (elements/reply.h), and v1.0.80's own cases of its Markdown and its line breaks.
+    foreach(name reply reply_markdown reply_orphan)
+        set(target app_window_prax_${name}_test)
+        add_executable(${target} tests/${name}_test.cpp)
+        target_link_libraries(${target} PRIVATE nexus_app_window_prax nexus_app_starlark
+            prax::studio_kit prax::image prax::image_select prax::compress prax::compress_select)
+        set_target_properties(${target} PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
+        target_compile_options(${target} PRIVATE ${window_prax_warnings})
+        target_compile_definitions(${target} PRIVATE NEXUS_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/../..")
+        file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/${target})
+        add_test(NAME ${target} COMMAND ${target} WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/${target})
+        set_tests_properties(${target} PROPERTIES LABELS "unit;functional" TIMEOUT 60)
+    endforeach()
+
 endif()
 
 # application_window: the window role's own module (app/engine/window_module.h), the layer and Prax in one loadable
