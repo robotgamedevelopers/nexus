@@ -175,7 +175,7 @@ void test_tools_from_a_session() {
 
     // Health is the caller's own session and mail.
     const std::string health = rig.call(eng, rig.rowan, "nexus_health", {});
-    CHECK(has(health, "Tools: up (this call came over them).\nBus: delivering; 1 message waiting for this turn.\n"));
+    CHECK(has(health, "Tools: up (this call came over them).\nBus: delivering; 2 messages waiting for this turn.\n"));  // emma's second and her sub-agent's
     CHECK(has(health, "Sub-agents: none running; at most 1024 at once.\nMeter: no usage reported yet."));
     const std::string child = rig.call(eng, rig.rowan, "nexus_health", {}, true);
     CHECK(has(child, "\nBus: delivering; "));  // its AI's
