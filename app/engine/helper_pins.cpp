@@ -45,7 +45,7 @@ Status hash_helper_file(const std::string& path, std::string& out_hex) {
         if (n <= 0) return Status{Code::os, n < 0 ? errno : 0, "pinned helper refused: cannot read the helper"};
         got += static_cast<std::size_t>(n);
     }
-    const auto digest = vault::sha256(bytes.data(), bytes.size());
+    const auto digest = vault::crypto::sha256(bytes.data(), bytes.size());
     struct stat after{};
     struct stat named{};
     if (::fstat(fd, &after) != 0 || ::lstat(path.c_str(), &named) != 0 || named.st_dev != before.st_dev ||
