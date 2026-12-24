@@ -72,7 +72,30 @@ std::int64_t handover_pid(const HandoverProcessState& state) {
     return state.pid;
 }
 
-Bytes serialize_session(const SessionSnapshot& s) {
+JsonValue::Object transcript_item_json(const SessionSnapshot::TranscriptItem& ti) {
+    JsonValue::Object to;
+    const char* ks = "notice";
+    switch (ti.kind) {
+        case SessionSnapshot::TranscriptItem::Kind::UserPrompt: ks = "user"; break;
+        case SessionSnapshot::TranscriptItem::Kind::AiText: ks = "ai"; break;
+        case SessionSnapshot::TranscriptItem::Kind::Notice: ks = "notice"; break;
+    }
+    to["kind"] = ks;
+    to["turn"] = JsonValue(ti.turn);
+    to["text"] = ti.text;
+    if (ti.peer) to["peer"] = true;
+    if (ti.at_ms != 0) to["at_ms"] = JsonValue(ti.at_ms);
+    return to;
+}
+
+Bytes json_bytes(JsonValue::Object o) {
+    const std::string dump = JsonValue(std::move(o)).dump();
+    return Bytes(reinterpret_cast<const std::uint8_t*>(dump.data()),
+                 reinterpret_cast<const std::uint8_t*>(dump.data()) + dump.size());
+}
+
+// Without its transcript, as the store keeps it (session_record.h), the word itself left out.
+Bytes serialize_session(const SessionSnapshot& s, bool with_transcript) {
     JsonValue::Object o;
     o["global_id"] = s.global_id;
     o["session_id"] = s.config.session_id;
@@ -133,23 +156,11 @@ Bytes serialize_session(const SessionSnapshot& s) {
     o["mcp_preempt_count"] = JsonValue(static_cast<std::uint64_t>(s.mcp_preempt_count));
     o["last_mcp_yield_notice"] = s.last_mcp_yield_notice;
     o["growing_text"] = s.growing_text;
-    JsonValue::Array ta;
-    for (const auto& ti : s.transcript) {
-        JsonValue::Object to;
-        const char* ks = "notice";
-        switch (ti.kind) {
-            case SessionSnapshot::TranscriptItem::Kind::UserPrompt: ks = "user"; break;
-            case SessionSnapshot::TranscriptItem::Kind::AiText: ks = "ai"; break;
-            case SessionSnapshot::TranscriptItem::Kind::Notice: ks = "notice"; break;
-        }
-        to["kind"] = ks;
-        to["turn"] = JsonValue(ti.turn);
-        to["text"] = ti.text;
-        if (ti.peer) to["peer"] = true;
-        if (ti.at_ms != 0) to["at_ms"] = JsonValue(ti.at_ms);
-        ta.emplace_back(std::move(to));
+    if (with_transcript) {
+        JsonValue::Array ta;
+        for (const auto& ti : s.transcript) ta.emplace_back(transcript_item_json(ti));
+        o["transcript"] = JsonValue(std::move(ta));
     }
-    o["transcript"] = JsonValue(std::move(ta));
     JsonValue::Array qa;
     for (const auto& q : s.queue) {
         JsonValue::Object qo;
@@ -160,12 +171,23 @@ Bytes serialize_session(const SessionSnapshot& s) {
         qa.emplace_back(std::move(qo));
     }
     o["queue"] = JsonValue(std::move(qa));
-    const std::string dump = JsonValue(std::move(o)).dump();
-    return Bytes(reinterpret_cast<const std::uint8_t*>(dump.data()),
-                 reinterpret_cast<const std::uint8_t*>(dump.data()) + dump.size());
+    return json_bytes(std::move(o));
 }
 
-Status deserialize_session(ByteSpan raw, SessionSnapshot& out) {
+SessionSnapshot::TranscriptItem transcript_item_of(const JsonValue& item) {
+    const auto ks = item.get_str("kind").value_or("notice");
+    SessionSnapshot::TranscriptItem ti;
+    if (ks == "user") ti.kind = SessionSnapshot::TranscriptItem::Kind::UserPrompt;
+    else if (ks == "ai") ti.kind = SessionSnapshot::TranscriptItem::Kind::AiText;
+    else ti.kind = SessionSnapshot::TranscriptItem::Kind::Notice;
+    ti.turn = item.get_u64("turn").value_or(0);
+    ti.text = item.get_str("text").value_or("");
+    ti.peer = item.get_bool("peer").value_or(false);
+    ti.at_ms = item.get_u64("at_ms").value_or(0);
+    return ti;
+}
+
+Status deserialize_session(ByteSpan raw, SessionSnapshot& out, bool* has_transcript = nullptr) {
     const std::string txt(reinterpret_cast<const char*>(raw.data()), raw.size());
     JsonValue doc;
     Status ps = parse_json(txt, doc);
@@ -273,18 +295,8 @@ Status deserialize_session(ByteSpan raw, SessionSnapshot& out) {
     out.last_mcp_yield_notice = doc.get_str("last_mcp_yield_notice").value_or("");
     out.growing_text = doc.get_str("growing_text").value_or("");
     if (const JsonValue* ta = doc.get("transcript"); ta && ta->as_array()) {
-        for (const auto& item : *ta->as_array()) {
-            const auto ks = item.get_str("kind").value_or("notice");
-            SessionSnapshot::TranscriptItem ti;
-            if (ks == "user") ti.kind = SessionSnapshot::TranscriptItem::Kind::UserPrompt;
-            else if (ks == "ai") ti.kind = SessionSnapshot::TranscriptItem::Kind::AiText;
-            else ti.kind = SessionSnapshot::TranscriptItem::Kind::Notice;
-            ti.turn = item.get_u64("turn").value_or(0);
-            ti.text = item.get_str("text").value_or("");
-            ti.peer = item.get_bool("peer").value_or(false);
-            ti.at_ms = item.get_u64("at_ms").value_or(0);
-            out.transcript.push_back(std::move(ti));
-        }
+        if (has_transcript) *has_transcript = true;
+        for (const auto& item : *ta->as_array()) out.transcript.push_back(transcript_item_of(item));
     }
     if (const JsonValue* qa = doc.get("queue"); qa && qa->as_array()) {
         for (const auto& item : *qa->as_array()) {
@@ -474,9 +486,25 @@ void write_agent_replies(const std::string& session_id, HarnessAdapter& adapter,
 
 } // namespace
 
-Bytes encode_session_record(const SessionSnapshot& s) { return serialize_session(s); }
+Bytes encode_session_record(const SessionSnapshot& s) { return serialize_session(s, true); }
 
-Status decode_session_record(ByteSpan raw, SessionSnapshot& out) { return deserialize_session(raw, out); }
+Status decode_session_record(ByteSpan raw, SessionSnapshot& out, bool* has_transcript) {
+    if (has_transcript) *has_transcript = false;
+    return deserialize_session(raw, out, has_transcript);
+}
+
+Bytes encode_session_head(const SessionSnapshot& s) { return serialize_session(s, false); }
+
+Bytes encode_transcript_item(const SessionSnapshot::TranscriptItem& item) { return json_bytes(transcript_item_json(item)); }
+
+Status decode_transcript_item(ByteSpan raw, SessionSnapshot::TranscriptItem& out) {
+    JsonValue doc;
+    const Status ps = parse_json(std::string(reinterpret_cast<const char*>(raw.data()), raw.size()), doc);
+    if (!ps.is_ok()) return ps;
+    if (!doc.is_object()) return Status::failed("a transcript entry is not a JSON object");
+    out = transcript_item_of(doc);
+    return Status::ok();
+}
 
 // Live protocol state travels with the process. Keep adapter buffers and
 // unresolved redaction cuts out of the durable session record.
@@ -798,7 +826,7 @@ void DriverSessionManager::append_redacted_text(Runtime& rt, std::string_view te
         cut.tail.append(text.substr(offset, boundary - offset));
         // The notice is already durable. Complete the reply on its earlier side.
         if (cut.has_reply) {
-            transcript[cut.notice_index - 1].text += cut.tail;
+            transcript.append_text(cut.notice_index - 1, cut.tail);
         } else if (cut.tail.find_first_not_of(" \t\r\n") != std::string::npos) {
             auto notice = transcript.begin() + cut.notice_index;
             const auto turn = notice == transcript.end() ? rt.snap.open_turn : notice->turn;
@@ -820,6 +848,7 @@ void DriverSessionManager::append_redacted_text(Runtime& rt, std::string_view te
 DriverSessionManager::DriverSessionManager(store::Store& store, ProcessHost& host, std::string server_guid,
                                            std::string server_home, DriverFaultToggles faults)
     : store_(store),
+      records_(store),
       host_(host),
       server_guid_(std::move(server_guid)),
       server_home_(std::move(server_home)),
@@ -864,24 +893,12 @@ Status DriverSessionManager::open_for_swap(store::Store& store, ProcessHost& hos
     return Status::ok();
 }
 
-Status DriverSessionManager::persist_session(const SessionSnapshot& snap) {
-    return persist_record(snap.config.session_id, serialize_session(snap));
-}
+Status DriverSessionManager::persist_session(const SessionSnapshot& snap) { return records_.commit(snap); }
 
-Status DriverSessionManager::persist_record(const std::string& session_id, Bytes record) {
-    return store_.transact([&](store::Transaction& tx) {
-        return tx.put(std::string(kSessionKind), session_id, std::move(record), store::SchemaVersion{1, 1, 1});
-    });
-}
-
-Status DriverSessionManager::persist_given(const std::string& session_id, Bytes record, BusGivenAs as) {
-    if (!bus_give_ || bus_give_session_ != session_id) return persist_record(session_id, std::move(record));
+Status DriverSessionManager::persist_session_given(const SessionSnapshot& snap, BusGivenAs as) {
+    if (!bus_give_ || bus_give_session_ != snap.config.session_id) return persist_session(snap);
     const BusGive give = *bus_give_;
-    Status st = store_.transact([&](store::Transaction& tx) {
-        Status put = tx.put(std::string(kSessionKind), session_id, std::move(record), store::SchemaVersion{1, 1, 1});
-        if (!put.is_ok()) return put;
-        return put_bus_given(tx, give, as);
-    });
+    Status st = records_.commit(snap, [&](store::Transaction& tx) { return put_bus_given(tx, give, as); });
     if (st.is_ok()) bus_give_.reset();
     return st;
 }
@@ -891,18 +908,9 @@ std::optional<BusGive> DriverSessionManager::unspent_give(const std::string& ses
     return bus_give_;
 }
 
-Status DriverSessionManager::take_back_given(const std::string& session_id, Bytes record,
-                                             const std::optional<BusGive>& give) {
-    if (!give) return persist_record(session_id, std::move(record));
-    return store_.transact([&](store::Transaction& tx) {
-        Status put = tx.put(std::string(kSessionKind), session_id, std::move(record), store::SchemaVersion{1, 1, 1});
-        if (!put.is_ok()) return put;
-        return erase_bus_given(tx, *give);
-    });
-}
-
-Status DriverSessionManager::persist_session_given(const SessionSnapshot& snap, BusGivenAs as) {
-    return persist_given(snap.config.session_id, serialize_session(snap), as);
+Status DriverSessionManager::take_back_given(const SessionSnapshot& snap, const std::optional<BusGive>& give) {
+    if (!give) return persist_session(snap);
+    return records_.commit(snap, [&](store::Transaction& tx) { return erase_bus_given(tx, *give); });
 }
 
 namespace {
@@ -996,7 +1004,8 @@ Status DriverSessionManager::recover_from_store(
     std::uint64_t qseq = 1;
     for (const auto& r : store_.list(std::string(kSessionKind))) {
         SessionSnapshot s;
-        Status ds = deserialize_session(ByteSpan(r.value), s);
+        bool move_over = false;
+        Status ds = records_.load(r, s, move_over);
         if (ds.is_ok() && s.config.session_id != r.key) {
             ds = Status::failed("session_id does not match its store key");
         }
@@ -1023,8 +1032,8 @@ Status DriverSessionManager::recover_from_store(
         }
 
         // Legacy writers omitted this field or wrote an empty string.
-        bool mutated = s.global_id.empty();
-        if (mutated) s.global_id = expected_id;
+        bool mutated = move_over || s.global_id.empty();     // move_over: a record of an older build (session_record.h)
+        if (s.global_id.empty()) s.global_id = expected_id;
         std::unique_ptr<ProcessHandle> adopted_proc;
         if (live_handovers != nullptr) {
             auto hit = live_handovers->find(s.config.session_id);
@@ -1134,6 +1143,12 @@ Status DriverSessionManager::recover_from_store(
                 state.held_process->reset();
             }
         }
+    }
+    std::set<std::string> set_aside;
+    for (const auto& rec : corrupt_sessions_) set_aside.insert(rec.key);
+    // The entries of a transcript whose writing or erasing was cut. Not worth a refusal: they are never read.
+    if (Status ss = records_.sweep([&](const std::string& sid) { return set_aside.count(sid) != 0; }); !ss.is_ok()) {
+        log_line("nexus drivers: what a cut write left was not erased: " + ss.message());
     }
     // No drain here. poll_exit sweeps a child this swap SIGKILLed; close is what drains.
     return Status::ok();
@@ -2063,21 +2078,18 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
 
     // The session record this open will store, built before the write: a record over the store's limit could
     // never be stored, so the open is refused before a byte reaches the driver (never sent, then rolled back).
-    Bytes record = serialize_session(rt.snap);
-    if (record.size() > store::kMaxValueBytes) {
+    if (encode_session_head(rt.snap).size() > store::kMaxValueBytes) {
         restore_in_memory();
         return Status::refused(std::string(kSessionRecordTooLarge));
     }
 
     // Store the open turn BEFORE its line is written to the driver (row 3.8, DRV-1): a prompt reaches the harness
     // only once the store has recorded it, so a failed commit leaves nothing sent, the driver running and the caller
-    // told (the bus sends it again later, once). The record the store held before is kept to put back if the write
-    // then fails, so a turn that never reached the driver is not left open in the store (zero phantom open turn on
+    // told (the bus sends it again later, once). If the write then fails the session is stored again as it was before,
+    // so a turn that never reached the driver is not left open in the store (zero phantom open turn on
     // restart, unless that second commit fails too: then recovery's open-turn path owes the RETURNED for it).
-    Bytes stored_before;
-    const bool had_stored = store_.try_get_bytes(kSessionKind, rt.snap.config.session_id, stored_before);
     const std::optional<BusGive> give = unspent_give(rt.snap.config.session_id);
-    Status ps = persist_given(rt.snap.config.session_id, std::move(record), BusGivenAs::Sending);
+    Status ps = persist_session_given(rt.snap, BusGivenAs::Sending);
     if (!ps.is_ok()) {
         restore_in_memory();
         return ps;
@@ -2117,11 +2129,8 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
     if (!ws.is_ok()) {
         // Never sent: the store goes back to the record it held, and memory with it.
         restore_in_memory();
-        if (had_stored) {
-            if (Status rs = take_back_given(rt.snap.config.session_id, std::move(stored_before), give); !rs.is_ok()) {
-                return Status::failed(ws.message() + "; the open turn it stored could not be taken back: " +
-                                      rs.message());
-            }
+        if (Status rs = take_back_given(rt.snap, give); !rs.is_ok()) {
+            return Status::failed(ws.message() + "; the open turn it stored could not be taken back: " + rs.message());
         }
         return ws;
     }
@@ -2578,7 +2587,7 @@ Status DriverSessionManager::steer_open_turn(const std::string& session_id, std:
         const bool never_sent = drop_this_steer();
         if (give && never_sent) {
             // The bus gives it again, so the store must not go on saying the driver has it (bus_given.h).
-            if (Status rs = take_back_given(session_id, serialize_session(rt.snap), give); !rs.is_ok()) {
+            if (Status rs = take_back_given(rt.snap, give); !rs.is_ok()) {
                 return Status::failed(ds.message() + "; the steer it stored could not be taken back: " + rs.message());
             }
         }
@@ -2586,7 +2595,7 @@ Status DriverSessionManager::steer_open_turn(const std::string& session_id, std:
     }
     if (rt.adapter->refused_steers().count(sid) != 0) {
         // Its line was over the cap when written (a pasted image grew since the check above): never sent.
-        if (Status ps = take_back_given(session_id, serialize_session(rt.snap), give); !ps.is_ok()) return ps;
+        if (Status ps = take_back_given(rt.snap, give); !ps.is_ok()) return ps;
         return Status::refused(std::string(kSteerLineTooLarge));
     }
     // The steer is in the driver (or waits behind the one in flight, as before). Its dispatch changes the record only
@@ -2851,16 +2860,10 @@ std::vector<std::string> DriverSessionManager::clear_account_credits(std::string
         h.rt->snap.credits.answered();
         if (!h.rt->snap.sign_in_held) h.rt->snap.driver_down = false;
     }
-    Status cs = store_.transact([&](store::Transaction& tx) {
-        if (booked) {
-            if (Status bs = CreditsBook::stage_back(tx, book_key); !bs.is_ok()) return bs;
-        }
-        for (const Held& h : held) {
-            Status ps = tx.put(std::string(kSessionKind), h.rt->snap.config.session_id, serialize_session(h.rt->snap),
-                               store::SchemaVersion{1, 1, 1});
-            if (!ps.is_ok()) return ps;
-        }
-        return Status::ok();
+    std::vector<const SessionSnapshot*> changed;
+    for (const Held& h : held) changed.push_back(&h.rt->snap);
+    Status cs = records_.commit(changed, [&](store::Transaction& tx) {
+        return booked ? CreditsBook::stage_back(tx, book_key) : Status::ok();
     });
     if (!cs.is_ok()) {
         for (const Held& h : held) {
@@ -3186,12 +3189,8 @@ Status DriverSessionManager::apply_driver_message(Runtime& rt, const proto::Driv
             rt.snap.transcript.push_back(SessionSnapshot::TranscriptItem{
                 SessionSnapshot::TranscriptItem::Kind::Notice, failed_turn, rt.snap.last_error_message});
         }
-        Status ps = store_.transact([&](store::Transaction& tx) {
-            if (book_out) {
-                if (Status bs = CreditsBook::stage_out(tx, rt.snap.config.account, *book_out); !bs.is_ok()) return bs;
-            }
-            return tx.put(std::string(kSessionKind), rt.snap.config.session_id, serialize_session(rt.snap),
-                          store::SchemaVersion{1, 1, 1});
+        Status ps = records_.commit(rt.snap, [&](store::Transaction& tx) {
+            return book_out ? CreditsBook::stage_out(tx, rt.snap.config.account, *book_out) : Status::ok();
         });
         if (!ps.is_ok()) {
             undo.restore(rt.snap, *rt.adapter);

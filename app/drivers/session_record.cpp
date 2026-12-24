@@ -1,0 +1,274 @@
+#include "session_record.h"
+
+#include "sessions.h"
+
+#include <atomic>
+#include <cstdio>
+#include <set>
+#include <string_view>
+#include <utility>
+
+namespace nexus::app::drivers {
+namespace {
+
+const store::SchemaVersion kSessionSchema{1, 2, 1};   // minor 2: the transcript is not in it
+const store::SchemaVersion kLogSchema{1, 0, 1};
+constexpr std::uint8_t kLogFormat = 1;
+
+std::string session_kind() { return std::string(DriverSessionManager::kSessionKind); }
+
+std::string hex16(std::uint64_t n) {
+    char buf[17];
+    std::snprintf(buf, sizeof buf, "%016llx", static_cast<unsigned long long>(n));
+    return buf;
+}
+
+bool unhex16(std::string_view text, std::uint64_t& out) {
+    if (text.size() != 16) return false;
+    out = 0;
+    for (const char c : text) {
+        const int d = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1;
+        if (d < 0) return false;
+        out = out << 4 | static_cast<std::uint64_t>(d);
+    }
+    return true;
+}
+
+std::string log_prefix(const std::string& sid, std::uint64_t generation) { return sid + "/" + hex16(generation) + "/"; }
+
+// A session's id may hold any character, so the two numbers are read from the key's end.
+bool parse_entry_key(std::string_view key, std::string& sid, std::uint64_t& generation, std::uint64_t& at) {
+    constexpr std::size_t kTail = 34;   // "/", 16, "/", 16
+    if (key.size() <= kTail || key[key.size() - 17] != '/' || key[key.size() - kTail] != '/') return false;
+    if (!unhex16(key.substr(key.size() - 16), at) || !unhex16(key.substr(key.size() - 33, 16), generation)) return false;
+    sid = std::string(key.substr(0, key.size() - kTail));
+    return true;
+}
+
+store::Bytes log_bytes(std::uint64_t generation, std::uint64_t count) {
+    store::Writer w;
+    w.u8(kLogFormat);
+    w.u64(generation);
+    w.u64(count);
+    return w.take();
+}
+
+Status parse_log(const store::Record& rec, std::uint64_t& generation, std::uint64_t& count) {
+    store::Reader r(store::ByteSpan(rec.value));
+    const std::uint8_t format = r.u8();
+    generation = r.u64();
+    count = r.u64();
+    if (!r.ok() || format != kLogFormat || generation == 0) return Status::failed("invalid transcript log record");
+    return Status::ok();
+}
+
+Status put_entries(store::Transaction& tx, const SessionSnapshot& snap, std::uint64_t generation, std::size_t from,
+                   std::size_t to) {
+    const std::string prefix = log_prefix(snap.config.session_id, generation);
+    for (std::size_t i = from; i < to; ++i) {
+        Status ps = tx.put(kTranscriptEntryKind, prefix + hex16(i + 1), encode_transcript_item(snap.transcript[i]), kLogSchema);
+        if (!ps.is_ok()) return ps;
+    }
+    return Status::ok();
+}
+
+// No two writes of one process have the same name, whichever SessionRecords made them.
+std::uint64_t next_write() {
+    static std::atomic<std::uint64_t> last{0};
+    return ++last;
+}
+
+}  // namespace
+
+Status SessionRecords::read_log(const std::string& sid, Log& out) const {
+    out = Log{};
+    store::Record rec;
+    if (!store_.get_into(kTranscriptLogKind, sid, rec)) return Status::ok();
+    return parse_log(rec, out.generation, out.count);
+}
+
+Status SessionRecords::load(const store::Record& record, SessionSnapshot& out, bool& move_over) {
+    move_over = false;
+    bool has_transcript = false;
+    if (Status ds = decode_session_record(store::ByteSpan(record.value), out, &has_transcript); !ds.is_ok()) return ds;
+    Log log;
+    if (Status ls = read_log(record.key, log); !ls.is_ok()) return ls;
+    if (log.generation == 0) {
+        move_over = has_transcript;
+        return Status::ok();
+    }
+    // By position, not by the prefix alone: an entry past the count is nobody's.
+    const auto entries = store_.list(kTranscriptEntryKind, log_prefix(record.key, log.generation));
+    if (entries.size() < log.count) {
+        return Status::failed("its transcript has " + std::to_string(entries.size()) + " of " + std::to_string(log.count) + " entries");
+    }
+    TranscriptList<SessionSnapshot::TranscriptItem> all;
+    all.reserve(static_cast<std::size_t>(log.count) + out.transcript.size());
+    for (std::uint64_t n = 1; n <= log.count; ++n) {
+        const auto& entry = entries[static_cast<std::size_t>(n - 1)];
+        std::string sid;
+        std::uint64_t generation = 0, at = 0;
+        if (!parse_entry_key(entry.key, sid, generation, at) || at != n) {
+            return Status::failed("its transcript lacks entry " + std::to_string(n));
+        }
+        SessionSnapshot::TranscriptItem item;
+        if (Status is = decode_transcript_item(store::ByteSpan(entry.value), item); !is.is_ok()) {
+            return Status::failed("its transcript's entry " + std::to_string(n) + ": " + is.message());
+        }
+        all.push_back(std::move(item));
+    }
+    log.write = next_write();
+    all.stored(log.write);
+    logs_[record.key] = log;
+    // An older build ran the session after this one: what it wrote comes after the log's.
+    for (const auto& item : out.transcript) all.push_back(item);
+    out.transcript = std::move(all);
+    move_over = has_transcript;
+    return Status::ok();
+}
+
+Status SessionRecords::plan(const SessionSnapshot& snap, Plan& out) {
+    const std::string& sid = snap.config.session_id;
+    out = Plan{};
+    out.snap = &snap;
+    const auto held = logs_.find(sid);
+    if (held != logs_.end()) {
+        out.now = held->second;
+    } else if (Status ls = read_log(sid, out.now); !ls.is_ok()) {
+        return ls;
+    }
+    if (out.now.write != 0 && snap.transcript.stored_as() == out.now.write) {
+        out.generation = out.now.generation;
+        out.from = snap.transcript.same();
+        return Status::ok();
+    }
+    // Not what the store holds: whole, into the next generation, all but its last piece before the transaction that
+    // names it.
+    out.whole = true;
+    out.generation = out.now.generation + 1;
+    std::size_t bytes = 0;
+    for (std::size_t i = 0; i < snap.transcript.size(); ++i) {
+        bytes += snap.transcript[i].text.size() + 128;
+        if (bytes < piece_bytes_) continue;
+        Status ps = store_.transact(
+            [&](store::Transaction& tx) { return put_entries(tx, snap, out.generation, out.from, i + 1); });
+        if (!ps.is_ok()) return ps;
+        out.from = i + 1;
+        bytes = 0;
+    }
+    return Status::ok();
+}
+
+Status SessionRecords::stage(store::Transaction& tx, const Plan& plan) const {
+    const SessionSnapshot& snap = *plan.snap;
+    const std::string& sid = snap.config.session_id;
+    const std::uint64_t count = snap.transcript.size();
+    if (Status es = put_entries(tx, snap, plan.generation, plan.from, count); !es.is_ok()) return es;
+    if (!plan.whole) {
+        for (std::uint64_t n = count + 1; n <= plan.now.count; ++n) {
+            Status es = tx.erase(kTranscriptEntryKind, log_prefix(sid, plan.generation) + hex16(n));
+            if (!es.is_ok()) return es;
+        }
+    }
+    if (plan.whole || count != plan.now.count) {
+        Status ls = tx.put(kTranscriptLogKind, sid, log_bytes(plan.generation, count), kLogSchema);
+        if (!ls.is_ok()) return ls;
+    }
+    return tx.put(session_kind(), sid, encode_session_head(snap), kSessionSchema);
+}
+
+Status SessionRecords::commit(const SessionSnapshot& snap, const Extra& extra) {
+    return commit(std::vector<const SessionSnapshot*>{&snap}, extra);
+}
+
+Status SessionRecords::commit(const std::vector<const SessionSnapshot*>& snaps, const Extra& extra) {
+    std::vector<Plan> plans(snaps.size());
+    for (std::size_t i = 0; i < snaps.size(); ++i) {
+        if (Status ps = plan(*snaps[i], plans[i]); !ps.is_ok()) return ps;
+    }
+    Status cs = store_.transact([&](store::Transaction& tx) {
+        if (extra) {
+            if (Status es = extra(tx); !es.is_ok()) return es;
+        }
+        for (const Plan& p : plans) {
+            if (Status ss = stage(tx, p); !ss.is_ok()) return ss;
+        }
+        return Status::ok();
+    });
+    if (!cs.is_ok()) return cs;
+    std::vector<std::string> gone;
+    for (const Plan& p : plans) {
+        const std::string& sid = p.snap->config.session_id;
+        const Log log{p.generation, p.snap->transcript.size(), next_write()};
+        p.snap->transcript.stored(log.write);
+        logs_[sid] = log;
+        if (p.whole && p.now.generation != 0) {
+            for (std::uint64_t n = 1; n <= p.now.count; ++n) gone.push_back(log_prefix(sid, p.now.generation) + hex16(n));
+        }
+    }
+    // Kept already: what is left behind here goes at the next open.
+    if (Status es = erase_all(gone); !es.is_ok()) {
+        std::fprintf(stderr, "nexus drivers: an old transcript was not erased: %s\n", es.message().c_str());
+    }
+    return Status::ok();
+}
+
+Status SessionRecords::erase_all(const std::vector<std::string>& keys) {
+    if (keys.empty()) return Status::ok();
+    return store_.transact([&](store::Transaction& tx) {
+        for (const auto& key : keys) {
+            if (Status es = tx.erase(kTranscriptEntryKind, key); !es.is_ok()) return es;
+        }
+        return Status::ok();
+    });
+}
+
+Status SessionRecords::sweep(const std::function<bool(const std::string&)>& kept) {
+    std::map<std::string, Log> logs;
+    std::vector<std::string> orphans;
+    for (const auto& rec : store_.list(kTranscriptLogKind)) {
+        const bool has_session = store_.get(DriverSessionManager::kSessionKind, rec.key).has_value();
+        if (!has_session && !(kept && kept(rec.key))) {
+            orphans.push_back(rec.key);
+            continue;
+        }
+        Log log;
+        if (!parse_log(rec, log.generation, log.count).is_ok()) log.count = UINT64_MAX;   // corrupt: its entries stay
+        logs[rec.key] = log;
+    }
+    std::vector<std::string> gone;
+    for (const auto& rec : store_.list(kTranscriptEntryKind)) {
+        std::string sid;
+        std::uint64_t generation = 0, at = 0;
+        if (!parse_entry_key(rec.key, sid, generation, at)) continue;
+        const auto log = logs.find(sid);
+        const bool read = log != logs.end() && at <= log->second.count &&
+                          (generation == log->second.generation || log->second.count == UINT64_MAX);
+        if (!read) gone.push_back(rec.key);
+    }
+    if (Status es = erase_all(gone); !es.is_ok()) return es;
+    if (orphans.empty()) return Status::ok();
+    return store_.transact([&](store::Transaction& tx) {
+        for (const auto& key : orphans) {
+            if (Status es = tx.erase(kTranscriptLogKind, key); !es.is_ok()) return es;
+        }
+        return Status::ok();
+    });
+}
+
+Status put_session_whole(store::Transaction& tx, const SessionSnapshot& session) {
+    const std::string& sid = session.config.session_id;
+    std::uint64_t generation = 0, count = 0;
+    if (const auto held = tx.get(kTranscriptLogKind, sid)) {
+        if (Status ps = parse_log(*held, generation, count); !ps.is_ok()) return ps;
+    }
+    if (Status es = put_entries(tx, session, generation + 1, 0, session.transcript.size()); !es.is_ok()) return es;
+    for (std::uint64_t n = 1; n <= count; ++n) {
+        if (Status es = tx.erase(kTranscriptEntryKind, log_prefix(sid, generation) + hex16(n)); !es.is_ok()) return es;
+    }
+    if (Status ls = tx.put(kTranscriptLogKind, sid, log_bytes(generation + 1, session.transcript.size()), kLogSchema);
+        !ls.is_ok()) return ls;
+    return tx.put(session_kind(), sid, encode_session_head(session), kSessionSchema);
+}
+
+}  // namespace nexus::app::drivers

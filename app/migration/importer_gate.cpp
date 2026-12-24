@@ -232,16 +232,19 @@ public:
     }
 
     Status commit() {
-        if (wakes_.empty() && records_.empty() && owed_.empty() && held_.empty()) return Status::Ok();  // released
+        if (wakes_.empty() && sessions_.empty() && owed_.empty() && held_.empty()) return Status::Ok();  // released
         const auto done = st_.transact([&](store::Transaction& tx) {
             for (const auto& rec : wakes_) {
                 if (auto s = tx.put("bus.wake", rec.key, rec.value, rec.schema); !s.is_ok()) return s;
                 if (auto s = tx.erase_if_version(kV1GatedWakeKind, rec.key, rec.version); !s.is_ok()) return s;
             }
-            for (const auto& rec : records_) {
-                if (auto s = tx.put_if_version(rec.kind, rec.key, rec.value, rec.version, rec.schema); !s.is_ok()) {
+            for (const auto& [version, snap] : sessions_) {
+                if (auto s = tx.expect_version(std::string(drivers::DriverSessionManager::kSessionKind),
+                                               snap.config.session_id, version);
+                    !s.is_ok()) {
                     return s;
                 }
+                if (auto s = drivers::put_session_whole(tx, snap); !s.is_ok()) return s;
             }
             for (const auto& [id, o] : owed_) {
                 if (auto s = tx.erase(kV1PendingKind, id); !s.is_ok()) return s;
@@ -273,7 +276,8 @@ private:
             return Status::Corrupt("release: v1 owed session " + id + ", which has no driver session record");
         }
         drivers::SessionSnapshot snap;
-        if (const auto ds = drivers::decode_session_record(store::ByteSpan(rec.value), snap); !ds.is_ok()) {
+        bool move_over = false;
+        if (const auto ds = drivers::SessionRecords(st_).load(rec, snap, move_over); !ds.is_ok()) {
             return Status::Corrupt("release: session " + id + "'s record does not decode: " + ds.message());
         }
         std::deque<Queued> front;
@@ -347,8 +351,7 @@ private:
         }
         // v1's owed work is older than anything v2 queued for the session since the import: it goes first.
         for (auto q = front.rbegin(); q != front.rend(); ++q) snap.queue.push_front(std::move(*q));
-        rec.value = drivers::encode_session_record(snap);
-        records_.push_back(std::move(rec));
+        sessions_.emplace_back(rec.version, std::move(snap));
         ++rep_.sessions;
         return Status::Ok();
     }
@@ -359,7 +362,7 @@ private:
     std::set<std::string> archived_;
     std::map<std::string, std::vector<bus::BusMessage>> held_;
     std::map<std::string, Owed> owed_;
-    std::vector<store::Record> records_;
+    std::vector<std::pair<std::uint64_t, drivers::SessionSnapshot>> sessions_;   // each with the version it was read at
 };
 
 }  // namespace

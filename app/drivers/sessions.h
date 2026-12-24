@@ -10,8 +10,10 @@
 #include "meter.h"
 #include "child_process.h"
 #include "protocol.h"
+#include "session_record.h"
 #include "status.h"
 #include "stderr_tail.h"
+#include "transcript_list.h"
 #include "wall_spec.h"
 
 #include <cstdint>
@@ -154,7 +156,7 @@ struct SessionSnapshot {
         // entry time (v1.0.80 src/store/store.h Entry::at_ms) and kept by every later write of the record.
         std::uint64_t at_ms = 0;
     };
-    std::vector<TranscriptItem> transcript;
+    TranscriptList<TranscriptItem> transcript;
     std::optional<SessionMeter> meter;
     SessionCredits credits;
     std::vector<std::string> features; // negotiated Hello features (steer, follow-up, settled, limit, check)
@@ -163,7 +165,12 @@ struct SessionSnapshot {
 // A session's durable record (DriverSessionManager::kSessionKind), as the manager writes and reads it: the importer
 // (app/migration, row 5.3) writes v1's sessions with these, never by hand.
 Bytes encode_session_record(const SessionSnapshot& s);
-[[nodiscard]] Status decode_session_record(ByteSpan raw, SessionSnapshot& out);
+// `has_transcript`: whether the record had one in it; the store's own is a log (session_record.h).
+[[nodiscard]] Status decode_session_record(ByteSpan raw, SessionSnapshot& out, bool* has_transcript = nullptr);
+// The session without its transcript, and one entry of it, as the store keeps them.
+Bytes encode_session_head(const SessionSnapshot& s);
+Bytes encode_transcript_item(const SessionSnapshot::TranscriptItem& item);
+[[nodiscard]] Status decode_transcript_item(ByteSpan raw, SessionSnapshot::TranscriptItem& out);
 
 enum class SessionActivity { Working, Busy, Idle, Down };
 
@@ -534,17 +541,15 @@ private:
                          DriverFaultToggles faults);
 
     Status persist_session(const SessionSnapshot& snap);
-    Status persist_record(const std::string& session_id, Bytes record);
-    // The record, with the bus's evidence in the same transaction while a submit_bus_prompt or steer_bus_turn for this
-    // session has not yet stored it (bus_give_); then the evidence is spent.
-    Status persist_given(const std::string& session_id, Bytes record, BusGivenAs as);
+    // The session, with the bus's evidence in the same transaction while a submit_bus_prompt or steer_bus_turn for it has
+    // not yet stored it (bus_give_); then the evidence is spent.
     Status persist_session_given(const SessionSnapshot& snap, BusGivenAs as);
     // The bus's give for this session that no record holds yet. Read before a commit that may store it, so a prompt
-    // that then never reaches the driver is taken back with its evidence (take_back_given): the record as it should
+    // that then never reaches the driver is taken back with its evidence (take_back_given): the session as it should
     // now read, and no attempt, in one transaction. A give an earlier commit of the call stored (the queue the
     // prompt joined) is not in it, and its evidence stays.
     std::optional<BusGive> unspent_give(const std::string& session_id) const;
-    Status take_back_given(const std::string& session_id, Bytes record, const std::optional<BusGive>& give);
+    Status take_back_given(const SessionSnapshot& snap, const std::optional<BusGive>& give);
     Status recover_from_store(const std::map<std::string, HandoverProcessState>* live_handovers = nullptr,
                               std::uint64_t now_ms = 0);
     void configure_adapter_context(Runtime& rt);
@@ -651,6 +656,7 @@ private:
     };
 
     store::Store& store_;
+    SessionRecords records_;
     ProcessHost& host_;
     std::string server_guid_;
     std::uint64_t last_now_ms_ = 0;
