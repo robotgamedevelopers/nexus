@@ -403,7 +403,9 @@ bool PraxWindow::offer(const core::interface::Input& input) {
     if (!w.ran) return false;
     // A tree put in force since is laid out first: what an element knows of its nodes is of the tree it draws.
     std::string error;
-    if (w.stale && !refresh(w.time_s, error)) return false;
+    const auto& live = w.elements->elements();
+    const bool behind = std::any_of(live.begin(), live.end(), [&](const Element* e) { return e->behind(*w.frame); });
+    if ((w.stale || behind) && !refresh(w.time_s, error)) return false;
     PrAppEvent event{};
     if (!prax_event(input, event)) return false;
     if (event.kind == PrAppEventKind_KeyDown) w.frame->keys_last = true;

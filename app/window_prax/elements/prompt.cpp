@@ -188,6 +188,13 @@ public:
         }
     }
     bool wants_frame(double) const override { return pulsing_; }
+    // The window's draft is not the one shown: a prompt recalled, sent or quoted into since the last frame.
+    bool behind(const Frame& f) const override {
+        if (!entered_) return false;
+        engine::WindowDraft held;
+        (void)f.facts().draft(spec_.session, held);
+        return of_ != spec_.session || held.text != draft_;
+    }
 
 private:
     struct Leaf {
