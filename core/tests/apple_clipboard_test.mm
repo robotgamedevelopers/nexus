@@ -29,7 +29,7 @@ std::string read(NSPasteboard* board, NSPasteboardType type) {
 int main() {
     @autoreleasepool {
         NSPasteboard* board = [NSPasteboard pasteboardWithUniqueName];
-        const auto bytes = std::make_shared<const std::string>(std::string("\xff\xd8\xff the file's own bytes", 25));
+        const auto bytes = std::make_shared<const std::string>(std::string("\xff\xd8\xff the file's own bytes", 24));
         // Two pixels by three, the first opaque red.
         std::vector<std::uint8_t> rgba(2 * 3 * 4, 0);
         rgba[0] = rgba[3] = 255;
