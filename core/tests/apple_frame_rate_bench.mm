@@ -66,7 +66,8 @@ int main(int argc, char** argv) {
                 (void)pacer.answered(pacer.in_flight(), window::FramePacer::Answer::surface);
             }
         }
-        const double hz = double(NSScreen.mainScreen.maximumFramesPerSecond);
+        double hz = 60;
+        if (@available(macOS 12.0, *)) hz = double(NSScreen.mainScreen.maximumFramesPerSecond);
         presenter.close();
         if (gaps.size() < 10) {
             std::printf("apple_frame_rate_bench: the display did not tick (%zu frames)\n", gaps.size());
