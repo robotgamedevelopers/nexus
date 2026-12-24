@@ -1781,9 +1781,6 @@ void DriverSessionManager::count_failed_start(Runtime& rt, const std::string& wh
     rt.snap.starts_held = true;
     std::string last = scrub_text(why);
     while (!last.empty() && last.back() == '.') last.pop_back();
-    rt.snap.last_turn_errored = true;
-    rt.snap.last_error_code = "start_failed";
-    rt.snap.last_error_message = last;
     // v1's words (supervisor.cpp:1915-1924).
     rt.snap.transcript.push_back(SessionSnapshot::TranscriptItem{
         SessionSnapshot::TranscriptItem::Kind::Notice, 0,
@@ -1799,7 +1796,13 @@ Status DriverSessionManager::start_for_turn(Runtime& rt) {
     if (!ss.is_ok() && !rt.proc && rt.snap.failed_starts == before) {
         rt.finished_since_start = false;
         count_failed_start(rt, ss.message());
-        if (rt.snap.starts_held && !store_.failed()) (void)persist_session(rt.snap);  // what the person is told
+        if (rt.snap.starts_held && !store_.failed()) {
+            // There was no process whose end says what failed.
+            rt.snap.last_turn_errored = true;
+            rt.snap.last_error_code = "start_failed";
+            rt.snap.last_error_message = scrub_text(ss.message());
+            (void)persist_session(rt.snap);
+        }
     }
     return ss;
 }
