@@ -147,13 +147,6 @@ else()
     add_subdirectory(wall)
 endif()
 
-# The outbound client on Windows (row 1.11), where the engine is not built: only its own library and tests, and only
-# on a machine that keeps the pinned OpenSSL (NEXUS_OPENSSL_ROOT, made once by .github/openssl-pinned.ps1), so its TLS
-# and the platform's verification (CertGetCertificateChain) are what the tests run.
-if(WIN32 AND NOT NEXUS_UNIFIED_ENGINE AND NOT "$ENV{NEXUS_OPENSSL_ROOT}$CACHE{NEXUS_OPENSSL_ROOT}" STREQUAL "")
-    add_subdirectory(outbound)
-endif()
-
 add_library(nexus_app_walled_runner STATIC
     engine/walled_runner.h
     engine/walled_runner.cpp)

@@ -7,7 +7,7 @@
 # CACHE_DIR defaults to $NEXUS_CACHES (fleet-build's machine cache), else ~/Library/Caches/nexus-ci (macOS) or
 # ~/.cache/nexus-ci. The install goes to CACHE_DIR/openssl-<version>-<Configure target>. The version, the archive's
 # URL and SHA-256, and the Configure options are read from app/cmake/openssl_pinned.cmake, never written twice. A
-# finished install holds nexus-openssl.stamp (archive, SHA-256, target), which the configure checks; with it present
+# finished install holds nexus-openssl.stamp (archive, SHA-256, target, options), which the configure checks; with it present
 # this does nothing. Two jobs on one machine take turns (a lock directory); a half-made install is never used, since
 # the stamp is written last and the install is moved into place whole.
 set -euo pipefail
@@ -39,7 +39,7 @@ else
   cache="$HOME/.cache/nexus-ci"
 fi
 dest="$cache/openssl-$version-$target"
-stamp="openssl-$version.tar.gz $sha $target"
+stamp="openssl-$version.tar.gz $sha $target $options"
 if [ -f "$dest/nexus-openssl.stamp" ] && [ "$(head -n 1 "$dest/nexus-openssl.stamp")" = "$stamp" ]; then
   echo "$dest"
   exit 0

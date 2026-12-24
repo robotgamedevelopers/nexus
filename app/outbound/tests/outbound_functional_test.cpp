@@ -1,8 +1,7 @@
 // Functional test (label functional): outbound calls through the TLS library this build links (OpenSSL 3.5, the
 // system's or the pinned one; openssl_backend.cpp), against a local TLS server this test starts on the loopback. The
 // test makes its own CA and a leaf certificate it signs, at run time (no key in the tree). The chain is verified as the
-// platform verifies it: OpenSSL against the system's roots on Linux, SecTrust on macOS, CertGetCertificateChain on
-// Windows. Sockets, threads and real time, each wait bounded.
+// platform verifies it: OpenSSL against the system's roots on Linux, SecTrust on macOS. Sockets, threads and real time, each wait bounded.
 //
 //   - with the test CA trusted (make_test_tls_backend), a server offering X25519MLKEM768: the call is ok, the group
 //     reported is X25519MLKEM768, the name verified is the host dialled;
@@ -26,23 +25,12 @@
 #include "check.h"
 
 #if defined(NEXUS_OUTBOUND_OPENSSL)
-#if defined(_WIN32)
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <winsock2.h>
-#include <ws2tcpip.h>
-#else
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <poll.h>
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <unistd.h>
-#endif
 
 #include <openssl/crypto.h>
 #include <openssl/evp.h>
@@ -90,18 +78,6 @@ void* scan_realloc(void* p, std::size_t n, const char* f, int l) {
     return q;
 }
 
-#if defined(_WIN32)
-using Sock = SOCKET;
-void close_sock(Sock s) { ::closesocket(s); }
-int poll_one(Sock s, int ms) {
-    WSAPOLLFD p{s, POLLRDNORM, 0};
-    return ::WSAPoll(&p, 1, ms);
-}
-void read_timeout(Sock s, int seconds) {
-    const DWORD ms = static_cast<DWORD>(seconds) * 1000;
-    ::setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&ms), sizeof ms);
-}
-#else
 using Sock = int;
 void close_sock(Sock s) { ::close(s); }
 int poll_one(Sock s, int ms) {
@@ -112,7 +88,6 @@ void read_timeout(Sock s, int seconds) {
     timeval tv{seconds, 0};
     ::setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
 }
-#endif
 
 struct Cert {
     std::string cert_pem, key_pem;
@@ -246,11 +221,7 @@ private:
     void serve() {
         if (poll_one(fd_, 10000) <= 0) return;
         const Sock c = ::accept(fd_, nullptr, nullptr);
-#if defined(_WIN32)
-        if (c == INVALID_SOCKET) return;
-#else
         if (c < 0) return;
-#endif
         read_timeout(c, 10);
         SSL* ssl = SSL_new(ctx_);
         SSL_set_fd(ssl, static_cast<int>(c));
@@ -329,10 +300,6 @@ int main() {
 #if defined(NEXUS_OUTBOUND_OPENSSL)
     // Before OpenSSL allocates anything.
     CHECK(CRYPTO_set_mem_functions(scan_malloc, scan_realloc, scan_free) == 1);
-#if defined(_WIN32)
-    WSADATA wsa;
-    CHECK(::WSAStartup(MAKEWORD(2, 2), &wsa) == 0);
-#endif
     Ca ca;
     const Cert local = ca.leaf("localhost");
     std::string why;

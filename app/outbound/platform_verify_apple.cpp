@@ -76,6 +76,12 @@ bool platform_verify_chain(const std::vector<Der>& chain, const std::string& hos
         why = "SecTrust could not be made for the chain";
         return false;
     }
+    // The chain is judged from what the server sent and the system holds: no fetch of a missing intermediate or of a
+    // revocation answer, which no deadline or cancel of the call could end (v1's Python made none either).
+    if (SecTrustSetNetworkFetchAllowed(trust.get(), false) != errSecSuccess) {
+        why = "SecTrust could not be kept off the network";
+        return false;
+    }
     if (!extra_roots.empty()) {
         Cf<CFMutableArrayRef> anchors(certificates(extra_roots));
         // The extra roots besides the system's, never in their place.

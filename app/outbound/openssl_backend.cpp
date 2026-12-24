@@ -8,9 +8,9 @@
 // (SSL_get0_peername), and Connection checks both. Sockets are non-blocking; every wait is a poll bounded by the call's
 // deadline and broken into short slices to see the cancel flag. This runs on a job's worker, never the engine's loop.
 //
-// On macOS and Windows the chain is verified against the platform's own roots instead (platform_verify.h: SecTrust,
-// CertGetCertificateChain), from OpenSSL's certificate-verify callback; the name reported is then the host the platform
-// verified the chain for. Sockets are POSIX's or Winsock's (the few calls that differ are wrapped below).
+// On macOS the chain is verified against the system's own roots instead (platform_verify.h: SecTrust), from OpenSSL's
+// certificate-verify callback; the name reported is then the host SecTrust verified the chain for. Windows is not built
+// (nor is the engine there): app/outbound/CMakeLists.txt links no backend, and every call fails by name.
 #include "app/outbound/outbound.h"
 
 #if defined(NEXUS_OUTBOUND_OPENSSL)
@@ -20,20 +20,10 @@
 #include <chrono>
 #include <cstring>
 #include <memory>
-#include <mutex>
 #include <string>
+#include <utility>
 #include <vector>
 
-#if defined(_WIN32)
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <winsock2.h>
-#include <ws2tcpip.h>
-#else
 #include <fcntl.h>
 #include <netdb.h>
 #include <netinet/in.h>
@@ -41,10 +31,8 @@
 #include <poll.h>
 #include <sys/socket.h>
 #include <unistd.h>
-#endif
 
-#if defined(__APPLE__) || defined(_WIN32)
-#define NEXUS_OUTBOUND_PLATFORM_VERIFY 1
+#if defined(__APPLE__)
 #include "app/outbound/platform_verify.h"
 #endif
 
@@ -55,54 +43,6 @@
 
 namespace nexus::app::outbound {
 namespace {
-
-// The socket calls that differ between POSIX and Winsock.
-#if defined(_WIN32)
-using Sock = SOCKET;
-constexpr Sock kNoSock = INVALID_SOCKET;
-void close_sock(Sock s) { ::closesocket(s); }
-int sock_error() { return ::WSAGetLastError(); }
-bool would_block(int e) { return e == WSAEWOULDBLOCK || e == WSAEINTR; }
-bool in_progress(int e) { return e == WSAEWOULDBLOCK || e == WSAEINPROGRESS; }
-bool interrupted(int) { return false; }
-int poll_sock(pollfd* p, int ms) { return ::WSAPoll(p, 1, ms); }
-void set_nonblocking(Sock s) {
-    u_long on = 1;
-    ::ioctlsocket(s, FIONBIO, &on);
-}
-std::string sock_text(int e) { return "Winsock error " + std::to_string(e); }
-int send_sock(Sock s, const std::uint8_t* d, std::size_t n) {
-    return ::send(s, reinterpret_cast<const char*>(d), static_cast<int>(std::min<std::size_t>(n, 1 << 30)), 0);
-}
-int recv_sock(Sock s, std::uint8_t* d, std::size_t n) {
-    return ::recv(s, reinterpret_cast<char*>(d), static_cast<int>(std::min<std::size_t>(n, 1 << 30)), 0);
-}
-// Winsock is started once for the process, before the first dial.
-bool start_sockets(std::string& why) {
-    static std::once_flag once;
-    static int started = -1;
-    std::call_once(once, [] {
-        WSADATA data;
-        started = ::WSAStartup(MAKEWORD(2, 2), &data);
-    });
-    if (started != 0) why = "WSAStartup failed: " + std::to_string(started);
-    return started == 0;
-}
-#else
-using Sock = int;
-constexpr Sock kNoSock = -1;
-void close_sock(Sock s) { ::close(s); }
-int sock_error() { return errno; }
-bool would_block(int e) { return e == EAGAIN || e == EWOULDBLOCK || e == EINTR; }
-bool in_progress(int e) { return e == EINPROGRESS; }
-bool interrupted(int e) { return e == EINTR; }
-int poll_sock(pollfd* p, int ms) { return ::poll(p, 1, ms); }
-void set_nonblocking(Sock s) { ::fcntl(s, F_SETFL, ::fcntl(s, F_GETFL) | O_NONBLOCK); }
-std::string sock_text(int e) { return std::strerror(e); }
-ssize_t send_sock(Sock s, const std::uint8_t* d, std::size_t n) { return ::send(s, d, n, MSG_NOSIGNAL); }
-ssize_t recv_sock(Sock s, std::uint8_t* d, std::size_t n) { return ::recv(s, d, n, 0); }
-bool start_sockets(std::string&) { return true; }
-#endif
 
 std::uint64_t steady_ms() {
     return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -135,7 +75,7 @@ std::string last_ssl_error() {
 }
 
 // Waits until `fd` is ready for `events`; false with why on the budget's end, a cancel, or an error.
-bool wait_fd(Sock fd, short events, const Budget& b, Io& io, std::string& why) {
+bool wait_fd(int fd, short events, const Budget& b, Io& io, std::string& why) {
     for (;;) {
         if (b.cancelled()) {
             io = Io::cancelled;
@@ -149,23 +89,41 @@ bool wait_fd(Sock fd, short events, const Budget& b, Io& io, std::string& why) {
             return false;
         }
         pollfd p{fd, events, 0};
-        const int r = poll_sock(&p, ms);
+        const int r = ::poll(&p, 1, ms);
         if (r > 0) return true;
-        if (r < 0) {
-            const int e = sock_error();
-            if (interrupted(e)) continue;
+        if (r < 0 && errno != EINTR) {
             io = Io::failed;
-            why = "poll: " + sock_text(e);
+            why = std::string("poll: ") + std::strerror(errno);
             return false;
         }
     }
 }
 
-Sock dial_tcp(const TlsDial& dial, const Budget& b, std::string& why, Io& io) {
-    if (!start_sockets(why)) {
-        io = Io::failed;
-        return kNoSock;
-    }
+// Apple has neither SOCK_CLOEXEC nor MSG_NOSIGNAL: the socket is marked after it is made, and SO_NOSIGPIPE keeps a write
+// to a connection the peer closed (OpenSSL's own writes too) an error, never a signal.
+#if defined(MSG_NOSIGNAL)
+constexpr int kSendFlags = MSG_NOSIGNAL;
+#else
+constexpr int kSendFlags = 0;
+#endif
+
+int open_socket(const addrinfo& a) {
+#if defined(SOCK_CLOEXEC)
+    const int fd = ::socket(a.ai_family, a.ai_socktype | SOCK_CLOEXEC, a.ai_protocol);
+#else
+    const int fd = ::socket(a.ai_family, a.ai_socktype, a.ai_protocol);
+    if (fd >= 0) ::fcntl(fd, F_SETFD, FD_CLOEXEC);
+#endif
+    if (fd < 0) return -1;
+#if defined(SO_NOSIGPIPE)
+    const int one = 1;
+    ::setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one);
+#endif
+    ::fcntl(fd, F_SETFL, ::fcntl(fd, F_GETFL) | O_NONBLOCK);
+    return fd;
+}
+
+int dial_tcp(const TlsDial& dial, const Budget& b, std::string& why, Io& io) {
     addrinfo hints{};
     hints.ai_socktype = SOCK_STREAM;
     hints.ai_family = AF_UNSPEC;
@@ -175,35 +133,29 @@ Sock dial_tcp(const TlsDial& dial, const Budget& b, std::string& why, Io& io) {
     if (g != 0) {
         why = std::string("cannot resolve ") + dial.host + ": " + ::gai_strerror(g);
         io = Io::failed;
-        return kNoSock;
+        return -1;
     }
-    Sock fd = kNoSock;
-    for (addrinfo* a = res; a != nullptr && fd == kNoSock; a = a->ai_next) {
-#if defined(_WIN32)
-        fd = ::WSASocketW(a->ai_family, a->ai_socktype, a->ai_protocol, nullptr, 0, WSA_FLAG_NO_HANDLE_INHERIT);
-#else
-        fd = ::socket(a->ai_family, a->ai_socktype | SOCK_CLOEXEC, a->ai_protocol);
-#endif
-        if (fd == kNoSock) continue;
-        set_nonblocking(fd);
-        if (::connect(fd, a->ai_addr, static_cast<int>(a->ai_addrlen)) == 0) break;
-        const int e = sock_error();
-        if (in_progress(e) && wait_fd(fd, POLLOUT, b, io, why)) {
+    int fd = -1;
+    for (addrinfo* a = res; a != nullptr && fd < 0; a = a->ai_next) {
+        fd = open_socket(*a);
+        if (fd < 0) continue;
+        if (::connect(fd, a->ai_addr, a->ai_addrlen) == 0) break;
+        if (errno == EINPROGRESS && wait_fd(fd, POLLOUT, b, io, why)) {
             int err = 0;
             socklen_t len = sizeof err;
-            if (::getsockopt(fd, SOL_SOCKET, SO_ERROR, reinterpret_cast<char*>(&err), &len) == 0 && err == 0) break;
-            why = "connect: " + sock_text(err);
-        } else if (!in_progress(e)) {
-            why = "connect: " + sock_text(e);
+            if (::getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &len) == 0 && err == 0) break;
+            why = std::string("connect: ") + std::strerror(err);
+        } else if (errno != EINPROGRESS) {
+            why = std::string("connect: ") + std::strerror(errno);
         }
-        close_sock(fd);
-        fd = kNoSock;
+        ::close(fd);
+        fd = -1;
         if (io == Io::timed_out || io == Io::cancelled) break;
     }
     ::freeaddrinfo(res);
-    if (fd != kNoSock) {
+    if (fd >= 0) {
         const int one = 1;
-        ::setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char*>(&one), sizeof one);
+        ::setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
     } else if (why.empty()) {
         why = "connect failed";
         io = Io::failed;
@@ -214,48 +166,46 @@ Sock dial_tcp(const TlsDial& dial, const Budget& b, std::string& why, Io& io) {
 // A connection before (or without) TLS: plain reads and writes on the socket.
 class PlainSocket final : public PlainStream {
 public:
-    explicit PlainSocket(Sock fd) : fd_(fd) {}
+    explicit PlainSocket(int fd) : fd_(fd) {}
     IoResult write(const std::uint8_t* data, std::size_t size, std::uint64_t, const std::atomic<bool>& cancel) override {
         const Budget b{end_, &cancel};
         for (;;) {
-            const auto n = send_sock(fd_, data, size);
+            const ssize_t n = ::send(fd_, data, size, kSendFlags);
             if (n > 0) return IoResult{Io::ok, static_cast<std::size_t>(n), {}};
-            const int e = sock_error();
-            if (n < 0 && would_block(e)) {
+            if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) {
                 IoResult r;
                 if (!wait_fd(fd_, POLLOUT, b, r.io, r.error)) return r;
                 continue;
             }
-            return IoResult{Io::failed, 0, "send: " + sock_text(e)};
+            return IoResult{Io::failed, 0, std::string("send: ") + std::strerror(errno)};
         }
     }
     IoResult read(std::uint8_t* out, std::size_t capacity, std::uint64_t, const std::atomic<bool>& cancel) override {
         const Budget b{end_, &cancel};
         for (;;) {
-            const auto n = recv_sock(fd_, out, capacity);
+            const ssize_t n = ::recv(fd_, out, capacity, 0);
             if (n > 0) return IoResult{Io::ok, static_cast<std::size_t>(n), {}};
             if (n == 0) return IoResult{Io::closed, 0, {}};
-            const int e = sock_error();
-            if (would_block(e)) {
+            if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) {
                 IoResult r;
                 if (!wait_fd(fd_, POLLIN, b, r.io, r.error)) return r;
                 continue;
             }
-            return IoResult{Io::failed, 0, "recv: " + sock_text(e)};
+            return IoResult{Io::failed, 0, std::string("recv: ") + std::strerror(errno)};
         }
     }
     void set_end(std::uint64_t end) { end_ = end; }
 
 private:
-    Sock fd_;
+    int fd_;
     std::uint64_t end_ = 0;
 };
 
 // A connection without TLS (loopback only; Connection refuses any other host before it asks).
 class PlainOnly final : public TlsStream {
 public:
-    PlainOnly(Sock fd, std::uint64_t end) : fd_(fd), sock_(fd) { sock_.set_end(end); }
-    ~PlainOnly() override { close_sock(fd_); }
+    PlainOnly(int fd, std::uint64_t end) : fd_(fd), sock_(fd) { sock_.set_end(end); }
+    ~PlainOnly() override { ::close(fd_); }
     PqTlsSessionInfo negotiated() const override { return PqTlsSessionInfo{}; }
     IoResult write(const std::uint8_t* d, std::size_t n, std::uint64_t dl, const std::atomic<bool>& c) override {
         return sock_.write(d, n, dl, c);
@@ -265,15 +215,16 @@ public:
     }
 
 private:
-    Sock fd_;
+    int fd_;
     PlainSocket sock_;
 };
 
-// What the platform's verification said of one connection (macOS, Windows): the host it verified the chain for, or
-// why it refused. Held by the connection, found by the verify callback through the SSL's ex_data.
+#if defined(__APPLE__)
+// What SecTrust said of one connection: whether it verified the chain for `host`, or why it refused. Held by the
+// connection, found by the verify callback through the SSL's ex_data.
 struct VerifyNote {
     std::string host;
-    const std::vector<std::vector<unsigned char>>* extra_roots = nullptr;
+    const std::vector<Der>* extra_roots = nullptr;
     bool ok = false;
     std::string why;
 };
@@ -283,8 +234,8 @@ int verify_note_index() {
     return index;
 }
 
-std::vector<unsigned char> der_of(X509* x) {
-    std::vector<unsigned char> out;
+Der der_of(X509* x) {
+    Der out;
     const int n = i2d_X509(x, nullptr);
     if (n <= 0) return out;
     out.resize(static_cast<std::size_t>(n));
@@ -293,10 +244,8 @@ std::vector<unsigned char> der_of(X509* x) {
     return out;
 }
 
-#if defined(NEXUS_OUTBOUND_PLATFORM_VERIFY)
-
 // OpenSSL's certificate-verify callback, in place of its own chain building: the leaf and what the server sent besides
-// it go to the platform (platform_verify.h), for the host this connection dialled.
+// it go to SecTrust, for the host this connection dialled.
 int platform_verify_callback(X509_STORE_CTX* store, void*) {
     SSL* ssl = static_cast<SSL*>(X509_STORE_CTX_get_ex_data(store, SSL_get_ex_data_X509_STORE_CTX_idx()));
     auto* note = ssl != nullptr ? static_cast<VerifyNote*>(SSL_get_ex_data(ssl, verify_note_index())) : nullptr;
@@ -305,29 +254,31 @@ int platform_verify_callback(X509_STORE_CTX* store, void*) {
         X509_STORE_CTX_set_error(store, X509_V_ERR_UNSPECIFIED);
         return 0;
     }
-    std::vector<std::vector<unsigned char>> chain{der_of(leaf)};
+    std::vector<Der> chain{der_of(leaf)};
     if (STACK_OF(X509)* sent = X509_STORE_CTX_get0_untrusted(store)) {
         for (int i = 0; i < sk_X509_num(sent); ++i) {
             X509* x = sk_X509_value(sent, i);
             if (X509_cmp(x, leaf) != 0) chain.push_back(der_of(x));
         }
     }
-    static const std::vector<std::vector<unsigned char>> none;
+    static const std::vector<Der> none;
     note->ok = platform_verify_chain(chain, note->host, note->extra_roots != nullptr ? *note->extra_roots : none,
                                      note->why);
     X509_STORE_CTX_set_error(store, note->ok ? X509_V_OK : X509_V_ERR_CERT_UNTRUSTED);
     return note->ok ? 1 : 0;
 }
+#else
+struct VerifyNote {};  // OpenSSL verifies the chain and the name itself
 #endif
 
 class OpensslStream final : public TlsStream {
 public:
-    OpensslStream(Sock fd, SSL* ssl, std::uint64_t end, std::unique_ptr<VerifyNote> note)
+    OpensslStream(int fd, SSL* ssl, std::uint64_t end, std::unique_ptr<VerifyNote> note)
         : fd_(fd), ssl_(ssl), end_(end), note_(std::move(note)) {}
     ~OpensslStream() override {
         SSL_shutdown(ssl_);  // our close_notify, without waiting for the peer's
         SSL_free(ssl_);
-        close_sock(fd_);
+        ::close(fd_);
     }
 
     PqTlsSessionInfo negotiated() const override {
@@ -340,8 +291,8 @@ public:
         X509* peer = SSL_get1_peer_certificate(ssl_);
         info.peer_verified = peer != nullptr && SSL_get_verify_result(ssl_) == X509_V_OK;
         if (peer != nullptr) X509_free(peer);
-#if defined(NEXUS_OUTBOUND_PLATFORM_VERIFY)
-        // The platform verified the chain for the host dialled, or the handshake would have failed.
+#if defined(__APPLE__)
+        // SecTrust verified the chain for the host dialled, or the handshake would have failed.
         info.peer_verified = info.peer_verified && note_ != nullptr && note_->ok;
         info.verified_name = info.peer_verified ? note_->host : "";
 #else
@@ -386,7 +337,7 @@ private:
         return false;
     }
 
-    Sock fd_;
+    int fd_;
     SSL* ssl_;
     std::uint64_t end_;
     std::unique_ptr<VerifyNote> note_;
@@ -417,8 +368,8 @@ public:
             return false;
         }
         SSL_CTX_set_verify(ctx_, SSL_VERIFY_PEER, nullptr);
-#if defined(NEXUS_OUTBOUND_PLATFORM_VERIFY)
-        // macOS and Windows keep their roots in the system, not in files OpenSSL reads: the platform judges the chain.
+#if defined(__APPLE__)
+        // macOS keeps its roots in the system, not in files OpenSSL reads: SecTrust judges the chain.
         SSL_CTX_set_cert_verify_callback(ctx_, platform_verify_callback, nullptr);
 #endif
         // Plaintext in the record layer's buffers is wiped once read: what a server echoes is not left in them.
@@ -432,7 +383,9 @@ public:
         X509* cert = bio != nullptr ? PEM_read_bio_X509(bio, nullptr, nullptr, nullptr) : nullptr;
         const bool ok = cert != nullptr && X509_STORE_add_cert(SSL_CTX_get_cert_store(ctx_), cert) == 1;
         if (!ok) why = last_ssl_error();
+#if defined(__APPLE__)
         if (ok) extra_roots_.push_back(der_of(cert));
+#endif
         if (cert != nullptr) X509_free(cert);
         if (bio != nullptr) BIO_free(bio);
         return ok;
@@ -443,27 +396,31 @@ public:
     std::unique_ptr<TlsStream> connect(const TlsDial& dial, std::string& why) override {
         Budget b{budget_end(dial), dial.cancel};
         Io io = Io::failed;
-        const Sock fd = dial_tcp(dial, b, why, io);
-        if (fd == kNoSock) return nullptr;
+        const int fd = dial_tcp(dial, b, why, io);
+        if (fd < 0) return nullptr;
         if (dial.before_tls) {
             PlainSocket plain(fd);
             plain.set_end(b.end_ms);
             static const std::atomic<bool> never{false};
             if (!dial.before_tls(plain, dial.deadline_ms, dial.cancel != nullptr ? *dial.cancel : never, why)) {
-                close_sock(fd);
+                ::close(fd);
                 return nullptr;
             }
         }
         auto note = std::make_unique<VerifyNote>();
+        SSL* ssl = SSL_new(ctx_);
+#if defined(__APPLE__)
         note->host = dial.host;
         note->extra_roots = &extra_roots_;
-        SSL* ssl = SSL_new(ctx_);
-        if (ssl == nullptr || SSL_set_fd(ssl, static_cast<int>(fd)) != 1 ||
-            SSL_set_ex_data(ssl, verify_note_index(), note.get()) != 1 ||
-            SSL_set1_host(ssl, dial.host.c_str()) != 1 || SSL_set_tlsext_host_name(ssl, dial.host.c_str()) != 1) {
+        const bool noted = ssl != nullptr && SSL_set_ex_data(ssl, verify_note_index(), note.get()) == 1;
+#else
+        const bool noted = ssl != nullptr;
+#endif
+        if (!noted || SSL_set_fd(ssl, fd) != 1 || SSL_set1_host(ssl, dial.host.c_str()) != 1 ||
+            SSL_set_tlsext_host_name(ssl, dial.host.c_str()) != 1) {
             why = last_ssl_error();
             if (ssl != nullptr) SSL_free(ssl);
-            close_sock(fd);
+            ::close(fd);
             return nullptr;
         }
         for (;;) {
@@ -474,12 +431,14 @@ public:
             if (ev == 0 || !wait_fd(fd, ev, b, io, why)) {
                 if (ev == 0) {
                     const long v = SSL_get_verify_result(ssl);
-                    why = v != X509_V_OK ? std::string("certificate: ") +
-                                               (note->why.empty() ? X509_verify_cert_error_string(v) : note->why)
-                                         : "handshake: " + last_ssl_error();
+                    const char* refused = X509_verify_cert_error_string(v);
+#if defined(__APPLE__)
+                    if (!note->why.empty()) refused = note->why.c_str();
+#endif
+                    why = v != X509_V_OK ? std::string("certificate: ") + refused : "handshake: " + last_ssl_error();
                 }
                 SSL_free(ssl);
-                close_sock(fd);
+                ::close(fd);
                 return nullptr;
             }
         }
@@ -489,8 +448,8 @@ public:
     std::unique_ptr<TlsStream> connect_plain(const TlsDial& dial, std::string& why) override {
         Budget b{budget_end(dial), dial.cancel};
         Io io = Io::failed;
-        const Sock fd = dial_tcp(dial, b, why, io);
-        if (fd == kNoSock) return nullptr;
+        const int fd = dial_tcp(dial, b, why, io);
+        if (fd < 0) return nullptr;
         return std::make_unique<PlainOnly>(fd, b.end_ms);
     }
 
@@ -500,8 +459,9 @@ private:
     static std::uint64_t budget_end(const TlsDial& dial) { return steady_ms() + dial.budget_ms; }
 
     SSL_CTX* ctx_ = nullptr;
-    // The test's own roots as DER, for the platform's verification (empty in production).
-    std::vector<std::vector<unsigned char>> extra_roots_;
+#if defined(__APPLE__)
+    std::vector<Der> extra_roots_;  // the test's own roots, for SecTrust (empty in production)
+#endif
 };
 
 }  // namespace
