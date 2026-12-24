@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <deque>
 #include <functional>
@@ -230,6 +231,58 @@ struct [[nodiscard]] ReloadResult {
     std::string error;
 };
 
+// A reload made ready away from its caller: the script tree was read and, when its content is neither the
+// bundle in force nor the tree last refused, compiled. Making one ready changes nothing a reader can see.
+// StarlarkHost::publish_prepared installs it in one step. One dropped unpublished frees its bundle.
+class PreparedReload {
+public:
+    enum class Outcome : uint8_t {
+        none = 0,      // nothing was prepared; publishing it changes nothing
+        unchanged = 1, // the tree is the bundle in force
+        compiled = 2,  // a new bundle is ready to take the place of the one in force
+        failed = 3,    // the tree could not be read, or did not compile; error() says why
+        rejected = 4,  // the tree is the one already refused; it was not compiled again
+    };
+
+    PreparedReload();
+    PreparedReload(PreparedReload&&) noexcept;
+    PreparedReload& operator=(PreparedReload&&) noexcept;
+    PreparedReload(const PreparedReload&) = delete;
+    PreparedReload& operator=(const PreparedReload&) = delete;
+    ~PreparedReload();
+
+    [[nodiscard]] Outcome outcome() const { return outcome_; }
+    [[nodiscard]] const std::string& error() const { return error_; }
+    // The generation in force when this was prepared (0: none). publish_prepared refuses any other.
+    [[nodiscard]] uint64_t base_generation() const { return base_generation_; }
+    [[nodiscard]] uint64_t compile_duration_us() const { return compile_duration_us_; }
+
+private:
+    friend class StarlarkHost;
+    struct BundleFree {
+        void operator()(NexusA13Bundle* raw) const;
+    };
+
+    Outcome outcome_ = Outcome::none;
+    uint64_t base_generation_ = 0;
+    // The host's reload count when this was prepared: any reload or load since makes it stale.
+    uint64_t base_seq_ = 0;
+    std::unique_ptr<NexusA13Bundle, BundleFree> raw_;
+    size_t module_count_ = 0;
+    size_t test_count_ = 0;
+    std::string schemas_json_;
+    std::string pins_json_;
+    std::string error_;
+    uint64_t compile_duration_us_ = 0;
+    // What the tree looked like, for the host's "seen this tree before" memory (set at publish).
+    bool has_stat_stamp_ = false;
+    std::string stat_stamp_;
+    bool has_digest_ = false;
+    std::string digest_;
+    EvalLimits limits_;
+    std::vector<ModuleSource> sources_;  // the tree a compiled bundle was made from
+};
+
 struct [[nodiscard]] CallResult {
     bool ok = false;
     std::string result_json;
@@ -262,20 +315,62 @@ public:
         const std::vector<std::string>& prelude_dirs = {},
         std::optional<EvalLimits> compile_limits = std::nullopt);
 
+    // out_sources, when given, receives the sources of the tree that went live (filled only on ok).
     [[nodiscard]] ReloadResult load_game_tree(
         const std::string& repo_root,
-        std::optional<EvalLimits> compile_limits = std::nullopt);
+        std::optional<EvalLimits> compile_limits = std::nullopt,
+        std::vector<ModuleSource>* out_sources = nullptr);
 
+    // out_sources, when given, receives the sources of a new bundle that went live (filled only when the
+    // answer is ok and *out_changed is true).
     [[nodiscard]] ReloadResult reload_game_tree_if_changed(
         const std::string& repo_root,
         bool* out_changed = nullptr,
-        std::optional<EvalLimits> compile_limits = std::nullopt);
+        std::optional<EvalLimits> compile_limits = std::nullopt,
+        std::vector<ModuleSource>* out_sources = nullptr);
+
+    // Starts on kept sources after load_game_tree refused the tree on disk (roadmap 3.4): the kept bundle is
+    // compiled and checked under the game tree's limits and goes live. The refusal of the tree on disk stands:
+    // its error stays last_error() (also when the kept bundle is refused), and that same tree is not compiled again
+    // until it changes.
+    // provisional: the bundle is a floor, not what this tree last ran (the packaged scripts): it is no base for schema
+    // and pin evolution, so the next bundle loaded is judged as a first load.
+    [[nodiscard]] ReloadResult load_kept_game_tree(
+        const std::vector<ModuleSource>& modules,
+        std::optional<EvalLimits> compile_limits = std::nullopt,
+        bool provisional = false);
 
     [[nodiscard]] ReloadResult reload_if_changed(
         const std::string& dir_path,
         const std::vector<std::string>& prelude_dirs = {},
         bool* out_changed = nullptr,
         std::optional<EvalLimits> compile_limits = std::nullopt);
+
+    // reload_game_tree_if_changed in two halves, so the slow half can run away from the caller's loop.
+    //
+    // prepare_game_tree_reload: stats and reads the tree and compiles it when its content changed. Changes
+    // nothing a reader can see: every call is still served by the bundle in force. Safe on any thread; one
+    // at a time (a second one waits for the first).
+    [[nodiscard]] PreparedReload prepare_game_tree_reload(
+        const std::string& repo_root,
+        std::optional<EvalLimits> compile_limits = std::nullopt);
+
+    // publish_prepared: installs what was prepared, in one step: a compiled bundle becomes the bundle in
+    // force; a failure records its error and leaves the bundle in force as it was. A reload prepared before
+    // another load or reload of this host is refused: *out_stale is set and nothing changes. out_sources, when given,
+    // receives the sources of a new bundle that went live (filled only when *out_changed is true).
+    [[nodiscard]] ReloadResult publish_prepared(
+        PreparedReload&& prepared,
+        bool* out_changed = nullptr,
+        bool* out_stale = nullptr,
+        std::vector<ModuleSource>* out_sources = nullptr);
+
+    // Stats only (no file is read, nothing is compiled): true when a reload of repo_root would do
+    // something: the tree differs from the bundle in force and from the tree last refused, or the error
+    // recorded is not the one such a reload would report. Never waits: false while a reload is running.
+    [[nodiscard]] bool game_tree_needs_reload(
+        const std::string& repo_root,
+        std::optional<EvalLimits> compile_limits = std::nullopt) const;
 
     [[nodiscard]] CallResult call(
         const std::string& module_name,
@@ -323,6 +418,9 @@ public:
     [[nodiscard]] uint64_t live_generation() const;
     [[nodiscard]] std::string last_error() const;
 
+    // Tests only: every compile throws, as one that runs out of memory would.
+    void set_compile_fault_for_test(bool on) { compile_fault_for_test_.store(on, std::memory_order_relaxed); }
+
 private:
     // Caller holds reload_mu_ and has matched the current live bundle.
     [[nodiscard]] ReloadResult unchanged_reload(bool* out_changed);
@@ -332,6 +430,23 @@ private:
         const std::vector<ModuleSource>& modules,
         std::optional<EvalLimits> compile_limits);
 
+    // The halves of load_modules_locked. Caller must hold reload_mu_.
+    // compile_candidate_locked changes nothing; its outcome is compiled or failed.
+    [[nodiscard]] PreparedReload compile_candidate_locked(
+        const std::vector<ModuleSource>& modules,
+        std::optional<EvalLimits> compile_limits) const;
+    [[nodiscard]] ReloadResult install_candidate_locked(PreparedReload&& candidate);
+
+    // The halves of reload_game_tree_if_changed. Caller must hold reload_mu_.
+    [[nodiscard]] PreparedReload prepare_game_tree_locked(
+        const std::string& repo_root,
+        std::optional<EvalLimits> compile_limits) const;
+    [[nodiscard]] ReloadResult publish_prepared_locked(
+        PreparedReload&& prepared,
+        bool* out_changed,
+        bool* out_stale,
+        std::vector<ModuleSource>* out_sources);
+
     CapabilityHost& host_;
     EvalLimits default_limits_;
 
@@ -339,6 +454,9 @@ private:
     mutable std::mutex live_mu_;
     std::shared_ptr<const CompiledBundle> live_;
     uint64_t next_generation_ = 1;
+    // Counts the loads and reloads that changed (or could change) what follows; guarded by reload_mu_.
+    uint64_t reload_seq_ = 0;
+    std::atomic<bool> compile_fault_for_test_{false};
     std::string last_error_;
     std::optional<std::string> last_loaded_digest_;
     std::optional<std::string> last_loaded_stat_stamp_;
@@ -349,6 +467,7 @@ private:
         std::string error;
     };
     std::optional<RejectedGameTree> rejected_game_tree_;
+    bool live_is_provisional_ = false;
 };
 
 } // namespace nexus::starlark

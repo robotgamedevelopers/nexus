@@ -6,6 +6,8 @@
 #include "schema.h"
 #include "status.h"
 
+#include <atomic>
+#include <condition_variable>
 #include <cstdint>
 #include <deque>
 #include <functional>
@@ -125,6 +127,76 @@ struct OpenOptions {
 };
 
 class Store;
+class Compaction;
+
+// Takes a compaction a commit began because the log passed auto_compact_bytes, and runs Compaction::run off the
+// store's owner thread; the owner later calls Store::finish_compaction (or abandon_compaction). Returns false when it
+// cannot take the job: the commit then abandons it, and a later commit begins another.
+using CompactionRunner = std::function<bool(std::shared_ptr<Compaction>)>;
+
+// A compaction whose snapshot is built away from the store's owner thread (compaction.cpp says how and why).
+//   Store::begin_compaction   owner thread, O(1): marks the durable end of the log at seq S.
+//   Compaction::run           any thread: rebuilds the state at S from the snapshot and the log's first bytes alone
+//                             (never the live Store), makes it the durable snapshot, and copies the log's batches
+//                             after S, as far as they are durable, into log.new. The store keeps committing.
+//   Store::finish_compaction  owner thread: appends the batches committed since the copy, and log.new becomes the log.
+// A run that fails, is stopped or is abandoned leaves the store's records as they were.
+class Compaction {
+public:
+    enum class Phase : std::uint8_t { Queued, Building, Built, Failed, Stopped };
+
+    // At most once, on any thread. Stops early (Failed) when *cancel or the store's abandon asks.
+    Status run(const std::atomic<bool>* cancel = nullptr);
+
+    std::uint64_t seq() const { return seq_; }
+    Phase phase() const;
+    bool abandoned() const;
+    Status result() const;
+    std::uint64_t snapshot_bytes() const;
+    // The build ended unpublished for a cause of its own (a damaged base, or an I/O failure), not because it
+    // was asked to stop: the store waits for the log to grow by auto_compact_bytes before it tries again.
+    bool backs_off() const;
+    // A directory sync failed after the snapshot was renamed: what is on disk is unknown, and the store fails (sticky).
+    bool sticky_failure() const;
+    // The log length the worker copied to (log.new holds the log's bytes from the mark to here).
+    std::uint64_t copied_until() const;
+
+private:
+    friend class Store;
+    struct Private {};
+
+public:
+    Compaction(Private, Fs& fs, std::string dir, OpenOptions opts, std::uint64_t at_seq, std::uint64_t marked_bytes,
+               std::uint64_t max_payload, std::shared_ptr<const std::atomic<std::uint64_t>> durable_bytes);
+
+private:
+    Status build(const std::atomic<bool>* cancel);
+    bool stop_requested(const std::atomic<bool>* cancel) const;
+    // Marks the job abandoned and asks a running build to stop; true when no build is running (the slot is free).
+    bool abandon();
+    void wait_until_not_building();
+
+    Fs& fs_;
+    const std::string dir_;
+    const OpenOptions opts_;
+    const std::uint64_t seq_;
+    const std::uint64_t log_bytes_;
+    const std::uint64_t max_payload_;
+    const std::shared_ptr<const std::atomic<std::uint64_t>> durable_bytes_;
+
+    mutable std::mutex mu_;
+    std::condition_variable idle_cv_;
+    Phase phase_ = Phase::Queued;
+    bool abandoned_ = false;
+    std::atomic<bool> stop_{false};
+    Status result_ = Status::ok();
+    std::uint64_t snapshot_bytes_ = 0;
+    bool backs_off_ = false;
+    bool sticky_ = false;
+    std::uint64_t copied_until_ = 0;
+};
+
+const char* compaction_phase_name(Compaction::Phase phase);
 
 // Atomic multi-record read/write transaction over `(kind, key)` entries.
 // Stages optimistic version preconditions (`expect_version`, `put_if_version`, `erase_if_version`) and
@@ -209,6 +281,17 @@ public:
 
     Status compact();
 
+    // Compaction off the owner's thread (compaction.cpp). A commit that passes auto_compact_bytes hands its compaction
+    // to the runner when one is set, and compacts in place (compact()) when none is.
+    Status begin_compaction(std::shared_ptr<Compaction>& out);
+    Status finish_compaction(const std::shared_ptr<Compaction>& job);
+    void abandon_compaction(const std::shared_ptr<Compaction>& job);
+    std::shared_ptr<Compaction> current_compaction() const;
+    void set_compaction_runner(CompactionRunner runner);
+    // The log length at which a commit next compacts automatically (0: never): auto_compact_bytes, or later after a
+    // compaction that did not publish.
+    std::uint64_t compaction_due_at() const;
+
     std::uint64_t seq() const;
     std::uint64_t history_floor_seq() const;
     std::uint64_t next_history_seq() const;
@@ -226,6 +309,7 @@ public:
 
 private:
     friend class Transaction;
+    friend class Compaction;
 
     struct Watcher {
         WatcherId id = 0;
@@ -243,10 +327,30 @@ private:
     Status read_snapshot_payload(R& r, bool wide);
     template <class W>
     void write_snapshot_payload(W& w, bool wide) const;
+    // A recovered snapshot's payload into this store, a piece at a time (open, and a compaction's private copy).
+    Status load_snapshot(Journal::Recovery& rec);
+    // The snapshot of this store's state: its reader major, whether it needs SNA3's 64-bit counts (only when SNA2
+    // cannot hold it), its length and CRC (a first pass), and the producer that writes it (the second).
+    struct SnapshotPlan {
+        std::uint16_t min_reader = 0;
+        bool wide = false;
+        std::uint64_t payload_bytes = 0;
+        std::uint32_t payload_crc = 0;
+    };
+    SnapshotPlan plan_snapshot(std::uint64_t max_payload) const;
+    PieceProducer snapshot_producer(bool wide) const;
     void append_history_unlocked(HistoryEntry entry);
     void trim_history_unlocked();
     void dispatch_watches(std::vector<Watcher> watchers_copy, std::uint64_t tx_seq,
                           const std::vector<WatchEvent>& events);
+    Status auto_compact();
+    // Drops an abandoned job whose build has ended; false while a compaction still holds the slot.
+    bool reclaim_compaction_unlocked();
+    // Frees the compaction slot; a job whose build backs off moves the next automatic attempt out.
+    void release_compaction_unlocked();
+    // As v1.0.80 (src/store/store.cpp:866-881): after an automatic compaction that did not publish, the next one waits
+    // until the log has grown by another auto_compact_bytes.
+    void back_off_compaction_unlocked();
 
     mutable std::mutex mu_;
     Fs& fs_;
@@ -271,6 +375,10 @@ private:
 
     std::uint64_t next_watcher_id_ = 1;
     std::vector<Watcher> watchers_;
+
+    std::shared_ptr<Compaction> compaction_;
+    CompactionRunner compaction_runner_;
+    std::uint64_t compact_at_ = 0;  // automatic compaction waits for the log to pass this as well (0: no back-off)
 };
 
 } // namespace nexus::app::store
