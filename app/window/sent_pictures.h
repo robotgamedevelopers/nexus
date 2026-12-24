@@ -4,12 +4,13 @@
 // the file is on its way, by the path it was placed at once sent. WindowShell holds one. Pure.
 #pragma once
 
-#include "app/common/image_extent.h"
+#include "../common/image_extent.h"
 
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <string>
@@ -52,9 +53,8 @@ public:
     // View::forgetSending). `sending(session, line)` says whether a message still names it.
     template <typename Sending>
     void settle(Sending&& sending) {
-        std::erase_if(pictures_, [&](const auto& held) {
-            return held.second.marker && !sending(held.first.first, held.first.second);
-        });
+        for (auto it = pictures_.begin(); it != pictures_.end();)
+            it = it->second.marker && !sending(it->first.first, it->first.second) ? pictures_.erase(it) : std::next(it);
     }
     const SentPicture* find(std::uint64_t session, std::string_view line) const {
         const auto at = pictures_.find({session, std::string(line)});
