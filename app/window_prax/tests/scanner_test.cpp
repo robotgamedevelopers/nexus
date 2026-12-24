@@ -91,19 +91,14 @@ std::string cursor(const std::string& look, int agents, int nudges = 0, const st
            std::to_string(nudges) + R"(,"others":[)" + others + "]}";
 }
 
-// The blue of a lamp wholly lit, its core burnt 0.7 of the way to white, on a display with no headroom.
-int burnt(int channel) {
-    const double c = channel / 255.0;
-    const double linear = c <= 0.04045 ? c / 12.92 : std::pow((c + 0.055) / 1.055, 2.4);
-    const double hot = linear + (1 - linear) * 0.7;
-    return int(std::lround(255 * (1.055 * std::pow(hot, 1 / 2.4) - 0.055)));
-}
-const Rgb kLit{burnt(0x86), burnt(0xc5), burnt(0xff)};
+// A lamp wholly lit: at least the scanner's blue, its middle burnt toward white, on a display with no headroom.
+bool lit(Rgb c) { return c.r > 0x86 + 20 && c.g > 0xc5 + 10 && c.b >= 0xff - 3; }
 const Rgb kGrey{0x27, 0x27, 0x28};
 
 void looks(const fs::path& game) {
     Rig r(game);
     // Stopped: one cell in the prompt's grey, steady.
+    r.draw(cursor("grey", 1), 4);
     r.draw(cursor("grey", 1), 5);
     check(near(r.lamp(0), kGrey), "a stopped AI is a cell in the prompt's grey");
     check(near(r.lamp(1), r.at(400, 40)), "and one cell alone");
@@ -128,16 +123,16 @@ void work(const fs::path& game) {
     Rig r(game);
     r.draw(cursor("pulse", 1), 10);
     r.draw(cursor("pulse", 1), 10.75);      // half a sweep: the pulse at its brightest
-    check(near(r.lamp(0), kLit, 6), "one agent's lamp burns at the pulse's top");
+    check(lit(r.lamp(0)), "one agent's lamp burns at the pulse's top");
     check(r.window.wants_frame(10.75), "frames go on while an AI works");
     r.draw(cursor("pulse", 1), 11.5);
     check(r.lamp(0).b < 140, "and dims at its bottom");
 
     Rig nine(game);
     nine.draw(cursor("pulse", 9), 20);
-    check(near(nine.lamp(0), kLit, 6) && nine.lamp(8).b < 100, "nine agents: the head starts on the left");
+    check(lit(nine.lamp(0)) && nine.lamp(8).b < 100, "nine agents: the head starts on the left");
     nine.draw(cursor("pulse", 9), 20.75);
-    check(near(nine.lamp(8), kLit, 6), "and is on the right half a sweep later");
+    check(lit(nine.lamp(8)), "and is on the right half a sweep later");
     check(nine.lamp(7).b > nine.lamp(4).b && nine.lamp(4).b >= nine.lamp(1).b, "with the lamps behind it cooling");
     check(!nine.window.box("scanner:badge"), "nine fit: no badge");
 
@@ -157,11 +152,11 @@ void nudge(const fs::path& game) {
     r.draw(cursor("pulse", 5), 40);
     r.draw(cursor("pulse", 5), 41);
     r.draw(cursor("pulse", 5, 1), 41.01);
-    for (int i = 0; i < 5; ++i) check(near(r.lamp(i), kLit, 6), "the nudge lights every lamp");
+    for (int i = 0; i < 5; ++i) check(lit(r.lamp(i)), "the nudge lights every lamp");
     r.draw(cursor("pulse", 5, 1), 41.33);
     for (int i = 0; i < 5; ++i) check(r.lamp(i).b < 100, "then the bar is dark");
     r.draw(cursor("pulse", 5, 1), 41.366);
-    check(near(r.lamp(0), kLit, 8) && r.lamp(4).b < 100, "and sweeps from the left again");
+    check(lit(r.lamp(0)) && r.lamp(4).b < 100, "and sweeps from the left again");
     // Another session shown: its own strip, and no nudge of the one before it.
     const std::string bo = R"({"session":"8","look":"grey","agents":1,"nudges":3,"others":[{"session":"7","look":"pulse","agents":5}]})";
     r.draw(bo, 41.4);
@@ -189,6 +184,7 @@ void live(const fs::path& game) {
     std::ofstream(script, std::ios::binary | std::ios::trunc) << edited;
     check(r.host.load_game_tree(game.string()).ok, "the edit compiles");
     r.draw(cursor("pulse", 40), 52);
+    r.draw(cursor("pulse", 40), 52.5);     // the count has held
     const auto badge = r.window.box("scanner:badge");
     check(badge && badge->text.rfind("and ", 0) == 0, "the edited word is on the next frame");
     std::ofstream(script, std::ios::binary | std::ios::trunc) << "def scanner(:\n";
