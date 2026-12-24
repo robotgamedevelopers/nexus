@@ -292,10 +292,30 @@ void typed(const std::string& root) {
     const auto tab = r.desktop->tab("alpha");
     r.desktop->type_and_submit(tab, "/signin");
     r.until([&] { return r.pages.size() == 1; }, "the page");
+    require(r.session("alpha").next_turn == 1, "a sign-in is no prompt: no turn ran");
+    // A turn on the login there was is answered meanwhile: the person's sign-in goes on all the same.
+    const std::string sid = r.session("alpha").config.session_id;
+    const auto turn = [&](const char* words) {
+        std::uint64_t id = 0;
+        require(r.server->drivers().submit_prompt(sid, words, &id, false, r.clock.now_ms()).is_ok() && id != 0, "a turn");
+        drivers::proto::Text text;
+        text.turn = id;
+        text.delta = "an answer";
+        drivers::proto::Done done;
+        done.turn = id;
+        done.outcome = drivers::proto::Outcome::Ok;
+        r.host.enqueue_stdout("alpha", drivers::proto::encode_driver_message(text));
+        r.host.enqueue_stdout("alpha", drivers::proto::encode_driver_message(done));
+        r.until([&] { return r.session("alpha").open_turn == 0; }, "its end");
+    };
+    turn("on the old login");
+    const std::size_t started = r.host.spawned_specs().size();
+    require(r.offered(), "the sign-in is still there");
     (void)fetch(r.pages[0]);
     const fs::path file = r.state / "harness/codex/alpha/.codex/auth.json";
     r.until([&] { return read(file) == kCodex && !r.offered(); }, "the login, and the end of the offer");
-    require(r.session("alpha").next_turn == 1, "a sign-in is no prompt: no turn ran");
+    turn("on the new login");
+    require(r.host.spawned_specs().size() == started + 1, "the next turn's driver is one that read the new login");
     r.nothing_left(file);
 }
 
@@ -404,6 +424,25 @@ void claude_verified(const std::string& root, const std::string& who) {
     r.nothing_left({});
 }
 
+// An AI's second Claude account: no home of the AI's stands in the way, as the login goes to the vault.
+void claude_second(const std::string& root) {
+    Rig r("engine-sign-in-claude-second", "claude", "open '" + kCallback + "' || no opener\nprintf '%s\\r\\n' '" + kToken + "'", root);
+    drivers::SessionConfig on_one = r.session("alpha").config;
+    on_one.harness = drivers::Harness::Claude;
+    on_one.binary = (r.base / "bin/claude").string();
+    on_one.session_id = "900";
+    on_one.project_dir.clear();
+    require(r.server->drivers().create_or_update_session(on_one).is_ok(), "a tab on the first account");
+    auto& hub = r.server->secrets()->hub();
+    hub.report_signed_in("acct-two", false);
+    r.until([&] { return r.offered(); }, "the offer");
+    const auto tab = r.desktop->tab("alpha");
+    r.desktop->select(tab);
+    r.desktop->window().secrets()->sign_in(tab.session_id, "acct-two", "claude");
+    r.until([&] { return r.vault("server", "acct-two", "oauth-token") == kToken; }, "the second account's login");
+    require(r.vault("server", "acct-one", "oauth-token") == "(none)", "and not the first's");
+}
+
 // The server ends in the middle: the program goes with it, the old login stays, and the next server signs in.
 void restart(const std::string& root) {
     Rig r("engine-sign-in-restart", "codex", "echo $$ > \"$HOME/pid\"; cp \"$HOME/pid\" \"$HOME/tmp/pid\"; sleep 60", root);
@@ -452,6 +491,7 @@ int main(int argc, char** argv) {
     run("claude, no login at all", [&] { claude_missing(root); });
     run("claude, its own email", [&] { claude_verified(root, "Pat@Example.com"); });
     run("claude, another account's", [&] { claude_verified(root, "ada@example.com"); });
+    run("claude, a second account", [&] { claude_second(root); });
     run("claude, nobody's", [&] { claude_verified(root, "eve@example.com"); });
     run("restart", [&] { restart(root); });
     return failed == 0 ? 0 : 1;

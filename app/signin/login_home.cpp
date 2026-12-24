@@ -39,8 +39,10 @@ struct Fd {
     }
 };
 
-// An error that says the file is not there, or is no plain file in plain directories: there is no login.
+// An error that says the file is not there, or is no plain file in plain directories, or that its owner shut it to
+// himself: there is no login, for none that nexus or the vendor could use.
 bool means_none(int err) {
+    if (err == EACCES || err == EPERM) return true;
     return err == ENOENT || err == ELOOP || err == ENOTDIR || err == ENXIO || err == ENODEV || err == EISDIR;
 }
 
@@ -380,11 +382,14 @@ bool LoginHome::promote(const Record& record) {
     if (err == 0) {
         const Fd login(::openat(from.fd, file_.name.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC));
         step("promote");
+        const bool ready = login.fd >= 0 && ::fchmod(login.fd, 0600) == 0 && sync_fd(login.fd);
+        const int unready = errno;
         struct stat there{};
         if (::fstatat(to.fd, file_.name.c_str(), &there, AT_SYMLINK_NOFOLLOW) == 0 && S_ISDIR(there.st_mode)) {
             (void)move_aside(to.fd, file_.name);    // a file's name, taken by a directory
         }
-        if (login.fd < 0 || ::fchmod(login.fd, 0600) != 0 || !sync_fd(login.fd) ||
+        if (!ready) errno = unready;
+        if (!ready ||
             ::renameat(from.fd, file_.name.c_str(), to.fd, file_.name.c_str()) != 0 || !sync_fd(to.fd)) {
             err = errno;
         }
@@ -505,8 +510,11 @@ int LoginHome::commit() {
     if (stage_name_.empty()) return login_status::kFailed;
     if (published_.empty()) {
         std::string stamp;
-        if (!stage_stamp(stage_name_, stamp)) return fail("the new login was not read", errno);
+        int accepted = login_status::kOk;
+        if (!stage_stamp(stage_name_, stamp, &accepted)) return fail("the new login was not read", errno);
         if (stamp.empty()) return login_status::kNotKept;
+        // Before there is a record: the run that finishes a killed one's (a server's start) knows of no such rule.
+        if (accepted != login_status::kOk) return accepted;
         // What is there now, for the run after this one, should this one be killed before the move.
         if (!stamp_under(home_, prior_)) return fail("the account's login was not read", errno);
         struct stat st{};
@@ -516,6 +524,7 @@ int LoginHome::commit() {
         const Record record{prior_, stamp, stage_name_, identity_of(st), static_cast<bool>(env_.confirm)};
         if (!publish(record)) return fail("the sign-in's record was not written", errno);
         published_ = stamp;
+        confirmed_ = false;     // the vendor's word was on what an earlier run left, not on this login
     }
     return recover(true);
 }

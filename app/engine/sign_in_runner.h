@@ -69,8 +69,9 @@ public:
         std::function<std::string(const std::string& part, const std::string& provider, const std::string& account)> words;
         // What puts a verified Claude login (v1's verified-claude.json) in the vault for `account`. Asked on the loop; what
         // it answers is called on the run's own thread, as it waits for a renewal of the account to end. False, with
-        // why, when the login could not be kept.
-        using Keep = std::function<bool(const signin::SecretValue& record, std::string* why)>;
+        // why, when the login could not be kept. `stopped`: the person or the server no longer waits.
+        using Keep = std::function<bool(const signin::SecretValue& record, const std::function<bool()>& stopped,
+                                        std::string* why)>;
         std::function<Keep(const std::string& account)> keep_claude;
         std::function<std::uint64_t()> now_ms;
         // A test's run in place of the real one.

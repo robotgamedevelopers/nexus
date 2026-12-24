@@ -141,6 +141,7 @@ private:
     std::unique_ptr<signin::SignInHub> hub_;
     std::unique_ptr<signin::PrivateServer> link_;
     std::set<std::string> held_;                            // the accounts a session is held for, as last seen
+    std::set<std::string> asked_for_;       // whose sign-in /signin asked for, until it ends
     std::map<std::string, Seen> seen_;                      // each session, as last seen
     bool followed_ = false;
     std::string answered_;                                  // the account whose turn was answered, while that is told

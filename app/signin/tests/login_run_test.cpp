@@ -238,12 +238,59 @@ void codex_refusals() {
         r.job.device = true;
         r.job.accept = [](std::string_view) { return 11; };
         CHECK(r.finish().kind == Kind::Ended && r.end.why == "it exited 11" && !fs::exists(r.home / ".codex/auth.json"));
+        sweep_logins({r.home.string()}, "codex");       // and no later start, which knows of no such rule, takes it up
+        CHECK(!fs::exists(r.home / ".codex/auth.json"));
     }
     {   // Its login is a link to somewhere else: never followed.
         Rig r("codex-link", "codex", "printf '%s' '" + kCodex + "' > \"$HOME/real\"; ln -s ../real \"$HOME/.codex/auth.json\"");
         r.job.device = true;
         CHECK(r.finish().kind == Kind::Ended && !fs::exists(fs::symlink_status(r.home / ".codex/auth.json")));
     }
+}
+
+// The vendor's word is on one login. What a killed run left is asked about, and given up as the account's own login was
+// renewed meanwhile; the login made next is asked about itself, and refused.
+void confirmed_once_each() {
+    const fs::path base = fs::canonical(fs::current_path()) / "login-run-confirmed";
+    clear(base);
+    const fs::path home = base / "home";
+    const auto login = [](const std::string& key) {
+        return R"({"providers":{"meta":{"mechanism":"oauth","access_token":")" + key + "\"}}}";
+    };
+    const auto put = [](const fs::path& under, const std::string& text) {
+        fs::create_directories(under / ".config/muse");
+        fs::permissions(under / ".config", fs::perms::owner_all);
+        fs::permissions(under / ".config/muse", fs::perms::owner_all);
+        std::ofstream(under / ".config/muse/auth.json") << text;
+        fs::permissions(under / ".config/muse/auth.json", fs::perms::owner_read | fs::perms::owner_write);
+    };
+    fs::create_directories(home);
+    fs::permissions(home, fs::perms::owner_all);
+    put(home, login("first"));
+    std::string why;
+    {
+        LoginHome::Env env;
+        env.confirm = [](const std::string&) { return LoginHome::Confirmed::Unreachable; };
+        const auto run = LoginHome::open(home.string(), "muse", std::move(env), &why);
+        CHECK(run != nullptr);
+        put(run->make_stage(&why), login("second"));
+        CHECK(run->commit() == login_status::kUnconfirmed);     // it stays for the next run
+    }
+    std::vector<std::string> asked;
+    LoginHome::Env env;
+    env.confirm = [&](const std::string& stage) {
+        asked.push_back(read(fs::path(stage) / ".config/muse/auth.json"));
+        if (asked.size() > 1) return LoginHome::Confirmed::No;
+        put(home, login("renewed"));
+        return LoginHome::Confirmed::Yes;
+    };
+    const auto run = LoginHome::open(home.string(), "muse", std::move(env), &why);
+    CHECK(run != nullptr && run->settle() == login_status::kFailed);
+    put(run->make_stage(&why), login("third"));
+    CHECK(run->commit() == login_status::kFailed);
+    CHECK(asked.size() == 2 && asked[1] == login("third"));
+    CHECK(read(home / ".config/muse/auth.json") == login("renewed"));
+    clear(base);
 }
 
 // The home is an AI's: whatever it left where the login goes is moved out of the way, and never followed.
@@ -270,6 +317,16 @@ void obstructed() {
         fs::permissions(r.home / ".gemini", fs::perms::all);
         fs::permissions(r.home / ".gemini/antigravity-cli", fs::perms::none);
         CHECK(r.finish().kind == Kind::SignedIn && placed(r));
+    }
+    for (const bool file : {false, true}) {     // Shut to its own user: a login nobody can use is none, and the new one takes its place.
+        Rig r(file ? "way-shut-file" : "way-shut", "codex", "printf '%s' '" + kCodex + "' > \"$HOME/.codex/auth.json\"");
+        r.job.device = true;
+        fs::create_directories(r.home / ".codex");
+        fs::permissions(r.home / ".codex", fs::perms::owner_all);
+        std::ofstream(r.home / ".codex/auth.json") << "old";
+        fs::permissions(file ? r.home / ".codex/auth.json" : r.home / ".codex", fs::perms::none);
+        CHECK(r.finish().kind == Kind::SignedIn && read(r.home / ".codex/auth.json") == kCodex);
+        for (const auto& left : fs::directory_iterator(r.home)) fs::permissions(left.path(), fs::perms::owner_all);
     }
     {   // Its own login renewed while the person signs in: the person's is the newer word.
         Rig r("way-renewed", "codex", "printf '%s' '" + kCodex + "' > \"$HOME/../../home/.codex/auth.json\"; chmod 600 \"$HOME/../../home/.codex/auth.json\"\n"
@@ -472,6 +529,7 @@ int main() {
     codex_browser();
     codex_refusals();
     obstructed();
+    confirmed_once_each();
     antigravity();
     muse();
     claude();

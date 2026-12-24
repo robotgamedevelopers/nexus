@@ -15,8 +15,8 @@
 //     supervisor.cpp:2378-2379);
 //   - the person's prompt lifts the session's own hold and a fresh driver starts for it (v1's supervisor,
 //     supervisor.cpp:927-932), which holds again if the login is still missing. v1's hub refuses it first on the AI's
-//     primary chat (hub.cpp:2770-2776), whose sign-in card is the way out; v2 runs no sign-in yet (part 4), so refused
-//     the session would have none;
+//     primary chat (hub.cpp:2770-2776), whose sign-in card is the way out; here the prompt tries the login
+//     once more, and the sign-in is offered beside it;
 //   - a driver started after its account's last refusal whose model answers a whole turn proves the login: the account is
 //     signed in (login_proved_by; v1's hub on the fresh driver's own report of its login, supervisor.cpp:1323,
 //     drivers.cpp:3370, which v2's drivers do not make for every harness). A person who signs in outside nexus and

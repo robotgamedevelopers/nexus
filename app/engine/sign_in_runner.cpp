@@ -185,13 +185,13 @@ struct ClaudeLoginTaker {
 // Whoever signed in, the login is kept: under the account that was asked for when it is that one's, under the account
 // whose email it is otherwise (nexus-claude-auth file_login). An identity no account here has cannot be kept where it
 // would be read. `takers`: the asked account first.
-void keep_claude_login(const std::vector<ClaudeLoginTaker>& takers, LoginEnd& end) {
+void keep_claude_login(const std::vector<ClaudeLoginTaker>& takers, const std::function<bool()>& stopped, LoginEnd& end) {
     const auto taker = std::find_if(takers.begin(), takers.end(),
                                     [&](const ClaudeLoginTaker& t) { return signin::same_address(t.email, end.email); });
     std::string why;
     if (taker == takers.end()) {
         end = LoginEnd{LoginEnd::Kind::Ended, {}, {}, "it exited " + std::to_string(signin::login_status::kOtherEmail)};
-    } else if (!taker->keep || !taker->keep(end.value, &why)) {
+    } else if (!taker->keep || !taker->keep(end.value, stopped, &why)) {
         end = LoginEnd{LoginEnd::Kind::Ended, {}, {}, "its login could not be kept: " + why};
     } else {
         end.account = taker->account;
@@ -222,6 +222,7 @@ void SignInRunner::start(std::uint64_t id, const std::string& name, bool device)
     run.provider = a->provider;
     const auto harness = drivers::parse_harness(a->provider);
     const std::optional<Target> target = env_.target ? env_.target(*a) : std::nullopt;
+    // The target of a Claude login has no home: it goes to the vault.
     if (!harness || *harness == drivers::Harness::Mock || !target || target->binary.empty()) {
         return refuse("no program is set up to sign " + a->provider + " in");
     }
@@ -292,7 +293,7 @@ void SignInRunner::start(std::uint64_t id, const std::string& name, bool device)
     spec.started_at_ms = env_.now_ms ? env_.now_ms() : 0;
     spec.on_cancel = [inbox = run.inbox] { inbox->stop(); };
     spec.on_reply = [](std::string) {};
-    spec.work = [job = std::move(job), heard, takers = std::move(takers), go = env_.run, root = env_.harness_root](const std::atomic<bool>&) {
+    spec.work = [job = std::move(job), heard, takers = std::move(takers), go = env_.run, root = env_.harness_root](const std::atomic<bool>& cancel) {
 #if !defined(_WIN32)
         // The harness's own directory, when no driver of its has started here yet.
         (void)::mkdir(root.c_str(), 0700);
@@ -301,7 +302,9 @@ void SignInRunner::start(std::uint64_t id, const std::string& name, bool device)
         LoginEnd end;
         try {
             end = go(job);
-            if (end.kind == LoginEnd::Kind::ClaudeLogin) keep_claude_login(takers, end);
+            if (end.kind == LoginEnd::Kind::ClaudeLogin) {
+                keep_claude_login(takers, [&] { return cancel.load() || job.inbox->stopped(); }, end);
+            }
         } catch (...) {     // out of memory, most likely: an end all the same, or the account would wait for it for ever
             end = LoginEnd{LoginEnd::Kind::Ended, {}, {}, "it could not be run"};
         }

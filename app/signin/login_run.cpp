@@ -343,7 +343,7 @@ private:
             const int out = once();
             if (out != LoginHome::kAgain || job_.inbox->stopped()) return out;
             (void)job_.inbox->take();       // no program is left to give anything to
-            for (const std::uint64_t until = now_ms() + wait; now_ms() < until;) serve(until - now_ms());
+            for (const std::uint64_t until = now_ms() + wait; now_ms() < until && !job_.inbox->stopped();) serve(until - now_ms());
         }
         return once();
     }
@@ -501,7 +501,7 @@ private:
         }
     }
 
-    // The address Claude's program gave its browser's stand-in: the first whole line that is one. Always read, so that a
+    // The address Claude's program gave its browser's stand-in: the first line of what is there. Always read, so that a
     // second does not lie there and wake the run for ever.
     void read_opened() {
         if (opened_ < 0) return;

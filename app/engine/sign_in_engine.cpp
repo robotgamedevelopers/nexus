@@ -93,7 +93,7 @@ void UnifiedServerEngine::open_sign_ins(const std::map<std::string, std::string>
         if (found != nullptr) {
             out.home = home_of(found->ai_name, found->account_home);
             out.binary = found->binary;
-        } else {
+        } else if (*harness != drivers::Harness::Claude) {
             // No session is on it: the first AI it is given to whose home serves no other account.
             for (const std::string& ai : secrets_->given_to(account.name)) {
                 const std::string home = home_of(ai);
@@ -125,8 +125,13 @@ void UnifiedServerEngine::open_sign_ins(const std::map<std::string, std::string>
     env.keep_claude = [this](const std::string& account) -> SignInRunner::Env::Keep {
         VaultClaudeSignInStore::Where where{cfg_.state_dir + "/vault", cfg_.vault_wrap_store, roster_mas_owner_, account,
                                             claude_sign_in_seats(claude_account_roster(account).holders)};
-        return [where = std::move(where)](const signin::SecretValue& record, std::string* why) {
-            return store_claude_sign_in(where, vault::SecretBytes(std::string_view(record.bytes())), renewal_pause, *why);
+        return [where = std::move(where)](const signin::SecretValue& record, const std::function<bool()>& stopped,
+                                          std::string* why) {
+            // Stopped, it tries its last without a wait: a renewal in progress is not waited for.
+            const auto pause = [&stopped] {
+                if (!stopped()) renewal_pause();
+            };
+            return store_claude_sign_in(where, vault::SecretBytes(std::string_view(record.bytes())), pause, *why);
         };
     };
     env.now_ms = [this] { return bus_clock_ ? bus_clock_->now_ms() : std::uint64_t{0}; };

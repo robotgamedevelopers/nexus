@@ -56,7 +56,7 @@ _SLASH_COMMANDS = {
     "/terminal": ("unavailable", 0),
     "/update": ("unavailable", 0),
     "/login": ("account_hint", -1),
-    # v2 runs no sign-in yet (row 2.5 part 4). Never sent as a prompt: a harness has a command of its own by that name.
+    # The account's sign-in, in nexus. Never sent as a prompt: a harness has a command of its own by that name.
     "/signin": ("sign_in", 0),
     "/select": ("account_hint", -1),
     "/switch": ("account_hint", -1),

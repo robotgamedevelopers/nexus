@@ -194,10 +194,16 @@ SecretService::SecretService(Env env, const std::string& state_dir) : env_(std::
         // once. Claude's comes from the vault; every other provider's is in its driver's own home.
         const auto a = std::find_if(accounts_.begin(), accounts_.end(), [&](const auto& x) { return x.facts.name == account; });
         const bool reaches = env_.login_reaches_drivers || (a != accounts_.end() && a->facts.provider != "claude");
-        // A Claude login that was stored just now: the renewal learns of it, and it lets the account's sessions go on.
-        const bool claude = a != accounts_.end() && a->facts.provider == "claude";
-        if (reaches && claude && account != answered_ && env_.claude_stored && env_.claude_stored(account)) return;
-        if (reaches && env_.drivers != nullptr) (void)env_.drivers->clear_account_sign_in_hold(account, env_.now_ms ? env_.now_ms() : 0);
+        if (!reaches || env_.drivers == nullptr) return;
+        if (account != answered_) {
+            // A login that was stored just now. Claude's renewal learns of it first. A driver that runs on the login before
+            // it is replaced at its next turn: it may be another person's, or no longer good.
+            const bool claude = a != accounts_.end() && a->facts.provider == "claude";
+            if (claude && env_.claude_stored && env_.claude_stored(account)) return;
+            (void)env_.drivers->login_renewed(account, true, env_.now_ms ? env_.now_ms() : 0);
+            return;
+        }
+        (void)env_.drivers->clear_account_sign_in_hold(account, env_.now_ms ? env_.now_ms() : 0);
     };
     h.tell = [this](signin::SessionId id, const std::string& fn, const std::vector<std::string>& args) { say(id, fn, args); };
     h.answered = [this](const signin::SecretReply& reply) {
@@ -277,7 +283,10 @@ void SecretService::sign_in_asked(const std::string& session_id) {
     const auto id = number_of(session_id);
     if (s == nullptr || !id) return;
     const std::string account = s->config.account;
-    if (!account.empty()) ask_again(account);
+    if (!account.empty()) {
+        asked_for_.insert(account);
+        ask_again(account);
+    }
     if (!account.empty() && (hub_->sign_ins().live(account) || hub_->secrets().busy(account))) return;
     say(*id, "sign_in_unavailable", {account});
 }
@@ -312,6 +321,12 @@ void SecretService::follow_holds() {
         hub_->start_signed_in(answered);
     } else {
         for (const std::string& a : answered) {
+            // A sign-in the person has begun, or asked for with /signin, is theirs to end: the answer came with the login
+            // there was before it, and maybe from another AI's own.
+            const auto flow = hub_->sign_ins().flowOf(a);
+            if (hub_->sign_ins().live(a) && flow && (asked_for_.count(a) != 0 || flow->second != signin::SignInState::Needed)) {
+                continue;
+            }
             answered_ = a;
             hub_->report_signed_in(a, true);
             answered_.clear();
@@ -319,6 +334,9 @@ void SecretService::follow_holds() {
     }
     for (const std::string& a : held) {
         if (before.count(a) == 0) ask_again(a);
+    }
+    for (auto it = asked_for_.begin(); it != asked_for_.end();) {
+        it = hub_->sign_ins().live(*it) ? std::next(it) : asked_for_.erase(it);
     }
 }
 
