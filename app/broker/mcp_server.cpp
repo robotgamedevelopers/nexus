@@ -279,14 +279,6 @@ bool McpServer::can_use_child_batch(const CallerContext& caller) const {
            config_.child_batch_visible(caller);
 }
 
-std::set<std::string> McpServer::served_names(const CallerContext& caller) const {
-    std::set<std::string> names;
-    if (config_.project_shell != nullptr && config_.project_shell->serves(caller)) names.insert(kProjectShell);
-    for (const ToolSpec& t : tools_) names.insert(t.name);
-    if (can_use_child_batch(caller)) names.insert(child_batch_tool_spec().name);
-    return names;
-}
-
 void McpServer::forget_connection(const std::string& connection) {
     std::lock_guard<std::mutex> lock(id_mu_);
     seen_ids_by_session_.erase("conn:" + connection);

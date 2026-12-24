@@ -232,9 +232,6 @@ public:
     struct SeatMcpProvider {
         std::function<Status(const SessionConfig& cfg, bool admin, bool is_child, SeatMcpBinding& out)> acquire;
         std::function<void(const std::string& session_id, bool is_child)> release;
-        // The names of the tools that connection serves the session. Grok, Antigravity and Muse ask before each call of
-        // one, and only these are allowed (HarnessAdapter::set_served_tools; v1 backends.py served_methods).
-        std::function<std::set<std::string>(const SessionConfig& cfg)> served = {};
     };
 
     using WallWrapper = std::function<Status(const SessionConfig&, const HarnessLaunchOptions&,

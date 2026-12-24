@@ -2097,13 +2097,6 @@ Status UnifiedServerEngine::open_components(
         },
         [se = seat_endpoints_.get()](const std::string& sid, bool is_child) {
             se->release(sid, is_child);
-        },
-        [this](const drivers::SessionConfig& scfg) {
-            broker::CallerContext caller;
-            caller.ai_name = scfg.ai_name;
-            caller.session_id = scfg.session_id;
-            caller.is_admin = seat_is_admin(scfg.ai_name);
-            return broker_ ? broker_->served_names(caller) : std::set<std::string>{};
         }});
     drivers_->set_engine_env(
         [env = engine_env_for_drivers(cfg_.driver_env_override)](std::string_view name) -> std::optional<std::string> {
