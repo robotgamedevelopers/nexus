@@ -22,8 +22,13 @@
 // cannot take: a deadlock): busy asks a step as if every moment were safe (an update during a turn); keep's canary
 // ignores what it found (a version that stops an AI is kept); nopin leaves the program unpinned during the update;
 // rate reads the policy's seconds as milliseconds; noback's machine lies that a broken link was flipped back (a failed
-// update that leaves no working version); crashpin lifts the pin at a stop, as v1.0.80 does. No real time, files,
-// processes or network.
+// update that leaves no working version); crashpin lifts the pin at a stop, as v1.0.80 does; anylink tells the book
+// that any link is the link its updater switches (a program behind npm's link, its file replaced in place, then
+// begins while turns run). On some seeds an updater that installs beside meets a program outside its own directory
+// (its own file, or behind another installer's link, which the install replaces in place): the model's Beside is
+// FALSE there, and the code must wait for no turn. An install beside may remove the version before; update() puts it
+// back from the copy, and the walk checks at every record that each running turn's file is still there, on its
+// version. No real time, files, processes or network.
 
 #include "vendor_update.h"
 
@@ -49,11 +54,11 @@ using namespace nexus::app::drivers::vendor_update;
     std::exit(1);
 }
 
-enum class Fault { None, Busy, Keep, NoPin, Rate, NoBack, CrashPin };
+enum class Fault { None, Busy, Keep, NoPin, Rate, NoBack, CrashPin, AnyLink };
 
 const std::map<std::string, Fault> kFaults = {
     {"busy", Fault::Busy}, {"keep", Fault::Keep}, {"nopin", Fault::NoPin}, {"rate", Fault::Rate},
-    {"noback", Fault::NoBack}, {"crashpin", Fault::CrashPin},
+    {"noback", Fault::NoBack}, {"crashpin", Fault::CrashPin}, {"anylink", Fault::AnyLink},
 };
 
 constexpr int kMaxVersion = 5;
@@ -121,9 +126,16 @@ public:
         wantBack_ = seed % 4 == 3;
         wantStop_ = seed % 5 == 2 || fault_ == Fault::CrashPin;
         wantDead_ = seed % 7 == 4 || fault_ == Fault::NoBack;
-        codex_ = (seed / 2) % 2 == 1;
+        // A harness updated in place (Antigravity's shape) on seeds 2 mod 3, and always for the busy fault (one updated
+        // beside its old version may begin while turns run); else beside, Codex's shape on some seeds.
+        beside_ = seed % 3 != 2 && fault_ != Fault::Busy && fault_ != Fault::AnyLink;
+        // In place: an updater that installs beside on a program outside its own directory on seeds 2 or 3 mod 4 (its
+        // own file, or, on odd residues mod 7, behind another installer's link); else Antigravity's own updater.
+        updaterBeside_ = beside_ || fault_ == Fault::AnyLink || (fault_ != Fault::Busy && (seed / 2) % 2 == 1);
+        foreignLink_ = fault_ == Fault::AnyLink || (!beside_ && updaterBeside_ && seed % 7 % 2 == 1);
+        codex_ = beside_ && (seed / 2) % 2 == 1;
         // Residues kept across the attempts (4620 = 4 * 3 * 5 * 7 * 11): Claude's bundle on seeds 1 mod 3.
-        bundle_ = !codex_ && seed % 3 == 1;
+        bundle_ = beside_ && !codex_ && seed % 3 == 1;
         harness_ = canCheck_ ? "claude" : "grok";
         Updater u;
         u.harness = harness_;
@@ -135,6 +147,8 @@ public:
             u.install = {"{program}", "update"};
         }
         if (ceiling_ > 0) u.ceiling = ver(ceiling_);
+        u.beside = updaterBeside_;
+        u.beside_dir = codex_ ? "/h/releases/" : "/h/versions/";
         table_ = {u};
         engine_ = Engine(table_);
         policy_.every_ms = fault_ == Fault::Rate ? 1 : kInterval * kTick;
@@ -142,8 +156,8 @@ public:
         place(1);
         for (const std::string& a : kAIs) turns_[a] = 0;
         // The server's first step on a harness: its version read, nothing else (FirstLook).
-        engine_.use(harness_, kProgram);
         Ports p = ports();
+        engine_.use(harness_, kProgram, linked(p));
         const auto s = engine_.next(harness_, 0, policy_, true);
         if (!s || s->kind != StepKind::Look) fail("the first step of a harness is not a look");
         engine_.checked(harness_, 0, look(kProgram, p));
@@ -166,6 +180,7 @@ public:
             case Fault::Rate: return early_;
             case Fault::NoBack: return deadKept_;
             case Fault::CrashPin: return onTrial_;
+            case Fault::AnyLink: return cut_;
         }
         return false;
     }
@@ -181,7 +196,8 @@ public:
             << "TraceMaxVersion == " << kMaxVersion << "\nTraceInitial == 1\nTraceBreaks == " << setText(kBreaks)
             << "\nTraceCeiling == " << ceiling_ << "\nTraceInterval == " << kInterval << "\nTraceMaxTime == "
             << kMaxTime << "\nTraceAIs == {\"a1\", \"a2\"}\nTraceCanCheck == " << (canCheck_ ? "TRUE" : "FALSE")
-            << "\nTracePersonPin == " << (personPin_ ? "TRUE" : "FALSE") << "\nTraceMaxCrashes == 1\nTrace == <<\n";
+            << "\nTracePersonPin == " << (personPin_ ? "TRUE" : "FALSE") << "\nTraceMaxCrashes == 1\nTraceBeside == "
+            << (beside_ ? "TRUE" : "FALSE") << "\nTrace == <<\n";
         for (std::size_t i = 0; i < trace_.size(); ++i) out << trace_[i] << (i + 1 < trace_.size() ? ",\n" : "\n");
         out << ">>\n====\n";
         if (!out) fail("cannot write " + path);
@@ -194,7 +210,18 @@ private:
         return codex_ ? "/h/releases/" + ver(v) : "/h/versions/" + ver(v);
     }
     std::string flipped() const { return codex_ ? "/h/current" : kProgram; }
+    // As the server reads it from the machine: through its updater's own directory (anylink: any link at all).
+    bool linked(Ports& p) const {
+        const std::vector<Link> chain = p.chain(kProgram);
+        return fault_ == Fault::AnyLink ? !chain.empty() : through_own_dir(table_.front(), chain);
+    }
+    std::string inPlaceFile() const { return foreignLink_ ? std::string("/opt/other/h") : kProgram; }
     void place(int v) {
+        if (!beside_) {
+            files_[inPlaceFile()] = v;   // replaced in place
+            if (foreignLink_) links_[kProgram] = inPlaceFile();
+            return;
+        }
         if (bundle_) {
             files_[unitOf(v)] = v;
             files_["/h/bundles/" + ver(v) + "/h.app/Contents/Resources/h.dat"] = v;
@@ -211,7 +238,10 @@ private:
         }
         links_[flipped()] = unitOf(v);
     }
-    void breakLink() { links_[flipped()] = codex_ ? "/h/releases/broken" : "/h/versions/broken"; }
+    void breakLink() {
+        if (!beside_) files_.erase(inPlaceFile());
+        else links_[flipped()] = codex_ ? "/h/releases/broken" : "/h/versions/broken";
+    }
     std::string end(const std::string& path) const {
         std::string out;
         chainIn(links_, path, &out);
@@ -277,7 +307,14 @@ private:
             }
             const int v = argv.size() >= 3 && argv[1] == "install" ? num(argv[2]) : latest_;
             if (v > installed()) {
+                const int before = installed();
                 place(v);
+                // An installer that keeps no version before (whether `codex update` keeps one is not established).
+                if (beside_ && before > 0 && chance(3)) {
+                    const std::string old = bundle_ ? "/h/bundles/" + ver(before) : unitOf(before);
+                    for (auto it = files_.begin(); it != files_.end();)
+                        it = it->first == old || starts(it->first, old + "/") ? files_.erase(it) : std::next(it);
+                }
                 installedNow_ = true;
                 record("install");
                 maybeStop();
@@ -376,11 +413,15 @@ private:
     void startOrEnd() {
         const std::string& a = kAIs[std::uniform_int_distribution<std::size_t>(0, kAIs.size() - 1)(rng_)];
         if (turns_[a] == 0) {
+            // A start during an in-place install is held (its file is being replaced).
+            const Book* held = engine_.book(harness_);
+            if (!beside_ && held != nullptr && held->phase == Phase::Updating && !held->interrupted) return;
             // The start runs the program, pinned while a step runs and after a stop in the middle of one.
             const auto pin = pins_.find(kProgram);
             const int v = versionAt(pin == pins_.end() ? kProgram : pin->second);
             if (v == 0) return;   // a start on a program that answers nothing does not open a turn
             turns_[a] = v;
+            turnFile_[a] = end(pin == pins_.end() ? kProgram : pin->second);
             const Book* b = engine_.book(harness_);
             if (b != nullptr && (b->phase == Phase::Updating || b->interrupted) && v != num(b->from)) onTrial_ = true;
             record("start", a);
@@ -456,7 +497,8 @@ private:
             }
             case StepKind::Update:
             case StepKind::Recover:
-                if (!quiet()) cut_ = true;
+                // One updated beside its old version may begin, or go back, while turns run (their files stay).
+                if (!quiet() && !beside_) cut_ = true;
                 if (s->kind == StepKind::Update) {
                     Ports q = ports();
                     engine_.begin_step(harness_, kept_paths(kProgram, b.from, kKeep, q));
@@ -490,13 +532,15 @@ private:
         breakNow_ = !installFails_ && wantDead_ && chance(3);
         Result r;
         try {
-            r = update(*engine_.updater(harness_), kProgram, target_, kKeep, b.refused, p);
+            r = update(*engine_.updater(harness_), kProgram, target_, kKeep, b.refused, p, !quiet());
         } catch (const Stop&) {
             // The server stopped here: what it reads back is the book's text as it was, the machine as it is.
             const std::string text = engine_.text();
             engine_ = Engine(table_);
             Note why;
             if (!engine_.read(text, &why)) fail("the book's own text does not read: " + why.kind);
+            Ports again_ports = ports();
+            engine_.use(harness_, kProgram, linked(again_ports));   // the server names its program again
             const Book& again = *engine_.book(harness_);
             if (!again.interrupted) fail("a book read back in the middle of a step is not interrupted");
             pins_.clear();
@@ -525,6 +569,17 @@ private:
 
     void record(const std::string& op, const std::string& ai = {}) {
         const Book& b = *engine_.book(harness_);
+        // TurnsKeepTheirFile, on the machine: each running turn's file is there, on its version. Not inside the
+        // install (the step puts back what the installer removed before the canary), nor for a turn on a kept copy
+        // (a start after a stop, pinned to the copy: copies are the keep directory's, not the vendor's), nor, after a
+        // stop, for a turn on the version before (the way back puts it back).
+        for (const auto& [a, v] : turns_) {
+            if (v == 0 || op == "install" || starts(turnFile_[a], kKeep + "/")) continue;
+            if (b.interrupted && v == num(b.from)) continue;
+            const auto f = files_.find(turnFile_[a]);
+            if (f == files_.end() || f->second != v)
+                fail("a running turn's file was taken from under it: " + turnFile_[a] + " at " + op);
+        }
         std::string phase(phase_name(b.phase));
         if (b.interrupted) phase = b.phase == Phase::Updating ? "recovering" : "interrupted";
         else if (b.phase == Phase::Updating) phase = installed() != num(b.from) ? "canary" : "updating";
@@ -567,6 +622,10 @@ private:
     Policy policy_;
     int now_ = 0;
     int latest_ = 1;
+    bool beside_ = true;             // its updater installs beside the old version, through its own directory
+    bool updaterBeside_ = true;      // its updater installs beside (Updater::beside), wherever the program is
+    bool foreignLink_ = false;       // in place: the program is a link of another installer's to the file replaced
+    std::map<std::string, std::string> turnFile_;   // each open turn's file, as its start resolved it
     bool codex_ = false;             // the install has Codex's shape
     bool bundle_ = false;            // ... Claude's on macOS: two links, the program inside its bundle
     std::map<std::string, std::string> links_;
@@ -600,7 +659,8 @@ int main(int argc, char** argv) {
     }
     if (argc != 4 && argc != 5) {
         std::fprintf(stderr, "usage: app_drivers_vendor_update_walk <seed> <steps> <out.tla> [--faulty-busy | "
-                             "--faulty-keep | --faulty-nopin | --faulty-rate | --faulty-noback | --faulty-crashpin]\n");
+                             "--faulty-keep | --faulty-nopin | --faulty-rate | --faulty-noback | --faulty-crashpin | "
+                             "--faulty-anylink]\n");
         return 2;
     }
     const std::uint64_t seed = std::strtoull(argv[1], nullptr, 10);

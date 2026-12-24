@@ -27,12 +27,13 @@
 EXTENDS Naturals, Sequences, TLC, VendorUpdateTraceData
 
 VARIABLES now, latest, installed, known, phase, target, lastCheck, never, refused, held, tooOld, tooOldSeen, keep,
-          outcome, crashes, turns, installs, cut, early, i
+          outcome, crashes, turns, installs, cut, early, onDisk, i
 
 H == INSTANCE VendorUpdate WITH MaxVersion <- TraceMaxVersion, Initial <- TraceInitial, Breaks <- TraceBreaks,
                                 Ceiling <- TraceCeiling, Interval <- TraceInterval, MaxTime <- TraceMaxTime,
                                 AIs <- TraceAIs, CanCheck <- TraceCanCheck, PersonPin <- TracePersonPin,
-                                MaxCrashes <- TraceMaxCrashes, Fault <- "none"
+                                MaxCrashes <- TraceMaxCrashes, Beside <- TraceBeside,
+                                Fault <- "none"
 
 ASSUME Len(Trace) >= 1
 
@@ -71,7 +72,7 @@ IsNext(r) ==
 TraceMatches == i > 1 => Is(Trace[i - 1])
 
 traceVars == <<now, latest, installed, known, phase, target, lastCheck, never, refused, held, tooOld, tooOldSeen, keep,
-               outcome, crashes, turns, installs, cut, early, i>>
+               outcome, crashes, turns, installs, cut, early, onDisk, i>>
 
 TraceInit == H!Init /\ i = 1
 
@@ -92,4 +93,5 @@ NotEarly == H!NotEarly
 UnderCeiling == H!UnderCeiling
 PinHolds == H!PinHolds
 ReadFirst == H!ReadFirst
+TurnsKeepTheirFile == H!TurnsKeepTheirFile
 =============================================================================
