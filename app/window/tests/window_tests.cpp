@@ -725,6 +725,24 @@ void test_image_header_extents() {
     CHECK(extent({'R', 'I', 'F', 'F', 32, 0, 0, 0, 'W', 'E', 'B', 'P', 'V', 'P', '8', ' '}, 40) == std::make_pair(0u, 0u));
 }
 
+// The window checks what came as the server does, and says why with the server's codes (v1.0.80 checked it twice too).
+void test_reply_image_checked_again() {
+    ReplyImageCache cache;
+    const auto refused = [&](const std::string& key, std::vector<std::uint8_t> bytes) {
+        (void)cache.want(key, key, key, "", 1);
+        (void)cache.issue_fetches();
+        cache.deliver_blob(key, std::move(bytes));
+        const auto* slot = cache.find(key);
+        CHECK(slot != nullptr && slot->state == ReplyImageState::Refused && slot->original_bytes.empty());
+        return slot != nullptr ? slot->refusal_reason : std::string();
+    };
+    CHECK(refused("wide", make_valid_png(9000, 10)) == "image-too-big 9000x10");
+    CHECK(refused("many", make_valid_png(8000, 8000)) == "image-too-big 8000x8000");
+    CHECK(refused("long", make_valid_png(4, 4, 11u * 1024u * 1024u)).rfind("too-large ", 0) == 0);
+    CHECK(refused("text", {'h', 'e', 'l', 'l', 'o'}) == "not-image");
+    CHECK(refused("gif", {'G', 'I', 'F', '8', '9', 'a', 4, 0, 4, 0, 0, 0, 0, 0x55}) == "damaged-header gif");
+}
+
 // v1.0.80 let go of what is out of sight once 64 MiB is held, and read the file again when it was drawn again
 // (src/reply_images.cpp trim, src/server/reply_image.cpp).
 void test_reply_images_out_of_sight_are_let_go_and_read_again() {
@@ -3770,6 +3788,7 @@ int main() {
     test_issue_1098_image_quote_rich_copy_and_math();
     test_reply_image_blob_names_session_and_refusal_reaches_slot();
     test_image_header_extents();
+    test_reply_image_checked_again();
     test_reply_images_out_of_sight_are_let_go_and_read_again();
     test_workspace_relative_image_fallback();
     test_reply_image_poster_viewport_geometry();

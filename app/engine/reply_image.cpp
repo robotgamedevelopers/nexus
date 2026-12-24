@@ -19,62 +19,6 @@ namespace {
 
 using namespace common::image_extent;
 
-// A GIF's extent: its screen, or any frame reaching past it.
-bool gif_extent(const Bytes& b, std::uint32_t* w, std::uint32_t* h) {
-    if (b.size() < 13) return false;
-    std::uint32_t max_w = le16(b, 6);
-    std::uint32_t max_h = le16(b, 8);
-    if (max_w == 0 || max_h == 0) return false;
-    const std::uint8_t packed = b[10];
-    std::size_t at = 13;
-    if ((packed & 0x80u) != 0) {
-        const std::size_t table = std::size_t{3} * (std::size_t{1} << ((packed & 0x07u) + 1));
-        if (table > b.size() - at) return false;
-        at += table;
-    }
-    const auto skip_sub_blocks = [&]() {
-        while (at < b.size()) {
-            const std::size_t len = b[at++];
-            if (len == 0) return true;
-            if (len > b.size() - at) return false;
-            at += len;
-        }
-        return false;
-    };
-    while (at < b.size()) {
-        const std::uint8_t intro = b[at++];
-        if (intro == 0x3b) break;
-        if (intro == 0x00) continue;
-        if (intro == 0x21) {
-            if (at >= b.size()) return false;
-            ++at;
-            if (!skip_sub_blocks()) return false;
-        } else if (intro == 0x2c) {
-            if (at + 9 > b.size()) return false;
-            const std::uint32_t left = le16(b, at), top = le16(b, at + 2);
-            const std::uint32_t fw = le16(b, at + 4), fh = le16(b, at + 6);
-            const std::uint8_t local = b[at + 8];
-            at += 9;
-            if (fw == 0 || fh == 0) return false;
-            if (left + fw > max_w) max_w = left + fw;
-            if (top + fh > max_h) max_h = top + fh;
-            if ((local & 0x80u) != 0) {
-                const std::size_t table = std::size_t{3} * (std::size_t{1} << ((local & 0x07u) + 1));
-                if (table > b.size() - at) return false;
-                at += table;
-            }
-            if (at >= b.size()) return false;
-            ++at;  // LZW minimum code size
-            if (!skip_sub_blocks()) return false;
-        } else {
-            return false;
-        }
-    }
-    *w = max_w;
-    *h = max_h;
-    return true;
-}
-
 bool looks_like_svg(const Bytes& b) {
     std::size_t at = same(b, 0, "\xef\xbb\xbf") ? 3 : 0;
     while (at < b.size() && std::isspace(static_cast<unsigned char>(b[at]))) ++at;

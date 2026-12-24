@@ -356,8 +356,7 @@ ImageHeader inspect_image_header(const std::vector<std::uint8_t>& bytes) noexcep
     if (bytes.size() >= 10 && bytes[0] == 'G' && bytes[1] == 'I' && bytes[2] == 'F' && bytes[3] == '8' &&
         (bytes[4] == '7' || bytes[4] == '9') && bytes[5] == 'a') {
         hdr.format = ImageFormat::Gif;
-        hdr.width_px = read_le16(bytes.data() + 6);
-        hdr.height_px = read_le16(bytes.data() + 8);
+        if (!common::image_extent::gif_extent(bytes, &hdr.width_px, &hdr.height_px)) hdr.width_px = hdr.height_px = 0;
         return hdr;
     }
     if (bytes.size() >= 30 && bytes[0] == 'R' && bytes[1] == 'I' && bytes[2] == 'F' && bytes[3] == 'F' &&
@@ -417,10 +416,24 @@ std::vector<std::string> ReplyImageCache::issue_fetches() {
 void ReplyImageCache::deliver_blob(const std::string& key, std::vector<std::uint8_t> bytes) {
     auto it = slots_.find(key);
     if (it == slots_.end() || it->second.state != ReplyImageState::Fetching) return;
+    // Checked again as the server checked it, whatever server this is. The reason is a code, and its detail:
+    // scripts/views/reply_images.star words it.
+    namespace bound = common::image_extent;
     const ImageHeader hdr = inspect_image_header(bytes);
-    if (hdr.format == ImageFormat::Unknown || hdr.width_px == 0 || hdr.height_px == 0) {
+    std::string why;
+    if (bytes.size() > bound::kMaxImageBytes) {
+        why = "too-large " + std::to_string(bytes.size());
+    } else if (hdr.format == ImageFormat::Unknown) {
+        why = "not-image";
+    } else if (hdr.width_px == 0 || hdr.height_px == 0) {
+        why = std::string("damaged-header ") + (image_mime_type(hdr.format) + std::strlen("image/"));
+    } else if (hdr.width_px > bound::kMaxImageSide || hdr.height_px > bound::kMaxImageSide ||
+               std::uint64_t(hdr.width_px) * hdr.height_px > bound::kMaxImagePixels) {
+        why = "image-too-big " + std::to_string(hdr.width_px) + "x" + std::to_string(hdr.height_px);
+    }
+    if (!why.empty()) {
         it->second.state = ReplyImageState::Refused;
-        it->second.refusal_reason = "not-image";  // a code: scripts/views/reply_images.star words it
+        it->second.refusal_reason = std::move(why);
         it->second.original_bytes.clear();
         return;
     }
@@ -506,7 +519,9 @@ void ReplyImageCache::sync_with_window(sync::WindowSync& win) {
             continue;
         }
         if (!win.request_blob(slot.blob_id).is_ok()) {
-            slot.state = ReplyImageState::Wanted;   // the link took nothing now: asked on a later tick
+            // The link has no room for it now: it was never asked, so it is still wanted, and no try is counted. (To the
+            // model this tick issued nothing; the ask goes when the link takes it.)
+            slot.state = ReplyImageState::Wanted;
             order_.push_back(key);
         }
     }
