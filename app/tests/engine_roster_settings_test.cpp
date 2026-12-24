@@ -26,6 +26,7 @@
 #include "app/drivers/startup_text.h"
 #include "committed_definition_rig.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
