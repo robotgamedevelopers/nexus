@@ -379,12 +379,10 @@ void every_setting_every_harness() {
                 CHECK(has_arg(argv, "model=\"model-" + name + "\""));
                 CHECK(has_arg(argv, "model_reasoning_effort=\"high\""));
                 CHECK(has_arg(argv, "agents.max_concurrent_threads_per_session=" + max));
-                CHECK(has_arg(argv, seat.memory_on ? "sandbox_mode=\"workspace-write\""
-                                                   : "sandbox_mode=\"danger-full-access\""));
+                CHECK(has_arg(argv, "sandbox_mode=\"danger-full-access\""));  // limited or not: the wall is round it
                 CHECK(has_arg(argv, "features.memories=false") == !seat.memory_on);
                 CHECK(has_arg(argv, "memories.generate_memories=false") == !seat.memory_on);
                 CHECK(has_arg(argv, "memories.use_memories=false") == !seat.memory_on);
-                if (seat.memory_on) CHECK(any_arg_contains(argv, "writable_roots=") && any_arg_contains(argv, memory));
             } else if (provider == "grok") {
                 CHECK(env_of(l.spec, "GROK_MAX_CONCURRENT_SUBAGENTS") == max);
                 CHECK(env_of(l.spec, "GROK_MEMORY") == (seat.memory_on ? "<unset>" : "0"));

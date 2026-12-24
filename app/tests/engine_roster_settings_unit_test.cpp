@@ -195,6 +195,12 @@ void apply_in_a_directory() {
     CHECK(cfg.limited);
     CHECK(cfg.max_subagents == 5u);
     CHECK(cfg.keep_out == reg.limit_keeps_out);
+    {
+        auto free = reg;  // one that is not limited is not touched by limit_keeps_out, as in v1
+        free.ais[0].limit = false;
+        CHECK(!engine::roster_ai_settings(free, 0, "sub").limited);
+        CHECK(engine::roster_ai_settings(free, 0, "sub").keeps_out.empty());
+    }
     CHECK(!cfg.memory_off);
     CHECK(cfg.memory_dir == (home / ".nexus/server/ais/ivy/memory").string());
     CHECK(fs::is_directory(cfg.memory_dir));                    // nexus's own place is made when missing

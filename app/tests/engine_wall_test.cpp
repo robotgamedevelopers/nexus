@@ -2233,11 +2233,23 @@ test -d "$TMPDIR"
 echo tmp_ok > "$TMPDIR/probe_tmp.txt"
 test "$(cat "$TMPDIR/probe_tmp.txt")" = "tmp_ok"
 if [ "$HARNESS_NAME" = "claude" ]; then
-  test "$CLAUDE_CODE_TMPDIR" = "$TMPDIR"
+  # Short enough that Claude takes it (its claude-<uid> directory there at most 44 bytes), private, and not the login's.
+  own="$CLAUDE_CODE_TMPDIR/claude-$(/usr/bin/id -u)"
+  test "${#own}" -le 44
+  mkdir "$own" && rmdir "$own"
+  if mkdir "/tmp/claude-nexus-probe-$$" 2>/dev/null; then echo "LEAK_TMP"; exit 29; fi
   echo cl_ok > "$CLAUDE_CODE_TMPDIR/claude_probe.txt"
   test "$(cat "$CLAUDE_CODE_TMPDIR/claude_probe.txt")" = "cl_ok"
 else
   test -z "${CLAUDE_CODE_TMPDIR:-}"
+fi
+# The AI's own repository: it commits; on macOS it writes no hook and no config line, nor moves them out of the way.
+test -d .git
+echo lock > .git/index.lock && rm .git/index.lock
+if [ "$PROBE_DARWIN" = "1" ]; then
+  if (echo x > .git/hooks/pre-commit) 2>/dev/null; then echo "LEAK_HOOK"; exit 32; fi
+  if (echo x >> .git/config) 2>/dev/null; then echo "LEAK_GIT_CONFIG"; exit 33; fi
+  if mv .git .git-aside 2>/dev/null; then echo "LEAK_GIT_MOVED"; exit 34; fi
 fi
 if [ "$EXPECT_EMPTY_HOME" != "1" ]; then
   test -n "$HOME"
@@ -2294,6 +2306,10 @@ done
                         "echo DRIVER_ACCOUNT_HOME_WALL_OK\n");
                     ::chmod(drv_probe_sh.c_str(), 0755);
 
+                    fs::create_directories(ada_work / ".git/hooks", ec);
+                    write_file(ada_work / ".git/config", "[core]\n");
+                    std::set<std::string> claude_tmps;  // Claude's temporary directories, one an account home
+
                     auto run_live_driver_case = [&](drv::Harness h, const char* sub, const std::string& acct_name,
                                                     const std::string& acct_home_path, bool empty_home) {
                         drv::SessionConfig dcfg;
@@ -2344,7 +2360,11 @@ done
                             CHECK(spec.env.at("TMPDIR") == fs::canonical(ada_tmp_str).string());
                         }
                         if (h == drv::Harness::Claude) {
-                            CHECK(spec.env.at("CLAUDE_CODE_TMPDIR") == spec.env.at("TMPDIR"));
+                            const std::string own = spec.env.at("CLAUDE_CODE_TMPDIR");
+                            CHECK(own.rfind(fs::canonical("/tmp").string() + "/nx-", 0) == 0);
+                            struct stat cst{};
+                            CHECK(::lstat(own.c_str(), &cst) == 0 && S_ISDIR(cst.st_mode) && (cst.st_mode & 0777) == 0700);
+                            claude_tmps.insert(own);
                         } else {
                             CHECK(spec.env.find("CLAUDE_CODE_TMPDIR") == spec.env.end());
                         }
@@ -2352,6 +2372,9 @@ done
                         spec.env["HARNESS_SUB"] = sub;
                         spec.env["HARNESS_NAME"] = std::string(drv::harness_name(h));
                         spec.env["EXPECT_EMPTY_HOME"] = empty_home ? "1" : "0";
+#if defined(__APPLE__)
+                        spec.env["PROBE_DARWIN"] = "1";
+#endif
                         core::held::SpawnRequest sreq;
                         sreq.directory = dcfg.project_dir;
                         sreq.argv = spec.argv;
@@ -2398,6 +2421,49 @@ done
                             pat_home / ".nexus/server/harness" / std::string(drv::harness_name(h)) / "ada";
                         run_live_driver_case(h, sub, "acct1", seat_harn_dir.string(), false);
                     }
+                    CHECK(claude_tmps.size() == 2);
+
+                    // ais.json's limit_keeps_out about the AI's own directory: a place that holds it does not keep the AI
+                    // from starting; a directory of the roster inside that place is still refused; a place inside its
+                    // directory is denied where the system can hold that (macOS), and refused where it can not.
+                    const auto keep_out_start = [&](const fs::path& kept, std::vector<std::string> reads) {
+                        drv::SessionConfig kcfg;
+                        kcfg.session_id = "keep-out";
+                        kcfg.ai_name = "ada";
+                        kcfg.account = "acct1";
+                        kcfg.harness = drv::Harness::Grok;
+                        kcfg.binary = "/bin/sh";
+                        kcfg.account_home = (prod_state / "harness/grok/ada").string();
+                        kcfg.project_dir = ada_work.string();
+                        kcfg.read_dirs = std::move(reads);
+                        kcfg.keep_out = {kept.string()};
+                        drv::HarnessLaunchOptions klo;
+                        klo.harness = kcfg.harness;
+                        klo.wall.cwd = kcfg.project_dir;
+                        klo.wall.keep_out = kcfg.keep_out;
+                        klo.wall.read_dirs = kcfg.read_dirs;
+                        std::vector<std::string> kargv = {"/bin/sh", "-c", "true"};
+                        std::vector<int> kfds;
+                        const auto kst = custom_enf.wrap_driver(kcfg, klo, kargv, kfds);
+                        for (int fd : kfds) ::close(fd);
+                        return kst;
+                    };
+                    const auto holds_it = keep_out_start(ada_work.parent_path(), {});
+                    if (!holds_it.is_ok()) std::fprintf(stderr, "keep-out holding the home: %s\n", holds_it.message().c_str());
+                    CHECK(holds_it.is_ok());
+                    CHECK(keep_out_start(ada_work, {}).is_ok());
+                    const fs::path beside = ada_work.parent_path() / "beside-ada";
+                    fs::create_directories(beside, ec);
+                    const auto named = keep_out_start(ada_work.parent_path(), {beside.string()});
+                    CHECK(!named.is_ok() && named.message().find("grant_inside_deny") != std::string::npos);
+                    fs::create_directories(ada_work / "deep/kept", ec);
+                    const auto inside = keep_out_start(ada_work / "deep/kept", {});
+#if defined(__APPLE__)
+                    if (!inside.is_ok()) std::fprintf(stderr, "keep-out in the home: %s\n", inside.message().c_str());
+                    CHECK(inside.is_ok());
+#else
+                    CHECK(!inside.is_ok() && inside.message().find("deny_inside") != std::string::npos);
+#endif
                     // Layout C: empty account_home on Claude & Codex pins TMPDIR to <state>/tmp/ada inside the wall.
                     run_live_driver_case(drv::Harness::Claude, ".claude", "", "", true);
                     run_live_driver_case(drv::Harness::Codex, ".codex", "", "", true);
