@@ -1016,8 +1016,8 @@ Status DriverSessionManager::recover_from_store(
         }
         // A new server's sessions are not down: what was cut goes on, what was idle is merely not running, and a failure
         // the last server saw is over (v1 keeps crashed_ in memory). Only a sign-in or a credits hold keeps one down.
-        if (!adopted_proc && !s.sign_in_held && !s.credits.held_out(now_ms)) {
-            const bool down = faults_.idle_down && idle_live;
+        if (!adopted_proc) {
+            const bool down = s.sign_in_held || s.credits.held_out(now_ms) || (faults_.idle_down && idle_live);
             mutated = mutated || s.driver_down != down;
             s.driver_down = down;
         }
