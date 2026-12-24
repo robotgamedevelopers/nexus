@@ -143,10 +143,12 @@ FetchContent_Declare(prax
     # its surface (Android gives a new window on every resume); and android-audio, lib/audio's AAudio backend, Android's
     # output. And one for macOS on top (the fork's nexus-pin-modifier-repeat, 77764d7c: c99549fe with pdoane/prax#137
     # cherry-picked): a modifier's flagsChanged no longer asks AppKit whether it repeats, which raised
-    # NSInternalInconsistencyException, so a modifier's key-down reaches the program. Prax is not patched here: the pin
-    # is a commit.
-    URL https://codeload.github.com/robotgamedevelopers/prax/tar.gz/77764d7c5a0518fb8be3ba05082c0a6d7497cb56
-    URL_HASH SHA256=ddf02cddf6bec9cb64556058084572d863060b9581d9ad3599a06d4e0ed0bfce
+    # NSInternalInconsistencyException, so a modifier's key-down reaches the program. And one for the prompt on top (the fork's
+    # nexus-laid-out-fragment, 6235d93c): a text moved, since the last layout, into a box made in the slot of the box it
+    # left is not in the last layout; a line or a caret asked of it read a fragment that was not there and ended the
+    # window (window_functional_prompt_quotes). Prax is not patched here: the pin is a commit.
+    URL https://codeload.github.com/robotgamedevelopers/prax/tar.gz/6235d93ce679fcc0a5d077c598563570aff4fca9
+    URL_HASH SHA256=698a856c1abf6eea2948d2c619a5a40479c7cd60beaf43d5d1a089957ba36d05
     # SYSTEM: Prax's headers use Clang nullability, which -Wpedantic rejects in our code otherwise.
     SYSTEM
     EXCLUDE_FROM_ALL)

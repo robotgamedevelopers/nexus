@@ -5,12 +5,14 @@
 #include <algorithm>
 #include <atomic>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <sstream>
 #include <chrono>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
+#include <random>
 #include <regex>
 #include <thread>
 #include <initializer_list>
@@ -7592,6 +7594,84 @@ void promptQuoteDeletesWhole() {
     q.del();
     CHECK(h.model.tab(0).draft == "ok");
     CHECK(q.shown() == "ok" && q.caret() == 2);
+}
+
+// Quotes taken out of the prompt in every way a person can, many keys to a frame, so that an edit rebuilds the prompt's
+// text and the next key asks for a line of it before the layout that makes the line. The run is the seed's alone. A
+// frame's keys go to stdout before the frame runs, so that the last lines say what a crash was given.
+int promptQuoteFuzz(uint32_t seed, int frames) {
+    std::minstd_rand random(seed + 1);
+    const auto pick = [&](uint32_t n) { return uint32_t(random() >> 8) % n; };
+    QuoteHarness q;
+    auto& h = q.h;
+    const auto send = [&](PrAppKey k, PrAppKeyCode code, PrAppModifierFlags m) {
+        h.push(keyEvent(PrAppEventKind_KeyDown, k, code, m));
+        h.push(keyEvent(PrAppEventKind_KeyUp, k, code, m));
+    };
+    const auto click = [&](const char* text) {
+        const auto leaf = h.findText(h.view.transcript, text);
+        if (!leaf) return;
+        const auto rect = h.bounds(leaf);
+        auto e = pointerEvent(PrAppEventKind_PointerDown, {rect.right - 4, (rect.top + rect.bottom) / 2});
+        e.pointer.clicks = 2;
+        q.host.event(e);
+        e.kind = PrAppEventKind_PointerUp;
+        q.host.event(e);
+    };
+    const PrAppModifierFlags modifiers[] = {0, 0, 0, PrAppModifierFlag_Shift, style::kCommand, PrAppModifierFlag_Alt,
+        PrAppModifierFlags(style::kCommand | PrAppModifierFlag_Shift)};
+    const char* const pastes[] = {"> one quote\n\n", "words *cursive* and **bold** `code`",
+        ("> a quote long enough to wrap over several lines of the prompt, for the keys that move by a line\n> "
+        "and a second line of it with more words, which wrap too when the window is narrow\n\nunder it")};
+    for (int i = 0; i < frames; ++i) {
+        std::printf("frame %d:", i);
+        const uint32_t events = 1 + pick(5);
+        for (uint32_t n = 0; n < events; ++n) {
+            const auto m = modifiers[pick(7)];
+            const uint32_t what = pick(24);
+            std::printf(" %u/%u", what, unsigned(m));
+            switch (what) {
+            case 0: case 1: case 2: case 3: send(PrAppKey_Backspace, PrAppKeyCode_Backspace, m); break;
+            case 4: case 5: send(PrAppKey_Delete, PrAppKeyCode_Delete, m); break;
+            case 6: send(PrAppKey_Left, PrAppKeyCode_ArrowLeft, m); break;
+            case 7: send(PrAppKey_Right, PrAppKeyCode_ArrowRight, m); break;
+            case 8: case 9: send(PrAppKey_Up, PrAppKeyCode_ArrowUp, m & PrAppModifierFlag_Shift); break;
+            case 10: case 11: send(PrAppKey_Down, PrAppKeyCode_ArrowDown, m & PrAppModifierFlag_Shift); break;
+            case 12: send(PrAppKey_Home, PrAppKeyCode_Home, m); break;
+            case 13: send(PrAppKey_End, PrAppKeyCode_End, m); break;
+            case 14: send(PrAppKey('A'), PrAppKeyCode_KeyA, style::kCommand); break;
+            case 15: send(PrAppKey('X'), PrAppKeyCode_KeyX, style::kCommand); break;
+            case 16: send(PrAppKey('Z'), PrAppKeyCode_KeyZ, m | style::kCommand); break;
+            case 17: send(PrAppKey_Enter, PrAppKeyCode_Enter, PrAppModifierFlag_Shift); break;
+            case 18: case 19: {
+                const char* text = pastes[pick(3)];
+                h.push(textEvent(PrAppEventKind_Paste, PrStringView{text, std::char_traits<char>::length(text)}));
+                break;
+            }
+            case 20: case 21: click(pick(2) ? "First paragraph of words." : "Second reply line."); break;
+            case 22: {
+                static const char typed[] = "*a_ b`";
+                h.push(textEvent(PrAppEventKind_Text, PrStringView{typed + pick(6), 1}, 0));
+                break;
+            }
+            default:
+                if (pick(4) == 0) h.model.append(0, {EntryKind::Notice, "A line that came meanwhile."});
+                else if (pick(3) == 0) h.model.select_tab(h.model.active() == 0 ? 1 : 0);
+                break;
+            }
+        }
+        std::printf("\n");
+        std::fflush(stdout);
+        h.frame();
+        if (pick(3) == 0) h.frame();
+    }
+    return 0;
+}
+
+// Three short runs that ended the window before Prax's 6235d93c: a quote taken in, undone or cut, then a line asked for
+// (Up, Down) or a deletion in the same frame, before the layout that follows the edit.
+void promptQuoteEditsBeforeALayout() {
+    for (const uint32_t seed : {35u, 18u, 279u}) CHECK(promptQuoteFuzz(seed, 40) == 0);
 }
 
 // The arrows step over a quote as over one character, and a selection holds a quote whole or not at all; its copy is
@@ -15688,9 +15768,12 @@ int main(int argc, char** argv) {
         if (failures) std::fprintf(stderr, "%d checks failed\n", failures);
         return failures ? 1 : 0;
     }
+    if (argc == 4 && std::string(argv[1]) == "--prompt-quote-fuzz")
+        return promptQuoteFuzz(uint32_t(std::atoi(argv[2])), std::atoi(argv[3]));
     if (argc == 2 && std::string(argv[1]) == "--prompt-quotes") {
         promptQuoteRendersAsAQuote();
         promptQuoteDeletesWhole();
+        promptQuoteEditsBeforeALayout();
         promptArrowsStepOverAQuote();
         promptQuoteSendsTheSameBytes();
         promptQuotesKeepTheirOrder();
