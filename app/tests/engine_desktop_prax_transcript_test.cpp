@@ -8,6 +8,7 @@
 #include "app/engine/ui_layer_store.h"
 #include "app/engine/window_facts_reader.h"
 #include "app/engine/window_state.h"
+#include "app/sync/session_info.h"
 #include "app/window_prax/prax_painter.h"
 
 #include <chrono>
@@ -148,6 +149,24 @@ void test_conversation(const char* repo_root) {
     layer(R"({"transcript_style":{"scanner_ink":"#ff00ff","idle_animations":false}})");
     require(magenta() > none + 100, ("the working light is in the page: " + std::to_string(none) + " then " +
                                      std::to_string(magenta())).c_str());
+    layer("{}");
+    // Its goal stands over the conversation while the server's record of it does, and goes with it.
+    const auto goal = [&](const std::string& text) {
+        auto tx = server.store().begin();
+        const auto key = std::to_string(alpha.session_id);
+        const bool written =
+            text.empty() ? tx->erase(sync::kKindSessionGoal, key).is_ok()
+                         : tx->put(sync::kKindSessionGoal, key, sync::encode_session_goal_record({alpha.session_id, text})).is_ok();
+        require(written && tx->commit().is_ok(), "write the goal's record");
+        desktop.pump(2);
+        draw();
+    };
+    layer(R"({"transcript_style":{"goal_fill":"#0a5a0a"}})");
+    require(near(0x0a, 0x5a, 0x0a) == 0, "no goal, nothing over the conversation");
+    goal("Keep the build green");
+    require(near(0x0a, 0x5a, 0x0a) > 2000, ("a goal is over the conversation: " + state_now()).c_str());
+    goal("");
+    require(near(0x0a, 0x5a, 0x0a) == 0, "and gone with its record");
     layer("{}");
     const auto file = game.path / "scripts" / "views" / "window_transcript.star";
     std::string source;
