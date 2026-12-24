@@ -140,6 +140,8 @@ void places() {
                   over.window.frame(over.view, over.now + 3.0, kW, kH, error) && over.window.render(later, error),
               "drawn " + error);
         check((first.rgba == later.rgba) == lit, lit ? "a still outline does not move" : "an outline breathes");
+        // Drawn (Prax's compositor asks for a frame until its last tree has been played), a still card costs nothing.
+        check(over.window.wants_frame(over.now + 3.0) == !lit, lit ? "a still card asks for no frame" : "a breathing one does");
     }
 }
 

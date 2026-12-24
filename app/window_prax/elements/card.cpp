@@ -104,7 +104,8 @@ public:
             !r.length(node, "width", next_.width, where) || !r.length(node, "margin", next_.margin, where) ||
             !r.length(node, "padding_x", next_.padding_x, where) || !r.length(node, "padding_y", next_.padding_y, where) ||
             !r.length(node, "gap", next_.gap, where) || !r.color(node, "fill", next_.fill, where) ||
-            !r.length(node, "radius", next_.radius, where)) {
+            !r.length(node, "radius", next_.radius, where) || !r.number(node, "extend_x", 0, 100, next_.extend_x, where) ||
+            !r.number(node, "extend_y", 0, 100, next_.extend_y, where)) {
             return false;
         }
         next_.modal = modal.value_or(true);
@@ -165,10 +166,11 @@ public:
             record.groups[PrLayoutGroup_Color] = prLayoutColorStyleIntern(f.tree, &colors);
         });
         f.remember(given_key(), card_);
+        const PrLayoutNode face = spec_.extend_x || spec_.extend_y ? reach(f) : card_;
         for (Element* child : spec_.children) f.declare(*child, card_);
         moving_ = spec_.outline && spec_.outline->width > 0 && !spec_.outline->still &&
                   !prUiUserPreferences(f.ui).reducedMotion;
-        if (spec_.outline && spec_.outline->width > 0) ring(f);
+        if (spec_.outline && spec_.outline->width > 0) ring(f, face);
     }
 
     bool event(Frame& f, const PrAppEvent& e) override {
@@ -195,7 +197,7 @@ public:
 private:
     struct Spec {
         bool modal = true, pressable = false;
-        std::optional<float> width, margin, padding_x, padding_y, gap, radius;
+        std::optional<float> width, margin, padding_x, padding_y, gap, radius, extend_x, extend_y;
         std::optional<PrColor> fill;
         std::optional<Dim> dim;
         std::optional<Outline> outline;
@@ -231,8 +233,31 @@ private:
         return prUiElement(f.ui, parent, part(name), prLayoutStyleIntern(f.tree, &record), 0);
     }
 
+    // v1's SelectorBackground: the card's face, under what it holds and past its box.
+    PrLayoutNode reach(Frame& f) const {
+        auto box = prLayoutBoxStyleDefault();
+        box.boxSizing = PrLayoutBoxSizing_BorderBox;
+        box.display = PrLayoutDisplay_Block;
+        box.position = PrLayoutPosition_Absolute;
+        box.zIndexed = 1;
+        box.inset[PrRectSide_Top] = box.inset[PrRectSide_Bottom] = prLayoutLengthPercent(-spec_.extend_y.value_or(0.0f));
+        box.inset[PrRectSide_Left] = box.inset[PrRectSide_Right] = prLayoutLengthPercent(-spec_.extend_x.value_or(0.0f));
+        auto d = prLayoutDecorationStyleDefault();
+        if (spec_.fill) d.background = prColor16FromColor(*spec_.fill);
+        for (auto& corner : d.radii) corner = prLayoutLengthPx(spec_.radius.value_or(0.0f));
+        auto effect = prLayoutEffectStyleDefault();
+        effect.zIndex = -1;
+        auto record = prLayoutStyleDefault();
+        record.groups[PrLayoutGroup_Box] = prLayoutBoxStyleIntern(f.tree, &box);
+        record.groups[PrLayoutGroup_Decoration] = prLayoutDecorationStyleIntern(f.tree, &d);
+        record.groups[PrLayoutGroup_Effect] = prLayoutEffectStyleIntern(f.tree, &effect);
+        const PrLayoutNode node = prUiElement(f.ui, card_, part("face"), prLayoutStyleIntern(f.tree, &record), 0);
+        f.remember(given_key() + "/face", node);
+        return node;
+    }
+
     // v1's modalOutline: a box of its own over the whole card, so that nothing the card holds covers it.
-    void ring(Frame& f) const {
+    void ring(Frame& f, PrLayoutNode face) const {
         const Outline& o = *spec_.outline;
         auto box = prLayoutBoxStyleDefault();
         box.display = PrLayoutDisplay_Block;
@@ -254,7 +279,7 @@ private:
         record.groups[PrLayoutGroup_Decoration] = prLayoutDecorationStyleIntern(f.tree, &d);
         record.groups[PrLayoutGroup_Color] = prLayoutColorStyleIntern(f.tree, &colors);
         record.groups[PrLayoutGroup_Effect] = prLayoutEffectStyleIntern(f.tree, &effect);
-        const PrLayoutNode node = prUiElement(f.ui, card_, part("outline"), prLayoutStyleIntern(f.tree, &record), 0);
+        const PrLayoutNode node = prUiElement(f.ui, face, part("outline"), prLayoutStyleIntern(f.tree, &record), 0);
         f.remember(given_key() + "/outline", node);
     }
 
