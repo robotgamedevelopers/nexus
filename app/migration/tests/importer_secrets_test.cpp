@@ -281,8 +281,8 @@ void fill_needles() {
                           "made-up-access-0006", "made-up-refresh-0007", "made-up-codex-login-0008"}) {
         add_needle(v, std::strlen(v));
     }
-    // A new seat's own key file, whole: "NXKEY-SECRET-V2-" and the seed.
-    add_needle("NXKEY-SECRET-V2-", 16);
+    // A new seat's own key file (vault_format.cpp encode_private_identity): the start of its line with the seed.
+    add_needle("\nNXKEY-SECRET-V2-", 17);
     for (const auto& [hex, pq] : {std::pair<const char*, bool>{fx::kStoreSeatKeyHex, true}, {fx::kClassicKeyHex, false},
                                   {fx::kOtherKeyHex, false}}) {
         std::vector<std::uint8_t> raw;
