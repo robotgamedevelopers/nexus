@@ -24,18 +24,23 @@ public:
     bool asleep() const { return asleep_; }
     void wake(Time now) {
         asleep_ = false;
-        // Keep the outstanding frame number and heartbeat round. Their
-        // replies can still arrive. Neither has spent its budget asleep.
+        // Keep the outstanding frame number and heartbeat rounds. Their
+        // replies can still arrive. None has spent its budget asleep.
         arm_frame(now);
         arm_beat(now);
+        arm_window(now);
     }
     void arm_frame(Time now) { frame_ = now + budget; }
     void arm_beat(Time now) { beat_ = now + budget; }
+    // A hidden window draws nothing and answers a heartbeat instead. Its own
+    // deadline: a beat answered must not keep an unanswered frame alive.
+    void arm_window(Time now) { window_ = now + budget; }
+    bool window_expired(Time now) const { return !asleep_ && now >= window_; }
     bool frame_expired(Time now) const { return !asleep_ && now >= frame_; }
     bool beat_expired(Time now) const { return !asleep_ && now >= beat_; }
 
 private:
-    Time frame_{}, beat_{}, retry_{};
+    Time frame_{}, beat_{}, window_{}, retry_{};
     std::chrono::seconds delay_{0};
     bool asleep_ = false;
 };

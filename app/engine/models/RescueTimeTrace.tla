@@ -14,4 +14,5 @@ Matches ==
     /\ r.retry = (~asleep /\ delay > 0 /\ left = 0)
     /\ r.frame = (~asleep /\ frame = 0)
     /\ r.beat = (~asleep /\ beat = 0)
+    /\ r.window = (~asleep /\ window = 0)
 =====================================================================

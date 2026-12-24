@@ -338,7 +338,7 @@ private:
     // One in flight, as with frames.
     cp::Status heartbeat_window(std::uint64_t round) {
         if (window_beat_ != 0) {
-            if (timers_.frame_expired(Clock::now())) return {cp::Code::closed, 0, "application window stopped answering"};
+            if (timers_.window_expired(Clock::now())) return {cp::Code::closed, 0, "application window stopped answering"};
             return {};
         }
         ci::Message message;
@@ -347,7 +347,7 @@ private:
         message.heartbeat.round = round;
         if (auto st = window_.send(message); !st.ok()) return child_status(ci::Side::window, st);
         window_beat_ = round;
-        timers_.arm_frame(Clock::now());
+        timers_.arm_window(Clock::now());
         return {};
     }
 

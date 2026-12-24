@@ -19,11 +19,15 @@ int main(int argc, char** argv) {
         timers.arm_frame(now + 1s);
         CHECK(timers.beat_expired(now + 5s));
         CHECK(!timers.frame_expired(now + 5s));
+        timers.arm_window(now + 2s);
+        timers.arm_beat(now + 6s);
+        CHECK(!timers.window_expired(now + 6999ms) && timers.window_expired(now + 7s));
         timers.suspend();
         now += 12h;
-        CHECK(!timers.frame_expired(now) && !timers.beat_expired(now));
+        CHECK(!timers.frame_expired(now) && !timers.beat_expired(now) && !timers.window_expired(now));
         timers.wake(now);
         CHECK(!timers.frame_expired(now + 4999ms) && !timers.beat_expired(now + 4999ms));
+        CHECK(!timers.window_expired(now + 4999ms) && timers.window_expired(now + 5s));
         CHECK(timers.frame_expired(now + 5s) && timers.beat_expired(now + 5s));
 
         for (auto delay : {1s, 2s, 4s, 8s, 16s, 30s, 30s}) {
@@ -50,13 +54,14 @@ int main(int argc, char** argv) {
     for (int i = 0; i <= args.steps; ++i) {
         std::string op = "init";
         if (i > 0) {
-            switch (random.below(14)) {
+            switch (random.below(15)) {
                 case 0: op = "suspend"; timers.suspend(); break;
                 case 1: op = "wake"; timers.wake(now); break;
                 case 2: op = "fail"; timers.failed(now); break;
                 case 3: op = "recover"; timers.recovered(); break;
                 case 4: op = "frame"; timers.arm_frame(now); break;
                 case 5: op = "beat"; timers.arm_beat(now); break;
+                case 6: op = "window"; timers.arm_window(now); break;
                 default: op = "tick"; now += 1s; break;
             }
         }
@@ -65,7 +70,8 @@ int main(int argc, char** argv) {
                           ", recovering |-> " + walk::boolean(timers.recovering()) +
                           ", retry |-> " + walk::boolean(timers.retry_due(now)) +
                           ", frame |-> " + walk::boolean(i == 5 && args.faulty == "frame" ? !frame : frame) +
-                          ", beat |-> " + walk::boolean(timers.beat_expired(now)) + "]");
+                          ", beat |-> " + walk::boolean(timers.beat_expired(now)) +
+                          ", window |-> " + walk::boolean(timers.window_expired(now)) + "]");
     }
     return walk::write(args.out, "RescueTimeTraceData", records, "") ? 0 : 1;
 }
