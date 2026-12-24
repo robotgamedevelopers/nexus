@@ -100,8 +100,8 @@ struct Rig {
     void look() {
         std::string error;
         const std::string state = "{\"window\":{\"width\":1000,\"height\":780,\"platform\":\"linux\"},\"lock\":{\"locked\":false},"
-                                  "\"link\":{\"ready\":true},\"modal\":{\"open\":\"\",\"covers\":false},\"tabs\":{\"tabs\":[],"
-                                  "\"selected\":\"\"},\"session\":{\"id\":\"" + session + "\"}" + extra + "}";
+                                  "\"link\":{\"ready\":true},\"modal\":{\"open\":\"\",\"covers\":false},\"tabs\":{\"tabs\":[{"
+                                  "\"id\":\"1\",\"kind\":\"ai\",\"ai\":\"ada\",\"title\":\"ada\"}],\"selected\":\"1\"},\"session\":{\"id\":\"" + session + "\"}" + extra + "}";
         const auto made = game.call("scripts/views/window.star", "frame", "[" + state + "," + layer + "]");
         jl::JsonValue frame;
         const bool read = made.ok && jl::parse_json(made.result_json, frame, error);

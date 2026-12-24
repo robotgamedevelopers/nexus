@@ -263,7 +263,7 @@ void test_terminals(const char* repo_root) {
         // Edited while it runs: a colour and the text's size from the layer, a key and a word from the script.
         const auto layer = [&](const std::string& settings) {
             std::string error;
-            require(engine::ui_layer_store::save(server.store(), "{\"settings\":" + settings + "}", "[]", error),
+            require(engine::ui_layer_store::save(server.store(), "{\"version\":1,\"settings\":" + settings + "}", "[]", error),
                     error.c_str());
         };
         const auto before = w.screen(first)->columns;

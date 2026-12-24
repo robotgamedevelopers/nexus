@@ -1,7 +1,7 @@
 // The window's own sync replica as the elements of its painter read it (app/engine/window_element_facts.h).
 //
-// Locked, it answers as if there were nothing. A transcript is decoded once for each version of its record and kept, by
-// session, until the window locks or its server changes.
+// Locked, it answers as if there were nothing. A transcript is decoded once for each version of its record, and again
+// when older entries of it or a new snapshot came, and kept, by session, until the window locks or its server changes.
 #pragma once
 
 #include "app/engine/window_element_facts.h"
@@ -46,7 +46,9 @@ public:
 private:
     struct Decoded {
         std::uint64_t revision = 0;                  // another each time it is read
-        std::uint64_t version = 0, first = 0;        // the record's version, and the oldest entry the window held
+        // The record's version, the oldest entry the window held, and the snapshots it had taken: one made for another view
+        // (hide mode) has other entries at the same version.
+        std::uint64_t version = 0, first = 0, snapshots = 0;
         std::uint64_t open_turn_id = 0;
         std::vector<sync::SyncedTranscriptEntry> entries;
         std::uint64_t sealed_revision = 0;           // another each time they are read whole

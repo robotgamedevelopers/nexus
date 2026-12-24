@@ -66,13 +66,15 @@ std::optional<TranscriptFacts> WindowFactsReader::transcript(std::uint64_t sessi
         return std::nullopt;
     }
     // Older entries that come on request change no head: where the window starts is part of what was read.
-    const std::uint64_t first = sync_->history_first(session_id);
+    const std::uint64_t first = sync_->history_first(session_id), snapshots = sync_->snapshots_applied();
     auto held = transcripts_.find(session_id);
-    if (held == transcripts_.end() || held->second.version != version || held->second.first != first) {
+    if (held == transcripts_.end() || held->second.version != version || held->second.first != first ||
+        held->second.snapshots != snapshots) {
         const auto record = sync_->get(sync::kKindSessionTranscript, key);
         if (!record) return std::nullopt;
         sync::TranscriptHead head;
         const bool kept = held != transcripts_.end() && held->second.head && held->second.first == first &&
+                          held->second.snapshots == snapshots &&
                           sync::decode_transcript_head(store::ByteSpan(record->value.data(), record->value.size()), head) &&
                           same_sealed(*held->second.head, head) && read_tail(head, held->second);
         if (!kept) {
@@ -90,6 +92,7 @@ std::optional<TranscriptFacts> WindowFactsReader::transcript(std::uint64_t sessi
         }
         held->second.version = version;
         held->second.first = first;
+        held->second.snapshots = snapshots;
         held->second.revision = ++reads_;
     }
     TranscriptFacts out;

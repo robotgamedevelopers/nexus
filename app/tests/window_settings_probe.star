@@ -28,7 +28,8 @@ def _state(selected = "2", platform = "linux", **over):
         "clock": {"weekday": 2, "day": 3, "month": 4, "year": 2026, "hour": 9, "minute": 5, "second": 7},
         "lock": {"locked": False}, "link": {"ready": True},
         "tabs": {"tabs": _TABS, "selected": selected},
-        "session": {"id": "31", "ai": "ada", "hide": True, "problem": "Not sent.", "sign_in": "No.", "cut": "Cut.",
+        "session": {"id": "31", "ai": "ada", "hide": True, "problem": "Not sent.", "sign_in": "No.", "cut": {"omitted": 40000, "given": 32768}, "said": "Said.",
+                   
                     "credits": {"account": "ada@example.com", "resets": _RESETS}},
         "cursor": {"session": "31", "look": "pulse", "agents": 3, "nudges": 1, "others": [{"session": "44", "look": "red", "agents": 0}]},
         "prompt": {"empty": False, "held": True, "focused": True, "top": 700},
