@@ -66,6 +66,7 @@
 #include <process.h>
 #else
 #include <stdlib.h>
+#include <unistd.h>   // macOS declares mkdtemp here
 #endif
 
 namespace {
