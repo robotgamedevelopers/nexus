@@ -127,17 +127,26 @@ inline void type_again(DraftState& draft, std::string text) {
     draft.caret = draft.selection_anchor = draft.text.size();
 }
 
+// The messages that came back and are all sent again are forgotten: a prompt with none is written as it was before them.
+inline void forget_sent(DraftState& draft) {
+    draft.returned.erase(std::remove_if(draft.returned.begin(), draft.returned.end(),
+                                        [](const ReturnedMessage& m) { return m.bytes == 0 && m.images == 0; }),
+                         draft.returned.end());
+}
+
 // The message a send takes: the held text, then the draft. Both are then empty; the images stay for the caller.
 inline std::string take(DraftState& draft) {
     (void)hold(draft);
     clear_text(draft);
     for (auto& message : draft.returned) message.bytes = 0;
+    forget_sent(draft);
     return std::exchange(draft.held_text, {});
 }
 
 // The images a send takes with it.
 inline std::vector<QuotedImageRef> take_images(DraftState& draft) {
     for (auto& message : draft.returned) message.images = 0;
+    forget_sent(draft);
     return std::exchange(draft.quoted_images, {});
 }
 
@@ -161,6 +170,7 @@ struct SentPrompt {
     // A message that went with files: the person's own words and his images, which `text` has as the files' places.
     std::string typed{};
     std::vector<QuotedImageRef> images{};
+    std::string placed{};    // the text the server was sent, with the files' places in it
 
     bool with_files() const noexcept { return !images.empty(); }
 };
@@ -198,6 +208,7 @@ public:
             return out;
         }
         at->typed.clear();      // the server has the files
+        at->placed.clear();
         at->images.clear();
         SentPrompt out = *at;
         if (at->slash_position) prompts_.erase(at);
