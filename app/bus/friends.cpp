@@ -305,7 +305,9 @@ std::vector<std::string> BusEngine::sent_lines(const BusState& st, std::string_v
             continue;
         }
         constexpr const char* kThen = "a time not known (before the server last started)";
-        const bool given = m->given_at_ms != 0 && m->stage != MessageStage::Held && m->stage != MessageStage::Queued;
+        // One whose wake failed is still the bus's: its driver was not there to be given it.
+        const bool given = m->given_at_ms != 0 && m->stage != MessageStage::Held && m->stage != MessageStage::Queued &&
+                           m->stage != MessageStage::WakeFailed;
         line += given ? "; given to the driver at " + utc_time(m->given_at_ms)
                       : "; held by Nexus, not yet given to " + name + "'s driver";
         if (m->stage == MessageStage::WakeFailed) line += "; WAKE FAILED at " + time_or(m->given_at_ms, kThen);
