@@ -28,15 +28,15 @@ void fuzz_one(const std::uint8_t* data, std::size_t size) {
         pos = nl + 1;
     }
 
-    const ParsedHelperCall hc = parse_helper_argv(toks);
+    const ParsedHelperCall hc = parse_helper_argv(toks, {"owner-one"});
     if (hc.ok) {
         // Invariant: any accepted helper call has valid slug and no NUL bytes.
-        if (!is_valid_unix_slug(hc.slug) || hc.slug.find('\0') != std::string::npos) __builtin_trap();
+        if (!is_valid_unix_slug(hc.slug, {"owner-one"}) || hc.slug.find('\0') != std::string::npos) __builtin_trap();
     }
 
     std::string why;
     (void)is_valid_owner_login(raw, &why);
-    (void)is_valid_unix_slug(raw, {"glenn", "patrick"}, &why);
+    (void)is_valid_unix_slug(raw, {"owner-one", "owner-two"}, &why);
     (void)is_privileged_group(raw);
 
     std::vector<std::string> dropped;
