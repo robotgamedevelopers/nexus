@@ -12,7 +12,7 @@
 //                           continuing session (its lowest-numbered open one on the default instance, where v1's
 //                           Hub::deliverBus sends its mail) keeps its account while ais.json lists it for the AI, and
 //                           else takes the one ais.json gives it, with its harness: what the engine starts that AI's
-//                           driver on (engine.cpp follow_session_accounts, provision_primary_drivers).
+//                           driver on (engine.cpp provision_primary_drivers).
 //   the transcript          each entry with its time (at_ms): the person's (0) is a prompt that opens a turn; a bus
 //                           message (5) is a peer prompt that opens a turn, its text as v1 showed it; the AI's (1) is
 //                           its text; a notice (2), a tool line (3) and any kind v1 did not know are notices (v1 shows

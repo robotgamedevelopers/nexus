@@ -1,13 +1,10 @@
-// Game M10 (re-read 2026-12-22): a Starlark call's wall-clock deadline also bounds the host calls it makes.
-// The deadline was checked only on every 64th step, so a script that waited on the host went on past its
-// deadline and kept starting host calls until its next 64th step or its end. Now a host call that returns after
-// the deadline fails the call, and no further host call starts.
+// The deadline of a script on the machine's own clocks (eval_clock_test.cpp holds the rule, on a held clock): the
+// thread's CPU time is really what is read on this system. A wait costs nothing, a loop is stopped.
 //
-// Functional: the host capability here waits real time (bounded: 120 ms, against a 20 ms deadline), because the
-// evaluator's deadline is a wall clock with no seam for a test clock.
+// Functional: the host capability waits real time (300 ms), and the loop runs until its CPU time is used. One
+// call only: before a second one the wall clock counts, and a busy machine may sleep longer than it was asked to.
 #include "starlark.h"
 
-#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <string>
@@ -20,67 +17,54 @@ using namespace nexus::starlark;
 int g_checks = 0;
 int g_failed = 0;
 
-void check(bool cond, const char* msg) {
+void check(bool cond, const char* msg, const std::string& got) {
     ++g_checks;
     if (!cond) {
         ++g_failed;
-        std::fprintf(stderr, "CHECK FAILED: %s\n", msg);
+        std::fprintf(stderr, "CHECK FAILED: %s (%s)\n", msg, got.c_str());
     }
 }
 
 constexpr const char* kSource = R"(
-def slow_host_once():
-    t = host_clock_now()
-    return t
+def slow_host():
+    return host_clock_now()
 
-def slow_host_twice():
-    a = host_clock_now()
-    b = host_clock_now()
-    return a + b
+def spin(n):
+    t = 0
+    for i in range(n):
+        for j in range(n):
+            t += 1
+    return t
 )";
 
 } // namespace
 
 int main() {
     CapabilityHost caps;
-    std::atomic<int> calls{0};
-    caps.set_custom_dispatcher([&](const std::string& cap, const std::string&, std::string& out, bool& handled) {
+    caps.set_custom_dispatcher([](const std::string& cap, const std::string&, std::string& out, bool& handled) {
         if (cap != "host_clock_now") return false;
-        ++calls;
-        std::this_thread::sleep_for(std::chrono::milliseconds(120));
-        out = "1796000000000";
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        out = "1";
         handled = true;
         return true;
     });
     StarlarkHost host(caps);
     const auto load = host.load_modules({ModuleSource{"deadline.star", kSource}});
-    check(load.ok, "the module loads");
-    if (!load.ok) std::fprintf(stderr, "load error: %s\n", load.error.c_str());
+    check(load.ok, "the module loads", load.error);
 
     EvalLimits lim{};
-    lim.max_steps = 100000;
-    lim.max_duration_ms = 20;
+    lim.max_steps = 1'000'000'000'000;
+    lim.max_ticks = 1'000'000'000'000;
+    lim.max_duration_ms = 200;
 
-    // A host call that returns after the deadline fails the call; its answer is not handed on.
-    calls = 0;
-    const auto once = host.call("deadline.star", "slow_host_once", "[]", lim);
-    check(!once.ok, "a host call that outlasts the deadline fails the call");
-    check(once.error.find("deadline exceeded") != std::string::npos, "the error names the deadline");
-    check(calls.load() == 1, "the host was called once");
+    const auto waited = host.call("deadline.star", "slow_host", "[]", lim);
+    check(waited.ok && waited.result_json == "1", "300 ms of waiting is not 200 ms of work", waited.error);
 
-    // After the deadline has passed, no further host call starts.
-    calls = 0;
-    const auto twice = host.call("deadline.star", "slow_host_twice", "[]", lim);
-    check(!twice.ok, "a script waiting on the host twice fails at the deadline");
-    check(calls.load() == 1, "the second host call is never started");
+    const auto spun = host.call("deadline.star", "spin", "[1000000]", lim);
+    check(!spun.ok && spun.error.find("CPU deadline exceeded") != std::string::npos, "a loop is stopped by its CPU time",
+          spun.error);
+    std::printf("spin: %s\n", spun.error.c_str());
 
-    // Within the deadline the same call answers as before.
-    EvalLimits roomy = lim;
-    roomy.max_duration_ms = 5000;
-    calls = 0;
-    const auto in_time = host.call("deadline.star", "slow_host_once", "[]", roomy);
-    check(in_time.ok && in_time.result_json == "1796000000000", "within the deadline the host's answer is returned");
-
-    std::printf("app_starlark_host_deadline_test: %d checks, %d failed\n", g_checks, g_failed);
+    std::printf("a13_starlark_host_deadline: %d checks, %d failed\n", g_checks, g_failed);
     return g_failed == 0 ? 0 : 1;
 }

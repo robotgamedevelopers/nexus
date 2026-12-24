@@ -5,6 +5,7 @@
 #include "../json.h"
 #include "../memory_loader.h"
 #include "../pq_sign.h"
+#include "../registry_definition.h"
 #include "../wall_spec.h"
 
 #include <cstdio>
@@ -320,6 +321,46 @@ void words_as_v1() {
     CHECK(medium);
 }
 
+// ai_identity.py resolve's refusals, in its words, each from a row that is right but for one thing.
+void registry_rows_as_v1() {
+    std::vector<std::string> cmd;
+    CHECK(drv::parse_identities_config("{}", cmd).is_ok() && cmd == std::vector<std::string>{"nova-config"});
+    CHECK(drv::parse_identities_config(R"({"nova_config":["/x","-d"]})", cmd).is_ok());
+    CHECK((drv::registry_show_argv(cmd, "ivy") == std::vector<std::string>{"/x", "friend", "show", "ivy", "--json", "-d"}));
+    for (const char* bad : {"[]", "nope", R"({"nova_config":[]})", R"({"nova_config":"x"})", R"({"nova_config":["x",""]})"})
+        CHECK(!drv::parse_identities_config(bad, cmd).is_ok() && cmd.empty());
+
+    const auto answer = [](const std::string& fields) {
+        return R"({"result":{"status":"ok"},"items":[{"kind":"friend","fields":{)" + fields + "}}]}";
+    };
+    const std::string who = R"("name":"ivy","harness":"grok","enabled":true)";
+    const std::string start = R"(,"startup":{"home":"/h","prefix":"P","files":["A.md"]})";
+    drv::CommittedInstructionsRequest d;
+    CHECK(drv::parse_registry_definition(answer(who + R"(,"model":"m1","note":null)" + start), "ivy", "grok", d).is_ok());
+    CHECK(d.home_repo_dir == "/h" && d.prefix == "P" && d.files == std::vector<std::string>{"A.md"} && d.model == "m1");
+    CHECK(d.definition_json == R"({"name": "ivy", "harness": "grok", "model": "m1", "note": null})");
+    const auto refused = [&](const std::string& text, const std::string& harness, const std::string& words) {
+        const auto st = drv::parse_registry_definition(text, "ivy", harness, d);
+        CHECK(!st.is_ok() && st.message() == words);
+        if (st.message() != words) std::fprintf(stderr, "got: %s\nwant: %s\n", st.message().c_str(), words.c_str());
+    };
+    refused("nope", "grok", "nova-config could not read the AI registry");
+    refused(R"({"result":{"status":"error"},"items":[]})", "grok", "nova-config could not read the AI registry");
+    refused(R"({"result":{"status":"ok"},"items":[]})", "grok", "nova-config returned no unique definition for ivy");
+    refused(answer(R"("name":"ivy","harness":"grok","enabled":false)" + start), "grok", "ivy is missing or disabled in nova-config");
+    refused(answer(R"("name":"ada","harness":"grok","enabled":true)" + start), "grok", "ivy is missing or disabled in nova-config");
+    refused(answer(who + R"(,"model":"a b")" + start), "grok", "invalid harness or model in the nova-config definition for ivy");
+    refused(answer(who + start), "muse", "ivy uses the grok harness in nova-config; the configured driver is muse");
+    refused(answer(who), "grok", "no startup definition for ivy in nova-config");
+    refused(answer(who + R"(,"startup":{"home":"h","prefix":"P","files":["A.md"]})"), "grok",
+            "ivy needs an absolute home checkout and startup prefix");
+    refused(answer(who + R"(,"startup":{"home":"/h","prefix":" ","files":["A.md"]})"), "grok",
+            "ivy needs an absolute home checkout and startup prefix");
+    refused(answer(who + R"(,"startup":{"home":"/h","prefix":"P","files":[]})"), "grok", "ivy needs an ordered list of home files");
+    refused(answer(who + R"(,"startup":{"home":"/h","prefix":"P","files":[1]})"), "grok",
+            "home files must be relative paths inside the checkout");
+}
+
 }  // namespace
 
 int main() {
@@ -335,6 +376,7 @@ int main() {
 #endif
     handed_over_as_v1();
     words_as_v1();
+    registry_rows_as_v1();
     std::printf("app_drivers_startup_text_test: %d checks, %d failed\n", g_checks, g_fails);
     return g_fails == 0 ? 0 : 1;
 }

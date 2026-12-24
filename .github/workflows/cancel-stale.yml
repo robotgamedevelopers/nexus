@@ -1,7 +1,11 @@
 # Cancels CI runs nobody will merge, so the two macOS runners serve current heads (.github/cancel-stale.py says how).
 # On a v2 pull request closing (merged or not): that PR's queued and in-progress runs. On a push to v2: queued push runs
 # on older v2 commits, which the new merge supersedes. Never main, never a run on the pushed commit, never a run in
-# progress on v2. Linux fleet runner, stdlib Python, the run's own token with actions: write and nothing else.
+# progress on v2. On a v2 pull request marked ready for review: the runs on its head that the per-PR concurrency group
+# cancelled when a newer run of the same workflow on the same head was queued (the draft's run, or a duplicate run),
+# deleted, so their unexpanded, cancelled check rows ("core (${{ matrix.target }})") stop reading the pull request red;
+# a run with a job that failed is kept. Linux fleet runner, stdlib Python, the run's own token with actions: write and
+# nothing else.
 #
 # It runs on the nexus-build runners (vision's eight), which carry no pull request job, and never on nexus-pr: on
 # nexus-pr it waited in the queue it is there to shorten. On 2026-12-22, with every nexus-pr runner busy and over a
@@ -13,7 +17,9 @@ name: cancel-stale
 
 on:
   pull_request:
-    types: [closed]
+    # ready_for_review only, never opened, synchronize or reopened: a run on a pushed head would bring this workflow
+    # under draft-skip-check.py's rules, and a superseded run on a new head is on an older commit, not the head's.
+    types: [closed, ready_for_review]
     branches: [v2]
   push:
     branches: [v2]
@@ -34,12 +40,18 @@ jobs:
           sparse-checkout: |
             .github
       - name: Cancel the closed pull request's runs
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' && github.event.action == 'closed'
         env:
           GITHUB_TOKEN: ${{ github.token }}
           BRANCH: ${{ github.event.pull_request.head.ref }}
           HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
         run: python3 .github/cancel-stale.py closed "$BRANCH" "$HEAD_REPO"
+      - name: Delete the cancelled, superseded runs on the pull request's head
+        if: github.event_name == 'pull_request' && github.event.action == 'ready_for_review'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: python3 .github/cancel-stale.py superseded "$HEAD_SHA"
       - name: Cancel queued push runs on older v2 commits
         if: github.event_name == 'push'
         env:

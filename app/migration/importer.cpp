@@ -746,6 +746,11 @@ Status V1Source::stream_file(std::string_view rel, const std::function<Status(st
         return Status::Refused("import: v1 file " + std::string(rel) + " is " + std::to_string(size) +
                                " bytes, which exceeds the " + std::to_string(bounds.max_bytes) + " it is read within");
     }
+    if (bounds.own_only && (st.st_uid != ::geteuid() || (st.st_mode & 0022) != 0)) {
+        return Status::Refused("import: v1 file " + std::string(rel) +
+                                   " is not a file of this login's that only it can write, which v1 itself refuses to use",
+                               "look at what it says; if it is right, make it this login's with mode 0600, else take it out");
+    }
     if (bounds.exact && size != bounds.size) {
         return Status::Refused("import: v1 file " + std::string(rel) + " is " + std::to_string(size) +
                                " bytes, not the " + std::to_string(bounds.size) + " v1 recorded for it");

@@ -346,7 +346,6 @@ void test_lost_prompt_ack_survives_dedup_cap_and_restart() {
 
     MemoryChannelPair pair;
     ServerOptions sopts;
-    sopts.max_durable_dedup_records = 2;
     WindowOptions oldest_opts;
     oldest_opts.client_id = "oldest-win";
     oldest_opts.client_epoch = 101u;

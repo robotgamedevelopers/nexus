@@ -24,7 +24,14 @@ if(NEXUS_STARLARK_TESTS)
     add_test(NAME a13_starlark_reload_bench COMMAND nexus_a13_starlark_test --reload-bench)
     set_tests_properties(a13_starlark_reload_bench PROPERTIES TIMEOUT 120 RUN_SERIAL TRUE LABELS "perf;nightly")
 
-    # Game M10: the deadline bounds host calls. The host capability waits real time, so it is functional.
+    # The deadline is the script's own CPU time, on a held clock.
+    add_executable(nexus_a13_eval_clock_test eval_clock_test.cpp)
+    target_link_libraries(nexus_a13_eval_clock_test PRIVATE nexus_app_starlark)
+    target_compile_options(nexus_a13_eval_clock_test PRIVATE ${a13_test_warnings})
+    add_test(NAME a13_starlark_eval_clock COMMAND nexus_a13_eval_clock_test)
+    set_tests_properties(a13_starlark_eval_clock PROPERTIES TIMEOUT 60)
+
+    # The same on the machine's clocks. The host capability waits real time, so it is functional.
     add_executable(nexus_a13_host_deadline_test host_deadline_test.cpp)
     target_link_libraries(nexus_a13_host_deadline_test PRIVATE nexus_app_starlark)
     target_compile_options(nexus_a13_host_deadline_test PRIVATE ${a13_test_warnings})

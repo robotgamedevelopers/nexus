@@ -699,9 +699,18 @@ void acp_model() {
     write_roster(s, true_binary(), 7);
     RecordingHost host;
     std::vector<std::string> written;
+    // Each session's open is answered with a session id, so its first prompt goes (row 2.3).
     host.inner.set_reply_handler([&](std::string_view line) -> std::vector<std::string> {
         written.emplace_back(line);
-        return {};
+        if (line.find("\"method\":\"session/new\"") == std::string_view::npos &&
+            line.find("\"method\":\"session/start\"") == std::string_view::npos)
+            return {};
+        const auto at = line.find("\"id\":");
+        if (at == std::string_view::npos) return {};
+        const auto end = line.find_first_not_of("0123456789", at + 5);
+        const std::string id(line.substr(at + 5, end - at - 5));
+        return {"{\"jsonrpc\":\"2.0\",\"id\":" + id +
+                ",\"result\":{\"sessionId\":\"root\",\"session\":{\"sessionId\":\"root\"}}}"};
     });
     bus::ManualClock clock;
     const auto config = config_for(s, clock, &host, fake_wall_exec(s));
@@ -719,6 +728,8 @@ void acp_model() {
         const std::size_t before = host.launches.size();
         if (!eng.drivers().start_driver(id).is_ok() || host.launches.size() != before + 1) return std::nullopt;
         if (!eng.drivers().submit_prompt(id, "hello").is_ok()) return std::nullopt;
+        if (!eng.drivers().poll_session(id, 0, clock.now_ms()).is_ok()) return std::nullopt;
+        if (eng.drivers().session(id)->open_turn == 0) return std::nullopt;
         bool told = any_arg_contains(host.launches.back().spec.argv, chosen.model);
         for (const auto& line : written) told = told || line.find(chosen.model) != std::string::npos;
         return told;
@@ -752,6 +763,22 @@ void startup_text_handed_over() {
         if (drv::parse_json(line, doc).is_ok() && doc.get_str("method").value_or("") == "initialize" &&
             doc.get_u64("id").has_value()) {
             return {"{\"jsonrpc\":\"2.0\",\"id\":" + std::to_string(*doc.get_u64("id")) + ",\"result\":{}}"};
+        }
+        // Codex's account is read before its thread opens, Muse's as its driver starts (row 2.5).
+        if (doc.get_str("method").value_or("") == "account/read" && doc.get_u64("id").has_value()) {
+            return {"{\"jsonrpc\":\"2.0\",\"id\":" + std::to_string(*doc.get_u64("id")) +
+                    ",\"result\":{\"account\":{\"type\":\"chatgpt\",\"planType\":\"plus\"},"
+                    "\"state\":\"accountLogin\",\"credentialRequired\":true}}"};
+        }
+        if (doc.get_str("method").value_or("") == "usage/refresh" && doc.get_u64("id").has_value()) {
+            return {"{\"jsonrpc\":\"2.0\",\"id\":" + std::to_string(*doc.get_u64("id")) +
+                    ",\"result\":{\"subscriptionActive\":true,\"tierName\":\"Fixture\"}}"};
+        }
+        // The open is answered too: Grok, Antigravity and Muse are given their first prompt only then (row 2.3).
+        const std::string method = doc.get_str("method").value_or("");
+        if ((method == "session/new" || method == "session/start") && doc.get_u64("id").has_value()) {
+            return {"{\"jsonrpc\":\"2.0\",\"id\":" + std::to_string(*doc.get_u64("id")) +
+                    ",\"result\":{\"sessionId\":\"fixture-sid\",\"session\":{\"sessionId\":\"fixture-sid\"}}}"};
         }
         return {};
     });
@@ -853,6 +880,8 @@ void startup_text_handed_over() {
 // Row 1.16 part 2b: cx1's committed definition (a made-up registry row and home checkout, answered in memory by
 // committed_definition_rig.h), read at open with git through the walled runner as cx1's own seat, and handed to Codex
 // first in its developerInstructions, as v1's launcher puts the resolved text before the project's AGENTS.md block.
+fs::path s_identities(const Scratch& s) { return s.state / "nexus-config" / "identities.json"; }
+
 struct CommittedRig {
     Scratch s;
     RecordingHost host;
@@ -880,6 +909,11 @@ struct CommittedRig {
                 doc.get_u64("id").has_value()) {
                 return {"{\"jsonrpc\":\"2.0\",\"id\":" + std::to_string(*doc.get_u64("id")) + ",\"result\":{}}"};
             }
+            // Codex's account is read before its thread opens (row 2.5).
+            if (doc.get_str("method").value_or("") == "account/read" && doc.get_u64("id").has_value()) {
+                return {"{\"jsonrpc\":\"2.0\",\"id\":" + std::to_string(*doc.get_u64("id")) +
+                        ",\"result\":{\"account\":{\"type\":\"chatgpt\",\"planType\":\"plus\"}}}"};
+            }
             return {};
         });
         config = config_for(s, clock, &host, fake_wall_exec(s));
@@ -900,12 +934,24 @@ struct CommittedRig {
         };
     }
 
-    // cx1's developerInstructions on thread/start, after starting its driver.
+    // Everything queued off the loop run and landed, as the engine's loop does it; the runs made.
+    int settle(engine::UnifiedServerEngine& eng) {
+        int runs = 0;
+        (void)eng.drain_async_completions();  // the loop's pass that takes a start's wanted definition
+        while (runs < 200 && eng.async_jobs().run_next_manual_work()) {
+            (void)eng.drain_async_completions();
+            ++runs;
+        }
+        return runs;
+    }
+
+    // cx1's developerInstructions on thread/start, after starting its driver and letting its definition land.
     std::string start_cx1(engine::UnifiedServerEngine& eng) {
         const std::string id = session_of(eng, "cx1");
         if (id.empty()) return "<no session>";
         written.clear();
         if (!eng.drivers().start_driver(id).is_ok()) return "<no start>";
+        (void)settle(eng);
         std::uint64_t now = 1000;
         for (int i = 0; i < 4; ++i) (void)eng.drivers().poll_session(id, 0, now += 10);
         for (const auto& l : written) {
@@ -924,7 +970,10 @@ struct CommittedRig {
     }
 };
 
+// Each start reads its own definition, off the loop, before anything of the driver is spawned (v1: ai_identity.resolve
+// in the launcher, at every start).
 void committed_definition_through_the_wall() {
+    using Wait = drv::DriverSessionManager::DefinitionWait;
     CommittedRig r;
     engine::UnifiedServerEngine eng(r.config);
     const auto opened = eng.open();
@@ -933,94 +982,196 @@ void committed_definition_through_the_wall() {
         std::fprintf(stderr, "open: %s\n", opened.what.c_str());
         return;
     }
-    // Open returned with the first git run queued, not run: nothing of it waited on the loop.
-    CHECK(r.backend->argvs.empty());
-    int runs = 0;
-    while (runs < 100 && eng.async_jobs().run_next_manual_work()) {
-        (void)eng.drain_async_completions();
-        ++runs;
-    }
-    CHECK(runs == 5);  // rev-parse twice, then ls-tree, cat-file -s and cat-file blob for README.md
+    // Nothing is read at open.
+    (void)eng.drain_async_completions();
+    CHECK(r.backend->argvs.empty() && !eng.async_jobs().run_next_manual_work());
+
+    // The start waits: ok, nothing spawned, and the two prompts given meanwhile stay in the queue in order.
+    const std::string id = session_of(eng, "cx1");
+    CHECK(eng.drivers().submit_prompt(id, "first").is_ok());
+    CHECK(eng.drivers().submit_prompt(id, "second").is_ok());
+    CHECK(r.host.launches.empty());
+    CHECK(eng.drivers().definition_wait(id) == Wait::Wanted);
+    const auto* snap = eng.drivers().session(id);
+    CHECK(snap->queue.size() == 2 && snap->queue[0].text == "first" && snap->queue[1].text == "second");
+    (void)eng.drain_async_completions();
+    CHECK(eng.drivers().definition_wait(id) == Wait::Loading);
+    CHECK(r.backend->argvs.empty());  // queued, not run: nothing of it waited on the loop
+    CHECK(r.settle(eng) == 5);        // rev-parse twice, then ls-tree, cat-file -s and cat-file blob for README.md
     for (const auto& a : r.backend->argvs) {
         // Each run is git in cx1's home, behind cx1's own seat wall.
         CHECK(a.size() > 6 && a[0] == committed_rig::kWallExec && a[2] == "cx1" && a[4] == "/usr/bin/git" &&
               a[5] == "-C" && a[6] == r.home.string());
     }
+    CHECK(r.host.launches.size() == 1);
+    CHECK(eng.drivers().definition_wait(id) == Wait::None);
+
+    // A restart reads it again: a commit made since is in its text.
+    r.backend->checkouts.at(r.home.string()).files["README.md"].second = "Committed CX1-NEWER-WORD.\n";
+    CHECK(eng.drivers().handle_driver_crash(id, "the rig ends it").is_ok());
+    const std::string carried = r.start_cx1(eng);
+    CHECK(carried.find("You are cx1, a made-up AI.") == 0);
+    CHECK(carried.find("CX1-NEWER-WORD") != std::string::npos && carried.find("CX1-README-WORD") == std::string::npos);
+    eng.close();
+}
+
+// The first start has its definition, whole, before the project's AGENTS.md (v1 resolves before the driver starts).
+void committed_first_start() {
+    CommittedRig r;
+    engine::UnifiedServerEngine eng(r.config);
+    CHECK(eng.open().ok());
     const std::string carried = r.start_cx1(eng);
     CHECK(carried.rfind(r.v1_text(), 0) == 0);
     if (carried.rfind(r.v1_text(), 0) != 0) std::fprintf(stderr, "carried:\n%s\n", carried.c_str());
     eng.close();
 }
 
-// The part still open, pinned: v1 resolves the definition before the driver starts, so the first start always has
-// it. v2 reads it off the loop and a start before the last run lands goes without it. When a start waits for its
-// definition (or the loader runs before the first start), this case fails by name and is flipped.
-int committed_first_start() {
+// A definition that cannot be read refuses the start, says why, and keeps the prompt; the next start tries again. A
+// person's stop ends the wait, and the answer that lands after it starts nothing.
+void committed_refused() {
     CommittedRig r;
+    auto& files = r.backend->checkouts.at(r.home.string()).files;
+    const auto good = files;
+    files.clear();
     engine::UnifiedServerEngine eng(r.config);
-    if (!eng.open().ok()) {
-        std::fprintf(stderr, "committed-first-start: open failed\n");
-        return 1;
-    }
-    // The injected condition: the load is out, unanswered, when the driver starts.
-    if (eng.async_jobs().running_job_count() == 0 || !r.backend->argvs.empty()) {
-        std::fprintf(stderr, "committed-first-start: no load out and unanswered at the start (a broken rig)\n");
-        return 1;
-    }
-    const std::string carried = r.start_cx1(eng);
-    if (carried.rfind("<no", 0) == 0) {
-        std::fprintf(stderr, "committed-first-start: %s\n", carried.c_str());
-        return 1;
-    }
-    if (carried.rfind(r.v1_text(), 0) != 0) {
-        std::printf("ROSTER committed-first-start V1-NOT-MET\n");
-        eng.close();
-        return 0;
-    }
-    std::printf("ROSTER committed-first-start: the first start has its definition; flip this case\n");
+    CHECK(eng.open().ok());
+    const std::string id = session_of(eng, "cx1");
+    CHECK(eng.drivers().submit_prompt(id, "kept").is_ok());
+    CHECK(r.settle(eng) == 3);
+    const auto* snap = eng.drivers().session(id);
+    CHECK(r.host.launches.empty());
+    CHECK(snap->driver_down && snap->last_error_message.find("README.md is not a committed regular file") != std::string::npos);
+    CHECK(snap->queue.size() == 1 && snap->queue.front().text == "kept");
+
+    files = good;
+    CHECK(eng.drivers().submit_prompt(id, "again").is_ok());
+    CHECK(r.settle(eng) == 5);
+    CHECK(r.host.launches.size() == 1);
+
+    CHECK(eng.drivers().handle_driver_crash(id, "the rig ends it").is_ok());
+    CHECK(eng.drivers().start_driver(id).is_ok());
+    (void)eng.drain_async_completions();
+    CHECK(eng.drivers().definition_wait(id) == drv::DriverSessionManager::DefinitionWait::Loading);
+    CHECK(eng.drivers().blank_slate(id).is_ok());
+    (void)r.settle(eng);
+    CHECK(r.host.launches.size() == 1);
     eng.close();
-    return 1;
 }
 
-// The other two ways the definition is not yet v1's, pinned the same way. v1 resolves it at every driver start:
-//   committed-restart: a commit made since the server opened is in the next start's text; v2 read it at open only.
-//   committed-refused: a definition that cannot be read refuses the start; v2 says so in the log and starts without it.
-// Both flip when a start waits for its own load.
-int committed_open(const std::string& which) {
+// The person's /restart, through the window: it stops the AI and its jobs, and the start it asks for still reads its
+// definition and comes up. One that cannot be read says so in the conversation.
+void committed_restart() {
     CommittedRig r;
-    if (which == "refused") r.backend->checkouts.at(r.home.string()).files.clear();
+    r.config.allow_window_prompt = [](const std::string&, const std::string& ai) { return ai == "cx1"; };
     engine::UnifiedServerEngine eng(r.config);
-    if (!eng.open().ok()) {
-        std::fprintf(stderr, "committed-%s: open failed\n", which.c_str());
-        return 1;
-    }
-    int runs = 0;
-    while (runs < 100 && eng.async_jobs().run_next_manual_work()) {
-        (void)eng.drain_async_completions();
-        ++runs;
-    }
-    if (which == "restart") {
-        if (r.start_cx1(eng).rfind(r.v1_text(), 0) != 0) {
-            std::fprintf(stderr, "committed-restart: the first start had no definition (a broken rig)\n");
-            return 1;
+    CHECK(eng.open().ok());
+    const std::string id = session_of(eng, "cx1");
+    CHECK(eng.drivers().start_driver(id).is_ok());
+    CHECK(r.settle(eng) == 5);
+    CHECK(r.host.launches.size() == 1);
+
+    nexus::app::sync::MemoryChannelPair link;
+    CHECK(eng.start_sync_channel(link.server_side()).ok());
+    engine::UnifiedWindowEngine window(r.config);
+    CHECK(window.open(&link.window_side()).ok());
+    auto* replica = window.window_sync();
+    CHECK(replica != nullptr);
+    if (replica == nullptr) return;
+    const auto pump = [&] {
+        for (int i = 0; i < 6; ++i) {
+            eng.pump_sync();
+            CHECK(replica->tick().is_ok());
         }
-        r.backend->checkouts.at(r.home.string()).files["README.md"].second = "Committed CX1-NEWER-WORD.\n";
-        if (!eng.drivers().handle_driver_crash(session_of(eng, "cx1"), "the rig ends it").is_ok()) {
-            std::fprintf(stderr, "committed-restart: the driver could not be ended\n");
-            return 1;
-        }
-    } else if (runs < 3) {
-        std::fprintf(stderr, "committed-refused: the load was not refused by its missing file (a broken rig)\n");
-        return 1;
-    }
-    const std::string carried = r.start_cx1(eng);
-    const bool open = which == "restart" ? carried.find("CX1-README-WORD") != std::string::npos
-                                         : carried.rfind("<no", 0) != 0 &&
-                                               carried.find("You are cx1") == std::string::npos;
-    std::printf(open ? "ROSTER committed-%s V1-NOT-MET\n" : "ROSTER committed-%s: not the pinned answer\n", which.c_str());
-    if (!open) std::fprintf(stderr, "carried:\n%s\n", carried.c_str());
+    };
+    pump();
+    CHECK(window.submit_session_prompt(id, "/restart").is_ok());
+    pump();
+    CHECK(eng.bus().stopped("cx1") && eng.async_jobs().is_ai_stopped("cx1"));
+    (void)r.settle(eng);
+    const auto* snap = eng.drivers().session(id);
+    CHECK(r.host.launches.size() == 2);
+    CHECK(snap->driver_alive && !snap->driver_down);
+    if (snap->driver_down) std::fprintf(stderr, "restart: %s\n", snap->last_error_message.c_str());
+
+    r.backend->checkouts.at(r.home.string()).files.clear();
+    CHECK(window.submit_session_prompt(id, "/restart").is_ok());
+    pump();
+    (void)r.settle(eng);
+    snap = eng.drivers().session(id);
+    CHECK(r.host.launches.size() == 2 && snap->driver_down);
+    CHECK(!snap->transcript.empty() && snap->transcript.back().text.find("driver: the start failed: ") != std::string::npos);
     eng.close();
-    return open ? 0 : 1;
+}
+
+// The production path: <state>/nexus-config/identities.json names the registry command, which is run off the loop as
+// v1 ran it (`<nova-config> friend show <AI> --json <its arguments>`), and its row gives the home and files.
+void committed_from_the_registry() {
+    struct Registry final : nexus::app::broker::ProcessRunner {
+        std::vector<std::vector<std::string>> argvs;
+        std::string answer;
+        int exit_code = 0;
+        nexus::app::broker::CommandOutput run(const nexus::app::broker::CommandSpec& spec, int seconds,
+                                              std::string_view) override {
+            CHECK(seconds == 10);
+            argvs.push_back(spec.argv);
+            nexus::app::broker::CommandOutput out;
+            out.exit_code = exit_code;
+            out.stdout_text = answer;
+            return out;
+        }
+    } registry;
+    CommittedRig r;
+    r.config.committed_definition_source = nullptr;
+    r.config.registry_runner = &registry;
+    write_file(s_identities(r.s), R"({"nova_config": ["/opt/made-up/nova-config", "--db", "/made/up"]})");
+    const auto row = [&](const std::string& harness) {
+        return R"({"result":{"status":"ok"},"items":[{"kind":"friend","fields":{"name":"cx1","harness":")" + harness +
+               R"(","enabled":true,"startup":{"home":")" + r.home.string() +
+               R"(","prefix":"You are cx1, a made-up AI.","files":["README.md"]}}}]})";
+    };
+    registry.answer = row("codex");
+    engine::UnifiedServerEngine eng(r.config);
+    CHECK(eng.open().ok());
+    const std::string carried = r.start_cx1(eng);
+    CHECK(carried.rfind(r.v1_text(), 0) == 0);
+    if (carried.rfind(r.v1_text(), 0) != 0) std::fprintf(stderr, "carried:\n%s\n", carried.c_str());
+    CHECK((registry.argvs == std::vector<std::vector<std::string>>{
+              {"/opt/made-up/nova-config", "friend", "show", "cx1", "--json", "--db", "/made/up"}}));
+
+    // The registry down, then naming another harness: each refuses the start with its reason.
+    const std::string id = session_of(eng, "cx1");
+    const std::size_t launched = r.host.launches.size();
+    registry.exit_code = 1;
+    CHECK(eng.drivers().handle_driver_crash(id, "the rig ends it").is_ok());
+    CHECK(eng.drivers().start_driver(id).is_ok());
+    (void)r.settle(eng);
+    CHECK(eng.drivers().session(id)->last_error_message.find("nova-config could not read cx1's definition: it exited 1") !=
+          std::string::npos);
+    registry.exit_code = 0;
+    registry.answer = row("claude");
+    CHECK(eng.drivers().start_driver(id).is_ok());
+    (void)r.settle(eng);
+    CHECK(eng.drivers().session(id)->last_error_message ==
+          "cx1 uses the claude harness in nova-config; the configured driver is codex");
+    CHECK(r.host.launches.size() == launched);
+    eng.close();
+
+    // A prompt given while a start waited is kept across the server's own restart, and starts the driver then.
+    registry.answer = row("codex");
+    {
+        engine::UnifiedServerEngine one(r.config);
+        CHECK(one.open().ok());
+        CHECK(one.drivers().submit_prompt(id, "across").is_ok());
+        CHECK(r.host.launches.size() == launched);
+        one.close();
+    }
+    engine::UnifiedServerEngine two(r.config);
+    CHECK(two.open().ok());
+    CHECK(two.drivers().session(id)->queue.size() == 1);
+    CHECK(two.drivers().poll_session(id, 0, 5000).is_ok());
+    (void)r.settle(two);
+    CHECK(r.host.launches.size() == launched + 1);
+    two.close();
 }
 
 #if defined(__linux__)
@@ -1214,9 +1365,13 @@ int main(int argc, char** argv) {
     } else if (mode == "committed-definition") {
         committed_definition_through_the_wall();
     } else if (mode == "committed-first-start") {
-        return committed_first_start();
-    } else if (mode == "committed-restart" || mode == "committed-refused") {
-        return committed_open(mode.substr(std::string("committed-").size()));
+        committed_first_start();
+    } else if (mode == "committed-refused") {
+        committed_refused();
+    } else if (mode == "committed-restart") {
+        committed_restart();
+    } else if (mode == "committed-registry") {
+        committed_from_the_registry();
     } else if (mode == "real-wall") {
 #if defined(__linux__)
         real_wall_keep_out();

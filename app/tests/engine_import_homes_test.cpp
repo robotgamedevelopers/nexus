@@ -89,6 +89,9 @@ int stub(const std::string& provider, const std::string& resume) {
             }
             std::cout << R"({"jsonrpc":"2.0","id":)" << id.value_or(0) << R"(,"result":{"sessionId":")" << sid
                       << R"(","session":{"sessionId":")" << sid << R"("},"thread":{"id":")" << sid << R"("}}})" << std::endl;
+        } else if (method == "account/read") {
+            std::cout << R"({"jsonrpc":"2.0","id":)" << id.value_or(0)
+                      << R"(,"result":{"account":{"type":"chatgpt","email":"made@up.test","planType":"plus"}}})" << std::endl;
         } else if (method == "session/new" || method == "thread/start") {
             log << "method=" << method << std::endl;
         } else {

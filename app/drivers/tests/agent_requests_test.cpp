@@ -99,14 +99,14 @@ JsonValue agy_call(const std::string& session, const std::string& server, const 
 
 // Muse 1.4.25's approval/request params for a session MCP tool call (muse_request).
 JsonValue muse_request(const std::string& session, const std::string& tool, const std::string& kind = "tool",
-                       const std::string& extra = "") {
-    return parse(R"({"sessionId":")" + session + R"(","approvalId":"ap-1","toolName":")" + tool +
+                       const std::string& extra = "", const std::string& approval = "ap-1") {
+    return parse(R"({"sessionId":")" + session + R"(","approvalId":")" + approval + R"(","toolName":")" + tool +
                  R"(","rawArgs":"{\"command\":\"date\"}","subject":{"kind":")" + kind + R"(","toolName":")" + tool +
                  R"("},"availableChoices":[{"choiceId":"allow_once","decision":"approved","scope":"once"},)"
                  R"({"choiceId":"allow_session","decision":"approvedForSession","scope":"session"},)"
                  R"({"choiceId":"allow_local_mcp_tool","decision":"approvedPolicyAmendment","scope":"localPersistent"},)"
                  R"({"choiceId":"abort","decision":"abort","scope":"once","acceptsFeedback":true}],)"
-                 R"("currentRequirementId":{"approvalId":"ap-1","sourceIndex":0})" + extra + "}");
+                 R"("currentRequirementId":{"approvalId":")" + approval + R"(","sourceIndex":0})" + extra + "}");
 }
 
 JsonValue selected(const char* option) {
@@ -411,7 +411,7 @@ void test_muse_receipt_decide_and_the_turn_goes_on() {
                           R"("requirementId":{"approvalId":"ap-1","sourceIndex":0}})"));
 
     // An unserved tool: receipt, and the reject.
-    f = feed(a, request_line("8", "approval/request", muse_request("s", "mcp__nexus__unserved")), 1);
+    f = feed(a, request_line("8", "approval/request", muse_request("s", "mcp__nexus__unserved", "tool", "", "ap-2")), 1);
     CHECK(f.replies.size() == 2 && f.replies[1].get("params")->get_str("choiceId") == std::string("abort"));
     CHECK(f.replies[1].get_str("id") == std::string("nexus-decide-2"));
     // No choice to make: the receipt alone.
@@ -423,7 +423,9 @@ void test_muse_receipt_decide_and_the_turn_goes_on() {
     CHECK(f.events.empty() && f.replies.empty() && f.log.empty());
     f = feed(a, R"({"jsonrpc":"2.0","id":"nexus-decide-2","error":{"code":-32000,"message":"approval\nalready resolved"}})", 1);
     CHECK(f.events.empty() && f.replies.empty());
-    CHECK(f.log.size() == 1 && f.log[0] == "muse: the harness refused approval/decide nexus-decide-2: approval already resolved");
+    CHECK(f.log.size() == 1 && f.log[0] == "muse: the harness refused approval/decide for approval ap-2 "
+                                           "(mcp__nexus__unserved): The harness refused approval/decide: approval "
+                                           "already resolved");
 
     f = feed(a, R"({"jsonrpc":"2.0","id":11,"method":"session/neverHeardOf","params":{}})", 1);
     CHECK(f.replies.size() == 1 && is_error_answer(f.replies[0], JsonValue(11), -32601, "Client capability unavailable"));
@@ -519,13 +521,48 @@ void test_an_answer_too_long_to_write_is_a_refusal() {
     rpc.harness = Harness::Grok;
     rpc.session = "s";
     rpc.served = &kShell;
-    rpc.max_reply_bytes = 40;
+    rpc.max_reply_bytes = 80;  // the refusal (72 bytes) fits; the allow (92) does not
     out = {};
     CHECK(ar::answer_jsonrpc_request(
         parse(request_line("5", "session/request_permission", grok_use_tool("s", "nexus_project__project_shell"))),
         rpc, out));
     CHECK(out.replies.size() == 1);
     CHECK(is_error_answer(parse(out.replies[0]), JsonValue(5), -32602, "Invalid params"));
+
+    // Even the refusal is too long (it echoes an id longer than the limit): nothing can answer it, the log says so.
+    rpc.max_reply_bytes = 200;
+    out = {};
+    CHECK(ar::answer_jsonrpc_request(parse(R"({"jsonrpc":"2.0","id":")" + big + R"(","method":"fs/read_text_file"})"),
+                                     rpc, out));
+    CHECK(out.replies.empty());
+    CHECK(out.log.size() == 2 && out.log[0].find("is not sent") != std::string::npos);
+    out = {};
+    CHECK(ar::answer_claude_control_request(
+        parse(R"({"type":"control_request","request_id":")" + big + R"(","request":{"subtype":"mcp_message"}})"), ctx,
+        out));
+    CHECK(out.replies.empty() && out.log.size() == 2 && out.log[0].find("is not sent") != std::string::npos);
+    ctx.claude_bypass = false;
+    out = {};
+    CHECK(ar::answer_claude_control_request(
+        parse(R"({"type":"control_request","request_id":")" + big +
+              R"(","request":{"subtype":"can_use_tool","input":{}}})"),
+        ctx, out));
+    CHECK(out.replies.empty() && out.log.size() == 1);
+
+    // A Muse decide too long to send: the receipt goes, the decide is said and not recorded as decided.
+    ar::MuseApprovals muse;
+    ar::Context m;
+    m.harness = Harness::Muse;
+    m.session = "s";
+    m.served = &kShell;
+    m.max_reply_bytes = 100;
+    m.muse = &muse;
+    out = {};
+    CHECK(ar::answer_jsonrpc_request(
+        parse(request_line("7", "approval/request", muse_request("s", "mcp__nexus__project_shell"))), m, out));
+    CHECK(out.replies.size() == 1 && parse(out.replies[0]) == parse(R"({"jsonrpc":"2.0","id":7,"result":{}})"));
+    CHECK(out.log.size() == 1 && out.log[0].find("the approval/decide for approval ap-1") != std::string::npos);
+    CHECK(muse.decided().empty() && muse.deciding().empty() && muse.decisions() == 0);
     std::puts("  PASS test_an_answer_too_long_to_write_is_a_refusal");
 }
 
@@ -657,8 +694,15 @@ void test_session_grok_and_antigravity() {
         CHECK(r.mgr->submit_prompt("acp", "hello").is_ok());
         CHECK(r.mgr->poll_session("acp", 0, 1000).is_ok());
         const JsonValue open_id = r.id_of("session/new");
-        const JsonValue prompt_id = r.id_of("session/prompt");
+        // While the session opens no prompt is written, and what the agent asks is answered (row 2.3).
+        enqueue_lines(r.host, kAsk);
+        CHECK(r.mgr->poll_session("acp", 0, 1010).is_ok());
+        check_asks_answered(r);
+        CHECK(r.mgr->session("acp")->open_turn == 0);
         r.host.enqueue_stdout_all(R"({"jsonrpc":"2.0","id":)" + open_id.dump() + R"(,"result":{"sessionId":"root"}})");
+        CHECK(r.mgr->poll_session("acp", 0, 1020).is_ok());
+        const JsonValue prompt_id = r.id_of("session/prompt");
+        r.written.clear();
         r.host.enqueue_stdout_all(acp_chunk("root", "before "));
         enqueue_lines(r.host, kAsk);
         r.host.enqueue_stdout_all(request_line("44", "session/request_permission",
@@ -689,6 +733,9 @@ void test_session_codex() {
     CHECK(r.mgr->submit_prompt("cx", "hello", nullptr, false, 10).is_ok());
     for (int i = 0; i < 2; ++i) CHECK(r.mgr->poll_session("cx", 0, 11).is_ok());
     r.host.enqueue_stdout_all(R"({"jsonrpc":"2.0","id":)" + r.id_of("initialize").dump() + R"(,"result":{}})");
+    for (int i = 0; i < 2; ++i) CHECK(r.mgr->poll_session("cx", 0, 12).is_ok());
+    r.host.enqueue_stdout_all(R"({"jsonrpc":"2.0","id":)" + r.id_of("account/read").dump() +
+                              R"(,"result":{"account":{"type":"chatgpt","planType":"plus"}}})");
     for (int i = 0; i < 2; ++i) CHECK(r.mgr->poll_session("cx", 0, 12).is_ok());
     r.host.enqueue_stdout_all(R"({"jsonrpc":"2.0","id":)" + r.id_of("thread/start").dump() +
                               R"(,"result":{"thread":{"id":"th-1"}}})");
@@ -721,8 +768,9 @@ void test_session_muse() {
     CHECK(r.mgr->submit_prompt("mu", "hello").is_ok());
     CHECK(r.mgr->poll_session("mu", 0, 1000).is_ok());
     const JsonValue start_id = r.id_of("session/start");
-    const JsonValue turn_id = r.id_of("turn/start");
     r.host.enqueue_stdout_all(R"({"jsonrpc":"2.0","id":)" + start_id.dump() + R"(,"result":{"session":{"id":"root"}}})");
+    CHECK(r.mgr->poll_session("mu", 0, 1010).is_ok());
+    const JsonValue turn_id = r.id_of("turn/start");
     r.host.enqueue_stdout_all(R"({"jsonrpc":"2.0","id":)" + turn_id.dump() + R"(,"result":{"turnId":"t"}})");
     enqueue_lines(r.host, kAsk);
     r.host.enqueue_stdout_all(request_line("44", "approval/request", muse_request("root", "mcp__nexus__project_shell")));
@@ -770,11 +818,21 @@ void test_session_claude() {
     CHECK(r.mgr->feed_raw_chunk("cl", reader, chunk, 1000).is_ok());
     CHECK(r.mgr->session("cl")->open_turn == 1);
     std::vector<JsonValue> answers;
+    std::vector<std::string> guard_answers;
     for (const auto& w : r.written) {
         JsonValue v;
-        if (parse_json(w, v).is_ok() && v.get_str("type") == std::string("control_response")) answers.push_back(v);
+        if (!parse_json(w, v).is_ok() || v.get_str("type") != std::string("control_response")) continue;
+        if (v.get("response")->get_str("request_id") == std::string("h1")) {
+            guard_answers.push_back(w);
+        } else {
+            answers.push_back(v);
+        }
     }
-    CHECK(answers.size() == 3);  // r1, r2, r3; the hook_callback is the guards' to answer
+    // r1, r2, r3 are this handler's; the hook_callback is the guards' (hook_calls.h), which with no judge here refuse it
+    // at once, fail closed: one answer, theirs, never this handler's.
+    CHECK(answers.size() == 3);
+    CHECK(guard_answers.size() == 1 && guard_answers[0] == claude_hook_answer_line("h1", std::string("unjudged")));
+    if (answers.size() != 3) return;
     CHECK(answers[0].get("response")->get_str("request_id") == std::string("r1"));
     // A walled Claude has its permission bypass (claude_turn_flags engine_wall): v1's allow, with the input as it came.
     CHECK(*answers[0].get("response")->get("response") ==

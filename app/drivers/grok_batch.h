@@ -21,7 +21,7 @@
 // Bound to models/GrokChildBatch.tla by tests/grok_batch_walk.cpp (GrokChildBatchTrace.tla).
 
 #include "json.h"
-#include "process.h"
+#include "child_process.h"
 #include "status.h"
 #include "wall_spec.h"
 

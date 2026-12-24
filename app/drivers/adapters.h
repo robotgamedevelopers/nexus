@@ -1,10 +1,14 @@
 #pragma once
 
 #include "../store/store.h"
+#include "agent_requests.h"
+#include "claude_child_runs.h"
 #include "json.h"
 #include "meter.h"
 #include "protocol.h"
 #include "codex_images.h"
+#include "hook_calls.h"
+#include "muse_spawns.h"
 #include "status.h"
 
 #include <cstdint>
@@ -70,6 +74,9 @@ struct CodexGoalTracker {
     Status on_notification(std::string_view method, const JsonValue& params, bool* changed = nullptr);
     Status on_answer(std::string_view method, const JsonValue& result, std::uint64_t at_revision,
                      bool* changed = nullptr);
+
+private:
+    Status read(const JsonValue& goal, bool* changed);
 };
 
 // Formats a permission refusal log line when Grok/MCP rejects an unserved tool (never leaking args).
@@ -87,6 +94,10 @@ struct AgentParentContext {
 };
 
 // Unified native harness adapter translating outgoing commands and incoming JSON lines for all 5 CLIs + Mock.
+// Why the last vendor line fed could not be read at all (row 2.18). v1's Rpc.read (drivers/rpc/nexus_rpc/driver.py)
+// fails the turn on such a line; DriverSessionManager does the same (handle_oversized_lines).
+enum class VendorLineFault { None, NotJson, NotObject, TooManyValues };
+
 class HarnessAdapter {
 public:
     explicit HarnessAdapter(Harness harness);
@@ -97,6 +108,15 @@ public:
     // Encodes control / turn JSON lines sent to the child CLI's stdin.
     std::string encode_initialize(std::uint64_t req_id, std::string_view startup_context = {}) const;
     std::string encode_initialized() const;
+
+    // The admin AI's shell guards (hook_calls.h): with set_guard_hooks, Claude's initialize registers nexus's
+    // PreToolUse callback. feed_vendor_line takes each hook_callback naming it, whatever was registered, before any
+    // other reading of the line; the session manager takes them to be judged.
+    void set_guard_hooks(bool on) { guard_hooks_ = on; }
+    bool guard_hooks() const { return guard_hooks_; }
+    std::vector<HookCall> take_hook_calls() { return std::exchange(hook_calls_, {}); }
+    // Claude's init message's claude_code_version: nothing before the message, "" when it did not say.
+    const std::optional<std::string>& claude_init_version() const { return claude_init_version_; }
     std::string encode_session_open(std::uint64_t req_id, std::string_view cwd,
                                     std::string_view resume_id, bool include_mcp,
                                     std::string_view model = {}, std::string_view effort = {},
@@ -108,13 +128,33 @@ public:
                              std::string_view vendor_sid, std::string_view text);
     std::string encode_stop(std::uint64_t req_id, std::uint64_t turn, std::string_view vendor_sid) const;
     std::string encode_catalog_query(std::uint64_t req_id) const;
+    // Codex: asks the goal its thread holds. The id carries the goal's revision, so an answer that a later notification
+    // has overtaken is known for old.
+    std::string encode_goal_query() const;
+    // Codex's account/read with refreshToken false (v1 backends.py:1736), the step of its boot between initialize and
+    // the thread (sessions.cpp advance_codex_boot; its answer is read by codex_account_answer, login_words.h).
+    std::string encode_account_read(std::uint64_t req_id) const;
+    // The account check this driver has not answered yet (Muse, Grok), by its id; 0 for none.
+    std::uint64_t open_account_check() const;
+    // The check was never answered (sessions.cpp, its deadline): the turn's failure, as a failed check is.
+    proto::Error account_check_unanswered(std::optional<std::uint64_t> turn);
+    // Whether a check failed since the last call: its driver is ended (sign_in.cpp end_unchecked_driver).
+    bool take_account_check_failed() { return std::exchange(account_check_failed_, false); }
 
     inline static constexpr std::uint64_t kAntigravityIdleSettleMs = 250;
+
+    // Row 2.3: whether a notification read while an ACP load is unanswered is the conversation's replay, and so is
+    // dropped: every one is, on Grok and Antigravity, but Grok's _x.ai/models/update (v1 backends.py capture_replay,
+    // 2197-2202). False for every other harness.
+    static bool is_load_replay(Harness h, std::string_view method);
 
     // Decodes one native line from stdout into zero or more DriverMessages.
     Status feed_vendor_line(std::string_view line, std::uint64_t active_turn,
                             std::vector<proto::DriverMessage>& events_out,
                             std::uint64_t now_ms = 0);
+    // After feed_vendor_line: None unless that line of a vendor harness (never the mock's nexus protocol) was not
+    // JSON, not a JSON object, or past proto::kMaxVendorLineValues. Any other refusal leaves it None.
+    VendorLineFault last_line_fault() const { return last_line_fault_; }
 
     // Requests the harness sends mid-turn and waits on (swap row 2.4, agent_requests.h): feed_vendor_line answers
     // each as it reads it. The answers wait here, in order, for the session manager to write to the harness's stdin;
@@ -126,6 +166,11 @@ public:
     bool has_agent_replies() const { return !agent_replies_.empty() || !agent_request_log_.empty(); }
     std::vector<std::string> take_agent_replies() { return std::exchange(agent_replies_, {}); }
     std::vector<std::string> take_agent_request_log() { return std::exchange(agent_request_log_, {}); }
+    // The clock, each poll: Muse's approval sweep when it is due (agent_requests::MuseApprovals::tick).
+    void tick_agent_requests(std::uint64_t now_ms);
+    const agent_requests::MuseApprovals& muse_approvals() const { return muse_approvals_; }
+    // For the trace walk only: a ledger of another capacity, or with a fault in it.
+    void set_muse_approvals(agent_requests::MuseApprovals m) { muse_approvals_ = std::move(m); }
 
     // R249 / R250: Turn & foreground-generation lifecycle for Antigravity ACP turns and steers.
     // What begin_turn_context changes, so a turn that fails to open can be rolled back (defined below the class).
@@ -155,7 +200,47 @@ public:
     void advance_clock(std::uint64_t now_ms);
     void check_claude_steer_timeout(std::uint64_t active_turn, std::uint64_t now_ms,
                                     std::vector<proto::DriverMessage>& events_out);
-    std::vector<std::string> take_untaken_steers();
+    // A steer written into the turn and not taken in by the harness, given back at the turn's end with whose words it
+    // is (the person's, or another AI's message), so the session can give back only what a stop keeps (row 2.10).
+    struct UntakenSteer {
+        std::string text;
+        bool person = true;
+    };
+    std::vector<UntakenSteer> take_untaken_steers();
+    // Every steer written into the turn and not yet taken in is untaken from now on (the turn failed or the driver is
+    // going): it joins what take_untaken_steers gives back.
+    void withdraw_untaken_steers();
+    // Claude begins a turn of its own to hand over what its background agents and shells finished (v1
+    // drivers/claude/src/driver.ts:1716-1730, take() :2119-2133). That turn is the wake's: the adapter says Wake at its
+    // first line and holds its lines; the manager adopts it (opens the wake turn and writes nothing to Claude) and
+    // replays them, or drops it and quells the rest of that turn (v1's `quelled`).
+    bool adopts_own_turn() const { return harness_ == Harness::Claude; }
+    std::vector<std::string> take_own_turn_lines();
+    void quell_own_turn();
+    // The lines taken for a turn that then did not open are dropped; running: the last own turn among them goes on.
+    void drop_taken_own_turn(bool running);
+    // The open turn's prompt must not reach Claude yet: a turn of Claude's own runs, and what is written into it is
+    // folded into it (v1 begins a send only at that turn's result, driver.ts:1966, 2462-2475).
+    bool prompt_waits() const { return claude_prompt_waits_; }
+    // The person stopped the open turn before its prompt was written: Claude's own turn is all that runs, and its
+    // result ends the open turn (v1 driver.ts:2462, t.stopping).
+    void own_turn_ends_open_turn();
+    // Claude is in a turn of its own (held, dropped, or going ahead of nexus's prompt): a stop interrupts it.
+    bool own_turn_running() const {
+        return claude_own_turn_quelled_ || claude_own_ends_ > 0 ||
+               (!claude_own_turn_lines_.empty() && !claude_own_result_held_);
+    }
+    // Work of the harness's own with no nexus turn open, which an upgrade must not cut: an own turn, or a background
+    // result Claude has queued and will begin a turn for (v1 driver.ts syncBusy, :1115-1125). A result it never begins one
+    // for stops counting after kHandOverMs. One that has ended and waits for the credits' reset is no work.
+    static inline constexpr std::uint64_t kHandOverMs = 60'000;
+    bool harness_busy(std::uint64_t now_ms) const {
+        return own_turn_running() ||
+               (claude_hand_over_ms_ && now_ms < *claude_hand_over_ms_ + kHandOverMs);
+    }
+    // A prompt of nexus's that crossed Claude's own turn: what that turn said so far, for the turn just opened. Claude
+    // ends its own turn first, inside the open one, then runs the prompt (v1 driver.ts:1693-1720, 2462-2475).
+    std::vector<std::string> take_crossed_lines();
     bool handoff_pending() const;
     bool prompt_generating() const { return prompt_generating_; }
     bool can_dispatch_queued_steer(std::uint64_t now_ms);
@@ -189,6 +274,8 @@ public:
     void apply_catalog_for_agents(const HarnessCatalog& cat);
     void park_antigravity_turn(std::vector<proto::DriverMessage>* events_out = nullptr);
 
+    // Grok: the session a driver loads, whose answer to session/load does not name it (v1 backends.py:2256).
+    void bind_loaded_session(const std::string& id);
     void bind_codex_thread(const std::string& id);
     std::string vendor_session_id() const { return vendor_sid_; }
     std::string effective_parent_model() const;
@@ -199,8 +286,25 @@ public:
     std::size_t claude_bg_tool_use_count() const { return claude_bg_tool_uses_.size(); }
     std::vector<std::string> active_child_labels() const;
     std::vector<std::pair<std::string, std::string>> active_child_runs() const;
+    // Every child the adapter counts, in order, a stalled one among them (active_child_labels leaves those out).
+    std::vector<std::string> active_child_ids() const;
+
+    // Muse's spawn calls (muse_spawns.h, models/MuseSpawns.tla): a child a failed spawn plainly made is stalled, no
+    // running child; the stuck line this host owes the AI, which the session manager says into a turn it has open.
+    const MuseSpawns& muse_spawns() const { return muse_spawns_; }
+    void set_muse_spawn_faults(MuseSpawns::Faults faults) { muse_spawns_ = MuseSpawns(faults); }
+    // It may go now: owed, Muse has answered the open turn with its id, and this turn was not asked already (v1 tries
+    // once a turn: muse_slots, muse_owed).
+    bool muse_stuck_ready() const {
+        return muse_spawns_.stuck() == MuseSpawns::Stuck::Owed && !muse_stuck_tried_ && !muse_reply_turn_id_.empty();
+    }
+    bool muse_stuck_tried() const { return muse_stuck_tried_; }
+    // The steer just encoded and written carried the line: Muse's answer to it says whether the turn took it
+    // (feed_vendor_line). A refusal is no failure of any turn.
+    void muse_stuck_sent();
 
 private:
+    VendorLineFault last_line_fault_ = VendorLineFault::None;
     struct AgyManageOp {
         std::string action;
         std::vector<std::string> conversation_ids;
@@ -213,10 +317,16 @@ private:
 
     // A request the harness waits on, or an answer to nexus's own approval/decide: answered or taken, and true.
     bool answer_agent_request(const JsonValue& doc, std::uint64_t now_ms);
+    agent_requests::Context agent_request_context(std::uint64_t now_ms);
+    void keep_agent_answer(agent_requests::Answer& ans);
+    bool muse_stuck_answer(const JsonValue& doc);
+    std::size_t live_children() const;
     proto::ChildAgents make_child_agents_msg(bool wake_required = false) const;
     void record_child_start(const std::string& id, std::string_view label,
                             std::string_view model = {}, std::string_view effort = {});
     bool record_child_end(const std::string& id);
+    // Each active Claude child's {model, effort} again from claude_runs_; true when one changed.
+    bool refresh_claude_child_runs();
     void clear_antigravity_turn_children(std::vector<proto::DriverMessage>* events_out);
     void emit_codex_item(const JsonValue& item, std::uint64_t active_turn,
                          std::vector<proto::DriverMessage>& events_out);
@@ -236,7 +346,33 @@ private:
 
     Harness harness_;
     std::string vendor_sid_;
+    // The requests whose refusal can mean a lost login (login_words.h), by id, until they are answered. Written by
+    // encode_session_open, which is const because the encoders are; read and cleared by feed_vendor_line.
+    mutable std::map<std::uint64_t, std::string> login_requests_;
+    // The account checks, the adapter's own requests (row 2.5 part 3): Muse's account/read
+    // after initialize's answer, then usage/refresh (v1 muse_account.py:444-457); Grok's _x.ai/billing after the
+    // session's answer (v1 backends.py:2252-2253). By id: the request this adapter waits on and the step it is
+    // (initialize, session/new and session/load are written by encode_initialize and encode_session_open, which are
+    // const). The adapter's own requests take ids from kAccountCheckFirstId up, a range the session manager's ids
+    // (1 up, one per request of one driver) never reach, so neither answer is taken for the other's.
+    static constexpr std::uint64_t kAccountCheckFirstId = std::uint64_t{1} << 40;
+    mutable std::map<std::uint64_t, std::string> account_checks_;
+    std::uint64_t next_account_check_id_ = kAccountCheckFirstId;
+    bool account_check_failed_ = false;
+    void send_account_check(std::string_view method);
+    bool account_check_answered(const JsonValue& doc, std::uint64_t active_turn,
+                                std::vector<proto::DriverMessage>& events_out);
     bool codex_thread_bound_ = false;
+    // Row 2.3: the request that opened this process's session (ACP session/new or session/load, Muse session/start)
+    // until it is answered, and the id it loaded ("" for a new one). encode_session_open records them; its answer
+    // binds the session id (an ACP load answers with none: the id loaded is the session's, as v1 backends.py:2256);
+    // and while an ACP load is unanswered, what the harness sends is the conversation's replay and is dropped (v1
+    // backends.py:2195-2202). Codex's open is answered to the driver manager (advance_codex_boot), so it is not kept.
+    mutable std::uint64_t open_req_id_ = 0;
+    mutable std::string open_loaded_id_;
+    // Set once an open is recorded: from then on only that open's answer binds the session id (v1 binds it from
+    // the open's answer alone), never a later reply that happens to carry a sessionId.
+    mutable bool open_recorded_ = false;
     std::map<std::string, std::string> active_children_; // call/session id -> sanitized label
     std::map<std::string, std::pair<std::string, std::string>> child_runs_; // id -> {model, effort}
     std::vector<std::string> child_order_;
@@ -245,8 +381,25 @@ private:
     std::map<std::string, std::string> claude_foreground_;   // foreground local_bash task_id -> run_id
     std::set<std::string> claude_background_;                // non-nested background Claude task_ids
     std::set<std::string> claude_commands_;                  // shell/Monitor Claude task_ids
+    std::vector<std::string> claude_finished_;               // "<label>: <summary>" of each finished background task
+    std::uint32_t claude_finished_commands_ = 0;             // how many of those are shells or Monitors
+    std::vector<std::string> claude_own_turn_lines_;         // Claude's own turn, held until the manager adopts it
+    bool claude_had_turn_ = false;                           // nexus has opened a turn on this Claude
+    bool claude_own_turn_quelled_ = false;                   // the own turn the manager dropped, until its result
+    bool claude_quelled_ends_turn_ = false;                  // and its result ends the open turn, which was stopped
+    bool claude_own_result_held_ = false;                    // the last held own turn has ended (its result is held)
+    std::uint32_t claude_own_results_held_ = 0;              // how many results the held lines have
+    std::uint32_t claude_own_ends_ = 0;                      // own turns that end inside the open turn, before its own
+    bool claude_prompt_waits_ = false;                       // one of them runs: the open turn's prompt is not written
+    std::uint64_t claude_fed_ms_ = 0;                        // when Claude last said something
+    std::vector<std::string> claude_crossed_lines_;          // what it said before that turn opened
+    // A background result Claude has queued and not yet taken in with a request, since when (v1 driver.ts `queued`): at
+    // rest, a turn of its own is to come for it. Counted from the end of the turn it ended in.
+    std::optional<std::uint64_t> claude_hand_over_ms_;
+    bool claude_requested_ = false;                          // Claude has begun a request since its last result
     std::set<std::string> claude_bg_tool_uses_;              // pending background launch tool_use_ids
     std::map<std::string, std::string> claude_fg_tool_to_task_; // foreground Agent tool_use_id -> task_id
+    ClaudeChildRuns claude_runs_;                            // each Claude child's model, effort and label
     // Every task_started tool_use_id, including background. parent_tool_use_id on a
     // sub-agent message is the tool id; the child key is the task id after task_started.
     std::map<std::string, std::string> claude_tool_to_task_;
@@ -280,15 +433,45 @@ private:
     std::string codex_last_closed_id_;
     std::string muse_turn_id_;
     std::string muse_closed_turn_id_;
+    // The turn id the turn/start answer gave (v1 backends.py muse_prompt: tid = result["turnId"]): only that turn's
+    // completed agentMessage is reply text. Empty until the answer, and again from turn/completed.
+    std::string muse_reply_turn_id_;
+    // Completed agentMessages (turn id, text) read before the turn/start answer named the turn.
+    std::vector<std::pair<std::string, std::string>> muse_early_replies_;
+    std::uint64_t muse_clock_ms_ = 0;                 // the open turn's start, for a steer's commandId
+    std::uint64_t muse_last_steer_req_ = 0;           // the last turn/steer encoded
+    std::optional<std::uint64_t> muse_stuck_req_;     // the stuck line's turn/steer, until it is answered
+    bool muse_stuck_tried_ = false;                   // the open turn was asked to take the stuck line
     std::optional<std::uint64_t> muse_retry_status_;
     std::set<std::string> muse_open_items_;
+    MuseSpawns muse_spawns_;
     std::optional<proto::Error> codex_error_notice_;
+    // The latest reset time of the windows used up in Codex's last rate-limit snapshot (v1 drivers/rpc/nexus_rpc/
+    // backends.py:698-711 codex_quota): what a usage limit then says of when the credits come back.
+    std::optional<std::uint64_t> codex_used_resets_at_;
+    // A window Claude rejected in the open turn (v1 drivers/claude/src/driver.ts:2263-2286): a limit only if the turn
+    // then fails, which it then names (2508-2529); a turn that ends well after it had none.
+    struct ClaudeRejected {
+        std::uint64_t turn = 0;
+        proto::ErrorCode code = proto::ErrorCode::UsageLimit;
+        std::optional<std::uint64_t> resets_at;
+    };
+    std::optional<ClaudeRejected> claude_rejected_;
     std::map<std::string, std::string> codex_text_;
     bool in_text_block_ = false;
     bool turn_active_ = false;
 
     // R249 / R250 Antigravity turn & steer FIFO state:
     std::uint64_t p0_req_id_ = 0;
+    // Row 2.10: the ids of steer calls written and not yet answered (numeric JSON-RPC ids). An answer to one is that
+    // steer's, not the turn's; an answer whose id is neither one of these nor the turn's own prompt is a stray (v1
+    // drivers/rpc/nexus_rpc/driver.py:472-503 and :539-540).
+    std::map<std::uint64_t, std::uint64_t> steer_calls_;  // call id -> steer id
+    // Each steer written and not yet settled, whose words it is with it: one the harness refuses is given back, never lost
+    // (v1 driver.py:472-503, "it stays, for the next turn").
+    std::map<std::uint64_t, UntakenSteer> steer_texts_;
+    std::vector<UntakenSteer> refused_untaken_;
+    void give_back_refused(std::uint64_t steer_id);
     bool ahead_ = false;
     bool turn_is_wake_or_peer_ = false;
     bool tools_used_ = false;
@@ -307,7 +490,7 @@ private:
     std::vector<ClaudeSteer> claude_steers_;
     bool claude_awaiting_steer_ack_ = false;
     std::uint64_t claude_boundary_result_ms_ = 0;
-    std::vector<std::string> claude_untaken_steers_;
+    std::vector<ClaudeSteer> claude_untaken_steers_;
     std::set<std::uint64_t> in_flight_steers_;
     std::vector<std::uint64_t> delivered_steers_;
     std::set<std::uint64_t> refused_steers_;
@@ -316,14 +499,20 @@ private:
     bool unbounded_queue_steers_ = false;
     bool concurrent_steer_sent_ = false;
 
+    bool take_codex_goal_answer(const JsonValue& doc, std::vector<proto::DriverMessage>& events_out);
+    void report_codex_goal(std::vector<proto::DriverMessage>& events_out) const;
     CodexGoalTracker goal_;
     CodexImageScope image_scope_;
     CodexTurnImages codex_images_;
 
+    // The admin AI's shell guards (hook_calls.h).
+    bool guard_hooks_ = false;
+    std::optional<std::string> claude_init_version_;
+    std::vector<HookCall> hook_calls_;
     // Requests from the harness (swap row 2.4).
     std::set<std::string> served_tools_;
     bool claude_permission_bypass_ = false;
-    std::uint64_t muse_decisions_ = 0;
+    agent_requests::MuseApprovals muse_approvals_;
     std::vector<std::string> agent_replies_;
     std::vector<std::string> agent_request_log_;
 };
@@ -342,12 +531,23 @@ struct HarnessAdapter::TurnContextSnapshot {
     std::vector<ClaudeSteer> claude_steers;
     bool claude_awaiting_steer_ack = false;
     std::uint64_t claude_boundary_result_ms = 0;
-    std::vector<std::string> claude_untaken_steers;
+    std::vector<ClaudeSteer> claude_untaken_steers;
     std::set<std::uint64_t> in_flight_steers;
     std::vector<std::uint64_t> delivered_steers;
     std::set<std::uint64_t> refused_steers;
     std::set<std::uint64_t> person_steers;
     bool concurrent_steer_sent = false;
+    std::vector<std::string> claude_own_turn_lines;
+    std::vector<std::string> claude_finished;
+    std::uint32_t claude_finished_commands = 0;
+    bool claude_own_turn_quelled = false;
+    bool claude_quelled_ends_turn = false;
+    bool claude_own_result_held = false;
+    std::uint32_t claude_own_results_held = 0;
+    std::uint32_t claude_own_ends = 0;
+    bool claude_prompt_waits = false;
+    std::optional<std::uint64_t> claude_hand_over_ms;
+    std::vector<UntakenSteer> refused_untaken;
 };
 
 // Per-harness outbound stdin line cap: Mock/nexus-protocol strictly honors docs/driver-protocol.md (1 MiB);

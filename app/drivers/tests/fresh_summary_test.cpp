@@ -158,6 +158,9 @@ void lost(Harness harness, bool is_peer) {
         if (method == "thread/resume" || method == "session/load" || method == "session/resume") {
             return {id + ",\"error\":{\"code\":-32002,\"message\":\"Session not found: gone\"}}"};
         }
+        if (method == "account/read") {
+            return {id + ",\"result\":{\"account\":{\"type\":\"chatgpt\",\"email\":\"made@up.test\",\"planType\":\"plus\"}}}"};
+        }
         if (method == "thread/start") return {id + ",\"result\":{\"thread\":{\"id\":\"new-one\"}}}"};
         if (method == "session/new" || method == "session/start") {
             return {id + ",\"result\":{\"sessionId\":\"new-one\",\"session\":{\"sessionId\":\"new-one\"}}}"};

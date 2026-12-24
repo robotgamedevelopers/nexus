@@ -117,7 +117,7 @@ public:
                 !ai.preferred.empty() ? ai.preferred : (!ai.accounts.empty() ? ai.accounts.front() : std::string{});
             roster_primary_accounts.push_back(primary);
         }
-        // An AI that goes on in a session runs on that session's account (engine.cpp follow_session_accounts), so that is the
+        // An AI that goes on in a session runs on that session's account (engine.cpp fill_launch_roster), so that is the
         // login its home gets.
         V1StoreState store;
         if (const Status st = read_v1_session_store(v1, name(), store); !st.ok()) return st;

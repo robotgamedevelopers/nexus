@@ -214,16 +214,22 @@ std::string compute_hold_reason(const BusState& state, const SessionEndpoint& se
     // Stopped by the person (app/common/stop_rule.h opensByItself; v1 Hub::holdReason, Glenn, 2026-12-09: "I don't
     // want other AIs to wake up that AI on messaging"): held, never lost, until the person prompts it, its sender told
     // so. First of every reason: no other lifts it.
-    if (state.stopped.count(ai_low) != 0) return stopped_hold_reason(sess.ai_name);
+    if (state.stopped.count(ai_low) != 0 || state.await_person.count(ai_low) != 0)
+        return stopped_hold_reason(sess.ai_name);
     if (const auto pit = state.presences.find(ai_low); pit != state.presences.end() && pit->second.duty == Duty::Off) {
         return sess.ai_name + " is " + presence_line(pit->second, now_ms) + "; nexus gives it to " +
                sess.ai_name + " when " + sess.ai_name + " is back on duty.";
     }
     if (const auto ait = avail_map.find(ai_low); ait != avail_map.end()) {
         const RuntimeAvailability& av = ait->second;
-        if (av.signed_out) return sess.ai_name + "'s account is signed out; nexus gives it when signed in.";
+        // v1 Hub::holdReason's words (src/sync/hub.cpp:2091-2095, :2101-2103).
+        if (av.signed_out) {
+            return sess.ai_name + "'s account " + (av.account.empty() ? std::string() : av.account + " ") +
+                   "is signed out; nexus gives it to " + sess.ai_name + " when it is signed in.";
+        }
         if (av.out_of_credits || (av.least_left && *av.least_left == 0)) {
-            return sess.ai_name + "'s account is out of credits (" + back_text(av.reset_at_s) + "); nexus gives it then.";
+            return sess.ai_name + "'s account is out of credits until its reset time, or its provider asked it to wait "
+                   "after a rate limit; nexus gives it to " + sess.ai_name + " then.";
         }
         if (av.blocked) return sess.ai_name + " is waiting on a person prompt; nexus gives it once unblocked.";
         if (!av.driver_down_why.empty()) return sess.ai_name + "'s driver is down (" + av.driver_down_why + "); held until ready.";
@@ -554,15 +560,18 @@ std::string build_return_summary(const BusState& state, std::uint64_t session_id
     }
     if (!sent_pending.empty()) {
         out += "\nWhat you sent that is not yet given:";
-        for (std::size_t i = 0; i < sent_pending.size() && i < kMaxReturnMail; ++i) {
-            out += "\n- " + sent_pending[i];
-        }
+        // The newest are named, as v1 names them (src/sync/ledger.cpp:307, at most kMaxLedgerMail, ledger.h:61); the older ones are counted.
+        const std::size_t first = sent_pending.size() > kMaxReturnMail ? sent_pending.size() - kMaxReturnMail : 0;
+        if (first > 0) out += "\n- " + std::to_string(first) + " older, not named here";
+        for (std::size_t i = first; i < sent_pending.size(); ++i) out += "\n- " + sent_pending[i];
     }
     if (!waiting_lines.empty() || person_q > 0) {
         out += "\nWaiting for you:";
         for (std::size_t i = 0; i < waiting_lines.size() && i < kMaxReturnMail; ++i) {
             out += "\n- " + waiting_lines[i];
         }
+        if (waiting_lines.size() > kMaxReturnMail)   // as v1: src/sync/ledger.cpp:258-259
+            out += "\n- and " + std::to_string(waiting_lines.size() - kMaxReturnMail) + " more";
         if (person_q > 0) out += "\n- " + std::to_string(person_q) + " queued person prompt(s).";
     }
     out += "\nYour presence: " + presence_line(p, now_ms);

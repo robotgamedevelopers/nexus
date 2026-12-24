@@ -67,6 +67,23 @@ std::string quoted(const std::string& s) { return "\"" + s + "\""; }
 
 enum class Attempt { Idle, Started, Appended };
 
+// The bridge's store, which the walk can make refuse its next commit (a finish whose save fails).
+class FlakyStore final : public StoreBackend {
+public:
+    bool fail_next = false;
+    Status load(StoredState& out) override { return inner_.load(out); }
+    Status commit(std::uint64_t expected_version, const StoredState& next) override {
+        if (fail_next) {
+            fail_next = false;
+            return Status::Refused("store_io", "the walk's store refused this commit", "none");
+        }
+        return inner_.commit(expected_version, next);
+    }
+
+private:
+    MemoryStoreBackend inner_;
+};
+
 class World {
 public:
     explicit World(BridgeFault fault) : fault_(fault) {
@@ -91,7 +108,7 @@ public:
                 return bus_->notice(ai, subject, body);
             });
         bridge_->set_fault_for_test(fault_);
-        if (!bridge_->recover(clock_.now_ms()).ok) fail("recover refused");
+        if (!bridge_->recover(clock_.now_ms(), RecoverCause::Restart).ok) fail("recover refused");
     }
 
     // The model's variables, read back.
@@ -111,6 +128,7 @@ public:
                 case OutboxStage::Sending: return quoted("sending");
                 case OutboxStage::Relayed: return quoted("relayed");
                 case OutboxStage::Unknown: return quoted("unknown");
+                case OutboxStage::NotSent: return quoted("not_sent");
             }
             return quoted("?");
         };
@@ -126,6 +144,7 @@ public:
             return quoted("?");
         };
         std::string r = "[accepted |-> " + set_lit(accepted_);
+        r += ", refused |-> " + set_lit(refused_);
         r += ", outbox |-> " + tuple_lit(kOut, outbox);
         r += ", attempt |-> " + tuple_lit(kOut, attempt);
         r += ", strays |-> " + set_lit(strays_);
@@ -181,12 +200,50 @@ public:
     bool finish(int o, RelayOutcome outcome) {
         const Attempt a = attempt_of(o);
         const bool allowed = (outcome == RelayOutcome::Relayed && a == Attempt::Appended) ||
-                             (outcome == RelayOutcome::NotSent && a == Attempt::Started) ||
                              (outcome == RelayOutcome::Unknown && a != Attempt::Idle);
         if (!allowed) return false;
         if (!bridge_->finish(out_key(o), outcome, clock_.now_ms()).ok) return fail("finish refused");
         if (outcome == RelayOutcome::Unknown && a == Attempt::Started) strays_.insert(o);
         attempt_[o] = Attempt::Idle;
+        return true;
+    }
+
+    // finish(Refused), nova-bus refused it, or finish(NotStarted), the send could not be started: not sent.
+    bool refuse(int o, RelayOutcome outcome) {
+        if (attempt_of(o) != Attempt::Started) return false;
+        if (!bridge_->finish(out_key(o), outcome, clock_.now_ms(), "nova-bus: walk refusal").ok) {
+            return fail("refuse refused");
+        }
+        refused_.insert(o);
+        attempt_[o] = Attempt::Idle;
+        return true;
+    }
+
+    // The attempt ends, but finish cannot save its answer: the store still says sending.
+    bool lose_answer(int o) {
+        const Attempt a = attempt_of(o);
+        if (a == Attempt::Idle) return false;
+        bridge_store_.fail_next = true;
+        const RelayOutcome outcome = a == Attempt::Appended ? RelayOutcome::Relayed : RelayOutcome::Unknown;
+        // What the store then says is recorded and checked against the model (a finish that saved anyway, or that
+        // never tried, as under a fault, shows there).
+        (void)bridge_->finish(out_key(o), outcome, clock_.now_ms());
+        bridge_store_.fail_next = false;
+        if (a == Attempt::Started) strays_.insert(o);
+        attempt_[o] = Attempt::Idle;
+        return true;
+    }
+
+    // The tick's recover: a message sending that no attempt runs is unknown.
+    bool recover() {
+        BridgeState bs;
+        if (!bridge_->load(bs).ok) return fail("load refused");
+        bool orphan = false;
+        for (const auto& kv : bs.entries) {
+            orphan = orphan || (kv.second.stage == OutboxStage::Sending && !bridge_->in_flight(kv.first));
+        }
+        if (!orphan) return false;
+        if (!bridge_->recover(clock_.now_ms(), RecoverCause::AnswerNotSaved).ok) return fail("recover refused");
         return true;
     }
 
@@ -260,7 +317,8 @@ public:
         for (int o : accepted_) {
             const auto it = bs.entries.find(out_key(o));
             if (it == bs.entries.end() ||
-                (it->second.stage != OutboxStage::Relayed && it->second.stage != OutboxStage::Unknown)) {
+                (it->second.stage != OutboxStage::Relayed && it->second.stage != OutboxStage::Unknown &&
+                 it->second.stage != OutboxStage::NotSent)) {
                 return false;
             }
         }
@@ -270,6 +328,7 @@ public:
     // One step towards drained; false when none is possible.
     bool drain_step() {
         if (!up_) return come_up();
+        if (recover()) return true;
         for (int o = 1; o <= kOut; ++o) {
             if (wire(o) || finish(o, RelayOutcome::Relayed)) return true;
         }
@@ -301,7 +360,7 @@ private:
 
     BridgeFault fault_;
     MemoryStoreBackend bus_store_;
-    MemoryStoreBackend bridge_store_;
+    FlakyStore bridge_store_;
     ManualClock clock_{1'796'000'000'000ull};
     BuiltinSecretScanner scanner_;
     NullWakeSink sink_;
@@ -310,6 +369,7 @@ private:
     bool ok_ = false;
 
     std::set<int> accepted_;
+    std::set<int> refused_;  // the model's ghost: messages an attempt of which ended Refused or NotStarted
     std::map<int, Attempt> attempt_;
     std::set<int> strays_;
     std::map<int, int> out_applied_;
@@ -330,6 +390,8 @@ int main(int argc, char** argv) {
     else if (args.faulty == "resend") fault = BridgeFault::ResendUnknown;
     else if (args.faulty == "nodedupe") fault = BridgeFault::NoDedupe;
     else if (args.faulty == "keywithoutinbox") fault = BridgeFault::KeyWithoutInbox;
+    else if (args.faulty == "recoverinflight") fault = BridgeFault::RecoverInFlight;
+    else if (args.faulty == "refusedrequeued") fault = BridgeFault::RefusedRequeued;
     else if (!args.faulty.empty()) {
         std::fprintf(stderr, "unknown fault %s\n", args.faulty.c_str());
         return 1;
@@ -345,8 +407,8 @@ int main(int argc, char** argv) {
 
     // An opening every walk takes, so that each hazard the reversed witnesses name is met on every seed: a relay cut
     // after it appended (resend), a crash while one is marked sending (resend), a message applied and then a crash
-    // before its acknowledgement (no dedupe), the same outside id on the second inbox (key without inbox), a relay
-    // refused and sent again (record before relay). Each is a step of the model; the walk then goes on at random.
+    // before its acknowledgement (no dedupe), the same outside id on the second inbox (key without inbox), a send
+    // that could not start (record before relay). Each is a step of the model; the walk then goes on at random.
     // A faulty walk may leave the model inside the opening (its records already show it) and then go on at random.
     auto step = [&](bool took, const char* what) {
         if (!took || w.failed()) {
@@ -374,12 +436,17 @@ int main(int argc, char** argv) {
             return;
         }
         if (!step(w.accept(2), "accept 2") || !step(w.start(), "start 2") ||
-            !step(w.finish(2, RelayOutcome::NotSent), "fail 2")) {
+            !step(w.refuse(2, RelayOutcome::NotStarted), "2 not started")) {
             return;
         }
         w.advance(1000);
-        (void)(step(w.start(), "start 2 again") && step(w.wire(2), "wire 2") &&
-               step(w.finish(2, RelayOutcome::Relayed), "ack 2"));
+        // A lost answer recovered on the tick while another attempt still runs (recover in flight), then a
+        // refusal (refused requeued).
+        (void)(step(w.accept(4), "accept 4") && step(w.accept(6), "accept 6") && step(w.start(), "start 4 and 6") &&
+               step(w.wire(4), "wire 4") && step(w.lose_answer(4), "lose 4's answer") &&
+               step(w.recover(), "recover 4, not 6") && step(w.wire(6), "wire 6") &&
+               step(w.finish(6, RelayOutcome::Relayed), "ack 6") && step(w.accept(5), "accept 5") &&
+               step(w.start(), "start 5") && step(w.refuse(5, RelayOutcome::Refused), "refuse 5"));
     }();
 
     // Each step picks a kind of action, then an instance of it; a pick that is not enabled now is tried again.
@@ -394,13 +461,13 @@ int main(int argc, char** argv) {
         const int o = 1 + static_cast<int>(rnd.below(kOut));
         const int m = 1 + static_cast<int>(rnd.below(kIn));
         bool took = false;
-        switch (rnd.below(16)) {
+        switch (rnd.below(17)) {
             case 0: took = rnd.below(4) == 0 && w.accept(o); break;
             case 1: took = w.accept_again(o); break;
             case 2: took = w.start(); break;
             case 3: took = w.wire(o); break;
             case 4: took = w.finish(o, RelayOutcome::Relayed); break;
-            case 5: took = w.finish(o, RelayOutcome::NotSent); break;
+            case 5: took = w.refuse(o, RelayOutcome::NotStarted); break;
             case 6: took = w.finish(o, RelayOutcome::Unknown); break;
             case 7: took = w.stray_wire(o); break;
             case 8: took = w.stray_end(o); break;
@@ -410,6 +477,14 @@ int main(int argc, char** argv) {
             case 12: took = rnd.below(2) == 0 && w.crash(); break;
             case 13: took = rnd.below(2) == 0 && w.down(); break;
             case 14: took = w.come_up(); break;
+            case 15: {
+                switch (rnd.below(3)) {
+                    case 0: took = w.refuse(o, RelayOutcome::Refused); break;
+                    case 1: took = rnd.below(2) == 0 && w.lose_answer(o); break;
+                    default: took = w.recover(); break;
+                }
+                break;
+            }
             default: took = w.deliver(m) || w.wire(o); break;
         }
         if (w.failed()) {

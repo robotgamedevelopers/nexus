@@ -132,6 +132,23 @@ target_compile_definitions(nexus_app_migration_cutover_on PRIVATE NEXUS_ENABLE_C
 # HandoverOptions.
 target_compile_definitions(nexus_app_migration_cutover_on PUBLIC NEXUS_MIGRATION_TEST_SEAM=1)
 
+# The shipped sources with the cutover built in and no test seam, so HandoverOptions is the shipped one: for
+# v2_live_cutover_test (the root CMakeLists.txt), which links it ahead of the engine's nexus_app_migration.
+add_library(nexus_app_migration_live STATIC EXCLUDE_FROM_ALL handover.cpp)
+target_include_directories(nexus_app_migration_live PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_include_directories(nexus_app_migration_live PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)
+target_link_libraries(nexus_app_migration_live PUBLIC
+    nexus_app_migration_v1
+    nexus_core_supervisor
+    nexus_core_crypto
+    nexus_core_platform
+    nexus_app_store
+    nexus_app_vault
+    nexus_app_bus
+)
+target_compile_options(nexus_app_migration_live PRIVATE ${app_migration_warnings})
+target_compile_definitions(nexus_app_migration_live PRIVATE NEXUS_ENABLE_CUTOVER=1)
+
 # The build check (roadmap row 5.5): no library that ships may carry the test fault seam.
 foreach(shipped nexus_app_migration)
     foreach(prop COMPILE_DEFINITIONS INTERFACE_COMPILE_DEFINITIONS)
@@ -162,6 +179,7 @@ add_library(nexus_app_importer STATIC
     importer_dashboards.cpp
     importer_homes.cpp
     importer_memory.cpp
+    importer_registry.cpp
     importer_gate.h
     importer_gate.cpp
 )
@@ -182,6 +200,7 @@ include(cmake/app_migration_inputs.cmake)
 app_migration_check_link_libraries(nexus_app_migration_v1)
 app_migration_check_link_libraries(nexus_app_migration)
 app_migration_check_link_libraries(nexus_app_migration_cutover_on)
+app_migration_check_link_libraries(nexus_app_migration_live)
 app_migration_check_link_libraries(nexus_app_importer)
 
 add_executable(app_migration_probe tests/probe.cpp)

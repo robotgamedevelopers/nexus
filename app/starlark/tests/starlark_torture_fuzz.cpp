@@ -27,6 +27,11 @@ void check_impl(bool cond, const char* expr, int line) {
 
 #define CHECK(expr) check_impl((expr), #expr, __LINE__)
 
+void check_loaded(const ReloadResult& r, int line) {
+    if (!r.ok) std::fprintf(stderr, "modules refused: %s\n", r.error.c_str());
+    check_impl(r.ok, "the modules load", line);
+}
+
 struct SplitMix64 {
     uint64_t state;
     explicit SplitMix64(uint64_t seed) : state(seed) {}
@@ -184,7 +189,7 @@ uint64_t run_json_and_ffi_fuzz() {
         "def test_echo():\n"
         "    if echo(7) != 7:\n"
         "        fail(\"bad echo\")\n"});
-    CHECK(host.load_modules(mods).ok);
+    check_loaded(host.load_modules(mods), __LINE__);
 
     // Deterministic explicit boundary checks: embedded NUL, invalid UTF-8, >4MiB frame.
     std::string res_buf;
@@ -313,7 +318,7 @@ def test_dst_module():
         StarlarkHost host(cap_host);
         auto mods = prelude;
         mods.push_back(ModuleSource{"dst.star", dst_star});
-        CHECK(host.load_modules(mods).ok);
+        check_loaded(host.load_modules(mods), __LINE__);
 
         std::map<std::string, int64_t> shadow;
 
@@ -409,7 +414,7 @@ def test_dst_module():
         StarlarkHost host(cap_host);
         auto good_mods = prelude;
         good_mods.push_back(ModuleSource{"dst.star", dst_star});
-        CHECK(host.load_modules(good_mods).ok);
+        check_loaded(host.load_modules(good_mods), __LINE__);
 
         std::atomic<bool> failed{false};
         std::atomic<uint64_t> race_ops{0};
@@ -443,7 +448,7 @@ def test_dst_module():
             auto bad = prelude;
             bad.push_back(ModuleSource{"dst.star", "def syntax_err(\n"});
             CHECK(!host.load_modules(bad).ok);
-            CHECK(host.load_modules(good_mods).ok);
+            check_loaded(host.load_modules(good_mods), __LINE__);
             race_ops.fetch_add(2u, std::memory_order_relaxed);
         }
         for (auto& th : threads) {
