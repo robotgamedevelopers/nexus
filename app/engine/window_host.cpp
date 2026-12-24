@@ -220,8 +220,7 @@ bool WindowHost::input(const Context& c, const core::interface::Input& input) {
     if (input.kind == InputKind::resize) return false;
     // The text of a key that pressed a button goes nowhere, whatever that press opened, closed or gave the keyboard to.
     // A pointer that moves meanwhile changes nothing of that.
-    if (input.kind != InputKind::pointer_move && input.kind != InputKind::pointer_leave &&
-        std::exchange(drop_text_, false) && input.kind == InputKind::text) return true;
+    if (input.kind != InputKind::pointer_move && std::exchange(drop_text_, false) && input.kind == InputKind::text) return true;
     if (input.kind == InputKind::focus) {
         // The window lost the focus: a press it held is cancelled (a drag goes back) and its hover leaves. The
         // hand-drawn window hears of it too.
