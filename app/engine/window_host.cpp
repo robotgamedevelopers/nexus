@@ -88,6 +88,10 @@ bool WindowHost::refresh(const Context& c, std::string& error) {
     const auto* front = c.shell.tab_strip().active_tab();
     c.shell.transcript_control().follow(front != nullptr ? front->tab_id : 0,
                                         front != nullptr && front->group == window::TabGroup::Ai ? front->session_id : 0);
+    if (const auto& cut = c.shell.prompt_notes().cut()) {
+        const auto session = cut->session;
+        c.shell.prompt_notes().settle(c.shell.draft_for_session(session).text);
+    }
     std::string state = window_state_json(WindowStateInput{c.shell, c.sync, width_, height_, c.calendar, c.notch,
                                                            c.engine != nullptr ? c.engine->secrets() : nullptr, c.version});
     const std::string* const given = c.layer_json;

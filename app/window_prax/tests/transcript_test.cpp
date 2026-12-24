@@ -453,6 +453,59 @@ void hide_mode_keeps_the_place_from(bool first) {
               std::to_string(need(before.text).at.top));
 }
 
+// Inside a long reply, whose pieces the other mode never laid out, and in a joined one's: the text at the view's top stays.
+void hide_mode_keeps_the_text_of_a_long_reply() {
+    Rig r;
+    for (int i = 0; i < 20; ++i) {
+        r.add(Kind::Ai, "answer " + std::to_string(i));
+        r.add(Kind::Bus, "emma\nnote " + std::to_string(i));
+    }
+    std::string text;
+    for (int i = 0; i < 60; ++i) {
+        text += (i != 0 ? "\n\n" : "") + std::string("part ") + std::to_string(i) + (i % 2 != 0 ? std::string(300, 'w') : "");
+    }
+    r.add(Kind::Ai, text);
+    r.look();
+    r.scroll(700, 3);   // only as far as this has the reply been laid out
+    const auto at_top = [&] {
+        const Drawn* best = nullptr;
+        for (const auto& d : drawn) {
+            if (d.text.rfind("part ", 0) == 0 && d.at.top <= 0 && (best == nullptr || d.at.top > best->at.top)) best = &d;
+        }
+        return best != nullptr ? *best : Drawn{};
+    };
+    const Drawn before = at_top();
+    check(!before.text.empty(), "inside the reply");
+    r.set_hide(false);
+    check(near(need(before.text).at.top, before.at.top, 1.5f), "the same line in the other mode: " +
+          std::to_string(before.at.top) + " then " + std::to_string(need(before.text).at.top));
+    r.set_hide(true);
+    check(near(need(before.text).at.top, before.at.top, 1.5f), "and back");
+}
+
+// A wheel's turn goes as far over replies never laid out, whose heights were guessed wrong, as over any.
+void a_glide_over_guesses_goes_all_the_way() {
+    Rig r;
+    for (int i = 0; i < 60; ++i) r.add(Kind::Ai, "answer " + std::to_string(i));
+    r.look();
+    const float from = need("answer 52").at.top;
+    core::interface::Input up;
+    up.kind = core::interface::InputKind::scroll;
+    up.x = 500;
+    up.y = 300;
+    up.dy = 3 * core::interface::kScrollLinePoints;
+    up.scroll_lines = true;
+    r.window.push(up);
+    float last = from;
+    for (int i = 0; i < 60; ++i) {
+        r.frames(1);
+        const float now = need("answer 52").at.top;
+        check(now > last - 0.5f, "and never back: " + std::to_string(last) + " then " + std::to_string(now));
+        last = now;
+    }
+    check(near(last - from, 120, 1.5f), "it goes its three lines: " + std::to_string(last - from));
+}
+
 void hide_mode_keeps_the_place() {
     hide_mode_keeps_the_place_from(false);
     hide_mode_keeps_the_place_from(true);   // the other mode was never laid out: its heights are guesses
@@ -570,6 +623,19 @@ void a_quoted_code_block_keeps_its_tabs() {
     if (!r.window.offer(press)) r.window.push(press);
     r.frames();
     check(edits.quoted == "all:\n\techo hi", "a double-click quotes it: " + edits.quoted);
+}
+
+// v1.0.80 src/view.cpp: the notice's bubble and ink, in the game's words.
+void what_was_cut_and_not_copied_stands_under_the_entries() {
+    Rig r;
+    r.add(Kind::Ai, "hello");
+    r.extra = R"(,"cut":{"omitted":8232,"given":1048576},"image_not_copied":"/ai/ada/chart.png")";
+    r.look();
+    const auto cut = need("8,232 of 1,048,576 bytes were left out: the prompt holds 32 KB.");
+    const auto image = need("Could not copy the image /ai/ada/chart.png: the system refused the clipboard.");
+    check(need("hello").at.bottom < image.at.top && image.at.bottom < cut.at.top, "under the entries, the cut last");
+    r.set_layer(R"({"ui_text":{"cut_prompt":"{omitted} gone"}})");
+    check(shows("8,232 gone"), "a word, live");
 }
 
 // ---- Tool lines ----
@@ -973,6 +1039,9 @@ int main() {
     run(hide_mode_hides_chatter, "hide_mode_hides_chatter");
     run(hide_mode_keeps_the_place, "hide_mode_keeps_the_place");
     run(entries_that_come_between_move_nothing, "entries_that_come_between_move_nothing");
+    run(hide_mode_keeps_the_text_of_a_long_reply, "hide_mode_keeps_the_text_of_a_long_reply");
+    run(a_glide_over_guesses_goes_all_the_way, "a_glide_over_guesses_goes_all_the_way");
+    run(what_was_cut_and_not_copied_stands_under_the_entries, "what_was_cut_and_not_copied_stands_under_the_entries");
     run(a_quoted_code_block_keeps_its_tabs, "a_quoted_code_block_keeps_its_tabs");
     run(history_as_a_scroll_leaves_the_end_moves_nothing, "history_as_a_scroll_leaves_the_end_moves_nothing");
     run(tool_lines, "tool_lines");

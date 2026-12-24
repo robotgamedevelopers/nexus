@@ -1611,7 +1611,12 @@ bool WindowShell::insert_committed_text(std::string_view text, double now_sec) {
     if (sid == 0) return false;
     end_prompt_history();
     auto& draft = draft_for_session(sid);
-    draft_edit::replace_selection(draft.text, draft.caret, draft.selection_anchor, text);
+    // What the prompt has no room for is left out (v1: frame_host.cpp takePromptText), the selection it replaces counted.
+    const std::size_t selected = std::max(draft.caret, draft.selection_anchor) - std::min(draft.caret, draft.selection_anchor);
+    const std::size_t left = draft.text.size() - std::min(selected, draft.text.size());
+    const std::string_view kept = cut_to_room(text, left < kPromptBytes ? kPromptBytes - left : 0);
+    if (!kept.empty()) draft_edit::replace_selection(draft.text, draft.caret, draft.selection_anchor, kept);
+    if (kept.size() != text.size()) prompt_was_cut(sid, text.size(), kept.size());
     return true;
 }
 

@@ -44,6 +44,11 @@ std::string session(const WindowStateInput& in) {
     if (const auto banner = in.shell.session_status_banner_for(tab->session_id); banner && banner->active && !credits_alone) {
         out += ",\"problem\":" + jl::json_escape(banner->summary);
     }
+    const auto& notes = in.shell.prompt_notes();
+    if (const auto image = notes.image(tab->session_id); !image.empty()) out += ",\"image_not_copied\":" + jl::json_escape(image);
+    if (const auto& cut = notes.cut(); cut && cut->session == tab->session_id) {
+        out += ",\"cut\":{\"omitted\":" + std::to_string(cut->omitted) + ",\"given\":" + std::to_string(cut->given) + "}";
+    }
     return out + "}";
 }
 
