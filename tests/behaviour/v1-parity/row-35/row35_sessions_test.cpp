@@ -20,6 +20,7 @@
 #include "../../../../app/drivers/sessions.h"
 #include "../../../../app/store/fs.h"
 #include "../../../../scripts/views/host/json_lite.h"
+#include "../common/v1_check.h"
 
 #include <cstdint>
 #include <cstdio>
@@ -42,17 +43,8 @@ using detail::JsonObject;
 using detail::JsonValue;
 namespace fs = std::filesystem;
 
-int g_pass = 0;
-int g_fail = 0;
-
 void report(const std::string& id, bool ok, const std::string& why = {}) {
-    if (ok) {
-        ++g_pass;
-        std::printf("PASS row-35 %s\n", id.c_str());
-    } else {
-        ++g_fail;
-        std::printf("FAIL row-35 %s: %s\n", id.c_str(), why.c_str());
-    }
+    if (CHECK_V1(ok, "row-35 " + id + ": " + why)) std::printf("PASS row-35 %s\n", id.c_str());
 }
 
 const JsonValue* field(const JsonValue& obj, const std::string& key) {
@@ -78,8 +70,9 @@ Status pass_through_wall(const SessionConfig&, const HarnessLaunchOptions&, std:
 
 }  // namespace
 
-#include "../common/parity_line.h"
 int main(int argc, char** argv) {
+    v1p::card("v1_parity_row35_sessions");
+    {
     std::string root, fixtures;
     for (int i = 1; i + 1 < argc; i += 2) {
         const std::string a = argv[i];
@@ -87,10 +80,7 @@ int main(int argc, char** argv) {
         if (a == "--fixtures") fixtures = argv[i + 1];
     }
     if (fixtures.empty()) {
-        if (root.empty()) {
-            std::fprintf(stderr, "usage: %s --root <repo> | --fixtures <dir>\n", argv[0]);
-            return 2;
-        }
+        SETUP(!root.empty(), std::string("usage: ") + argv[0] + " --root <repo> | --fixtures <dir>");
         fixtures = (fs::path(root) / "tests/fixtures/v1-parity/row-35").string();
     }
     nexus::views::detail::JsonValue fx;
@@ -99,10 +89,7 @@ int main(int argc, char** argv) {
         std::ostringstream ss;
         ss << in.rdbuf();
         std::string err;
-        if (!in.is_open() || !detail::parse_json(ss.str(), fx, err)) {
-            std::fprintf(stderr, "row-35: fixture session_settings.json: %s\n", err.c_str());
-            return 2;
-        }
+        SETUP(in.is_open() && detail::parse_json(ss.str(), fx, err), "row-35: fixture session_settings.json: " + err);
     }
 
     // The manager's home: a fresh directory under the system temp dir, removed at the end.
@@ -114,11 +101,9 @@ int main(int argc, char** argv) {
     std::unique_ptr<st::Store> store;
     MockProcessHost host;
     std::unique_ptr<DriverSessionManager> mgr;
-    if (!st::Store::open(mem, "row35", st::OpenOptions{}, store).is_ok() ||
-        !DriverSessionManager::open(*store, host, "g-row35", home.string(), mgr).is_ok() || !mgr) {
-        std::fprintf(stderr, "row-35: cannot open the A8 session manager\n");
-        return 2;
-    }
+    SETUP(st::Store::open(mem, "row35", st::OpenOptions{}, store).is_ok() &&
+              DriverSessionManager::open(*store, host, "g-row35", home.string(), mgr).is_ok() && mgr,
+          "row-35: cannot open the A8 session manager");
     mgr->set_wall_wrapper(pass_through_wall);
 
     for (const auto& s : arr(field(fx, "sessions"))) {
@@ -131,14 +116,12 @@ int main(int argc, char** argv) {
         cfg.project_dir = home.string();
         cfg.include_project_tools = false;
         const Status cs = mgr->create_or_update_session(cfg);
-        if (!cs.is_ok()) {
-            std::fprintf(stderr, "row-35: create session %s: %s\n", cfg.session_id.c_str(), cs.message().c_str());
-            return 2;
-        }
+        SETUP(cs.is_ok(), "row-35: create session " + cfg.session_id + ": " + cs.message());
     }
 
     for (const auto& step : arr(field(fx, "steps"))) {
         const std::string id = str(field(step, "id"));
+        v1p::Case in_case(id);
         const std::string session = str(field(step, "session"));
         const std::string text = str(field(step, "text"));
         const SessionSnapshot* typed = mgr->session(session);
@@ -150,10 +133,7 @@ int main(int argc, char** argv) {
         const JsonObject* expect = field(step, "expect") ? field(step, "expect")->as_object() : nullptr;
         for (const auto& [sid, want] : expect ? *expect : JsonObject{}) {
             const SessionSnapshot* snap = mgr->session(sid);
-            if (!snap) {
-                report(id + " " + sid, false, "no session");
-                continue;
-            }
+            SETUP(snap != nullptr, "row-35 " + id + " " + sid + ": no session");
             const std::string scope = sid == session ? "typed" : "untouched";
             if (const nexus::views::detail::JsonValue* m = field(want, "model"))
                 report(id + " " + sid + " model (" + scope + ")", snap->config.model == m->as_string_or(""),
@@ -174,7 +154,6 @@ int main(int argc, char** argv) {
 
     mgr.reset();
     fs::remove_all(home, ec);
-    std::printf("row-35 sessions: %d passed, %d failed\n", g_pass, g_fail);
-    parity_line("v1_parity_row35_sessions", g_pass, g_fail);
-    return g_fail == 0 ? 0 : 1;
+    }
+    return v1p::finish();
 }

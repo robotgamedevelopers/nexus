@@ -18,6 +18,7 @@
 
 #include "transcript.h"
 #include "session_cursor.h"
+#include "../common/v1_check.h"
 
 #include <cstdint>
 #include <cstdio>
@@ -33,12 +34,10 @@ namespace sy = nexus::app::sync;
 
 namespace {
 
-int g_pass = 0;
-int g_fail = 0;
-
+// One counted check; its case is the fixture id, the first word of id.
 void report(const std::string& id, bool ok, const std::string& why) {
-    (ok ? g_pass : g_fail)++;
-    std::printf("%s %s%s%s\n", ok ? "PASS" : "FAIL", id.c_str(), why.empty() ? "" : ": ", why.c_str());
+    v1p::Case kase(id.substr(0, id.find(' ')));
+    if (CHECK_V1(ok, id + (why.empty() ? "" : ": " + why))) std::printf("PASS %s%s%s\n", id.c_str(), why.empty() ? "" : ": ", why.c_str());
 }
 
 std::vector<std::vector<std::string>> read_tsv(const std::string& path) {
@@ -125,13 +124,13 @@ V1Switch v1_switch_model_after_limit(const std::vector<std::string>& c) {
 
 void server_cases(const std::string& dir) {
     const auto rows = read_tsv(dir + "/server-cases.tsv");
-    if (rows.empty()) report("server-cases.tsv", false, "fixture missing or empty");
+    SETUP(!rows.empty(), "server-cases.tsv: fixture missing or empty");
     for (const auto& c : rows) {
-        if (c.size() < 12) { report(c.empty() ? "S?" : c[0], false, "malformed fixture row"); continue; }
+        SETUP(c.size() >= 12, (c.empty() ? "S?" : c[0]) + ": malformed fixture row");
         const V1Switch v1 = v1_switch_model_after_limit(c);
         const bool fixture_is_v1 = v1.words == c[7] && std::to_string(v1.marker) == c[8] && v1.notification == c[9] &&
                                    v1.model == c[10] && v1.effort == c[11];
-        if (!fixture_is_v1) { report(c[0] + " (fixture)", false, "fixture disagrees with v1's Hub::switchModelAfterLimit"); continue; }
+        SETUP(fixture_is_v1, c[0] + ": fixture disagrees with v1's Hub::switchModelAfterLimit");
         // v2 has no server step that, at a model limit with switch_model_after_limit true, moves the session to
         // model_after_limit and commits the marked notice (app/drivers/credits.cpp only refuses a start while
         // model_limit_pending). Refusal cases (no switch) hold on v2 trivially; switch cases are missing.
@@ -145,9 +144,9 @@ void server_cases(const std::string& dir) {
 
 void window_cases(const std::string& dir) {
     const auto rows = read_tsv(dir + "/window-cases.tsv");
-    if (rows.empty()) report("window-cases.tsv", false, "fixture missing or empty");
+    SETUP(!rows.empty(), "window-cases.tsv: fixture missing or empty");
     for (const auto& c : rows) {
-        if (c.size() < 8) { report(c.empty() ? "W?" : c[0], false, "malformed fixture row"); continue; }
+        SETUP(c.size() >= 8, (c.empty() ? "W?" : c[0]) + ": malformed fixture row");
         const std::string& id = c[0];
         const std::string& kind = c[1];
         const std::string& text = c[2];
@@ -236,7 +235,7 @@ void style_cases(const std::string& dir, const std::string& root) {
     std::stringstream ss;
     ss << in.rdbuf();
     const std::string theme = ss.str();
-    if (theme.empty()) { report("L0", false, "scripts/views/theme.star not found under " + root); return; }
+    SETUP(!theme.empty(), "scripts/views/theme.star not found under " + root);
     const std::pair<const char*, const char*> keys[] = {
         {"switch_fill", "switchFill"}, {"switch_outline", "switchOutline"}, {"switch_ink", "switchInk"}};
     int n = 0;
@@ -254,19 +253,14 @@ void style_cases(const std::string& dir, const std::string& root) {
 
 }  // namespace
 
-#include "../common/parity_line.h"
 int main(int argc, char** argv) {
-    if (argc < 3) {
-        std::fprintf(stderr, "usage: %s <fixture dir> <repo root>\n", argv[0]);
-        return 2;
-    }
+    v1p::card("v1_parity_row37_fallback_switch_bubble");
+    SETUP(argc >= 3, std::string("usage: ") + argv[0] + " <fixture dir> <repo root>");
     const std::string dir = argv[1];
     const std::string root = argv[2];
     server_cases(dir);
     window_cases(dir);
     sync_cases();
     style_cases(dir, root);
-    std::printf("row-37: %d passed, %d failed\n", g_pass, g_fail);
-    parity_line("v1_parity_row37_fallback_switch_bubble", g_pass, g_fail);
-    return g_fail == 0 ? 0 : 1;
+    return v1p::finish();
 }
