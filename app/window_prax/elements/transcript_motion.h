@@ -4,7 +4,7 @@
 // The transcript element holds one TranscriptMotion and is one TranscriptColumn. Each Prax round, in this order:
 //   1. the element makes the scroller and the column, groups the entries into items and measures the last layout;
 //   2. motion.place(): where the view stands. The motion may set the scroller's scroll and its follow-end here;
-//   3. the element declares the items in sight, telling the motion, as TextMarks, what text and images it drew;
+//   3. the element declares the items in sight, telling the motion what text, links and images it drew;
 //   4. motion.declared(): the find bar's matches are lit in what was declared, and a reveal is asked for.
 // After the rounds, motion.laid_out(). An input goes to motion.event() first.
 //
@@ -13,11 +13,20 @@
 #pragma once
 
 #include "element.h"
-#include "text_marks.h"
+#include "reply.h"
 
+#include <compare>
 #include <memory>
 
 namespace nexus::app::window_prax {
+
+// One block of an AI's reply: its entry (the place among the session's entries; entry_count() for the one still growing)
+// and its number in it. The keys that step a selection move by these (v1: ChatSelection::Block).
+struct TextBlock {
+    std::size_t entry = 0;
+    std::size_t part = 0;
+    auto operator<=>(const TextBlock&) const = default;
+};
 
 // What the moving part asks of the column. Good for the round it is given in.
 class TranscriptColumn {
@@ -57,6 +66,12 @@ public:
     // The texts find searches in an entry, as it is drawn (a tool line's label, a bus message's label and body, a
     // reply's paragraphs); none for an entry that does not show.
     virtual std::vector<std::string> find_units(std::size_t index) const = 0;
+    // The same for ONE item, in the order they are drawn: a piece of a long reply gives its own part, any other item its
+    // entries' units in order.
+    virtual std::vector<std::string> item_find_units(std::size_t item) const = 0;
+    // The source a double-click on that block quotes: a table as Markdown, a code block without its last line feeds, a
+    // list item without its marker.
+    virtual std::string block_text(const TextBlock& block) const = 0;
 };
 
 // Where the view stands this round.
@@ -65,8 +80,24 @@ struct TranscriptPlace {
     float offset = 0;      // px of the content above the view
 };
 
-class TranscriptMotion : public TextMarks {
+class TranscriptMotion {
 public:
+    virtual ~TranscriptMotion() = default;
+    // ---- What was drawn, in reading order, each round (reply.h ReplySink, with the entry it is in) ----
+    // Text a drag selects and a double-click quotes: a block of an AI's reply, or, with none, another bubble's.
+    virtual void paragraph(PrLayoutNode node, std::optional<TextBlock> block) { (void)node; (void)block; }
+    virtual void link(PrLayoutNode leaf, const std::string& url) { (void)leaf; (void)url; }
+    // A double-click on `node` quotes `text`, in place of its paragraph's own.
+    virtual void quote_as(PrLayoutNode node, std::string text) { (void)node; (void)text; }
+    virtual ReplySink::ImageMarks image(PrLayoutNode box, const ReplyImageDrawn& image) {
+        (void)box; (void)image;
+        return {};
+    }
+    // A node whose text find must not count or light: a control's.
+    virtual void aside(PrLayoutNode node) { (void)node; }
+    // Whether something is selected: a press on a link then opens nothing.
+    virtual bool selected() const { return false; }
+
     // The node's "motion" object (null for none): its fields are the moving part's own.
     virtual bool read(Reader& r, const JsonValue* node, const std::string& where) = 0;
     virtual void commit() = 0;
