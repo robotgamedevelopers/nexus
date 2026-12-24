@@ -154,6 +154,21 @@ void presses() {
     check(has(rig.click(fast.x + 20, fast.y + 10), R"({"kind":"row_picked","list":"picker","row":"fast"})"), "a press on a row picks it");
     check(!has(rig.click(face.x + 20, face.y + 10), "card_outside"), "one on the card's face is not outside");
     check(has(rig.click(5, 700), R"("kind":"card_outside","card":"picker_card")"), "one beside it is");
+    // The tab strip stays the person's over these, and is under the accounts' card.
+    const auto tab = rig.box("tab:2");
+    check(!has(rig.click(tab.x + 4, tab.y + tab.h / 2), "card_outside"), "a press on the strip is the strip's");
+    if (!rig.show(R"({"kind":"account","account":"a","accounts":[{"name":"a","email":"a@example.com"},{"name":"b","label":"Work"}]})")) return;
+    check(rig.box("picker:row:a").text == "a@example.com" && rig.box("picker:row:b").text == "Work", "the accounts as a person knows them");
+    check(has(rig.click(tab.x + 4, tab.y + tab.h / 2), "card_outside"), "the accounts' card has the strip's presses too");
+}
+
+// v1.0.80 src/view.cpp accountSelector: "a tall menu centred in the whole window never reaches up over the tabs".
+void a_tall_card_is_clear_of_the_strip() {
+    Rig rig("picker-tall");
+    rig.layer = R"({"message_card":{"visible_rows":30}})";
+    if (!rig.show(load(30, 0))) return;
+    const auto face = rig.box("picker_card/face"), header = rig.box("header_row");
+    check(face.y >= header.y + header.h - 1, "its face stops under the tabs: " + std::to_string(face.y));
 }
 
 void a_long_list_follows_its_light() {
@@ -236,6 +251,7 @@ void cuts_and_refusals() {
 int main() {
     the_card_and_its_rows();
     presses();
+    a_tall_card_is_clear_of_the_strip();
     a_long_list_follows_its_light();
     a_narrow_window();
     live_edits();

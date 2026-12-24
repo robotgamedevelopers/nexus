@@ -42,6 +42,7 @@ each lists its fields. The game also describes a **kit theme**: the variant, the
 | `transcript` | a session's conversation, whole: it reads and lays out the entries itself | `elements/transcript.h` |
 | `bubble` | one box of text as a conversation's, for what stands under it | `elements/bubble.h` |
 | `drop_menu` | the menu that drops from the selected tab, one shape with it | `elements/drop_menu.h` |
+| `selector` | the rows of a picker, one lit; it stands in a `card` | `elements/selector.h` |
 | `legacy` | the hand-drawn window, where the node's box is | `elements/legacy.h` |
 
 Where any node sits in its parent (sizes, margins, `flex`, `self`) is the same for all of them: `elements/place.h`.
@@ -58,13 +59,13 @@ The engine names one module, `scripts/views/window.star`, and calls it only when
   (`{"kind": "key", "chord", "repeat"}`).
 
 `state` has one section for each part of the window (`app/engine/window_state.h` lists them): `window`, `lock`, `link`,
-`clock` (the date and time, which change once a second and so call `frame` once a second), `tabs`, `session`, `prompt`, `menu`, `modal`, `find`, `terminal`. While the window is locked only the first three are
+`clock` (the date and time, which change once a second and so call `frame` once a second), `tabs`, `session`, `prompt`, `menu`, `picker`, `modal`, `find`, `terminal`. While the window is locked only the first three are
 there. Long data (a transcript's text, an image's bytes) is not in it: the element that shows it reads it from the
 window's sync.
 
 An action is `{"do": name, ...}`; the table is `app/engine/window_actions.cpp`: `select_tab` (`id`), `move_tab` (`id`,
 `to`, `strip`, `select`), `menu_shown`, `menu_hidden`, `select_session` (`id`), `archive_lit` (`id`), `sound` (`cue`), and the prompt's: `nudge`, `hold`, `release`
-(`interrupt`), `send_draft`, `take_queue`, `clear_prompt`, `prompt_notice` (`text`). One the engine does not know is refused with a line in the log, and the rest go on.
+(`interrupt`), `send_draft`, `take_queue`, `clear_prompt`, `prompt_notice` (`text`); and the pickers': `picker_open` (`kind`), `picker_point` (`value`), `picker_close`, `enter_command` (`text`), `command_ran` (`remember`), `load_session` (`id`), `set_account` (`name`). One the engine does not know is refused with a line in the log, and the rest go on.
 
 Each part of the window is a module of its own, `scripts/views/window_<name>.star`, with `view(state, layer)`, its nodes,
 and `event(state, event, layer)`; `window.star` puts them together.
@@ -92,6 +93,7 @@ To add a kind of node: one file pair in `app/window_prax/elements/`, its line in
 | The order of the groups of tabs (dashboards, AIs, terminals), and which kinds stand together | `_BUILTINS` in `scripts/views/window_rules.star` (`tab_groups` is a locked rule of the layer: only a fork's own settings change it); `in_groups` in `scripts/views/window_tabs.star` | the next frame |
 | The header beside a Mac's camera housing | `_notch_lanes` in `scripts/views/window_tabs.star`; `ui_flags.notch_aware`, `ui_style.notch_margin`, `ui_style.notch_min_lane_width` | the next frame |
 | The session menu: its rows, their words, lights and mark, its look and its sounds | `scripts/views/window_menus.star`, and the layer's `account_menu` | the next time it opens; an open one's look at once |
+| The pickers (models, efforts, archived sessions, accounts): their rows, words, keys, look and sounds, and what a pick does | `scripts/views/window_pickers.star`, `window_rules.star` `_choice_picker`, `window_words.star`, and the layer's `message_card`, `model_effort_keys`, `ui_keys` | the next frame, an open one too |
 | The session menu's keys: which open it, step it, pick, close it, carry it to another tab or go past it | `scripts/views/window_rules.star` (`session_menu_chords`), and the layer's `window_keys`, `session_menu_passes` and `ui_flags` | the next key |
 | The kit's palette and text roles (v1's `windowTheme` mapping) | `scripts/views/window_tabs.star` (`kit_theme`) | editing the file |
 | Which key does what, by tab, menu and card | `scripts/views/window_config.star` (`WINDOW_KEYS` and the maps under it) and the layer's key maps; the rules are `scripts/views/window_rules.star` (`key_action`) | the next key, for the keys that go through these rules (below) |
