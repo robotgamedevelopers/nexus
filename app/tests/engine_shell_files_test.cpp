@@ -119,6 +119,21 @@ void test_protected_paths() {
     }
     CHECK(picture(outside) == outside_before);
 
+    // What could not be held is not lost for another file's sake: one of 5 MB, and more than is held of all together.
+    const fs::path big = project("big");
+    put(big / ".claude" / "big.db", std::string(5u << 20, 'b'));
+    for (int i = 0; i < 20; ++i) put(big / ".claude" / ("f" + std::to_string(i)), std::string(4u << 20, 'f'));
+    ::mkfifo((big / ".claude" / "pipe").c_str(), 0600);
+    const engine::ProtectedPaths large(big.string());
+    CHECK(large.restore_changed().empty());
+    put(big / ".claude" / "note", "hi");
+    CHECK(large.restore_changed() == ".claude");
+    CHECK(!fs::exists(big / ".claude" / "note") && fs::file_size(big / ".claude" / "big.db") == 5u << 20);
+    for (int i = 0; i < 20; ++i) CHECK(fs::file_size(big / ".claude" / ("f" + std::to_string(i))) == 4u << 20);
+    CHECK(fs::exists(big / ".claude" / "pipe"));
+    put(big / ".claude" / "big.db", std::string(5u << 20, 'c'));  // changed, and it cannot be put back: said
+    CHECK(large.restore_changed() == ".claude");
+
     // .git itself swapped for a link to a folder of the server's: nothing is written there, and .git is a folder again.
     const fs::path p = project("swapped");
     const engine::ProtectedPaths was(p.string());
@@ -207,14 +222,16 @@ void test_the_path_and_its_reads() {
     put(dir / "shell", "#!/bin/sh\necho hello\nPATH=/mine/bin:$PATH\nexport PATH\nexec /bin/sh \"$@\"\n");
     ::chmod((dir / "shell").c_str(), 0755);
     CHECK(engine::login_shell_path((dir / "shell").string(), dir.string(), "pat", cancel).compare(0, 10, "/mine/bin:") == 0);
-    CHECK(engine::login_shell_path("sh", dir.string(), "pat", cancel) == system);
-    CHECK(engine::login_shell_path((dir / "none").string(), dir.string(), "pat", cancel) == system);
+    CHECK(engine::login_shell_path("sh", dir.string(), "pat", cancel).empty());
+    CHECK(engine::login_shell_path((dir / "none").string(), dir.string(), "pat", cancel).empty());
     // A startup that leaves a program holding its output does not hold this.
     put(dir / "holds", "#!/bin/sh\nsleep 600 &\nexec /bin/sh \"$@\"\n");
     ::chmod((dir / "holds").c_str(), 0755);
     const auto t0 = std::chrono::steady_clock::now();
     CHECK(engine::login_shell_path((dir / "holds").string(), dir.string(), "pat", cancel) == system);
     CHECK(std::chrono::steady_clock::now() - t0 < std::chrono::seconds(9));
+    engine::ShellPath fixed("/only/bin");
+    CHECK(fixed.get(cancel) == "/only/bin");
 
     put(dir / "sdk" / "go1.26" / "bin" / "go", "");
     put(dir / "sdk" / "dotnet-10" / "dotnet", "");

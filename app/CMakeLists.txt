@@ -1143,7 +1143,7 @@ if(NEXUS_UNIFIED_ENGINE)
                      WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_descriptor_limit_test)
             set_tests_properties(app_engine_descriptor_limit_test PROPERTIES LABELS functional TIMEOUT 60)
         endif()
-        foreach(walk IN ITEMS ai_facts attention_facts project_shell)
+        foreach(walk IN ITEMS ai_facts attention_facts project_shell protected_paths)
             add_executable(app_engine_${walk}_walk tests/engine_${walk}_walk.cpp)
             target_link_libraries(app_engine_${walk}_walk PRIVATE nexus_app_engine)
             target_compile_options(app_engine_${walk}_walk PRIVATE ${app_warnings})
@@ -1645,6 +1645,15 @@ if(NEXUS_UNIFIED_ENGINE)
                 engine_tlc(app_engine_tlc_project_shell_trace_${seed} EngineProjectShellTrace EngineProjectShellTrace.cfg
                            pass WALK app_engine_project_shell_walk DATA EngineProjectShellTraceData SEED ${seed} STEPS 150)
             endforeach()
+            # The protected paths of a project several commands run in (ProtectedProject).
+            engine_tlc(app_engine_tlc_protected_paths EngineProtectedPaths EngineProtectedPaths.cfg pass NODEADLOCK)
+            engine_tlc(app_engine_tlc_protected_paths_own_before EngineProtectedPaths
+                       witnesses/WEngineProtectedPathsOwnBefore.cfg invariant PROPERTY PutBack NODEADLOCK)
+            engine_tlc(app_engine_tlc_protected_paths_trace EngineProtectedPathsTrace EngineProtectedPathsTrace.cfg pass
+                       WALK app_engine_protected_paths_walk DATA EngineProtectedPathsTraceData SEED 1 STEPS 200)
+            engine_tlc(app_engine_tlc_protected_paths_trace_left EngineProtectedPathsTrace EngineProtectedPathsTrace.cfg
+                       invariant PROPERTY Matches
+                       WALK app_engine_protected_paths_walk DATA EngineProtectedPathsTraceData SEED 1 STEPS 60 FAULTY left)
             engine_tlc(app_engine_tlc_project_shell_trace_answer EngineProjectShellTrace EngineProjectShellTrace.cfg
                        invariant PROPERTY Matches
                        WALK app_engine_project_shell_walk DATA EngineProjectShellTraceData SEED 1 STEPS 60 FAULTY answer)

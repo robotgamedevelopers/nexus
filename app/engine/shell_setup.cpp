@@ -73,9 +73,9 @@ std::string login_shell_path(const std::string& shell, const std::string& home, 
     (void)shell;
     (void)home;
     (void)user;
-    return kShellSystemPath;
+    return {};
 #else
-    if (shell.empty() || shell[0] != '/' || ::access(shell.c_str(), X_OK) != 0) return kShellSystemPath;
+    if (shell.empty() || shell[0] != '/' || ::access(shell.c_str(), X_OK) != 0) return {};
     // The walled runner's own way of running a program, with no wall: it ends what the shell's startup left holding its
     // output, and hears a cancel.
     WalledPreparedSpawn run;
@@ -96,7 +96,7 @@ std::string login_shell_path(const std::string& shell, const std::string& home, 
     };
     WalledBackendOutcome out;
     const auto st = make_os_walled_process_backend()->execute(run, {}, 10000, cancel, with, out);
-    if (!st.ok() || !out.launched || out.timed_out || out.cancelled) return kShellSystemPath;
+    if (!st.ok() || !out.launched || out.timed_out || out.cancelled) return {};
     return shell_path_from(said);
 #endif
 }
@@ -185,7 +185,8 @@ std::string ShellPath::get(const std::atomic<bool>& cancel) {
     }
     // Each folder by its real path: the wall grants real paths, and follows no link in a folder it does not grant.
     std::vector<std::string> real;
-    for (const std::string& f : folders_of(login_shell_path(shell, home, user, cancel))) {
+    const std::string said = login_shell_path(shell, home, user, cancel);
+    for (const std::string& f : folders_of(said.empty() ? std::string(kShellSystemPath) : said)) {
         std::error_code ec;
         const fs::path c = fs::canonical(fs::path(f), ec);
         const std::string d = !ec && fs::is_directory(c, ec) ? c.string() : f;
@@ -199,6 +200,7 @@ std::string ShellPath::get(const std::atomic<bool>& cancel) {
     if (!ec) path = with_developer_bin(path, (link.parent_path() / target).string());
 #endif
     if (cancel.load()) return path;  // the call it was asked for is over; the next one works it out
+    if (said.empty() && ++failed_ < 3) return path;
     path_ = path;
 #endif
     return path_;

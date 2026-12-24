@@ -519,7 +519,9 @@ std::vector<std::string> build_scrubbed_unwalled_env(const std::vector<std::stri
         const std::size_t eq = kv.find('=');
         if (eq != std::string::npos && eq > 0 && !has_nul(kv)) {
             const std::string_view name = std::string_view(kv).substr(0, eq);
-            if (!is_forbidden_untrusted_env_name(name)) {
+            // An askpass that asks nobody is no way in: it is what keeps the login's own from putting up a dialog.
+            const bool asks_nobody = kv == "GIT_ASKPASS=/usr/bin/false" || kv == "SSH_ASKPASS=/usr/bin/false";
+            if (asks_nobody || !is_forbidden_untrusted_env_name(name)) {
                 set_or_replace_env(out, name, std::string_view(kv).substr(eq + 1));
             }
         }
@@ -905,7 +907,10 @@ public:
                 pid_val = slot->proc.running() ? slot->proc.pid() : 0;
             }
 
-            if (pid_val == 0 || leader_has_exited_unreaped(pid_val)) {
+            // An AI's own command is over when its output is: what its shell left writing goes on until then, as in v1
+            // (project_tools.py _drain), or until the deadline or a cancel.
+            const bool over = !prepared.one_stream || !out_read.valid() || out.cancelled || out.timed_out;
+            if (pid_val == 0 || (over && leader_has_exited_unreaped(pid_val))) {
                 // Sweep any surviving background group members (e.g. `sleep 3600 &`) BEFORE reaping
                 // the zombie leader so `pid == pgid` cannot be recycled and leader exit status stays intact.
                 {

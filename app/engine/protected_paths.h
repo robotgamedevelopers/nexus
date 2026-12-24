@@ -14,8 +14,11 @@
 #include <array>
 #include <cstdint>
 #include <map>
+#include <mutex>
+#include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 
 namespace nexus::app::engine {
 
@@ -45,6 +48,22 @@ public:
 private:
     std::string project_;
     std::array<Tree, kProtectedProjectPaths.size()> before_;  // empty: it was not there
+};
+
+// One project's protected paths while commands run in it, several at once: all are held to what the first of them found,
+// and a reading and a putting back never cross. So a command is told of a change another of the AI's made meanwhile.
+// app/engine/models/EngineProtectedPaths.tla; tests/engine_protected_paths_walk.cpp.
+class ProtectedProject {
+public:
+    explicit ProtectedProject(std::string project) : project_(std::move(project)) {}
+    void enter();         // before a command
+    std::string leave();  // once every process of it has ended: ProtectedPaths::restore_changed
+
+private:
+    std::mutex mu_;
+    std::string project_;
+    int inside_ = 0;
+    std::optional<ProtectedPaths> before_;
 };
 
 }  // namespace nexus::app::engine

@@ -156,28 +156,8 @@ void read_tree(int parent, const std::string& name, const std::string& as, int d
     out[as] = std::move(e);
 }
 
-// Whether the tree at `parent`/`name` is still `before`. It ends at the first difference and holds nothing of what is
-// there now, so a command that filled a protected directory costs no memory. `seen` counts the entries met.
-bool same_tree(int parent, const std::string& name, const std::string& as, const ProtectedPaths::Tree& before,
-               std::size_t& seen) {
-    const auto at = before.find(as);
-    struct stat st{};
-    if (at == before.end() || ::fstatat(parent, name.c_str(), &st, AT_SYMLINK_NOFOLLOW) != 0) return false;
-    const ProtectedPaths::Entry& was = at->second;
-    ++seen;
-    const char kind = S_ISLNK(st.st_mode) ? 'l' : S_ISDIR(st.st_mode) ? 'd' : S_ISREG(st.st_mode) ? 'f' : 'o';
-    if (kind != was.kind || (kind != 'l' && static_cast<std::uint32_t>(st.st_mode & 07777) != was.mode)) return false;
-    if (!was.kept) return times_of(st) == was.data;
-    if (kind == 'l') return link_target(parent, name) == was.data;
-    if (kind == 'd') {
-        const Fd dir(::openat(parent, name.c_str(), kDir));
-        if (!dir) return false;
-        for (const std::string& n : names_in(dir.fd)) {
-            if (!same_tree(dir.fd, n, as.empty() ? n : as + "/" + n, before, seen)) return false;
-        }
-        return true;
-    }
-    if (static_cast<std::uint64_t>(st.st_size) != was.data.size()) return false;
+// Whether the file `name`, of the size of `was`, still holds its bytes.
+bool same_bytes(int parent, const std::string& name, const std::string& was) {
     const Fd f = open_file(parent, name);
     if (!f) return false;
     std::size_t done = 0;
@@ -186,9 +166,9 @@ bool same_tree(int parent, const std::string& name, const std::string& as, const
         const ssize_t n = ::read(f.fd, buf, sizeof(buf));
         if (n < 0 && errno == EINTR) continue;
         if (n < 0) return false;
-        if (n == 0) return done == was.data.size();
+        if (n == 0) return done == was.size();
         const std::size_t got = static_cast<std::size_t>(n);
-        if (got > was.data.size() - done || was.data.compare(done, got, buf, got) != 0) return false;
+        if (got > was.size() - done || was.compare(done, got, buf, got) != 0) return false;
         done += got;
     }
 }
@@ -275,6 +255,49 @@ void write_tree(int parent, const std::string& name, const std::string& as, cons
     tried(::fchmod(dir.fd, static_cast<mode_t>(at->second.mode)));
 }
 
+// Makes `parent`/`name` what `before` has as `as`, touching only what differs, and says whether anything did. What
+// could not be held is compared by its times and left as it is, never removed for another file's sake. Nothing of what
+// is there now is held, so a command that filled a protected directory costs no memory.
+bool put_back(int parent, const std::string& name, const std::string& as, const ProtectedPaths::Tree& before) {
+    struct stat st{};
+    const bool there = ::fstatat(parent, name.c_str(), &st, AT_SYMLINK_NOFOLLOW) == 0;
+    const auto at = before.find(as);
+    if (at == before.end()) {
+        if (there) remove_tree_at(parent, name);
+        return there;
+    }
+    const ProtectedPaths::Entry& was = at->second;
+    if (!was.kept) return !there || times_of(st) != was.data;
+    const char kind = !there ? '-' : S_ISLNK(st.st_mode) ? 'l' : S_ISDIR(st.st_mode) ? 'd' : S_ISREG(st.st_mode) ? 'f' : 'o';
+    const bool same_mode = there && static_cast<std::uint32_t>(st.st_mode & 07777) == was.mode;
+    if (kind == 'd' && was.kind == 'd') {
+        bool changed = !same_mode;
+        if (changed) tried(::fchmodat(parent, name.c_str(), 0700, AT_SYMLINK_NOFOLLOW));
+        const Fd dir(::openat(parent, name.c_str(), kDir));
+        if (!dir) return true;
+        const std::string beneath = as.empty() ? std::string() : as + "/";
+        for (const std::string& n : names_in(dir.fd)) changed = put_back(dir.fd, n, beneath + n, before) || changed;
+        for (auto it = before.upper_bound(beneath); it != before.end(); ++it) {
+            if (it->first.compare(0, beneath.size(), beneath) != 0) break;
+            const std::string n = it->first.substr(beneath.size());
+            struct stat child{};
+            if (n.find('/') != std::string::npos || ::fstatat(dir.fd, n.c_str(), &child, AT_SYMLINK_NOFOLLOW) == 0) continue;
+            write_tree(dir.fd, n, it->first, before);
+            changed = true;
+        }
+        if (!same_mode) tried(::fchmod(dir.fd, static_cast<mode_t>(was.mode)));
+        return changed;
+    }
+    if (kind == was.kind && kind == 'l' && link_target(parent, name) == was.data) return false;
+    if (kind == was.kind && kind == 'f' && same_mode && static_cast<std::uint64_t>(st.st_size) == was.data.size() &&
+        same_bytes(parent, name, was.data)) {
+        return false;
+    }
+    if (there) remove_tree_at(parent, name);
+    write_tree(parent, name, as, before);
+    return true;
+}
+
 }  // namespace
 
 std::string protected_path_that_is_a_link(const std::string& project) {
@@ -312,15 +335,6 @@ std::string ProtectedPaths::restore_changed() const {
         const std::string rel(kProtectedProjectPaths[i]);
         const Place p = place_of(rel);
         const Tree& before = before_[i];
-        {
-            const Fd in(::openat(root.fd, p.dir.empty() ? "." : p.dir.c_str(), kDir));
-            struct stat st{};
-            const bool there = in && ::fstatat(in.fd, p.name.c_str(), &st, AT_SYMLINK_NOFOLLOW) == 0;
-            if (before.empty() && !there) continue;
-            std::size_t seen = 0;
-            if (!before.empty() && there && same_tree(in.fd, p.name, "", before, seen) && seen == before.size()) continue;
-        }
-        if (first.empty()) first = rel;
         if (!p.dir.empty() && !before.empty()) {
             // .git itself: a link or a file put in its place goes before anything is written beneath that name.
             struct stat st{};
@@ -330,16 +344,23 @@ std::string ProtectedPaths::restore_changed() const {
             tried(::mkdirat(root.fd, p.dir.c_str(), 0755));
         }
         const Fd in(::openat(root.fd, p.dir.empty() ? "." : p.dir.c_str(), kDir));
-        if (!in) continue;
-        // One that could not be held is left as the command left it, but for what may be put back: the answer says so.
-        const auto top = before.find("");
-        if (top != before.end() && !top->second.kept) continue;
-        remove_tree_at(in.fd, p.name);
-        if (!before.empty()) write_tree(in.fd, p.name, "", before);
+        if (in && put_back(in.fd, p.name, "", before) && first.empty()) first = rel;
     }
     return first;
 }
 
 #endif
+
+void ProtectedProject::enter() {
+    std::lock_guard<std::mutex> lock(mu_);
+    if (inside_++ == 0) before_.emplace(project_);
+}
+
+std::string ProtectedProject::leave() {
+    std::lock_guard<std::mutex> lock(mu_);
+    const std::string changed = before_->restore_changed();
+    if (--inside_ == 0) before_.reset();
+    return changed;
+}
 
 }  // namespace nexus::app::engine

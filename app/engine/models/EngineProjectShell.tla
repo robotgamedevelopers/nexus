@@ -6,7 +6,8 @@
    A command ends by itself, at its deadline, or because its call ended: the harness gave the call up, its connection
    closed (the driver ended or was restarted), the person stopped the AI, or a message of the person's waits behind
    the turn. v1 (project_tools.py `shell`) ends the group of one that ended by itself, so a process that left the group
-   ("away") stays; every other end takes them all. *)
+   ("away") stays; every other end takes them all (project_shell.h says where the system cannot). `alive` is the walk's
+   stand-in's: that the runner really ends a tree is the functional tests' to show. *)
 EXTENDS Naturals, FiniteSets
 
 CONSTANTS

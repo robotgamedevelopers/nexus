@@ -15,6 +15,7 @@
 #include "app/wall/wall.h"
 
 #if !defined(_WIN32)
+#include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #endif
@@ -82,7 +83,7 @@ std::string wall_note(const std::string& tmp, const std::string& line) {
     return {};
 #else
     std::string name = tmp + "/project_shell-wall-XXXXXX.txt";
-    const int fd = ::mkstemps(name.data(), 4);
+    const int fd = ::mkostemps(name.data(), 4, O_CLOEXEC);
     if (fd < 0) return {};
     const std::string text = line + "\n";
     std::size_t done = 0;
@@ -121,7 +122,7 @@ struct ProjectShell::Run {
     std::shared_ptr<Banner> banner;
     // The worker's alone.
     std::string tmp;
-    std::optional<ProtectedPaths> before;
+    std::shared_ptr<ProtectedProject> guarded;
     // The worker makes it, the loop gives it.
     std::mutex mu;
     std::optional<std::pair<bool, std::string>> answer;
@@ -346,7 +347,13 @@ Status ProjectShell::start(Shared& shared, Run& run, WalledRunRequest& request, 
 #if defined(__APPLE__)
     for (const std::string_view rel : kProtectedProjectPaths) seat.deny_write.push_back(root + "/" + std::string(rel));
 #elif !defined(_WIN32)
-    run.before.emplace(root);
+    {
+        std::lock_guard<std::mutex> lock(shared.projects_mu);
+        std::shared_ptr<ProtectedProject>& p = shared.projects[root];
+        if (!p) p = std::make_shared<ProtectedProject>(root);
+        run.guarded = p;
+    }
+    run.guarded->enter();
 #endif
     return {};
 }
@@ -357,9 +364,8 @@ void ProjectShell::finish(Shared& shared, Run& run, WalledRunResult& result) {
         std::lock_guard<std::mutex> lock(run.mu);
         run.answer.emplace(ok, std::move(text));
     };
-    if (run.before.has_value()) {
-        const std::string changed = run.before->restore_changed();
-        run.before.reset();
+    if (run.guarded) {
+        const std::string changed = std::exchange(run.guarded, nullptr)->leave();
         if (!changed.empty()) {
             return done(false, "Refused: protected path " + changed + " cannot be modified inside the sandbox");
         }

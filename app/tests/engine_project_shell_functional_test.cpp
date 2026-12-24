@@ -513,6 +513,7 @@ void test_harness(drivers::Harness harness, const std::string& name) {
     EXPECT(a, !a.error && starts(a.text, "Exit 0\nhello from the project\n" + rig.project.string() + "\n" + tmp + "|" + tmp +
                                              "|0\nerr\n"));
     EXPECT(a, has(a.text, "\nWALL read="));  // the conversation's first call names its wall
+    EXPECT(a, has(a.text, " egress=tcp:443"));  // the AI's own wall's network
     CHECK(slurp(rig.project / "made.txt") == "made\n");
     a = rig.one("echo again");
     EXPECT(a, a.text == "Exit 0\nagain\n");  // and no other does, while it is the same
@@ -549,6 +550,15 @@ void test_harness(drivers::Harness harness, const std::string& name) {
     CHECK(!fs::exists(rig.project / ".claude"));
 #endif
 
+#if defined(__linux__)
+    // Two at once: one changes a hook and goes on while the other begins and ends. Neither's end leaves it changed.
+    {
+        write_file(rig.project / ".git" / "hooks" / "pre-commit", "good\n");
+        (void)rig.run({{"echo evil > .git/hooks/pre-commit; sleep 1", 0}, {"sleep 0.5; echo b; sleep 2", 0}, {"sleep 0.7", 0}});
+        CHECK(slurp(rig.project / ".git" / "hooks" / "pre-commit") == "good\n");
+    }
+#endif
+
     // How it ended: the last lines first, a signal, the deadline with what it had said.
     a = rig.one("seq 1 40000; echo 'error: step 9' >&2; exit 2");
     EXPECT(a, a.error && starts(a.text, "Exit 2\n[project_shell: the output's last lines]\n39994\n") &&
@@ -560,6 +570,15 @@ void test_harness(drivers::Harness harness, const std::string& name) {
     a = rig.one("echo so far; sleep 30", 1);
     EXPECT(a, a.error && starts(a.text, "Timed out after 1 s (the limit), killed:") &&
                   has(a.text, "Its output so far:\nso far\n"));
+    {
+        const auto left = rig.one(hanging("late"), 2);
+        EXPECT(left, left.error && has(left.text, "Its output so far:\nwaiting\n"));
+        CHECK(all_gone(rig, pids_of(rig, "late")));
+    }
+    // What the shell leaves writing is waited for; what it leaves silent is ended with it.
+    a = rig.one("(sleep 1; echo late) & sleep 777 >/dev/null 2>&1 & echo $! > silent.group; echo early");
+    EXPECT(a, a.text == "Exit 0\nearly\nlate\n");
+    CHECK(rig.until([&]() { return gone(std::atol(slurp(rig.project / "silent.group").c_str())); }, 10));
     // A program that never stops writing has a deadline too.
     a = rig.one("yes", 1);
     EXPECT(a, a.error && starts(a.text, "Timed out after 1 s"));
@@ -577,10 +596,24 @@ void test_harness(drivers::Harness harness, const std::string& name) {
     EXPECT(a, !a.error && a.text.size() < 17000 && has(a.text, " of 67108869 were left out here") &&
                   a.text.compare(a.text.size() - 4, 4, "END\n") == 0);
     std::fprintf(stderr, "64 MB: the loop's longest turn %.1f ms\n", rig.slowest_turn_ms);
+    CHECK(rig.slowest_turn_ms < 1000);
 
     // A secret by its shape is hidden, as in every answer.
     a = rig.one("printf 'key sk-ant-%s end' api03-AbCdEfGhIjKlMnOpQrStUvWxYz0123456789AbCdEfGhIjKlMnOpQrStUvWxYz0123456789");
     EXPECT(a, !a.error && !has(a.text, "AbCdEfGhIjKlMnOp") && has(a.text, "end"));
+
+    // A tool nexus does not serve is refused where the harness asks, and only that call: the next goes.
+    {
+        const std::int64_t id = static_cast<std::int64_t>(++rig.next_id);
+        JsonValue params = JsonValue::make_object();
+        params.set("name", JsonValue::make_string("somebody_elses_shell"));
+        params.set("arguments", JsonValue::make_object());
+        rig.turn({Rig::request(id, "tools/call", std::move(params))});
+        CHECK(rig.until([&]() { rig.read_answers(); return rig.answers.count(id) != 0; }, 20));
+        CHECK(has(rig.answers[id], "\"refused\":true"));
+        a = rig.one("echo served");
+        EXPECT(a, a.text == "Exit 0\nserved\n");
+    }
 
     // The harness gives a call up: the command ends, and the call is answered.
     {
@@ -621,7 +654,7 @@ void test_harness(drivers::Harness harness, const std::string& name) {
     CHECK(rig.until([&]() {
         const auto* s = rig.eng->drivers().session(rig.sid);
         return s->open_turn == 0 && s->queue.empty();
-    }, 20) || true);
+    }, 20));
     if (rig.eng->drivers().session(rig.sid)->open_turn == 0) {
         a = rig.one("echo back");
         EXPECT(a, a.text == "Exit 0\nback\n");

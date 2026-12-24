@@ -19,7 +19,7 @@ extern const char* const kShellSystemPath;
 // The absolute folders of `said` (what the login shell printed after its mark) and then the system's, each once.
 std::string shell_path_from(const std::string& said);
 
-// Runs `shell` for its PATH, started in /, with `home` as its HOME; kShellSystemPath when it gives none.
+// Runs `shell` for its PATH, started in /, with `home` as its HOME; empty when it gives none.
 std::string login_shell_path(const std::string& shell, const std::string& home, const std::string& user,
                              const std::atomic<bool>& cancel);
 
@@ -44,6 +44,7 @@ public:
 private:
     std::mutex mu_;
     std::string path_;
+    int failed_ = 0;  // a shell too slow once is asked again; one that fails three times is asked no more
 };
 
 }  // namespace nexus::app::engine

@@ -1,11 +1,18 @@
 // project_shell in the engine (the tool: app/broker/project_shell.h; v1.0.80: drivers/rpc/nexus_rpc/project_tools.py
 // `shell`). A call is one run of the walled runner, as the seat its connection was opened for, in that seat's own
-// wall: /bin/sh -c <command> in the AI's project. It never waits on the engine's loop: what reads the disk or runs
-// the person's login shell for its PATH happens in the run itself, on its worker.
+// wall: /bin/sh -c <command> in the AI's project. What resolves the command's words, reads the project or runs the
+// person's login shell for its PATH happens in the run itself, on its worker, never on the engine's loop.
 //
 // A run ends by itself, at its deadline, or when its call ends: the harness cancels it, the harness's connection
 // closes (its driver ended or was restarted), the person stops the AI, or a message of the person's waits behind the
-// turn of a harness that takes none meanwhile. All but the first take every process the command started with them.
+// turn of a harness that takes none meanwhile. The first ends the command's process group, as v1. The others take every
+// process the command's living shell is an ancestor of: on Linux, in the wall, all it started (--subreaper); on macOS,
+// and for the admin AI, which has no wall, not one that left the group and lost its parent, nor any that left the
+// group once the shell itself has ended.
+//
+// Two differences from v1: the network is the AI's own wall's (its session's ports, 443 unless set), where v1's shell
+// had an open one; and a call the harness or the person ended is answered at once, so the refusal for a protected path
+// it changed is not said, though the path is put back.
 // app/engine/models/EngineProjectShell.tla; tests/engine_project_shell_walk.cpp walks this class against it.
 #pragma once
 
@@ -24,6 +31,8 @@
 #include "app/engine/walled_runner.h"
 
 namespace nexus::app::engine {
+
+class ProtectedProject;
 
 class ProjectShell final : public broker::ProjectShellHost {
 public:
@@ -86,6 +95,8 @@ private:
         ShellPath path;
         std::mutex stand_ins_mu;
         std::string stand_ins;
+        std::mutex projects_mu;
+        std::map<std::string, std::shared_ptr<ProtectedProject>> projects;  // by real path
     };
     struct Run;
 
