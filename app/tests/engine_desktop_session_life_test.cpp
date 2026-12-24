@@ -287,6 +287,7 @@ void a_new_session(const char* root) {
     r.act(sync::kCmdSessionSetModel, second, "opus");
     r.act(sync::kCmdSessionSetAccount, second, "home");
     r.press('n', kCommand);
+    r.press('n', kCommand);     // pressed again while it is on its way: the one on its way is the one they get
     require(r.desktop->window().tick_window_sync().is_ok(), "it is asked for");
     r.server->pump_sync();
     r.desktop->link().drop_channel_queues(sync::kChannelCmd);

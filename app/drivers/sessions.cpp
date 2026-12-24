@@ -1650,6 +1650,7 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
     rt.stderr_holding_since_ms.reset();
     rt.started_key = decision;
     ++rt.driver_number;
+    rt.goal_clear_tried = false;
     rt.settings = {rt.snap.config.model, rt.snap.config.effort, {}, {}};
     rt.settings.first = first;
     rt.settings.given = lopts.model;
@@ -1930,7 +1931,10 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
     }
     rt.snap.instructions_carried = rt.snap.instructions_owed;  // they ride this prompt, and its record says so
     rt.snap.instructions_owed = instructions_wait;
-    rt.command_turn = command ? turn : 0;
+    rt.settings.command_turn = command ? turn : 0;
+    if (command) note_goal_command(rt, prompt);
+    if (command && prompt == kGoalClear) rt.goal_clear_tried = true;
+    if (!command && !is_peer && !is_wake) rt.goal_clear_tried = false;
     ++rt.snap.next_turn;
     if (rt.snap.config.harness != Harness::Mock) ++rt.next_req_id;
     rt.snap.open_turn = turn;
@@ -2045,6 +2049,13 @@ Status DriverSessionManager::drain_queue_internal(Runtime& rt, std::uint64_t now
             rt.snap.driver_down || rt.snap.sign_in_held || !stop_rule::opensByItself(rt.snap.stopped_by_person)) {
             return Status::ok();
         }
+        // The goal the person's stop ended is cleared in the harness right before their next prompt, as its own command,
+        // once to a driver before each prompt: until the harness has carried it out it is owed before the one after too.
+        // Another AI's message does not wait for it.
+        if (rt.snap.goal_clear_owed && !rt.goal_clear_tried && !rt.snap.queue.front().is_peer && !rt.snap.queue.front().is_wake &&
+            !(rt.snap.queue.front().command && rt.snap.queue.front().text == kGoalClear)) {
+            rt.snap.queue.push_front(SessionSnapshot::QueuedPrompt{std::string(kGoalClear), false, false, true, true});
+        }
         const SessionSnapshot::QueuedPrompt& front = rt.snap.queue.front();
         const bool has_fallback =
             account_has_fallback_credits(rt.snap.config.harness, rt.snap.config.account_has_fallback);
@@ -2108,19 +2119,6 @@ Status DriverSessionManager::submit_prompt(const std::string& session_id, std::s
     if (it == sessions_.end()) return Status::not_found("unknown session: " + session_id);
     Runtime& rt = it->second;
 
-    // The goal their stop ended is cleared in the harness right before this prompt, as its own command; a goal they set now
-    // takes its place.
-    const bool clear_first = !is_peer && rt.snap.goal_clear_owed && !rt.sending.command;
-    const auto clear_goal_first = [&] {
-        if (clear_first) rt.snap.queue.push_front(SessionSnapshot::QueuedPrompt{"/goal clear", false, false, true, true});
-        if (!is_peer) rt.snap.goal_clear_owed = false;
-    };
-    const auto undo_clear = [&] {
-        if (!clear_first) return;
-        rt.snap.queue.pop_front();
-        rt.snap.goal_clear_owed = true;
-    };
-
     // Stopped by the person (stop_rule.h): another AI's prompt waits in the queue, held, until the person prompts;
     // the person's prompt ends the stop and goes first, ahead of everything that waited (v1 #1272, #1295).
     bool person_first = false;
@@ -2145,11 +2143,9 @@ Status DriverSessionManager::submit_prompt(const std::string& session_id, std::s
             rt.snap.stopped_by_person = false;
             rt.snap.queue.push_front(SessionSnapshot::QueuedPrompt{std::move(scrubbed), false, false, rt.sending.shown,
                                                                    rt.sending.command});
-            clear_goal_first();
             if (turn_out) *turn_out = 0;
             Status ps = persist_session(rt.snap);
             if (!ps.is_ok()) {
-                undo_clear();
                 rt.snap.queue.pop_front();
                 rt.snap.stopped_by_person = true;
             }
@@ -2193,7 +2189,9 @@ Status DriverSessionManager::submit_prompt(const std::string& session_id, std::s
         rt.snap.driver_down = false;
         cleared_down = true;
     }
-    if (clear_first || (!rt.snap.queue.empty() && (!person_first || rt.snap.config.harness == Harness::Codex))) {
+    // A goal their stop ended is cleared in the harness right before this prompt: the queue's drain sees to that.
+    const bool clears_first = !is_peer && rt.snap.goal_clear_owed;
+    if (clears_first || (!rt.snap.queue.empty() && (!person_first || rt.snap.config.harness == Harness::Codex))) {
         // A Codex bootstrap may need to queue this prompt until the thread is ready. Put the
         // person who resumed a stopped session ahead of held work even across that wait.
         std::string scrubbed = scrub_text(prompt);
@@ -2208,11 +2206,9 @@ Status DriverSessionManager::submit_prompt(const std::string& session_id, std::s
         } else {
             rt.snap.queue.push_back(std::move(queued));
         }
-        clear_goal_first();
         if (turn_out) *turn_out = 0;
         Status ps = persist_session_given(rt.snap, BusGivenAs::Queued);
         if (!ps.is_ok()) {
-            undo_clear();
             if (person_first) {
                 rt.snap.queue.pop_front();
                 rt.snap.stopped_by_person = true;
@@ -2232,7 +2228,6 @@ Status DriverSessionManager::submit_prompt(const std::string& session_id, std::s
     }
     const auto previous_turn = rt.snap.next_turn;
     if (person_first) rt.snap.stopped_by_person = false;
-    if (!is_peer) rt.snap.goal_clear_owed = false;
     Status os = open_turn_internal(rt, std::move(prompt), false, effective_now, turn_out, is_peer, rt.sending.shown,
                                    rt.sending.command);
     if (person_first && !os.is_ok() && rt.snap.next_turn == previous_turn) {
@@ -2555,7 +2550,7 @@ Status DriverSessionManager::blank_slate(const std::string& session_id, DriverBl
     const std::string previous_goal = rt.snap.goal;
     const auto previous_goal_next = rt.snap.goal_next_ms;
     const bool previous_clear_owed = rt.snap.goal_clear_owed;
-    end_goal_on_stop(rt, previous_queue);
+    end_goal_on_stop(rt);
     Status ps = persist_session(rt.snap);
     if (!ps.is_ok()) {
         rt.snap.goal = previous_goal;
@@ -2566,6 +2561,12 @@ Status DriverSessionManager::blank_slate(const std::string& session_id, DriverBl
         rt.snap.pending_steers = std::move(previous_steers);
         rt.snap.wake_pending = wake_pending;
         return ps;
+    }
+    // Codex takes its clear outside any turn, so its goal ends with the stop.
+    if (rt.snap.goal_clear_owed && rt.snap.config.harness == Harness::Codex && rt.proc && rt.adapter && !rt.closing_since_ms &&
+        rt.codex_boot == Runtime::CodexBoot::Ready) {
+        (void)rt.proc->write_line(rt.adapter->encode_goal_command(kGoalClear));
+        rt.goal_clear_tried = true;
     }
     if (rt.adapter) rt.adapter->set_has_pending_steers(false);
     rt.take = {};
@@ -2633,7 +2634,7 @@ Status DriverSessionManager::clear_session_context(const std::string& session_id
     fresh.adapter = std::make_unique<HarnessAdapter>(fresh.snap.config.harness);
     configure_adapter_context(fresh);
 
-    // The goal is not carried: every goal here is the harness's own, held by the conversation that ends.
+    // One the harness held is not carried: it went with the conversation that ends.
     // Commit the fresh context before retiring the old process. A failed write leaves the
     // running turn and queue intact, and late replies cannot enter the new transcript.
     const auto saved = persist_session(fresh.snap);
@@ -3163,7 +3164,7 @@ Status DriverSessionManager::apply_driver_message(Runtime& rt, const proto::Driv
         rt.snap.mcp_wait_active = false;
         rt.snap.mcp_wait_nonce.clear();
         rt.snap.mcp_wait_tool.clear();
-        if (dn->outcome != proto::Outcome::Error && rt.command_turn != dn->turn) rt.snap.summary_owed.clear();     // the harness has it
+        if (dn->outcome != proto::Outcome::Error && rt.settings.command_turn != dn->turn) rt.snap.summary_owed.clear();     // the harness has it
         if (dn->outcome == proto::Outcome::Ok && !rt.snap.turn_errored) {
             (void)mark_turn_answered(rt, now_ms, true, /*release_account=*/false);  // releases nothing: cannot fail
             answered = true;
@@ -3182,8 +3183,11 @@ Status DriverSessionManager::apply_driver_message(Runtime& rt, const proto::Driv
         // already have arrived while its interrupt was in flight.
         if (rt.discard_steers_for_turn == dn->turn) untaken.clear();
         for (auto uit = untaken.rbegin(); uit != untaken.rend(); ++uit) {
-            rt.snap.queue.push_front(SessionSnapshot::QueuedPrompt{std::move(*uit), false, false});
+            // A goal command goes back as one; what it showed is shown.
+            const bool command = harness_holds_goals(rt.snap.config.harness) && uit->rfind("/goal ", 0) == 0;
+            rt.snap.queue.push_front(SessionSnapshot::QueuedPrompt{std::move(*uit), false, false, command, command});
         }
+        settle_goal_turn(rt, dn->turn, dn->outcome != proto::Outcome::Error);
         settle_ended_turn(rt);
         Status ps = persist_session(rt.snap);
         if (!ps.is_ok()) {

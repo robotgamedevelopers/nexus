@@ -39,7 +39,7 @@ struct Rig {
     std::unique_ptr<DriverSessionManager> mgr;
     std::uint64_t now = 1000;
 
-    explicit Rig(Harness harness) {
+    explicit Rig(Harness harness, const char* home = nullptr) {
         host.set_reply_handler([this, harness](std::string_view line) -> std::vector<std::string> {
             lines.emplace_back(line);
             if (harness != Harness::Codex) return {};
@@ -63,11 +63,25 @@ struct Rig {
         cfg.ai_name = "ada";
         cfg.harness = harness;
         cfg.binary = "/bin/driver";
+        if (home != nullptr) {      // Grok writes its room at each start: a home of the test's own
+            const auto dir = std::filesystem::current_path() / home;
+            std::filesystem::remove_all(dir);
+            std::filesystem::create_directory(dir);
+            std::filesystem::permissions(dir, std::filesystem::perms::owner_all);
+            cfg.account_home = dir.string();
+        }
         CHECK(mgr->create_or_update_session(cfg).is_ok());
     }
     static std::string id_of(std::string_view line) {
         const auto at = line.find("\"id\":") + 5;
         return std::string(line.substr(at, line.find_first_of(",}", at) - at));
+    }
+    // The id of the last session/prompt written.
+    std::string prompt_id() const {
+        for (auto it = lines.rbegin(); it != lines.rend(); ++it) {
+            if (it->find("\"session/prompt\"") != std::string::npos) return id_of(*it);
+        }
+        return "0";
     }
     const SessionSnapshot& snap() const { return *mgr->session("1"); }
     void send(const std::string& text) { CHECK(mgr->submit_prompt("1", text, nullptr, false, ++now).is_ok()); }
@@ -79,6 +93,18 @@ struct Rig {
     void poll() { CHECK(mgr->poll_session("1", 0, ++now).is_ok()); }
     void claude_says(const std::string& text) {
         say(R"({"type":"system","subtype":"local_command_output","content":")" + text + "\"}");
+    }
+    // The turn ends with every message written into it taken in, and the next opens with `next`.
+    void done(std::string_view next) {
+        for (const auto& l : lines) {
+            const auto at = l.find("\"uuid\":\"");
+            if (at == std::string::npos) continue;
+            const auto from = at + 8;
+            host.enqueue_stdout_all(R"({"type":"command_lifecycle","state":"completed","command_uuid":")" +
+                                    l.substr(from, l.find('"', from) - from) + R"("})");
+        }
+        say(kResult);
+        CHECK(lines.back().find(next) != std::string::npos);
     }
     std::size_t count(std::string_view text) const {
         std::size_t n = 0;
@@ -96,31 +122,31 @@ struct Rig {
     }
 };
 
-// Claude: the command alone, in its place in the queue, never joined with a neighbour; shown once Claude holds it.
+// Claude: the command alone, into the turn that runs or as the next one, never joined with a prompt; shown once Claude
+// holds it. A goal is one long turn there, so its clear has to reach it.
 void test_claude_is_given_the_command() {
     Rig r(Harness::Claude);
-    r.send("one");
     r.goal("win the match");
-    r.send("two");
-    CHECK(r.count("/goal") == 0 && r.snap().goal.empty());
-    CHECK(r.mgr->take_queue("1", "\n\n", ++r.now).is_ok());     // an empty Enter joins prompts, not commands
-    r.say(kResult);
-    CHECK(r.count(R"("content":"/goal win the match")") == 1);
+    CHECK(r.count(R"("content":"/goal win the match")") == 1 && r.snap().open_turn == 1);
     CHECK(r.snap().goal.empty());
     r.claude_says("Goal set: win the match");
     CHECK(r.snap().goal == "win the match" && r.snap().goal_next_ms == 0);
-    r.say(kResult);
-    CHECK(r.count(R"("content":"two")") == 1);
-    CHECK(r.shown() == "one|/goal win the match|two|");
-    r.say(kResult);
+    r.send("two");
     r.goal("");
-    CHECK(r.count(R"("content":"/goal clear")") == 1 && r.snap().goal == "win the match");
+    CHECK(r.count(kGoalClear) == 1 && r.snap().open_turn == 1);         // now, not behind the goal's own turn
     r.claude_says("Goal cleared: win the match");
     CHECK(r.snap().goal.empty());
-    CHECK(r.shown() == "one|/goal win the match|two|");         // a clear is no bubble
+    r.done(R"("content":"two")");
+    r.goal("draw");
+    CHECK(r.count("/goal draw") == 1 && r.snap().open_turn == 2);
+    // Not taken into that turn: it is the next one, a command still, and its entry is not shown twice.
+    r.say(kResult);
+    r.say(kResult);
+    CHECK(r.snap().open_turn == 3 && r.count("/goal draw") == 2);
+    CHECK(r.shown() == "/goal win the match|two|/goal draw|");          // a clear is no bubble
     // Never repeated by nexus.
     CHECK(r.mgr->remind_goal("1", kEvery, r.now + 10 * kEvery).is_ok());
-    CHECK(r.count("/goal win") == 1);
+    CHECK(r.count("/goal draw") == 2);
 }
 
 // What nexus owes the AI goes with its next prompt, not before a command, which would no longer be one.
@@ -139,7 +165,7 @@ void test_nothing_goes_before_a_command() {
 }
 
 // The person's stop ends it: none is shown, whatever Claude still says, and it is cleared there right before their next
-// prompt, over a restart of the server too. A goal they set instead takes its place.
+// prompt or goal, over a restart of the server too.
 void test_a_stop_ends_it() {
     for (const bool another : {false, true}) {
         Rig r(Harness::Claude);
@@ -158,7 +184,12 @@ void test_a_stop_ends_it() {
         CHECK(r.snap().goal_clear_owed);
         if (another) {
             r.goal("draw");
-            CHECK(r.count("/goal clear") == 0 && r.count(R"("content":"/goal draw")") == 1);
+            CHECK(r.count(kGoalClear) == 1 && r.count("/goal draw") == 0);
+            r.claude_says("Goal cleared: win");
+            r.say(kResult);
+            CHECK(r.count(R"("content":"/goal draw")") == 1);
+            r.claude_says("Goal set: draw");
+            CHECK(r.snap().goal == "draw" && !r.snap().goal_clear_owed);
             continue;
         }
         r.send("next");
@@ -168,6 +199,65 @@ void test_a_stop_ends_it() {
         CHECK(r.count("next\"") == 1);
         CHECK(r.shown() == "/goal win|next|");
     }
+}
+
+// The clear is owed until it is carried out: the driver that had it is gone, or could not start; and while another AI's
+// message, which ended the stop's hold, has the turn, the person's prompt waits for it all the same.
+void test_the_clear_is_owed_until_done() {
+    Rig r(Harness::Claude);
+    r.goal("win");
+    r.claude_says("Goal set: win");
+    r.say(kResult);
+    CHECK(r.mgr->blank_slate("1").is_ok());
+    r.send("next");
+    CHECK(r.count(kGoalClear) == 1 && r.snap().goal_clear_owed);
+    r.host.exit_all(1);
+    r.poll();
+    r.send("again");
+    CHECK(r.count(kGoalClear) == 2 && r.count("next\"") == 0 && r.count("again\"") == 0);
+    r.claude_says("Goal cleared: win");
+    CHECK(!r.snap().goal_clear_owed);
+    r.done("next");
+    CHECK(r.count(kGoalClear) == 2);
+
+    Rig m(Harness::Claude);
+    m.goal("win");
+    m.claude_says("Goal set: win");
+    m.say(kResult);
+    CHECK(m.mgr->blank_slate("1").is_ok());
+    CHECK(m.mgr->submit_prompt("1", "mail", nullptr, true, ++m.now).is_ok());
+    CHECK(m.mgr->end_stop_by_person("1", ++m.now).is_ok());       // prompted in another of the AI's sessions
+    CHECK(m.count("mail\"") == 1 && m.count(kGoalClear) == 0);
+    m.send("next");
+    m.done(kGoalClear);
+    CHECK(m.count("next\"") == 0);
+    // Said nothing of: a clear whose turn ended is carried out.
+    m.done("next");
+    CHECK(!m.snap().goal_clear_owed);
+}
+
+// Refused: nothing is shown, and the AI is told before its next prompt, which shows it to nobody.
+void test_a_refusal_is_told_to_the_ai() {
+    Rig r(Harness::Mock);
+    r.send("one");
+    r.say(proto::encode_driver_message(proto::Goal{"refused", "goals are off"}));
+    CHECK(r.snap().goal.empty());
+    CHECK(r.snap().summary_owed.find("did not take the goal command: goals are off. No goal is set.") != std::string::npos);
+}
+
+// Another harness: a goal that waited for the old one is kept by nexus for one that holds none, never sent as a word.
+void test_a_waiting_goal_and_another_harness() {
+    Rig r(Harness::Grok, "goal-command-home");
+    r.send("one");
+    r.goal("win");
+    CHECK(r.snap().queue.size() == 1 && r.snap().queue.front().command);
+    CHECK(r.mgr->set_account("1", {{"m", Harness::Mock, "/bin/mock", "", {}, {}}, "", "", {}, false}, ++r.now).is_ok());
+    r.say(R"({"jsonrpc":"2.0","id":)" + r.prompt_id() + R"(,"result":{"stopReason":"end_turn"}})");
+    r.poll();
+    CHECK(r.snap().config.harness == Harness::Mock && r.snap().queue.empty());
+    CHECK(r.snap().goal == "win" && r.count("/goal win") == 0);
+    CHECK(r.mgr->remind_goal("1", kEvery, ++r.now).is_ok());
+    CHECK(r.lines.back().find("win") != std::string::npos);
 }
 
 // Taken by the harness, and stopped before it said so: the goal may stand there, and is cleared all the same.
@@ -191,9 +281,7 @@ void test_codex_is_asked_on_its_thread() {
     CHECK(r.snap().goal == "win");
     r.send("one");
     r.goal("");
-    CHECK(r.count("thread/goal/clear") == 0);       // behind the open turn
-    r.say(R"({"method":"turn/completed","params":{"threadId":"th","turn":{"id":"t1","status":"completed"}}})");
-    CHECK(r.count("thread/goal/clear") == 1);
+    CHECK(r.count("thread/goal/clear") == 1 && r.snap().open_turn != 0);       // at once, whatever runs
     r.say(R"({"id":)" + Rig::id_of(r.lines.back()) + R"(,"result":{"cleared":true}})");
     CHECK(r.snap().goal.empty());
     // Refused: nothing is shown and nothing said.
@@ -201,6 +289,18 @@ void test_codex_is_asked_on_its_thread() {
     r.say(R"({"id":)" + Rig::id_of(r.lines.back()) + R"(,"error":{"code":-32600,"message":"goals are off"}})");
     CHECK(r.snap().goal.empty());
     CHECK(r.shown() == "/goal win|one|/goal lose|");
+    // The person's stop is told to Codex with it: its goal may start a turn by itself at any moment.
+    r.goal("win");
+    r.say(R"({"id":)" + Rig::id_of(r.lines.back()) +
+          R"(,"result":{"goal":{"threadId":"th","objective":"win","status":"active","createdAt":1,"updatedAt":1,"timeUsedSeconds":0,"tokensUsed":0}}})");
+    CHECK(r.mgr->blank_slate("1").is_ok());
+    CHECK(r.count("thread/goal/clear") == 2 && r.snap().goal.empty() && r.snap().goal_clear_owed);
+    for (auto it = r.lines.rbegin(); it != r.lines.rend(); ++it) {
+        if (it->find("thread/goal/clear") == std::string::npos) continue;
+        r.say(R"({"id":)" + Rig::id_of(*it) + R"(,"result":{"cleared":true}})");
+        break;
+    }
+    CHECK(!r.snap().goal_clear_owed);
 }
 
 // A harness with no goals of its own: the text goes now, and again when due, once however late, never while it waits,
@@ -248,6 +348,9 @@ int main() {
     test_claude_is_given_the_command();
     test_nothing_goes_before_a_command();
     test_a_stop_ends_it();
+    test_the_clear_is_owed_until_done();
+    test_a_refusal_is_told_to_the_ai();
+    test_a_waiting_goal_and_another_harness();
     test_a_stop_while_it_is_set();
     test_codex_is_asked_on_its_thread();
     test_a_kept_goal_is_sent_again();

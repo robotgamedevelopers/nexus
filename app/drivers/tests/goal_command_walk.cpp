@@ -50,8 +50,8 @@ public:
         while (trace_.size() < steps) step();
     }
     // An owed clear went before a prompt, one was replaced by a new goal, one came through a restart, and a goal was
-    // spoken of after the stop.
-    bool fired() const { return faulty_ ? fault_fired_ : cleared_ && replaced_ && restarted_ && late_; }
+    // spoken of after the stop; a clear was lost with its driver, and a command came back from its turn.
+    bool fired() const { return faulty_ ? fault_fired_ : cleared_ && replaced_ && restarted_ && late_ && lost_ && returned_; }
 
     void write(const std::string& path) const {
         std::ofstream out(path);
@@ -68,7 +68,10 @@ private:
     void open() {
         host_ = std::make_unique<MockProcessHost>();
         host_->set_reply_handler([this](std::string_view line) {
-            if (line.find("\"role\":\"user\"") != std::string_view::npos) given_ = what(line);
+            if (line.find("\"role\":\"user\"") != std::string_view::npos) {
+                const auto at = line.find("\"uuid\":\"") + 8;
+                written_.push_back({what(line), std::string(line.substr(at, line.find('"', at) - at))});
+            }
             return std::vector<std::string>{};
         });
         ok(DriverSessionManager::open(*store_, *host_, "srv1", "/srv", mgr_), "open");
@@ -119,24 +122,45 @@ private:
                 }
                 return record("give", kind);
             }
-            case 3:
-                if (!open || given_ == "p" || told_) return;
-                told_ = true;
-                late_ = late_ || (s.stopped_by_person && given_ != "clear");
+            case 3: {
+                if (wait_.empty()) return;
+                const Given now = wait_.front();
+                wait_.erase(wait_.begin());
+                late_ = late_ || (s.stopped_by_person && now.what != "clear");
+                if (!now.uuid.empty()) taken_.push_back(now.uuid);
                 say(R"({"type":"system","subtype":"local_command_output","content":")" +
-                    (given_ == "clear" ? std::string("Goal cleared") : "Goal set: " + given_) + "\"}");
-                return record("say", given_);
-            case 4: case 5:
-                if (!open || (given_ != "p" && !told_ && !cut_)) return;     // a command is carried out before its turn ends
-                say(R"({"type":"result","subtype":"success","is_error":false,"result":"r"})");
+                    (now.what == "clear" ? std::string("Goal cleared") : "Goal set: " + now.what) + "\"}");
+                return record("say", now.what);
+            }
+            case 4: case 5: {
+                // What opened the turn is carried out before it ends, unless the stop cut it.
+                if (!open || (!cut_ && !wait_.empty() && wait_.front().uuid == opener_)) return;
+                for (const auto& uuid : taken_) {
+                    host_->enqueue_stdout_all(R"({"type":"command_lifecycle","state":"completed","command_uuid":")" + uuid +
+                                              R"("})");
+                }
+                const char* const result = R"({"type":"result","subtype":"success","is_error":false,"result":"r"})";
+                const std::uint64_t ending = s.open_turn;
+                returned_ = returned_ || (!cut_ && !wait_.empty());
+                say(result);
+                if (snap().open_turn == ending) say(result);    // it waited for a message that was not taken in
+                if (snap().open_turn == ending) fail("the turn did not end");
                 return record("done", "");
+            }
             default:
                 if (below(3) == 0) {
                     ok(mgr_->blank_slate(kSid), "stop");
                     cut_ = open;
                     return record("stop", "");
                 }
-                if (open || below(2) != 0) return;
+                if (below(2) != 0) return;
+                if (open) {
+                    if (s.stopped_by_person) return;
+                    lost_ = lost_ || (owed && !wait_.empty() && wait_.front().what == "clear");
+                    host_->exit_all(1);
+                    ok(mgr_->poll_session(kSid, 0, ++now_), "poll");
+                    return record("exit", "");
+                }
                 restarted_ = restarted_ || owed;
                 mgr_->shutdown();
                 mgr_.reset();
@@ -147,12 +171,28 @@ private:
 
     void record(const std::string& op, const std::string& kind) {
         const auto& s = snap();
-        if (s.open_turn != turn_) told_ = cut_ = false;
+        // What was written in this step: to a new turn, whose first line opened it, or into the one that runs.
+        if (s.open_turn != turn_) {
+            wait_.clear();
+            taken_.clear();
+            cut_ = false;
+            if (s.open_turn != 0) {
+                if (written_.size() != 1) fail(op + " opened a turn with " + std::to_string(written_.size()) + " lines");
+                given_ = written_[0].what;
+                opener_ = written_[0].uuid;
+            }
+        }
+        for (const auto& w : written_) {
+            if (w.what != "p") wait_.push_back(w);
+        }
+        written_.clear();
         turn_ = s.open_turn;
+        std::string wait = "<<";
+        for (const auto& w : wait_) wait += std::string(wait.size() > 2 ? ", " : "") + "\"" + w.what + "\"";
         std::string q = "<<";
         for (const auto& p : s.queue) q += std::string(q.size() > 2 ? ", " : "") + "\"" + what(p.text) + "\"";
         trace_.push_back("[op |-> \"" + op + "\", what |-> \"" + kind + "\", q |-> " + q + ">>, turn |-> \"" +
-                         (s.open_turn != 0 ? given_ : "none") + "\", shown |-> \"" + s.goal + "\", stopped |-> " +
+                         (s.open_turn != 0 ? given_ : "none") + "\", wait |-> " + wait + ">>, shown |-> \"" + s.goal + "\", stopped |-> " +
                          (s.stopped_by_person ? "TRUE" : "FALSE") + ", owed |-> " + (s.goal_clear_owed ? "TRUE" : "FALSE") +
                          "]");
     }
@@ -164,10 +204,18 @@ private:
     std::unique_ptr<MockProcessHost> host_;
     std::unique_ptr<DriverSessionManager> mgr_;
     std::uint64_t now_ = 1000;
-    std::string given_;         // what the last turn's line carried
+    struct Given {
+        std::string what;
+        std::string uuid;
+    };
+    std::vector<Given> written_;        // the lines of this step
+    std::vector<Given> wait_;           // commands Claude has and has not carried out
+    std::vector<std::string> taken_;    // the messages it has
+    std::string given_;                 // what opened the turn
+    std::string opener_;
     std::uint64_t turn_ = 0;
-    bool told_ = false;
     bool cut_ = false;
+    bool lost_ = false, returned_ = false;
     bool cleared_ = false, replaced_ = false, restarted_ = false, late_ = false, fault_fired_ = false;
     std::vector<std::string> trace_;
 };

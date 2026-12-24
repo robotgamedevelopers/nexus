@@ -69,6 +69,7 @@ struct SessionConfig {
 
 // A harness with goals of its own, set and cleared by its own command (docs/goals.md, "Per harness").
 [[nodiscard]] bool harness_holds_goals(Harness h) noexcept;
+inline constexpr std::string_view kGoalClear = "/goal clear";
 
 struct SessionSnapshot {
     std::string global_id; // `<server_guid>.<session_id>`
@@ -567,6 +568,9 @@ private:
             std::string effort;
             std::map<std::string, Asked> asked;
             std::optional<Asked> turn_changed;  // the model the open turn changed to
+            std::uint64_t command_turn = 0;     // the turn a goal command opened: it carried nothing of nexus's
+            std::uint64_t goal_turn = 0;        // the turn whose goal command the harness has not answered
+            bool goal_clears = false;           // that command is a clear
             std::string first = {};             // with none chosen, the model this driver runs on: the first it was offered
             std::string given = {};             // Claude: the model it was last given, by its own value; empty: none
         };
@@ -584,7 +588,7 @@ private:
             bool shown = false;
         };
         Sending sending;
-        std::uint64_t command_turn = 0;     // the turn a goal command opened: it carried nothing of nexus's
+        bool goal_clear_tried = false;      // this driver was given the clear that is owed, for the prompt about to open
         std::uint64_t driver_number = 0;    // counts the drivers started for the session
         // First observation of stdout EOF or process exit, and polls since. Keep draining until both arrive
         // or the bounded grace expires. No outbound work while the handle is closing.
@@ -648,7 +652,11 @@ private:
     // session_goal.cpp: what the harness said of its goal, kept with the session.
     Status goal_reported(Runtime& rt, const proto::Goal& said);
     // goal_command.cpp
-    void end_goal_on_stop(Runtime& rt, const std::deque<SessionSnapshot::QueuedPrompt>& dropped) const;
+    void end_goal_on_stop(Runtime& rt) const;
+    void note_goal_command(Runtime& rt, std::string_view command) const;
+    void settle_goal_turn(Runtime& rt, std::uint64_t turn, bool carried_out) const;
+    // One command into Claude's running turn; `written` says whether it has it.
+    Status goal_into_turn(Runtime& rt, const std::string& command, std::uint64_t now_ms, bool& written);
     Status write_codex_goal(Runtime& rt, const std::string& command, bool shown);
     Status open_turn_internal(Runtime& rt, std::string prompt, bool is_wake, std::uint64_t now_ms,
                               std::uint64_t* turn_out, bool is_peer = false, bool shown = false, bool command = false);
@@ -659,6 +667,7 @@ private:
     bool settings_answered(Runtime& rt, std::string_view line);
     void model_of_turn_is_none(Runtime& rt);
     // take_queue.cpp
+    void show_in_turn(Runtime& rt, const std::string& text, bool was_peer);     // the person's words, after the reply so far
     bool turn_stopping(const Runtime& rt) const;
     std::size_t join_persons_prompts(const Runtime& rt, std::string_view join, std::string& out) const;
     Status queue_into_turn(Runtime& rt, const std::string& session_id, std::string_view join, std::uint64_t now_ms,

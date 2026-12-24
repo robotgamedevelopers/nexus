@@ -709,6 +709,7 @@ private:
     void show_loaded_session(std::uint64_t tab_id);
     void apply_new_session_results();
     std::string opening_prompt();
+    std::string new_session_failed(const std::string& why);
     struct NewSession {
         std::uint64_t tab_id;
         std::uint64_t asked_from;   // where a failure is said

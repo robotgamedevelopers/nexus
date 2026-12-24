@@ -17,13 +17,25 @@ Status DriverSessionManager::goal_reported(Runtime& rt, const proto::Goal& said)
         next = scrub_text(said.text);
         if (next.empty()) return Status::ok();
     } else if (said.state != "cleared") {
-        log_line(head + "command refused by the harness: " + scrub_text(said.text));
-        return Status::ok();
+        // Nothing is shown and nothing said in the conversation: the AI is told before its next prompt, which shows it to
+        // nobody (v1 Hub::goalReported).
+        const std::string why = said.text.empty() ? std::string("it gave no reason") : scrub_text(said.text);
+        log_line(head + "command refused by the harness: " + why);
+        rt.snap.summary_owed += "[nexus: Your harness did not take the goal command: " + why + ". No goal is set.]\n\n";
+        return persist_session(rt.snap);
     }
-    // Stopped by the person, it is cleared before their next prompt: what is said of it until then shows nothing.
-    if (!next.empty() && (rt.snap.stopped_by_person || rt.snap.goal_clear_owed)) {
+    if (next.empty()) {
+        // The harness holds none: nothing is owed there any more.
+        if (std::exchange(rt.snap.goal_clear_owed, false) && rt.snap.goal.empty()) return persist_session(rt.snap);
+    } else if (rt.snap.stopped_by_person ||
+               (rt.snap.goal_clear_owed && (rt.discard_steers_for_turn == rt.snap.open_turn || rt.settings.goal_turn == 0 ||
+                                            rt.settings.goal_clears))) {
+        // Ended by the person's stop: what is said of it until its clear shows nothing.
         if (std::exchange(rt.snap.goal_clear_owed, true)) return Status::ok();
         return persist_session(rt.snap);
+    } else {
+        rt.settings.goal_turn = 0;          // answered
+        rt.snap.goal_clear_owed = false;    // the goal they set since stands in the other's place
     }
     if (rt.snap.goal == next && rt.snap.goal_next_ms == 0) return Status::ok();
     const std::size_t length = next.empty() ? rt.snap.goal.size() : next.size();

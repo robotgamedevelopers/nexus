@@ -275,6 +275,16 @@ std::string UnifiedWindowEngine::opening_prompt() {
     return {};
 }
 
+std::string UnifiedWindowEngine::new_session_failed(const std::string& why) {
+    const auto called = starlark_ ? starlark_->call("scripts/views/session_labels.star", "new_session_failed",
+                                                    "[" + jl::json_escape(why) + "]")
+                                  : starlark::CallResult{};
+    jl::JsonValue value;
+    std::string error;
+    if (called.ok && jl::parse_json(called.result_json, value, error) && value.as_string()) return *value.as_string();
+    return why;
+}
+
 sync::Status UnifiedWindowEngine::new_session(const std::string& name) {
     const auto* tab = shell_.tab_strip().active_tab();
     if (tab == nullptr || tab->group != window::TabGroup::Ai) {
@@ -287,6 +297,9 @@ sync::Status UnifiedWindowEngine::new_session(const std::string& name) {
     if (tab->session_id != 0) asked.like = std::to_string(tab->session_id);
     asked.name = name;
     asked.opening = opening_prompt();
+    // One on its way for the tab is the one they get (v1 src/sync/tab_sessions.cpp).
+    if (std::any_of(new_sessions_.begin(), new_sessions_.end(), [&](const auto& n) { return n.tab_id == tab->tab_id; }))
+        return sync::Status::ok();
     std::uint64_t seq = 0;
     const auto sent = win_sync_->send_command(sync::kCmdSessionNew, sync::encode_new_session_payload(asked), &seq);
     if (sent.is_ok()) new_sessions_.push_back({tab->tab_id, tab->session_id, seq, {}});
@@ -323,7 +336,7 @@ void UnifiedWindowEngine::apply_new_session_results() {
             }
         }
         if (!failed.empty() && it->asked_from != 0)
-            shell_.append_session_command_notice(it->asked_from, "Could not make a session: " + failed);
+            shell_.append_session_command_notice(it->asked_from, new_session_failed(failed));
         it = new_sessions_.erase(it);
     }
 }

@@ -1,10 +1,10 @@
 --------------------------- MODULE AppGoalCommand ---------------------------
-(* The person's /goal to a harness that holds goals itself and takes the
-   command as a prompt of its own (app/drivers/goal_command.cpp; Claude,
-   Grok). The command waits in the session's queue as a prompt does; what the
-   harness says it holds is what is shown; the person's stop ends the goal,
-   and the harness is told so by its own clear, right before the person's next
-   prompt.
+(* The person's /goal to Claude, which holds goals itself and takes the
+   command as a message of its own (app/drivers/goal_command.cpp): into the
+   turn that runs, else as the next one. What Claude says it holds is what is
+   shown. The person's stop ends the goal, and Claude is told so by its own
+   clear right before the person's next prompt or goal; the clear is owed
+   until it was carried out.
 
    What is on the wire between a harness's word and nexus's reading of it is
    AppSessionGoal's; here a word is read as it is said.
@@ -12,97 +12,114 @@
    Fault selects a broken variant for the reversed witnesses:
      "forget"  a restart of the server loses the clear that is owed
      "behind"  the owed clear goes behind the person's prompt
-     "drop"    a stop that drops a clear, or a goal set in its place, from
-               the queue does not owe the clear again
-     "believe" a goal the harness speaks of after the stop is shown, and none
-               is owed for it *)
+     "given"   the clear is owed no more once it was given, not carried out
+     "believe" a goal Claude speaks of after the stop is shown *)
 EXTENDS Naturals, Sequences
 
-CONSTANTS MaxQueue, MaxStops, Fault
+CONSTANTS MaxQueue, MaxStops, MaxExits, Fault
 
 VARIABLES
     q,        \* the queue, oldest first: "p" a prompt, "g1", "g2" a goal set, "clear"
-    turn,     \* what the open turn was given; "none"
-    told,     \* the harness has carried out the open turn's command
+    turn,     \* what the open turn was opened with; "none"
+    wait,     \* the commands given to the open turn that Claude has not carried out, in order
     cut,      \* the open turn was interrupted by the person's stop
-    held,     \* the goal the harness holds; "" for none
+    held,     \* the goal Claude holds; "" for none
     shown,    \* SessionSnapshot::goal
     stopped,  \* stopped by the person
     owed,     \* SessionSnapshot::goal_clear_owed
-    dead,     \* ghost: a goal the person's stop ended and the harness still holds
-    stops     \* ghost
+    dead,     \* ghost: a goal the person's stop ended and Claude still holds
+    stops, exits  \* ghosts
 
-vars == <<q, turn, told, cut, held, shown, stopped, owed, dead, stops>>
+vars == <<q, turn, wait, cut, held, shown, stopped, owed, dead, stops, exits>>
 Goals == {"g1", "g2"}
 Commands == Goals \cup {"clear"}
+Has(s, x) == \E k \in 1..Len(s) : s[k] = x
 
 Init ==
-    /\ q = <<>> /\ turn = "none" /\ told = FALSE /\ cut = FALSE /\ held = "" /\ shown = ""
-    /\ stopped = FALSE /\ owed = FALSE /\ dead = "" /\ stops = 0
+    /\ q = <<>> /\ turn = "none" /\ wait = <<>> /\ cut = FALSE /\ held = "" /\ shown = ""
+    /\ stopped = FALSE /\ owed = FALSE /\ dead = "" /\ stops = 0 /\ exits = 0
 
-\* The oldest opens its turn when none is open and the person has not stopped the AI.
-Drain(nq, was, st) ==
+\* The oldest opens its turn when none is open and the person has not stopped the AI; an owed clear goes before it.
+Drain(nq, was, st, ow) ==
     IF was = "none" /\ ~st /\ nq # <<>>
-    THEN /\ turn' = Head(nq) /\ q' = Tail(nq) /\ told' = FALSE /\ cut' = FALSE
-    ELSE /\ turn' = was /\ q' = nq /\ UNCHANGED <<told, cut>>
+    THEN LET first == ow /\ Head(nq) # "clear"
+             x == IF first /\ Fault # "behind" THEN "clear" ELSE Head(nq)
+         IN /\ turn' = x
+            /\ q' = IF ~first THEN Tail(nq) ELSE IF Fault = "behind" THEN <<"clear">> \o Tail(nq) ELSE nq
+            /\ wait' = IF x \in Commands THEN <<x>> ELSE <<>>
+            /\ cut' = FALSE
+            /\ owed' = (ow /\ ~(Fault \in {"given", "behind"} /\ first))
+    ELSE /\ turn' = was /\ q' = nq /\ owed' = ow
+         /\ IF was = "none" THEN wait' = <<>> /\ cut' = FALSE ELSE UNCHANGED <<wait, cut>>
 
-\* The person's prompt or command. It ends the stop and goes ahead of what waited then.
+\* The person's prompt or command. It ends the stop and goes ahead of what waited then. A command goes into the turn that
+\* runs, unless the stop cut it.
 Give(x) ==
     /\ Len(q) < MaxQueue
     /\ ~(x = "clear" /\ stopped)
-    /\ LET placed == IF stopped THEN <<x>> \o q ELSE Append(q, x)
-           nq == IF owed /\ x = "p"
-                 THEN IF Fault = "behind" THEN <<x, "clear">> \o q ELSE <<"clear">> \o placed
-                 ELSE placed
-       IN Drain(nq, turn, FALSE)
-    /\ stopped' = FALSE /\ owed' = FALSE
-    /\ UNCHANGED <<held, shown, dead, stops>>
+    /\ IF x \in Commands /\ turn # "none" /\ ~stopped /\ ~cut
+       THEN /\ wait' = wait \o (IF owed /\ x # "clear" /\ ~Has(wait, "clear") THEN <<"clear", x>> ELSE <<x>>)
+            /\ UNCHANGED <<q, turn, cut, owed>>
+       ELSE Drain(IF stopped THEN <<x>> \o q ELSE Append(q, x), turn, FALSE, owed)
+    /\ stopped' = FALSE
+    /\ UNCHANGED <<held, shown, dead, stops, exits>>
 
-\* The harness carries out the command and says what it holds.
+\* Claude carries out the oldest command it has and says what it holds.
 Say ==
-    /\ turn \in Commands /\ ~told
-    /\ told' = TRUE
-    /\ held' = IF turn = "clear" THEN "" ELSE turn
-    /\ LET late == (stopped \/ owed) /\ Fault # "believe"
-       IN IF late THEN /\ shown' = "" /\ owed' = (owed \/ held' # "")
-                  ELSE /\ shown' = held' /\ UNCHANGED owed
-    /\ dead' = IF stopped THEN held' ELSE ""
-    /\ UNCHANGED <<q, turn, cut, stopped, stops>>
+    /\ wait # <<>>
+    /\ wait' = Tail(wait)
+    /\ held' = IF Head(wait) = "clear" THEN "" ELSE Head(wait)
+    /\ LET late == (stopped \/ (owed /\ cut)) /\ Fault # "believe"
+       IN IF held' = "" THEN shown' = "" /\ owed' = FALSE
+          ELSE IF late THEN shown' = "" /\ owed' = TRUE
+          ELSE shown' = held' /\ owed' = FALSE
+    /\ dead' = IF stopped \/ cut THEN held' ELSE ""
+    /\ UNCHANGED <<q, turn, cut, stopped, stops, exits>>
 
-\* The turn ends, its command carried out, or interrupted before that.
+\* The turn ends: what opened it is carried out, unless the stop cut it. A command written into it later and not taken in
+\* comes back to the front of the queue, unless the stop cut the turn.
 Done ==
-    /\ turn # "none" /\ (turn \in Commands => told \/ cut)
-    /\ Drain(q, "none", stopped)
-    /\ UNCHANGED <<held, shown, stopped, owed, dead, stops>>
+    /\ turn # "none"
+    /\ (turn \in Commands /\ ~cut) => (Len(wait) < 1 \/ wait[1] # turn)
+    /\ Drain((IF cut THEN <<>> ELSE wait) \o q, "none", stopped, owed)
+    /\ UNCHANGED <<held, shown, stopped, dead, stops, exits>>
 
 Stop ==
-    /\ stops < MaxStops
-    /\ stops' = stops + 1
+    /\ stops < MaxStops /\ stops' = stops + 1
     /\ stopped' = TRUE /\ q' = <<>> /\ shown' = ""
-    /\ owed' = (owed \/ shown # "" \/ turn \in Commands
-                     \/ (Fault # "drop" /\ \E k \in 1..Len(q) : q[k] \in Commands))
+    /\ owed' = (owed \/ shown # "" \/ wait # <<>>)
     /\ dead' = held
     /\ cut' = (turn # "none")
-    /\ UNCHANGED <<turn, told, held>>
+    /\ UNCHANGED <<turn, wait, held, exits>>
+
+\* The driver goes, and the turn with it; what is queued waits for the person.
+Exit ==
+    /\ turn # "none" /\ exits < MaxExits /\ exits' = exits + 1
+    /\ turn' = "none" /\ wait' = <<>> /\ cut' = FALSE
+    /\ UNCHANGED <<q, held, shown, stopped, owed, dead, stops>>
 
 \* The server goes and comes back between turns; what is stored stays.
 Restart ==
     /\ turn = "none"
     /\ owed' = (owed /\ Fault # "forget")
-    /\ UNCHANGED <<q, turn, told, cut, held, shown, stopped, dead, stops>>
+    /\ UNCHANGED <<q, turn, wait, cut, held, shown, stopped, dead, stops, exits>>
 
-Next == Say \/ Done \/ Stop \/ Restart \/ \E x \in {"p"} \cup Commands : Give(x)
+Next == Say \/ Done \/ Stop \/ Exit \/ Restart \/ \E x \in {"p"} \cup Commands : Give(x)
+
+\* What the person can give one turn is not bounded; this bounds the check.
+Small == Len(wait) <= 3 /\ Len(q) <= 4
 
 Spec == Init /\ [][Next]_vars
 
 TypeOK ==
     /\ turn \in {"none", "p"} \cup Commands /\ held \in Goals \cup {""} /\ shown \in Goals \cup {""}
-    /\ told \in BOOLEAN /\ cut \in BOOLEAN /\ stopped \in BOOLEAN /\ owed \in BOOLEAN /\ dead \in Goals \cup {""}
+    /\ cut \in BOOLEAN /\ stopped \in BOOLEAN /\ owed \in BOOLEAN /\ dead \in Goals \cup {""}
+    /\ (turn = "none" => wait = <<>> /\ ~cut)
 
-\* No goal is shown that the harness does not hold.
+\* No goal is shown that Claude does not hold.
 ShownIsHeld == shown # "" => shown = held
 
-\* A goal the person's stop ended shows nothing, and no prompt of theirs opens while the harness still works at it.
+\* A goal the person's stop ended shows nothing, and no prompt of theirs opens while Claude still works at it.
 StopEndsIt == /\ (stopped => shown = "")
               /\ (turn = "p" /\ ~stopped /\ ~cut /\ dead # "" => held # dead)
 =============================================================================

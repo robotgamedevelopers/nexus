@@ -13,6 +13,9 @@ def opening_prompt(layer = {}):
     resolved = resolve_theme(layer)
     return (resolved if resolved["ok"] else resolve_theme())["theme"]["ui_text"]["session_new_prompt"]
 
+def new_session_failed(why):
+    return "Could not make a session: " + why
+
 def test_opening_prompt():
     if opening_prompt() != "Let's begin" or opening_prompt({"theme_mode": "none"}) != "Let's begin":
         fail("the stock opening")
