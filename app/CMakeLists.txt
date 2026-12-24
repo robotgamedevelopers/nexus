@@ -170,6 +170,7 @@ if(NEXUS_UNIFIED_ENGINE)
     add_subdirectory(drivers)
     add_subdirectory(bus)
     add_subdirectory(sync)
+    add_subdirectory(signin)
     add_subdirectory(window)
     add_subdirectory(starlark)
     # The Prax window (row 4.3): v1's window carried into v2, over Prax at v1's pin (app/window_prax/CMakeLists.txt).
@@ -216,6 +217,8 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/roster_settings.cpp
         engine/session_facts.h
         engine/session_facts.cpp
+        engine/secret_service.h
+        engine/secret_service.cpp
         engine/server_dashboards.h
         engine/ui_layer_store.h
         engine/window_facts.h
@@ -238,6 +241,7 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/window_sections/lock.cpp
         engine/window_sections/menu.cpp
         engine/window_sections/modal.cpp
+        engine/window_sections/secrets.cpp
         engine/window_sections/prompt.cpp
         engine/window_sections/session.cpp
         engine/window_sections/tabs.cpp
@@ -248,6 +252,9 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/window_painter.h
         engine/press_owner.h
         engine/window_record_kinds.h
+        engine/window_secret_card.cpp
+        engine/window_secrets.h
+        engine/window_secrets.cpp
         engine/wall_enforcer.h
         engine/wall_enforcer.cpp
         engine/jobs_store.h
@@ -280,6 +287,7 @@ if(NEXUS_UNIFIED_ENGINE)
     target_link_libraries(nexus_app_engine PUBLIC
         nexus_app_async_jobs
         nexus_app_walled_runner
+        nexus_app_signin
         nexus_app_bridge
         nexus_app_runtime
         nexus_app_broker
@@ -320,10 +328,14 @@ if(NEXUS_UNIFIED_ENGINE)
         add_dependencies(nexus_app_engine nexus-wall-exec)
     endif()
 
+    # The application's version: its manifest's, and what /help's title says.
+    set(nexus_v2_app_version 2.0.0)
+    set_property(SOURCE engine/window_sections/window.cpp APPEND PROPERTY COMPILE_DEFINITIONS
+        NEXUS_WINDOW_VERSION="${nexus_v2_app_version}")
     add_library(application SHARED engine/engine_entry.cpp)
     target_compile_definitions(application PRIVATE
         NEXUS_APP_MODULE_EXPORTS
-        NEXUS_APP_VERSION_STR="2.0.0")
+        NEXUS_APP_VERSION_STR="${nexus_v2_app_version}")
     target_link_libraries(application PRIVATE nexus_app_engine)
     target_compile_options(application PRIVATE ${app_warnings})
     # The window role draws with the Prax window (row 4.3) from a module of its own, application_window, which only the
@@ -664,7 +676,7 @@ if(NEXUS_UNIFIED_ENGINE)
                 child_agents tool_call_lifecycle starlark_reload image_sync usage_meter session_facts sync_facts dashboards window_keys
                 session_name reply_image attachment
                 three_ai_concurrent window_handover resize_keyboard session_waits
-                secret_dialog multiline_composer transcript_scroll client_lock
+                secret_dialog secrets multiline_composer transcript_scroll client_lock
                 prompt_validation reconnect_churn outbox_crash_recovery tab_focus_return
                 crash_loop_recovery fault_isolation error_codes bus_fanout
                 midturn_stop bus_reply_thread queued_stop_clear session_clear headless_attach

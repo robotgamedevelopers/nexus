@@ -25,6 +25,7 @@ struct WindowActionContext {
     double now_s = 0.0;                       // the window's clock
     sync::WindowSync* sync = nullptr;         // null: no server
     UnifiedWindowEngine* engine = nullptr;    // null in a test without one
+    bool locked = false;                      // the window is locked: only an action marked for it is carried out
 };
 
 struct WindowActionResult {

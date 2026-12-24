@@ -79,6 +79,16 @@ bool WindowFactsReader::draft(std::uint64_t session_id, WindowDraft& out) const 
     return true;
 }
 
+std::string_view WindowFactsReader::secret_text() const {
+    if (shell_ == nullptr || !shell_->secret_dialog_covers()) return {};
+    return shell_->secret_dialog().card().pill.secret_bytes;
+}
+
+bool WindowEditsWriter::set_secret(std::string_view text) {
+    if (shell_ == nullptr || !shell_->client_lock().draws_content() || !shell_->secret_dialog_covers()) return false;
+    return shell_->secret_dialog().set_typed(text).is_ok();
+}
+
 bool WindowEditsWriter::set_draft(std::uint64_t session_id, const WindowDraft& draft) {
     if (shell_ == nullptr || session_id == 0 || !shell_->client_lock().draws_content()) return false;
     auto& held = shell_->draft_for_session(session_id);

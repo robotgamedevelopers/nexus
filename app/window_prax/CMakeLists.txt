@@ -50,7 +50,11 @@ add_library(nexus_app_window_prax STATIC prax_window.h prax_window.cpp prax_pain
     elements/tab_strip.h elements/tab_strip.cpp
     elements/drop_menu.h elements/drop_menu.cpp
     ../engine/window_keys.h ../engine/window_keys.cpp
-    elements/legacy.h elements/legacy.cpp)
+    elements/legacy.h elements/legacy.cpp
+    elements/card.h elements/card.cpp
+    elements/help_plan.h elements/help_plan.cpp
+    elements/help_sheet.h elements/help_sheet.cpp
+    elements/selector.h elements/selector.cpp elements/pulse.h)
 # The key translator (app/engine/window_keys.cpp) is compiled in: a function of its argument alone, for the chord an
 # element matches against the game's.
 # app/sync, app/store and core are here for their types alone (WindowFacts answers with them): nothing of theirs is
@@ -110,6 +114,24 @@ if(NEXUS_APP_TESTS)
     add_test(NAME app_window_prax_session_menu_test COMMAND app_window_prax_session_menu_test
              WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_window_prax_session_menu_test)
     set_tests_properties(app_window_prax_session_menu_test PROPERTIES LABELS "unit;functional" TIMEOUT 60)
+
+    # The pickers (elements/selector.cpp, scripts/views/window_pickers.star).
+    add_executable(app_window_prax_picker_test tests/picker_test.cpp)
+    target_link_libraries(app_window_prax_picker_test PRIVATE nexus_app_window_prax nexus_app_starlark)
+    target_compile_options(app_window_prax_picker_test PRIVATE ${window_prax_warnings})
+    target_compile_definitions(app_window_prax_picker_test PRIVATE NEXUS_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/../..")
+    file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_window_prax_picker_test)
+    add_test(NAME app_window_prax_picker_test COMMAND app_window_prax_picker_test
+             WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_window_prax_picker_test)
+    set_tests_properties(app_window_prax_picker_test PROPERTIES LABELS "unit;functional" TIMEOUT 60)
+
+    # The cards: the secret's, the question's and the lock's, by the game's own scripts.
+    add_executable(app_window_prax_card_test tests/card_test.cpp)
+    target_link_libraries(app_window_prax_card_test PRIVATE nexus_app_window_prax nexus_app_starlark)
+    target_compile_options(app_window_prax_card_test PRIVATE ${window_prax_warnings})
+    target_compile_definitions(app_window_prax_card_test PRIVATE NEXUS_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/../..")
+    add_test(NAME app_window_prax_card_test COMMAND app_window_prax_card_test)
+    set_tests_properties(app_window_prax_card_test PROPERTIES LABELS "unit;functional" TIMEOUT 60)
 endif()
 
 # application_window: the window role's own module (app/engine/window_module.h), the layer and Prax in one loadable

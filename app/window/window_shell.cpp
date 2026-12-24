@@ -526,6 +526,12 @@ void WindowShell::set_secret_save_handler(SecretDialogController::SaveSecretFn f
     secret_save_fn_ = std::move(fn);
 }
 
+void WindowShell::set_painter_cards(bool drawn) {
+    if (drawn == painter_cards_) return;
+    painter_cards_ = drawn;
+    if (secrets_.is_open()) refresh_secret_overlay();   // the hand-drawn dialog goes, or stands in again
+}
+
 void WindowShell::refresh_secret_overlay() {
     if (!secrets_.is_open()) {
         secret_modal_id_ = kInvalidNode;
@@ -537,6 +543,13 @@ void WindowShell::refresh_secret_overlay() {
     if ((secrets_.card().tab_id == 0 || secrets_.card().tab_id == tabs_.active_tab_id()) &&
         active_tab_menu() == TabMenuKind::SessionMenu) {
         close_tab_menu();
+    }
+    if (painter_cards_) {
+        secret_modal_id_ = kInvalidNode;
+        secret_pill_id_ = kInvalidNode;
+        overlay_tree_.clear();
+        renderer_.set_active_modal_id(kInvalidNode);
+        return;
     }
     overlay_tree_ = live_tree_;
     if (overlay_tree_.root() == kInvalidNode) {
@@ -681,6 +694,10 @@ bool WindowShell::archive_question_open() const noexcept {
     return lock_.draws_content() && pending_archive_ && pending_archive_->tab_id == tabs_.active_tab_id();
 }
 
+std::string WindowShell::archive_question_label() const {
+    return archive_question_open() ? pending_archive_->label : std::string();
+}
+
 QuestionOverlay WindowShell::archive_question(const ResponsiveMetrics& metrics) const noexcept {
     const float w = std::clamp(metrics.viewport_w - 24.0f, 1.0f, 440.0f);
     const float h = std::clamp(metrics.viewport_h - 24.0f, 1.0f, 56.0f);
@@ -709,7 +726,8 @@ UiAction WindowShell::request_session_archive(const TabState& tab, double now_se
     }
 
     pending_archive_ = PendingArchive{tab.tab_id, target->session_id,
-                                     "Archive " + (target->label.empty() ? "session" : target->label) + "?"};
+                                     "Archive " + (target->label.empty() ? "session" : target->label) + "?",
+                                     target->label};
     (void)audio_.play(CueSlot::Open, lock_.draws_content(), now_sec);
     return UiAction{UiActionKind::ActivateWidget, kInvalidNode, "ask_archive_session", 0};
 }
@@ -1205,7 +1223,7 @@ bool WindowShell::tab_header_input_clear() const noexcept {
     const bool secret_on_active = secrets_.is_open() &&
                                   (secrets_.card().tab_id == 0 || secrets_.card().tab_id == tabs_.active_tab_id());
     const TabMenuKind menu = active_tab_menu();
-    return lock_.draws_content() && !secret_on_active && !archive_question_open() &&
+    return lock_.draws_content() && (painter_cards_ || (!secret_on_active && !archive_question_open())) &&
            ((menus_painted_ && menu == TabMenuKind::SessionMenu) ||
             (menu == TabMenuKind::None && !renderer_.has_open_menu_or_popup(live_tree_)));
 }
@@ -1257,7 +1275,8 @@ RenderedFrame WindowShell::render_active_frame(std::uint64_t anim_step, const sy
                                                 std::string_view unnamed_session, bool show_native_tabs) {
     if (composing_session_ != 0 && focused_composer_session() != composing_session_) clear_composing_text();
     const ResponsiveMetrics m = responsive_metrics();
-    const bool secret_on_active = secrets_.is_open() &&
+    // The painter's card is its own: here the page is drawn as if nothing were over it.
+    const bool secret_on_active = !painter_cards_ && secrets_.is_open() &&
                                   (secrets_.card().tab_id == 0 || secrets_.card().tab_id == tabs_.active_tab_id());
     WidgetTree& active_tree = secret_on_active ? overlay_tree_ : live_tree_;
     rendered_tab_id_ = tabs_.active_tab_id();
@@ -1299,7 +1318,7 @@ RenderedFrame WindowShell::render_active_frame(std::uint64_t anim_step, const sy
     if (show_session_menu) {
         layout_session_menu(m, session_replica, unnamed_session);
     }
-    const auto question = archive_question_open() ? std::optional<QuestionOverlay>(archive_question(m)) : std::nullopt;
+    const auto question = archive_question_open() && !painter_cards_ ? std::optional<QuestionOverlay>(archive_question(m)) : std::nullopt;
     const auto* banner = status_banner_for_tab(tabs_.active_tab_id());
     const NativeTabStrip strip{rendered_tab_strip_, tabs_, chrome_.tab_style};
     const auto frame = renderer_.render_frame(active_tree, diagnostics_.data(), diagnostics_.size(), lock_, m, anim_step,

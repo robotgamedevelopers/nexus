@@ -28,6 +28,9 @@ V1_UI_STYLE = {
     "line_pitch": 39.76,
     "normal_weight": 400,
     "letter_spacing": 0,
+    "label_size": 24,
+    "small_line_height": 1.2,
+    "display_line_height": 1.42,
     "highlight_sdr_pulse": 0.1,
     "highlight_sdr_flash": 0.19,
 }
@@ -146,6 +149,11 @@ def kit_theme(layer = {}):
         "palette": palette,
         "types": {
             "body": role(ui["normal_weight"]),
+            # A picker's lit row, and its others (src/view.cpp windowTheme, kAccountRole).
+            "strong": role(card.get("email_weight", 700)),
+            "caption": role(card.get("unselected_weight", 400)),
+            "display": dict(role(ui["normal_weight"]), size = card.get("text_size", 34), line_height = ui["display_line_height"] * card.get("text_size", 34)),
+            "body_small": dict(role(ui["normal_weight"]), size = ui["label_size"], line_height = ui["small_line_height"] * ui["label_size"]),
             TAB_ROLE: role(tabs["weight"]),
             SELECTED_TAB_ROLE: role(tabs["selected_weight"]),
         },

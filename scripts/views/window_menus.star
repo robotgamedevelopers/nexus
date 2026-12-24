@@ -59,7 +59,7 @@ def session_menu(state, layer = {}):
             "shown": row["shown"],
         } for row in section.get("sessions", [])],
         "click_rows": CLICK_ROWS,
-        "blocked": section.get("open", "") not in ["", "session"] or bool(state.get("modal", {}).get("open")),
+        "blocked": bool(state.get("picker", {}).get("kind")) or section.get("open", "") not in ["", "session"] or bool(state.get("modal", {}).get("open")),
         "believed_open": section.get("open", "") == "session",
         "wrap": flags.get("session_menu_wrap_sessions", True),
         "repeats": flags.get("session_menu_repeats", True),

@@ -29,6 +29,7 @@ public:
     std::optional<TranscriptFacts> transcript(std::uint64_t session_id) const override;
     bool blob(std::string_view blob_id, const BytesFn& read) const override;
     std::string blob_refusal(std::string_view blob_id) const override;
+    std::string_view secret_text() const override;
     bool draft(std::uint64_t session_id, WindowDraft& out) const override;
 
 private:
@@ -48,6 +49,7 @@ public:
     void set_target(window::WindowShell& shell) { shell_ = &shell; }
 
     bool set_draft(std::uint64_t session_id, const WindowDraft& draft) override;
+    bool set_secret(std::string_view text) override;
     bool copy_text(std::string_view text) override;
 
 private:
