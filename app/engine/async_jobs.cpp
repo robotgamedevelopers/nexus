@@ -423,7 +423,6 @@ Status AsyncJobCoordinator::submit(AsyncJobSpec spec, std::uint64_t* out_job_id)
     auto rec = std::make_shared<JobRecord>();
     rec->job_id = ++next_job_id_;
     rec->reserved_room = spec.reserved_room;
-    rec->reserved_room = spec.reserved_room;
     rec->standing = spec.standing;
     rec->ai_key = key;
     rec->ai_name = std::move(spec.ai_name);
@@ -495,6 +494,8 @@ void AsyncJobCoordinator::release_worker_locked(const std::shared_ptr<JobRecord>
     }
     release_slot_locked(*rec);
     start_queued_locked(room, caller_takes_one);
+    // The slot may have gone to a job of the other room, which has a worker free.
+    for (Room& other : rooms_) start_queued_locked(other, /*caller_takes_one=*/false);
 }
 
 void AsyncJobCoordinator::release_worker(const std::shared_ptr<JobRecord>& rec, bool caller_takes_one) {

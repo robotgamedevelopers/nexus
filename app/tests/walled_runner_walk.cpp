@@ -180,7 +180,7 @@ int main(int argc, char** argv) {
 
     std::vector<std::string> records;
     auto scratch_state = [](const ModelRun& m) -> std::string {
-        if (!m.broker) return "\"none\"";
+        if (!m.broker || m.scratch_path.empty()) return "\"none\"";
         std::error_code sec;
         return fs::exists(fs::path(m.scratch_path), sec) ? "\"made\"" : "\"removed\"";
     };
@@ -311,7 +311,9 @@ int main(int argc, char** argv) {
         mr.seat_roots = wall_builder.seat_calls > seat_calls_before;
         if (broker) {
             if (wall_builder.broker_calls != broker_calls_before + 1) fail_walk("broker run did not build a broker wall");
-            mr.scratch_path = wall_builder.last_broker.scratch_dir;
+            // The plan made at the submit is given up at once; the start makes the run's own (the drivers below).
+            std::error_code sec;
+            if (fs::exists(fs::path(wall_builder.last_broker.scratch_dir), sec)) fail_walk("a run that waits holds a scratch directory");
             for (const std::string& rd : wall_builder.last_broker.read_dirs) {
                 if (rd.find(work_emma.filename().string()) != std::string::npos) mr.seat_roots = true;
             }
@@ -752,6 +754,7 @@ int main(int argc, char** argv) {
                                engine::WalledBackendOutcome& out) -> cp::Status {
         ModelRun& mr = runs[static_cast<std::size_t>(r7)];
         if (cb.on_spawned) cb.on_spawned();
+        mr.scratch_path = wall_builder.last_broker.scratch_dir;
         mr.phase = "spawned";
         mr.group_alive = true;
         mr.pipes_open = true;
@@ -809,6 +812,7 @@ int main(int argc, char** argv) {
                                engine::WalledBackendOutcome& out) -> cp::Status {
         ModelRun& mr = runs[static_cast<std::size_t>(r8)];
         if (cb.on_spawned) cb.on_spawned();
+        mr.scratch_path = wall_builder.last_broker.scratch_dir;
         mr.phase = "spawned";
         mr.group_alive = true;
         mr.pipes_open = true;
