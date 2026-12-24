@@ -13,6 +13,7 @@
 // Usage: v1parity_row46 [path/to/cases.txt]   (default: NEXUS_ROW46_FIXTURE, set by CMake)
 
 #include "window.h"
+#include "../common/v1_check.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -198,7 +199,7 @@ struct Runner {
         case_failed = false;
         cases.push_back(name);
         w.emplace();
-        if (!w->opened()) fail(line, "case " + name, "could not open the AI tab");
+        SETUP(w->opened(), "case " + name + " (line " + std::to_string(line) + "): could not open the AI tab");
     }
 
     void act(int line, const std::string& step, const Got& g) {
@@ -261,8 +262,8 @@ struct Runner {
 
 }  // namespace
 
-#include "../common/parity_line.h"
 int main(int argc, char** argv) {
+    v1p::card("v1parity_row46");
 #ifdef NEXUS_ROW46_FIXTURE
     std::string path = NEXUS_ROW46_FIXTURE;
 #else
@@ -270,10 +271,8 @@ int main(int argc, char** argv) {
 #endif
     if (argc == 2) path = argv[1];
     std::ifstream in(path);
-    if (!in) {
-        std::fprintf(stderr, "row-46: cannot read fixture %s\n", path.c_str());
-        return 2;
-    }
+    SETUP(static_cast<bool>(in), "row-46: cannot read fixture " + path);
+    {
     Runner r;
     std::string line;
     int n = 0;
@@ -282,23 +281,17 @@ int main(int argc, char** argv) {
         if (const auto hash = line.find('#'); hash != std::string::npos) line.erase(hash);
         while (!line.empty() && (line.back() == ' ' || line.back() == '\r' || line.back() == '\t')) line.pop_back();
         if (line.empty()) continue;
-        if (!r.step(n, line)) {
-            std::fprintf(stderr, "row-46: fixture line %d not understood: %s\n", n, line.c_str());
-            return 2;
-        }
+        SETUP(r.step(n, line), "row-46: fixture line " + std::to_string(n) + " not understood: " + line);
     }
-    if (r.cases.empty()) {
-        std::fprintf(stderr, "row-46: no cases in %s\n", path.c_str());
-        return 2;
-    }
+    SETUP(!r.cases.empty(), "row-46: no cases in " + path);
+    // Each case is one counted check: it holds when none of its steps differs from v1.
     for (const auto& c : r.cases) {
-        bool failed = false;
-        for (const auto& fc : r.failed_cases) failed = failed || fc == c;
-        std::printf("%s %s\n", failed ? "FAIL" : "PASS", c.c_str());
+        std::string why;
+        for (const auto& f : r.failures)
+            if (f.kase == c) why += "\n  " + f.kase + ":" + std::to_string(f.line) + "  " + f.step + "  -> " + f.why;
+        v1p::Case one(c);
+        CHECK_V1(why.empty(), "steps differ from v1:" + why);
     }
-    for (const auto& f : r.failures)
-        std::printf("  %s:%d  %s  -> %s\n", f.kase.c_str(), f.line, f.step.c_str(), f.why.c_str());
-    std::printf("row-46: %zu of %zu cases pass\n", r.cases.size() - r.failed_cases.size(), r.cases.size());
-    parity_line("v1parity_row46", static_cast<long long>(r.cases.size() - r.failed_cases.size()), static_cast<long long>(r.failed_cases.size()));
-    return r.failed_cases.empty() ? 0 : 1;
+    }  // the window is torn down before the PARITY line
+    return v1p::finish();
 }
