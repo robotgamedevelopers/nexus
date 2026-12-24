@@ -11,6 +11,7 @@
 #include <deque>
 #include <map>
 #include <memory>
+#include <set>
 #include <stdexcept>
 
 namespace {
@@ -79,6 +80,7 @@ struct World {
     bool token_ended = false;
     std::size_t looks = 0;  // at the stored token: the vault, in the engine
     std::uint64_t now = 1'800'000'000'000ULL;
+    std::set<std::int64_t> spoke;  // the drivers that have said their first line
 
     World() {
         if (!st::Store::open(fs, "login-wait", st::OpenOptions{}, store).is_ok() ||
@@ -124,11 +126,14 @@ struct World {
     }
     // A restart's fresh driver is seen alive (else it is ended after 45 s: AppRestart.tla's).
     void speaks(const std::string& id) {
-        if (!snap(id).driver_alive) return;
-        say(id, {R"({"type":"system","subtype":"init","claude_code_version":")" + std::string(kGuardHookMinClaudeVersion) +
-                 R"(","session_id":"v"})"});
+        if (snap(id).driver_alive) say(id, {});
     }
+    // A driver's first line is its session's, with a version the guards accept, as the CLI's is.
     void say(const std::string& id, std::vector<std::string> lines) {
+        if (spoke.insert(pid(id)).second) {
+            host.say(pid(id), R"({"type":"system","subtype":"init","claude_code_version":")" +
+                                  std::string(kGuardHookMinClaudeVersion) + R"(","session_id":"v"})");
+        }
         for (auto& l : lines) host.say(pid(id), std::move(l));
         (void)mgr->poll_session(id, 0, now);
     }
