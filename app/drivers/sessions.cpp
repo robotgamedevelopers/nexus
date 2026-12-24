@@ -631,7 +631,7 @@ bool DriverSessionManager::driver_not_ready(const std::string& session_id) const
     if (it == sessions_.end()) return false;
     if (!it->second.proc) return waits_to_start(it->second);
     return it->second.codex_boot != Runtime::CodexBoot::Ready || it->second.closing_since_ms.has_value() ||
-           login_changes(it->second);
+           login_changes(it->second) || turn_waits_for_network(it->second);
 }
 
 bool DriverSessionManager::boots_before_prompt(Harness h) {
@@ -1478,6 +1478,13 @@ Status DriverSessionManager::create_or_update_session(const SessionConfig& cfg) 
                 it->second.snap.wake_pending = false;
             }
             it->second.snap.credits.account_changed();
+            // What waited for the old account's login asks for the new one's, at the next poll.
+            it->second.reach = {};
+            it->second.go_on_owed = false;
+            if (std::exchange(it->second.login_wait, false)) {
+                it->second.start_owed = true;
+                it->second.start_owed_since_ms.reset();
+            }
         }
         if (it->second.snap.sign_in_held) {
             it->second.snap.sign_in_held = false;

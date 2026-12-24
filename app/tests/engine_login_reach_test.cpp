@@ -152,6 +152,23 @@ int main() {
         CHECK(r.snap().driver_alive && r.snap().await_person && !r.snap().stopped_by_person);
     }
     {
+        // Stopped by the person while it boots: the network coming back starts nothing.
+        Rig r;
+        CHECK(r.eng->drivers().submit_prompt("7", "hello", nullptr, false, r.clock.now_ms()).is_ok());
+        CHECK(r.eng->drivers().blank_slate("7").is_ok());
+        r.look(100);
+        const std::size_t starts = r.host.spawned_specs().size();
+        CHECK(starts == 1 && !r.eng->drivers().start_waits("7"));
+        r.network.clear();
+        r.login_good = true;
+        r.look(6000);
+        r.look(100);
+        CHECK(r.host.spawned_specs().size() == starts && r.snap().stopped_by_person);
+        CHECK(r.eng->drivers().submit_prompt("7", "again", nullptr, false, r.clock.now_ms()).is_ok());
+        r.look(100);
+        CHECK(r.host.spawned_specs().size() == starts + 1 && r.snap().open_turn != 0);
+    }
+    {
         // And one whose login is really lost fails, and says so.
         Rig r;
         r.network.clear();
