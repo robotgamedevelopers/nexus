@@ -548,6 +548,8 @@ def layer_problem(layer):
         problem = _help_problem(help_sheet(config, "macos", ""))
         if problem:
             return problem
+    if not _text(config["clock"].get("format", "") if type(config["clock"]) == "dict" else "", 4096):
+        return _bad("clock.format")
     minutes = layer.get("lock_idle_minutes", LOCK_IDLE_MINUTES)
     if not _within(minutes, _LOCK_MINUTES) or minutes != int(minutes):
         return "lock_idle_minutes must be a whole number of minutes from 1 to 240 (the lock cannot be turned off)"

@@ -62,6 +62,7 @@ const std::map<std::string, std::string> kStricter = {
     {"overlay_opacity", "v1 read true as 1"},
     {"account_picker_keys", "v1's rules failed once the accounts were open"},
     {"account_switch_keys", "v1's rules failed once an AI had accounts"},
+    {"clock", "v1's rules failed at the clock"},
     {"close_session", "v1's rules failed at /close"},
     {"command_help", "v1's rules failed at /help"},
     {"find_bar_keys", "v1's rules failed once the find bar was open"},
@@ -221,8 +222,8 @@ std::vector<std::string> list_of(const std::string& json) {
 // Settings v1.0.80 takes and does nothing with either: fields it does not know in a section it does not list, retired ones,
 // and words nothing says. As v1, they can be set.
 const std::vector<std::string> kIdle = {
-    "account_menu.no_such_field", "clock.no_such_field", "clock.zone", "close_session.no_such_field", "help.columns", "help.fill", "help.gap",
-    "help.key_ink", "help.size", "help.text_size", "message_card.no_such_field", "prompt_style.caret_aspect", "prompt_style.no_such_field",
+    "account_menu.no_such_field", "clock.no_such_field", "clock.zone", "close_session.no_such_field", "help", "help.columns", "help.fill", "help.gap",
+    "help.key_ink", "help.size", "help.text_size", "message_card.no_such_field", "modals", "prompt_style.caret_aspect", "prompt_style.no_such_field",
     "quote_style.no_such_field", "sounds.chick", "sounds.no_such_cue", "sounds.send.volume", "tab_labels.ai", "tab_style.no_such_field",
     "transcript_style.goal_gap", "transcript_style.goal_label", "transcript_style.goal_max_height_percent", "transcript_style.goal_min_height",
     "transcript_style.read_path_ink", "ui_flags.hide_on_blur", "ui_style.dialog_width", "ui_text.secret_reveal", "ui_text.server_title",
@@ -295,7 +296,7 @@ int applies(const std::string& repo, std::size_t first, std::size_t step) {
                 if (changed.empty() && got != was) changed = name;
             }
         }
-        if (!said) continue;
+        if (!said || answer(host, kSettings, "check_locked", "[" + key + "]").find("\"ok\":true") == std::string::npos) continue;
         ++asked;
         live += changed.empty() ? 0 : 1;
         const bool set = answer(host, kSettings, "window_applies", "[" + key + ",0]").find("\"applies\":true") != std::string::npos;
@@ -349,7 +350,7 @@ int run(const std::string& repo, std::size_t first, std::size_t step) {
                           : want == "the rules failed"                       ? got != "ok" && got != "too many steps"
                                                                              : got == want;
         const std::string root = key.substr(1, key.find_first_of(".\"", 1) - 1);
-        const bool any_kind = value.front() != '{' || root == "help";
+        const bool any_kind = value.front() != '{' || root == "help" || root == "lock_idle_minutes";
         if (!same && want == "ok" && kStricter.count(root) != 0 && (got.rfind(root, 0) == 0 || got == "the rules failed") && any_kind) {
             ++stricter;
             continue;

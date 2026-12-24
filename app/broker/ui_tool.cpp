@@ -220,23 +220,6 @@ bool put_path(JsonValue& root, const std::vector<std::string>& path, const JsonV
     at->set(path.back(), *value);
     return true;
 }
-
-// v1 merge: objects merged member by member, anything else replaced.
-void merge(JsonValue& base, const JsonValue& over) {
-    if (base.is_object() && over.is_object()) {
-        for (const auto& kv : over.object_val) {
-            JsonValue* slot = base.mutable_find(kv.first);
-            if (slot != nullptr && slot->is_object() && kv.second.is_object()) {
-                merge(*slot, kv.second);
-            } else {
-                base.set(kv.first, kv.second);
-            }
-        }
-        return;
-    }
-    base = over;
-}
-
 std::string shown(const JsonValue* v) {
     return v == nullptr ? std::string("the shipped default") : ui_json(*v);
 }

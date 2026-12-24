@@ -621,18 +621,18 @@ void test_the_windows_rules_are_the_validator() {
     // Undo on a root the frame does not apply restores the earlier value.
     mem.layer = "{\n  \"settings\": {\n    \"sounds\": {\n      \"tab\": \"send\"\n    }\n  },\n  \"version\": 1\n}\n";
     mem.layer_exists = true;
-    mem.history = "{\"after\":\"send\",\"ai\":\"emma\",\"before\":\"beep\",\"key\":\"sounds.tab\",\"n\":0,\"time\":\"2026-12-15T09:30:00Z\",\"verb\":\"set\",\"who\":\"Glenn\"}\n";
+    mem.history = "{\"after\":\"send\",\"ai\":\"emma\",\"before\":\"chick\",\"key\":\"sounds.tab\",\"n\":0,\"time\":\"2026-12-15T09:30:00Z\",\"verb\":\"set\",\"who\":\"Glenn\"}\n";
     mem.history_exists = true;
     t = text_of(call_tool(srv, emma(), 313, "{\"action\":\"undo\",\"who\":\"Glenn\"}"), err);
-    CHECK(!err && has(t, R"(Undid change 0: sounds.tab is \"beep\" again.)"));
-    CHECK(mem.layer == "{\n  \"settings\": {\n    \"sounds\": {\n      \"tab\": \"beep\"\n    }\n  },\n  \"version\": 1\n}\n");
+    CHECK(!err && has(t, R"(Undid change 0: sounds.tab is \"chick\" again.)"));
+    CHECK(mem.layer == "{\n  \"settings\": {\n    \"sounds\": {\n      \"tab\": \"chick\"\n    }\n  },\n  \"version\": 1\n}\n");
     // A layer that fits is not broken by taking a value back: the cue "mine" goes only when nothing names it.
     const std::string mine = "{\n  \"settings\": {\n    \"sounds\": {\n      \"mine\": {\n        \"gain\": 0.1\n      },\n"
                              "      \"tab\": \"mine\"\n    }\n  },\n  \"version\": 1\n}\n";
     mem.layer = mine;
     mem.history = "{\"after\":{\"gain\":0.1},\"ai\":\"emma\",\"key\":\"sounds.mine\",\"n\":0,"
                   "\"time\":\"2026-12-15T09:30:00Z\",\"verb\":\"set\",\"who\":\"Glenn\"}\n";
-    const std::string kept = "sounds.tab names \"mine\", which is no cue of its own";
+    const std::string kept = "sounds.tab has a value the window cannot take";
     t = text_of(call_tool(srv, emma(), 314, R"({"action":"unset","key":"sounds.mine","who":"Glenn"})"), err);
     CHECK(err && has(t, kept) && mem.layer == mine);
     t = text_of(call_tool(srv, emma(), 315, R"({"action":"undo","who":"Glenn"})"), err);
