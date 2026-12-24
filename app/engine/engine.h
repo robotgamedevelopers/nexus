@@ -148,7 +148,8 @@ struct EngineConfig {
     // t-sp-sign-in): app/engine/secret_service.h.
     bool login_reaches_drivers = false;
     std::string roster_selection_path;
-    // Opens a web address in the system's browser, off this thread. Empty: the window opens none, and says so in the log.
+    // Opens a web address in the system's browser, off this thread: a page's link and a sign-in's page
+    // (app/engine/window_secrets.h); false when it could not. Empty: none is opened, and the log or the card says so.
     OpenUrl open_url;
     // The window's painter (app/engine/window_painter.h): the Prax window, given by the application module's window
     // side when the build has it (engine/engine_entry.cpp). Null: the hand-drawn window alone.
@@ -158,9 +159,6 @@ struct EngineConfig {
     // none: the window plays nothing. window_sound_thread false: a test takes the voice's turns itself.
     window_audio::UiAudioOpen window_sound_output;
     bool window_sound_thread = true;
-    // Opens an address in the system's browser, for a sign-in's page (app/engine/window_secrets.h); false when it could
-    // not. Unset: no page is opened, and the person is told.
-    std::function<bool(const std::string& url)> open_url;
 #if defined(NEXUS_APP_ENGINE_TESTS)
     // Starlark functions callable over RPC besides the engine's own exported list, as (module, fn) pairs:
     // compiled only into test builds (NEXUS_APP_TESTS=ON); non-test builds have no extra-export surface.
