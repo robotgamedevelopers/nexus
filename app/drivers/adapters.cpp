@@ -871,12 +871,52 @@ std::pair<std::string, std::string> split_antigravity_model_id(
 }
 
 std::optional<std::pair<std::string, std::string>> read_antigravity_transcript_run(
-    const std::string& brain_dir, const std::string& cid, const std::vector<std::string>& offered) {
+    const std::string& brain_dir, const std::string& account_home, const std::string& cid,
+    const std::vector<std::string>& offered) {
     if (brain_dir.empty() || !is_valid_subagent_cid(cid)) return std::nullopt;
     static constexpr std::size_t kMaxTranscriptScan = 32768;
+
+    std::string walk_root = brain_dir;
+    std::vector<std::string> walk_segs;
+    auto split_clean_rel = [](std::string_view rel, std::vector<std::string>& out) -> bool {
+        out.clear();
+        std::size_t pos = 0;
+        while (pos < rel.size()) {
+            const std::size_t sl = rel.find('/', pos);
+            const std::string_view part = (sl == std::string_view::npos) ? rel.substr(pos) : rel.substr(pos, sl - pos);
+            if (part.empty() || part == "." || part == ".." || part.find('\0') != std::string_view::npos) {
+                return false;
+            }
+            out.emplace_back(part);
+            if (sl == std::string_view::npos) break;
+            pos = sl + 1;
+        }
+        return !out.empty();
+    };
+    static constexpr std::string_view kBrainSuffix = "/.gemini/antigravity-cli/brain";
+    if (!account_home.empty() && brain_dir.size() > account_home.size() + 1 &&
+        brain_dir.compare(0, account_home.size(), account_home) == 0 &&
+        brain_dir[account_home.size()] == '/') {
+        if (!split_clean_rel(std::string_view(brain_dir).substr(account_home.size() + 1), walk_segs)) {
+            return std::nullopt;
+        }
+        walk_root = account_home;
+    } else if (brain_dir.size() > kBrainSuffix.size() &&
+               std::string_view(brain_dir).substr(brain_dir.size() - kBrainSuffix.size()) == kBrainSuffix) {
+        walk_root = brain_dir.substr(0, brain_dir.size() - kBrainSuffix.size());
+        walk_segs = {".gemini", "antigravity-cli", "brain"};
+    }
+    walk_segs.push_back(cid);
+    walk_segs.push_back(".system_generated");
+    walk_segs.push_back("logs");
+
     std::string raw;
 #if !defined(_WIN32)
-    int fd = ::open(brain_dir.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+    struct stat rst{};
+    if (::lstat(walk_root.c_str(), &rst) != 0 || S_ISLNK(rst.st_mode) || !S_ISDIR(rst.st_mode)) {
+        return std::nullopt;
+    }
+    int fd = ::open(walk_root.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
     if (fd < 0) return std::nullopt;
     const auto check_dir = [](int dfd) -> bool {
         struct stat st{};
@@ -886,8 +926,8 @@ std::optional<std::pair<std::string, std::string>> read_antigravity_transcript_r
         ::close(fd);
         return std::nullopt;
     }
-    for (const char* seg : {cid.c_str(), ".system_generated", "logs"}) {
-        const int nxt = ::openat(fd, seg, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+    for (const std::string& seg : walk_segs) {
+        const int nxt = ::openat(fd, seg.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
         ::close(fd);
         fd = nxt;
         if (fd < 0 || !check_dir(fd)) {
@@ -895,11 +935,12 @@ std::optional<std::pair<std::string, std::string>> read_antigravity_transcript_r
             return std::nullopt;
         }
     }
-    const int file_fd = ::openat(fd, "transcript.jsonl", O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+    const int file_fd = ::openat(fd, "transcript.jsonl", O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
     ::close(fd);
     if (file_fd < 0) return std::nullopt;
     struct stat fst{};
-    if (::fstat(file_fd, &fst) != 0 || !S_ISREG(fst.st_mode) || fst.st_uid != ::getuid() || fst.st_size <= 0) {
+    if (::fstat(file_fd, &fst) != 0 || !S_ISREG(fst.st_mode) || fst.st_nlink != 1 ||
+        fst.st_uid != ::getuid() || fst.st_size <= 0) {
         ::close(file_fd);
         return std::nullopt;
     }
@@ -917,13 +958,17 @@ std::optional<std::pair<std::string, std::string>> read_antigravity_transcript_r
 #else
     namespace fs = std::filesystem;
     std::error_code ec;
-    const fs::path bpath(brain_dir);
-    for (const fs::path& p : {bpath, bpath / cid, bpath / cid / ".system_generated",
-                              bpath / cid / ".system_generated" / "logs"}) {
-        const fs::file_status st = fs::symlink_status(p, ec);
+    fs::path cur_p(walk_root);
+    {
+        const fs::file_status st = fs::symlink_status(cur_p, ec);
         if (ec || !fs::is_directory(st) || fs::is_symlink(st)) return std::nullopt;
     }
-    const fs::path tp = bpath / cid / ".system_generated" / "logs" / "transcript.jsonl";
+    for (const std::string& seg : walk_segs) {
+        cur_p /= seg;
+        const fs::file_status st = fs::symlink_status(cur_p, ec);
+        if (ec || !fs::is_directory(st) || fs::is_symlink(st)) return std::nullopt;
+    }
+    const fs::path tp = cur_p / "transcript.jsonl";
     const fs::file_status tst = fs::symlink_status(tp, ec);
     if (ec || !fs::is_regular_file(tst) || fs::is_symlink(tst)) return std::nullopt;
     {
@@ -1349,6 +1394,7 @@ void HarnessAdapter::set_agent_parent_context(AgentParentContext ctx) {
     if (!ctx.offered_models.empty()) offered_models_ = std::move(ctx.offered_models);
     if (!ctx.model_efforts.empty()) model_efforts_ = std::move(ctx.model_efforts);
     if (!ctx.default_efforts.empty()) default_efforts_ = std::move(ctx.default_efforts);
+    if (!ctx.account_home.empty()) account_home_ = std::move(ctx.account_home);
     if (!ctx.brain_dir.empty()) brain_dir_ = std::move(ctx.brain_dir);
 }
 
@@ -1512,7 +1558,7 @@ std::pair<std::string, std::string> HarnessAdapter::resolve_agy_spawn(
 
 bool HarnessAdapter::refresh_agy_transcript_run(const std::string& cid) {
     if (brain_dir_.empty() || agy_verified_.count(cid) > 0) return false;
-    auto parsed = read_antigravity_transcript_run(brain_dir_, cid, offered_models_);
+    auto parsed = read_antigravity_transcript_run(brain_dir_, account_home_, cid, offered_models_);
     if (!parsed.has_value()) return false;
     const std::string& t_model = parsed->first;
     const std::string& t_effort = parsed->second;
