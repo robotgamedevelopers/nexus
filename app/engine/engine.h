@@ -159,6 +159,9 @@ struct ConfiguredRoster {
     std::vector<bool> is_admin;
     std::vector<std::string> accounts;
     std::vector<std::string> account_providers;
+    std::vector<bool> account_api_billed; // accounts.json "billing": "api" (the usage book keeps no windows for it)
+    std::vector<std::string> registry_accounts; // every account accounts.json names (the usage book keeps no other)
+    std::vector<std::string> registry_logins;   // each one's UsageBook::login_key, beside registry_accounts
     std::string admin_name;
     // Row 1.16: each AI's settings from ais.json and accounts.json (app/engine/roster_settings.h), by index as ais.
     std::vector<RosterAiSettings> settings;

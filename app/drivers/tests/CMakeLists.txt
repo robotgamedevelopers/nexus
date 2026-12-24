@@ -17,6 +17,11 @@ add_executable(app_drivers_grok_batch_walk grok_batch_walk.cpp)
 target_link_libraries(app_drivers_grok_batch_walk PRIVATE nexus_app_drivers)
 target_compile_options(app_drivers_grok_batch_walk PRIVATE ${app_drivers_test_warnings})
 
+# The usage book's trace walk (models/UsageBookTrace.tla).
+add_executable(app_drivers_usage_book_walk usage_book_walk.cpp)
+target_link_libraries(app_drivers_usage_book_walk PRIVATE nexus_app_drivers)
+target_compile_options(app_drivers_usage_book_walk PRIVATE ${app_drivers_test_warnings})
+
 if(APP_DRIVERS_TESTS)
     add_executable(muse_terminal_test muse_terminal_test.cpp)
     target_link_libraries(muse_terminal_test PRIVATE nexus_app_drivers)
@@ -87,6 +92,13 @@ if(APP_DRIVERS_TESTS)
     target_compile_options(app_drivers_agent_requests_test PRIVATE ${app_drivers_test_warnings})
     add_test(NAME app_drivers_agent_requests COMMAND app_drivers_agent_requests_test)
     set_tests_properties(app_drivers_agent_requests PROPERTIES LABELS unit TIMEOUT 60)
+
+    # Usage per account in the store (usage_book.h), across restarts; fed by the session manager's Mock driver (admin seat).
+    add_executable(app_drivers_usage_book_test usage_book_test.cpp)
+    target_link_libraries(app_drivers_usage_book_test PRIVATE nexus_app_drivers)
+    target_compile_options(app_drivers_usage_book_test PRIVATE ${app_drivers_test_warnings})
+    add_test(NAME app_drivers_usage_book COMMAND app_drivers_usage_book_test)
+    set_tests_properties(app_drivers_usage_book PROPERTIES LABELS unit TIMEOUT 60)
 
     # Renewing a Claude sign-in, part one (claude_renewal.cpp): the CLI's OAuth settings read as v1 #2140 reads them
     # (Claude Code 2.1.353), when a renewal is due, the endpoint's answer classified, and the harness update's check.

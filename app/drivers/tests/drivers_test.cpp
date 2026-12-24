@@ -3165,9 +3165,15 @@ void test_r244_antigravity_quota_usage_update_and_usage_report() {
     CHECK(meter->context_used.value_or(0) == 45000);
     CHECK(meter->context_window.value_or(0) == 1000000);
     CHECK(meter->tokens.has_value());
-    CHECK(meter->tokens->input == 15000);
+    // v1 backends.py acp_usage: an ACP prompt's inputTokens holds its cached reads; the input is what is left
+    // (15000 - 11500), never the cached tokens counted twice.
+    CHECK(meter->tokens->input == 3500);
     CHECK(meter->tokens->output == 1100);
     CHECK(meter->tokens->cached_read.value_or(0) == 11500);
+    // The usage book: the prompt's own count, added; the usage_update's tokens are none of it.
+    const auto booked = mgr->usage_book().session(mgr->session("agy-u1")->global_id);
+    CHECK(booked.has_value() && booked->input_tokens == 3500 && booked->output_tokens == 1100);
+    CHECK(booked->cache_read_tokens == 11500 && !booked->saw_session_tokens);
 
     const std::string report = mgr->usage_report("agy-u1");
     CHECK(report == "**Usage**\nUsage 100% used");
@@ -3270,7 +3276,8 @@ void test_r249_antigravity_silent_empty_output_and_whitespace_reply_filter() {
     CHECK(mgr->session("agy-silent")->open_turn == 0);
     CHECK(!mgr->session("agy-silent")->driver_down);
     CHECK(mgr->session("agy-silent")->meter.has_value());
-    CHECK(mgr->session("agy-silent")->meter->tokens->input == 3100);
+    // v1 backends.py acp_usage: the silent-steer inputTokens holds its cached reads (3100 - 2900).
+    CHECK(mgr->session("agy-silent")->meter->tokens->input == 200);
     CHECK(mgr->session("agy-silent")->meter->tokens->cached_read.value_or(0) == 2900);
 
     // 3. Peer bus envelope turn (with leading [nexus: ...] system note) translates to clean Ok completion!

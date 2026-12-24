@@ -81,6 +81,7 @@ Bytes serialize_session(const SessionSnapshot& s) {
     o["harness"] = std::string(harness_name(s.config.harness));
     o["account"] = s.config.account;
     o["account_has_fallback"] = s.config.account_has_fallback;
+    if (s.config.api_billed) o["api_billed"] = true;
     o["binary"] = s.config.binary;
     o["account_home"] = s.config.account_home;
     o["project_dir"] = s.config.project_dir;
@@ -203,6 +204,7 @@ Status deserialize_session(ByteSpan raw, SessionSnapshot& out) {
     out.config.harness = *parsed_h;
     out.config.account = doc.get_str("account").value_or("");
     out.config.account_has_fallback = doc.get_bool("account_has_fallback").value_or(false);
+    out.config.api_billed = doc.get_bool("api_billed").value_or(false);
     out.config.binary = doc.get_str("binary").value_or("");
     out.config.account_home = doc.get_str("account_home").value_or("");
     out.config.project_dir = doc.get_str("project_dir").value_or("");
@@ -705,7 +707,8 @@ DriverSessionManager::DriverSessionManager(store::Store& store, ProcessHost& hos
       host_(host),
       server_guid_(std::move(server_guid)),
       server_home_(std::move(server_home)),
-      faults_(faults) {}
+      faults_(faults),
+      usage_book_(store) {}
 
 Status DriverSessionManager::open(store::Store& store, ProcessHost& host, std::string server_guid,
                                   std::string server_home, std::unique_ptr<DriverSessionManager>& out,
@@ -943,6 +946,15 @@ Status DriverSessionManager::recover_from_store(
             }
         }
     }
+    // The usage book (usage_book.h): what it kept, less the sessions this manager no longer has.
+    (void)usage_book_.load();
+    std::set<std::string> kept_sessions;
+    for (const auto& [id, rt] : sessions_) {
+        (void)id;
+        kept_sessions.insert(rt.snap.global_id);
+    }
+    (void)usage_book_.keep_sessions(kept_sessions);
+    (void)usage_book_.flush();
     // No drain here. poll_exit sweeps a child this swap SIGKILLed; close is what drains.
     return Status::ok();
 }
@@ -2285,6 +2297,8 @@ Status DriverSessionManager::clear_session_context(const std::string& session_id
     // running turn and queue intact, and late replies cannot enter the new transcript.
     const auto saved = persist_session(fresh.snap);
     if (!saved.is_ok()) return saved;
+    (void)usage_book_.session_cleared(fresh.snap.global_id); // v1 supervisor.cpp:612-615
+    (void)usage_book_.flush();
     if (current.proc) (void)current.proc->terminate(true);
     current = std::move(fresh);
     return Status::ok();
@@ -2419,6 +2433,25 @@ void DriverSessionManager::update_meter_from_usage(Runtime& rt, const proto::Usa
     if (cost) m.cost_usd = cost;
 }
 
+Status DriverSessionManager::set_known_accounts(const std::map<std::string, std::string>& accounts) {
+    (void)usage_book_.set_known_accounts(accounts);
+    return usage_book_.flush();
+}
+
+// The account's usage book (usage_book.h): a driver event as v1 counted it for the session's harness (feed_usage).
+void DriverSessionManager::record_usage(Runtime& rt, const proto::DriverMessage& msg, std::uint64_t now_ms) {
+    const auto& c = rt.snap.config;
+    feed_usage(usage_book_, c.harness, rt.snap.global_id, c.account, !c.api_billed, msg, now_ms);
+}
+
+// One driver event: the session manager's handling of it, then one commit of what it changed in the usage book.
+Status DriverSessionManager::apply_driver_message(Runtime& rt, const proto::DriverMessage& msg,
+                                                  std::uint64_t now_ms) {
+    Status s = apply_driver_message_unflushed(rt, msg, now_ms);
+    (void)usage_book_.flush();
+    return s;
+}
+
 std::vector<std::string> DriverSessionManager::clear_account_credits(std::string_view account,
                                                                      std::uint64_t now_ms) {
     std::vector<std::string> woke;
@@ -2462,7 +2495,8 @@ Status DriverSessionManager::resume_after_sign_in(const std::string& session_id,
     Status ps = persist_session(rt.snap);
     if (!ps.is_ok()) return ps;
 
-    if (!rt.snap.driver_down && rt.snap.open_turn == 0 && stop_rule::opensByItself(rt.snap.stopped_by_person)) {
+    if (!rt.snap.driver_down && rt.snap.open_turn == 0 && !rt.snap.await_person &&
+        stop_rule::opensByItself(rt.snap.stopped_by_person)) {
         if (!rt.snap.queue.empty()) {
             SessionSnapshot::QueuedPrompt next_p = std::move(rt.snap.queue.front());
             rt.snap.queue.pop_front();
@@ -2523,6 +2557,7 @@ void DriverSessionManager::mark_turn_answered(Runtime& rt, std::uint64_t now_ms,
     rt.snap.sign_in_held = false;
     rt.snap.credits.answered();
     if (!rt.snap.config.account.empty()) {
+        (void)usage_book_.answered(rt.snap.config.account); // v1 Hub::reportAnswered
         (void)clear_account_credits(rt.snap.config.account, now_ms);
     }
 }
@@ -2552,8 +2587,8 @@ void DriverSessionManager::seal_growing_internal(Runtime& rt, bool cut) {
     (void)rt.adapter->seal_text_block(rt.snap.open_turn, unused);
 }
 
-Status DriverSessionManager::apply_driver_message(Runtime& rt, const proto::DriverMessage& msg,
-                                                  std::uint64_t now_ms) {
+Status DriverSessionManager::apply_driver_message_unflushed(Runtime& rt, const proto::DriverMessage& msg,
+                                                            std::uint64_t now_ms) {
     if (const auto* h = std::get_if<proto::Hello>(&msg)) {
         rt.snap.features = h->features;
         // A driver ready with prompts queued and no turn open (an earlier open failed): one try now.
@@ -2650,10 +2685,12 @@ Status DriverSessionManager::apply_driver_message(Runtime& rt, const proto::Driv
         // usage limit does) and never brings the credits back (v1 supervisor.cpp:1299-1306), a Codex snapshot read in
         // the turn included. Only v1's own usage lookup decides on a whole snapshot (Hub::usageLooked,
         // hub.cpp:4044-4062); v2 has none yet.
+        record_usage(rt, msg, now_ms);
         return Status::ok();
     }
     if (const auto* us = std::get_if<proto::Usage>(&msg)) {
         update_meter_from_usage(rt, *us, std::nullopt);
+        record_usage(rt, msg, now_ms);
         return Status::ok();
     }
     if (const auto* mu = std::get_if<proto::MeterUpdate>(&msg)) {
@@ -2662,6 +2699,7 @@ Status DriverSessionManager::apply_driver_message(Runtime& rt, const proto::Driv
         if (mu->context_used) rt.snap.meter->context_used = mu->context_used;
         if (mu->context_window) rt.snap.meter->context_window = mu->context_window;
         if (mu->cost_usd) rt.snap.meter->cost_usd = mu->cost_usd;
+        record_usage(rt, msg, now_ms);
         if (!mu->quota.empty()) {
             rt.snap.meter->quota.clear();
             for (const auto& qi : mu->quota) {
@@ -2679,6 +2717,7 @@ Status DriverSessionManager::apply_driver_message(Runtime& rt, const proto::Driv
             if (er->code == proto::ErrorCode::NoCredential) {
                 rt.snap.sign_in_held = true;
                 rt.snap.driver_down = true;
+                if (!rt.snap.config.account.empty()) (void)usage_book_.forget(rt.snap.config.account);
             }
             if (!er->cause.empty()) {
                 rt.snap.transcript.push_back(SessionSnapshot::TranscriptItem{
@@ -2692,6 +2731,8 @@ Status DriverSessionManager::apply_driver_message(Runtime& rt, const proto::Driv
         if (er->code == proto::ErrorCode::NoCredential) {
             rt.snap.sign_in_held = true;
             rt.snap.driver_down = true;
+            // v1 Hub::needsSignIn (hub.cpp:4132-4133, 4164-4165): what was known of the account's usage goes.
+            if (!rt.snap.config.account.empty()) (void)usage_book_.forget(rt.snap.config.account);
         } else if (er->code == proto::ErrorCode::UsageLimit) {
             if (failed_turn != 0) {
                 rt.snap.last_turn_errored = true;
@@ -2705,6 +2746,10 @@ Status DriverSessionManager::apply_driver_message(Runtime& rt, const proto::Driv
             // The limit's own wake ("go on" at the reset) is owed only when there is a reset ahead to wake at (v1
             // rotationExhausted arms limitWake_ only with futureReset, supervisor.cpp:549-552): with none, or with
             // fallback credits as before, nothing is left pending that no reset would ever send.
+            if (!rt.snap.config.account.empty()) {
+                (void)usage_book_.limit_reached(rt.snap.config.account, !rt.snap.config.api_billed,
+                                                now_ms); // v1 drivers.cpp:3382
+            }
             rt.snap.credits.limit_reported(er->resets_at, rt.snap.config.account);
             rt.snap.credits.exhausted();
             if (er->resets_at && !rt.snap.config.account.empty()) {
@@ -2784,6 +2829,7 @@ Status DriverSessionManager::apply_driver_message(Runtime& rt, const proto::Driv
         if (dn->usage || dn->session_cost_usd) {
             update_meter_from_usage(rt, dn->usage.value_or(proto::Usage{}), dn->session_cost_usd);
         }
+        record_usage(rt, msg, now_ms);
         seal_growing_internal(rt, false);
         sync_steer_tracking(rt);
         rt.adapter->set_turn_active(false);
@@ -3221,6 +3267,14 @@ Status DriverSessionManager::apply_antigravity_quota_json(const std::string& ses
     std::vector<proto::Quota> rows;
     Status ps = parse_antigravity_quota_json(quota_json, now_ms, rows);
     if (!ps.is_ok()) return ps;
+    // v1 Hub::usageLooked (hub.cpp:4033-4045): a lookup's reading. Antigravity's names no weekly, Fable or short
+    // window (each dropped), says whether the account runs past its included usage, then its buckets.
+    {
+        const auto& c = it->second.snap.config;
+        bool beyond = false;
+        for (const auto& q : rows) beyond = beyond || q.has_fallback_credits;
+        if (!c.account.empty()) (void)usage_book_.set_verified(c.account, !c.api_billed, -1, -1, -1, beyond, now_ms);
+    }
     for (const auto& q : rows) {
         Status as = apply_driver_message(it->second, q, now_ms);
         if (!as.is_ok()) return as;

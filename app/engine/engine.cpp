@@ -806,7 +806,8 @@ std::string local_host_name() {
 bool same_launch_settings(const drivers::SessionConfig& a, const drivers::SessionConfig& b) {
     return a.binary == b.binary && a.account_home == b.account_home && a.project_dir == b.project_dir &&
            a.limited == b.limited && a.max_subagents == b.max_subagents && a.memory_dir == b.memory_dir &&
-           a.memory_off == b.memory_off && a.read_dirs == b.read_dirs && a.keep_out == b.keep_out;
+           a.memory_off == b.memory_off && a.read_dirs == b.read_dirs && a.keep_out == b.keep_out &&
+           a.api_billed == b.api_billed;
 }
 
 Status provision_primary_drivers(const ConfiguredRoster& roster, const DriverBinaries& binaries,
@@ -862,6 +863,7 @@ Status provision_primary_drivers(const ConfiguredRoster& roster, const DriverBin
         config.ai_name = ai;
         config.harness = *harness;
         config.account = roster.accounts[i];
+        config.api_billed = i < roster.account_api_billed.size() && roster.account_api_billed[i];
         config.binary = binary->second;
         config.account_home = (root / "accounts" / config.account).string();
         config.project_dir = (root / "work" / ai).string();
@@ -872,8 +874,10 @@ Status provision_primary_drivers(const ConfiguredRoster& roster, const DriverBin
                 return Status{Code::invalid, 0, "stored primary driver disagrees with the configured AI or account for " + ai};
             }
             // Keep what the session holds (its model, effort and history); complete the launch settings it lacks.
+            // Take the account's billing as the roster says it now.
             auto completed = existing->config;
             if (completed.binary.empty()) completed.binary = std::move(config.binary);
+            completed.api_billed = config.api_billed;
             if (completed.account_home.empty()) completed.account_home = std::move(config.account_home);
             if (completed.project_dir.empty()) completed.project_dir = std::move(config.project_dir);
             config = std::move(completed);
@@ -894,6 +898,14 @@ Status provision_primary_drivers(const ConfiguredRoster& roster, const DriverBin
             }
             return Status{Code::os, 0, "could not provision the primary driver for " + ai + ": " + created.message()};
         }
+    }
+    // v1 Hub::useAccounts (hub.cpp:3775-3778): an account accounts.json no longer names keeps no usage.
+    if (roster.files_present) {
+        std::map<std::string, std::string> known;
+        for (std::size_t i = 0; i < roster.registry_accounts.size(); ++i) {
+            known[roster.registry_accounts[i]] = i < roster.registry_logins.size() ? roster.registry_logins[i] : "";
+        }
+        (void)manager.set_known_accounts(known);
     }
     return Status{};
 }
@@ -1017,6 +1029,11 @@ Status fill_roster_from_config(const std::string& state_dir, ConfiguredRoster& o
     out.is_admin.reserve(reg.ais.size());
     out.accounts.reserve(reg.ais.size());
     out.account_providers.reserve(reg.ais.size());
+    out.account_api_billed.reserve(reg.ais.size());
+    for (const auto& account : reg.accounts) {
+        out.registry_accounts.push_back(account.name);
+        out.registry_logins.push_back(drivers::UsageBook::login_key(account.provider, account.email));
+    }
     for (std::size_t i = 0; i < reg.ais.size(); ++i) {
         const bool admin = explicit_admin[i] == 1;
         out.ais.push_back(reg.ais[i].name);
@@ -1027,6 +1044,8 @@ Status fill_roster_from_config(const std::string& state_dir, ConfiguredRoster& o
                                           [&](const auto& entry) { return entry.name == acc; });
         out.account_providers.push_back(account == reg.accounts.end() ? "" : account->provider);
         out.settings.push_back(roster_ai_settings(reg, i, acc));
+        out.account_api_billed.push_back(account != reg.accounts.end() &&
+                                         account->billing == migration::V1Billing::Api);
         out.accounts.push_back(std::move(acc));
         if (admin && out.admin_name.empty()) out.admin_name = reg.ais[i].name;
     }

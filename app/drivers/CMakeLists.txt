@@ -50,6 +50,8 @@ add_library(nexus_app_drivers_base STATIC
     pq_sign.cpp
     meter.h
     meter.cpp
+    usage_book.h
+    usage_book.cpp
     wall_spec.h
     wall_spec.cpp
     memory_loader.h

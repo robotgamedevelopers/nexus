@@ -38,6 +38,45 @@ std::string safe_label_trunc(std::string_view s) {
     return proto::sanitize_child_label(s);
 }
 
+// v1 backends.py muse_usage: a session/tokenUsage is one model call's counts. promptTokens holds the cache reads and
+// writes (counted out of the input); the context is totalTokens (else prompt plus output); the session's cost is
+// Muse's own cumulative estimate, said only when no leg of it lacked a price.
+void emit_muse_usage(const JsonValue& params, std::vector<proto::DriverMessage>& events_out) {
+    const JsonValue* usage = params.get("usage");
+    proto::Usage u;
+    std::optional<std::uint64_t> read, write, out;
+    if (usage && usage->is_object()) {
+        read = usage->get_u64("cacheReadTokens");
+        write = usage->get_u64("cacheWriteTokens");
+        out = usage->get_u64("outputTokens");
+    }
+    if (auto prompt = params.get_u64("promptTokens")) {
+        std::uint64_t in = *prompt;
+        in -= std::min(in, read.value_or(0));
+        in -= std::min(in, write.value_or(0));
+        u.input = in;
+    }
+    u.output = out;
+    u.cache_read = read;
+    u.cache_write = write;
+    u.context_used = params.get_u64("totalTokens");
+    if (!u.context_used) {
+        const auto pt = params.get_u64("promptTokens");
+        if (pt && out) u.context_used = *pt + *out;
+    }
+    if (u.input || u.output || u.cache_read || u.cache_write || u.context_used) events_out.push_back(u);
+    if (const JsonValue* cum = params.get("cumulative"); cum && cum->is_object()) {
+        if (const JsonValue* cost = cum->get("cost"); cost && cost->is_object() &&
+            cost->get_bool("partial") == std::optional<bool>(false)) {
+            if (auto usd = cost->get_double("usd")) {
+                proto::MeterUpdate mu;
+                mu.cost_usd = usd;
+                events_out.push_back(std::move(mu));
+            }
+        }
+    }
+}
+
 void collect_acp_option_values(const JsonValue& options_val, std::vector<std::string>& out) {
     const auto* arr = options_val.as_array();
     if (!arr) return;
@@ -110,7 +149,8 @@ bool parse_acp_usage_fields(const JsonValue& u, proto::Usage& out) {
     pick_u64({"outputTokens", "output_tokens", "completionTokens", "completion_tokens"}, out.output);
     pick_u64({"cachedReadTokens", "cacheReadTokens", "cachedTokens", "cached_tokens",
               "cached_read_tokens", "cache_read_input_tokens"}, out.cache_read);
-    pick_u64({"cacheCreationTokens", "cachedWriteTokens", "cache_creation_input_tokens"}, out.cache_write);
+    // v1 acp_usage: usage.get("cachedWriteTokens", usage.get("cacheCreationTokens")).
+    pick_u64({"cachedWriteTokens", "cacheCreationTokens", "cache_creation_input_tokens"}, out.cache_write);
     pick_u64({"contextUsed", "context_used", "used", "usedTokens", "totalTokens", "total_tokens"}, out.context_used);
     pick_u64({"contextWindow", "context_window", "size", "sizeTokens"}, out.context_window);
     return any;
@@ -271,13 +311,27 @@ bool is_silent_turn_error_obj(const JsonValue& error_obj) {
     return false;
 }
 
+// v1 backends.py uncached: an ACP prompt's inputTokens holds its cached reads and writes (acp_usage); the input
+// counted is what is left of it.
+void uncache_input(proto::Usage& u) {
+    if (!u.input) return;
+    const std::uint64_t cached = u.cache_read.value_or(0) + u.cache_write.value_or(0);
+    *u.input -= std::min(*u.input, cached);
+}
+
 bool extract_error_usage(const JsonValue& error_obj, proto::Usage& out) {
     if (const JsonValue* u = error_obj.get("usage"); u && u->is_object()) {
-        if (parse_acp_usage_fields(*u, out)) return true;
+        if (parse_acp_usage_fields(*u, out)) {
+            uncache_input(out);
+            return true;
+        }
     }
     if (const JsonValue* data = error_obj.get("data"); data && data->is_object()) {
         if (const JsonValue* du = data->get("usage"); du && du->is_object()) {
-            if (parse_acp_usage_fields(*du, out)) return true;
+            if (parse_acp_usage_fields(*du, out)) {
+                uncache_input(out);
+                return true;
+            }
         }
     }
     return false;
@@ -2841,9 +2895,9 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
                                        (tools_used_ || person_steers_.count(*steer_id) == 0);
                 in_flight_steers_.erase(*steer_id);
                 if (silent_ok) {
+                    // v1 driver.py:472-493: a steer's answer only marks it answered; its usage is never counted
+                    // (only the prompt's own result is, backends.py:2730).
                     delivered_steers_.push_back(*steer_id);
-                    proto::Usage u;
-                    const bool got_u = extract_error_usage(*error_obj, u);
                     if (!in_flight_steers_.empty()) {
                         prompt_generating_ = true;
                     } else {
@@ -2857,10 +2911,7 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
                         proto::Done dn;
                         dn.turn = active_turn;
                         dn.outcome = proto::Outcome::Ok;
-                        if (got_u) dn.usage = u;
                         events_out.push_back(std::move(dn));
-                    } else if (got_u) {
-                        events_out.push_back(std::move(u));
                     }
                 } else {
                     person_steers_.erase(*steer_id);
@@ -2987,13 +3038,27 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
 
         proto::Usage parsed_usage;
         bool has_usage = false;
-        if (const JsonValue* u = result->get("usage"); u && u->is_object()) {
+        const JsonValue* meta_grok = (harness_ == Harness::Grok) ? result->get("_meta") : nullptr;
+        if (meta_grok && !meta_grok->is_object()) meta_grok = nullptr;
+        if (meta_grok) {
+            // v1 backends.py (Grok's prompt result): the turn's summary is _meta.usage, which replaces its live
+            // counts, and _meta.totalTokens is the context.
+            if (const JsonValue* mu = meta_grok->get("usage"); mu && mu->is_object()) {
+                has_usage = parse_acp_usage_fields(*mu, parsed_usage);
+            }
+            if (auto total = meta_grok->get_u64("totalTokens"); total && *total > 0) {
+                parsed_usage.context_used = total;
+                has_usage = true;
+            }
+        } else if (const JsonValue* u = result->get("usage"); harness_ != Harness::Grok && u && u->is_object()) {
+            // Grok with no _meta keeps its live counts (v1 finalize_live_tokens): its result.usage is not read.
             has_usage = parse_acp_usage_fields(*u, parsed_usage);
         } else if (meta_agy) {
             if (const JsonValue* mu = meta_agy->get("usage"); mu && mu->is_object()) {
                 has_usage = parse_acp_usage_fields(*mu, parsed_usage);
             }
         }
+        uncache_input(parsed_usage);
         if (auto cu = result->get_u64("contextUsed").value_or(0); cu > 0 && !parsed_usage.context_used) {
             parsed_usage.context_used = cu;
             has_usage = true;
@@ -3032,6 +3097,10 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
                 const auto steer_id = extract_steer_id_from_doc(doc);
                 const auto num_id = doc.get_u64("id");
                 if (steer_id.has_value()) {
+                    // v1 driver.py:472-493: a steer's answer is never counted; only the prompt's result is.
+                    has_usage = false;
+                    parsed_usage = proto::Usage{};
+                    result_cost.reset();
                     in_flight_steers_.erase(*steer_id);
                     delivered_steers_.push_back(*steer_id);
                     if (!in_flight_steers_.empty()) {
@@ -3158,6 +3227,7 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
         if (active_turn && same_session && !muse_turn_id_.empty()) {
             if (method == "session/tokenUsage" && id == muse_turn_id_) {
                 muse_retry_status_.reset();
+                emit_muse_usage(*params, events_out);
             } else if (method == "item/started" || method == "item/completed") {
                 const auto* item = params->get("item");
                 if (item && item->get_str("turnId") == muse_turn_id_) {
@@ -3759,6 +3829,16 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
         if (const auto* usage = params->get("tokenUsage"); harness_ == Harness::Codex && usage) {
             if (const auto* last = usage->get("last")) mu.context_used = last->get_u64("totalTokens");
             mu.context_window = usage->get_u64("modelContextWindow");
+            if (const auto* last = usage->get("last"); last && !usage->get("total")) {
+                // v1 codex_usage: with no total, the call's own counts are added.
+                proto::Usage lu;
+                lu.input = last->get_u64("inputTokens");
+                lu.output = last->get_u64("outputTokens");
+                lu.cache_read = last->get_u64("cachedInputTokens");
+                lu.cache_write = last->get_u64("cacheWriteInputTokens");
+                uncache_input(lu);
+                if (lu.input || lu.output || lu.cache_read || lu.cache_write) events_out.push_back(lu);
+            }
             if (const auto* total = usage->get("total")) {
                 u.input = total->get_u64("inputTokens");
                 u.output = total->get_u64("outputTokens");
