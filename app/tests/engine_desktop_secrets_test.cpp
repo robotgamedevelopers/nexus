@@ -267,7 +267,9 @@ void tool(const std::string& repo_root) {
         return now.empty() && !late.empty() ? late.back() : now;
     };
     const auto says = [](const std::string& reply, const std::string& text) {
-        return reply.find("\"text\":\"" + text) != std::string::npos && reply.find("\"isError\":true") == std::string::npos;
+        const bool said = reply.find("\"text\":\"" + text) != std::string::npos && reply.find("\"isError\":true") == std::string::npos;
+        if (!said) std::fprintf(stderr, "not \"%s\": %s\n", text.c_str(), reply.c_str());
+        return said;
     };
     require(call("tools/list", "{}").find("nexus_ask_secret") != std::string::npos, "the tool is served");
     require(says(ask(), "refused: cancelled"), "with no turn open");
