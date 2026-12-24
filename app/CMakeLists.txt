@@ -822,7 +822,12 @@ if(NEXUS_UNIFIED_ENGINE)
             if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
                 add_executable(app_ssh_rehearsal_nightly_test tests/ssh_rehearsal_nightly_test.cpp)
                 target_link_libraries(app_ssh_rehearsal_nightly_test PRIVATE nexus_app_engine)
-                target_compile_definitions(app_ssh_rehearsal_nightly_test PRIVATE NEXUS_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/..")
+                add_library(app_ssh_rehearsal_logins MODULE tests/ssh_rehearsal_logins.c)
+                target_link_libraries(app_ssh_rehearsal_logins PRIVATE ${CMAKE_DL_LIBS})
+                add_dependencies(app_ssh_rehearsal_nightly_test app_ssh_rehearsal_logins)
+                target_compile_definitions(app_ssh_rehearsal_nightly_test PRIVATE
+                                           NEXUS_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/.."
+                                           NEXUS_REHEARSAL_LOGINS="$<TARGET_FILE:app_ssh_rehearsal_logins>")
                 target_compile_options(app_ssh_rehearsal_nightly_test PRIVATE ${app_warnings})
                 file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_ssh_rehearsal_nightly_test)
                 add_test(NAME app_ssh_rehearsal_nightly_test COMMAND app_ssh_rehearsal_nightly_test

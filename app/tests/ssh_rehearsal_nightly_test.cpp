@@ -1,13 +1,14 @@
-// Nightly, functional (a real sshd, real ssh and scp in the broker's real wall, this machine only, ordinary login):
+// Nightly, functional (a real sshd, real ssh and scp in the broker's real wall, this machine only, an ordinary login):
 // the rehearsal of nexus_ssh (row 1.12) through the engine's own tool path. A real OpenSSH server on 127.0.0.1, on a
 // free port, with a host key and login keys made here, stands in for a fleet machine; the registry's answer is the one
-// fake. An sshd that is not root logs in only the login it runs as, so one AI has that name; the other AI has a key the
-// machine does not know. The machine's home is a directory of this test's.
+// fake. An sshd that is not root logs in only the login it runs as, so its machine's logins (ada, and the deploy login
+// site-deploy) are that login by another name, given to this sshd alone (ssh_rehearsal_logins.c); bo has a key the machine
+// does not know. The machine's home is a directory of this test's.
 //
 // Shown: run (its output and exit code), run and wait past the call's time, copy_to into a missing folder and copy_from
 // (bytes and mode), a connection cut in the middle, a server that dies in the middle and the sweep after it, a changed
 // and an unknown host key refused, an AI without a login refused by the machine, a machine the policy keeps from a
-// non-admin, a deploy login that reaches the machine and is refused there, a machine with no post-quantum key exchange
+// non-admin, a deploy login and what its gate is sent, a machine with no post-quantum key exchange
 // refused, and no machine at all; and what each leaves on the caller's ledger. Every wait has a bound.
 #include "app/engine/async_jobs.h"
 #include "app/engine/engine.h"
@@ -71,7 +72,8 @@ bool until(const std::function<bool()>& pred, int seconds) {
     return true;
 }
 
-pid_t start(const std::vector<std::string>& argv, const fs::path& log) {
+pid_t start(const std::vector<std::string>& argv, const fs::path& log,
+            const std::vector<std::pair<std::string, std::string>>& env = {}) {
     std::vector<char*> args;
     for (const std::string& a : argv) args.push_back(const_cast<char*>(a.c_str()));
     args.push_back(nullptr);
@@ -81,6 +83,7 @@ pid_t start(const std::vector<std::string>& argv, const fs::path& log) {
     if (pid == 0) {
         ::dup2(::fileno(out), 1);
         ::dup2(::fileno(out), 2);
+        for (const auto& [k, v] : env) ::setenv(k.c_str(), v.c_str(), 1);
         ::execv(args[0], args.data());
         ::_exit(127);
     }
@@ -130,11 +133,13 @@ public:
             port_ = port_ != 0 && attempt == 0 ? port_ : free_port();
             write_file(dir_ / "sshd_config",
                        "Port " + std::to_string(port_) + "\nListenAddress 127.0.0.1\nHostKey " + (dir_ / "host_key").string() +
-                           "\nAuthorizedKeysFile " + (dir_ / "authorized_keys").string() +
+                           "\nAuthorizedKeysFile " + (dir_ / "logins").string() + "/%u" +
                            "\nStrictModes no\nUsePAM no\nPidFile none\nPasswordAuthentication no\n"
                            "KbdInteractiveAuthentication no\nLogLevel VERBOSE\nSubsystem sftp internal-sftp\n"
-                           "SetEnv HOME=" + home_.string() + "\nKexAlgorithms " + kex + "\n");
-            pid_ = ::start({sshd_, "-D", "-e", "-f", (dir_ / "sshd_config").string()}, dir_ / "sshd.log");
+                           "KexAlgorithms " + kex + "\n");
+            pid_ = ::start({sshd_, "-D", "-e", "-f", (dir_ / "sshd_config").string()}, dir_ / "sshd.log",
+                           {{"LD_PRELOAD", NEXUS_REHEARSAL_LOGINS}, {"REHEARSAL_LOGINS", "ada,site-deploy"},
+                            {"REHEARSAL_HOME", home_.string()}});
             if (until([&] { return listens() || ended(); }, 10) && !ended()) return;
             stop();
             port_ = 0;
@@ -256,7 +261,10 @@ struct Rehearsal {
         machine.make_key(keys / "nexus-ai-login" / (me + "-pq"));
         machine.make_key(keys / "nexus-ai-login" / "bo-rehearses-pq");
         machine.make_key(keys / "nexus-git-mas" / me);
-        write_file(base / "authorized_keys", read_file(keys / "nexus-ai-login" / (me + "-pq.pub")));
+        write_file(base / "logins" / me, read_file(keys / "nexus-ai-login" / (me + "-pq.pub")));
+        // The deploy gate: one command, whatever is asked, that says what it was sent.
+        write_file(base / "logins" / "site-deploy",
+                   "restrict,command=\"echo gate: $SSH_ORIGINAL_COMMAND; cat\" " + read_file(keys / "nexus-git-mas" / (me + ".pub")));
         fs::create_directories(state / "work" / me);
         config.state_dir = state.string();
         config.repo_root = NEXUS_REPO_ROOT;
@@ -417,9 +425,12 @@ void rehearse(const fs::path& base, const std::string& me) {
     write_file(r.state / "profile" / "config.json",
                R"({"ssh_logins":{"site":{"host":"127.0.0.1","host_key":"site.made-up.test","user":"site-deploy","port":)" +
                    std::to_string(r.machine.port()) + R"(,"ais":[")" + me + R"("],"enabled":true}}})");
-    const std::string login = r.call(me, R"({"action":"login","host":"site","login":"site-deploy","command":"sites","timeoutSeconds":30})");
-    expect(login, {"Permission denied"}, "a deploy login reaches the machine");
-    require(has(r.machine.log(), "Invalid user site-deploy"), "and the machine saw who asked");
+    write_file(work / "note.txt", "what the gate is given");
+    const std::string login = r.call(me, R"({"action":"login","host":"site","login":"site-deploy","command":"sites","path":")" + (work / "note.txt").string() + R"(","timeoutSeconds":30})");
+    expect(login, {"Exit 0", "gate: sites", "what the gate is given"}, "a deploy login");
+    require(has(r.machine.log(), "Accepted publickey for site-deploy"), "the machine saw the deploy login's own key");
+    require(has(r.call("bo-rehearses", R"({"action":"login","host":"site","login":"site-deploy","command":"sites"})"), "\"isError\":true"),
+            "another AI has no such login");
     passed("a deploy login is made with its own key and name");
 
     r.server.reset();
@@ -447,7 +458,7 @@ int main() {
     int result = 0;
     try {
         fs::create_directories(base);
-        rehearse(base, pw->pw_name);
+        rehearse(base, "ada");
         std::printf("nexus_ssh rehearsal: passed\n");
     } catch (const std::exception& e) {
         std::fprintf(stderr, "%s\n--- sshd ---\n%s\n", e.what(), read_file(base / "sshd.log").c_str());
