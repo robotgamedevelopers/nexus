@@ -316,10 +316,8 @@ void tool(const std::string& repo_root) {
                 "a late answer is stored, and told to nobody");
         // The person prompts again while the stopped turn may still be closing: it asks for nothing more.
         require(server.drivers().submit_prompt(sid, "go on", &turn, false, clock.now_ms()).is_ok(), "the next prompt");
-        if (server.drivers().session(sid)->open_turn != 0) {
-            require(says(ask(), "refused: cancelled"), "a stopped turn stays stopped");
-            require(!dialog.is_open(), "and no card opens");
-        }
+        require(server.drivers().session(sid)->open_turn != 0, "the stopped turn is still closing");
+        require(says(ask(), "refused: cancelled") && !dialog.is_open(), "it stays stopped, and no card opens");
     }
     server.close();
     nothing_on_disk(state.path, "after the tool");

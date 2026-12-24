@@ -361,7 +361,6 @@ void SecretService::ask_for_tool(const std::string& session, const std::string& 
     // Refused before a request was made: to v1's server such an ask was malformed (docs/secrets.md).
     if (refused.empty()) return;
     const bool nobody = refused == signin::refusal::kNoStore || refused == signin::refusal::kNoId;
-    std::fprintf(stderr, "nexus engine: an ask by session %s's tool was refused: %s\n", session.c_str(), refused.c_str());
     tool_asks_.answered(n, std::string("refused: ") + (nobody ? signin::reason::kNoClient : signin::reason::kMalformed));
 }
 
