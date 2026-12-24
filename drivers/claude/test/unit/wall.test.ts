@@ -765,11 +765,16 @@ void test('extra directories reach the sandbox and file hooks with distinct read
             { hook: true }, true, [], args.writeDirs, args.readDirs);
         const hook = options.hooks.PreToolUse?.[0]?.hooks[0];
         assert.ok(hook);
+        const filesystem = options.sandbox.filesystem;
+        assert.ok(filesystem);
+        // An ancestor in the allow-list would also cover the sibling, even without an exact match.
+        const covers = (roots: readonly string[] | undefined, dir: string): boolean =>
+            roots?.some((path) => path === dir || dir.startsWith(path.endsWith('/') ? path : path + '/')) ?? false;
         for (const dir of [cache, docs, outside]) {
             const read = granted && dir !== outside;
             const write = granted && dir === cache;
-            assert.equal(options.sandbox.filesystem?.allowRead?.includes(dir), read, dir);
-            assert.equal(options.sandbox.filesystem.allowWrite?.includes(dir), write, dir);
+            assert.equal(covers(filesystem.allowRead, dir), read, dir);
+            assert.equal(covers(filesystem.allowWrite, dir), write, dir);
             for (const tool of ['Read', 'Write']) {
                 const result: unknown = await hook({ hook_event_name: 'PreToolUse', tool_name: tool, cwd,
                     tool_input: { file_path: join(dir, 'file') } } as never, undefined, { signal: new AbortController().signal });
