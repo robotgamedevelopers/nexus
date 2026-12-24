@@ -1,5 +1,6 @@
 // v1.0.80 Hub::apply and Hub::blankSlate give BOTH stop spellings AI scope.
 // Supervisor::resetContext(false) drops all waiting work in just the cleared session.
+#include "app/drivers/json.h"
 #include "app/engine/engine.h"
 
 #include <filesystem>
@@ -31,6 +32,12 @@ void exercise(const std::string& scenario, const fs::path& dir) {
     // v2's driver completes an interrupted turn upon its harness reply.
     drivers::MockProcessHost host([](std::string_view line) -> std::vector<std::string> {
         namespace proto = drivers::proto;
+        // Antigravity opens its session before its first prompt (row 2.3): answered as the CLI answers it.
+        drivers::JsonValue call;
+        if (drivers::parse_json(std::string(line), call).is_ok() && call.get("id") != nullptr &&
+            call.get_str("method") == std::string("session/new")) {
+            return {R"({"jsonrpc":"2.0","id":)" + call.get("id")->dump() + R"(,"result":{"sessionId":"fixture"}})"};
+        }
         if (line != proto::encode_server_message(proto::Stop{1})) return {};
         proto::Done done;
         done.turn = 1;
@@ -82,6 +89,7 @@ void exercise(const std::string& scenario, const fs::path& dir) {
     for (const std::string sid : {"42", "43"}) {
         require(manager.submit_prompt(sid, "active").is_ok(), "submit " + sid);
         const auto* snap = manager.session(sid);
+        for (int i = 0; i < 4 && snap && snap->open_turn == 0; ++i) (void)manager.poll_session(sid, 0, clock.now_ms());
         require(snap && snap->open_turn == 1, "busy " + sid);
         if (steer && sid == "42") {
             require(manager.begin_mcp_wait(sid, "fixture").is_ok(), "hold steer behind tool");
