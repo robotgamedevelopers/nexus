@@ -10,7 +10,7 @@
 // The model is models/HarnessOwnTurn.tla, bound to this code by tests/own_turn_walk.cpp.
 #include "adapters.h"
 
-#include "wake_words.h"
+#include "harness_wake.h"
 
 #include <algorithm>
 #include <utility>
@@ -172,7 +172,7 @@ void HarnessAdapter::begin_past_own_turns() {
 
 std::string HarnessAdapter::with_codex_results(std::string_view prompt) const {
     if (harness_ != Harness::Codex || codex_agents_.results().empty()) return std::string(prompt);
-    const std::string given = wake_words::codex_results(codex_agents_.results());
+    const std::string given = codex_agents_.in_full();
     // The wake's own prompt is only their summary: the turn has the results alone (codex_prompt, backends.py:1826-1829).
     const std::string summary = codex_agents_.summary();
     if (prompt.size() >= summary.size() && prompt.substr(prompt.size() - summary.size()) == summary)
@@ -229,12 +229,12 @@ void HarnessAdapter::wake_at_rest(std::vector<proto::DriverMessage>& events_out)
     if (harness_ != Harness::Codex && harness_ != Harness::Muse) return;
     if (!claude_own_turn_lines_.empty()) {
         if (harness_ == Harness::Codex) {
-            events_out.push_back(proto::Wake{std::string(wake_words::kCodexGoal)});
+            events_out.push_back(proto::Wake{"Codex started a turn to continue its goal."});
             return;
         }
         std::vector<std::string> lines;
         for (const auto& [_, words] : muse_results_) lines.push_back(words);
-        events_out.push_back(proto::Wake{wake_words::woke(lines)});
+        events_out.push_back(proto::Wake{wake_summary(lines, lines.size())});
     } else if (harness_ == Harness::Codex && live_children() == 0 && !codex_agents_.results().empty() &&
                !claude_own_turn_quelled_) {
         events_out.push_back(proto::Wake{codex_agents_.summary()});

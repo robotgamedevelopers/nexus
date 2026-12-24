@@ -41,6 +41,11 @@ add_executable(app_drivers_hook_calls_walk hook_calls_walk.cpp)
 target_link_libraries(app_drivers_hook_calls_walk PRIVATE nexus_app_drivers)
 target_compile_options(app_drivers_hook_calls_walk PRIVATE ${app_drivers_test_warnings})
 
+# The walk over the turns Grok begins itself (models/GrokOwnTurnTrace.tla).
+add_executable(app_drivers_grok_own_turn_walk grok_own_turn_walk.cpp)
+target_link_libraries(app_drivers_grok_own_turn_walk PRIVATE nexus_app_drivers)
+target_compile_options(app_drivers_grok_own_turn_walk PRIVATE ${app_drivers_test_warnings})
+
 # The usage book's trace walk (models/UsageBookTrace.tla).
 add_executable(app_drivers_usage_book_walk usage_book_walk.cpp)
 target_link_libraries(app_drivers_usage_book_walk PRIVATE nexus_app_drivers)
@@ -202,6 +207,15 @@ if(APP_DRIVERS_TESTS)
     add_test(NAME app_drivers_own_turn COMMAND app_drivers_own_turn_test
              WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_drivers_own_turn)
     set_tests_properties(app_drivers_own_turn PROPERTIES LABELS unit TIMEOUT 60)
+
+    # The turns Grok begins itself, on its recorded traffic (grok_own_turn.cpp).
+    add_executable(app_drivers_grok_own_turn_test grok_own_turn_test.cpp)
+    target_link_libraries(app_drivers_grok_own_turn_test PRIVATE nexus_app_drivers)
+    target_compile_definitions(app_drivers_grok_own_turn_test PRIVATE
+                               NEXUS_RPC_FIXTURES="${PROJECT_SOURCE_DIR}/../../drivers/rpc/fixtures")
+    target_compile_options(app_drivers_grok_own_turn_test PRIVATE ${app_drivers_test_warnings})
+    add_test(NAME app_drivers_grok_own_turn COMMAND app_drivers_grok_own_turn_test)
+    set_tests_properties(app_drivers_grok_own_turn PROPERTIES LABELS unit TIMEOUT 60)
 
     # Where the turns, wakes, limits, steers and the upgrade's drain meet one another (rows 2.7, 2.8, 2.10, 3.10).
     add_executable(app_drivers_crossings_test crossings_test.cpp)

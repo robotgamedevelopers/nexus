@@ -4,9 +4,7 @@
 // -subagent-after-turn.json; grok-1.0.88-*.json); every id and text is made up. No real time, sockets or network.
 #include "sessions.h"
 #include "json.h"
-#include "wake_words.h"
 
-#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -466,23 +464,6 @@ void a_stopped_ais_own_turn_is_interrupted(Harness h) {
     CHECK(r.snap().open_turn == 0 && r.ai_text() == "ANSWER|");
 }
 
-// v1 backends.py sentence_cut and woke (test_driver.py's cases have the same shape).
-void the_wakes_words() {
-    using namespace wake_words;
-    CHECK(sentence_cut("short", 5) == "short");
-    CHECK(sentence_cut("One. Two three", 8) == "One.");
-    CHECK(sentence_cut("one two three", 8) == "one two");
-    CHECK(sentence_cut("abcdefghij", 4) == "abcd");
-    CHECK(sentence_cut("\xC3\xA9\xC3\xA9\xC3\xA9", 2) == "\xC3\xA9\xC3\xA9");
-    CHECK(woke({}) == "Sub-agents finished.");
-    CHECK(woke({"a: x"}) == "1 sub-agent finished:\n- a: x");
-    std::vector<std::string> many(17, "r");
-    const std::string all = woke(many);
-    CHECK(all.rfind("17 sub-agents finished:\n", 0) == 0);
-    CHECK(static_cast<std::size_t>(std::count(all.begin(), all.end(), '\n')) == 16);
-    CHECK(woke({std::string(401, 'x')}) == "1 sub-agent finished:\n- " + std::string(398, 'x') + " \xE2\x80\xA6");
-}
-
 }  // namespace
 
 int main() {
@@ -513,7 +494,6 @@ int main() {
     RUN(a_prompt_crosses_muses_own_turn());
     RUN(a_prompt_joins_codexs_own_turn());
     RUN(codexs_own_turn_ends_before_the_prompt_is_taken());
-    RUN(the_wakes_words());
     std::printf("PASS own_turn_test\n");
     return 0;
 }

@@ -213,15 +213,16 @@ public:
     // replays them, or drops it and quells the rest of that turn (v1's `quelled`).
     //
     // Codex begins one to go on with its goal, Muse one to give the AI its sub-agents' results (v1 codex_idle and
-    // muse_idle, backends.py:2042-2064 and 3029-3058): the same rule, through the same fields (claude_own_*), read by
-    // take_own_turn_line. A prompt of nexus's that crosses one waits for its end on Muse, as v1's muse_prompt; on Codex
-    // it goes at once, for turn/start joins the turn that runs. For these two adopts_own_turn is true only while such a
-    // turn waits; a wake with Codex agents' results has none, and its prompt is written.
+    // muse_idle, backends.py:2042-2064 and 3029-3058), Grok one for the same (grok_own_turn.cpp): the same rule, through
+    // the same fields (claude_own_*). Codex's and Muse's lines are read by take_own_turn_line. A prompt of nexus's that
+    // crosses one waits for its end, as v1's muse_prompt; but on Codex it goes at once, for turn/start joins the turn that
+    // runs. For these three adopts_own_turn is true only while such a turn waits: any other wake's prompt is written.
     bool adopts_own_turn() const { return harness_ == Harness::Claude || !claude_own_turn_lines_.empty(); }
-    // What such a turn has said is kept for the next turn of nexus's when the wake itself is not taken; only a stop drops
-    // it. Claude's is dropped (v1's quelled).
-    bool keeps_own_turn_untaken() const { return harness_ != Harness::Claude; }
+    // Codex, Muse: what such a turn has said is kept for the next turn of nexus's when the wake itself is not taken (v1
+    // keeps turn.adopt); only a stop drops it. Claude's is dropped (v1's quelled).
+    bool keeps_own_turn_untaken() const { return harness_ == Harness::Codex || harness_ == Harness::Muse; }
     std::vector<std::string> take_own_turn_lines();
+    const std::vector<std::string>& held_own_turn_lines() const { return claude_own_turn_lines_; }
     void quell_own_turn();
     // The lines taken for a turn that then did not open are dropped; running: the last own turn among them goes on.
     void drop_taken_own_turn(bool running);
@@ -310,8 +311,6 @@ public:
     void muse_stuck_sent();
 
 private:
-    Status feed_line(std::string_view line, std::uint64_t active_turn, std::vector<proto::DriverMessage>& events_out,
-                     std::uint64_t now_ms);
     // harness_own_turn.cpp
     bool take_call_answer(const JsonValue& doc);
     void take_turn_start_answer(const JsonValue& doc, std::uint64_t active_turn);
@@ -328,6 +327,18 @@ private:
     void begin_past_own_turns();
 
     VendorLineFault last_line_fault_ = VendorLineFault::None;
+    Status read_vendor_line(std::string_view line, std::uint64_t active_turn,
+                            std::vector<proto::DriverMessage>& events_out, std::uint64_t now_ms);
+    // grok_own_turn.cpp. True: the line is the own turn's (or the queue's news) and nothing else reads it.
+    bool grok_own_line(std::string_view line, std::string_view method, const JsonValue& params,
+                       std::uint64_t active_turn, std::vector<proto::DriverMessage>& events_out);
+    void end_grok_own_turn(const JsonValue& update, std::uint64_t active_turn,
+                           std::vector<proto::DriverMessage>& events_out);
+    void grok_wake_after_turn(std::uint64_t active_turn, std::vector<proto::DriverMessage>& events_out);
+    void note_grok_finished(const JsonValue& update, const std::string& child, bool idle);
+    std::string take_grok_wake();
+    // The token counts of an ACP prompt (v1 acp_usage): the cached input is taken out of the input.
+    static bool acp_prompt_usage(const JsonValue& usage, proto::Usage& out);
     struct AgyManageOp {
         std::string action;
         std::vector<std::string> conversation_ids;
@@ -387,6 +398,11 @@ private:
     std::map<std::string, std::pair<std::string, std::string>> child_runs_; // id -> {model, effort}
     std::vector<std::string> child_order_;
     std::map<std::string, std::string> grok_child_parents_; // active child -> reporting session
+    std::set<std::string> grok_woken_children_;              // children whose result a wake has told, once a host
+    std::vector<std::string> grok_wake_results_;             // "<child>: <result>" for the wake to come, kWakeMaxLines
+    std::size_t grok_wake_count_ = 0;                        // and how many there were
+    std::set<std::string> grok_own_ids_;                     // Grok's own prompts begun, until each one's end is read
+    bool grok_wake_said_ = false;                            // the held own turn's wake went to the manager
     std::map<std::string, std::string> claude_task_run_id_;  // active Claude task_id -> run_id
     std::map<std::string, std::string> claude_foreground_;   // foreground local_bash task_id -> run_id
     std::set<std::string> claude_background_;                // non-nested background Claude task_ids

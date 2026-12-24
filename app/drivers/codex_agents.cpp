@@ -1,6 +1,6 @@
 #include "codex_agents.h"
 
-#include "wake_words.h"
+#include "harness_wake.h"
 
 #include <algorithm>
 
@@ -86,7 +86,18 @@ std::string CodexAgents::summary() const {
     std::vector<std::string> lines;
     lines.reserve(results_.size());
     for (const auto& [path, text] : results_) lines.push_back(path + ": " + text);
-    return wake_words::woke(lines);
+    return wake_summary(lines, lines.size());
+}
+
+std::string CodexAgents::in_full() const {
+    static constexpr std::size_t kMaxResultChars = 65536;
+    std::string given;
+    for (const auto& [path, text] : results_) {
+        if (!given.empty()) given += "\n\n";
+        given += "Sub-agent " + path + " finished. Its result:\n" + text;
+    }
+    return "[nexus: your sub-agents finished while no turn was open. Their results follow.]\n\n" +
+           wake_sentence_cut(given, kMaxResultChars);
 }
 
 }  // namespace nexus::app::drivers

@@ -78,10 +78,11 @@ add_library(nexus_app_drivers_base STATIC
     adapters.h
     adapters.cpp
     harness_own_turn.cpp
+    grok_own_turn.cpp
+    harness_wake.h
+    harness_wake.cpp
     codex_agents.h
     codex_agents.cpp
-    wake_words.h
-    wake_words.cpp
     hook_calls.h
     hook_calls.cpp
     agent_requests.h

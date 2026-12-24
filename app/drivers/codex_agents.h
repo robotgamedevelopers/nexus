@@ -35,8 +35,10 @@ public:
 
     const std::vector<std::pair<std::string, std::string>>& results() const { return results_; }
     void results_given() { results_.clear(); }
-    // The wake's summary, one line an agent.
+    // The wake's summary, one line an agent, and the results in full as the AI is given them (codex_prompt,
+    // backends.py:1823-1829).
     std::string summary() const;
+    std::string in_full() const;
 
 private:
     void gather(const std::string& thread, const JsonValue& turn);
