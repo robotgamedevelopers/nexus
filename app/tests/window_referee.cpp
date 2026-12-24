@@ -3,7 +3,8 @@
 // and each picture set against v1.0.80's. It finds every difference it can and says where: whose piece that is, a person
 // reads from the rectangle.
 //
-//   window_referee <repository> <states> <v1's pictures> <out> [<scene> ...] [--1x | --2x] [--witness | --witness-stale]
+//   window_referee <repository> <states> <v1's pictures> <out> [<scene> ...] [--1x | --2x]
+//                  [--witness | --witness-stale]
 //
 // A line a scene and scale: the pixels that differ at all, those further than 8 of 255, the furthest, and each separate
 // place as left,top,right,bottom in logical px with its count. v2's picture goes to <out>/<scene>/<scale>x.png.
@@ -575,8 +576,9 @@ int main(int argc, char** argv) {
         for (const auto& place : excepted) {
             if (place.differing != 0 || std::count(scales.begin(), scales.end(), place.judged_at()) == 0) continue;
             ++failed;
-            std::printf("FAIL: %s: %g,%g,%g,%g is v1.0.80's by now, so take it from not-yet.txt: %s\n", parts[0].c_str(),
-                        place.left, place.top, place.right, place.bottom, place.why.c_str());
+            std::printf("FAIL: %s: %g,%g,%g,%g is v1.0.80's by now at %dx, so take it from not-yet.txt%s: %s\n", parts[0].c_str(),
+                        place.left, place.top, place.right, place.bottom, place.judged_at(),
+                        place.scale == 0 ? " (or name it 2x: if it still differs there)" : "", place.why.c_str());
         }
     }
     std::printf("%d of %d pictures are v1.0.80's, to the pixel\n", same, drawn);

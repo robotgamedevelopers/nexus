@@ -813,6 +813,7 @@ if(NEXUS_UNIFIED_ENGINE)
                     window_referee_test(at_2x --2x)
                     set_tests_properties(app_window_referee_at_2x PROPERTIES LABELS "functional;nightly" TIMEOUT 1200)
                     # The reversed runs: a header with another tab selected, and a place named that is v1.0.80's.
+                    # The first names the places of the two tabs in v1.0.80's header: they change with the scene alone.
                     window_referee_test(refuses bar-idle --1x --witness)
                     window_referee_test(refuses_stale bar-idle --1x --witness-stale)
                     set_tests_properties(app_window_referee_refuses PROPERTIES
@@ -821,6 +822,8 @@ if(NEXUS_UNIFIED_ENGINE)
                     set_tests_properties(app_window_referee_refuses_stale PROPERTIES
                         PASS_REGULAR_EXPRESSION "FAIL: bar-idle: 0,0,1000,55 is v1.0.80's by now"
                         FAIL_REGULAR_EXPRESSION "Sanitizer|runtime error:|not drawn by Prax|is not v1.0.80's")
+                else()
+                    message(STATUS "window referee: its tests are left out, as Prax's pin is ${NEXUS_PRAX_PIN} and not fork")
                 endif()
             endif()
             # The window role's own loop with the Prax window in it: a server of another wire leaves it running, its card up.

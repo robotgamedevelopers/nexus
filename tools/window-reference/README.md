@@ -8,7 +8,7 @@ can be held to it (`app_window_prax_reference_test`, roadmap row 4.3):
 - `1x.png`, `2x.png`: v1.0.80's window, 1000x780, at 1 and 2 device pixels a logical pixel.
 
 `record.sh` makes all of them, with v1.0.80 built from its tag: nothing there is drawn or edited by hand. Both windows are
-drawn on Linux, by the same Prax commit's CPU renderer, in the same fonts (`fonts.conf`: DejaVu alone; `RECORD.txt` has
+drawn on Linux, by Prax's CPU renderer (v1.0.80 by its own commit of it, v2 by the one it has), in the same fonts (`fonts.conf`: DejaVu alone; `RECORD.txt` has
 the files' hashes, which the test checks first). So the comparison is exact: the same size, and no pixel further than 8 of
 255 from v1.0.80's. A picture drawn on a Mac, or by a GPU, is not comparable.
 
@@ -94,9 +94,9 @@ every scene but `strip-as-opened`; the lock is made one that can lock.
 
 ## Record again, or add a scene
 
-v1.0.80 does not change, so its pictures are drawn again only for a new scene, or for other fonts. v2 may have a newer Prax than v1.0.80: it is
-judged by what it draws.
-On Linux with clang, the packages of v1.0.80's window (its `docs/setup.md`) and Go:
+v1.0.80 does not change, so its pictures are drawn again only for a new scene, or for other fonts. v2 may have a newer
+Prax than v1.0.80: it is judged by what it draws. On Linux with clang, the packages of v1.0.80's window (its
+`docs/setup.md`) and Go:
 
     git worktree add ../v1 v1.0.80
     tools/window-reference/record.sh ../v1 ../v1-build tests/fixtures/window-reference   # builds v1.0.80; the still ones
