@@ -1220,6 +1220,23 @@ std::int64_t DriverSessionManager::driver_pid(const std::string& session_id) con
     return it->second.proc->pid();
 }
 
+Status DriverSessionManager::forget_conversations(const std::string& ai_name, Harness harness) {
+    for (auto& [id, rt] : sessions_) {
+        if (rt.snap.config.ai_name != ai_name || rt.snap.config.harness != harness) continue;
+        if (rt.proc != nullptr) return Status::conflict("session " + id + " has a running driver");
+        if (rt.snap.vendor_session_id.empty()) continue;
+        SessionSnapshot next = rt.snap;
+        next.vendor_session_id.clear();
+        next.instructions_owed = false;  // the next start's conversation owes them as a new one does
+        next.instructions_carried = false;
+        if (Status ps = persist_session(next); !ps.is_ok()) return ps;
+        rt.snap = std::move(next);
+        rt.adapter = std::make_unique<HarnessAdapter>(harness);
+        configure_adapter_context(rt);
+    }
+    return Status::ok();
+}
+
 std::set<std::string> DriverSessionManager::seats_with_live_processes() const {
     std::set<std::string> out;
     for (const auto& [sid, rt] : sessions_) {

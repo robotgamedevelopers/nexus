@@ -565,11 +565,29 @@ void every_tab_is_settled() {
     CHECK(text.find(both) != std::string::npos);
     text.replace(text.find(both), both.size(), R"("accounts":["codex-spare"])");
     write_file(ais, text);
+    // One tab has talked: its conversation is in the home that goes aside, so its next start must not ask for it.
+    {
+        auto files = nexus::app::store::make_os_fs();
+        std::unique_ptr<nexus::app::store::Store> st;
+        CHECK(nexus::app::store::Store::open(*files, (s.state / "store").string(), nexus::app::store::OpenOptions{}, st).is_ok());
+        const std::string kind(drv::DriverSessionManager::kSessionKind);
+        const auto kept = st ? st->get(kind, second) : std::nullopt;
+        CHECK(kept.has_value());
+        std::string record = kept ? std::string(kept->value.begin(), kept->value.end()) : "";
+        const std::string none = R"("vendor_session_id":"")";
+        CHECK(record.find(none) != std::string::npos);
+        record.replace(record.find(none), none.size(), R"("vendor_session_id":"made-up-thread")");
+        CHECK(st->transact([&](nexus::app::store::Transaction& tx) {
+            return tx.put(kind, second, nexus::app::store::Bytes(record.begin(), record.end()),
+                          nexus::app::store::SchemaVersion{1, 1, 1});
+        }).is_ok());
+    }
     RecordingHost host3;
     engine::UnifiedServerEngine later(config_for(s, clock, &host3, config.wall_exec_bin));
     CHECK(later.open().ok());
     CHECK(read_file(s.state / "harness" / "codex" / ".aside-cx1-codex-sub" / ".codex" / "auth.json") == "MADE-UP-LOGIN");
-    CHECK(!fs::exists(home / ".codex" / "auth.json"));
+    CHECK(!fs::exists(home / ".codex" / "auth.json") && fs::is_directory(home));
+    CHECK(later.drivers().session(second)->vendor_session_id.empty());
     for (const std::string& id : {main_tab, second, other_account}) {
         CHECK(later.drivers().session(id)->config.account == "codex-spare");
         const auto on = later.drivers().start_driver(id);

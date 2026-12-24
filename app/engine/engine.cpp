@@ -2676,6 +2676,7 @@ Status UnifiedServerEngine::fill_launch_roster(const ConfiguredRoster& loaded, c
     next.host_name = local_host_name();
     next.machine = server_machine(cfg_.machine_name, next.host_name);
     const bus::BusState state = bus_->snapshot();
+    const std::set<std::string> running = drivers_->seats_with_live_processes();
     std::map<std::string, std::string> changed;
     for (std::size_t i = 0; i < loaded.ais.size(); ++i) {
         const std::string& ai = loaded.ais[i];
@@ -2718,11 +2719,23 @@ Status UnifiedServerEngine::fill_launch_roster(const ConfiguredRoster& loaded, c
                         if (std::filesystem::symlink_status(aside, ec).type() == std::filesystem::file_type::not_found) break;
                     }
                     ec.clear();
-                    if (cold_start) std::filesystem::rename(root / ai, aside, ec);
-                    if (!cold_start || ec) {
+                    // In an order any crash may cut: the conversations held there are let go, the home is renamed, and
+                    // the new one, made in its place, makes the rename last. Only then does the record change.
+                    std::string why = cold_start && running.count(ai) == 0 ? "" : "a driver of it may still run";
+                    if (why.empty()) {
+                        if (const auto gone = drivers_->forget_conversations(ai, harness); !gone.is_ok()) why = gone.message();
+                    }
+                    if (why.empty()) {
+                        std::filesystem::rename(root / ai, aside, ec);
+                        if (ec) why = ec.message();
+                    }
+                    if (why.empty()) {
+                        if (const auto made = core::platform::durable_make_directory((root / ai).string()); !made.ok()) why = made.what;
+                    }
+                    if (!why.empty()) {
                         std::fprintf(stderr, "nexus-server: %s's %s home still holds the login of %s, which is no longer "
-                                             "its account; its tabs start when the server is next started afresh%s%s\n",
-                                     ai.c_str(), name.c_str(), was.c_str(), ec ? ": " : "", ec ? ec.message().c_str() : "");
+                                             "its account; its tabs start once the server is started afresh and can set it aside: %s\n",
+                                     ai.c_str(), name.c_str(), was.c_str(), why.c_str());
                         next.home_account[key] = was;
                         continue;
                     }
