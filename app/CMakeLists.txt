@@ -328,10 +328,14 @@ if(NEXUS_UNIFIED_ENGINE)
         add_dependencies(nexus_app_engine nexus-wall-exec)
     endif()
 
+    # The application's version: its manifest's, and what /help's title says.
+    set(nexus_v2_app_version 2.0.0)
+    set_property(SOURCE engine/window_sections/window.cpp APPEND PROPERTY COMPILE_DEFINITIONS
+        NEXUS_WINDOW_VERSION="${nexus_v2_app_version}")
     add_library(application SHARED engine/engine_entry.cpp)
     target_compile_definitions(application PRIVATE
         NEXUS_APP_MODULE_EXPORTS
-        NEXUS_APP_VERSION_STR="2.0.0")
+        NEXUS_APP_VERSION_STR="${nexus_v2_app_version}")
     target_link_libraries(application PRIVATE nexus_app_engine)
     target_compile_options(application PRIVATE ${app_warnings})
     # The window role draws with the Prax window (row 4.3) from a module of its own, application_window, which only the

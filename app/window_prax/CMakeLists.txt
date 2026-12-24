@@ -49,7 +49,9 @@ add_library(nexus_app_window_prax STATIC prax_window.h prax_window.cpp prax_pain
     elements/controls.h elements/controls.cpp
     elements/tab_strip.h elements/tab_strip.cpp
     elements/legacy.h elements/legacy.cpp
-    elements/card.h elements/card.cpp)
+    elements/card.h elements/card.cpp
+    elements/help_plan.h elements/help_plan.cpp
+    elements/help_sheet.h elements/help_sheet.cpp)
 # app/sync, app/store and core are here for their types alone (WindowFacts answers with them): nothing of theirs is
 # linked, so the window module holds no second copy of the engine.
 target_include_directories(nexus_app_window_prax PUBLIC ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/../..

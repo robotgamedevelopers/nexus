@@ -37,7 +37,8 @@ bool is_escape(const core::interface::Input& input) { return key_name(input) == 
 // Whether a card covers the whole window: the lock, the secret dialog, the archive question. The game draws each
 // (scripts/views/window_cards.star); where it cannot, the hand-drawn one shows.
 bool hand_drawn_covers(const window::WindowShell& shell) {
-    return !shell.client_lock().draws_content() || shell.secret_dialog_covers() || shell.archive_question_open();
+    return !shell.client_lock().draws_content() || shell.secret_dialog_covers() || shell.archive_question_open() ||
+           shell.help_open();
 }
 
 }  // namespace

@@ -15,7 +15,7 @@ std::string window(const WindowStateInput& in) {
     char size[96];
     std::snprintf(size, sizeof size, "{\"width\":%.3f,\"height\":%.3f,\"platform\":\"", static_cast<double>(in.width),
                   static_cast<double>(in.height));
-    return std::string(size) + platform + "\"}";
+    return std::string(size) + platform + "\",\"version\":\"" NEXUS_WINDOW_VERSION "\"}";
 }
 
 }  // namespace nexus::app::engine::window_sections

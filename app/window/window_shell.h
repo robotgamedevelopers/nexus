@@ -141,6 +141,9 @@ public:
     bool archive_question_open() const noexcept;
     // The question's words and the session it names (empty for an unnamed one); empty when none is open.
     std::string archive_question_label() const;
+    // /help's sheet, over the whole window: only a painter that draws the cards shows it, so it is open under no other.
+    void set_help(bool open) noexcept { help_ = open; }
+    bool help_open() const noexcept { return help_ && painter_cards_ && lock_.draws_content(); }
     // The window's painter draws the cards (the secret dialog, the archive question) and has their input: the hand-drawn
     // window draws neither. False while the painter has no window to show, when the hand-drawn ones are what the person
     // sees (app/engine/window_host.h).
@@ -356,6 +359,7 @@ private:
     ArchiveSubmitFn archive_submit_;
     std::optional<PendingArchive> pending_archive_;
     bool painter_cards_ = false;
+    bool help_ = false;
 
 
     struct PromptQueue {

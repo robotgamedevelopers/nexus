@@ -10,6 +10,7 @@ What is typed is never here: the field's node names no value, and the state hold
 
 load("scripts/views/secret_words.star", "own_words")
 load("scripts/views/window_config.star", "client_config", "normal_chord", "ui_keys")
+load("scripts/views/window_help.star", "help_sheet")
 load("scripts/views/window_rules.star", "modals")
 load("scripts/views/window_words.star", "fill")
 
@@ -82,12 +83,24 @@ def _pill(config):
         "border": {"width": ui["prompt_border_width"], "color": prompt["border"]},
     }
 
+def _help(config, window):
+    """/help's sheet, as wide and tall as what it holds (src/view.cpp helpSheet); its colours and sizes are `help`'s."""
+    sheet = help_sheet(config, window.get("platform", "macos"), window.get("version", ""))
+    card = _card(config, "help", [{"kind": "help_sheet", "key": "help-sheet", "sheet": sheet, "radius": config["message_card"]["radius"]}])
+    for field in ["width", "padding_x", "padding_y", "fill"]:
+        card.pop(field)
+    card["margin"] = 0
+    card["dim"] = {"color": "#000000" + _hex2(int(sheet["dim"] * 255 + 0.5))}
+    return card
+
 def view(state, layer = {}):
     """The card that shows, as a list of one node; [] for none."""
     modal = state.get("modal", {})
     if not modal.get("open"):
         return []
     config = client_config(layer)
+    if modal["open"] == "help":
+        return [_help(config, state["window"])]
     declared = modals(config)[_NAMES[modal["open"]]]
     fields = {}
     if modal["open"] == "secret":
@@ -164,6 +177,10 @@ def event(state, event, layer = {}):
         if event["kind"] == "key" and not event["repeat"] and _is_key(event["chord"], "confirm", client_config(layer), platform):
             return [{"do": "ask_unlock"}]
         return [{"do": "none"}]
+    if state["modal"]["open"] == "help":
+        # Fully modal: Escape alone closes it, and the element scrolls it; no press, no other key does anything.
+        dismiss = event["kind"] == "key" and not event["repeat"] and _is_key(event["chord"], "dismiss", client_config(layer), platform)
+        return [{"do": "card_dismiss" if dismiss else "none"}]
     if event["kind"] == "card_outside":
         return [{"do": "card_dismiss"}]
     if event["kind"] != "key":
@@ -205,6 +222,19 @@ def test_a_question_has_no_buttons():
     card = view(_state({"open": "archive", "session": "tidy up"}))[0]
     if [c["kind"] for c in card["children"]] != ["label"] or card["children"][0]["text"] != "Archive tidy up?":
         fail("the question alone")
+
+def test_the_help_sheet_is_a_card_and_only_escape_closes_it():
+    state = _state({"open": "help"})
+    card = view(state)[0]
+    if [c["kind"] for c in card["children"]] != ["help_sheet"] or not card["children"][0]["sheet"]["sections"] or card["dim"]["color"] != "#00000080":
+        fail("the sheet over the window half darkened")
+    if view(state, {"help": {"title": "KEYS"}})[0]["children"][0]["sheet"]["title"] != "KEYS":
+        fail("the layer's own words")
+    if event(state, {"kind": "key", "chord": "Escape", "repeat": False}) != [{"do": "card_dismiss"}]:
+        fail("Escape closes it")
+    for other in [{"kind": "card_outside", "card": "help"}, {"kind": "key", "chord": "Enter", "repeat": False}, {"kind": "key", "chord": "Command+T", "repeat": False}]:
+        if event(state, other) != [{"do": "none"}]:
+            fail("and nothing else does anything")
 
 def test_card_keys():
     state = _state({"open": "secret"}, _ASK)

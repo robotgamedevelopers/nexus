@@ -28,14 +28,14 @@ struct WindowStateInput {
 
 // Each returns one JSON object.
 namespace window_sections {
-std::string window(const WindowStateInput& in);     // {"width", "height", "platform": "macos"|"linux"|"windows"}
+std::string window(const WindowStateInput& in);     // {"width", "height", "platform": "macos"|"linux"|"windows", "version"}
 std::string lock(const WindowStateInput& in);       // {"locked"}, and while it is {"prompting", "reason", "detail"}
 std::string link(const WindowStateInput& in);       // {"ready"}: the window holds the server's state
 std::string tabs(const WindowStateInput& in);       // {"tabs": [{"id", "kind", "ai", "title"}], "selected": id}
 std::string session(const WindowStateInput& in);    // the selected tab's session: {"id", "ai"}, {} for none
 std::string prompt(const WindowStateInput& in);     // {"empty", "focused"}
 std::string menu(const WindowStateInput& in);       // {"open": "" | "session" | "account" | ...}
-std::string modal(const WindowStateInput& in);      // {"open": "" | "secret" | "archive", "session": the archive question's}
+std::string modal(const WindowStateInput& in);      // {"open": "" | "help" | "secret" | "archive", "session": the archive question's}
 std::string secrets(const WindowStateInput& in);    // what the server asks for and the sign-ins (window_secrets.h facts_json)
 std::string find(const WindowStateInput& in);       // {"open"}
 std::string terminal(const WindowStateInput& in);   // {}

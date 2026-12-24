@@ -5,6 +5,8 @@
 namespace nexus::app::engine::window_sections {
 
 std::string modal(const WindowStateInput& in) {
+    // The sheet stands over any other (v1.0.80 src/view.cpp openModal).
+    if (in.shell.help_open()) return "{\"open\":\"help\"}";
     if (in.shell.secret_dialog_covers()) {
         // What it is for, for a dialog no request opened (state["secrets"]["ask"] says more of one that a request did).
         const auto& card = in.shell.secret_dialog().card();

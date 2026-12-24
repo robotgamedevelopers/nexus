@@ -131,6 +131,36 @@ void places() {
     check(!rig.window.wants_frame(rig.now), "a still outline asks for no frame");
 }
 
+void help() {
+    Rig rig;
+    const std::string open = state(R"({"open":"help"})", "null");
+    if (!rig.show(open)) return;
+    const auto card = rig.window.box("help");
+    check(card && card->w > 300.0f && card->w < kW && card->h <= kH && std::fabs(card->x + card->w / 2 - kW / 2) < 1.0f,
+          "the sheet's card, in the window's middle");
+    bool titled = false;
+    for (const auto& box : rig.window.boxes()) titled = titled || (box.key == "help-sheet/title" && box.text == "nexus help");
+    check(titled, "its title");
+    check(rig.press(kW / 2, kH / 2).empty(), "a press on it is nothing");
+    ci::Input key;
+    key.kind = ci::InputKind::key_down;
+    key.key_sym = key.key_code = 0xFF54u;    // Down
+    check(rig.window.offer(key), "the arrows scroll it");
+    key.key_sym = key.key_code = 0xFF1Bu;
+    check(!rig.window.offer(key), "Escape is the game's");
+    // Edited live: a word, a colour, and a layout.
+    check(rig.show(open, R"({"help":{"title":"KEYS","colors":{"title":"#ff0000"},"layout":{"max_columns":1}}})"), "a layer of its own");
+    const auto narrow = rig.window.box("help");
+    check(narrow && narrow->w < card->w, "one column is narrower");
+    const auto bad = rig.game.call("scripts/views/window.star", "frame", "[" + open + R"(,{"help":{"colors":{"title":"red"}}}])");
+    nexus::starlark::detail::JsonValue value;
+    std::string error;
+    if (bad.ok && nexus::starlark::detail::parse_json(bad.result_json, value, error)) {
+        const auto tree = nexus::starlark::detail::json_dump(value.as_object()->at("view"));
+        check(!rig.window.frame(tree, rig.now, kW, kH, error) && has(error, "title"), "a colour it cannot read is refused: " + error);
+    }
+}
+
 void typing() {
     Rig rig;
     if (!rig.show(state(R"({"open":"secret"})", kAsk))) return;
@@ -187,6 +217,7 @@ void refused() {
 
 int main() {
     places();
+    help();
     typing();
     locked();
     refused();

@@ -3,6 +3,7 @@
 #include "card.h"
 #include "controls.h"
 #include "element.h"
+#include "help_sheet.h"
 #include "label.h"
 #include "legacy.h"
 #include "tab_strip.h"
@@ -30,6 +31,7 @@ constexpr Kind kKinds[] = {
     {"legacy", make_legacy},
     {"card", make_card},
     {"secret_field", make_secret_field},
+    {"help_sheet", make_help_sheet},
 };
 
 }  // namespace
