@@ -46,6 +46,9 @@ struct SessionConfig {
     std::string binary;
     std::string account_home;
     std::string project_dir;
+    // The AI's instance (ais.json) the session belongs to, when it is not its default one: the engine takes its
+    // directory from there at each open.
+    std::string instance;
     std::string memory_dir;
     // ais.json's "memory": false (v1's --no-memory, src/server/home.cpp addMemory): no memory directory, and the
     // harness's own memory is turned off too (Claude's autoMemoryEnabled, Codex's memories, Grok's GROK_MEMORY).
