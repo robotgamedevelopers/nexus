@@ -47,13 +47,23 @@ public:
         shown = view;
         return true;
     }
-    bool paint(const engine::WindowPaint& f, Events& events, std::string&) override {
+    bool draws_on_gpu() override { return gpu; }
+    bool paint(const engine::WindowPaint& f, Events& events, std::string& error) override {
         ++paints;
         facts = f.facts;
         edits = f.edits;
         comfort = f.comfort;
         last_input_s = f.last_input_s;
         if (fails) return false;
+        if (f.surface != nullptr) {
+            if (loses_gpu) {
+                gpu = false;
+                error = "the device was lost";
+                return false;
+            }
+            drawn_into = f.surface->slot;
+            return true;
+        }
         f.rgba->assign(static_cast<std::size_t>(f.width_px) * f.height_px * 4u, 7);
         for (auto& e : says) events.push_back(e);
         says.clear();
@@ -85,10 +95,13 @@ public:
         shown.clear();
     }
     engine::WindowOutput output() const override { return {}; }
-    bool wants_frame(double) const override { return false; }
+    bool wants_frame(double) const override { return moves; }
+    bool moves = false;
 
     std::string shown;
     Events says;
+    bool gpu = false, loses_gpu = false;
+    std::uint32_t drawn_into = 99;
     bool takes = false, has_keyboard = false, keeps = false, holds = false, fails = false, writes = false;
     bool menus = false;
     const engine::WindowFacts* facts = nullptr;
@@ -824,6 +837,43 @@ void actions() {
           "what is no list is refused");
 }
 
+// Where a frame goes: into the surface with a GPU, into pixels without one or once it is lost; and a still window's
+// frame is said to be the one on the screen (every way it may change: window_still_walk.cpp).
+void targets() {
+    Rig rig;
+    rig.write(kGame);
+    rig.compile();
+    rig.tab(1, "one");
+    using Drawn = WindowHost::Target::Drawn;
+    engine::FrameSurface surface;
+    surface.slot = 2;
+    const auto paint = [&](bool may_skip) {
+        WindowHost::Target target;
+        target.surface = &surface;
+        target.may_skip = may_skip;
+        rig.rgba.assign(16 * 8 * 4, 0);
+        std::string error;
+        check(rig.host.paint(rig.context(), 16, 8, 1.0f, rig.rgba, error, &target), "a frame is drawn: " + error);
+        return target.drawn;
+    };
+    check(paint(false) == Drawn::Pixels && rig.rgba[0] == 7, "with no GPU the frame is pixels");
+    check(paint(true) == Drawn::Unchanged && rig.painter->paints == 1, "a still window is not drawn again");
+    check(paint(false) == Drawn::Pixels && rig.painter->paints == 2, "unless core cannot be told so");
+    rig.painter->moves = true;
+    check(paint(true) == Drawn::Pixels, "an animation's frame is drawn");
+    rig.painter->moves = false;
+    check(paint(true) == Drawn::Pixels, "and the one after its end, its last step");
+    check(paint(true) == Drawn::Unchanged, "and then no more");
+    rig.painter->gpu = true;
+    (void)rig.press();
+    check(paint(true) == Drawn::Surface && rig.painter->drawn_into == 2 && rig.rgba[0] == 0,
+          "with a GPU it is drawn into the surface, and the pixels are left alone");
+    check(paint(true) == Drawn::Unchanged, "and is still then");
+    rig.painter->loses_gpu = true;
+    (void)rig.press();
+    check(paint(true) == Drawn::Pixels && rig.rgba[0] == 7, "a lost GPU's frame is drawn as pixels in the same call");
+}
+
 }  // namespace
 
 int main() {
@@ -834,6 +884,7 @@ int main() {
     failures_said_once();
     events_and_actions();
     locked();
+    targets();
     clock_and_notch();
     cards();
     lost();

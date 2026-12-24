@@ -25,6 +25,14 @@ struct Input;   // core/interface/interface.h
 
 namespace nexus::app::engine {
 
+// A surface core shows, for the GPU to draw the frame into (app/application/surface_bridge.h GpuSlot; macOS).
+struct FrameSurface {
+    std::uint32_t slot = 0;
+    void* io_surface = nullptr;
+    std::uint64_t generation = 0;
+    bool half_float = false;              // half floats, extended sRGB; else 8 bits a channel
+};
+
 struct WindowPaint {
     const WindowFacts* facts = nullptr;   // null: no facts. Both outlive the painter's use of them, until the next paint
     WindowEdits* edits = nullptr;         // null: nothing can be written
@@ -36,6 +44,8 @@ struct WindowPaint {
     WindowComfort comfort;                // what the system says of moving pictures
     double last_input_s = 0.0;            // when the person last typed or pressed, on the window's clock
     std::vector<std::uint8_t>* rgba = nullptr;   // the frame out: RGBA8, width_px * 4 bytes a row, height_px rows
+    const FrameSurface* surface = nullptr;       // the frame out is this instead, and `rgba` is left alone
+    float headroom = 1.0f, potential_headroom = 1.0f;   // how much brighter than white the display shows now, and could
 };
 
 // What the window asks of the platform after a frame or an input.
@@ -60,6 +70,9 @@ public:
     // Draws the whole window into `frame.rgba`; false with the reason when nothing was drawn (nothing shown yet, or
     // Prax failed), and the frame out is left as it was. What the elements said meanwhile is added to `events`.
     virtual bool paint(const WindowPaint& frame, Events& events, std::string& error) = 0;
+
+    // Whether paint can draw into a surface. One that could and no longer can (its device was lost) is asked for pixels.
+    virtual bool draws_on_gpu() { return false; }
 
     // An input, offered to the elements, the last drawn (the topmost) first, and then, for a pointer or a scroll, to
     // Prax's kit. Whether the window took it. A press over the `legacy` node is not taken unless an element takes it,

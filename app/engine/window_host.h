@@ -71,10 +71,20 @@ public:
         std::optional<WindowLinkElsewhere> elsewhere;   // the link to a server on another machine
     };
 
+    // Where the frame goes, when the caller can take more than pixels in memory.
+    struct Target {
+        enum class Drawn : std::uint8_t { Pixels, Surface, Unchanged };
+        const FrameSurface* surface = nullptr;   // for the GPU, if the painter has one (draws_on_gpu); null: pixels
+        float headroom = 1.0f, potential_headroom = 1.0f;
+        bool may_skip = false;                   // the last frame is still on the screen: say Unchanged and draw nothing
+        Drawn drawn = Drawn::Pixels;             // out
+    };
+
     // Draws the whole window over `rgba`, which holds the hand-drawn picture of the same size (the game's `legacy` node
     // shows it). False, with the reason in `error`, when the window was not drawn: the hand-drawn picture is left.
     bool paint(const Context& context, std::uint32_t width_px, std::uint32_t height_px, float scale,
-               std::vector<std::uint8_t>& rgba, std::string& error);
+               std::vector<std::uint8_t>& rgba, std::string& error, Target* target = nullptr);
+    bool draws_on_gpu() const { return painter_->draws_on_gpu(); }
 
     // Whether the window took the input; what it does not take is the hand-drawn window's.
     bool input(const Context& context, const core::interface::Input& input);
@@ -137,6 +147,24 @@ private:
     std::map<std::string, std::string> said_;   // what say() last said of each cause, until it is over
     KeptKey kept_key_;          // the key that pressed a button, until it is let go
     std::vector<std::uint8_t> frame_;
+
+    // What the last frame drawn was drawn from: with all of it the same, and no animation running, the next is the same.
+    struct Drawn {
+        std::uint32_t width_px = 0, height_px = 0;
+        float scale = 0.0f, headroom = 0.0f, potential_headroom = 0.0f;
+        std::uint64_t frame_calls = 0, synced = 0, uncounted = 0, drafts = 0, terminals = 0;
+        WindowComfort comfort;
+        bool operator==(const Drawn& o) const noexcept {
+            return width_px == o.width_px && height_px == o.height_px && scale == o.scale && headroom == o.headroom &&
+                   potential_headroom == o.potential_headroom && frame_calls == o.frame_calls && synced == o.synced &&
+                   uncounted == o.uncounted && drafts == o.drafts && terminals == o.terminals &&
+                   comfort.reduced_motion == o.comfort.reduced_motion && comfort.saving_power == o.comfort.saving_power;
+        }
+    };
+    Drawn drawn_{};
+    std::vector<std::uint8_t> drawn_legacy_;   // the hand-drawn picture under it
+    bool drawn_moving_ = false;                // an animation was running in it, so its last step may be still to draw
+    bool touched_ = true;                      // an input, or something that covers the window, came since
     std::uint64_t frame_calls_ = 0;
     std::uint64_t event_calls_ = 0;
     std::uint64_t lines_said_ = 0;

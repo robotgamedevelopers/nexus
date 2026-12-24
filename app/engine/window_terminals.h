@@ -83,6 +83,8 @@ public:
     const std::map<std::uint64_t, Tab>& tabs() const { return tabs_; }
     const Tab* find(std::uint64_t tab) const;
     bool served() const { return link_.served(); }
+    // Another number each time a terminal's screen, or the list of them, was brought in anew.
+    std::uint64_t seen() const { return seen_; }
     // The tab shown before the one that is, of those still there; 0 for none.
     std::uint64_t shown_before(const window::WindowShell& shell) const;
 

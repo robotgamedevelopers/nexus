@@ -606,6 +606,7 @@ Status WindowSync::handle_history_page(store::ByteSpan body) {
     }
     if (first == 1) history_first_.erase(held);
     else held->second = first;
+    ++uncounted_arrivals_;
     if (!events.empty()) queued_watches_.push_back({applied_seq_, std::move(events)});
     return Status::ok();
 }
@@ -794,6 +795,7 @@ Status WindowSync::handle_blob_chunk(store::ByteSpan body) {
             return Status::make(Code::Failed, "blob CRC mismatch");
         }
         blobs_[blob_id] = std::move(sb.bytes);
+        ++uncounted_arrivals_;
         blob_asks_.erase(blob_id);
         staging_blobs_.erase(blob_id);
         blob_refusals_.erase(blob_id);
@@ -811,6 +813,7 @@ Status WindowSync::handle_blob_refused(store::ByteSpan body) {
     }
     staging_blobs_.erase(blob_id);
     blob_refusals_[blob_id] = std::move(reason);
+    ++uncounted_arrivals_;
     blob_asks_.erase(blob_id);
     return Status::ok();
 }
@@ -1076,6 +1079,11 @@ bool WindowSync::read_record_span(std::string_view kind, std::string_view key,
     auto it = records_.find(lookup_scratch_);
     if (it == records_.end()) return false;
     return fn(store::ByteSpan(it->second.value), ctx);
+}
+
+std::uint64_t WindowSync::uncounted_arrivals() const {
+    std::lock_guard<std::mutex> g(mu_);
+    return uncounted_arrivals_;
 }
 
 std::uint64_t WindowSync::record_version(std::string_view kind, std::string_view key) const {

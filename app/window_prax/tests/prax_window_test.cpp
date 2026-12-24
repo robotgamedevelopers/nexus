@@ -5,6 +5,7 @@
 // what the person did as events (roadmap row 4.3; docs/ui-customization.md).
 //
 // Unit test: no clock, no socket, no network; it works in its own directory (a copy of the two scripts it drives).
+#include "input_events.h"
 #include "prax_painter.h"
 #include "prax_window.h"
 #include "starlark.h"
@@ -25,6 +26,7 @@
 #include <optional>
 #include <sstream>
 #include <string>
+#include <utility>
 #include <vector>
 
 #ifndef NEXUS_REPO_ROOT
@@ -327,6 +329,23 @@ void header_row(const fs::path& repo) {
 }  // namespace
 
 int main() {
+    // A press carries its place in a double click to Prax (v1's tabs open their menu on a first click alone); a core that
+    // counts none sends 0, and each of its presses is a first one. Moves and releases have none.
+    {
+        namespace ci = nexus::core::interface;
+        ci::Input press;
+        press.kind = ci::InputKind::pointer_down;
+        PrAppEvent told{};
+        for (const auto& [sent, clicks] : {std::pair{0u, 1u}, std::pair{1u, 1u}, std::pair{2u, 2u}, std::pair{3u, 3u}, std::pair{300u, 255u}}) {
+            press.clicks = sent;
+            check(nexus::app::window_prax::prax_event(press, told) && told.pointer.clicks == clicks,
+                  "a press of count " + std::to_string(sent) + " is Prax's count " + std::to_string(clicks));
+        }
+        press.kind = ci::InputKind::pointer_up;
+        press.clicks = 2;
+        check(nexus::app::window_prax::prax_event(press, told) && told.pointer.clicks == 0, "a release has no count");
+    }
+
     constexpr float kRatio = 2.0f;
 
     // The window's own state, as the engine gives it (app/engine/window_sections/tabs.cpp): its tabs in the strip's order

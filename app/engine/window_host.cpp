@@ -200,9 +200,10 @@ void WindowHost::dispatch(const Context& c, const WindowPainter::Events& events)
 }
 
 bool WindowHost::paint(const Context& c, std::uint32_t width_px, std::uint32_t height_px, float scale,
-                       std::vector<std::uint8_t>& rgba, std::string& error) {
-    painted_ = false;
+                       std::vector<std::uint8_t>& rgba, std::string& error, Target* target) {
+    const bool shown = std::exchange(painted_, false);
     painted_locked_ = false;
+    if (target != nullptr) target->drawn = Target::Drawn::Pixels;
     if (rgba.size() < static_cast<std::size_t>(width_px) * height_px * 4u || width_px == 0 || height_px == 0) {
         error = "the frame is smaller than its size";
         return false;
@@ -213,7 +214,10 @@ bool WindowHost::paint(const Context& c, std::uint32_t width_px, std::uint32_t h
     const bool drawable = refresh(c, error);
     // What the page held (a press, the keyboard) goes when something comes over it; a card of the game's keeps its own.
     const bool covered = hand_drawn_covers(c.shell);
-    if (!drawable || (covered && (!covered_ || !c.shell.painter_cards()))) painter_->cancel(c.time_s, true, true);
+    if (!drawable || (covered && (!covered_ || !c.shell.painter_cards()))) {
+        painter_->cancel(c.time_s, true, true);
+        touched_ = true;
+    }
     covered_ = covered;
     // Under the Disconnected card the tab keeps no press and no keyboard.
     const bool held = c.shell.disconnected_holds();
@@ -222,6 +226,17 @@ bool WindowHost::paint(const Context& c, std::uint32_t width_px, std::uint32_t h
     if (!drawable) {
         c.shell.set_menus_painted(false);
         return false;
+    }
+    const Drawn now{width_px, height_px, ratio, target != nullptr ? target->headroom : 1.0f,
+                    target != nullptr ? target->potential_headroom : 1.0f, frame_calls_,
+                    c.sync != nullptr ? c.sync->applied_seq() : 0, c.sync != nullptr ? c.sync->uncounted_arrivals() : 0,
+                    c.shell.composer_revision(), c.terminals != nullptr ? c.terminals->seen() : 0, c.comfort};
+    if (target != nullptr && target->may_skip && shown && !touched_ && now == drawn_ && rgba == drawn_legacy_ &&
+        !drawn_moving_ && !painter_->wants_frame(c.time_s)) {
+        target->drawn = Target::Drawn::Unchanged;
+        painted_ = true;
+        painted_locked_ = !c.shell.client_lock().draws_content();
+        return true;
     }
     WindowPaint paint;
     paint.facts = &facts_;
@@ -234,10 +249,26 @@ bool WindowHost::paint(const Context& c, std::uint32_t width_px, std::uint32_t h
     paint.comfort = c.comfort;
     paint.last_input_s = last_input_s_;
     paint.rgba = &frame_;
+    paint.headroom = now.headroom;
+    paint.potential_headroom = now.potential_headroom;
     WindowPainter::Events events;
-    painted_ = painter_->paint(paint, events, error);
+    if (target != nullptr && target->surface != nullptr && painter_->draws_on_gpu()) {
+        paint.surface = target->surface;
+        painted_ = painter_->paint(paint, events, error);
+        if (painted_) {
+            target->drawn = Target::Drawn::Surface;
+        } else if (!painter_->draws_on_gpu()) {
+            std::fprintf(stderr, "nexus window: drawn on the CPU from here on: %s\n", error.c_str());
+            paint.surface = nullptr;
+        }
+    }
+    if (!painted_ && paint.surface == nullptr) painted_ = painter_->paint(paint, events, error);
+    drawn_ = now;
+    drawn_moving_ = painter_->wants_frame(c.time_s);
+    touched_ = target == nullptr || !events.empty();   // a picture drawn for something else is not what is on the screen
+    if (target != nullptr) drawn_legacy_ = rgba;
+    if (painted_ && paint.surface == nullptr) rgba.swap(frame_);
     painted_locked_ = painted_ && !c.shell.client_lock().draws_content();
-    if (painted_) rgba.swap(frame_);
     // Under something hand-drawn that covers it the tree has no menu, and it is the painter's again once that goes.
     if (!painted_ || !hand_drawn_covers(c.shell)) c.shell.set_menus_painted(painted_ && painter_->draws_menus());
     // A card that was not drawn has no input: the hand-drawn window has its own again, drawn and answered there.
@@ -284,6 +315,7 @@ bool WindowHost::input(const Context& c, const core::interface::Input& input) {
         input.kind == InputKind::pointer_down) {
         last_input_s_ = c.time_s;
     }
+    touched_ = true;
     // First of all, the lock is asked for its time: a window idle past it locks now, before an element could write what
     // was typed or copy what was selected. Then nothing of the painter's runs with what a locked window could read.
     (void)c.shell.header_input(c.time_s, HeaderInput::Passing);

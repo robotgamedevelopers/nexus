@@ -3,6 +3,14 @@
 #include <algorithm>
 #include <cmath>
 
+// The numbers core knows cursors by are Prax's (core/interface/interface.h cursor): WindowOutput::cursor goes to it as it is.
+namespace {
+namespace shapes = nexus::core::interface::cursor;
+static_assert(shapes::arrow == PrAppCursor_Arrow && shapes::hand == PrAppCursor_Hand && shapes::text == PrAppCursor_Text &&
+              shapes::grabbing == PrAppCursor_Grabbing && shapes::resize_x == PrAppCursor_ResizeX &&
+              shapes::resize_column == PrAppCursor_ResizeColumn && shapes::zoom_out == PrAppCursor_ZoomOut);
+}  // namespace
+
 namespace nexus::app::window_prax {
 
 namespace {
@@ -82,7 +90,8 @@ bool prax_event(const core::interface::Input& input, PrAppEvent& out) {
         out.pointer.button = static_cast<std::uint8_t>(std::min(input.button, 255u));
         out.pointer.primary = true;
         out.pointer.type = PrAppPointerType_Mouse;
-        out.pointer.clicks = kind == PrAppEventKind_PointerDown ? std::max(1u, input.clicks) : 0u;
+        // A core before interface minor 1 counts no clicks: each press is a first one.
+        out.pointer.clicks = kind == PrAppEventKind_PointerDown ? static_cast<std::uint8_t>(std::clamp(input.clicks, 1u, 255u)) : 0u;
         return true;
     };
     const PrStringView text(input.text.data(), input.text.size());
