@@ -70,11 +70,12 @@ void setup_roster_dir(const std::string& dir) {
     fs::create_directories(cfg);
     write_file(cfg / "accounts.json",
                R"({"version":3,"owner":"pat","workspace_org":"robotgamedevelopers",)"
-               R"("accounts":[{"name":"fixture","provider":"claude","billing":"subscription"}]})");
+               R"("accounts":[{"name":"fixture","provider":"claude","billing":"subscription"})"
+               R"(,{"name":"fixture-codex","provider":"codex","billing":"subscription"},{"name":"fixture-grok","provider":"grok","billing":"subscription"},{"name":"fixture-antigravity","provider":"antigravity","billing":"subscription"},{"name":"fixture-muse","provider":"muse","billing":"subscription"}]})");
     write_file(cfg / "ais.json",
                R"({"version":2,"ais":[)"
-               R"({"name":"emma","accounts":["fixture"],"admin":false},)"
-               R"({"name":"rowan","accounts":["fixture"],"admin":true}]})");
+               R"({"name":"emma","accounts":["fixture","fixture-codex","fixture-grok","fixture-antigravity","fixture-muse"],"admin":false},)"
+               R"({"name":"rowan","accounts":["fixture","fixture-codex","fixture-grok","fixture-antigravity","fixture-muse"],"admin":true}]})");
     nexus::app::test::store_claude_fixture_tokens(cfg);
 }
 
@@ -176,6 +177,7 @@ void test_all_five_harnesses_receive_per_seat_endpoints() {
         sc.session_id = "102";
         sc.ai_name = "rowan";
         sc.harness = drivers::Harness::Codex;
+        sc.account = "fixture-codex";
         sc.binary = "/bin/sh";
         sc.account_home = (acct_root / "codex-rowan").string();
         sc.project_dir = (work_root / "rowan").string();
@@ -213,6 +215,7 @@ void test_all_five_harnesses_receive_per_seat_endpoints() {
         sc.session_id = "103";
         sc.ai_name = "rowan";
         sc.harness = drivers::Harness::Grok;
+        sc.account = "fixture-grok";
         sc.binary = "/bin/sh";
         sc.account_home = (acct_root / "grok-rowan").string();
         sc.project_dir = (work_root / "rowan").string();
@@ -260,6 +263,7 @@ void test_all_five_harnesses_receive_per_seat_endpoints() {
         sc.session_id = "104";
         sc.ai_name = "rowan";
         sc.harness = drivers::Harness::Antigravity;
+        sc.account = "fixture-antigravity";
         sc.binary = "/bin/sh";
         sc.account_home = agy_home.string();
         sc.project_dir = (work_root / "rowan").string();
@@ -375,6 +379,7 @@ void test_all_five_harnesses_receive_per_seat_endpoints() {
         sc.session_id = "105";
         sc.ai_name = "rowan";
         sc.harness = drivers::Harness::Muse;
+        sc.account = "fixture-muse";
         sc.binary = "/bin/sh";
         sc.account_home = muse_home.string();
         sc.project_dir = (work_root / "rowan").string();
@@ -435,6 +440,7 @@ void test_all_five_harnesses_receive_per_seat_endpoints() {
     {
         drivers::HarnessLaunchOptions codex_linux;
         codex_linux.harness = drivers::Harness::Codex;
+        codex_linux.account = "fixture-codex";
         codex_linux.binary = "/usr/bin/codex";
         codex_linux.account_home = (acct_root / "codex-linux").string();
         codex_linux.include_project_tools = true;
@@ -887,12 +893,13 @@ void test_removed_and_demoted_ais_json_seats_across_reopen() {
     (void)cp::remove_tree(dir);
     write_file(fs::path(dir) / "nexus-config" / "accounts.json",
                R"({"version":3,"owner":"pat","workspace_org":"robotgamedevelopers",)"
-               R"("accounts":[{"name":"fixture","provider":"claude","billing":"subscription"}]})");
+               R"("accounts":[{"name":"fixture","provider":"claude","billing":"subscription"})"
+               R"(,{"name":"fixture-codex","provider":"codex","billing":"subscription"},{"name":"fixture-grok","provider":"grok","billing":"subscription"},{"name":"fixture-antigravity","provider":"antigravity","billing":"subscription"},{"name":"fixture-muse","provider":"muse","billing":"subscription"}]})");
     write_file(fs::path(dir) / "nexus-config" / "ais.json",
                R"({"version":2,"ais":[)"
-               R"({"name":"keep_admin","accounts":["fixture"],"admin":true},)"
-               R"({"name":"former_admin","accounts":["fixture"],"admin":true},)"
-               R"({"name":"removed_ai","accounts":["fixture"],"admin":false}]})");
+               R"({"name":"keep_admin","accounts":["fixture","fixture-codex","fixture-grok","fixture-antigravity","fixture-muse"],"admin":true},)"
+               R"({"name":"former_admin","accounts":["fixture","fixture-codex","fixture-grok","fixture-antigravity","fixture-muse"],"admin":true},)"
+               R"({"name":"removed_ai","accounts":["fixture","fixture-codex","fixture-grok","fixture-antigravity","fixture-muse"],"admin":false}]})");
     nexus::app::test::store_claude_fixture_tokens(fs::path(dir) / "nexus-config");
 
     FakeBusClock clock(1000);
@@ -921,8 +928,8 @@ void test_removed_and_demoted_ais_json_seats_across_reopen() {
     // Boot 2 on the SAME state_dir: remove "removed_ai" and demote "former_admin" -> admin: false!
     write_file(fs::path(dir) / "nexus-config" / "ais.json",
                R"({"version":2,"ais":[)"
-               R"({"name":"keep_admin","accounts":["fixture"],"admin":true},)"
-               R"({"name":"former_admin","accounts":["fixture"],"admin":false}]})");
+               R"({"name":"keep_admin","accounts":["fixture","fixture-codex","fixture-grok","fixture-antigravity","fixture-muse"],"admin":true},)"
+               R"({"name":"former_admin","accounts":["fixture","fixture-codex","fixture-grok","fixture-antigravity","fixture-muse"],"admin":false}]})");
 
     {
         engine::EngineConfig cfg;
@@ -1016,6 +1023,7 @@ void test_clear_session_context_releases_parent_and_child_endpoints() {
     sc.session_id = "91";
     sc.ai_name = "rowan";
     sc.harness = drivers::Harness::Antigravity;
+    sc.account = "fixture-antigravity";
     sc.binary = "/bin/sh";
     sc.account_home = agy_home.string();
     sc.project_dir = work_rowan.string();

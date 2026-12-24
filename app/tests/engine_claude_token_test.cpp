@@ -263,7 +263,7 @@ struct Seat {
 };
 
 // A state directory with a roster (nexus-config/accounts.json and ais.json: these AIs, their accounts, every one a
-// Claude account) and a vault with each AI's own seat, before the engine opens it.
+// Claude account, but one named codex-<x>) and a vault with each AI's own seat, before the engine opens it.
 std::vector<vault::PqIdentity> make_seats(const fs::path& base, const std::vector<Seat>& seats) {
     std::vector<std::string> names;
     std::string ais;
@@ -279,7 +279,8 @@ std::vector<vault::PqIdentity> make_seats(const fs::path& base, const std::vecto
     std::string accounts;
     for (const std::string& a : names) {
         accounts += std::string(accounts.empty() ? "" : ",") + "{\"name\":\"" + a +
-                    "\",\"provider\":\"claude\",\"billing\":\"subscription\"}";
+                    "\",\"provider\":\"" + (a.rfind("codex-", 0) == 0 ? "codex" : "claude") +
+                    "\",\"billing\":\"subscription\"}";
     }
     std::error_code ec;
     fs::create_directories(base / "nexus-config", ec);
@@ -538,8 +539,7 @@ void test_no_token_refuses_the_start() {
     bare.account.clear();
     const drv::Status bare_st = start(eng, host, bare, {}, freed);
     CHECK(!bare_st.is_ok());
-    CHECK(bare_st.message().rfind("no-credential: ", 0) == 0 &&
-          bare_st.message().find("has no account") != std::string::npos);
+    CHECK(bare_st.message().find("runs on no account") != std::string::npos);
     CHECK(!host.last.spawned);
     eng.close();
 }
@@ -755,17 +755,17 @@ void test_failed_spawn_closes_the_descriptor() {
     eng.close();
 }
 
-// Only Claude reads a sign-in descriptor: a Codex session on an account the vault holds a Claude token for gets none.
+// Only Claude reads a sign-in descriptor: a Codex session of an AI the vault holds a Claude token for gets none.
 void test_other_harnesses_get_no_descriptor() {
     Scratch base("nexus-claude-token-codex");
     CHECK(!base.path.empty());
-    const auto ids = make_seats(base.path, {{"emma", true, {"acct-a"}}});
+    const auto ids = make_seats(base.path, {{"emma", true, {"acct-a", "codex-a"}}});
     store_token(base.path, "emma", ids[0], "acct-a", kToken);
     HandingHost host;
     engine::UnifiedServerEngine eng(engine_config(base.path, host));
     CHECK(eng.open().ok());
     unsigned freed = 0;
-    CHECK(start(eng, host, session(base.path, "s-codex", "emma", drv::Harness::Codex, "acct-a"), kToken, freed)
+    CHECK(start(eng, host, session(base.path, "s-codex", "emma", drv::Harness::Codex, "codex-a"), kToken, freed)
               .is_ok());
     CHECK(host.last.spawned);
     CHECK(host.last.env_fd == -1);
