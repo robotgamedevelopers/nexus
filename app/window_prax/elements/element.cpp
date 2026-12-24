@@ -108,7 +108,13 @@ Element* Reader::child(const JsonValue& node, const std::string& where) {
     if (!text(node, "kind", kind, where) || !text(node, "key", key, where)) return nullptr;
     // A path of places, with a little of each key for the reader of an error: never the whole key, which every node under
     // this one would carry again.
-    const std::string at = where + "(" + (key.empty() ? kind : key).substr(0, 32) + ")";
+    std::string name = key.empty() ? kind : key;
+    if (name.size() > 32) {
+        std::size_t end = 32;
+        while (end > 0 && (static_cast<unsigned char>(name[end]) & 0xC0) == 0x80) --end;   // never half a character
+        name.resize(end);
+    }
+    const std::string at = where + "(" + name + ")";
     std::string why;
     Element* element = tree_.obtain(kind, key.empty() ? "@" + where : key, key, why);
     if (element == nullptr) {

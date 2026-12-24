@@ -121,6 +121,7 @@ void test_prax_header(const char* repo_root) {
                         .ok(),
                     "render a frame under a camera housing");
         };
+        draw(2199);
         const std::vector<std::uint8_t> clear = rgba;
         desktop.window().set_window_notch(220.0f, 0.0f, 420.0f, 32.0f);
         draw(2200);

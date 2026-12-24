@@ -679,7 +679,7 @@ int main() {
         };
         constexpr std::uint32_t kLeft = 0xFF51, kRight = 0xFF53;
         check(send(Kind::pointer_down, bx, cy, 13.4) && send(Kind::pointer_up, bx, cy, 13.45), "a click on an AI's tab");
-        check(!press(kLeft, false, 13.5) && events.empty(), "leaves the arrows to its prompt");
+        check(!press(kLeft, false, 13.5) && events.empty(), "leaves the arrows to its prompt: " + all());
         painter->cancel(13.6, false, true);
         keys = true;
         check(show(state_first) && paint(14.0), "the first tab is selected: " + paint_error);
@@ -731,6 +731,14 @@ int main() {
         check(said(R"("kind":"pressed","key":"close")") == 1, "a click on it says it was pressed: " + all());
         check(!press('q', false, 16.25), "typing after a click on a button is not the button's: it goes to the page");
         check(press(' ', false, 16.26), "Space is");
+        ci::Input typed;
+        typed.kind = Kind::text;
+        typed.text = " ";
+        check(!painter->input(typed, 16.27, events) && painter->focused_input(typed, 16.27, events),
+              "and so is the space it types, which reaches no composer");
+        typed.text = "q";
+        check(!painter->input(typed, 16.28, events) && !painter->focused_input(typed, 16.28, events),
+              "but no other text");
         check(!send(Kind::pointer_down, 400.0f, 150.0f, 16.3), "a press beside it is the page's");
         (void)send(Kind::pointer_up, 400.0f, 150.0f, 16.4);
 
@@ -760,7 +768,7 @@ int main() {
         check(painter->wants_frame(17.0), "the selected tab's pulse wants frames");
     }
 
-    const std::string two_tabs = game.must("tab_view", "[" + state + ",{}]");
+    const std::string two_tabs = game.must("tab_view", R"([{"tabs":)" + state + "},{}]");
 
     // 7. The engine trusts nothing in the game's tree or theme.
     refused(window, R"({"kind":"panel","children":[{"kind":"sparkle"}]})", "kind", "a kind it does not draw");

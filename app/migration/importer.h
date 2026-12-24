@@ -82,9 +82,11 @@ public:
     // The v1 directory's descriptor (read only), for comparing it with --to by (device, inode).
     int root_fd() const noexcept { return root_fd_; }
 
-    // Reads a regular file whole. A missing file (or missing directory on the way) is exists = false and Ok; a
-    // symbolic link, a directory or any other non-regular file is refused. The read is recorded in reads().
+    // Reads a regular file whole (or up to max_bytes, refusing before reading into memory when larger). A missing file
+    // (or missing directory on the way) is exists = false and Ok; a symbolic link, a directory or any other
+    // non-regular file is refused. The read is recorded in reads().
     [[nodiscard]] Status read_file(std::string_view rel, std::string& out, bool& exists);
+    [[nodiscard]] Status read_file_bounded(std::string_view rel, std::size_t max_bytes, std::string& out, bool& exists);
 
     // Lists a directory ("" is the v1 directory itself). Missing: exists = false and Ok.
     [[nodiscard]] Status list_dir(std::string_view rel, std::vector<V1DirEntry>& out, bool& exists);
@@ -161,6 +163,7 @@ public:
     [[nodiscard]] virtual Status write(V1Source& v1, ImportSink& v2) = 0;
     // Valid after write() succeeds.
     virtual KindTally tally() const = 0;
+    virtual std::vector<std::string> notes() const { return {}; }
 };
 
 // The roster: <v1>/nexus-config/accounts.json and ais.json, checked with the parser the v2 engine reads them with,
@@ -198,6 +201,7 @@ struct ImportReport {
     std::string to;    // canonical
     std::vector<std::pair<std::string, KindTally>> kinds;
     std::vector<V1ReadRecord> v1_reads;
+    std::vector<std::string> notes;
 };
 
 // Runs one import. Refused (nothing written): --to non-empty, --to and --from the same directory or one inside the
