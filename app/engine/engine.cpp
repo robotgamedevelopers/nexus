@@ -1929,16 +1929,33 @@ Status UnifiedServerEngine::open_components(
         const vault::SeatRecord* rec = v->find_seat(ai_name);
         return rec != nullptr && rec->ai_name == ai_name && rec->is_admin;
     };
+    // The admin AI's shell guards (admin_guard_jobs.h, swap row t-sp-admin-guards): each hook call the admin's
+    // Claude asks is judged off the loop; its words and its answer are made back on it.
+    const drivers::GuardJudge guard_judge = make_admin_guard_judge(server_admin_guard_env(
+        cfg_.state_dir, [this]() { return shared_async_jobs(); },
+        [this]() { return bus_clock_ ? bus_clock_->now_ms() : 0ULL; },
+        [this](const std::string& fn, const std::string& args) -> std::optional<std::string> {
+            if (!starlark_) return std::nullopt;
+            const auto res = starlark_->call(kAdminGuardWordsModule, fn, args);
+            if (!res.ok) return std::nullopt;
+            return res.result_json;
+        },
+        [this](const drivers::GuardCall& c, const std::optional<std::string>& deny) {
+            if (drivers_) (void)drivers_->answer_hook_call(c.session_id, c.launch, c.call.request_id, deny);
+        }));
     const auto drv_st = live_drivers != nullptr
         ? drivers::DriverSessionManager::open_for_swap(
             *store_, *driver_proc_host_, server_guid_, cfg_.state_dir,
-            *live_drivers, drivers_, {}, bus_clock_->now_ms(), admin_authority)
+            *live_drivers, drivers_, {}, bus_clock_->now_ms(), admin_authority, guard_judge)
         : drivers::DriverSessionManager::open(
             *store_, *driver_proc_host_, server_guid_, cfg_.state_dir, drivers_, {}, bus_clock_->now_ms());
     if (!drv_st.is_ok()) {
         return Status{Code::os, 0, "A8 DriverSessionManager::open failed: " + drv_st.message()};
     }
-    if (live_drivers == nullptr) drivers_->set_admin_authority(admin_authority);
+    if (live_drivers == nullptr) {
+        drivers_->set_admin_authority(admin_authority);
+        drivers_->set_guard_judge(guard_judge);
+    }
     {
         std::set<std::string> live_seats = drivers_->seats_with_live_processes();
         for (const auto& jrec : job_mgr_->list()) {
@@ -2065,20 +2082,6 @@ Status UnifiedServerEngine::open_components(
         [r = shared_redactor_.get()]() -> std::unique_ptr<drivers::TurnStreamRedactor> {
             return std::make_unique<VaultTurnStreamRedactor>(*r);
         });
-    // The admin AI's shell guards (admin_guard_jobs.h, swap row t-sp-admin-guards): each hook call an admin or walled
-    // Claude asks is judged off the loop; its words and its answer are made back on it.
-    drivers_->set_guard_judge(make_admin_guard_judge(server_admin_guard_env(
-        cfg_.state_dir, [this]() { return shared_async_jobs(); },
-        [this]() { return bus_clock_ ? bus_clock_->now_ms() : 0ULL; },
-        [this](const std::string& fn, const std::string& args) -> std::optional<std::string> {
-            if (!starlark_) return std::nullopt;
-            const auto res = starlark_->call(kAdminGuardWordsModule, fn, args);
-            if (!res.ok) return std::nullopt;
-            return res.result_json;
-        },
-        [this](const drivers::GuardCall& c, const std::optional<std::string>& deny) {
-            if (drivers_) (void)drivers_->answer_hook_call(c.session_id, c.launch, c.call.request_id, deny);
-        })));
     if (!drivers_->corrupt_sessions().empty()) {
         auto scrub_str = [&](std::string_view sv) -> std::string {
             return shared_redactor_ ? shared_redactor_->scrub(sv) : std::string(sv);

@@ -1,6 +1,7 @@
 #include "shell_words.h"
 
 #include <algorithm>
+#include <stdexcept>
 
 namespace nexus::guards {
 
@@ -88,7 +89,8 @@ std::string ansi_c_quoted(std::string_view line, size_t from, size_t& close) {
             case 'v': out += '\v'; break;
             case '\\': case '\'': case '"': case '?': out += e; break;
             case 'c':
-                if (j < line.size()) out += static_cast<char>(line[j++] & 0x1F);
+                // Never the closing quote: the shells end the string there whatever comes before it.
+                if (j < line.size() && line[j] != '\'') out += static_cast<char>(line[j++] & 0x1F);
                 break;
             case 'x': case 'u': case 'U': {
                 const int most = e == 'x' ? 2 : e == 'u' ? 4 : 8;
@@ -178,6 +180,13 @@ std::vector<SimpleCommand> simple_commands(std::string_view line, bool read_comm
         } else if (c == '\\' && i + 1 < line.size()) {
             word += line[++i];
             in_word = true;
+        } else if (c == '$' && i + 1 < line.size() && line[i + 1] == '$') {
+            // The shell's own pid. Whether the second $ then opens a $'...' differs between shells, and either reading
+            // hides something from the other: such a line is refused as one that cannot be checked (judge.cpp).
+            if (i + 2 < line.size() && line[i + 2] == '\'') throw std::invalid_argument("$$'");
+            word += "$$";
+            in_word = true;
+            ++i;
         } else if (c == '$' && i + 1 < line.size() && line[i + 1] == '\'') {
             // $'...', ANSI-C quoting: \' does not close it, and its escapes are the characters they spell.
             size_t close = 0;
@@ -298,6 +307,9 @@ std::string without_comments(std::string_view line) {
         if (c == '\\' && i + 1 < line.size()) {
             out += c;
             out += line[++i];
+        } else if (c == '$' && i + 1 < line.size() && line[i + 1] == '$') {
+            out += "$$";
+            ++i;
         } else if (c == '\'' || c == '"' || (c == '$' && i + 1 < line.size() && line[i + 1] == '\'')) {
             // A quoted string is copied whole: in '...' nothing escapes, in "..." and $'...' a backslash does.
             const bool ansi = c == '$';
@@ -366,6 +378,11 @@ size_t command_start(const std::vector<std::string>& words, std::vector<std::pai
             while (i < words.size() && words[i].size() > 0 && words[i][0] == '-') {
                 // v1 took -s and -c as valued for every prefix, so `sudo -s ssh root@h` hid its ssh.
                 if (prefix_option_takes_value(base, words[i])) ++i;
+                ++i;
+            }
+            // env and sudo set any NAME=value, a shell's name or not (a.b=1).
+            while ((base == "env" || base == "sudo") && i < words.size() && !is_assignment(words[i], eq) &&
+                   words[i].find('=') != std::string::npos) {
                 ++i;
             }
             continue;

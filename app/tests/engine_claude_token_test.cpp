@@ -456,7 +456,7 @@ void test_walled_start_keeps_the_descriptor() {
     engine::UnifiedServerEngine eng(engine_config(base.path, host));
     CHECK(eng.open().ok());
     CHECK(!eng.seat_is_admin("noor"));
-    // Behind the wall the engine itself sets, Claude is told of nexus's shell guards in its first line.
+    // No shell guard is registered with it: they are the admin's, whom no wall holds.
     bool guards_registered = false;
     host.set_reply_handler([&guards_registered](std::string_view line) {
         if (line.find("nexus_admin_guards") != std::string_view::npos) guards_registered = true;
@@ -468,7 +468,7 @@ void test_walled_start_keeps_the_descriptor() {
     const drv::Status st = start(eng, host, scfg, kSharedToken, freed);
     if (!st.is_ok()) std::fprintf(stderr, "walled start: %s\n", st.message().c_str());
     CHECK(st.is_ok());
-    CHECK(guards_registered);
+    CHECK(!guards_registered);
     const Handed h = host.last;
     CHECK(h.spawned);
     CHECK(h.env_fd >= 3);

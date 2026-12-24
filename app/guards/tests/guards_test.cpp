@@ -471,6 +471,54 @@ void test_very_long_and_very_deep_lines() {
     (void)kill_refusal("echo \"" + subs + "pkill -f nova-bus" + std::string(100000, ')') + "\"");
 }
 
+/** The readers' cases of 24 December: what a crafted line may cost the server, and what hid a command. */
+void test_landing_reader_cases() {
+    namespace g = nexus::guards;
+    g::JudgeReads reads;
+    reads.home = "/Users/p";
+    reads.fallback_cwd = "/Users/p";
+    reads.server = 100;
+    reads.harness = 200;
+    reads.table = [](std::vector<g::ProcRow>& rows, std::string&) {
+        rows = {{1, 0, "launchd", "/sbin/launchd"},         {50, 1, "zsh", "-zsh"},
+                {90, 50, "core", "/opt/n/core run"},        {100, 90, "core", "/opt/n/core app server R B"},
+                {200, 100, "claude", "claude --a"},         {300, 100, "codex", std::string("codex \xff ") + std::string(900, 'k')},
+                {301, 100, "codex", "codex 2"},             {302, 100, "codex", "codex 3"}};
+        return true;
+    };
+    reads.allow_text = [](std::optional<std::string>&, std::string&) { return true; };
+    const auto judge = [&](const std::string& c) { return g::judge_tool_call({"Bash", c, ""}, {true, true}, reads); };
+    using Kind = g::Judgement::Kind;
+    // Variables that multiply: refused as one that cannot be checked, never expanded whole.
+    std::string bomb = "A=xxxxxxxx\n";
+    for (char v = 'B'; v < 'L'; ++v) {
+        bomb += std::string("for ") + v + " in ";
+        for (int i = 0; i < 100; ++i) bomb += std::string("$") + static_cast<char>(v - 1);
+        bomb += "\n";
+    }
+    CHECK(judge(bomb + "echo $K").kind == Kind::unchecked);
+    // Patterns that cost the C library memory or stack.
+    CHECK(judge("pkill '(((a{255}){255}){255}){255}'").kind == Kind::unchecked);
+    CHECK(judge("pkill '" + std::string(5000, '(') + "'").kind == Kind::unchecked);
+    CHECK(judge("pkill -f '(codex|claude) [0-9]{1,3}'").kind == Kind::kill);
+    // A closing quote is no escape's operand, and $$ opens no string.
+    CHECK(judge("echo $'\\c'; ssh root@h; echo ''").kind == Kind::ssh_identity);
+    CHECK(judge("echo $'\\c'; pkill -f codex; echo ''").kind == Kind::kill);
+    CHECK(judge("echo $$'\\'; pkill -f codex #'").kind == Kind::unchecked);
+    CHECK(judge("echo $$'a\\'b'; ssh root@h; echo '").kind == Kind::unchecked);
+    CHECK(judge("echo $$ > pid").kind == Kind::allow);
+    CHECK(judge("env a.b=1 pkill -f codex").kind == Kind::kill);
+    CHECK(judge("env a.b=1 ssh root@h").kind == Kind::ssh_identity);
+    // The supervisor above the server is nexus's; the shell above that is not.
+    CHECK(judge("kill 90").kind == Kind::kill);
+    CHECK(judge("kill 50").kind == Kind::allow);
+    // The answer says how many, and names three, each cut and valid text, whatever the table held.
+    const auto many = judge("pkill -f .");
+    CHECK(many.kind == Kind::kill && many.json.find("\"count\":5") != std::string::npos);
+    CHECK(many.json.find("codex 3") == std::string::npos && many.json.size() < 1000);
+    CHECK(many.json.find('\xff') == std::string::npos);
+}
+
 /** One tool call judged by both guards, in v1's order, every read a fake. */
 void test_judge() {
     using nexus::guards::Judgement;
@@ -560,7 +608,7 @@ void test_json_for_the_words() {
                      j);
     }
     const KillRefusal k{{"pkill", "a\tb"}, {{5, 1, "n", "line\nnext \x01"}}};
-    CHECK(nexus::guards::to_json(k) == R"({"shown":["pkill","a\tb"],"hits":[{"pid":5,"args":"line\nnext \u0001"}]})");
+    CHECK(nexus::guards::to_json(k) == R"({"shown":["pkill","a\tb"],"count":1,"hits":[{"pid":5,"args":"line\nnext \u0001"}]})");
 }
 
 /** Every text, however broken, gets an answer and never a crash: a seeded walk over shell's own characters. */
@@ -618,6 +666,7 @@ int main() {
     test_nesting_past_the_bound_is_refused();
     test_cold_reader_cases();
     test_judge();
+    test_landing_reader_cases();
     test_delta_reader_cases();
     test_very_long_and_very_deep_lines();
     test_json_for_the_words();

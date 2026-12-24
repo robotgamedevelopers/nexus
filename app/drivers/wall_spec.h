@@ -224,7 +224,7 @@ Status write_grok_room(std::string_view account_home, bool include_project_tools
 // them). start_driver gives it kMuseSettleBudget; v1 needed none, as it settled in the AI's own driver process.
 std::vector<std::string> settle_muse_session_subagents(std::string_view account_home, std::string_view session_id,
                                                        const std::function<bool()>& give_up = {});
-inline constexpr std::chrono::milliseconds kMuseSettleBudget{1000};
+inline constexpr std::chrono::milliseconds kMuseSettleBudget{500};
 
 // Wraps vendor CLI argv with platform process wall (`nexus-sandbox` with `--read-dir`/`--write`/`--deny-write`/
 // `--keep-out`/`--dial-fd` on Linux, `/usr/bin/sandbox-exec` on macOS).

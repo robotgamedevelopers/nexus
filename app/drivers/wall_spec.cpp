@@ -1382,7 +1382,8 @@ std::vector<std::string> settle_muse_session_subagents(std::string_view account_
                                                   ? std::string_view(content).substr(pos)
                                                   : std::string_view(content).substr(pos, nl - pos);
             pos = (nl == std::string::npos) ? content.size() : (nl + 1);
-            if (stop()) return {};
+            // A line is parsed in one go, so its length is bounded too (4 MiB); past it nothing is settled.
+            if (stop() || raw_line.size() > (4u << 20)) return {};
             const std::string trimmed = trim_copy(raw_line);
             if (trimmed.empty()) continue;
             JsonValue obj;

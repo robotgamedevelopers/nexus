@@ -49,12 +49,12 @@ std::optional<std::string> admin_guard_deny_reason(const guards::Judgement& j, c
         case Kind::ssh_identity:
             fn = "ssh_identity_words";
             args = "[" + j.json + "," + quoted(env.allow_file_shown) + "]";
-            data = "admin_guards ssh_identity " + j.json;
+            data = "admin_guards ssh_identity";
             break;
         case Kind::kill:
             fn = "kill_words";
             args = "[" + j.json + "]";
-            data = "admin_guards kill " + j.json;
+            data = "admin_guards kill";
             break;
         case Kind::unchecked:
             fn = "unchecked_words";
@@ -88,8 +88,6 @@ drivers::GuardJudge make_admin_guard_judge(AdminGuardEnv env_in) {
         spec.deadline_ms = env->deadline_ms > 0 ? now + env->deadline_ms : 0;
         spec.work = [env, call](const std::atomic<bool>&) -> std::string {
             guards::ToolCall tc{call->call.tool_name, call->call.command, call->call.cwd};
-            // Both guards on every call (the cold reader of #2262): a walled seat's shell cannot read ~/.ssh, and the
-            // ssh rule on it costs nothing and holds if its wall ever lets it.
             guards::GuardRules rules{true, true};
             guards::JudgeReads reads;
             reads.home = env->home;

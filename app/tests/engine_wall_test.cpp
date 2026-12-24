@@ -2984,6 +2984,36 @@ done
                     CHECK(!upg_enf.check_state_dir_allowlist(
                               "stella", (upg_state / "migration/login-seeded/codex-shared").string(), "mig", "", false, true).ok());
 
+                    // A server that ended inside a copy: the marker names the AI, and its login file is empty or not
+                    // there. The next start finishes that AI's copy and no other AI's.
+                    for (const bool empty_file : {false, true}) {
+                        const std::string acct = empty_file ? "cut-empty" : "cut-early";
+                        fs::create_directories(upg_state / "accounts" / acct / ".codex", ec);
+                        write_file(upg_state / "accounts" / acct / ".codex/auth.json", R"({"tok":"whole"})");
+                        const std::string who = empty_file ? "emma" : "bob2";
+                        const fs::path cut_dst = upg_state / "harness/codex" / who;
+                        fs::create_directories(cut_dst / ".codex", ec);
+                        ::chmod(cut_dst.c_str(), 0700);
+                        ::chmod((cut_dst / ".codex").c_str(), 0700);
+                        if (empty_file) write_file(cut_dst / ".codex/auth.json", "");
+                        const fs::path mk = upg_state / "migration/login-seeded" / acct;
+                        write_file(mk, "claimed\t" + who + "\tcodex\n");
+                        engine::PlatformWallEnforcer::seed_harness_login_once(
+                            upg_state.string(), pat_home.string(), drv::Harness::Codex, acct, "aurora",
+                            aurora_dst.string(), all_ais);
+                        CHECK(!fs::exists(aurora_dst / ".codex/auth.json"));
+                        engine::PlatformWallEnforcer::seed_harness_login_once(
+                            upg_state.string(), pat_home.string(), drv::Harness::Codex, acct, who, cut_dst.string(),
+                            all_ais);
+                        auto text = [](const fs::path& p) {
+                            std::ifstream in(p);
+                            return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+                        };
+                        CHECK(text(cut_dst / ".codex/auth.json") == R"({"tok":"whole"})");
+                        CHECK(text(mk) == who + "\n");
+                        CHECK(!fs::exists(cut_dst / ".codex/auth.json.nexus-copy"));
+                    }
+
                     // Nit 2: Missing login writes NO marker, and once the legacy login file appears, seeds once!
                     const fs::path late_dst = upg_state / "harness/grok/bob";
                     engine::PlatformWallEnforcer::seed_harness_login_once(

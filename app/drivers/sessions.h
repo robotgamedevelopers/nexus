@@ -207,7 +207,7 @@ public:
     using ClaudeTokenSource = std::function<Status(const SessionConfig&, int& fd_out)>;
     void set_claude_token_source(ClaudeTokenSource fn) { claude_token_source_ = std::move(fn); }
 
-    // The admin AI's shell guards (hook_calls.h). With a judge set, an admin or walled Claude driver registers nexus's
+    // The admin AI's shell guards (hook_calls.h). With a judge set, an admin Claude driver registers nexus's
     // PreToolUse hook at its start and each hook call it asks is handed to the judge, on the loop; the judge answers
     // later through answer_hook_call, which writes the answer only to the launch that asked, and at most once.
     void set_guard_judge(GuardJudge judge) { guard_judge_ = std::move(judge); }
@@ -259,7 +259,7 @@ public:
                                 const std::map<std::string, HandoverProcessState>& live_handovers,
                                 std::unique_ptr<DriverSessionManager>& out,
                                 DriverFaultToggles faults = {}, std::uint64_t now_ms = 0,
-                                AdminAuthority admin_authority = {});
+                                AdminAuthority admin_authority = {}, GuardJudge guard_judge = {});
     Status detach_session_for_handover(const std::string& session_id, HandoverProcessState& out);
     Status reattach_held_driver(const std::string& session_id, const HandoverProcessState& state,
                                 std::uint64_t now_ms = 0);

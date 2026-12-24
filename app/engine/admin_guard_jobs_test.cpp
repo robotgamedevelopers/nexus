@@ -85,13 +85,12 @@ struct Rig {
         judge = make_admin_guard_judge(std::move(env));
     }
 
-    static drivers::GuardCall call(const std::string& command, bool admin = true, const std::string& tool = "Bash") {
+    static drivers::GuardCall call(const std::string& command, const std::string& tool = "Bash") {
         drivers::GuardCall g;
         g.session_id = "s1";
-        g.ai_name = admin ? "admin" : "walled";
+        g.ai_name = "admin";
         g.launch = 1;
         g.harness_pid = guards_cases::kHarness;
-        g.admin = admin;
         g.fallback_cwd = guards_cases::kCwd;
         g.call.request_id = "req-" + std::to_string(++counter());
         g.call.tool_name = tool;
@@ -125,14 +124,12 @@ void test_judged_off_the_loop_with_words() {
         CHECK(ssh->rfind("nexus refuses `ssh -v -F /dev/null root@192.0.2.142`: it names no key (-i)", 0) == 0);
         CHECK_SAYS(*ssh, "(~/st/ssh-identities.json).");
     }
-    // Both guards on every call: a walled seat's ssh is refused too.
-    CHECK(r.ask(Rig::call("ssh root@h", false)).has_value());
-    const auto kill = r.ask(Rig::call("pkill -f nova-bus", false));
+    const auto kill = r.ask(Rig::call("pkill -f nova-bus"));
     CHECK(kill.has_value() && kill->find("61544") != std::string::npos && kill->find("pgrep -fl") != std::string::npos);
     CHECK(!r.ask(Rig::call("ls -la && git status")).has_value());
     CHECK(!r.ask(Rig::call("ssh -F /dev/null -i ~/.ssh/rowan-pq -o IdentitiesOnly=yes root@h true")).has_value());
-    CHECK(!r.ask(Rig::call("", true, "Read")).has_value());
-    CHECK(!r.ask(Rig::call("ssh root@h", true, "Write")).has_value());  // only a shell's command is read
+    CHECK(!r.ask(Rig::call("", "Read")).has_value());
+    CHECK(!r.ask(Rig::call("ssh root@h", "Write")).has_value());  // only a shell's command is read
 }
 
 void test_what_cannot_be_judged_is_refused() {
@@ -153,7 +150,9 @@ void test_what_cannot_be_judged_is_refused() {
     // Starlark cannot answer: still refused, with the judgement as the reason.
     r.words_answer = false;
     const auto bare = r.ask(Rig::call("ssh root@h"));
-    CHECK(bare.has_value() && bare->rfind("admin_guards ssh_identity {", 0) == 0);
+    CHECK(bare.has_value() && *bare == "admin_guards ssh_identity");
+    const auto bare_kill = r.ask(Rig::call("pkill -f nova-bus"));
+    CHECK(bare_kill.has_value() && *bare_kill == "admin_guards kill");  // names none of the processes it read
     r.words_answer = true;
 
     // Past its deadline: refused as unchecked, once; the late worker answers nothing more.

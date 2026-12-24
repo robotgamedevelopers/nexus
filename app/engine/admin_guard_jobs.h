@@ -1,6 +1,6 @@
 // The admin AI's two shell guards, judged off the engine's loop (swap row t-sp-admin-guards, part 2).
 //
-// Each PreToolUse call an admin or walled Claude asks (app/drivers/hook_calls.h) becomes one job of the async job
+// Each PreToolUse call the admin's Claude asks (app/drivers/hook_calls.h) becomes one job of the async job
 // coordinator (async_jobs.h): the job reads what the guards need (the process table, natively; the allow list file;
 // where a key path lands) and judges the call (app/guards/judge.h) on a worker thread. Its answer comes back on the
 // loop, where the words are made (scripts/policy/admin_guards.star) and the driver is answered
@@ -8,7 +8,7 @@
 //
 // A call that cannot be judged is refused, never let through, as v1's hook refused it: no coordinator, a refused
 // submit, a stopped AI, a cancelled job, a worker's failure, or a judgement past its deadline. The deadline is the
-// hook's answer arriving inside the time Claude waits on a hook (60 s by default), as v1's ps had its 5 s.
+// hook's answer arriving inside the time Claude waits on a hook (kGuardHookTimeoutSeconds), as v1's ps had its 5 s.
 #pragma once
 
 #include "app/drivers/hook_calls.h"
@@ -56,7 +56,7 @@ struct AdminGuardEnv {
 drivers::GuardJudge make_admin_guard_judge(AdminGuardEnv env);
 
 // The deny reason for a judgement, in its words; nothing for a call that goes. When Starlark cannot answer, the
-// reason is the judgement itself (its kind and reasons as data), so the call is still refused.
+// reason is the judgement's kind alone (never the processes it read), so the call is still refused.
 std::optional<std::string> admin_guard_deny_reason(const guards::Judgement& j, const AdminGuardEnv& env);
 
 // The real reads: the allow list file (nothing when there is none), and where a path lands on disk.

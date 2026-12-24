@@ -121,7 +121,8 @@ def ssh_identity_words(refusal, allow_file = ALLOW_FILE):
     return text or ""
 
 def kill_words(refusal):
-    """The sentence for app/guards nexus_kill_refusal(): {"shown": [...], "hits": [{"pid", "args"}]}."""
+    """The sentence for app/guards nexus_kill_refusal(): {"shown": [...], "count", "hits": [{"pid", "args"}]}: how many
+    there are, and the first of them."""
     if refusal.get("too_deep", False):
         # v2's own words: v1 reached the same end when JavaScript ran out of stack ("could not check this call").
         return ("nexus refuses `" + _shown(refusal.get("shown", [])) + "`: it nests commands deeper than nexus reads, " +
@@ -130,7 +131,7 @@ def kill_words(refusal):
     named = []
     for hit in hits[:HITS_SHOWN]:
         named.append(str(hit.get("pid", "")) + " (" + hit.get("args", "")[:HIT_ARGS_MAX] + ")")
-    return ("nexus refuses `" + " ".join(refusal.get("shown", [])) + "`: it would also end " + str(len(hits)) +
+    return ("nexus refuses `" + " ".join(refusal.get("shown", [])) + "`: it would also end " + str(refusal.get("count", len(hits))) +
             " of nexus's own processes (the server, an AI's driver or what it runs), among them " + ", ".join(named) +
             ". A pattern matches every process whose name or command line has it, and drivers carry hosts, paths and " +
             "accounts on theirs. List yours first with `pgrep -fl <pattern>` and kill those pids, or narrow the pattern " +

@@ -4,6 +4,7 @@
 #include "ssh_identity.h"
 
 #include <algorithm>
+#include <stdexcept>
 #include <cctype>
 #include <map>
 
@@ -323,6 +324,14 @@ size_t host_index(const Words& words) {
  * set is kept as written and named in `unknown`; HOME is kept for landing() to read; a part of a word is expanded where
  * it is known.
  */
+constexpr size_t kMaxExpansion = 4u << 20;  // past any command line the system would take
+
+// Variables set from variables multiply: a line whose words pass this is refused as one that cannot be checked
+// (judge.cpp), before it fills the server's memory.
+void check_expansion(size_t size) {
+    if (size > kMaxExpansion) throw std::length_error("expansion");
+}
+
 Words expand_word(const std::string& word, const Shell& sh, Words& unknown) {
     // v1: /^\$(?:\{[=~]?([A-Za-z_][A-Za-z0-9_]*)(?:\[[@*]\])?\}|([A-Za-z_][A-Za-z0-9_]*))$/
     std::optional<std::string> whole;
@@ -354,6 +363,7 @@ Words expand_word(const std::string& word, const Shell& sh, Words& unknown) {
     std::string out;
     size_t i = 0;
     while (i < word.size()) {
+        check_expansion(out.size());
         if (word[i] == '$' && i + 1 < word.size()) {
             size_t n0 = i + 1;
             size_t n1 = 0;
@@ -400,8 +410,11 @@ struct Expanded {
 
 Expanded expand(const Words& words, const Shell& sh) {
     Expanded e;
+    size_t size = 0;
     for (const auto& w : words) {
         const Words more = expand_word(w, sh, e.unknown);
+        for (const auto& m : more) size += m.size();
+        check_expansion(size);
         e.argv.insert(e.argv.end(), more.begin(), more.end());
     }
     return e;
@@ -863,11 +876,36 @@ bool is_shell_tool(const std::string& tool_name) {
     return l == "bash" || l == "monitor" || l.find("shell") != std::string::npos || l.find("exec") != std::string::npos;
 }
 
+namespace {
+/** The bytes of the UTF-8 character at `at`, or 0 where there is none (JSON holds nothing else). */
+size_t utf8_at(const std::string& s, size_t at) {
+    const auto b = [&](size_t k) { return at + k < s.size() ? static_cast<unsigned char>(s[at + k]) : 0U; };
+    const unsigned c = b(0);
+    const size_t n = c < 0x80 ? 1 : c >= 0xC2 && c < 0xE0 ? 2 : c >= 0xE0 && c < 0xF0 ? 3 : c >= 0xF0 && c < 0xF5 ? 4 : 0;
+    for (size_t k = 1; k < n; ++k) {
+        if ((b(k) & 0xC0) != 0x80) return 0;
+    }
+    if ((c == 0xE0 && b(1) < 0xA0) || (c == 0xED && b(1) > 0x9F) || (c == 0xF0 && b(1) < 0x90) || (c == 0xF4 && b(1) > 0x8F)) return 0;
+    return n;
+}
+}  // namespace
+
 std::string json_quote(const std::string& s) {
     static const char* kHex = "0123456789abcdef";
     std::string out = "\"";
-    for (const char ch : s) {
+    for (size_t at = 0; at < s.size(); ++at) {
+        const char ch = s[at];
         const auto c = static_cast<unsigned char>(ch);
+        if (c >= 0x80) {
+            const size_t n = utf8_at(s, at);
+            if (n == 0) {
+                out += "\\ufffd";
+            } else {
+                out.append(s, at, n);
+                at += n - 1;
+            }
+            continue;
+        }
         switch (c) {
             case '"': out += "\\\""; break;
             case '\\': out += "\\\\"; break;

@@ -216,7 +216,7 @@ void test_session_admin() {
     CHECK(r.judged.size() == 1);
     if (r.judged.size() != 1) return;
     const GuardCall g = r.judged[0];
-    CHECK(g.session_id == "adm" && g.ai_name == "admin" && g.admin && g.launch == 1 && g.harness_pid == pid);
+    CHECK(g.session_id == "adm" && g.ai_name == "admin" && g.launch == 1 && g.harness_pid == pid);
     CHECK(g.fallback_cwd == "/w/admin" && g.call.request_id == "req-1" && g.call.command == std::optional<std::string>("ssh root@h"));
     CHECK(r.mgr->hook_call_ledger("adm")->pending().count("req-1") == 1);
 
@@ -256,24 +256,32 @@ void test_session_admin() {
 }
 
 void test_session_walled_and_unguarded() {
+    // A walled Claude is not guarded: its wall holds it, and its calls are the seat's to forge. One that names nexus's
+    // callback anyway is refused each time, never judged, and nothing of it is kept.
     Rig r(true);
-    r.open("w", "walled");
-    CHECK(r.registered());  // a walled Claude is guarded too (v1's wallHooks)
-    r.host.enqueue_stdout_all(hook_line("req-1", "pkill -f x"));
-    CHECK(r.mgr->poll_session("w", 0, 1).is_ok());
-    CHECK(r.judged.size() == 1 && !r.judged[0].admin);
-    // The walled harness's pid is the spawned process's: the wall helpers exec in place (sandbox-exec,
-    // nexus-wall-exec: app/wall/wall_exec_main.cpp), so its shells are below it.
-    CHECK(!r.judged.empty() && r.judged[0].harness_pid == r.mgr->driver_pid("w") && r.judged[0].harness_pid > 0);
-
-    // The same behind the wall wrapper the engine sets (set_wall_env_wrapper, which clears the other): guarded too.
-    Rig env(true);
-    env.mgr->set_wall_env_wrapper([](const SessionConfig& c, const HarnessLaunchOptions& lo, std::vector<std::string>& argv,
-                                     std::vector<int>& fds, std::map<std::string, std::string>&) {
+    r.mgr->set_wall_env_wrapper([](const SessionConfig& c, const HarnessLaunchOptions& lo, std::vector<std::string>& argv,
+                                   std::vector<int>& fds, std::map<std::string, std::string>&) {
         return pass_through_wall(c, lo, argv, fds);
     });
-    env.open("w", "walled");
-    CHECK(env.registered());
+    r.open("w", "walled");
+    CHECK(!r.registered());
+    r.written.clear();
+    r.host.enqueue_stdout_all(hook_line("req-1", "pkill -f x"));
+    r.host.enqueue_stdout_all(hook_line("req-1", "pkill -f x", "hook_0"));
+    CHECK(r.mgr->poll_session("w", 0, 1).is_ok());
+    CHECK(r.judged.empty());
+    CHECK(r.written.size() == 2 && r.written[0] == claude_hook_answer_line("req-1", std::string("unjudged")));
+
+    // The admin's harness pid is the spawned process's own, so its shells are below it; an id no Claude gives is not
+    // kept.
+    Rig a(true);
+    a.open("adm", "admin");
+    a.host.enqueue_stdout_all(hook_line(std::string(kMaxHookRequestIdBytes + 1, 'i'), "pkill -f x"));
+    CHECK(a.mgr->poll_session("adm", 0, 1).is_ok());
+    CHECK(a.judged.empty());
+    a.host.enqueue_stdout_all(hook_line("req-1", "pkill -f x"));
+    CHECK(a.mgr->poll_session("adm", 0, 2).is_ok());
+    CHECK(a.judged.size() == 1 && a.judged[0].harness_pid == a.mgr->driver_pid("adm") && a.judged[0].harness_pid > 0);
 
     Rig none(false);
     none.open("adm", "admin");
@@ -362,6 +370,21 @@ void test_clear_context_numbers_on() {
  * A held driver is adopted only under the launch decision it was started with, the guards' hook included: one
  * started without the hook is stopped when the manager now guards the seat, never adopted as if it asked nexus.
  */
+// A server taking over held drivers: the new manager has its judge before it compares launches, so a guarded admin
+// Claude is adopted, still guarded, with its pid.
+void test_a_guarded_driver_is_adopted_at_a_swap() {
+    Rig r(true);
+    r.open("adm", "admin");
+    std::map<std::string, HandoverProcessState> held;
+    CHECK(r.mgr->detach_session_for_handover("adm", held["adm"]).is_ok());
+    const auto pid = held["adm"].pid;
+    const auto admin = [](const std::string& ai) { return ai == "admin"; };
+    std::unique_ptr<DriverSessionManager> next;
+    CHECK(DriverSessionManager::open_for_swap(*r.store, r.host, "srv1", "/srv", held, next, {}, 0, admin,
+                                              [&r](GuardCall g) { r.judged.push_back(std::move(g)); }).is_ok());
+    CHECK(next != nullptr && next->driver_pid("adm") == pid && pid > 0);
+}
+
 void test_held_driver_without_the_hook_is_stopped() {
     for (const bool started_guarded : {false, true}) {
         Rig r(started_guarded);
@@ -393,6 +416,7 @@ int main() {
     test_version_gate();
     test_clear_context_numbers_on();
     test_held_driver_without_the_hook_is_stopped();
+    test_a_guarded_driver_is_adopted_at_a_swap();
     std::printf("app_drivers_hook_calls_test: %d checks, %d failed\n", g_checks, g_failed);
     return g_failed == 0 && g_checks > 0 ? 0 : 1;
 }

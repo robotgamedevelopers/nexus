@@ -24,6 +24,9 @@ namespace nexus::app::drivers {
 // The callback id nexus registers; a hook_callback naming another is not nexus's.
 inline constexpr std::string_view kGuardHookCallbackId = "nexus_admin_guards";
 
+// The longest request id taken (Claude's are UUIDs): the ledger keeps each until its launch ends.
+inline constexpr std::size_t kMaxHookRequestIdBytes = 256;
+
 // How long Claude waits on nexus's answer before onFailure decides (seconds): above the engine's own 20 s deadline on
 // a judgement (app/engine/admin_guard_jobs.h kAdminGuardDeadlineMs), which answers a refusal first.
 inline constexpr unsigned kGuardHookTimeoutSeconds = 30;
@@ -57,7 +60,6 @@ struct GuardCall {
     std::string ai_name;
     std::uint64_t launch = 0;
     std::int64_t harness_pid = 0;
-    bool admin = false;  // the admin seat (both seats get both rules; this says whose call it is)
     std::string fallback_cwd;
     HookCall call;
 };

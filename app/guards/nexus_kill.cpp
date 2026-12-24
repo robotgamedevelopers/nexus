@@ -7,6 +7,7 @@
 #include <cctype>
 #include <map>
 #include <memory>
+#include <stdexcept>
 
 #include "shell_words.h"
 #include "ssh_identity.h"
@@ -32,6 +33,10 @@ std::string at_or_empty(const Words& w, size_t i) { return i < w.size() ? w[i] :
  * nearest it had). A pattern that does not compile is taken as text, which errs toward refusing, as in v1.
  */
 std::function<bool(const std::string&)> regex_of(const std::string& pattern, bool ignore_case) {
+    // regcomp copies what a {n} repeats and recurses into each (, in this process: a pattern past these is no name of a
+    // process, and the call is refused as one that cannot be checked (judge.cpp).
+    const auto count = [&](char c) { return std::count(pattern.begin(), pattern.end(), c); };
+    if (pattern.size() > 1024 || count('{') > 2 || count('(') > 64) throw std::length_error("kill pattern");
     auto raw = std::make_unique<regex_t>();
     const int flags = REG_EXTENDED | REG_NOSUB | (ignore_case ? REG_ICASE : 0);
     if (regcomp(raw.get(), pattern.c_str(), flags) == 0) {
@@ -253,6 +258,17 @@ std::set<std::int64_t> nexus_own_pids(const std::vector<ProcRow>& table, std::in
         stack.insert(stack.end(), more.begin(), more.end());
     }
     std::set<std::int64_t> own{server};
+    // `core run`, the supervisor that hosts the server, is nexus's too: the server's parent when it runs the same
+    // program. Any other parent (a shell, launchd) is not, nor is anything above it.
+    const auto row = [&](std::int64_t pid) {
+        return std::find_if(table.begin(), table.end(), [&](const ProcRow& r) { return r.pid == pid; });
+    };
+    const auto program = [](const ProcRow& r) { return basename_posix(r.args.substr(0, r.args.find(' '))); };
+    if (const auto me = row(server); me != table.end() && me->ppid > 1) {
+        if (const auto up = row(me->ppid); up != table.end() && !program(*up).empty() && program(*up) == program(*me)) {
+            own.insert(up->pid);
+        }
+    }
     stack = kids(server);
     while (!stack.empty()) {
         const std::int64_t p = stack.back();
@@ -309,10 +325,12 @@ std::optional<KillRefusal> nexus_kill_refusal(const std::string& command,
 std::string to_json(const KillRefusal& refusal) {
     std::string out = refusal.too_deep ? "{\"too_deep\":true,\"shown\":[" : "{\"shown\":[";
     for (size_t i = 0; i < refusal.shown.size(); ++i) out += (i > 0 ? "," : "") + json_quote(refusal.shown[i]);
-    out += "],\"hits\":[";
-    for (size_t i = 0; i < refusal.hits.size(); ++i) {
+    // How many, and the first few with the start of their command lines, all the words name (HITS_SHOWN,
+    // HIT_ARGS_MAX in scripts/policy/admin_guards.star): the rest of nexus's processes stay out of the answer.
+    out += "],\"count\":" + std::to_string(refusal.hits.size()) + ",\"hits\":[";
+    for (size_t i = 0; i < std::min<size_t>(refusal.hits.size(), 3); ++i) {
         out += (i > 0 ? "," : "") + std::string("{\"pid\":") + std::to_string(refusal.hits[i].pid) +
-               ",\"args\":" + json_quote(refusal.hits[i].args) + "}";
+               ",\"args\":" + json_quote(refusal.hits[i].args.substr(0, 320)) + "}";
     }
     return out + "]}";
 }

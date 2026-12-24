@@ -695,7 +695,7 @@ Status DriverSessionManager::open_for_swap(store::Store& store, ProcessHost& hos
                                            const std::map<std::string, HandoverProcessState>& live_handovers,
                                            std::unique_ptr<DriverSessionManager>& out,
                                            DriverFaultToggles faults, std::uint64_t now_ms,
-                                           AdminAuthority admin_authority) {
+                                           AdminAuthority admin_authority, GuardJudge guard_judge) {
     if (server_guid.empty()) return Status::refused("server_guid must not be empty");
     // Reject aliases before consuming handles or modifying the store.
     std::set<std::int64_t> pids;
@@ -707,8 +707,10 @@ Status DriverSessionManager::open_for_swap(store::Store& store, ProcessHost& hos
     }
     std::unique_ptr<DriverSessionManager> mgr(
         new DriverSessionManager(store, host, std::move(server_guid), std::move(server_home), faults));
-    // Adoption checks each driver's launch decision against the authority's answer now, so it is set first.
+    // Adoption checks each driver's launch decision against the authority's answer now, and whether it would be
+    // guarded, so both are set first.
     mgr->set_admin_authority(std::move(admin_authority));
+    if (guard_judge) mgr->set_guard_judge(std::move(guard_judge));
     Status rs = mgr->recover_from_store(&live_handovers, now_ms);
     if (!rs.is_ok()) return rs;
     out = std::move(mgr);
@@ -1330,8 +1332,8 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
     }
 
     rt.proc = std::move(proc);
-    // The shell guards (hook_calls.h): an admin Claude, or a Claude behind the engine's wall, asks nexus before each
-    // tool call when a judge is set (v1.0.80: rootHooks for the admin, wallHooks for the walled).
+    // The shell guards (hook_calls.h): an admin Claude asks nexus before each tool call when a judge is set (v1.0.80's
+    // rootHooks).
     rt.adapter->set_guard_hooks(guarded_launch(rt.snap.config, admin));
     begin_hook_launch(rt);
     // Claude's can_use_tool is answered as this launch's permission mode was given (row 2.4): allowed only with the
@@ -2806,8 +2808,10 @@ std::string DriverSessionManager::launch_key(const SessionConfig& c, bool admin)
 }
 
 bool DriverSessionManager::guarded_launch(const SessionConfig& c, bool admin) const {
-    // As start_driver walls it: an admin Claude, or a Claude behind the engine's wall (walled_by_engine).
-    return c.harness == Harness::Claude && static_cast<bool>(guard_judge_) && (admin || has_wall());
+    // The admin's Claude alone, which no wall holds. A walled seat's wall keeps it from ~/.ssh and from signalling any
+    // process but its own; v1 judged its kills too, in that seat's own driver, but here the judgement runs in the
+    // server every AI shares, and its input would be the seat's to craft.
+    return admin && c.harness == Harness::Claude && static_cast<bool>(guard_judge_);
 }
 
 void DriverSessionManager::stop_for_wall_change(Runtime& rt) {
@@ -2852,10 +2856,18 @@ void DriverSessionManager::dispatch_hook_calls(const std::string& session_id, Ru
         }
     }
     for (auto& call : rt.adapter->take_hook_calls()) {
+        // A launch nexus registered no hook with has none to ask about, and an id longer than any Claude gives is none
+        // of its: refused on the spot, never judged, and nothing of the line is kept or logged.
+        if (!rt.adapter->guard_hooks() || call.request_id.size() > kMaxHookRequestIdBytes) {
+            if (rt.proc && call.request_id.size() <= kMaxHookRequestIdBytes) {
+                (void)rt.proc->write_line(claude_hook_answer_line(call.request_id, std::string("unjudged")));
+            }
+            continue;
+        }
         if (!rt.hook_calls.receive(call.request_id)) continue;
         if (call.foreign) {
-            std::fprintf(stderr, "nexus drivers[%s]: refused hook call %s: it names no hook nexus registered\n",
-                         session_id.c_str(), call.request_id.c_str());
+            std::fprintf(stderr, "nexus drivers[%s]: refused a hook call that names no hook nexus registered\n",
+                         session_id.c_str());
             (void)answer_hook_call(session_id, rt.hook_calls.launch(), call.request_id, std::string(kForeignHookReason));
             continue;
         }
@@ -2868,7 +2880,6 @@ void DriverSessionManager::dispatch_hook_calls(const std::string& session_id, Ru
         g.ai_name = rt.snap.config.ai_name;
         g.launch = rt.hook_calls.launch();
         g.harness_pid = rt.proc ? rt.proc->pid() : 0;
-        g.admin = seat_is_admin(rt.snap.config.ai_name);
         g.fallback_cwd = rt.snap.config.project_dir;
         g.call = std::move(call);
         if (guard_judge_) {

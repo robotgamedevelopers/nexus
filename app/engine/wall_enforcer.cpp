@@ -1892,10 +1892,21 @@ void PlatformWallEnforcer::seed_harness_login_once(const std::string& state_dir,
     // Nit 2: Skip writing any marker when no legacy v1 login file exists.
     if (!found_login) return;
 
-    auto write_excl_0600 = [&](const std::string& dir_path, const char* fname, std::string_view content) -> bool {
+    // The login appears whole or not at all: written beside its place, synced, then renamed there. What stands there
+    // already stays, but for an empty file of this user's, which is no login.
+    auto write_whole_0600 = [&](const std::string& dir_path, const char* fname, std::string_view content) -> bool {
         const int dfd = ::open(dir_path.c_str(), dflags);
         if (dfd < 0) return false;
-        const int wfd = ::openat(dfd, fname, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+        struct stat there{};
+        if (::fstatat(dfd, fname, &there, AT_SYMLINK_NOFOLLOW) == 0
+                ? !(S_ISREG(there.st_mode) && there.st_uid == me && there.st_size == 0)
+                : errno != ENOENT) {
+            ::close(dfd);
+            return false;
+        }
+        const std::string part = std::string(fname) + ".nexus-copy";
+        (void)::unlinkat(dfd, part.c_str(), 0);
+        const int wfd = ::openat(dfd, part.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
         if (wfd < 0) {
             ::close(dfd);
             return false;
@@ -1911,13 +1922,13 @@ void PlatformWallEnforcer::seed_harness_login_once(const std::string& state_dir,
             }
             off += static_cast<std::size_t>(nw);
         }
+        ok = ok && ::fsync(wfd) == 0;
+        ::close(wfd);
+        ok = ok && ::renameat(dfd, part.c_str(), dfd, fname) == 0;
         if (ok) {
-            (void)::fsync(wfd);
-            ::close(wfd);
             (void)::fsync(dfd);
         } else {
-            ::close(wfd);
-            (void)::unlinkat(dfd, fname, 0);
+            (void)::unlinkat(dfd, part.c_str(), 0);
         }
         ::close(dfd);
         return ok;
@@ -2037,7 +2048,7 @@ void PlatformWallEnforcer::seed_harness_login_once(const std::string& state_dir,
             if (!ensure_owned_0700_subdir(cur_dir, part, false, next_dir).ok()) return false;
             cur_dir = std::move(next_dir);
         }
-        if (write_excl_0600(cur_dir, leaf_file, login_bytes)) return true;
+        if (write_whole_0600(cur_dir, leaf_file, login_bytes)) return true;
         return dst_has_regular_login_nofollow(dst_canon);
     };
 
