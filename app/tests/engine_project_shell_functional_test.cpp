@@ -65,6 +65,8 @@ void write_file(const fs::path& p, const std::string& text) {
 
 // ---- The stand-in harness ----------------------------------------------------------------------------------------
 
+bool has_word(const char* text, const char* word) { return text != nullptr && std::strstr(text, word) != nullptr; }
+
 struct Bridge {
     int in = -1, out = -1;
     std::string held;
@@ -134,6 +136,29 @@ bool take_lines(int fd, std::string& held, std::vector<std::string>& lines) {
     return true;
 }
 
+// What each harness asks before it calls a session's MCP tool, as it was recorded (drivers/rpc/fixtures; the shapes of
+// app/drivers/tests/agent_requests_test.cpp), and whether the answer lets it.
+std::string permission_ask(const std::string& harness, const std::string& session, const std::string& tool, int n) {
+    const std::string head = "{\"jsonrpc\":\"2.0\",\"id\":" + std::to_string(9000 + n) + ",\"method\":";
+    if (harness == "muse") {
+        const std::string name = "mcp__nexus__" + tool;
+        return head + R"("approval/request","params":{"sessionId":")" + session + R"(","approvalId":"ap-)" + std::to_string(n) +
+               R"(","toolName":")" + name + R"(","subject":{"kind":"tool","toolName":")" + name +
+               R"("},"availableChoices":[{"choiceId":"allow_once","decision":"approved","scope":"once"},)"
+               R"({"choiceId":"abort","decision":"abort","scope":"once"}],"currentRequirementId":{"approvalId":"ap-)" +
+               std::to_string(n) + R"(","sourceIndex":0}}})";
+    }
+    const std::string options = R"("options":[{"optionId":"allow-once","kind":"allow_once"},{"optionId":"reject-once","kind":"reject_once"}],)";
+    if (harness == "grok") {
+        return head + R"("session/request_permission","params":{"sessionId":")" + session + "\"," + options +
+               R"("toolCall":{"toolCallId":"c)" + std::to_string(n) + R"(","kind":"other","rawInput":{"variant":"UseTool","tool_name":"nexus_project__)" +
+               tool + R"(","tool_input":{}},"_meta":{"x.ai/tool":{"version":1,"name":"use_tool","kind":"use_tool"}}}}})";
+    }
+    const std::string call = R"({"Arguments":{},"ServerName":"nexus_project","ToolName":")" + tool + "\"}";
+    return head + R"("session/request_permission","params":{"sessionId":")" + session + "\"," + options +
+           R"("toolCall":{"toolCallId":"c)" + std::to_string(n) + R"(","name":"call_mcp_tool","args":)" + call + R"(,"rawInput":)" + call + "}}}";
+}
+
 // Speaks as much of ACP and of Muse's protocol as a turn needs. A prompt's text ends in "LINES:" and a JSON array of
 // MCP requests: they all go to the tools at once, and each answer is written, a line each, to $HOME/tmp/answers.
 int stand_in_harness() {
@@ -144,17 +169,45 @@ int stand_in_harness() {
     Bridge mcp;
     std::size_t owed = 0;
     std::string turn;
+    std::map<int, std::string> asked;  // the calls that wait on a permission
+    const std::string harness = has_word(home, "/muse/") ? "muse" : has_word(home, "/grok/") ? "grok" : "antigravity";
     for (;;) {
         struct pollfd fds[2] = {{0, POLLIN, 0}, {mcp.out, POLLIN, 0}};
-        if (::poll(fds, mcp.out >= 0 ? 2 : 1, -1) < 0 && errno != EINTR) return 1;
+        if (::poll(fds, mcp.out >= 0 ? 2 : 1, 50) < 0 && errno != EINTR) return 1;
+        // What the test has it say to the tools of its own accord.
+        const std::string say = answers.substr(0, answers.size() - 7) + "say";
+        if (const std::string line = slurp(say); !line.empty()) {
+            ::unlink(say.c_str());
+            send_line(mcp.in, line);
+        }
         std::vector<std::string> lines;
         if (fds[0].revents != 0 && !take_lines(0, held, lines)) return 0;
         for (const std::string& line : lines) {
             std::ofstream(answers.substr(0, answers.size() - 7) + "heard", std::ios::app) << (line.size() <= 1200 ? line : line.substr(0, 300) + " ... " + line.substr(line.size() - 900)) << "\n";
             JsonValue msg;
             std::string why, method;
-            if (!broker::parse_json(line, msg, why, false, 1u << 26) || !msg.get_string("method", method)) continue;
+            if (!broker::parse_json(line, msg, why, false, 1u << 26)) continue;
+            const bool request = msg.get_string("method", method);
             const JsonValue* id = msg.find("id");
+            if (!request || method == "approval/decide") {
+                // The answer to a permission: ACP's names the request, Muse's comes as a call of its own.
+                const std::string said = broker::dump_json(msg);
+                const std::size_t ap = said.find("\"approvalId\":\"ap-");
+                const int n = method == "approval/decide" && ap != std::string::npos
+                                  ? std::atoi(said.c_str() + ap + 17)
+                                  : id != nullptr && id->is_int() ? static_cast<int>(id->int_val) - 9000 : 0;
+                const auto at = asked.find(n);
+                if (at == asked.end() || (harness == "muse" && !request)) continue;
+                const bool allowed = has_word(said.c_str(), harness == "muse" ? "\"choiceId\":\"allow_once\"" : "\"optionId\":\"allow-once\"");
+                if (allowed) {
+                    send_line(mcp.in, at->second);
+                } else {
+                    std::ofstream(answers, std::ios::app) << "{\"id\":" << n << ",\"refused\":true}\n";
+                    if (owed > 0) --owed;
+                }
+                asked.erase(at);
+                continue;
+            }
             const JsonValue* params = msg.find("params");
             if (id == nullptr || params == nullptr) continue;
             const std::string answer = "{\"jsonrpc\":\"2.0\",\"id\":" + broker::dump_json(*id) + ",\"result\":";
@@ -175,7 +228,16 @@ int stand_in_harness() {
                 if (mcp.out < 0) mcp = start_bridge(server);
                 for (const JsonValue& c : calls.array_val) {
                     if (c.find("id") != nullptr) ++owed;
-                    send_line(mcp.in, broker::dump_json(c));
+                    std::string kind, tool;
+                    c.get_string("method", kind);
+                    const JsonValue* with = c.find("params");
+                    if (kind == "tools/call" && with->get_string("name", tool)) {
+                        const int n = static_cast<int>(c.find("id")->int_val);
+                        asked[n] = broker::dump_json(c);
+                        send_line(1, permission_ask(harness, session, tool, n));
+                    } else {
+                        send_line(mcp.in, broker::dump_json(c));
+                    }
                 }
                 turn = answer;
             } else {
@@ -526,8 +588,9 @@ void test_harness(drivers::Harness harness, const std::string& name) {
         const auto t1 = std::chrono::steady_clock::now();
         JsonValue which = JsonValue::make_object();
         which.set("requestId", JsonValue::make_int(id));
-        rig.turn({Rig::call_of(id, "echo $$ > given-up; sleep 777", 0),
-                  Rig::request(0, "notifications/cancelled", std::move(which))});
+        rig.turn({Rig::call_of(id, "echo $$ > given-up; sleep 777", 0)});
+        CHECK(rig.until([&]() { return std::atol(slurp(rig.project / "given-up").c_str()) > 1; }, 20));
+        write_file(rig.home / "tmp" / "say", broker::dump_json(Rig::request(0, "notifications/cancelled", std::move(which))));
         CHECK(rig.until([&]() { rig.read_answers(); return rig.answers.count(id) != 0; }, 20));
         CHECK(std::chrono::steady_clock::now() - t1 < std::chrono::seconds(15));
         const auto given = rig.answer(id);
