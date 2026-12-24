@@ -310,6 +310,8 @@ void enter_signs_in(const std::string& repo_root, const std::string& provider) {
         R"({"version":3,"owner":"pat","accounts":[{"name":"acct-alpha","provider":")" + provider +
             R"(","billing":"subscription","email":"pat@example.com"},{"name":"acct-more","provider":")" + provider +
             R"(","billing":"subscription","email":"ada@example.com"}]})");
+    test::write_fixture(state.path / "nexus-config" / "driver-launch.json",
+                        R"({"version":1,"binaries":{")" + provider + R"(":"/bin/true"}})");
     test::PerSessionMockHost host([](const std::string&, std::string_view) { return std::vector<std::string>{}; });
     bus::ManualClock clock(1'700'000'000'000ULL);
     engine::EngineConfig config;
@@ -328,6 +330,7 @@ void enter_signs_in(const std::string& repo_root, const std::string& provider) {
     engine::UnifiedServerEngine server(config);
     const auto opened = server.open();
     if (!opened.ok()) throw std::runtime_error("server: " + opened.what);
+    require(!server.drivers().session_ids().empty(), "alpha's session");
     const std::string sid = server.drivers().session_ids().front();
     auto driver = server.drivers().session(sid)->config;
     driver.harness = drivers::Harness::Mock;
