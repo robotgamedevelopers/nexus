@@ -1,3 +1,4 @@
+#include "app/tests/spoken_entries.h"
 #include "desktop_test_harness.h"
 
 #include <iostream>
@@ -125,9 +126,9 @@ void test_peer_during_tool_call(const char* repo_root) {
                     return drv && drv->open_turn == 1 &&
                            desktop.shell().cursor_for_session(alpha_id).state().look == sync::CursorLook::Pulse &&
                            view && view->streaming_text().empty() &&
-                           view->committed_entries().size() == 2 &&
-                           view->committed_entries()[0].text == kTurn1Prompt &&
-                           view->committed_entries()[1].text == kPreToolText;
+                           nexus::app::test::spoken(*view).size() == 2 &&
+                           nexus::app::test::spoken(*view)[0].text == kTurn1Prompt &&
+                           nexus::app::test::spoken(*view)[1].text == kPreToolText;
                 }),
                 "ToolCall sealed pre-tool text while keeping turn 1 open");
         desktop.verify_render_clean();
@@ -158,7 +159,7 @@ void test_peer_during_tool_call(const char* repo_root) {
                     alpha_peer2_sends == 0u && beta_sends == 0u &&
                     host.spawned_specs().size() == 1u &&
                     mid_view && mid_view->streaming_text().empty() &&
-                    mid_view->committed_entries().size() == 2 &&
+                    nexus::app::test::spoken(*mid_view).size() == 2 &&
                     (!mid_status || (!mid_status->has_terminal_error && !mid_status->driver_down)),
                 "peer bus steer did not corrupt, interrupt, or re-spawn alpha's in-flight ToolCall");
         desktop.verify_render_clean();
@@ -188,8 +189,8 @@ void test_peer_during_tool_call(const char* repo_root) {
                     return drv && drv->open_turn == 1 &&
                            desktop.shell().cursor_for_session(alpha_id).state().look == sync::CursorLook::Pulse &&
                            view && view->streaming_text().empty() &&
-                           view->committed_entries().size() == 3 &&
-                           view->committed_entries()[2].text == kPostToolFull;
+                           nexus::app::test::spoken(*view).size() == 3 &&
+                           nexus::app::test::spoken(*view)[2].text == kPostToolFull;
                 }),
                 "tool-call leg settled while turn stayed open for steered peer reply");
         desktop.verify_render_clean();
@@ -221,11 +222,11 @@ void test_peer_during_tool_call(const char* repo_root) {
                     return drv && drv->open_turn == 0 && drv->next_turn == 2 &&
                            desktop.shell().cursor_for_session(alpha_id).state().look == sync::CursorLook::Grey &&
                            view && view->streaming_text().empty() &&
-                           view->committed_entries().size() == 4 &&
-                           view->committed_entries()[0].text == kTurn1Prompt &&
-                           view->committed_entries()[1].text == kPreToolText &&
-                           view->committed_entries()[2].text == kPostToolFull &&
-                           view->committed_entries()[3].text == kPeer1ReplyFull;
+                           nexus::app::test::spoken(*view).size() == 4 &&
+                           nexus::app::test::spoken(*view)[0].text == kTurn1Prompt &&
+                           nexus::app::test::spoken(*view)[1].text == kPreToolText &&
+                           nexus::app::test::spoken(*view)[2].text == kPostToolFull &&
+                           nexus::app::test::spoken(*view)[3].text == kPeer1ReplyFull;
                 }),
                 "Turn 1 settled cleanly after tool-call leg and steered peer reply");
         desktop.verify_render_clean();
@@ -258,17 +259,17 @@ void test_peer_during_tool_call(const char* repo_root) {
                     return drv && drv->open_turn == 0 && drv->next_turn == 3 &&
                            desktop.shell().cursor_for_session(alpha_id).state().look == sync::CursorLook::Grey &&
                            view && view->streaming_text().empty() &&
-                           view->committed_entries().size() == 6 &&
-                           view->committed_entries()[0].text == kTurn1Prompt &&
-                           view->committed_entries()[1].text == kPreToolText &&
-                           view->committed_entries()[2].text == kPostToolFull &&
-                           view->committed_entries()[3].text == kPeer1ReplyFull &&
-                           view->committed_entries()[4].text.find(kPeer2Body) != std::string::npos &&
-                           view->committed_entries()[5].text == kPeer2Full;
+                           nexus::app::test::spoken(*view).size() == 6 &&
+                           nexus::app::test::spoken(*view)[0].text == kTurn1Prompt &&
+                           nexus::app::test::spoken(*view)[1].text == kPreToolText &&
+                           nexus::app::test::spoken(*view)[2].text == kPostToolFull &&
+                           nexus::app::test::spoken(*view)[3].text == kPeer1ReplyFull &&
+                           nexus::app::test::spoken(*view)[4].text.find(kPeer2Body) != std::string::npos &&
+                           nexus::app::test::spoken(*view)[5].text == kPeer2Full;
                 }, 64),
                 "peer Turn 2 settled cleanly in exact order after Turn 1");
         const auto* beta_view = desktop.transcript(beta_id);
-        require((!beta_view || (beta_view->committed_entries().empty() && beta_view->streaming_text().empty())) &&
+        require((!beta_view || (nexus::app::test::spoken(*beta_view).empty() && beta_view->streaming_text().empty())) &&
                     beta_sends == 0u,
                 "zero cross-session bleed onto beta");
         desktop.verify_render_clean();
@@ -296,18 +297,18 @@ void test_peer_during_tool_call(const char* repo_root) {
         const auto* view = desktop.transcript(alpha_id);
         const auto* status = desktop.shell().session_status_for(alpha_id);
         require(view && view->streaming_text().empty() &&
-                    view->committed_entries().size() == 6 &&
-                    view->committed_entries()[0].text == kTurn1Prompt &&
-                    view->committed_entries()[1].text == kPreToolText &&
-                    view->committed_entries()[2].text == kPostToolFull &&
-                    view->committed_entries()[3].text == kPeer1ReplyFull &&
-                    view->committed_entries()[4].text.find(kPeer2Body) != std::string::npos &&
-                    view->committed_entries()[5].text == kPeer2Full &&
+                    nexus::app::test::spoken(*view).size() == 6 &&
+                    nexus::app::test::spoken(*view)[0].text == kTurn1Prompt &&
+                    nexus::app::test::spoken(*view)[1].text == kPreToolText &&
+                    nexus::app::test::spoken(*view)[2].text == kPostToolFull &&
+                    nexus::app::test::spoken(*view)[3].text == kPeer1ReplyFull &&
+                    nexus::app::test::spoken(*view)[4].text.find(kPeer2Body) != std::string::npos &&
+                    nexus::app::test::spoken(*view)[5].text == kPeer2Full &&
                     desktop.shell().cursor_for_session(alpha_id).state().look != sync::CursorLook::Pulse &&
                     (!status || !status->has_terminal_error),
                 "reopen preserved Turn 1 and peer Turn 2 verbatim");
         const auto* beta_view = desktop.transcript(beta_id);
-        require(!beta_view || (beta_view->committed_entries().empty() && beta_view->streaming_text().empty()),
+        require(!beta_view || (nexus::app::test::spoken(*beta_view).empty() && beta_view->streaming_text().empty()),
                 "reopen kept beta clean with zero bleed");
         require(alpha_human_sends == 1u && alpha_peer1_steers == 1u && alpha_peer2_sends == 1u &&
                     beta_sends == 0u && host.spawned_specs().size() == 1u,

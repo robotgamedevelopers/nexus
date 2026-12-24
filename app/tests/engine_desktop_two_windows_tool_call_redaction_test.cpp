@@ -1,3 +1,4 @@
+#include "app/tests/spoken_entries.h"
 #include "desktop_test_harness.h"
 
 #include <cstddef>
@@ -60,8 +61,8 @@ struct TranscriptSnapshot {
 std::vector<TranscriptSnapshot> snapshot_transcript(const window::SessionTranscript* tx) {
     test::require(tx != nullptr && tx->streaming_text().empty(), "settled transcript exists");
     std::vector<TranscriptSnapshot> out;
-    out.reserve(tx->committed_entries().size());
-    for (const auto& entry : tx->committed_entries()) {
+    out.reserve(nexus::app::test::spoken(*tx).size());
+    for (const auto& entry : nexus::app::test::spoken(*tx)) {
         out.push_back(TranscriptSnapshot{entry.kind, entry.closed, entry.text});
     }
     return out;
@@ -168,7 +169,7 @@ void require_no_raw_secret_anywhere(engine::UnifiedServerEngine& server,
     for (WindowPeer* w : {&win_a, &win_b}) {
         if (const auto* view = w->transcript(sid)) {
             test::require(view->streaming_text().find(kDummySecret) == std::string::npos, context);
-            for (const auto& entry : view->committed_entries()) {
+            for (const auto& entry : nexus::app::test::spoken(*view)) {
                 test::require(entry.text.find(kDummySecret) == std::string::npos, context);
             }
         }
@@ -319,7 +320,7 @@ void test_desktop_two_windows_tool_call_redaction(const char* repo_root) {
             const auto* va = win_a.transcript(alpha_id);
             const auto* vb = win_b.transcript(alpha_id);
             if (va && vb && va->streaming_text().empty() && vb->streaming_text().empty() &&
-                va->committed_entries().size() == 2u && vb->committed_entries().size() == 2u) {
+                nexus::app::test::spoken(*va).size() == 2u && nexus::app::test::spoken(*vb).size() == 2u) {
                 break;
             }
         }
@@ -372,7 +373,7 @@ void test_desktop_two_windows_tool_call_redaction(const char* repo_root) {
             const auto* va = win_a.transcript(alpha_id);
             const auto* vb = win_b.transcript(alpha_id);
             if (va && vb && va->streaming_text().empty() && vb->streaming_text().empty() &&
-                va->committed_entries().size() == 5u && vb->committed_entries().size() == 5u) {
+                nexus::app::test::spoken(*va).size() == 5u && nexus::app::test::spoken(*vb).size() == 5u) {
                 break;
             }
         }

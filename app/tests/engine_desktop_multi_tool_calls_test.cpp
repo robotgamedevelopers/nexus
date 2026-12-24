@@ -1,3 +1,4 @@
+#include "app/tests/spoken_entries.h"
 #include "desktop_test_harness.h"
 
 #include <iostream>
@@ -87,8 +88,8 @@ void test_chained_multi_tool_calls_and_reopen(const char* repo_root) {
                         const auto* drv = server.drivers().session(alpha_sid);
                         const auto* view = desktop.transcript(alpha_id);
                         return drv && drv->open_turn == 1 && view && view->streaming_text().empty() &&
-                               view->committed_entries().size() == expected_sealed_entries &&
-                               view->committed_entries().back().text == sealed_text;
+                               nexus::app::test::spoken(*view).size() == expected_sealed_entries &&
+                               nexus::app::test::spoken(*view).back().text == sealed_text;
                     }),
                     label);
             desktop.verify_render_clean();
@@ -145,12 +146,12 @@ void test_chained_multi_tool_calls_and_reopen(const char* repo_root) {
                     return drv && drv->open_turn == 0 && drv->next_turn == 2 &&
                            cs.look == sync::CursorLook::Grey &&
                            view && view->streaming_text().empty() &&
-                           view->committed_entries().size() == 5 &&
-                           view->committed_entries()[0].text == kTurn1Prompt &&
-                           view->committed_entries()[1].text == kSeg1 &&
-                           view->committed_entries()[2].text == kSeg2 &&
-                           view->committed_entries()[3].text == kSeg3 &&
-                           view->committed_entries()[4].text == kSeg4Full;
+                           nexus::app::test::spoken(*view).size() == 5 &&
+                           nexus::app::test::spoken(*view)[0].text == kTurn1Prompt &&
+                           nexus::app::test::spoken(*view)[1].text == kSeg1 &&
+                           nexus::app::test::spoken(*view)[2].text == kSeg2 &&
+                           nexus::app::test::spoken(*view)[3].text == kSeg3 &&
+                           nexus::app::test::spoken(*view)[4].text == kSeg4Full;
                 }),
                 "turn 1 settled cleanly (Grey) with all 4 text segments in exact chronological order");
         desktop.verify_render_clean();
@@ -170,12 +171,12 @@ void test_chained_multi_tool_calls_and_reopen(const char* repo_root) {
         desktop.select(alpha);
 
         const auto* view = desktop.transcript(alpha_id);
-        require(view && view->streaming_text().empty() && view->committed_entries().size() == 5 &&
-                    view->committed_entries()[0].text == kTurn1Prompt &&
-                    view->committed_entries()[1].text == kSeg1 &&
-                    view->committed_entries()[2].text == kSeg2 &&
-                    view->committed_entries()[3].text == kSeg3 &&
-                    view->committed_entries()[4].text == kSeg4Full,
+        require(view && view->streaming_text().empty() && nexus::app::test::spoken(*view).size() == 5 &&
+                    nexus::app::test::spoken(*view)[0].text == kTurn1Prompt &&
+                    nexus::app::test::spoken(*view)[1].text == kSeg1 &&
+                    nexus::app::test::spoken(*view)[2].text == kSeg2 &&
+                    nexus::app::test::spoken(*view)[3].text == kSeg3 &&
+                    nexus::app::test::spoken(*view)[4].text == kSeg4Full,
                 "reopened desktop window preserved all 4 text segments in exact order");
         desktop.verify_render_clean();
         require(sends == 1u && host.spawned_specs().size() == 1u,
