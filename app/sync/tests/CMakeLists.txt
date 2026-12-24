@@ -92,3 +92,8 @@ target_link_libraries(app_sync_outbox_adversarial_test PRIVATE nexus_app_sync Th
 target_compile_options(app_sync_outbox_adversarial_test PRIVATE ${app_sync_warnings})
 add_test(NAME app_sync_outbox_adversarial_test COMMAND app_sync_outbox_adversarial_test WORKING_DIRECTORY ${run_dir})
 set_tests_properties(app_sync_outbox_adversarial_test PROPERTIES LABELS "unit;functional" TIMEOUT 60)
+
+add_executable(app_sync_prompt_walk prompt_walk.cpp)
+target_compile_definitions(app_sync_prompt_walk PRIVATE ${test_defs})
+target_link_libraries(app_sync_prompt_walk PRIVATE nexus_app_sync)
+target_compile_options(app_sync_prompt_walk PRIVATE ${app_sync_warnings})

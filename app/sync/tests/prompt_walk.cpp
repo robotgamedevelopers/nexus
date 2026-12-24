@@ -1,0 +1,147 @@
+// Exercise the serial claim/complete protocol and publish independent
+// driver queue snapshots. Only the inputs and callback logs live here.
+#include "fs.h"
+#include "prompt_outbox.h"
+
+#include <cstdio>
+#include <cstdlib>
+#include <fstream>
+#include <memory>
+#include <random>
+#include <string>
+#include <vector>
+
+namespace {
+namespace db = nexus::app::store;
+using namespace nexus::app::sync;
+using Id = std::uint64_t;
+using Prompts = std::vector<std::string>;
+
+template<class T>
+void sequence(std::ostream& out, const std::vector<T>& items) {
+    out << "<<";
+    for (std::size_t i = 0; i < items.size(); ++i) out << (i ? "," : "") << items[i];
+    out << ">>";
+}
+
+bool valid(const PromptOutboxRecord& r) {
+    return r.session_id == "1" && r.cmd_seq == r.enqueue_seq && r.prompt == std::to_string(r.cmd_seq)
+        && r.request_id == make_prompt_request_id("window", 1, r.cmd_seq);
+}
+
+struct Walk {
+    db::MemFs fs;
+    std::unique_ptr<db::Store> store;
+    std::vector<Id> claims, reports;
+    std::optional<PromptOutboxRecord> claimed;
+    Id sent = 0;
+
+    bool reopen() {
+        store.reset();
+        return db::Store::open(fs, "prompt", db::OpenOptions{}, store).is_ok();
+    }
+
+    bool apply(const std::string& op, const Prompts& input, bool silent) {
+        if (op == "enqueue") {
+            SyncCommand cmd;
+            cmd.client_id = "window";
+            cmd.client_epoch = 1;
+            cmd.cmd_seq = ++sent;
+            std::string request;
+            return store->transact([&](db::Transaction& tx) {
+                return enqueue_prompt_in_tx(tx, cmd, {"1", std::to_string(sent)}, request);
+            }).is_ok();
+        }
+        if (op == "claim") {
+            if (claimed || !claim_next_queued_prompt(*store, claimed).is_ok()) return false;
+            if (claimed) {
+                if (!valid(*claimed) || claimed->state != PromptOutboxState::Dispatching) return false;
+                claims.push_back(claimed->cmd_seq);
+            }
+            return true;
+        }
+        if (op == "complete") {
+            if (!claimed || !complete_dispatching_prompt(*store, claimed->store_key).is_ok()) return false;
+            claimed.reset();
+            return true;
+        }
+        if (op == "publish") {
+            SessionProjectionInput projection;
+            projection.session_id = 1;
+            projection.queued_person_prompts = input;
+            return publish_session_projection(*store, projection).is_ok();
+        }
+        if (!reopen()) return false;
+        bool called = false;
+        const auto status = recover_prompt_outbox(*store, [&](const PromptOutboxRecord& r) {
+            called = true;
+            if (!valid(r) || !store->get(kKindPromptOutbox, r.store_key)) return db::Status::failed("missing row");
+            if (op == "fail") return db::Status::failed("status write failed");
+            if (!silent) reports.push_back(r.cmd_seq);
+            return db::Status::ok();
+        });
+        if (op == "fail") return called && !status.is_ok();
+        claimed.reset();
+        return status.is_ok();
+    }
+
+    bool observe(std::ostream& out, const std::string& op, const Prompts& input) const {
+        std::vector<Id> pending;
+        Id active = 0;
+        for (const auto& row : store->list(kKindPromptOutbox, "p/")) {
+            PromptOutboxRecord r;
+            if (!decode_prompt_outbox_record(row.value, r) || !valid(r)) return false;
+            if (r.state == PromptOutboxState::Queued) pending.push_back(r.cmd_seq);
+            else if (active == 0) active = r.cmd_seq;
+            else return false;
+        }
+        Prompts queue;
+        if (const auto row = store->get(kKindSessionPromptQueue, "1")) {
+            if (!decode_session_prompt_queue(row->value, queue) || queue.empty()) return false;
+        }
+        out << "[op |-> \"" << op << "\", input |-> ";
+        sequence(out, input);
+        out << ", observed |-> [pending |-> ";
+        sequence(out, pending);
+        out << ", active |-> " << active << ", claims |-> ";
+        sequence(out, claims);
+        out << ", reports |-> ";
+        sequence(out, reports);
+        out << ", queue |-> ";
+        sequence(out, queue);
+        out << "]]";
+        return out.good();
+    }
+};
+}  // namespace
+
+int main(int argc, char** argv) {
+    if (argc != 4 && argc != 5) return 1;
+    const bool silent = argc == 5;
+    if (silent && std::string(argv[4]) != "--faulty-silent") return 1;
+    std::mt19937 rng(static_cast<unsigned>(std::strtoul(argv[1], nullptr, 10)));
+    const int steps = std::atoi(argv[2]);
+    std::ofstream out(argv[3]);
+    out << "---- MODULE AppPromptTraceData ----\nTrace == <<\n";
+    Walk w;
+    if (!w.reopen() || !w.observe(out, "start", {})) return 1;
+    const std::vector<std::string> prefix{"enqueue", "enqueue", "claim", "publish", "fail", "recover",
+                                          "claim", "complete", "publish", "claim"};
+    const std::vector<Prompts> snapshots{{}, {"1"}, {"1", "2"}, {"2", "1"}, {"1", "1", "2"}};
+    for (int n = 0; n < steps; ++n) {
+        const auto i = static_cast<std::size_t>(n);
+        std::vector<std::string> choices{"enqueue", "enqueue", "publish", "recover"};
+        if (w.claimed) choices.insert(choices.end(), {"complete", "fail"});
+        else choices.insert(choices.end(), {"claim", "claim"});
+        const auto op = i < prefix.size() ? prefix[i] : choices[rng() % choices.size()];
+        Prompts input;
+        if (op == "publish") input = snapshots[i == 3 ? 4 : i == 8 ? 0 : rng() % snapshots.size()];
+        out << ",\n";
+        if (!w.apply(op, input, silent) || !w.observe(out, op, input)) return 1;
+    }
+    out << "\n>>\n====\n";
+    out.close();
+    if (!out) return 1;
+    std::printf("prompt_walk: records %d\n", steps + 1);
+    return 0;
+}

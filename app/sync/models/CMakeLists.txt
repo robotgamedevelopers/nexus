@@ -127,3 +127,15 @@ app_sync_tlc(app_sync_upload_trace_faulty AppUploadTrace AppUploadTrace.cfg inva
              WALK app_sync_upload_walk DATA AppUploadTraceData SEED 1 STEPS 1 FAULTY twice)
 app_sync_tlc(app_sync_upload_trace_faulty_by_id AppUploadTrace AppUploadTrace.cfg invariant PROPERTY Matches NODEADLOCK
              WALK app_sync_upload_walk DATA AppUploadTraceData SEED 1 STEPS 1 FAULTY byid)
+
+# Durable prompt rows and the separately projected person prompt queue.
+app_sync_tlc(app_sync_prompt_model AppPrompt AppPrompt.cfg pass)
+foreach(prop Fifo NoReplay Projection)
+    app_sync_tlc(app_sync_prompt_witness_${prop} AppPrompt witnesses/WAppPrompt${prop}.cfg invariant PROPERTY ${prop})
+endforeach()
+foreach(seed 1 2 3)
+    app_sync_tlc(app_sync_prompt_trace_${seed} AppPromptTrace AppPromptTrace.cfg pass
+                 WALK app_sync_prompt_walk DATA AppPromptTraceData SEED ${seed} STEPS 120)
+endforeach()
+app_sync_tlc(app_sync_prompt_trace_faulty AppPromptTrace AppPromptTrace.cfg invariant PROPERTY Matches NODEADLOCK
+             WALK app_sync_prompt_walk DATA AppPromptTraceData SEED 1 STEPS 12 FAULTY silent)
