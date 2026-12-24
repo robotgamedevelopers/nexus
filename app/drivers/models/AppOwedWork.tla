@@ -36,24 +36,26 @@ VARIABLES
     fails,      \* failed starts in a row
     held,       \* no more starts until a prompt (starts_held)
     owed,       \* Runtime::work_owed
+    seen,       \* a poll has said, since this server started, that the old driver is gone (Runtime::polled_since_open)
     missed,     \* history: a poll that could start what was owed did not
     broke,      \* history: a poll opened a turn on a stopped AI
     untold      \* history: a restart cut work and left no word of it
 
-vars == <<alive, turn, kids, queue, stopped, fails, held, owed, missed, broke, untold>>
-hist == <<missed, broke, untold>>
+vars == <<alive, turn, kids, queue, stopped, fails, held, owed, seen, missed, broke, untold>>
+hist == <<seen, missed, broke, untold>>
 
 Kinds == {"w", "p", "m"}
 
 TypeOK ==
     /\ alive \in BOOLEAN /\ kids \in BOOLEAN /\ stopped \in BOOLEAN /\ held \in BOOLEAN /\ owed \in BOOLEAN
+    /\ seen \in BOOLEAN
     /\ turn \in Kinds \cup {"none"}
     /\ Len(queue) <= MaxQueue + 1 /\ \A n \in 1..Len(queue) : queue[n] \in Kinds
     /\ (turn # "none" \/ kids) => alive
 
 Init ==
     /\ alive = FALSE /\ turn = "none" /\ kids = FALSE /\ queue = <<>> /\ stopped = FALSE
-    /\ fails = 0 /\ held = FALSE /\ owed = FALSE
+    /\ fails = 0 /\ held = FALSE /\ owed = FALSE /\ seen = FALSE
     /\ missed = FALSE /\ broke = FALSE /\ untold = FALSE
 
 \* The person's prompt. Behind an open turn it waits, first if it ends a stop; at rest it opens a turn, or what waited
@@ -106,11 +108,16 @@ Restart ==
     IN /\ queue' = q
        /\ owed' = (q # <<>>)
        /\ alive' = FALSE /\ turn' = "none" /\ kids' = FALSE /\ fails' = 0 /\ held' = FALSE
+       /\ seen' = FALSE
        /\ untold' = (untold \/ (cut /\ ~stopped /\ ~Told(q)))
        /\ UNCHANGED <<stopped, missed, broke>>
 
-\* A poll. `starts`: whether a driver can start now.
+\* A poll. `starts`: whether a driver can start now. The first after the server's start that finds something owed starts
+\* nothing: it says to the bus that the old driver is gone, before a fresh one takes its place.
+FirstPoll == ~alive /\ owed /\ ~seen
+
 Poll(starts) ==
+    IF FirstPoll THEN seen' = TRUE /\ UNCHANGED <<alive, turn, kids, queue, stopped, fails, held, owed, missed, broke, untold>> ELSE
     LET due == ~alive /\ owed /\ queue # <<>> /\ ~stopped /\ ~held
         goes == Fault # "neverstarts" /\
                 (due \/ (Fault = "startsstopped" /\ ~alive /\ owed /\ queue # <<>> /\ stopped))
@@ -125,13 +132,13 @@ Poll(starts) ==
           ELSE /\ fails' = fails + 1
                /\ held' = (fails + 1 >= MaxFails /\ Fault # "startsforever")
                /\ UNCHANGED <<alive, turn, queue, owed>>
-       /\ UNCHANGED <<kids, stopped, untold>>
+       /\ UNCHANGED <<kids, stopped, untold, seen>>
 
 Next == Person \/ Peer \/ EndTurn \/ Kids \/ Stop \/ Restart \/ Poll(TRUE) \/ Poll(FALSE)
 
 Spec == Init /\ [][Next]_vars
 
-\* What a restart left owed starts at the first poll that can start it, with nobody prompting.
+\* What a restart left owed starts at the first poll after that one that can start it, with nobody prompting.
 OwedStarts == ~missed
 StoppedOpensNothing == ~broke
 \* One word to go on at a time, however often the server restarts.

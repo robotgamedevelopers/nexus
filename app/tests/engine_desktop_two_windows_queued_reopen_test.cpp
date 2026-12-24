@@ -306,7 +306,7 @@ void test_desktop_two_windows_queued_reopen(const char* repo_root) {
         server.stop_sync_channel();
     }
 
-    // Phases 3 & 4: Reopen Server #2 + both windows -> zero auto-spawn on reopen -> explicit Turn 3 drains FIFO.
+    // Phases 3 & 4: Reopen Server #2 + both windows -> queued Turn 2 goes by itself -> explicit Turn 3 goes after it.
     {
         unsigned turn1_replays = 0;
         unsigned turn2_sends = 0;
@@ -383,7 +383,7 @@ void test_desktop_two_windows_queued_reopen(const char* repo_root) {
         win_a.select(alpha_a, [&] { pump_all(); });
         win_b.select(alpha_b, [&] { pump_all(); });
 
-        // Pump extra rounds to prove zero silent auto-spawn or replay on reopen.
+        // The reopened server gives what waited by itself (v1 drivers.cpp:1099-1114), once.
         pump_all(12);
         {
             const auto* drv = server.drivers().session(alpha_sid);
@@ -391,16 +391,14 @@ void test_desktop_two_windows_queued_reopen(const char* repo_root) {
             const auto* stb = win_b.session_status(alpha_id);
             const auto ba = win_a.status_banner(alpha_id);
             const auto bb = win_b.status_banner(alpha_id);
-            test::require(reopened_host.spawned_specs().empty() &&
-                              turn1_replays == 0u && turn2_sends == 0u && recovery_sends == 0u &&
-                              drv && drv->open_turn == 0 && drv->driver_down && drv->queue.size() == 1u &&
-                              sta && stb && sta->driver_down && sta->has_terminal_error &&
-                              stb->driver_down && stb->has_terminal_error &&
-                              sta->last_exit_status.value_or(0) == 137 &&
-                              stb->last_exit_status.value_or(0) == 137 &&
-                              ba.has_value() && ba->active && bb.has_value() && bb->active &&
+            test::require(reopened_host.spawned_specs().size() == 1u &&
+                              turn1_replays == 0u && turn2_sends == 1u && recovery_sends == 0u &&
+                              drv && drv->open_turn != 0 && !drv->driver_down && drv->queue.empty() &&
+                              sta && stb && !sta->driver_down && !sta->has_terminal_error &&
+                              !stb->driver_down && !stb->has_terminal_error &&
+                              (!ba.has_value() || !ba->active) && (!bb.has_value() || !bb->active) &&
                               count_pending_outbox_rows(server.store()) == 0u,
-                          "Phase 3: reopen persisted queued Turn 2 + exit-137 banner with zero auto-spawn");
+                          "Phase 3: reopen gave queued Turn 2 by itself, once, shown in both windows");
         }
         win_a.verify_render_clean();
         win_b.verify_render_clean();

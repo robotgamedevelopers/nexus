@@ -1530,6 +1530,7 @@ void test_one_turn_child_separation_and_ended_work_return() {
     CHECK(mgr2->admin_start("42", true, 1000).is_ok()); // Auto-dispatches queued "second" with RETURNED notice!
     CHECK(seen_writes.size() == 1);
     CHECK(seen_writes[0].find("RETURNED:") != std::string::npos);
+    CHECK(seen_writes[0].find("The session was interrupted. Please continue") != std::string::npos);
 
     // Second crash BEFORE Done(Ok) must keep return_owed & mark `(possibly repeated)` on next send!
     CHECK(mgr2->handle_driver_crash("42", "killed mid turn").is_ok());

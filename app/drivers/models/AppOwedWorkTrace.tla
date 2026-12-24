@@ -10,7 +10,7 @@
 (***************************************************************************)
 EXTENDS Naturals, Sequences, TLC, AppOwedWorkTraceData
 
-VARIABLES alive, turn, kids, queue, stopped, fails, held, owed, missed, broke, untold, i
+VARIABLES alive, turn, kids, queue, stopped, fails, held, owed, seen, missed, broke, untold, i
 
 M == INSTANCE AppOwedWork WITH MaxQueue <- TraceMaxQueue, MaxFails <- 3, Fault <- "none"
 
@@ -32,7 +32,7 @@ TraceMatches ==
              /\ alive = r.alive /\ turn = r.turn /\ kids = r.kids /\ queue = r.queue
              /\ stopped = r.stopped /\ fails = r.fails /\ held = r.held
 
-traceVars == <<alive, turn, kids, queue, stopped, fails, held, owed, missed, broke, untold, i>>
+traceVars == <<alive, turn, kids, queue, stopped, fails, held, owed, seen, missed, broke, untold, i>>
 
 TraceInit == M!Init /\ i = 1
 TraceNext == i <= Len(Trace) /\ Step(Trace[i]) /\ i' = i + 1

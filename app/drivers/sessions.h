@@ -466,6 +466,8 @@ private:
         // The server found prompts waiting in this session's record and no driver to adopt: its polls start one for them
         // (start_owed_work). In memory only: the next server reads it from the record again.
         bool work_owed = false;
+        // The first poll after the server's start has been answered with no driver running.
+        bool polled_since_open = false;
         std::optional<std::uint64_t> start_owed_since_ms;
         std::uint64_t next_req_id = 1;
         std::uint64_t next_steer_id = 1;

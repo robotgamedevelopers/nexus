@@ -128,6 +128,9 @@ Status DriverSessionManager::start_fresh_driver(Runtime& rt, const std::string& 
 
 Status DriverSessionManager::start_owed_work(Runtime& rt, const std::string& session_id, std::uint64_t now_ms) {
     if (!rt.work_owed) return Status::ok();
+    // The first poll only says that the old driver is gone: the bus settles what it had given to it (on_driver_exit)
+    // before a fresh one runs in its place.
+    if (!std::exchange(rt.polled_since_open, true)) return Status::ok();
     // A stopped AI stays stopped: the person's prompt goes first there and what is left follows it. After the last failed
     // start the next prompt tries again.
     if (rt.snap.queue.empty() || rt.snap.open_turn != 0 || rt.snap.starts_held || rt.snap.stopped_by_person ||

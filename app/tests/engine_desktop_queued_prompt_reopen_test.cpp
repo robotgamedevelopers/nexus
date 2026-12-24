@@ -129,7 +129,7 @@ void test_queued_prompt_survives_crash_and_reopen(const char* repo_root) {
         desktop.verify_render_clean();
     }
 
-    // Phase 2 & 3: Reopen BOTH server & desktop on crashed state -> prove zero auto-spawn/replay,
+    // Phase 2 & 3: Reopen BOTH server & desktop on crashed state -> the queued Turn 2 goes by itself, Turn 1 never again,
     // verify persisted error banner + queue.size() == 1, then recover cleanly in strict FIFO order.
     {
         unsigned turn1_replays = 0;
@@ -169,7 +169,8 @@ void test_queued_prompt_survives_crash_and_reopen(const char* repo_root) {
         require(alpha.session_id == alpha_id, "reopen #1 kept alpha session identity");
         desktop.select(alpha);
 
-        // Pump several rounds on crashed reopen -> MUST NOT auto-spawn or auto-replay Turn 1 or Turn 2!
+        // The reopened server gives what waited by itself (v1 drivers.cpp:1099-1114): Turn 2 once, on one driver, and
+        // never Turn 1 again.
         for (unsigned i = 0; i < 6; ++i) {
             (void)server.tick_bus();
             desktop.pump(2);
@@ -177,16 +178,14 @@ void test_queued_prompt_survives_crash_and_reopen(const char* repo_root) {
         const auto* crashed_drv = server.drivers().session(alpha_sid);
         const auto* crashed_status = desktop.shell().session_status_for(alpha_id);
         const auto crashed_banner = desktop.shell().session_status_banner_for(alpha_id);
-        require(reopened_host.spawned_specs().empty() &&
-                    turn1_replays == 0u && turn2_sends == 0u && recovery_sends == 0u &&
-                    crashed_drv && crashed_drv->open_turn == 0 && crashed_drv->driver_down &&
-                    crashed_drv->last_exit_status && *crashed_drv->last_exit_status == 137 &&
-                    crashed_drv->queue.size() == 1u &&
-                    crashed_status && crashed_status->driver_down && crashed_status->has_terminal_error &&
-                    crashed_status->last_exit_status && *crashed_status->last_exit_status == 137 &&
-                    crashed_banner.has_value() && crashed_banner->active && !crashed_banner->summary.empty() &&
+        require(reopened_host.spawned_specs().size() == 1u &&
+                    turn1_replays == 0u && turn2_sends == 1u && recovery_sends == 0u &&
+                    crashed_drv && crashed_drv->open_turn == 2 && !crashed_drv->driver_down &&
+                    crashed_drv->queue.empty() &&
+                    crashed_status && !crashed_status->driver_down && !crashed_status->has_terminal_error &&
+                    (!crashed_banner.has_value() || !crashed_banner->active) &&
                     count_pending_outbox_rows(server.store()) == 0u,
-                "reopen on crashed state did not auto-spawn/replay and preserved exit 137 banner + queued Turn 2");
+                "reopen gave queued Turn 2 by itself, once, and never replayed Turn 1");
         desktop.verify_render_clean();
 
         // Phase 3: Submit explicit recovery prompt on reopened desktop -> spawns fresh driver,
@@ -194,7 +193,7 @@ void test_queued_prompt_survives_crash_and_reopen(const char* repo_root) {
         desktop.type_and_submit(alpha, kRecoveryPrompt);
         const auto* first_stream = wait_for_stream(desktop, alpha_id);
         require(reopened_host.spawned_specs().size() == 1u && turn1_replays == 0u && first_stream != nullptr,
-                "explicit recovery prompt spawned fresh driver on reopened host");
+                "the recovery prompt waits behind Turn 2 on the driver the reopen started");
         require(turn2_sends == 1u && recovery_sends == 0u &&
                     is_visible_stream_prefix(first_stream->streaming_text(), kTurn2Partial),
                 "queued Turn 2 streamed before the recovery prompt");

@@ -24,6 +24,13 @@ int g_checks = 0;
 
 constexpr const char* kGoOn = "The session was interrupted. Please continue";
 
+// The first poll after a server's start only says that the old driver is gone; the next may start one.
+void first_poll(ServerRig& r, std::uint64_t now) {
+    const int tries = r.refusing.tries;
+    CHECK(r.mgr->poll_session("s", 0, now).is_ok());
+    CHECK(!r.snap().driver_alive && r.refusing.tries == tries);
+}
+
 proto::DriverMessage done(std::uint64_t turn) {
     proto::Done d;
     d.turn = turn;
@@ -38,6 +45,7 @@ void a_cut_turn_goes_on_then_what_waited() {
     CHECK(r.mgr->submit_prompt("s", "the waiting one", nullptr, false, 2001).is_ok());
     CHECK(r.start_server(3000));
     CHECK(r.snap().open_turn == 0 && r.snap().queue.size() == 2 && r.count(kGoOn) == 0);
+    first_poll(r, 3000);
     CHECK(r.mgr->poll_session("s", 0, 3001).is_ok());
     CHECK(r.snap().driver_alive && r.snap().open_turn_is_wake && r.count(kGoOn) == 1);
     CHECK(r.count("RETURNED: nexus-server restarted") == 1);  // what was cut is said with it
@@ -66,6 +74,7 @@ void background_work_is_told_to_go_on() {
     CHECK(r.snap().open_turn == 0 && r.snap().child_count == 1);
     CHECK(r.start_server(3000));
     CHECK(r.snap().child_count == 0);
+    first_poll(r, 3000);
     CHECK(r.mgr->poll_session("s", 0, 3001).is_ok());
     CHECK(r.count(kGoOn) == 1);
 }
@@ -76,6 +85,7 @@ void told_once_over_two_restarts() {
     CHECK(r.mgr->submit_prompt("s", "work", nullptr, false, 2000).is_ok());
     CHECK(r.start_server(3000) && r.start_server(4000));
     CHECK(r.snap().queue.size() == 1);
+    first_poll(r, 4000);
     CHECK(r.mgr->poll_session("s", 0, 4001).is_ok());
     CHECK(r.count(kGoOn) == 1 && r.snap().queue.empty());
 }
@@ -113,6 +123,7 @@ void a_credits_hold_is_waited_out() {
     e.resets_at = 4000;
     CHECK(r.say(e, 2002));
     CHECK(r.start_server(3000));
+    first_poll(r, 3000);
     const int tries = r.refusing.tries;
     CHECK(r.mgr->poll_session("s", 0, 3001).is_ok());
     CHECK(!r.snap().driver_alive && r.refusing.tries == tries && r.count(kGoOn) == 0);
@@ -157,6 +168,7 @@ void a_booting_harness_gets_it_after_its_open() {
     CHECK(r.mgr->submit_prompt("s", "queued", nullptr, false, 2000).is_ok());  // its driver boots: the prompt waits
     CHECK(r.snap().open_turn == 0 && r.snap().queue.size() == 1);
     CHECK(r.start_server(3000));
+    first_poll(r, 3000);
     const int tries = r.refusing.tries;
     CHECK(r.mgr->poll_session("s", 0, 3001).is_ok());
     CHECK(r.refusing.tries == tries + 1 && r.snap().open_turn == 0);
