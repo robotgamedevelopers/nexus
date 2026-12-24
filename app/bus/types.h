@@ -9,6 +9,7 @@
 #include <set>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -38,6 +39,10 @@ inline constexpr std::uint64_t kCoalesceMs = 30'000;
 inline constexpr std::uint64_t kStuckMs = 10ull * 60 * 1000;
 inline constexpr unsigned kLowCreditsPercent = 10;
 inline constexpr std::size_t kMaxHeldNotes = 50;
+// Friends are read again only when something of them changed, at most this often, and at least this often for what time
+// changes (a message going stuck): v1.0.80 friend_notes.h kFriendsEveryMs, kFriendsHeartbeatMs.
+inline constexpr std::uint64_t kFriendsEveryMs = 1000;
+inline constexpr std::uint64_t kFriendsHeartbeatMs = 60'000;
 inline constexpr std::uint64_t kReturnGapMs = 2ull * 60 * 60 * 1000;
 inline constexpr std::size_t kMaxReturnMail = 20;
 
@@ -125,35 +130,60 @@ struct RuntimeAvailability {
     bool health_unknown = false; // last field on purpose (positional inits): health check timed out (#1919)
 };
 
+// What one AI is doing, as its friends read it (v1.0.80 src/sync/friend_notes.h FriendStatus): the engine fills what the
+// drivers say (app/engine/friend_facts.h); the bus adds what is its own: the stop, presence, waiting mail, what the AI
+// says of itself (BusEngine::update_friends).
 struct FriendStatus {
     std::string name;
-    std::string state = "configured"; // working, idle, down, configured
-    std::vector<std::string> children;
-    std::string goal, model, effort, harness, account;
+    // working, idle, down (broken), configured (no session yet), stopped (by the person, until they prompt it), or
+    // stalled: working, its turn quiet with messages delivered into it unanswered.
+    std::string state = "configured";
+    std::vector<std::string> children;     // one per child agent or background program: its harness's label, or ""
+    std::string goal, model, effort, harness;
+    std::string account;                   // as the window shows it: its email, else its label, else its name
     bool out_of_credits = false;
-    std::uint64_t reset_at = 0;
-    std::optional<unsigned> least_left;
-    std::size_t waiting = 0;
-    unsigned restarts_today = 0;
-    std::string note, taking, offline;
-    bool blocked = false;
+    std::uint64_t reset_at = 0;            // with out_of_credits: when they come back (Unix seconds; 0: not said)
+    std::optional<unsigned> least_left;    // the least percent left of any usage window that applies, where one was read
+    std::size_t waiting = 0;               // messages from other AIs waiting for its next turn
+    unsigned restarts_today = 0;           // its drivers started again after one ended with work open, since 00:00 UTC
+    std::string note, taking;              // what it says it works on, and "open" or "busy" (status); "" for not said
+    // "" online; else why it is offline: "never started", "driver down since <UTC>: <why>", "signed out of <account>",
+    // "out of credits, back <time>".
+    std::string offline;
+    bool blocked = false;                  // a prompt to the person holds it now
     bool off_duty = false;
-    unsigned context_resets = 0;
+    unsigned context_resets = 0;           // its clears (and compactions, where a harness says so) since the server started
     std::optional<std::uint64_t> last_online_ms;
+    std::optional<std::uint64_t> stalled_since_ms;  // stalled: its turn's last output
+    std::uint32_t unconsumed = 0;          // stalled: the messages delivered into it since
+    bool stalled_held = false;             // stalled: its harness takes in nothing written into its turn
+    std::uint32_t pips = 0;                // cells of the working strip: the AI's turn and each child
+    std::vector<std::uint64_t> child_sessions;      // in children's order: the session that started each one
+    std::optional<std::uint64_t> since_ms; // when it came into that state, where the server saw it
+    std::vector<std::string> credits;      // what is left of each usage window read, "5h 63% left"
+    std::string tool;                      // while working, the tool its turn shows last (its name, never its arguments)
+    std::optional<std::uint64_t> tool_since_ms;
+    std::vector<std::string> seat;         // what its seat grants, by name: admin, or limited
+    unsigned max_subagents = 1024;         // the sub-agents it may run at once (ais.json max_subagents)
+    std::string last_end;                  // how its last driver ended in this server's run, "" for none
     bool operator==(const FriendStatus& o) const {
-        return name == o.name && state == o.state && children == o.children && goal == o.goal &&
-               model == o.model && effort == o.effort && harness == o.harness && account == o.account &&
-               out_of_credits == o.out_of_credits && reset_at == o.reset_at && least_left == o.least_left &&
-               waiting == o.waiting && restarts_today == o.restarts_today && note == o.note &&
-               taking == o.taking && offline == o.offline && blocked == o.blocked &&
-               off_duty == o.off_duty && context_resets == o.context_resets &&
-               last_online_ms == o.last_online_ms;
+        return std::tie(name, state, children, goal, model, effort, harness, account, out_of_credits, reset_at,
+                        least_left, waiting, restarts_today, note, taking, offline, blocked, off_duty, context_resets,
+                        last_online_ms, stalled_since_ms, unconsumed, stalled_held, pips, child_sessions) ==
+                   std::tie(o.name, o.state, o.children, o.goal, o.model, o.effort, o.harness, o.account,
+                            o.out_of_credits, o.reset_at, o.least_left, o.waiting, o.restarts_today, o.note, o.taking,
+                            o.offline, o.blocked, o.off_duty, o.context_resets, o.last_online_ms, o.stalled_since_ms,
+                            o.unconsumed, o.stalled_held, o.pips, o.child_sessions) &&
+               std::tie(since_ms, credits, tool, tool_since_ms, seat, max_subagents, last_end) ==
+                   std::tie(o.since_ms, o.credits, o.tool, o.tool_since_ms, o.seat, o.max_subagents, o.last_end);
     }
 };
 
+// The kinds of friend note an AI chooses among (nexus_bus_status notify), v1.0.80's, in its order (friend_notes.h
+// NoteKind). wake-from-others is a setting; no change is told by it. The store keeps the names, never the order.
 enum class NoteKind : std::uint8_t {
-    Working, Stopped, Credits, CreditsLow, Online, Account, Model, Human, Goal, Compaction, AiAdded, AiRemoved,
-    Restart, Delivery, WakeFromOthers, Blocked, Count
+    Working, TurnEnded, SessionBroke, OffDuty, Stopped, Credits, CreditsLow, Online, Account, Model, Goal, Compaction,
+    AiAdded, AiRemoved, Restart, Delivery, WakeFromOthers, Blocked, Stalled, Count
 };
 using KindsOff = std::uint32_t;
 constexpr KindsOff bit(NoteKind k) { return KindsOff(1) << static_cast<unsigned>(k); }
@@ -161,12 +191,14 @@ constexpr KindsOff bit(NoteKind k) { return KindsOff(1) << static_cast<unsigned>
 struct FriendEvent {
     NoteKind kind = NoteKind::Working;
     std::string about, line, only;
-    bool flip = false;
-    bool immediate = false;
-    std::uint64_t since = 0;
-    std::size_t flips = 0;
-    std::size_t returned = 0;
-    std::optional<std::size_t> children_at_event;
+    bool flip = false;                     // starting or ending a turn: held once per friend, its latest
+    bool immediate = false;                // a hard change of availability goes without the coalescing wait
+    std::uint64_t since = 0;               // held: when its latest flip came
+    std::size_t flips = 0;                 // held: the flips it stands for
+    std::size_t returned = 0;              // a removal: the recipient's messages to it returned
+    std::optional<std::size_t> children_at_event;  // a line that says a count of children: that count when it came
+    std::uint64_t at = 0;                  // held: when it came
+    std::string cause;                     // going offline: why, as who says it
 };
 
 struct Undelivered {
@@ -378,6 +410,9 @@ struct BusState {
     /* After a ready restart the stop flag is clear and mail stays held until the person prompts.
        Not a stop flag. Lowercased AI names. Omitted from the durable log when empty. */
     std::set<std::string> await_person;
+    // The friend-note kinds an AI turned off (nexus_bus_status notify): lower(ai) -> their bits. Durable, by name; an AI
+    // with every kind on has no entry.
+    std::map<std::string, KindsOff> notify_off;
 };
 
 // What the bus half of the person's blank slate did (BusEngine::stop_by_person; v1 Hub::blankSlate).

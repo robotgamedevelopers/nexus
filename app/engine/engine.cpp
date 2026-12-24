@@ -2192,6 +2192,13 @@ Status UnifiedServerEngine::open_components(
             }
             return false;
         };
+        // An AI this home's bus does not know yet: its friends are told of it (v1 adds an AI to a running server).
+        std::set<std::string> added;
+        for (const std::string& ai_name : roster_ais_) {
+            const bus::AiEndpoint* known = bus::find_ai(before_roster, ai_name);
+            if (!before_roster.ais.empty() && (known == nullptr || known->removed)) added.insert(ai_name);
+        }
+        bus_->new_at_start(std::move(added));
         for (const std::string& ai_name : roster_ais_) {
             { auto _s = bus_->add_ai(ai_name); (void)_s; }
             if (!has_live(ai_name)) {
@@ -2228,6 +2235,7 @@ Status UnifiedServerEngine::open_components(
         }
     }
     {
+        open_friend_facts(loaded.registry, loaded.settings);
         AiFactsConfig facts;
         facts.registry = std::move(loaded.registry);
         facts.binaries = binaries;
@@ -2435,7 +2443,9 @@ Status UnifiedServerEngine::open_components(
     bcfg.redactor_override = broker_redactor_.get();
     broker_timer_port_ = std::make_unique<broker::BusTimerPort>(*bus_);
     bcfg.timer_port = broker_timer_port_.get();
-    duty_host_ = std::make_unique<broker::BusDutyHost>(*bus_, *bus_clock_);
+    duty_host_ = std::make_unique<broker::BusDutyHost>(*bus_, *bus_clock_, [this] {
+        return friend_facts_ ? friend_facts_->read(engine_now_ms()) : std::vector<bus::FriendStatus>{};
+    });
     bcfg.duty_host = duty_host_.get();
 
     auto created_jobs = std::make_shared<AsyncJobCoordinator>(cfg_.async_jobs_manual_executor);
@@ -3153,6 +3163,7 @@ void UnifiedServerEngine::close() {
     board_host_.reset();
     starlark_.reset();
     starlark_caps_.reset();
+    friend_facts_.reset();
     ai_facts_.reset();
     attention_.reset();
     cursor_.reset();
@@ -3957,6 +3968,7 @@ std::size_t UnifiedServerEngine::tick_bus() {
                 if (bus_sid == 0) return;
                 const bool shown = window_session_allowed(sid_str, local_routes);
                 if (ai_facts_) ai_facts_->session_seen(*snap, bus_sid, shown);
+                see_friend(*snap, bus_sid, now_ms);
                 if (shown && attention_) {
                     attention_->session_polled(*snap, bus_sid, drivers_->session_activity(sid_str, now_ms), steady_ms);
                 }
@@ -3999,6 +4011,7 @@ std::size_t UnifiedServerEngine::tick_bus() {
     if (legacy_account_homes_left_) legacy_account_homes_left_ = !move_legacy_account_homes();
     (void)announce_bus_set_aside();
     std::size_t progressed = pump_seat_endpoints();
+    progressed += serve_friends(engine_now_ms());
     progressed += bus_->tick();
     progressed += bus_->dispatch_all();
     return progressed;

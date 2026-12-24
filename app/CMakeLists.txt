@@ -313,6 +313,7 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/claude_token.h
         engine/claude_token.cpp
         engine/engine_grants.cpp
+        engine/engine_friends.cpp
         engine/broker_walled_run.h
         engine/broker_walled_run.cpp
         engine/composer_checkpoint.h
@@ -326,6 +327,9 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/ai_file_look.cpp
         engine/ai_facts.h
         engine/ai_facts.cpp
+        engine/friend_facts.h
+        engine/friend_facts.cpp
+        engine/turn_stall.h
         engine/attention_facts.h
         engine/attention_facts.cpp
         engine/server_dashboards.h
@@ -1133,7 +1137,7 @@ if(NEXUS_UNIFIED_ENGINE)
                      WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_descriptor_limit_test)
             set_tests_properties(app_engine_descriptor_limit_test PROPERTIES LABELS functional TIMEOUT 60)
         endif()
-        foreach(walk IN ITEMS ai_facts attention_facts)
+        foreach(walk IN ITEMS ai_facts attention_facts friend_facts)
             add_executable(app_engine_${walk}_walk tests/engine_${walk}_walk.cpp)
             target_link_libraries(app_engine_${walk}_walk PRIVATE nexus_app_engine)
             target_compile_options(app_engine_${walk}_walk PRIVATE ${app_warnings})
