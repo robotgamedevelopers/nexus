@@ -4,7 +4,7 @@
    AppGoalCommand.tla. `turn` is read from the line the driver was written. *)
 EXTENDS Naturals, Sequences, AppGoalCommandTraceData
 
-VARIABLES q, turn, told, held, shown, stopped, owed, dead, stops, i
+VARIABLES q, turn, told, cut, held, shown, stopped, owed, dead, stops, i
 
 M == INSTANCE AppGoalCommand WITH MaxQueue <- 8, MaxStops <- 100000, Fault <- "none"
 
@@ -16,7 +16,7 @@ Step(r) ==
       [] r.op = "restart" -> M!Restart
       [] OTHER            -> FALSE
 
-traceVars == <<q, turn, told, held, shown, stopped, owed, dead, stops, i>>
+traceVars == <<q, turn, told, cut, held, shown, stopped, owed, dead, stops, i>>
 TraceInit == M!Init /\ i = 1
 TraceNext ==
     \/ /\ i <= Len(Trace)

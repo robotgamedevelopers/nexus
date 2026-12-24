@@ -127,12 +127,13 @@ private:
                     (given_ == "clear" ? std::string("Goal cleared") : "Goal set: " + given_) + "\"}");
                 return record("say", given_);
             case 4: case 5:
-                if (!open) return;
+                if (!open || (given_ != "p" && !told_ && !cut_)) return;     // a command is carried out before its turn ends
                 say(R"({"type":"result","subtype":"success","is_error":false,"result":"r"})");
                 return record("done", "");
             default:
                 if (below(3) == 0) {
                     ok(mgr_->blank_slate(kSid), "stop");
+                    cut_ = open;
                     return record("stop", "");
                 }
                 if (open || below(2) != 0) return;
@@ -146,7 +147,7 @@ private:
 
     void record(const std::string& op, const std::string& kind) {
         const auto& s = snap();
-        if (s.open_turn != turn_) told_ = false;
+        if (s.open_turn != turn_) told_ = cut_ = false;
         turn_ = s.open_turn;
         std::string q = "<<";
         for (const auto& p : s.queue) q += std::string(q.size() > 2 ? ", " : "") + "\"" + what(p.text) + "\"";
@@ -166,6 +167,7 @@ private:
     std::string given_;         // what the last turn's line carried
     std::uint64_t turn_ = 0;
     bool told_ = false;
+    bool cut_ = false;
     bool cleared_ = false, replaced_ = false, restarted_ = false, late_ = false, fault_fired_ = false;
     std::vector<std::string> trace_;
 };

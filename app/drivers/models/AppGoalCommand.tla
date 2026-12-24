@@ -22,6 +22,7 @@ VARIABLES
     q,        \* the queue, oldest first: "p" a prompt, "g1", "g2" a goal set, "clear"
     turn,     \* what the open turn was given; "none"
     told,     \* the harness has carried out the open turn's command
+    cut,      \* the open turn was interrupted by the person's stop
     held,     \* the goal the harness holds; "" for none
     shown,    \* SessionSnapshot::goal
     stopped,  \* stopped by the person
@@ -29,19 +30,19 @@ VARIABLES
     dead,     \* ghost: a goal the person's stop ended and the harness still holds
     stops     \* ghost
 
-vars == <<q, turn, told, held, shown, stopped, owed, dead, stops>>
+vars == <<q, turn, told, cut, held, shown, stopped, owed, dead, stops>>
 Goals == {"g1", "g2"}
 Commands == Goals \cup {"clear"}
 
 Init ==
-    /\ q = <<>> /\ turn = "none" /\ told = FALSE /\ held = "" /\ shown = ""
+    /\ q = <<>> /\ turn = "none" /\ told = FALSE /\ cut = FALSE /\ held = "" /\ shown = ""
     /\ stopped = FALSE /\ owed = FALSE /\ dead = "" /\ stops = 0
 
 \* The oldest opens its turn when none is open and the person has not stopped the AI.
 Drain(nq, was, st) ==
     IF was = "none" /\ ~st /\ nq # <<>>
-    THEN /\ turn' = Head(nq) /\ q' = Tail(nq) /\ told' = FALSE
-    ELSE /\ turn' = was /\ q' = nq /\ UNCHANGED told
+    THEN /\ turn' = Head(nq) /\ q' = Tail(nq) /\ told' = FALSE /\ cut' = FALSE
+    ELSE /\ turn' = was /\ q' = nq /\ UNCHANGED <<told, cut>>
 
 \* The person's prompt or command. It ends the stop and goes ahead of what waited then.
 Give(x) ==
@@ -64,11 +65,11 @@ Say ==
        IN IF late THEN /\ shown' = "" /\ owed' = (owed \/ held' # "")
                   ELSE /\ shown' = held' /\ UNCHANGED owed
     /\ dead' = IF stopped THEN held' ELSE ""
-    /\ UNCHANGED <<q, turn, stopped, stops>>
+    /\ UNCHANGED <<q, turn, cut, stopped, stops>>
 
-\* The turn ends, its command carried out or interrupted before that.
+\* The turn ends, its command carried out, or interrupted before that.
 Done ==
-    /\ turn # "none"
+    /\ turn # "none" /\ (turn \in Commands => told \/ cut)
     /\ Drain(q, "none", stopped)
     /\ UNCHANGED <<held, shown, stopped, owed, dead, stops>>
 
@@ -78,13 +79,14 @@ Stop ==
     /\ stopped' = TRUE /\ q' = <<>> /\ shown' = ""
     /\ owed' = (owed \/ shown # "" \/ turn \in Commands)
     /\ dead' = held
+    /\ cut' = (turn # "none")
     /\ UNCHANGED <<turn, told, held>>
 
 \* The server goes and comes back between turns; what is stored stays.
 Restart ==
     /\ turn = "none"
     /\ owed' = (owed /\ Fault # "forget")
-    /\ UNCHANGED <<q, turn, told, held, shown, stopped, dead, stops>>
+    /\ UNCHANGED <<q, turn, told, cut, held, shown, stopped, dead, stops>>
 
 Next == Say \/ Done \/ Stop \/ Restart \/ \E x \in {"p"} \cup Commands : Give(x)
 
@@ -92,7 +94,7 @@ Spec == Init /\ [][Next]_vars
 
 TypeOK ==
     /\ turn \in {"none", "p"} \cup Commands /\ held \in Goals \cup {""} /\ shown \in Goals \cup {""}
-    /\ told \in BOOLEAN /\ stopped \in BOOLEAN /\ owed \in BOOLEAN /\ dead \in Goals \cup {""}
+    /\ told \in BOOLEAN /\ cut \in BOOLEAN /\ stopped \in BOOLEAN /\ owed \in BOOLEAN /\ dead \in Goals \cup {""}
 
 \* No goal is shown that the harness does not hold.
 ShownIsHeld == shown # "" => shown = held
