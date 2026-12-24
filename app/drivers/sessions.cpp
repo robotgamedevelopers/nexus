@@ -999,7 +999,8 @@ Status DriverSessionManager::commit_records(std::map<std::string, Bytes> records
     if (all.is_ok() || store_.failed()) return all;
     // One of them is refused (too large): the others are stored all the same, each by itself.
     for (const auto& one : records) {
-        const Status ps = store_.transact([&](store::Transaction& tx) { return put(tx, one.first, one.second); });
+        const std::string& id = one.first;
+        const Status ps = store_.transact([&](store::Transaction& tx) { return put(tx, id, one.second); });
         if (store_.failed()) return ps;
         if (!ps.is_ok()) log_line("nexus drivers[" + one.first + "]: its record was not stored: " + ps.message());
     }
@@ -3552,14 +3553,17 @@ std::vector<std::string> DriverSessionManager::clear_account_sign_in_hold(std::s
         if (was_held) {
             (void)resume_after_sign_in(sid, now_ms);
         } else if (rt.snap.open_turn == 0) {
-            // One whose start was refused, for want of this login it may be: it is tried again, from a count of 0.
-            if (rt.start_refused && !rt.proc && !rt.snap.credits.holds(now_ms)) {
+            // A session on the account whose own driver never refused: the mail and wake it kept go now, one turn. One
+            // held after its failed starts is let go too (v1 Drivers::signedIn asks held(), drivers.cpp:1678-1688), and
+            // one whose start was refused, for want of this login it may be.
+            // (Out of credits, the drain and the bus still hold back all but the person's prompt.)
+            if (rt.snap.starts_held || (rt.start_refused && !rt.proc)) {
                 rt.start_refused = false;
-                rt.snap.driver_down = false;
                 rt.snap.starts_held = false;
                 rt.snap.failed_starts = 0;
+                rt.snap.driver_down = false;
+                (void)persist_session(rt.snap);
             }
-            // A session on the account whose own driver never refused: the mail and wake it kept go now, one turn.
             (void)drain_queue_internal(rt, now_ms);
             if (rt.snap.open_turn == 0 && rt.snap.wake_pending && rt.snap.queue.empty()) {
                 (void)send_automated_wake(sid, "Sign-in restored; resuming pending work.", now_ms);
@@ -3806,7 +3810,7 @@ Status DriverSessionManager::apply_driver_message_unflushed(Runtime& rt, const p
             // the account's: held for sign-in.
             if (er->code == proto::ErrorCode::NoCredential) {
                 hold_for_sign_in(rt, 0, now_ms);
-            } else if (er->code == proto::ErrorCode::UsageLimit && rt.discard_steers_for_turn != rt.snap.open_turn) {
+            } else if (er->code == proto::ErrorCode::UsageLimit && !turn_stopping(rt)) {
                 // The account is out, whoever's call said so (v1's `current`, :1360, 1416-1424); the open turn goes on.
                 if (!rt.snap.config.account.empty()) {
                     (void)usage_book_.limit_reached(rt.snap.config.account, !rt.snap.config.api_billed, now_ms);
@@ -3819,7 +3823,7 @@ Status DriverSessionManager::apply_driver_message_unflushed(Runtime& rt, const p
                         return bs;  // fail-stop
                     }
                 }
-            } else if (er->code == proto::ErrorCode::RateLimit && rt.discard_steers_for_turn != rt.snap.open_turn) {
+            } else if (er->code == proto::ErrorCode::RateLimit && !turn_stopping(rt)) {
                 rt.snap.credits.throttled(er->resets_at);
             }
             if (!er->cause.empty()) {
@@ -3837,7 +3841,8 @@ Status DriverSessionManager::apply_driver_message_unflushed(Runtime& rt, const p
         const auto failed_turn = rt.snap.open_turn;
         // A limit that ends a turn the person stopped is that stop's end and no more: it marks nothing and owes no "go on"
         // (v1 supervisor.cpp:1416, phase_ != Phase::Stopping).
-        const bool stopped_turn = failed_turn != 0 && rt.discard_steers_for_turn == failed_turn;
+        // The empty Enter's stop is one too (take_queue.cpp); what it gives back is give_back_steers' to say, below.
+        const bool stopped_turn = turn_stopping(rt);
         // The turn is over, as at a Done: its driver's end is no failed start (v1 close, supervisor.cpp:2165).
         if (failed_turn != 0) {
             rt.finished_since_start = true;

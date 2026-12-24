@@ -169,6 +169,8 @@ void DriverSessionManager::lift_hold_for_person(Runtime& rt) {
     // person's start below, which checks the credits as for any down driver.
     rt.snap.sign_in_held = false;
     rt.snap.turn_errored = false;
+    // With a turn still open its driver stays, and is not down: what waits goes at the turn's end.
+    if (rt.snap.open_turn != 0) rt.snap.driver_down = false;
     end_refused_driver(rt);
     (void)persist_session(rt.snap);
 }

@@ -90,7 +90,7 @@ Status DriverSessionManager::refuse_start(Runtime& rt, std::string reason) {
 Status DriverSessionManager::say_refused_wait(Runtime& rt, const Status& why) {
     if (std::any_of(rt.snap.queue.begin(), rt.snap.queue.end(), [](const auto& q) { return !q.is_peer && !q.is_wake; })) {
         say_start_refused(rt, why);
-    } else {
+    } else if (rt.snap.last_error_message != scrub_text(why.message())) {  // else the start recorded itself (Codex's boot)
         rt.snap.last_turn_errored = true;
         rt.snap.last_error_code = "driver_start";
         rt.snap.last_error_message = scrub_text(why.message());
@@ -123,7 +123,8 @@ bool DriverSessionManager::starts_again_first(const std::string& session_id) con
         return false;
     }
     return launch_key(rt.snap.config) != rt.started_key || start_refused(rt.snap.config) || owes_unread_definition(rt) ||
-           login_wants_new_driver(rt) || (setting_needs_new_driver(rt) && rt.snap.child_count == 0);
+           login_wants_new_driver(rt) ||
+           (setting_needs_new_driver(rt) && rt.snap.child_count == 0 && !rt.adapter->own_turn_running());
 }
 
 bool DriverSessionManager::start_waits(const std::string& session_id) const {

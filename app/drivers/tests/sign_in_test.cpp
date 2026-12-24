@@ -1492,6 +1492,46 @@ void a_missing_login_is_no_failed_start() {
     CHECK(r.s("v1").open_turn != 0);
 }
 
+// Drivers::signedIn (drivers.cpp:1678-1688) lets every held supervisor of the account go, one held after its failed
+// starts too: what waited there opens its turn.
+void sign_in_frees_a_sibling_held_after_failed_starts() {
+    Rig r;
+    bool good = false;
+    rpc_turn(r, Harness::Muse, Answers{{"account/read", [&good](std::uint64_t id) {
+                 return rpc_result(id, good ? R"({"state":"accountLogin","credentialRequired":true})" : R"({"state":"x"})");
+             }}, {"session/start", [&good](std::uint64_t id) {
+                 return good ? rpc_result(id, R"({"sessionId":"vend-1"})") : std::string();
+             }}});
+    for (std::uint64_t t : {2000ULL, 3000ULL}) {
+        REQUIRE(r.mgr->start_for_message("v1").is_ok());
+        for (std::uint64_t k = 0; k < 3; ++k) r.poll("v1", t + k);
+    }
+    REQUIRE(r.s("v1").starts_held && r.s("v1").queue.size() == 1);
+    r.add("s1", "bo", "acct-a");
+    REQUIRE(r.person("s1", "q-first", 4000) == 1);
+    r.error("s1", proto::ErrorCode::NoCredential, 1, 4100);
+    REQUIRE(r.s("s1").sign_in_held && !r.s("v1").sign_in_held);
+    good = true;
+    (void)r.mgr->clear_account_sign_in_hold("acct-a", 5000);
+    for (std::uint64_t t = 5001; t < 5008; ++t) r.poll("v1", t);
+    CHECK(!r.s("v1").starts_held && r.s("v1").open_turn != 0 && r.s("v1").queue.empty());
+}
+
+// A refusal that names no turn leaves the open one going (supervisor.cpp:1371-1373); the person's prompt then waits
+// behind it and goes at its end, on a fresh driver.
+void a_refusal_of_no_turn_strands_no_prompt() {
+    Rig r;
+    r.add("s1", "ada", "acct-a");
+    REQUIRE(r.person("s1", "q-first", 1000) == 1);
+    r.error("s1", proto::ErrorCode::NoCredential, std::nullopt, 1100);
+    REQUIRE(r.s("s1").sign_in_held && r.s("s1").open_turn == 1);
+    const std::int64_t old = r.pid("s1");
+    CHECK(r.person("s1", "q-second", 1200) == 0);
+    CHECK(r.pid("s1") == old && r.s("s1").open_turn == 1);
+    r.done("s1", 1, proto::Outcome::Ok, 1300);
+    CHECK(r.s("s1").open_turn == 2 && r.host.wrote("q-second") == 1 && r.pid("s1") != old);
+}
+
 // driver.py:541-542 (only the answer with the request's own id is its answer; v1 fails the turn on another). v2 reads
 // a Codex boot answer by its id alone (advance_codex_boot), so a signed-out answer under another id is not taken for
 // the account's, and the account's own answer then lets the turn go.
@@ -1731,6 +1771,8 @@ const Case kCases[] = {
     {"a_siblings_refusal_holds_other_ais_mail", a_siblings_refusal_holds_other_ais_mail},
     {"a_check_failed_at_the_start_is_a_failed_start", a_check_failed_at_the_start_is_a_failed_start},
     {"a_missing_login_is_no_failed_start", a_missing_login_is_no_failed_start},
+    {"sign_in_frees_a_sibling_held_after_failed_starts", sign_in_frees_a_sibling_held_after_failed_starts},
+    {"a_refusal_of_no_turn_strands_no_prompt", a_refusal_of_no_turn_strands_no_prompt},
 };
 
 } // namespace
