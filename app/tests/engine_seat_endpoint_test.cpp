@@ -440,7 +440,6 @@ void test_all_five_harnesses_receive_per_seat_endpoints() {
     {
         drivers::HarnessLaunchOptions codex_linux;
         codex_linux.harness = drivers::Harness::Codex;
-        codex_linux.account = "fixture-codex";
         codex_linux.binary = "/usr/bin/codex";
         codex_linux.account_home = (acct_root / "codex-linux").string();
         codex_linux.include_project_tools = true;
