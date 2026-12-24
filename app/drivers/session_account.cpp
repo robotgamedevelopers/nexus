@@ -151,6 +151,7 @@ Status DriverSessionManager::apply_next_account(Runtime& rt, std::uint64_t now_m
         snap.config.model = next.model;
         snap.config.effort = next.effort;
         snap.meter.reset();
+        snap.goal.clear();      // the old harness held it (session_goal.cpp)
     }
     snap.config.account = next.account;
     snap.config.account_has_fallback = false;

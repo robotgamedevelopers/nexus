@@ -2442,7 +2442,8 @@ void test_codex_failed_turn_keeps_driver_and_child() {
     CHECK(recovered->transcript.back().text == "Recovered");
     CHECK(mgr->driver_pid(cfg.session_id) == pid);
     CHECK(host.spawned_specs().size() == 1);
-    CHECK(methods == (std::vector<std::string>{"initialize", "initialized", "thread/start", "turn/start", "turn/start"}));
+    CHECK(methods == (std::vector<std::string>{"initialize", "initialized", "thread/start", "thread/goal/get", "model/list",
+                                                "turn/start", "turn/start"}));
 }
 
 void test_codex_boot_waits_for_thread_before_first_prompt() {
@@ -2502,9 +2503,11 @@ void test_codex_boot_waits_for_thread_before_first_prompt() {
     host.enqueue_stdout_all("{\"id\":" + std::to_string(*start_id) + ",\"result\":{\"thread\":{\"id\":\"th-42\"}}}");
     host.enqueue_stdout_all(R"({"id":999,"result":{"thread":{"id":"stale"}}})");
     pump(13);
-    CHECK(writes.size() == 4);
-    CHECK(writes[3].get_str("method") == "turn/start");
-    const auto* params = writes[3].get("params");
+    CHECK(writes.size() == 6);
+    CHECK(writes[3].get_str("method") == "thread/goal/get");
+    CHECK(writes[4].get_str("method") == "model/list");
+    CHECK(writes[5].get_str("method") == "turn/start");
+    const auto* params = writes[5].get("params");
     CHECK(params && params->get_str("threadId") == "th-42");
     CHECK(mgr->session("42")->vendor_session_id == "th-42");
     CHECK(mgr->session("42")->open_turn != 0);
@@ -2516,26 +2519,26 @@ void test_codex_boot_waits_for_thread_before_first_prompt() {
     host.enqueue_stdout_all(
         R"({"method":"turn/completed","params":{"threadId":"stale","turn":{"id":"wrong","status":"completed"}}})");
     pump(13);
-    CHECK(writes.size() == 4);
+    CHECK(writes.size() == 6);
     CHECK(mgr->session("42")->open_turn != 0);
     CHECK(mgr->handle_driver_crash("42", "fixture stopped").is_ok());
     CHECK(mgr->admin_start("42", true, 14).is_ok());
-    CHECK(writes.size() == 5);
+    CHECK(writes.size() == 7);
     CHECK(writes.back().get_str("method") == "initialize");
     const auto retry_init = writes.back().get_u64("id");
     CHECK(retry_init && retry_init != init_id);
     host.enqueue_stdout_all("{\"id\":" + std::to_string(*retry_init) + ",\"result\":{}}");
     pump(15);
-    CHECK(writes.size() == 7);
-    CHECK(writes[5].get_str("method") == "initialized");
-    CHECK(writes[6].get_str("method") == "thread/resume");
-    CHECK(writes[6].get("params")->get_str("threadId") == "th-42");
-    const auto resume_id = writes[6].get_u64("id");
+    CHECK(writes.size() == 9);
+    CHECK(writes[7].get_str("method") == "initialized");
+    CHECK(writes[8].get_str("method") == "thread/resume");
+    CHECK(writes[8].get("params")->get_str("threadId") == "th-42");
+    const auto resume_id = writes[8].get_u64("id");
     CHECK(resume_id);
     host.enqueue_stdout_all("{\"id\":" + std::to_string(*resume_id) +
                             R"(,"error":{"code":-1,"message":"synthetic failure"}})");
     CHECK(!mgr->poll_session("42", 0, 16).is_ok());
-    CHECK(writes.size() == 7);
+    CHECK(writes.size() == 9);
     CHECK(mgr->session("42")->driver_down);
     CHECK(mgr->session("42")->open_turn == 0);
     CHECK(mgr->session("42")->last_error_code == "codex_startup");

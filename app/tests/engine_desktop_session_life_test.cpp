@@ -1,6 +1,7 @@
 // A session closed by its key, loaded back, and put on another account, through the real window and server (rows 4.12 and
 // 4.15, piece D3; app/engine/session_life.cpp).
 #include "desktop_test_harness.h"
+#include "app/sync/picker_info.h"
 #include "app/sync/session_action.h"
 
 #include <algorithm>
@@ -164,6 +165,10 @@ void closed_and_loaded(const char* root) {
             "its driver is ended and nothing waits");
     require(!r.snap(first).stopped_by_person, "one tab of several closed stops no AI");
     require(r.prompts.size() == 1, "what waited was not sent");
+    // Command-L's list has it, by its first prompt, and what is picked from the list is what is loaded.
+    const auto listed = [&] { return sync::read_replicated_archived_sessions(*r.desktop->window_sync(), "alpha"); };
+    require(r.desktop->pump_until([&] { return listed().size() == 1; }), "the archived session is listed");
+    require(listed()[0].session_id == second, "it, and no other");
 
     // Nothing may be asked of it but the load.
     r.act(sync::kCmdSessionSetModel, second, "opus");
@@ -171,8 +176,8 @@ void closed_and_loaded(const char* root) {
 
     // Over a restart it is still archived; loaded, the tab in front shows it, with what waited said and not sent.
     r.reopen();
-    require(!r.is_open(second) && r.shown() == first, "still archived");
-    require(r.desktop->window().load_session(second).is_ok(), "ask for it");
+    require(!r.is_open(second) && r.shown() == first && listed().size() == 1, "still archived, and listed");
+    require(r.desktop->window().load_session(listed()[0].session_id).is_ok(), "ask for it");
     require(r.desktop->window().flush_composer_checkpoint_for_test().ok(), "composer checkpoint written");
     require(r.desktop->window().tick_window_sync().is_ok(), "the load is sent");
     r.server->pump_sync();
@@ -180,6 +185,7 @@ void closed_and_loaded(const char* root) {
     r.desktop->window_sync()->on_link_reconnected();
     require(r.desktop->pump_until([&] { return r.shown() == second; }), "the tab shows it, its answer lost on the way");
     r.desktop->pump();
+    require(listed().empty(), "an open session is not in the list");
     const auto said = r.last_entry(second);
     require(said == "Not sent: these prompts were waiting when this session was archived; send again any you still want:"
                     "\n\u2022 two", "what waited is said");

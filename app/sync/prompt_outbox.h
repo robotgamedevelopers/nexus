@@ -75,6 +75,8 @@ struct PromptValidationLimits {
 // A bare /name returns a distinct acknowledgement. An empty name selects the
 // same configured unnamed label as the session menu. Set and clear are silent.
 [[nodiscard]] std::optional<std::string> decode_session_name_answer(store::ByteSpan data);
+// The name a session with none of its own takes from the person's prompt; empty for one that gives none (a command).
+[[nodiscard]] std::string session_name_of_prompt(std::string_view prompt);
 [[nodiscard]] std::string read_replicated_session_name(const WindowSync& win, std::uint64_t session_id);
 
 // Replicated per-session live/error status (separate kind "session_status" so v1 readers of

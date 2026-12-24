@@ -25,6 +25,11 @@ add_executable(app_drivers_grok_batch_walk grok_batch_walk.cpp)
 target_link_libraries(app_drivers_grok_batch_walk PRIVATE nexus_app_drivers)
 target_compile_options(app_drivers_grok_batch_walk PRIVATE ${app_drivers_test_warnings})
 
+# The goal a session shows: its trace walk (models/AppSessionGoalTrace.tla).
+add_executable(app_drivers_session_goal_walk session_goal_walk.cpp)
+target_link_libraries(app_drivers_session_goal_walk PRIVATE nexus_app_drivers)
+target_compile_options(app_drivers_session_goal_walk PRIVATE ${app_drivers_test_warnings})
+
 if(APP_DRIVERS_TESTS)
     add_executable(muse_terminal_test muse_terminal_test.cpp)
     target_link_libraries(muse_terminal_test PRIVATE nexus_app_drivers)
@@ -171,6 +176,20 @@ if(APP_DRIVERS_TESTS)
     set_tests_properties(app_drivers_settings_muse PROPERTIES LABELS "unit;expected-fail" TIMEOUT 60
                          PASS_REGULAR_EXPRESSION "SESSION-SETTINGS muse V1-NOT-MET"
                          FAIL_REGULAR_EXPRESSION "Sanitizer|runtime error:")
+
+    # The models a harness offers, by its account (model_catalog.cpp).
+    add_executable(app_drivers_model_catalog_test model_catalog_test.cpp)
+    target_link_libraries(app_drivers_model_catalog_test PRIVATE nexus_app_drivers)
+    target_compile_options(app_drivers_model_catalog_test PRIVATE ${app_drivers_test_warnings})
+    add_test(NAME app_drivers_model_catalog COMMAND app_drivers_model_catalog_test)
+    set_tests_properties(app_drivers_model_catalog PROPERTIES LABELS unit TIMEOUT 60)
+
+    # The goal a session shows is the one its harness holds (session_goal.cpp).
+    add_executable(app_drivers_session_goal_test session_goal_test.cpp)
+    target_link_libraries(app_drivers_session_goal_test PRIVATE nexus_app_drivers)
+    target_compile_options(app_drivers_session_goal_test PRIVATE ${app_drivers_test_warnings})
+    add_test(NAME app_drivers_session_goal COMMAND app_drivers_session_goal_test)
+    set_tests_properties(app_drivers_session_goal PROPERTIES LABELS unit TIMEOUT 60)
 
     # Usage limits as in v1.0.80 (roadmap 2.8): one test per v1 case, those v2 does not meet yet marked with why.
     include(${CMAKE_CURRENT_SOURCE_DIR}/limits_credits.cmake)
