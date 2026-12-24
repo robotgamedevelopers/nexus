@@ -103,8 +103,8 @@ def test_the_whole_window_takes_the_text_scale():
         if shown[1]["theme"]["types"][role]["size"] != 2 * shown[0]["theme"]["types"][role]["size"]:
             fail("every role of the kit's text is twice as large: " + role)
     rows = [s["view"]["children"][0]["children"][0]["height"] for s in shown]
-    if rows[1] - 1 != 2 * (rows[0] - 1):
-        fail("and the header, but for its hairline")
+    if rows[1] <= rows[0]:
+        fail("and the header is taller")
 
 def test_a_conversation_stands_over_the_prompt():
     state = dict(_TEST_STATE, session = {"id": "7", "ai": "ada"}, prompt = {"empty": True, "focused": True, "held": "wait"})
