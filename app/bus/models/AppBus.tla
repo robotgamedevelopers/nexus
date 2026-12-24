@@ -18,16 +18,20 @@
 (* the restart (Crash). The sender is never told "refused" for a message   *)
 (* the store holds, so it does not send it again.                          *)
 (* Row 3.8 (BUS-1 restart half): the driver's record carries the bus       *)
-(* attempt it took, in the same store transaction as the turn (driverHas, *)
-(* durable). A restart loses a kept answer; the probe then answers from    *)
-(* that record (ReconcilePositive / ReconcileNegative), never by liveness. *)
+(* attempt it is about to send, in the same store transaction as the turn  *)
+(* (driverHas, durable), before the line is written. A restart loses a     *)
+(* kept answer, or falls between that commit and the write (GiveCutSet);   *)
+(* the probe then answers from that record: an attempt it does not name    *)
+(* was never taken (ReconcileNegative), one it names may have been         *)
+(* (MarkUnknown: the AI is shown it once more, said to be so). Never by    *)
+(* liveness, and never told delivered on the record alone.                 *)
 (***************************************************************************)
 EXTENDS Integers, Sequences, FiniteSets
 
 CONSTANTS AIs, Sessions, Owner, Keys, BoardNotes, MaxMsgs, MaxCrashes, MaxAsides, Mode, Tabs, FinishFaults
 
 Modes == {"ok", "silentlylost", "doubletake", "midturnavailable", "deliverwhileoff", "secretmessage", "stackscheduled", "closerestores", "migratedrop", "skipnotice",
-          "finishforget", "postbeforefiles", "uncertainasrefused", "probebyliveness"}
+          "finishforget", "postbeforefiles", "uncertainasrefused", "probebyliveness", "evidenceisproof"}
 DefaultOwner == [s \in Sessions |-> IF s = 1 THEN "a" ELSE "b"]
 ASSUME Mode \in Modes
 ASSUME \A s \in Sessions : Owner[s] \in AIs
@@ -307,13 +311,30 @@ ReconcileNegSet(M) ==
     /\ UNCHANGED <<duty, turn, crashes, msgCount, msgTo, msgClean, msgTurns, schedCount, boardOpen,
                  boardChecked, boardTakers, midTurnDeliveredAvail, deliveredWhileOff, asideVars>>
 
-\* Positive: the driver's record holds this attempt (ConfirmedAccepted), so it is delivered and never given again.
-\* After a restart this is how a kept answer the restart lost is decided.
+\* The driver's record names the attempt and its line was never written: the commit of the record landed with an
+\* uncertain outcome (the engine fails stop, nothing is sent), or the process died between that commit and the write.
+\* Only the restart follows. Bounded by the restarts left.
+GiveCutSet(M) ==
+    /\ FinishFaults
+    /\ crashes < MaxCrashes
+    /\ M # {}
+    /\ M \subseteq 1..msgCount
+    /\ M \cap unrecorded = {}
+    /\ M \cap driverHas = {}
+    /\ \A m \in M : msgState[m] = "pending"
+    /\ driverHas' = driverHas \cup M
+    /\ UNCHANGED <<unrecorded, noteFiles>>
+    /\ UNCHANGED tabVars
+    /\ UNCHANGED <<duty, turn, crashes, msgCount, msgTo, msgState, msgClean, msgTurns, schedCount, boardOpen,
+                 boardChecked, boardTakers, midTurnDeliveredAvail, deliveredWhileOff, asideVars>>
+
+\* Mode "evidenceisproof" is the reversed witness: the record's naming the attempt taken as proof that the driver had
+\* it, so a message whose line was never written is told delivered and never reaches the AI.
 ReconcilePosSet(M) ==
+    /\ Mode = "evidenceisproof"
     /\ M # {}
     /\ M \subseteq driverHas
     /\ M \cap unrecorded = {}
-    /\ ~ProbeByLiveness
     /\ \A m \in M : msgState[m] = "pending"
     /\ msgState' = [m \in 1..MaxMsgs |-> IF m \in M THEN "delivered" ELSE msgState[m]]
     /\ UNCHANGED tabVars
@@ -321,6 +342,8 @@ ReconcilePosSet(M) ==
     /\ UNCHANGED <<duty, turn, crashes, msgCount, msgTo, msgClean, msgTurns, schedCount, boardOpen,
                  boardChecked, boardTakers, midTurnDeliveredAvail, deliveredWhileOff, asideVars>>
 
+\* The driver's record names the attempt (EngineBusWakeSink::probe_attempt, MayHaveAccepted), or the tab has no
+\* authoritative probe: the message may have been read. The AI is shown it once more, said to be so.
 MarkUnknownSet(M) ==
     /\ M # {}
     /\ M \subseteq 1..msgCount
@@ -554,10 +577,12 @@ Live ==
 
 \* Fail stop (row 3.8): a failed send's commit stops the engine; nothing else happens until the restart.
 FailedSend == \E s \in Sessions : SendRefused(s) \/ SendUncertain(s)
+\* So does the driver's own commit, or the process dying, before a taken message's line is written.
+GiveCut == \E m \in 1..MaxMsgs : GiveCutSet({m})
 
 Next ==
     \/ ~stopped /\ Live /\ UNCHANGED stopped
-    \/ ~stopped /\ FailedSend /\ stopped' = TRUE
+    \/ ~stopped /\ (FailedSend \/ GiveCut) /\ stopped' = TRUE
     \/ Crash /\ stopped' = FALSE
     \/ Stutter
 
@@ -577,6 +602,8 @@ NoneWhileOff == ~deliveredWhileOff
 NoUnredactedSecret == \A m \in 1..MaxMsgs : (m <= msgCount) => msgClean[m] = TRUE
 NoStackedScheduled == \A a \in AIs, k \in Keys : schedCount[a, k] <= 1
 OneTurnPerMessage == \A m \in 1..MaxMsgs : msgTurns[m] <= 1
+\* A message told delivered was given to a driver.
+DeliveredWasGiven == \A m \in 1..MaxMsgs : msgState[m] = "delivered" => msgTurns[m] >= 1
 \* A session archived stays archived unless an explicit Restore: no close brings one back.
 ArchivedStaysArchived == \A t \in closed : archived[t]
 NoMessageLostOnMigrate == ~lostOnMigrate

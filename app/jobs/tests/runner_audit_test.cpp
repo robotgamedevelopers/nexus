@@ -1,4 +1,5 @@
 // Runner and ended-notice cases from Rowan’s #1443, including the fast-exit notification on audit failure.
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -357,6 +358,50 @@ void exit_unrecorded_keeps_the_exit() {
     CHECK_OK(held.shutdown());
 }
 
+// A job's last words are read before its terminal row is written: once that row is stored nobody reads its pipes again,
+// so a commit that lands and is told uncertain, or a stop just after it, would lose them.
+void last_output_read_before_the_terminal_write() {
+    phase("last_output_read_before_the_terminal_write");
+    ManualClock clock{1700000000};
+    AuditLog audit(clock);
+    nexus::core::held::Manager held;
+    CHECK_OK(held.open());
+    nexus::core::held::Epoch ep = 0;
+    CHECK_OK(held.begin_app(ep));
+    AllCaps caps;
+    struct RefusingStore final : MemoryJobStore {
+        bool refuse = false;
+        Status upsert(const JobRecord& row) override {
+            return refuse ? Status{Code::os, 0, "test: refused"} : MemoryJobStore::upsert(row);
+        }
+    } store;
+    {
+        JobManager mgr(held, clock, audit, &store, &caps);
+        JobSpec spec = admin_sleeper();
+        spec.argv = {self, "audit-helper", "line-say", "last-words"};
+        JobRecord rec;
+        CHECK_OK(mgr.submit(spec, rec));
+        const auto lent = mgr.lent_handles(rec.id);
+        CHECK(!lent.empty() && lent[0] != nullptr);
+        if (!lent.empty() && lent[0] != nullptr) {
+            CHECK_OK(nexus::core::platform::write_all(*lent[0], "go\n", 3));
+        }
+        // Exited before the manager looks, so its first poll is the one that writes the terminal row.
+        nexus::core::held::HeldInfo hi;
+        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+        while (held.poll(rec.held_id, hi).ok() && hi.record.state != nexus::core::held::State::exited &&
+               std::chrono::steady_clock::now() < until) {
+        }
+        CHECK(hi.record.state == nexus::core::held::State::exited);
+        store.refuse = true;
+        CHECK_REFUSED(mgr.poll(rec.id, rec), Code::os);
+        CHECK(rec.state == JobState::running);
+        CHECK(contains(mgr.tail_log(rec.id), "last-words"));
+        store.refuse = false;
+    }
+    CHECK_OK(held.shutdown());
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -366,6 +411,12 @@ int main(int argc, char** argv) {
         std::string line;
         std::getline(std::cin, line);
         return std::atoi(argv[3]);
+    }
+    if (argc >= 4 && std::string(argv[1]) == "audit-helper" && std::string(argv[2]) == "line-say") {
+        std::string line;
+        std::getline(std::cin, line);
+        std::cout << argv[3] << std::endl;
+        return 0;
     }
     CHECK_OK(nexus::core::platform::self_path(self));
     fs::remove_all("work");
@@ -377,6 +428,7 @@ int main(int argc, char** argv) {
     cancel_is_never_held_back();
     ended_notice_not_given_or_confirmed_unrecorded();
     exit_unrecorded_keeps_the_exit();
+    last_output_read_before_the_terminal_write();
     fs::remove_all("work");
     return check::finish("app_jobs_runner_audit_test");
 }

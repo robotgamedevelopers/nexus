@@ -49,6 +49,7 @@ public:
     enum class Mode { DispatchedPending, AcceptSync, FailStart };
     Mode mode = Mode::DispatchedPending;
     bool by_liveness = false;
+    bool as_proof = false;  // --faulty-evidenceisproof: the record's naming the attempt taken as proof it was given
     std::map<std::uint64_t, std::uint64_t> record;  // bus session -> the attempt the driver's record holds
     WalkStore* refuse_finish = nullptr;  // armed: the finish commit after this delivery is refused
 
@@ -68,8 +69,8 @@ public:
     ReconcileProbe probe_attempt(std::uint64_t session_id, std::uint64_t attempt, const std::string&) override {
         if (by_liveness) return ReconcileProbe::ConfirmedNotAccepted;
         const auto it = record.find(session_id);
-        return it != record.end() && it->second == attempt ? ReconcileProbe::ConfirmedAccepted
-                                                           : ReconcileProbe::ConfirmedNotAccepted;
+        if (it == record.end() || it->second != attempt) return ReconcileProbe::ConfirmedNotAccepted;
+        return as_proof ? ReconcileProbe::ConfirmedAccepted : ReconcileProbe::MayHaveAccepted;
     }
 };
 
@@ -146,6 +147,7 @@ int main(int argc, char** argv) {
     BuiltinSecretScanner scanner;
     WalkWakeSink sink;
     sink.by_liveness = args.faulty == "probebyliveness";
+    sink.as_proof = args.faulty == "evidenceisproof";
 
     auto make_engine = [&](bool reset_fault) {
         auto eng = std::make_unique<BusEngine>(backend, clock, scanner, sink);
@@ -291,10 +293,20 @@ int main(int argc, char** argv) {
     std::vector<int> kept;
     // Row 3.8 (BUS-1 restart half): the first, third, ... refused finish is followed by a restart (off the random
     // stream) when the kept batch is the only one taken: the kept answer is lost with the engine, and recovery asks
-    // the probe, which answers from the driver's record (reconcile_pos on the authoritative tab 1, mark_unknown on tab
-    // 2, as reconcile_state_locked does). The others are recorded by the tab's next dispatch, as before.
+    // the probe, which answers from the driver's record that the driver may have had it (tab 1, authoritative; tab 2 is
+    // never probed): mark_unknown on both. At odd seeds the delivery before such a restart stands for a line never written
+    // (give_cut: the driver's record names the attempt, and nothing was sent), which the bus cannot tell from the other,
+    // so it must answer the same. The others are recorded by the tab's next dispatch, as before.
     unsigned refused_finishes = 0;
     unsigned kept_restarts[3]{0, 0, 0};  // by tab
+    unsigned gives_cut = 0;
+    // No message but these is taken and unconfirmed.
+    const auto only_taken = [](const BusState& s, const std::vector<int>& these) {
+        return std::none_of(s.messages.begin(), s.messages.end(), [&](const BusMessage& m) {
+            return m.stage == MessageStage::TakenPending &&
+                   std::find(these.begin(), these.end(), static_cast<int>(m.seq)) == these.end();
+        });
+    };
 
     for (int step = 0; step < args.steps; ++step) {
         clock.advance(1000);
@@ -305,14 +317,7 @@ int main(int argc, char** argv) {
         // --faulty-finishforget the answer was forgotten: the batch stays pending and Matches refuses the record.
         // (Not under --faulty-finishforget, whose fault is in the recording path below.)
         if (!kept.empty() && refused_finishes % 2 == 1 && args.faulty != "finishforget") {
-            bool only_kept = true;
-            for (const auto& m : st.messages) {
-                if (m.stage == MessageStage::TakenPending &&
-                    std::find(kept.begin(), kept.end(), static_cast<int>(m.seq)) == kept.end()) {
-                    only_kept = false;
-                }
-            }
-            if (only_kept) {
+            if (only_taken(st, kept)) {
                 const std::uint64_t sid = kept_sid;
                 engine = make_engine(false);
                 turn_open[1] = false;
@@ -320,8 +325,10 @@ int main(int argc, char** argv) {
                 if (!engine->simulate_restart_recovery().ok) return 1;
                 // Crash and the reconcile are one call here; the crash's own stages are the model's, not observed.
                 snapshot_rec("crash", false);
-                snapshot_rec(sid == s1 ? "reconcile_pos" : "mark_unknown", true, static_cast<int>(sid), kept);
-                if (sid == s1 && args.faulty == "probebyliveness") fault_reached = true;
+                snapshot_rec("mark_unknown", true, static_cast<int>(sid), kept);
+                if (sid == s1 && (args.faulty == "probebyliveness" || args.faulty == "evidenceisproof")) {
+                    fault_reached = true;
+                }
                 ++kept_restarts[sid];
                 kept.clear();
                 continue;
@@ -565,10 +572,14 @@ int main(int argc, char** argv) {
                         engine->on_driver_state(sid, DriverSessionState{true, true, 0, clock.now_ms(), false, false});
                         if (finish_refused) {
                             snapshot_rec("dispatch", false, static_cast<int>(sid), eligible, owner_ai, "on", "k1", "none", "pending");
-                            snapshot_rec("finish_fails", true, static_cast<int>(sid), eligible);
                             kept_sid = sid;
                             kept = eligible;
                             ++refused_finishes;
+                            const bool restarts = refused_finishes % 2 == 1 && args.faulty != "finishforget" &&
+                                                  only_taken(engine->snapshot(), kept);
+                            const bool cut = restarts && args.seed % 2 == 1;
+                            if (cut) ++gives_cut;
+                            snapshot_rec(cut ? "give_cut" : "finish_fails", true, static_cast<int>(sid), eligible);
                         } else if (sink.mode == WalkWakeSink::Mode::DispatchedPending) {
                             snapshot_rec("dispatch", true, static_cast<int>(sid), eligible);
                         } else if (sink.mode == WalkWakeSink::Mode::AcceptSync) {
@@ -744,8 +755,8 @@ int main(int argc, char** argv) {
     // never dispatches to an AI off duty, or available with its turn open, so --faulty-deliverwhileoff and
     // --faulty-midturnavailable (no check runs them) always end here.
     // A walk long enough to restart with a kept answer must have done so, or it checked nothing of the restart half.
-    std::fprintf(stderr, "app_bus_walk: seed %u: restarts with a kept finish: %u of tab 1, %u of tab 2\n",
-                 static_cast<unsigned>(args.seed), kept_restarts[1], kept_restarts[2]);
+    std::fprintf(stderr, "app_bus_walk: seed %u: restarts with a kept finish: %u of tab 1, %u of tab 2; %u of them of a line never written\n",
+                 static_cast<unsigned>(args.seed), kept_restarts[1], kept_restarts[2], gives_cut);
     if (args.faulty.empty() && args.steps >= 300 && kept_restarts[1] + kept_restarts[2] == 0) {
         std::fprintf(stderr, "app_bus_walk: seed %u: no restart with a kept finish in %zu records\n",
                      static_cast<unsigned>(args.seed), records.size());

@@ -6,9 +6,14 @@
 // The kept answer is gone with the old bus, the take is still TakenPending, and the engine's own sink
 // (app/engine/bus_wake_sink.h) answers the bus's probe from the driver's record (app/drivers/bus_given.h).
 //
-// What would be wrong: a message the driver already had given again after the restart (the probe of before, by
-// liveness: Fault::ProbeByLiveness is the negative control and must give it twice), or one it never had left undelivered
-// (a probe that trusts a stale attempt of the same tab).
+// The record is stored before the prompt's line is written, so for a turn or a steer it cannot say whether the driver
+// had the line: the message is Unknown and the AI is shown it once more, with that said (v1 gives a cut turn's messages
+// again once, saying so: tests/fixtures/v1-parity/row-26 R13, R14). A prompt in the driver's queue is the driver's.
+//
+// What would be wrong: a message the driver may have had given again as if it were new (the probe of before, by
+// liveness: Fault::ProbeByLiveness is the negative control and must do that), one that never reached the driver told
+// DELIVERED and lost (evidence taken as proof), or one it never took left undelivered (a probe that trusts a stale
+// attempt of the same tab).
 //
 // v1 (the spec, v1.0.80): a pass holds what it tells the drivers until its batch is durable (src/server/pass.h:1-24,
 // Drivers::release at src/server/drivers.cpp:2475-2540), and fails stop when the store fails (src/server/server.cpp:
@@ -54,6 +59,18 @@ void check(bool cond, const char* expr, int line, const std::string& detail = {}
 constexpr const char* kGuid = "0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a5";
 constexpr const char* kDir = "/bus-deliver-restart";
 
+// A MemFs whose directory sync fails while fail_dir_sync is set: a commit then lands and answers Uncertain.
+class DirSyncFailFs final : public store::MemFs {
+public:
+    bool fail_dir_sync = false;
+    store::Status sync_dir(const std::string& dir) override {
+        if (fail_dir_sync) return store::Status::failed("made-up directory sync failure");
+        return store::MemFs::sync_dir(dir);
+    }
+};
+
+constexpr const char* kMayHave = "has unknown status and may have been accepted before driver exit";
+
 // The engine's sink, with MemFs's next write refused once the driver has answered: the bus's next commit, the finish
 // (BusEngine::record_finish_locked), then fails and the store refuses every write after it.
 class FinishFaultSink final : public bus::WakeSink {
@@ -61,11 +78,13 @@ public:
     FinishFaultSink(bus::WakeSink& inner, store::MemFs& fs) : inner_(inner), fs_(fs) {}
     bool arm = false;
     int armed = 0;
+    DirSyncFailFs* uncertain_give = nullptr;  // set: the driver's own commit of this delivery is uncertain
     std::vector<bus::WakeDeliveryRequest> requests;
     std::vector<bus::WakeDeliveryOutcome::Kind> answers;
 
     bus::WakeDeliveryOutcome deliver(const bus::WakeDeliveryRequest& req) override {
         requests.push_back(req);
+        if (uncertain_give != nullptr) uncertain_give->fail_dir_sync = true;
         bus::WakeDeliveryOutcome out = inner_.deliver(req);
         answers.push_back(out.kind);
         if (arm) {
@@ -188,9 +207,9 @@ bool make_home(Server& s, Home& h) {
     return s.mgr->create_or_update_session(cfg).is_ok();
 }
 
-// The driver took m1 (its record holds the turn and the attempt), the finish was refused, the server restarted.
-// Right: m1 reads DELIVERED and is never given again, and the tab's next message is given once.
-// fault ProbeByLiveness (the probe before): the restart requeues m1 and it is given twice.
+// The driver took m1 (its record names the turn and the attempt), the finish was refused, the server restarted.
+// Right: m1 is not given again as new; the tab's next message is given once, and with it m1 is shown once more, said to
+// be one the AI may have had. fault ProbeByLiveness (the probe before): the restart requeues m1 and it is given as new.
 void driver_had_it(engine::EngineBusWakeSink::Fault fault) {
     const bool control = fault == engine::EngineBusWakeSink::Fault::ProbeByLiveness;
     store::MemFs fs;
@@ -224,7 +243,7 @@ void driver_had_it(engine::EngineBusWakeSink::Fault fault) {
         attempt = s.faulty->requests.empty() ? 0 : s.faulty->requests[0].expected_attempt;
         CHECK(attempt != 0);
         // The driver's record carries the attempt: written with the turn, before the fault.
-        CHECK(s.mgr->bus_attempt_given(h.to) == attempt);
+        CHECK(s.mgr->bus_given(h.to).attempt == attempt);
         CHECK(!delivered(*s.bus, "quill", m1_id));
     }
     fs.clean_reboot();  // the restart: what was synced is what there is
@@ -234,7 +253,7 @@ void driver_had_it(engine::EngineBusWakeSink::Fault fault) {
         CHECK(!"setup: the restarted server did not open");
         return;
     }
-    CHECK(s.mgr->bus_attempt_given(h.to) == attempt);
+    CHECK(s.mgr->bus_given(h.to).attempt == attempt);
     CHECK(s.bus->simulate_restart_recovery().ok);
     CHECK(s.mgr->start_driver(std::to_string(h.to)).is_ok());
     (void)s.bus->dispatch_session(h.to);
@@ -242,10 +261,11 @@ void driver_had_it(engine::EngineBusWakeSink::Fault fault) {
     if (control) {
         // The negative control: the check below would catch the probe of before.
         CHECK_D(m1_given == 2, std::to_string(m1_given));
+        CHECK(count_in(writes, kMayHave) == 0);
         return;
     }
     CHECK_D(m1_given == 1, std::to_string(m1_given));
-    CHECK_D(delivered(*s.bus, "quill", m1_id), s.bus->delivery_status("quill", m1_id));
+    CHECK(!delivered(*s.bus, "quill", m1_id));
     CHECK(s.faulty->requests.empty());  // nothing of m1 was handed to the driver again
 
     // The tab is not held behind m1: the next message is given, once. (The turn m1 opened was closed by the restart.)
@@ -253,7 +273,58 @@ void driver_had_it(engine::EngineBusWakeSink::Fault fault) {
     CHECK(m2.status.ok);
     (void)s.bus->dispatch_session(h.to);
     CHECK_D(count_in(writes, "made-up-body-m2-had") == 1, std::to_string(count_in(writes, "made-up-body-m2-had")));
-    CHECK(count_in(writes, "made-up-body-m1-had") == 1);
+    CHECK(count_in(writes, "made-up-body-m1-had") == 2);
+    CHECK(count_in(writes, kMayHave) == 1 && count_in({writes.back()}, kMayHave) == 1);
+}
+
+// The driver's own commit of m1's turn is uncertain: it lands, the store fails, and the line is never written. The
+// server restarts and the record names the attempt.
+// Right: m1 reads neither DELIVERED nor lost: the AI is shown it, said to be one it may have had. Evidence taken as
+// proof would read DELIVERED, and the text would never reach anyone.
+void uncertain_give_never_written() {
+    DirSyncFailFs fs;
+    CHECK(fs.make_dir(kDir).is_ok());
+    std::vector<std::string> writes;
+    drivers::MockProcessHost host{[&writes](std::string_view line) {
+        writes.emplace_back(line);
+        return std::vector<std::string>{};
+    }};
+    Home h;
+    std::string m1_id;
+    std::uint64_t attempt = 0;
+    {
+        Server s;
+        if (!s.open(fs, host, engine::EngineBusWakeSink::Fault::None) || !make_home(s, h)) {
+            CHECK(!"setup: the first server did not open");
+            return;
+        }
+        CHECK(s.mgr->start_driver(std::to_string(h.to)).is_ok());
+        const bus::SendReceipt m1 = s.bus->send(bus::SendRequest{h.from, {}, "wren", "first", "made-up-body-m1-unsent", {}, {}});
+        CHECK(m1.status.ok);
+        m1_id = m1.message_id;
+        s.faulty->uncertain_give = &fs;
+        CHECK(!s.bus->dispatch_session(h.to).status.ok);
+        CHECK(s.st->outcome_uncertain());  // the fault fired, on the driver's commit
+        CHECK(s.faulty->answers.size() == 1 && s.faulty->answers[0] != bus::WakeDeliveryOutcome::Kind::AcceptedInTurn);
+        CHECK(count_in(writes, "made-up-body-m1-unsent") == 0);
+        attempt = s.faulty->requests.empty() ? 0 : s.faulty->requests[0].expected_attempt;
+    }
+    fs.fail_dir_sync = false;
+    fs.clean_reboot();
+
+    Server s;
+    if (!s.open(fs, host, engine::EngineBusWakeSink::Fault::None)) {
+        CHECK(!"setup: the restarted server did not open");
+        return;
+    }
+    CHECK(attempt != 0 && s.mgr->bus_given(h.to).attempt == attempt);  // the commit landed
+    CHECK(s.bus->simulate_restart_recovery().ok);
+    CHECK(!delivered(*s.bus, "quill", m1_id));
+    CHECK(s.mgr->start_driver(std::to_string(h.to)).is_ok());
+    CHECK(s.bus->send(bus::SendRequest{h.from, {}, "wren", "second", "made-up-body-m2-unsent", {}, {}}).status.ok);
+    CHECK(s.bus->dispatch_session(h.to).status.ok);
+    CHECK_D(count_in(writes, "made-up-body-m1-unsent") == 1, std::to_string(count_in(writes, "made-up-body-m1-unsent")));
+    CHECK(count_in(writes, kMayHave) == 1);
 }
 
 // The driver never had m1 (it was down: FailedStart), the finish was refused, the server restarted. The driver's
@@ -283,7 +354,7 @@ void driver_never_had_it() {
         CHECK(s.bus->dispatch_session(h.to).status.ok);
         CHECK(delivered(*s.bus, "quill", m0_id));
         attempt0 = s.faulty->requests.empty() ? 0 : s.faulty->requests[0].expected_attempt;
-        CHECK(attempt0 != 0 && s.mgr->bus_attempt_given(h.to) == attempt0);
+        CHECK(attempt0 != 0 && s.mgr->bus_given(h.to).attempt == attempt0);
     }
     fs.clean_reboot();  // a clean restart: m0's turn is closed, the driver is down until started
     {
@@ -303,7 +374,7 @@ void driver_never_had_it() {
         CHECK(!rep.status.ok);
         CHECK(s.st->failed());
         CHECK(count_in(writes, "made-up-body-m1-never") == 0);
-        CHECK(s.mgr->bus_attempt_given(h.to) == attempt0);  // only m0's attempt is on record
+        CHECK(s.mgr->bus_given(h.to).attempt == attempt0);  // only m0's attempt is on record
     }
     fs.clean_reboot();
 
@@ -336,17 +407,18 @@ void evidence_only_with_a_bus_give() {
     CHECK(s.mgr->start_driver(sid).is_ok());
     std::uint64_t turn = 0;
     CHECK(s.mgr->submit_prompt(sid, "made-up person prompt", &turn, /*is_peer=*/false).is_ok() && turn != 0);
-    CHECK(s.mgr->bus_attempt_given(h.to) == 0);
+    CHECK(s.mgr->bus_given(h.to).attempt == 0);
     CHECK(s.st->list(std::string(drivers::kBusGivenKind)).empty());
     // A turn is open, so the bus's prompt joins the queue: that record holds it, and carries the attempt.
     std::uint64_t queued = 0;
     CHECK(s.mgr->submit_bus_prompt(sid, "made-up peer prompt", drivers::BusGive{h.to, 41}, &queued).is_ok());
     CHECK(queued == 0);
-    CHECK(s.mgr->bus_attempt_given(h.to) == 41);
+    CHECK(s.mgr->bus_given(h.to).attempt == 41);
+    CHECK(s.mgr->bus_given(h.to).as == drivers::BusGivenAs::Queued);
     // A refused write stores neither the record nor the attempt.
     fs.fail_next_write(1);
     CHECK(!s.mgr->steer_bus_turn(sid, "made-up peer steer", drivers::BusGive{h.to, 42}).is_ok());
-    CHECK(s.mgr->bus_attempt_given(h.to) == 41);
+    CHECK(s.mgr->bus_given(h.to).attempt == 41);
 }
 
 // The store takes the prompt's record before its line is written (DRV-1); the write then fails, so the driver never had
@@ -374,7 +446,7 @@ void write_failed_then_finish_refused() {
         CHECK(host.failed_writes == 1);  // both faults fired
         CHECK(s.faulty->armed == 1 && s.st->failed());
         CHECK(s.faulty->answers.size() == 1 && s.faulty->answers[0] != bus::WakeDeliveryOutcome::Kind::AcceptedInTurn);
-        CHECK(s.mgr->bus_attempt_given(h.to) == 0);
+        CHECK(s.mgr->bus_given(h.to).attempt == 0);
     }
     host.fail_writes = false;
     fs.clean_reboot();
@@ -384,7 +456,7 @@ void write_failed_then_finish_refused() {
         CHECK(!"setup: the restarted server did not open");
         return;
     }
-    CHECK(s.mgr->bus_attempt_given(h.to) == 0);
+    CHECK(s.mgr->bus_given(h.to).attempt == 0);
     CHECK(s.bus->simulate_restart_recovery().ok);
     CHECK(s.mgr->start_driver(std::to_string(h.to)).is_ok());
     (void)s.bus->dispatch_session(h.to);
@@ -413,7 +485,7 @@ void evidence_taken_back_only_with_its_prompt() {
     CHECK(!s.mgr->steer_bus_turn(sid, "made-up peer steer", drivers::BusGive{h.to, 51}).is_ok());
     CHECK(host.failed_writes == 1);
     CHECK(!s.st->failed());
-    CHECK(s.mgr->bus_attempt_given(h.to) == 0);
+    CHECK(s.mgr->bus_given(h.to).attempt == 0);
 
     // An earlier prompt waits; the turn ends, and its open fails to write: the queue holds it with no turn open.
     std::uint64_t queued = 9;
@@ -421,7 +493,7 @@ void evidence_taken_back_only_with_its_prompt() {
     drivers::proto::Done done;
     done.turn = turn;
     host.says.push_back(drivers::proto::encode_driver_message(done));
-    (void)s.mgr->poll_session(sid, 0);
+    (void)s.mgr->poll_session(sid, 0, s.clock.now_ms());
     const drivers::SessionSnapshot* snap = s.mgr->session(sid);
     CHECK(snap != nullptr && snap->open_turn == 0 && snap->queue.size() == 1);
     const int failed_before = host.failed_writes;
@@ -429,7 +501,18 @@ void evidence_taken_back_only_with_its_prompt() {
     CHECK(host.failed_writes == failed_before + 1);  // the drain tried the earlier prompt
     snap = s.mgr->session(sid);
     CHECK(snap != nullptr && snap->open_turn == 0 && snap->queue.size() == 2);
-    CHECK(s.mgr->bus_attempt_given(h.to) == 52);
+    CHECK(s.mgr->bus_given(h.to).attempt == 52 && s.mgr->bus_given(h.to).as == drivers::BusGivenAs::Queued);
+    CHECK(s.sink->probe_attempt(h.to, 52, {}) == bus::WakeSink::ReconcileProbe::ConfirmedAccepted);
+
+    // Through the bus: a message that joins the driver's queue is the driver's, DELIVERED at once. Told busy instead,
+    // the bus would hand the driver another copy at every tick.
+    const bus::SendReceipt m = s.bus->send(bus::SendRequest{h.from, {}, "wren", "queued", "made-up-body-queued", {}, {}});
+    CHECK(m.status.ok);
+    CHECK(s.bus->dispatch_session(h.to).status.ok);
+    CHECK_D(delivered(*s.bus, "quill", m.message_id), s.bus->delivery_status("quill", m.message_id));
+    CHECK(s.bus->dispatch_session(h.to).status.ok);
+    snap = s.mgr->session(sid);
+    CHECK_D(snap != nullptr && snap->queue.size() == 3, std::to_string(snap ? snap->queue.size() : 0));
 }
 
 }  // namespace
@@ -439,6 +522,7 @@ int main() {
     driver_had_it(engine::EngineBusWakeSink::Fault::ProbeByLiveness);
     driver_never_had_it();
     evidence_only_with_a_bus_give();
+    uncertain_give_never_written();
     write_failed_then_finish_refused();
     evidence_taken_back_only_with_its_prompt();
     std::printf("app_engine_bus_deliver_restart_test: %d checks, %d failed\n", g_checks, g_fails);

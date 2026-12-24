@@ -338,7 +338,9 @@ struct WakeDeliveryOutcome {
 // A8 boundary: wakes a session driver and probes ambiguous in-flight turns after driver exit.
 class WakeSink {
 public:
-    enum class ReconcileProbe { StillPending, ConfirmedAccepted, ConfirmedNotAccepted };
+    // MayHaveAccepted: the driver was about to be given the attempt, or had it, and nothing tells which. The message
+    // becomes Unknown: the AI is shown it once more with that said, as v1 gives a cut turn's messages again.
+    enum class ReconcileProbe { StillPending, ConfirmedAccepted, ConfirmedNotAccepted, MayHaveAccepted };
     virtual ~WakeSink() = default;
     virtual WakeDeliveryOutcome deliver(const WakeDeliveryRequest& req) = 0;
     virtual ReconcileProbe probe_attempt(std::uint64_t session_id, std::uint64_t attempt_id,

@@ -5,15 +5,16 @@
 // (BusEngine::unrecorded_finishes_); a restart loses it, and the take is still TakenPending. The bus then asks the
 // engine's probe whether the driver took attempt A.
 //
-// The answer is evidence, never the driver's liveness: when the driver's session record first holds the bus's
-// prompt (the turn it opened, the steer it sent, or the queue it joined), the same store transaction also writes this
-// record: kind kBusGivenKind, key the bus session id, value the bus attempt. So the attempt is in the store exactly
-// when the driver's record holds the prompt, and after a restart (an uncertain final directory sync included: the
-// batch is durable on reopen or it is not) it is read back by key. The bus's take guard keeps one attempt per bus
-// session between its take and its finish, so the latest attempt per bus session is enough.
-//
-// The record is stored before the prompt's line is written (row 3.8, DRV-1 and DRV-2). When that write then fails,
-// the prompt never reached the driver: the record is taken back and this evidence with it, in one transaction.
+// The answer is evidence, never the driver's liveness: the store transaction in which the driver's session record first
+// takes the bus's prompt also writes this record: kind kBusGivenKind, key the bus session id, value the bus attempt and
+// what the record says of it. It is read back by key after a restart (an uncertain final directory sync included: the
+// batch is durable on reopen or it is not).
+//  - Queued: the prompt itself is in the record (the driver's queue), and the driver sends it: it has the message.
+//  - Sending: the record was stored before the prompt's line is written (row 3.8, DRV-1 and DRV-2), and does not hold
+//    the text. A restart that finds it cannot tell a line written from one that was not: the driver may have had it.
+// When the write fails, the prompt never reached the driver: the record is taken back and this evidence with it, in one
+// transaction. The bus's take guard keeps one attempt per bus session between its take and its finish, so the latest
+// attempt per bus session is enough.
 #pragma once
 
 #include "status.h"
@@ -34,13 +35,20 @@ struct BusGive {
     std::uint64_t attempt = 0;
 };
 
-// Writes the evidence in the caller's transaction (the one that stores the driver's record holding the prompt).
-Status put_bus_given(store::Transaction& tx, const BusGive& give);
+enum class BusGivenAs { Sending, Queued };
+
+struct BusGiven {
+    std::uint64_t attempt = 0;  // 0: none recorded
+    BusGivenAs as = BusGivenAs::Sending;
+};
+
+// Writes the evidence in the caller's transaction (the one that stores the driver's record).
+Status put_bus_given(store::Transaction& tx, const BusGive& give, BusGivenAs as);
 
 // Takes the evidence back, in the transaction that takes back the record: the prompt never reached the driver.
 Status erase_bus_given(store::Transaction& tx, const BusGive& give);
 
-// The attempt the store records as given for this bus session, or 0 when none is.
-std::uint64_t bus_attempt_given(const store::Store& store, std::uint64_t bus_session);
+// What the store records for this bus session.
+BusGiven bus_given(const store::Store& store, std::uint64_t bus_session);
 
 }  // namespace nexus::app::drivers

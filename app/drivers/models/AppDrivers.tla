@@ -760,7 +760,13 @@ Spec == Init /\ [][Next]_vars
 \* Pure real-state safety invariants (zero shadow fields, zero fault flags):
 OneTurn == \A s \in Sessions: openTurns[s] <= 1
 NothingSentWhileHeld == \A s \in Sessions: IsHeld(s) => openTurns[s] = 0
-AdminStartRespectsZeroQuota == \A s \in Sessions: ((quotaZero[s] \/ creditsOut[s]) /\ ~hasFallback[s] /\ ~driverAlive[s]) => driverDown[s]
+\* A stopped driver with no credits stays marked down. The one step that may leave it startable releases its hold: the
+\* reset time passed (CreditReset), and the 0% reading of before it stays until the driver's next reading.
+NoCredits(s) == (quotaZero[s] \/ creditsOut[s]) /\ ~hasFallback[s] /\ ~driverAlive[s]
+AdminStartRespectsZeroQuota ==
+    [][\A s \in Sessions: (NoCredits(s) /\ ~driverDown[s])' =>
+          \/ NoCredits(s) /\ ~driverDown[s]
+          \/ creditsOut[s] /\ ~creditsOut'[s]]_vars
 VerifiedCliOnly == cliVerified[cliActive] /\ cliCanaryOk[cliActive]
 SteersSerializedFifo == \A s \in Sessions: inFlightSteers[s] <= 1
 ReturnCarriedRequiresOwed == \A s \in Sessions: returnCarried[s] => returnOwed[s] > 0

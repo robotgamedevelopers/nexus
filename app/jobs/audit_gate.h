@@ -85,7 +85,11 @@ inline bool is_audit_failure(const Status& s) {
     return !s.ok() && (s.os_error == kAuditNotDone || s.os_error == kAuditDoneUnrecorded);
 }
 
-// The first of `a`, `b` that is not ok (a stands before b).
-inline Status first_failure(const Status& a, const Status& b) { return a.ok() ? b : a; }
+// The first of `a`, `b` that is not ok (a stands before b); a failure that is more than a missing outcome record (a
+// refused commit, say) stands before one that is only that, so no caller goes on past it.
+inline Status first_failure(const Status& a, const Status& b) {
+    if (a.ok()) return b;
+    return is_done_unrecorded(a) && !b.ok() && !is_done_unrecorded(b) ? b : a;
+}
 
 }  // namespace nexus::app::jobs::audit_gate

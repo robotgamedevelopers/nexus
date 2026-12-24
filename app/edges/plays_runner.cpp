@@ -1,4 +1,5 @@
 #include "edges/edges.h"
+#include "jobs/audit_gate.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -295,6 +296,7 @@ Status PlaysRunner::run(const PlaySpec& spec, PlayRunResult& out) {
         out.state = "failed";
         out.reason = "plays: non-zero exit";
     }
+    if (!cr.audit_failure.empty()) out.reason += "; " + cr.audit_failure;
 
     runs_.push_back(out);
     Status ss = store_->upsert(out);
@@ -312,7 +314,8 @@ Status PlaysRunner::cancel(const std::string& run_id, PlayRunResult& out) {
         Status gs = jobs_.get(r->job_id, jr);
         if (gs.ok() && jr.state == JobState::running) {
             Status cs = jobs_.cancel(r->job_id, jr);
-            if (!cs.ok()) return cs;
+            // Stopped, and only the record of it not written: the run is cancelled all the same (jobs/audit_gate.h).
+            if (!cs.ok() && !nexus::app::jobs::audit_gate::is_done_unrecorded(cs)) return cs;
         }
     }
     r->state = "cancelled";

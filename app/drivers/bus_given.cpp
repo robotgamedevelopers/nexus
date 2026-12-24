@@ -5,8 +5,13 @@
 
 namespace nexus::app::drivers {
 
-Status put_bus_given(store::Transaction& tx, const BusGive& give) {
-    const std::string value = std::to_string(give.attempt);
+namespace {
+constexpr std::string_view kQueuedMark = " queued";
+}
+
+Status put_bus_given(store::Transaction& tx, const BusGive& give, BusGivenAs as) {
+    std::string value = std::to_string(give.attempt);
+    if (as == BusGivenAs::Queued) value += kQueuedMark;
     return tx.put(std::string(kBusGivenKind), std::to_string(give.bus_session), Bytes(value.begin(), value.end()),
                   store::SchemaVersion{1, 1, 1});
 }
@@ -15,15 +20,21 @@ Status erase_bus_given(store::Transaction& tx, const BusGive& give) {
     return tx.erase(std::string(kBusGivenKind), std::to_string(give.bus_session));
 }
 
-std::uint64_t bus_attempt_given(const store::Store& store, std::uint64_t bus_session) {
+BusGiven bus_given(const store::Store& store, std::uint64_t bus_session) {
     const auto rec = store.get(kBusGivenKind, std::to_string(bus_session));
-    if (!rec || rec->value.empty()) return 0;
-    const char* first = reinterpret_cast<const char*>(rec->value.data());
-    const char* last = first + rec->value.size();
-    std::uint64_t attempt = 0;
-    const auto [end, ec] = std::from_chars(first, last, attempt);
-    if (ec != std::errc() || end != last) return 0;  // not ours: no evidence, never a guess
-    return attempt;
+    if (!rec || rec->value.empty()) return {};
+    const std::string value(rec->value.begin(), rec->value.end());
+    const char* last = value.data() + value.size();
+    BusGiven given;
+    const auto [end, ec] = std::from_chars(value.data(), last, given.attempt);
+    if (ec != std::errc()) return {};  // not ours: no evidence, never a guess
+    const std::string_view mark(end, static_cast<std::size_t>(last - end));
+    if (mark == kQueuedMark) {
+        given.as = BusGivenAs::Queued;
+    } else if (!mark.empty()) {
+        return {};
+    }
+    return given;
 }
 
 }  // namespace nexus::app::drivers

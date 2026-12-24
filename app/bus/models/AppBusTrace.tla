@@ -12,6 +12,7 @@ Step(r) ==
       [] r.op = "dispatch"      -> DispatchSet(r.sess, r.msgs)
       [] r.op = "deliver"       -> DeliverSet(r.msgs)
       [] r.op = "finish_fails"  -> FinishFailsSet(r.msgs)
+      [] r.op = "give_cut"      -> GiveCutSet(r.msgs)
       [] r.op = "record_finish" -> RecordFinishSet(r.msgs)
       [] r.op = "wake_fail"     -> WakeFailSet(r.msgs)
       [] r.op = "reconcile_neg" -> ReconcileNegSet(r.msgs)
@@ -36,7 +37,7 @@ TraceInit == Init /\ cursor = 1
 \* Fail stop (row 3.8): after a failed send the walk restarts the engine at once; any other step while stopped is
 \* refused.
 StopStep(op) ==
-    CASE op \in {"send_uncertain", "send_uncertain_refused"} -> ~stopped /\ stopped' = TRUE
+    CASE op \in {"send_uncertain", "send_uncertain_refused", "give_cut"} -> ~stopped /\ stopped' = TRUE
       [] op = "crash"                                     -> stopped' = FALSE
       [] OTHER                                            -> ~stopped /\ UNCHANGED stopped
 
