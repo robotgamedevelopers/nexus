@@ -71,7 +71,8 @@ Hold == /\ draft # 0
         /\ UNCHANGED <<n, back, order, sent, server, applied, shown, cleared, bubbleless>>
 
 \* A send: everything held and the draft last, as one message, out of the prompt on the press.
-Press(st) == /\ held \o Drafted # <<>> /\ Uploads(sent) = <<>>
+Press(st) ==
+           /\ held \o Drafted # <<>> /\ Uploads(sent) = <<>>
            /\ sent' = Append(sent, [texts |-> held \o Drafted, st |-> st])
            /\ held' = IF Fault = "keep-held" THEN held ELSE <<>>
            /\ draft' = 0 /\ back' = 0
