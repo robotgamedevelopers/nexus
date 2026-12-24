@@ -1,5 +1,6 @@
 #include "wire.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -296,11 +297,17 @@ int main(int argc, char** argv) {
     sync_ns::MemoryChannelPair channels;
     sync_ns::ServerOptions srv_opt;
     srv_opt.max_chunk_bytes = 256;
+    // The unreported-ack bound (row 3.9) at about two acks, so the walk crosses it: an accepted ack
+    // here keeps 32 bytes (no payload), a Failed one 62. Past it the server drops the link.
+    srv_opt.max_unreported_ack_bytes = 64;
+    const std::uint64_t ack_max = srv_opt.max_unreported_ack_bytes / 32;  // the most acks within it
     std::uint64_t real_handler_execs = 0;
     std::uint64_t exec_fault_offset = 0;
     std::uint64_t dedup_prior = 0;
     std::uint64_t snaps_prior = 0;
     std::uint64_t deltas_prior = 0;
+    std::uint64_t ack_drops_prior = 0;
+    std::uint64_t held_peak = 0;  // the most acks the server held for the window since the last record
     bool fail_next = false;  // the next command's transaction fails after a partial write
     auto make_tx_handler = [&]() {
         return [&](const sync_ns::SyncCommand& cmd, store_ns::Transaction& tx, sync_ns::CommandResult& res) {
@@ -358,18 +365,36 @@ int main(int argc, char** argv) {
                           ", failedCmds |-> " + std::to_string(failed_acks) +
                           ", ooAcks |-> " + std::to_string(oo_acks + fake_oo) +
                           ", phantomAcks |-> " + std::to_string(phantom_acks) +
+                          // Acks kept in records whose every outcome was delivered (row 3.9): none.
+                          ", drainedAcks |-> " + std::to_string(server->drained_dedup_acks()) +
                           // The model's command state, read off the code: srvLastCmd, the window's
                           // watermark (Min(winPendingCmds) - 1, or winNextCmd) and |winPendingCmds|.
                           ", srvLastCmd |-> " + std::to_string(server->client_last_cmd_seq(win_opt.client_id)) +
                           ", wm |-> " + std::to_string(win->acked_command_watermark()) +
                           ", pending |-> " + std::to_string(win->pending_command_count()) +
+                          // The ack bound (AppSync's AcksBounded): the most acks held at any server
+                          // tick since the last record, the bound in acks, and the drops at it.
+                          ", heldPeak |-> " + std::to_string(held_peak) +
+                          ", ackMax |-> " + std::to_string(ack_max) +
+                          ", ackDrops |-> " + std::to_string(ack_drops_prior + server->unreported_ack_drops()) +
                           ", clientEpoch |-> \"" + std::to_string(win->client_epoch()) + "\"]");
+        held_peak = server->held_acks(win_opt.client_id);
     };
 
+    // A server tick; a link the server dropped at the ack bound is reconnected by the window, as the
+    // transport's window would (any other failure ends the walk).
+    auto server_tick = [&]() -> bool {
+        const auto st = server->tick();
+        held_peak = std::max<std::uint64_t>(held_peak, server->held_acks(win_opt.client_id));
+        if (st.is_ok()) return true;
+        if (st.message.rfind("sync link dropped (unreported-acks)", 0) != 0) return false;
+        win->on_link_reconnected();
+        return true;
+    };
     auto pump_sync = [&]() -> bool {
-        for (int i = 0; i < 6; ++i) {
+        for (int i = 0; i < 8; ++i) {
             if (!win->tick().is_ok()) return false;
-            if (!server->tick().is_ok()) return false;
+            if (!server_tick()) return false;
             if (!win->tick().is_ok()) return false;
         }
         collect_acks();
@@ -380,6 +405,7 @@ int main(int argc, char** argv) {
         dedup_prior += server->deduped_cmds();
         snaps_prior += server->snapshots_sent();
         deltas_prior += server->deltas_sent();
+        ack_drops_prior += server->unreported_ack_drops();
         server->stop();
         server = std::make_unique<sync_ns::ServerSync>(*store, channels.server_side(), srv_opt);
         server->set_command_handler(make_tx_handler());
@@ -421,7 +447,7 @@ int main(int argc, char** argv) {
         if (!win->send_command("cmd", bytes_of("first-" + std::to_string(s)), nullptr).is_ok()) return false;
         channels.hold_window_to_server(sync_ns::kChannelState, true);
         if (!win->tick().is_ok()) return false;
-        if (!server->tick().is_ok()) return false;
+        if (!server_tick()) return false;
         if (!win->tick().is_ok()) return false;
         channels.hold_window_to_server(sync_ns::kChannelState, false);
         return pump_sync();
@@ -456,6 +482,19 @@ int main(int argc, char** argv) {
         if (!faulty_dup && s % 35 == 26) {
             if (!takeover_then_cmd_first(s)) return 1;
             emit("takeover");
+            continue;
+        }
+        if (!faulty_dup && s % 35 == 8) {
+            // Three commands at once, before the window can report any ack: the third crosses the
+            // bound, its ack is not sent and the link drops. The window reconnects and resends it,
+            // and it is answered from the record: each of the three runs once.
+            if (!pump_sync()) return 1;
+            for (int i = 0; i < 3; ++i) {
+                if (!win->send_command("cmd", bytes_of("burst-" + std::to_string(s) + "-" + std::to_string(i)), nullptr).is_ok())
+                    return 1;
+            }
+            if (!pump_sync()) return 1;
+            emit("ackdrop");
             continue;
         }
         if (!faulty_dup && s % 35 == 17) {

@@ -16,6 +16,7 @@
 #include <memory>
 #include <limits>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace store_ns = nexus::app::store;
@@ -683,9 +684,9 @@ void test_reply_image_blob_names_session_and_refusal_reaches_slot() {
 
     ReplyImageCache cache;
     for (const auto& b : images) (void)cache.want(b.image_key, b.image_path, b.image_blob_id, b.image_alt, 1);
-    cache.sync_with_window(win, 1);
+    cache.sync_with_window(win);
     pump(srv, win);
-    cache.sync_with_window(win, 2);
+    cache.sync_with_window(win);
     CHECK(asked.size() == 2);
     const ReplyImageSlot* refused = cache.find(images[1].image_key);
     CHECK(refused != nullptr && refused->state == ReplyImageState::Refused);
@@ -694,12 +695,91 @@ void test_reply_image_blob_names_session_and_refusal_reaches_slot() {
     CHECK(waiting != nullptr && waiting->state == ReplyImageState::Fetching);
     // The resolver's later answer: the bytes reach the slot that waited.
     const auto png = make_valid_png(4, 3, 64);
-    CHECK(srv.put_blob(images[0].image_blob_id, store_ns::ByteSpan(png)).is_ok());
+    CHECK(srv.answer_blob(images[0].image_blob_id, store_ns::ByteSpan(png)).is_ok());
     pump(srv, win);
-    cache.sync_with_window(win, 3);
+    cache.sync_with_window(win);
     waiting = cache.find(images[0].image_key);
     CHECK(waiting != nullptr && waiting->state == ReplyImageState::Shown && waiting->original_bytes == png);
     CHECK(srv.blobs_awaited() == 0);
+    // The slot alone holds it: neither end of the link keeps a copy.
+    CHECK(!srv.holds_blob(images[0].image_blob_id) && !win.get_blob(images[0].image_blob_id));
+}
+
+// v1.0.80 let go of what is out of sight once 64 MiB is held, and read the file again when it was drawn again
+// (src/reply_images.cpp trim, src/server/reply_image.cpp).
+void test_reply_images_out_of_sight_are_let_go_and_read_again() {
+    store_ns::MemFs fs;
+    std::unique_ptr<store_ns::Store> store;
+    CHECK(store_ns::Store::open(fs, "let-go", store_ns::OpenOptions{}, store).is_ok());
+    sync_ns::MemoryChannelPair ch;
+    sync_ns::ServerSync srv(*store, ch.server_side());
+    std::vector<std::string> reads;   // what the resolver was asked for and has not answered
+    srv.set_blob_resolver([&](const std::string& id) {
+        reads.push_back(id);
+        sync_ns::ServerSync::BlobResolution r;
+        r.later = true;
+        return r;
+    });
+    CHECK(srv.start().is_ok());
+    sync_ns::WindowSync win(ch.window_side());
+    CHECK(win.send_hello().is_ok());
+    pump(srv, win);
+
+    ReplyImageCache cache;
+    const auto id = [](int n) { return sync_ns::reply_image_blob_id(41, "/tmp/" + std::to_string(n) + ".png"); };
+    const auto draw = [&](int n, std::uint64_t frame) { return cache.want(id(n), "", id(n), "", frame).state; };
+    // Every file is `width` wide now, and just over 9 MiB, so that eight pass the 64 MiB held.
+    const auto settle = [&](std::uint32_t width) {
+        for (int round = 0; round < 8; ++round) {
+            cache.sync_with_window(win);
+            CHECK(cache.in_flight_count() <= ReplyImageCache::kMaxInFlight);
+            pump(srv, win, 1);
+            const auto answer = std::exchange(reads, {});
+            const auto file = make_valid_png(width, 3, 9u * 1024u * 1024u);
+            for (const auto& asked : answer) {
+                CHECK(srv.answer_blob(asked, store_ns::ByteSpan(file)).is_ok());
+                CHECK(!srv.holds_blob(asked));
+            }
+            pump(srv, win);
+        }
+        cache.sync_with_window(win);
+    };
+    for (int n = 0; n < 7; ++n) (void)draw(n, 1);
+    settle(4);
+    CHECK(cache.held_bytes() < ReplyImageCache::kMaxHeldBytes);
+    for (int n = 0; n < 7; ++n) CHECK(cache.find(id(n))->state == ReplyImageState::Shown);
+    const std::uint64_t first_version = cache.find(id(0))->version;
+    // Within the bound an image out of sight stays, and drawn again is not asked for again.
+    (void)draw(6, 2);
+    settle(5);
+    CHECK(cache.find(id(0)) != nullptr && cache.find(id(0))->header.width_px == 4);
+    // Past it, the least recently drawn goes; what is in sight stays, however long nothing is drawn.
+    CHECK(draw(1, 3) == ReplyImageState::Shown);
+    (void)draw(7, 3);
+    settle(5);
+    CHECK(cache.find(id(0)) == nullptr);
+    CHECK(cache.find(id(1)) != nullptr && cache.find(id(7)) != nullptr && cache.find(id(7))->header.width_px == 5);
+    CHECK(cache.held_bytes() <= ReplyImageCache::kMaxHeldBytes);
+    CHECK(!win.get_blob(id(7)) && !srv.holds_blob(id(7)));
+    // Drawn again it is read again: the file rewritten since shows its new picture.
+    CHECK(draw(0, 4) == ReplyImageState::Wanted);
+    settle(6);
+    CHECK(cache.find(id(0))->state == ReplyImageState::Shown && cache.find(id(0))->header.width_px == 6);
+    CHECK(cache.find(id(0))->version != first_version);
+    CHECK(cache.held_bytes() <= ReplyImageCache::kMaxHeldBytes);
+
+    // A link lost under an ask is an ask that did not reach the server: asked again, up to three times, then said.
+    (void)draw(8, 5);
+    cache.sync_with_window(win);
+    for (unsigned lost = 1; lost < ReplyImageCache::kMaxTries; ++lost) {
+        CHECK(cache.find(id(8))->state == ReplyImageState::Fetching);
+        win.on_link_reconnected();
+        cache.sync_with_window(win);
+        CHECK(cache.find(id(8))->tries == lost && cache.find(id(8))->state == ReplyImageState::Fetching);
+    }
+    win.on_link_reconnected();
+    cache.sync_with_window(win);
+    CHECK(cache.find(id(8))->state == ReplyImageState::Refused && cache.find(id(8))->refusal_reason == "unreachable");
 }
 
 void test_issue_1098_image_quote_rich_copy_and_math() {
@@ -736,9 +816,9 @@ void test_issue_1098_image_quote_rich_copy_and_math() {
 
     ReplyImageCache cache;
     (void)cache.want(blocks[2].image_key, blocks[2].image_path, blocks[2].image_blob_id, blocks[2].image_alt, 1);
-    cache.sync_with_window(win, 1);
+    cache.sync_with_window(win);
     pump(srv, win);
-    cache.sync_with_window(win, 2);
+    cache.sync_with_window(win);
     const ReplyImageSlot* slot = cache.find(blocks[2].image_key);
     CHECK(slot != nullptr && slot->state == ReplyImageState::Shown);
     CHECK(slot->header.format == ImageFormat::Png);
@@ -3669,6 +3749,7 @@ int main() {
     test_pending_dash_perimeter_snapping_all_64_steps();
     test_issue_1098_image_quote_rich_copy_and_math();
     test_reply_image_blob_names_session_and_refusal_reaches_slot();
+    test_reply_images_out_of_sight_are_let_go_and_read_again();
     test_workspace_relative_image_fallback();
     test_reply_image_poster_viewport_geometry();
     test_inline_math_symbol_anywhere_1206();

@@ -180,6 +180,8 @@ public:
     bool scroll_transcript_at(float x, float y, float delta_y, double now_sec);
     // Zero means no editable composer owns keyboard focus.
     std::uint64_t focused_composer_session() const noexcept;
+    // Where the shown tab's composer begins in the last frame, px from the window's top; none while none shows.
+    std::optional<float> composer_top() const noexcept;
     bool insert_committed_text(std::string_view text, double now_sec);
     bool transfer_prompt_selection(bool cut, double now_sec, bool (*write_text)(std::string_view));
     void update_composing_text(std::string_view text, std::size_t offset, std::size_t caret);
@@ -230,6 +232,10 @@ public:
     const ClientLock& client_lock() const noexcept { return lock_; }
     ReplyImageCache& image_cache() noexcept { return images_; }
     const ReplyImageCache& image_cache() const noexcept { return images_; }
+    // The slot of an image a reply names, as a frame that draws it asks for it: a new one is fetched on the next sync.
+    const ReplyImageSlot& want_reply_image(const std::string& blob_id, std::string path, std::string alt) {
+        return images_.want(blob_id, std::move(path), blob_id, std::move(alt), frame_counter_);
+    }
     UiAudioEngine& audio() noexcept { return audio_; }
     const UiAudioEngine& audio() const noexcept { return audio_; }
     WidgetRenderer& renderer() noexcept { return renderer_; }

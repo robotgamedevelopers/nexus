@@ -18,6 +18,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <initializer_list>
 #include <limits>
 #include <map>
 #include <memory>
@@ -25,6 +26,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace nexus::app::window_prax {
@@ -139,6 +141,9 @@ public:
     // The parse the drawing uses, kept for the last 32 texts. Good until the next call.
     const ChatMarkdown& markdown(std::string_view source, bool keep_breaks) { return parses_.get(source, keep_breaks); }
 
+    // Adds a leaf the caller drew itself (a tool line's) to the links event() opens, until the next begin().
+    void link(PrLayoutNode leaf, const std::string& url) { links_.push_back({leaf, url}); }
+
     // A press and a release on one link opens it (v1: src/chat_selection.cpp linkAt), with nothing selected between:
     // the caller says whether something is. `slop` is how far the pointer may move, px. Never takes the event: the
     // press is the selection's too.
@@ -152,20 +157,31 @@ public:
     PictureLoads& pictures() { return loads_; }
 
 private:
-    struct Draw;     // one message being declared (reply.cpp)
-    struct Piece;    // a stretch of a paragraph in one face
-    struct TableSizing;
+    struct Draw;     // one message being declared (reply.cpp, reply_table.cpp)
+    // A long table's columns as each of its pieces sizes them: for each, the row of its widest cell, its longest word,
+    // and whether it wraps at spaces alone.
+    struct TableSizing {
+        struct Word { std::uint32_t row = 0; PrKitTextRole role = PrKitTextRole_Body; std::string text; };
+        std::vector<std::uint32_t> widest;
+        std::vector<Word> longest;
+        std::vector<bool> whole;
+    };
     struct FontFree { void operator()(PrTextFont* font) const { prTextFontRelease(font); } };
     struct LayoutFree { void operator()(PrTextLayout* layout) const { prTextLayoutDestroy(layout); } };
-    struct Face { const PrFontFamily* family = nullptr; std::unique_ptr<PrTextFont, FontFree> font; };
+    struct Face { bool mono = false; std::unique_ptr<PrTextFont, FontFree> font; };
     struct Link { PrLayoutNode leaf; std::string url; };
     struct Held {                                 // an image, by "session:path"
         std::shared_ptr<const std::string> bytes;
+        std::uint64_t version = 0;                // the facts' version they are
         PictureLoads::Handle picture;
         std::uint64_t drawn = 0;                  // the Frame::serial that last drew it
     };
 
     std::string link_at(Frame& f, PrVec2 point) const;
+    // A face of the kit's ui or mono family like `like` (its locale), made once.
+    PrTextFont* face(Frame& f, const PrTextFont* like, bool mono, float size, float weight, bool italic);
+    // The advance of `text` in `font`, with no wrap.
+    float shaped(Frame& f, std::string_view text, PrTextFont* font);
 
     ChatMarkdownCache parses_;
     std::vector<Face> faces_;
@@ -179,9 +195,22 @@ private:
     PictureLoads loads_;
     std::map<std::string, Held> images_;
     std::uint64_t shapings_ = 0;
-    std::uint64_t serial_ = 0;
+    std::uint64_t serial_ = 0, theme_ = 0;
     double lit_until_ = -1.0;
+    bool asking_ = false;                         // an image drawn last round is still on its way
 };
+
+// The picture at its size: as wide as `room` where the image has the pixels for it, never larger than its own pixels at
+// the display's ratio, at most look.max_height tall; its corners rounded, nothing round it. While it loads, an empty box
+// of that size, so that nothing moves when it comes. False when it did not load: the caller says so. `box` is given its
+// frame once it shows (v1: src/view.cpp picture :3650).
+bool draw_picture(Frame& f, PrLayoutNode parent, const PictureLoads::Picture* picture, std::uint32_t width_px,
+                  std::uint32_t height_px, float room, const ReplyLook::Image& look, PrUiKey key,
+                  PrLayoutNode* box = nullptr);
+
+// `pattern` with each {name} that `fields` has replaced, once: what is put in is not read again (v1: uiFormat).
+std::string fill_words(std::string_view pattern,
+                       std::initializer_list<std::pair<std::string_view, std::string_view>> fields);
 
 // Text that came at [start, end) of `text`, lit from now, in at most 16 steps of whole characters (v1: lightNewText).
 // Nothing on a display no brighter than SDR white, or for a person who asked for less motion.

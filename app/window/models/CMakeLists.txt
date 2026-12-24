@@ -109,3 +109,18 @@ foreach(fault open-copies off-press-passes)
                    PROPERTY Matches WALK app_window_image_menu_walk DATA ImageMenuTraceData SEED 1 STEPS 400
                    FAULTY ${fault})
 endforeach()
+
+# The transcript's items (transcript_items.h): the spec in both of hide mode's states, its reversed witnesses, the code's
+# traces, and one whose switches the code is not told of, so that they stack.
+app_window_tlc(app_window_tlc_items AppTranscriptItems AppTranscriptItems.cfg pass)
+app_window_tlc(app_window_tlc_items_all AppTranscriptItems AppTranscriptItemsAll.cfg pass)
+app_window_tlc(app_window_tlc_items_stack AppTranscriptItems witnesses/WItemsStack.cfg invariant PROPERTY NoStack)
+app_window_tlc(app_window_tlc_items_noshift AppTranscriptItems witnesses/WItemsNoShift.cfg invariant PROPERTY HeldNames)
+app_window_tlc(app_window_tlc_items_nouncut AppTranscriptItems witnesses/WItemsNoUncut.cfg invariant PROPERTY PiecesWhole)
+app_window_tlc(app_window_tlc_items_notrim AppTranscriptItems witnesses/WItemsNoTrim.cfg invariant PROPERTY HeldNames)
+foreach(seed 1 2 3 4)
+    app_window_tlc(app_window_tlc_items_trace_${seed} AppTranscriptItemsTrace AppTranscriptItemsTrace.cfg pass
+                   WALK app_window_transcript_items_walk DATA AppTranscriptItemsTraceData SEED ${seed} STEPS 400)
+endforeach()
+app_window_tlc(app_window_tlc_items_trace_faulty AppTranscriptItemsTrace AppTranscriptItemsTrace.cfg deadlock
+               WALK app_window_transcript_items_walk DATA AppTranscriptItemsTraceData SEED 1 STEPS 400 FAULTY switch)
