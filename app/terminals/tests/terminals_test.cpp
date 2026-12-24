@@ -248,7 +248,7 @@ void test_paint() {
     const TerminalRef a = view(1, {"one", "two", "three"});
     // First paint: autowrap off, erased, every row, the modes, the cursor.
     std::string p = paint_terminal(nullptr, *a, 20, 3);
-    CHECK(p.rfind("\x1b[?7l", 0) == 0);
+    CHECK(p.rfind("\x1b[?1049l\x1b[?7l", 0) == 0);
     CHECK(contains(p, "\x1b[2J") && contains(p, "one") && contains(p, "two") && contains(p, "three"));
     CHECK(contains(p, "\x1b[?1h") && contains(p, "\x1b[?2004l"));
     CHECK(contains(p, "\x1b[2;3H\x1b[?25h"));
