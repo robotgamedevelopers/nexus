@@ -20,6 +20,7 @@ namespace {
 
 namespace fs = std::filesystem;
 using namespace nexus::app;
+namespace starlark = nexus::starlark;
 
 class Holder final : public engine::WindowPainter {
 public:

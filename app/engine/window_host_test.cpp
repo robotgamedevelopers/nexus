@@ -22,6 +22,7 @@ namespace {
 namespace fs = std::filesystem;
 namespace ci = nexus::core::interface;
 using namespace nexus::app;
+namespace starlark = nexus::starlark;
 using engine::WindowHost;
 
 int failures = 0;
@@ -34,12 +35,12 @@ void check(bool passed, const std::string& message) {
 
 bool has(const std::string& text, const std::string& part) { return text.find(part) != std::string::npos; }
 
-// The painter: refuses a tree that says "refuse", and answers inputs as the test sets.
+// The painter: refuses a tree of the kind "refuse", and answers inputs as the test sets.
 class Recorder final : public engine::WindowPainter {
 public:
     bool show(const std::string&, const std::string& view, std::string& error) override {
         ++shows;
-        if (has(view, "refuse")) {
+        if (has(view, R"("kind":"refuse")")) {
             error = "tree(refuse) is of a kind the engine does not draw";
             return false;
         }
