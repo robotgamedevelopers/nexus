@@ -187,7 +187,7 @@ void run_suite(const char* repo_root) {
     const bool asked = desktop.pump_until([&] {
         (void)server.async_jobs().run_next_manual_work();
         (void)server.drain_async_completions();
-        return machine->looked.size() >= 3;
+        return machine->looked.size() >= 4;
     });
     if (!asked) {
         const auto* sweeper = server.job_sweeps() ? server.job_sweeps()->sweeper("bo") : nullptr;
@@ -201,10 +201,11 @@ void run_suite(const char* repo_root) {
     }
     require(asked, "bo's turn asks about each of bo's jobs");
     (void)server.drain_async_completions();
-    // Each ask is bo's own ssh, by bo's login.
+    // Each AI's jobs are asked about as the server comes back, each by its own login and key: ada's one as ada.
     require(machine->logins.size() == 3 + machine->looked.size(), "every ssh names its login");
-    for (std::size_t i = 3; i < machine->logins.size(); ++i) require(machine->logins[i] == "bo", "a sweep asks as its AI");
-    for (const std::string& job : machine->looked) require(job != machine->ran[2], "ada's job is not asked about");
+    for (std::size_t i = 0; i < machine->looked.size(); ++i) {
+        require(machine->logins[3 + i] == (machine->looked[i] == machine->ran[2] ? "ada" : "bo"), "a sweep asks as its AI");
+    }
     const std::string after = own_list(server, "bo");
     require(after.find(machine->ran[0]) == std::string::npos, "the job that ended came off");
     require(after.find(machine->ran[1]) != std::string::npos, "the one that runs stays");
