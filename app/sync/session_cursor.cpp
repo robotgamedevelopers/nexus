@@ -1599,7 +1599,9 @@ static bool verify_r243_entries(const std::vector<SyncedTranscriptEntry>& entrie
         if (e.entry_seq <= prev_seq) return false;
         prev_seq = e.entry_seq;
         if (!e.sealed && (i + 1u < entries.size() || e.kind != SyncedTranscriptKind::Ai)) return false;
-        if (e.kind == SyncedTranscriptKind::CommandNotice) {
+        if (e.kind == SyncedTranscriptKind::Tool || e.kind == SyncedTranscriptKind::Bus || e.compaction) {
+            sealed_before_cmd_turn = 0;     // a block of its own follows, or the entry says it goes on
+        } else if (e.kind == SyncedTranscriptKind::CommandNotice) {
             if (!e.sealed) return false;
             if (i > 0) sealed_before_cmd_turn = e.turn_id;
         } else if (e.kind == SyncedTranscriptKind::Ai && sealed_before_cmd_turn != 0 &&

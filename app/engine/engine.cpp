@@ -2681,6 +2681,7 @@ void UnifiedServerEngine::close() {
     active_reserves_.clear();
     recover_prompts_ = true;
     published_activity_.clear();
+    published_stamp_.clear();
     transcript_log_.clear();
     if (store_) (void)store_->close();
 }
@@ -3083,7 +3084,8 @@ store::Status UnifiedServerEngine::publish_roster_sessions() {
     });
 }
 
-static sync::SessionProjectionInput driver_projection(const drivers::SessionSnapshot& snap, std::uint64_t sid);
+static sync::SessionProjectionInput driver_projection(const drivers::SessionSnapshot& snap, std::uint64_t sid,
+                                                      bool with_transcript = true);
 static void apply_dispatch_status(sync::SessionProjectionInput& input, const sync::SessionStatusRecord& dispatch);
 
 store::Status UnifiedServerEngine::record_prompt_result(const sync::PromptOutboxRecord& row,
@@ -3213,7 +3215,8 @@ store::Status UnifiedServerEngine::dispatch_window_prompts(std::uint64_t now_ms)
     return drained;
 }
 
-static sync::SessionProjectionInput driver_projection(const drivers::SessionSnapshot& snap, std::uint64_t sid) {
+static sync::SessionProjectionInput driver_projection(const drivers::SessionSnapshot& snap, std::uint64_t sid,
+                                                      bool with_transcript) {
     sync::SessionProjectionInput input;
     input.session_id = sid;
     input.session_id_str = snap.config.session_id;
@@ -3234,6 +3237,7 @@ static sync::SessionProjectionInput driver_projection(const drivers::SessionSnap
             input.queued_person_prompts.push_back(prompt.text);
         }
     }
+    if (!with_transcript) return input;
     input.transcript_entries.reserve(snap.transcript.size());
     using Kind = drivers::SessionSnapshot::TranscriptItem::Kind;
     // A sealed driver chunk has no continuation bit. Reconstruct it from
@@ -3258,10 +3262,17 @@ static sync::SessionProjectionInput driver_projection(const drivers::SessionSnap
             break;
         case Kind::Notice:
             entry.kind = sync::SyncedTranscriptKind::CommandNotice;
-            notice_turn = item.turn;
+            // The driver ended the AI's block for a compaction, as for a tool: what follows is a block of its own.
+            notice_turn = item.compaction ? 0 : item.turn;
             break;
-        case Kind::Tool: entry.kind = sync::SyncedTranscriptKind::Tool; break;
-        case Kind::Bus: entry.kind = sync::SyncedTranscriptKind::Bus; break;
+        case Kind::Tool:
+            entry.kind = sync::SyncedTranscriptKind::Tool;
+            notice_turn = 0;
+            break;
+        case Kind::Bus:
+            entry.kind = sync::SyncedTranscriptKind::Bus;
+            notice_turn = 0;    // the item says itself whether it cut a block
+            break;
         }
         input.transcript_entries.push_back(std::move(entry));
     }
@@ -3278,16 +3289,47 @@ static void apply_dispatch_status(sync::SessionProjectionInput& input, const syn
     input.last_error_message = dispatch.error_message;
 }
 
+// Everything driver_projection reads of a session but its texts, which are named by their lengths and by the manager's
+// count of the steps that could have changed them: the same again, and the projection would be the one last published.
+static std::string projection_stamp(const drivers::SessionSnapshot& snap) {
+    std::size_t text = 0;
+    for (const auto& item : snap.transcript) text += item.text.size();
+    std::string out;
+    const auto num = [&out](std::uint64_t n) {
+        out += std::to_string(n);
+        out += ' ';
+    };
+    for (const std::uint64_t n : {snap.revision, static_cast<std::uint64_t>(snap.transcript.size()),
+                                  static_cast<std::uint64_t>(text), static_cast<std::uint64_t>(snap.growing_text.size()),
+                                  static_cast<std::uint64_t>(snap.queue.size()), snap.open_turn, snap.next_turn}) {
+        num(n);
+    }
+    for (const bool b : {snap.open_turn_is_peer, snap.growing_continuing, snap.driver_alive, snap.driver_down,
+                         snap.sign_in_held, snap.credits.out(), snap.last_turn_errored, snap.turn_errored}) {
+        num(b ? 1u : 0u);
+    }
+    num(snap.last_exit_status ? static_cast<std::uint64_t>(static_cast<std::uint32_t>(*snap.last_exit_status)) + 1u : 0u);
+    return out + snap.last_error_code + ' ' + snap.last_error_message;
+}
+
 store::Status UnifiedServerEngine::project_driver(const drivers::SessionSnapshot& snap, std::uint64_t sid) {
-    auto input = driver_projection(snap, sid);
+    // This runs for every session many times a second: a transcript that did not change is not copied and compared.
+    std::string stamp = projection_stamp(snap);
+    const auto last = published_stamp_.find(sid);
+    const bool changed = last == published_stamp_.end() || last->second != stamp;
+    auto input = driver_projection(snap, sid, changed);
     // Dispatch failures survive idle ticks. An unconfirmed delivery also survives later submissions.
     if (const auto old = store_->get(sync::kKindSessionStatus, input.session_id_str)) {
         sync::SessionStatusRecord prior;
         if (!sync::decode_session_status_record(old->value, prior)) return store::Status::failed("invalid session status");
         apply_dispatch_status(input, prior);
     }
-    auto published = sync::publish_session_projection(*store_, input, nullptr, &transcript_log_);
-    if (!published.is_ok()) return published;
+    if (changed) {
+        published_stamp_.erase(sid);
+        auto published = sync::publish_session_projection(*store_, input, nullptr, &transcript_log_);
+        if (!published.is_ok()) return published;
+        published_stamp_[sid] = std::move(stamp);
+    }
     if (!cursor_->is_open(sid)) {
         if (!cursor_->register_session(snap.config.ai_name, sid, false).is_ok())
             return store::Status::failed("cursor registration failed");
@@ -3368,7 +3410,7 @@ bool UnifiedServerEngine::drivers_at_work() const {
     if (!drivers_) return false;
     for (const auto& id : drivers_->session_ids()) {
         const auto* snap = drivers_->session(id);
-        if (snap && (snap->open_turn != 0 || snap->child_count != 0 || !snap->queue.empty())) return true;
+        if (snap && snap->open_turn != 0 && snap->driver_alive) return true;
     }
     return false;
 }
@@ -5370,6 +5412,7 @@ bool UnifiedWindowEngine::handle_session_switch_key(const core::interface::Input
     using Do = SessionKeyAction::Do;
     if (action.what == Do::NotTheirs) return false;
     if (!shell_.record_user_input(now_sec)) return true;
+    if (action.close_menu) shell_.close_tab_menu(tab_id);
     if (action.what == Do::Step) {
         (void)shell_.step_session(tab_id, action.by, now_sec, action.wrap);
     } else if (action.what == Do::Pick) {

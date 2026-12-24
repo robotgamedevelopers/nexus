@@ -107,6 +107,12 @@ void test_claude_tool_lines_are_v1s() {
         if (b.items()[1].text != c.line) std::fprintf(stderr, "got: %s\nwant: %s\n", b.items()[1].text.c_str(), c.line);
         CHECK(b.items()[1].kind == Kind::Tool && b.items()[1].text == c.line && !b.items()[1].peer);
     }
+    {
+        Bench b(Harness::Claude);
+        b.prompt("go");
+        b.raw(tool_use("Bash", "{\"command\":\"" + two_hundred_and_one + "\"}"));
+        CHECK(b.items()[1].text == "Bash: " + std::string(199, 'x') + "\xE2\x80\xA6");
+    }
     // At most 200 UTF-16 units, the last an ellipsis; a character outside the basic plane counts two and is not cut.
     CHECK(cut_units(two_hundred_and_one, 200) == std::string(199, 'x') + "\xE2\x80\xA6");
     CHECK(cut_units(std::string(200, 'x'), 200) == std::string(200, 'x'));
@@ -145,7 +151,8 @@ void test_tool_line_stands_between_the_texts_around_it() {
 void test_bus_message_opens_a_turn_as_its_own_entry() {
     Bench b(Harness::Mock);
     std::uint64_t turn = 0;
-    CHECK(b.mgr->submit_prompt("7", "ENVELOPE", &turn, true, 0, {"nexus/rowan\nhello\n\nare you there", "nexus/stella\nx\n\ny"})
+    CHECK(b.mgr->submit_prompt("7", "ENVELOPE", &turn, true, 0,
+                               std::vector<std::string>{"nexus/rowan\nhello\n\nare you there", "nexus/stella\nx\n\ny"})
               .is_ok());
     CHECK(turn != 0);
     CHECK(b.items().size() == 2);
@@ -160,15 +167,41 @@ void test_queued_bus_message_is_shown_when_its_turn_opens() {
     Bench b(Harness::Mock);
     const auto turn = b.prompt("go");
     std::uint64_t queued = 9;
-    CHECK(b.mgr->submit_prompt("7", "ENVELOPE", &queued, true, 0, {"nexus/rowan\nhello\n\nhi"}).is_ok());
+    CHECK(b.mgr->submit_prompt("7", "ENVELOPE", &queued, true, 0, std::vector<std::string>{"nexus/rowan\nhello\n\nhi"}).is_ok());
     CHECK(queued == 0 && b.items().size() == 1);
-    CHECK(b.snap().queue.size() == 1 && b.snap().queue[0].bus_shown.size() == 1);
-    SessionSnapshot stored;
-    const auto rec = b.store->get(std::string(DriverSessionManager::kSessionKind), "7");
-    CHECK(rec && deserialize_session(rec->value, stored).is_ok());
-    CHECK(stored.queue.size() == 1 && stored.queue[0].bus_shown == b.snap().queue[0].bus_shown);
+    CHECK(b.snap().queue.size() == 1 && b.snap().queue[0].bus_shown->size() == 1);
+    {
+        std::unique_ptr<DriverSessionManager> again;    // what a restarted server reads
+        CHECK(DriverSessionManager::open(*b.store, b.host, "guid", "/srv", again).is_ok());
+        const auto& queue = again->session("7")->queue;
+        CHECK(queue.size() == 1 && queue[0].bus_shown == std::vector<std::string>{"nexus/rowan\nhello\n\nhi"});
+    }
     b.say(proto::Done{turn, proto::Outcome::Ok, {}, {}});
     CHECK(b.items().size() == 2 && b.items()[1].kind == Kind::Bus && b.items()[1].text == "nexus/rowan\nhello\n\nhi");
+}
+
+// A message Claude never took is given back as the other AI's, and its entry is not made a second time.
+void test_untaken_bus_steer_is_not_shown_twice() {
+    Bench b(Harness::Claude);
+    b.prompt("go");
+    CHECK(b.mgr->steer_open_turn("7", "ENVELOPE", false, nullptr, 1000,
+                                 std::vector<std::string>{"nexus/rowan\nhello\n\nhi"}).is_ok());
+    CHECK(b.items().size() == 2 && b.items()[1].kind == Kind::Bus);
+    const std::string result = R"({"type":"result","subtype":"success","is_error":false,"result":"ok"})";
+    b.raw(result);
+    b.raw(result);
+    CHECK(b.snap().open_turn == 2 && b.snap().open_turn_is_peer);
+    CHECK(b.items().size() == 2);
+}
+
+// Nothing to show (an outside AI's own broadcast come back): the envelope is not shown in its place.
+void test_nothing_to_show_shows_nothing() {
+    Bench b(Harness::Mock);
+    std::uint64_t turn = 0;
+    CHECK(b.mgr->submit_prompt("7", "ENVELOPE", &turn, true, 0, std::vector<std::string>{}).is_ok());
+    CHECK(turn != 0 && b.items().empty());
+    CHECK(b.mgr->steer_open_turn("7", "ENVELOPE 2", false, nullptr, 0, std::vector<std::string>{}).is_ok());
+    CHECK(b.items().empty());
 }
 
 // Taken into the person's running turn: below the words shown so far, and the reply goes on under it.
@@ -176,7 +209,8 @@ void test_bus_message_steered_into_a_turn() {
     Bench b(Harness::Mock);
     const auto turn = b.prompt("go");
     b.say(proto::Text{turn, "First half"});
-    CHECK(b.mgr->steer_open_turn("7", "ENVELOPE", false, nullptr, 0, {"nexus/rowan\nhello\n\nhi"}).is_ok());
+    CHECK(b.mgr->steer_open_turn("7", "ENVELOPE", false, nullptr, 0,
+                                 std::vector<std::string>{"nexus/rowan\nhello\n\nhi"}).is_ok());
     b.say(proto::Text{turn, ", second half."});
     b.say(proto::Done{turn, proto::Outcome::Ok, {}, {}});
     CHECK(b.items().size() == 4);
@@ -251,7 +285,7 @@ void test_compaction_as_claude_and_codex_report_it() {
     CHECK(compactions(a, {begin, none}) == "sf");
 
     HarnessAdapter c(Harness::Codex);
-    c.set_vendor_session("root");
+    c.bind_codex_thread("root");
     const auto item = [](const char* method, const char* thread) {
         return std::string(R"({"method":")") + method + R"(","params":{"threadId":")" + thread +
                R"(","turnId":"t","item":{"type":"contextCompaction","id":"c"}}})";
@@ -279,6 +313,8 @@ int main() {
     test_bus_message_opens_a_turn_as_its_own_entry();
     test_queued_bus_message_is_shown_when_its_turn_opens();
     test_bus_message_steered_into_a_turn();
+    test_untaken_bus_steer_is_not_shown_twice();
+    test_nothing_to_show_shows_nothing();
     test_answers_and_the_account_switch_are_marked_and_kept();
     test_compaction();
     test_compaction_as_claude_and_codex_report_it();
