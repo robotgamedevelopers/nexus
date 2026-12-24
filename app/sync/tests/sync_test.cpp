@@ -257,6 +257,7 @@ void test_kind_filter_snapshot_delta_and_resume() {
     CHECK(store->transact([](store_ns::Transaction& tx) {
         if (auto st = tx.put("private", "server-only", bytes_of("private")); !st.is_ok()) return st;
         if (auto st = tx.put(sync_ns::kKindPromptOutbox, "internal", bytes_of("private")); !st.is_ok()) return st;
+        if (auto st = tx.put(sync_ns::kKindSessionPromptsApplied, "42", bytes_of("12345678")); !st.is_ok()) return st;
         return tx.put("session_transcript", "42", bytes_of("visible"));
     }).is_ok());
 
@@ -274,6 +275,21 @@ void test_kind_filter_snapshot_delta_and_resume() {
     pump(server, win);
     CHECK(win.ready());
     CHECK(win.get("session_transcript", "42").has_value());
+    // How far its prompts are applied goes with the transcript, though the filter does not name it; and never without.
+    CHECK(win.get(sync_ns::kKindSessionPromptsApplied, "42").has_value());
+    {
+        sync_ns::MemoryChannelPair other;
+        sync_ns::ServerOptions no_transcript;
+        no_transcript.expose_kind = [](std::string_view kind) { return kind == "private"; };
+        sync_ns::ServerSync narrow(*store, other.server_side(), no_transcript);
+        CHECK(narrow.start().is_ok());
+        sync_ns::WindowOptions narrow_options;
+        narrow_options.client_id = "narrow-window";
+        sync_ns::WindowSync narrow_win(other.window_side(), narrow_options);
+        pump(narrow, narrow_win);
+        CHECK(narrow_win.ready());
+        CHECK(!narrow_win.get(sync_ns::kKindSessionPromptsApplied, "42").has_value());
+    }
     CHECK(win.kinds().count("private") == 0);
     CHECK(win.kinds().count(sync_ns::kKindPromptOutbox) == 0);
 
