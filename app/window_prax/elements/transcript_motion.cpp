@@ -215,6 +215,19 @@ public:
     // ---- A round ----
 
     void take_up(Frame& f) override {
+        keep_places(f);
+        read_place(f, shown_);
+        // A wheel's turn off the end has moved nothing yet: it has left the end all the same.
+        PrLayoutScrollInfo info{};
+        PrLayoutVec target{};
+        leaving_ = false;
+        if (laid_at_ && prLayoutNodeScrollInfo(f.tree, scroller_, &info) && info.scrollContainer) {
+            prUiScrollTarget(f.ui, scroller_, &target);
+            leaving_ = target.y.raw < info.range.bottom.raw;
+        }
+    }
+
+    void keep_places(Frame& f) {
         const auto kept = f.kept<ScrollPlaces>("transcript.places");
         if (places_ == kept) return;
         for (const auto& [id, offset] : places_->offsets) kept->offsets.insert_or_assign(id, offset);
@@ -224,7 +237,7 @@ public:
     TranscriptPlace place(Frame& f, const TranscriptColumn& column, PrLayoutNode scroller, float viewport) override {
         const std::uint64_t session = column.session();
         now_ = f.time_s;
-        take_up(f);
+        keep_places(f);
         const bool came = session != shown_;
         if (came) {
             menu_.cancel();
@@ -265,8 +278,12 @@ public:
             to.y = prLayoutUnitFromPx(prLayoutUnitToPx(to.y) + left);
             prUiScrollTo(f.ui, scroller_, to, PrUiScrollBehavior_Smooth);
         }
-        const auto kept = places_->offsets.find(shown_);
-        laid_at_ = kept == places_->offsets.end() ? std::nullopt : std::optional<float>(kept->second);
+        PrLayoutScrollInfo info{};
+        laid_at_.reset();
+        if (scroller_ != kPrLayoutNodeNone && prLayoutNodeScrollInfo(f.tree, scroller_, &info) && info.scrollContainer) {
+            laid_at_ = prLayoutUnitToPx(info.offset.y);
+        }
+        leaving_ = false;
         now_ = f.time_s;
     }
 
@@ -277,8 +294,10 @@ public:
 
     std::optional<float> scrolled(std::uint64_t session) const override {
         const auto kept = places_->offsets.find(session);
-        return kept == places_->offsets.end() ? std::nullopt : std::optional<float>(kept->second);
+        if (kept != places_->offsets.end()) return kept->second;
+        return session == shown_ && leaving_ ? laid_at_ : std::nullopt;
     }
+    std::optional<float> laid_at() const override { return laid_at_; }
 
     void stand(std::uint64_t session, std::optional<float> offset) override {
         if (offset) {
@@ -701,7 +720,8 @@ private:
     std::uint64_t shown_ = 0;
     bool moved_ = false;
     float glide_left_ = 0;                  // px of a wheel's glide to go on with once this frame is laid out
-    std::optional<float> laid_at_;          // where the last layout left the shown session, none at its end
+    std::optional<float> laid_at_;          // where the last layout left the shown session, at its end too
+    bool leaving_ = false;                  // at its end, with a wheel's glide off it that has moved nothing yet
     PrLayoutNode scroller_ = kPrLayoutNodeNone;
     double now_ = 0;
 

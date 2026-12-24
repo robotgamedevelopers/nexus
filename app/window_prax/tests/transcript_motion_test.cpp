@@ -58,6 +58,7 @@ public:
     }
     void declare(Frame& f, PrLayoutNode parent) override {
         f_ = &f;
+        motion_->take_up(f);
         entries_ = f.facts().transcript(session_)->entries;
         heights();
         group();
@@ -97,7 +98,7 @@ public:
     }
     void laid_out(Frame& f) override {
         motion_->laid_out(f, *this);
-        anchor_ = motion_->scrolled(session_);
+        anchor_ = motion_->laid_at();
     }
     bool event(Frame& f, const PrAppEvent& e) override {
         return motion_->event(f, *this, e);
@@ -237,7 +238,7 @@ struct Rig {
     Edits edits;
     std::uint64_t session = 1, serial = 0, focus = 0;
     std::string what, query, layer = "{}";
-    bool find = false, transcript = true;
+    bool find = false, transcript = true, selected = false;
     double time = 1.0;
     std::vector<std::string> events;
 
@@ -261,7 +262,7 @@ struct Rig {
             "{\"window\":{\"platform\":\"linux\"},\"session\":{\"id\":\"1\"},\"find\":{\"open\":" +
             std::string(find ? "true" : "false") + ",\"query\":\"" + query + "\",\"focus\":" + std::to_string(focus) +
             ",\"current\":0,\"total\":0,\"capped\":false},\"transcript\":{\"serial\":" + std::to_string(serial) +
-            ",\"session\":\"" + std::to_string(session) + "\",\"what\":\"" + what + "\",\"selected\":false}}";
+            ",\"session\":\"" + std::to_string(session) + "\",\"what\":\"" + what + "\",\"selected\":" + (selected ? "true" : "false") + "}}";
         std::string children = call("find_bar", state);
         children.pop_back();
         if (transcript) {
@@ -448,6 +449,47 @@ void history_above_takes_no_scroll() {
           "a glide goes as far with history arriving: " + std::to_string(with) + ", not " + std::to_string(alone));
 }
 
+// The same for the scroll that leaves the end: the page comes in its very frame, or while a wheel's turn has moved nothing.
+void history_takes_nothing_from_leaving_the_end() {
+    const auto leave = [](bool wheel, int before, bool with_history) {
+        Rig r;
+        lines(r.facts, 1, 80);
+        r.tree();
+        r.frame();
+        const float from = r.top(60);
+        core::interface::Input up;
+        up.kind = InputKind::scroll;
+        up.x = 200;
+        up.y = 150;
+        up.dy = wheel ? 3 * core::interface::kScrollLinePoints : 45;
+        up.scroll_lines = wheel;
+        r.window.push(up);
+        for (int i = 0; i < before; ++i) r.frame();
+        if (with_history) history(r.facts, 1, 10);
+        for (int i = 0; i < 60; ++i) r.frame();
+        return r.top(with_history ? 70 : 60) - from;
+    };
+    for (const bool wheel : {false, true}) {
+        for (int before = 0; before < 4; ++before) {
+            const float alone = leave(wheel, before, false), with = leave(wheel, before, true);
+            check(alone > 40 && std::fabs(with - alone) < 1.5f,
+                  std::string(wheel ? "a wheel" : "a trackpad") + " leaves the end, history " + std::to_string(before) +
+                      " frames later: " + std::to_string(with) + ", not " + std::to_string(alone));
+        }
+    }
+    // A view nobody moves stays at its end.
+    Rig r;
+    lines(r.facts, 1, 80);
+    r.tree();
+    r.frame();
+    history(r.facts, 1, 10);
+    r.frame();
+    r.facts.add(1, "after");
+    r.frame();
+    r.frame();
+    check(r.seen(90), "at its end, history moves nothing and it follows");
+}
+
 void the_keys_scroll() {
     Rig r;
     lines(r.facts, 1, 80);
@@ -580,12 +622,27 @@ void the_field_keeps_to_itself() {
     check(!r.window.keyboard(key('w', mod::super)) && !r.window.keyboard(key('n', mod::alt)) &&
               !r.window.keyboard(key(0xFF52, mod::super)) && !r.window.keyboard(key(0xFF0D)),
           "and none of the window's");
+    for (const std::uint32_t more : {mod::shift, mod::alt}) {
+        check(!r.window.offer(key('x', mod::super | more)) && !r.window.keyboard(key('x', mod::super | more)) &&
+                  !r.window.keyboard(key('c', mod::control | more)),
+              "a cut or a copy with another key held is not one of them: the kit's would delete and copy nothing");
+    }
+    check(!r.window.keyboard(key('y', mod::super)), "nor one that edits nothing");
+    check(r.window.keyboard(key('x', mod::shift)) && r.window.keyboard(key('y')), "a capital is typed");
     // All of it is selected, as the bar opens.
     r.edits.refuse = true;
     check(r.window.offer(key('x', mod::super)), "a cut is taken");
     r.frame();
     check(r.said("text_changed").empty(), "and deletes nothing the clipboard did not take");
     r.edits.refuse = false;
+    r.selected = true;
+    r.tree();
+    r.frame();
+    check(!r.window.offer(key('c', mod::super)) && r.edits.copied.text.empty(),
+          "while something is selected in the transcript, a copy is that one's");
+    r.selected = false;
+    r.tree();
+    r.frame();
     check(r.window.offer(key('c', mod::super)) && r.edits.copied.text == "some words", "a copy copies");
     check(r.window.offer(key('x', mod::super)), "a cut");
     r.frame();
@@ -741,6 +798,7 @@ int main() {
     a_small_scroll_leaves_the_end();
     a_wheels_notch_glides_all_the_way();
     history_above_takes_no_scroll();
+    history_takes_nothing_from_leaving_the_end();
     the_keys_scroll();
     each_session_keeps_its_place();
     find_shows_each_match();

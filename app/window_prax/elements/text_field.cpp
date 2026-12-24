@@ -20,6 +20,7 @@ public:
         if (given_key().empty()) return r.fail(where + " has no key");
         return r.text(node, "text", next_.text, where) && r.text(node, "placeholder", next_.placeholder, where) &&
                r.choice(node, "size", kSizes, next_.size, where) && r.number(node, "focus", 0, 9e15, next_.focus, where) &&
+               r.flag(node, "copies", next_.copies, where) &&
                next_.place.read(r, node, where);
     }
 
@@ -65,16 +66,19 @@ public:
         }
     }
 
-    // Text, and the keys that edit a line: the letters of the edits and the keys that move and delete, with whatever is
-    // held; a character with nothing but Shift. Every other key is the window's.
+    // Text, and the keys that edit a line: the keys that move and delete, with whatever is held; the letters of the edits
+    // with Command or Control, a copy and a cut with nothing beside it, as event() takes them (the kit's cut deletes with
+    // anything held, and here copies nothing); a character with nothing but Shift. Every other key is the window's.
     bool keyboard(const Frame& f, const PrAppEvent& e) const override {
         if (!f.has_keyboard(edit_)) return false;
         if (e.kind != PrAppEventKind_KeyDown && e.kind != PrAppEventKind_KeyUp) return true;
         const bool held = (e.modifiers & ~(PrAppModifierFlag_CapsLock | PrAppModifierFlag_Shift)) != 0;
         switch (e.keyboard.key) {
         case PrAppKey_Left: case PrAppKey_Right: case PrAppKey_Home: case PrAppKey_End: case PrAppKey_Backspace:
-        case PrAppKey_Delete: case PrAppKey('A'): case PrAppKey('C'): case PrAppKey('X'): case PrAppKey('V'):
-        case PrAppKey('Z'): case PrAppKey('Y'): return true;
+        case PrAppKey_Delete: return true;
+        case PrAppKey('A'): case PrAppKey('V'): case PrAppKey('Z'):
+            return !held || (e.modifiers & (PrAppModifierFlag_Super | PrAppModifierFlag_Control)) != 0;
+        case PrAppKey('C'): case PrAppKey('X'): return !held || command_alone(e);
         case PrAppKey_Up: case PrAppKey_Down: return !held;
         default: return !held && e.keyboard.key >= PrAppKey(32) && e.keyboard.key < PrAppKey(127);
         }
@@ -84,11 +88,9 @@ public:
     // that a cut there would only delete.
     bool event(Frame& f, const PrAppEvent& e) override {
         if (e.kind != PrAppEventKind_KeyDown || !f.has_keyboard(edit_)) return false;
-        const auto held = static_cast<PrAppModifierFlags>(e.modifiers & ~PrAppModifierFlag_CapsLock);
         const bool cut = e.keyboard.key == PrAppKey('X');
-        if ((!cut && e.keyboard.key != PrAppKey('C')) || (held != PrAppModifierFlag_Super && held != PrAppModifierFlag_Control)) {
-            return false;
-        }
+        if ((!cut && e.keyboard.key != PrAppKey('C')) || !command_alone(e)) return false;
+        if (!cut && !spec_.copies.value_or(true)) return false;   // the game has something else to copy
         const auto range = prUiTextEditSelection(f.ui, edit_);
         const std::size_t from = std::min<std::size_t>(std::min(range.anchor, range.caret), text_.size());
         const std::size_t to = std::min<std::size_t>(std::max(range.anchor, range.caret), text_.size());
@@ -101,6 +103,11 @@ public:
     }
 
 private:
+    static bool command_alone(const PrAppEvent& e) {
+        const auto held = static_cast<PrAppModifierFlags>(e.modifiers & ~PrAppModifierFlag_CapsLock);
+        return held == PrAppModifierFlag_Super || held == PrAppModifierFlag_Control;
+    }
+
     void say(Frame& f) {
         said_.push_back(text_);
         if (said_.size() > 64) said_.erase(said_.begin());   // a game that takes none of them
@@ -112,6 +119,7 @@ private:
         std::string text, placeholder;
         std::optional<PrKitControlSize> size;
         std::optional<double> focus;
+        std::optional<bool> copies;   // off: a copy is left to the window, whatever is selected here
         PlaceSpec place;
     };
     Spec spec_, next_;

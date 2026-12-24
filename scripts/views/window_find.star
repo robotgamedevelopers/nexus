@@ -136,6 +136,8 @@ def find_bar(state, layer = {}):
                 "key": "find-field",
                 "text": find.get("query", ""),
                 "focus": find["focus"],
+                # What is selected in the transcript is copied first, whatever is selected here.
+                "copies": not state.get("transcript", {}).get("selected", False),
                 "width_percent": FIELD_WIDTH_PERCENT,
                 "flex": "fixed",
             },
@@ -306,6 +308,8 @@ def test_the_bar_is_there_while_open():
         fail("the field, the count and the two buttons")
     if children[0]["text"] != "pie":
         fail("the field holds the query")
+    if not children[0]["copies"] or find_bar(_state(open = True, selected = True))[0]["children"][0]["copies"]:
+        fail("what is selected in the transcript is copied before the field's")
 
 def test_events():
     s = _state(open = True)

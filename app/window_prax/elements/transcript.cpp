@@ -255,7 +255,7 @@ private:
         TranscriptItems all, hidden;             // hide mode off, and on
         std::vector<window::EntrySign> signs;    // the entries as they were grouped
         struct At { std::uint64_t seq; float into; };
-        std::optional<At> at;                    // where a view scrolled up stands: the entry at its top, and how far in
+        std::optional<At> at;                    // where the view stood at the last layout: the entry at its top, and how far in
         bool flush = false;                      // it was taller than its page at the last layout
         bool stood_again = false;                // it was moved there since the last round
         TranscriptItems& shown(bool hide) { return hide ? hidden : all; }
@@ -620,7 +620,7 @@ void Transcript::laid_out(Frame& f) {
     motion_->laid_out(f, *this);
     measure(f);
     held_->at.reset();
-    if (const auto offset = motion_->scrolled(spec_.session)) {
+    if (const auto offset = motion_->laid_at()) {
         if (const auto top = items().anchor(source(), *offset, kept_->inset)) {
             held_->at = Held::At{held_->signs[top->entry].seq, top->into};
         }
