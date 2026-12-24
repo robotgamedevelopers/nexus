@@ -52,6 +52,9 @@ outbound_test(app_outbound_mail_test outbound_mail_test.cpp unit)
 # nexus_discord's calls, against a scripted Discord API in the fake.
 outbound_test(app_outbound_discord_test outbound_discord_test.cpp unit)
 
+# nexus_bsky's calls, against a scripted AT Protocol server in the fake.
+outbound_test(app_outbound_bsky_test outbound_bsky_test.cpp unit)
+
 # The same walk over nexus_mail list sessions (a conversation: a read before the first send, sends after reads), with
 # a bound of 400 bytes (models/OutboundCallMailTrace.cfg).
 add_executable(app_outbound_mail_walk outbound_walk.cpp)

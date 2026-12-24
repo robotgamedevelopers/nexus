@@ -235,6 +235,50 @@ bool parse_discord_arguments(const broker::JsonValue& args, outbound::DiscordReq
     return outbound::validate_discord_request(out, why);
 }
 
+bool parse_bsky_arguments(const broker::JsonValue& args, outbound::BskyRequest& out, std::string& why) {
+    out = outbound::BskyRequest{};
+    why.clear();
+    if (!args.is_object()) {
+        why = "nexus_bsky arguments must be a JSON object.";
+        return false;
+    }
+    for (const auto& [k, v] : args.object_val) {
+        if (is_forbidden_key(k) || k == "handle") {
+            why = outbound::kBskyCrossAiRefusal;
+            return false;
+        }
+        std::string* into = k == "action"  ? &out.action
+                            : k == "text"  ? &out.text
+                            : k == "uri"   ? &out.uri
+                            : k == "cid"   ? &out.cid
+                            : k == "actor" ? &out.actor
+                                           : nullptr;
+        if (into == nullptr && k != "limit") {
+            why = "Unknown field \"" + clean_one_line(k) + "\".";
+            return false;
+        }
+        if (v.is_null()) continue;
+        if (into == nullptr) {
+            const double num = v.is_number() ? v.as_double() : -1.0;
+            if (num < 1 || num > 50 || num != static_cast<double>(static_cast<int>(num))) {
+                why = "limit must be an integer from 1 to 50.";
+                return false;
+            }
+            out.limit = static_cast<int>(num);
+        } else if (!v.is_string()) {
+            why = k + " must be a string.";
+            return false;
+        } else {
+            *into = v.string_val;
+        }
+    }
+    if (out.action.empty()) {
+        why = "action is required (timeline, notifications, post, reply, or follow).";
+        return false;
+    }
+    return outbound::validate_bsky_request(out, why);
+}
+
 bool read_credentials_file(const std::string& path, std::string& text, bool& present, std::string& why) {
     text.clear();
     present = false;
@@ -346,6 +390,34 @@ bool resolve_discord_account(const OutboundTools& tools, const std::string& ai, 
     return true;
 }
 
+bool resolve_bsky_account(const OutboundTools& tools, const std::string& ai, const std::string& file_text,
+                          bool present, outbound::BskyAccount& out, std::string& why) {
+    out = outbound::BskyAccount{};
+    broker::JsonValue a;
+    if (!decide(tools, "decide_bsky", ai, file_text, present, a, why)) return false;
+    std::string kind, secret, from, handle, pds, said;
+    a.get_string("kind", kind);
+    a.get_string("secret", secret);
+    a.get_string("from", from);
+    a.get_string("account", handle);
+    a.get_string("pds", pds);
+    a.get_string("why", said);
+    if (kind != "bsky" || from != "ai" || !is_secret_name(secret) || secret.rfind("BSKY_", 0) != 0 || handle.empty() ||
+        pds.empty() || !said.empty()) {
+        why = "Invalid Bluesky credential resolution.";
+        return false;
+    }
+    if (pds.rfind("https://", 0) != 0) {
+        why = "The Bluesky server (pds) must be an https:// URL.";
+        return false;
+    }
+    out.seat = ai;
+    out.secret_name = secret;
+    out.handle = handle;
+    out.pds = pds;
+    return true;
+}
+
 bool resolve_mail_account(const OutboundTools& tools, const std::string& ai, const std::string& file_text,
                           bool present, outbound::MailAccount& out, std::string& why) {
     out = outbound::MailAccount{};
@@ -398,6 +470,11 @@ std::shared_ptr<OutboundTools> make_outbound_tools(const std::string& state_dir,
         };
         tools->mail = std::make_shared<const outbound::MailClient>(*tools->backend, tools->secrets.get(), clock, env);
         tools->discord = std::make_shared<const outbound::DiscordClient>(*tools->backend, tools->secrets.get(), clock);
+        tools->bsky = std::make_shared<const outbound::BskyClient>(*tools->backend, tools->secrets.get(), clock, [] {
+            return static_cast<std::int64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                                 std::chrono::system_clock::now().time_since_epoch())
+                                                 .count());
+        });
     }
     return tools;
 }
@@ -435,6 +512,39 @@ std::optional<AsyncMcpToolPlan> plan_discord(const std::shared_ptr<OutboundTools
     };
     return plan;
 }
+
+std::optional<AsyncMcpToolPlan> plan_bsky(const std::shared_ptr<OutboundTools>& tools,
+                                          const broker::CallerContext& caller, const broker::JsonValue& args) {
+    outbound::BskyRequest req;
+    std::string why;
+    const auto refuse = [&](const std::string& words) {
+        return answer_now(result(false, true, words, req.action, "", caller, "bsky"));
+    };
+    if (!parse_bsky_arguments(args, req, why)) return refuse(why);
+    std::string text;
+    bool present = false;
+    if (!read_credentials_file(tools->credentials_path, text, present, why)) {
+        return refuse(std::string(kCredentialsRefused) + ": " + why);
+    }
+    outbound::BskyAccount account;
+    if (!resolve_bsky_account(*tools, caller.ai_name, text, present, account, why)) return refuse(why);
+    if (!tools->bsky) {
+        return answer_now(result(false, false,
+                                 "This nexus server cannot run Bluesky commands (" + tools->no_backend_why + ").",
+                                 req.action, account.handle, caller, "bsky"));
+    }
+    AsyncMcpToolPlan plan;
+    plan.timeout_ms = outbound::kBskyTimeoutMs + kDeadlineSlackMs;
+    plan.work = [tools, account, req, caller](const std::atomic<bool>& cancel) {
+        const outbound::BskyAnswer a = tools->bsky->run(account, req, cancel);
+        const bool ok = a.outcome == outbound::Outcome::ok;
+        broker::BrokerInfraResult r = result(ok, a.outcome == outbound::Outcome::refused, ok ? a.text : a.error,
+                                             req.action, account.handle, caller, "bsky");
+        r.key_names = {account.secret_name};
+        return r;
+    };
+    return plan;
+}
 }  // namespace
 
 std::optional<AsyncMcpToolPlan> plan_outbound_tool(const std::shared_ptr<OutboundTools>& tools,
@@ -442,6 +552,7 @@ std::optional<AsyncMcpToolPlan> plan_outbound_tool(const std::shared_ptr<Outboun
                                                    const broker::JsonValue& args) {
     if (!tools) return std::nullopt;
     if (tool == "nexus_discord") return plan_discord(tools, caller, args);
+    if (tool == "nexus_bsky") return plan_bsky(tools, caller, args);
     if (tool != "nexus_mail") return std::nullopt;
     outbound::MailRequest req;
     std::string why;

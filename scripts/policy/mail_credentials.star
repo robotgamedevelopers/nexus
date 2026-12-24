@@ -1,5 +1,5 @@
-"""nexus_mail's and nexus_discord's accounts (roadmap row 1.11): decide_mail and, the same way, decide_discord. The
-calling AI's own Mox mailbox (or Discord bot), chosen from nexus-config/credentials.json as v1.0.80's credentials policy
+"""nexus_mail's, nexus_discord's and nexus_bsky's accounts (roadmap row 1.11): decide_mail and, the same way,
+decide_discord and decide_bsky. The calling AI's own Mox mailbox (Discord bot, Bluesky account), chosen from nexus-config/credentials.json as v1.0.80's credentials policy
 chose it for op "mail" (policy/rules/server/credentials.star decide; for_mail in
 credentials_services.star). The server reads the file (owner-only, at most 1 MiB) and passes it here parsed, as `file`
 (None when there is none), with the AI its connection names. The answer names the mailbox, never a secret's value.
@@ -13,6 +13,7 @@ load(
     "policy/credentials_services.star",
     "check_ai_services",
     "fields",
+    "for_bsky",
     "for_discord",
     "for_mail",
     "is_name",
@@ -91,6 +92,30 @@ def decide_discord(file, ai):
         return refused("refused-config", err)
     return for_discord(c, ai)
 
+def decide_bsky(file, ai):
+    """The Bluesky account `ai` works: {outcome "ran", kind, name, account (the handle), secret (its BSKY_ name), from,
+    pds}, or {outcome, why} refused, in v1's words."""
+    c, err = _parse(file)
+    if err:
+        return refused("refused-config", err)
+    return for_bsky(c, ai)
+
+def test_bsky_credentials():
+    file = {
+        "bsky": {"emma-sky": {"handle": "emma.example.com", "secret": "BSKY_EMMA"}},
+        "ais": {"emma": {"bsky": "emma-sky"}, "ivy": {}},
+    }
+    a = decide_bsky(file, "emma")
+    if (a["outcome"] != "ran" or a["secret"] != "BSKY_EMMA" or a["account"] != "emma.example.com" or
+        a["pds"] != "https://bsky.social" or a["from"] != "ai"):
+        fail("emma's own account, on v1's default server: " + repr(a))
+    n = decide_bsky(file, "ivy")
+    if n["outcome"] == "ran" or "no Bluesky credential for ivy" not in n["why"] or "in ivy's vault seat" not in n["why"]:
+        fail("an AI with no account is refused, and told where its own secret goes: " + repr(n))
+    file["ais"]["ivy"] = {"bsky": "emma-sky"}
+    if decide_bsky(file, "ivy")["outcome"] != "refused-config":
+        fail("two AIs on one account are refused whole")
+
 def test_discord_credentials():
     file = {
         "discord": {"emma-bot": {"bot": "emma", "secret": "DISCORD_EMMA"}},
@@ -100,7 +125,7 @@ def test_discord_credentials():
     if a["outcome"] != "ran" or a["secret"] != "DISCORD_EMMA" or a["from"] != "ai" or "api" in a:
         fail("emma's own bot: " + repr(a))
     n = decide_discord(file, "ivy")
-    if n["outcome"] == "ran" or "no Discord bot credential for ivy" not in n["why"]:
+    if n["outcome"] == "ran" or "no Discord bot credential for ivy" not in n["why"] or "in ivy's vault seat" not in n["why"]:
         fail("an AI with no bot is refused: " + repr(n))
     d = decide_discord({"discord": file["discord"], "default": {"discord": "emma-bot"}}, "ivy")
     if d["outcome"] != "refused-config" or "default.discord is not allowed" not in d["why"]:
@@ -126,7 +151,8 @@ def test_mail_credentials():
     if b["imap_port"] != "1143" or b["smtp_port"] != "1025" or b["tls"] != "false":
         fail("ada's ports and tls=false: " + repr(b))
     n = decide_mail(good, "ivy")
-    if n["outcome"] != "refused-credential" or not n["why"].startswith("CREDENTIALS REFUSED: no Mox mailbox for ivy; "):
+    if n["outcome"] != "refused-credential" or (not n["why"].startswith("CREDENTIALS REFUSED: no Mox mailbox for ivy; ") or
+                                             "in ivy's vault seat" not in n["why"] or "nexus-server" in n["why"]):
         fail("an AI with no mailbox is refused: " + repr(n))
     if decide_mail(None, "emma")["outcome"] != "refused-credential":
         fail("no file: no mailbox")

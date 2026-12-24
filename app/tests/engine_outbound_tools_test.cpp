@@ -101,7 +101,8 @@ const char* kFile = R"({
                 "smtp_port": 1025, "tls": false}
   },
   "discord": {"emma-bot": {"bot": "emma", "secret": "DISCORD_EMMA"}},
-  "ais": {"emma": {"mail": "emma-box", "discord": "emma-bot"}, "ada": {"mail": "ada-box"}, "ivy": {}}
+  "bsky": {"emma-sky": {"handle": "emma.example.com", "secret": "BSKY_EMMA"}},
+  "ais": {"emma": {"mail": "emma-box", "discord": "emma-bot", "bsky": "emma-sky"}, "ada": {"mail": "ada-box"}, "ivy": {}}
 })";
 
 // v1's argument checks and words. Catches an argument naming another AI or credential let through.
@@ -191,7 +192,7 @@ void test_plan(Policy& policy) {
     tools->secrets = std::move(secrets);
     std::atomic<bool> cancel{false};
 
-    CHECK(!eng::plan_outbound_tool(tools, caller("emma"), "nexus_bsky", json(R"({"action":"timeline"})")));
+    CHECK(!eng::plan_outbound_tool(tools, caller("emma"), "nexus_ssh", json(R"({"action":"run"})")));
 
     auto plan = eng::plan_outbound_tool(tools, caller("emma"), "nexus_mail", json(R"({"action":"list"})"));
     CHECK(plan && plan->work && plan->timeout_ms > ob::kMailTimeoutMs);
@@ -222,6 +223,31 @@ void test_plan(Policy& policy) {
         CHECK(as_other->work(cancel).text == ob::kDiscordCrossAiRefusal);
         CHECK(discord_backend.connects == 2);
         tools->discord.reset();
+    }
+
+    // nexus_bsky, the same way.
+    {
+        fake::Backend sky;
+        sky.script.responses = {fake::ok_response(R"({"accessJwt":"a.b.c","refreshJwt":"d.e.f","did":"did:plc:emma"})"),
+                                fake::ok_response(R"({"feed":[]})")};
+        fake::Secrets password;
+        password.name = "BSKY_EMMA";
+        password.value = kPassword;
+        tools->bsky = std::make_shared<const ob::BskyClient>(sky, &password, [] { return std::uint64_t{0}; },
+                                                             [] { return std::int64_t{0}; });
+        auto feed = eng::plan_outbound_tool(tools, caller("emma"), "nexus_bsky", json(R"({"action":"timeline"})"));
+        CHECK(feed && feed->work && feed->timeout_ms > ob::kBskyTimeoutMs && sky.connects == 0);
+        const broker::BrokerInfraResult t = feed->work(cancel);
+        CHECK_MSG(t.ok && t.text == std::string(ob::kBskyBanner) + "\n(no timeline posts)", t.text);
+        CHECK(t.capability == "bsky.timeline" && t.target == "emma.example.com" && sky.last_dial.host == "bsky.social");
+        CHECK(t.key_names == std::vector<std::string>{"BSKY_EMMA"});
+        auto none = eng::plan_outbound_tool(tools, caller("ada"), "nexus_bsky", json(R"({"action":"timeline"})"));
+        const broker::BrokerInfraResult rn = none->work(cancel);
+        CHECK_MSG(rn.refused && rn.text.find("no Bluesky credential for ada") != std::string::npos, rn.text);
+        auto as_other = eng::plan_outbound_tool(tools, caller("ada"), "nexus_bsky", json(R"({"action":"timeline","handle":"emma"})"));
+        CHECK(as_other->work(cancel).text == ob::kBskyCrossAiRefusal);
+        CHECK(sky.connects == 2);
+        tools->bsky.reset();
     }
 
     // Naming another AI's mailbox in the arguments is refused; the connection's AI is the only one.

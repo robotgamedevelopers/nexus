@@ -71,6 +71,10 @@ void test_read() {
                         "32 T2 bo [BOT]: two\nlines [+1 attachment(s)]",
               a.text + a.error);
     CHECK(has(r.backend.sent.str(), "/channels/21/messages?limit=20 HTTP/1.1"));
+
+    // A byte that is no UTF-8 is shown as U+FFFD, as v1 decoded it: an answer is always UTF-8.
+    Rig bad({kBot, fake::ok_response("[{\"id\":\"33\",\"timestamp\":\"T3\",\"content\":\"a\xFF" "b\"}]")});
+    CHECK(has(bad.run(q).text, "\n33 T3 unknown: a\xEF\xBF\xBD" "b"));
 }
 
 // send, reply, react: the bodies v1 sent. Catches a message that could mention anyone, or a wrong path.
@@ -118,8 +122,9 @@ void test_failures() {
     CHECK(status("401 Unauthorized", std::string(R"({"message":"bad )") + kToken + "\"}") ==
           "Discord API rejected authentication or permissions (401): bad <DISCORD_EMMA>");
     CHECK(status("404 Not Found", R"({"message":"Unknown Channel"})") == "Discord target not found (404): Unknown Channel");
-    CHECK(status("429 Too Many", "{}") == "Discord rate limit (429): HTTP 429");
-    CHECK(status("500 Oops", "<html>") == "Discord API error (500): HTTP 500");
+    CHECK(status("429 Too Many", "{}") == "Discord rate limit (429): Too Many");
+    CHECK(status("500 Oops", "<html>") == "Discord API error (500): Oops");
+    CHECK(status("500", "<html>") == "Discord API error (500): HTTP 500");  // no words in the status line
     CHECK(has(status("200 OK", "not json"), "Discord API request failed: "));
 
     Rig classical({kBot});

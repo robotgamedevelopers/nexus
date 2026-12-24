@@ -7,6 +7,7 @@
 #include <utility>
 
 #include "app/broker/json.h"
+#include "app/outbound/text.h"
 
 namespace nexus::app::outbound {
 namespace {
@@ -17,23 +18,6 @@ constexpr const char* kUserAgent = "DiscordBot (https://github.com/robotgamedeve
 
 bool is_snowflake(std::string_view s) {
     return !s.empty() && s.size() <= 22 && std::all_of(s.begin(), s.end(), [](char c) { return c >= '0' && c <= '9'; });
-}
-
-// The bytes of the valid UTF-8 character at s[i], or 0.
-std::size_t utf8_step(std::string_view s, std::size_t i) {
-    const auto at = [&](std::size_t k) { return static_cast<unsigned char>(s[k]); };
-    const unsigned char b = at(i);
-    if (b < 0x80u) return 1;
-    const std::size_t n = b >= 0xC2u && b <= 0xDFu ? 2 : (b & 0xF0u) == 0xE0u ? 3 : b >= 0xF0u && b <= 0xF4u ? 4 : 0;
-    if (n == 0 || i + n > s.size()) return 0;
-    for (std::size_t k = 1; k < n; ++k) {
-        if ((at(i + k) & 0xC0u) != 0x80u) return 0;
-    }
-    const unsigned char c = at(i + 1);
-    if ((b == 0xE0u && c < 0xA0u) || (b == 0xEDu && c > 0x9Fu) || (b == 0xF0u && c < 0x90u) || (b == 0xF4u && c > 0x8Fu)) {
-        return 0;
-    }
-    return n;
 }
 
 // Its characters, or -1 when it is not UTF-8.
@@ -89,22 +73,6 @@ std::string field(const JsonValue& v, const char* key) {
 bool is_true(const JsonValue& v, const char* key) {
     bool b = false;
     return v.get_bool(key, b) && b;
-}
-
-// urllib.parse.quote(s, safe="").
-std::string quote(std::string_view s) {
-    static constexpr char kHex[] = "0123456789ABCDEF";
-    std::string out;
-    for (const char ch : s) {
-        const unsigned char c = static_cast<unsigned char>(ch);
-        if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' ||
-            c == '.' || c == '~') {
-            out.push_back(ch);
-        } else {
-            out += {'%', kHex[c >> 4], kHex[c & 0x0Fu]};
-        }
-    }
-    return out;
 }
 
 std::string channel_kind(const JsonValue& channel) {
@@ -165,9 +133,10 @@ public:
             case Outcome::failed: return fail("Discord API request failed: " + one_line(a.error, 300));
         }
         std::string why;
+        const std::string answered = replace_invalid_utf8(a.body);
         if (a.status >= 200 && a.status < 300) {
-            if (a.status == 204 || a.body.empty()) return std::nullopt;
-            if (broker::parse_json(a.body, out, why, false, kDiscordMaxResponseBytes)) return std::nullopt;
+            if (a.status == 204 || answered.empty()) return std::nullopt;
+            if (broker::parse_json(answered, out, why, false, kDiscordMaxResponseBytes)) return std::nullopt;
             return fail("Discord API request failed: " + one_line(why, 300));
         }
         const std::string code = std::to_string(a.status);
@@ -177,8 +146,8 @@ public:
         }
         JsonValue err;
         std::string message;
-        if (broker::parse_json(a.body, err, why, false, kDiscordMaxResponseBytes)) message = field(err, "message");
-        message = one_line(message.empty() ? "HTTP " + code : message, 300);
+        if (broker::parse_json(answered, err, why, false, kDiscordMaxResponseBytes)) message = field(err, "message");
+        message = one_line(message.empty() ? (a.reason.empty() ? "HTTP " + code : a.reason) : message, 300);
         if (a.status == 401 || a.status == 403) {
             return fail("Discord API rejected authentication or permissions (" + code + "): " + message);
         }
@@ -324,7 +293,7 @@ DiscordAnswer DiscordClient::run(const DiscordAccount& account, const DiscordReq
 
     JsonValue done;
     if (req.action == "react") {
-        const std::string path = messages + "/" + req.message_id + "/reactions/" + quote(req.emoji) + "/@me";
+        const std::string path = messages + "/" + req.message_id + "/reactions/" + percent_encode(req.emoji) + "/@me";
         if (auto stop = s.call("PUT", path, nullptr, done)) return *stop;
         return ok("Reacted with " + one_line(req.emoji, 128) + " to " + req.message_id + " in channel " + req.channel_id +
                   ".");
