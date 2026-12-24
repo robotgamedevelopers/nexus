@@ -94,7 +94,7 @@ void test_transcript(const char* repo_root) {
     require(now[0].kind == Kind::Person && now[1].text == said && now[1].sealed, "the whole reply is sealed");
     require(now[2].kind == Kind::Tool && now[2].text == "Bash: ls -la" && !now[2].peer, "the tool's line");
     require(now[3].kind == Kind::CommandNotice && now[3].compaction, "the compaction's entry");
-    require(now[4].kind == Kind::Ai && now[4].text == "Done.", "the text after it");
+    require(now[4].kind == Kind::Ai && now[4].text == "Done." && !now[4].continues, "a new block after it");
     require(desktop.window_sync()->list(sync::kKindSessionTranscriptGrowth).empty(), "no piece is left");
 
     // 3. An answer to the person's own command is marked.
