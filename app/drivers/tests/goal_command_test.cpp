@@ -162,10 +162,10 @@ void test_a_stop_ends_it() {
             continue;
         }
         r.send("next");
-        CHECK(r.count(R"("content":"/goal clear")") == 1 && r.count(R"("content":"next")") == 0);
+        CHECK(r.count(R"("content":"/goal clear")") == 1 && r.count("next\"") == 0);
         r.claude_says("Goal cleared: win");
         r.say(kResult);
-        CHECK(r.count(R"("content":"next")") == 1);
+        CHECK(r.count("next\"") == 1);
         CHECK(r.shown() == "/goal win|next|");
     }
 }

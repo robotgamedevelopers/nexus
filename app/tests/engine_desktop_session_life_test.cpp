@@ -3,6 +3,7 @@
 #include "desktop_test_harness.h"
 #include "app/sync/picker_info.h"
 #include "app/sync/session_action.h"
+#include "app/sync/session_info.h"
 
 #include <algorithm>
 #include <chrono>
@@ -277,6 +278,36 @@ void another_account(const char* root) {
     require(r.snap(sid).config.account == "fixture", "a step back in the AI's accounts");
 }
 
+// /goal, typed: to Claude as its own command, shown to the window once Claude holds it, answered, cleared by a stop.
+void a_goal(const char* root) {
+    Rig r(root);
+    const auto sid = r.shown();
+    const auto goal = [&] {
+        const auto held = sync::read_replicated_session_goal(*r.desktop->window_sync(), sid);
+        return held ? held->goal : std::string();
+    };
+    r.desktop->type_and_submit(r.desktop->tab("alpha"), "/goal");
+    require(r.desktop->pump_until([&] { return r.last_entry(sid).rfind("No active goal.", 0) == 0; }), "none is said");
+    require(r.prompts.empty(), "and nothing goes to the AI");
+    r.desktop->type_and_submit(r.desktop->tab("alpha"), "/goal win the match");
+    require(r.desktop->pump_until([&] { return r.prompts.size() == 1; }), "the command goes");
+    require(r.prompts[0].find(R"("content":"/goal win the match")") != std::string::npos, "alone");
+    require(goal().empty(), "no goal is shown that the AI has not said it has");
+    r.host.enqueue_stdout("alpha", R"({"type":"system","subtype":"local_command_output","content":"Goal set: win the match"})");
+    require(r.desktop->pump_until([&] { return goal() == "win the match"; }), "shown once it holds it");
+    r.host.enqueue_stdout("alpha", kResult);
+    r.desktop->pump();
+    r.desktop->type_and_submit(r.desktop->tab("alpha"), "/goal");
+    require(r.desktop->pump_until([&] { return r.last_entry(sid) == "**Active goal**\n\nwin the match"; }), "and answered");
+    r.act(sync::kCmdSessionStop, sid);
+    require(goal().empty(), "the person's stop ends it");
+    r.desktop->type_and_submit(r.desktop->tab("alpha"), "next");
+    require(r.desktop->pump_until([&] { return r.prompts.size() == 2; }), "the person prompts");
+    require(r.prompts[1].find(R"("content":"/goal clear")") != std::string::npos, "it is cleared in Claude first");
+    r.host.enqueue_stdout("alpha", kResult);
+    require(r.desktop->pump_until([&] { return r.prompts.size() == 3; }), "then the prompt goes");
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -285,7 +316,8 @@ int main(int argc, char** argv) {
         closed_and_loaded(argv[1]);
         the_last_one(argv[1]);
         another_account(argv[1]);
-        std::cout << "desktop session life: 3/3 phases passed\n";
+        a_goal(argv[1]);
+        std::cout << "desktop session life: 4/4 phases passed\n";
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;
