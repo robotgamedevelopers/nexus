@@ -24,7 +24,10 @@ inline std::vector<std::string> at_start(std::string_view line, const std::strin
     const std::string id = doc.get("id")->dump();
     const std::string method = doc.get_str("method").value_or("");
     if (method == "initialize") return {result(id, R"({"experimentalApi":true,"grantedCapabilities":["sessionMcp"]})")};
-    if (method == "account/read") return {result(id, R"({"state":"accountLogin","credentialRequired":true})")};
+    if (method == "account/read") {  // Muse's words, and Codex's for a rig that stands in for both
+        return {result(id, R"({"state":"accountLogin","credentialRequired":true,)"
+                           R"("account":{"type":"chatgpt","planType":"plus"}})")};
+    }
     if (method == "usage/refresh") return {result(id, R"({"subscriptionActive":true,"tierName":"Fixture"})")};
     if (method == "session/start" || method == "session/resume") {
         return {result(id, R"({"session":{"sessionId":")" + session + R"(","modelId":")" + model +

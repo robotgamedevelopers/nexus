@@ -254,6 +254,10 @@ private:
             if (line.find("\"method\":\"initialize\"") != std::string_view::npos) {
                 p.boot_kind = 1;
                 p.boot_id = json_id(line).value_or(0);
+            } else if (line.find("\"method\":\"account/read\"") != std::string_view::npos) {
+                // Between the two boot steps, answered at once: models/CodexBoot.tla has the account's own.
+                p.out.push_back("{\"id\":" + std::to_string(json_id(line).value_or(0)) +
+                                R"(,"result":{"account":{"type":"chatgpt","planType":"plus"}}})");
             } else if (line.find("\"method\":\"thread/start\"") != std::string_view::npos ||
                        line.find("\"method\":\"thread/resume\"") != std::string_view::npos) {
                 p.boot_kind = 2;

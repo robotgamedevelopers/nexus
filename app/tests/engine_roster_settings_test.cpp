@@ -684,6 +684,8 @@ struct CommittedRig {
                 doc.get_u64("id").has_value()) {
                 return {"{\"jsonrpc\":\"2.0\",\"id\":" + std::to_string(*doc.get_u64("id")) + ",\"result\":{}}"};
             }
+            // Then its account, before the thread.
+            if (doc.get_str("method").value_or("") == "account/read") return drv::muse_answers::at_start(line, "");
             return {};
         });
         config = config_for(s, clock, &host, fake_wall_exec(s));
