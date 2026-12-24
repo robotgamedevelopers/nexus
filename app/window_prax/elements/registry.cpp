@@ -6,6 +6,7 @@
 #include "legacy.h"
 #include "scanner.h"
 #include "tab_row.h"
+#include "reply.h"
 #include "tab_strip.h"
 
 namespace nexus::app::window_prax {
@@ -31,6 +32,7 @@ constexpr Kind kKinds[] = {
     {"tab_strip", make_tab_strip},
     {"legacy", make_legacy},
     {"scanner", make_scanner},
+    {"reply", make_reply},
 };
 
 }  // namespace

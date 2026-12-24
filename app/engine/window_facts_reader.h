@@ -20,15 +20,17 @@ namespace nexus::app::engine {
 
 class WindowFactsReader final : public WindowFacts {
 public:
-    // The replica to read (null: none yet), and the window whose drafts and lock these are, set before each frame and
-    // each input: nothing of the painter's runs before it.
-    void set_source(const sync::WindowSync* sync, const window::WindowShell& shell);
+    // The replica to read (null: none yet), and the window whose drafts, lock and reply images these are (its image cache
+    // asks the server for what a reply names), set before each frame and each input: nothing of the painter's runs before
+    // it.
+    void set_source(const sync::WindowSync* sync, window::WindowShell& shell);
 
     std::uint64_t version(std::string_view kind, std::string_view key) const override;
     bool record(std::string_view kind, std::string_view key, const BytesFn& read) const override;
     std::optional<TranscriptFacts> transcript(std::uint64_t session_id) const override;
     bool blob(std::string_view blob_id, const BytesFn& read) const override;
     std::string blob_refusal(std::string_view blob_id) const override;
+    ReplyImageHeld reply_image(std::uint64_t session_id, std::string_view path, std::string_view alt) const override;
     bool draft(std::uint64_t session_id, WindowDraft& out) const override;
 
 private:
@@ -38,7 +40,7 @@ private:
         std::vector<sync::SyncedTranscriptEntry> entries;
     };
     const sync::WindowSync* sync_ = nullptr;            // null while locked
-    const window::WindowShell* shell_ = nullptr;        // null while locked
+    window::WindowShell* shell_ = nullptr;              // null while locked
     mutable std::map<std::uint64_t, Decoded> transcripts_;   // by session; dropped when locked or the server changes
 };
 

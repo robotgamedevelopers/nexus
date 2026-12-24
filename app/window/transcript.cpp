@@ -1,3 +1,4 @@
+#include "../common/image_extent.h"
 #include "../common/peer_question.h"
 #include "transcript.h"
 #include "reply_image_id.h"
@@ -12,10 +13,6 @@
 namespace nexus::app::window {
 
 namespace {
-
-std::uint16_t read_be16(const std::uint8_t* p) noexcept {
-    return static_cast<std::uint16_t>((static_cast<std::uint16_t>(p[0]) << 8) | p[1]);
-}
 
 std::uint32_t read_be32(const std::uint8_t* p) noexcept {
     return (static_cast<std::uint32_t>(p[0]) << 24) | (static_cast<std::uint32_t>(p[1]) << 16) |
@@ -366,39 +363,13 @@ ImageHeader inspect_image_header(const std::vector<std::uint8_t>& bytes) noexcep
     if (bytes.size() >= 30 && bytes[0] == 'R' && bytes[1] == 'I' && bytes[2] == 'F' && bytes[3] == 'F' &&
         bytes[8] == 'W' && bytes[9] == 'E' && bytes[10] == 'B' && bytes[11] == 'P') {
         hdr.format = ImageFormat::Webp;
-        if (bytes[12] == 'V' && bytes[13] == 'P' && bytes[14] == '8' && bytes[15] == 'X' && bytes.size() >= 30) {
-            hdr.width_px = 1u + (static_cast<std::uint32_t>(bytes[24]) | (static_cast<std::uint32_t>(bytes[25]) << 8) |
-                                 (static_cast<std::uint32_t>(bytes[26]) << 16));
-            hdr.height_px = 1u + (static_cast<std::uint32_t>(bytes[27]) | (static_cast<std::uint32_t>(bytes[28]) << 8) |
-                                  (static_cast<std::uint32_t>(bytes[29]) << 16));
-        } else {
-            hdr.width_px = 1;
-            hdr.height_px = 1;
-        }
+        // A header that gives no extent leaves none: such bytes are no picture.
+        if (!common::image_extent::webp_extent(bytes, &hdr.width_px, &hdr.height_px)) hdr.width_px = hdr.height_px = 0;
         return hdr;
     }
     if (bytes.size() >= 4 && bytes[0] == 0xFF && bytes[1] == 0xD8) {
         hdr.format = ImageFormat::Jpeg;
-        std::size_t i = 2;
-        while (i + 4 < bytes.size()) {
-            if (bytes[i] != 0xFF) break;
-            const std::uint8_t marker = bytes[i + 1];
-            if (marker == 0xD9 || marker == 0xDA) break;
-            if (marker == 0x00 || (marker >= 0xD0 && marker <= 0xD7)) {
-                i += 2;
-                continue;
-            }
-            const std::uint16_t seg_len = read_be16(bytes.data() + i + 2);
-            if (seg_len < 2 || i + 2 + seg_len > bytes.size()) break;
-            if ((marker == 0xC0 || marker == 0xC2) && seg_len >= 7) {
-                hdr.height_px = read_be16(bytes.data() + i + 5);
-                hdr.width_px = read_be16(bytes.data() + i + 7);
-                return hdr;
-            }
-            i += 2 + seg_len;
-        }
-        hdr.width_px = 1;
-        hdr.height_px = 1;
+        if (!common::image_extent::jpeg_extent(bytes, &hdr.width_px, &hdr.height_px)) hdr.width_px = hdr.height_px = 0;
         return hdr;
     }
     return hdr;
@@ -409,6 +380,7 @@ const ReplyImageSlot& ReplyImageCache::want(const std::string& key,
                                             std::string blob_id,
                                             std::string alt,
                                             std::uint64_t frame) {
+    newest_frame_ = std::max(newest_frame_, frame);
     auto it = slots_.find(key);
     if (it != slots_.end()) {
         it->second.last_drawn_frame = frame;
@@ -430,16 +402,15 @@ const ReplyImageSlot& ReplyImageCache::want(const std::string& key,
 std::vector<std::string> ReplyImageCache::issue_fetches() {
     std::vector<std::string> issued;
     std::size_t inflight = in_flight_count();
-    for (const std::string& key : order_) {
-        if (inflight >= kMaxInFlight) break;
-        auto it = slots_.find(key);
-        if (it == slots_.end()) continue;
-        if (it->second.state == ReplyImageState::Wanted) {
-            it->second.state = ReplyImageState::Fetching;
-            ++inflight;
-            issued.push_back(key);
-        }
+    auto at = order_.begin();
+    for (; at != order_.end() && inflight < kMaxInFlight; ++at) {
+        const auto it = slots_.find(*at);
+        if (it == slots_.end() || it->second.state != ReplyImageState::Wanted) continue;
+        it->second.state = ReplyImageState::Fetching;
+        ++inflight;
+        issued.push_back(*at);
     }
+    order_.erase(order_.begin(), at);
     return issued;
 }
 
@@ -456,6 +427,7 @@ void ReplyImageCache::deliver_blob(const std::string& key, std::vector<std::uint
     it->second.state = ReplyImageState::Shown;
     it->second.header = hdr;
     it->second.original_bytes = std::move(bytes);
+    it->second.version = ++versions_;
     it->second.refusal_reason.clear();
 }
 
@@ -475,55 +447,70 @@ void ReplyImageCache::deliver_unreachable(const std::string& key, std::string re
         it->second.refusal_reason = reason.empty() ? std::string("unreachable") : std::move(reason);
     } else {
         it->second.state = ReplyImageState::Wanted;
+        order_.push_back(key);
     }
 }
 
-void ReplyImageCache::trim(std::uint64_t current_frame) {
-    while (held_bytes() > kMaxHeldBytes) {
-        std::string victim;
-        std::uint64_t oldest_frame = current_frame;
-        for (const auto& kv : slots_) {
-            if (kv.second.state == ReplyImageState::Shown && kv.second.last_drawn_frame < oldest_frame) {
-                oldest_frame = kv.second.last_drawn_frame;
-                victim = kv.first;
-            }
+void ReplyImageCache::trim() {
+    // The slots in `state` that the newest frame did not draw, the least recently drawn first.
+    const auto unseen = [&](ReplyImageState state) {
+        std::vector<const ReplyImageSlot*> out;
+        for (const auto& [key, slot] : slots_) {
+            (void)key;
+            if (slot.state == state && slot.last_drawn_frame != newest_frame_) out.push_back(&slot);
         }
-        if (victim.empty()) break;
-        slots_.erase(victim);
-        order_.erase(std::remove(order_.begin(), order_.end(), victim), order_.end());
+        std::sort(out.begin(), out.end(), [](const auto* a, const auto* b) {
+            return a->last_drawn_frame != b->last_drawn_frame ? a->last_drawn_frame < b->last_drawn_frame : a->key < b->key;
+        });
+        return out;
+    };
+    std::size_t held = held_bytes();
+    if (held > kMaxHeldBytes) {
+        for (const auto* slot : unseen(ReplyImageState::Shown)) {
+            if (held <= kMaxHeldBytes) break;
+            held -= slot->original_bytes.size();
+            slots_.erase(std::string(slot->key));
+        }
     }
-    while (slots_.size() > kMaxSlots && !order_.empty()) {
-        const std::string oldest = order_.front();
-        order_.erase(order_.begin());
-        slots_.erase(oldest);
+    if (slots_.size() > kMaxSlots) {
+        for (const auto* slot : unseen(ReplyImageState::Refused)) {
+            if (slots_.size() <= kMaxSlots) break;
+            slots_.erase(std::string(slot->key));
+        }
     }
 }
 
-void ReplyImageCache::sync_with_window(sync::WindowSync& win, std::uint64_t current_frame) {
+void ReplyImageCache::sync_with_window(sync::WindowSync& win) {
+    // A reply's image is the slot's alone once it is here: the sync keeps no second copy, and asked for again it is read
+    // from its file again. Any other blob is one the server published, and stays.
+    const auto of_a_reply = [](const std::string& blob_id) {
+        return blob_id.compare(0, sync::kReplyImageBlobPrefix.size(), sync::kReplyImageBlobPrefix) == 0;
+    };
     for (auto& kv : slots_) {
         ReplyImageSlot& slot = kv.second;
-        if (slot.state == ReplyImageState::Fetching && !slot.blob_id.empty()) {
-            auto blob = win.get_blob(slot.blob_id);
-            if (blob.has_value()) {
-                deliver_blob(slot.key, *blob);
-            } else if (auto refusal = win.blob_refusal(slot.blob_id)) {
-                // The server's reason is a code; the window words it (scripts/views/reply_images.star).
-                deliver_refusal(slot.key, std::move(*refusal));
-            }
+        if (slot.state != ReplyImageState::Fetching || slot.blob_id.empty()) continue;
+        // The server's reason is a code; the window words it (scripts/views/reply_images.star).
+        auto refusal = win.blob_refusal(slot.blob_id);
+        auto blob = of_a_reply(slot.blob_id) ? win.take_blob(slot.blob_id) : win.get_blob(slot.blob_id);
+        if (blob.has_value()) deliver_blob(slot.key, std::move(*blob));
+        else if (refusal && *refusal == "link-lost") deliver_unreachable(slot.key, "");
+        else if (refusal) deliver_refusal(slot.key, std::move(*refusal));
+    }
+    for (const std::string& key : issue_fetches()) {
+        ReplyImageSlot& slot = slots_.at(key);
+        if (slot.blob_id.empty()) continue;
+        if (of_a_reply(slot.blob_id)) {
+            (void)win.take_blob(slot.blob_id);   // what came for an ask since forgotten is not this one's answer
+        } else if (auto existing = win.get_blob(slot.blob_id)) {
+            deliver_blob(key, std::move(*existing));
+            continue;
+        }
+        if (!win.request_blob(slot.blob_id).is_ok()) {
+            slot.state = ReplyImageState::Wanted;   // the link took nothing now: asked on a later tick
+            order_.push_back(key);
         }
     }
-    const auto to_issue = issue_fetches();
-    for (const std::string& key : to_issue) {
-        const ReplyImageSlot* s = find(key);
-        if (s == nullptr || s->blob_id.empty()) continue;
-        auto existing = win.get_blob(s->blob_id);
-        if (existing.has_value()) {
-            deliver_blob(key, *existing);
-        } else {
-            (void)win.request_blob(s->blob_id);
-        }
-    }
-    trim(current_frame);
+    trim();
 }
 
 const ReplyImageSlot* ReplyImageCache::find(const std::string& key) const noexcept {

@@ -779,15 +779,36 @@ void test_blob_resolver_answers_now_or_later() {
     CHECK(calls["later-ok"] == 1 && srv.blobs_awaited() == 2);
 
     // The later answers. A refusal for a blob no request awaits sends nothing.
-    CHECK(srv.put_blob("later-ok", bytes_of("PNG-bytes")).is_ok());
+    CHECK(srv.answer_blob("later-ok", bytes_of("PNG-bytes")).is_ok());
+    CHECK(srv.answer_blob("never-asked", bytes_of("PNG-bytes")).is_ok());
     CHECK(srv.refuse_blob("later-no", "too-large").is_ok());
     CHECK(srv.refuse_blob("never-asked", "not-image").is_ok());
     pump(srv, win);
     CHECK(win.get_blob("later-ok") && str_of(*win.get_blob("later-ok")) == "PNG-bytes");
     CHECK(win.blob_refusal("later-no") == std::optional<std::string>("too-large"));
-    CHECK(!win.blob_refusal("never-asked"));
+    CHECK(!win.blob_refusal("never-asked") && !win.get_blob("never-asked"));
     CHECK(srv.blobs_awaited() == 0);
     CHECK(srv.refuse_blob("later-no", "too-large").is_ok());  // answered once: nothing more is sent
+
+    // An answer is not held: let go and asked for again, the resolver reads it again, and the window has what the file
+    // is now.
+    CHECK(!srv.holds_blob("later-ok"));
+    CHECK(win.take_blob("later-ok") && !win.get_blob("later-ok") && !win.take_blob("later-ok"));
+    CHECK(win.request_blob("later-ok").is_ok());
+    pump(srv, win);
+    CHECK(calls["later-ok"] == 2);
+    CHECK(srv.answer_blob("later-ok", bytes_of("rewritten")).is_ok());
+    pump(srv, win);
+    CHECK(win.get_blob("later-ok") && str_of(*win.get_blob("later-ok")) == "rewritten");
+
+    // A link lost before the answer: said, so that whoever wants it asks again. What was answered stays.
+    CHECK(win.request_blob("later-no").is_ok());
+    pump(srv, win);
+    win.on_link_reconnected();
+    CHECK(win.blob_refusal("later-no") == std::optional<std::string>("link-lost"));
+    CHECK(win.get_blob("later-ok") && !win.blob_refusal("later-ok"));
+    CHECK(srv.refuse_blob("later-no", "too-large").is_ok());
+    pump(srv, win);
 
     // Asking again clears the old answer and asks the resolver again (the file may have changed).
     CHECK(win.request_blob("now").is_ok());

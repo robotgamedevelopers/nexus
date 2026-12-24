@@ -239,6 +239,10 @@ public:
         auto& own = shown_prompts_[session_id].own;
         if (own != 0) --own;
     }
+    // The slot of an image a reply names, as a frame that draws it asks for it: a new one is fetched on the next sync.
+    const ReplyImageSlot& want_reply_image(const std::string& blob_id, std::string path, std::string alt) {
+        return images_.want(blob_id, std::move(path), blob_id, std::move(alt), frame_counter_);
+    }
     WidgetRenderer& renderer() noexcept { return renderer_; }
     const WidgetRenderer& renderer() const noexcept { return renderer_; }
 

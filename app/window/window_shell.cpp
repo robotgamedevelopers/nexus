@@ -1041,7 +1041,8 @@ void WindowShell::sync_from_engine(sync::WindowSync& win,
             }
         }
     }
-    images_.sync_with_window(win, ++frame_counter_);
+    images_.sync_with_window(win);
+    ++frame_counter_;
 }
 
 void WindowShell::press_prompt(std::uint64_t session_id, std::uint64_t id) {

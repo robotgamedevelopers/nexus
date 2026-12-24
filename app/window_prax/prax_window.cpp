@@ -280,6 +280,7 @@ bool PraxWindow::set_theme(std::string_view theme_json, std::string& error) {
     prKitSetTheme(w.kit, &theme);
     w.theme_json.assign(theme_json.data(), theme_json.size());
     w.themed = true;
+    ++w.frame->theme;
     return true;
 }
 

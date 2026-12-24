@@ -1,5 +1,6 @@
 #include "app/engine/window_facts_reader.h"
 
+#include "app/sync/reply_image_id.h"
 #include "core/window/clipboard_shortcut.h"
 
 #include <algorithm>
@@ -7,7 +8,7 @@
 
 namespace nexus::app::engine {
 
-void WindowFactsReader::set_source(const sync::WindowSync* sync, const window::WindowShell& shell) {
+void WindowFactsReader::set_source(const sync::WindowSync* sync, window::WindowShell& shell) {
     const bool locked = !shell.client_lock().draws_content();
     shell_ = locked ? nullptr : &shell;
     const auto* next = locked ? nullptr : sync;
@@ -68,6 +69,26 @@ bool WindowFactsReader::blob(std::string_view blob_id, const BytesFn& read) cons
 std::string WindowFactsReader::blob_refusal(std::string_view blob_id) const {
     if (sync_ == nullptr) return {};
     return sync_->blob_refusal(std::string(blob_id)).value_or(std::string());
+}
+
+ReplyImageHeld WindowFactsReader::reply_image(std::uint64_t session_id, std::string_view path,
+                                               std::string_view alt) const {
+    ReplyImageHeld out;
+    if (shell_ == nullptr || sync_ == nullptr || session_id == 0) return out;
+    const std::string blob_id = sync::reply_image_blob_id(session_id, path);
+    const auto& slot = shell_->want_reply_image(blob_id, std::string(path), std::string(alt));
+    if (slot.state == window::ReplyImageState::Refused) {
+        out.state = ReplyImageHeld::State::Refused;
+        out.refusal = slot.refusal_reason;
+    } else if (slot.state == window::ReplyImageState::Shown) {
+        out.state = ReplyImageHeld::State::Shown;
+        out.data = slot.original_bytes.data();
+        out.size = slot.original_bytes.size();
+        out.version = slot.version;
+        out.width_px = slot.header.width_px;
+        out.height_px = slot.header.height_px;
+    }
+    return out;
 }
 
 bool WindowFactsReader::draft(std::uint64_t session_id, WindowDraft& out) const {

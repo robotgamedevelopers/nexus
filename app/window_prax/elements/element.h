@@ -66,7 +66,7 @@ class Frame;
 inline constexpr double kMaxLength = 100000.0;
 inline constexpr double kMaxTextSize = 1000.0;
 
-// "#rrggbb" or "#rrggbbaa", sRGB, straight alpha.
+// "#rrggbb" or "#rrggbbaa", sRGB, straight alpha; or "oklch(L C H)", as v1's settings write some.
 std::optional<PrColor> parse_color(std::string_view hex);
 
 // The kit's key for a name of the game's.
@@ -144,6 +144,7 @@ public:
     float width = 0.0f, height = 0.0f;            // the window, logical px
     bool keys_last = false;                       // the last input was a key: the pointer has not moved or pressed since
     std::uint64_t serial = 0;                     // one more each frame and each input, the same in all its rounds
+    std::uint64_t theme = 0;                      // one more each time the theme changes, and the kit's fonts with it
     engine::LegacyPicture legacy;                 // the hand-drawn window's picture (elements/legacy.cpp)
     window::ScannerStrips scanner_strips;         // the knight rider bars' time: it goes on while no bar is in the tree
     std::vector<PrLayoutNode> legacy_nodes;       // where it shows, the last round's: its input is not the window's
