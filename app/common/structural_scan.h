@@ -255,11 +255,16 @@ inline std::size_t break_in_list(Ahead& t, std::size_t p) noexcept {
     const auto ends_key = [&t](std::size_t q) { return t.starts(q, "-----END ") && end_of_label(t, q + 9) > 0; };
     const std::size_t n = next_item(t, p);
     if (n == 0) return 0;
-    const std::size_t line = p + n + next_item(t, p + n);
+    const auto after_item = [&t](std::size_t q) {  // behind the item that ends at q, with a line break of its own or not
+        const std::size_t own = t.at(q) == '\\' ? break_at(t, q) : 0;
+        const std::size_t next = next_item(t, q + own);
+        return next > 0 ? own + next : 0;
+    };
+    const std::size_t line = p + n + after_item(p + n);
     const std::size_t end = end_of_base64(t, line);
     if (t.at(end) == '"' && t.at(end + 1) == ':') return 0;  // a field's name
     if (end - line >= 24 || ends_key(line)) return line - p;
-    const std::size_t last = end > line ? next_item(t, end) : 0;
+    const std::size_t last = end > line ? after_item(end) : 0;
     return last > 0 && ends_key(end + last) ? line - p : 0;
 }
 

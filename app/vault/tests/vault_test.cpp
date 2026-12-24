@@ -1052,7 +1052,8 @@ void test_stream_redactor_random_against_the_whole_text() {
         }
         CHECK(differ == 0);
         const std::string named = "[\"-----BEGIN PRIVATE KEY-----" + sep + "a second note" + sep + "word" + sep + "third\"]";
-        CHECK(plain.scrub(named) == "[\"[REDACTED:PRIVATE_KEY]" + sep + "a second note" + sep + "word" + sep + "third\"]");
+        const std::string kept = sep.substr(sep.compare(0, 2, "\\n") == 0 ? 2 : 0);  // a marker's own line break goes with it
+        CHECK(plain.scrub(named) == "[\"[REDACTED:PRIVATE_KEY]" + kept + "a second note" + sep + "word" + sep + "third\"]");
     }
     {
         Redactor plain;
