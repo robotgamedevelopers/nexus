@@ -6777,7 +6777,9 @@ void UnifiedWindowEngine::say_window_notices() {
     const auto sid = window_notices_.empty() ? 0 : shown_session();
     if (sid == 0) return;
     for (const auto& [fn, args] : std::exchange(window_notices_, {})) {
-        shell_.problem_lines().say_too(sid, view_words("scripts/views/unsent_words.star", fn.c_str(), args));
+        const auto said = view_words("scripts/views/unsent_words.star", fn.c_str(), args);
+        notices_said_ += said + "\n";
+        shell_.problem_lines().say_too(sid, said);
     }
 }
 
