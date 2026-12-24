@@ -53,6 +53,8 @@ vault_tlc(vault_tlc_trace_faulty_classical AppVaultTrace AppVaultTrace.cfg invar
 # Seat keys wrapped under a key outside the state directory (t-sp-later-vault).
 vault_tlc(vault_wrap_tlc_model VaultWrap VaultWrap.cfg pass)
 vault_tlc(vault_wrap_tlc_regenerate VaultWrap witnesses/WVaultWrapRegenerate.cfg invariant PROPERTY CheckNeverChanges)
+vault_tlc(vault_wrap_tlc_lease_regenerates VaultWrap witnesses/WVaultWrapLeaseRegenerates.cfg invariant
+          PROPERTY CheckNeverChanges)
 vault_tlc(vault_wrap_tlc_wrap_early VaultWrap witnesses/WVaultWrapWrapEarly.cfg invariant PROPERTY WrappedOnlyUnderActive)
 vault_tlc(vault_wrap_tlc_open_plain VaultWrap witnesses/WVaultWrapOpenPlain.cfg invariant PROPERTY OpenMeansWrapped)
 vault_tlc(vault_wrap_tlc_remint VaultWrap witnesses/WVaultWrapRemint.cfg invariant PROPERTY WrappedOnlyUnderActive)

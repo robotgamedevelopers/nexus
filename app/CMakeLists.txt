@@ -1016,6 +1016,34 @@ if(NEXUS_UNIFIED_ENGINE)
             target_compile_definitions(app_engine_async_jobs_walk PRIVATE _CRT_SECURE_NO_WARNINGS)
         endif()
 
+        # Row 1.11 with 3.8: the trace walk of engine/models/DescriptorSlots.tla over the real coordinator; run here too.
+        add_executable(app_engine_descriptor_slots_walk tests/descriptor_slots_walk.cpp)
+        target_link_libraries(app_engine_descriptor_slots_walk PRIVATE nexus_app_async_jobs)
+        target_include_directories(app_engine_descriptor_slots_walk PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../core
+                                   ${CMAKE_CURRENT_SOURCE_DIR}/../core/tests)
+        target_compile_options(app_engine_descriptor_slots_walk PRIVATE ${app_warnings})
+        if(MSVC)
+            target_compile_definitions(app_engine_descriptor_slots_walk PRIVATE _CRT_SECURE_NO_WARNINGS)
+        endif()
+        file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_descriptor_slots_walk)
+        add_test(NAME app_engine_descriptor_slots_walk_test
+                 COMMAND app_engine_descriptor_slots_walk 1 200 DescriptorSlotsTraceData.tla
+                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_descriptor_slots_walk)
+        set_tests_properties(app_engine_descriptor_slots_walk_test PROPERTIES LABELS unit TIMEOUT 30)
+
+        # One AI's many mail calls under a low limit of open files: the store still commits, and others get their turn.
+        # Real threads and descriptors; its own process, whose limit it lowers.
+        if(NOT WIN32)
+            add_executable(app_engine_descriptor_limit_test tests/engine_descriptor_limit_test.cpp)
+            target_link_libraries(app_engine_descriptor_limit_test PRIVATE nexus_app_engine)
+            target_compile_definitions(app_engine_descriptor_limit_test PRIVATE NEXUS_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/..")
+            target_compile_options(app_engine_descriptor_limit_test PRIVATE ${app_warnings})
+            file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_descriptor_limit_test)
+            add_test(NAME app_engine_descriptor_limit_test COMMAND app_engine_descriptor_limit_test
+                     WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_descriptor_limit_test)
+            set_tests_properties(app_engine_descriptor_limit_test PROPERTIES LABELS functional TIMEOUT 60)
+        endif()
+
         add_executable(app_walled_runner_walk tests/walled_runner_walk.cpp)
         target_link_libraries(app_walled_runner_walk PRIVATE nexus_app_walled_runner)
         target_include_directories(app_walled_runner_walk PRIVATE
@@ -1272,6 +1300,22 @@ if(NEXUS_UNIFIED_ENGINE)
             engine_tlc(app_engine_tlc_async_trace_deadlock EngineAsyncJobsTrace EngineAsyncJobsTrace.cfg
                        deadlock
                        WALK app_engine_async_jobs_walk DATA EngineAsyncJobsTraceData SEED 1 STEPS 48 FAULTY disabled-step)
+
+            # Which jobs that hold a descriptor run and which wait (descriptor_slots.h), and its trace walk.
+            engine_tlc(app_engine_tlc_descriptor_slots DescriptorSlots DescriptorSlots.cfg pass NODEADLOCK)
+            engine_tlc(app_engine_tlc_descriptor_slots_over DescriptorSlots witnesses/WDescriptorSlotsOverSlots.cfg
+                       invariant PROPERTY WithinSlots NODEADLOCK)
+            engine_tlc(app_engine_tlc_descriptor_slots_lost DescriptorSlots witnesses/WDescriptorSlotsLostSlot.cfg
+                       invariant PROPERTY WaitsOnlyWhenFull NODEADLOCK)
+            engine_tlc(app_engine_tlc_descriptor_slots_in_order DescriptorSlots witnesses/WDescriptorSlotsInOrderOnly.cfg
+                       action PROPERTY TakesTurns NODEADLOCK)
+            foreach(seed 1 2 3)
+                engine_tlc(app_engine_tlc_descriptor_slots_trace_${seed} DescriptorSlotsTrace DescriptorSlotsTrace.cfg pass
+                           WALK app_engine_descriptor_slots_walk DATA DescriptorSlotsTraceData SEED ${seed} STEPS 200)
+            endforeach()
+            engine_tlc(app_engine_tlc_descriptor_slots_trace_bad DescriptorSlotsTrace DescriptorSlotsTrace.cfg
+                       invariant PROPERTY Matches
+                       WALK app_engine_descriptor_slots_walk DATA DescriptorSlotsTraceData SEED 1 STEPS 200 FAULTY stuck)
 
             engine_tlc(app_engine_tlc_line_buffer EngineLineBuffer EngineLineBuffer.cfg pass NODEADLOCK)
             engine_tlc(app_engine_tlc_line_buffer_unbounded EngineLineBuffer witnesses/WEngineLineUnbounded.cfg

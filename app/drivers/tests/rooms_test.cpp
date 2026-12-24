@@ -579,7 +579,8 @@ void test_group_writable_room_directory_is_refused() {
 }
 
 // Grok's standing instructions ride the first prompt of the conversation the driver began, once. A driver that stops
-// after opening the conversation and before any prompt still owes them to it, in the process that resumes it.
+// after opening the conversation and before any prompt still owes them to it, in the process that resumes it. So does a
+// server that died with that prompt's turn open: the prompt may never have been written.
 void test_owed_instructions_outlive_the_driver() {
     Dir d("owed");
     const fs::path home = d.path / "account";
@@ -589,11 +590,18 @@ void test_owed_instructions_outlive_the_driver() {
     Rig rig(d.path);
     std::vector<std::string> prompts;
     std::vector<std::string> opens;
+    bool answers = false;
     rig.host.set_reply_handler([&](std::string_view line) -> std::vector<std::string> {
         JsonValue doc;
         if (!parse_json(line, doc).is_ok()) return {};
         const std::string method = doc.get_str("method").value_or("");
-        if (method == "session/prompt") prompts.emplace_back(line);
+        if (method == "session/prompt") {
+            prompts.emplace_back(line);
+            if (answers) {
+                return {"{\"jsonrpc\":\"2.0\",\"id\":" + std::to_string(doc.get_u64("id").value_or(0)) +
+                        ",\"result\":{\"stopReason\":\"end_turn\"}}"};
+            }
+        }
         if (method == "session/new" || method == "session/load") {
             opens.push_back(method);
             return {"{\"jsonrpc\":\"2.0\",\"id\":" + std::to_string(doc.get_u64("id").value_or(0)) +
@@ -620,11 +628,33 @@ void test_owed_instructions_outlive_the_driver() {
     CHECK(prompts.front().find("nexus://ai/startup") != std::string::npos);
     CHECK(prompts.front().find("OWED-RULE-WORD") != std::string::npos);
 
-    // Once given, never again: not in the process that resumes the conversation after it.
+    const auto server_returns = [&] {
+        rig.mgr.reset();
+        CHECK(DriverSessionManager::open(*rig.store, rig.host, "srv-rooms", d.path.string(), rig.mgr).is_ok());
+        rig.mgr->set_wall_wrapper(pass_through_wall);
+        rig.mgr->set_admin_authority([](const std::string&) { return false; });
+    };
+    // The server dies with that turn open. Its record is stored before its line is written, so nothing says whether the
+    // conversation had them: they go again with the next prompt.
     CHECK(!rig.mgr->session("s1")->instructions_owed);
-    rig.mgr.reset();
-    CHECK(DriverSessionManager::open(*rig.store, rig.host, "srv-rooms", d.path.string(), rig.mgr).is_ok());
+    server_returns();
+    CHECK(rig.mgr->session("s1")->instructions_owed);
+    CHECK(rig.mgr->restart_driver("s1", true, now += 10).is_ok());
+    for (int i = 0; i < 4; ++i) (void)rig.mgr->poll_session("s1", 0, now += 10);
+    answers = true;
+    CHECK(rig.mgr->submit_prompt("s1", "second").is_ok());
+    CHECK(prompts.size() == 2 && prompts.back().find("OWED-RULE-WORD") != std::string::npos);
+    for (int i = 0; i < 4; ++i) (void)rig.mgr->poll_session("s1", 0, now += 10);
+    CHECK(rig.mgr->session("s1")->open_turn == 0);
+
+    // Once the harness ended a turn that carried them, never again: not in the process that resumes the conversation.
     CHECK(!rig.mgr->session("s1")->instructions_owed);
+    server_returns();
+    CHECK(!rig.mgr->session("s1")->instructions_owed);
+    CHECK(rig.mgr->restart_driver("s1", true, now += 10).is_ok());
+    for (int i = 0; i < 4; ++i) (void)rig.mgr->poll_session("s1", 0, now += 10);
+    CHECK(rig.mgr->submit_prompt("s1", "third").is_ok());
+    CHECK(prompts.size() == 3 && prompts.back().find("OWED-RULE-WORD") == std::string::npos);
     std::printf("  PASS test_owed_instructions_outlive_the_driver\n");
 }
 

@@ -2702,6 +2702,11 @@ drivers::Status PlatformWallEnforcer::wrap_driver(const drivers::SessionConfig& 
     collect_core_homes(pspec.core_root, pspec.login_home, canonical_clean(state_dir_),
                        !scfg.account_home.empty() ? canonical_clean(scfg.account_home) : std::string{},
                        pspec.caller_env, pspec.deny_dirs);
+    // The vault's wrapping key: denied to a driver as to a job (build_job_policy), wherever the person put it.
+    for (const std::string& wd : vault_wrap_dirs_) {
+        pspec.deny_dirs.push_back(wd);
+        pspec.protected_dirs.push_back(wd);
+    }
     // The session's wall spec (lopts.wall, filled by start_driver from SessionConfig) says what the driver may
     // reach: outbound TCP on its net_tcp ports to any host (WallOptions' default is {"443"}, its provider's HTTPS;
     // v1's --net-tcp), its MCP bridge's dial fd, and the directories it may read but never write (macOS only).

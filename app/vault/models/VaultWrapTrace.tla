@@ -23,6 +23,7 @@ Step(r) ==
       [] r.op = "restore" -> Restore
       [] r.op = "losemarker"    -> LoseMarker
       [] r.op = "restoremarker" -> RestoreMarker
+      [] r.op = "lease"         -> Lease /\ r.lease = LeaseOutcome
       [] OTHER            -> FALSE
 
 TraceInit == Init /\ cursor = 1

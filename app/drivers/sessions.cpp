@@ -106,6 +106,7 @@ Bytes serialize_session(const SessionSnapshot& s) {
     o["instructions_commit_sha"] = s.instructions_commit_sha;
     o["instructions_sha256"] = s.instructions_sha256;
     if (s.instructions_owed) o["instructions_owed"] = true;
+    if (s.instructions_carried) o["instructions_carried"] = true;
     o["credits_out"] = s.credits.out();
     o["credits_reset_at"] = JsonValue(s.credits.reset_at());
     o["credits_account"] = s.credits.out_account();
@@ -241,6 +242,7 @@ Status deserialize_session(ByteSpan raw, SessionSnapshot& out) {
     out.instructions_commit_sha = doc.get_str("instructions_commit_sha").value_or("");
     out.instructions_sha256 = doc.get_str("instructions_sha256").value_or("");
     out.instructions_owed = doc.get_bool("instructions_owed").value_or(false);
+    out.instructions_carried = doc.get_bool("instructions_carried").value_or(false);
     out.credits.restore(doc.get_bool("credits_out").value_or(false),
                         doc.get_u64("credits_reset_at").value_or(0),
                         doc.get_str("credits_account").value_or(""),
@@ -1043,6 +1045,7 @@ Status DriverSessionManager::recover_from_store(
                 s.return_owed = 0;
             }
             s.return_carried = false;
+            s.owe_cut_instructions();
             mutated = true;
         }
         if (!adopted_proc && s.last_driver_pid != 0 && !os_pid_is_alive(s.last_driver_pid)) {
@@ -1793,6 +1796,7 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
 
     // Narrow O(1) rollback snapshot (never copies transcript vector) + adapter turn-context snapshot.
     const bool prev_instructions_owed = rt.snap.instructions_owed;
+    const bool prev_instructions_carried = rt.snap.instructions_carried;
     const bool prev_return_carried = rt.snap.return_carried;
     const auto prev_return_sent_count = rt.snap.return_sent_count;
     const std::uint64_t prev_next_turn = rt.snap.next_turn;
@@ -1823,6 +1827,7 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
 
     auto restore_in_memory = [&]() {
         rt.snap.instructions_owed = prev_instructions_owed;
+        rt.snap.instructions_carried = prev_instructions_carried;
         rt.snap.return_carried = prev_return_carried;
         rt.snap.return_sent_count = prev_return_sent_count;
         rt.snap.next_turn = prev_next_turn;
@@ -1854,7 +1859,8 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
         rt.snap.return_carried = true;
         ++rt.snap.return_sent_count;
     }
-    rt.snap.instructions_owed = false;  // they ride this prompt, and its record says so
+    rt.snap.instructions_carried = rt.snap.instructions_owed;  // they ride this prompt, and its record says so
+    rt.snap.instructions_owed = false;
     ++rt.snap.next_turn;
     if (rt.snap.config.harness != Harness::Mock) ++rt.next_req_id;
     rt.snap.open_turn = turn;
@@ -2949,6 +2955,9 @@ Status DriverSessionManager::apply_driver_message(Runtime& rt, const proto::Driv
         rt.snap.mcp_wait_nonce.clear();
         rt.snap.mcp_wait_tool.clear();
         rt.snap.return_carried = false; // Turn did not confirm!
+        // A harness that answered with an error had the prompt; one that is gone may not have.
+        if (!rt.snap.driver_alive) rt.snap.owe_cut_instructions();
+        rt.snap.instructions_carried = false;
         if (failed_turn != 0 && er->code != proto::ErrorCode::UsageLimit &&
             er->code != proto::ErrorCode::RateLimit) {
             rt.snap.last_turn_errored = true;
@@ -3024,6 +3033,7 @@ Status DriverSessionManager::apply_driver_message(Runtime& rt, const proto::Driv
         seal_growing_internal(rt, false);
         sync_steer_tracking(rt);
         rt.adapter->set_turn_active(false);
+        rt.snap.instructions_carried = false;
         rt.snap.open_turn = 0;
         rt.snap.open_turn_is_peer = false;
         rt.snap.open_turn_is_wake = false;
@@ -3224,6 +3234,7 @@ Status DriverSessionManager::poll_session(const std::string& session_id, int tim
             }
         }
         rt.snap.return_carried = false;
+        rt.snap.owe_cut_instructions();
         Status ps = persist_session(rt.snap);
         if (!ps.is_ok()) return ps;
         // A finished turn can leave work waiting. It can now start on a fresh driver.
@@ -3318,6 +3329,7 @@ void DriverSessionManager::stop_for_wall_change(Runtime& rt) {
     rt.snap.durable_live = false;
     rt.snap.driver_down = false;
     rt.snap.return_carried = false;
+    rt.snap.owe_cut_instructions();
     if (had_work && !faults_.drop_turn_return_on_crash) {
         if (had_open || rt.snap.return_owed == 0) ++rt.snap.return_owed;
         rt.snap.last_return_notice = "RETURNED: your driver was restarted because what its wall depends on changed.";
@@ -3366,6 +3378,7 @@ Status DriverSessionManager::handle_driver_crash(const std::string& session_id, 
     reset_dead_driver(rt);
     rt.snap.driver_down = true;
     rt.snap.return_carried = false;
+    rt.snap.owe_cut_instructions();
     if (had_work && !faults_.drop_turn_return_on_crash) {
         if (had_open || rt.snap.return_owed == 0) ++rt.snap.return_owed;
         rt.snap.last_return_notice = scrub_text("RETURNED: " + reason + ".");

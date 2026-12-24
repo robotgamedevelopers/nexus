@@ -502,6 +502,25 @@ void test_walled_job_and_driver_enforcement() {
         nexus::app::wall::WallPolicySpec built;
         CHECK(wenf.build_job_policy(wspec, allowed_dir.string(), {"/bin/true"}, {}, false, built).ok());
         CHECK(holds(built.deny_dirs, custom_wrap.string()));
+#if defined(__APPLE__)
+        // A driver's wall denies it too: its profile names the directory, though no grant holds it (a system root every
+        // driver may read could).
+        {
+            drv::SessionConfig dcfg;
+            dcfg.session_id = "wrap-key-driver";
+            dcfg.ai_name = "emma";
+            dcfg.project_dir = allowed_dir.string();
+            drv::HarnessLaunchOptions dl;
+            std::vector<std::string> dargv = {"/bin/sh"};
+            std::vector<int> dfds;
+            const auto dst = wenf.wrap_driver(dcfg, dl, dargv, dfds);
+            CHECK(dst.is_ok());
+            for (int fd : dfds) ::close(fd);
+            std::string all;
+            for (const std::string& a : dargv) all += a + "\n";
+            CHECK(all.find(canon(custom_wrap.string())) != std::string::npos);
+        }
+#endif
         for (const fs::path& bad : {custom_wrap, custom_parent, custom_wrap / "sub"}) {
             wspec.ro_paths = {bad.string()};
             const auto refused = wenf.build_job_policy(wspec, allowed_dir.string(), {"/bin/true"}, {}, false, built);

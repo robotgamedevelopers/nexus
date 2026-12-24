@@ -102,6 +102,14 @@ struct SessionSnapshot {
     // Kept with the vendor's session id: a driver that stops between opening the conversation and its first prompt
     // resumes one that never had them.
     bool instructions_owed = false;
+    // They rode the open turn's prompt. The record is stored before the prompt is written (row 3.8), so a turn cut
+    // before its end, by a server that died in between too, owes them again (owe_cut_instructions): told twice does no
+    // harm, never told does.
+    bool instructions_carried = false;
+    void owe_cut_instructions() {
+        if (instructions_carried) instructions_owed = true;
+        instructions_carried = false;
+    }
     bool loaded_from_dirty_tree = false;
     bool open_turn_is_peer = false;
     bool open_turn_is_wake = false;

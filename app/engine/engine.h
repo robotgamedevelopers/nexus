@@ -67,6 +67,7 @@ struct AsyncMcpToolPlan {
     std::function<broker::BrokerInfraResult(const std::atomic<bool>& cancel_requested)> work;
     AsyncJobSpec::CancelFn on_cancel;
     std::function<void(std::uint64_t job_id)> on_submitted;
+    bool holds_descriptor = false;  // AsyncJobSpec::holds_descriptor: the work has a socket open while it runs
 };
 using AsyncMcpToolPlanner = std::function<std::optional<AsyncMcpToolPlan>(
     const broker::CallerContext& caller, const std::string& tool_name, const broker::JsonValue& arguments)>;

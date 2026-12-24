@@ -21,6 +21,7 @@
 #include "app/engine/wall_enforcer.h"
 #include "app/engine/server_wrap_store.h"
 #include "app/engine/no_core_dumps.h"
+#include "app/engine/open_files.h"
 #include "app/window/prompt_clipboard.h"
 
 #include "app/migration/v1_json.h"
@@ -2232,6 +2233,7 @@ Status UnifiedServerEngine::open_components(
     if (!cfg_.async_jobs_manual_executor) {
         if (Status ws = created_jobs->open_wakeup(); !ws.ok()) return ws;
     }
+    created_jobs->set_descriptor_slots(outbound_descriptor_slots(open_file_soft_limit()));
     {
         std::lock_guard<std::mutex> lock(async_jobs_ptr_mu_);
         async_jobs_ = created_jobs;
@@ -2489,6 +2491,7 @@ Status UnifiedServerEngine::open_components(
             *slot = work(cancel_req);
             return "ok";
         };
+        spec.holds_descriptor = plan->holds_descriptor;
         spec.on_cancel = std::move(plan->on_cancel);
         spec.on_reply = [answer, slot, tool_name, domain](std::string kind) {
             if (kind == "ok") {
