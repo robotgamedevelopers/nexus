@@ -77,7 +77,7 @@ std::optional<drivers::Status> UnifiedServerEngine::typed_setting(const std::str
     if (!catalog) return std::nullopt;
     std::string words;
     for (const auto& arg : args) words += (words.empty() ? "" : ",") + jl::json_escape(arg);
-    const auto answer = ask_game(starlark_.get(), "scripts/policy/setting_commands.star", "setting_command",
+    const auto answer = ask_game(starlark_.get(), "scripts/views/setting_commands.star", "setting_command",
                                  "[" + jl::json_escape(op) + ",[" + words + "]," + jl::json_escape(harness) + "," +
                                      jl::json_escape(snap->config.model) + "," + jl::json_escape(snap->config.effort) +
                                      "," + *catalog + "]");

@@ -380,7 +380,7 @@ private:
     // The person's acts on a session (session_actions.cpp).
     drivers::Status carry_out_session_action(const sync::PromptOutboxRecord& row, std::uint64_t now_ms);
     // Why the session's harness has no such model or effort, in the game's words; nullopt when it may be tried.
-    // A typed /model or /effort (`op`) by the models the session's harness offers (scripts/policy/setting_commands.star);
+    // A typed /model or /effort (`op`) by the models the session's harness offers (scripts/views/setting_commands.star);
     // nullopt while none are known.
     std::optional<drivers::Status> typed_setting(const std::string& sid, const std::string& op,
                                                  const std::vector<std::string>& args);
