@@ -1498,6 +1498,18 @@ if(NEXUS_UNIFIED_ENGINE)
                      WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_roster_keep_out_wall_test)
             set_tests_properties(app_engine_roster_keep_out_wall_test PROPERTIES LABELS functional TIMEOUT 60)
         endif()
+        if(NOT WIN32)
+            # Mail of a turn v1 had open: given once in v2, by the release alone.
+            add_executable(app_engine_import_cut_mail_test tests/engine_import_cut_mail_test.cpp)
+            target_link_libraries(app_engine_import_cut_mail_test PRIVATE nexus_app_engine nexus_app_importer)
+            target_compile_definitions(app_engine_import_cut_mail_test PRIVATE
+                NEXUS_TEST_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/..")
+            target_compile_options(app_engine_import_cut_mail_test PRIVATE ${app_warnings})
+            file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_import_cut_mail_test)
+            add_test(NAME app_engine_import_cut_mail_test COMMAND app_engine_import_cut_mail_test
+                     WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_import_cut_mail_test)
+            set_tests_properties(app_engine_import_cut_mail_test PROPERTIES LABELS functional TIMEOUT 60)
+        endif()
         if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
             # Kinds 5 and 6, whole: imported, released and opened, each harness's first turn goes on in v1's conversation.
             add_executable(app_engine_import_homes_test tests/engine_import_homes_test.cpp)

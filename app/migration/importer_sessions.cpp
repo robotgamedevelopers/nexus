@@ -27,7 +27,8 @@
 //                           was working with no turn open), written only when there is one; the importer's gate gives
 //                           them to the driver once v1 is confirmed stopped. As v1's own next start would have it:
 //                           the other AIs' messages written in an open turn are first among the waiting prompts, to be
-//                           given again and saying so (Hub::cutTurnMail, replayPrompt, putBack); the continuation of a
+//                           given again and saying so (Hub::cutTurnMail, replayPrompt, putBack), and in no other way: the
+//                           record names no bus attempts of the cut turn, which would give them twice; the continuation of a
 //                           goal's turn is not carried, as goals are not. A closed or archived session is owed nothing
 //                           (Hub::loadSession: such prompts are not sent); how many it had is a notice.
 //   the person's stop       an AI v1's store has stopped ("nexus:stopped:<ai>", v1 Hub::stopped: an odd count) is stopped

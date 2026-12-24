@@ -1675,7 +1675,7 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
         if (rt.snap.config.harness == Harness::Antigravity) {
             rt.antigravity_open_req_id = open_req_id;
         }
-        rt.resume_req_id = rt.next_req_id;
+        rt.resume_req_id = open_req_id;
         // Row 1.16: Antigravity's instructions on the session it opens or loads; Grok's and Muse's owed to the first
         // prompt of a conversation the driver begins (none for one it resumes, which has them).
         const std::string open_msg = with_session_open_instructions(
