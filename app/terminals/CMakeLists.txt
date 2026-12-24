@@ -8,6 +8,10 @@ endif()
 set(terminals_warnings -Wall -Wextra -Wpedantic -Werror -Wconversion -Wswitch-enum)
 
 add_library(nexus_app_terminals STATIC
+    foreground.h
+    foreground.cpp
+    remote_label.h
+    remote_label.cpp
     terminal_book.h
     terminal_book.cpp
     terminal_history.h
@@ -45,6 +49,12 @@ if(NEXUS_APP_TESTS)
     add_test(NAME app_terminals_test COMMAND app_terminals_test)
     set_tests_properties(app_terminals_test PROPERTIES LABELS unit TIMEOUT 30)
 
+    add_executable(app_terminal_label_test tests/terminal_label_test.cpp)
+    target_link_libraries(app_terminal_label_test PRIVATE nexus_app_terminals)
+    target_compile_options(app_terminal_label_test PRIVATE ${terminals_warnings})
+    add_test(NAME app_terminal_label_test COMMAND app_terminal_label_test)
+    set_tests_properties(app_terminal_label_test PROPERTIES LABELS unit TIMEOUT 30)
+
     add_executable(app_terminals_functional_test tests/terminals_functional_test.cpp)
     target_link_libraries(app_terminals_functional_test PRIVATE nexus_app_terminals)
     target_compile_options(app_terminals_functional_test PRIVATE ${terminals_warnings})
@@ -53,8 +63,8 @@ if(NEXUS_APP_TESTS)
         target_compile_definitions(app_terminals_functional_test PRIVATE NEXUS_TERMINAL_VTERM=1)
     endif()
     file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run)
-    foreach(group create modes resize exit close env relink flood stop asks late held none)
-        if(group MATCHES "^(modes|asks)$" AND NOT TARGET nexus_app_terminal_screens)
+    foreach(group create modes resize exit close env relink flood stop asks late ssh held none)
+        if(group MATCHES "^(modes|asks|ssh)$" AND NOT TARGET nexus_app_terminal_screens)
             continue()      # it asks the emulator, which this build does not have
         endif()
         add_test(NAME app_terminals_functional_${group} COMMAND app_terminals_functional_test ${group}
@@ -77,6 +87,9 @@ if(NEXUS_APP_TESTS OR NEXUS_APP_MODELS)
     add_executable(app_terminal_history_walk tests/terminal_history_walk.cpp)
     target_link_libraries(app_terminal_history_walk PRIVATE nexus_app_terminals)
     target_compile_options(app_terminal_history_walk PRIVATE ${terminals_warnings})
+    add_executable(app_terminal_label_walk tests/terminal_label_walk.cpp)
+    target_link_libraries(app_terminal_label_walk PRIVATE nexus_app_terminals)
+    target_compile_options(app_terminal_label_walk PRIVATE ${terminals_warnings})
     foreach(seed 1 2 3 4)
         add_test(NAME app_terminal_history_walk_${seed}
                  COMMAND app_terminal_history_walk ${seed} 1000 ${CMAKE_CURRENT_BINARY_DIR}/history_walk_${seed}.tla)
@@ -182,6 +195,21 @@ if(NEXUS_APP_MODELS)
     app_terminals_tlc(app_terminal_history_trace_faulty AppTerminalHistoryTrace AppTerminalHistoryTrace.cfg invariant
                       PROPERTY TraceMatches SEED 1 STEPS 300 FAULTY paint WALK app_terminal_history_walk
                       DATA AppTerminalHistoryTraceData)
+
+    # The title of a terminal across ssh sessions.
+    app_terminals_tlc(app_terminal_label_tlc_model AppTerminalLabel AppTerminalLabel.cfg pass)
+    set(w witnesses/WAppTerminalLabel)
+    app_terminals_tlc(app_terminal_label_tlc_before AppTerminalLabel ${w}BeforeAtStart.cfg action PROPERTY BeforeIsOwn)
+    app_terminals_tlc(app_terminal_label_tlc_sticks AppTerminalLabel ${w}MaskSticks.cfg action PROPERTY MaskEnds)
+    app_terminals_tlc(app_terminal_label_tlc_no_mask AppTerminalLabel ${w}NoMask.cfg action PROPERTY EndRestores)
+    app_terminals_tlc(app_terminal_label_tlc_no_tail AppTerminalLabel ${w}NoTail.cfg action PROPERTY TailRestores)
+    foreach(seed 1 2 3)
+        app_terminals_tlc(app_terminal_label_trace_${seed} AppTerminalLabelTrace AppTerminalLabelTrace.cfg pass
+                          SEED ${seed} STEPS 300 WALK app_terminal_label_walk DATA AppTerminalLabelTraceData)
+    endforeach()
+    app_terminals_tlc(app_terminal_label_trace_faulty AppTerminalLabelTrace AppTerminalLabelTrace.cfg invariant
+                      PROPERTY TraceMatches SEED 2 STEPS 300 FAULTY before WALK app_terminal_label_walk
+                      DATA AppTerminalLabelTraceData)
 
     # The frames of a state: how far the server goes ahead of what the window has taken, over new links and second hellos.
     app_terminals_tlc(app_terminal_frames_tlc_model AppTerminalFrames AppTerminalFrames.cfg pass)

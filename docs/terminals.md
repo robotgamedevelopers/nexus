@@ -186,6 +186,7 @@ desktop's terminal tabs are to be the server's too (roadmap row 4.19). What diff
 | A link that is not the owner's gets no shell | It is shown no terminal either |
 | A window has the screen, and no scrollback | It has the last 10,000 lines that left it, as the desktop's own terminals had: a new line alone crosses the link |
 | Undo close is the desktop's, for its own shells | A close may keep the shell, shown to no window, for the time and the number the window's settings give when it closes (a setting changed later is the next close's, where v1 asked it anew each round); a reopen brings the newest back |
+| The tab of a shell that runs ssh is named by the window, from its own shell's foreground process | By the server, from the same (`remote_label.h`, `foreground.h`; `models/AppTerminalLabel.tla`): the title it sends is where the ssh goes, for every window alike. The fleet's machines are not read yet, so it is the host as typed |
 | `nexus-server` links Prax's `lib/vterm` | The application module holds no Prax: the emulator is a module of its own inside it, loaded at the first terminal (`vterm/vterm_module.h`) |
 
 A terminal ends with the server's engine: its shell is that engine's child. A window's link that drops and comes back
