@@ -80,6 +80,38 @@ const drivers::SessionSnapshot& driver_session(engine::UnifiedServerEngine& serv
     return *session;
 }
 
+// What a seat's driver says of itself, for a transcript that did not settle: a spawn that failed (macOS setpgid EPERM
+// made the child exit 126 before exec, or the parent refuse the spawn) shows here as an exit status, a startup error or
+// a driver that never came up, rather than as a bare timeout.
+std::string driver_state(engine::UnifiedServerEngine& server, const test::Desktop& desktop, std::uint64_t id,
+                         const Seat& seat) {
+    std::ostringstream out;
+    out << seat.provider << " session " << id << ":";
+    const auto* session = server.drivers().session(std::to_string(id));
+    if (!session) {
+        out << " no driver session";
+    } else {
+        out << " driver_alive=" << session->driver_alive << " driver_down=" << session->driver_down
+            << " open_turn=" << session->open_turn << " next_turn=" << session->next_turn
+            << " queued=" << session->queue.size() << " last_turn_errored=" << session->last_turn_errored;
+        if (session->last_exit_status) out << " last_exit_status=" << *session->last_exit_status;
+        if (!session->last_error_code.empty() || !session->last_error_message.empty()) {
+            out << " last_error=" << session->last_error_code << ": " << session->last_error_message;
+        }
+        out << " driver_transcript=" << session->transcript.size();
+    }
+    const auto* view = desktop.transcript(id);
+    out << " window_entries=" << (view ? view->committed_entries().size() : 0U)
+        << " window_streaming=" << (view ? view->streaming_text().size() : 0U);
+    return out.str();
+}
+
+void require_settled(engine::UnifiedServerEngine& server, const test::Desktop& desktop, std::uint64_t id,
+                     const Seat& seat, bool resumed, const char* message) {
+    if (has_transcript(desktop, id, seat, resumed)) return;
+    throw std::runtime_error(std::string(message) + " (" + driver_state(server, desktop, id, seat) + ")");
+}
+
 void run_phase(const fs::path& state, const char* repo, bool resumed) {
     engine::EngineConfig config;
     config.state_dir = state.string();
@@ -129,8 +161,8 @@ void run_phase(const fs::path& state, const char* repo, bool resumed) {
         std::this_thread::sleep_for(10ms);
     }
 
-    require(has_transcript(desktop, a.session_id, claude, resumed), "Claude desktop transcript did not settle");
-    require(has_transcript(desktop, b.session_id, codex, resumed), "Codex desktop transcript did not settle");
+    require_settled(server, desktop, a.session_id, claude, resumed, "Claude desktop transcript did not settle");
+    require_settled(server, desktop, b.session_id, codex, resumed, "Codex desktop transcript did not settle");
     const auto& finished_a = driver_session(server, a.session_id);
     const auto& finished_b = driver_session(server, b.session_id);
     require(finished_a.open_turn == 0 && finished_b.open_turn == 0 &&
