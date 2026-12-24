@@ -187,7 +187,7 @@ std::string EngineBusWakeSink::resolve_session_id(std::uint64_t session_id, cons
     for (const auto& id : drivers_.session_ids()) {
         const drivers::SessionSnapshot* snap = drivers_.session(id);
         if (snap == nullptr) continue;
-        if (bus::ascii_lower(snap->config.ai_name) != target_low) continue;
+        if (bus::ascii_lower(snap->config.ai_name) != target_low || !drivers_.tab_is_open(id)) continue;
         if (snap->driver_alive && !snap->driver_down) return id;
         if (fallback.empty()) fallback = id;
     }

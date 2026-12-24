@@ -90,7 +90,6 @@ int main(int argc, char** argv) {
     std::vector<std::string> records;
     int extra = 0;
     std::uint64_t now = 1000;
-    bool restarting = false;
     bool handed_over = false;  // by the step before
     auto snap = [&]() -> const drv::SessionSnapshot& { return *mgr->session("s1"); };
     auto emit = [&](const char* op) {
@@ -134,7 +133,7 @@ int main(int argc, char** argv) {
         // prompted, and a turn that carries it is often cut.
         unsigned pick = rnd.below(23);
         if (snap().instructions_owed && snap().driver_alive && snap().open_turn == 0 && rnd.below(2) == 0) pick = handed_over ? 0 : 17;
-        if (snap().instructions_carried && !restarting && rnd.below(3) == 0) pick = 22;
+        if (snap().instructions_carried && rnd.below(3) == 0) pick = 22;
         handed_over = false;
         switch (pick) {
             case 0:
@@ -195,18 +194,15 @@ int main(int argc, char** argv) {
                 host.enqueue_stdout_all("{\"jsonrpc\":\"2.0\",\"id\":" + std::to_string(prompt_id) +
                                         ",\"result\":{\"stopReason\":\"end_turn\"}}");
                 if (!mgr->poll_session("s1", 0, now).is_ok()) return 1;
-                restarting = false;
                 emit("turn");
                 break;
             case 15:
-                if (snap().open_turn != 0) restarting = true;
                 if (!mgr->restart_driver("s1", now).is_ok()) return 1;
                 jobs.on_ai_stopped(cfg.ai_name);  // after the start, as the engine's loop does it
                 emit("restart");
                 break;
             case 16:
                 if (!open() || !mgr->poll_session("s1", 0, now).is_ok()) return 1;
-                restarting = false;
                 emit("reopen");
                 break;
             case 17:
@@ -222,11 +218,9 @@ int main(int argc, char** argv) {
             }
             case 21:
                 if (!mgr->clear_session_context("s1").is_ok()) return 1;
-                restarting = false;
                 emit("clear");
                 break;
             default:
-                if (restarting) break;
                 if (snap().driver_alive) {
                     if (!mgr->handle_driver_crash("s1", "the walk ends it").is_ok()) return 1;
                     emit("ends");

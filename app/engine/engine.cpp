@@ -2409,7 +2409,11 @@ Status UnifiedServerEngine::open_components(
             return drivers::Status::ok();
         });
         if (!provisioned.ok()) return provisioned;
-        if (!stored.is_ok()) return Status{Code::os, 0, "the sessions' launch settings could not be stored: " + stored.message()};
+        if (!stored.is_ok()) {
+            // One session's record that is refused keeps the server from nothing; a store that failed is the end of it.
+            std::fprintf(stderr, "nexus-server: not every session's launch settings were stored: %s\n", stored.message().c_str());
+            if (Status fs = fail_stop(); !fs.ok()) return fs;
+        }
     }
     legacy_account_homes_left_ = !move_legacy_account_homes();
 

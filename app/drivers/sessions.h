@@ -445,6 +445,8 @@ public:
     // Whether the idle driver that runs is ended and started again before it is given another prompt: what decided its
     // launch has changed, or it was handed over with its instructions unread.
     bool starts_again_first(const std::string& session_id) const;
+    // Whether its tab is open (set_live_session); true with no one to ask.
+    bool tab_is_open(const std::string& session_id) const { return session_is_live(session_id); }
     // Every session record that `work` stores goes in one commit, when it returns: at a store of a real size a commit can
     // write the whole of it, and a server's first open may change every tab. A driver started meanwhile commits first.
     Status in_one_commit(const std::function<Status()>& work);
@@ -764,6 +766,7 @@ private:
     Status persist_session(const SessionSnapshot& snap);
     Status persist_record(const std::string& session_id, Bytes record);
     Status commit_records(std::map<std::string, Bytes> records);
+    Status one_commit_error_;  // the first of its commits that a start made and that failed
     std::map<std::string, Bytes>* one_commit_ = nullptr;  // in_one_commit: the records not yet stored
     // The record, with the bus's evidence in the same transaction while a submit_bus_prompt or steer_bus_turn for this
     // session has not yet stored it (bus_give_); then the evidence is spent.
