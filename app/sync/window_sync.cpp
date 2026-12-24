@@ -357,7 +357,7 @@ Status WindowSync::send_command(const std::string& name, store::ByteSpan payload
     if (name.empty()) return Status::make(Code::Refused, "empty command name");
     std::lock_guard<std::mutex> g(mu_);
     std::uint64_t seq = ++next_cmd_seq_;
-    pending_cmds_.push_back(PendingCmd{seq, name, store::Bytes(payload.begin(), payload.end()), false});
+    pending_cmds_.push_back(PendingCmd{seq, name, store::Bytes(payload.begin(), payload.end()), false, false});
     if (out_cmd_seq) *out_cmd_seq = seq;
     observe(SyncStep::SendCmd, applied_seq_, seq, payload.size());
     // Queued: a send the link refuses now goes out on a later tick(), so this is not an error.
@@ -380,7 +380,8 @@ Status WindowSync::flush_pending_commands() {
         // what the checkpoint has saved: a link may then still drop unanswered, until the checkpoint,
         // which the window goes on writing whatever the link does, has caught up.
         if (resend_probe_ && &cmd != &pending_cmds_.front()) break;
-        if (opts_.durable_commands && cmd.cmd_seq > checkpointed_commands_.last_sequence) break;
+        if (opts_.durable_commands && cmd.cmd_seq > checkpointed_commands_.last_sequence &&
+            !(leaving_checkpoint_ && cmd.ever_sent)) break;
         if (cmd.sent) continue;
         store::Writer w;
         w.str(opts_.client_id);
@@ -391,7 +392,7 @@ Status WindowSync::flush_pending_commands() {
         store::Bytes frame = wire::encode_frame(opts_.version, wire::MsgType::Command, w.out());
         Status s = transport_.send(kChannelCmd, frame.data(), frame.size());
         if (!s.is_ok()) return s;
-        cmd.sent = true;
+        cmd.sent = cmd.ever_sent = true;
     }
     return Status::ok();
 }
@@ -938,6 +939,26 @@ void WindowSync::allow_checkpointed_commands(CommandCheckpointRange range) {
     checkpointed_commands_ = range;
 }
 
+bool WindowSync::leave_checkpoint() {
+    std::lock_guard<std::mutex> g(mu_);
+    if (!opts_.durable_commands) return true;
+    leaving_checkpoint_ = std::any_of(pending_cmds_.begin(), pending_cmds_.end(), [this](const auto& c) {
+        return c.ever_sent || c.cmd_seq <= checkpointed_commands_.last_sequence;
+    });
+    if (leaving_checkpoint_) return false;
+    opts_.durable_commands = false;
+    client_epoch_ = next_window_epoch();
+    needs_hello_ = true;   // names the new lineage, and what was answered, before any command of it
+    return true;
+}
+
+void WindowSync::rejoin_checkpoint() {
+    std::lock_guard<std::mutex> g(mu_);
+    if (opts_.durable_commands) return;
+    opts_.durable_commands = true;
+    checkpointed_commands_ = {0, acked_cmd_watermark_unlocked()};
+}
+
 Status WindowSync::save_handover(store::Bytes& out, bool include_replica) const {
     std::lock_guard<std::mutex> g(mu_);
     std::vector<SyncCommand> cmds;
@@ -1003,7 +1024,7 @@ Status WindowSync::restore_handover(store::ByteSpan data, bool force_snapshot) {
     reported_watermark_ = 0;
     checkpointed_commands_ = {};
     for (auto& cmd : cmds) {
-        pending_cmds_.push_back(PendingCmd{cmd.cmd_seq, std::move(cmd.name), std::move(cmd.payload), false});
+        pending_cmds_.push_back(PendingCmd{cmd.cmd_seq, std::move(cmd.name), std::move(cmd.payload), false, true});
     }
     staging_ = StagingSnapshot{};
     staging_blobs_.clear();

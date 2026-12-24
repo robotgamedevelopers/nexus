@@ -10,9 +10,12 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
+#include <filesystem>
 #include <map>
 #include <mutex>
 #include <optional>
+#include <string>
+#include <system_error>
 #include <thread>
 
 namespace nexus::app::engine {
@@ -92,8 +95,29 @@ public:
         return {};
     }
 
-    // Called before starting the writer, from a checkpoint validated by WindowSync.
-    void adopt_persisted_commands(sync::CommandCheckpointRange range) { persisted_commands_ = range; }
+    const std::string& path() const noexcept { return path_; }
+
+    // A file that load() refused, under another name of its own beside it: never deleted, and never over an earlier one.
+    [[nodiscard]] core::platform::Status set_aside(std::string& now_at) {
+        core::platform::Lock lock;
+        if (auto status = acquire(lock); !status.ok()) return status;
+        for (int n = 1; n < 10000; ++n) {
+            const std::string name = path_ + ".unread-" + std::to_string(n);
+            std::error_code error;
+            if (std::filesystem::exists(std::filesystem::symlink_status(name, error))) continue;
+            std::filesystem::rename(path_, name, error);
+            if (error) return {core::platform::Code::os, error.value(), error.message()};
+            now_at = name;
+            return {};
+        }
+        return {core::platform::Code::os, 0, "too many files set aside"};
+    }
+
+    // From a checkpoint validated by WindowSync, or for a lineage the file has nothing of; while no write is on its way.
+    void adopt_persisted_commands(sync::CommandCheckpointRange range) {
+        std::lock_guard<std::mutex> lock(mu_);
+        persisted_commands_ = range;
+    }
 
     void save(Snapshot snapshot) {
         {
@@ -113,6 +137,21 @@ public:
     sync::CommandCheckpointRange persisted_commands() {
         std::lock_guard<std::mutex> lock(mu_);
         return persisted_commands_;
+    }
+
+    // The last write failed and none is on its way; `why` as a code, which unsent_words.star words. `times`: how many in
+    // a row have.
+    bool failing(std::string* why = nullptr, int* times = nullptr) {
+        std::lock_guard<std::mutex> lock(mu_);
+        if (writing_ || pending_ || last_write_.ok()) return false;
+        if (why != nullptr) *why = last_write_.code == core::platform::Code::too_long ? "too-large" : "not-written";
+        if (times != nullptr) *times = failures_;
+        return true;
+    }
+
+    bool saved() {
+        std::lock_guard<std::mutex> lock(mu_);
+        return !writing_ && !pending_ && last_write_.ok();
     }
 
     bool retry_due() {
@@ -164,7 +203,28 @@ private:
 
         core::platform::Lock lock;
         if (auto status = core::platform::Lock::try_acquire(path_ + ".lock", lock); !status.ok()) return status;
-        return core::platform::durable_replace(path_, writer.out().data(), writer.out().size());
+        auto status = core::platform::durable_replace(path_, writer.out().data(), writer.out().size());
+        if (status.ok()) return status;
+        // It may have replaced the file and failed only then (its directory could not be synced). A window that starts now
+        // reads what is there, so that is what the file has, whatever the write said.
+        std::string there;
+        if (core::platform::read_file(path_, kMaxBytes, there).ok() && there.size() == writer.out().size() &&
+            std::equal(there.begin(), there.end(), writer.out().begin(),
+                       [](char a, std::uint8_t b) { return static_cast<std::uint8_t>(a) == b; })) {
+            std::fprintf(stderr, "nexus window: composer checkpoint: written, but: %s\n", status.what.c_str());
+            return {};
+        }
+        return status;
+    }
+
+    // Another window's write holds it for a moment.
+    [[nodiscard]] core::platform::Status acquire(core::platform::Lock& lock) const {
+        auto status = core::platform::Lock::try_acquire(path_ + ".lock", lock);
+        for (int retry = 0; status.code == core::platform::Code::busy && retry < 8; ++retry) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            status = core::platform::Lock::try_acquire(path_ + ".lock", lock);
+        }
+        return status;
     }
 
     void write_loop() {
@@ -190,6 +250,7 @@ private:
                 std::lock_guard<std::mutex> lock(mu_);
                 if (status.ok()) persisted_commands_ = snapshot.commands;
                 else retry_at_ = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+                failures_ = status.ok() ? 0 : failures_ + 1;
                 last_write_ = std::move(status);
                 writing_ = false;
             }
@@ -204,6 +265,7 @@ private:
     sync::CommandCheckpointRange persisted_commands_;
     core::platform::Status last_write_;
     std::chrono::steady_clock::time_point retry_at_;
+    int failures_ = 0;
     bool writing_ = false;
     bool stopping_ = false;
     std::thread writer_;
