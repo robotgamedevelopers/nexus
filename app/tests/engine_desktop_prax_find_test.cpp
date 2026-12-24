@@ -211,6 +211,13 @@ void test_moving(const char* repo_root) {
         require(waiting.text.empty(), "and so is Up");
 #endif
         waiting.quoted_images.clear();
+        waiting.text = "not yet";
+        waiting.caret = waiting.selection_anchor = waiting.text.size();
+        key(13, kCommand);
+        key(13, kCommand | ci::mod::shift);
+        require(waiting.text == "not yet" && desktop.window_sync()->pending_command_count() == 0,
+                "nor does a send key send what is in the prompt");
+        waiting = window::DraftState{};
         draw(8);
     }
 

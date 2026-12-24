@@ -695,11 +695,21 @@ _CARRIED_OUT = ["select_tab", "move_tab", "hide_mode", "reload_dashboard"]
 
 # The hand-drawn window's own fixed keys for an action above. Where the rules bind such a chord to something else, or to
 # nothing, the window takes it, so that an unbound key does not act all the same.
-_HAND_DRAWN = {
-    command + option + control + shift + "H": "hide_mode"
+_HELD = [
+    command + option + control + shift
     for command in ["Command+", ""] for option in ["Option+", ""] for control in ["Control+", ""] for shift in ["Shift+", ""]
     if command or control
-}
+]
+_HAND_DRAWN = {held + "H": "hide_mode" for held in _HELD}
+
+# Its other fixed keys, the same way, over a conversation, whose prompt leaves them alone; on another tab they are a
+# terminal's or a page's. window_find.star has the find keys and is asked first.
+for _held in _HELD:
+    _HAND_DRAWN[_held + "F"] = "find"
+    _HAND_DRAWN[_held + "K"] = "quick_switcher"
+    _HAND_DRAWN[_held + "N"] = "new_session"
+    _HAND_DRAWN[_held + "T"] = "reopen_terminal" if "Shift+" in _held else "open_terminal"
+    _HAND_DRAWN[_held + "W"] = "close_tab"
 
 def _rules_state(state):
     """The rules' state from the window's sections (app/engine/window_state.h)."""
@@ -739,7 +749,8 @@ def event(state, event, layer = {}):
     binding = _bound(_tab_bindings(rules, config), chord, rules["platform"]) if chord else None
     if binding != None and rules["tab"] == "ai" and binding[1] in ["step_session", "stop"]:
         return []   # session_key's, which the engine asks next
-    if chord in _HAND_DRAWN and (binding == None or binding[1] != _HAND_DRAWN[chord]):
+    if (chord in _HAND_DRAWN and (binding == None or binding[1] != _HAND_DRAWN[chord]) and
+        (rules["tab"] == "ai" or _HAND_DRAWN[chord] == "hide_mode")):
         return [{"do": "none"}]
     if binding == None or binding[1] not in _CARRIED_OUT:
         return []
@@ -959,6 +970,16 @@ def test_event():
     ]:
         if event(dict(state, **open), escape, layer) != []:
             fail("Escape is " + what + "'s, and hides nothing")
+    for chord in ["Control+F", "Command+Shift+F", "Control+W", "Command+Shift+W", "Control+T", "Command+K"]:
+        if event(state, {"kind": "key", "chord": chord, "repeat": False}, layer) != [{"do": "none"}]:
+            fail(chord + " is bound to nothing, and does nothing")
+        if chord not in key_chords(layer, "linux")["window"]:
+            fail("the engine asks about " + chord)
+    if event(state, {"kind": "key", "chord": "Command+W", "repeat": False}, layer) != []:
+        fail("a bound one is the hand-drawn window's to carry out")
+    if event(dict(state, tabs = {"tabs": tabs + [{"id": "10", "kind": "terminal"}], "selected": "10"}),
+             {"kind": "key", "chord": "Control+W", "repeat": False}, layer) != []:
+        fail("Control+W is a terminal's own")
     if "Escape" not in key_chords(layer, "linux")["window"]:
         fail("the engine asks about Escape")
     if event(state, {"kind": "key", "chord": "Command+H", "repeat": False}, dict(layer, hide_mode_keys = [])) != [{"do": "none"}]:

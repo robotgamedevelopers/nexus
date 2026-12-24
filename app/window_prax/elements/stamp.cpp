@@ -36,7 +36,10 @@ public:
         next_.outline_width = width.value_or(0.0f);
         return true;
     }
-    void commit() override { spec_ = std::move(next_); }
+    void commit() override {
+        if (next_.session != spec_.session || next_.index != spec_.index) data_ = nullptr;   // another image: read its bytes
+        spec_ = std::move(next_);
+    }
 
     void declare(Frame& f, PrLayoutNode parent) override {
         loads_.poll();
