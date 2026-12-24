@@ -166,6 +166,22 @@ void test_moving(const char* repo_root) {
     require(desktop.shell().transcript_control().current == 1 && page() != second && near(0xc7, 0x7a, 0x1a) > 100,
             "Enter goes round to the oldest, and brings it into view");
 
+    // Its keys are its own: Backspace takes a letter and no image that waits in the prompt, and Up recalls nothing there.
+    {
+        auto& waiting = desktop.shell().draft_for_session(desktop.shell().transcript_control().session());
+        waiting.quoted_images.push_back(window::QuotedImageRef{"red.png", "", "", {1, 2, 3}, {}});
+        type("s");
+        key(8);
+        require(desktop.shell().transcript_control().query == "needle" && waiting.quoted_images.size() == 1,
+                "Backspace in the find bar is the find bar's");
+#if defined(__linux__)
+        key(0xFF52);
+        require(waiting.text.empty(), "and so is Up");
+#endif
+        waiting.quoted_images.clear();
+        draw(8);
+    }
+
     // The owner's goal: a colour and a word in the settings layer, a layout in the script, each on the next frame.
     const auto layer = [&](const std::string& settings) {
         std::string error;
