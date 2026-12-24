@@ -624,8 +624,13 @@ void test_secret_guard_and_policy_refusals(const std::string& base) {
 
         HostCapabilities abi2 = fake_linux;
         abi2.landlock_abi = 2;
-        // ABI 2 + net_deny=true with empty ports works via seccomp; net_deny=false + no_ssh fails ssh_unenforceable!
-        CHECK(build_plan(s, abi2).ok());
+        // Below ABI 6 nothing keeps the seat's signals inside the wall: refused, as v1 (abi_too_old); at 6 it plans.
+        CHECK(contains_code(build_plan(s, abi2).refusals, "abi_too_old"));
+        HostCapabilities abi5 = fake_linux;
+        abi5.landlock_abi = 5;
+        CHECK(contains_code(build_plan(s, abi5).refusals, "abi_too_old"));
+        abi5.landlock_abi = 6;
+        CHECK(build_plan(s, abi5).ok());
         s.net_deny = false;
         CHECK(contains_code(build_plan(s, abi2).refusals, "ssh_unenforceable"));
     }
@@ -1236,7 +1241,7 @@ int main(int argc, char** argv) {
         HostCapabilities lin_host;
         lin_host.os = TargetOS::linux_os;
         lin_host.landlock_available = true;
-        lin_host.landlock_abi = 3;
+        lin_host.landlock_abi = 6;
         lin_host.seccomp_available = true;
         WallPolicySpec lspec;
         lspec.role = SeatRole::ai;
