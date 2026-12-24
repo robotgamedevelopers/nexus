@@ -11,6 +11,7 @@
 #include "app/engine/ui_layer_store.h"
 #include "app/engine/window_host.h"
 #include "app/engine/window_keys.h"
+#include "app/engine/window_sounds.h"
 #include "app/engine/window_facts.h"
 #include "app/engine/window_record_kinds.h"
 #include "app/application/surface_bridge.h"
@@ -3022,10 +3023,23 @@ void UnifiedWindowEngine::submit_active_draft() {
         tab->group != window::TabGroup::Ai || tab->session_id == 0) return;
 
     const auto sid = tab->session_id;
+    // /quiet and /loud are the window's own: never sent, whatever send is on its way, and silent themselves.
+    if (const auto refused = sounds_->command(shell_.draft_for_session(sid).text)) {
+        if (!refused->empty()) {
+            shell_.append_session_command_notice(sid, *refused);
+            return;
+        }
+        auto& typed = shell_.draft_for_session(sid);
+        shell_.remember_slash_submission(sid, shell_.prompt_history_position(sid), typed.text);
+        typed.text.clear();
+        typed.caret = typed.selection_anchor = 0;
+        checkpoint_composers();
+        return;
+    }
     if (draft_submissions_.find(sid) != draft_submissions_.end()) return;
     const auto& draft = shell_.draft_for_session(sid);
     if (draft_upload_pending(sid) || !draft.quoted_images.empty() || !draft.quoted_text_blocks.empty()) {
-        (void)begin_draft_send_with_quotes(sid);
+        if (begin_draft_send_with_quotes(sid)) sounds_->raise(window::sound_event::kPromptSent);
         return;
     }
     if (draft.text.find_first_not_of(" \t\n\r\f\v") == std::string::npos) return;
@@ -3038,6 +3052,10 @@ void UnifiedWindowEngine::submit_active_draft() {
     }
     std::optional<std::size_t> slash_position;
     if (active_draft_is_slash_command()) slash_position = shell_.prompt_history_position(sid);
+    // A send that goes, once the window has not refused it. A command is no send, but for a goal's text, which goes to
+    // the AI (v1.0.80 src/view.cpp, the send blip; goalSetText).
+    if (!slash_position || !goal_set_text(draft.text).empty()) sounds_->raise(window::sound_event::kPromptSent);
+    if (!slash_position) shell_.own_prompt_sent(sid);
     draft_submissions_.emplace(sid, DraftSubmission{seq, draft.text, slash_position, std::nullopt});
     checkpoint_composers();
 }
@@ -3078,6 +3096,7 @@ void UnifiedWindowEngine::apply_draft_submission_results() {
                 draft = window::DraftState{};
             }
         } else {
+            if (!it->second.slash_position) shell_.own_prompt_refused(sid);
             const std::string reason(result->payload.begin(), result->payload.end());
             shell_.append_session_command_notice(
                 sid, reason.empty() ? "The server declined the prompt." : "Could not send prompt: " + reason);
@@ -5123,9 +5142,31 @@ UnifiedWindowEngine::UnifiedWindowEngine(EngineConfig cfg)
         window::FormFactor::Desktop,
         static_cast<float>(cfg_.viewport_w) / cfg_.scale,
         static_cast<float>(cfg_.viewport_h) / cfg_.scale);
+    sounds_ = std::make_unique<WindowSounds>(
+        cfg_.window_sound_output, cfg_.window_sound_thread,
+        WindowSounds::Host{
+            [this](const std::string& module, const std::string& fn, const std::string& args, std::string& out) {
+                const auto result = call_view(module, fn, args);
+                out = result.ok ? result.result_json : result.error;
+                return result.ok;
+            },
+            [this] { return window_layer_json(win_sync_.get()); },
+            [this] { return sound_scope(); },
+            [this] { return shell_.client_lock().draws_content(); }});
+    shell_.sounds().set_sink([this](const char* event) { sounds_->raise(event); });
 }
 
 UnifiedWindowEngine::~UnifiedWindowEngine() = default;
+
+// The selected conversation, for /quiet and /loud (v1.0.80 src/frame_host.cpp soundScope): the session's id, its AI and
+// its account; empty when no AI session is selected.
+std::string UnifiedWindowEngine::sound_scope() const {
+    const auto* tab = shell_.tab_strip().active_tab();
+    if (tab == nullptr || tab->group != window::TabGroup::Ai || tab->session_id == 0 || !win_sync_) return {};
+    const auto info = sync::read_replicated_session_info(*win_sync_, tab->session_id);
+    if (!info) return {};       // not heard yet: a choice kept without its account would never be found again
+    return std::to_string(tab->session_id) + " " + tab->title + " " + info->account;
+}
 
 WindowHost::Context UnifiedWindowEngine::window_host_context(std::uint64_t frame_seq) {
     // Real seconds, on the clock input is stamped with (route_input), or the test's held frame time.
@@ -5150,6 +5191,13 @@ Status UnifiedWindowEngine::open(sync::ChannelTransport* sync_transport, bool aw
         wopts.durable_commands = !cfg_.composer_checkpoint_path.empty();
         pending = std::make_unique<sync::WindowSync>(*sync_transport, wopts);
     }
+
+    // The client's home, where the window keeps what is this installation's alone: beside its other files.
+    const std::string& kept_beside =
+        cfg_.composer_checkpoint_path.empty() ? cfg_.roster_selection_path : cfg_.composer_checkpoint_path;
+    const std::string client_home =
+        kept_beside.empty() ? cfg_.state_dir : std::filesystem::path(kept_beside).parent_path().string();
+    if (!client_home.empty()) sounds_->keep(client_home, cfg_.server_guid);
 
     if (!cfg_.composer_checkpoint_path.empty()) {
         auto checkpoint = std::make_unique<ComposerCheckpoint>(cfg_.composer_checkpoint_path);
@@ -5193,7 +5241,9 @@ Status UnifiedWindowEngine::open(sync::ChannelTransport* sync_transport, bool aw
     sprint_tab.title = "Dashboard";
     { auto _s = shell_.open_tab(sprint_tab); (void)_s; }
 
+    shell_.sounds().set_held(true);
     { auto _s = shell_.select_tab(1, 0.0); (void)_s; }
+    shell_.sounds().set_held(false);
 
     if (!cfg_.roster_selection_path.empty()) {
         roster_selection_ = std::make_unique<RosterSelection>(cfg_.roster_selection_path);
@@ -5414,7 +5464,11 @@ void UnifiedWindowEngine::sync_roster_tabs() {
         }
     }
     if (roster_selection_) {
-        if (restore_roster_selection_) roster_selection_->restore(shell_);
+        if (restore_roster_selection_) {
+            shell_.sounds().set_held(true);     // the selection the window kept, not a press
+            roster_selection_->restore(shell_);
+            shell_.sounds().set_held(false);
+        }
         restore_roster_selection_ = false;
         roster_selection_ready_ = true;
     }
@@ -5605,6 +5659,7 @@ bool UnifiedWindowEngine::handle_session_switch_key(const core::interface::Input
     } else if (action.what == Do::Pick) {
         (void)shell_.commit_session_selection(tab_id, now_sec);
     } else if (action.what == Do::Close) {
+        (void)shell_.sounds().raise(window::sound_event::kSessionMenuDismissed, true);
         shell_.close_tab_menu(tab_id);
     } else if (action.what == Do::Stop && tab->session_id != 0) {
         const auto status = submit_session_prompt(std::to_string(tab->session_id), "/stop");
@@ -5798,6 +5853,7 @@ Status UnifiedWindowEngine::save_handover(std::vector<std::uint8_t>& out) {
     checkpoint_roster_selection();
     apply_draft_submission_results();
     if (const auto status = flush_composer_checkpoint(); !status.ok()) return status;
+    sounds_->settle();      // the next window reads what /quiet was last told
 
     auto shell_bytes = shell_.save_handover();
     if (!win_sync_) {

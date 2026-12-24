@@ -19,8 +19,8 @@ int main() {
     bar.tick(0.016, anim);
     TerminalTabView term(1, 80, 24);
     term.feed_output("nexus");
-    UiAudioEngine audio;
-    (void)audio.muted();
+    SoundEvents sounds;
+    (void)sounds.raise(sound_event::kTabSelected, false);
     WidgetRenderer renderer(64u * 1024u);
     WidgetTree tree;
     ResponsiveMetrics metrics = compute_responsive_metrics(cfg, FormFactor::Desktop, 1000.0f, 780.0f, {}, false, false);

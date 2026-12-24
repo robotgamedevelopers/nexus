@@ -40,6 +40,9 @@ set(PINNED_ALLOW_ENTRIES
     "app/engine/walled_runner.cpp=6"
     # Dedicated background composer-checkpoint flusher thread (cv.wait x2 + debounce sleep_for; off the serving loop).
     "app/engine/composer_checkpoint.h=3"
+    # The window's quiet choices written by a thread of their own (cv.wait), and settled before a handover as the composer
+    # checkpoint is (cv.wait); the window's process, never the server's loop.
+    "app/engine/window_sounds.cpp=2"
     # UnifiedServerEngine::wait_for_async_wakeup header declaration (x1).
     "app/engine/engine.h=1"
     # Non-blocking child_batch_hooks_.wait member (x1), wait_for_async_wakeup wrapper + wait_for_wakeup delegation (x2), run_unified_l6_side outer loop wait_for_async_wakeup (x1), run_ssp_server_loop sleep_for polls (x3, Row 3.6), and standalone CLI/SSP probe sleep_for loops (x4).

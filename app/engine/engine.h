@@ -19,6 +19,7 @@
 #include "app/engine/window_host.h"
 #include "app/engine/window_key_rules.h"
 #include "app/engine/window_painter.h"
+#include "app/window_audio/ui_audio_output.h"
 #include "app/jobs/jobs.h"
 #include "app/migration/handover.h"
 #include "app/runtime/abi.h"
@@ -137,6 +138,11 @@ struct EngineConfig {
     // The window's painter (app/engine/window_painter.h): the Prax window, given by the application module's window
     // side when the build has it (engine/engine_entry.cpp). Null: the hand-drawn window alone.
     std::shared_ptr<WindowPainter> window_painter;
+    // What opens the audio output of the window's sounds (app/engine/window_sounds.h): the system's, given by the window
+    // role alone (engine/engine_entry.cpp). Empty, as in the server and in every test that gives
+    // none: the window plays nothing. window_sound_thread false: a test takes the voice's turns itself.
+    window_audio::UiAudioOpen window_sound_output;
+    bool window_sound_thread = true;
 #if defined(NEXUS_APP_ENGINE_TESTS)
     // Starlark functions callable over RPC besides the engine's own exported list, as (module, fn) pairs:
     // compiled only into test builds (NEXUS_APP_TESTS=ON); non-test builds have no extra-export surface.
@@ -492,6 +498,10 @@ private:
 
 class ComposerCheckpoint;
 class RosterSelection;
+class WindowSounds;
+
+// v1.0.80 View::goalSetText: the goal of a `/goal <text>` line, else empty (app/engine/attachment_send.cpp).
+[[nodiscard]] std::string goal_set_text(const std::string& text);
 
 // Unified Window-Side Engine (A10 WindowSync + A13/ui_kit + S1/S3/S9 Views + A11 WindowShell).
 class UnifiedWindowEngine {
@@ -515,6 +525,8 @@ public:
     const window::WindowShell& shell() const noexcept { return shell_; }
     [[nodiscard]] bool active_draft_is_slash_command();
     void submit_active_draft();
+    // The window's sounds: the overlay's owner raises its events there (launched, overlay_shown, overlay_hidden).
+    WindowSounds& sounds() noexcept { return *sounds_; }
     void apply_draft_submission_results();
     // A draft that carries quoted images goes as v1 sent attachments (app/engine/attachment_send.cpp): each image
     // uploaded to the server in turn, its line in the prompt made its path there, then the prompt sent. While
@@ -553,6 +565,7 @@ public:
 
 private:
     void checkpoint_roster_selection();
+    std::string sound_scope() const;
     void checkpoint_composers();
     core::platform::Status flush_composer_checkpoint();
     core::platform::Status save_command_recovery(sync::WindowSync& synchronizer, store::Bytes& out) const;
@@ -570,6 +583,7 @@ private:
     bool open_ = false;
     window::WindowShell shell_;
     WindowKeyRules key_rules_;
+    std::unique_ptr<WindowSounds> sounds_;
     AnimationClock animation_clock_;
     std::unique_ptr<ComposerCheckpoint> composer_checkpoint_;
     std::uint64_t checkpoint_revision_ = 0;
