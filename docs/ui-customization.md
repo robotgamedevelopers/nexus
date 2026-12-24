@@ -197,7 +197,8 @@ lives in a module of its own (`application_window`), which only the window role 
 build made.
 
 Not yet ported, from v1's `windowTheme` and the strip:
-- the text scale in the hand-drawn prompt, and in the few lengths that are no setting (the find bar's gaps, an image's
+- the text scale in what is still drawn by hand (the prompt; a page of its own, a terminal's, whose top the taller header
+  covers), and in the few lengths that are no setting (the find bar's gaps, an image's
   greatest height, the stroke of a lamp that is out, a table's rules);
 - the overlay's faded `bg0` (`overlay_opacity`);
 - the prompt's selection colour (`textSelection` keeps the palette's);
