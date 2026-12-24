@@ -151,6 +151,7 @@ public:
     std::string_view name() const noexcept override { return kKind; }
 
     Status read(V1Source& v1) override {
+        other_tabs_ = 0;
         found_.clear();  // a run may read v1 again (a v1 still running): each read starts over
         epoch_.clear();
         if (const Status st = read_v1_session_store(v1, kKind, store_); !st.ok()) return st;
@@ -184,6 +185,7 @@ public:
                 Found& f = copies[k];
                 if (f.copy == Copy::Gone || !sessions.insert(f.session).second) continue;
                 f.extra = k != 0;
+                if (f.extra) ++other_tabs_;
                 if (!f.extra || f.copy == Copy::Held) found_.push_back(std::move(f));
             }
         }
@@ -209,13 +211,11 @@ public:
         if (const Status st = open_v2_bus(v2, kKind, epoch_, b, notices_); !st.ok()) return st;
         const std::string& v1_id = b.v1_id;
         std::vector<V2Put> puts;
-        std::size_t extras = 0;
         for (const Found& f : found_) {
             bus::BusMessage m;
             m.seq = b.meta.next_seq++;
             if (f.header.native) {
                 m.id = f.extra ? "nx-0-" + std::to_string(m.seq) : f.header.id;
-                if (f.extra) ++extras;
                 m.from_server = v1_id;
                 m.from_session = f.header.from_session;
             } else {
@@ -244,10 +244,10 @@ public:
             }
             puts.push_back(V2Put{held ? kV1GatedMailKind : "bus.msg", m.id, bus::encode_message(m), {}});
         }
-        if (extras != 0) {
-            notices_.push_back(std::to_string(extras) + " held cop" + (extras == 1 ? "y" : "ies") + " of messages sent to "
-                               "several tabs at once: each tab is given its own, but only the first can answer by the "
-                               "message's id");
+        if (other_tabs_ != 0) {
+            notices_.push_back(std::to_string(other_tabs_) + " more cop" + (other_tabs_ == 1 ? "y" : "ies") +
+                               " of messages sent to several tabs at once: a tab still owed its copy is given it, but only "
+                               "one tab can answer such a message by its id");
         }
         if (const Status st = commit_v2_bus(b, kKind, puts, summed); !st.ok()) return st;
         tally_.count = puts.size();
@@ -281,6 +281,7 @@ private:
     V1StoreState store_;
     std::string epoch_;
     std::vector<Found> found_;
+    std::size_t other_tabs_ = 0;  // sessions that have a message whose record is another session's
     std::vector<std::string> notices_;
     KindTally tally_;
 };

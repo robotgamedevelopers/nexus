@@ -251,7 +251,7 @@ int resolve(const std::string& dir) {
     for (const std::string& wake : due) {
         // The occurrence sent is a message named by its wake's id (a timer's with its time after it).
         if (std::any_of(after.messages.begin(), after.messages.end(), [&](const bus::BusMessage& m) {
-                return known.count(m.id) == 0 && m.id.compare(0, wake.size(), wake) == 0;
+                return known.count(m.id) == 0 && (m.id == wake || m.id.rfind(wake + "@", 0) == 0);
             })) {
             ++timers;
         }

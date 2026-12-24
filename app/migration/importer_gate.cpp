@@ -293,8 +293,13 @@ private:
                 front.push_back(Queued{std::string(kV1ContinueNote) + o.continuation, v1_bus_prompt(o.continuation),
                                        false, true});
                 ++rep_.shown_prompts;
-            } else if (o.open_turn == 0 && o.working != 0) {
+            } else if (o.open_turn == 0 && o.working != 0 &&
+                       (o.waiting.empty() || (o.waiting.front() != kV1InterruptedPrompt &&
+                                              o.waiting.front() != kV1SwitchedPrompt))) {  // v1 says it once
+                // In the words v2's own restart recovery uses (DriverSessionManager::recover_from_store).
                 ++snap.return_owed;
+                snap.last_return_notice =
+                    "RETURNED: nexus-server restarted before your previous driver/turn ended; verify background work.";
                 ++rep_.interrupted;
             }
             for (const std::string& p : o.waiting) {

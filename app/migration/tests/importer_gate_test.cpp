@@ -394,7 +394,8 @@ void as_v1_starts() {
     check(std::none_of(birch.queue.begin(), birch.queue.end(),
                        [](const auto& q) { return q.text.find(kV1ReplayNote) != std::string::npos; }),
           "with no turn cut, no message is given again");
-    check(snap("1").return_owed == 1, "alder, working when v1 stopped, is owed the word of it");
+    check(snap("1").return_owed == 1 && snap("1").last_return_notice.rfind("RETURNED: ", 0) == 0,
+          "alder, working when v1 stopped, is owed the word of it, and the word is there");
     check(snap("3").queue.empty(), "the archived session is given nothing");
     store::Record rec;
     bus::BusMessage m;
