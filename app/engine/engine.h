@@ -598,8 +598,8 @@ public:
     // A command entered for the person, the draft as it was once it went; and a typed one that ran here, out of the prompt.
     void enter_command(const std::string& text, double now_sec);
     void command_ran(bool remember);
-    // An act on a session that was not done, said in the conversation in front, in the game's words.
-    void act_refused(const std::string& command, const std::string& why);
+    // An act on a session that was not done, said in the conversation it was asked in, in the game's words.
+    void act_refused(std::uint64_t session_id, const std::string& command, const std::string& why);
     std::uint64_t shown_session() const;     // 0: no AI's tab, or the window is locked
     // What this window sent and the state heard does not show yet.
     const window::SentPrompts& sent_prompts() const noexcept { return sent_prompts_; }
@@ -672,11 +672,13 @@ private:
     // The session menu's keys and the stop, as the game's rules bind them (app/engine/window_key_rules.h).
     bool handle_session_switch_key(const core::interface::Input& input, double now_sec);
     std::set<std::uint64_t> entered_for_him_;   // commands on their way that a pick entered (enter_command)
+    bool entering_for_him_ = false;             // while one is entered
     // session_actions.cpp
     void apply_session_action_results();
     struct SentAction {
         std::uint64_t session_id;
         std::string command;
+        std::uint64_t asked_in = 0;   // the session shown when it was asked: a refusal is said there
     };
     std::map<std::uint64_t, SentAction> session_action_commands_;   // by sequence: sent, their results not read yet
     void sync_roster_tabs();
@@ -734,6 +736,7 @@ private:
         std::string text;
         std::optional<std::size_t> position;    // where it was typed, for the prompt's history
         std::optional<DraftUpload> upload;      // a goal's own files
+        bool entered_for_him = false;           // a pick's, not typed
     };
     std::map<std::uint64_t, std::deque<AfterUpload>> after_uploads_;
     std::uint64_t next_attachment_number_ = 0;

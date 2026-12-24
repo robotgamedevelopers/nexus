@@ -141,12 +141,10 @@ void UnifiedWindowEngine::enter_command(const std::string& text, double now_sec)
     draft.text = text;
     draft.quoted_text_blocks.clear();
     draft.caret = draft.selection_anchor = text.size();
-    std::set<std::uint64_t> earlier;
-    for (const auto& sent : sent_prompts_.unanswered()) earlier.insert(sent.id);
-    (void)prompt_key("Enter", now_sec);
     // Nobody typed it, so Up does not bring it back (v1.0.80 src/view.cpp submitPromptKey, which a pick does not go through).
-    for (const auto& sent : sent_prompts_.unanswered())
-        if (earlier.count(sent.id) == 0) entered_for_him_.insert(sent.id);
+    entering_for_him_ = true;
+    (void)prompt_key("Enter", now_sec);
+    entering_for_him_ = false;
     // The typed part alone is put back: a command takes nothing of what is held. One that could not go stays typed where
     // nothing else was, as if the person had entered it.
     if (kept.text.empty() && kept.quoted_text_blocks.empty()) return;
@@ -158,8 +156,8 @@ void UnifiedWindowEngine::enter_command(const std::string& text, double now_sec)
     checkpoint_composers();
 }
 
-void UnifiedWindowEngine::act_refused(const std::string& command, const std::string& why) {
-    prompt_notice(view_words(kPromptModule, "act_refused_text",
+void UnifiedWindowEngine::act_refused(std::uint64_t session_id, const std::string& command, const std::string& why) {
+    shell_.append_session_command_notice(session_id, view_words(kPromptModule, "act_refused_text",
                              "[" + jl::json_escape(command) + "," + jl::json_escape(why) + "," +
                                  json_bool(win_sync_ != nullptr && win_sync_->ready()) + "]"));
 }
@@ -226,7 +224,7 @@ void UnifiedWindowEngine::send_draft(bool after_files) {
     }
     const bool with_images = !draft.quoted_images.empty() && !goal_set_text(text).empty();   // a goal takes its images with it
     if (after_files && draft_upload_pending(sid)) {
-        AfterUpload next{text, shell_.prompt_history_position(sid), std::nullopt};
+        AfterUpload next{text, shell_.prompt_history_position(sid), std::nullopt, entering_for_him_};
         if (with_images && !(next.upload = take_draft_with_images(sid))) return;
         composer::clear_text(draft);
         after_uploads_[sid].push_back(std::move(next));
@@ -260,6 +258,7 @@ bool UnifiedWindowEngine::send_prompt(std::uint64_t sid, std::string text, std::
         shell_.press_prompt(sid, seq);
         shell_.own_prompt_sent(sid);
     }
+    if (entering_for_him_) entered_for_him_.insert(seq);
     sent_prompts_.sent({seq, sid, std::move(text), slash_position, false});
     return true;
 }
