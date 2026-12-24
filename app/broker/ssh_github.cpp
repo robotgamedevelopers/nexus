@@ -1521,6 +1521,21 @@ NovaBridgePreparedCall prepare_nova_bridge_call(
                                       "POLICY REFUSED: unknown bridged tool '" + std::string(tool_name) + "'"));
     }
 
+    // Who may call at all is said before what is wrong with the call: a sub-agent and the session's cairns, a play that
+    // names secrets and who may hand them over.
+    {
+        std::string asked;
+        (void)args.get_string("action", asked);
+        const JsonValue* named = tool_name == "nexus_fleet" ? args.find("secrets") : nullptr;
+        const bool names_secrets = named != nullptr && !(named->is_array() && named->array_val.empty());
+        if (names_secrets || (tool_name == "nexus_cairn" && caller.is_child)) {
+            const PolicyDecision may = policy.evaluate(PolicyQuery{caller, std::string(tool_name), asked, "", true, args});
+            if (!may.allowed) {
+                return immediate(make_refusal(asked, "", may.capability, may.domain, may.key_names, may.reason));
+            }
+        }
+    }
+
     static const std::set<std::string_view> spoof = {
         "as", "actor", "from", "ai", "ai_name", "caller", "caller_ai", "account", "owner", "is_admin", "admin", "session_id",
         "is_child",

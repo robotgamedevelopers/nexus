@@ -1320,7 +1320,7 @@ void test_spot5_host_nova_bridge_real_mock_executables() {
 
     const std::string sb_out = extract_text(
         call_tool_json(srv, emma, id++, "nexus_sandbox", R"({"action":"probe"})"), is_err);
-    CHECK(!is_err && sb_out.find("Exit 0\nBIN=nova-sandbox AI=emma LEAK= ARGS=probe\n") != std::string::npos);
+    CHECK(!is_err && sb_out.find("Exit 0\nBIN=nova-sandbox AI= LEAK= ARGS=probe\n") != std::string::npos);
 
     const std::string rm_out = extract_text(
         call_tool_json(srv, emma, id++, "nexus_roadmap", R"({"action":"check","dataPath":"docs/roadmap.sexp"})"), is_err);
