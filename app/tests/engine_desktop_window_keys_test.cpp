@@ -6,7 +6,9 @@
 //   5. with the Prax window's host in front (a painter that draws and takes nothing), the tab keys and hide mode go
 //      through window.star event: a number selects its tab, a held key does nothing more, the layer rebinds them.
 //   6. a font, a word, a width and a key of the layer are in the next frame and act at the next press, and a layer with one
-//      bad value in it is not taken at all.
+//      bad value in it is not taken at all;
+//   7. what is no layer (a dashboard's script, a damaged record) leaves the last good one, and one value v1 went on
+//      without is put aside alone.
 // It would catch: a chord table left in C++, a layer or a script read once at the start, and a bad layer that takes
 // every key away. Real ServerSync, WindowSync and WindowShell; no driver runs and nothing waits on time.
 #include "desktop_test_harness.h"
@@ -257,7 +259,22 @@ void test_live_keys(const char* repo_root) {
     // One value the window cannot take: nothing of that layer is drawn, and the one before it stands.
     put_layer(server, desktop, R"({"version":1,"settings":{"ui_fonts":{"mono":"Courier"},"message_card":{"radius":65}}})");
     desktop.render_once();
-    require(has(painter->theme, "Menlo") && !has(painter->theme, "Courier"), "a layer is taken whole or not at all");
+    require(has(painter->theme, "Menlo") && !has(painter->theme, "Courier"), "a layer v1 refused is not taken at all");
+
+    // 7. What the store holds is not always what nexus_ui wrote. A dashboard's script, and a record that is damaged or of
+    //    another version, are no layer: the last good one stands, its keys too.
+    for (const char* document : {R"({"version":1,"settings":{"ui_fonts":{"mono":"Courier"},"window_keys":{"Command+Y":"next_session"},)"
+                                 R"("dashboards":{"sprint":{"script":"globalThis.x = 1"}}}})",
+                                 R"({"version":2,"settings":{"ui_fonts":{"mono":"Courier"}}})", R"({"version":1,"settings":[]})", "not json"}) {
+        put_layer(server, desktop, document);
+        desktop.render_once();
+        require(has(painter->theme, "Menlo") && !has(painter->theme, "Courier"), "no layer: the last good font stands");
+        require(!has(desktop.window().window_layer(), "script"), "and no script comes with one");
+    }
+    //    A value v1 took and went on without is put aside alone.
+    put_layer(server, desktop, R"({"version":1,"settings":{"ui_fonts":{"mono":"Courier"},"lock_idle_minutes":241}})");
+    desktop.render_once();
+    require(has(painter->theme, "Courier") && !has(desktop.window().window_layer(), "241"), "the rest of the layer loads");
 }
 
 }  // namespace

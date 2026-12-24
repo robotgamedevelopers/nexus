@@ -3,7 +3,7 @@ app/window_prax/tests/settings_test.cpp): in the states where the parts of the w
 app/engine: window_host.cpp, window_key_rules.cpp, prompt_keys.cpp, window_sounds.cpp, window_overlay.cpp."""
 
 load("scripts/views/window.star", "event", "frame")
-load("scripts/views/window_config.star", "client_config")
+load("scripts/views/window_config.star", "WINDOW_KEYS", "client_config")
 load("scripts/views/window_prompt.star", "prompt_actions", "prompt_chords")
 load("scripts/views/window_overlay.star", overlay_settings = "settings")
 load("scripts/views/window_rules.star", "key_chords", "session_key")
@@ -99,6 +99,24 @@ def says(layer):
 def names():
     return ["frame:" + name for name in _ALL_FRAMES] + ["small"]
 
+# What a setting of keys is judged by: a press and what an element is given. A row of /help that names a chord, or a chord
+# the engine asks about, is nothing done.
+def names_of_keys():
+    return [name for name in names() if not name.startswith("frame:help")]
+
+def action_names():
+    return sorted({action: True for action in WINDOW_KEYS.values()}.keys())
+
+# Whether a press of a chord bound to a window_keys action does something, on some tab, with nothing open.
+def action_acts(action):
+    layer = {"window_keys": {"Command+J": action}}
+    press = {"kind": "key", "chord": "Command+J", "repeat": False}
+    for selected in ["1", "2", "3", "4"]:
+        if [a for a in event(_state(selected = selected), press, layer) if a["do"] != "none"]:
+            return True
+    taken = session_key("Command+J", False, False, False, layer, "linux")
+    return taken != None and taken.get("do") not in [None, "none"]
+
 def key_names(layer):
     chords = key_chords({}, "linux")
     mine = key_chords(layer, "linux")
@@ -118,6 +136,6 @@ def ask(name, layer):
             event(_state(selected = "4"), press, layer),
         ]
     return [
-        key_chords(layer, "linux"), prompt_chords(layer, "linux"), prompt_chords(layer, "macos"), [prompt_actions(p, layer) for p in _PRESSES],
+        prompt_chords(layer, "linux"), prompt_chords(layer, "macos"), [prompt_actions(p, layer) for p in _PRESSES],
         [cue(c, layer) for c in _CUES], overlay_settings(layer),
     ]

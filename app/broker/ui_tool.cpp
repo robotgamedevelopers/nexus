@@ -668,27 +668,27 @@ std::string ThemeStarUiLayer::call(const std::string& request_json) {
     // The whole layer as it would be, as v1 checked it. A layer the window cannot take already can always be taken back
     // from, a piece at a time: v1's was a file a person could delete, and v2's is in the store.
     std::string refusal;
-    const auto fits = [&](const JsonValue& layer, bool& ok) {
+    const auto fits = [&](const JsonValue& layer) {
         JsonValue args = JsonValue::make_array();
         args.array_val.push_back(layer);
+        args.array_val.push_back(JsonValue::make_string(key));
         JsonValue checked;
         if (!star("check_layer", args, checked)) {
-            ok = false;   // a value of a kind the rules fail on
-            refusal = why;
-            return;
+            refusal = why;   // a value of a kind the rules fail on
+            return false;
         }
-        ok = false;
+        bool ok = false;
         checked.get_bool("ok", ok);
         refusal.clear();
         checked.get_string("error", refusal);
+        return ok;
     };
-    bool taken = false;
-    fits(candidate, taken);
-    if (!taken && verb != "set") {
+    bool taken = fits(candidate);
+    if (!taken) {
         const std::string of_candidate = refusal;
-        bool fitted = false;
-        fits(settings, fitted);
-        taken = !fitted;
+        // A check that fails on the shipped settings too is broken itself, and says nothing of this layer or the last.
+        if (!fits(JsonValue::make_object())) return refused_json("the window's settings cannot be checked: " + refusal);
+        taken = verb != "set" && !fits(settings);
         refusal = of_candidate;
     }
     if (!taken) {

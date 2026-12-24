@@ -328,6 +328,12 @@ int main(int argc, char** argv) {
     nexus::app::broker::ThemeStarUiLayer layer(
         nexus::app::broker::UiPlace{host, where},
         [&star](const std::string& fn, const std::string& args, std::string& out, std::string& err) {
+            // v1's cases follow overlay_opacity through 26 steps of set, show, undo and the log. v2 refuses to set it until
+            // the overlay draws it (roadmap row 4.8; app_ui_tool_test test_not_yet), so the rig takes it for them.
+            if (fn == "window_applies" && args.rfind("[\"overlay_opacity\"", 0) == 0) {
+                out = "{\"applies\":true}";
+                return true;
+            }
             return star.call_into("scripts/views/window_settings.star", fn, args, out, err);
         },
         [&records](std::string& l, bool& le, std::string& h, bool& he, std::string&) {

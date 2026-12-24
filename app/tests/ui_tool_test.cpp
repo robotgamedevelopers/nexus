@@ -300,6 +300,12 @@ ThemeStarUiLayer make_layer(nexus::starlark::StarlarkHost& star, MemStore& mem) 
     return ThemeStarUiLayer(
         UiPlace{"studio", "the store's client.ui_layer"},
         [&star](const std::string& fn, const std::string& args, std::string& out, std::string& error) {
+            // These cases follow one number through set, show, undo and the log, as v1's recorded ones do, with the setting
+            // v1's use. That v2 refuses to set it until something draws it is test_not_yet's.
+            if (fn == "window_applies" && args.rfind("[\"overlay_opacity\"", 0) == 0) {
+                out = R"({"applies":true})";
+                return true;
+            }
             return star.call_into("scripts/views/window_settings.star", fn, args, out, error);
         },
         [&mem](std::string& l, bool& le, std::string& h, bool& he, std::string&) {
@@ -645,6 +651,47 @@ void test_the_windows_rules_are_the_validator() {
     CHECK(err && has(t, kept) && mem.layer == mine);
 }
 
+// The refusal of what nothing in the window reads, from the rules themselves.
+void test_not_yet() {
+    nexus::starlark::CapabilityHost caps;
+    nexus::starlark::StarlarkHost star(caps);
+    CHECK(star.load_modules(view_modules()).ok);
+    for (const auto& [args, want] : {
+             std::array<const char*, 2>{R"(["overlay_opacity",0.8])", "v2's window does not apply overlay_opacity yet."},
+             std::array<const char*, 2>{R"(["window_keys",{"Command+J":"new_session"}])", "v2's window does not apply window_keys new_session yet."},
+             std::array<const char*, 2>{R"(["limit_choice_keys",{}])", "v2's window does not apply limit_choice_keys yet."}}) {
+        std::string out, error;
+        CHECK(star.call_into("scripts/views/window_settings.star", "window_applies", args, out, error) && has(out, want));
+    }
+}
+
+// A check that is broken takes nothing, not even back.
+void test_a_broken_check_takes_nothing_back() {
+    int saves = 0;
+    ThemeStarUiLayer layer(
+        {"studio", "test"},
+        [](const std::string& fn, const std::string&, std::string& result, std::string& error) {
+            if (fn == "check_layer") {
+                error = "window_settings.star:1: fail";
+                return false;
+            }
+            result = R"({"ok":true,"applies":true})";
+            return true;
+        },
+        [](std::string& l, bool& le, std::string& h, bool& he, std::string&) {
+            l = R"({"settings":{"sounds":{"tab":"send"}},"version":1})";
+            h = R"({"after":"send","ai":"emma","before":"nonsense","key":"sounds.tab","n":0,"time":"t","verb":"set","who":"p"})" "\n";
+            le = he = true;
+            return true;
+        },
+        [&saves](const std::string&, const std::string&, std::string&) { return ++saves > 0; });
+    for (const char* request : {R"({"verb":"undo","who":"p","ai":"a","time":"t"})",
+                                R"({"verb":"unset","key":"sounds.tab","who":"p","ai":"a","time":"t"})"}) {
+        CHECK(has(layer.call(request), "the window's settings cannot be checked"));
+    }
+    CHECK(saves == 0);
+}
+
 // v1.0.80 accepts ui_fonts.mono in the client layer. No system font lookup is needed here.
 void test_set_mono_font() {
     nexus::starlark::CapabilityHost caps;
@@ -723,6 +770,8 @@ int main() {
 #if defined(NEXUS_UI_TOOL_STARLARK)
     test_the_windows_rules_are_the_validator();
     test_set_mono_font();
+    test_not_yet();
+    test_a_broken_check_takes_nothing_back();
     test_large_history_is_returned_without_saving();
 #endif
     test_ui_json_numbers();

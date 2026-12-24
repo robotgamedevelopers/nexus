@@ -43,9 +43,6 @@ class UnifiedWindowEngine;
 
 inline constexpr char kWindowViewModule[] = "scripts/views/window.star";
 
-// The settings of the layer this window's sync holds, as JSON; {} for none.
-std::string window_layer_json(const sync::WindowSync* sync);
-
 class WindowHost {
 public:
     explicit WindowHost(std::shared_ptr<WindowPainter> painter) : painter_(std::move(painter)) {}

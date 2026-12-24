@@ -43,18 +43,6 @@ bool hand_drawn_covers(const window::WindowShell& shell) {
 
 }  // namespace
 
-std::string window_layer_json(const sync::WindowSync* sync) {
-    if (sync == nullptr) return "{}";
-    const auto record = sync->get(ui_layer_store::kLayerKind, ui_layer_store::kLayerKey);
-    if (!record) return "{}";
-    const auto document = ui_layer_store::record_text(*record);
-    broker::JsonValue layer;
-    std::string why;
-    if (!document || !broker::parse_json(*document, layer, why)) return "{}";
-    const auto* settings = layer.find("settings");
-    return settings != nullptr && settings->is_object() ? broker::ui_json(*settings) : "{}";
-}
-
 bool WindowHost::call(const Context& c, const char* fn, const std::string& args, std::string& out) const {
     const auto result = c.game.call(kWindowViewModule, fn, args);
     out = result.ok ? result.result_json : result.error;

@@ -614,6 +614,8 @@ public:
     void set_window_notch(float left, float top, float right, float bottom);
     // The Prax window's host, null without a painter (its counts of calls to the game are what a test of cost reads).
     const WindowHost* window_host() const noexcept { return window_host_.get(); }
+    // The settings the window goes by (app/engine/window_layer.h); {} before the scripts are there.
+    const std::string& window_layer();
     // Secrets and sign-ins (app/engine/window_secrets.h); null with no sync transport.
     WindowSecrets* secrets() noexcept { return secrets_.get(); }
 
@@ -672,8 +674,6 @@ private:
     window::WindowShell shell_;
     WindowKeyRules key_rules_;
     WindowLayer window_layer_;
-    // The settings the window goes by; {} before the scripts are there.
-    const std::string& window_layer();
     std::unique_ptr<WindowSounds> sounds_;
     WindowOverlay overlay_;
     AnimationClock::Clock::time_point next_script_look_{};

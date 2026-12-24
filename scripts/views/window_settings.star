@@ -2,7 +2,7 @@
 before it is drawn with.
 
 The server (app/broker/ui_tool.cpp, nexus_ui) calls check_locked, window_applies, check_layer and settings_shown; the window
-(app/engine/window_host.cpp) calls check_layer for a layer it has not met, and goes on with the last good one when it is
+(app/engine/window_layer.cpp) calls check_layer for a layer it has not met, and goes on with the last good one when it is
 refused.
 
 A layer is checked as v1.0.80 checked one (src/window_app.cpp windowPolicyProblem, readWindow): the window's rules are
@@ -13,8 +13,9 @@ test (tests/fixtures/v1-parity/window-settings).
 
 load("scripts/views/theme.star", "PALETTES", "cue_parts", "is_hex_color", locked_rule = "check_locked")
 load("scripts/views/window_config.star", "client_config", "normal_chord")
-load("scripts/views/window_help.star", "help_sheet")
-load("scripts/views/window_rules.star", "window_answer")
+load("scripts/views/window_reply.star", "reply_types")
+load("scripts/views/window_rules.star", "window_action_acts", "window_answer")
+load("scripts/views/window_tabs.star", "kit_theme")
 
 # No __exports__: these are the window's own calls (StarlarkHost::call), not functions an AI may call by RPC.
 
@@ -127,7 +128,7 @@ _UI_SCROLL = {
 _TOGETHER = "the ui_style and ui_scroll values together (a zoom, size or time out of its range)"
 
 # The settings v1 took as any kind of value and its rules then failed on, once the card or the tab that reads them was
-# there: here they are refused at the door.
+# there.
 _KINDS = {
     "account_menu": "dict", "account_picker_keys": "dict", "account_switch_keys": "dict", "close_session": "dict", "command_help": "dict",
     "find_bar_keys": "dict", "help": "dict", "limit_choice_keys": "dict", "output_selection_keys": "dict", "phone": "dict",
@@ -525,53 +526,115 @@ def answer_problem(answer):
         return "overlay_opacity must be a number from 0 to 1"
     return _types_problem(answer) or _keys_problem(answer)
 
-def _help_problem(sheet):
-    """What /help's card could not be drawn with. v1 took these, and said so when the sheet was asked for."""
-    for name in ["title", "intro", "close_text", "version"]:
-        if name in sheet and type(sheet[name]) != "string":
-            return _bad("help." + name)
-    for name, colour in sheet["colors"].items():
-        if not _any_colour(colour):
-            return _bad("help.colors." + name)
-    for name, size in sheet["layout"].items():
-        if not _number(size):
-            return _bad("help.layout." + name)
-    return "" if _within(sheet["dim"], (0, 1)) else _bad("help.dim")
+# ---- What v1 took and put aside -------------------------------------------------------------------------------------------
+
+def _rows_fit(rows, texts, lists):
+    """A list of objects, each with these texts and, where it has them, these lists of texts."""
+    if type(rows) != "list":
+        return False
+    for row in rows:
+        if type(row) != "dict" or not all([type(row.get(name, "")) == "string" for name in texts]) or "title" not in row:
+            return False
+        for name in lists:
+            if type(row.get(name, [])) != "list" or not all([type(item) == "string" for item in row.get(name, [])]):
+                return False
+    return True
+
+def _help_field_fits(name, value):
+    """Whether /help's sheet can be made and drawn with this field of `help`."""
+    if name in ["title", "intro", "close_text", "version_format", "more_title"]:
+        return type(value) == "string"
+    if name == "dim":
+        return _within(value, (0, 1))
+    if name == "sections":
+        return _rows_fit(value, ["id", "title"], []) and all(["id" in row for row in value])
+    if name == "groups":
+        return _rows_fit(value, ["title", "section"], ["items"])
+    if name == "unlisted":
+        return type(value) == "list"
+    if name == "colors":
+        return type(value) == "dict" and all([_any_colour(v) for v in value.values()])
+    if name == "layout":
+        return type(value) == "dict" and all([_number(v) for v in value.values()])
+    if name == "key_names":
+        return type(value) == "dict" and all([type(v) == "string" for v in value.values()])
+    return True   # the banner, which is there or not, and what is no field of it
+
+def _put_aside(layer):
+    """The values of a layer that v1.0.80's window took and then went on without, one by one, as [path, why]: of the wrong
+    kind for what reads them, or, of ui_style, a size it drew and Prax cannot."""
+    out = []
+    def aside(path):
+        out.append([path, _bad(".".join(path))])
+    for name, kind in _KINDS.items():
+        if name in layer and type(layer[name]) != kind:
+            aside([name])
+    def inside(name):
+        return layer[name] if type(layer.get(name)) == "dict" else {}
+    for name in ["tab_labels", "command_help"]:
+        for field, text in inside(name).items():
+            if type(text) != "string":
+                aside([name, field])
+    for field, value in inside("help").items():
+        if not _help_field_fits(field, value):
+            aside(["help", field])
+    if not _number(inside("quote_style").get("outline_width", 0)):
+        aside(["quote_style", "outline_width"])
+    if not _text(inside("clock").get("format", ""), 4096):
+        aside(["clock", "format"])
+    if layer.get("overlay_opacity") == True and type(layer["overlay_opacity"]) == "bool":
+        aside(["overlay_opacity"])
+    for field, value in inside("ui_style").items():
+        if field in _DRAWN and _within(value, (0, 4096)) and not _within(value, _DRAWN[field]):
+            aside(["ui_style", field])
+    minutes = layer.get("lock_idle_minutes", LOCK_IDLE_MINUTES)
+    if not _within(minutes, _LOCK_MINUTES) or minutes != int(minutes):
+        out.append([["lock_idle_minutes"],
+                    "lock_idle_minutes must be a whole number of minutes from 1 to 240 (the lock cannot be turned off)"])
+    return out
+
+def _without(layer, paths):
+    out = dict(layer)
+    for path in paths:
+        if len(path) == 1:
+            out.pop(path[0], None)
+        elif path[0] in out:
+            out[path[0]] = {k: v for k, v in out[path[0]].items() if k != path[1]}
+    return out
+
+# The settings the sizes of the text are made of: each may be in its range and what they come to together not.
+_TEXT_SIZES = [
+    "body_size", "line_pitch", "title_scale", "heading_scale", "label_size", "small_line_height", "meta_size",
+    "meta_line_height", "tool_size", "tool_pitch", "display_line_height", "list_column_em", "quote_line_pitch",
+]
+# What Prax takes of a text role (app/window_prax/prax_window.cpp).
+_ROLE = {"size": (0.01, 1000), "line_height": (0.01, 4000), "weight": (1, 1000), "letter_spacing": (-100, 100)}
+
+def _text_sizes_fit(layer):
+    types = dict(kit_theme(layer)["types"], **reply_types(layer))
+    if not all([_within(role[name], bounds) for role in types.values() for name, bounds in _ROLE.items()]):
+        return False
+    ui = client_config(layer)["ui_style"]
+    return ui["body_size"] * max(ui["list_column_em"], ui["quote_line_pitch"]) <= 100000
 
 # ---- The calls -------------------------------------------------------------------------------------------------------------
 
 _TABS = [("ai", True), ("dashboard", False), ("terminal", False)]
 
-# How long the window may be left alone before it locks, in minutes, as shipped and at most. v1's nexus_ui took any value here and its window then
-# ran with 10; the lock cannot be turned off.
+# How long the window may be left alone before it locks, in minutes, as shipped and at most. v1's nexus_ui took any value
+# here and its window then ran with the shipped one; the lock cannot be turned off.
 LOCK_IDLE_MINUTES = 10
 _LOCK_MINUTES = (1, 240)
 
 def layer_problem(layer):
-    """Why the window cannot be drawn with a person's layer, "" when it can. A value the rules themselves fail on fails this
-    call, and that is the reason."""
-    if type(layer) != "dict":
-        return "the layer must be an object"
+    """Why v1.0.80's window would refuse the whole layer, "" when it would not. A value the rules themselves fail on fails
+    this call, and that is the reason."""
+    if "dashboards" in layer:
+        # A page's script and style are the client profile's: a layer, however it came to be stored, brings none.
+        return "dashboards is locked to the client profile"
     if layer.get("theme_mode", "dark") not in PALETTES:
         return "theme_mode must be dark or high_contrast"
     config = client_config(layer)
-    for name, kind in _KINDS.items():
-        if name in layer and type(layer[name]) != kind:
-            return _bad(name)
-    for name in ["tab_labels", "command_help"]:
-        if not all([type(text) == "string" for text in config.get(name, {}).values()]):
-            return _bad(name)
-    if not _number(config["quote_style"]["outline_width"]):
-        return _bad("quote_style.outline_width")
-    if "help" in layer or "command_help" in layer:
-        problem = _help_problem(help_sheet(config, "macos", ""))
-        if problem:
-            return problem
-    if not _text(config["clock"].get("format", "") if type(config["clock"]) == "dict" else "", 4096):
-        return _bad("clock.format")
-    minutes = layer.get("lock_idle_minutes", LOCK_IDLE_MINUTES)
-    if not _within(minutes, _LOCK_MINUTES) or minutes != int(minutes):
-        return "lock_idle_minutes must be a whole number of minutes from 1 to 240 (the lock cannot be turned off)"
     for tab, prompt_open in _TABS:
         problem = answer_problem(window_answer({
             "tab": tab, "type": "", "prompt_open": prompt_open, "has_status": False, "active_tab": 0,
@@ -581,9 +644,31 @@ def layer_problem(layer):
             return problem
     return ""
 
-def check_layer(layer):
-    problem = layer_problem(layer)
-    return {"ok": False, "error": problem} if problem else {"ok": True}
+def _touches(path, key):
+    """Whether a change at `key` is one of the value at `path`."""
+    name = ".".join(path)
+    return key == name or key.startswith(name + ".") or name.startswith(key + ".")
+
+def check_layer(layer, key = ""):
+    """What of a person's layer the window goes by: {"ok": True, "layer", "aside": [why, ...]}, or the reason for none of it.
+
+    With no `key`, for a layer that is there already: a layer v1.0.80 took is taken, and what v1 went on without is put
+    aside, value by value. With the `key` of a change: a value there that would be put aside is the reason to refuse it."""
+    if type(layer) != "dict":
+        return {"ok": False, "error": "the layer must be an object"}
+    aside = _put_aside(layer)
+    good = _without(layer, [path for path, _ in aside])
+    problem = layer_problem(good)
+    if problem:
+        return {"ok": False, "error": problem}
+    if not _text_sizes_fit(good):
+        sizes = [["ui_style", field] for field in good.get("ui_style", {}) if field in _TEXT_SIZES]
+        aside += [[path, _TOGETHER] for path in sizes]
+        good = _without(good, sizes)
+    for path, why in aside:
+        if key and _touches(path, key):
+            return {"ok": False, "error": why}
+    return {"ok": True, "layer": good, "aside": [why for _, why in aside]}
 
 def check_locked(key):
     return locked_rule(key)
@@ -613,7 +698,8 @@ NOT_YET = {
         "ui_style.cursor_working_chroma", "ui_style.cursor_working_hue", "ui_style.cursor_working_lightness",
     ],
     "the account menu, the pickers and their cards (W6, W7)": [
-        "account_auto_label", "account_menu.dialog_text_em", "account_switch_keys", "message_card.email_ink",
+        "account_auto_label", "account_menu.dialog_text_em", "account_picker_keys", "account_picker_shortcuts",
+        "account_shortcuts", "account_switch_keys", "limit_choice_keys", "message_card.email_ink",
         "message_card.row_gap", "message_card.row_height", "message_card.selected_fill",
         "message_card.selected_ink", "message_card.selected_opacity", "message_card.selected_radius",
         "message_card.side_extension", "message_card.unselected_weight", "message_card.vertical_extension",
@@ -638,7 +724,7 @@ NOT_YET = {
         "ui_text.vault_title", "ui_text.vault_unavailable",
     ],
     "the overlay, notifications and quitting (P3)": [
-        "notification_quiet_ais", "ui_flags.notification_sound", "ui_flags.notification_when_active",
+        "notification_quiet_ais", "overlay_opacity", "ui_flags.notification_sound", "ui_flags.notification_when_active",
         "ui_flags.notifications", "ui_flags.overlay_blur", "ui_style.notification_interval_seconds",
         "ui_text.notification_failed_body", "ui_text.notification_failed_title",
         "ui_text.notification_finished_body", "ui_text.notification_finished_title",
@@ -679,6 +765,12 @@ NOT_YET = {
 
 def window_applies(key, value = None):
     """Whether a value set at `key` changes the window."""
+    if key == "window_keys" or key.startswith("window_keys."):
+        # A chord of an action no press runs yet, by the action.
+        actions = value.values() if type(value) == "dict" else [value]
+        for action in actions:
+            if type(action) == "string" and not window_action_acts(action):
+                return {"applies": False, "error": "v2's window does not apply window_keys " + action + " yet."}
     for names in NOT_YET.values():
         for name in names:
             inside, rest = value, name[len(key) + 1:]
@@ -691,6 +783,18 @@ def window_applies(key, value = None):
             if under:
                 return {"applies": False, "error": "v2's window does not apply " + name + " yet."}
     return {"applies": True}
+
+def range_ends():
+    """Every end of a range above, as [key, value]: app_window_prax_settings_test draws the ones that may be set."""
+    out = []
+    for section, fields in [
+        ("message_card", _MESSAGE_CARD), ("transcript_style", _TRANSCRIPT_STYLE), ("tab_style", _TAB_STYLE), ("prompt_style", _PROMPT_STYLE),
+        ("account_menu", _ACCOUNT_MENU), ("ui_style", dict(_UI_STYLE, **_DRAWN)),
+    ]:
+        for name, want in fields.items():
+            if type(want) == "tuple":
+                out += [[section + "." + name, want[0]], [section + "." + name, want[1]]]
+    return out
 
 def settings_shown(layer):
     """What nexus_ui's show answers from: the shipped settings, and those with the person's layer over them."""

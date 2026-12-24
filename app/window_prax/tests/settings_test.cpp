@@ -78,14 +78,33 @@ int run(std::size_t first, std::size_t step) {
                 std::fprintf(stderr, "FAILED: %s, %s: %s\n", what.c_str(), name, error.substr(0, 300).c_str());
         }
     };
+    // Whether nexus_ui takes the value, as far as its range goes.
+    const auto settable = [&](const std::string& layer, const std::string& key_json) {
+        std::string said;
+        return call("scripts/views/window_settings.star", "check_layer", "[" + layer + "," + key_json + "]", said) &&
+               said.find("\"ok\":true") != said.npos;
+    };
     draw("as shipped", "{}");
+    // Each end of each range, and the sizes that are made of two settings.
+    std::string ends, why;
+    jl::JsonValue list;
+    if (!call("scripts/views/window_settings.star", "range_ends", "[]", ends) || !jl::parse_json(ends, list, why) || list.as_array() == nullptr)
+        throw std::runtime_error("the ranges: " + ends + why);
+    std::vector<std::string> pairs{R"({"ui_style":{"body_size":100,"heading_scale":30}})", R"({"ui_style":{"body_size":700,"title_scale":1.4}})",
+                                   R"({"ui_style":{"line_pitch":3000}})", R"({"ui_style":{"body_size":100,"list_column_em":1500}})",
+                                   R"({"ui_style":{"label_size":500,"small_line_height":20}})"};
+    for (const auto& end : *list.as_array()) {
+        pairs.push_back(layer_of(jl::json_dump(end.as_array()->at(0)), jl::json_dump(end.as_array()->at(1))));
+    }
+    for (std::size_t i = first; i < pairs.size(); i += step) {
+        if (settable(pairs[i], "\"ui_style\"") && settable(pairs[i], "\"\"")) draw(pairs[i], pairs[i]);
+    }
     std::ifstream in(repo / "tests/fixtures/v1-parity/window-settings/answers.tsv");
     for (std::string line; std::getline(in, line);) {
         const auto a = line.find('\t'), b = line.rfind('\t');
         if (line.substr(b + 1) != "ok" || line_number++ % step != first) continue;
         const std::string key = line.substr(0, a), value = line.substr(a + 1, b - a - 1), layer = layer_of(key, value);
-        std::string why;
-        if (!call("scripts/views/window_settings.star", "layer_problem", "[" + layer + "]", why) || why != "\"\"") continue;
+        if (!settable(layer, key)) continue;
         std::string says;
         if (!call("probe.star", "says", "[" + layer + "]", says) || says != "true") continue;
         draw(key + " = " + value.substr(0, 80), layer);
