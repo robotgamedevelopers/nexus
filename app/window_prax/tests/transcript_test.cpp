@@ -378,6 +378,7 @@ void hide_mode_keeps_the_place() {
 void entries_that_come_between_move_nothing() {
     Rig r;
     for (int i = 0; i < 60; ++i) r.add(Kind::Ai, "answer " + std::to_string(i));
+    for (auto& e : r.facts.sessions[7]) e.entry_seq *= 10;   // the window's view leaves gaps where it left entries out
     r.look();
     core::interface::Input wheel;
     wheel.kind = core::interface::InputKind::scroll;
@@ -395,9 +396,6 @@ void entries_that_come_between_move_nothing() {
         }
     }
     auto& entries = r.facts.sessions[7];
-    for (auto& e : entries) e.entry_seq *= 10;
-    ++r.facts.revision;
-    r.frames();
     Entry older;
     older.entry_seq = 25;
     older.text = "one more, long before";
