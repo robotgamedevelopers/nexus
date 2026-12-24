@@ -15,16 +15,13 @@
 #include <string>
 #include <vector>
 
-int main(int argc, char** argv) {
-    using namespace nexus::app;
-    if (argc < 4) {
-        std::fprintf(stderr, "usage: app_engine_friend_facts_walk <seed> <steps> <out.tla> [--faulty-deaf]\n");
-        return 2;
-    }
-    std::mt19937 rng(static_cast<unsigned>(std::stoul(argv[1])));
-    const std::size_t steps = std::stoul(argv[2]);
-    const bool deaf = argc > 4 && std::strcmp(argv[4], "--faulty-deaf") == 0;
+namespace {
 
+constexpr int kShowsNothing = 1;
+
+int walk(unsigned seed, std::size_t steps, const char* path, bool deaf) {
+    using namespace nexus::app;
+    std::mt19937 rng(seed);
     engine::FriendFacts facts{engine::FriendFactsConfig{}};
     drivers::SessionSnapshot snap;
     snap.config.ai_name = "ada";
@@ -103,15 +100,28 @@ int main(int argc, char** argv) {
             break;  // the day is over: enough of it was walked
         }
     }
-    if (!deaf && (stalls == 0 || held == 0 || restarts == 0)) {
-        std::fprintf(stderr, "app_engine_friend_facts_walk: seed %s saw %zu stalls, %zu held and %zu restarts: it shows nothing\n",
-                     argv[1], stalls, held, restarts);
-        return 1;
-    }
-    std::ofstream out(argv[3]);
+    if (!deaf && (stalls == 0 || held == 0 || restarts == 0)) return kShowsNothing;
+    std::ofstream out(path);
     out << "---- MODULE EngineFriendFactsTraceData ----\nTrace == <<\n";
     for (std::size_t i = 0; i < records.size(); ++i) out << (i ? ",\n" : "") << records[i];
     out << "\n>>\n====\n";
     std::printf("records %zu, stalled in %zu, restarts %zu\n", records.size(), stalls, restarts);
     return out ? 0 : 2;
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    if (argc < 4) {
+        std::fprintf(stderr, "usage: app_engine_friend_facts_walk <seed> <steps> <out.tla> [--faulty-deaf]\n");
+        return 2;
+    }
+    const bool deaf = argc > 4 && std::strcmp(argv[4], "--faulty-deaf") == 0;
+    // A walk with no stall of each kind or no restart at its end shows nothing: the seed's next attempts are tried.
+    for (unsigned attempt = 0; attempt < 200; ++attempt) {
+        const int done = walk(static_cast<unsigned>(std::stoul(argv[1])) * 1000 + attempt, std::stoul(argv[2]), argv[3], deaf);
+        if (done != kShowsNothing) return done;
+    }
+    std::fprintf(stderr, "app_engine_friend_facts_walk: no attempt from seed %s shows anything\n", argv[1]);
+    return 1;
 }
