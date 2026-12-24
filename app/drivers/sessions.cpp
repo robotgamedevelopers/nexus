@@ -725,13 +725,13 @@ Status DriverSessionManager::persist_record(const std::string& session_id, Bytes
     });
 }
 
-Status DriverSessionManager::persist_given(const std::string& session_id, Bytes record) {
+Status DriverSessionManager::persist_given(const std::string& session_id, Bytes record, BusGivenAs as) {
     if (!bus_give_ || bus_give_session_ != session_id) return persist_record(session_id, std::move(record));
     const BusGive give = *bus_give_;
     Status st = store_.transact([&](store::Transaction& tx) {
         Status put = tx.put(std::string(kSessionKind), session_id, std::move(record), store::SchemaVersion{1, 1, 1});
         if (!put.is_ok()) return put;
-        return put_bus_given(tx, give);
+        return put_bus_given(tx, give, as);
     });
     if (st.is_ok()) bus_give_.reset();
     return st;
@@ -752,8 +752,8 @@ Status DriverSessionManager::take_back_given(const std::string& session_id, Byte
     });
 }
 
-Status DriverSessionManager::persist_session_given(const SessionSnapshot& snap) {
-    return persist_given(snap.config.session_id, serialize_session(snap));
+Status DriverSessionManager::persist_session_given(const SessionSnapshot& snap, BusGivenAs as) {
+    return persist_given(snap.config.session_id, serialize_session(snap), as);
 }
 
 namespace {
@@ -786,8 +786,8 @@ Status DriverSessionManager::steer_bus_turn(const std::string& session_id, std::
     return steer_open_turn(session_id, std::move(text), /*person=*/false);
 }
 
-std::uint64_t DriverSessionManager::bus_attempt_given(std::uint64_t bus_session) const {
-    return drivers::bus_attempt_given(store_, bus_session);
+BusGiven DriverSessionManager::bus_given(std::uint64_t bus_session) const {
+    return drivers::bus_given(store_, bus_session);
 }
 
 void DriverSessionManager::configure_adapter_context(Runtime& rt) {
@@ -1519,7 +1519,7 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
         if (!queued_prompt_fits(rt, scrubbed, is_peer)) return Status::refused(std::string(kPromptLineTooLarge));
         rt.snap.queue.push_back(SessionSnapshot::QueuedPrompt{std::move(scrubbed), is_peer, is_wake});
         if (turn_out) *turn_out = 0;
-        Status ps = persist_session(rt.snap);
+        Status ps = persist_session_given(rt.snap, BusGivenAs::Queued);
         if (!ps.is_ok()) rt.snap.queue.pop_back();
         return ps;
     }
@@ -1640,7 +1640,7 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
     Bytes stored_before;
     const bool had_stored = store_.try_get_bytes(kSessionKind, rt.snap.config.session_id, stored_before);
     const std::optional<BusGive> give = unspent_give(rt.snap.config.session_id);
-    Status ps = persist_given(rt.snap.config.session_id, std::move(record));
+    Status ps = persist_given(rt.snap.config.session_id, std::move(record), BusGivenAs::Sending);
     if (!ps.is_ok()) {
         restore_in_memory();
         return ps;
@@ -1767,7 +1767,7 @@ Status DriverSessionManager::submit_prompt(const std::string& session_id, std::s
             if (!queued_prompt_fits(rt, scrubbed, is_peer)) return Status::refused(std::string(kPromptLineTooLarge));
             rt.snap.queue.push_back(SessionSnapshot::QueuedPrompt{std::move(scrubbed), is_peer, false});
             if (turn_out) *turn_out = 0;
-            Status ps = persist_session_given(rt.snap);
+            Status ps = persist_session_given(rt.snap, BusGivenAs::Queued);
             if (!ps.is_ok()) rt.snap.queue.pop_back();
             return ps;
         }
@@ -1798,7 +1798,7 @@ Status DriverSessionManager::submit_prompt(const std::string& session_id, std::s
         if (!queued_prompt_fits(rt, scrubbed, is_peer)) return Status::refused(std::string(kPromptLineTooLarge));
         rt.snap.queue.push_back(SessionSnapshot::QueuedPrompt{std::move(scrubbed), is_peer, false});
         if (turn_out) *turn_out = 0;
-        Status ps = persist_session_given(rt.snap);
+        Status ps = persist_session_given(rt.snap, BusGivenAs::Queued);
         if (!ps.is_ok()) rt.snap.queue.pop_back();
         return ps;
     }
@@ -1842,7 +1842,7 @@ Status DriverSessionManager::submit_prompt(const std::string& session_id, std::s
             rt.snap.queue.push_back(std::move(queued));
         }
         if (turn_out) *turn_out = 0;
-        Status ps = persist_session_given(rt.snap);
+        Status ps = persist_session_given(rt.snap, BusGivenAs::Queued);
         if (!ps.is_ok()) {
             if (person_first) {
                 rt.snap.queue.pop_front();
@@ -2060,7 +2060,7 @@ Status DriverSessionManager::steer_open_turn(const std::string& session_id, std:
         rt.snap.last_mcp_yield_notice = prev_last_mcp_yield_notice;
     };
     const std::optional<BusGive> give = unspent_give(session_id);
-    if (Status cs = persist_session_given(rt.snap); !cs.is_ok()) {
+    if (Status cs = persist_session_given(rt.snap, BusGivenAs::Sending); !cs.is_ok()) {
         unstage();
         return cs;
     }

@@ -54,10 +54,12 @@ bus::WakeDeliveryOutcome EngineBusWakeSink::deliver(const bus::WakeDeliveryReque
     }
     std::uint64_t turn_id = 0;
     const auto st = drivers_.submit_bus_prompt(sid, req.prompt, give, &turn_id, /*is_peer=*/req.peer_talk);
-    if (st.is_ok() && turn_id != 0) {
+    if (st.is_ok()) {
+        // Turn 0: it joined the driver's queue (its boot, a close, an earlier prompt still waiting), which is stored
+        // and which the driver sends itself. The driver has it, so the bus must not give it again.
         out.kind = bus::WakeDeliveryOutcome::Kind::AcceptedInTurn;
-        out.vendor_turn_id = "turn-" + sid + "-" + std::to_string(turn_id);
-        out.detail = "delivered to driver session " + sid;
+        out.vendor_turn_id = "turn-" + sid + "-" + (turn_id != 0 ? std::to_string(turn_id) : std::string("queued"));
+        out.detail = (turn_id != 0 ? "delivered to driver session " : "in the queue of driver session ") + sid;
         return out;
     }
     if (st.code() == drivers::Status::Code::Conflict || turn_id == 0) {
@@ -72,7 +74,8 @@ bus::WakeDeliveryOutcome EngineBusWakeSink::deliver(const bus::WakeDeliveryReque
 
 // The bus asks only after the driver exited or the server restarted, never while its delivery of the attempt is in
 // flight (BusEngine::reconcile_state_locked refuses while active_deliveries_ holds it), and never for an attempt whose
-// answer it keeps. So the driver's record decides: it holds the attempt, or the driver never took it.
+// answer it keeps. So the driver's record decides: it has the prompt in its queue; or it was about to be sent the line
+// and nothing says whether it was (bus_given.h); or the driver never took it.
 bus::WakeSink::ReconcileProbe EngineBusWakeSink::probe_attempt(std::uint64_t session_id, std::uint64_t attempt_id,
                                                                const std::string&) {
     if (fault_ == Fault::ProbeByLiveness) {
@@ -82,8 +85,10 @@ bus::WakeSink::ReconcileProbe EngineBusWakeSink::probe_attempt(std::uint64_t ses
         }
         return ReconcileProbe::StillPending;
     }
-    if (attempt_id != 0 && drivers_.bus_attempt_given(session_id) == attempt_id) {
-        return ReconcileProbe::ConfirmedAccepted;
+    const drivers::BusGiven given = drivers_.bus_given(session_id);
+    if (attempt_id != 0 && given.attempt == attempt_id) {
+        return given.as == drivers::BusGivenAs::Queued ? ReconcileProbe::ConfirmedAccepted
+                                                       : ReconcileProbe::MayHaveAccepted;
     }
     return ReconcileProbe::ConfirmedNotAccepted;
 }

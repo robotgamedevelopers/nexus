@@ -2248,6 +2248,8 @@ Status BusEngine::reconcile_state_locked(BusState& st, std::uint64_t session_id,
             m.delivered_at_ms = now_ms;
             advance_delivered_timer(st, m, now_ms);
             m.vendor_turn = "reconciled-positive";
+        } else if (probe == WakeSink::ReconcileProbe::MayHaveAccepted) {
+            m.stage = MessageStage::Unknown;
         } else if (probe == WakeSink::ReconcileProbe::ConfirmedNotAccepted) {
             if (cancelled_take(m)) {
                 m.stage = MessageStage::Returned;

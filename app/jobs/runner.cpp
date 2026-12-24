@@ -948,6 +948,9 @@ Status JobManager::save_terminal(Entry& e, JobState state, bool has_status, Exit
     // Commit first (row 3.8): the terminal row, carrying the report it owes, is written before memory, the held exit,
     // the audit log or the ended-work notice change. A refused write leaves all of them as they were and is answered as
     // the failure; the engine fails stop on it, and the held exit stays for whoever reads the store next. No retry.
+    // The output is read first: it only moves to the log, and once the row is terminal nobody reads those pipes again.
+    drain_handles(e);
+    flush_redactor(e);
     JobRecord next = e.record;
     next.state = state;
     next.report_pending = true;
@@ -956,8 +959,6 @@ Status JobManager::save_terminal(Entry& e, JobState state, bool has_status, Exit
     next.ended_unix = clock_.now_seconds();
     if (Status s = store_->upsert(next); !s.ok()) return s;
     e.record = std::move(next);
-    drain_handles(e);
-    flush_redactor(e);
     e.lent_handles.clear();
     return report_terminal(e);
 }

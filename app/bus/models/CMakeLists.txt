@@ -52,6 +52,8 @@ app_bus_tlc(app_bus_tlc_uncertainasrefused AppBus witnesses/WAppBusUncertainAsRe
 # Row 3.8 (BUS-1 restart half): a restart with a kept answer, decided by the driver's liveness and not by its record
 # (EngineBusWakeSink::probe_attempt before), gives the message twice.
 app_bus_tlc(app_bus_tlc_probebyliveness AppBus witnesses/WAppBusProbeByLiveness.cfg invariant PROPERTY OneTurnPerMessage)
+# The driver's record is stored before the line is written: taken as proof, it tells a message nobody got delivered.
+app_bus_tlc(app_bus_tlc_evidenceisproof AppBus witnesses/WAppBusEvidenceIsProof.cfg invariant PROPERTY DeliveredWasGiven)
 
 foreach(seed 1 2 3)
     app_bus_tlc(app_bus_tlc_trace_${seed} AppBusTrace AppBusTrace.cfg pass
@@ -67,6 +69,8 @@ app_bus_tlc(app_bus_tlc_trace_faulty_finishforget AppBusTrace AppBusTrace.cfg in
 # probed); the walk fails by name if the fault is not reached.
 app_bus_tlc(app_bus_tlc_trace_faulty_probebyliveness AppBusTrace AppBusTrace.cfg invariant PROPERTY Matches
             WALK app_bus_walk DATA AppBusTraceData SEED 2 STEPS 300 FAULTY probebyliveness)
+app_bus_tlc(app_bus_tlc_trace_faulty_evidenceisproof AppBusTrace AppBusTrace.cfg invariant PROPERTY Matches
+            WALK app_bus_walk DATA AppBusTraceData SEED 2 STEPS 300 FAULTY evidenceisproof)
 app_bus_tlc(app_bus_tlc_trace_faulty_skipnotice AppBusTrace AppBusTrace.cfg invariant PROPERTY Matches
             WALK app_bus_walk DATA AppBusTraceData SEED 1 STEPS 300 FAULTY skipnotice)
 

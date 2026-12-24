@@ -2273,7 +2273,58 @@ void pinned_plays_runner_inventory_check_idempotency_and_cancel(const std::strin
     CHECK_OK(held.shutdown());
 }
 
+// An audit log that takes everything but the record of a job's end, as a disk that filled while the job ran.
+class EndRefusingSink final : public AuditSink {
+public:
+    int refused = 0;
+    Status append(const AuditRecord& record) override {
+        if (record.kind == AuditKind::job_exit || record.kind == AuditKind::job_cancel) {
+            ++refused;
+            return Status{Code::os, 28, "audit: write failed (test: disk full)"};
+        }
+        return inner_.append(record);
+    }
+    std::vector<AuditRecord> all() const override { return inner_.all(); }
+
+private:
+    MemoryAuditSink inner_;
+};
+
 }  // namespace
+
+// A command that ran and whose end could not be audited keeps its exit and output. Told as a failure, a caller would
+// take a play or a push that landed for one that did not, and run it again.
+void runner_keeps_an_unrecorded_end() {
+    phase("runner keeps the outcome of a command whose end was not audited");
+    ManualClock clock{1700060000};
+    EndRefusingSink sink;
+    AuditLog audit(clock, &sink);
+    AllowAllCaps caps;
+    TagWallEnforcer wall;
+    nexus::core::held::Manager held;
+    CHECK_OK(held.open());
+    nexus::core::held::Epoch ep = 0;
+    CHECK_OK(held.begin_app(ep));
+    JobManager jobs(held, clock, audit, nullptr, &caps, &wall);
+    WallSpec ws;
+    ws.profile_id = "edge-runner-test";
+
+    CommandResult ran;
+    CHECK_OK(run_walled_command(jobs, clock, "emma", "unrecorded-exit", "s-ur-1", {self_exe, "stderr-flood"}, "", ws, {},
+                                30, nullptr, ran));
+    CHECK(sink.refused == 1);  // the fault fired
+    CHECK(ran.exit_code == 0 && !ran.signaled && !ran.timed_out);
+    CHECK(ran.output.find("done-err") != std::string::npos || ran.output.find("done-out") != std::string::npos);
+    CHECK(ran.audit_failure.find("disk full") != std::string::npos);
+
+    CommandResult cut;
+    CHECK_OK(run_walled_command(jobs, clock, "emma", "unrecorded-cancel", "s-ur-2", {self_exe, "sleep-hang"}, "", ws, {},
+                                1, nullptr, cut));
+    CHECK(sink.refused == 2);
+    CHECK(cut.timed_out);
+    CHECK(cut.audit_failure.find("disk full") != std::string::npos);
+    CHECK_OK(held.shutdown());
+}
 
 void runner_deadline_and_stderr_flood() {
     phase("runner deadline enforcement & simultaneous stderr flood drain (C12)");
@@ -2355,6 +2406,7 @@ int main(int argc, char** argv) {
     pq_crypto_and_redactor();
     allowed_paths_empty_and_edge_cases();
     runner_deadline_and_stderr_flood();
+    runner_keeps_an_unrecorded_end();
     domain_isolation_caches_and_ssh_keys(git_bin, ssh_bin);
     if (!git_bin.empty() && !ssh_bin.empty()) {
         real_git_clone_branch_merge_push_and_push_guard(git_bin, ssh_bin);
