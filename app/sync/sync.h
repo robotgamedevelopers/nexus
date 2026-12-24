@@ -133,15 +133,6 @@ public:
         std::string host;               // the machine, as the person named it
     };
     virtual std::optional<Standing> standing() const { return std::nullopt; }
-    // How the link to the server stands, for a transport that knows: one to another machine (app/engine/remote_link.h).
-    // Core's own two children are one pair on one machine: their transport says nothing, and is never quiet.
-    struct Standing {
-        bool connected = false;         // a session whose server is heard; false from the first moment it is lost
-        std::uint64_t heard_ms_ago = 0; // with connected
-        std::string problem;            // why the latest attempt failed, while there is no session
-        std::string host;               // the machine, as the person named it
-    };
-    virtual std::optional<Standing> standing() const { return std::nullopt; }
 };
 
 // In-memory bidirectional named-channel pair supporting outage/drop/partial-read simulation for tests and walks.
