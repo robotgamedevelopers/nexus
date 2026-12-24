@@ -7,9 +7,11 @@
 // old one's workers, and the session/new params of a Grok parent and its child worker.
 //
 // Usage: v1_parity_child_batch_test [cases.json]. Exit 0 when every case passes, 1 when any fails, 2 when the
-// fixture cannot be read. No real time, socket or network: the clock is the rig's, the workers are scripted.
+// fixture cannot be read or the rig does not open (common/v1_check.h SETUP). No real time, socket or network: the
+// clock is the rig's, the workers are scripted.
 #include "tests/behaviour/v1-parity/child-batch/binding.h"
 #include "tests/behaviour/v1-parity/common/overrides.h"
+#include "../common/v1_check.h"
 
 #include "app/broker/json.h"
 
@@ -39,16 +41,10 @@ using nexus::app::broker::dump_json;
 using nexus::app::broker::parse_json;
 namespace cb = nexus::v1parity::child_batch;
 
-struct Outcome {
-    std::string name;
-    bool passed = true;
-    std::string why;
-};
-
-std::vector<Outcome> g_outcomes;
-
+// Each named outcome is a case of its own, one check each.
 void record(const std::string& name, const std::string& why) {
-    g_outcomes.push_back({name, why.empty(), why});
+    v1p::Case c(name);
+    CHECK_V1(why.empty(), why);
 }
 
 bool same_json(const JsonValue& a, const JsonValue& b) {
@@ -196,6 +192,7 @@ void check_tool(const JsonValue& fixture, const std::string& home, const JsonVal
     const JsonValue* tool = fixture.find("tool");
     const std::string name = string_of(*tool, "name");
     std::string why = b->open(rig_of(fixture, "grok", home));
+    SETUP(why.empty(), "the Grok rig opens: " + why);
     JsonValue tools;
     Session s(*b);
     if (why.empty()) why = s.list(tools);
@@ -215,6 +212,7 @@ void check_tool(const JsonValue& fixture, const std::string& home, const JsonVal
     // v1 serves it to a Grok AI alone (project_tools.py:796-797, driver.py:1554).
     auto other = cb::make_v2_binding();
     why = other->open(rig_of(fixture, "claude", home));
+    SETUP(why.empty(), "the Claude rig opens: " + why);
     Session s2(*other);
     JsonValue tools2;
     if (why.empty()) why = s2.list(tools2);
@@ -327,7 +325,7 @@ std::string run_step(Session& s, cb::Binding& b, const JsonValue& step, std::siz
             why = std::string("the restarted driver ") + (swept ? "ended" : "did not end") +
                   " the old one's workers; v1 " + (want ? "ends them" : "does not");
     } else {
-        why = "unknown op in the fixture";
+        SETUP(false, at + "unknown op in the fixture");
     }
     return why.empty() ? why : at + why;
 }
@@ -336,7 +334,9 @@ void check_scenarios(const JsonValue& fixture, const JsonValue& scenarios) {
     for (const auto& sc : scenarios.array_val) {
         const std::string home = make_home();
         auto b = cb::make_v2_binding();
-        std::string why = home.empty() ? "no temporary home" : b->open(rig_of(fixture, "grok", home));
+        SETUP(!home.empty(), "no temporary home");
+        std::string why = b->open(rig_of(fixture, "grok", home));
+        SETUP(why.empty(), "scenario/" + string_of(sc, "name") + ": the rig opens: " + why);
         Session s(*b);
         const auto& steps = sc.find("steps")->array_val;
         for (std::size_t i = 0; why.empty() && i < steps.size(); ++i) why = run_step(s, *b, steps[i], i);
@@ -349,51 +349,37 @@ void check_scenarios(const JsonValue& fixture, const JsonValue& scenarios) {
 
 }  // namespace
 
-#include "../common/parity_line.h"
 int main(int argc, char** argv) {
+    v1p::card("v1_parity_child_batch");
     const std::string path = argc > 1 ? argv[1] : NEXUS_V1_PARITY_CHILD_BATCH_CASES;
     std::ifstream in(path, std::ios::binary);
     std::stringstream buf;
     buf << in.rdbuf();
     JsonValue fixture;
     std::string why;
-    if (!in || !parse_json(buf.str(), fixture, why, true, 16u << 20) ||
-        string_of(fixture, "format") != "nexus-v1-parity-fixture") {
-        std::cerr << "v1-parity child-batch: cannot read the fixture " << path << ": " << why << "\n";
-        return 2;
-    }
+    SETUP(in && parse_json(buf.str(), fixture, why, true, 16u << 20) &&
+              string_of(fixture, "format") == "nexus-v1-parity-fixture",
+          "v1-parity child-batch: cannot read the fixture " + path + ": " + why);
 
     const std::string home = make_home();
     JsonValue listed = JsonValue::make_array();
     {
         JsonValue tool_case = JsonValue::make_object();
         const JsonValue* tool = fixture.find("tool");
-        if (tool == nullptr || tool->find("inputSchema") == nullptr) {
-            std::cerr << "v1-parity child-batch: fixture has no tool schema" << std::endl;
-            return 2;
-        }
+        SETUP(tool != nullptr && tool->find("inputSchema") != nullptr, "v1-parity child-batch: fixture has no tool schema");
         tool_case.set("name", JsonValue::make_string("tool/listed-for-grok-with-v1-schema"));
         tool_case.set("inputSchema", *tool->find("inputSchema"));
         listed.array_val.push_back(std::move(tool_case));
     }
     const JsonValue* scs = fixture.find("scenarios");
-    if (scs == nullptr || !scs->is_array()) {
-        std::cerr << "v1-parity child-batch: fixture has no scenarios" << std::endl;
-        return 2;
-    }
+    SETUP(scs != nullptr && scs->is_array(), "v1-parity child-batch: fixture has no scenarios");
     for (const auto& sc : scs->array_val) listed.array_val.push_back(sc);
     std::string ov_err;
     int named = 0;
     const auto ov_path = std::filesystem::path(path).parent_path() / "overrides.json";
-    if (!nexus::v1_parity::apply_case_overrides(listed, ov_path, "v1-parity child-batch", ov_err, named)) {
-        std::cerr << ov_err << std::endl;
-        return 2;
-    }
+    SETUP(nexus::v1_parity::apply_case_overrides(listed, ov_path, "v1-parity child-batch", ov_err, named), ov_err);
     const JsonValue* expected_schema = listed.array_val[0].find("inputSchema");
-    if (expected_schema == nullptr) {
-        std::cerr << "v1-parity child-batch: override dropped the tool schema" << std::endl;
-        return 2;
-    }
+    SETUP(expected_schema != nullptr, "v1-parity child-batch: override dropped the tool schema");
 
     check_tool(fixture, home, *expected_schema);
     std::error_code ec;
@@ -404,13 +390,8 @@ int main(int argc, char** argv) {
         scenarios.array_val.push_back(listed.array_val[i]);
     check_scenarios(fixture, scenarios);
 
-    int failed = 0;
-    for (const auto& o : g_outcomes) {
-        std::cout << (o.passed ? "PASS " : "FAIL ") << o.name << (o.passed ? "" : ": " + o.why) << "\n";
-        failed += o.passed ? 0 : 1;
-    }
-    std::cout << "v1-parity child-batch: " << g_outcomes.size() << " cases, " << named
-              << " named differences, " << failed << " failed\n";
-    parity_line("v1_parity_child_batch", static_cast<long long>(g_outcomes.size()) - failed, failed);
-    return failed == 0 ? 0 : 1;
+    // Every binding ends inside its check function, and every temporary home is removed, before finish().
+    std::cout << "v1-parity child-batch: " << named << " named differences\n";
+    std::cout.flush();
+    return v1p::finish();
 }
