@@ -453,6 +453,17 @@ struct Rig {
 
 void test_link() {
     {
+        // A server's end says nothing to a window that has not spoken.
+        Rig r;
+        r.drop();
+        r.pair.set_outage(false);
+        TerminalServerLink fresh(*r.centre, r.pair.server_side(), true);
+        for (int i = 0; i < 3; ++i) fresh.tick();
+        std::uint8_t wire[256];
+        std::size_t got = 1;
+        CHECK(r.pair.window_side().receive(kChannelTerminals, wire, sizeof wire, got).is_ok() && got == 0);
+    }
+    {
         Rig r;
         CHECK(r.window->served() && r.window->current() && r.window->epoch() == 3 && r.window->terminals().empty());
         const TerminalId id = r.open();
@@ -580,7 +591,7 @@ void test_link() {
         const auto refused = r.window->take_refusals();
         CHECK(refused.size() == 1 && refused[0].why == kNoTerminal);
         CHECK(r.shells.spawned == 1 && r.window->terminals().size() == 1);
-        // A new link the window was not told of (the server's greeting says so).
+        // A new link the window was not told of: the server asks for its hello when it speaks.
         r.server = std::make_unique<TerminalServerLink>(*r.centre, r.pair.server_side(), true);
         r.window->input(id, "d");
         r.pump();
@@ -717,6 +728,8 @@ void test_link() {
             return std::make_unique<FakeHost>(r.shells);
         }, [] { return std::uint64_t{0}; });
         r.server = std::make_unique<TerminalServerLink>(*r.centre, r.pair.server_side(), true);
+        r.drop();
+        r.relink();
         r.pump();       // the window learns of the new run
         r.window->create("tab-1", "", 80, 24);
         r.pump();
@@ -764,7 +777,7 @@ void test_link() {
         r.pair.drop_channel_queues(kChannelTerminals);
         r.window->tick();
         CHECK(r.pair.server_side().receive(kChannelTerminals, wire, sizeof wire, got).is_ok() && got == 0);
-        // Until a server's link begins anew.
+        // Until the person asks for something again.
         r.server = std::make_unique<TerminalServerLink>(*r.centre, r.pair.server_side(), true);
         r.window->input(id, "c");
         r.pump();

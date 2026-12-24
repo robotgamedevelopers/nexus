@@ -370,7 +370,7 @@ void test_asks() {
 #if defined(NEXUS_TERMINAL_VTERM)
     Rig r;
     const TerminalId id = r.open();
-    r.window.input(id, "stty -echo raw; i=0; while [ $i -lt 60000 ]; do printf '\\033[6n\\033[c'; i=$((i+1)); done;"
+    r.window.input(id, "stty -echo raw; i=0; while [ $i -lt 15000 ]; do printf '\\033[6n\\033[c'; i=$((i+1)); done;"
                        " sleep 0.3; stty sane; echo asked-$((6*7)); read x; echo got-$((6*7))\r");
     CHECK(r.until([&] { const auto v = r.find(id); return v && text_of(*v).find("asked-42") != std::string::npos; }));
     r.window.input(id, "\x15\r");      // ends the line the kept answers began

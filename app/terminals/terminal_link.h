@@ -20,7 +20,8 @@
 //
 // No frame is larger than one message of the transport between core's children (64 KiB), so a window or a server that
 // goes away never leaves half a frame behind. A frame that cannot be read ends the link's state, and the window says
-// hello again.
+// hello again. A server's end never speaks first: one that is spoken to without a hello (its server took over from
+// another) asks for one.
 #pragma once
 
 #include "terminal_book.h"
@@ -106,7 +107,6 @@ private:
     TerminalCentre& centre_;
     sync::ChannelTransport& transport_;
     bool owner_;
-    bool greeted_ = false;
     std::string token_;             // empty until the window's hello on this link
     bool ack_due_ = false;
     std::vector<std::uint8_t> rx_;
@@ -181,7 +181,7 @@ private:
     bool served_ = false;
     bool current_ = false;
     bool broken_ = false;           // a frame could not be read since the last good state
-    bool mute_ = false;             // and again after a new hello: nothing more until a new link
+    bool mute_ = false;             // and again after a new hello: nothing more until a new link, or something to say
     std::uint64_t next_ = 1;
     std::uint64_t acked_ = 0;
     bool ack_due_ = false;          // the server is to be told that its refusals came
