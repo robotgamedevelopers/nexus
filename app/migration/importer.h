@@ -50,7 +50,26 @@ namespace nexus::app::migration {
 inline constexpr const char* kImportMarkerName = "import-incomplete";
 inline constexpr const char* kImportReceiptName = "import-receipt";
 
+// What v1 would still do itself while it runs beside v2, kept out of v2's live records until v1 is confirmed stopped
+// (row 5.3), so that nothing runs in both servers. The importer writes them to the v2 store under these kinds; until the
+// gate (importer_gate.h) releases them, nothing in v2 reads them:
+//   kV1GatedWakeKind     v1's pending wakes and timers, each a bus wake record (bus codec), keyed by its id: v1 sends
+//                        them while it runs.
+//   kV1PendingKind       per session (keyed by its id), what v1's driver had not yet given its harness: the open turn,
+//                        the prompts waiting for a driver, the person's queued prompts (importer_sessions.cpp).
+// And bus mail v1 held is a bus message Held with bus::kV1HoldReason (importer_bus_messages.cpp).
+inline constexpr const char* kV1GatedWakeKind = "import.v1_wake";
+inline constexpr const char* kV1PendingKind = "import.v1_pending";
+
 // ---- The v1 side: read only ----
+
+// What a read checks on the file it opened, by fstat, before a byte of it is read. A file v1 wrote under a bound is
+// never longer than it, so a longer one is refused here and never read whole (rows 5.2, 5.3).
+struct V1ReadBounds {
+    std::uint64_t max_bytes = ~std::uint64_t{0};  // refused when the file is longer
+    bool exact = false;                           // refused when the file is not `size` bytes
+    std::uint64_t size = 0;
+};
 
 // One file the importer read from v1, as it was read: the receipt lists these.
 struct V1ReadRecord {
@@ -107,21 +126,24 @@ public:
     int root_fd() const noexcept { return root_fd_; }
 
     // Reads a regular file whole. A missing file (or missing directory on the way) is exists = false and Ok; a
-    // symbolic link, a directory or any other non-regular file is refused. The read is recorded in reads(). It takes
-    // the file's length when it is opened, as stream_file does; `growth` says how v1 changes the file, for verify()
-    // (store/log, which v1 only appends to: V1Growth::Appends).
+    // symbolic link, a directory or any other non-regular file is refused, and so is a file with more than one link
+    // (a hard link planted in v1 to a file outside it) or one outside `bounds`. The read is recorded in reads(). It
+    // takes the file's length when it is opened, as stream_file does; `growth` says how v1 changes the file, for
+    // verify() (store/log, which v1 only appends to: V1Growth::Appends).
     [[nodiscard]] Status read_file(std::string_view rel, std::string& out, bool& exists,
-                                   V1Growth growth = V1Growth::Replaced);
+                                   V1Growth growth = V1Growth::Replaced, const V1ReadBounds& bounds = V1ReadBounds{});
 
     // Reads a regular file as a stream, for files of any size: `piece` is called with each piece in order, each at
     // most kV1StreamPiece bytes, so memory stays bounded; a piece's status other than Ok ends the read with it. The
     // read takes the file's length when it is opened and at most `limit` bytes from its start: what a running v1
     // appends after the open is not part of this read. A file that ends before that length was cut under the read:
     // ConcurrentV1Mutation. Missing, refused and recorded as read_file (size and SHA-256 of the bytes streamed).
-    // `growth` says how v1 changes the file, for verify().
+    // `growth` says how v1 changes the file, for verify(). A file this source has read already is read again from the
+    // file held open since, no further than it was then: two kinds that read the same append-only file of a running v1
+    // (store/log) get the same records, never one more than the other.
     [[nodiscard]] Status stream_file(std::string_view rel, const std::function<Status(std::string_view)>& piece,
                                      bool& exists, std::uint64_t limit = kV1WholeFile,
-                                     V1Growth growth = V1Growth::Replaced);
+                                     V1Growth growth = V1Growth::Replaced, const V1ReadBounds& bounds = V1ReadBounds{});
 
     // Follows `rel` through every symbolic link on its way, as the OS would, but never out of the v1 directory: `out`
     // is the same place as a path relative to the v1 directory with no link in it, which the readers above then open
@@ -290,6 +312,10 @@ public:
     [[nodiscard]] virtual Status write(V1Source& v1, ImportSink& v2) = 0;
     // Valid after write() succeeds.
     virtual KindTally tally() const = 0;
+    // What a reader of the import must know that the tally does not say, one line each (a v1 line v2's rules refuse,
+    // an id the import minted): never dropped silently, each is in the report, the receipt and the command's output.
+    // Valid after write() succeeds.
+    virtual std::vector<std::string> notices() const { return {}; }
 };
 
 // The roster: <v1>/nexus-config/accounts.json and ais.json, checked with the parser the v2 engine reads them with,
@@ -310,6 +336,33 @@ std::unique_ptr<ImportKind> make_v1_build_kind();
 // is refused, as v1 refuses it. No house/: count 0. Count: records (complete lines after each header); SHA-256 over
 // "<rel>\n<length>\n<bytes>" for each file written, in order.
 std::unique_ptr<ImportKind> make_house_kind();
+// Sessions (row 5.3): v1's session store (store/snapshot and store/log) into one driver session record each, with
+// its transcript and every entry's time, and the bus's registry of AIs and sessions (bus.meta) with v1's server id as
+// the predecessor; importer_sessions.cpp says what maps to what. No v1 store: count 0, nothing written. A store v1
+// could not read, or a session whose harness v2 has no driver for: refused. Count: the sessions.
+std::unique_ptr<ImportKind> make_sessions_kind();
+
+// Bus messages (row 5.3): every message v1 gave an AI (a bus entry of a transcript, with the prompt it was given) into
+// the bus's records (bus.msg), an AI of this nexus's message under v1's id, so that a reply to it resolves; written
+// after the sessions kind, whose registry it adds the next seq to. importer_bus_messages.cpp says what maps to what.
+// Count: the messages.
+std::unique_ptr<ImportKind> make_bus_messages_kind();
+
+// The board (row 5.3): v1's notes/notes board notes into the bus's records (bus.board) and their files
+// (notes/files/<id>/<name>) into the board's file records (bus.board_attachment), with v1's epoch and next id. A file a
+// note names that is missing or not its size: refused. Count: the notes.
+std::unique_ptr<ImportKind> make_board_kind();
+
+// Timers (row 5.3): v1's pending wakes and timers (notes/notes) as bus wake records held back from the live bus
+// (kV1GatedWakeKind) until v1 is confirmed stopped, each to the session it was set in under v1's server id, or to the
+// AI. Count: the wakes and timers.
+std::unique_ptr<ImportKind> make_timers_kind();
+
+// Dashboards (row 5.3): the dashboard lines of v1's server config (<v1>/config, `dashboard [id=<id>] <url> <name>`),
+// each read and checked with v1.0.80's rules, into <to>/config in the same form, the one file of v1's config the v2
+// state directory carries. A line those rules refuse is not carried and is a notice. No config, or no dashboard line:
+// count 0 and nothing written. Count: the dashboards carried.
+std::unique_ptr<ImportKind> make_dashboards_kind();
 
 // Every kind, in the order a run writes them.
 std::vector<std::unique_ptr<ImportKind>> default_import_kinds();
@@ -354,6 +407,8 @@ struct ImportReport {
     std::vector<std::pair<std::string, KindTally>> kinds;
     std::vector<V1ReadRecord> v1_reads;
     std::vector<V1LinkRecord> v1_links;
+    // Each kind's notices (ImportKind::notices), as (kind, line), in the order written.
+    std::vector<std::pair<std::string, std::string>> notices;
 };
 
 // Runs one import. Refused (nothing written): --to non-empty, --to and --from the same directory or one inside the

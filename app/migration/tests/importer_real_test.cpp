@@ -47,6 +47,7 @@
 #include "../importer.h"
 #include "../v1_json.h"
 #include "../v1_parsers.h"
+#include "importer_v1_fixture.h"
 
 #include "../../store/fs.h"
 #include "../../../core/crypto/pq_sign.h"
@@ -948,6 +949,42 @@ void snapshot_gives_up() {
     check(!fs::exists(to), "and --to is never made");
 }
 
+// A message arrives in v1's log after the sessions kind read it and before the bus messages kind does. The append is no
+// change to what was read, so v1 is not read again; but both kinds must see the same log, or v2's bus would hold a
+// message no transcript has.
+void log_appended_between_kinds() {
+    namespace fx = nexus::app::migration::testing;
+    TempDir t;
+    const std::string v1 = t.path + "/v1", to = t.path + "/v2";
+    fx::make_v1_with_sessions(v1);
+    const auto whole = fs::file_size(v1 + "/store/log");
+    Steps steps;
+    steps.at_step = "read_kind";
+    bool done = false;
+    steps.at = [&] {
+        if (done || steps.seen.back() != "read_kind sessions") return;
+        fx::v1_appends_message(v1, 3);
+        done = true;
+    };
+    ImportReport rep;
+    const Status st = import(v1, to, rep, nullptr, &steps);
+    check(st.ok() && done, "an import while a message arrives in v1's log completes: " + st.message);
+    check(steps.count("v1_changed") == 0, "with no second read: an append is not a change");
+    std::size_t logs = 0;
+    for (const auto& r : rep.v1_reads) {
+        if (r.rel_path != "store/log") continue;
+        ++logs;
+        check(r.size == whole, "every read of the log is as long as the first (" + std::to_string(r.size) + ")");
+    }
+    check(logs == 2, "both kinds read the log");
+    check(kind_of(rep, "bus_messages") != nullptr && kind_of(rep, "bus_messages")->count == 1,
+          "the message that came between them is in neither");
+    ImportReport next;
+    check(import(v1, t.path + "/v2-next", next).ok() && kind_of(next, "bus_messages") != nullptr &&
+              kind_of(next, "bus_messages")->count == 2,
+          "and the next import carries it");
+}
+
 void friends_json() {
     TempDir t;
     const std::string v1 = t.path + "/v1", to = t.path + "/v2";
@@ -962,6 +999,20 @@ void friends_json() {
     check(slurp(to + "/nexus-config/ais.json") == friends, "friends.json is written as ais.json, byte for byte");
     check(!fs::exists(to + "/nexus-config/friends.json"), "and not under its old name");
     check(kind_of(rep, "roster") != nullptr && kind_of(rep, "roster")->count == 1, "with its AI counted");
+
+    // With sessions too: the kinds that read the roster again take it from friends.json as well.
+    namespace fx = nexus::app::migration::testing;
+    const std::string v1s = t.path + "/v1-sessions";
+    fx::make_v1_with_sessions(v1s);
+    std::string old = slurp(v1s + "/nexus-config/ais.json");
+    old.replace(old.find("\"ais\""), 5, "\"friends\"");
+    fs::remove(v1s + "/nexus-config/ais.json");
+    put(v1s + "/nexus-config/friends.json", old);
+    ImportReport with_sessions;
+    const Status sts = import(v1s, t.path + "/v2-sessions", with_sessions);
+    check(sts.ok(), "a roster in friends.json imports with sessions: " + sts.message);
+    check(kind_of(with_sessions, "sessions") != nullptr && kind_of(with_sessions, "sessions")->count == 3,
+          "and carries them");
 
     // Both names at once: v1 refuses to start so (config_repo.cpp moveOldAIsFile), and so does the import.
     put(v1 + "/nexus-config/ais.json", ais_v('a'));
@@ -1048,14 +1099,9 @@ void real_shaped_v1() {
     const std::string v1 = t.path + "/v1", to = t.path + "/v2";
     make_builds(v1);
     make_house(v1);
-    put(v1 + "/nexus-config/accounts.json",
-        "{\"version\":3,\"owner\":\"casey\",\"accounts\":[{\"name\":\"acct-north\",\"provider\":\"claude\"}]}\n");
-    put(v1 + "/nexus-config/ais.json", "{\"version\":2,\"ais\":[{\"name\":\"alder\",\"accounts\":[\"acct-north\"]}]}\n");
-    put(v1 + "/config", "machine studio\n");
+    nexus::app::migration::testing::make_v1_data(v1, nexus::app::migration::testing::fixture_store());
+    put(v1 + "/config", "machine studio\ndashboard http://board.example:8080/ Sprint board\n");
     put(v1 + "/drivers", "claude drivers/claude\n");
-    put(v1 + "/store/snapshot", std::string(70000, 's'));
-    put(v1 + "/store/log", std::string(9000, 'l'));
-    put(v1 + "/notes/notes", "nexus-notes 2\n");
     put(v1 + "/server.log", "started\n");
     put(v1 + "/accounts/acct-north/token", "made-up-not-a-secret\n");
     // Where the control socket is: a FIFO stands for it (no sockets in a unit test). Opening it to read would block.
@@ -1067,15 +1113,19 @@ void real_shaped_v1() {
     const Status st = import(v1, to, rep);
     check(st.ok(), "a real-shaped v1 imports: " + st.message);
     check(tree_hash(v1) == before, "and v1 is byte for byte unchanged");
-    for (const char* never : {"server.sock", "store/snapshot", "store/log", "notes/notes", "server.log",
-                              "accounts/acct-north/token", "config", "drivers"}) {
+    for (const char* never : {"server.sock", "server.log", "accounts/acct-north/token", "drivers"}) {
         check(!read_listed(rep, never), std::string("the importer did not read ") + never);
     }
     ImportState s = ImportState::NotStarted;
     auto os = nexus::app::store::make_os_fs();
     check(import_state_of(*os, to, s).ok() && s == ImportState::Complete, "the import is complete");
-    for (const char* k : {"v1_build", "roster", "house"}) {
-        check(kind_of(rep, k) != nullptr, std::string("the report names ") + k);
+    const std::pair<const char*, std::uint64_t> want[] = {{"v1_build", 1}, {"roster", 2},       {"house", 6},
+                                                          {"sessions", 3}, {"bus_messages", 1}, {"board", 2},
+                                                          {"timers", 2},   {"dashboards", 1}};
+    for (const auto& [k, n] : want) {
+        const KindTally* got = kind_of(rep, k);
+        check(got != nullptr && got->count == n, std::string("the report counts ") + k + ": " +
+                                                     (got ? std::to_string(got->count) : std::string("none")));
     }
 }
 
@@ -1150,6 +1200,7 @@ int main(int argc, char** argv) {
     snapshot_rereads();
     snapshot_refusal_rereads();
     snapshot_gives_up();
+    log_appended_between_kinds();
     friends_json();
     if (failures != 0) {
         std::fprintf(stderr, "app_migration_importer_real_test: %d check(s) failed\n", failures);

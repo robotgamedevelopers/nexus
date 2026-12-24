@@ -91,6 +91,13 @@ if(APP_DRIVERS_TESTS)
     set_tests_properties(app_drivers_claude_renewal PROPERTIES LABELS unit TIMEOUT 60)
 
     # /restart of one AI (restart.cpp): the stop path, then a fresh driver; never refused; a sign-in hold stands.
+    # Row 5.3: a queued prompt whose transcript entry is written already opens its turn with no second entry.
+    add_executable(app_drivers_queued_shown_test queued_shown_test.cpp)
+    target_link_libraries(app_drivers_queued_shown_test PRIVATE nexus_app_drivers)
+    target_compile_options(app_drivers_queued_shown_test PRIVATE ${app_drivers_test_warnings})
+    add_test(NAME app_drivers_queued_shown COMMAND app_drivers_queued_shown_test)
+    set_tests_properties(app_drivers_queued_shown PROPERTIES LABELS unit TIMEOUT 60)
+
     add_executable(app_drivers_restart_test restart_test.cpp)
     target_link_libraries(app_drivers_restart_test PRIVATE nexus_app_drivers)
     target_compile_options(app_drivers_restart_test PRIVATE ${app_drivers_test_warnings})

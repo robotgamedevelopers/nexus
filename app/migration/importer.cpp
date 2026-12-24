@@ -248,12 +248,12 @@ private:
 // The v2 side's real file system in a run: --to opened once, O_DIRECTORY | O_NOFOLLOW, and every operation made
 // relative to that descriptor, each directory below it opened O_DIRECTORY | O_NOFOLLOW in turn. A link or a rename
 // put in place of --to, or of any directory under it, after the run opened it cannot redirect an operation. Below
-// --to, a directory that already exists is refused (the run checked --to empty) and files are created O_EXCL. The
-// one operation not made by descriptor is the store's lock (lock), handed to the OS file system by path.
+// --to, a directory that already exists is refused (the run checked --to empty) and files are created O_EXCL; a file
+// opened again (the store's log) must have one name. The store's lock is taken through the descriptor too
+// (store::lock_dir_at).
 class PinnedFs final : public store::Fs {
 public:
-    PinnedFs(std::string root, Fd root_fd, store::Fs& locks)
-        : root_(std::move(root)), root_fd_(std::move(root_fd)), locks_(locks) {}
+    PinnedFs(std::string root, Fd root_fd) : root_(std::move(root)), root_fd_(std::move(root_fd)) {}
 
     store::Status make_dir(const std::string& dir) override {
         if (dir == root_) return store::Status::ok();
@@ -270,6 +270,9 @@ public:
         DIR* listing = ::fdopendir(d.get());
         if (listing == nullptr) return store_os("fdopendir", dir);
         (void)d.release();
+        // --to's own descriptor is a duplicate of the run's, sharing its read position: a listing before this one
+        // left it at the end, and would make --to read as empty. Every listing starts from the first entry.
+        ::rewinddir(listing);
         while (struct dirent* e = ::readdir(listing)) {
             if (std::strcmp(e->d_name, ".") == 0 || std::strcmp(e->d_name, "..") == 0) continue;
             names.emplace_back(e->d_name);
@@ -332,6 +335,7 @@ public:
         out.reset();
         Fd f;
         if (auto st = open_leaf(path, O_WRONLY | O_CREAT | O_APPEND, 0600, f); !st.is_ok()) return st;
+        if (auto st = one_link(f, path); !st.is_ok()) return st;
         auto file = std::make_unique<PinnedAppend>(std::move(f), path);
         if (size_out != nullptr) {
             if (auto st = file->size(*size_out); !st.is_ok()) return st;
@@ -342,14 +346,17 @@ public:
     store::Status truncate_and_sync(const std::string& path, std::uint64_t bytes) override {
         Fd f;
         if (auto st = open_leaf(path, O_WRONLY, 0, f); !st.is_ok()) return st;
+        if (auto st = one_link(f, path); !st.is_ok()) return st;
         if (::ftruncate(f.get(), static_cast<off_t>(bytes)) != 0) return store_os("ftruncate", path);
         const Status st = sync_fd(f.get(), path);
         return st.ok() ? store::Status::ok() : store::Status::failed(st.message);
     }
     store::Status lock(const std::string& dir, store::LockMode mode, std::unique_ptr<store::FileLock>& out) override {
+        // Locked through the descriptor walked to, never by path again: a link or a rename put in place of the
+        // directory after the walk cannot move the lock, or the gate file it makes, outside --to.
         Fd d;
         if (auto st = open_dir(dir, d); !st.is_ok()) return st;  // it must be a real directory under --to
-        return locks_.lock(dir, mode, out);
+        return store::lock_dir_at(d.get(), dir, mode, out);
     }
     store::Status adopt_lock(const std::string& dir, int, std::unique_ptr<store::FileLock>&) override {
         return store::Status::refused("import: no adopted lock under " + dir);
@@ -389,6 +396,18 @@ private:
         leaf = parts.back();
         return walk(parts, parts.size() - 1, path, parent);
     }
+    // An existing file these two open without O_EXCL (the store's log, opened again) must be a regular file with one
+    // name: a hard link planted under --to to a file outside it has two, and is never written through.
+    static store::Status one_link(const Fd& f, const std::string& path) {
+        struct stat st{};
+        if (::fstat(f.get(), &st) != 0) return store_os("fstat", path);
+        if (!S_ISREG(st.st_mode)) return store::Status::refused("import: " + path + " is not a regular file");
+        if (st.st_nlink != 1) {
+            return store::Status::refused("import: " + path + " has " + std::to_string(st.st_nlink) +
+                                          " names (a hard link is never written through)");
+        }
+        return store::Status::ok();
+    }
     store::Status open_leaf(const std::string& path, int flags, mode_t mode, Fd& out) const {
         Fd parent;
         std::string leaf;
@@ -401,7 +420,6 @@ private:
 
     std::string root_;
     Fd root_fd_;
-    store::Fs& locks_;
 };
 #endif
 
@@ -478,6 +496,11 @@ std::string receipt_text(const ImportReport& rep) {
     std::string out = "nexus-import 1\n";
     for (const auto& [name, tally] : rep.kinds) {
         out += "kind\t" + name + "\t" + std::to_string(tally.count) + "\t" + tally.sha256 + "\n";
+    }
+    for (const auto& [name, line] : rep.notices) {
+        std::string one = line;
+        std::replace_if(one.begin(), one.end(), [](char c) { return c == '\t' || c == '\n' || c == '\r'; }, ' ');
+        out += "notice\t" + name + "\t" + one + "\n";
     }
     for (const auto& r : rep.v1_reads) {
         out += "read\t" + r.rel_path + "\t" + std::to_string(r.size) + "\t" + r.sha256 + "\n";
@@ -569,7 +592,8 @@ Status V1Source::open_parent(std::string_view rel, int& dir_fd, std::string& lea
 #endif
 }
 
-Status V1Source::read_file(std::string_view rel, std::string& out, bool& exists, V1Growth growth) {
+Status V1Source::read_file(std::string_view rel, std::string& out, bool& exists, V1Growth growth,
+                           const V1ReadBounds& bounds) {
     out.clear();
     return stream_file(
         rel,
@@ -577,7 +601,7 @@ Status V1Source::read_file(std::string_view rel, std::string& out, bool& exists,
             out.append(piece.data(), piece.size());
             return Status::Ok();
         },
-        exists, kV1WholeFile, growth);
+        exists, kV1WholeFile, growth, bounds);
 }
 
 Status V1Source::open_leaf(std::string_view rel, int& fd, bool& exists) const {
@@ -611,9 +635,15 @@ Status V1Source::open_leaf(std::string_view rel, int& fd, bool& exists) const {
     if (::fstat(opened.get(), &st) != 0) {
         return Status::IoError("import: fstat " + std::string(rel) + ": " + errno_text(errno));
     }
-    if (!S_ISREG(st.st_mode) || st.st_dev != before.st_dev || st.st_ino != before.st_ino) {
+    // No name left: v1 renamed a new file over it between the open and here.
+    if (!S_ISREG(st.st_mode) || st.st_dev != before.st_dev || st.st_ino != before.st_ino || st.st_nlink == 0) {
         return Status::ConcurrentV1Mutation("import: v1 file " + std::string(rel) + " changed while it was opened",
                                             "run the import again");
+    }
+    // v1 never links one of its files twice: a second link is one planted to a file outside v1, read through it.
+    if (st.st_nlink != 1) {
+        return Status::Refused("import: v1 file " + std::string(rel) + " has " + std::to_string(st.st_nlink) +
+                               " links; a file with more than one is not read");
     }
     fd = opened.release();
     exists = true;
@@ -622,29 +652,30 @@ Status V1Source::open_leaf(std::string_view rel, int& fd, bool& exists) const {
 }
 
 Status V1Source::stream_file(std::string_view rel, const std::function<Status(std::string_view)>& piece, bool& exists,
-                             std::uint64_t limit, V1Growth growth) {
+                             std::uint64_t limit, V1Growth growth, const V1ReadBounds& bounds) {
     exists = false;
 #if defined(_WIN32)
     (void)rel;
     (void)piece;
     (void)limit;
     (void)growth;
+    (void)bounds;
     return Status::Refused("import: not built for Windows");
 #else
-    // After the snapshot: only a file read before, no further than then.
+    // A file read before is read again from the file held open since, no further than then. After the snapshot that is
+    // the only read there is. Before it, it keeps two kinds that read one append-only file agreeing: v1 may have
+    // appended between the two reads, which verify() rightly does not call a change.
     const FileSeen* before = nullptr;
-    if (sealed_) {
-        for (const auto& f : files_seen_) {
-            if (f.rel == rel && f.exists) {
-                before = &f;
-                break;
-            }
+    for (const auto& f : files_seen_) {
+        if (f.rel == rel && f.exists && (sealed_ || std::min(limit, f.size) <= f.length)) {
+            before = &f;
+            break;
         }
-        if (before == nullptr) {
-            return Status::Refused("import: v1 file " + std::string(rel) +
-                                   " was not read before the snapshot was taken; a kind reads in read() every v1 "
-                                   "file it needs");
-        }
+    }
+    if (sealed_ && before == nullptr) {
+        return Status::Refused("import: v1 file " + std::string(rel) +
+                               " was not read before the snapshot was taken; a kind reads in read() every v1 "
+                               "file it needs");
     }
     if (before != nullptr) {
         // From the file held open since it was read: what v1 has done to the path since does not matter.
@@ -670,13 +701,23 @@ Status V1Source::stream_file(std::string_view rel, const std::function<Status(st
     Fd fd(raw);
     struct stat st{};
     if (::fstat(fd.get(), &st) != 0) return Status::IoError("import: fstat " + std::string(rel) + ": " + errno_text(errno));
+    // The bounds, on the file as it is open and before a byte of it is read; the read goes no further than this length.
+    const auto size = static_cast<std::uint64_t>(st.st_size);
+    if (size > bounds.max_bytes) {
+        return Status::Refused("import: v1 file " + std::string(rel) + " is " + std::to_string(size) +
+                               " bytes, over the " + std::to_string(bounds.max_bytes) + " v1 writes it within");
+    }
+    if (bounds.exact && size != bounds.size) {
+        return Status::Refused("import: v1 file " + std::string(rel) + " is " + std::to_string(size) +
+                               " bytes, not the " + std::to_string(bounds.size) + " v1 recorded for it");
+    }
     FileSeen seen;
     seen.rel = std::string(rel);
     seen.exists = true;
     seen.growth = growth;
     seen.dev = static_cast<std::uint64_t>(st.st_dev);
     seen.ino = static_cast<std::uint64_t>(st.st_ino);
-    seen.size = static_cast<std::uint64_t>(st.st_size);
+    seen.size = size;
     seen.mtime_ns = mtime_ns_of(st);
     seen.ctime_ns = ctime_ns_of(st);
     // The length at the open: what a running v1 appends from here on is not part of this read.
@@ -1396,8 +1437,7 @@ Status run_import(const ImportOptions& opts, ImportReport& report) {
         tell(opts.observer, "refuse");
         return overlap;
     }
-    const std::unique_ptr<store::Fs> os_fs = store::make_os_fs();
-    PinnedFs pinned(to, std::move(to_fd), *os_fs);
+    PinnedFs pinned(to, std::move(to_fd));
     store::Fs* base = &pinned;
     if (opts.wrap_v2_fs) {
         if (store::Fs* wrapped = opts.wrap_v2_fs(pinned)) base = wrapped;
@@ -1433,6 +1473,7 @@ Status run_import(const ImportOptions& opts, ImportReport& report) {
     for (auto& k : *kinds) {
         if (const Status st = k->write(*v1, sink); !st.ok()) return st;
         report.kinds.emplace_back(std::string(k->name()), k->tally());
+        for (const std::string& n : k->notices()) report.notices.emplace_back(std::string(k->name()), n);
         tell(opts.observer, "write_kind", k->name());
     }
     report.v1_reads = v1->reads();

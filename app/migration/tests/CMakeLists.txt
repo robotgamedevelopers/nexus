@@ -118,6 +118,40 @@ add_test(NAME app_migration_importer_running_v1 COMMAND app_migration_importer_r
          WORKING_DIRECTORY ${run_dir}/app_migration_importer_running_v1)
 set_tests_properties(app_migration_importer_running_v1 PROPERTIES LABELS functional TIMEOUT 120)
 
+# v1's server config as v1.0.80 reads it (the dashboard line's id=<id> prefix).
+add_executable(app_migration_v1_config_test v1_config_test.cpp)
+target_link_libraries(app_migration_v1_config_test PRIVATE nexus_app_migration_v1)
+target_compile_options(app_migration_v1_config_test PRIVATE ${app_migration_warnings})
+add_test(NAME app_migration_v1_config_test COMMAND app_migration_v1_config_test)
+set_tests_properties(app_migration_v1_config_test PROPERTIES LABELS unit TIMEOUT 30)
+
+# Row 5.3: the sessions kind, its records read back with v2's own readers.
+add_executable(app_migration_importer_sessions_test importer_sessions_test.cpp)
+target_link_libraries(app_migration_importer_sessions_test PRIVATE nexus_app_importer)
+target_compile_options(app_migration_importer_sessions_test PRIVATE ${app_migration_warnings})
+file(MAKE_DIRECTORY ${run_dir}/app_migration_importer_sessions_test)
+add_test(NAME app_migration_importer_sessions_test COMMAND app_migration_importer_sessions_test
+         WORKING_DIRECTORY ${run_dir}/app_migration_importer_sessions_test)
+set_tests_properties(app_migration_importer_sessions_test PROPERTIES LABELS unit TIMEOUT 60)
+
+# Row 5.3: the bus kinds (messages, board and files, timers), their records read back with the bus's own codec.
+add_executable(app_migration_importer_bus_test importer_bus_test.cpp)
+target_link_libraries(app_migration_importer_bus_test PRIVATE nexus_app_importer)
+target_compile_options(app_migration_importer_bus_test PRIVATE ${app_migration_warnings})
+file(MAKE_DIRECTORY ${run_dir}/app_migration_importer_bus_test)
+add_test(NAME app_migration_importer_bus_test COMMAND app_migration_importer_bus_test
+         WORKING_DIRECTORY ${run_dir}/app_migration_importer_bus_test)
+set_tests_properties(app_migration_importer_bus_test PROPERTIES LABELS unit TIMEOUT 60)
+
+# Row 5.3: the dashboards kind, v1's config dashboard lines under v1.0.80's rules, refusals as notices.
+add_executable(app_migration_importer_dashboards_test importer_dashboards_test.cpp)
+target_link_libraries(app_migration_importer_dashboards_test PRIVATE nexus_app_importer)
+target_compile_options(app_migration_importer_dashboards_test PRIVATE ${app_migration_warnings})
+file(MAKE_DIRECTORY ${run_dir}/app_migration_importer_dashboards_test)
+add_test(NAME app_migration_importer_dashboards_test COMMAND app_migration_importer_dashboards_test
+         WORKING_DIRECTORY ${run_dir}/app_migration_importer_dashboards_test)
+set_tests_properties(app_migration_importer_dashboards_test PROPERTIES LABELS unit TIMEOUT 60)
+
 add_executable(app_migration_importer_walk importer_walk.cpp)
 target_link_libraries(app_migration_importer_walk PRIVATE nexus_app_importer)
 target_compile_options(app_migration_importer_walk PRIVATE ${app_migration_warnings})
@@ -128,6 +162,25 @@ add_test(NAME app_migration_importer_walk
          WORKING_DIRECTORY ${run_dir}/app_migration_importer_walk)
 set_tests_properties(app_migration_importer_walk PROPERTIES LABELS unit TIMEOUT 60)
 
+# Row 5.3: the gate that releases what the import held back, once v1 is confirmed stopped.
+add_executable(app_migration_importer_gate_test importer_gate_test.cpp)
+target_link_libraries(app_migration_importer_gate_test PRIVATE nexus_app_importer)
+target_compile_options(app_migration_importer_gate_test PRIVATE ${app_migration_warnings})
+file(MAKE_DIRECTORY ${run_dir}/app_migration_importer_gate_test)
+add_test(NAME app_migration_importer_gate_test COMMAND app_migration_importer_gate_test
+         WORKING_DIRECTORY ${run_dir}/app_migration_importer_gate_test)
+set_tests_properties(app_migration_importer_gate_test PROPERTIES LABELS unit TIMEOUT 60)
+
+add_executable(app_migration_importer_gate_walk importer_gate_walk.cpp)
+target_link_libraries(app_migration_importer_gate_walk PRIVATE nexus_app_importer)
+target_compile_options(app_migration_importer_gate_walk PRIVATE ${app_migration_warnings})
+# The walk on its own, outside TLC: it must run and write its records (the model checks need java).
+file(MAKE_DIRECTORY ${run_dir}/app_migration_importer_gate_walk)
+add_test(NAME app_migration_importer_gate_walk
+         COMMAND app_migration_importer_gate_walk 7 120 ${run_dir}/app_migration_importer_gate_walk/V1GateTraceData.tla
+         WORKING_DIRECTORY ${run_dir}/app_migration_importer_gate_walk)
+set_tests_properties(app_migration_importer_gate_walk PROPERTIES LABELS unit TIMEOUT 60)
+
 set(importer_sources
     ${CMAKE_CURRENT_SOURCE_DIR}/../importer.h
     ${CMAKE_CURRENT_SOURCE_DIR}/../importer.cpp
@@ -135,6 +188,17 @@ set(importer_sources
     ${CMAKE_CURRENT_SOURCE_DIR}/../importer_roster.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../importer_build.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../importer_house.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/../importer_v1_state.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/../importer_v1_state.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/../importer_sessions.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/../importer_v2_bus.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/../importer_v2_bus.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/../importer_bus_messages.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/../importer_board.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/../importer_timers.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/../importer_dashboards.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/../importer_gate.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/../importer_gate.cpp
     # and the v1 readers it links (nexus_app_migration_v1)
     ${CMAKE_CURRENT_SOURCE_DIR}/../v1_types.h
     ${CMAKE_CURRENT_SOURCE_DIR}/../v1_json.h

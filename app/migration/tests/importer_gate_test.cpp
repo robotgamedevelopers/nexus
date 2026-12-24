@@ -1,0 +1,406 @@
+// The importer's gate (row 5.3, importer_gate.h): what the import held back from v2 while v1 might still be running is
+// released only once v1 is confirmed stopped, in one transaction, and only once.
+//
+//   bus_prompt        v1's busPrompt rule: a native and an outside message's header are another AI's; the person's
+//                     text, a header with no id and a text that only mentions one are not
+//   refused_running   while v1's store lock is held (taken here on a second open of <v1>/store), the release is
+//                     refused "v1 is still running" and every gated and live record is as it was
+//   refused_other     refused, nothing changed: --to not a complete import (an empty directory, v1's own directory), a
+//                     v1 with no store directory, and the v2 store held open (a running v2 engine); v1's lock is let go
+//                     after each (it can be taken again)
+//   release           v1 stopped: the counts; both wakes are bus.wake records with the bytes they were held with and
+//                     none is left gated; birch's record has v1's open turn and, in its queue, the continuation and
+//                     the waiting prompts (alder's message as peer), shown, then the person's queued prompt, not
+//                     shown; the goal clear is dropped with a notice; the transcripts are as imported; alder's queue
+//                     is the person's queued prompt, not shown, then the held mail, shown and peer; the held message
+//                     is Delivered at now_ms with no hold reason; no import.v1_pending record is left
+//   second_release    a second release changes nothing and counts 0
+//   refused_stale     v1 ran on after the import (a record more in its log, its notes rewritten, or its log gone): the
+//                     release is refused, nothing changed, v1's lock let go; a new import of the same v1 is released
+//   v1_untouched      v1's tree is byte for byte as it began, through every step
+//
+// No real time (now_ms is an argument), no network; everything lives under the test's own working directory.
+#include "../importer.h"
+#include "../importer_gate.h"
+#include "../importer_v1_state.h"
+#include "importer_v1_fixture.h"
+
+#include "../../bus/types.h"
+#include "../../drivers/sessions.h"
+#include "../../store/fs.h"
+#include "../../store/store.h"
+
+#include <algorithm>
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <map>
+#include <sstream>
+#include <string>
+#include <vector>
+
+#include <fcntl.h>
+#include <limits.h>
+#include <stdlib.h>
+#include <sys/file.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+namespace fs = std::filesystem;
+using namespace nexus::app::migration;
+using namespace nexus::app::migration::testing;
+namespace bus = nexus::app::bus;
+namespace drivers = nexus::app::drivers;
+namespace store = nexus::app::store;
+
+namespace {
+
+int failures = 0;
+
+void check(bool cond, const std::string& what) {
+    if (!cond) {
+        std::fprintf(stderr, "CHECK failed: %s\n", what.c_str());
+        ++failures;
+    }
+}
+
+constexpr std::uint64_t kNow = kT0 + 7 * kHourMs;
+
+struct TempDir {
+    std::string path;
+    TempDir() {
+        std::string tmpl = (fs::current_path() / "gate-XXXXXX").string();
+        if (char* made = ::mkdtemp(tmpl.data())) path = made;
+        char buf[PATH_MAX];
+        if (!path.empty() && ::realpath(path.c_str(), buf) != nullptr) path = buf;
+    }
+    ~TempDir() {
+        std::error_code ec;
+        if (!path.empty()) fs::remove_all(path, ec);
+    }
+    TempDir(const TempDir&) = delete;
+    TempDir& operator=(const TempDir&) = delete;
+};
+
+std::string slurp(const std::string& path) {
+    std::ifstream in(path, std::ios::binary);
+    std::ostringstream s;
+    s << in.rdbuf();
+    return s.str();
+}
+
+std::string tree_hash(const std::string& root) {
+    std::vector<std::string> lines;
+    std::error_code ec;
+    for (auto it = fs::recursive_directory_iterator(root, ec); !ec && it != fs::recursive_directory_iterator();
+         it.increment(ec)) {
+        struct stat st{};
+        const std::string p = it->path().string();
+        if (::lstat(p.c_str(), &st) != 0) continue;
+        std::string line = p + " " + std::to_string(st.st_mode) + " " + std::to_string(st.st_size) + " " +
+                           std::to_string(static_cast<long long>(st.st_mtime));
+        if (S_ISREG(st.st_mode)) line += " " + sha256_hex_str(slurp(p));
+        if (S_ISLNK(st.st_mode)) line += " " + fs::read_symlink(p, ec).string();
+        lines.push_back(line);
+    }
+    std::sort(lines.begin(), lines.end());
+    std::string all;
+    for (const auto& l : lines) all += l + "\n";
+    return all;
+}
+
+// Every record the gate reads or writes, as (kind, key) -> bytes.
+std::map<std::string, std::string> dump(const store::Store& st) {
+    const std::vector<std::string> kinds{kV1GatedWakeKind, kV1PendingKind, "bus.wake", "bus.msg", "bus.meta",
+                                         std::string(drivers::DriverSessionManager::kSessionKind)};
+    std::map<std::string, std::string> out;
+    for (const std::string& kind : kinds) {
+        for (const auto& rec : st.list(kind)) {
+            out[rec.kind + "\t" + rec.key] = std::string(rec.value.begin(), rec.value.end());
+        }
+    }
+    return out;
+}
+
+// The same, read with the store's own reader from --to.
+std::map<std::string, std::string> records_of(const std::string& to) {
+    std::map<std::string, std::string> out;
+    auto os = store::make_os_fs();
+    std::unique_ptr<store::Store> st;
+    store::OpenOptions opts;
+    opts.create_if_missing = false;
+    if (!store::Store::open(*os, to + "/store", opts, st).is_ok()) {
+        check(false, "the v2 store opens to read");
+        return out;
+    }
+    return dump(*st);
+}
+
+// v1's store lock as v1.0.80's server holds it while it runs: an exclusive flock on <v1>/store, on its own open.
+struct V1Running {
+    int fd = -1;
+    explicit V1Running(const std::string& v1) {
+        fd = ::open((v1 + "/store").c_str(), O_RDONLY | O_DIRECTORY);
+        check(fd >= 0 && ::flock(fd, LOCK_EX | LOCK_NB) == 0, "the stand-in for v1 takes its store lock");
+    }
+    ~V1Running() {
+        if (fd >= 0) ::close(fd);
+    }
+};
+
+bool lock_is_free(const std::string& v1) {
+    const int fd = ::open((v1 + "/store").c_str(), O_RDONLY | O_DIRECTORY);
+    const bool free = fd >= 0 && ::flock(fd, LOCK_EX | LOCK_NB) == 0;
+    if (fd >= 0) ::close(fd);
+    return free;
+}
+
+Status import(const std::string& from, const std::string& to) {
+    ImportOptions o;
+    o.from = from;
+    o.to = to;
+    ImportReport rep;
+    return run_import(o, rep);
+}
+
+Status release(const std::string& from, const std::string& to, GateReport& rep) {
+    GateOptions g;
+    g.from = from;
+    g.to = to;
+    g.now_ms = kNow;
+    return release_v1_gate(g, rep);
+}
+
+void bus_prompt() {
+    check(v1_bus_prompt(fixture_bus_entry().bus_prompt), "a native message's prompt is another AI's");
+    check(v1_bus_prompt("Message from rowan-code on the message bus (id 1700000000-42)\nSent: x"),
+          "an outside message's prompt is another AI's");
+    check(!v1_bus_prompt("Plan the garden."), "the person's text is not");
+    check(!v1_bus_prompt("Nexus message from birch\nno id"), "a header with no id is not");
+    check(!v1_bus_prompt("Message from birch (id 7)"), "an outside header not on the message bus is not");
+    check(!v1_bus_prompt("I read: Nexus message from birch (id nx-2-0)"), "a text that only mentions one is not");
+}
+
+void gate() {
+    TempDir t;
+    const std::string v1 = t.path + "/v1", to = t.path + "/v2";
+    make_v1_for_gate(v1);
+    const std::string v1_before = tree_hash(v1);
+    {
+        const Status st = import(v1, to);
+        check(st.ok(), "the import succeeds: " + st.message);
+    }
+    const auto imported = records_of(to);
+    check(imported.count(std::string(kV1GatedWakeKind) + "\t" + kTimerId) == 1 &&
+              imported.count(std::string(kV1PendingKind) + "\t2") == 1,
+          "the import held the timer and birch's owed work back");
+
+    // refused_running
+    {
+        V1Running running(v1);
+        GateReport rep;
+        const Status st = release(v1, to, rep);
+        check(st.code == StatusCode::Refused && st.message.find("v1 is still running") != std::string::npos,
+              "while v1 holds its store lock the release is refused: " + st.message);
+        check(rep.wakes == 0 && rep.sessions == 0 && rep.held_messages == 0, "and counts nothing");
+        check(records_of(to) == imported, "and nothing in the v2 store changed");
+    }
+
+    // refused_other
+    {
+        GateReport rep;
+        fs::create_directories(t.path + "/empty");
+        Status st = release(v1, t.path + "/empty", rep);
+        check(st.code == StatusCode::Refused && st.message.find("not a complete import") != std::string::npos,
+              "an empty --to is refused: " + st.message);
+        st = release(v1, v1, rep);
+        check(st.code == StatusCode::Refused && st.message.find("not a complete import") != std::string::npos,
+              "v1's own directory as --to is refused: " + st.message);
+        fs::create_directories(t.path + "/v1-no-store");
+        st = release(t.path + "/v1-no-store", to, rep);
+        check(st.code == StatusCode::Refused && st.message.find("cannot be confirmed stopped") != std::string::npos,
+              "a v1 with no store directory is refused: " + st.message);
+        {
+            auto os = store::make_os_fs();
+            std::unique_ptr<store::Store> engine;
+            store::OpenOptions opts;
+            opts.create_if_missing = false;
+            check(store::Store::open(*os, to + "/store", opts, engine).is_ok(), "a stand-in engine opens the store");
+            st = release(v1, to, rep);
+            check(st.code == StatusCode::Refused && st.message.find("v2 store does not open") != std::string::npos,
+                  "while a v2 engine holds the store the release is refused: " + st.message);
+        }
+        check(lock_is_free(v1), "the gate let v1's lock go after refusing");
+        check(records_of(to) == imported, "nothing in the v2 store changed");
+    }
+    check(tree_hash(v1) == v1_before, "v1 is untouched by the refused releases");
+
+    // release
+    GateReport rep;
+    {
+        const Status st = release(v1, to, rep);
+        check(st.ok(), "with v1 stopped the release succeeds: " + st.message);
+    }
+    check(lock_is_free(v1), "the gate let v1's lock go after the release");
+    check(rep.wakes == 2, "two wakes released (" + std::to_string(rep.wakes) + ")");
+    check(rep.sessions == 2, "two sessions given what v1 owed (" + std::to_string(rep.sessions) + ")");
+    check(rep.open_turns == 1, "birch's open turn handed on");
+    check(rep.shown_prompts == 3,
+          "the continuation and two waiting prompts (" + std::to_string(rep.shown_prompts) + ")");
+    check(rep.person_prompts == 2, "alder's and birch's queued prompts (" + std::to_string(rep.person_prompts) + ")");
+    check(rep.held_messages == 1, "the held message given");
+    check(rep.notices.size() == 1 && rep.notices[0].find("goal") != std::string::npos &&
+              rep.notices[0].find(kGoalClearText) != std::string::npos,
+          "the goal clear is dropped with a notice");
+
+    auto os = store::make_os_fs();
+    std::unique_ptr<store::Store> st;
+    store::OpenOptions opts;
+    opts.create_if_missing = false;
+    check(store::Store::open(*os, to + "/store", opts, st).is_ok(), "the v2 store opens after the release");
+    if (!st) return;
+    check(st->list(kV1GatedWakeKind).empty(), "no wake is left gated");
+    check(st->list(kV1PendingKind).empty(), "no import.v1_pending record is left");
+    for (const char* id : {kTimerId, kWakeId}) {
+        store::Record rec;
+        check(st->get_into("bus.wake", id, rec) &&
+                  std::string(rec.value.begin(), rec.value.end()) ==
+                      imported.at(std::string(kV1GatedWakeKind) + "\t" + id),
+              std::string("the wake ") + id + " is in the live bus with the bytes it was held with");
+    }
+
+    const auto snap_of = [&](const char* id, drivers::SessionSnapshot& s) {
+        store::Record rec;
+        return st->get_into(drivers::DriverSessionManager::kSessionKind, id, rec) &&
+               drivers::decode_session_record(store::ByteSpan(rec.value), s).is_ok();
+    };
+    drivers::SessionSnapshot birch, birch_imported, alder;
+    check(snap_of("2", birch), "birch's record decodes");
+    {
+        const std::string& raw = imported.at(std::string(drivers::DriverSessionManager::kSessionKind) + "\t2");
+        const store::Bytes b(raw.begin(), raw.end());
+        check(drivers::decode_session_record(store::ByteSpan(b), birch_imported).is_ok(),
+              "the imported record decodes");
+    }
+    check(birch.open_turn == 2 && birch.next_turn >= 3, "birch's record has v1's open turn, for v2's recovery");
+    check(birch.transcript.size() == birch_imported.transcript.size(), "birch's transcript is as imported");
+    const std::vector<std::pair<std::string, std::pair<bool, bool>>> want{
+        {"Carry on with the fence.", {false, true}},
+        {fixture_waiting_peer_prompt(), {true, true}},
+        {"And the shed roof.", {false, true}},
+        {"Then the hedge.", {false, false}},
+    };
+    check(birch.queue.size() == want.size(), "birch's queue holds four prompts (" +
+                                                 std::to_string(birch.queue.size()) + ")");
+    for (std::size_t i = 0; i < std::min(want.size(), birch.queue.size()); ++i) {
+        const auto& q = birch.queue[i];
+        check(q.text == want[i].first && q.is_peer == want[i].second.first && q.shown == want[i].second.second &&
+                  !q.is_wake,
+              "birch's queue " + std::to_string(i) + " is " + want[i].first.substr(0, 24) + ", peer " +
+                  (want[i].second.first ? "yes" : "no") + ", shown " + (want[i].second.second ? "yes" : "no"));
+    }
+    check(snap_of("1", alder), "alder's record decodes");
+    check(alder.open_turn == 0 && alder.queue.size() == 2 && alder.queue[0].text == "And the gate?" &&
+              !alder.queue[0].shown && !alder.queue[0].is_peer,
+          "alder's queued prompt is first in its queue, not shown");
+    check(alder.queue.size() == 2 && alder.queue[1].text == fixture_held_entry().bus_prompt && alder.queue[1].shown &&
+              alder.queue[1].is_peer && !alder.queue[1].is_wake,
+          "the held mail is behind it, shown, another AI's");
+    drivers::SessionSnapshot alder_imported;
+    {
+        const std::string& raw = imported.at(std::string(drivers::DriverSessionManager::kSessionKind) + "\t1");
+        const store::Bytes b(raw.begin(), raw.end());
+        check(drivers::decode_session_record(store::ByteSpan(b), alder_imported).is_ok() &&
+                  alder.transcript.size() == alder_imported.transcript.size(),
+              "alder's transcript is as imported");
+    }
+
+    bus::BusMessage held;
+    store::Record mrec;
+    check(st->get_into("bus.msg", kHeldMessageId, mrec) &&
+              bus::decode_message(std::string(mrec.value.begin(), mrec.value.end()), held).ok,
+          "the held message is there");
+    check(held.stage == bus::MessageStage::Delivered && held.given_at_ms == kNow && held.delivered_at_ms == kNow &&
+              held.hold_reason.empty(),
+          "the held message is Delivered at the release's time, its hold reason cleared");
+    bus::BusMessage given;
+    check(st->get_into("bus.msg", kBirchMessageId, mrec) &&
+              bus::decode_message(std::string(mrec.value.begin(), mrec.value.end()), given).ok &&
+              given.delivered_at_ms == kT0 + 4000,
+          "a message v1 had given keeps its own time");
+    const auto released = dump(*st);
+    check(st->close().is_ok(), "the store closes");
+    st.reset();
+
+    // second_release
+    GateReport again;
+    {
+        const Status s2 = release(v1, to, again);
+        check(s2.ok(), "a second release is Ok: " + s2.message);
+    }
+    check(again.wakes == 0 && again.sessions == 0 && again.open_turns == 0 && again.shown_prompts == 0 &&
+              again.person_prompts == 0 && again.held_messages == 0 && again.notices.empty(),
+          "and counts nothing");
+    check(records_of(to) == released, "and changes nothing");
+
+    check(tree_hash(v1) == v1_before, "v1 is byte for byte as it began");
+}
+
+// v1 goes on working after the import, then stops: what the import holds back may have been done by v1 since.
+void refused_stale() {
+    TempDir t;
+    const std::string v1 = t.path + "/v1";
+    make_v1_for_gate(v1);
+    const auto import = [&](const std::string& to) {
+        ImportOptions o;
+        o.from = v1;
+        o.to = to;
+        ImportReport rep;
+        const Status st = run_import(o, rep);
+        check(st.ok(), "the import into " + to + " succeeds: " + st.message);
+    };
+    const auto stale = [&](const std::string& to, const std::string& file, const std::string& what) {
+        const auto before = records_of(to);
+        GateReport rep;
+        const Status st = release(v1, to, rep);
+        check(st.code == StatusCode::Refused && st.message.find(file + " is not what this import read") !=
+                                                    std::string::npos,
+              what + ": the release is refused: " + st.message);
+        check(records_of(to) == before, what + ": nothing in the v2 store changed");
+        check(lock_is_free(v1), what + ": v1's lock is let go");
+    };
+    import(t.path + "/a");
+    v1_appends_message(v1, 3);
+    stale(t.path + "/a", "store/log", "a message in v1's log since");
+    import(t.path + "/b");
+    {
+        // v1 sent the one-shot wake: it is gone from the notes.
+        V1NotesState notes = fixture_notes();
+        notes.wakes.pop_back();
+        fixture_put(v1 + "/notes/notes", encode_v1_notes(notes));
+    }
+    stale(t.path + "/b", "notes/notes", "a wake v1 sent since");
+    import(t.path + "/c");
+    const std::string log = slurp(v1 + "/store/log");
+    fs::remove(v1 + "/store/log");
+    stale(t.path + "/c", "store/log", "v1's log gone since");
+    fixture_put(v1 + "/store/log", log);
+    GateReport rep;
+    const Status st = release(v1, t.path + "/c", rep);
+    check(st.ok() && rep.wakes == 1 && rep.held_messages == 1,
+          "an import of v1 as it stopped is released, with only the wake v1 still owed: " + st.message);
+}
+
+}  // namespace
+
+int main() {
+    bus_prompt();
+    gate();
+    refused_stale();
+    if (failures != 0) {
+        std::fprintf(stderr, "app_migration_importer_gate_test: %d check(s) failed\n", failures);
+        return 1;
+    }
+    std::printf("app_migration_importer_gate_test: all checks passed\n");
+    return 0;
+}

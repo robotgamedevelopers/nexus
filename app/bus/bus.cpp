@@ -19,6 +19,11 @@ bool cancelled_take(const BusMessage& m) {
     return m.from_timer && m.stage == MessageStage::TakenPending && m.hold_reason == kCancelledDuringDelivery;
 }
 
+// Held by v1 (types.h kV1HoldReason): left as it is until the importer's gate releases it.
+bool held_by_v1(const BusMessage& m) {
+    return m.stage == MessageStage::Held && m.hold_reason == kV1HoldReason;
+}
+
 // A delivery can cross another cadence boundary after the occurrence is claimed.
 void advance_delivered_timer(BusState& st, const BusMessage& message, std::uint64_t accepted_at_ms) {
     if (auto* timer = repeating_timer_for(st, message); timer && timer->due_at_ms <= accepted_at_ms) {
@@ -900,7 +905,7 @@ Status BusEngine::archive_session(std::uint64_t session_id) {
                 m.moved_to = new_cont;
                 m.moved_at_ms = now_ms;
                 if (new_cont != 0 && m.from_session == new_cont) m.own_moved = true;
-                if (new_cont == 0) {
+                if (new_cont == 0 && !held_by_v1(m)) {
                     m.stage = MessageStage::Held;
                     m.hold_reason = "held, no session";
                 }
@@ -914,7 +919,7 @@ Status BusEngine::archive_session(std::uint64_t session_id) {
 void BusEngine::release_held_if_ready_locked(BusState& st, std::uint64_t now_ms) const {
     std::vector<BusMessage*> held;
     for (auto& m : st.messages) {
-        if (m.stage == MessageStage::Held && m.to_session != 0) held.push_back(&m);
+        if (m.stage == MessageStage::Held && m.to_session != 0 && !held_by_v1(m)) held.push_back(&m);
     }
     std::sort(held.begin(), held.end(), [](const BusMessage* a, const BusMessage* b) {
         return a->sent_at_ms != b->sent_at_ms ? (a->sent_at_ms < b->sent_at_ms) : (a->seq < b->seq);
@@ -1138,7 +1143,7 @@ SendReceipt BusEngine::send_shown(const SendRequest& req, std::string_view shown
                 bool older_held = false;
                 for (const auto& existing : st.messages) {
                     if (existing.to_session == target.session_id && existing.stage == MessageStage::Held &&
-                        !existing.from_timer) {
+                        !existing.from_timer && !held_by_v1(existing)) {
                         older_held = true;
                         break;
                     }
@@ -1573,7 +1578,7 @@ Status BusEngine::stop_by_person(std::string_view ai_name, BusBlankSlate* out) {
         // AI's own (a wake of its own that already fired, a note to itself) is dropped, RETURNED with why. Mail
         // already given to its driver (pending) is the stopped turn's, and is reconciled as that turn ends.
         for (auto& m : st.messages) {
-            if (ascii_lower(m.to_ai) != ai_low) continue;
+            if (ascii_lower(m.to_ai) != ai_low || held_by_v1(m)) continue;
             if (m.stage == MessageStage::TakenPending && m.from_timer && ascii_lower(m.from_ai) == ai_low)
                 m.hold_reason = kCancelledDuringDelivery;
             if (m.stage != MessageStage::Queued && m.stage != MessageStage::Held &&

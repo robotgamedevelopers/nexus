@@ -85,6 +85,9 @@ struct SessionSnapshot {
         std::string text;
         bool is_peer = false;
         bool is_wake = false;
+        // Its transcript entry is written already (row 5.3: a prompt v1 had given its driver, or mail v1 held, which
+        // the importer's gate gives this driver once v1 is stopped): its turn opens with no second entry.
+        bool shown = false;
     };
     std::deque<QueuedPrompt> queue;
     std::uint32_t return_owed = 0; // unconfirmed cut-turn RETURNED / ended-work notices
@@ -127,12 +130,20 @@ struct SessionSnapshot {
         std::uint64_t turn = 0;
         std::string text;
         bool peer = false;
+        // When it was stored, in ms of the server's wall clock; 0: not known. Set by the importer (row 5.3) from v1's
+        // entry time (v1.0.80 src/store/store.h Entry::at_ms) and kept by every later write of the record.
+        std::uint64_t at_ms = 0;
     };
     std::vector<TranscriptItem> transcript;
     std::optional<SessionMeter> meter;
     SessionCredits credits;
     std::vector<std::string> features; // negotiated Hello features (steer, follow-up, settled, limit, check)
 };
+
+// A session's durable record (DriverSessionManager::kSessionKind), as the manager writes and reads it: the importer
+// (app/migration, row 5.3) writes v1's sessions with these, never by hand.
+Bytes encode_session_record(const SessionSnapshot& s);
+[[nodiscard]] Status decode_session_record(ByteSpan raw, SessionSnapshot& out);
 
 enum class SessionActivity { Working, Busy, Idle, Down };
 
@@ -404,7 +415,7 @@ private:
     bool apply_credits_book_if_idle(SessionSnapshot& s, std::uint64_t now_ms);
     void mark_turn_answered(Runtime& rt, std::uint64_t now_ms = 0, bool force = false);
     Status open_turn_internal(Runtime& rt, std::string prompt, bool is_wake, std::uint64_t now_ms,
-                              std::uint64_t* turn_out, bool is_peer = false);
+                              std::uint64_t* turn_out, bool is_peer = false, bool shown = false);
     Status drain_queue_internal(Runtime& rt, std::uint64_t now_ms, std::uint64_t* turn_out = nullptr);
     bool reap_failed_codex_boot(Runtime& rt);
     Status fail_codex_boot(Runtime& rt, std::string reason);

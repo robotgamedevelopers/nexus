@@ -337,6 +337,74 @@ void test_peer_mail_passes_held_peer_timer() {
           "peer timer: the retained occurrence reaches the idle running driver in a separate batch");
 }
 
+// Row 5.3: mail a v1 server held when it was imported (kV1HoldReason) stays held, as it was, until the importer's gate
+// releases it: no dispatch, release, stop or prompt moves it, and it holds no newer mail behind it.
+void test_v1_held_mail_stays_held() {
+    MemoryStoreBackend store;
+    ManualClock clock(1'796'000'000'000ull);
+    BuiltinSecretScanner scanner;
+    TestWakeSink sink;
+    BusEngine bus(store, clock, scanner, sink);
+    check(bus.init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4").ok, "v1 held: home");
+    check(bus.add_ai("alder").ok && bus.add_ai("birch").ok, "v1 held: AIs");
+    std::uint64_t alder = 0, birch = 0;
+    check(bus.open_session("alder", alder).ok && bus.open_session("birch", birch).ok, "v1 held: sessions");
+    {
+        StoredState raw;
+        check(store.load(raw).ok, "v1 held: load");
+        BusState st;
+        if (raw.encoded_bytes.empty()) {
+            st = bus.snapshot();
+        } else {
+            check(decode_state(raw.encoded_bytes, st).ok, "v1 held: decode");
+        }
+        BusMessage m;
+        m.seq = st.next_seq++;
+        m.id = "nx-" + std::to_string(birch) + "-0123456789abcdef0123456789abcdef";
+        m.from_ai = "birch";
+        m.from_session = birch;
+        m.from_server = st.server_guid;
+        m.to_ai = "alder";
+        m.to_session = alder;
+        m.origin_session = alder;
+        m.subject = "From v1";
+        m.body = "Held by v1.";
+        m.prompt = "Nexus message from birch (id " + m.id + ")";
+        m.stage = MessageStage::Held;
+        m.hold_reason = kV1HoldReason;
+        st.messages.push_back(m);
+        StoredState next;
+        next.encoded_bytes = encode_state(st);
+        check(store.commit(raw.version, next).ok, "v1 held: commit the imported message");
+    }
+    const auto v1_held = [&]() {
+        for (const auto& m : bus.snapshot().messages) {
+            if (m.subject == "From v1") return m.stage == MessageStage::Held && m.hold_reason == kV1HoldReason;
+        }
+        return false;
+    };
+    DriverSessionState running;
+    running.driver_running = true;
+    bus.on_driver_state(alder, running);
+    (void)bus.dispatch_session(alder);
+    (void)bus.tick();
+    check(v1_held() && sink.delivered.empty(), "v1 held: dispatch and tick leave it held, nothing delivered");
+
+    const auto mail = bus.send(SendRequest{birch, {}, "alder", "New", "Newer mail", {}, {}});
+    check(mail.status.ok && mail.stage == MessageStage::Queued, "v1 held: newer mail is not held behind it");
+    const auto rep = bus.dispatch_session(alder);
+    check(rep.delivered_messages == 1 && sink.delivered.size() == 1 &&
+              sink.delivered.front().message_ids == std::vector<std::string>{mail.message_id},
+          "v1 held: only the newer mail reaches the driver");
+    check(v1_held(), "v1 held: still held after a delivery");
+
+    check(bus.stop_by_person("alder").ok, "v1 held: the person's stop");
+    check(v1_held(), "v1 held: the stop does not take it into its own hold");
+    check(bus.prompted_by_person("alder").ok, "v1 held: the person's prompt");
+    (void)bus.dispatch_session(alder);
+    check(v1_held() && sink.delivered.size() == 1, "v1 held: the prompt does not release it");
+}
+
 void test_due_batch_preserves_order() {
     MemoryStoreBackend store;
     ManualClock clock(1'796'000'000'000ull);
@@ -2280,6 +2348,7 @@ void test_stop_and_stay_stopped(bool fault) {
 }
 
 int main() {
+    test_v1_held_mail_stays_held();
     test_failed_start_finish_commit();
     test_bus_quarantine();
     test_peer_mail_passes_held_peer_timer();

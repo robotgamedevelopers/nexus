@@ -22,6 +22,7 @@
 #include "../importer.h"
 #include "../v1_parsers.h"
 #include "importer_test_fs.h"
+#include "importer_v1_fixture.h"
 
 #include "../../store/fs.h"
 
@@ -69,7 +70,9 @@ enum class V1Plan {
     EveryRoster,    // the same on every read of v1: the run gives up (a hit each time)
     AppendHouse,    // after the house's read: a record appended to edges (no hit: v1 only appends there)
     RewriteHouse,   // after the house's read: edges rewritten in place (a hit), on the first read only
-    Blind,          // --faulty-blind-write: notes/notes replaced, recorded as a hit
+    AppendLog,      // after the sessions kind's read: a message appended to store/log, which the bus messages kind reads
+                    // next (no hit: v1 only appends there)
+    Blind,          // --faulty-blind-write: a file no kind reads replaced, recorded as a hit
 };
 
 void put(const std::string& path, const std::string& bytes) {
@@ -104,12 +107,18 @@ std::string tree_hash(const std::string& root) {
     return all;
 }
 
+// The good v1 is the made-up one with everything the kinds carry (importer_v1_fixture.h: the roster, sessions with
+// their transcripts and bus mail, notes with the board, a file and timers), and a config with a dashboard, so that
+// every kind writes in the walk and a cut can fall inside any of them. The bad one's roster refuses.
 void make_v1(const std::string& v1, bool good) {
+    if (good) {
+        nexus::app::migration::testing::make_v1_with_sessions(v1);
+        put(v1 + "/config", "dashboard http://board.example:8080/ Sprint board\n");
+        return;
+    }
     put(v1 + "/nexus-config/accounts.json",
         "{\"version\":3,\"owner\":\"casey\",\"accounts\":[{\"name\":\"acct-north\",\"provider\":\"claude\"}]}\n");
-    put(v1 + "/nexus-config/ais.json",
-        good ? "{\"version\":2,\"ais\":[{\"name\":\"alder\",\"accounts\":[\"acct-north\"],\"admin\":true}]}\n"
-             : "{\"version\":2,\"ais\":[{\"name\":\"../up\"}]}\n");
+    put(v1 + "/nexus-config/ais.json", "{\"version\":2,\"ais\":[{\"name\":\"../up\"}]}\n");
     // v1.0.80's layout: current -> builds/active/current -> a pair -> a placed build with its formats; the house.
     put(v1 + "/house/edges", "nexus-house-edges 1\nkind=report\tid=e1\tai=alder\n");
     const std::string build = "b1d0c0ffee000000000000000000000000000000000000000000000000000002";
@@ -172,8 +181,11 @@ public:
             f.seekp(20);
             f.put(was == 'k' ? 'K' : 'k');
             hit = true;
+        } else if (plan_ == V1Plan::AppendLog && v1 == good_ && step == "read_kind" && kind == "sessions" && first) {
+            // A message arrives between the two kinds that read v1's log: no change to what was read.
+            nexus::app::migration::testing::v1_appends_message(v1, ++log_seq_);
         } else if (plan_ == V1Plan::Blind && step == "read_kind" && kind == "roster" && first) {
-            replace_file(v1 + "/notes/notes");
+            replace_file(v1 + "/credits");  // read by no kind
             hit = true;
         } else {
             return;
@@ -240,6 +252,28 @@ public:
         plan_ = V1Plan::None;
     }
 
+    // The writes a whole good run makes (a run never cut off, into a directory of its own): a cut is drawn from 1 to
+    // past this, so it can fall at any write of any kind.
+    std::uint64_t good_run_writes(const std::string& scratch) {
+        std::optional<nexus::app::migration::testing::FaultFs> fault;
+        ImportOptions o;
+        o.from = good_;
+        o.to = scratch;
+        o.wrap_v2_fs = [&fault](nexus::app::store::Fs& pinned) -> nexus::app::store::Fs* {
+            fault.emplace(pinned, 0);
+            return &*fault;
+        };
+        ImportReport rep;
+        const Status st = run_import(o, rep);
+        if (!st.ok() || !fault) {
+            std::fprintf(stderr, "importer_walk: the counting run failed: %s\n", st.message.c_str());
+            std::exit(3);
+        }
+        std::error_code ec;
+        fs::remove_all(scratch, ec);
+        return fault->mutating_seen;
+    }
+
     void engine_open(bool faulty) {
         if (engine_open_) return;
         if (!faulty && !check_state_dir_openable(to_).ok()) {
@@ -279,6 +313,7 @@ private:
     int attempt_ = 0;
     V1Plan plan_ = V1Plan::None;
     std::string from_;
+    std::uint64_t log_seq_ = 2;  // the last record of the good v1's log
 };
 
 std::string tla_bool(bool b) { return b ? "TRUE" : "FALSE"; }
@@ -312,6 +347,7 @@ int main(int argc, char** argv) {
     make_v1(root + "/v1-bad", false);
 
     Walk walk(root + "/v2", root + "/v1-good", root + "/v1-bad");
+    const std::uint64_t writes = walk.good_run_writes(root + "/count");
     walk.record("init");
     nexus::app::store::Rng rng(seed);
     bool forced_open = false;
@@ -339,11 +375,11 @@ int main(int argc, char** argv) {
             forced_open = true;
         } else if (pick < 45) {
             const bool good = rng.below(10) < 7;
-            const std::uint64_t fail_at = rng.below(2) == 0 ? 0 : 1 + rng.below(8);
+            const std::uint64_t fail_at = rng.below(2) == 0 ? 0 : 1 + rng.below(writes + 2);
             // Half the runs meet a v1 that is still running.
             const V1Plan plans[] = {V1Plan::BeforeRead, V1Plan::AfterBuild, V1Plan::AfterRoster, V1Plan::EveryRoster,
-                                    V1Plan::AppendHouse, V1Plan::RewriteHouse};
-            const V1Plan plan = rng.below(2) == 0 ? V1Plan::None : plans[rng.below(6)];
+                                    V1Plan::AppendHouse, V1Plan::RewriteHouse, V1Plan::AppendLog};
+            const V1Plan plan = rng.below(2) == 0 ? V1Plan::None : plans[rng.below(7)];
             walk.import(good, fail_at, plan);
         } else if (pick < 65) {
             walk.engine_open(false);

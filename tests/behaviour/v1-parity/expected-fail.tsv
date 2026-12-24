@@ -35,7 +35,7 @@ v1_parity_row35_sessions	17	Session history slash commands are not v1's.	4.15 (s
 v1_parity_row35_views	3	Slash commands in the view are not v1's.	4.15 (sp-slash-commands)
 v1_parity_row37_fallback_switch_bubble	11	Model fallback in the switch bubble is not v1's.	4.4 (sp-window-data)
 v1_parity_row40_narrow_header	506	The narrow header is not v1's: the strip has no clock width or lane width, so the clock and the selected tab miss.	4.22 (sp-delta-window)
-v1_parity_row42_dashboard_profiles	6	Per-dashboard profiles are not v1's.	4.16 (sp-ui-keys)
+v1_parity_row42_dashboard_profiles	8	Per-dashboard profiles are not v1's.	4.16 (sp-ui-keys)
 v1_parity_row45	160	A broken session is not red at once: activity stays Down where v1 is Busy, and the look stays red where v1 pulses.	4.4 (sp-window-data)
 v1_parity_row51_v2	0	Whole-line log gathering is not ported on v2.	2.12 (sp-stderr-updater)
 v1_parity_row52_startup_push_deferral	0	Startup push deferral is not ported.	3.8 (sp-after-commit)

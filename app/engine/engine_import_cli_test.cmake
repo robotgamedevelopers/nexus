@@ -4,6 +4,8 @@
 #   - every v1 file hashes the same afterwards
 #   - a second run into the same --to is refused (exit 1), and --to is unchanged
 #   - missing arguments are a usage error (exit 2)
+#   - `import --release-v1` is refused for a v1 with no store directory (it cannot be confirmed stopped), and with one
+#     unlocked releases, here nothing; and it is refused once v1's store is no longer what the import read
 # Run as `cmake -DENGINE=<nexus-engine> -DWORK=<a directory of its own> -P engine_import_cli_test.cmake`.
 cmake_minimum_required(VERSION 3.20)
 foreach(v ENGINE WORK)
@@ -50,8 +52,10 @@ execute_process(COMMAND "${ENGINE}" import --from "${v1}" --to "${to}"
 if(NOT rc EQUAL 0)
     message(FATAL_ERROR "engine_import_cli_test: import exited ${rc}: ${out}${err}")
 endif()
-if(NOT out MATCHES "nexus-engine import ok: kinds=3" OR NOT out MATCHES "kind roster count=2 sha256=[0-9a-f]+" OR
-   NOT out MATCHES "kind v1_build count=1 sha256=[0-9a-f]+" OR NOT out MATCHES "kind house count=1 sha256=[0-9a-f]+")
+# Every kind prints its line; this v1 has no session store, so the sessions kind (row 5.3) carries none.
+if(NOT out MATCHES "nexus-engine import ok: kinds=8" OR NOT out MATCHES "kind roster count=2 sha256=[0-9a-f]+" OR
+   NOT out MATCHES "kind v1_build count=1 sha256=[0-9a-f]+" OR NOT out MATCHES "kind house count=1 sha256=[0-9a-f]+" OR
+   NOT out MATCHES "kind sessions count=0 sha256=[0-9a-f]+")
     message(FATAL_ERROR "engine_import_cli_test: unexpected output: ${out}")
 endif()
 file(READ "${to}/nexus-config/accounts.json" got_accounts)
@@ -86,5 +90,35 @@ execute_process(COMMAND "${ENGINE}" import --from "${v1}" RESULT_VARIABLE rc OUT
 if(NOT rc EQUAL 2)
     message(FATAL_ERROR "engine_import_cli_test: import without --to should exit 2; got ${rc}")
 endif()
+# The swap step, `import --release-v1` (row 5.3, app/migration/importer_gate.h). This v1 has no store directory, so
+# it cannot be confirmed stopped: refused (exit 1), --to unchanged.
+execute_process(COMMAND "${ENGINE}" import --release-v1 --from "${v1}" --to "${to}"
+                RESULT_VARIABLE rc OUTPUT_VARIABLE out ERROR_VARIABLE err)
+if(NOT rc EQUAL 1 OR NOT err MATCHES "cannot be confirmed stopped")
+    message(FATAL_ERROR "engine_import_cli_test: a release with no v1 store should be refused; got ${rc}: ${out}${err}")
+endif()
+hash_tree("${to}" to_after_release)
+if(NOT to_before STREQUAL to_after_release)
+    message(FATAL_ERROR "engine_import_cli_test: the refused release changed --to")
+endif()
+# With v1's store directory there and no v1 holding its lock: released, and this import held nothing back.
+file(MAKE_DIRECTORY "${v1}/store")
+execute_process(COMMAND "${ENGINE}" import --release-v1 --from "${v1}" --to "${to}"
+                RESULT_VARIABLE rc OUTPUT_VARIABLE out ERROR_VARIABLE err)
+if(NOT rc EQUAL 0 OR NOT out MATCHES "nexus-engine import --release-v1 ok: wakes=0 sessions=0 open_turns=0 shown_prompts=0 person_prompts=0 held_messages=0")
+    message(FATAL_ERROR "engine_import_cli_test: the release should succeed with nothing held back; got ${rc}: ${out}${err}")
+endif()
+# v1 ran on after the import (its store now holds a log the import never read): refused, --to unchanged.
+hash_tree("${to}" to_released)
+file(WRITE "${v1}/store/log" "later")
+execute_process(COMMAND "${ENGINE}" import --release-v1 --from "${v1}" --to "${to}"
+                RESULT_VARIABLE rc OUTPUT_VARIABLE out ERROR_VARIABLE err)
+if(NOT rc EQUAL 1 OR NOT err MATCHES "store/log is not what this import read")
+    message(FATAL_ERROR "engine_import_cli_test: a stale import's release should be refused; got ${rc}: ${out}${err}")
+endif()
+hash_tree("${to}" to_after_stale)
+if(NOT to_released STREQUAL to_after_stale)
+    message(FATAL_ERROR "engine_import_cli_test: the refused stale release changed --to")
+endif()
 file(REMOVE_RECURSE "${WORK}")
-message("engine_import_cli_test: import, refusal and usage as expected")
+message("engine_import_cli_test: import, release, refusal and usage as expected")

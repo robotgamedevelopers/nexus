@@ -1,0 +1,260 @@
+// The sessions kind (row 5.3): v1's sessions with their transcripts and the times of their entries, into the records
+// the v2 engine reads them from: one driver session record each (DriverSessionManager::kSessionKind, written with the
+// manager's own encoder), and the bus's registry of AIs and sessions (bus.meta), with v1's server id carried as the
+// predecessor (importer.h, importer_v1_state.h).
+//
+// What maps to what (v1.0.80 src/store/store.h; v2 app/drivers/sessions.h, app/bus/types.h):
+//   a session's id          kept: v1's ids are the bus's ids, and the bus's next id is v1's next. v2 mints its own
+//                           server id at its first open (engine.cpp resolve_server_guid); v1's sessions stay reachable
+//                           as <v1 server id>.<id> through the predecessor, below v1's next id.
+//   info                    the AI, the harness, the account, the model and the effort; the instance (v1's empty is
+//                           the default, "local"); /name as the bus slug; closed or archived as archived. The AI's
+//                           continuing session (its lowest-numbered open one on the default instance, where v1's
+//                           Hub::deliverBus sends its mail) takes the roster's account and harness, the ones the engine
+//                           provisions that AI's driver with (engine.cpp provision_primary_drivers), so that the
+//                           engine finds it agreeing.
+//   the transcript          each entry with its time (at_ms): the person's (0) is a prompt that opens a turn; a bus
+//                           message (5) is a peer prompt that opens a turn, its text as v1 showed it; the AI's (1) is
+//                           its text; a notice (2), a tool line (3) and any kind v1 did not know are notices (v1 shows
+//                           an unknown kind as a notice, src/server/durable.cpp).
+//   v1's server id          made from v1's notes epoch; a v1 with no epoch gets a minted one, reported as a notice
+//                           (importer_v1_state.h).
+//   what v1 still owes      v1's open turn (its number and the continuation prompt), the prompts waiting for its
+//                           driver (driver.waiting) and the person's queued prompts: never in the v2 driver's queue,
+//                           where they would run while v1, still running beside v2, runs them too. Each session's are
+//                           one record of importer.h kV1PendingKind (schema 1.0.1: u64 open turn, str continuation
+//                           prompt, u64 n and n str waiting prompts, u64 m and m str queued prompts), written only when
+//                           there is one; the importer's gate gives them to the driver once v1 is confirmed stopped.
+//   not carried             the harness's own session id (the harness home v2 runs it in is not v1's, row 5.4); goals
+//                           and the driver's tags.
+#include "importer.h"
+#include "importer_v1_state.h"
+
+#include "../bus/types.h"
+#include "../drivers/sessions.h"
+#include "../store/schema.h"
+#include "../store/store.h"
+
+#include "v1_parsers.h"
+
+#include <algorithm>
+#include <map>
+#include <set>
+#include <utility>
+
+namespace nexus::app::migration {
+
+namespace {
+
+namespace bus = nexus::app::bus;
+namespace drivers = nexus::app::drivers;
+
+constexpr std::string_view kKind = "sessions";
+const store::SchemaVersion kPendingSchema{1, 0, 1};
+
+using Item = drivers::SessionSnapshot::TranscriptItem;
+
+// v1's transcript as the v2 driver keeps one, with each entry's time; `turns` is the last turn it opened.
+std::vector<Item> transcript_of(const std::vector<V1Entry>& entries, std::uint64_t& turns) {
+    std::vector<Item> out;
+    out.reserve(entries.size());
+    turns = 0;
+    for (const V1Entry& e : entries) {
+        Item it;
+        it.text = e.text;
+        it.peer = e.peer;
+        it.at_ms = e.at_ms;
+        switch (e.kind) {
+            case 0:
+                it.kind = Item::Kind::UserPrompt;
+                it.peer = false;
+                it.turn = ++turns;
+                break;
+            case 5:
+                it.kind = Item::Kind::UserPrompt;
+                it.peer = true;
+                it.turn = ++turns;
+                break;
+            case 1:
+                it.kind = Item::Kind::AiText;
+                it.turn = turns;
+                break;
+            default:
+                it.kind = Item::Kind::Notice;
+                it.turn = turns;
+                break;
+        }
+        out.push_back(std::move(it));
+    }
+    return out;
+}
+
+class SessionsKind final : public ImportKind {
+public:
+    std::string_view name() const noexcept override { return kKind; }
+
+    Status read(V1Source& v1) override {
+        if (const Status st = read_v1_session_store(v1, kKind, store_); !st.ok()) return st;
+        if (!store_.present) return Status::Ok();
+        V1NotesState notes;
+        if (const Status st = read_v1_notes(v1, kKind, notes); !st.ok()) return st;
+        epoch_ = notes.epoch;
+        if (const Status st = read_v1_roster(v1, kKind, roster_, has_roster_); !st.ok()) return st;
+        for (const auto& [id, s] : store_.sessions) {
+            const std::string where = "import: sessions: v1 session " + std::to_string(id);
+            if (id == 0) return Status::Refused(where + " has id 0");
+            if (s.info.ai_name.empty()) return Status::Refused(where + " names no AI");
+            if (!drivers::parse_harness(s.info.harness)) {
+                return Status::Refused(where + " has the harness \"" + s.info.harness + "\", which v2 has no driver for");
+            }
+        }
+        return Status::Ok();
+    }
+
+    Status write(V1Source&, ImportSink& v2) override {
+        // Checksum: SHA-256 over "<kind>\n<key>\n<length>\n<bytes>" for each record written, in the order written
+        // (the driver session records by id, what v1 still owes by id, then bus.meta). Count: the sessions.
+        std::string summed;
+        tally_ = KindTally{};
+        notices_.clear();
+        if (!store_.present || store_.sessions.empty()) {
+            tally_.sha256 = sha256_hex_str(summed);
+            return Status::Ok();
+        }
+        if (!epoch_.empty()) {
+            v1_id_ = v1_server_id(epoch_);
+        } else {
+            v1_id_ = mint_v1_server_id();
+            notices_.push_back("v1 has no notes epoch (it writes one only with its first note or wake), so its server "
+                               "id was minted for this import: " + v1_id_);
+        }
+        std::vector<std::pair<std::string, store::Bytes>> records, pending;
+        bus::BusState bs;
+        build(records, pending, bs);
+        const std::string meta = bus::encode_meta(bs);
+
+        std::unique_ptr<store::Store> st;
+        if (const Status os = open_v2_store(v2, kKind, st); !os.ok()) return os;
+        const auto committed = st->transact([&](store::Transaction& tx) {
+            for (auto& [key, bytes] : records) {
+                if (auto s = tx.put(std::string(drivers::DriverSessionManager::kSessionKind), key, bytes,
+                                    store::SchemaVersion{1, 1, 1});
+                    !s.is_ok()) {
+                    return s;
+                }
+            }
+            for (auto& [key, bytes] : pending) {
+                if (auto s = tx.put(kV1PendingKind, key, bytes, kPendingSchema); !s.is_ok()) return s;
+            }
+            return tx.put("bus.meta", "state", store::Bytes(meta.begin(), meta.end()));
+        });
+        if (!committed.is_ok()) return Status::IoError("import: sessions: " + committed.message());
+        for (const auto& [key, bytes] : records) {
+            summed += std::string(drivers::DriverSessionManager::kSessionKind) + "\n" + key + "\n" +
+                      std::to_string(bytes.size()) + "\n" + std::string(bytes.begin(), bytes.end());
+        }
+        for (const auto& [key, bytes] : pending) {
+            summed += std::string(kV1PendingKind) + "\n" + key + "\n" + std::to_string(bytes.size()) + "\n" +
+                      std::string(bytes.begin(), bytes.end());
+        }
+        summed += "bus.meta\nstate\n" + std::to_string(meta.size()) + "\n" + meta;
+        tally_.count = store_.sessions.size();
+        tally_.sha256 = sha256_hex_str(summed);
+        return Status::Ok();
+    }
+
+    KindTally tally() const override { return tally_; }
+    std::vector<std::string> notices() const override { return notices_; }
+
+private:
+    // The roster's account for an AI, and its provider, as the engine picks them (engine.cpp fill_roster_from_config).
+    bool roster_primary(const std::string& ai, std::string& account, std::string& provider) const {
+        if (!has_roster_) return false;
+        for (const V1Ai& a : roster_.ais) {
+            if (a.name != ai) continue;
+            account = a.preferred.empty() && !a.accounts.empty() ? a.accounts.front() : a.preferred;
+            for (const V1Account& acc : roster_.accounts) {
+                if (acc.name == account) provider = acc.provider;
+            }
+            return !account.empty() && drivers::parse_harness(provider).has_value();
+        }
+        return false;
+    }
+
+    void build(std::vector<std::pair<std::string, store::Bytes>>& records,
+               std::vector<std::pair<std::string, store::Bytes>>& pending, bus::BusState& bs) const {
+        std::map<std::string, std::uint64_t> uid_of;
+        std::uint64_t last_id = 0;
+        for (const auto& [id, s] : store_.sessions) {
+            last_id = std::max(last_id, id);
+            if (uid_of.count(s.info.ai_name) == 0) {
+                bus::AiEndpoint ep;
+                ep.ai_uid = bs.next_ai_uid++;
+                ep.name = s.info.ai_name;
+                if (has_roster_) {
+                    const std::string& ai = s.info.ai_name;  // a lambda captures no structured binding (C++17)
+                    ep.removed = std::none_of(roster_.ais.begin(), roster_.ais.end(),
+                                              [&ai](const V1Ai& a) { return a.name == ai; });
+                }
+                uid_of[s.info.ai_name] = ep.ai_uid;
+                bs.ais.push_back(std::move(ep));
+            }
+            const std::uint64_t uid = uid_of[s.info.ai_name];
+            bus::SessionEndpoint sep;
+            sep.id = id;
+            sep.ai_uid = uid;
+            sep.ai_name = s.info.ai_name;
+            sep.instance = v2_instance(s.info.instance);
+            sep.slug = s.info.name;
+            sep.archived = s.info.closed || s.info.archived;
+            sep.authoritative_acceptance = true;
+            sep.has_replied = std::any_of(s.transcript.begin(), s.transcript.end(),
+                                          [](const V1Entry& e) { return e.kind == 1u; });
+            const bool continuing = !sep.archived && sep.instance == "local" && bs.continuing_sessions.count(uid) == 0;
+            if (continuing) bs.continuing_sessions[uid] = id;
+            bs.sessions.push_back(std::move(sep));
+
+            drivers::SessionSnapshot snap;
+            snap.config.session_id = std::to_string(id);
+            snap.config.ai_name = s.info.ai_name;
+            snap.config.harness = *drivers::parse_harness(s.info.harness);
+            snap.config.account = s.info.account;
+            snap.config.model = s.info.model;
+            snap.config.effort = s.info.effort;
+            std::string account, provider;
+            if (continuing && roster_primary(s.info.ai_name, account, provider)) {
+                snap.config.account = account;
+                snap.config.harness = *drivers::parse_harness(provider);
+            }
+            std::uint64_t turns = 0;
+            snap.transcript = transcript_of(s.transcript, turns);
+            snap.next_turn = std::max<std::uint64_t>({1, s.driver.next_turn, turns + 1});
+            records.emplace_back(snap.config.session_id, drivers::encode_session_record(snap));
+            if (s.driver.open_turn != 0 || !s.driver.waiting.empty() || !s.queue.empty()) {
+                store::AdditiveRecordBuilder owed(kPendingSchema);
+                owed.add_u64(s.driver.open_turn).add_str(s.driver.continuation_prompt);
+                owed.add_u64(s.driver.waiting.size());
+                for (const std::string& p : s.driver.waiting) owed.add_str(p);
+                owed.add_u64(s.queue.size());
+                for (const std::string& p : s.queue) owed.add_str(p);
+                pending.emplace_back(snap.config.session_id, owed.finish());
+            }
+        }
+        bs.next_session_id = std::max(store_.next_session, last_id + 1);
+        bs.predecessors.push_back(bus::PredecessorServer{v1_id_, bs.next_session_id});
+    }
+
+    V1StoreState store_;
+    V1Registry roster_;
+    bool has_roster_ = false;
+    std::string epoch_;
+    std::string v1_id_;
+    std::vector<std::string> notices_;
+    KindTally tally_;
+};
+
+}  // namespace
+
+std::unique_ptr<ImportKind> make_sessions_kind() { return std::make_unique<SessionsKind>(); }
+
+}  // namespace nexus::app::migration
