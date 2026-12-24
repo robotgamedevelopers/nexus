@@ -9,7 +9,7 @@
 #include "app/engine/server_dashboards.h"
 #include "app/engine/session_facts.h"
 #include "app/engine/ui_layer_store.h"
-#include "app/engine/window_band.h"
+#include "app/engine/window_host.h"
 #include "app/engine/window_sounds.h"
 #include "app/engine/window_facts.h"
 #include "app/engine/window_record_kinds.h"
@@ -4824,6 +4824,7 @@ static sync::TranscriptView transcript_view(const window::WindowShell& shell) {
 UnifiedWindowEngine::UnifiedWindowEngine(EngineConfig cfg)
     : cfg_(std::move(cfg)),
       shell_(window::ChromeConfig{}, window::PlatformAuthKind::AppleLocalAuthentication, 600.0, false) {
+    if (cfg_.window_painter) window_host_ = std::make_unique<WindowHost>(cfg_.window_painter);
     if (cfg_.fold_peer_talk) shell_.hide_mode_config().peer_talk = window::PeerTalkMode::Fold;
     // The client lock is off (the desktop asks for no separate unlock), and the shell keeps its platform
     // authenticator, which never grants by itself: no stand-in that grants every request is compiled in here.
@@ -4839,7 +4840,7 @@ UnifiedWindowEngine::UnifiedWindowEngine(EngineConfig cfg)
                 out = result.ok ? result.result_json : result.error;
                 return result.ok;
             },
-            [this] { return sound_layer_json(win_sync_.get()); },
+            [this] { return window_layer_settings_json(win_sync_.get()); },
             [this] { return sound_scope(); },
             [this] { return shell_.client_lock().draws_content(); }});
     shell_.sounds().set_sink([this](const char* event) { sounds_->raise(event); });
@@ -4854,6 +4855,18 @@ std::string UnifiedWindowEngine::sound_scope() const {
     if (tab == nullptr || tab->group != window::TabGroup::Ai || tab->session_id == 0 || !win_sync_) return {};
     const auto info = sync::read_replicated_session_info(*win_sync_, tab->session_id);
     return std::to_string(tab->session_id) + " " + tab->title + " " + (info ? info->account : std::string{});
+}
+
+WindowHost::Context UnifiedWindowEngine::window_host_context(std::uint64_t frame_seq) {
+    // Real seconds, on the clock input is stamped with (route_input), or the test's held frame time.
+    const auto at = cfg_.frame_time_override ? cfg_.frame_time_override(frame_seq) : AnimationClock::Clock::now();
+    WindowHost::Context context{shell_, *starlark_};
+    context.sync = win_sync_.get();
+    context.engine = this;
+    context.script_error = starlark_last_error();
+    context.scripts = script_changes_;
+    context.time_s = std::chrono::duration<double>(at.time_since_epoch()).count();
+    return context;
 }
 
 Status UnifiedWindowEngine::open(sync::ChannelTransport* sync_transport, bool await_handover) {
@@ -5063,6 +5076,7 @@ starlark::ReloadResult UnifiedWindowEngine::reload_starlark_if_changed(bool* out
             starlark_last_error_ = rep.error;
         }
     }
+    if (changed) ++script_changes_;
     if (out_changed) *out_changed = changed;
     return rep;
 }
@@ -5302,16 +5316,15 @@ Status UnifiedWindowEngine::render_surface_rgba(
                                                                  unnamed_session_, true);
     if (text_caret) *text_caret = composer_caret::capture(rf, width_px, height_px, scale);
     rasterize_rendered_frame(rf, width_px, height_px, out_rgba, scale, canvas_rgba_);
-    if (cfg_.window_painter && starlark_) {
-        // The Prax window draws the header over the hand-drawn one (row 4.3, part 2; app/engine/window_band.h).
-        // Real seconds, on the clock input is stamped with (route_input), or the test's held frame time.
-        const auto at = cfg_.frame_time_override ? cfg_.frame_time_override(frame_seq) : AnimationClock::Clock::now();
-        const double paint_s = std::chrono::duration<double>(at.time_since_epoch()).count();
-        std::string paint_error;
-        if (!paint_window_band(*cfg_.window_painter, shell_, *starlark_, win_sync_.get(), starlark_last_error(),
-                               paint_s, width_px, height_px, scale, out_rgba, paint_error)) {
-            std::fprintf(stderr, "nexus window: the Prax window drew nothing: %s\n", paint_error.c_str());
+    if (window_host_ && starlark_) {
+        if (surface_module.empty()) (void)reload_starlark_if_changed();   // the branch above did not
+        // The Prax window draws the whole window, the hand-drawn picture where the game shows it (window_host.h).
+        std::string why;
+        const bool drawn = window_host_->paint(window_host_context(frame_seq), width_px, height_px, scale, out_rgba, why);
+        if (!drawn && why != window_host_error_) {
+            std::fprintf(stderr, "nexus window: the Prax window drew nothing: %s\n", why.c_str());
         }
+        window_host_error_ = drawn ? std::string() : why;
     }
     return Status{};
 }
@@ -5435,8 +5448,7 @@ void UnifiedWindowEngine::route_input(const core::interface::Input& input) {
     const auto input_at = cfg_.frame_time_override ? cfg_.frame_time_override(input_frame_seq_)
                                                    : AnimationClock::Clock::now();
     const double now_sec = std::chrono::duration<double>(input_at.time_since_epoch()).count();
-    if (cfg_.window_painter && (route_window_band_pointer(*cfg_.window_painter, shell_, input, now_sec) ||
-                                route_window_band_key(*cfg_.window_painter, shell_, input, now_sec))) {
+    if (window_host_ && starlark_ && window_host_->input(window_host_context(input_frame_seq_), input)) {
         checkpoint_roster_selection();
         return;
     }

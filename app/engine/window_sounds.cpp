@@ -1,7 +1,5 @@
 #include "app/engine/window_sounds.h"
 
-#include "app/broker/ui_tool.h"
-#include "app/engine/ui_layer_store.h"
 #include "app/starlark/json_lite.h"
 #include "core/platform/platform.h"
 
@@ -13,17 +11,6 @@ namespace nexus::app::engine {
 
 namespace wa = window_audio;
 namespace jl = nexus::starlark::detail;
-
-std::string sound_layer_json(const sync::WindowSync* win) {
-    if (win == nullptr) return "{}";
-    const auto record = win->get(ui_layer_store::kLayerKind, ui_layer_store::kLayerKey);
-    const auto document = record ? ui_layer_store::record_text(*record) : std::nullopt;
-    broker::JsonValue layer;
-    std::string why;
-    if (!document || !broker::parse_json(*document, layer, why)) return "{}";
-    const auto* settings = layer.find("settings");
-    return settings != nullptr && settings->is_object() ? broker::ui_json(*settings) : "{}";
-}
 
 bool read_cue(const broker::JsonValue& cue, wa::Chirp& out, std::string& error) {
     out = wa::Chirp{};

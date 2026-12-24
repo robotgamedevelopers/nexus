@@ -1,11 +1,10 @@
 # Changing the window while nexus runs
 
-**The window you see is still mostly the hand-drawn one.** Since part 2 of roadmap row 4.3, the window child draws its
-header, the AI tabs' strip, with the Prax window, from the Starlark below. A click on a tab there goes to Prax's kit, and
-a drag moves the tab. The header is the hand-drawn one while the window is locked, or while a dialog or question's scrim
-covers it. While a menu or popup is open the header stays Prax's but takes no input (the menu has it). Its clicks go
-through the lock as any click does. Everything under the header (the transcript, the composer, the menus) is still hand-drawn until the next
-parts port it.
+**What is under the header is still drawn by hand.** The Prax window draws the whole window (roadmap row 4.3): the AI tabs'
+strip and its line from the Starlark below, and under them the hand-drawn picture of everything not ported yet (the
+transcript, the composer, the menus), which one node, `legacy`, shows. A click there is the hand-drawn window's, as it
+was. The lock screen, the secret dialog and the archive question are hand-drawn over the whole window. Each part that is
+ported takes its room from `legacy`, until nothing is left of it.
 
 The goal: a new programmer changes any part of nexus's window (a view, a word, a layout, a colour, a font, a key, a
 timing) by editing Starlark or a setting, and sees it on the next frame. Nothing is rebuilt and nothing is restarted,
@@ -25,11 +24,45 @@ to change it while nexus runs.
   default. The engine does not trust the game's tree. It refuses a value it does not know, a size that is not finite
   or is out of range, and a tab id that is empty or repeated. The last good tree then stays drawn.
 
-The game describes the window as a **kit tree**: a JSON-shaped dict whose nodes each name one Prax kit element. Each
-`kind` is a `panel`, a `row`, a `column`, a `tab_strip` or a `label`, and each node carries its values. It also
-describes a **kit theme**: the variant, the kit's palette slots, the text roles (size, line height, weight, letter
-spacing, family) and the families. The window's own state (its tabs, their order, which is selected) comes from the
-engine. Synced facts the game reads itself, with `sync_facts(kind, key)` (#2287).
+The game describes the window as a **tree**: JSON-shaped dicts, each with a `kind`, a `key`, its own fields and, for a
+box, its `children`. Each kind is one C++ class, an *element* (`app/window_prax/elements/element.h`), and the header of
+each lists its fields. The game also describes a **kit theme**: the variant, the kit's palette slots, the text roles
+(size, line height, weight, letter spacing, family) and the families.
+
+| Kind | What it is | Its fields |
+|---|---|---|
+| `panel`, `row`, `column`, `scroll`, `layer` | boxes; the root is a `panel`, and a `layer` lies over the whole window | `elements/box.h` |
+| `label` | a line or a paragraph of text | `elements/label.h` |
+| `button`, `image`, `spacer` | the small generic nodes | `elements/controls.h` |
+| `tab_strip` | a strip of tabs | `elements/tab_strip.h` |
+| `legacy` | the hand-drawn window, where the node's box is | `elements/legacy.h` |
+
+Where any node sits in its parent (sizes, margins, `flex`, `self`) is the same for all of them: `elements/place.h`.
+
+## The game's two calls
+
+The engine names one module, `scripts/views/window.star`, and calls it only when it must:
+
+- `frame(state, layer)` returns `{"theme", "view"}`. It is called when the window's state, the settings layer or a script
+  changed, and not otherwise: a still window makes no Starlark call, and neither do the frames of an animation. So what it
+  shows comes from `state` and `layer`; a fact read inside it with `sync_facts` would not have it called again.
+- `event(state, event, layer)` returns a list of actions, `[]` for none. It is called for what an element says happened
+  (`{"kind": "tab_chosen", "strip", "id"}`) and for a key press that no element took
+  (`{"kind": "key", "chord", "repeat"}`).
+
+`state` has one section for each part of the window (`app/engine/window_state.h` lists them): `window`, `lock`, `link`,
+`tabs`, `session`, `prompt`, `menu`, `modal`, `find`, `terminal`. While the window is locked only the first three are
+there. Long data (a transcript's text, an image's bytes) is not in it: the element that shows it reads it from the
+window's sync.
+
+An action is `{"do": name, ...}`; the table is `app/engine/window_actions.cpp`: `select_tab` (`id`), `move_tab` (`id`,
+`to`, `strip`), `open_session_menu`. One the engine does not know is refused with a line in the log, and the rest go on.
+
+Each part of the window is a module of its own, `scripts/views/window_<name>.star`, with `view(state, layer)`, its nodes,
+and `event(state, event, layer)`; `window.star` puts them together.
+
+To add a kind of node: one file pair in `app/window_prax/elements/`, its line in `elements/registry.cpp`, and its files in
+`app/window_prax/CMakeLists.txt`. To add an action or a section of the state: one function and its line in the table.
 
 ## Where to change what
 
@@ -38,9 +71,10 @@ engine. Synced facts the game reads itself, with `sync_facts(kind, key)` (#2287)
 | Any value the settings layer holds (`tab_style`, `ui_colors`, `ui_palette`, `ui_style`, `ui_fonts`, `transcript_style`, `tab_labels`, `reorder_tabs`, `theme_mode`, ...) | your layer (`nexus_ui set`, or the file `~/.nexus/client/ui-layer.json`) | the next frame |
 | Defaults that `theme.star` carries | `scripts/views/theme.star` (`FIXED_CHROME`, `TYPOGRAPHY`, `PALETTES`, `V1_LAYER_DEFAULTS`) | editing the file |
 | The strip's other v1 defaults (body size, line pitch, weights, letter spacing, the selected tab's pulse and flash, control colours, tab labels) | `scripts/views/window_tabs.star` (`V1_UI_STYLE`, `V1_TRANSCRIPT_STYLE`, `V1_UI_COLORS`, `DEFAULT_TAB_LABELS`) | editing the file |
-| What the Prax window draws each frame, and which node of it is the band drawn over the window | `scripts/views/window.star` (`frame`, `BAND`): the one module the engine names | editing the file |
-| Where Left and Right go at the strip's ends (round to the other end, or stay) | `scripts/views/window.star` (`strip_key`), and the layer's `tab_navigation_wrap` | the next key |
-| The tab strip: which tabs, their order, their text, which is selected, and how it looks (pill, pulse, reserved width) | `scripts/views/window_tabs.star` (`tab_view`, `tab_title`) | editing the file |
+| What the window is made of, and in what order | `scripts/views/window.star` (`frame`) | editing the file |
+| What a click, a drag or a key does | the part's `event` (`scripts/views/window_tabs.star` for the strip), and `window.star` (`event`) | the next input |
+| Where Left and Right go at the strip's ends (round to the other end, or stay) | `scripts/views/window_tabs.star` (`event`), and the layer's `tab_navigation_wrap` | the next key |
+| The tab strip: which tabs, their order, their text, which is selected, and how it looks (pill, pulse, reserved width) | `scripts/views/window_tabs.star` (`header`, `tab_title`) | editing the file |
 | The kit's palette and text roles (v1's `windowTheme` mapping) | `scripts/views/window_tabs.star` (`kit_theme`) | editing the file |
 | Which sound plays when: every event of the window and the cue it plays, or none | `scripts/views/window_sounds.star` (`EVENT_CUES`) | the next press |
 | What each sound is: its pitches, length, level, notes and shape | the layer's `sounds` (`nexus_ui set sounds.tab.gain 0.03`), over the shipped ones in `scripts/views/theme.star` (`V1_LAYER_DEFAULTS`, `V1_COPY_CUE`) | the next press |
@@ -60,9 +94,10 @@ The window watches `scripts/`. When a `.star` file changes, the window compiles 
 - If it does not compile, the last good game stays in force. The next frame is drawn from the last good view, with
   one line naming the error (`script error: <first line> - showing the last good version`). Fix the file and the
   line goes away on the next frame.
-- If it compiles but the view fails when it runs, the last good view is drawn with that line too.
+- If it compiles but the view fails when it runs, or the engine refuses the tree it returns, or `event` fails, the last
+  good view is drawn with that line too.
 
-The settings layer is read on every frame. If a layer does not resolve, the view refuses it, and the window keeps
+A change to the settings layer is drawn on the next frame. If a layer does not resolve, the view refuses it, and the window keeps
 drawing with the last good layer, not the defaults. For example, a `tab_style.tab_height` above `tab_style.height`
 does not resolve.
 
@@ -78,8 +113,8 @@ a broken layer, on every build.
 
 ## Status
 
-Ported so far: the AI tab strip, as v1.0.80 draws it (`src/view.cpp`, `strip`). The window child draws it as its
-header (part 2: `app/engine/window_band.cpp`, `app/window_prax/prax_painter.cpp`). It covers:
+Ported so far: the AI tab strip, as v1.0.80 draws it (`src/view.cpp`, `strip`). The window child draws it over the
+hand-drawn page (`app/engine/window_host.cpp`, `app/window_prax/prax_painter.cpp`). It covers:
 - its titles, order and selection, with a click that selects;
 - its keys: once a click gave a tab the keyboard, Left and Right step between tabs, on the press only (a held key's repeats change nothing); at an end, Left or Right goes round to the other end unless
   `tab_navigation_wrap` is false; any other key, or a press outside the header, takes the keyboard from the strip;
@@ -89,9 +124,10 @@ header (part 2: `app/engine/window_band.cpp`, `app/window_prax/prax_painter.cpp`
 - no dot for work or unread messages, as v1's strip has none (work shows in the knight rider bar);
 - a click on the selected tab opens its session menu, as the hand-drawn strip's does;
 - a drag stays within its group (dashboards, AIs, terminals): a move out of it is refused, and Escape cancels a drag;
+- the line under it, across the window (v1's `TabDivider`);
 - its theme: palette and text roles, with letter spacing and the `ui_fonts` families.
 
-The header is drawn on the CPU on Linux and on macOS alike. Metal into the macOS surface is the next part. The Prax window
+The window is drawn on the CPU on Linux and on macOS alike. Metal into the macOS surface is the next part. The Prax window
 lives in a module of its own (`application_window`), which only the window role loads, after checking it is the one its
 build made.
 

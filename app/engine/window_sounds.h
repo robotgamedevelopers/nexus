@@ -9,8 +9,6 @@
 #pragma once
 
 #include "app/broker/json.h"
-#include "app/engine/window_painter.h"
-#include "app/sync/sync.h"
 #include "app/window_audio/sound_choices.h"
 #include "app/window_audio/ui_audio.h"
 
@@ -25,7 +23,9 @@ inline constexpr char kWindowSoundsModule[] = "scripts/views/window_sounds.star"
 class WindowSounds {
 public:
     struct Host {
-        ViewCall call;                              // a function of the game's
+        // A function of the game's: its result's JSON in `out`, or false with the reason there.
+        std::function<bool(const std::string& module, const std::string& fn, const std::string& args_json, std::string& out)>
+            call;
         std::function<std::string()> layer_json;    // the settings layer's settings, {} for none
         std::function<std::string()> scope;         // the selected AI conversation (its id, AI and account), or empty
         std::function<bool()> draws_content;        // false while the window is locked
@@ -64,9 +64,6 @@ private:
     std::string choices_path_;      // empty: no home
     std::string reported_;          // the last error said, so a broken script says its line once
 };
-
-// The settings of the layer this window's sync holds, as JSON; {} for none.
-[[nodiscard]] std::string sound_layer_json(const sync::WindowSync* win);
 
 // A cue as the game gives it, {"parts": [{"from_hz", "to_hz", "duration_ms", "gain", "synth", "notes", "attack_ms",
 // "decay_ms", "sweep_ms", "gap_ms", "noise"}, ...]}, each field left out taking v1's default, in v1's ranges (v1.0.80
