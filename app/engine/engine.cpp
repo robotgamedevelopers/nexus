@@ -2111,6 +2111,11 @@ Status UnifiedServerEngine::open_components(
     if (!cfg_.state_dir.empty()) {
         const std::string broker_dir = cfg_.state_dir + "/broker";
         const std::string gh_empty = broker_dir + "/gh-empty";
+        {
+            // Scratch directories a server that died left behind (copies of AIs' files): no run of this one exists yet.
+            std::error_code swept;
+            std::filesystem::remove_all(broker_dir + "/runs", swept);
+        }
         std::error_code ec;
         std::filesystem::create_directories(gh_empty, ec);
 #if !defined(_WIN32)
@@ -2292,6 +2297,30 @@ Status UnifiedServerEngine::open_components(
             }
             return out;
         };
+        // A broker run is given nothing of the seat, so it needs only who asks: an AI this server knows, on a connection
+        // that is not another AI's. How many tabs that AI has does not matter.
+        wrcfg.broker_caller_lookup = [this](std::string_view caller_ai_sv,
+                                            AsyncConnectionTag conn) -> std::optional<WalledSeatConfig> {
+            const std::string caller_ai(caller_ai_sv);
+            if (caller_ai.empty() || caller_ai == "server") return std::nullopt;
+            WalledSeatConfig out;
+            out.seat_name = caller_ai;
+            out.session_id = "0";
+            out.is_admin = seat_is_admin(caller_ai);
+            {
+                std::lock_guard<std::mutex> lk(async_conn_sessions_mu_);
+                const auto bit = async_conn_sessions_.find(conn.connection_id);
+                if (bit != async_conn_sessions_.end()) {
+                    if (bit->second.generation != conn.generation || bit->second.ai_name != caller_ai) return std::nullopt;
+                    out.session_id = bit->second.session_id;
+                }
+            }
+            const auto* rec = vault_ != nullptr ? vault_->find_seat(caller_ai) : nullptr;
+            bool known = rec != nullptr && !rec->is_server && rec->ai_name == caller_ai;
+            for (const std::string& r_ai : roster_ais_) known = known || r_ai == caller_ai;
+            if (!known) return std::nullopt;
+            return out;
+        };
         walled_runner_ = std::make_unique<WalledProcessRunner>(*created_jobs, std::move(wrcfg));
     }
 
@@ -2436,12 +2465,15 @@ Status UnifiedServerEngine::open_components(
     // Row 1.12 part 4: nexus_ssh reads its fleet (the registry, this machine, known_hosts) off the loop first.
     {
         BrokerFleetRead with;
-        with.registry_runner = std::make_shared<broker::HostProcessRunner>();
+        with.registry_runner = cfg_.fleet_registry_runner_override;
+        if (!with.registry_runner) with.registry_runner = std::make_shared<broker::HostProcessRunner>();
         with.probe = broker::os_here_probe();
         with.key_types = std::make_shared<std::set<std::string>>();
         with.key_types_mu = std::make_shared<std::mutex>();
         with.now_ms = [clk = bus_clock_]() -> std::uint64_t { return clk != nullptr ? clk->now_ms() : 0ULL; };
-        bcfg.ssh_fleet_read = [this, with, dir = bcfg.directory, env = bcfg.inherited_env](
+        broker::BrokerDirectory fleet_dir = bcfg.directory;
+        if (!cfg_.nova_bin_dir.empty()) fleet_dir.nova_bin_dir = cfg_.nova_bin_dir;
+        bcfg.ssh_fleet_read = [this, with, dir = std::move(fleet_dir)](
                                   const broker::CallerContext& caller, const std::string& host,
                                   broker::BrokerConfig::FleetReadDone done, std::string& why) -> bool {
             const auto jobs = shared_async_jobs();
@@ -2449,7 +2481,29 @@ Status UnifiedServerEngine::open_components(
                 why = "async jobs not open";
                 return false;
             }
-            return submit_fleet_read(*jobs, active_async_conn_, caller, host, dir, env, with, std::move(done), why);
+            // v1 (tools/capabilities/registry.go): the registry's address from the server's nova-registry.json, else
+            // the control node on this machine, and its password from the server's own secrets by the name given there.
+            broker::FleetRegistryAddress reg;
+            if (!broker::read_fleet_registry_address(cfg_.state_dir + "/nexus-config/nova-registry.json", reg, why)) {
+                return false;
+            }
+            std::vector<std::string> env{"NOVA_PG_DSN=" + reg.dsn};
+            vault::SecretBytes password;
+            if (vault_ && vault_->unwrap_secret("server", "server", reg.password_secret, server_pq_id_, password).ok()) {
+                env.push_back("NOVA_PG_PASSWORD=" + std::string(password.view_utf8()));
+            }
+            // The read ends on the loop, after the call that asked for it: what is submitted then is still that call's,
+            // on its own connection, so closing it ends the run too.
+            const AsyncConnectionTag conn = active_async_conn_;
+            auto on_its_connection = [this, conn, done = std::move(done)](broker::FleetSnapshot snap) {
+                const AsyncConnectionTag prev = active_async_conn_;
+                active_async_conn_ = conn;
+                done(std::move(snap));
+                active_async_conn_ = prev;
+            };
+            const bool sent = submit_fleet_read(*jobs, conn, caller, host, dir, env, with, std::move(on_its_connection), why);
+            for (std::string& kv : env) vault::wipe_memory(kv.data(), kv.size());
+            return sent;
         };
     }
     bcfg.async_tool_call = [this](const broker::CallerContext& caller,

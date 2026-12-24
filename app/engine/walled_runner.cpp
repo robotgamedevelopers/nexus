@@ -1225,10 +1225,13 @@ Status WalledProcessRunner::prepare_request(const WalledRunRequest& req, WalledP
         req.caller_ai == "server" || !is_valid_single_segment(req.caller_ai)) {
         return Status{Code::invalid, 0, "walled runner refused: missing or invalid caller_ai"};
     }
-    if (!cfg_.seat_lookup) {
+    const SeatConfigLookup& lookup = req.mode == WalledRunMode::BrokerOwned && cfg_.broker_caller_lookup
+                                         ? cfg_.broker_caller_lookup
+                                         : cfg_.seat_lookup;
+    if (!lookup) {
         return Status{Code::invalid, 0, "wall refused: no server seat lookup installed"};
     }
-    const std::optional<WalledSeatConfig> seat_opt = cfg_.seat_lookup(req.caller_ai, req.conn);
+    const std::optional<WalledSeatConfig> seat_opt = lookup(req.caller_ai, req.conn);
     if (!seat_opt.has_value() || seat_opt->seat_name != req.caller_ai) {
         return Status{Code::invalid, 0, "wall refused: unknown or unbound caller seat/session"};
     }
@@ -1447,11 +1450,15 @@ Status WalledProcessRunner::prepare_request(const WalledRunRequest& req, WalledP
             for (const std::string& a : req.argv) {
                 if (has_nul(a)) return Status{Code::invalid, 0, "broker wall refused: argv contains NUL"};
             }
-            std::vector<wall::SecretFinding> findings;
-            if (!wall::EnvArgvGuard::check(req.argv, {}, detector, findings)) {
-                const std::string detail =
-                    findings.empty() ? "secret detected" : (findings[0].location + ": " + findings[0].reason);
-                return Status{Code::invalid, 0, "broker wall refused: EnvArgvGuard rejected " + detail};
+            // The words in argv are the AI's own (a branch name, a remote command), which v1 passes as they are: a
+            // pattern that takes `disk-nova-space-timer-fix` for a key refuses honest calls. What must never be there
+            // is a secret the server itself holds for this run, and that is known exactly.
+            for (const auto& [sec_name, sec_val] : req.injected_secrets) {
+                for (const std::string& a : req.argv) {
+                    if (a.find(sec_val.view_utf8()) != std::string::npos) {
+                        return Status{Code::invalid, 0, "broker wall refused: the secret " + sec_name + " is in argv"};
+                    }
+                }
             }
             if (cfg_.wall_builder == nullptr) {
                 return Status{Code::invalid, 0, "broker wall refused: no wall builder installed"};
@@ -1723,8 +1730,8 @@ Status WalledProcessRunner::submit(WalledRunRequest req,
         WalledPreparedSpawn prepared;
         std::shared_ptr<PreparedFdCloser> fd_owner;
         std::shared_ptr<ScratchDirOwner> scratch_owner;
-        std::function<Status(const std::string&)> broker_before;
-        std::function<Status(const std::string&, const WalledBackendOutcome&)> broker_after;
+        std::function<Status(const std::string&, const std::atomic<bool>&)> broker_before;
+        std::function<Status(const std::string&, const WalledBackendOutcome&, const std::atomic<bool>&)> broker_after;
         std::function<Status(vault::SecretBytes&)> broker_key_secret;
         core::platform::Handle key_handle;
         std::vector<std::pair<std::string, vault::SecretBytes>> injected_secrets;
@@ -1887,14 +1894,14 @@ Status WalledProcessRunner::submit(WalledRunRequest req,
         WalledBackendOutcome bout;
         Status exec_st;
         exec_st = key_st;
-        if (exec_st.ok() && state->broker_before) exec_st = state->broker_before(state->prepared.scratch_dir);
+        if (exec_st.ok() && state->broker_before) exec_st = state->broker_before(state->prepared.scratch_dir, cancel_requested);
         if (exec_st.ok()) {
             exec_st = state->backend->execute(
                 state->prepared, state->injected_secrets, state->deadline_ms, cancel_requested, bcb, bout);
         }
         release_post_spawn();
         if (exec_st.ok() && state->broker_after && bout.launched && !bout.timed_out && !bout.cancelled) {
-            exec_st = state->broker_after(state->prepared.scratch_dir, bout);
+            exec_st = state->broker_after(state->prepared.scratch_dir, bout, cancel_requested);
         }
         // The program and its group have ended: a broker run's scratch directory goes now.
         if (state->scratch_owner) state->scratch_owner->remove();

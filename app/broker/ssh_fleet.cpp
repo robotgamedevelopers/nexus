@@ -5,6 +5,7 @@
 #include "app/broker/json.h"
 #include "core/platform/platform.h"
 
+#include <algorithm>
 #include <atomic>
 #include <cctype>
 #include <cstdint>
@@ -21,6 +22,7 @@
 #include <netdb.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #endif
 
@@ -288,6 +290,46 @@ std::set<std::string> parse_ssh_key_types(std::string_view text) {
     return out;
 }
 
+bool read_fleet_registry_address(const std::string& path, FleetRegistryAddress& out, std::string& why) {
+    out = FleetRegistryAddress{};
+    const std::filesystem::path p(path);
+    const std::string root = p.parent_path().string(), rel = p.filename().string();
+    std::error_code ec;
+    if (!std::filesystem::exists(std::filesystem::symlink_status(p, ec))) return true;
+    static const char* const kNotOwn = "CONFIG REFUSED: nova-registry.json in the server directory must be this login's, "
+                                       "writable by no one else";
+#if !defined(_WIN32)
+    struct stat st {};
+    if (::lstat(path.c_str(), &st) != 0 || !S_ISREG(st.st_mode) || st.st_uid != ::geteuid() || (st.st_mode & 0022) != 0) {
+        why = kNotOwn;
+        return false;
+    }
+#endif
+    std::string text, cwhy;
+    bool too_large = false;
+    if (!confined_read_bytes(root, rel, 64u << 10, text, too_large, cwhy)) {
+        why = std::string(kNotOwn) + ": " + cwhy;
+        return false;
+    }
+    JsonValue doc;
+    bool ok = parse_json(text, doc, cwhy) && doc.is_object();
+    if (ok) {
+        for (const auto& [key, to] : {std::pair<const char*, std::string*>{"dsn", &out.dsn},
+                                      std::pair<const char*, std::string*>{"passwordSecret", &out.password_secret}}) {
+            if (doc.find(key) != nullptr && !doc.get_string(key, *to)) ok = false;
+        }
+    }
+    const auto name_char = [](unsigned char c) { return std::isalnum(c) || c == '_'; };
+    ok = ok && !out.dsn.empty() && !out.password_secret.empty() &&
+         !std::isdigit(static_cast<unsigned char>(out.password_secret.front())) &&
+         std::all_of(out.password_secret.begin(), out.password_secret.end(), name_char);
+    if (!ok) {
+        why = "CONFIG REFUSED: nova-registry.json in the server directory is not {\"dsn\": ..., \"passwordSecret\": NAME}";
+        return false;
+    }
+    return true;
+}
+
 std::string not_a_fleet_machine_words(std::string_view host) {
     return std::string(host) + " is not a fleet machine: name one from the registry (nova-config machine list).";
 }
@@ -310,6 +352,17 @@ FleetSnapshot read_fleet_for(const std::string& host, const CommandSpec& registr
         std::string said = !out.spawn_error.empty() || out.timed_out ? std::string()
                                                                       : (out.stderr_text.empty() ? out.stdout_text
                                                                                                  : out.stderr_text);
+        // The registry's address and password, which only this run's environment holds, are never the AI's to read.
+        for (const std::string& kv : registry_read.env) {
+            const std::size_t eq = kv.find('=');
+            const std::string name = kv.substr(0, eq);
+            if (eq == std::string::npos || (name != "NOVA_PG_PASSWORD" && name != "NOVA_PG_DSN")) continue;
+            const std::string value = kv.substr(eq + 1);
+            for (std::size_t at = value.empty() ? std::string::npos : said.find(value); at != std::string::npos;
+                 at = said.find(value, at + name.size() + 2)) {
+                said.replace(at, value.size(), "<" + name + ">");
+            }
+        }
         while (!said.empty() && (said.back() == '\n' || said.back() == '\r')) said.pop_back();
         if (said.size() > 200) said.resize(200);
         snap.why = said.empty() ? std::string("The fleet's registry could not be read.")

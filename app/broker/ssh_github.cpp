@@ -837,7 +837,7 @@ BrokerRunPlan plan_ssh(const CallerContext& caller, const JsonValue& args, const
     } else if (action == "wait") {
         if (!ssh_job::valid_job_id(job)) return refused_plan(make_refusal(action, host, "ssh.wait", caller.access_domain(), {}, "Give the job id a run returned (16 hex digits)."));
     } else if (is_scp) {
-        if (path.empty() || remote.empty() || remote.front() == '-' || has_path_part(path, ".git") || has_path_part(path, "..")) {
+        if (path.empty() || remote.empty() || remote.front() == '-' || remote.find('\n') != std::string::npos || has_path_part(path, ".git") || has_path_part(path, "..")) {
             return refused_plan(make_refusal(action, host, "ssh." + action, caller.access_domain(), {}, "nexus_ssh: valid local path and remote path required (outside .git)"));
         }
         if (!validate_ssh_copy_local_path(path, action == "copy_to", ssh_copy_roots_for(dir, caller), stage->target, why,
@@ -911,7 +911,10 @@ BrokerRunPlan plan_ssh(const CallerContext& caller, const JsonValue& args, const
     std::string scp_local_arg = path;
     if (is_scp && copy_in_scratch) {
         // The run's scratch directory is its working directory: scp names the file relative to it.
-        scp_local_arg = kScratchCopyFile;
+        scp_local_arg = action == "copy_to"
+                            ? std::string(kScratchCopyDir) + "/" +
+                                  std::filesystem::path(stage->target.rel).filename().string()
+                            : std::string(kScratchCopyFile);
         plan.stage = stage;
         plan.copy_in_scratch = true;
     } else if (is_scp) {
@@ -998,22 +1001,31 @@ bool fleet_registry_read_spec(const CallerContext& caller, const BrokerDirectory
     return true;
 }
 
-bool stage_copy_into(const BrokerRunPlan& plan, const std::string& scratch_dir, std::string& why) {
+bool stage_copy_into(const BrokerRunPlan& plan, const std::string& scratch_dir, std::string& why,
+                     const std::atomic<bool>* cancel) {
     if (!plan.copy_in_scratch || !plan.stage || plan.action != "copy_to") {
         why = "SSH REFUSED: not a copy_to staged in the run's scratch directory";
         return false;
     }
+    const std::string folder = scratch_dir + "/" + kScratchCopyDir;
+    std::error_code ec;
+    if (!std::filesystem::create_directory(folder, ec)) {
+        why = "SSH REFUSED: the copy's staging folder could not be made";
+        return false;
+    }
     return confined_stage_copy_to(plan.stage->target.root, plan.stage->target.rel,
-                                  scratch_dir + "/" + kScratchCopyFile, why);
+                                  folder + "/" + std::filesystem::path(plan.stage->target.rel).filename().string(), why,
+                                  cancel, /*keep_mode=*/true);
 }
 
-bool commit_copy_from(const BrokerRunPlan& plan, const std::string& scratch_dir, std::string& why) {
+bool commit_copy_from(const BrokerRunPlan& plan, const std::string& scratch_dir, std::string& why,
+                      const std::atomic<bool>* cancel) {
     if (!plan.copy_in_scratch || !plan.stage || plan.action != "copy_from") {
         why = "SSH REFUSED: not a copy_from staged in the run's scratch directory";
         return false;
     }
     return confined_commit_copy_from(scratch_dir + "/" + kScratchCopyFile, plan.stage->target.root,
-                                     plan.stage->target.rel, why);
+                                     plan.stage->target.rel, why, cancel);
 }
 
 BrokerInfraResult finish_ssh(const CallerContext& caller, const BrokerRunPlan& plan, const CommandOutput& out,

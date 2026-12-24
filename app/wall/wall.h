@@ -133,6 +133,9 @@ struct WallPolicySpec {
     bool no_unix_sockets_in_writes = true;
     bool allow_gpu = false;
     bool preflight_command = true;
+    // The secret patterns are looked for in argv. Off only for the server's own runs (its gh and ssh), whose words are an
+    // AI's text for a remote machine and whose secrets the walled runner checks for exactly; the environment always is.
+    bool scan_argv_for_secrets = true;
     std::string shell_line_to_check;  // optional explicit shell line (e.g. "/bin/sh -c <line>")
     std::string ssh_stand_in_dir;
     std::string push_guard_dir;

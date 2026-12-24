@@ -74,6 +74,7 @@ struct ScopedUniqueTempDir {
 #include <unistd.h>
 #if defined(__APPLE__)
 #include <mach-o/dyld.h>
+#include <sys/sysctl.h>
 #endif
 #endif
 
@@ -172,6 +173,20 @@ int probe_child_main(int argc, char** argv) {
         std::printf("READ_ERRNO=%d\n", errno);
         return 10;
     }
+#if defined(__APPLE__)
+    if (mode == "read-procargs" && argc == 4) {
+        // Another process's arguments and environment, as ps -E reads them.
+        int mib[3] = {CTL_KERN, KERN_PROCARGS2, std::atoi(argv[3])};
+        std::vector<char> buf(1024 * 1024);
+        std::size_t len = buf.size();
+        if (::sysctl(mib, 3, buf.data(), &len, nullptr, 0) == 0) {
+            std::printf("PROCARGS_OK\n");
+            return 0;
+        }
+        std::printf("PROCARGS_ERRNO=%d\n", errno);
+        return 13;
+    }
+#endif
     if (mode == "check-fds" && argc == 5) {
         const int closed_fd = std::atoi(argv[3]);
         const int kept_fd = std::atoi(argv[4]);
@@ -984,6 +999,21 @@ void test_live_kernel_wall_probes(const std::string& base) {
         }
 #endif
     }
+
+#if defined(__APPLE__)
+    // 5b) Another process of this login, with its arguments and environment, is not readable from inside (this test's own
+    //     process here); the same probe outside the wall reads it, so the refusal is the wall's.
+    {
+        const std::string pid = std::to_string(::getpid());
+        WallPolicySpec s = base_spec();
+        s.argv = {self_exe, "--probe", "read-procargs", pid};
+        RunResult r = run_walled(s);
+        CHECK_DETAIL(r.launched && r.exit_code == 13 && r.stdout_text.find("PROCARGS_OK") == std::string::npos,
+                     r.stdout_text + r.stderr_text);
+        const std::string open = "'" + self_exe + "' --probe read-procargs " + pid + " >/dev/null";
+        CHECK(std::system(open.c_str()) == 0);
+    }
+#endif
 
     // 6) Kernel egress checks: allowed loopback port succeeds; port 22, non-allowed port, UDP fail EPERM/EACCES!
     {

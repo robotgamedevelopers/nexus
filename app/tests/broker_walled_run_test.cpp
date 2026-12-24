@@ -1,6 +1,7 @@
 // Row 1.12 (t-sp-ssh-github): nexus_ssh and nexus_github planned by the broker, run through the walled runner, and
 // finished by the broker. A manual AsyncJobCoordinator, a fake seat wall and a fake process backend: no process, no
 // real clock, no socket, no sleep. Every name and path here is made up.
+#include "app/broker/confined_io.h"
 #include "app/broker/mcp_server.h"
 #include "app/engine/broker_walled_run.h"
 #include "app/broker/ssh_job.h"
@@ -111,6 +112,8 @@ public:
     WalledPreparedSpawn last;
     std::map<std::string, std::string> last_secrets;
     std::uint64_t last_deadline_ms = 0;
+    std::string staged_name;           // the staged copy_to file: its name and mode
+    unsigned staged_mode = 0;
     std::string staged_seen;           // what a copy_to's scratch payload held while the program ran
     std::string write_payload;         // what a copy_from's "scp" leaves in the scratch payload
     std::string key_seen;              // the run's key file as the program would read it (part 5)
@@ -150,6 +153,14 @@ public:
         if (!prepared.scratch_dir.empty()) {
             std::ifstream in(fs::path(prepared.scratch_dir) / "payload");
             std::getline(in, staged_seen);
+            staged_name.clear();
+            std::error_code ec;
+            for (const auto& e : fs::directory_iterator(fs::path(prepared.scratch_dir) / "copy", ec)) {
+                std::ifstream copy(e.path());
+                std::getline(copy, staged_seen);
+                staged_name = e.path().filename().string();
+                staged_mode = static_cast<unsigned>(e.status().permissions()) & 07777u;
+            }
             if (!write_payload.empty()) std::ofstream(fs::path(prepared.scratch_dir) / "payload") << write_payload;
         }
         if (cb.on_spawned) cb.on_spawned();
@@ -432,7 +443,7 @@ void test_ssh_copies_stage_in_scratch() {
     CHECK(rig.backend->last.argv.size() >= 3);
     const auto& av = rig.backend->last.argv;
     // scp names the staged payload, relative to the scratch dir; the remote folder r is made if missing (part 6).
-    CHECK(av.size() == 5 && contains(av[3], " -- payload 100.64.0.9:r/a.txt"));
+    CHECK(av.size() == 5 && contains(av[3], " -- copy/a.txt 100.64.0.9:r/a.txt"));
 
     rig.backend->write_payload = "remote-bytes";
     (void)reply_text(rig.call(caller_named("bo"), 2, "nexus_ssh",
@@ -1280,6 +1291,69 @@ struct LoginRig {
     }
 };
 
+// A copied file lands under its own name and mode (v1 copy_out_of_home): scp names a remote folder's file by the name
+// it is given.
+void test_copy_to_keeps_name_and_mode() {
+    Rig rig;
+    const fs::path src = fs::path(rig.work_root) / "bo" / "deploy it.sh";
+    std::ofstream(src) << "#!/bin/sh\n";
+    CHECK(::chmod(src.c_str(), 0755) == 0);
+    bool deferred = false;
+    (void)rig.call(caller_named("bo"), 1, "nexus_ssh",
+                   R"({"action":"copy_to","host":"bench1","path":"deploy it.sh","remote":"/tmp/"})", deferred);
+    CHECK(deferred && rig.backend->calls == 1 && rig.backend->staged_name == "deploy it.sh");
+    CHECK(rig.backend->staged_mode == 0755 && rig.backend->staged_seen == "#!/bin/sh");
+    CHECK(any_holds(rig.backend->last.argv, "copy/deploy it.sh"));
+}
+
+// A copy looks at the run's cancel: one already cancelled stages nothing, and leaves a copy_from's place as it was.
+void test_cancelled_copies() {
+    ScopedTempDir t;
+    const std::string root = fs::canonical(t.path).string();
+    std::ofstream(fs::path(root) / "src") << std::string(200000, 's');
+    std::ofstream(fs::path(root) / "dst") << "as it was";
+    const std::atomic<bool> cancel{true};
+    std::string why;
+    CHECK(!confined_stage_copy_to(root, "src", root + "/staged", why, &cancel));
+    CHECK(fs::file_size(fs::path(root) / "staged") == 0);
+    CHECK(!confined_commit_copy_from(root + "/src", root, "dst", why, &cancel));
+    CHECK(fs::file_size(fs::path(root) / "dst") == 9);
+}
+
+// An AI's own words that look like a key to a pattern are not refused, as v1 does not; the server's own secret is.
+void test_ai_words_are_not_secrets() {
+    Rig rig;
+    bool deferred = false;
+    (void)rig.call(caller_named("ada"), 1, "nexus_ssh",
+                   R"({"action":"run","host":"bench1","command":"git switch ada/disk-nova-space-timer-fix"})", deferred);
+    CHECK(deferred && rig.backend->calls == 1);
+    (void)rig.call(caller_named("ada"), 2, "nexus_github",
+                   std::string(R"({"args":["pr","view","42","--repo","robotgamedevelopers/nexus","--search",")") + kFakeToken +
+                       "\"]}",
+                   deferred);
+    CHECK(rig.backend->calls == 1);
+}
+
+void test_registry_address_file() {
+    ScopedTempDir t;
+    const std::string path = (fs::canonical(t.path) / "nova-registry.json").string();
+    FleetRegistryAddress a;
+    std::string why;
+    CHECK(read_fleet_registry_address(path, a, why) && a.password_secret == "NOVA_PG_CONFIG_PASSWORD" &&
+          contains(a.dsn, "127.0.0.1"));
+    std::ofstream(path) << R"({"dsn":"postgres://x@db.fixture.test/f","passwordSecret":"FIXTURE_PW"})";
+    CHECK(::chmod(path.c_str(), 0600) == 0);
+    CHECK(read_fleet_registry_address(path, a, why) && a.dsn == "postgres://x@db.fixture.test/f" &&
+          a.password_secret == "FIXTURE_PW");
+    CHECK(::chmod(path.c_str(), 0666) == 0);
+    CHECK(!read_fleet_registry_address(path, a, why) && contains(why, "writable by no one else"));
+    for (const char* bad : {"[]", R"({"dsn":""})", R"({"passwordSecret":"A B"})", R"({"dsn":7})", "{"}) {
+        std::ofstream(path, std::ios::trunc) << bad;
+        CHECK(::chmod(path.c_str(), 0600) == 0);
+        CHECK(!read_fleet_registry_address(path, a, why) && contains(why, "CONFIG REFUSED"));
+    }
+}
+
 void test_deploy_login_is_a_walled_run() {
     LoginRig l;
     Rig& rig = *l.rig;
@@ -1370,6 +1444,10 @@ int main() {
     test_job_reply_keeps_the_last_byte();
     test_copy_to_makes_missing_folder();
 #if !defined(_WIN32)
+    test_copy_to_keeps_name_and_mode();
+    test_cancelled_copies();
+    test_ai_words_are_not_secrets();
+    test_registry_address_file();
     test_deploy_login_is_a_walled_run();
     test_deploy_login_refusals_run_nothing();
 #endif

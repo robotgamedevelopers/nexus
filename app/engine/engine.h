@@ -144,6 +144,8 @@ struct EngineConfig {
     AsyncMcpToolPlanner async_mcp_planner;
     std::shared_ptr<WalledProcessBackend> walled_process_backend_override;
     const SeatWallBuilder* seat_wall_builder_override = nullptr;
+    // Stands in for the program run that reads the fleet's registry for nexus_ssh (tests).
+    std::shared_ptr<broker::ProcessRunner> fleet_registry_runner_override;
 };
 
 // AI roster and owner loaded from <state_dir>/nexus-config/{accounts,ais}.json.

@@ -259,11 +259,14 @@ struct WalledRunRequest {
         std::vector<std::string> net_tcp;
     } broker_grant;
     // BrokerOwned only (refused in every other mode), run on the worker thread, never on the loop:
+    // `cancel` is set at the run's deadline, a cancel, a stop, a closed connection and shutdown: a hook that can take
+    // long looks at it.
     // `broker_before` fills the scratch directory before the program is spawned (a copy_to's staged file); not ok:
     // nothing is spawned and the run fails with its words. `broker_after` reads it once the program has ended and
     // before the directory is removed (a copy_from's landed file); not ok: the run fails with its words.
-    std::function<core::platform::Status(const std::string& scratch_dir)> broker_before;
-    std::function<core::platform::Status(const std::string& scratch_dir, const WalledBackendOutcome& outcome)>
+    std::function<core::platform::Status(const std::string& scratch_dir, const std::atomic<bool>& cancel)> broker_before;
+    std::function<core::platform::Status(const std::string& scratch_dir, const WalledBackendOutcome& outcome,
+                                         const std::atomic<bool>& cancel)>
         broker_after;
     // BrokerOwned only (refused in every other mode): a key the program reads as a file (row 1.12 part 5: an AI's
     // login key for ssh). broker_key_secret runs on the worker thread first, before broker_before, and gives the
@@ -304,6 +307,10 @@ struct WalledRunnerConfig {
     std::string pinned_helper_dir;
     const SeatWallBuilder* wall_builder = nullptr;
     SeatConfigLookup seat_lookup;
+    // Who a BrokerOwned run is for: its seat's name, session and admin mark only, since it is given none of the seat's
+    // roots. So an AI with several tabs is answered on a connection bound to none of them, where seat_lookup refuses
+    // rather than choose a tab's roots. Unset: seat_lookup.
+    SeatConfigLookup broker_caller_lookup;
     const vault::Redactor* shared_redactor = nullptr;
     const wall::SecretDetector* secret_detector = nullptr;
     std::function<std::uint64_t()> clock_ms;

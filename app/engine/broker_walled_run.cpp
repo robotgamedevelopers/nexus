@@ -27,21 +27,22 @@ WalledRunRequest broker_run_request(const broker::CallerContext& caller, AsyncCo
     req.broker_grant.read_dirs = plan.grant_read_dirs;
     req.broker_grant.net_tcp = plan.grant_net_tcp;
     if (plan.copy_in_scratch && plan.action == "copy_to") {
-        req.broker_before = [plan](const std::string& scratch) -> core::platform::Status {
+        req.broker_before = [plan](const std::string& scratch, const std::atomic<bool>& cancel) -> core::platform::Status {
             std::string why;
-            if (broker::stage_copy_into(plan, scratch, why)) return {};
+            if (broker::stage_copy_into(plan, scratch, why, &cancel)) return {};
             return core::platform::Status{core::platform::Code::invalid, 0, why};
         };
     } else if (plan.copy_in_scratch && plan.action == "copy_from") {
-        req.broker_after = [plan](const std::string& scratch, const WalledBackendOutcome& out) -> core::platform::Status {
+        req.broker_after = [plan](const std::string& scratch, const WalledBackendOutcome& out,
+                                   const std::atomic<bool>& cancel) -> core::platform::Status {
             if (out.signaled || out.exit_code != 0) return {};  // scp failed: nothing to commit, its words answer
             std::string why;
-            if (broker::commit_copy_from(plan, scratch, why)) return {};
+            if (broker::commit_copy_from(plan, scratch, why, &cancel)) return {};
             return core::platform::Status{core::platform::Code::invalid, 0, why};
         };
     }
     if (plan.before_run) {
-        req.broker_before = [plan](const std::string& scratch) -> core::platform::Status {
+        req.broker_before = [plan](const std::string& scratch, const std::atomic<bool>&) -> core::platform::Status {
             if (plan.before_run(scratch)) return {};
             return core::platform::Status{core::platform::Code::invalid, 0,
                                           plan.refused_before ? *plan.refused_before : std::string("the run was refused")};

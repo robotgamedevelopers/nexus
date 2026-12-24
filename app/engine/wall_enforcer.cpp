@@ -1663,7 +1663,7 @@ Status PlatformWallEnforcer::wrap_broker_argv(const BrokerWallRequest& req,
     pspec.extra_read_dirs = req.read_dirs;
     pspec.no_ssh = false;
     pspec.strip_agent_env = true;
-    pspec.no_unix_sockets_in_writes = false;  // the run's own agent socket lives in its scratch directory
+    pspec.scan_argv_for_secrets = false;      // checked exactly by the walled runner (BrokerOwned)
     pspec.preflight_command = false;          // argv is the broker's; its words go to gh or the remote shell
     pspec.argv = argv;
     for (const char* sub : {"/.ssh", "/.config/nova-secrets", "/.config/nova-bus", "/.nexus/core"}) {

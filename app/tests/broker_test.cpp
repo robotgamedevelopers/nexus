@@ -2352,6 +2352,15 @@ void test_github_floor_h10_all_six_bypasses() {
         std::filesystem::remove_all(tmp_base, ec);
     }
 
+    // A switch of `pr review` or `pr merge` is no flag with a value there: the word after it is read, and refused, itself.
+    for (const char* args : {R"({"args":["pr","review","1","-R","robotgamedevelopers/nexus","--comment","--body-file=/x"]})",
+                             R"({"args":["pr","review","1","-R","robotgamedevelopers/nexus","-a","--body-file=/x"]})",
+                             R"({"args":["pr","-R","robotgamedevelopers/nexus","review","1","-r","--body-file=/x"]})",
+                             R"({"args":["pr","merge","1","-R","robotgamedevelopers/nexus","-s","--body-file=/x"]})"}) {
+        const std::string text = extract_text(call_tool_json(srv, admin, id++, "nexus_github", args), is_err);
+        CHECK(is_err && text.find("--body-file is not allowed") != std::string::npos && runner.specs.empty());
+    }
+
     // Positive controls: safe allowlisted reads & admin writes in allowed org succeed cleanly,
     // and gh runs with private 0700 cwd!
     (void)extract_text(call_tool_json(srv, non_admin, id++, "nexus_github",

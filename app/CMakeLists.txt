@@ -755,6 +755,20 @@ if(NEXUS_UNIFIED_ENGINE)
             add_test(NAME app_engine_broker_run_functional_test COMMAND app_engine_broker_run_functional_test
                      WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_broker_run_functional_test)
             set_tests_properties(app_engine_broker_run_functional_test PROPERTIES LABELS functional TIMEOUT 60)
+            # Row 1.12: nexus_ssh through the engine's own wiring: the registry's address, and whose connection a run is on.
+            add_executable(app_engine_fleet_read_functional_test tests/engine_fleet_read_functional_test.cpp)
+            target_link_libraries(app_engine_fleet_read_functional_test PRIVATE nexus_app_engine)
+            target_include_directories(app_engine_fleet_read_functional_test PRIVATE
+                                       ${CMAKE_CURRENT_SOURCE_DIR}/..
+                                       ${CMAKE_CURRENT_SOURCE_DIR}
+                                       ${CMAKE_CURRENT_SOURCE_DIR}/../core)
+            target_compile_definitions(app_engine_fleet_read_functional_test PRIVATE
+                                       NEXUS_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/..")
+            target_compile_options(app_engine_fleet_read_functional_test PRIVATE ${app_warnings})
+            file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_fleet_read_functional_test)
+            add_test(NAME app_engine_fleet_read_functional_test COMMAND app_engine_fleet_read_functional_test
+                     WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_fleet_read_functional_test)
+            set_tests_properties(app_engine_fleet_read_functional_test PROPERTIES LABELS functional TIMEOUT 60)
             # Row 1.12 part 5: a broker nexus_ssh run's key, a file only its own processes read (real ssh, no network).
             add_executable(app_engine_ssh_key_functional_test tests/engine_ssh_key_functional_test.cpp)
             target_link_libraries(app_engine_ssh_key_functional_test PRIVATE nexus_app_engine)

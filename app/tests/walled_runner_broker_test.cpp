@@ -357,18 +357,52 @@ void test_dropped_run_leaves_no_scratch() {
     CHECK(rig.runs_left() == 0);
 }
 
+// An AI whose tab the connection does not name (seat_lookup refuses to choose one) still gets its broker run, which is
+// given nothing of any tab; a seat run is still refused, and so is a caller the server does not know.
+void test_caller_with_several_tabs() {
+    Rig rig;
+    AsyncJobCoordinator coord{/*manual_executor=*/true};
+    const AsyncConnectionTag conn = coord.open_connection(11);
+    WalledRunnerConfig cfg;
+    cfg.state_dir = rig.state.string();
+    cfg.wall_builder = &rig.wall;
+    cfg.backend = rig.backend;
+    cfg.broker_root = rig.broker.string();
+    cfg.seat_lookup = [](std::string_view, AsyncConnectionTag) -> std::optional<WalledSeatConfig> { return std::nullopt; };
+    cfg.broker_caller_lookup = [](std::string_view ai, AsyncConnectionTag) -> std::optional<WalledSeatConfig> {
+        if (ai != "bo") return std::nullopt;
+        WalledSeatConfig sc;
+        sc.seat_name = "bo";
+        return sc;
+    };
+    WalledProcessRunner runner(coord, std::move(cfg));
+    WalledRunRequest req = rig.request();
+    req.conn = conn;
+    CHECK(runner.submit(std::move(req), [](WalledRunResult) {}).ok());
+    CHECK(coord.run_next_manual_work() && rig.backend->calls == 1);
+    WalledRunRequest seat = rig.request();
+    seat.conn = conn;
+    seat.mode = WalledRunMode::SeatWorkspace;
+    seat.broker_grant = {};
+    seat.server_env.clear();
+    CHECK(!runner.submit(std::move(seat), [](WalledRunResult) {}).ok());
+    WalledRunRequest stranger = rig.request("cy");
+    stranger.conn = conn;
+    CHECK(!runner.submit(std::move(stranger), [](WalledRunResult) {}).ok());
+}
+
 // broker_before fills the scratch directory before the program runs; broker_after reads what it left, before the
 // directory goes. Both run on the worker (the manual executor here), never on the loop.
 void test_hooks_fill_and_read_scratch() {
     Rig rig;
     WalledRunRequest req = rig.request();
     std::string before_dir, landed;
-    req.broker_before = [&](const std::string& dir) {
+    req.broker_before = [&](const std::string& dir, const std::atomic<bool>&) {
         before_dir = dir;
         std::ofstream(fs::path(dir) / "staged") << "staged-bytes";
         return Status{};
     };
-    req.broker_after = [&](const std::string& dir, const WalledBackendOutcome& out) {
+    req.broker_after = [&](const std::string& dir, const WalledBackendOutcome& out, const std::atomic<bool>&) {
         std::ifstream in(fs::path(dir) / "landed");
         std::getline(in, landed);
         return out.exit_code == 0 ? Status{} : Status{Code::invalid, 0, "nonzero"};
@@ -390,7 +424,7 @@ void test_hook_failures() {
     {
         Rig rig;
         WalledRunRequest req = rig.request();
-        req.broker_before = [](const std::string&) { return Status{Code::invalid, 0, "stage refused: fixture"}; };
+        req.broker_before = [](const std::string&, const std::atomic<bool>&) { return Status{Code::invalid, 0, "stage refused: fixture"}; };
         std::optional<WalledRunResult> got;
         CHECK(rig.runner->submit(std::move(req), [&](WalledRunResult r) { got = std::move(r); }).ok());
         CHECK(rig.coord.run_next_manual_work());
@@ -402,7 +436,7 @@ void test_hook_failures() {
     {
         Rig rig;
         WalledRunRequest req = rig.request();
-        req.broker_after = [](const std::string&, const WalledBackendOutcome&) {
+        req.broker_after = [](const std::string&, const WalledBackendOutcome&, const std::atomic<bool>&) {
             return Status{Code::invalid, 0, "commit refused: fixture"};
         };
         std::optional<WalledRunResult> got;
@@ -419,7 +453,7 @@ void test_hook_failures() {
         req.mode = WalledRunMode::SeatWorkspace;
         req.broker_grant = {};
         req.server_env.clear();
-        req.broker_before = [](const std::string&) { return Status{}; };
+        req.broker_before = [](const std::string&, const std::atomic<bool>&) { return Status{}; };
         CHECK(!rig.runner->submit(std::move(req), [](WalledRunResult) {}).ok());
     }
 }
@@ -442,6 +476,7 @@ int main() {
     test_broker_root_rules();
     test_fail_closed_wall_removes_scratch();
     test_dropped_run_leaves_no_scratch();
+    test_caller_with_several_tabs();
     test_hooks_fill_and_read_scratch();
     test_hook_failures();
 #endif

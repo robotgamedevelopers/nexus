@@ -1,6 +1,7 @@
 // nexus application, layer A7: OwnedWorkLedger (nexus_own), PQ nexus_ssh, nexus_github, nexus_secrets, HostNovaBridge.
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -116,6 +117,9 @@ struct BrokerRunPlan {
 };
 
 inline constexpr const char* kScratchCopyFile = "payload";
+// A copy_to's staged file keeps its own name (scp gives a remote folder's file the name it is given here) and its mode,
+// in a folder of its own in the scratch directory.
+inline constexpr const char* kScratchCopyDir = "copy";
 
 // Part 5 (row 1.12): v1's own login key for the caller (<ai_login_key_dir>/<ai>-pq, v1 policy/ai_login.py
 // pq_key_path), given to ssh as a key file it inherits: `IdentityFile=<kBrokerKeyFileToken>` in the plan, which the
@@ -150,11 +154,14 @@ CommandSpec copy_to_making_folder(CommandSpec scp, const std::vector<std::string
 bool valid_ai_login_name(std::string_view ai);
 
 
-// copy_to: the checked local file, copied into <scratch_dir>/payload through descriptors (confined_io.h). copy_from:
+// copy_to: the checked local file, copied into <scratch_dir>/copy/<its name> through descriptors (confined_io.h). copy_from:
 // <scratch_dir>/payload written into the checked local place the same way. Run off the loop (the runner's worker),
 // once the scratch directory exists and, for copy_from, once scp has exited 0. False: why says why.
-bool stage_copy_into(const BrokerRunPlan& plan, const std::string& scratch_dir, std::string& why);
-bool commit_copy_from(const BrokerRunPlan& plan, const std::string& scratch_dir, std::string& why);
+// `cancel` ends either.
+bool stage_copy_into(const BrokerRunPlan& plan, const std::string& scratch_dir, std::string& why,
+                     const std::atomic<bool>* cancel = nullptr);
+bool commit_copy_from(const BrokerRunPlan& plan, const std::string& scratch_dir, std::string& why,
+                      const std::atomic<bool>* cancel = nullptr);
 
 // The registry read nexus_ssh makes before it plans (row 1.12 part 4; v1 fleet_rows): `nova-config machine list
 // --json`, run as nexus_registry runs nova-config (the caller its NOVA_ACTOR, the registry's address and password

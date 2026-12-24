@@ -74,11 +74,19 @@ struct Fd {
     }
 };
 
-bool copy_fd_all(int src_fd, int dst_fd) {
-    char buf[16384];
-    for (;;) {
-        const ssize_t n = ::read(src_fd, buf, sizeof(buf));
+bool cancelled(const std::atomic<bool>* cancel) {
+    return cancel != nullptr && cancel->load(std::memory_order_acquire);
+}
+
+// Copies at most `most` bytes: false when `cancel` is set before they are all written.
+bool copy_fd_all(int src_fd, int dst_fd, std::uint64_t most, const std::atomic<bool>* cancel) {
+    char buf[65536];
+    for (std::uint64_t left = most;;) {
+        if (cancelled(cancel)) return false;
+        if (left == 0) return true;
+        const ssize_t n = ::read(src_fd, buf, static_cast<std::size_t>(std::min<std::uint64_t>(sizeof(buf), left)));
         if (n == 0) return true;
+        if (n > 0) left -= static_cast<std::uint64_t>(n);
         if (n < 0) {
             if (errno == EINTR) continue;
             return false;
@@ -325,7 +333,7 @@ void confined_io_force_walk_for_tests(bool on) { g_confined_io_force_walk.store(
 #if !defined(_WIN32)
 
 bool confined_stage_copy_to(const std::string& root, const std::string& rel, const std::string& staged_path,
-                            std::string& why) {
+                            std::string& why, const std::atomic<bool>* cancel, bool keep_mode) {
     std::vector<std::string> parts;
     if (!split_rel(rel, parts)) {
         why = "SSH REFUSED: copy_to source is not a plain path below its workspace root";
@@ -357,15 +365,23 @@ bool confined_stage_copy_to(const std::string& root, const std::string& rel, con
         why = "SSH REFUSED: failed to open private scp staging file";
         return false;
     }
-    if (!copy_fd_all(sfd.fd, dfd.fd)) {
+    if (!copy_fd_all(sfd.fd, dfd.fd, static_cast<std::uint64_t>(st.st_size), cancel)) {
         why = "SSH REFUSED: failed copying source into private scp staging file";
+        return false;
+    }
+    if (keep_mode && ::fchmod(dfd.fd, st.st_mode & 0777) != 0) {
+        why = "SSH REFUSED: failed to give the staged file its mode";
         return false;
     }
     return true;
 }
 
 bool confined_commit_copy_from(const std::string& staged_path, const std::string& root, const std::string& rel,
-                               std::string& why) {
+                               std::string& why, const std::atomic<bool>* cancel) {
+    if (cancelled(cancel)) {
+        why = "SSH REFUSED: the call was cancelled before the copy";
+        return false;
+    }
     Fd sfd(::open(staged_path.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC));
     struct stat sst {};
     if (sfd.fd < 0 || ::fstat(sfd.fd, &sst) != 0 || !S_ISREG(sst.st_mode)) {
@@ -400,7 +416,8 @@ bool confined_commit_copy_from(const std::string& staged_path, const std::string
     }
     const int fl = ::fcntl(dfd.fd, F_GETFL);
     if (fl >= 0) (void)::fcntl(dfd.fd, F_SETFL, fl & ~O_NONBLOCK);
-    if (::ftruncate(dfd.fd, 0) != 0 || !copy_fd_all(sfd.fd, dfd.fd)) {
+    if (::ftruncate(dfd.fd, 0) != 0 ||
+        !copy_fd_all(sfd.fd, dfd.fd, static_cast<std::uint64_t>(sst.st_size), cancel)) {
         why = "SSH REFUSED: failed writing staged copy_from payload into destination";
         return false;
     }
@@ -533,7 +550,9 @@ bool confined_create_new(const std::string& root, const std::string& rel, const 
 #else  // _WIN32
 
 bool confined_stage_copy_to(const std::string& root, const std::string& rel, const std::string& staged_path,
-                            std::string& why) {
+                            std::string& why, const std::atomic<bool>* cancel, bool keep_mode) {
+    (void)cancel;
+    (void)keep_mode;
     std::vector<std::string> parts;
     if (!split_rel(rel, parts)) {
         why = "SSH REFUSED: copy_to source is not a plain path below its workspace root";
@@ -563,7 +582,8 @@ bool confined_stage_copy_to(const std::string& root, const std::string& rel, con
 }
 
 bool confined_commit_copy_from(const std::string& staged_path, const std::string& root, const std::string& rel,
-                               std::string& why) {
+                               std::string& why, const std::atomic<bool>* cancel) {
+    (void)cancel;
     Handle sh(CreateFileW(u8_to_w(staged_path).c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
                           FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
     if (!sh.ok()) {

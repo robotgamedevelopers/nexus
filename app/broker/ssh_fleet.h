@@ -90,6 +90,16 @@ FleetSnapshot read_fleet_for(const std::string& host, const CommandSpec& registr
                              ProcessRunner& runner, const HereProbe& probe, const std::string& known_hosts_source,
                              const std::string& known_hosts_dest, bool want_key_types);
 
+// Where the fleet's registry is and the name of its password among the server's secrets (v1 capabilities.Registry).
+struct FleetRegistryAddress {
+    std::string dsn = "postgres://nova_config@127.0.0.1:5432/nova?sslmode=disable";
+    std::string password_secret = "NOVA_PG_CONFIG_PASSWORD";
+};
+// Reads `path` ({"dsn": ..., "passwordSecret": NAME}, either left out keeps the default), v1's ReadRegistry: a missing
+// file is the defaults; one that is not this login's own, or that others may write, or that is not that shape, is
+// refused. False: `why` says why.
+bool read_fleet_registry_address(const std::string& path, FleetRegistryAddress& out, std::string& why);
+
 // v1's words (broker_tools.py ssh_argv).
 std::string not_a_fleet_machine_words(std::string_view host);
 std::string this_machine_words(std::string_view host);
