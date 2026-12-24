@@ -528,7 +528,10 @@ bool OwnedWorkLedger::declare(const std::string& ai_name, const std::string& wha
     if (ai_name.empty()) { why = "empty caller ai"; return false; }
     if (what.empty() || what.size() > 200) { why = "what must be 1 to 200 bytes"; return false; }
     if (!valid_until(until)) { why = "until must match +<N>m/+<N>h or UTC YYYY-MM-DDTHH:MM:SSZ"; return false; }
-    if (how_to_stop.size() > 400) { why = "how_to_stop must be at most 400 bytes"; return false; }
+    if (how_to_stop.size() > 400 || has_ctrl_or_nul(how_to_stop)) {  // v1 src/sync/hub.cpp:6383
+        why = "Give how_to_stop as one line of at most 400 bytes.";
+        return false;
+    }
     std::lock_guard<std::mutex> lock(mu_);
     constexpr std::size_t kMaxOwnedPerAi = 32;  // v1.0.80's (src/sync/ledger.h kMaxOwnedPerAI), and its words
     const auto held = static_cast<std::size_t>(std::count_if(

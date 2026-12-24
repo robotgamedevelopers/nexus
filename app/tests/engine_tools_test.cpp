@@ -370,7 +370,7 @@ void test_every_field_v1_had_reaches_its_handler() {
         {"nexus_own", "id", R"({"action":"release"})", R"("own-9")"},
         {"nexus_own", "what", R"({"action":"declare"})", R"("a bench")"},
         {"nexus_own", "until", R"({"action":"declare","what":"w"})", R"("soon")"},
-        {"nexus_own", "how_to_stop", R"({"action":"declare","what":"w"})", R"("")"},
+        {"nexus_own", "how_to_stop", R"({"action":"declare","what":"w"})", R"("two\nlines")"},
         {"nexus_duty", "state", "{}", R"("away")"},
         {"nexus_duty", "until", R"({"state":"available"})", R"("soon")"},
         {"nexus_duty", "note", R"({"state":"available"})", R"("")"},
