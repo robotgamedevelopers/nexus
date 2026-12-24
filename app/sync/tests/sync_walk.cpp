@@ -485,11 +485,12 @@ int main(int argc, char** argv) {
             continue;
         }
         if (!faulty_dup && s % 35 == 8) {
-            // Three commands at once, before the window can report any ack: the third crosses the
-            // bound, its ack is not sent and the link drops. The window reconnects and resends it,
-            // and it is answered from the record: each of the three runs once.
+            // Four commands at once, before the window can report any ack: the third crosses the
+            // bound, its ack is not sent and the link drops with the first two's. The window reconnects
+            // and resends all four, a new one behind three the server holds answers for: each runs
+            // once, and the window has every answer (sent all at once, each link would drop again).
             if (!pump_sync()) return 1;
-            for (int i = 0; i < 3; ++i) {
+            for (int i = 0; i < 4; ++i) {
                 if (!win->send_command("cmd", bytes_of("burst-" + std::to_string(s) + "-" + std::to_string(i)), nullptr).is_ok())
                     return 1;
             }
