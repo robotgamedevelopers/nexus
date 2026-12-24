@@ -422,8 +422,12 @@ private:
     float declare_caption(Frame& f, PrLayoutNode column, const TabSpec& tab) {
         const CaptionSpec& spec = *tab.caption;
         const std::string name = "tab:" + tab.id + ":caption";
-        const PrLayoutNode button = prKitButton(f.kit, column, PrKitButton{.key = key_of(name)},
-            PrKitButtonStyle{.variant = PrKitButtonVariant_Ghost, .size = PrKitControlSize_Sm});
+        PrKitButton control{};
+        control.key = key_of(name);
+        PrKitButtonStyle style{};
+        style.variant = PrKitButtonVariant_Ghost;
+        style.size = PrKitControlSize_Sm;
+        const PrLayoutNode button = prKitButton(f.kit, column, control, style);
         if (spec.height) {
             PrKitPlace place{};
             place.height = prKitPx(*spec.height);

@@ -31,9 +31,12 @@ public:
         if (base == nullptr) return nullptr;
         auto face = prTextFontStyle(base);
         face.size = size;
-        const PrTextFontDesc desc{.set = f.kit->theme.fonts,
-                                  .families = f.kit->theme.types[role].mono ? &f.kit->theme.mono : &f.kit->theme.ui,
-                                  .familyCount = 1, .style = face, .locale = prTextFontLocale(base)};
+        PrTextFontDesc desc{};
+        desc.set = f.kit->theme.fonts;
+        desc.families = f.kit->theme.types[role].mono ? &f.kit->theme.mono : &f.kit->theme.ui;
+        desc.familyCount = 1;
+        desc.style = face;
+        desc.locale = prTextFontLocale(base);
         font_ = prTextFontCreate(&desc);
         return font_;
     }
