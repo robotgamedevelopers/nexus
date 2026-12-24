@@ -2458,7 +2458,7 @@ BrokerInfraResult finish_nova_bridge_call(const NovaBridgePreparedCall& prepared
 
     if (prepared.finish_kind == NovaBridgeFinishKind::NovaExitPrefix) {
         // check_before_start's refusal is the answer v1's helper gave, its "Exit <n>" line with it; nothing started.
-        if (prepared.check_before_start && out.spawn_error.rfind("Exit ", 0) == 0) {
+        if (out.spawn_error.rfind("Exit ", 0) == 0) {
             return BrokerInfraResult{false, false, out.spawn_error, prepared.capability, prepared.target,
                                      prepared.action, prepared.domain, prepared.key_names};
         }

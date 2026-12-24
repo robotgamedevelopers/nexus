@@ -114,7 +114,7 @@ struct Rig {
             s.harness = drivers::Harness::Claude;
             s.binary = "/bin/sh";
             s.model = std::string("model-of-") + ai;
-            s.account_home = (root / "acct" / ai).string();
+            s.account_home = (root / "state" / "harness" / "claude" / ai).string();  // where a walled seat's is
             s.project_dir = (root / "work" / ai).string();
             s.include_project_tools = true;
             fs::create_directories(s.account_home);
