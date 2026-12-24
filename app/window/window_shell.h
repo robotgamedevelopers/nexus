@@ -12,6 +12,7 @@
 #include "sound_events.h"
 #include "dashboard_page.h"
 #include "terminal_audio.h"
+#include "prompt_notes.h"
 #include "transcript_control.h"
 #include "transcript.h"
 #include "widget_renderer.h"
@@ -265,13 +266,23 @@ public:
     // What the Prax transcript was last asked, and its find bar (transcript_control.h).
     TranscriptControl& transcript_control() noexcept { return transcript_control_; }
     const TranscriptControl& transcript_control() const noexcept { return transcript_control_; }
+    PromptNotes& prompt_notes() noexcept { return prompt_notes_; }
+    const PromptNotes& prompt_notes() const noexcept { return prompt_notes_; }
+    // `given` bytes were to go into the session's draft and `kept` did: the conversation says so at its end, and goes there.
+    void prompt_was_cut(std::uint64_t session_id, std::size_t given, std::size_t kept) {
+        prompt_notes_.cut(session_id, given, kept, draft_for_session(session_id).text);
+        if (transcript_control_.session() == session_id) transcript_control_.ask("bottom");
+    }
     ClientLock& client_lock() noexcept { return lock_; }
     const ClientLock& client_lock() const noexcept { return lock_; }
     ReplyImageCache& image_cache() noexcept { return images_; }
     const ReplyImageCache& image_cache() const noexcept { return images_; }
     SoundEvents& sounds() noexcept { return sounds_; }
     // This window sent the session a prompt, or the server refused it: one of its own has no sound when it shows.
-    void own_prompt_sent(std::uint64_t session_id) { ++shown_prompts_[session_id].own; }
+    void own_prompt_sent(std::uint64_t session_id) {
+        ++shown_prompts_[session_id].own;
+        prompt_notes_.sent(session_id);
+    }
     void own_prompt_refused(std::uint64_t session_id) {
         auto& own = shown_prompts_[session_id].own;
         if (own != 0) --own;
@@ -396,6 +407,7 @@ private:
     SessionTranscript* active_viewport_transcript() noexcept;
     std::optional<TranscriptFindBar> transcript_find_;
     TranscriptControl transcript_control_;
+    PromptNotes prompt_notes_;
     std::uint64_t transcript_find_tab_ = 0;
     std::uint64_t transcript_find_session_ = 0;
     std::map<std::uint64_t, TranscriptLayoutCache> layout_caches_;

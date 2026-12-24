@@ -204,6 +204,17 @@ void run(const char* repo_root) {
             p.press(kLeft);
             p.press(kEnter, kOption);
             is("ab\ncd", "Option-Return breaks the line");
+            // A paste longer than the prompt holds is cut, and how much is said until the draft changes.
+            p.type("ab");
+            p.type(std::string(40000, 'x'), ci::InputKind::paste);
+            const auto& cut = desk.shell().prompt_notes().cut();
+            require(draft().text.size() == 32768 && cut && cut->session == sid && cut->given == 40000 && cut->omitted == 7234,
+                    "how much of a paste was cut");
+            p.press(kBackspace);
+            desk.render_once();
+            require(!cut, "nothing says so once the draft changed");
+            p.press('a', kCommand);
+            p.press(kBackspace);
             p.type("/help");
             p.press(kEnter);
             require(desk.shell().help_open() && draft().text.empty(), "/help opens its sheet and leaves the prompt");

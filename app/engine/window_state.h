@@ -45,7 +45,6 @@ struct WindowStateInput {
     std::optional<WindowNotch> notch{};         // none: nothing covers the window
     const WindowSecrets* secrets = nullptr;   // null: no server, or a test without one
     std::string version{};                      // this nexus's own
-    std::string cut = {};                     // how much was cut from the shown draft, in the game's words
     std::vector<std::string> sending = {};    // the shown session's messages on their way, oldest first
 };
 

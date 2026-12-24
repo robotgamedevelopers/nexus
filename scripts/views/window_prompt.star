@@ -297,22 +297,13 @@ def bubbles(state, layer = {}, scale = 1):
 
 # ---- Its events -------------------------------------------------------------------------------------------------------
 
-def _grouped(n):
-    """1048576 as "1,048,576"."""
-    digits = str(n)
-    parts = []
-    for end in range(len(digits), 0, -3):
-        parts.append(digits[max(0, end - 3):end])
-    return ",".join(reversed(parts))
-
 def event(state, event, layer = {}):
     """The prompt's own keys, and what its box says happened; [] for another's event."""
     if not _shows(state) or _covered(state):
         return []
     kind = event["kind"]
     if kind == "prompt_cut":
-        said = say(client_config(layer), "cut_prompt", omitted = _grouped(event["given"] - event["kept"]), given = _grouped(event["given"]))
-        return [{"do": "prompt_cut", "text": said}]
+        return [{"do": "prompt_cut", "given": event["given"], "kept": event["kept"]}]
     if kind == "prompt_copied":
         return _sound("copied")
     if kind != "key" or state.get("find", {}).get("open", False):
@@ -379,8 +370,6 @@ def test_events():
         fail("a held key's repeat is taken and does nothing")
     if event(dict(_STATE, menu = {"open": "session"}), press, layer) != [] or event(_STATE, dict(press, chord = "A"), layer) != []:
         fail("a key that is not the prompt's")
-    if _grouped(1048576) != "1,048,576" or _grouped(999) != "999":
-        fail("digits in threes")
 
 def _press(key, text = "", held = False, busy = False, queued = 0, **more):
     state = {"key": key, "text": text, "held": held, "busy": busy, "queued": queued, "waits": held or bool(text.strip())}

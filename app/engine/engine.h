@@ -581,9 +581,6 @@ public:
     void clear_prompt();
     void clear_draft();
     void prompt_notice(const std::string& text);
-    void prompt_cut(const std::string& text);
-    // How much was cut from the shown draft, in the game's words, while it is as the cut left it.
-    [[nodiscard]] std::string shown_cut() const;
     // What this window sent and the state heard does not show yet.
     const window::SentPrompts& sent_prompts() const noexcept { return sent_prompts_; }
     // The session's sending bubbles, oldest first, the one whose files are still going last.
@@ -686,10 +683,6 @@ private:
     bool checkpoint_blocked_ = false;
     bool awaiting_window_handover_ = false;
     window::SentPrompts sent_prompts_;
-    struct PromptCut {
-        std::uint64_t session = 0;
-        std::string draft, text;
-    } prompt_cut_;
     // prompt_keys.cpp
     std::uint64_t shown_session() const;     // 0: no AI's tab, or the window is locked
     std::string prompt_key_name(const std::string& chord);

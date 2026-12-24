@@ -333,6 +333,29 @@ void what_changed() {
 }
 
 // What a guess is made of before there is a layout, and what is guessed again.
+// A long reply read in one mode and then further in the other: each keeps what it laid out, and takes the rest.
+void pieces_go_with_the_mode() {
+    Table t;
+    t.entries = {person("go"), ai(std::string(kPieceEntryBytes + 1, 'x')), person("b")};
+    const auto cut = [](std::size_t) {
+        std::vector<PieceSpan> spans(3);
+        for (auto& span : spans) span.chars = 2000;
+        return spans;
+    };
+    const ItemSource shown = t.source(false), hide = t.source(true);
+    t.hidden.group(hide, nullptr);
+    (void)t.hidden.in_sight(hide, true, 0, 1e6f, 0, 1, cut);
+    t.hidden.laid_out(900, {{0, 80}, {1, 301}}, t.size);
+    t.all.group(shown, &t.hidden);
+    CHECK(t.all.size() == 5 && t.all[1].piece.count == 3 && t.all[2].piece.index == 1);
+    CHECK(t.all[1].height == t.hidden[1].height && t.all[2].height == 0);
+    t.all.laid_out(900, {{1, 299}}, t.size);
+    t.hidden.laid_out(900, {{2, 302}, {3, 303}}, t.size);
+    t.all.group(shown, &t.hidden);
+    CHECK(t.all.size() == 5 && t.all[1].height != t.hidden[1].height);
+    CHECK(t.all[2].height == t.hidden[2].height && t.all[3].height == t.hidden[3].height && t.all[3].height > 0);
+}
+
 void guesses() {
     Table t;
     t.entries = {ai(std::string(200, 'x')), person("b")};
@@ -448,6 +471,7 @@ int main() {
     heights_go_with_the_mode();
     heights_survive_a_regrouping();
     heights_of_many_survive_a_regrouping();
+    pieces_go_with_the_mode();
     guesses();
     what_changed();
     only_what_is_in_sight();

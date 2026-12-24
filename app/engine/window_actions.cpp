@@ -261,15 +261,20 @@ bool prompt_notice(const WindowActionContext& c, const jl::JsonValue& action, st
     return true;
 }
 
-// {"do": "prompt_cut", "text"}: a line under the conversation, until the draft changes.
+// {"do": "prompt_cut", "given", "kept"}: of what was typed or pasted, the bytes; what was left out is said under the
+// conversation until the draft changes (window_transcript.star foot).
 bool prompt_cut(const WindowActionContext& c, const jl::JsonValue& action, std::string& why) {
-    if (!with_engine(c, why)) return false;
-    const auto* text = text_field(action, "text");
-    if (text == nullptr || text->empty()) {
-        why = "it needs a text";
+    const auto given = number_field(action, "given"), kept = number_field(action, "kept");
+    if (!given || !kept || *kept < 0 || *given <= *kept) {
+        why = "it needs how many bytes were given, and how many of them kept";
         return false;
     }
-    c.engine->prompt_cut(*text);
+    const auto* tab = c.shell.tab_strip().active_tab();
+    if (tab == nullptr || tab->group != window::TabGroup::Ai || !c.shell.client_lock().draws_content()) {
+        why = "no conversation is shown";
+        return false;
+    }
+    c.shell.prompt_was_cut(tab->session_id, static_cast<std::size_t>(*given), static_cast<std::size_t>(*kept));
     return true;
 }
 
@@ -360,6 +365,7 @@ constexpr Action kActions[] = {
     {"copy_message", copy_message},
     {"transcript_selected", transcript_selected},
     {"quote", quote_clip},
+    {"image_not_copied", image_not_copied},
     {"menu_shown", menu_shown},
     {"menu_hidden", menu_hidden},
     {"select_session", select_session},
