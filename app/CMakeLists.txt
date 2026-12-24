@@ -756,6 +756,7 @@ if(NEXUS_UNIFIED_ENGINE)
         add_executable(app_engine_caps_honest_test tests/engine_caps_honest_test.cpp)
         target_link_libraries(app_engine_caps_honest_test PRIVATE nexus_app_engine)
         target_include_directories(app_engine_caps_honest_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../core)
+        target_compile_definitions(app_engine_caps_honest_test PRIVATE NEXUS_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/..")
         target_compile_options(app_engine_caps_honest_test PRIVATE ${app_warnings})
         file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_caps_honest_test)
         add_test(NAME app_engine_caps_honest_test COMMAND app_engine_caps_honest_test
@@ -938,6 +939,20 @@ if(NEXUS_UNIFIED_ENGINE)
                        invariant PROPERTY NoGroupAliveWhenTerminal NODEADLOCK)
             engine_tlc(app_engine_tlc_async_reused_conn EngineAsyncJobs witnesses/WEngineAsyncReusedConnId.cfg
                        invariant PROPERTY NoReplyToWrongGeneration NODEADLOCK)
+            # Queueing (row 3.9): 2 workers and 3 jobs, safety and the liveness of a queued job, and four reversed
+            # witnesses: refusing at capacity, starting out of order, starting a cancelled queued job, never starting.
+            engine_tlc(app_engine_tlc_async_queue EngineAsyncJobs EngineAsyncJobsQueue.cfg pass NODEADLOCK)
+            engine_tlc(app_engine_tlc_async_refuse_at_capacity EngineAsyncJobs witnesses/WEngineAsyncRefuseAtCapacity.cfg
+                       invariant PROPERTY NoCapacityRefusal NODEADLOCK)
+            engine_tlc(app_engine_tlc_async_out_of_order EngineAsyncJobs witnesses/WEngineAsyncStartOutOfOrder.cfg
+                       invariant PROPERTY StartsInSubmissionOrder NODEADLOCK)
+            engine_tlc(app_engine_tlc_async_cancelled_queued_starts EngineAsyncJobs
+                       witnesses/WEngineAsyncStartCancelledQueued.cfg invariant PROPERTY NoGroupAliveWhenTerminal NODEADLOCK)
+            engine_tlc(app_engine_tlc_async_no_start_on_free EngineAsyncJobs witnesses/WEngineAsyncNoStartOnFree.cfg
+                       temporal PROPERTY QueuedEventuallyLeaves NODEADLOCK)
+            # The liveness of a queued job at 2 workers and 3 jobs (about 45 s of TLC): its name is outside the per-PR
+            # async-jobs job's ^app_engine_tlc_async_ (a 2-minute limit), so the nightly v2-models job runs it.
+            engine_tlc(app_engine_tlc_queue_live_async_jobs EngineAsyncJobs EngineAsyncJobsQueueLive.cfg pass NODEADLOCK)
             engine_tlc(app_engine_tlc_async_trace EngineAsyncJobsTrace EngineAsyncJobsTrace.cfg pass
                        WALK app_engine_async_jobs_walk DATA EngineAsyncJobsTraceData SEED 1 STEPS 48)
             engine_tlc(app_engine_tlc_async_trace_bad EngineAsyncJobsTrace EngineAsyncJobsTrace.cfg
@@ -946,6 +961,9 @@ if(NEXUS_UNIFIED_ENGINE)
             engine_tlc(app_engine_tlc_async_trace_deadlock EngineAsyncJobsTrace EngineAsyncJobsTrace.cfg
                        deadlock
                        WALK app_engine_async_jobs_walk DATA EngineAsyncJobsTraceData SEED 1 STEPS 48 FAULTY disabled-step)
+            engine_tlc(app_engine_tlc_async_trace_queue_bad EngineAsyncJobsTrace EngineAsyncJobsTrace.cfg
+                       invariant PROPERTY Matches
+                       WALK app_engine_async_jobs_walk DATA EngineAsyncJobsTraceData SEED 1 STEPS 48 FAULTY queue-order)
 
             engine_tlc(app_engine_tlc_line_buffer EngineLineBuffer EngineLineBuffer.cfg pass NODEADLOCK)
             engine_tlc(app_engine_tlc_line_buffer_unbounded EngineLineBuffer witnesses/WEngineLineUnbounded.cfg

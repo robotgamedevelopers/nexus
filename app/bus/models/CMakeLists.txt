@@ -42,6 +42,8 @@ app_bus_tlc(app_bus_tlc_secretmessage AppBus witnesses/WAppBusSecretMessage.cfg 
 app_bus_tlc(app_bus_tlc_stackscheduled AppBus witnesses/WAppBusStackScheduled.cfg invariant PROPERTY NoStackedScheduled)
 app_bus_tlc(app_bus_tlc_closerestores AppBus witnesses/WAppBusCloseRestores.cfg invariant PROPERTY ArchivedStaysArchived)
 app_bus_tlc(app_bus_tlc_migratedrop AppBus witnesses/WAppBusMigrateDrop.cfg invariant PROPERTY NoMessageLostOnMigrate)
+app_bus_tlc(app_bus_tlc_dispatchbehind AppBus witnesses/WAppBusDispatchBehind.cfg invariant PROPERTY OneUnconfirmedBatch)
+app_bus_tlc(app_bus_tlc_revivebehind AppBus witnesses/WAppBusReviveBehind.cfg invariant PROPERTY OneUnconfirmedBatch)
 
 foreach(seed 1 2 3)
     app_bus_tlc(app_bus_tlc_trace_${seed} AppBusTrace AppBusTrace.cfg pass
@@ -51,8 +53,30 @@ app_bus_tlc(app_bus_tlc_trace_faulty AppBusTrace AppBusTrace.cfg invariant PROPE
             WALK app_bus_walk DATA AppBusTraceData SEED 1 STEPS 300 FAULTY silentlylost)
 app_bus_tlc(app_bus_tlc_trace_faulty_migratedrop AppBusTrace AppBusTrace.cfg invariant PROPERTY Matches
             WALK app_bus_walk DATA AppBusTraceData SEED 1 STEPS 300 FAULTY migratedrop)
+# The code taking a session's next batch behind its unconfirmed one: AppBus's DispatchSet has no step for it, and
+# the trace must stop at the record before the walk's fault. Seed 1, as seeds 2 to 5 never dispatch while a batch is
+# unconfirmed (the walk then fails by name: fault never reached).
+app_bus_tlc(app_bus_tlc_trace_faulty_dispatchbehind AppBusTrace AppBusTrace.cfg deadlock
+            WALK app_bus_walk DATA AppBusTraceData SEED 1 STEPS 300 FAULTY dispatchbehind)
 app_bus_tlc(app_bus_tlc_trace_faulty_skipnotice AppBusTrace AppBusTrace.cfg invariant PROPERTY Matches
             WALK app_bus_walk DATA AppBusTraceData SEED 1 STEPS 300 FAULTY skipnotice)
+
+# Swap row 3.1: what the bus forgets (app/bus/prune.h), its two reversed witnesses, and the walk of the real code.
+app_bus_tlc(app_bus_tlc_prune AppBusPrune AppBusPrune.cfg pass)
+app_bus_tlc(app_bus_tlc_prune_timers AppBusPrune AppBusPruneTimers.cfg pass)
+app_bus_tlc(app_bus_tlc_prune_live AppBusPrune witnesses/WAppBusPruneLive.cfg invariant PROPERTY NeverPruneUndelivered)
+app_bus_tlc(app_bus_tlc_prune_current AppBusPrune witnesses/WAppBusPruneCurrent.cfg invariant PROPERTY FiresOnce)
+app_bus_tlc(app_bus_tlc_prune_open AppBusPrune witnesses/WAppBusPruneOpen.cfg invariant PROPERTY PrunedOnlyClosed)
+app_bus_tlc(app_bus_tlc_prune_backward AppBusPrune witnesses/WAppBusPruneBackward.cfg invariant
+            PROPERTY OccurrenceGivenOnce)
+foreach(seed 1 2 3)
+    app_bus_tlc(app_bus_tlc_prune_trace_${seed} AppBusPruneTrace AppBusPruneTrace.cfg pass
+                WALK app_bus_prune_walk DATA AppBusPruneTraceData SEED ${seed} STEPS 300)
+endforeach()
+app_bus_tlc(app_bus_tlc_prune_trace_faulty_live AppBusPruneTrace AppBusPruneTrace.cfg invariant PROPERTY Matches
+            WALK app_bus_prune_walk DATA AppBusPruneTraceData SEED 1 STEPS 300 FAULTY prunelive)
+app_bus_tlc(app_bus_tlc_prune_trace_faulty_current AppBusPruneTrace AppBusPruneTrace.cfg invariant PROPERTY Matches
+            WALK app_bus_prune_walk DATA AppBusPruneTraceData SEED 1 STEPS 300 FAULTY prunecurrent)
 
 # The bridge to the outside message bus (bridge.h): the model, its liveness, its reversed witnesses, and the walk of
 # the real OutsideBridge and BusEngine checked through BusBridgeTrace.tla; each faulty walk must leave the model.
@@ -62,13 +86,17 @@ app_bus_tlc(app_bus_tlc_bridge_recordbeforerelay BusBridge witnesses/WBusBridgeR
             PROPERTY OutNothingLost)
 app_bus_tlc(app_bus_tlc_bridge_resend BusBridge witnesses/WBusBridgeResend.cfg invariant PROPERTY OutAppliedOnce)
 app_bus_tlc(app_bus_tlc_bridge_nodedupe BusBridge witnesses/WBusBridgeNoDedupe.cfg invariant PROPERTY InAppliedOnce)
+app_bus_tlc(app_bus_tlc_bridge_recoverinflight BusBridge witnesses/WBusBridgeRecoverInFlight.cfg invariant
+            PROPERTY WatchedIsSending)
+app_bus_tlc(app_bus_tlc_bridge_refusedrequeued BusBridge witnesses/WBusBridgeRefusedRequeued.cfg invariant
+            PROPERTY RefusedStaysNotSent)
 app_bus_tlc(app_bus_tlc_bridge_keywithoutinbox BusBridge witnesses/WBusBridgeKeyWithoutInbox.cfg invariant
             PROPERTY InNothingLost)
 foreach(seed 1 2 3)
     app_bus_tlc(app_bus_tlc_bridge_trace_${seed} BusBridgeTrace BusBridgeTrace.cfg pass
                 WALK app_bus_bridge_walk DATA BusBridgeTraceData SEED ${seed} STEPS 300)
 endforeach()
-foreach(fault recordbeforerelay resend nodedupe keywithoutinbox)
+foreach(fault recordbeforerelay resend nodedupe keywithoutinbox recoverinflight refusedrequeued)
     app_bus_tlc(app_bus_tlc_bridge_trace_faulty_${fault} BusBridgeTrace BusBridgeTrace.cfg deadlock
                 WALK app_bus_bridge_walk DATA BusBridgeTraceData SEED 1 STEPS 300 FAULTY ${fault})
 endforeach()
