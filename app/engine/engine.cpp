@@ -43,6 +43,7 @@
 #include <fstream>
 #include <iterator>
 #include <limits>
+#include <random>
 #include <thread>
 #include <tuple>
 
@@ -1151,8 +1152,19 @@ Status fill_roster_from_config(const std::string& state_dir, ConfiguredRoster& o
     if (!any_admin || out.admin_name.empty()) {
         return Status{Code::invalid, 0, "roster: no seat is marked admin"};
     }
+    out.registry = std::move(reg);
     return Status{};
 }
+
+// Every program and directory there: what a test's mock process host stands for.
+class EverythingThere final : public AiFileLook {
+public:
+    int listable(const std::string&) override { return 0; }
+    int executable(const std::string&) override { return 0; }
+    AiPlace place(const std::string&) override { return AiPlace::Ordinary; }
+    AiGrant privacy(const std::string&, AiPlace) override { return AiGrant::Granted; }
+    bool mac() const override { return false; }
+};
 
 }  // namespace
 
@@ -2154,6 +2166,43 @@ Status UnifiedServerEngine::open_components(
             return Status{Code::os, 0, "could not publish roster sessions: " + published.message()};
         }
     }
+    {
+        AiFactsConfig facts;
+        facts.registry = std::move(loaded.registry);
+        facts.binaries = binaries;
+        facts.state_dir = cfg_.state_dir;
+        facts.roster.login_home = cfg_.login_home;
+        facts.roster.host_name = local_host_name();
+        facts.roster.machine = server_machine(cfg_.machine_name, facts.roster.host_name);
+        facts.look = cfg_.ai_file_look_override;
+        if (!facts.look && cfg_.driver_process_host_override != nullptr) facts.look = std::make_shared<EverythingThere>();
+        ai_facts_ = std::make_unique<AiFacts>(*store_, std::move(facts), [this](AsyncJobSpec spec) {
+            const auto jobs = shared_async_jobs();
+            spec.conn = default_async_conn_;
+            spec.started_at_ms = bus_clock_ ? bus_clock_->now_ms() : 0ULL;
+            spec.deadline_ms = spec.started_at_ms + kAiCheckMs;
+            return jobs && jobs->submit(std::move(spec)).ok();
+        });
+        if (const auto published = ai_facts_->open(); !published.is_ok()) {
+            return Status{Code::os, 0, "could not publish the AIs' facts: " + published.message()};
+        }
+    }
+    attention_ = std::make_unique<AttentionFacts>(*store_, [this]() -> std::uint64_t {
+        if (!starlark_) return 0;
+        const auto said = starlark_->call("scripts/policy/attention.star", "long_turn_seconds", "[]");
+        std::uint64_t seconds = 0;
+        const char* const end = said.result_json.data() + said.result_json.size();
+        if (!said.ok || std::from_chars(said.result_json.data(), end, seconds).ptr != end) return 0;
+        return seconds * 1000;
+    }, [this](std::uint64_t sid) { return drivers_ && drivers_->session(std::to_string(sid)) != nullptr; });
+    {
+        // This run's number: 48 random bits, so that a script holds it exactly, and never 0 (no run).
+        std::random_device rd;
+        const std::uint64_t run = ((static_cast<std::uint64_t>(rd()) << 16) ^ rd()) & 0xFFFFFFFFFFFFULL;
+        if (const auto cleared = attention_->open(run == 0 ? 1 : run); !cleared.is_ok()) {
+            return Status{Code::os, 0, "could not clear the attention marks: " + cleared.message()};
+        }
+    }
 
     // A13 + Game S1-S9: Starlark Host bound to A2 Store, A9 Bus, A6 Jobs
     starlark_caps_ = std::make_unique<starlark::CapabilityHost>();
@@ -2872,6 +2921,8 @@ void UnifiedServerEngine::close() {
     board_host_.reset();
     starlark_.reset();
     starlark_caps_.reset();
+    ai_facts_.reset();
+    attention_.reset();
     cursor_.reset();
     bus_.reset();
     bus_wake_sink_.reset();
@@ -3389,6 +3440,9 @@ store::Status UnifiedServerEngine::dispatch_window_prompts(std::uint64_t now_ms)
         if (window_session_allowed(row.session_id, window_prompt_routes())) {
             const auto route = route_slash_command(starlark_.get(), row.prompt);
             const bool is_prompt = route && route->op == "prompt";
+            if (is_prompt && ai_facts_) {
+                if (const auto* asked = drivers_->session(row.session_id)) ai_facts_->prompted(asked->config.ai_name);
+            }
             const auto* pre_sess = drivers_->session(row.session_id);
             const std::string seat_ai = pre_sess ? bus::ascii_lower(pre_sess->config.ai_name) : std::string{};
             const auto submitted = is_prompt
@@ -3539,6 +3593,11 @@ store::Status UnifiedServerEngine::project_driver(const drivers::SessionSnapshot
     activity.queued_wakeable_bus = ready && snap.wake_pending;
     activity.held = snap.sign_in_held;
     activity.crashed = snap.driver_down || (!snap.driver_alive && snap.last_exit_status.value_or(0) != 0);
+    // An idle session of an AI the health check found cannot run shows down, not grey (v1 Hub::refresh).
+    if (!activity.open_turn && !activity.queued_prompts && !activity.queued_wakeable_bus && activity.child_agents == 0 &&
+        ai_facts_ && ai_facts_->not_ready(snap.config.ai_name)) {
+        activity.crashed = true;
+    }
     activity.turn_errored = input.last_turn_errored;
     activity.credits_out = input.credits_out;
     activity.account = snap.config.account;
@@ -3594,6 +3653,12 @@ void UnifiedServerEngine::stop_sync_channel() {
         }
         server_sync_->stop();
         server_sync_.reset();  // The caller may now destroy the borrowed transport.
+        if (attention_) {
+            attention_->link_ended();
+            if (const auto gone = attention_->flush(); !gone.is_ok()) {
+                std::fprintf(stderr, "nexus engine: a window's view was not cleared: %s\n", gone.message().c_str());
+            }
+        }
     }
 }
 
@@ -3609,9 +3674,15 @@ std::size_t UnifiedServerEngine::tick_bus() {
             std::fprintf(stderr, "nexus engine: prompt delivery needs recovery\n");
         }
         const auto local_routes = window_prompt_routes();
+        // How long a turn ran and when an AI is checked again are told by a clock that is never set back (v1
+        // server.cpp:124); a test's clock is both.
+        const std::uint64_t steady_ms = cfg_.clock_override != nullptr
+            ? now_ms
+            : static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                  std::chrono::steady_clock::now().time_since_epoch()).count());
         driver_polling_.tick(
             [this](const std::string& after) { return drivers_->next_session_id(after); },
-            [this, now_ms, &local_routes](const std::string& sid_str) {
+            [this, now_ms, steady_ms, &local_routes](const std::string& sid_str) {
                 // Drain replies before publishing turn state. This tick also runs while
                 // the window is disconnected. Never wait on one driver for another.
                 const auto* before = drivers_->session(sid_str);
@@ -3633,7 +3704,12 @@ std::size_t UnifiedServerEngine::tick_bus() {
                 if (snap == nullptr) return;
                 const auto bus_sid = numeric_session_id(sid_str);
                 if (bus_sid == 0) return;
-                if (window_session_allowed(sid_str, local_routes) && !project_driver(*snap, bus_sid).is_ok()) {
+                const bool shown = window_session_allowed(sid_str, local_routes);
+                if (ai_facts_) ai_facts_->session_seen(*snap, bus_sid, shown);
+                if (shown && attention_) {
+                    attention_->session_polled(*snap, bus_sid, drivers_->session_activity(sid_str, now_ms), steady_ms);
+                }
+                if (shown && !project_driver(*snap, bus_sid).is_ok()) {
                     std::fprintf(stderr, "nexus engine: session projection failed\n");
                 }
                 bus::DriverSessionState dstate;
@@ -3650,6 +3726,16 @@ std::size_t UnifiedServerEngine::tick_bus() {
                 }
             },
             [] { return std::chrono::steady_clock::now(); });
+        if (ai_facts_) {
+            if (const auto facts = ai_facts_->tick(steady_ms); !facts.is_ok()) {
+                std::fprintf(stderr, "nexus engine: the AIs' facts were not written: %s\n", facts.message().c_str());
+            }
+        }
+        if (attention_) {
+            if (const auto marks = attention_->flush(); !marks.is_ok()) {
+                std::fprintf(stderr, "nexus engine: the attention marks were not written: %s\n", marks.message().c_str());
+            }
+        }
     }
     retry_failed_login_seed_notice();
     if (legacy_account_homes_left_) legacy_account_homes_left_ = !move_legacy_account_homes();

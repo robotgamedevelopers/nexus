@@ -217,6 +217,13 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/roster_settings.cpp
         engine/session_facts.h
         engine/session_facts.cpp
+        engine/ai_checks.h
+        engine/ai_checks.cpp
+        engine/ai_file_look.cpp
+        engine/ai_facts.h
+        engine/ai_facts.cpp
+        engine/attention_facts.h
+        engine/attention_facts.cpp
         engine/server_dashboards.h
         engine/ui_layer_store.h
         engine/window_facts.h
@@ -313,6 +320,10 @@ if(NEXUS_UNIFIED_ENGINE)
         nexus_core_platform
         ${CMAKE_DL_LIBS})
     target_compile_options(nexus_app_engine PRIVATE ${app_warnings})
+    if(APPLE)
+        # ai_file_look.cpp asks macOS privacy's preflight with a CFString.
+        target_link_libraries(nexus_app_engine PRIVATE "-framework CoreFoundation")
+    endif()
     if(NEXUS_APP_TESTS)
         target_compile_definitions(nexus_app_engine PUBLIC NEXUS_APP_ENGINE_TESTS=1)
     endif()
@@ -667,7 +678,7 @@ if(NEXUS_UNIFIED_ENGINE)
                 cursor_meter bus_peer_notice secret_redaction
                 model_effort_switch scheduled_wake slash_commands board_roundtrip
                 repeating_wake_cancel turn_interrupt
-                child_agents tool_call_lifecycle starlark_reload image_sync usage_meter session_facts sync_facts dashboards window_keys
+                child_agents tool_call_lifecycle starlark_reload image_sync usage_meter session_facts sync_facts ai_facts attention dashboards window_keys
                 session_name reply_image attachment
                 three_ai_concurrent window_handover resize_keyboard session_waits
                 secret_dialog multiline_composer transcript_scroll client_lock
@@ -865,6 +876,15 @@ if(NEXUS_UNIFIED_ENGINE)
             target_compile_definitions(app_engine_async_jobs_walk PRIVATE _CRT_SECURE_NO_WARNINGS)
         endif()
 
+        foreach(walk IN ITEMS ai_facts attention_facts)
+            add_executable(app_engine_${walk}_walk tests/engine_${walk}_walk.cpp)
+            target_link_libraries(app_engine_${walk}_walk PRIVATE nexus_app_engine)
+            target_compile_options(app_engine_${walk}_walk PRIVATE ${app_warnings})
+            if(MSVC)
+                target_compile_definitions(app_engine_${walk}_walk PRIVATE _CRT_SECURE_NO_WARNINGS)
+            endif()
+        endforeach()
+
         add_executable(app_walled_runner_walk tests/walled_runner_walk.cpp)
         target_link_libraries(app_walled_runner_walk PRIVATE nexus_app_walled_runner)
         target_include_directories(app_walled_runner_walk PRIVATE
@@ -1020,6 +1040,35 @@ if(NEXUS_UNIFIED_ENGINE)
                        deadlock
                        WALK app_engine_async_jobs_walk DATA EngineAsyncJobsTraceData SEED 1 STEPS 48 FAULTY disabled-step)
 
+            # What the server holds of each AI's account and proof, and the attention marks it owes the store.
+            engine_tlc(app_engine_tlc_ai_facts EngineAiFacts EngineAiFacts.cfg pass NODEADLOCK)
+            engine_tlc(app_engine_tlc_ai_facts_keep_proof EngineAiFacts witnesses/WEngineAiFactsKeepProof.cfg
+                       invariant PROPERTY ReadyIsProven NODEADLOCK)
+            engine_tlc(app_engine_tlc_ai_facts_hold_counts EngineAiFacts witnesses/WEngineAiFactsHoldCounts.cfg
+                       invariant PROPERTY WorksIsSignedIn NODEADLOCK)
+            engine_tlc(app_engine_tlc_ai_facts_lift_clears EngineAiFacts witnesses/WEngineAiFactsLiftClears.cfg
+                       invariant PROPERTY WorksIsSignedIn NODEADLOCK)
+            engine_tlc(app_engine_tlc_ai_facts_start_proves EngineAiFacts witnesses/WEngineAiFactsStartProves.cfg
+                       invariant PROPERTY ReadyIsProven NODEADLOCK)
+            engine_tlc(app_engine_tlc_attention_facts EngineAttentionFacts EngineAttentionFacts.cfg pass NODEADLOCK)
+            engine_tlc(app_engine_tlc_attention_facts_forget EngineAttentionFacts witnesses/WEngineAttentionForget.cfg
+                       invariant PROPERTY NothingForgotten NODEADLOCK)
+            engine_tlc(app_engine_tlc_attention_facts_down EngineAttentionFacts witnesses/WEngineAttentionDown.cfg
+                       invariant PROPERTY DownIsNoFinish NODEADLOCK)
+            foreach(seed 1 2 3)
+                engine_tlc(app_engine_tlc_ai_facts_trace_${seed} EngineAiFactsTrace EngineAiFactsTrace.cfg pass
+                           WALK app_engine_ai_facts_walk DATA EngineAiFactsTraceData SEED ${seed} STEPS 200)
+                engine_tlc(app_engine_tlc_attention_facts_trace_${seed} EngineAttentionFactsTrace
+                           EngineAttentionFactsTrace.cfg pass
+                           WALK app_engine_attention_facts_walk DATA EngineAttentionFactsTraceData SEED ${seed} STEPS 300)
+            endforeach()
+            engine_tlc(app_engine_tlc_ai_facts_trace_bad EngineAiFactsTrace EngineAiFactsTrace.cfg
+                       invariant PROPERTY Matches
+                       WALK app_engine_ai_facts_walk DATA EngineAiFactsTraceData SEED 1 STEPS 200 FAULTY proof)
+            engine_tlc(app_engine_tlc_attention_facts_trace_bad EngineAttentionFactsTrace EngineAttentionFactsTrace.cfg
+                       invariant PROPERTY Matches
+                       WALK app_engine_attention_facts_walk DATA EngineAttentionFactsTraceData SEED 1 STEPS 300 FAULTY forget)
+
             engine_tlc(app_engine_tlc_line_buffer EngineLineBuffer EngineLineBuffer.cfg pass NODEADLOCK)
             engine_tlc(app_engine_tlc_line_buffer_unbounded EngineLineBuffer witnesses/WEngineLineUnbounded.cfg
                        invariant PROPERTY BufferBounded NODEADLOCK)
@@ -1110,6 +1159,16 @@ if(NEXUS_UNIFIED_ENGINE)
             set_tests_properties(app_engine_account_homes_test PROPERTIES LABELS unit TIMEOUT 60)
         endif()
         # Row 1.16 part 1: the roster's per-AI settings (app/engine/roster_settings.h), unit and through the start path.
+        add_executable(app_engine_attention_unit_test tests/engine_attention_unit_test.cpp)
+        target_link_libraries(app_engine_attention_unit_test PRIVATE nexus_app_engine)
+        target_compile_options(app_engine_attention_unit_test PRIVATE ${app_warnings})
+        add_test(NAME app_engine_attention_unit_test COMMAND app_engine_attention_unit_test)
+        set_tests_properties(app_engine_attention_unit_test PROPERTIES LABELS unit TIMEOUT 60)
+        add_executable(app_engine_ai_checks_unit_test tests/engine_ai_checks_unit_test.cpp)
+        target_link_libraries(app_engine_ai_checks_unit_test PRIVATE nexus_app_engine)
+        target_compile_options(app_engine_ai_checks_unit_test PRIVATE ${app_warnings})
+        add_test(NAME app_engine_ai_checks_unit_test COMMAND app_engine_ai_checks_unit_test)
+        set_tests_properties(app_engine_ai_checks_unit_test PROPERTIES LABELS unit TIMEOUT 60)
         add_executable(app_engine_roster_settings_unit_test tests/engine_roster_settings_unit_test.cpp)
         target_link_libraries(app_engine_roster_settings_unit_test PRIVATE nexus_app_engine)
         target_compile_options(app_engine_roster_settings_unit_test PRIVATE ${app_warnings})
