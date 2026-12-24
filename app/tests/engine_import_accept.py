@@ -508,6 +508,9 @@ def main():
     ais = {s.ai for s in sessions.values()}
     print("stopped", sum(applied.get(b"nexus:stopped:" + ai, 0) % 2 for ai in ais))
     of = lambda text: sha(text).encode()
+    # The bus folds a name's case: of two that differ in it alone, the roster's counts.
+    names = {a["name"].encode() for a in json.loads(read(os.path.join(v1, "nexus-config", "ais.json")) or b"{}").get("ais", [])}
+    duty = {ai.lower(): duty[ai] for ai in sorted(duty, key=lambda ai: (ai in names, [-c for c in ai]))}
     print("duty", len(duty), "off", sum(d[1] == b"2" for d in duty.values()), "sha256",
           sha(b"".join(sorted(d[2] for d in duty.values()))))
     lines = [b"%d %s\n" % (sid, of(notice(s.driver))) for sid, s in sessions.items() if notice(s.driver) is not None]

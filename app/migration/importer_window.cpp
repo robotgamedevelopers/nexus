@@ -80,8 +80,8 @@ public:
         if (const Status st = read_drafts(*client, session_of); !st.ok()) return st;
         if (primary_) {
             notices_.push_back("v1's primary conversation, the installing AI's own, is no AI of the roster and has no tab in v2's "
-                               "window: its place among the tabs, that it was selected and its unsent text are not carried, "
-                               "and are still in v1's files");
+                               "window: its place among the tabs, its selection and its unsent text, where it had them, are "
+                               "not carried, and are still in v1's files");
         }
         return name_dropped(*client);
     }
@@ -133,6 +133,7 @@ private:
             doc.find("selected") == nullptr) {
             return bad;
         }
+        if (std::any_of(tabs->arr.begin(), tabs->arr.end(), [](const JsonValue& t) { return !t.is_array(); })) return bad;
         std::set<std::string> seen;
         for (const V1LayoutTab& tab : home.layout_tabs) {
             const auto colon = tab.key.find(':');

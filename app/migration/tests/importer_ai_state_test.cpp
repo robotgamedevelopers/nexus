@@ -88,7 +88,8 @@ std::string notices_of(const ImportReport& rep, const std::string& kind) {
 struct Opened {
     std::unique_ptr<store::Fs> os = store::make_os_fs();
     std::unique_ptr<store::Store> st;
-    explicit Opened(const std::string& to) {
+    explicit Opened(const std::string& to) { open(to); }
+    void open(const std::string& to) {
         store::OpenOptions opts;
         opts.create_if_missing = false;
         check(store::Store::open(*os, to + "/store", opts, st).is_ok(), "the v2 store opens");
@@ -202,7 +203,18 @@ void whole() {
           "and the receipt says v2 reads neither: " + said);
     check(said.find(kFixtureGoal) == std::string::npos, "without the goal's text");
 
-    // released
+    // released, birch's driver having been started on the import by a v2 that was killed
+    {
+        Opened v2(to);
+        store::Record rec;
+        check(v2.st->get_into(drivers::DriverSessionManager::kSessionKind, "2", rec), "birch's record is there");
+        auto s = v2.session("2");
+        s.durable_live = true;
+        s.return_carried = true;
+        check(v2.st->transact([&](store::Transaction& tx) {
+                  return tx.put(rec.kind, rec.key, drivers::encode_session_record(s), rec.schema);
+              }).is_ok() && v2.st->close().is_ok(), "and is changed");
+    }
     GateOptions g;
     g.from = v1;
     g.to = to;
@@ -215,11 +227,18 @@ void whole() {
     check(v2.st->list(kV1GatedEndedWorkKind).empty() && v2.st->list(kV1GatedMailKind).empty(), "nothing is held back");
     for (const char* id : {"1", "2"}) {
         const auto s = v2.session(id);
-        check(s.return_owed == 1 && s.open_turn == 0 && s.driver_down && !s.return_carried &&
+        check(s.return_owed == 1 && s.open_turn == 0 && s.driver_down && !s.durable_live && !s.return_carried &&
                   s.last_return_notice.find("nexus: notice ended-work-") == 0 &&
                   s.last_return_notice.find("]\n\n[RETURNED: nexus-server restarted") != std::string::npos,
               std::string("session ") + id + " is owed its notice, then the word of its cut turn: " + s.last_return_notice);
     }
+    check(v2.st->close().is_ok(), "the store closes");
+    v2.st.reset();
+    GateReport again;
+    const Status twice = release_v1_gate(g, again);
+    check(twice.ok() && again.ended_work == 0 && again.held_messages == 0 && again.sessions == 0, "a second release finds nothing");
+    v2.open(to);
+    check(v2.session("1").return_owed == 1, "and owes no notice twice");
     const auto alder = v2.session("1");
     check(alder.queue.size() == 1 && !alder.queue.front().is_peer, "alder, off duty, has the person's prompt in its queue alone");
     for (const char* id : {kDutyWaitingId, kDutyTurnMailId, kHeldMessageId}) {
