@@ -18,19 +18,19 @@
 //                            exists
 //   stopped_stays_stopped    an AI the person stopped in v1 is stopped in v2, on the bus and in its session, also after
 //                            the gate gave the session what v1 owed it; one prompted since is not
-//   too_long_keeps_the_newest  a session over what v2 can go on with in one record arrives with its newest entries, and the
-//                            tab and the receipt say how many stayed behind
+//   too_long_is_no_length    a session over 64 MiB arrives whole, kept as v2's own server keeps one
+//   too_long_an_entry_refuses  an entry no record can hold refuses by session and size, before --to exists
 //   cleared_stays_cleared    nothing from before a /clear is shown, held or counted as a reply
 //
 // No real time, no network; everything lives under the test's own working directory.
 #include "../importer.h"
 #include "../importer_gate.h"
-#include "../importer_session_cut.h"
 #include "../importer_v1_state.h"
 #include "../v1_parsers.h"
 #include "importer_v1_fixture.h"
 
 #include "../../bus/types.h"
+#include "../../drivers/session_record.h"
 #include "../../drivers/sessions.h"
 #include "../../store/fs.h"
 #include "../../store/schema.h"
@@ -162,7 +162,8 @@ void sessions_end_to_end() {
     std::map<std::string, drivers::SessionSnapshot> snaps;
     for (const auto& r : records) {
         drivers::SessionSnapshot snap;
-        check(drivers::decode_session_record(store::ByteSpan(r.value), snap).is_ok(),
+        bool move_over = false;
+        check(drivers::SessionRecords(*s2).load(r, snap, move_over).is_ok(),
               "the record " + r.key + " decodes with the manager's own reader");
         check(snap.global_id.size() > 37 && snap.global_id.substr(37) == snap.config.session_id, "the record names v2's server, as v2 itself stamps one");
         snaps[r.key] = snap;
@@ -381,7 +382,7 @@ void stopped_stays_stopped() {
     }
 }
 
-// The driver session record of `id` in the import at `to`.
+// The session `id` of the import at `to`, read as v2 reads it.
 drivers::SessionSnapshot session_of(const std::string& to, const std::string& id) {
     drivers::SessionSnapshot snap;
     auto os = store::make_os_fs();
@@ -389,74 +390,63 @@ drivers::SessionSnapshot session_of(const std::string& to, const std::string& id
     store::OpenOptions opts;
     opts.create_if_missing = false;
     opts.read_only = true;
-    store::Record rec;
-    check(store::Store::open(*os, to + "/store", opts, v2).is_ok() &&
-              v2->get_into(std::string(drivers::DriverSessionManager::kSessionKind), id, rec) &&
-              drivers::decode_session_record(store::ByteSpan(rec.value), snap).is_ok(),
-          "session " + id + " reads back");
+    check(store::Store::open(*os, to + "/store", opts, v2).is_ok(), "the v2 store opens");
+    const auto rec = v2 ? drivers::whole_session_record(*v2, id) : std::nullopt;
+    check(rec && drivers::decode_session_record(store::ByteSpan(rec->value), snap).is_ok(), "session " + id + " reads back");
     return snap;
 }
 
-// A session longer than v2 can go on with in one record: its newest entries arrive, whole and in order, the tab and the
-// receipt say how many stayed behind, there is room to go on, and the other sessions are whole. One entry of any size that
-// v1 can hold (1 MiB) never costs a session.
-void too_long_keeps_the_newest() {
+// A session longer than one record of v2's store holds arrives whole and in order: each entry is a record of its own.
+void too_long_is_no_length() {
     TempDir t;
     const std::string v1 = t.path + "/v1", to = t.path + "/v2";
     V1StoreState st = fixture_store();
     const std::size_t old = st.sessions[3].transcript.size();
     const std::string words(std::size_t{1} << 20, 'x');
-    for (int i = 0; i < 50; ++i) st.sessions[3].transcript.push_back(fixture_entry(i % 2 == 0 ? 0 : 1, std::to_string(i) + " " + words, kT0 + 10000 + static_cast<std::uint64_t>(i)));
+    for (int i = 0; i < 70; ++i) {
+        st.sessions[3].transcript.push_back(fixture_entry(i % 2 == 0 ? 0 : 1, std::to_string(i) + " " + words, kT0 + 10000 + static_cast<std::uint64_t>(i)));
+    }
     make_v1_from(v1, st);
     ImportReport rep;
     const Status got = import(v1, to, rep);
-    check(got.ok(), "a store with a very long session imports: " + got.message);
+    check(got.ok(), "a store with a session over 64 MiB imports: " + got.message);
     if (!got.ok()) return;
     const auto snap = session_of(to, "3");
-    using K = drivers::SessionSnapshot::TranscriptItem::Kind;
-    const std::size_t kept = snap.transcript.empty() ? 0 : snap.transcript.size() - 1, cut = old + 50 - kept;
-    check(kept >= 40 && kept < 50, std::to_string(kept) + " of its entries are here, with room for more");
-    check(!snap.transcript.empty() && snap.transcript.front().kind == K::Notice &&
-              snap.transcript.front().text.find("The first " + std::to_string(cut) + " entries of this conversation") == 0,
-          "the first thing in the tab says how many are not");
-    check(kept != 0 && snap.transcript.back().text == "49 " + words && snap.transcript[1].text == std::to_string(50 - kept) + " " + words &&
-              snap.transcript[1].at_ms == kT0 + 10000 + (50 - kept),
-          "what is here is the newest, in order, with its times");
-    check(drivers::encode_session_record(snap).size() <= store::kMaxValueBytes / 4 * 3, "and leaves v2 a quarter of a record");
-    check(std::any_of(rep.notices.begin(), rep.notices.end(), [&](const auto& n) {
-              return n.second.find("session 3 is too long for one record of v2: its first " + std::to_string(cut)) == 0;
-          }), "the receipt says so");
+    bool whole = snap.transcript.size() == old + 70;
+    for (std::size_t i = 0; whole && i < 70; ++i) {
+        whole = snap.transcript[old + i].text == std::to_string(i) + " " + words && snap.transcript[old + i].at_ms == kT0 + 10000 + i;
+    }
+    check(whole, "with every entry, in order, at its time (" + std::to_string(snap.transcript.size()) + ")");
     check(session_of(to, "1").transcript.size() == 6, "the other sessions are whole");
+    // As v2's own server keeps one: the first open has nothing to move over.
+    auto os = store::make_os_fs();
+    std::unique_ptr<store::Store> v2;
+    store::OpenOptions opts;
+    opts.create_if_missing = false;
+    opts.read_only = true;
+    check(store::Store::open(*os, to + "/store", opts, v2).is_ok(), "the v2 store opens");
+    for (const char* id : {"1", "2", "3"}) {
+        const auto rec = v2->get(std::string(drivers::DriverSessionManager::kSessionKind), id);
+        drivers::SessionSnapshot read;
+        bool move_over = true;
+        check(rec && drivers::SessionRecords(*v2).load(*rec, read, move_over).is_ok() && !move_over,
+              std::string("session ") + id + "'s transcript is a log, not in its record");
+    }
 }
 
-// The cut goes by what an entry takes in the record: many short lines, and text that is mostly escapes, lose no more than they
-// must. What is left is within one entry of the room there is.
-void cut_loses_no_more_than_it_must() {
-    using Item = drivers::SessionSnapshot::TranscriptItem;
-    for (const bool shorts : {true, false}) {
-        drivers::SessionSnapshot snap;
-        for (std::size_t i = 0; i < 2000; ++i) {
-            Item it;
-            it.kind = i % 3 == 0 ? Item::Kind::UserPrompt : i % 3 == 1 ? Item::Kind::AiText : Item::Kind::Notice;
-            it.peer = i % 6 == 0;
-            it.turn = i / 3 + 1;
-            it.at_ms = kT0 + i;
-            it.text = shorts ? "tool " + std::to_string(i) + " ok" : std::string(200, '\x1b');  // six bytes each in the record
-            snap.transcript.push_back(it);
-        }
-        const std::size_t full = drivers::encode_session_record(snap).size(), most = full / 2;
-        std::size_t entry = 0;
-        for (const Item& it : snap.transcript) entry = std::max(entry, v2_record_bytes(it) + 1);
-        const std::size_t cut = v2_entries_to_cut(snap.transcript, full - most);
-        snap.transcript.erase(snap.transcript.begin(), snap.transcript.begin() + static_cast<std::ptrdiff_t>(cut));
-        const std::size_t left = drivers::encode_session_record(snap).size();
-        // Each entry's comma is not counted, so a few more go than the least: one byte in the size of an entry.
-        check(left <= most && left + entry + cut > most,
-              std::string(shorts ? "short lines" : "escapes") + ": " + std::to_string(left) + " bytes left of " +
-                  std::to_string(most) + ", an entry at most " + std::to_string(entry));
-        check(cut > 900 && cut < 1100, "about half go for half the record: " + std::to_string(cut));
-        check(v2_entries_to_cut(snap.transcript, full * 2) == snap.transcript.size(), "no more go than there are");
-    }
+// What no record can hold is refused by the session's number and AI and the size, and nothing is made.
+void too_long_an_entry_refuses() {
+    TempDir t;
+    const std::string v1 = t.path + "/v1", to = t.path + "/v2";
+    V1StoreState st = fixture_store();
+    st.sessions[3].transcript.push_back(fixture_entry(1, std::string(static_cast<std::size_t>(store::kMaxValueBytes), 'x'), kT0));
+    make_v1_from(v1, st);
+    ImportReport rep;
+    const Status got = import(v1, to, rep);
+    check(got.code == StatusCode::Refused && got.message.find("v1 session 3 of ") != std::string::npos &&
+              got.message.find(" is 6710") != std::string::npos && got.message.find("over the 67108864") != std::string::npos,
+          "it names the session, the entry and the size: " + got.message);
+    check(!fs::exists(to), "and --to is never made");
 }
 
 // What stands before a /clear (v1's entry of kind 4) stays in v1, as v1's own server shows it no more: the tab begins after
@@ -535,8 +525,8 @@ int main() {
     no_store();
     bad_store_refuses();
     stopped_stays_stopped();
-    too_long_keeps_the_newest();
-    cut_loses_no_more_than_it_must();
+    too_long_is_no_length();
+    too_long_an_entry_refuses();
     cleared_stays_cleared();
     if (failures != 0) {
         std::fprintf(stderr, "app_migration_importer_sessions_test: %d check(s) failed\n", failures);

@@ -10,11 +10,6 @@ def import_fix_words(code):
         return "both roster files must be there together, or neither"
     return code
 
-def import_cut_words(n):
-    """What stands first in a tab whose oldest entries the import of v1 left behind (app/migration/importer_sessions.cpp)."""
-    return ("The first " + n + " entries of this conversation were left in nexus v1's store: it is longer than one " +
-            "conversation can be here.")
-
 def login_seed_failed_notice(failed):
     if not failed:
         return ""
@@ -34,8 +29,6 @@ def test_migration_notices():
         fail("unexpected roster_files_pair words")
     if import_fix_words("custom") != "custom":
         fail("unexpected fallback fix words")
-    if not import_cut_words("12").startswith("The first 12 entries of this conversation"):
-        fail("unexpected words for a conversation that was cut")
     if login_seed_failed_notice([]) != "":
         fail("empty failed list should produce empty notice")
     one = login_seed_failed_notice([{"account": "codex-shared", "provider": "codex", "ai": "aurora"}])

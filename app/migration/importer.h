@@ -127,13 +127,6 @@ public:
 
     // The canonical absolute path of the v1 directory.
     const std::string& root() const noexcept { return root_; }
-
-    // Words a person reads in a tab (ImportOptions::words); `plain` when the run has none for the key.
-    std::string words(const std::string& key, const std::string& arg, const std::string& plain) const {
-        const std::string said = words_ ? words_(key, arg) : std::string();
-        return said.empty() ? plain : said;
-    }
-    void set_words(std::function<std::string(const std::string&, const std::string&)> words) { words_ = std::move(words); }
     // The v1 directory's descriptor (read only), for comparing it with --to by (device, inode).
     int root_fd() const noexcept { return root_fd_; }
 
@@ -243,7 +236,6 @@ private:
     std::vector<FileSeen> files_seen_;
     std::vector<DirSeen> dirs_seen_;
     bool sealed_ = false;
-    std::function<std::string(const std::string&, const std::string&)> words_;
 };
 
 // ---- The v2 side: everything written goes through here ----
@@ -412,9 +404,6 @@ inline constexpr int kImportSnapshotAttempts = 3;
 struct ImportOptions {
     std::string from;  // the v1 server directory
     std::string to;    // the new v2 state directory: absent (its parent must exist) or an empty directory
-    // The words of scripts/ for a key and its argument (nexus-engine import asks scripts/views/session_labels.star); empty for a
-    // key it has not. Unset: the kinds' own plain words.
-    std::function<std::string(const std::string& key, const std::string& arg)> words;
     // Test seam: called once --to is pinned, with the pinned file system; returns a file system that wraps it (a
     // recorder, a fault), owned by the caller and alive for the run. Whatever it returns is still under the guard.
     std::function<store::Fs*(store::Fs& pinned)> wrap_v2_fs;

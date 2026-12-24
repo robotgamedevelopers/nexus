@@ -1,10 +1,7 @@
 #!/usr/bin/env python3
 """Counts what a v1.0.80 server directory holds, for the import's acceptance (roadmap row 5.8).
 
-Usage: python3 -I engine_import_accept.py [--cut <session>:<n>]... <v1 server directory>
-
---cut names a session the import cut for its length, and by how many entries, as the import's notice has it: the rest of it is
-compared, and "cut <n>" stands on both sides' line.
+Usage: python3 -I engine_import_accept.py <v1 server directory>
 
 It shares no code with the importer: it reads v1's files with its own reader, written from v1.0.80's
 src/store/store.h, src/store/journal.h and src/sync/notes.h, and prints the lines
@@ -302,14 +299,8 @@ def sha(data):
 
 
 def main():
-    cut = {}  # session: how many of its oldest entries the import says it left behind
-    while "--cut" in sys.argv:
-        at = sys.argv.index("--cut")
-        sid, _, n = sys.argv[at + 1].partition(":")
-        cut[int(sid)] = int(n)
-        del sys.argv[at:at + 2]
     if len(sys.argv) != 2:
-        sys.exit("usage: python3 -I engine_import_accept.py [--cut <session>:<n>]... <v1 server directory>")
+        sys.exit("usage: python3 -I engine_import_accept.py <v1 server directory>")
     v1 = sys.argv[1]
     sessions, following, applied = store(v1)
     letter = {0: b"P", 5: b"B", 1: b"A"}
@@ -317,14 +308,13 @@ def main():
     print("sessions", len(sessions), "next", following)
     for sid in sorted(sessions):
         h, timed = hashlib.sha256(), 0
-        seen = sessions[sid].entries[shown(sessions[sid].entries) + cut.get(sid, 0):]
+        seen = sessions[sid].entries[shown(sessions[sid].entries):]
         for kind, text, _prompt, at in seen:
             k = letter.get(kind, b"N")
             kinds[k] += 1
             timed += at != 0
             h.update(b"%s %d %d\n%s" % (k, at, len(text), text))
-        print("session", sid, "entries", len(seen), "timed", timed, "sha256", h.hexdigest(),
-              *(["cut", cut[sid]] if sid in cut else []))
+        print("session", sid, "entries", len(seen), "timed", timed, "sha256", h.hexdigest())
     print("entries person", kinds[b"P"], "bus", kinds[b"B"], "ai", kinds[b"A"], "other", kinds[b"N"])
 
     # Each session's copy of each message, as v1's next start would find it (src/sync/hub.cpp readHeld, holds).
