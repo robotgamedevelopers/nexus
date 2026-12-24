@@ -1134,6 +1134,8 @@ void test_window_handover_roundtrip_and_crc_corruption() {
     d.quoted_images.push_back(QuotedImageRef{"/tmp/x.png", "blob-1", "img", {1, 2, 3}, ImageHeader{ImageFormat::Png, 64, 64}});
     a.selection_for_session(20) = TranscriptSelection{true, 1, 2, 4, 8};
 
+    a.text_steps() = -3;
+    a.tab_places() = {{"ai:Emma", "boards"}, {"tab:7", ""}};
     const auto blob = a.save_handover();
 
     // Corrupt byte must fail CRC32C without touching target state!
@@ -1142,12 +1144,14 @@ void test_window_handover_roundtrip_and_crc_corruption() {
     WindowShell b(ChromeConfig{}, PlatformAuthKind::AppleLocalAuthentication, 600.0, false);
     CHECK(!b.restore_handover(store_ns::ByteSpan(corrupt)).is_ok());
     CHECK(b.tab_strip().tabs().empty());
+    b.text_steps() = 1;   // what it read from the disk, before the other's last choice was there
 
     // Valid handover preserves tabs, active tab, draft, quoted images, selection, scroll, and undo stack!
     CHECK(b.restore_handover(store_ns::ByteSpan(blob)).is_ok());
     CHECK(b.tab_strip().tabs().size() == 2);
     CHECK(b.tab_strip().active_tab_id() == 2);
     CHECK(std::abs(b.tab_strip().find_tab(2)->scroll_y - 312.5f) < 0.02f);
+    CHECK(b.text_steps() == -3 && b.tab_places() == a.tab_places());
     CHECK(b.draft_for_session(20).text == "unsent prompt with image");
     CHECK(b.draft_for_session(20).quoted_images.size() == 1);
     CHECK(b.selection_for_session(20).active && b.selection_for_session(20).end_block == 4);
@@ -3613,6 +3617,17 @@ void test_command_w_archives_sessions_without_closing_the_ai_tab() {
     CHECK(!shell.archive_question_open());
     CHECK(press(close).kind == UiActionKind::ShortcutCloseTab);
     CHECK(shell.tab_strip().find_tab(42) == nullptr);
+
+    // Of several terminals the key goes to the one on the left, not to the last shown; then to the right; then back.
+    for (const std::uint64_t id : {51u, 52u, 53u}) {
+        terminal.tab_id = id;
+        CHECK(shell.open_tab(terminal).is_ok());
+    }
+    CHECK(shell.select_tab(51, 1.0).is_ok() && shell.select_tab(53, 1.0).is_ok());
+    CHECK(press(close).kind == UiActionKind::ShortcutCloseTab && shell.tab_strip().active_tab_id() == 52);
+    CHECK(shell.select_tab(41, 1.0).is_ok() && shell.select_tab(51, 1.0).is_ok());
+    CHECK(press(close).kind == UiActionKind::ShortcutCloseTab && shell.tab_strip().active_tab_id() == 52);
+    CHECK(press(close).kind == UiActionKind::ShortcutCloseTab && shell.tab_strip().active_tab_id() == 41);
 
     WindowShell lockable({}, PlatformAuthKind::AppleLocalAuthentication, 10.0, true);
     CHECK(lockable.open_tab(tab).is_ok());

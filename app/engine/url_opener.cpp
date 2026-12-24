@@ -1,5 +1,7 @@
 #include "app/engine/url_opener.h"
 
+#include "app/window/secret_dialog.h"
+
 #if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -18,6 +20,9 @@
 
 #include <fcntl.h>
 #include <unistd.h>
+#endif
+#if !defined(_WIN32)
+#include <dlfcn.h>
 #endif
 
 #include <algorithm>
@@ -45,6 +50,41 @@ bool web_link(std::string_view url) {
     });
 }
 
+namespace {
+
+using window::secure_wipe_string;
+
+constexpr auto kHandlerWait = std::chrono::seconds(10);
+constexpr auto kHandlerPoll = std::chrono::milliseconds(20);
+
+// Keeps this code mapped for the process's life: a thread left to finish must not return into a library that was closed.
+void keep_this_code() {
+#if defined(_WIN32)
+    HMODULE self = nullptr;
+    (void)GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
+                             reinterpret_cast<LPCWSTR>(&keep_this_code), &self);
+#else
+    Dl_info self{};
+    if (dladdr(reinterpret_cast<void*>(&keep_this_code), &self) != 0 && self.dli_fname != nullptr) {
+        (void)dlopen(self.dli_fname, RTLD_NOW | RTLD_NOLOAD | RTLD_NODELETE);   // a program's own code is never closed
+    }
+#endif
+}
+
+}  // namespace
+
+bool run_handler(const BrowserHandler& handler, const std::string& url, const std::function<bool()>& stopping) {
+    if (!handler.start(url)) return false;
+    const auto until = handler.now() + kHandlerWait;
+    for (;;) {
+        if (const auto opened = handler.ended()) return *opened;
+        if (stopping() || handler.now() >= until) break;
+        handler.pause(kHandlerPoll);
+    }
+    handler.leave();
+    return true;
+}
+
 struct UrlOpener::Shared {
     std::mutex mutex;
     std::condition_variable wake;    // the opener's thread: an address, or the end
@@ -66,12 +106,14 @@ UrlOpener::UrlOpener(Browser browser, std::chrono::milliseconds close_wait)
         for (;;) {
             shared->wake.wait(lock, [&] { return shared->stop || !shared->queue.empty(); });
             if (shared->stop) break;
-            const std::string url = std::move(shared->queue.front());
+            std::string url;
+            url.swap(shared->queue.front());   // a move may leave a short one's bytes behind
             shared->queue.pop_front();
             lock.unlock();
             if (!browser || !browser(url, stopping)) {
                 std::fprintf(stderr, "nexus window: the system could not open a link of %zu bytes\n", url.size());
             }
+            secure_wipe_string(url);
             lock.lock();
         }
         shared->done = true;
@@ -84,6 +126,7 @@ UrlOpener::~UrlOpener() {
     {
         std::unique_lock<std::mutex> lock(shared_->mutex);
         shared_->stop = true;
+        for (auto& url : shared_->queue) secure_wipe_string(url);
         shared_->queue.clear();
         shared_->wake.notify_all();
         done = shared_->ended.wait_for(lock, close_wait_, [&] { return shared_->done; });
@@ -92,18 +135,20 @@ UrlOpener::~UrlOpener() {
         thread_.join();
     } else {
         std::fprintf(stderr, "nexus window: a link was still being opened when the window closed; left to finish\n");
+        keep_this_code();
         thread_.detach();
     }
 }
 
-bool UrlOpener::open(const std::string& url) {
+bool UrlOpener::open(std::string url) {
     if (!web_link(url)) {
         std::fprintf(stderr, "nexus window: a link of %zu bytes is not http or https and was not opened\n", url.size());
+        secure_wipe_string(url);
         return false;
     }
     {
         std::lock_guard<std::mutex> lock(shared_->mutex);
-        shared_->queue.push_back(url);
+        shared_->queue.emplace_back().swap(url);
     }
     shared_->wake.notify_one();
     return true;
@@ -131,8 +176,12 @@ UrlOpener::Browser system_browser() {
         const int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, url.data(), size, nullptr, 0);
         if (n <= 0) return false;
         std::wstring wide(static_cast<std::size_t>(n), L'\0');
-        if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, url.data(), size, wide.data(), n) != n) return false;
+        if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, url.data(), size, wide.data(), n) != n) {
+            SecureZeroMemory(wide.data(), wide.size() * sizeof(wchar_t));
+            return false;
+        }
         const HINSTANCE rc = ShellExecuteW(nullptr, L"open", wide.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        SecureZeroMemory(wide.data(), wide.size() * sizeof(wchar_t));
         return reinterpret_cast<INT_PTR>(rc) > 32;
     };
 }
@@ -154,11 +203,6 @@ UrlOpener::Browser system_browser() {
 
 namespace {
 
-// How long xdg-open has to say whether a browser took the address (v1.0.80: kOpenerWait): one that runs on is a browser
-// kept in the foreground, and is left to run.
-constexpr auto kHandlerWait = std::chrono::seconds(10);
-constexpr auto kHandlerPoll = std::chrono::milliseconds(20);
-
 // The program's full path, from PATH's absolute directories; empty for none.
 std::string on_path(const std::string& program) {
     std::string path;
@@ -177,28 +221,30 @@ std::string on_path(const std::string& program) {
 UrlOpener::Browser system_browser() {
     return [](const std::string& url, const std::function<bool()>& stopping) {
         namespace cp = core::platform;
-        cp::SpawnOptions options;
-        options.argv = {on_path("xdg-open"), url};
-        if (options.argv.front().empty()) return false;
-        const int nothing = ::open("/dev/null", O_RDWR | O_CLOEXEC);
-        if (nothing < 0) return false;
-        options.handles = {{0, nothing}, {1, nothing}, {2, nothing}};
-        options.defer_reap = true;   // left running, it is reaped when it ends
         cp::Process handler;
-        const bool started = cp::Process::spawn(options, handler).ok();
-        (void)::close(nothing);
-        if (!started) return false;
-        const auto until = std::chrono::steady_clock::now() + kHandlerWait;
-        for (;;) {
+        BrowserHandler xdg_open;
+        xdg_open.start = [&handler](const std::string& address) {
+            cp::SpawnOptions options;
+            options.argv = {on_path("xdg-open"), address};
+            const int nothing = options.argv.front().empty() ? -1 : ::open("/dev/null", O_RDWR | O_CLOEXEC);
+            options.handles = {{0, nothing}, {1, nothing}, {2, nothing}};
+            options.defer_reap = true;   // left running, it is reaped when it ends
+            const bool started = nothing >= 0 && cp::Process::spawn(options, handler).ok();
+            if (nothing >= 0) (void)::close(nothing);
+            secure_wipe_string(options.argv.back());
+            return started;
+        };
+        xdg_open.ended = [&handler]() -> std::optional<bool> {
             bool ended = false;
             cp::ExitStatus status;
             if (!handler.poll(ended, status).ok()) return false;
-            if (ended) return !status.signaled && status.code == 0;
-            if (stopping() || std::chrono::steady_clock::now() >= until) break;
-            std::this_thread::sleep_for(kHandlerPoll);
-        }
-        handler.abandon_unreaped();
-        return true;
+            if (!ended) return std::nullopt;
+            return !status.signaled && status.code == 0;
+        };
+        xdg_open.leave = [&handler] { handler.abandon_unreaped(); };
+        xdg_open.now = [] { return std::chrono::steady_clock::now(); };
+        xdg_open.pause = [](std::chrono::milliseconds wait) { std::this_thread::sleep_for(wait); };
+        return run_handler(xdg_open, url, stopping);
     };
 }
 

@@ -1,11 +1,16 @@
 // The window's opener of links (app/engine/url_opener.h): in order, off the caller's thread, web addresses alone, and an
 // end that a browser which never answers does not hold. The browser here is a stub: nothing is opened.
+//
+//   app_engine_url_opener_test rules     what is an address, and what comes of the program it is handed to: a made-up clock
+//   app_engine_url_opener_test thread    the opener's own thread, for real
 #include "app/engine/url_opener.h"
 
+#include <chrono>
 #include <condition_variable>
 #include <cstdio>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -30,9 +35,48 @@ struct Seen {
     bool release = false, left = false;
 };
 
-}  // namespace
+void rules() {
+    for (const char* good : {"https://a.test/1", "HTTP://a.test/$(x);y'z", "http://a"}) check(engine::web_link(good), "a web address is one");
+    for (const char* bad : {"file:///etc/passwd", "-a Terminal", "https://a.test/ x", "https://a.test/\n", "javascript:1", "", "http://"}) {
+        check(!engine::web_link(bad), "nothing else is");
+    }
+    // The program an address is handed to: how it ends, whether it is left, and after how long.
+    struct Case {
+        const char* what;
+        bool starts;
+        int ends_after;      // looks at it, -1 for never
+        bool succeeds;
+        int stops_after;     // the opener closes, -1 for never
+        bool opened, left;
+    };
+    for (const Case& c : {Case{"it ends well", true, 2, true, -1, true, false}, Case{"it fails", true, 0, false, -1, false, false},
+                          Case{"it cannot start", false, -1, false, -1, false, false},
+                          Case{"it never ends", true, -1, false, -1, true, true},
+                          Case{"the opener closes meanwhile", true, -1, false, 3, true, true}}) {
+        std::chrono::steady_clock::time_point clock{};
+        const auto began = clock;
+        int looks = 0;
+        bool left = false;
+        std::string given;
+        engine::BrowserHandler handler;
+        handler.start = [&](const std::string& url) {
+            given = url;
+            return c.starts;
+        };
+        handler.ended = [&]() -> std::optional<bool> {
+            return looks++ == c.ends_after ? std::optional<bool>(c.succeeds) : std::nullopt;
+        };
+        handler.leave = [&] { left = true; };
+        handler.now = [&] { return clock; };
+        handler.pause = [&](std::chrono::milliseconds wait) { clock += wait; };
+        const bool opened = engine::run_handler(handler, "https://a.test/$(x)", [&] { return c.stops_after >= 0 && looks > c.stops_after; });
+        check(opened == c.opened && left == c.left && given == "https://a.test/$(x)", c.what);
+        const bool waited = clock - began >= std::chrono::seconds(10);
+        check(waited == (c.starts && c.ends_after < 0 && c.stops_after < 0) && clock - began < std::chrono::seconds(11), "and it is waited for ten seconds at most");
+    }
+}
 
-int main() {
+void thread() {
     const auto seen = std::make_shared<Seen>();
     {
         engine::UrlOpener opener([seen](const std::string& url, const std::function<bool()>&) {
@@ -96,6 +140,19 @@ int main() {
         check(waits->changed.wait_for(lock, std::chrono::seconds(30), [&] { return waits->release; }), "it is at work");
     }
     check(waits->left, "one that waits is told of the end, and waited for");
-    if (failures == 0) std::printf("PASS the opener of links\n");
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    const std::string part = argc == 2 ? argv[1] : "";
+    if (part == "rules") {
+        rules();
+    } else if (part == "thread") {
+        thread();
+    } else {
+        return 2;
+    }
+    if (failures == 0) std::printf("PASS the opener of links: %s\n", part.c_str());
     return failures == 0 ? 0 : 1;
 }

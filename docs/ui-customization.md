@@ -105,7 +105,8 @@ there, and its keys follow the rules from then on. `nexus_ui set` takes `tab_nav
 `tab_groups` says which kinds of tab each group holds and, in `accepts_from`, from which other groups it takes one:
 `{"id": "ais", "types": ["ai"], "accepts_from": ["terminals"]}` lets a terminal's tab be dragged, or moved with the
 `tab_reorder` keys, in among the AIs. Shipped, no group takes any. Where the person left the tabs is kept across launches in
-the window's home (`tab-layout.json`), but for a terminal's; a group that no longer accepts a tab gives it back to its own.
+the window's home (`tab-layout.json`), but for a terminal's. Of the tabs only one moved out of its kind's group stays where
+it is when `tab_groups` is edited, and a group that no longer accepts it gives it back.
 `scripts/views/window_layout.star` has the rules.
 
 ## What happens on an edit
@@ -152,7 +153,8 @@ hand-drawn page (`app/engine/window_host.cpp`, `app/window_prax/prax_painter.cpp
 - the clock at the row's end, which gives a wide selected tab its room in a narrow window;
 - no dot for work or unread messages, as v1's strip has none (work shows in the knight rider bar);
 - a click on the selected tab opens its session menu, as the hand-drawn strip's does;
-- a drag stays within its group (dashboards, AIs, terminals): a move out of it is refused, and Escape cancels a drag;
+- a drag stays within its group (shipped: dashboards, AIs, terminals) but for a group that accepts it (below), and Escape
+  cancels a drag;
 - the line under it, across the window (v1's `TabDivider`);
 - its theme: palette and text roles, with letter spacing and the `ui_fonts` families.
 
@@ -167,11 +169,16 @@ Not yet ported, from v1's `windowTheme` and the strip:
 - the prompt's selection colour (`textSelection` keeps the palette's);
 - the selected pill's HDR lift (only SDR);
 - the camera housing's place, which the Mac window does not measure yet: the header draws it;
+- a link opens in the browser with the overlay left as it is: hiding it first, and showing it again when nothing opened, comes
+  with the overlay's own piece;
 - of a dashboard's page: its fields have no clipboard (core owns the window), as on v1's Mac, where Command stays with the
   window; staying as it was drawn while the window says it is disconnected;
   the link's own line under a page that failed; suspending it behind a hidden overlay when
   `ui_flags.dashboard_background_updates` is off; the order of the dashboards' tabs across launches, kept only once a
   tab was moved between groups;
+- the account under the selected tab (`centered_account_menu` false) is named, but a click on it opens no picker yet (the
+  action `account_picker` is refused, with a line in the log), and an account the session picks by itself is not said to
+  be ("Account · auto (name)"): the state has no such mark;
 - tabs of a fork's own types (v1's
   `src/native_tabs.*`);
 - a closed terminal kept for a while and brought back (v1's `src/terminal_undo.h`), and a terminal's title through an ssh

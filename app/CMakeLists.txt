@@ -626,9 +626,13 @@ if(NEXUS_UNIFIED_ENGINE)
         target_link_libraries(app_engine_url_opener_test PRIVATE nexus_app_engine)
         target_compile_options(app_engine_url_opener_test PRIVATE ${app_warnings})
         file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_url_opener_test)
-        add_test(NAME app_engine_url_opener_test COMMAND app_engine_url_opener_test
+        add_test(NAME app_engine_url_opener_test COMMAND app_engine_url_opener_test rules
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_url_opener_test)
         set_tests_properties(app_engine_url_opener_test PROPERTIES LABELS "unit" TIMEOUT 60)
+        # Its thread is a real one, and so are its waits.
+        add_test(NAME app_engine_url_opener_functional_test COMMAND app_engine_url_opener_test thread
+                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_url_opener_test)
+        set_tests_properties(app_engine_url_opener_functional_test PROPERTIES LABELS "functional" TIMEOUT 60)
 
         add_executable(app_engine_window_host_test engine/window_host_test.cpp)
         target_link_libraries(app_engine_window_host_test PRIVATE nexus_app_engine)

@@ -28,7 +28,7 @@ NEXUS_APP_EXPORT int nexus_app_run_server(NexusAppRunOptions* options) {
 NEXUS_APP_EXPORT int nexus_app_run_window(NexusAppRunOptions* options) {
     nexus::app::engine::EngineConfig cfg;
     if (const char* configured = std::getenv("NEXUS_ENGINE_STATE_DIR")) cfg.state_dir = configured;
-    // Links and sign-in pages, in the system's browser: it lives as long as the window's run below.
+    // Links open in the system's browser: it lives as long as the window's run below.
     nexus::app::engine::UrlOpener opener(nexus::app::engine::system_browser());
     cfg.open_url = [&opener](const std::string& url) { return opener.open(url); };
 #if defined(NEXUS_WINDOW_MODULE)

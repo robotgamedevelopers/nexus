@@ -75,6 +75,8 @@ struct WindowHandoverState {
     std::vector<TerminalHandoverState> terminals;
     std::map<std::uint64_t, TranscriptHandoverState> session_transcripts;
     std::map<std::uint64_t, OutOfCreditsStatus> session_credits;
+    std::optional<int> text_steps;
+    std::vector<TabPlace> tab_places;
 };
 
 [[nodiscard]] store::Bytes encode_window_handover(const WindowHandoverState& st);

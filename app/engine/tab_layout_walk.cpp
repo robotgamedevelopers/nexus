@@ -74,7 +74,7 @@ int main(int argc, char** argv) {
             std::vector<std::pair<std::uint64_t, std::string>> asked;
             for (const auto& t : strip->tabs()) {
                 asked.insert(asked.begin() + static_cast<std::ptrdiff_t>(rng() % (asked.size() + 1)),
-                             {t.tab_id, rng() % 2u == 0u ? "g" : "h"});
+                             {t.tab_id, rng() % 2u == 0u ? "g" : ""});
             }
             if (!asked.empty() && rng() % 5u == 0u) asked.pop_back();   // not every tab: refused
             const bool whole = asked.size() == strip->tabs().size();
