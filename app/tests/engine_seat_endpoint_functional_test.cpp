@@ -27,6 +27,7 @@
 #include <optional>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #if !defined(_WIN32)
@@ -330,7 +331,7 @@ void test_per_endpoint_memory_bounds_line_limit_and_stalled_reader() {
     bhooks.tool = [&](const broker::CallerContext& caller,
                       const broker::JsonValue&) -> std::optional<broker::BrokerInfraResult> {
         ++big_sync_calls;
-        if (during_call) during_call();
+        if (during_call) std::exchange(during_call, {})();  // once
         broker::BrokerInfraResult r;
         r.ok = true;
         r.text = "batch:" + caller.ai_name + ":" + caller.session_id + ":" +
@@ -1176,7 +1177,6 @@ void test_per_endpoint_memory_bounds_line_limit_and_stalled_reader() {
         eng.pump_seat_endpoints();
         const std::size_t calls_before = big_sync_calls;
         during_call = [&]() {
-            during_call = {};
             CHECK(seps->acquire(rc, /*admin=*/true, /*is_child=*/false, new_ep).is_ok());  // releases the old one first
             eng.pump_seat_endpoints();
         };
