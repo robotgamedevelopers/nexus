@@ -48,6 +48,12 @@ add_library(nexus_app_window_prax STATIC prax_window.h prax_window.cpp prax_pain
     elements/label.h elements/label.cpp
     elements/controls.h elements/controls.cpp
     elements/tab_strip.h elements/tab_strip.cpp
+    elements/bubble.h elements/bubble.cpp
+    elements/data_cards.h elements/data_cards.cpp
+    elements/transcript.h elements/transcript.cpp
+    elements/transcript_motion.h elements/transcript_motion.cpp
+    ../window/entry_lines.h ../window/entry_lines.cpp
+    ../window/transcript_items.h ../window/transcript_items.cpp
     elements/legacy.h elements/legacy.cpp)
 # app/sync, app/store and core are here for their types alone (WindowFacts answers with them): nothing of theirs is
 # linked, so the window module holds no second copy of the engine.

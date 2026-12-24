@@ -15,7 +15,6 @@ public:
     void commit() override {}
 
     TranscriptPlace place(Frame& f, const TranscriptColumn& column, PrLayoutNode scroller, float) override {
-        scroller_ = scroller;
         const std::uint64_t session = column.session();
         PrLayoutScrollInfo info{};
         const bool laid = prLayoutNodeScrollInfo(f.tree, scroller, &info) && info.scrollContainer;
@@ -28,7 +27,7 @@ public:
         }
         const bool came = session != shown_ || moved_;
         shown_ = session;
-        if (f.serial != moved_serial_) moved_ = false;
+        moved_ = false;
         const auto kept = offsets_.find(session);
         if (kept == offsets_.end()) {
             // Past the end, which layout clamps to the end of the content this round makes; prUiFollowEnd reads the
@@ -60,9 +59,7 @@ public:
 private:
     std::map<std::uint64_t, float> offsets_;   // of the sessions scrolled up
     std::uint64_t shown_ = 0;
-    PrLayoutNode scroller_ = kPrLayoutNodeNone;
-    bool moved_ = false;
-    std::uint64_t moved_serial_ = 0;
+    bool moved_ = false;   // stand() gave the shown session another place, not taken up yet
 };
 
 }  // namespace
