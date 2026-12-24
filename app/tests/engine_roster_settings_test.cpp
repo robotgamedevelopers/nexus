@@ -339,7 +339,9 @@ void every_setting_every_harness() {
             // What provisioning set, from the roster.
             CHECK(snap->config.limited == seat.memory_on);
             CHECK(snap->config.max_subagents == (seat.memory_on ? 7u : 11u));
-            CHECK(snap->config.keep_out == std::vector<std::string>{s.kept.string()});
+            // For a limited AI only, as v1.
+            CHECK(snap->config.keep_out == (seat.memory_on ? std::vector<std::string>{s.kept.string()}
+                                                           : std::vector<std::string>{}));
             CHECK(snap->config.read_dirs == std::vector<std::string>{old_home(s, seat.name)});
             CHECK(snap->config.memory_off == !seat.memory_on);
             CHECK(snap->config.memory_dir == (seat.memory_on ? memory : std::string()));
