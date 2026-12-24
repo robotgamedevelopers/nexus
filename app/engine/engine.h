@@ -18,6 +18,7 @@
 #include "app/engine/roster_settings.h"
 #include "app/engine/window_host.h"
 #include "app/engine/window_key_rules.h"
+#include "app/engine/window_overlay.h"
 #include "app/engine/window_painter.h"
 #include "app/window_audio/ui_audio_output.h"
 #include "app/jobs/jobs.h"
@@ -147,6 +148,9 @@ struct EngineConfig {
     // t-sp-sign-in): app/engine/secret_service.h.
     bool login_reaches_drivers = false;
     std::string roster_selection_path;
+    // Opens a web address in the system's browser, off this thread: a page's link and a sign-in's page
+    // (app/engine/window_secrets.h); false when it could not. Empty: none is opened, and the log or the card says so.
+    OpenUrl open_url;
     // The window's painter (app/engine/window_painter.h): the Prax window, given by the application module's window
     // side when the build has it (engine/engine_entry.cpp). Null: the hand-drawn window alone.
     std::shared_ptr<WindowPainter> window_painter;
@@ -155,9 +159,6 @@ struct EngineConfig {
     // none: the window plays nothing. window_sound_thread false: a test takes the voice's turns itself.
     window_audio::UiAudioOpen window_sound_output;
     bool window_sound_thread = true;
-    // Opens an address in the system's browser, for a sign-in's page (app/engine/window_secrets.h); false when it could
-    // not. Unset: no page is opened, and the person is told.
-    std::function<bool(const std::string& url)> open_url;
 #if defined(NEXUS_APP_ENGINE_TESTS)
     // Starlark functions callable over RPC besides the engine's own exported list, as (module, fn) pairs:
     // compiled only into test builds (NEXUS_APP_TESTS=ON); non-test builds have no extra-export surface.
@@ -411,6 +412,8 @@ private:
     store::Status dispatch_window_prompts(std::uint64_t now_ms);
     // The person's acts on a session (session_actions.cpp).
     drivers::Status carry_out_session_action(const sync::PromptOutboxRecord& row, std::uint64_t now_ms);
+    // Why the session's harness has no such model or effort, in the game's words; nullopt when it may be tried.
+    std::optional<std::string> setting_refusal(const std::string& sid, bool model, const std::string& text);
     store::Status record_action_result(const sync::PromptOutboxRecord& row, const sync::PromptDispatchOutcome& result);
     store::Status queue_session_create(const sync::SyncCommand& cmd, store::Transaction& tx, sync::CommandResult& res);
     store::Status provision_window_sessions();
@@ -583,6 +586,16 @@ public:
     [[nodiscard]] std::vector<std::string> sending_bubbles(std::uint64_t session_id) const;
     // The window's sounds: the overlay's owner raises its events there (launched, overlay_shown, overlay_hidden).
     WindowSounds& sounds() noexcept { return *sounds_; }
+    // The desktop overlay this window is in, if it is in one (app/engine/window_overlay.h).
+    WindowOverlay& overlay() noexcept { return overlay_; }
+    // Core's word of the overlay: its sound plays. False for a channel that is something else.
+    bool overlay_heard(const core::interface::Channel& channel);
+    // The overlay's settings as the layer and the scripts have them now, once the window has the server's layer. `reload`
+    // looks for edited scripts first, as a frame does, for a window that draws none: once a second, as v1 did.
+    void refresh_overlay(bool reload);
+    // How often the scripts in force changed, and whether the last frame was drawn with them as they are.
+    std::uint64_t script_changes() const noexcept { return script_changes_; }
+    bool scripts_drawn() const noexcept { return drawn_scripts_ == script_changes_; }
     void apply_draft_submission_results();
     // A draft that carries quoted images goes as v1 sent attachments (app/engine/attachment_send.cpp): each image
     // uploaded to the server in turn, its line in the prompt made its path there, then the prompt sent. A message
@@ -644,6 +657,8 @@ private:
     };
     std::map<std::uint64_t, SentAction> session_action_commands_;   // by sequence: sent, their results not read yet
     void sync_roster_tabs();
+    void sync_dashboard_tabs();
+    std::optional<std::uint64_t> dashboards_version_;   // the list the strip's dashboard tabs were made from
     std::optional<WindowNotch> window_notch_;
     bool dispatch_view_capability(
         const std::string& cap,
@@ -656,6 +671,9 @@ private:
     window::WindowShell shell_;
     WindowKeyRules key_rules_;
     std::unique_ptr<WindowSounds> sounds_;
+    WindowOverlay overlay_;
+    AnimationClock::Clock::time_point next_script_look_{};
+    std::uint64_t drawn_scripts_ = 0;     // script_changes_ as of the last frame
     AnimationClock animation_clock_;
     std::unique_ptr<ComposerCheckpoint> composer_checkpoint_;
     std::uint64_t checkpoint_revision_ = 0;

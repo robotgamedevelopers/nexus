@@ -373,11 +373,6 @@ private:
     // there: neither is lost.
     TranscriptPlace stand_again(Frame& f, std::uint64_t session) {
         const auto kept = places_->offsets.find(session);
-        if (kept == places_->offsets.end()) {
-            to_end(f);
-            prUiFollowEnd(f.ui, scroller_);
-            return {};
-        }
         float travelled = 0, left = 0;
         PrLayoutScrollInfo info{};
         if (laid_at_ && prLayoutNodeScrollInfo(f.tree, scroller_, &info) && info.scrollContainer) {
@@ -385,9 +380,16 @@ private:
             PrLayoutVec target{};
             prUiScrollTarget(f.ui, scroller_, &target);
             travelled = live - *laid_at_;
-            shift_ = kept->second - *laid_at_;
             left = std::clamp(prLayoutUnitToPx(target.y), prLayoutUnitToPx(info.range.top), prLayoutUnitToPx(info.range.bottom)) - live;
         }
+        if (kept == places_->offsets.end()) {
+            // Where the end is, only the layout says: what was scrolled goes on from there after it.
+            to_end(f);
+            prUiFollowEnd(f.ui, scroller_);
+            if (travelled + left < -0.5f) glide_left_ = travelled + left;
+            return {};
+        }
+        if (laid_at_) shift_ = kept->second - *laid_at_;
         kept->second = std::max(0.0f, kept->second + travelled);
         scroll_to(f, kept->second);
         glide_left_ = std::fabs(left) > 0.5f ? left : 0.0f;

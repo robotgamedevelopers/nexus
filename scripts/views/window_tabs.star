@@ -13,6 +13,7 @@ restart (docs/ui-customization.md).
 
 load("scripts/views/theme.star", "resolve_theme")
 load("scripts/views/window_config.star", "TAB_NAVIGATION", "client_config")
+load("scripts/views/window_dashboard.star", "shows_page")
 load("scripts/views/window_rules.star", "clock_text", "tab_groups")
 load("scripts/views/window_words.star", "ACCOUNT_AUTO", "ACCOUNT_AUTO_NAMED", "ACCOUNT_NAMED", "ACCOUNT_NONE", "NEW_TERMINAL_BUTTON", "fill")
 
@@ -75,7 +76,8 @@ KIT_PALETTE_SLOTS = [
 ]
 
 # What a tab that is not an AI's is called, by kind, unless the layer's tab_labels says otherwise (v1:
-# policy/rules/config.json tab_labels, window.star _titles). The window's dashboard tab is v1's "sprint".
+# policy/rules/config.json tab_labels, window.star _titles). The tab a window has while its server lists no dashboard is
+# v1's "sprint"; a dashboard of the server's has its own name, unless the layer has a label for "dashboard".
 DEFAULT_TAB_LABELS = {"sprint": "Dashboard"}
 _LABEL_KIND = {"dashboard": "sprint"}
 
@@ -185,7 +187,7 @@ def tab_title(tab, layer = {}):
     labels = dict(DEFAULT_TAB_LABELS)
     if type(layer) == "dict" and type(layer.get("tab_labels")) == "dict":
         labels.update(layer["tab_labels"])
-    kind = _LABEL_KIND.get(tab.get("kind"), tab.get("kind"))
+    kind = tab.get("kind") if tab.get("url") else _LABEL_KIND.get(tab.get("kind"), tab.get("kind"))
     return labels.get(kind, tab.get("title", ""))
 
 def in_groups(state, layer = {}):
@@ -285,9 +287,9 @@ def _strips(shown, selected, theme, layer, last_grows):
                 "flex": "fixed",
                 "reorderable": reorder == True,
                 # An AI's tab has a prompt and a terminal's a shell, which hold the keyboard whatever was clicked: Left and
-                # Right are the caret's there (v1: the prompt takes the focus back every round). Only a dashboard's leaves
-                # it to the strip.
-                "keys": any([t["id"] == selected and t.get("kind") == "dashboard" for t in shown]),
+                # Right are the caret's there (v1: the prompt takes the focus back every round). A
+                # dashboard's page has them too; only the window's own tab, which has no page, leaves them to the strip.
+                "keys": any([t["id"] == selected and t.get("kind") == "dashboard" and not t.get("url") for t in shown]),
                 "height": tabs["height"] + theme["strip_border_height"],
                 "tabs": [],
             })
@@ -418,6 +420,9 @@ def event(state, event, layer = {}):
         return [{"do": "select_tab", "id": event["id"]}]
     if kind == "tab_moved":
         return [{"do": "move_tab", "id": event["id"], "to": event["to"], "strip": event["order"], "select": True}]
+    if kind == "tab_clicked" and shows_page(state):
+        # A click on the selected dashboard goes back to its own address (v1: src/view.cpp select).
+        return [{"do": "select_tab", "id": event["id"]}]
     if kind == "tab_caption":
         return [{"do": "account_picker", "what": "open"}]
     if kind == "pressed" and event["key"] == "new_terminal":

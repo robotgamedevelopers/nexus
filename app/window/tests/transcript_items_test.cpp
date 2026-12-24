@@ -276,7 +276,7 @@ void heights_of_many_survive_a_regrouping() {
         return spans;
     };
     t.group(false);
-    (void)t.all.in_sight(t.source(false), true, 0, 5000, 0, 1, cut);
+    (void)t.all.in_sight(t.source(false), true, 0, 1e6f, 0, 1, cut);
     CHECK(t.all.size() == 6);
     t.all.laid_out(900, {{0, 300}, {1, 500}, {2, 80}, {3, 60}, {4, 70}, {5, 80}}, t.size);
     const float before = t.all.end(t.source(false), 5);
@@ -304,6 +304,16 @@ void heights_of_many_survive_a_regrouping() {
     t.group(false);
     CHECK(t.all.size() == 6 && t.all[1].count == 2 && t.all[1].height == 0 && t.all[4].count == 3 && t.all[4].height == 0);
     CHECK(t.all[3].height > 0 && t.all[5].height > 0);
+    // Twice over before they are grouped, they are kept still; not once the look changed.
+    const float person_height = t.all[5].height;
+    t.all.clear_for(numbers(), t.size);
+    t.all.clear_for(numbers(), t.size);
+    t.group(false);
+    CHECK(t.all[5].height == person_height);
+    t.all.clear_for(numbers(), t.size);
+    t.all.forget_heights();
+    t.group(false);
+    CHECK(t.all.size() == 6 && t.all[5].height == 0);
 }
 
 // Which entries still are what they were.

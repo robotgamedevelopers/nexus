@@ -7,6 +7,8 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdint>
+#include <memory>
+#include <string>
 #include <string_view>
 #include <thread>
 #include <utility>
@@ -207,6 +209,113 @@ bool present_tick(ci::Session& session, const cp::Handle& connection, cw::Presen
            expect(message.kind == ci::MessageKind::heartbeat && message.heartbeat.round == sequence,
                   "acknowledge frame tick");
 }
+// A tick that finds nothing changed is answered so, with no surface, and core goes on showing the last one.
+bool unchanged_tick(ci::Session& session, const cp::Handle& connection, cw::Presenter& presenter, std::uint64_t sequence,
+                    std::uint32_t width, std::uint32_t height, float scale) {
+    std::uint32_t w = 0, h = 0;
+    std::vector<std::uint8_t> before, after;
+    ci::Message tick{}, message{};
+    tick.kind = ci::MessageKind::frame_tick;
+    tick.frame_tick = {sequence, width, height, width / scale, height / scale, scale};
+    ci::FrameTick presenter_tick{};
+    return expect(presenter.readback_presented(w, h, before).ok(), "read the shown frame") &&
+           expect(session.send(connection, tick).ok(), "send a tick with nothing changed") &&
+           receive(session, connection, message) &&
+           expect(message.kind == ci::MessageKind::surface && message.surface.unchanged &&
+                      message.surface.frame_number == sequence && !message.handle.valid(), "answered unchanged") &&
+           receive(session, connection, message) &&
+           expect(message.kind == ci::MessageKind::heartbeat && message.heartbeat.round == sequence, "and beaten") &&
+           expect(presenter.tick_frame(presenter_tick).ok() && presenter.readback_presented(w, h, after).ok() &&
+                      before == after, "the last frame stays up");
+}
+
+// Core could not take the last surface: the window is told so, and answers with a whole one though nothing changed.
+bool must_draw_tick(ci::Session& session, const cp::Handle& connection, std::uint64_t sequence, std::uint32_t width,
+                    std::uint32_t height, float scale) {
+    ci::Message tick{}, message{};
+    tick.kind = ci::MessageKind::frame_tick;
+    tick.frame_tick = {sequence, width, height, width / scale, height / scale, scale};
+    tick.frame_tick.must_draw = true;
+    return expect(session.send(connection, tick).ok(), "send a tick that must be drawn") &&
+           receive(session, connection, message) &&
+           expect(message.kind == ci::MessageKind::surface && !message.surface.unchanged && message.handle.valid() &&
+                      message.surface.frame_number == sequence, "answered with a surface") &&
+           receive(session, connection, message) &&
+           expect(message.kind == ci::MessageKind::heartbeat && message.heartbeat.round == sequence, "and beaten");
+}
+
+// Keeps the tree the game made and draws the hand-drawn picture.
+class TreeKeeper final : public ae::WindowPainter {
+public:
+    explicit TreeKeeper(std::string& tree) : tree_(tree) {}
+    bool show(const std::string&, const std::string& view, std::string&) override {
+        tree_ = view;
+        return true;
+    }
+    bool paint(const ae::WindowPaint& frame, Events&, std::string&) override {
+        *frame.rgba = std::vector<std::uint8_t>(frame.legacy.rgba,
+                                                frame.legacy.rgba + std::size_t{frame.width_px} * frame.height_px * 4u);
+        return true;
+    }
+    bool input(const ci::Input&, double, Events&) override { return false; }
+    bool focused_input(const ci::Input&, double, Events&) override { return false; }
+    bool holds_press() const override { return false; }
+    void cancel(double, bool, bool) override {}
+    void forget() override {}
+    ae::WindowOutput output() const override { return {}; }
+    bool wants_frame(double) const override { return false; }
+
+private:
+    std::string& tree_;
+};
+
+// The camera housing over the window comes with core's frame tick and reaches the game: the header leaves it room, and
+// has it back once the window is off it.
+bool housing_tick(ae::EngineConfig config) {
+    std::string tree;   // the window thread writes it before it answers a tick; read here after the answer
+    config.window_painter = std::make_shared<TreeKeeper>(tree);
+    cp::Handle core_end, app_end;
+    if (!expect(cp::local_pair(core_end, app_end).ok(), "open the second IPC pair")) return false;
+    NexusAppRunOptions options{};
+    options.struct_size = sizeof(options);
+    options.abi_version = NEXUS_APP_ABI_VERSION;
+    options.connection_handle = app_end.get();
+    std::thread app([&] {
+        (void)ae::run_unified_l6_side(ci::Side::window, &options, config);
+        app_end.reset();
+    });
+    ci::Session session(ci::Role::core);
+    ci::Hello hello{};
+    ci::Message message{};
+    const auto tree_of = [&](std::uint64_t sequence, bool housing) {
+        ci::Message tick{};
+        tick.kind = ci::MessageKind::frame_tick;
+        tick.frame_tick = {sequence, 640, 400, 640, 400, 1.0f};
+        if (housing) {
+            tick.frame_tick.notch_left = 220.0f;
+            tick.frame_tick.notch_right = 420.0f;
+            tick.frame_tick.notch_bottom = 32.0f;
+        }
+        if (!session.send(core_end, tick).ok()) return std::string();
+        do {
+            if (!receive(session, core_end, message)) return std::string();
+        } while (message.kind != ci::MessageKind::heartbeat || message.heartbeat.round != sequence);
+        return tree;
+    };
+    bool passed = expect(session.accept_hello(core_end, hello).ok(), "negotiate the second window") &&
+                  receive(session, core_end, message) &&
+                  expect(message.kind == ci::MessageKind::ready, "wait for the second window");
+    if (passed) {
+        const std::string plain = tree_of(1, false), housed = tree_of(2, true), again = tree_of(3, false);
+        passed = expect(!plain.empty() && !housed.empty(), "the game's tree is painted") &&
+                 expect(housed != plain, "a camera housing changes the header") &&
+                 expect(again == plain, "and the header has its room back once there is none");
+    }
+    core_end.reset();
+    app.join();
+    if (!passed && options.error_buf[0] != '\0') std::fprintf(stderr, "%s\n", options.error_buf);
+    return passed;
+}
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -216,7 +325,7 @@ int main(int argc, char** argv) {
     config.frame_time_override = [](std::uint64_t frame) {
         return ae::AnimationClock::Clock::time_point{} + 17ms * static_cast<std::int64_t>(frame);
     };
-    if (!stock_ai_composer(config) || !live_selected_tab_opacity(config)) return 1;
+    if (!stock_ai_composer(config) || !live_selected_tab_opacity(config) || !housing_tick(config)) return 1;
     // Match the real window's connecting state without feeding it a server snapshot.
     nexus::app::sync::MemoryChannelPair reference_link;
     ae::UnifiedWindowEngine reference(config);
@@ -252,7 +361,10 @@ int main(int argc, char** argv) {
         present_tick(session, core_end, presenter, reference, 1, 320, 200, 1.0f) &&
         present_tick(session, core_end, presenter, reference, 2, 640, 400, 2.0f) &&
         present_tick(session, core_end, presenter, reference, 3, 640, 400, 1.0f) &&
-        present_tick(session, core_end, presenter, reference, 4, 481, 300, 2.0f);
+        present_tick(session, core_end, presenter, reference, 4, 481, 300, 2.0f) &&
+        unchanged_tick(session, core_end, presenter, 5, 481, 300, 2.0f) &&
+        must_draw_tick(session, core_end, 6, 481, 300, 2.0f) &&
+        present_tick(session, core_end, presenter, reference, 7, 640, 400, 2.0f);
     core_end.reset();
     app.join();
     if (!passed && app_options.error_buf[0] != '\0') std::fprintf(stderr, "%s\n", app_options.error_buf);
