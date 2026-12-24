@@ -150,6 +150,7 @@ int stand_in_harness() {
         std::vector<std::string> lines;
         if (fds[0].revents != 0 && !take_lines(0, held, lines)) return 0;
         for (const std::string& line : lines) {
+            std::ofstream(answers.substr(0, answers.size() - 7) + "heard", std::ios::app) << line.substr(0, 600) << "\n";
             JsonValue msg;
             std::string why, method;
             if (!broker::parse_json(line, msg, why, false, 1u << 26) || !msg.get_string("method", method)) continue;
@@ -435,6 +436,13 @@ void test_harness(drivers::Harness harness, const std::string& name) {
     // Listed, first, with v1's words.
     rig.turn({Rig::request(static_cast<std::int64_t>(++rig.next_id), "tools/list", JsonValue::make_object())});
     CHECK(rig.until([&]() { rig.read_answers(); return rig.answers.count(1) != 0; }, 20));
+    if (rig.answers.count(1) == 0) {
+        const auto* snap = rig.eng->drivers().session(rig.sid);
+        std::fprintf(stderr, "no answer: driver alive %d down %d open turn %llu queue %zu conversation '%s' error '%s'; the stand-in heard:\n%.6000s\n",
+                     snap->driver_alive, snap->driver_down, static_cast<unsigned long long>(snap->open_turn), snap->queue.size(),
+                     snap->vendor_session_id.c_str(), snap->last_error_code.c_str(), slurp(rig.home / "tmp" / "heard").c_str());
+        return;
+    }
     CHECK(has(rig.answers[1], R"("tools":[{"name":"project_shell","description":"Run a shell command in your home)"));
 
     // Files, the working directory, the environment.

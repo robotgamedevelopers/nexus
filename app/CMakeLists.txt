@@ -1143,7 +1143,7 @@ if(NEXUS_UNIFIED_ENGINE)
                      WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_descriptor_limit_test)
             set_tests_properties(app_engine_descriptor_limit_test PROPERTIES LABELS functional TIMEOUT 60)
         endif()
-        foreach(walk IN ITEMS ai_facts attention_facts)
+        foreach(walk IN ITEMS ai_facts attention_facts project_shell)
             add_executable(app_engine_${walk}_walk tests/engine_${walk}_walk.cpp)
             target_link_libraries(app_engine_${walk}_walk PRIVATE nexus_app_engine)
             target_compile_options(app_engine_${walk}_walk PRIVATE ${app_warnings})
@@ -1236,6 +1236,18 @@ if(NEXUS_UNIFIED_ENGINE)
         add_test(NAME app_engine_seat_endpoint_functional_test COMMAND app_engine_seat_endpoint_functional_test
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_seat_endpoint_functional_test)
         set_tests_properties(app_engine_seat_endpoint_functional_test PROPERTIES LABELS functional TIMEOUT 60)
+
+        # What a project_shell run does to files and processes, apart from any engine.
+        add_executable(app_engine_shell_files_test tests/engine_shell_files_test.cpp)
+        target_link_libraries(app_engine_shell_files_test PRIVATE nexus_app_engine)
+        target_include_directories(app_engine_shell_files_test PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/..
+            ${CMAKE_CURRENT_SOURCE_DIR}/../core)
+        target_compile_options(app_engine_shell_files_test PRIVATE ${app_warnings})
+        file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_shell_files_test)
+        add_test(NAME app_engine_shell_files_test COMMAND app_engine_shell_files_test
+                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_shell_files_test)
+        set_tests_properties(app_engine_shell_files_test PROPERTIES LABELS functional TIMEOUT 120)
 
         # project_shell for Muse, Grok and Antigravity: a stand-in harness in the real wall, over its own endpoint.
         add_executable(app_engine_project_shell_functional_test tests/engine_project_shell_functional_test.cpp)
@@ -1617,6 +1629,28 @@ if(NEXUS_UNIFIED_ENGINE)
             engine_tlc(app_engine_tlc_walled_runner_trace_deadlock WalledRunnerTrace WalledRunnerTrace.cfg
                        deadlock
                        WALK app_walled_runner_walk DATA WalledRunnerTraceData SEED 1 STEPS 32 FAULTY disabled-step)
+
+            # project_shell's calls (ProjectShell): the model with its liveness, four reversed witnesses, the walk over
+            # the real objects at three seeds, and its two reversed walks.
+            engine_tlc(app_engine_tlc_project_shell EngineProjectShell EngineProjectShell.cfg pass NODEADLOCK)
+            foreach(w IN ITEMS "GroupOnly NothingLeft" "AnswerAfterClose NoAnswerAfterClose"
+                               "StartWhileStopped NoneRunsStopped" "NeverUnlisted ListedIsOwed")
+                string(REPLACE " " ";" w "${w}")
+                list(GET w 0 fault)
+                list(GET w 1 broken)
+                engine_tlc(app_engine_tlc_project_shell_${fault} EngineProjectShell
+                           witnesses/WEngineProjectShell${fault}.cfg invariant PROPERTY ${broken} NODEADLOCK)
+            endforeach()
+            foreach(seed IN ITEMS 1 2 3)
+                engine_tlc(app_engine_tlc_project_shell_trace_${seed} EngineProjectShellTrace EngineProjectShellTrace.cfg
+                           pass WALK app_engine_project_shell_walk DATA EngineProjectShellTraceData SEED ${seed} STEPS 150)
+            endforeach()
+            engine_tlc(app_engine_tlc_project_shell_trace_answer EngineProjectShellTrace EngineProjectShellTrace.cfg
+                       invariant PROPERTY Matches
+                       WALK app_engine_project_shell_walk DATA EngineProjectShellTraceData SEED 1 STEPS 60 FAULTY answer)
+            engine_tlc(app_engine_tlc_project_shell_trace_step EngineProjectShellTrace EngineProjectShellTrace.cfg
+                       deadlock
+                       WALK app_engine_project_shell_walk DATA EngineProjectShellTraceData SEED 1 STEPS 60 FAULTY step)
 
             # Row 1.16 part 2b: CommittedDefinitionLoader (app/engine/committed_definition.h).
             engine_tlc(app_engine_tlc_committed_load CommittedLoad CommittedLoad.cfg pass NODEADLOCK)
