@@ -7,6 +7,8 @@
 #include <iostream>
 #include <stdexcept>
 #include <string>
+#include <string_view>
+#include <vector>
 
 namespace {
 using namespace nexus::app;
@@ -16,10 +18,9 @@ void require(bool ok, const std::string& what) {
     if (!ok) throw std::runtime_error(what);
 }
 
-void exercise(const std::string& scenario) {
+void exercise(const std::string& scenario, const fs::path& dir) {
     const bool stop = scenario == "stop" || scenario == "stop-all";
     const bool steer = scenario == "clear-steer";
-    const auto dir = fs::absolute("state");
     fs::create_directories(dir / "nexus-config");
     std::ofstream(dir / "nexus-config/accounts.json")
         << R"({"version":3,"owner":"pat","accounts":[{"name":"fixture","provider":"claude","billing":"subscription"}]})";
@@ -27,7 +28,15 @@ void exercise(const std::string& scenario) {
         << R"({"version":2,"ais":[{"name":"fern","accounts":["fixture"],"admin":true}]})";
 
     bus::ManualClock clock;
-    drivers::MockProcessHost host;
+    // v2's driver completes an interrupted turn upon its harness reply.
+    drivers::MockProcessHost host([](std::string_view line) -> std::vector<std::string> {
+        namespace proto = drivers::proto;
+        if (line != proto::encode_server_message(proto::Stop{1})) return {};
+        proto::Done done;
+        done.turn = 1;
+        done.outcome = proto::Outcome::Stopped;
+        return {proto::encode_driver_message(done)};
+    });
     sync::MemoryChannelPair link;
     engine::EngineConfig cfg;
     cfg.state_dir = dir.string();
@@ -46,12 +55,16 @@ void exercise(const std::string& scenario) {
     drivers::SessionConfig sc;
     sc.ai_name = "fern";
     sc.binary = "/bin/mock";
+    sc.include_project_tools = false;
+    sc.account_home = (dir / "mock-home").string();
+    fs::create_directory(sc.account_home);
     sc.project_dir = dir.string();
     for (const std::string sid : {"42", "43"}) {
         sc.session_id = sid;
         sc.harness = steer && sid == "42" ? drivers::Harness::Antigravity : drivers::Harness::Mock;
         require(manager.create_or_update_session(sc).is_ok(), "create " + sid);
-        require(manager.start_driver(sid).is_ok(), "start " + sid);
+        const auto started = manager.start_driver(sid);
+        require(started.is_ok(), "start " + sid + " " + started.message());
     }
     require(server.start_sync_channel(link.server_side()).ok(), "start sync");
     engine::UnifiedWindowEngine window(cfg);
@@ -69,7 +82,7 @@ void exercise(const std::string& scenario) {
     for (const std::string sid : {"42", "43"}) {
         require(manager.submit_prompt(sid, "active").is_ok(), "submit " + sid);
         const auto* snap = manager.session(sid);
-        require(snap && snap->open_turn != 0, "busy " + sid);
+        require(snap && snap->open_turn == 1, "busy " + sid);
         if (steer && sid == "42") {
             require(manager.begin_mcp_wait(sid, "fixture").is_ok(), "hold steer behind tool");
             require(manager.steer_open_turn(sid, "peer steer", false).is_ok(), "steer");
@@ -83,6 +96,8 @@ void exercise(const std::string& scenario) {
     const std::string command = stop ? (scenario == "stop" ? "/stop" : "/stop all") : "/clear";
     require(window.submit_session_prompt("42", command).is_ok(), "send " + command);
     pump();
+    clock.advance(100);
+    (void)server.tick_bus();
     require(replica->pending_command_count() == 0, "command acknowledged");
     const auto* shown = manager.session("42");
     const auto* sibling = manager.session("43");
@@ -104,7 +119,15 @@ void exercise(const std::string& scenario) {
 int main(int argc, char** argv) {
     if (argc != 2) return 2;
     try {
-        exercise(argv[1]);
+        const auto dir = fs::absolute("slash-fixture");
+        require(fs::create_directory(dir), "fixture directory already in use");
+        try {
+            exercise(argv[1], dir);
+        } catch (...) {
+            fs::remove_all(dir);
+            throw;
+        }
+        fs::remove_all(dir);
     } catch (const std::exception& e) {
         std::cerr << argv[1] << ": " << e.what() << '\n';
         return 1;
