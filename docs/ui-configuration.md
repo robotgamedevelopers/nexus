@@ -183,6 +183,9 @@ passes no native API to the script. It applies these fields only when the commit
 configured address after URL normalization, ignoring fragments. For a redirect to another address, configure the final
 URL. An iframe gets no injected script.
 
+A dashboard's page, its frames and everything they load come from `http:` and `https:` addresses, or from `data:`,
+`blob:` and `about:` ones. A request for an address of any other scheme is refused.
+
 ## Applying a profile
 
 Build `nexus-policy`, then run `nexus-policy apply client policy/rules <client-home>` (and `apply server` to the

@@ -157,6 +157,17 @@ void onlyWebLinksOpen() {
     CHECK(!webLink(""));
 }
 
+// A page asks for web addresses, and those that hold what they name; every other scheme is refused, and what has none.
+void aPageAsksOnlyTheWeb() {
+    for (const char* url : {"http://studio.local:7300/", "https://board.test/x?file:///y", "data:text/plain,x",
+             "about:blank", "about:srcdoc"})
+        CHECK(pageMayAsk(url));
+    for (const char* url : {"file:///tmp/notes.txt", "file://localhost/tmp/notes.txt", "FILE:///tmp/notes.txt",
+             "ftp://board.test/", "nexus-test:open", "javascript:1", "view-source:http://board.test/", "httpsx://a/",
+             " http://board.test/", "//board.test/", "/tmp/notes.txt", "http", "", ":"})
+        CHECK(!pageMayAsk(url));
+}
+
 // The page starts at the first dashboard a tab would take (sync::boardAddress, dashboardProblem), never at one a tab
 // refuses. Plant: take the list's first address unchecked (frame_host.cpp pollLink before).
 void theBoardStartsAtAShownDashboard() {
@@ -183,6 +194,7 @@ int main() {
     styleStretchesTheOpenCostBreakdown();
     linksLeaveForAnotherDocument();
     onlyWebLinksOpen();
+    aPageAsksOnlyTheWeb();
     theBoardStartsAtAShownDashboard();
     if (failures != 0) {
         std::fprintf(stderr, "%d checks failed\n", failures);

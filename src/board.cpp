@@ -105,9 +105,14 @@ void destroyOnLoop(void* context) {
     prHttpDestroy(parts.http);
 }
 
-// Every request passes to the network.
-void passAll(void*, PrFetchInterceptRequest* request) {
-    prFetchInterceptRequestPass(request);
+// Every request of the page's comes here before the network: its document and its frames' documents, their scripts,
+// sheets, pictures and fonts, and what its scripts fetch (sprint.h pageMayAsk). A redirect is followed past here, in
+// Prax's network, which follows one to http: and https: alone.
+void passWeb(void*, PrFetchInterceptRequest* request) {
+    if (pageMayAsk(std::string_view(request->desc.url.data, request->desc.url.size)))
+        prFetchInterceptRequestPass(request);
+    else
+        prFetchInterceptRequestFail(request, PrNetError_Blocked);
 }
 
 std::string_view withoutFragment(std::string_view url) {
@@ -792,9 +797,9 @@ void PraxBoard::openPage() {
             http_ = prHttpCreate(PrHttpBackend_Default, &http);
             PrFetchNetworkDesc fetch{.net = net_, .http = http_, .compress = compress_};
             network_ = prFetchNetworkCreate(PrFetchNetworkBackend_Default, &fetch);
-            // An intercepting fetcher in front, passing everything on: the same shape as the test's, so the page's
-            // requests take one path whichever network answers them.
-            PrFetchInterceptDesc intercept{.net = net_, .request = passAll, .next = network_};
+            // An intercepting fetcher in front, passing on what a page may ask for (passWeb): the same shape as the
+            // test's, so the page's requests take one path whichever network answers them.
+            PrFetchInterceptDesc intercept{.net = net_, .request = passWeb, .next = network_};
             fetcher_ = network_ != nullptr ? prFetchInterceptCreate(&intercept) : nullptr;
         }
     }

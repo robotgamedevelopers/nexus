@@ -490,8 +490,9 @@ set_tests_properties(paste_read_unit PROPERTIES LABELS unit)
 # The tests that draw or set text: on when the window is built (NEXUS_WINDOW in CMakeLists.txt).
 if(NEXUS_WINDOW)
     # The sprint tab's page (src/board.h) headless over Prax's HTML stack: a fixture board served from memory on Prax's null
-    # network (no socket), QuickJS scripts and the system's fonts, with made-up clocks. A functional test, in a working
-    # directory of its own.
+    # network (no socket), QuickJS scripts and the system's fonts, with made-up clocks; and, but on Windows, two pages over
+    # the window's own network, from a server of the test's own on 127.0.0.1, with the system's clocks. A functional test,
+    # in a working directory of its own.
     add_executable(nexus_board_tests test_board.cpp)
     target_compile_options(nexus_board_tests PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus_board_tests PRIVATE nexus_board nexus_view)

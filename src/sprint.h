@@ -89,6 +89,11 @@ constexpr std::string_view kSprintRepoLinkStyle =
 // in a new tab. A link to a place in the board's own document (the same URL but for its fragment) stays, as does a
 // link with no URL or a javascript: one, which runs in the page.
 bool linkLeavesBoard(std::string_view href, std::string_view document, std::string_view target);
+
+// Whether a dashboard's page, or anything in it, may ask the network for `url`, a whole address as Prax serializes it
+// (its scheme in lower case): the web (http:, https:) and what an address holds itself (data:, about:). Any other scheme
+// is refused. A blob: address, which names what the page made, is answered before this is asked.
+bool pageMayAsk(std::string_view url);
 constexpr std::string_view kSprintStyleId = "nexus-sprint-style";
 
 } // namespace nexus

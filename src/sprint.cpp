@@ -244,6 +244,12 @@ bool linkLeavesBoard(std::string_view href, std::string_view document, std::stri
     return withoutFragment(href) != withoutFragment(document);
 }
 
+bool pageMayAsk(std::string_view url) {
+    const std::string_view scheme = url.substr(0, url.find(':'));
+    return scheme.size() < url.size() &&
+        (scheme == "https" || scheme == "http" || scheme == "data" || scheme == "about");
+}
+
 std::string sprintPrelude(std::string_view standardZone, std::string_view daylightZone) {
     std::string text(kPrelude);
     replace(text, "@STD@", literal(standardZone));

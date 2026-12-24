@@ -3,7 +3,8 @@
 // view over a Prax UI context with no window and no GPU. The page's clocks are made up and stepped by the test; the
 // fixture's script uses what the served board uses: a 1 s poll of /api/sprint with fetch, Intl.DateTimeFormat's parts,
 // toLocaleTimeString, toLocaleString on Number and BigInt, session storage and a reload on a new build. Text is set in
-// the system's fonts and scripts run in QuickJS: a functional test.
+// the system's fonts and scripts run in QuickJS: a functional test. The last two tests, but on Windows, are over the
+// network a window's board has, from a server of their own on 127.0.0.1, with the system's clocks.
 
 #include <atomic>
 #include <cmath>
@@ -17,6 +18,21 @@
 #include <set>
 #include <string>
 #include <vector>
+
+#if !defined(_WIN32)
+#include <arpa/inet.h>
+#include <chrono>
+#include <csignal>
+#include <fstream>
+#include <map>
+#include <mutex>
+#include <netinet/in.h>
+#include <poll.h>
+#include <sys/socket.h>
+#include <sys/time.h>
+#include <thread>
+#include <unistd.h>
+#endif
 
 #include "pr/css_view.h"
 #include "pr/dom.h"
@@ -267,7 +283,10 @@ struct Harness {
     PrVec2 extent{1000, 780};       // the window's, px
 
     // `offered`: the board starts with no address and waits for one (offer), as a window's does; otherwise kUrl.
-    explicit Harness(bool prewarm = false, std::string storageDirectory = {}, bool offered = false) {
+    // `live`: the address of a server of the test's own on this machine, which the board reaches over the network it has
+    // in a window, with the system's clocks.
+    explicit Harness(bool prewarm = false, std::string storageDirectory = {}, bool offered = false,
+        const std::string& live = {}) {
         prFontSetSetSystem(fonts, system);
         prFontSetSetDefaultFamily(fonts, prFontFamilyGeneric(PrFontGeneric_SystemUi));
         PrLayoutTreeDesc desc{.shaper = shaper, .targetPixelRatio = 1};
@@ -282,12 +301,14 @@ struct Harness {
         b.kit = kit;
         b.fonts = fonts;
         if (!offered)
-            b.url = kUrl;
-        b.answer = Server::answer;
-        b.answerContext = &server;
-        b.now = Clock::now;
-        b.wallNow = Clock::wall;
-        b.clockContext = &clock;
+            b.url = live.empty() ? kUrl : live;
+        if (live.empty()) {
+            b.answer = Server::answer;
+            b.answerContext = &server;
+            b.now = Clock::now;
+            b.wallNow = Clock::wall;
+            b.clockContext = &clock;
+        }
         b.visible = [this] { return visible; };
         b.open = [this](const std::string& url) { opened.push_back(url); };
         board = new PraxBoard(b);
@@ -357,6 +378,22 @@ struct Harness {
                 kSprintStyleId.size()}) != nullptr;
         });
         return has;
+    }
+
+    // The text of the document that a frame shows, whatever its origin.
+    std::string frameText(const char* id) {
+        std::string text;
+        dom([&](PrDomDocument* d) {
+            PrHtmlElement* frame = prHtmlElementQuery(prDomElementAsEventTarget(byId(d, id)));
+            PrHtmlWindow* window = frame != nullptr ? prHtmlElementContentWindow(frame) : nullptr;
+            PrDomDocument* shown = window != nullptr ? prHtmlWindowDocument(window) : nullptr;
+            if (shown == nullptr) return;
+            PrRawString content = prDomNodeTextContent(prDomElementAsNode(prDomDocumentElement(shown)));
+            const PrStringView view = prRawStringView(&content);
+            text.assign(view.data != nullptr ? view.data : "", view.size);
+            prRawStringReset(&content);
+        });
+        return text;
     }
 
     // An element's border box in the viewport, CSS px, as laid out now.
@@ -1102,6 +1139,252 @@ void onlyThePersonsClickOnAWebLinkOpens() {
     CHECK(h.board->documentUrl() == kUrl);
 }
 
+#if !defined(_WIN32)
+// A page that asks for one thing in the ways a page can: from its own server and from itself, which it gets, and from
+// this machine's disk, which it does not. It tells its server what came of each; of a document in the page, only that
+// it was asked for, and the test looks at what that shows. FILES stands for the directory of the test's own files, as an
+// address.
+constexpr const char* kAskingPage = R"HTML(<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>asking</title></head><body><p>asking</p>
+<script>
+var told = {};
+function tell(way, value) {
+  if (told[way]) return;
+  told[way] = true;
+  fetch("/told?" + way + "=" + encodeURIComponent(value));
+}
+function read(way, url, init) {
+  fetch(url, init).then(function (r) { return r.text(); }).then(function (t) { tell(way, "got " + t.trim()); },
+    function () { tell(way, "refused"); });
+}
+function put(way, tag, set, got) {
+  var e = document.createElement(tag);
+  e.onload = function () { tell(way, got(e) ? "got" : "refused"); };
+  e.onerror = function () { tell(way, "refused"); };
+  set(e);
+  document.body.appendChild(e);
+}
+function nest(way, tag, set) {
+  var e = document.createElement(tag);
+  e.id = way;
+  e.onload = e.onerror = function () { tell(way, "asked"); };
+  set(e);
+  document.body.appendChild(e);
+}
+function each(from, base) {
+  read(from + "-fetch", base + "words.txt");
+  put(from + "-image", "img", function (e) { e.src = base + "picture.svg"; }, function (e) { return e.naturalWidth === 17; });
+  put(from + "-script", "script", function (e) { e.src = base + "script.js"; },
+    function () { var ran = globalThis.ran; globalThis.ran = false; return ran; });
+  put(from + "-module", "script", function (e) { e.type = "module"; e.src = base + "module.js"; }, function () { return true; });
+  put(from + "-style", "link", function (e) { e.rel = "stylesheet"; e.href = base + "style.css"; },
+    function () { return true; });
+  nest(from + "-frame", "object", function (e) { e.type = "text/html"; e.data = base + "frame.html"; });
+}
+each("web", "/files/");
+each("disk", "FILES");
+read("disk-upper", "FILES".replace("file:", "FILE:") + "words.txt");
+read("disk-opaque", "FILES" + "words.txt", { mode: "no-cors" });
+read("disk-symlink", "FILES" + "symlink.txt");
+read("disk-localhost", "FILES".replace("file://", "file://localhost") + "words.txt");
+read("disk-redirect", "/redirect");
+nest("disk-redirect-frame", "object", function (e) { e.type = "text/html"; e.data = "/redirect-frame"; });
+read("own-data", "data:text/plain,own");
+read("own-blob", URL.createObjectURL(new Blob(["own"])));
+nest("own-srcdoc", "iframe", function (e) { e.srcdoc = "<meta charset=utf-8><p>made up words</p>"; });
+read("own-blank", "about:blank");
+</script></body></html>)HTML";
+
+// The page's own files' contents, which its server serves under /files/ and the disk has in the test's directory.
+const std::map<std::string, std::string>& askedFiles() {
+    static const std::map<std::string, std::string> files{
+        {"words.txt", "made up words"},
+        {"picture.svg", R"(<svg xmlns="http://www.w3.org/2000/svg" width="17" height="19"/>)"},
+        {"script.js", "globalThis.ran = true;"},
+        {"module.js", "export default 1;"},
+        {"style.css", "p { color: red }"},
+        {"frame.html", "<!doctype html><meta charset=utf-8><title>made up</title><p>made up words</p>"},
+    };
+    return files;
+}
+
+// A small HTTP server on 127.0.0.1, at a port the system picks, on a thread of its own: one request a connection. It
+// serves `page` at / and the page's files, redirects to the disk's, and keeps what the page tells it.
+class LoopbackServer {
+public:
+    explicit LoopbackServer(std::string files) : files_(std::move(files)) {
+        std::signal(SIGPIPE, SIG_IGN);  // a page that goes away mid-answer ends that answer, not the test
+        listener_ = ::socket(AF_INET, SOCK_STREAM, 0);
+        sockaddr_in at{};
+        at.sin_family = AF_INET;
+        at.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        socklen_t size = sizeof at;
+        listening_ = listener_ >= 0 && ::bind(listener_, reinterpret_cast<sockaddr*>(&at), sizeof at) == 0 &&
+            ::listen(listener_, 64) == 0 && ::getsockname(listener_, reinterpret_cast<sockaddr*>(&at), &size) == 0;
+        url = "http://127.0.0.1:" + std::to_string(ntohs(at.sin_port)) + "/";
+        if (listening_) thread_ = std::thread([this] { run(); });
+    }
+    ~LoopbackServer() {
+        stop_ = true;
+        if (thread_.joinable()) thread_.join();
+        if (listener_ >= 0) ::close(listener_);
+    }
+    LoopbackServer(const LoopbackServer&) = delete;
+    LoopbackServer& operator=(const LoopbackServer&) = delete;
+
+    bool listening() const { return listening_; }
+    std::map<std::string, std::string> told() {
+        std::lock_guard lock(mutex_);
+        return told_;
+    }
+
+    std::string url;
+    std::string page;   // set before the board loads it
+
+private:
+    void run() {
+        while (!stop_) {
+            pollfd ready{.fd = listener_, .events = POLLIN, .revents = 0};
+            if (::poll(&ready, 1, 20) <= 0) continue;
+            const int connection = ::accept(listener_, nullptr, nullptr);
+            if (connection < 0) continue;
+            const timeval wait{.tv_sec = 2, .tv_usec = 0};
+            ::setsockopt(connection, SOL_SOCKET, SO_RCVTIMEO, &wait, sizeof wait);
+            std::string request;
+            char bytes[4096];
+            while (request.find("\r\n\r\n") == std::string::npos) {
+                const auto n = ::recv(connection, bytes, sizeof bytes, 0);
+                if (n <= 0) break;
+                request.append(bytes, std::size_t(n));
+            }
+            const std::size_t start = request.find(' ');
+            const std::string path = start == std::string::npos ? std::string() :
+                request.substr(start + 1, request.find(' ', start + 1) - start - 1);
+            const std::string sent = answer(path);
+            for (std::size_t at = 0; at < sent.size();) {
+                const auto n = ::send(connection, sent.data() + at, sent.size() - at, 0);
+                if (n <= 0) break;
+                at += std::size_t(n);
+            }
+            ::close(connection);
+        }
+    }
+
+    std::string answer(const std::string& path) {
+        std::string status = "200 OK", type = "text/html", more, body;
+        if (path == "/") {
+            body = page;
+        } else if (path == "/redirect" || path == "/redirect-frame") {
+            status = "302 Found";
+            more = "Location: " + files_ + (path == "/redirect" ? "words.txt" : "frame.html") + "\r\n";
+        } else if (path.rfind("/told?", 0) == 0) {
+            const std::size_t equals = path.find('=');
+            std::lock_guard lock(mutex_);
+            told_[path.substr(6, equals - 6)] = path.substr(equals + 1);
+        } else if (const auto file = askedFiles().find(path.rfind("/files/", 0) == 0 ? path.substr(7) : "");
+                   file != askedFiles().end()) {
+            body = file->second;
+            if (has(path, ".txt")) type = "text/plain";
+            if (has(path, ".svg")) type = "image/svg+xml";
+            if (has(path, ".js")) type = "text/javascript";
+            if (has(path, ".css")) type = "text/css";
+        } else {
+            status = "404 Not Found";
+        }
+        return "HTTP/1.1 " + status + "\r\nContent-Type: " + type + "\r\nContent-Length: " +
+            std::to_string(body.size()) + "\r\nConnection: close\r\n" + more + "\r\n" + body;
+    }
+
+    std::string files_;
+    int listener_ = -1;
+    bool listening_ = false;
+    std::atomic<bool> stop_{false};
+    std::mutex mutex_;
+    std::map<std::string, std::string> told_;
+    std::thread thread_;
+};
+
+// The test's own files on the disk, and a symlink to one, in a directory under the test's; its address, with a slash.
+std::string filesOnTheDisk() {
+    const auto directory = std::filesystem::current_path() / "asked_files";
+    std::filesystem::remove_all(directory);
+    std::filesystem::create_directories(directory);
+    for (const auto& [name, text] : askedFiles()) std::ofstream(directory / name) << text;
+    std::filesystem::create_symlink("words.txt", directory / "symlink.txt");
+    std::string address = "file://";
+    for (const char c : directory.string() + "/") {
+        char escaped[4];
+        std::snprintf(escaped, sizeof escaped, "%%%02X", unsigned(static_cast<unsigned char>(c)));
+        const bool plain = std::isalnum(static_cast<unsigned char>(c)) || c == '/' || c == '.' || c == '-' || c == '_';
+        address += plain ? std::string(1, c) : std::string(escaped);
+    }
+    return address;
+}
+
+// Frames until `done`, or 20 s: the network and the page's timers run on the system's clock here.
+bool framesUntil(Harness& h, const std::function<bool()>& done) {
+    const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+    while (!done()) {
+        if (std::chrono::steady_clock::now() > end) return false;
+        h.frame(0.01);
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    return true;
+}
+
+// Over the network a window's board has: a page gets what its server, its own data, its blobs and its blank and srcdoc
+// frames give it, and nothing from this machine's disk, whichever way it asks.
+void aPageAsksTheWebAndNotTheDisk() {
+    const std::string files = filesOnTheDisk();
+    LoopbackServer server(files);
+    CHECK(server.listening());
+    server.page = std::regex_replace(std::string(kAskingPage), std::regex("FILES"), files);
+    Harness h(false, {}, false, server.url);
+    const std::vector<std::string> got{"web-fetch", "web-image", "web-script", "web-module", "web-style",
+        "own-data", "own-blob", "own-blank"};
+    const std::vector<std::string> refused{"disk-fetch", "disk-image", "disk-script", "disk-module",
+        "disk-style", "disk-upper", "disk-opaque", "disk-symlink", "disk-localhost", "disk-redirect"};
+    // Each nested document, and whether it shows what it was asked for.
+    const std::map<std::string, bool> frames{{"web-frame", true}, {"own-srcdoc", true}, {"disk-frame", false},
+        {"disk-redirect-frame", false}};
+    CHECK(framesUntil(h, [&] { return server.told().size() >= got.size() + refused.size() + frames.size(); }));
+    auto told = server.told();
+    for (const std::string& way : got) {
+        if (told[way].rfind("got", 0) != 0) std::fprintf(stderr, "  %s: \"%s\"\n", way.c_str(), told[way].c_str());
+        CHECK(told[way].rfind("got", 0) == 0);
+    }
+    for (const std::string& way : refused) {
+        if (told[way] != "refused") std::fprintf(stderr, "  %s: \"%s\"\n", way.c_str(), told[way].c_str());
+        CHECK(told[way] == "refused");
+    }
+    for (const auto& [way, shows] : frames) {
+        CHECK(told[way] == "asked");
+        if (shows) CHECK(framesUntil(h, [&] { return has(h.frameText(way.c_str()), "made up words"); }));
+        const std::string text = h.frameText(way.c_str());
+        if (has(text, "made up words") != shows) std::fprintf(stderr, "  %s: \"%s\"\n", way.c_str(), text.c_str());
+        CHECK(has(text, "made up words") == shows);
+    }
+}
+
+// Nor does the page's own address go to the disk: a page that sends itself there is a page that failed to load.
+void aPageDoesNotGoToTheDisk() {
+    const std::string files = filesOnTheDisk();
+    LoopbackServer server(files);
+    CHECK(server.listening());
+    server.page = "<!doctype html><meta charset=utf-8><title>going</title><p>going</p><script>fetch(\"/told?going=yes\").then(function () { "
+        "location.href = \"" + files + "frame.html\"; });</script>";
+    Harness h(false, {}, false, server.url);
+    std::string text;
+    CHECK(framesUntil(h, [&] {
+        text = h.text();
+        return has(text, "made up words") || h.board->loadFailed();
+    }));
+    CHECK(server.told()["going"] == "yes");
+    CHECK(!has(text, "made up words"));
+    CHECK(h.board->loadFailed());
+}
+#endif
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -1130,6 +1413,10 @@ int main(int argc, char** argv) {
     linksThatLeaveTheBoardOpenInTheBrowser();
     onlyThePersonsClickOnAWebLinkOpens();
     theRepositoryLinkIsHidden();
+#if !defined(_WIN32)
+    aPageAsksTheWebAndNotTheDisk();
+    aPageDoesNotGoToTheDisk();
+#endif
     if (failures != 0) {
         std::fprintf(stderr, "%d checks failed\n", failures);
         return 1;
