@@ -41,7 +41,7 @@ struct HarnessCatalog {
     Harness harness = Harness::Mock;
     std::uint64_t refreshed_at_ms = 0;
     std::vector<CatalogModelEntry> models;
-    std::string account;    // the account it was offered on; empty: the harness's own login
+    std::string account = {};    // the account it was offered on; empty: the harness's own login
 };
 
 // Persists and sweeps 24h vendor CLI model catalogs inside Layer A2 `app/store`.
