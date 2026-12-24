@@ -402,6 +402,8 @@ void test_seat_workspace_confinement_and_modes() {
         if (!own.ok()) std::fprintf(stderr, "kept-out home: %s\n", own.what.c_str());
         CHECK_TRUE(own.ok());
         CHECK_TRUE(wall_builder.last_req.keep_out.empty());
+        CHECK_TRUE(coord.run_next_manual_work());
+        (void)coord.drain_completions();
         ivy_reads_beside = true;
         const auto beside = run();
         CHECK_TRUE(!beside.ok() && beside.what.find("keep_out") != std::string::npos);
