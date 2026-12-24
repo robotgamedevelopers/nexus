@@ -88,18 +88,17 @@ private:
 
 void wipe_memory(void* ptr, std::size_t len) noexcept;
 
-enum class Owner {
-    glenn,
-    patrick,
-    unknown,
-};
+// A seat's owner: the install owner's name from config (the engine's roster), never a built-in name. Empty is
+// "unknown": no owner recorded, so the seat never holds the mas-bandwidth domain.
+using Owner = std::string;
 
-const char* owner_name(Owner owner) noexcept;
-Owner parse_owner(std::string_view text) noexcept;
+// The registry's text for an owner ("unknown" for an empty one) and back.
+std::string owner_name(const Owner& owner);
+Owner parse_owner(std::string_view text);
 
 enum class KeyScope {
     primary, // ID_<NAME>
-    mas,     // ID_<NAME>_MAS (glenn-owned AIs only)
+    mas,     // ID_<NAME>_MAS (only seats whose owner is the configured mas-bandwidth owner)
 };
 
 struct MintedKeyPublic {
@@ -113,7 +112,7 @@ struct MintedKeyPublic {
 struct SeatRecord {
     std::string seat;
     std::string ai_name;
-    Owner owner = Owner::unknown;
+    Owner owner;
     bool is_admin = false;
     bool is_server = false;
     bool has_vault_file = false;

@@ -54,7 +54,11 @@ struct DiscordAccountEntry {
 };
 
 struct BrokerDirectory {
-    std::string owner = "glenn";
+    // The install's owner, from config (the engine's roster). No built-in name: empty until the engine sets it.
+    std::string owner;
+    // The owner who holds the mas-bandwidth domain (config key "mas_owner"). Empty: no owner does, so no
+    // ID_<AI>_MAS key is selected and every mas-bandwidth host and repository is refused.
+    std::string mas_owner;
     std::string known_hosts_path;
     std::string broker_agent_socket;
     std::string github_config_dir;
@@ -90,7 +94,11 @@ struct BrokerDirectory {
 bool verify_pq_tls(const PqTlsSessionInfo& info, std::string& why);
 std::string select_ssh_key_algorithms(std::string_view preferred, const std::set<std::string>& supported);
 bool verify_pq_ssh_argv(const std::vector<std::string>& argv, std::string& why);
-bool resolve_ssh_keys(const CallerContext& caller, std::vector<std::string>& out_keys, std::string& why);
+// True only for a caller whose owner is the configured mas_owner and whose workspace is the mas-bandwidth domain.
+// An empty mas_owner is never held.
+bool holds_mas_domain(const CallerContext& caller, std::string_view mas_owner);
+bool resolve_ssh_keys(const CallerContext& caller, std::string_view mas_owner, std::vector<std::string>& out_keys,
+                      std::string& why);
 
 // SEC-02 hard GitHub safety floor: never bypassed by Starlark policy.
 std::string github_security_floor(const std::vector<std::string>& args, std::string& out_repo, bool& out_writes);
@@ -181,6 +189,15 @@ private:
 };
 
 void strip_control_and_bidi(std::string& text);
+
+// `text` with every occurrence of each value `values[i].first` covered, overlapping occurrences included (of one
+// value, as "aa" twice in "aaa", or of several): each run of overlapping occurrences is merged and replaced by one
+// mark, so no byte of any occurrence survives. The mark is `values[i].second` of the occurrence the run starts with
+// (the longest when several start there) when no other value's occurrence reaches past it, else `spanning_mark`.
+// Built in one pass over the text. Empty values match nothing.
+std::string replace_values_one_pass(std::string_view text,
+                                    const std::vector<std::pair<std::string_view, std::string_view>>& values,
+                                    std::string_view spanning_mark);
 
 class DefaultSecretRedactor final : public SecretRedactor {
 public:
