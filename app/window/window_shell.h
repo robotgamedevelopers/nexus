@@ -8,6 +8,7 @@
 #include "disconnected.h"
 #include "codec.h"
 #include "pressed_prompts.h"
+#include "problem_lines.h"
 #include "secret_dialog.h"
 #include "sound_events.h"
 #include "dashboard_page.h"
@@ -346,11 +347,12 @@ public:
     void append_session_command_notice(std::uint64_t session_id,
                                        std::string notice_text,
                                        std::string_view harness = "antigravity");
-    // The window's own line under a session's conversation, one at a time: why the last prompt was not sent, or what is
-    // wrong with a command. It is there until the next one, a nudge or a send (v1.0.80: src/view.h problem,
-    // src/sync/problem_lines.h). Empty for none.
-    const std::string& window_notice(std::uint64_t session_id) const noexcept;
-    void clear_window_notice(std::uint64_t session_id) { window_notices_.erase(session_id); }
+    // The line above is the window's own, under the conversation of the tab that has the session (problem_lines.h).
+    const std::string& window_notice(std::uint64_t tab_id) const noexcept { return problem_lines_.of(tab_id); }
+    // A key of the person's, before it is handled: the line of an AI's tab in front goes.
+    void person_acted();
+    // The tabs changed: the lines of those that went go too.
+    void drop_problem_lines();
     const std::vector<std::string>& forwarded_ai_diagnostics() const noexcept { return ai_diagnostics_; }
     const std::vector<DiagnosticBannerState>& diagnostics() const noexcept { return diagnostics_; }
     ResponsiveMetrics responsive_metrics() const noexcept;
@@ -485,7 +487,7 @@ private:
     std::uint64_t archive_lit_ = 0;
     std::uint64_t pressed_menu_session_ = 0;
     std::map<std::uint64_t, TabMenuKind> tab_menus_;
-    std::map<std::uint64_t, std::string> window_notices_;   // by session
+    ProblemLines problem_lines_;
     std::map<std::uint64_t, std::vector<std::uint64_t>> tab_sessions_;
     std::map<std::uint64_t, std::uint64_t> pending_sessions_;
 

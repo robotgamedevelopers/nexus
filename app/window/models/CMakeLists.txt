@@ -245,3 +245,15 @@ app_window_tlc(app_window_tlc_disconnected_trace_no_grace DisconnectedTrace Disc
                WALK app_window_disconnected_walk DATA DisconnectedTraceData SEED 1 STEPS 600 FAULTY no-grace)
 app_window_tlc(app_window_tlc_disconnected_trace_terminal DisconnectedTrace DisconnectedTrace.cfg deadlock
                WALK app_window_disconnected_walk DATA DisconnectedTraceData SEED 1 STEPS 600 FAULTY terminal)
+
+# The window's own line, per tab (app/window/problem_lines.h), over the real shell (tests/problem_lines_walk.cpp).
+app_window_tlc(app_window_tlc_problem_lines ProblemLines ProblemLines.cfg pass)
+app_window_tlc(app_window_tlc_problem_lines_global ProblemLines witnesses/WProblemLinesGlobal.cfg invariant PROPERTY DrawnIsOwn)
+app_window_tlc(app_window_tlc_problem_lines_send ProblemLines witnesses/WProblemLinesSendClears.cfg invariant PROPERTY NoneLost)
+app_window_tlc(app_window_tlc_problem_lines_sticks ProblemLines witnesses/WProblemLinesSticks.cfg invariant PROPERTY NoneLost)
+foreach(seed 1 2 3)
+    app_window_tlc(app_window_tlc_problem_lines_trace_${seed} ProblemLinesTrace ProblemLinesTrace.cfg pass NODEADLOCK
+                   WALK app_window_problem_lines_walk DATA ProblemLinesTraceData SEED ${seed} STEPS 300)
+endforeach()
+app_window_tlc(app_window_tlc_problem_lines_trace_bad ProblemLinesTrace ProblemLinesTrace.cfg invariant PROPERTY Matches NODEADLOCK
+               WALK app_window_problem_lines_walk DATA ProblemLinesTraceData SEED 1 STEPS 300 FAULTY sticks)

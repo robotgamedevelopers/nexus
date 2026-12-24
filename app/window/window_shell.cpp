@@ -934,6 +934,7 @@ Status WindowShell::close_tab(std::uint64_t tab_id, double /*now_sec*/) {
     if (pending_archive_ && pending_archive_->tab_id == tab_id) pending_archive_.reset();
     close_tab_menu(tab_id);
     tab_sessions_.erase(tab_id);
+    drop_problem_lines();
     if (transcript_find_tab_ != tabs_.active_tab_id()) transcript_find_.reset();
     return Status::ok();
 }
@@ -2276,15 +2277,25 @@ std::string WindowShell::format_usage_for_session(std::uint64_t session_id) cons
 void WindowShell::append_session_command_notice(std::uint64_t session_id,
                                                 std::string notice_text,
                                                 std::string_view harness) {
-    window_notices_[session_id] = notice_text;
+    for (const auto& tab : tabs_.tabs()) {
+        const auto* of_tab = tab_sessions(tab.tab_id);
+        if (tab.group == TabGroup::Ai && (tab.session_id == session_id ||
+            (of_tab != nullptr && std::find(of_tab->begin(), of_tab->end(), session_id) != of_tab->end()))) {
+            problem_lines_.write(tab.tab_id, notice_text);
+            break;
+        }
+    }
     transcript_for_session(session_id).append_command_notice(
         std::move(notice_text), true, harness, meter_for_session(session_id));
 }
 
-const std::string& WindowShell::window_notice(std::uint64_t session_id) const noexcept {
-    static const std::string kNone;
-    const auto at = window_notices_.find(session_id);
-    return at == window_notices_.end() ? kNone : at->second;
+void WindowShell::person_acted() {
+    const auto* tab = tabs_.active_tab();
+    if (tab != nullptr && tab->group == TabGroup::Ai) problem_lines_.person_acted(tab->tab_id);
+}
+
+void WindowShell::drop_problem_lines() {
+    problem_lines_.keep([this](std::uint64_t tab) { return tabs_.find_tab(tab) != nullptr; });
 }
 
 void WindowShell::invalidate_transcript_layouts() noexcept {

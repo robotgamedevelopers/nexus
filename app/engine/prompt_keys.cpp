@@ -107,7 +107,6 @@ bool UnifiedWindowEngine::prompt_key(const std::string& key, double now_sec) {
 void UnifiedWindowEngine::nudge_shown() {
     const auto sid = shown_session();
     if (sid == 0) return;
-    shell_.clear_window_notice(sid);
     (void)shell_.cursor_for_session(sid).on_nudge(false);
     shell_.nudge_scanner(sid);      // the working bar flashes and sweeps again from its left
     auto& draft = shell_.draft_for_session(sid);
@@ -147,10 +146,7 @@ void UnifiedWindowEngine::submit_active_draft(bool interrupt) {
     if (sid == 0) return;
     auto& draft = shell_.draft_for_session(sid);
     if (!draft.quoted_images.empty()) {
-        if (begin_draft_send_with_images(sid, interrupt)) {
-            shell_.clear_window_notice(sid);
-            checkpoint_composers();
-        }
+        if (begin_draft_send_with_images(sid, interrupt)) checkpoint_composers();
         return;
     }
     auto text = composer::take(draft);
@@ -192,10 +188,7 @@ void UnifiedWindowEngine::send_draft(bool after_files) {
         return;
     }
     if (with_images) {
-        if (begin_draft_send_with_images(sid, false)) {
-            shell_.clear_window_notice(sid);
-            checkpoint_composers();
-        }
+        if (begin_draft_send_with_images(sid, false)) checkpoint_composers();
         return;
     }
     std::istringstream words(text);
@@ -217,7 +210,6 @@ bool UnifiedWindowEngine::send_prompt(std::uint64_t sid, std::string text, std::
         if (!slash_position) composer::hold_again(shell_.draft_for_session(sid), pressed_now(), std::move(text));
         return false;
     }
-    shell_.clear_window_notice(sid);
     if (!slash_position) {
         shell_.press_prompt(sid, seq);
         shell_.own_prompt_sent(sid);

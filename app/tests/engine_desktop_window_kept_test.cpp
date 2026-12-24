@@ -1,7 +1,8 @@
 // What the window keeps for the person, and what it tells him, in the real window engine:
 //   1. hide mode turned off is still off in the next window, and a file that is not v1's hides (v1.0.80 src/tab_order.h);
 //   2. a command with too much after it is not sent: the line that says so stands under that conversation and no other,
-//      the draft stays, and a nudge or a send takes the line away (v1.0.80 src/view.h problem).
+//      the draft stays, and the next key takes the line away (v1.0.80 src/view.h problem, src/frame_host.cpp route).
+//      What a key's own command says stands, and so does what is said with no press (engine_desktop_attachment_test).
 // Real ServerSync, WindowSync and WindowShell and the game's own scripts; nothing waits on time.
 #include "desktop_test_harness.h"
 
@@ -27,6 +28,7 @@ constexpr std::uint32_t kCommand = ci::mod::super;
 constexpr std::uint32_t kCommand = ci::mod::alt;
 #endif
 constexpr std::uint32_t kEnter = 13;
+constexpr std::uint32_t kCommandKey = 0xFFE9u;   // Alt, Command on this keyboard, by itself
 
 // Keeps the view the game made, draws the hand-drawn picture and takes no input.
 class Page final : public engine::WindowPainter {
@@ -129,9 +131,11 @@ void run(const char* repo_root) {
     require(!says(kLine), "under another conversation it is not");
     desktop.select(desktop.tab("alpha"));
     require(says(kLine), "and it waits under its own");
+    press(desktop, kCommandKey);
+    require(says(kLine), "Command alone is no act");
+    press(desktop, 's');
+    require(!says(kLine), "the next key takes it away");
     desktop.shell().draft_for_session(alpha).text.clear();
-    press(desktop, kEnter);
-    require(!says(kLine), "a nudge takes it away");
     type(desktop, "/merge all");
     press(desktop, kEnter);
     require(says("Use /merge on its own"), "the next one has its place");
