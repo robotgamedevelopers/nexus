@@ -38,6 +38,11 @@ struct DriverFaultToggles {
     // Reversed witness (AppDriversTrace, faulty walk strandchildwake): the children's wake only marks wake_pending.
     bool strand_child_wake = false;
     bool peer_steer_while_held = false;   // the walk's fault: another AI's steer goes into a held turn
+    // owed_work_walk.cpp's faults (AppOwedWork.tla): what a restart left owed waits for a prompt; the AI is told to go on
+    // again beside a word that already waits; background work a restart cut leaves no mark.
+    bool owed_never_starts = false;
+    bool go_on_twice = false;
+    bool forget_children = false;
 };
 
 struct SessionConfig {
@@ -458,6 +463,9 @@ private:
         // since when. Apart from the pending restart: the person's prompt in another tab ends that, not what this tab
         // is owed. A /stop cancels both.
         bool start_owed = false;
+        // The server found prompts waiting in this session's record and no driver to adopt: its polls start one for them
+        // (start_owed_work). In memory only: the next server reads it from the record again.
+        bool work_owed = false;
         std::optional<std::uint64_t> start_owed_since_ms;
         std::uint64_t next_req_id = 1;
         std::uint64_t next_steer_id = 1;
@@ -598,6 +606,8 @@ private:
     Status start_fresh_driver(Runtime& rt, const std::string& session_id, std::uint64_t now_ms);
     // The poll's part of a restart whose old driver was still ending: true when the poll is over.
     bool start_after_old_driver(Runtime& rt, const std::string& session_id, std::uint64_t now_ms);
+    // Starts a driver for what waited when the server started (v1 Drivers::start, drivers.cpp:1099-1114).
+    Status start_owed_work(Runtime& rt, const std::string& session_id, std::uint64_t now_ms);
     // Whether a line of a fresh driver shows it up: a line of its protocol, and for Claude no refused initialize.
     static bool line_says_up(Harness harness, std::string_view line);
     // A pending restart of the AI: taken back (the person did something else), failed (every session stays stopped),
