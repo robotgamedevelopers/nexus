@@ -96,8 +96,8 @@ std::string own_list(engine::UnifiedServerEngine& server, const std::string& ai)
 void run_suite(const char* repo_root) {
     Scratch state("nexus-job-ledger");
     write_roster_fixtures(state.path,
-                          R"({"version":2,"ais":[{"name":"ada","accounts":["fixture"],"admin":true},)"
-                          R"({"name":"bo","accounts":["fixture"],"admin":false}]})");
+                          R"({"version":2,"ais":[{"name":"ada","accounts":["fixture"],"admin":false},)"
+                          R"({"name":"bo","accounts":["fixture"],"admin":true}]})");
     for (const char* ai : {"ada", "bo"}) {
         private_file(state.path / "home" / ".ssh" / "nexus-ai-login" / (std::string(ai) + "-pq"), "fixture-login-key\n");
     }
@@ -121,7 +121,6 @@ void run_suite(const char* repo_root) {
     config.clock_override = &clock;
     config.driver_process_host_override = &host;
     config.local_roster_window = true;
-    config.allow_window_prompt = [](const std::string&, const std::string&) { return true; };
     config.nova_bin_dir = "/fake/nova/bin";
     config.ssh_home_override = (state.path / "home").string();
     config.async_jobs_manual_executor = true;
