@@ -2705,9 +2705,23 @@ Status UnifiedServerEngine::open_components(
             why = "walled runner not open";
             return false;
         }
-        const BrokerSecretLookup lookup = [this](std::string_view name, vault::SecretBytes& out, std::string& lwhy) {
+        // nexus_secrets exec, as v1's (tools/secrets/store_exec.go): the login's store, which is the server's seat here, then
+        // the calling AI's own vault, never another's.
+        const bool exec = plan.tool == "nexus_secrets";
+        const BrokerSecretLookup lookup = [this, exec, ai = caller.ai_name](std::string_view name, vault::SecretBytes& out,
+                                                                            std::string& lwhy) {
             if (!vault_) return false;
-            const auto st = vault_->unwrap_secret("server", "server", name, server_pq_id_, out);
+            // Whichever seat holds one: v1's cutover left them with the AI that has the account (handover.cpp).
+            if (exec && name.substr(0, 5) == "ACCT_") {
+                lwhy = "a name beginning ACCT_ is an account's sign-in, which no command is given";
+                return false;
+            }
+            auto st = vault_->unwrap_secret("server", "server", name, server_pq_id_, out);
+            if (exec && st.code == vault::ErrorCode::secret_not_found) {
+                vault::PqIdentity own;
+                st = vault_->load_local_identity(ai, own);
+                if (st.ok()) st = vault_->unwrap_secret(ai, ai, name, own, out);
+            }
             if (!st.ok()) lwhy = st.message;
             return st.ok();
         };

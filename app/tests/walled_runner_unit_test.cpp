@@ -1143,6 +1143,73 @@ void test_queued_run_takes_deadline_plan_and_secrets_at_start() {
     coord.shutdown();
 }
 
+// nexus_secrets exec (WalledRunMode::AdminUnwalled with secrets named): the admin's words go to the program as they are, a
+// token-shaped one, a branch name that looks like a key and the very value it was handed included, and what comes back is
+// redacted. The guard over arguments stands for every other run: one with no secret named, and a walled seat's with one.
+void test_admin_exec_arguments_are_not_guarded_and_no_other_run_is_let_through() {
+    ScopedTempDir tmp;
+    const fs::path state = tmp.path / "state";
+    std::error_code ec;
+    for (const char* ai : {"rowan", "emma"}) fs::create_directories(state / "work" / ai, ec);
+    AsyncJobCoordinator coord(/*manual_executor=*/true);
+    const AsyncConnectionTag conn = coord.open_connection(31);
+    auto backend = std::make_shared<FakeProcessBackend>();
+    FakeSeatWallBuilder wall_builder;
+    WalledRunnerConfig cfg;
+    cfg.state_dir = state.string();
+    cfg.wall_builder = &wall_builder;
+    cfg.backend = backend;
+    cfg.seat_lookup = [&](std::string_view caller, AsyncConnectionTag) -> std::optional<WalledSeatConfig> {
+        WalledSeatConfig sc;
+        sc.seat_name = std::string(caller);
+        sc.is_admin = caller == "rowan";
+        sc.rw_roots = {(state / "work" / std::string(caller)).string()};
+        return sc;
+    };
+    WalledProcessRunner runner(coord, cfg);
+
+    const std::string token = "ghp_1234567890abcdefghijklmnopqrstuvwxyzABCD";  // made up, and of a real one's shape
+    const std::string handed = "made-up-handed-value-01";
+    const std::vector<std::string> argv = {"/bin/sh", "-c", "gh pr view disk-nova-space-timer-fix", token, handed};
+    const auto request = [&](const char* ai, WalledRunMode mode) {
+        WalledRunRequest req;
+        req.caller_ai = ai;
+        req.conn = conn;
+        req.tool_name = "nexus_secrets";
+        req.mode = mode;
+        req.argv = argv;
+        return req;
+    };
+
+    WalledRunRequest exec = request("rowan", WalledRunMode::AdminUnwalled);
+    name_secrets(exec, {{"HANDED", handed}, {"SHORT_PIN", "7Q"}});
+    backend->next_script = {};
+    backend->next_script.chunks = {{WalledStreamKind::Stdout, "got " + handed + " and 7Q\n"}};
+    std::optional<WalledRunResult> got;
+    const Status st = runner.submit(std::move(exec), [&](WalledRunResult r) { got = std::move(r); });
+    if (!st.ok()) std::fprintf(stderr, "admin exec refused: %s\n", st.what.c_str());
+    CHECK_TRUE(st.ok());
+    CHECK_TRUE(coord.run_next_manual_work());
+    CHECK_TRUE(coord.drain_completions() == 1 && got.has_value() && got->ok);
+    CHECK_TRUE(backend->execute_calls == 1 && backend->last_prepared.argv == argv);
+    CHECK_TRUE(got->stdout_text == "got <HANDED> and <SHORT_PIN>\n");
+
+    // The guard refuses each of these, says so, and does not repeat the token; nothing runs.
+    const auto refused = [&](WalledRunRequest req) {
+        const Status s = runner.submit(std::move(req), [](WalledRunResult) {});
+        CHECK_TRUE(!s.ok() && s.what.find("EnvArgvGuard") != std::string::npos && s.what.find(token) == std::string::npos);
+    };
+    refused(request("rowan", WalledRunMode::AdminUnwalled));
+    WalledRunRequest admin_seat = request("rowan", WalledRunMode::SeatWorkspace);
+    name_secrets(admin_seat, {{"HANDED", handed}});
+    refused(std::move(admin_seat));
+    WalledRunRequest walled = request("emma", WalledRunMode::SeatWorkspace);
+    walled.working_directory = (state / "work" / "emma").string();
+    name_secrets(walled, {{"HANDED", handed}});
+    refused(std::move(walled));
+    CHECK_TRUE(backend->execute_calls == 1);
+}
+
 void test_default_home_server_memory_layout_and_short_secrets() {
     ScopedTempDir tmp;
     const fs::path fake_home = tmp.path / "fake_home";
@@ -1291,6 +1358,7 @@ int main() {
     test_secrets_env_guard_and_split_chunk_redaction();
     test_timeouts_cancel_conn_close_stop_and_1024_cap();
     test_queued_run_takes_deadline_plan_and_secrets_at_start();
+    test_admin_exec_arguments_are_not_guarded_and_no_other_run_is_let_through();
     test_default_home_server_memory_layout_and_short_secrets();
     std::printf("app_walled_runner_unit_test: ALL PASSED\n");
     return 0;

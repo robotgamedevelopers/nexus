@@ -26,6 +26,12 @@ WalledRunRequest broker_run_request(const broker::CallerContext& caller, AsyncCo
     if (req.argv.empty()) req.argv.push_back(plan.spec.program);
     else req.argv[0] = plan.spec.program;
     req.server_env = plan.spec.env;
+    if (plan.as_admin) {
+        // The runner checks the admin mark itself, on the seat of this connection.
+        req.mode = WalledRunMode::AdminUnwalled;
+        req.working_directory = plan.spec.cwd;
+        req.output_cap_override = OutputCapSpec{1024 * 1024, 0, false, false};  // v1's storeExecOutput, here for each stream
+    }
     req.broker_grant.read_dirs = plan.grant_read_dirs;
     req.broker_grant.net_tcp = plan.grant_net_tcp;
     if (plan.copy_in_scratch && plan.action == "copy_to") {

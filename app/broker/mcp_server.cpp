@@ -196,7 +196,7 @@ std::vector<ToolSpec> build_broker_tool_registry(bool include_nova_bridge, bool 
     tools.push_back(make_tool("nexus_health", "Check before long work, in one short answer: tools status, bus delivery, sub-agent slots, and session meter (context, tokens, cost, quota).", R"({"type":"object","properties":{},"additionalProperties":false})"));
     tools.push_back(make_tool("nexus_version", "Show the running nexus server and connected client build versions.", R"({"type":"object","properties":{},"additionalProperties":false})"));
     tools.push_back(make_tool("nexus_own", "Your ledger of work in flight: declare, release, or list declared work.", R"({"type":"object","properties":{"action":{"type":"string","enum":["declare","release","list"]},"id":{"type":"string"},"what":{"type":"string"},"until":{"type":"string"},"how_to_stop":{"type":"string"}},"required":["action"],"additionalProperties":false})"));
-    tools.push_back(make_tool("nexus_secrets", "Use account secrets; exec requires a non-child admin AI seat.", R"({"type":"object","properties":{"action":{"type":"string","enum":["names","init","seat add","seat list","seat remove","set","grant","exec"]},"name":{"type":"string"},"seat":{"type":"string"},"publicKey":{"type":"string"},"names":{"type":"array","items":{"type":"string"}},"only":{"type":"array","items":{"type":"string"}},"command":{"type":"array","items":{"type":"string"}},"cwd":{"type":"string"},"timeoutSeconds":{"type":"integer"}},"required":["action"],"additionalProperties":false})"));
+    tools.push_back(make_tool("nexus_secrets", "Use account secrets. exec (for the admin AI and its children) runs command with only the secrets named in only added to its environment, and returns what it printed with each value replaced by its name: the first 1 MiB of each of its two streams, then SECRETS EXEC EXIT <status>.", R"({"type":"object","properties":{"action":{"type":"string","enum":["names","init","seat add","seat list","seat remove","set","grant","exec"]},"name":{"type":"string"},"seat":{"type":"string"},"publicKey":{"type":"string"},"names":{"type":"array","items":{"type":"string"}},"only":{"type":"array","items":{"type":"string"}},"command":{"type":"array","items":{"type":"string"}},"cwd":{"type":"string"},"timeoutSeconds":{"type":"integer"}},"required":["action"],"additionalProperties":false})"));
     tools.push_back(make_tool("nexus_ssh", "Run command or copy files over post-quantum SSH as this AI's owner-scoped vault key. login sends command as written to a deploy login routed for you (host, login) and waits.", R"({"type":"object","properties":{"action":{"type":"string","enum":["run","wait","copy_to","copy_from","login"]},"host":{"type":"string"},"command":{"type":"string","description":"For run: the shell command on the machine. For login: the gate's verb and arguments"},"job":{"type":"string"},"login":{"type":"string","description":"For login: its user"},"timeoutSeconds":{"type":"integer","minimum":0},"path":{"type":"string","description":"For copy_to: the file to send. For copy_from: where it lands. For login: its stdin"},"remote":{"type":"string"}},"required":["action","host"],"additionalProperties":false})"));
     tools.push_back(make_tool("nexus_github", "Run GitHub CLI with SEC-02 policy enforcement and central isolated credentials.", R"({"type":"object","properties":{"args":{"type":"array","items":{"type":"string"},"minItems":1},"timeoutSeconds":{"type":"integer"}},"required":["args"],"additionalProperties":false})"));
     tools.push_back(make_tool("nexus_bsky", "Use this AI's own server-held Bluesky account over PQ-TLS.", R"({"type":"object","properties":{"action":{"type":"string","enum":["timeline","notifications","post","reply","follow"]},"text":{"type":"string"},"uri":{"type":"string"},"cid":{"type":"string"},"actor":{"type":"string"},"limit":{"type":"integer"}},"required":["action"],"additionalProperties":false})"));
@@ -318,7 +318,9 @@ void McpServer::emit_audit(const CallerContext& caller, const std::string& tool,
     rec.key_names = res.key_names;
     rec.capability = res.capability;
     rec.outcome = outcome;
-    rec.reason = outcome == "ok" ? "" : redactor().redact(res.text);
+    // Bounded, for the records are kept. A tool whose program is the caller's own gives its reason apart (audit_reason):
+    // what that program printed, maybe a value in a form no redactor knows, is not kept.
+    if (outcome != "ok") rec.reason = redactor().redact(!res.audit_reason.empty() ? res.audit_reason : res.text).substr(0, 512);
     rec.duration_ms = duration_ms;
     AuditSink* sink = config_.audit_sink != nullptr ? config_.audit_sink : &default_audit_;
     sink->record(rec);
@@ -360,11 +362,15 @@ std::string McpServer::plan_and_run_broker_call(const CallerContext& caller, con
         tool_name == "nexus_ssh"
             ? plan_ssh(caller, tool_args, policy, config_.directory, config_.inherited_env,
                        config_.directory.supported_ssh_key_algorithms, /*copy_in_scratch=*/true)
+        : tool_name == "nexus_secrets"
+            ? plan_secrets_exec(caller, tool_args, policy)
             : plan_github(caller, tool_args, policy, config_.directory, config_.inherited_env));
     if (!plan->ready) return make_tool_response(&request_id, tool_name, plan->refusal, caller, start_ms);
     BrokerRunDone done = [this, caller, tool_name, request_id, start_ms, shared_reply, plan](const CommandOutput& out) {
         const BrokerInfraResult result =
-            tool_name == "nexus_ssh" ? finish_ssh(caller, *plan, out, ledger_) : finish_github(*plan, out);
+            tool_name == "nexus_ssh"       ? finish_ssh(caller, *plan, out, ledger_)
+            : tool_name == "nexus_secrets" ? finish_secrets_exec(*plan, out)
+                                           : finish_github(*plan, out);
         if (*shared_reply) {
             auto fn = std::move(*shared_reply);
             *shared_reply = {};
@@ -594,7 +600,9 @@ std::string McpServer::handle_json(const CallerContext& caller, std::string_view
         reply = std::move(*shared_reply);
     }
 
-    if ((tool_name == "nexus_ssh" || tool_name == "nexus_github") && config_.broker_run && reply) {
+    std::string secrets_action;
+    if (tool_name == "nexus_secrets") tool_args.get_string("action", secrets_action);
+    if ((tool_name == "nexus_ssh" || tool_name == "nexus_github" || secrets_action == "exec") && config_.broker_run && reply) {
         // Row 1.12: planned here, run by the host's walled runner off the loop as the broker's own run, finished
         // here when it ends. A copy is staged in the run's scratch directory by the runner's worker.
         auto shared_reply = std::make_shared<Reply>(std::move(reply));
