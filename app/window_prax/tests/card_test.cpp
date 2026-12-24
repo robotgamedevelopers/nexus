@@ -3,6 +3,7 @@
 // in no tree, no event and no error. Pixels on the CPU renderer; no window is opened.
 
 #include "app/engine/window_element_facts.h"
+#include "core/interface/interface.h"
 #include "prax_window.h"
 
 #include "json_lite.h"
