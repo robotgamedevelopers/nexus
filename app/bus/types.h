@@ -366,7 +366,8 @@ struct BusState {
     // the bytes themselves persist under the bus.quarantine store kind.
     std::vector<QuarantinedRecord> quarantined;
     std::vector<std::string> session_notices;                   // human/system audit notices attached to sessions
-    // Stopped by the person (app/common/stop_rule.h; v1 Hub::stopped, "nexus:stopped:<ai>"): lower(ai) -> since_ms.
+    // Stopped by the person (app/common/stop_rule.h; v1 Hub::stopped, "nexus:stopped:<ai>"): lower(ai) -> since_ms
+    // (0: not known, as for one imported from v1, whose store does not say).
     // Durable, so a server that starts again finds the AI stopped; only the person's prompt takes it out.
     std::map<std::string, std::uint64_t> stopped;
 };
@@ -402,7 +403,10 @@ enum class BusFault : std::uint8_t {
     TimerBurst = 9, // a timer fires again while its last occurrence still waits (RepeatWakes.tla Bug "burst")
     // A commit moves set-aside records into bus.quarantine and reports none of them, so no one is told
     // (AppBus.tla Mode "skipnotice"; the trace walk's --faulty-skipnotice).
-    SkipAsideNotice = 10
+    SkipAsideNotice = 10,
+    // A delivery's refused finish is forgotten, as before row 3.8 (AppBus.tla Mode "finishforget"): the tab is
+    // held behind a take the driver already answered.
+    FinishForget = 11
 };
 
 // Codec & pure string/time helpers (codec.cpp).

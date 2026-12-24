@@ -52,6 +52,8 @@ set(PINNED_ALLOW_ENTRIES
     "app/engine/application_pair.cpp=3"
     # Nexus.app's own loop (Presenter::wait, for the display, the person or a child), not the server RPC loop.
     "app/engine/macos_client_main.mm=1"
+    # Event-loop wakeup multiplexer ::poll on non-blocking per-seat MCP listeners/streams (wait_for_io, <=5ms).
+    "app/engine/seat_endpoints.cpp=1"
 )
 
 if(DEFINED EXTRA_ALLOW_FILE AND NOT "${EXTRA_ALLOW_FILE}" STREQUAL "")

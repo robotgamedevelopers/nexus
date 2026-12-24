@@ -2,6 +2,7 @@
 
 #include "json.h"
 #include "pq_sign.h"
+#include "startup_text.h"
 
 #include <algorithm>
 #include <cctype>
@@ -56,6 +57,35 @@ bool is_valid_rel_file(std::string_view rel) {
         start = slash + 1;
     }
     return true;
+}
+
+// A string as Python's json.dumps(..., ensure_ascii=False) writes it: \" \\ \n \r \t \b \f, any other byte below
+// 0x20 as \u00XX, everything else (UTF-8 included) as it is.
+std::string python_json_string(std::string_view v) {
+    static const char* hex = "0123456789abcdef";
+    std::string out = "\"";
+    for (const char ch : v) {
+        const auto c = static_cast<unsigned char>(ch);
+        switch (c) {
+            case '"': out += "\\\""; break;
+            case '\\': out += "\\\\"; break;
+            case '\n': out += "\\n"; break;
+            case '\r': out += "\\r"; break;
+            case '\t': out += "\\t"; break;
+            case '\b': out += "\\b"; break;
+            case '\f': out += "\\f"; break;
+            default:
+                if (c < 0x20) {
+                    out += "\\u00";
+                    out += hex[c >> 4];
+                    out += hex[c & 0xf];
+                } else {
+                    out += ch;
+                }
+        }
+    }
+    out += "\"";
+    return out;
 }
 
 std::string trim_right_ws(std::string s) {
@@ -357,17 +387,23 @@ Status read_committed_instructions(const CommittedInstructionsRequest& req, Comm
                                   (real_home == trimmed_home ? "" : " (the same folder as " + trimmed_home +
                                                                         ", a link to it)");
 
-    JsonValue::Object def_obj;
-    def_obj["name"] = req.ai_name;
-    def_obj["harness"] = req.harness;
-    if (!req.model.empty()) def_obj["model"] = req.model;
-    if (!req.pronouns.empty()) def_obj["pronouns"] = req.pronouns;
-    if (!req.note.empty()) def_obj["note"] = req.note;
+    // v1: json.dumps(definition, ensure_ascii=False), its keys in the row's order and Python's ", " and ": ".
+    std::string def_json = "{";
+    auto add_field = [&](const char* key, const std::string& value) {
+        if (def_json.size() > 1) def_json += ", ";
+        def_json += python_json_string(key) + ": " + python_json_string(value);
+    };
+    add_field("name", req.ai_name);
+    add_field("harness", req.harness);
+    if (!req.model.empty()) add_field("model", req.model);
+    if (!req.pronouns.empty()) add_field("pronouns", req.pronouns);
+    if (!req.note.empty()) add_field("note", req.note);
+    def_json += "}";
 
     std::vector<std::string> pieces;
     pieces.push_back(req.prefix);
     pieces.push_back(home_line);
-    pieces.push_back("nova-config friend: " + JsonValue(std::move(def_obj)).dump());
+    pieces.push_back("nova-config friend: " + def_json);
 
     for (const auto& file : req.files) {
         if (!is_valid_rel_file(file)) {
@@ -383,12 +419,25 @@ Status read_committed_instructions(const CommittedInstructionsRequest& req, Comm
         if (!is_blob) {
             return Status::refused(req.ai_name + ": " + file + " is not a committed regular file at HEAD^{commit}");
         }
+        // v1 committed_home_file: the blob's size first, so one past the startup context's bound is never read.
+        GitExecResult size_res;
+        Status ss = git(req.home_repo_dir, {"cat-file", "-s", revision + ":" + file}, size_res);
+        if (!ss.is_ok() || size_res.exit_status != 0) {
+            return Status::refused(req.ai_name + ": cannot read committed blob " + revision + ":" + file);
+        }
+        const std::string size_text = trim_right_ws(size_res.stdout_bytes);
+        if (size_text.empty() || size_text.size() > 19 ||
+            size_text.find_first_not_of("0123456789") != std::string::npos ||
+            std::stoull(size_text) > kMaxStartupContextBytes) {
+            return Status::refused(req.ai_name + ": " + file + " exceeds the startup context limit");
+        }
         GitExecResult cat_res;
         Status cs = git(req.home_repo_dir, {"cat-file", "blob", revision + ":" + file}, cat_res);
         if (!cs.is_ok() || cat_res.exit_status != 0) {
             return Status::refused(req.ai_name + ": cannot read committed blob " + revision + ":" + file);
         }
-        if (cat_res.stdout_bytes.find('\0') != std::string::npos || !has_non_ws(cat_res.stdout_bytes)) {
+        if (cat_res.stdout_bytes.find('\0') != std::string::npos || !has_non_ws(cat_res.stdout_bytes) ||
+            !valid_utf8(cat_res.stdout_bytes)) {
             return Status::refused(req.ai_name + ": " + file + " must be non-empty UTF-8 text");
         }
         pieces.push_back("# " + file + "\n\n" + cat_res.stdout_bytes);
@@ -494,6 +543,41 @@ Status read_memory_markdown(std::string_view memory_dir, std::string_view server
 #endif
 }
 
+Status open_memory_dir(const std::string& memory_dir, const std::string& server_home,
+                       const std::vector<std::string>& keep_out) {
+    Status vs = validate_memory_dir(memory_dir, server_home, keep_out);
+    if (!vs.is_ok()) return Status::refused("the AI's memory directory cannot be used: " + vs.message());
+#if !defined(_WIN32)
+    struct stat st{};
+    if (::stat(memory_dir.c_str(), &st) != 0) {
+        std::string own = server_home;
+        while (own.size() > 1 && own.back() == '/') own.pop_back();
+        own += "/.nexus/";
+        if (errno != ENOENT || memory_dir.rfind(own, 0) != 0) {
+            return Status::refused("the AI's memory directory " + memory_dir + " does not exist");
+        }
+        for (std::size_t i = own.size(); i <= memory_dir.size(); ++i) {
+            if (i != memory_dir.size() && memory_dir[i] != '/') continue;
+            if (::mkdir(memory_dir.substr(0, i).c_str(), 0700) != 0 && errno != EEXIST) {
+                return Status::refused("cannot make the AI's memory directory " + memory_dir + ": errno " +
+                                       std::to_string(errno));
+            }
+        }
+        // Checked again as it now resolves: a link above it must not have led the new directory elsewhere.
+        vs = validate_memory_dir(memory_dir, server_home, keep_out);
+        if (!vs.is_ok()) return Status::refused("the AI's memory directory cannot be used: " + vs.message());
+        if (::stat(memory_dir.c_str(), &st) != 0) {
+            return Status::refused("the AI's memory directory " + memory_dir + " does not exist");
+        }
+    }
+    if (!S_ISDIR(st.st_mode)) return Status::refused("the AI's memory directory " + memory_dir + " is not a directory");
+    if (st.st_uid != ::getuid()) {
+        return Status::refused("the AI's memory directory " + memory_dir + " belongs to another user");
+    }
+#endif
+    return Status::ok();
+}
+
 std::string compose_startup_context(Harness harness, std::string_view committed_prompt,
                                     std::string_view memory_markdown, std::string_view project_dir,
                                     bool include_project_tools, bool native_bus_sender) {
@@ -502,17 +586,34 @@ std::string compose_startup_context(Harness harness, std::string_view committed_
         out += "\nUse nexus_bus_send to send or reply as yourself. Keep routine sends and their receipts out of the "
                "conversation unless the person asks.";
     }
-    if (!project_dir.empty() && include_project_tools) {
-        out += "\nYour assigned project is " + std::string(project_dir) +
-               ". Use the nexus_project project_shell tool there for files, Git, builds, tests and your project initialization.";
-    }
-    if (harness == Harness::Antigravity && include_project_tools) {
-        out += "\nYou can start sub-agents with invoke_subagent, TypeName nexus-worker: each has your nexus tools and no others.";
-    } else if (harness == Harness::Muse && include_project_tools) {
-        out += muse_subagent_instructions();
-    } else if (harness == Harness::Grok && include_project_tools) {
-        out += "\nYour nexus tools are MCP tools of the nexus_project server: find them with search_tool and call them "
-               "with use_tool by their full names, for example nexus_project__project_shell.";
+    // v1 driver.py:1766-1809, in its order. Claude and Codex work with their own shells, so none of it is theirs.
+    if (include_project_tools && uses_project_shell(harness)) {
+        std::string project(project_dir);
+        if (!project_dir.empty()) {
+            (void)posix_realpath(std::string(project_dir), project);
+            out += "\nYour assigned project is " + project +
+                   ". Use the nexus_project project_shell tool there for files, Git, builds, tests and your project "
+                   "initialization.";
+        }
+        if (harness == Harness::Muse) {
+            out += "\nMuse's own shell and file tools are off here by design: your shell is the nexus MCP tool "
+                   "mcp__nexus__project_shell.";
+            out += muse_subagent_instructions();
+        } else if (harness == Harness::Grok) {
+            out += "\nFind nexus_project tools with search_tool. Only use_tool with listed names. Board actions use "
+                   "nexus_project__nexus_bus_status. A refused call can cancel all children. Tell workers too. Direct "
+                   "children need subagent_type nexus-worker (depth 1). For parallel independent work call "
+                   "nexus_project__nexus_child_batch once with action submit, tasks and the requested limit. Batches "
+                   "refill automatically. Background children can outlive your reply.\n";
+            out += kChildChoice;
+            // v1 also offers nexus-worker-<effort> here. Those types come from the account's catalog, which no Grok
+            // start is given yet (rooms.cpp write_start_room), so an AI is not told of types that are not there.
+            out += " nexus-worker runs at medium; a nexus_child_batch task takes an effort.";
+        } else {
+            out += "\nYou can start sub-agents with invoke_subagent, TypeName nexus-worker: each has your nexus tools "
+                   "and no others.";
+        }
+        if (!project_dir.empty()) out += place_text(project);
     }
     if (!memory_markdown.empty()) {
         out += "\n\n# MEMORY.md\n\n";

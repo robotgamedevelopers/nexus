@@ -152,10 +152,11 @@ int main() {
     CHECK(bridge.load(NEXUS_FLEET_DIR, err));
 
     std::string seed_out;
+    CHECK(bridge.call_into("guards.star", "walk_seed_guard_people", "[[\"person@example.com\"]]", seed_out, err));
     CHECK(bridge.call_into(
         "guards.star",
         "walk_seed_guard",
-        "[\"nexus\",[{\"sha\":\"1111111\",\"author_mail\":\"glenn@mas-bandwidth.com\",\"committer_mail\":\"glenn@mas-bandwidth.com\",\"body\":\"clean commit\"}]]",
+        "[\"nexus\",[{\"sha\":\"1111111\",\"author_mail\":\"person@example.com\",\"committer_mail\":\"person@example.com\",\"body\":\"clean commit\"}]]",
         seed_out,
         err));
 

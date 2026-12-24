@@ -14,6 +14,9 @@
 
 namespace nexus::app::broker {
 
+// The most HostProcessRunner keeps of each of a program's stdout and stderr; the rest is read and dropped.
+inline constexpr std::size_t kHostRunnerMaxCapture = 4u * 1024u * 1024u;
+
 class HostProcessRunner final : public ProcessRunner {
 public:
     CommandOutput run(const CommandSpec& spec, int timeout_seconds, std::string_view stdin_data) override;
@@ -76,8 +79,19 @@ BrokerInfraResult handle_secrets(const CallerContext& caller, const JsonValue& a
 // Day-1 Cutover Host Bridge (`HostNovaBridge`): maps nexus_sprint, nexus_bus_*, nexus_cairn, nexus_config,
 // nexus_registry, nexus_fleet, nexus_reserve, nexus_sandbox, nexus_roadmap, nexus_go_cache_clean, and nexus_tools
 // to host nova-* binaries with server-pinned `--as <caller.ai_name>`.
+// nexus_fleet takes `secrets` (v1 076cbed36): their values are put in nova-fleet's environment, read as
+// nexus_secrets exec reads them and registered with `redactor`, and its output comes back with each as <NAME>.
 BrokerInfraResult handle_nova_bridge(const CallerContext& caller, std::string_view tool_name, const JsonValue& args,
                                      const PolicyEvaluator& policy, const BrokerDirectory& dir, ProcessRunner& runner,
-                                     const std::vector<std::string>& inherited_env);
+                                     const std::vector<std::string>& inherited_env,
+                                     SecretRedactor* redactor = nullptr);
+
+// `text` with each value of `values` (name, value) replaced by <name>; overlapping occurrences are merged into one
+// mark, <SECRETS> when they are of several values (replace_values_one_pass). v1's maskRun, with no fragment left.
+std::string mask_handed_secrets(std::string text, const std::vector<std::pair<std::string, std::string>>& values);
+
+// For a stream cut at kHostRunnerMaxCapture, once masked: drops (and wipes) the longest tail of `text` that is the
+// start of one of the values (name, value), so the cut never leaves half a value to be shown unmasked.
+void drop_cut_value_tail(std::string& text, const std::vector<std::pair<std::string, std::string>>& values);
 
 }  // namespace nexus::app::broker
