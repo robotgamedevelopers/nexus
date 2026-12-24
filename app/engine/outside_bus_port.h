@@ -61,7 +61,7 @@ public:
     struct Config {
         std::string state_dir, inbox, address;
         std::uint64_t generation = 0;
-        std::size_t text_limit = kOutsideInlineBytes;  // the longest text given in memory
+        std::size_t text_limit = bus::kMaxBodyBytes;  // the longest text given in memory
     };
     HookPort(Config config, std::function<void(OutsideEvent)> put) : cfg_(std::move(config)), put_(std::move(put)) {}
 

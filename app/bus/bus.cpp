@@ -1620,8 +1620,7 @@ std::string BusEngine::outside_mail_waits(std::string_view ai_name) const {
         // One whose driver could not be started waits as much as any; so does nexus's word of one it could not give.
         const bool outside = from_outside(m.from_ai) || (!m.from_timer && m.from_ai == "nexus" && !m.upstream_id.empty());
         if (outside && ascii_lower(m.to_ai) == low &&
-            (m.stage == MessageStage::Held || m.stage == MessageStage::Queued || m.stage == MessageStage::TakenPending ||
-             m.stage == MessageStage::WakeFailed)) {
+            (m.stage == MessageStage::Held || m.stage == MessageStage::Queued || m.stage == MessageStage::TakenPending)) {
             return "an earlier message from outside waits for its next turn";
         }
     }
@@ -1647,12 +1646,11 @@ Status BusEngine::tell_undeliverable(const BridgeReceiveRequest& req, std::uint6
         if (ai == nullptr) return Status::Refused("unknown_ai", "no AI has the inbox " + req.stream_name, "name one");
         push_nexus_notice(st, ai->name, "A message from " + who + " was not given to you",
                           "nexus did not give you a message from " + who + " on the message bus" +
-                              (outside_bus_id(id) ? " (id " + id + ")" : std::string()) + ": " + why +
+                              (outside_bus_id(id) ? " (id " + id + ")" : std::string()) + ": " + why + ". Its subject: " + bus_subject_line(req.subject) +
                               ".\nIt was " + std::to_string(bytes) + " bytes, and nexus kept it. " + who +
                               " was not told: ask for it another way if you need it.",
                           now_ms, false);
         // It came of a message from outside, and waits as one (outside_mail_waits).
-        st.messages.edit(st.messages.size() - 1).upstream_id = req.upstream_id;
         st.seen_upstream_ids.edit().insert(req.upstream_id);
         return Status::Ok();
     });
