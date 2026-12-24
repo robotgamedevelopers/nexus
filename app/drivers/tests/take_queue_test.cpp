@@ -62,6 +62,7 @@ struct Rig {
         cfg.ai_name = "ada";
         cfg.harness = harness;
         cfg.binary = "/bin/driver";
+        cfg.account_home = "/srv/homes/ada";
         CHECK(mgr->create_or_update_session(cfg).is_ok());
     }
 
@@ -130,12 +131,9 @@ void test_given_back_is_shown_once() {
 
 // To a driver whose turn takes no message back: stopped once, and one joined prompt next, whatever was typed meanwhile.
 void test_joined_next_turn() {
-    Rig r(Harness::Codex);
-    // The driver's own handshake is not this test's: a Codex thread is made by app_drivers_unit's cases.
-    CHECK(r.mgr->take_queue("1", "\n\n", ++r.now).is_ok());     // no turn open
-    CHECK(!r.mgr->joins_next_take("1"));
-
     Rig g(Harness::Grok);
+    CHECK(g.mgr->take_queue("1", " + ", ++g.now).is_ok());      // no turn open: nothing, and nothing kept for later
+    CHECK(!g.mgr->joins_next_take("1"));
     g.send("one");
     g.send("two");
     CHECK(g.mgr->take_queue("1", " + ", ++g.now).is_ok());
