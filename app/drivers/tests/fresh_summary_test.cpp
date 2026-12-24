@@ -5,12 +5,14 @@
 //   bound        the newest entries within 16 KiB, the oldest of them cut at its start, at a character
 //   carried      a session that owes one gives it with its next prompt, once
 //   lost         a harness that does not have the conversation (v1's session-not-found): Codex opens a new thread in the same
-//                start, and Grok's driver ends and the next one opens a new session; each is given the summary, once
+//                start; the others' driver ends and the next one opens a new session. The prompt, the person's or another
+//                AI's, reaches the new conversation once, after the summary, with no other call
 //   record       the two fields are in the session's record only when set, and an older record reads as neither
 #include "fresh_summary.h"
 #include "json.h"
 #include "sessions.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -129,7 +131,7 @@ void carried() {
     CHECK(decode_session_record(st::ByteSpan(rec.value), stored).is_ok() && !stored.summary_owed);
 }
 
-void lost(Harness harness) {
+void lost(Harness harness, bool is_peer) {
     st::MemFs mem;
     std::unique_ptr<st::Store> store;
     CHECK(st::Store::open(mem, "lost", st::OpenOptions{}, store).is_ok());
@@ -153,11 +155,13 @@ void lost(Harness harness) {
         const std::string id = "{\"id\":" + std::to_string(doc.get_u64("id").value_or(0));
         const std::string method = doc.get_str("method").value_or("");
         if (method == "initialize") return {id + ",\"result\":{}}"};
-        if (method == "thread/resume" || method == "session/load") {
+        if (method == "thread/resume" || method == "session/load" || method == "session/resume") {
             return {id + ",\"error\":{\"code\":-32002,\"message\":\"Session not found: gone\"}}"};
         }
         if (method == "thread/start") return {id + ",\"result\":{\"thread\":{\"id\":\"new-one\"}}}"};
-        if (method == "session/new") return {id + ",\"result\":{\"sessionId\":\"new-one\"}}"};
+        if (method == "session/new" || method == "session/start") {
+            return {id + ",\"result\":{\"sessionId\":\"new-one\",\"session\":{\"sessionId\":\"new-one\"}}}"};
+        }
         return {};
     });
     std::unique_ptr<DriverSessionManager> mgr;
@@ -172,19 +176,17 @@ void lost(Harness harness) {
     const auto pump = [&]() {
         for (int i = 0; i < 20; ++i) (void)mgr->poll_session("7", 0, now += 10);
     };
-    (void)mgr->submit_prompt("7", "Water them.", nullptr, false, now);
+    // One prompt and one refusal, and no other call: it reaches the new conversation once, after the summary.
+    CHECK(mgr->submit_prompt("7", "Water them.", nullptr, is_peer, now).is_ok());
     pump();
-    if (harness != Harness::Codex) {
-        // The driver that lost it has ended, naming it no more, and what was said is owed to the next.
-        CHECK(!mgr->session("7")->driver_alive && mgr->session("7")->vendor_session_id.empty());
-        CHECK(mgr->session("7")->summary_owed && count("fresh harness session") == 0);
-        CHECK(mgr->admin_start("7", true, now).is_ok());
-        pump();
-        (void)mgr->submit_prompt("7", "Water them again.", nullptr, false, now);
-        pump();
-    }
-    CHECK(mgr->session("7")->vendor_session_id == "new-one" && !mgr->session("7")->summary_owed);
-    CHECK(count("fresh harness session") == 1 && count("Beans by the wall.") == 1);
+    const SessionSnapshot* after = mgr->session("7");
+    CHECK(after->vendor_session_id == "new-one" && !after->summary_owed && !after->driver_down);
+    CHECK(after->open_turn != 0 && after->open_turn_is_peer == is_peer && after->queue.empty() && after->return_owed == 0);
+    CHECK(count("session/new") + count("thread/start") + count("session/start") == 1);
+    CHECK(!writes.empty() && writes.back().find("fresh harness session") != std::string::npos);
+    CHECK(writes.back().find("Water them.") != std::string::npos && count("fresh harness session") == 1);
+    CHECK(std::count_if(after->transcript.begin(), after->transcript.end(),
+                        [](const Item& i) { return i.text == "Water them."; }) == 1);
 }
 
 void record() {
@@ -213,8 +215,9 @@ int main() {
     words();
     bound();
     carried();
-    lost(Harness::Codex);
-    lost(Harness::Grok);
+    for (const bool is_peer : {false, true}) {
+        for (const Harness h : {Harness::Codex, Harness::Grok, Harness::Antigravity, Harness::Muse}) lost(h, is_peer);
+    }
     record();
     std::printf("fresh_summary_test: all passed\n");
     return 0;

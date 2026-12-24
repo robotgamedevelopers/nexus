@@ -38,13 +38,15 @@ struct Held {
 struct Walk {
     std::map<std::string, Held> harness;  // the stand-in's conversations, by id
     int next_id = 1;
-    bool gave_summary = false, prompted = false, lost = false;
+    bool gave_summary = false, prompted = false, lost = false, reached = true;
+    std::size_t prompted_spawn = 0;  // which driver the last prompt was written to
     std::string refused;  // the last id it said it does not have
     st::MemFs mem;
     std::unique_ptr<st::Store> store;
     MockProcessHost host{[this](std::string_view line) -> std::vector<std::string> {
         if (line.find("\"user\"") != std::string_view::npos) {
             prompted = true;
+            prompted_spawn = host.spawned_specs().size();
             gave_summary = line.find("continues in a fresh harness session") != std::string_view::npos;
         }
         return {};
@@ -75,8 +77,11 @@ struct Walk {
             refused = id;
             host.enqueue_stderr_bytes_all("No conversation found with session ID: " + id + "\n");
             host.exit_all(1);
-            for (int i = 0; i < 20 && snap().driver_alive; ++i) (void)mgr->poll_session("7", 0, now += 10);
-            if (snap().driver_alive) die("the driver did not end");
+            const std::size_t before = host.spawned_specs().size();
+            for (int i = 0; i < 20 && snap().driver_alive && host.spawned_specs().size() == before; ++i) {
+                (void)mgr->poll_session("7", 0, now += 10);
+            }
+            if (snap().driver_alive && host.spawned_specs().size() == before) die("the driver did not end");
             return;
         }
         if (id.empty()) {
@@ -142,7 +147,7 @@ int main(int argc, char** argv) {
                           ", held |-> \"" + short_of(s.vendor_session_dir) + "\", made |-> \"" +
                           (has ? held->second.dir : "-") + "\", hist |-> " + boolean(hist) + ", owed |-> " + boolean(owed) +
                           ", alive |-> " + boolean(s.driver_alive) + ", knows |-> " +
-                          boolean(has ? held->second.knows : !hist) + ", lost |-> " + boolean(w.lost) + ", refused |-> " +
+                          boolean(has ? held->second.knows : !hist) + ", lost |-> " + boolean(w.lost) + ", reached |-> " + boolean(w.reached) + ", refused |-> " +
                           boolean(has_id && s.vendor_session_id == w.refused) + "]");
     };
     const auto start = [&]() {
@@ -161,11 +166,15 @@ int main(int argc, char** argv) {
         if (ran) w.report();
         record("dir", d);
     };
+    // With no driver running, the prompt starts one: as often as the stand-in refuses the conversation (once).
     const auto send = [&]() {
-        if (!w.snap().driver_alive) return;
+        const bool ran = w.snap().driver_alive;
         const bool hist = !w.snap().transcript.empty();
         w.prompted = false;
+        std::size_t answered = w.host.spawned_specs().size();
         must(w.mgr->submit_prompt("7", "Water them.", nullptr, false, w.now += 10), "prompt");
+        for (; answered < w.host.spawned_specs().size(); ++answered) w.report();
+        w.reached = w.prompted && w.snap().driver_alive && w.prompted_spawn == w.host.spawned_specs().size();
         if (!w.prompted) die("the prompt did not reach the harness");
         Held& h = w.harness[w.snap().vendor_session_id];
         w.lost = w.lost || (hist && !h.knows && !w.gave_summary);
@@ -174,7 +183,7 @@ int main(int argc, char** argv) {
                                   w.snap().vendor_session_id + "\"}");
         for (int i = 0; i < 20 && w.snap().open_turn != 0; ++i) must(w.mgr->poll_session("7", 0, w.now += 10), "poll");
         if (w.snap().open_turn != 0) die("the turn did not end");
-        record("send");
+        record(ran ? "send" : "ask");
     };
     const auto stop = [&](bool server) {
         if (!w.snap().driver_alive) return;
@@ -207,8 +216,7 @@ int main(int argc, char** argv) {
     send();
     stop(false);
     if (args.seed % 2 == 0) lose();
-    start();
-    start();
+    if (args.seed % 3 == 0) start();
     send();
     while (static_cast<int>(records.size()) - 1 < args.steps) {
         switch (rnd.below(11)) {

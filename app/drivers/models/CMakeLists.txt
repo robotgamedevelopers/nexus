@@ -49,6 +49,8 @@ app_drivers_tlc(app_drivers_tlc_submit_skips AppDrivers witnesses/WAppDriversSub
 app_drivers_tlc(app_drivers_tlc_conversation VendorConversation VendorConversation.cfg pass NODEADLOCK)
 app_drivers_tlc(app_drivers_tlc_conversation_silent VendorConversation witnesses/WVendorConversationSilent.cfg
                 invariant PROPERTY NothingLost NODEADLOCK)
+app_drivers_tlc(app_drivers_tlc_conversation_drops VendorConversation witnesses/WVendorConversationDrops.cfg
+                invariant PROPERTY Answered NODEADLOCK)
 app_drivers_tlc(app_drivers_tlc_conversation_keep VendorConversation witnesses/WVendorConversationKeep.cfg
                 invariant PROPERTY NoDeadEnd NODEADLOCK)
 foreach(defect Resume Unrecorded)

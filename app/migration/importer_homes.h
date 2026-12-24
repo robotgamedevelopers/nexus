@@ -20,6 +20,9 @@ namespace nexus::app::migration {
 [[nodiscard]] std::string claude_folder(std::string_view dir);
 [[nodiscard]] std::string grok_folder(std::string_view dir);
 
+// The home of an AI's harness under v2's state directory. The one place that names it.
+[[nodiscard]] std::string v2_harness_home(std::string_view provider, std::string_view ai);
+
 // Whether a file of that name is a sign-in, or may be one: never copied, wherever it is. More names say so among the
 // settings (`setting`) than among a conversation's own files, where one left out would be missed.
 [[nodiscard]] bool sign_in_file(std::string_view name, bool setting);
@@ -65,8 +68,8 @@ struct HomesPlan {
     std::size_t others = 0;    // conversations no session of v1 names, left
 };
 
-// The account a session of v1 runs on in v2, and its provider: its own while ais.json lists it, else, for the session an
-// AI goes on in, the one ais.json gives the AI (as the engine takes it, engine.cpp fill_roster_from_config). A closed or archived one keeps what it had.
+// The account a session of v1 runs on in v2, and its provider: its own while ais.json lists it, else the one ais.json gives
+// the AI, for the session it goes on in or when that is of the session's harness (as the engine takes it, engine.cpp fill_roster_from_config). A closed or archived one keeps what it had.
 struct SessionAccount {
     std::string account;
     std::string provider;  // empty when accounts.json does not name the account

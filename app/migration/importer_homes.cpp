@@ -271,7 +271,7 @@ private:
         f.ai = ai;
         f.setting = session == 0;
         if (session != 0) f.sessions.push_back(session);
-        const std::string base = joined("harness/" + std::string(lay.provider) + "/" + ai, lay.v2_prefix);
+        const std::string base = joined(v2_harness_home(lay.provider, ai), lay.v2_prefix);
         if (folder == HomeFile::Folder::None) {
             f.head = base;
             f.tail = path;
@@ -403,6 +403,10 @@ private:
 
 }  // namespace
 
+std::string v2_harness_home(std::string_view provider, std::string_view ai) {
+    return "harness/" + std::string(provider) + "/" + std::string(ai);
+}
+
 std::string claude_folder(std::string_view dir) {
     std::string out(dir);
     for (char& c : out) {
@@ -464,7 +468,10 @@ SessionAccount session_account(const V1Registry* roster, const V1SessionInfo& in
             return {info.account, provider};
         }
         const std::string given = !ai.preferred.empty() ? ai.preferred : ai.accounts.empty() ? "" : ai.accounts.front();
-        if (continuing && !given.empty() && drivers::parse_harness(provider_of(given))) return {given, provider_of(given)};
+        if (!given.empty() && drivers::parse_harness(provider_of(given)) &&
+            (continuing || provider_of(given) == info.harness)) {
+            return {given, provider_of(given)};
+        }
     }
     return {info.account, provider_of(info.account)};
 }

@@ -475,6 +475,9 @@ private:
         // that asked (0 for Claude, which is told on its command line).
         bool resuming = false;
         std::uint64_t resume_req_id = 0;
+        // It has said that it does not have it: this driver is ending, and the next one begins a new conversation.
+        bool conversation_lost = false;
+        std::string open_prompt;  // what opened the turn that is open, without what nexus put before it
         std::optional<std::uint64_t> codex_boot_started_ms;
         bool codex_boot_reaping = false;
         std::uint64_t next_req_id = 1;
@@ -542,7 +545,8 @@ private:
     // Drops a harness session that cannot be resumed where the session works now (SessionSnapshot::vendor_session_dir).
     void drop_session_of_other_dir(Runtime& rt);
     // The harness does not have the conversation it was told to go on in (v1's session-not-found): the next one starts
-    // afresh, with a summary. `line` is what it said, on either stream.
+    // afresh, with a summary, and with the prompt this one was given, which it never took (v1 driver.ts notFound).
+    // `line` is what it said, on either stream.
     bool resume_refused(Runtime& rt, std::string_view line, bool from_stderr);
     void lose_conversation(Runtime& rt);
     std::string turn_line(const Runtime& rt, const std::string& full_prompt, std::uint64_t turn,

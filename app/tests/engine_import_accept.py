@@ -398,8 +398,10 @@ def homes(v1, sessions):
     for sid in sorted(sessions):
         s, d = sessions[sid], sessions[sid].driver
         ai, account, kind = ais.get(s.ai.decode()), s.account.decode(), s.harness.decode()
-        if ai and not (account in ai.get("accounts", []) and provider.get(account)) and first.get(s.ai) == sid:
-            account = ai.get("default") or (ai.get("accounts") or [""])[0]
+        if ai and not (account in ai.get("accounts", []) and provider.get(account)) and not s.closed:
+            given = ai.get("default") or (ai.get("accounts") or [""])[0]
+            if first.get(s.ai) == sid or provider.get(given) == kind:
+                account = given
         places = (ai or {}).get("instances", [])
         named = [i for i in places if not s.instance or i["name"].encode() == s.instance] or places
         here = named[0]["dir"].encode() if named else d.dir

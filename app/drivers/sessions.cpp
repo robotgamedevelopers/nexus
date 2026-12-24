@@ -1730,6 +1730,7 @@ Status DriverSessionManager::advance_codex_boot(Runtime& rt, std::string_view li
     const bool initializing = rt.codex_boot == Runtime::CodexBoot::Initialize;
     if (!initializing && resume_refused(rt, line, false)) {
         lose_conversation(rt);
+        rt.conversation_lost = false;  // the same process opens the new one
         if (Status ps = persist_session(rt.snap); !ps.is_ok()) return ps;
         rt.codex_boot_started_ms = now_ms;
         rt.codex_boot_req_id = rt.next_req_id++;
@@ -1813,6 +1814,16 @@ void DriverSessionManager::lose_conversation(Runtime& rt) {
     s.summary_owed = s.summary_owed || (s.next_turn > 1 && !s.transcript.empty());
     rt.resuming = false;
     rt.resume_req_id = 0;
+    rt.conversation_lost = true;
+    if (s.open_turn == 0 || s.open_turn_is_wake || s.stopped_by_person) return;  // a wake has no prompt for the new one
+    std::deque<SessionSnapshot::QueuedPrompt> again;
+    again.push_back({scrub_text(rt.open_prompt), s.open_turn_is_peer, false, true});
+    for (const auto& steer : s.pending_steers) again.push_back({steer.text, !steer.person, false, true});
+    s.queue.insert(s.queue.begin(), again.begin(), again.end());
+    s.pending_steers.clear();
+    s.open_turn = 0;
+    s.open_turn_is_peer = false;
+    s.return_carried = false;  // one it was given is owed still
 }
 
 bool DriverSessionManager::resume_refused(Runtime& rt, std::string_view line, bool from_stderr) {
@@ -2001,6 +2012,7 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
     rt.snap.last_error_message.clear();
     rt.snap.last_exit_status.reset();
     rt.snap.turn_answered = false;
+    rt.open_prompt = prompt;
     flush_turn_redactor(rt);
     rt.turn_redactor = make_turn_redactor();
     rt.snap.growing_continuing = false;
@@ -3236,6 +3248,13 @@ Status DriverSessionManager::poll_session(const std::string& session_id, int tim
     if (!rs.is_ok()) return rs;
     drain_stderr(rt, session_id);
     note_stderr_hold(rt, now_ms);
+    if (rt.conversation_lost) {  // said on its standard error
+        lines.clear();
+        if (!rt.closing_since_ms) {
+            rt.closing_since_ms = now_ms;
+            (void)rt.proc->terminate(true);
+        }
+    }
     // Stopped for an over-limit line: nothing it wrote after is applied, as v1 reads nothing after that line.
     if (rt.stopped_for_oversized_line) lines.clear();
 
@@ -3251,9 +3270,10 @@ Status DriverSessionManager::poll_session(const std::string& session_id, int tim
             continue;
         }
         if (resume_refused(rt, ln, false)) {
-            // The prompt it was given went nowhere: the driver ends, and the next one begins a new conversation.
+            // The prompt it was given went nowhere: the driver ends, and the next one begins a new conversation with it.
             lose_conversation(rt);
             if (Status ps = persist_session(rt.snap); !ps.is_ok()) return ps;
+            if (!rt.closing_since_ms) rt.closing_since_ms = now_ms;
             (void)rt.proc->terminate(true);
             break;
         }
@@ -3345,6 +3365,7 @@ Status DriverSessionManager::poll_session(const std::string& session_id, int tim
         }
         const bool had_open = (rt.snap.open_turn != 0);
         const bool had_children = (rt.snap.child_count > 0);
+        const bool lost = rt.conversation_lost && !had_open;  // nexus ended it, and what it was given goes to the next one
         // Row 3.8, DRV-4, the driver-exit path: unlike Done and Error this is applied even if the commit below fails.
         // The process is gone (a fact, not a decision), nothing is sent and no sibling is woken here, and what memory
         // now says (turn ended, driver down, a RETURNED owed) is what recovery derives from the store's last record
@@ -3360,7 +3381,7 @@ Status DriverSessionManager::poll_session(const std::string& session_id, int tim
             rt.snap.return_owed = 0;
             rt.snap.driver_down = true;
         }
-        if (!rt.snap.last_turn_errored && (had_open || had_children || ex.signal ||
+        if (!lost && !rt.snap.last_turn_errored && (had_open || had_children || ex.signal ||
                                              (ex.status && *ex.status != 0))) {
             rt.snap.last_turn_errored = true;
             rt.snap.last_error_code = "driver_exit";
@@ -3488,6 +3509,7 @@ void DriverSessionManager::reset_dead_driver(Runtime& rt) {
     release_runtime_seat_mcp(rt);
     rt.closing_since_ms.reset();
     rt.closing_polls = 0;
+    rt.conversation_lost = false;
     rt.stopped_for_oversized_line = false;
     rt.codex_boot = Runtime::CodexBoot::Ready;
     rt.codex_boot_reaping = false;
