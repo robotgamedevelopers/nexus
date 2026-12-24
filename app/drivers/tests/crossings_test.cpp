@@ -257,9 +257,8 @@ void two_held_own_turns_end_no_other_turn() {
         q.out(kResult, 1410);
         q.out(says("own2", "SECOND-OWN"), 1420);
         if (!second_runs) q.out(kResult, 1430);
-        bool woke = false;
-        CHECK(q.mgr->check_session_credit_reset("s", 4000 * 1000ULL, woke).is_ok());
-        CHECK(woke);
+        // The provider's stated wait ends: the next poll adopts what was held.
+        CHECK(q.mgr->poll_session("s", 0, 4000 * 1000ULL).is_ok());
         CHECK((q.snap().open_turn != 0) == second_runs);
         if (second_runs) q.out(kResult, 4000 * 1000ULL + 1);
         CHECK(q.snap().open_turn == 0);
