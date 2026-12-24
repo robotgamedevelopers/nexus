@@ -19,6 +19,7 @@
 // Pure logic and the repository's own sources: no clock, no sockets, no network.
 #include "chrome.h"
 #include "transcript.h"
+#include "../common/v1_check.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -42,14 +43,13 @@ using namespace nexus::app::window;
 
 namespace {
 
-int passed = 0, failed = 0, missing = 0, skipped = 0;
-
+// PASS is a held check, FAIL and MISSING (no v2 entry point yet) a failed one, each in the case of its row id;
+// SKIP is not counted.
 void result(const std::string& id, const char* verdict, const std::string& detail = {}) {
     std::printf("%-4s %-7s %s\n", id.c_str(), verdict, detail.c_str());
-    if (std::string_view(verdict) == "PASS") ++passed;
-    else if (std::string_view(verdict) == "FAIL") ++failed;
-    else if (std::string_view(verdict) == "MISSING") ++missing;
-    else ++skipped;
+    if (std::string_view(verdict) == "SKIP") return;
+    v1p::Case kase(id);
+    CHECK_V1(std::string_view(verdict) == "PASS", std::string(verdict) + " " + detail);
 }
 
 std::string shown(std::string_view s) {
@@ -82,10 +82,7 @@ std::string unescape(const std::string& field) {
 std::vector<std::vector<std::string>> rows(const char* name, std::size_t width) {
     const std::string path = std::string(V1_PARITY_FIXTURES) + "/" + name;
     std::ifstream in(path);
-    if (!in) {
-        std::fprintf(stderr, "cannot read %s\n", path.c_str());
-        std::exit(2);
-    }
+    SETUP(static_cast<bool>(in), "cannot read " + path);
     std::vector<std::vector<std::string>> out;
     std::string line;
     while (std::getline(in, line)) {
@@ -98,16 +95,11 @@ std::vector<std::vector<std::string>> rows(const char* name, std::size_t width) 
             if (tab == std::string::npos) break;
             at = tab + 1;
         }
-        if (fields.size() != width) {
-            std::fprintf(stderr, "%s: row %s has %zu fields, want %zu\n", name, fields.front().c_str(), fields.size(), width);
-            std::exit(2);
-        }
+        SETUP(fields.size() == width, std::string(name) + ": row " + fields.front() + " has " +
+                                          std::to_string(fields.size()) + " fields, want " + std::to_string(width));
         out.push_back(std::move(fields));
     }
-    if (out.empty()) {
-        std::fprintf(stderr, "%s: no cases\n", name);
-        std::exit(2);
-    }
+    SETUP(!out.empty(), std::string(name) + ": no cases");
     return out;
 }
 
@@ -316,10 +308,7 @@ void settingCases() {
     const std::string window = source("app/window/chrome.h") + source("app/window/chrome.cpp") +
                                source("app/window/transcript.h") + source("app/window/transcript.cpp") +
                                source("app/window/window_shell.h") + source("app/window/window_shell.cpp");
-    if (theme.empty()) {
-        std::fprintf(stderr, "cannot read scripts/views/theme.star under %s\n", NEXUS_SOURCE_DIR);
-        std::exit(2);
-    }
+    SETUP(!theme.empty(), std::string("cannot read scripts/views/theme.star under ") + NEXUS_SOURCE_DIR);
     const std::string v2 = theme + window;
     for (const auto& r : rows("settings.tsv", 4)) {
         const std::string& id = r[0];
@@ -345,7 +334,7 @@ void settingCases() {
             const char* pattern = nullptr;
             for (const auto& [k, p] : keys)
                 if (id == k) pattern = p;
-            if (!pattern) { result(id, "FAIL", "no check for this row"); continue; }
+            SETUP(pattern != nullptr, "settings.tsv row " + id + " has no check in this card");
             if (std::regex_search(v2, std::regex(pattern))) result(id, "PASS", r[1]);
             else result(id, "MISSING", r[1] + ": not in scripts/views/theme.star or app/window");
         }
@@ -354,15 +343,13 @@ void settingCases() {
 
 }  // namespace
 
-#include "../common/parity_line.h"
 int main() {
+    v1p::card("v1_parity_row_36");
     pasteCases();
     headingCases();
     scannerRowCases();
     slashCases();
     idleNudgeCases();
     settingCases();
-    std::printf("row 36: %d passed, %d failed, %d missing, %d skipped\n", passed, failed, missing, skipped);
-    parity_line("v1_parity_row_36", passed, failed);
-    return failed || missing ? 1 : 0;
+    return v1p::finish();
 }

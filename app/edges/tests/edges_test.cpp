@@ -1942,6 +1942,23 @@ void forge_ci_status_reads_every_page() {
         CHECK(res.merged && http.merges == 1);
     }
 
+    // 1b. Row 3.9: no page count. 5,150 green runs (52 pages, past the old 50-page / 5,000-run refusal) are all
+    //     read, pass, and merge.
+    {
+        PagedChecksHttp http;
+        http.runs = green_runs(5150);
+        ForgeClient forge(http, creds, audit);
+        CiStatusReport ci;
+        CHECK_OK(forge.ci_status(emma, repo, http.sha, ci));
+        CHECK(ci.all_passed && ci.overall_state == "success");
+        CHECK(ci.checks.size() == 5150);
+        CHECK(http.check_urls.size() == 52);
+        MergePrRequest m{repo, 7, http.sha, MergeMethod::squash, "merge paged", true, {}};
+        MergeResult res;
+        CHECK_OK(forge.merge_pr(emma, m, res));
+        CHECK(res.merged && http.merges == 1);
+    }
+
     // 2. A not-verified check on page 2 (check 120 of 121): not passed, merge refused.
     {
         PagedChecksHttp http;
