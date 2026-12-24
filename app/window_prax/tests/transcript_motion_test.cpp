@@ -42,6 +42,11 @@ void check(bool passed, const std::string& what) {
 
 std::uint32_t press_clicks = 1;   // what the platform says of a press
 
+// The core adapter currently supplies only mouse events. Inject a finger at
+// the test column, immediately before the real TranscriptMotion::event.
+bool finger = false;
+int finger_downs = 0;
+
 // ---- The column ----
 
 class TestTranscript final : public Element, public TranscriptColumn {
@@ -101,6 +106,12 @@ public:
         anchor_ = motion_->laid_at();
     }
     bool event(Frame& f, const PrAppEvent& e) override {
+        if (finger && (e.kind == PrAppEventKind_PointerDown || e.kind == PrAppEventKind_PointerUp)) {
+            auto touch = e;
+            touch.pointer.type = PrAppPointerType_Touch;
+            if (e.kind == PrAppEventKind_PointerDown) ++finger_downs;
+            return motion_->event(f, *this, touch);
+        }
         return motion_->event(f, *this, e);
     }
     bool wants_frame(double now) const override { return motion_->wants_frame(now); }
@@ -218,10 +229,11 @@ void history(Facts& facts, std::uint64_t session, int count) {
 struct Edits final : engine::WindowEdits {
     std::map<std::string, engine::WindowClip> clips;
     engine::WindowClip copied;
+    int copies = 0;
     bool refuse = false;
     bool copy_text(std::string_view text) override { return copy({std::string(text), {}, nullptr, {}, {}, {}, nullptr}); }
     bool copy(const engine::WindowClip& clip) override {
-        if (!refuse) copied = clip;
+        if (!refuse) { copied = clip; ++copies; }
         return !refuse;
     }
     bool hand_over(const std::string& id, engine::WindowClip clip) override {
@@ -701,6 +713,37 @@ void the_field_keeps_to_itself() {
     check(r.said("transcript_selection").find("false") != std::string::npos, "a new transcript has nothing selected");
 }
 
+// v1.0.80 src/view.cpp routeImageLongPress and tickImageLongPress.
+// The stock delay is one second. No secondary button or menu choice.
+void a_finger_held_on_an_image_copies_once() {
+    Rig r;
+    r.layer = "{\"ui_flags\":{\"image_copy\":true}}";
+    r.facts.add(1, "image:/ai/ada/chart.png");
+    r.tree();
+    r.frame();
+    const auto image = r.window.box("item-0");
+    check(image && r.seen(0), "the image is in sight");
+    if (!image) return;
+    const float x = image->x + 5, y = image->y + 5;
+    finger = true;
+    (void)r.input(InputKind::pointer_down, x, y);
+    check(finger_downs == 1, "the column received one touch down");
+    r.time += 0.8;
+    r.frame();
+    check(r.edits.copies == 0 && !r.window.box("image-menu"), "no early copy or menu");
+    r.time += 0.3;
+    r.frame();
+    const auto& clip = r.edits.copied;
+    check(r.edits.copies == 1 && clip.image && *clip.image == std::string("\x89PNG\r\n\x1a\n", 8) + "bytes",
+          "a one-second hold copies the original image once, got " + std::to_string(r.edits.copies));
+    const int copies = r.edits.copies;
+    r.time += 1.1;
+    r.frame();
+    (void)r.input(InputKind::pointer_up, x, y);
+    finger = false;
+    check(r.edits.copies == copies && !r.window.box("image-menu"), "no repeat while held or on release");
+}
+
 void a_drag_selects_and_copies() {
     Rig r;
     r.facts.add(1, "First paragraph.");
@@ -819,8 +862,12 @@ void the_layer_is_live() {
 
 }  // namespace nexus::app::window_prax
 
-int main() {
+int main(int argc, char** argv) {
     using namespace nexus::app::window_prax;
+    if (argc == 2 && std::string_view(argv[1]) == "--touch-hold") {
+        a_finger_held_on_an_image_copies_once();
+        return failures == 0 ? 0 : 1;
+    }
     the_view_follows_the_end_and_the_person();
     a_small_scroll_leaves_the_end();
     a_wheels_notch_glides_all_the_way();

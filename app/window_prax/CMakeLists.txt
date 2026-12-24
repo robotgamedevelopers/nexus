@@ -157,6 +157,9 @@ if(NEXUS_APP_TESTS)
     add_test(NAME app_window_prax_motion_test COMMAND app_window_prax_motion_test)
     set_tests_properties(app_window_prax_motion_test PROPERTIES LABELS "unit;functional" TIMEOUT 60)
 
+    add_test(NAME app_window_prax_touch_hold_test COMMAND app_window_prax_motion_test --touch-hold)
+    set_tests_properties(app_window_prax_touch_hold_test PROPERTIES LABELS "unit" TIMEOUT 60)
+
     # The text of a message (elements/reply.h), and v1.0.80's own cases of its Markdown and its line breaks.
     foreach(name reply reply_markdown reply_orphan)
         set(target app_window_prax_${name}_test)
