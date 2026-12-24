@@ -930,6 +930,11 @@ Status ServerSync::handle_command(store::ByteSpan body, bool* stalled) {
             commit_dedup_unlocked(client, dropped);
             ++executed_cmds_;
             observe(SyncStep::ExecCmd, store_.seq(), cmd.cmd_seq, 1);
+        } else if (store_.failed()) {
+            // Fail stop (row 3.8, ENG-4, SYNC-1): the store failed with this commit, and when its outcome is
+            // uncertain the command may be durable. No ack: the engine exits, and after the restart the window's
+            // resend gets the durable answer from the dedup record, or runs the command if it never landed.
+            return Status::make(Code::Failed, tx_st.message());
         } else {
             // The handler's writes are rolled back, but the seq is consumed with a definite Failed
             // outcome. The window drops a command once it has an ack, so keeping the seq open

@@ -12,14 +12,51 @@ namespace {
 
 using namespace nexus::app::bus;
 
+// The walk's store: MemoryStoreBackend (final, so wrapped), which refuses its next commit once armed. Row 3.8: the
+// sink arms it inside deliver(), so the commit refused is the delivery's finish (AppBus.tla FinishFailsSet).
+class WalkStore final : public StoreBackend {
+public:
+    MemoryStoreBackend data;
+    bool fail_next = false;
+
+    Status load(StoredState& out) override { return data.load(out); }
+    Status commit(std::uint64_t expected_version, const StoredState& next) override {
+        if (take_fault()) return Status::Refused("write_failed", "walk: the store refused this commit");
+        return data.commit(expected_version, next);
+    }
+    bool supports_keyed() const override { return data.supports_keyed(); }
+    bool peek_keyed_version(std::uint64_t& out_version) const override { return data.peek_keyed_version(out_version); }
+    Status load_keyed(KeyedSnapshot& out) override { return data.load_keyed(out); }
+    Status commit_keyed(std::uint64_t expected_meta_version, const KeyedDelta& delta) override {
+        if (take_fault()) return Status::Refused("write_failed", "walk: the store refused this commit");
+        return data.commit_keyed(expected_meta_version, delta);
+    }
+
+private:
+    bool take_fault() {
+        if (!fail_next) return false;
+        fail_next = false;
+        return true;
+    }
+};
+
+// The walk's driver. Row 3.8 (BUS-1 restart half): the turn it takes is on its record with the bus attempt (as
+// app/drivers/bus_given.h stores it with the session record), and the record outlives a restart of the bus; the probe
+// answers from that record, as app/engine/bus_wake_sink.cpp does. by_liveness is the probe of before (the driver is
+// down after a restart, so it never had it), for --faulty-probebyliveness.
 class WalkWakeSink final : public WakeSink {
 public:
     enum class Mode { DispatchedPending, AcceptSync, FailStart };
     Mode mode = Mode::DispatchedPending;
-    ReconcileProbe probe_mode = ReconcileProbe::ConfirmedAccepted;
+    bool by_liveness = false;
+    std::map<std::uint64_t, std::uint64_t> record;  // bus session -> the attempt the driver's record holds
+    WalkStore* refuse_finish = nullptr;  // armed: the finish commit after this delivery is refused
 
-    WakeDeliveryOutcome deliver(const WakeDeliveryRequest&) override {
+    WakeDeliveryOutcome deliver(const WakeDeliveryRequest& req) override {
         if (mode == Mode::AcceptSync) {
+            record[req.session_id] = req.expected_attempt;
+            if (refuse_finish != nullptr) refuse_finish->fail_next = true;
+            refuse_finish = nullptr;
             return WakeDeliveryOutcome{WakeDeliveryOutcome::Kind::AcceptedInTurn, "vt-sync", {}};
         }
         if (mode == Mode::FailStart) {
@@ -28,9 +65,39 @@ public:
         return WakeDeliveryOutcome{WakeDeliveryOutcome::Kind::DispatchedPendingConfirm, {}, {}};
     }
 
-    ReconcileProbe probe_attempt(std::uint64_t, std::uint64_t, const std::string&) override {
-        return probe_mode;
+    ReconcileProbe probe_attempt(std::uint64_t session_id, std::uint64_t attempt, const std::string&) override {
+        if (by_liveness) return ReconcileProbe::ConfirmedNotAccepted;
+        const auto it = record.find(session_id);
+        return it != record.end() && it->second == attempt ? ReconcileProbe::ConfirmedAccepted
+                                                           : ReconcileProbe::ConfirmedNotAccepted;
     }
+};
+
+// Row 3.8 (BUS-9): a backend over the walk's store whose armed commit lands and then answers store_uncertain, as
+// A2StoreBusBackend does when the store's final directory sync fails (the batch is durable, the outcome unknown).
+class UncertainBackend final : public StoreBackend {
+public:
+    explicit UncertainBackend(StoreBackend& inner) : inner_(inner) {}
+    bool uncertain_next = false;
+
+    Status load(StoredState& out) override { return inner_.load(out); }
+    Status commit(std::uint64_t expected_version, const StoredState& next) override {
+        return landed(inner_.commit(expected_version, next));
+    }
+    bool supports_keyed() const override { return inner_.supports_keyed(); }
+    bool peek_keyed_version(std::uint64_t& out_version) const override { return inner_.peek_keyed_version(out_version); }
+    Status load_keyed(KeyedSnapshot& out) override { return inner_.load_keyed(out); }
+    Status commit_keyed(std::uint64_t expected_meta_version, const KeyedDelta& delta) override {
+        return landed(inner_.commit_keyed(expected_meta_version, delta));
+    }
+
+private:
+    Status landed(Status st) {
+        if (!st.ok || !uncertain_next) return st;
+        uncertain_next = false;
+        return Status::Refused(kStoreUncertain, "walk: commit landed, outcome reported uncertain");
+    }
+    StoreBackend& inner_;
 };
 
 const char* stage_str(MessageStage st) {
@@ -72,19 +139,22 @@ int main(int argc, char** argv) {
     walk::Args args;
     if (!walk::parse(argc, argv, args)) return 1;
 
-    MemoryStoreBackend store;
-    store.set_legacy_mode(true);
+    WalkStore store;
+    store.data.set_legacy_mode(true);
+    UncertainBackend backend(store);
     ManualClock clock(1'796'000'000'000ull);
     BuiltinSecretScanner scanner;
     WalkWakeSink sink;
+    sink.by_liveness = args.faulty == "probebyliveness";
 
     auto make_engine = [&](bool reset_fault) {
-        auto eng = std::make_unique<BusEngine>(store, clock, scanner, sink);
+        auto eng = std::make_unique<BusEngine>(backend, clock, scanner, sink);
         if (!reset_fault && args.faulty == "silentlylost") eng->set_fault_for_test(BusFault::SilentlyLost);
         if (!reset_fault && args.faulty == "midturnavailable") eng->set_fault_for_test(BusFault::MidTurnAvailable);
         if (!reset_fault && args.faulty == "deliverwhileoff") eng->set_fault_for_test(BusFault::DeliverWhileOff);
         if (!reset_fault && args.faulty == "stackscheduled") eng->set_fault_for_test(BusFault::StackScheduled);
         if (!reset_fault && args.faulty == "migratedrop") eng->set_fault_for_test(BusFault::MigrateDrop);
+        if (!reset_fault && args.faulty == "finishforget") eng->set_fault_for_test(BusFault::FinishForget);
         if (!reset_fault && args.faulty == "skipnotice") eng->set_fault_for_test(BusFault::SkipAsideNotice);
         return eng;
     };
@@ -174,7 +244,7 @@ int main(int argc, char** argv) {
                       duty_str(da), duty_str(db),
                       walk::boolean(turn_open[1]).c_str(), walk::boolean(turn_open[2]).c_str(),
                       sa, sb, takers, tab, walk::boolean(arch3).c_str(), walk::boolean(arch4).c_str(),
-                      walk::boolean(store.has_legacy_blob()).c_str(), aside, told);
+                      walk::boolean(store.data.has_legacy_blob()).c_str(), aside, told);
         records.emplace_back(buf);
     };
 
@@ -214,13 +284,88 @@ int main(int argc, char** argv) {
     snapshot_rec("init", true);
     bool fault_fired = false;   // silentlylost: its failed start was made, so the step is not tried again
     bool fault_reached = false; // any faulty walk: the fault it is named for happened
+    // Row 3.8: every second accepted delivery has its finish commit refused (off the random stream). The batch is
+    // then kept by the bus, and the step after records it through the tab's next dispatch.
+    unsigned accepted_deliveries = 0;
+    std::uint64_t kept_sid = 0;
+    std::vector<int> kept;
+    // Row 3.8 (BUS-1 restart half): the first, third, ... refused finish is followed by a restart (off the random
+    // stream) when the kept batch is the only one taken: the kept answer is lost with the engine, and recovery asks
+    // the probe, which answers from the driver's record (reconcile_pos on the authoritative tab 1, mark_unknown on tab
+    // 2, as reconcile_state_locked does). The others are recorded by the tab's next dispatch, as before.
+    unsigned refused_finishes = 0;
+    unsigned kept_restarts[3]{0, 0, 0};  // by tab
 
     for (int step = 0; step < args.steps; ++step) {
         clock.advance(1000);
         const BusState st = engine->snapshot();
 
-        if (store.has_legacy_blob() && !msg_ids.empty() && step >= 2) {
-            store.set_legacy_mode(false);
+        // The step after a refused finish: the store writes again, and the tab's next dispatch first records the
+        // kept answer (RecordFinishSet), then takes what waits for the tab as any dispatch does. Under
+        // --faulty-finishforget the answer was forgotten: the batch stays pending and Matches refuses the record.
+        // (Not under --faulty-finishforget, whose fault is in the recording path below.)
+        if (!kept.empty() && refused_finishes % 2 == 1 && args.faulty != "finishforget") {
+            bool only_kept = true;
+            for (const auto& m : st.messages) {
+                if (m.stage == MessageStage::TakenPending &&
+                    std::find(kept.begin(), kept.end(), static_cast<int>(m.seq)) == kept.end()) {
+                    only_kept = false;
+                }
+            }
+            if (only_kept) {
+                const std::uint64_t sid = kept_sid;
+                engine = make_engine(false);
+                turn_open[1] = false;
+                turn_open[2] = false;
+                if (!engine->simulate_restart_recovery().ok) return 1;
+                // Crash and the reconcile are one call here; the crash's own stages are the model's, not observed.
+                snapshot_rec("crash", false);
+                snapshot_rec(sid == s1 ? "reconcile_pos" : "mark_unknown", true, static_cast<int>(sid), kept);
+                if (sid == s1 && args.faulty == "probebyliveness") fault_reached = true;
+                ++kept_restarts[sid];
+                kept.clear();
+                continue;
+            }
+        }
+        if (!kept.empty()) {
+            const std::uint64_t sid = kept_sid;
+            const std::string owner_ai = (sid == s1) ? "a" : "b";
+            const Duty d = st.presences.count(owner_ai) ? st.presences.at(owner_ai).duty : Duty::On;
+            std::vector<int> eligible;
+            if (d != Duty::Off && !(d == Duty::Available && turn_open[sid])) {
+                for (const auto& m : st.messages) {
+                    if (m.to_session == sid &&
+                        (m.stage == MessageStage::Queued || m.stage == MessageStage::WakeFailed)) {
+                        eligible.push_back(static_cast<int>(m.seq));
+                    }
+                }
+            }
+            sink.mode = WalkWakeSink::Mode::AcceptSync;
+            const DispatchReport dr = engine->dispatch_session(sid);
+            if (!dr.status.ok) return 1;
+            snapshot_rec("record_finish", true, static_cast<int>(sid), kept);
+            if (args.faulty == "finishforget") fault_reached = true;
+            if (dr.attempted_messages != 0) {
+                if (dr.attempted_messages != eligible.size()) {
+                    std::fprintf(stderr, "app_bus_walk: seed %u: the dispatch after a recorded finish took %zu of %zu\n",
+                                 static_cast<unsigned>(args.seed), dr.attempted_messages, eligible.size());
+                    return 1;
+                }
+                turn_open[sid] = true;
+                engine->on_driver_state(sid, DriverSessionState{true, true, 0, clock.now_ms(), false, false});
+                snapshot_rec("dispatch", false, static_cast<int>(sid), eligible, owner_ai, "on", "k1", "none", "pending");
+                snapshot_rec("deliver", true, static_cast<int>(sid), eligible);
+            } else if (!eligible.empty() && args.faulty != "finishforget") {
+                std::fprintf(stderr, "app_bus_walk: seed %u: the tab was held after its finish was recorded\n",
+                             static_cast<unsigned>(args.seed));
+                return 1;
+            }
+            kept.clear();
+            continue;
+        }
+
+        if (store.data.has_legacy_blob() && !msg_ids.empty() && step >= 2) {
+            store.data.set_legacy_mode(false);
             if (!engine->migrate_legacy().ok) return 1;
             // migratedrop's fault is the migration itself, dropping a message: reached when one is gone after it.
             if (args.faulty == "migratedrop" && engine->snapshot().messages.size() < st.messages.size()) {
@@ -275,7 +420,7 @@ int main(int argc, char** argv) {
         // 3*steps/8 and 7*steps/8 a build that can read it puts its own bytes back as the quarantine copy and
         // settle_set_aside revives it, in the stage its record holds. Held and pending messages are not picked:
         // their stage moves on by other paths (a release, a confirmed turn) the model does not take for one set aside.
-        if (aside_id.empty() && asides_done < 2 && !store.has_legacy_blob() &&
+        if (aside_id.empty() && asides_done < 2 && !store.data.has_legacy_blob() &&
             step >= (asides_done == 0 ? args.steps / 8 : (5 * args.steps) / 8)) {
             const BusMessage* pick = nullptr;
             for (const MessageStage want : {MessageStage::Queued, MessageStage::WakeFailed, MessageStage::Unknown,
@@ -355,7 +500,32 @@ int main(int argc, char** argv) {
             req.to = (dst == s1) ? "a" : "b";
             req.subject = "step-" + std::to_string(step);
             req.body = "hello from walk";
+            // Every seventh send's commit lands and answers uncertain (off the random stream, so the rest of the walk
+            // is unchanged), when no message is taken and unconfirmed (the restart below must leave every stage as
+            // AppBus Crash does). The receipt must say so with the message's id: op send_uncertain, or
+            // send_uncertain_refused when it does not, which AppBusTrace refuses.
+            bool any_pending = false;
+            for (const auto& m : st.messages) {
+                if (m.stage == MessageStage::TakenPending) any_pending = true;
+            }
+            const bool uncertain = msg_ids.size() % 7 == 3 && !any_pending;
+            backend.uncertain_next = uncertain;
             const SendReceipt rc = engine->send(req);
+            backend.uncertain_next = false;
+            if (uncertain) {
+                msg_ids.push_back(rc.message_id);
+                const bool told_uncertain = !rc.status.ok && rc.status.code == kStoreUncertain &&
+                                            rc.stage == MessageStage::Unknown && !rc.message_id.empty();
+                snapshot_rec(told_uncertain ? "send_uncertain" : "send_uncertain_refused", true,
+                             static_cast<int>(dst), {static_cast<int>(msg_ids.size())});
+                // Fail stop (row 3.8): nothing more runs on this engine; it is restarted at once, as core does.
+                engine = make_engine(false);
+                turn_open[1] = false;
+                turn_open[2] = false;
+                if (!engine->simulate_restart_recovery().ok) return 1;
+                snapshot_rec("crash", true);
+                continue;
+            }
             if (rc.status.ok) {
                 msg_ids.push_back(rc.message_id);
                 snapshot_rec("send_clean", true, static_cast<int>(dst), {static_cast<int>(msg_ids.size())});
@@ -378,15 +548,28 @@ int main(int argc, char** argv) {
                     sink.mode = (mode_pick == 0) ? WalkWakeSink::Mode::AcceptSync
                               : (mode_pick == 1) ? WalkWakeSink::Mode::FailStart
                                                  : WalkWakeSink::Mode::DispatchedPending;
+                    const bool refuse_finish =
+                        sink.mode == WalkWakeSink::Mode::AcceptSync && ++accepted_deliveries % 2 == 0;
+                    sink.refuse_finish = refuse_finish ? &store : nullptr;
                     const DispatchReport dr = engine->dispatch_session(sid);
-                    if (!dr.status.ok && (sink.mode != WalkWakeSink::Mode::FailStart || dr.status.code != "wake_failed")) return 1;
+                    sink.refuse_finish = nullptr;
+                    store.fail_next = false;  // armed only by a delivery; a dispatch that took nothing made none
+                    const bool finish_refused = refuse_finish && dr.status.code == "write_failed";
+                    if (!dr.status.ok && !finish_refused &&
+                        (sink.mode != WalkWakeSink::Mode::FailStart || dr.status.code != "wake_failed")) return 1;
                     const Took took = dispatch_took(st, sid, dr, eligible.size());
                     if (took == Took::Wrong) return 1;
                     // Behind an unconfirmed batch there is nothing to record, and the step is a filler.
                     if (took == Took::Batch) {
                         turn_open[sid] = true;
                         engine->on_driver_state(sid, DriverSessionState{true, true, 0, clock.now_ms(), false, false});
-                        if (sink.mode == WalkWakeSink::Mode::DispatchedPending) {
+                        if (finish_refused) {
+                            snapshot_rec("dispatch", false, static_cast<int>(sid), eligible, owner_ai, "on", "k1", "none", "pending");
+                            snapshot_rec("finish_fails", true, static_cast<int>(sid), eligible);
+                            kept_sid = sid;
+                            kept = eligible;
+                            ++refused_finishes;
+                        } else if (sink.mode == WalkWakeSink::Mode::DispatchedPending) {
                             snapshot_rec("dispatch", true, static_cast<int>(sid), eligible);
                         } else if (sink.mode == WalkWakeSink::Mode::AcceptSync) {
                             snapshot_rec("dispatch", false, static_cast<int>(sid), eligible, owner_ai, "on", "k1", "none", "pending");
@@ -439,7 +622,7 @@ int main(int argc, char** argv) {
                             engine->on_driver_state(osid, DriverSessionState{true, false, 0, clock.now_ms(), false, false});
                             snapshot_rec("end_turn", false, static_cast<int>(osid));
                         }
-                        sink.probe_mode = WakeSink::ReconcileProbe::ConfirmedNotAccepted;
+                        // Taken pending confirmation, never given (DispatchedPending): the record does not hold it.
                         if (!engine->reconcile_pending(osid).ok) return 1;
                         snapshot_rec(osid == s1 ? "reconcile_neg" : "mark_unknown", true,
                                      static_cast<int>(osid), all_sess_pending);
@@ -560,6 +743,14 @@ int main(int argc, char** argv) {
     // A faulty walk that never reached its fault proves nothing, whatever TLC then says of its trace. The walk
     // never dispatches to an AI off duty, or available with its turn open, so --faulty-deliverwhileoff and
     // --faulty-midturnavailable (no check runs them) always end here.
+    // A walk long enough to restart with a kept answer must have done so, or it checked nothing of the restart half.
+    std::fprintf(stderr, "app_bus_walk: seed %u: restarts with a kept finish: %u of tab 1, %u of tab 2\n",
+                 static_cast<unsigned>(args.seed), kept_restarts[1], kept_restarts[2]);
+    if (args.faulty.empty() && args.steps >= 300 && kept_restarts[1] + kept_restarts[2] == 0) {
+        std::fprintf(stderr, "app_bus_walk: seed %u: no restart with a kept finish in %zu records\n",
+                     static_cast<unsigned>(args.seed), records.size());
+        return 1;
+    }
     // A walk that never set a record aside and revived it has not bound those steps to the model.
     if (args.faulty.empty() && (asides_done == 0 || revives_done == 0)) {
         std::fprintf(stderr, "app_bus_walk: seed %u: %d set-asides and %d revivals in %zu records; each needs one\n",

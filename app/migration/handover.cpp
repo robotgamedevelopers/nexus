@@ -151,9 +151,19 @@ public:
         auto tx = store_.begin();
         auto st = tx->put_if_version("bus.engine", "state", b.finish(), expected_version, {1, 0, 1});
         if (!st.is_ok()) {
-            return nexus::app::bus::Status::Refused("cas_conflict", st.message());
+            // Staging only validates (JOBS-26): a version mismatch is found by commit, so this is no CAS conflict.
+            return nexus::app::bus::Status::Refused("store_refused", st.message());
         }
         st = tx->commit();
+        if (st.code() == nexus::app::store::Status::Code::Conflict) {
+            return nexus::app::bus::Status::Refused("cas_conflict", st.message());
+        }
+        if (st.code() == nexus::app::store::Status::Code::Uncertain) {
+            return nexus::app::bus::Status::Refused(nexus::app::bus::kStoreUncertain, st.message());
+        }
+        if (st.code() == nexus::app::store::Status::Code::Failed) {
+            return nexus::app::bus::Status::Refused(nexus::app::bus::kStoreFailed, st.message());
+        }
         if (!st.is_ok()) {
             return nexus::app::bus::Status::Refused("io_error", st.message());
         }
@@ -1366,6 +1376,11 @@ Status HandoverEngine::perform_rollback_internal(const HandoverOptions& opts,
         if (nexus::core::record::load(l3_dir, rec, nullptr, /*allow_missing=*/true).ok()) {
             if (rec.probation.active)
                 (void)nexus::core::record::rollback_probation(rec, std::string(reason), now_ms);
+            else if (from_health_fail && rec.last_good.id == opts.v2_build_id)
+                // v2's probation was committed (a cutover stopped after its L3 commit, or a committed one rolled
+                // back): step last_good back to v1 and shun v2, as core's own rollback does (core/supervisor/cli.cpp).
+                // shun_build alone would leave the shunned v2 as last_good.
+                (void)nexus::core::record::step_back_good_ring(rec, std::string(reason), now_ms);
             else if (from_health_fail)
                 (void)nexus::core::record::shun_build(rec, opts.v2_build_id, std::string(reason), now_ms);
             if (!v1_bootable_) {
@@ -1781,19 +1796,64 @@ HandoverReport HandoverEngine::execute_cutover(const HandoverOptions& opts,
             !nexus::core::record::save(l3_dir, rec).ok())
             return abort_activation(Status::IoError("L3 commit_probation failed"), true, false);
     }
+    l3_last_good_ = "v2";
+    l3_probation_ = "none";
+    emit("l3_commit");
 
-    std::error_code ec;
-    fs::remove(opts.v2_root_dir + "/v2.fenced", ec);
-    (void)write_durable_text(opts.v2_root_dir + "/cutover.marker", "committed\n");
+    // The cutover is committed only when cutover.marker says "committed\n": recover_interrupted reads nothing else,
+    // and rolls any other marker back. So the fence comes off first, then the marker is written, and only then is
+    // the cutover committed and reported Ok. A failed write of either fails stop (row 3.8, JOBS-1): the failure is
+    // reported by name, memory stays as the disk now is (never V2Committed, so v1 and v2 both refuse live writes),
+    // and nothing more is written. What then settles the host is recover_interrupted (which reads the marker) or
+    // rollback_to_v1; neither has a caller in any build yet, and the cutover itself is built only with
+    // NEXUS_ENABLE_CUTOVER, so the words below say what to run, not that anything runs it.
+    auto fail_stop = [&](Status st, std::string_view op) -> HandoverReport {
+        emit(op);
+        rep.status = std::move(st);
+        fill_rep();
+        return rep;
+    };
+    const std::string settle =
+        "the host stays mid-cutover until HandoverEngine::recover_interrupted (it reads cutover.marker) or "
+        "rollback_to_v1 runs; nothing calls either yet";
+    const std::string fence_path = opts.v2_root_dir + "/v2.fenced";
+    std::error_code fence_ec;
+    fs::remove(fence_path, fence_ec);
+    if (fence_ec)
+        return fail_stop(Status::IoError("cannot remove " + fence_path + " (" + fence_ec.message() +
+                                             "); the cutover is not committed and stops here",
+                                         "remove what blocks v2.fenced; " + settle +
+                                             ", and with \"probation\" in the marker either rolls back to v1"),
+                         "fence_remove_failed");
+    v2_fenced_ = false;
+    emit("unfence");
+
+    const std::string marker_path = opts.v2_root_dir + "/cutover.marker";
+    if (Status mst = write_durable_text(marker_path, "committed\n"); !mst.ok()) {
+        // durable_replace can fail after its rename landed (the final directory sync): then "committed" is what the
+        // marker says now, but not known durable. That is uncertain, never "not written".
+        std::string now;
+        if (nexus::core::platform::read_file(marker_path, 256, now).ok() && now == "committed\n") {
+            cutover_marker_ = CutoverMarker::Committed;
+            return fail_stop(Status::Uncertain("cutover.marker says \"committed\" but is not known durable (" +
+                                                   mst.message + "); the cutover is not reported committed and "
+                                                   "stops here",
+                                               "do not run the cutover again; " + settle +
+                                                   ", and keeps v2 if the marker still says \"committed\""),
+                             "marker_write_uncertain");
+        }
+        return fail_stop(Status::IoError("the committed cutover.marker was not written (" + mst.message +
+                                             "); the cutover is not committed and stops here",
+                                         "clear what blocks " + marker_path + "; " + settle +
+                                             ", and with \"probation\" in the marker either rolls back to v1"),
+                         "marker_write_failed");
+    }
 
     phase_ = HandoverPhase::V2Committed;
     active_engine_ = ActiveEngine::V2;
     service_owner_ = ServiceOwner::V2;
-    l3_last_good_ = "v2";
-    l3_probation_ = "none";
     cutover_marker_ = CutoverMarker::Committed;
     v2_health_ = "pass";
-    v2_fenced_ = false;
     emit("pass_health");
 
     rep.v1_byte_identical = true;
@@ -1819,11 +1879,17 @@ HandoverReport HandoverEngine::recover_interrupted(const HandoverOptions& opts) 
     std::string marker_txt;
     if (nexus::core::platform::read_file(opts.v2_root_dir + "/cutover.marker", 256, marker_txt).ok() &&
         marker_txt == "committed\n") {
+        // "committed\n" is written only after the L3 commit and the fence's removal (execute_cutover), so v2 stays.
+        // The fence is taken as the disk says: one put back by a rollback that could not finish keeps v2 fenced.
         phase_ = HandoverPhase::V2Committed;
         active_engine_ = ActiveEngine::V2;
         service_owner_ = ServiceOwner::V2;
         cutover_marker_ = CutoverMarker::Committed;
-        v2_fenced_ = false;
+        l3_last_good_ = "v2";
+        l3_probation_ = "none";
+        std::error_code fence_ec;
+        v2_fenced_ = fs::exists(opts.v2_root_dir + "/v2.fenced", fence_ec) || fence_ec;
+        emit("recover_committed");
         rep.status = Status::Ok();
         rep.phase = phase_;
         rep.active_engine = active_engine_;
@@ -1836,6 +1902,7 @@ HandoverReport HandoverEngine::recover_interrupted(const HandoverOptions& opts) 
     (void)perform_rollback_internal(opts, nullptr, /*from_health_fail=*/true, false, false,
                                     "interrupted cutover recovered on boot",
                                     rep.service_actions, rep.rescue_banner);
+    emit("recover_rollback");
     rep.status = Status::Ok();
     rep.phase = phase_;
     rep.active_engine = active_engine_;
