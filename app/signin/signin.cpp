@@ -560,7 +560,13 @@ void SignInDesk::end(const std::string& account, SignInState state, SignInEffect
             out.notes.push_back({account, account + "'s sign-in ended without a login: show nexus's window to "
                                  "sign in again"});
             break;
-        default:
+        case SignInState::Needed:
+        case SignInState::Started:
+        case SignInState::UrlSent:
+        case SignInState::Waiting:
+        case SignInState::CallbackForwarded:
+        case SignInState::Dropped:
+        case SignInState::Cancelling:
             break;
     }
     if (state != SignInState::Captured && state != SignInState::Dropped) {

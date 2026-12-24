@@ -58,6 +58,8 @@ bool leaks(const std::string& text) {
 
 signin::SecretValue secret(const std::string& s) {
     return signin::SecretValue(s);
+}
+
 const std::string kGoogle = "https://accounts.google.com/o/oauth2/auth?access_type=offline&client_id=fake-client"
                             "&redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback&state=" + kState;
 
