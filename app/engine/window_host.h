@@ -95,6 +95,7 @@ private:
     // `layer` is the settings layer it is asked with, the one that is drawn for null.
     bool ask(const Context& context, const std::string& event, std::string& actions, const std::string* layer = nullptr);
     void act(const Context& context, const std::string& actions);
+    bool rescue_key(const Context& context, const core::interface::Input& input);
     bool locked_input(const Context& context, const core::interface::Input& input);
 
     std::shared_ptr<WindowPainter> painter_;

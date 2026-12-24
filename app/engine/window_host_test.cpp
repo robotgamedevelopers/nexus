@@ -514,6 +514,31 @@ void cards() {
     for (int i = 0; i < 3; ++i) check(rig.paint() && !rig.shell.help_open(), "closed, and the window goes on");
 }
 
+// The Disconnected card holds its tab, a failing script or not: a stop and the tabs' keys go on, and nothing else.
+void lost() {
+    Rig rig;
+    rig.write(kGame);
+    rig.compile();
+    rig.tab(1, "ada");
+    (void)rig.shell.select_tab(1, 0.0);
+    check(rig.paint(), "painted");
+    rig.shell.set_link_refusal("update the server");
+    check(rig.shell.disconnected_holds() && rig.paint(), "held");
+    ci::Input text;
+    text.kind = ci::InputKind::text;
+    text.text = "typed";
+    check(rig.host.input(rig.context(), text), "text goes nowhere");
+    std::string failing = kGame;
+    failing.replace(failing.find("    if event[\"kind\"] == \"pick\":"), 0, "    fail(\"no event\")\n");
+    rig.write(failing);
+    rig.compile();
+    check(rig.paint(), "a script whose events fail");
+    check(rig.key(13) && rig.key('q') && rig.key('v', kCommand) && rig.host.input(rig.context(), text), "holds the tab all the same");
+    check(!rig.key(27, kCommand) && !rig.key(27) && !rig.key('2', kCommand), "and lets a stop, Escape and a tab's number by");
+    rig.shell.set_link_refusal({});
+    check(rig.paint() && !rig.shell.disconnected_holds(), "heard again");
+}
+
 void actions() {
     window::WindowShell shell{window::ChromeConfig{}, window::PlatformAuthKind::LinuxPamPolkit, 600.0, false};
     for (std::uint64_t id = 1; id <= 4; ++id) {
@@ -556,6 +581,7 @@ int main() {
     events_and_actions();
     locked();
     cards();
+    lost();
     actions();
     if (failures != 0) {
         std::cerr << failures << " check(s) failed\n";

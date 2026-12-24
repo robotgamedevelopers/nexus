@@ -199,31 +199,46 @@ void run(const std::string& repo_root) {
     sync::SyncVersion newer;
     newer.wire_major = 99;
     newer.min_reader_major = 99;
+    const auto before_loss = draw();
     const auto alien = sync::wire::encode_frame(newer, sync::wire::MsgType::DeltaBatch, {});
     desktop.link().inject_server_to_window(sync::kChannelState, store::ByteSpan(alien));
+    // The middle of the window, where the card is and nothing else moves.
+    const auto middle = [](const std::vector<std::uint8_t>& rgba) {
+        std::vector<std::uint8_t> out;
+        for (std::size_t y = 160; y < 200; ++y) out.insert(out.end(), rgba.begin() + (y * 640 + 200) * 4, rgba.begin() + (y * 640 + 440) * 4);
+        return out;
+    };
+    require(shell.set_tab_sessions(alpha.tab_id, {alpha.session_id, alpha.session_id + 1000}).is_ok() &&
+                shell.open_tab_menu(alpha.tab_id, window::TabMenuKind::SessionMenu).is_ok(), "its session menu is open");
     (void)draw();
-    g_now += 0.5;
-    (void)draw();
-    require(!shell.disconnected_holds(), "a loss of half a second shows nothing");
-    g_now += 0.6;
-    (void)draw();
-    (void)draw();
-    require(shell.disconnected_holds(), "a second of it shows the card");
+    require(shell.disconnected_holds() && !shell.link_refusal().empty(), "a refusal's card shows at once");
+    require(shell.active_tab_menu() == window::TabMenuKind::None, "and the menu is gone");
     const auto calm = draw();
+    require(middle(calm) != middle(before_loss), "the card is drawn");
+    g_now += 0.7;
+    require(middle(draw()) == middle(calm), "and still: a later frame is the same");
+    const auto sent = window.window_sync()->command_checkpoint_range().last_sequence;
     text("lost");
     key(kEnter);
     key('x');
-    require(shell.draft_for_session(alpha.session_id).text == "kept", "the prompt keeps its text, takes none and sends nothing");
-    require(calm != std::vector<std::uint8_t>{}, "drawn");
-    ci::Input away;
-    away.kind = ci::InputKind::key_down;
-    away.key_sym = '1';
+    require(shell.open_tab_menu(alpha.tab_id, window::TabMenuKind::SessionMenu).code() != store::Status::Code::Ok, "no menu opens");
+    require(shell.draft_for_session(alpha.session_id).text == "kept", "the prompt keeps its text and takes none");
+    require(window.window_sync()->command_checkpoint_range().last_sequence == sent, "and nothing was queued to send");
+    require(!window.window_host()->output().has_caret, "no caret");
+    const auto command = [&](std::uint32_t sym) {
+        ci::Input in;
+        in.kind = ci::InputKind::key_down;
+        in.key_sym = sym;
 #if defined(__APPLE__)
-    away.modifiers = ci::mod::super;
+        in.modifiers = ci::mod::super;
 #else
-    away.modifiers = ci::mod::alt;
+        in.modifiers = ci::mod::alt;
 #endif
-    window.route_input(away);
+        window.route_input(in);
+    };
+    command(kEscape);
+    require(window.window_sync()->command_checkpoint_range().last_sequence == sent + 1, "a stop always goes");
+    command('1');
     require(shell.tab_strip().active_tab_id() != alpha.tab_id && shell.disconnected_holds(), "a tab key goes on, to a tab as held");
     require(shell.select_tab(alpha.tab_id, g_now).is_ok(), "back");
     window.window_sync()->on_link_reconnected();

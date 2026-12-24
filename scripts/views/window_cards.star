@@ -104,10 +104,11 @@ def _help(config, window):
     card["dim"] = {"color": "#000000" + _hex2(int(sheet["dim"] * 255 + 0.5))}
     return card
 
-def _disconnected(config, layer):
+def _disconnected(config, layer, refusal = ""):
     """The server is lost: one still card over a dashboard or an AI's tab, the strip clear and working beside it
-    (src/view.cpp disconnectedCard)."""
-    card = _card(config, "disconnected", [_line(config["ui_text"]["disconnected_label"], "display")])
+    (src/view.cpp disconnectedCard). `refusal`, the line of a server whose wire this window cannot read, in its label's
+    place."""
+    card = _card(config, "disconnected", [_line(refusal or config["ui_text"]["disconnected_label"], "display")])
     card.pop("width")
     card["modal"] = False
     card["margin"] = 0
@@ -119,7 +120,7 @@ def view(state, layer = {}):
     """The card that shows, as a list of one node; [] for none."""
     modal = state.get("modal", {})
     if not modal.get("open"):
-        return [_disconnected(client_config(layer), layer)] if state.get("link", {}).get("holds") else []
+        return [_disconnected(client_config(layer), layer, state["link"].get("refusal", ""))] if state.get("link", {}).get("holds") else []
     config = client_config(layer)
     if modal["open"] == "help":
         return [_help(config, state["window"])]
@@ -265,6 +266,8 @@ def test_a_lost_server_holds_its_tab_and_no_more():
     card = view(state)[0]
     if card["key"] != "disconnected" or card["modal"] or not card["outline"]["still"] or card["dim"]["top"] < 50 or card["children"][0]["text"] != "Disconnected":
         fail("one still card, the strip clear: " + str(card))
+    if view(dict(state, link = {"ready": True, "holds": True, "refusal": "update the server"}))[0]["children"][0]["text"] != "update the server":
+        fail("a refusal's own line")
     if view(dict(state, modal = {"open": "archive", "session": "tidy up"}))[0]["key"] != "archive" or view(dict(state, link = {"ready": True, "holds": False})) != []:
         fail("a question stands over it, and it goes with the loss")
     layer = {"window_keys": {"Command+2": "tab_2", "Command+T": "open_terminal", "Command+W": "close_tab", "Command+Escape": "stop", "Command+N": "new_session"}}

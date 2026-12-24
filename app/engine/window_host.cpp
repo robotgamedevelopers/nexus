@@ -257,6 +257,13 @@ bool WindowHost::locked_input(const Context& c, const core::interface::Input& in
     return event_error_.empty();   // a script that failed on it: the hand-drawn lock has this input too, and the next
 }
 
+bool WindowHost::rescue_key(const Context& c, const core::interface::Input& input) {
+    const std::string chord = key_chord(input);
+    if (chord == "Escape" || chord == "Command+Escape") return true;
+    if (chord.size() == 9 && chord.compare(0, 8, "Command+") == 0 && chord[8] >= '0' && chord[8] <= '9') return true;
+    return keys_.session_key(c.game, c.sync, chord, input.repeated, false, false).what == SessionKeyAction::Do::Stop;
+}
+
 bool WindowHost::input(const Context& c, const core::interface::Input& input) {
     using core::interface::InputKind;
     using HeaderInput = window::WindowShell::HeaderInput;
@@ -276,7 +283,9 @@ bool WindowHost::input(const Context& c, const core::interface::Input& input) {
     // every input (the painter lets go of a press it held). So has the hand-drawn window while it is what shows.
     std::string error;
     if (!c.shell.client_lock().draws_content()) return locked_input(c, input);
-    if (!painted_ || !c.shell.tab_header_input_clear() || !refresh(c, error)) {
+    // The Disconnected card stands over the hand-drawn window's menus too.
+    const bool lost = c.shell.disconnected_holds() && !hand_drawn_covers(c.shell);
+    if (!painted_ || (!lost && !c.shell.tab_header_input_clear()) || !refresh(c, error)) {
         painter_->cancel(c.time_s, true, !painted_ || hand_drawn_covers(c.shell));
         return false;
     }
@@ -301,8 +310,9 @@ bool WindowHost::input(const Context& c, const core::interface::Input& input) {
         std::string actions;
         // A card's keys are the ones its own script knows, not the bindings'; and what is typed for a secret is its
         // field's alone.
+        const bool bound = !card && keys_.window_binds(c.game, c.sync, key_chord(input));   // reads the layer in force too
         const bool asked = card ? !(c.shell.secret_dialog_covers() && key_may_type(input))
-                                : held || keys_.window_binds(c.game, c.sync, key_chord(input));
+                                : held || bound;
         if (asked && ask(c, window_key_event_json(input), actions, card ? nullptr : &keys_.layer_json()) &&
             actions != "[]" && actions != "null") {
             if (c.shell.header_input(c.time_s, act_kind)) act(c, actions);
@@ -315,8 +325,10 @@ bool WindowHost::input(const Context& c, const core::interface::Input& input) {
             (void)refresh(c, error);
             return help;
         }
-        // A key it lets by, with no action of its own here yet, is the hand-drawn window's; none is while the script fails.
-        if (held) return !event_error_.empty();
+        // A key it lets by, with no action of its own here yet, is the hand-drawn window's. While the script fails, those
+        // that must always go: a stop, wherever it is bound, Escape, and the numbered tabs.
+        if (held && event_error_.empty()) return false;
+        if (held) return !rescue_key(c, input);
     }
     if (!taken && !held && (input.kind == InputKind::key_down || input.kind == InputKind::text)) {
         taken = painter_->focused_input(input, c.time_s, events);

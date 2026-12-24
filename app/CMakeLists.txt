@@ -720,6 +720,13 @@ if(NEXUS_UNIFIED_ENGINE)
             add_test(NAME app_engine_desktop_prax_window_test COMMAND app_engine_desktop_prax_window_test
                      "${CMAKE_CURRENT_SOURCE_DIR}/..")
             set_tests_properties(app_engine_desktop_prax_window_test PROPERTIES LABELS "e2e;functional" TIMEOUT 60)
+            # The window role's own loop with the Prax window in it: a server of another wire leaves it running, its card up.
+            add_executable(app_engine_surface_prax_test engine/engine_surface_test.cpp)
+            target_link_libraries(app_engine_surface_prax_test PRIVATE nexus_app_engine nexus_app_window_prax)
+            target_compile_options(app_engine_surface_prax_test PRIVATE ${app_warnings})
+            target_compile_definitions(app_engine_surface_prax_test PRIVATE NEXUS_TEST_PRAX_WINDOW=1)
+            add_test(NAME app_engine_surface_prax_test COMMAND app_engine_surface_prax_test "${CMAKE_CURRENT_SOURCE_DIR}/..")
+            set_tests_properties(app_engine_surface_prax_test PROPERTIES LABELS "functional" TIMEOUT 60)
             # The cards from the keyboard, through the real engines and the Prax window.
             add_executable(app_engine_desktop_cards_test tests/engine_desktop_cards_test.cpp)
             target_link_libraries(app_engine_desktop_cards_test PRIVATE nexus_app_engine nexus_app_window_prax)
