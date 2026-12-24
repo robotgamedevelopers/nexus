@@ -347,8 +347,11 @@ Status WindowSync::handle_snapshot_end(store::ByteSpan body) {
     store::Reader r(body);
     std::uint64_t seq = r.u64();
     std::uint32_t total_recs = r.u32();
-    if (!r.ok() || !r.done() || seq != staging_.snapshot_seq ||
-        staging_.got_chunks != staging_.expected_chunks || staging_.records.size() != total_recs) {
+    // kStreamedSnapshotChunks: the server did not know the chunk count up front (lazy cursor).
+    const bool chunks_ok = staging_.expected_chunks == wire::kStreamedSnapshotChunks ||
+                           staging_.got_chunks == staging_.expected_chunks;
+    if (!r.ok() || !r.done() || seq != staging_.snapshot_seq || !chunks_ok ||
+        staging_.records.size() != total_recs) {
         staging_ = StagingSnapshot{};
         return Status::make(Code::Failed, "incomplete snapshot rejected cleanly");
     }

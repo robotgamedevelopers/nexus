@@ -3145,9 +3145,9 @@ void test_window_client_id_unique_by_default() {
     CHECK(w1.client_id() != w2.client_id());
 }
 
-// Round 5 review: the sync.state outbox. A peer whose sync.state the link refuses for good keeps
-// saying hello (force_resync), 25 at a time, over a 200 KB store. The server reads no hello or
-// resync request while sync.state frames wait, so it queues one snapshot, not one per hello.
+// A window that never reads sync.state. Hellos do not pile a second snapshot. The
+// handover keeps the cursor and the bounded outbox, not a second copy of the store. After
+// snapshot_stall_ticks with nothing accepted, the link is dropped by name.
 namespace r5 {
 struct StuckReader {
     store_ns::MemFs fs;
@@ -3167,6 +3167,7 @@ struct StuckReader {
         flaky->refuse_all[sync_ns::kChannelState] = true;
         sync_ns::ServerOptions so;
         so.max_outbox_bytes = max_outbox_bytes;
+        so.snapshot_stall_ticks = 6;
         srv = std::make_unique<sync_ns::ServerSync>(*store, *flaky, so);
         CHECK(srv->start().is_ok());
     }
@@ -3191,38 +3192,222 @@ void review_r5_refused_state_hellos_keep_outbox_bounded() {
         CHECK(r.srv->tick().is_ok());
         if (round == 0) first = r.srv->outbox_bytes();
         CHECK(r.srv->outbox_bytes() == first);
+        CHECK(r.srv->links_dropped() == 0);
     }
     CHECK(first > 200u * 1024u && first < 2u * 200u * 1024u);  // one snapshot of the 200 KB store
     CHECK(r.srv->snapshots_sent() == 1);
     store_ns::Bytes ho;
     CHECK(r.srv->save_handover(ho).is_ok());
     CHECK(ho.size() < 2u * 200u * 1024u);
-    CHECK(r.srv->links_dropped() == 0);
-    // The window reads at last: the snapshot goes out, then the 99 hellos behind it are read.
-    r.flaky->refuse_all[sync_ns::kChannelState] = false;
-    CHECK(r.srv->tick().is_ok());
+    // Nothing is accepted. The stall bound drops the link by name.
+    sync_ns::Status dropped = sync_ns::Status::ok();
+    for (int i = 0; i < 4 && dropped.is_ok(); ++i) dropped = r.srv->tick();
+    CHECK(dropped.code == sync_ns::Code::Closed);
+    CHECK(dropped.message.find("stalled") != std::string::npos);
+    CHECK(dropped.message.find("dropping the link") != std::string::npos);
+    CHECK(r.srv->links_dropped() == 1);
+    CHECK(r.ch.links_dropped() == 1 && r.ch.last_drop_reason() == dropped.message);
     CHECK(r.srv->outbox_bytes() == 0);
     r.srv->stop();
 }
 
-// Past max_outbox_bytes the server drops the link with the reason, forgets what it held for it,
-// and a window on the next link gets everything.
+// A visible state larger than the outbox cap is streamed. Frames are admitted only up to the
+// cap minus a reserve. The cap here is the same check as ServerOptions::max_outbox_bytes; it is
+// lowered so the test does not allocate 256 MiB. A write while the rest is held is in the
+// snapshot pin or the delta after it, and the window matches the store. Hellos injected while
+// the snapshot is open do not start a second one.
+void test_snapshot_over_outbox_cap_is_streamed() {
+    store_ns::MemFs fs;
+    std::unique_ptr<store_ns::Store> store;
+    CHECK(store_ns::Store::open(fs, "snap-stream", store_ns::OpenOptions{}, store).is_ok());
+    constexpr int kRecords = 12;
+    constexpr std::size_t kValue = 800;
+    const std::string payload(kValue, 'V');
+    for (int i = 0; i < kRecords; ++i) {
+        CHECK(store->transact([&](store_ns::Transaction& tx) {
+            return tx.put("cards", "c" + std::to_string(i), bytes_of(payload));
+        }).is_ok());
+    }
+    CHECK(sync_ns::ServerOptions{}.max_outbox_bytes == 256u * 1024u * 1024u);
+    sync_ns::MemoryChannelPair ch;
+    FlakyTransport flaky(ch.server_side());
+    flaky.refuse_all[sync_ns::kChannelState] = true;
+    sync_ns::ServerOptions so;
+    so.max_outbox_bytes = 4000;
+    so.max_chunk_bytes = 500;
+    so.snapshot_stall_ticks = 1000;
+    CHECK(static_cast<std::size_t>(kRecords) * kValue > so.max_outbox_bytes);
+    const std::size_t reserve = so.max_chunk_bytes * 4;
+    const std::size_t admit = so.max_outbox_bytes - reserve;
+    auto srv = std::make_unique<sync_ns::ServerSync>(*store, flaky, so);
+    CHECK(srv->start().is_ok());
+    sync_ns::WindowOptions wo;
+    wo.client_id = "wide-window";
+    sync_ns::WindowSync win(ch.window_side(), wo);
+    CHECK(win.tick().is_ok());
+    CHECK(srv->tick().is_ok());
+    CHECK(srv->links_dropped() == 0);
+    CHECK(srv->snapshots_sent() == 0);
+    CHECK(srv->outbox_bytes() > 0 && srv->outbox_bytes() <= admit);
+    const std::size_t filled = srv->outbox_bytes();
+    const std::size_t held_frames = srv->outbox_frames();
+    for (int i = 0; i < 10; ++i) {
+        store_ns::Writer w;
+        w.str("wide-window");
+        w.u64(0);
+        w.u64(0);
+        w.u8(1);
+        w.u64(7);
+        ch.inject_window_to_server(sync_ns::kChannelState,
+                                   sync_ns::wire::encode_frame(sync_ns::SyncVersion{}, sync_ns::wire::MsgType::WindowHello, w.out()));
+    }
+    CHECK(srv->tick().is_ok());
+    CHECK(srv->links_dropped() == 0);
+    CHECK(srv->snapshots_sent() == 0);
+    CHECK(srv->outbox_bytes() == filled);
+
+    const std::string changed(kValue, 'W');
+    CHECK(store->transact([&](store_ns::Transaction& tx) {
+        return tx.put("cards", "c0", bytes_of(changed));
+    }).is_ok());
+
+    store_ns::Bytes ho;
+    CHECK(srv->save_handover(ho).is_ok());
+    srv->stop();
+    srv = std::make_unique<sync_ns::ServerSync>(*store, flaky, so);
+    CHECK(srv->restore_handover(ho).is_ok());
+    CHECK(srv->start().is_ok());
+    CHECK(srv->outbox_frames() == held_frames);
+    CHECK(srv->snapshots_sent() == 0);
+    flaky.refuse_all[sync_ns::kChannelState] = false;
+    for (int i = 0; i < 12 && !win.ready(); ++i) {
+        CHECK(win.tick().is_ok());
+        CHECK(srv->tick().is_ok());
+        CHECK(srv->links_dropped() == 0);
+        CHECK(srv->outbox_bytes() <= so.max_outbox_bytes);
+    }
+    CHECK(win.ready());
+    CHECK(srv->snapshots_sent() == 1);
+    CHECK(srv->links_dropped() == 0);
+    CHECK(win.list("cards").size() == static_cast<std::size_t>(kRecords));
+    const auto c0 = win.get("cards", "c0");
+    CHECK(c0.has_value() && str_of(c0->value) == changed);
+    for (int i = 1; i < kRecords; ++i) {
+        const auto rec = win.get("cards", "c" + std::to_string(i));
+        CHECK(rec.has_value() && str_of(rec->value) == payload);
+    }
+    srv->stop();
+}
+
+// One record bigger than max_outbox_bytes is still delivered when the window is reading.
+// It is sent straight through an empty outbox; it is not a reason to drop the link.
+void test_snapshot_record_larger_than_outbox_cap() {
+    store_ns::MemFs fs;
+    std::unique_ptr<store_ns::Store> store;
+    CHECK(store_ns::Store::open(fs, "snap-big-rec", store_ns::OpenOptions{}, store).is_ok());
+    const std::string payload(4000, 'B');
+    CHECK(store->transact([&](store_ns::Transaction& tx) {
+        return tx.put("cards", "big", bytes_of(payload));
+    }).is_ok());
+    sync_ns::MemoryChannelPair ch;
+    sync_ns::ServerOptions so;
+    so.max_outbox_bytes = 800;
+    so.max_chunk_bytes = 8192;
+    so.snapshot_stall_ticks = 1000;
+    CHECK(payload.size() > so.max_outbox_bytes);
+    sync_ns::ServerSync srv(*store, ch.server_side(), so);
+    CHECK(srv.start().is_ok());
+    sync_ns::WindowOptions wo;
+    wo.client_id = "big-window";
+    sync_ns::WindowSync win(ch.window_side(), wo);
+    pump(srv, win, 8);
+    CHECK(srv.links_dropped() == 0);
+    CHECK(win.ready());
+    const auto rec = win.get("cards", "big");
+    CHECK(rec.has_value() && str_of(rec->value) == payload);
+    srv.stop();
+}
+
+// History trimmed past the pinned seq restarts the cursor. The window still matches the store.
+void test_snapshot_restarts_when_history_trimmed() {
+    store_ns::MemFs fs;
+    std::unique_ptr<store_ns::Store> store;
+    store_ns::OpenOptions opt;
+    opt.max_history_entries = 2;
+    CHECK(store_ns::Store::open(fs, "snap-trim", opt, store).is_ok());
+    const std::string payload(180, 'T');
+    for (int i = 0; i < 8; ++i) {
+        CHECK(store->transact([&](store_ns::Transaction& tx) {
+            return tx.put("cards", "c" + std::to_string(i), bytes_of(payload));
+        }).is_ok());
+    }
+    sync_ns::MemoryChannelPair ch;
+    FlakyTransport flaky(ch.server_side());
+    flaky.refuse_all[sync_ns::kChannelState] = true;
+    sync_ns::ServerOptions so;
+    so.max_outbox_bytes = 900;
+    so.max_chunk_bytes = 220;
+    so.snapshot_stall_ticks = 1000;
+    sync_ns::ServerSync srv(*store, flaky, so);
+    CHECK(srv.start().is_ok());
+    sync_ns::WindowOptions wo;
+    wo.client_id = "trim-window";
+    sync_ns::WindowSync win(ch.window_side(), wo);
+    CHECK(win.tick().is_ok());
+    CHECK(srv.tick().is_ok());
+    CHECK(srv.snapshots_sent() == 0);
+    CHECK(srv.links_dropped() == 0);
+    const std::uint64_t pinned = store->seq();
+    for (int i = 0; i < 6 && store->history_floor_seq() <= pinned; ++i) {
+        CHECK(store->transact([&](store_ns::Transaction& tx) {
+            return tx.put("cards", "n" + std::to_string(i), bytes_of(payload));
+        }).is_ok());
+    }
+    CHECK(store->history_floor_seq() > pinned);
+    flaky.refuse_all[sync_ns::kChannelState] = false;
+    for (int i = 0; i < 16 && !win.ready(); ++i) {
+        CHECK(win.tick().is_ok());
+        CHECK(srv.tick().is_ok());
+        CHECK(srv.links_dropped() == 0);
+    }
+    CHECK(win.ready());
+    CHECK(srv.links_dropped() == 0);
+    CHECK(win.list("cards").size() == store->list("cards").size());
+    for (int i = 0; i < 8; ++i) {
+        const auto rec = win.get("cards", "c" + std::to_string(i));
+        CHECK(rec.has_value() && str_of(rec->value) == payload);
+    }
+    srv.stop();
+}
+
+// A frame that is not the streamed snapshot still drops the link past max_outbox_bytes.
+// A snapshot past the cap does not: test_snapshot_over_outbox_cap_is_streamed.
 void review_r5_outbox_past_cap_drops_link() {
-    r5::StuckReader r("r5-outbox-cap", 64u * 1024u);
-    r.hello();
-    const sync_ns::Status st = r.srv->tick();
+    store_ns::MemFs fs;
+    std::unique_ptr<store_ns::Store> store;
+    CHECK(store_ns::Store::open(fs, "r5-outbox-cap", store_ns::OpenOptions{}, store).is_ok());
+    CHECK(store->transact([&](store_ns::Transaction& tx) {
+        return tx.put("cards", "c0", bytes_of("x"));
+    }).is_ok());
+    sync_ns::MemoryChannelPair ch;
+    FlakyTransport flaky(ch.server_side());
+    sync_ns::ServerOptions so;
+    so.max_outbox_bytes = 1024;
+    so.max_chunk_bytes = 8192;
+    sync_ns::ServerSync srv(*store, flaky, so);
+    CHECK(srv.start().is_ok());
+    sync_ns::WindowSync win(ch.window_side());
+    pump(srv, win);
+    CHECK(win.ready());
+    flaky.refuse_all[sync_ns::kChannelBlob] = true;
+    const sync_ns::Status st = srv.put_blob("b", bytes_of(std::string(4096, 'b')));
     CHECK(st.code == sync_ns::Code::Closed);
-    CHECK(st.message.find("max_outbox_bytes=65536") != std::string::npos);
+    CHECK(st.message.find("max_outbox_bytes=1024") != std::string::npos);
     CHECK(st.message.find("dropping the link") != std::string::npos);
-    CHECK(r.srv->outbox_bytes() == 0);
-    CHECK(r.srv->links_dropped() == 1);
-    CHECK(r.ch.links_dropped() == 1 && r.ch.last_drop_reason() == st.message);
-    r.flaky->refuse_all[sync_ns::kChannelState] = false;
-    sync_ns::WindowSync win(r.ch.window_side());
-    pump(*r.srv, win);
-    for (int i = 0; i < 50; ++i) CHECK(win.get("cards", "c" + std::to_string(i)).has_value());
-    CHECK(r.srv->links_dropped() == 1);
-    r.srv->stop();
+    CHECK(srv.outbox_bytes() == 0);
+    CHECK(srv.links_dropped() == 1);
+    CHECK(ch.links_dropped() == 1 && ch.last_drop_reason() == st.message);
+    srv.stop();
 }
 
 // Stop and stay stopped, the grey pip (app/common/stop_rule.h pendingShowsWork; v1 #1295, models/StopGrey.tla): once
@@ -3382,6 +3567,9 @@ int main(int argc, char** argv) {
         review_r4_window_reads_state_while_cmd_send_fails();
         review_r4_wire1_window_steps_through_dedup_only_txs();
         review_r5_refused_state_hellos_keep_outbox_bounded();
+        test_snapshot_over_outbox_cap_is_streamed();
+        test_snapshot_record_larger_than_outbox_cap();
+        test_snapshot_restarts_when_history_trimmed();
         review_r5_outbox_past_cap_drops_link();
     }
     if (do_func) {

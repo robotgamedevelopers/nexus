@@ -73,6 +73,9 @@ app_sync_tlc(app_sync_tlc_hello_seen_before_reply AppSync witnesses/WAppSyncHell
 app_sync_tlc(app_sync_tlc_tick_skips_read AppSync witnesses/WAppSyncTickSkipsRead.cfg liveness PROPERTY CmdsAnswered)
 app_sync_tlc(app_sync_tlc_gapped_dedup AppSync witnesses/WAppSyncGappedDedup.cfg liveness PROPERTY WindowsConverge)
 app_sync_tlc(app_sync_tlc_unbounded_outbox AppSync witnesses/WAppSyncUnboundedOutbox.cfg invariant PROPERTY OutboxBounded)
+app_sync_tlc(app_sync_tlc_never_reads AppSync AppSyncNeverReads.cfg pass)
+app_sync_tlc(app_sync_tlc_stall_ignored AppSync witnesses/WAppSyncStallIgnored.cfg liveness PROPERTY NeverReaderDropped)
+app_sync_tlc(app_sync_tlc_early_stream AppSync witnesses/WAppSyncEarlyStream.cfg invariant PROPERTY NoEarlyStream)
 
 app_sync_tlc(app_sync_cursor_tlc_model AppSyncCursor AppSyncCursor.cfg pass)
 app_sync_tlc(app_sync_cursor_tlc_lazynotes AppSyncCursor witnesses/WAppSyncCursorLazyNotes.cfg invariant PROPERTY WaitingNeverGrey)
