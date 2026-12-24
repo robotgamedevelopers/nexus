@@ -816,7 +816,7 @@ if(NEXUS_UNIFIED_ENGINE)
                     window_referee_test(refuses bar-idle --1x --witness)
                     window_referee_test(refuses_stale bar-idle --1x --witness-stale)
                     set_tests_properties(app_window_referee_refuses PROPERTIES
-                        PASS_REGULAR_EXPRESSION "FAIL: bar-idle at 1x is not v1.0.80's: [0-9]+ pixels .* at 2[0-9],6,[0-9]+,48\\("
+                        PASS_REGULAR_EXPRESSION "FAIL: bar-idle at 1x is not v1.0.80's: [0-9]+ pixels .* 244,6,339,48\\([0-9]+\\) 22,6,109,48\\("
                         FAIL_REGULAR_EXPRESSION "Sanitizer|runtime error:|not drawn by Prax")
                     set_tests_properties(app_window_referee_refuses_stale PROPERTIES
                         PASS_REGULAR_EXPRESSION "FAIL: bar-idle: 0,0,1000,55 is v1.0.80's by now"
