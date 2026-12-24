@@ -14,6 +14,7 @@
 #include "transcript_control.h"
 #include "transcript.h"
 #include "widget_renderer.h"
+#include "window_picker.h"
 
 #include <cstdint>
 #include <functional>
@@ -149,6 +150,14 @@ public:
     // /help's sheet, over the whole window: only a painter that draws the cards shows it, so it is open under no other.
     void set_help(bool open) noexcept { help_ = open; }
     bool help_open() const noexcept { return help_ && painter_cards_ && lock_.draws_content(); }
+    // The open picker, over the page of the tab in front. As with help, only a painter that draws the cards shows one, so
+    // none opens under another. It goes with its tab, and when a value is asked for (settle_picker, once each round:
+    // v1.0.80 src/view.cpp describeWindow).
+    [[nodiscard]] Status open_picker(std::string kind);
+    [[nodiscard]] bool point_picker(std::string value);
+    void close_picker() noexcept;
+    void settle_picker() noexcept;
+    const WindowPicker* picker() const noexcept;
     // The window's painter draws the cards (the secret dialog, the archive question) and has their input: the hand-drawn
     // window draws neither. False while the painter has no window to show, when the hand-drawn ones are what the person
     // sees (app/engine/window_host.h).
@@ -420,6 +429,7 @@ private:
     std::optional<PendingArchive> pending_archive_;
     bool painter_cards_ = false;
     bool help_ = false;
+    WindowPicker picker_;
 
 
     struct PromptQueue {

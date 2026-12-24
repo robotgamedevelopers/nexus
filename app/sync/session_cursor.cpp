@@ -874,6 +874,8 @@ Status SessionCursorEngine::close_session(std::uint64_t session_id) {
         if (!dcr.is_ok()) return dcr;
         auto dap = tx.erase(kKindSessionPromptsApplied, std::to_string(session_id));
         if (!dap.is_ok()) return dap;
+        auto dg = tx.erase(kKindSessionGoal, std::to_string(session_id));
+        if (!dg.is_ok()) return dg;
         return flush_ai_cursors_unlocked(tx, ai);
     });
     if (!st.is_ok()) {

@@ -1,10 +1,13 @@
 #include "sync_facts.h"
 
+#include "ai_info.h"
+#include "attention_record.h"
 #include "common/json_needle.h"
 #include "prompt_outbox.h"
 #include "session_cursor.h"
 #include "dashboards.h"
 #include "session_info.h"
+#include "picker_info.h"
 
 #include <cstdint>
 #include <vector>
@@ -184,6 +187,12 @@ std::optional<std::string> credits_facts(const store::Record& r) {
         .done();
 }
 
+std::optional<std::string> goal_facts(const store::Record& r) {
+    SessionGoalRecord g;
+    if (!decode_session_goal_record(r.value, g)) return std::nullopt;
+    return Obj().num("session_id", g.session_id).str("goal", g.goal).done();
+}
+
 std::optional<std::string> dashboards_facts(const store::Record& r) {
     std::vector<Dashboard> list;
     if (!decode_dashboards_record(r.value, list)) return std::nullopt;
@@ -191,6 +200,83 @@ std::optional<std::string> dashboards_facts(const store::Record& r) {
     items.reserve(list.size());
     for (const Dashboard& d : list) items.push_back(Obj().str("name", d.name).str("url", d.url).str("id", d.id).done());
     return Obj().raw("dashboards", array_of(items)).done();
+}
+
+std::optional<std::string> ai_facts(const store::Record& r) {
+    AiInfoRecord a;
+    if (!decode_ai_info_record(r.value, a)) return std::nullopt;
+    std::vector<std::string> accounts;
+    accounts.reserve(a.accounts.size());
+    for (const LinkedAccount& x : a.accounts) {
+        accounts.push_back(Obj()
+                               .str("name", x.name)
+                               .str("label", x.label)
+                               .str("email", x.email)
+                               .str("provider", x.provider)
+                               .flag("needs_sign_in", x.needs_sign_in)
+                               .done());
+    }
+    const AiReadyCause& c = a.cause;
+    return Obj()
+        .str("ai", a.ai)
+        .num("order", a.order)
+        .flag("can_auto_account", a.can_auto_account)
+        .raw("accounts", array_of(accounts))
+        .str("readiness", ai_readiness_name(a.readiness))
+        .str("check", c.check)
+        .str("harness", c.harness)
+        .str("account", c.account)
+        .str("path", c.path)
+        .str("error", c.error)
+        .str("place", c.place)
+        .flag("opened", c.opened)
+        .str("machine", c.machine)
+        .str("default_home", c.default_home)
+        .done();
+}
+
+// In the shape v1's picker reads (window_rules.star picker_state): the names in order, and what each has by its name.
+std::optional<std::string> catalog_facts(const store::Record& r) {
+    ModelCatalogRecord c;
+    if (!decode_model_catalog_record(r.value, c)) return std::nullopt;
+    std::vector<std::string> order;
+    Obj models, labels, resolved, defaults;
+    for (const CatalogModel& m : c.models) {
+        order.push_back(quoted(m.id));
+        std::vector<std::string> efforts;
+        for (const auto& e : m.efforts) efforts.push_back(quoted(e));
+        models.raw(m.id, array_of(efforts));
+        if (!m.label.empty()) labels.str(m.id, m.label);
+        if (!m.resolved.empty()) resolved.str(m.id, m.resolved);
+        if (!m.default_effort.empty()) defaults.str(m.id, m.default_effort);
+    }
+    return Obj()
+        .str("harness", c.harness)
+        .str("account", c.account)
+        .raw("order", array_of(order))
+        .raw("models", models.done())
+        .raw("labels", labels.done())
+        .raw("resolved", resolved.done())
+        .raw("default_efforts", defaults.done())
+        .done();
+}
+
+std::optional<std::string> archived_facts(const store::Record& r) {
+    ArchivedSessionRecord a;
+    if (!decode_archived_session_record(r.value, a)) return std::nullopt;
+    return Obj().num("session_id", a.session_id).str("ai", a.ai).str("name", a.name).done();
+}
+
+std::optional<std::string> attention_facts(const store::Record& r) {
+    AttentionRecord a;
+    if (!decode_attention_record(r.value, a)) return std::nullopt;
+    return Obj()
+        .num("session_id", a.session_id)
+        .str("reason", attention_reason_name(a.mark.reason))
+        .num("seq", a.mark.seq)
+        .str("text", a.mark.text)
+        .str("code", a.code)
+        .done();
 }
 
 std::string text_of(const store::Record& r) {
@@ -229,7 +315,9 @@ std::optional<std::string> record_facts_json(std::string_view kind, const store:
 bool sync_facts_kind(std::string_view kind) noexcept {
     return kind == "roster" || kind == kKindSessionName || kind == kKindSessionCursor || kind == kKindSessionMeter ||
            kind == kKindSessionAgents || kind == kKindSessionStatus || kind == kKindSessionPromptQueue ||
-           kind == kKindSessionInfo || kind == kKindSessionCredits || kind == kKindDashboards;
+           kind == kKindSessionInfo || kind == kKindSessionCredits || kind == kKindSessionGoal || kind == kKindDashboards ||
+           kind == kKindAiInfo || kind == kKindAttention || kind == kKindServerRun || kind == kKindWindowView ||
+           kind == kKindModelCatalog || kind == kKindArchivedSession;
 }
 
 namespace {
@@ -244,7 +332,17 @@ std::optional<std::string> decoded_facts(std::string_view kind, const store::Rec
     if (kind == kKindSessionPromptQueue) return queue_facts(record);
     if (kind == kKindSessionInfo) return info_facts(record);
     if (kind == kKindSessionCredits) return credits_facts(record);
+    if (kind == kKindSessionGoal) return goal_facts(record);
     if (kind == kKindDashboards) return dashboards_facts(record);
+    if (kind == kKindAiInfo) return ai_facts(record);
+    if (kind == kKindModelCatalog) return catalog_facts(record);
+    if (kind == kKindArchivedSession) return archived_facts(record);
+    if (kind == kKindAttention) return attention_facts(record);
+    if (kind == kKindServerRun || kind == kKindWindowView) {
+        std::uint64_t value = 0;
+        if (!decode_attention_number(record.value, value)) return std::nullopt;
+        return Obj().num(kind == kKindServerRun ? "run" : "session_id", value).done();
+    }
     return std::nullopt;
 }
 

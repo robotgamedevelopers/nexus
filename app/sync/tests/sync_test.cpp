@@ -1551,6 +1551,9 @@ void test_session_meter_replication() {
         CHECK(store->transact([&](store_ns::Transaction& tx) {
             const auto put = tx.put(sync_ns::kKindSessionInfo, "77", sync_ns::encode_session_info_record(info));
             if (!put.is_ok()) return put;
+            const auto goal = tx.put(sync_ns::kKindSessionGoal, "77",
+                                     sync_ns::encode_session_goal_record({77, "ship it"}));
+            if (!goal.is_ok()) return goal;
             return tx.put(sync_ns::kKindSessionCredits, "77",
                           sync_ns::encode_session_credits_record({77, true, 1800000000u, "main"}));
         }).is_ok());
@@ -1559,6 +1562,18 @@ void test_session_meter_replication() {
     CHECK(engine.close_session(77).is_ok());
     CHECK(!store->get(sync_ns::kKindSessionInfo, "77").has_value());
     CHECK(!store->get(sync_ns::kKindSessionCredits, "77").has_value());
+    CHECK(!store->get(sync_ns::kKindSessionGoal, "77").has_value());
+    {
+        sync_ns::SessionGoalRecord goal;
+        auto bytes = sync_ns::encode_session_goal_record({77, "ship it"});
+        CHECK(sync_ns::decode_session_goal_record(bytes, goal) && goal == (sync_ns::SessionGoalRecord{77, "ship it"}));
+        bytes.push_back(0u);
+        CHECK(!sync_ns::decode_session_goal_record(bytes, goal));
+        bytes.resize(bytes.size() - 2);
+        CHECK(!sync_ns::decode_session_goal_record(bytes, goal));
+        CHECK(!sync_ns::decode_session_goal_record(sync_ns::encode_session_goal_record({77, ""}), goal));
+        CHECK(!sync_ns::decode_session_goal_record(sync_ns::encode_session_goal_record({0, "ship it"}), goal));
+    }
     CHECK(!engine.meter_for(77).has_value());
     CHECK(!store->get(sync_ns::kKindSessionMeter, "77").has_value());
     pump(srv, win);

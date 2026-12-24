@@ -10,6 +10,7 @@
 #include "label.h"
 #include "legacy.h"
 #include "scanner.h"
+#include "selector.h"
 #include "tab_row.h"
 #include "reply.h"
 #include "tab_strip.h"
@@ -46,6 +47,7 @@ constexpr Kind kKinds[] = {
     {"scanner", make_scanner},
     {"reply", make_reply},
     {"card", make_card},
+    {"selector", make_selector},
     {"secret_field", make_secret_field},
     {"help_sheet", make_help_sheet},
 };

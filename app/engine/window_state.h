@@ -65,6 +65,12 @@ std::string cursor(const WindowStateInput& in);
 std::string prompt(const WindowStateInput& in);     // {"empty", "held", "focused", "top"}
 std::string menu(const WindowStateInput& in);       // {"open": "" | "session" | "account" | ..., "sessions": [{"id", "name", "look", "shown"}]}: the selected AI tab's live
                                                     // sessions, newest first; look: "grey" | "pulse" | "red" | "outline"
+// The open picker (scripts/views/window_pickers.star), {} for none: {"kind", "value": the lit row, "" for the one it opens
+// on}, and by its kind "model", "effort", "catalog": {"order", "models": {id: [efforts]}, "labels", "resolved",
+// "default_efforts"}; or "archived": [{"id", "label"}], "archived_end"; or "account", "accounts" (linked_accounts_json's).
+std::string picker(const WindowStateInput& in);
+// The accounts linked to an AI, [{"name", "label", "email", "needs_sign_in"}]; null when the server has not told of it.
+std::string linked_accounts_json(const sync::WindowSync* sync, const std::string& ai);
 std::string modal(const WindowStateInput& in);      // {"open": "" | "help" | "secret" | "archive", "session": the archive question's}
 std::string secrets(const WindowStateInput& in);    // what the server asks for and the sign-ins (window_secrets.h facts_json)
 std::string find(const WindowStateInput& in);       // {"open"}, and while it is: "query", "focus", "current", "total", "capped", "loading"

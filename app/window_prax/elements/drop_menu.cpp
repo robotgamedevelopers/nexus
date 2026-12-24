@@ -122,7 +122,7 @@ public:
         const bool opened = menu_.offered(std::move(offer)).opened;
         // The window still has it open in a tree made since it closed: this menu is new (the window was locked), or the
         // game failed on the event that said so. It is told again, once a tree.
-        if (spec_.believed_open && !menu_.open()) menu_.believed_open();
+        menu_.believed(spec_.believed_open);
         if (opened) {
             rows_ = spec_.rows;
             place_ = true;   // a tab key brought it here: declare() finds the tab
