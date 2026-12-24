@@ -122,6 +122,8 @@ struct FrameTick {
     std::uint64_t present_at_ns = 0;
     // How many times brighter than white the window's display shows now, and could: 1 for one that cannot, 0: not known.
     float headroom = 0.0f, potential_headroom = 0.0f;
+    // Where the display's camera housing lies over the window, in points from its top left; all 0: nowhere.
+    float notch_left = 0.0f, notch_top = 0.0f, notch_right = 0.0f, notch_bottom = 0.0f;
 };
 
 struct Surface {

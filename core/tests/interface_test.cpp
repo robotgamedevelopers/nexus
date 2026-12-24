@@ -986,7 +986,7 @@ void unit_minor0_bytes_both_ways() {
         later.hello = message.hello;
         later.hello_reply = message.hello_reply;
         later.frame_tick = message.frame_tick;
-        later.frame_tick.present_at_ns = 77; later.frame_tick.headroom = 2.0f; later.frame_tick.potential_headroom = 4.0f;
+        later.frame_tick.present_at_ns = 77; later.frame_tick.headroom = 2.0f; later.frame_tick.potential_headroom = 4.0f; later.frame_tick.notch_right = 9.0f;
         later.surface = message.surface;
         later.surface.color_space = color_space::extended_srgb; later.surface.caret_x = 5; later.surface.caret_width = 2; later.surface.caret_height = 9; later.surface.cursor = cursor::text;
         later.input = message.input;
@@ -1015,10 +1015,11 @@ void unit_minor1_messages() {
     std::vector<std::uint8_t> bytes;
     Message m, o;
     m.kind = MessageKind::frame_tick;
-    m.frame_tick = {9, 2560, 1440, 1280.0f, 720.0f, 2.0f, 123456789012345ull, 1.5f, 16.0f};
+    m.frame_tick = {9, 2560, 1440, 1280.0f, 720.0f, 2.0f, 123456789012345ull, 1.5f, 16.0f, 500.0f, 0.0f, 700.0f, 32.0f};
     CHECK_OK(encode_message(m, kMaxFrameBytes, bytes));
     CHECK_OK(decode_message(bytes.data(), bytes.size(), o));
     CHECK(o.frame_tick.present_at_ns == 123456789012345ull && o.frame_tick.headroom == 1.5f && o.frame_tick.potential_headroom == 16.0f);
+    CHECK(o.frame_tick.notch_left == 500.0f && o.frame_tick.notch_top == 0.0f && o.frame_tick.notch_right == 700.0f && o.frame_tick.notch_bottom == 32.0f);
 
     m = Message{};
     m.kind = MessageKind::surface;
