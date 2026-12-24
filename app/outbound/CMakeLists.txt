@@ -15,6 +15,8 @@ add_library(nexus_app_outbound STATIC
     https_client.cpp
     cram_md5.h
     cram_md5.cpp
+    discord.h
+    discord.cpp
     mail.h
     mail_session.cpp
     mime.h

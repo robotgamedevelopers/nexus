@@ -100,7 +100,8 @@ const char* kFile = R"({
     "ada-box": {"address": "ada@mail.example", "secret": "MOX_ADA", "host": "127.0.0.1", "imap_port": 1143,
                 "smtp_port": 1025, "tls": false}
   },
-  "ais": {"emma": {"mail": "emma-box"}, "ada": {"mail": "ada-box"}, "ivy": {}}
+  "discord": {"emma-bot": {"bot": "emma", "secret": "DISCORD_EMMA"}},
+  "ais": {"emma": {"mail": "emma-box", "discord": "emma-bot"}, "ada": {"mail": "ada-box"}, "ivy": {}}
 })";
 
 // v1's argument checks and words. Catches an argument naming another AI or credential let through.
@@ -199,6 +200,29 @@ void test_plan(Policy& policy) {
     CHECK_MSG(r.ok && r.text == std::string(ob::kMailBanner) + "\n(no messages in INBOX)", r.text);
     CHECK(r.target == "emma@mail.example" && r.capability == "mail.list");
     CHECK(fake_backend.last_dial.host == "mail.example" && fake_backend.last_dial.port == 993);
+
+    // nexus_discord, the same way: planned without a dial, on the connection's own bot; an AI without one is refused.
+    {
+        fake::Backend discord_backend;
+        discord_backend.script.responses = {fake::ok_response(R"({"id":"1","bot":true})"), fake::ok_response("[]")};
+        fake::Secrets token;
+        token.name = "DISCORD_EMMA";
+        token.value = kPassword;
+        tools->discord = std::make_shared<const ob::DiscordClient>(discord_backend, &token, [] { return std::uint64_t{0}; });
+        auto guilds = eng::plan_outbound_tool(tools, caller("emma"), "nexus_discord", json(R"({"action":"guilds"})"));
+        CHECK(guilds && guilds->work && discord_backend.connects == 0);
+        const broker::BrokerInfraResult g = guilds->work(cancel);
+        CHECK_MSG(g.ok && g.text == "No guilds." && g.capability == "discord.guilds", g.text);
+        CHECK(g.key_names == std::vector<std::string>{"DISCORD_EMMA"});
+        CHECK(discord_backend.last_dial.host == "discord.com" && discord_backend.last_dial.port == 443);
+        auto none = eng::plan_outbound_tool(tools, caller("ada"), "nexus_discord", json(R"({"action":"guilds"})"));
+        const broker::BrokerInfraResult rn = none->work(cancel);
+        CHECK_MSG(!rn.ok && rn.refused && rn.text.find("no Discord bot credential for ada") != std::string::npos, rn.text);
+        auto as_other = eng::plan_outbound_tool(tools, caller("ada"), "nexus_discord", json(R"({"action":"guilds","ai":"emma"})"));
+        CHECK(as_other->work(cancel).text == ob::kDiscordCrossAiRefusal);
+        CHECK(discord_backend.connects == 2);
+        tools->discord.reset();
+    }
 
     // Naming another AI's mailbox in the arguments is refused; the connection's AI is the only one.
     auto other = eng::plan_outbound_tool(tools, caller("emma"), "nexus_mail", json(R"({"action":"list","mailbox":"ada"})"));

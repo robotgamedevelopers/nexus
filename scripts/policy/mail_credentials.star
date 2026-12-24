@@ -1,5 +1,6 @@
-"""nexus_mail's account (roadmap row 1.11): the calling AI's own Mox mailbox, chosen from nexus-config/credentials.json
-as v1.0.80's credentials policy chose it for op "mail" (policy/rules/server/credentials.star decide; for_mail in
+"""nexus_mail's and nexus_discord's accounts (roadmap row 1.11): decide_mail and, the same way, decide_discord. The
+calling AI's own Mox mailbox (or Discord bot), chosen from nexus-config/credentials.json as v1.0.80's credentials policy
+chose it for op "mail" (policy/rules/server/credentials.star decide; for_mail in
 credentials_services.star). The server reads the file (owner-only, at most 1 MiB) and passes it here parsed, as `file`
 (None when there is none), with the AI its connection names. The answer names the mailbox, never a secret's value.
 
@@ -12,6 +13,7 @@ load(
     "policy/credentials_services.star",
     "check_ai_services",
     "fields",
+    "for_discord",
     "for_mail",
     "is_name",
     "is_str",
@@ -80,6 +82,33 @@ def decide_mail(file, ai):
     if err:
         return refused("refused-config", err)
     return for_mail(c, ai)
+
+def decide_discord(file, ai):
+    """The Discord bot `ai` works: {outcome "ran", kind, name, account (the bot), secret (its DISCORD_ name), from, and
+    api when the entry names one}, or {outcome, why} refused, in v1's words."""
+    c, err = _parse(file)
+    if err:
+        return refused("refused-config", err)
+    return for_discord(c, ai)
+
+def test_discord_credentials():
+    file = {
+        "discord": {"emma-bot": {"bot": "emma", "secret": "DISCORD_EMMA"}},
+        "ais": {"emma": {"discord": "emma-bot"}, "ivy": {}},
+    }
+    a = decide_discord(file, "emma")
+    if a["outcome"] != "ran" or a["secret"] != "DISCORD_EMMA" or a["from"] != "ai" or "api" in a:
+        fail("emma's own bot: " + repr(a))
+    n = decide_discord(file, "ivy")
+    if n["outcome"] == "ran" or "no Discord bot credential for ivy" not in n["why"]:
+        fail("an AI with no bot is refused: " + repr(n))
+    d = decide_discord({"discord": file["discord"], "default": {"discord": "emma-bot"}}, "ivy")
+    if d["outcome"] != "refused-config" or "default.discord is not allowed" not in d["why"]:
+        fail("a default bot is refused: " + repr(d))
+    file["ais"]["ivy"] = {"discord": "emma-bot"}
+    s = decide_discord(file, "ivy")
+    if s["outcome"] != "refused-config":
+        fail("two AIs on one bot are refused whole: " + repr(s))
 
 def test_mail_credentials():
     good = {
