@@ -74,10 +74,10 @@ public:
 // Deterministic command & argv pre-flight floor blocking root, login home, parent walks, and mdfind before spawn.
 [[nodiscard]] RefusalStatus check_command_line(const std::string& shell_line, const std::string& cwd, const std::string& ai_home,
                                  const std::string& login_home, const std::string& tmp_dir = {},
-                                 const std::string& core_root = {});
+                                 const std::string& core_root = {}, const std::vector<std::string>& own_dirs = {});
 [[nodiscard]] RefusalStatus check_exec_argv(const std::vector<std::string>& argv, const std::string& cwd, const std::string& ai_home,
                               const std::string& login_home, const std::string& tmp_dir = {},
-                              const std::string& core_root = {});
+                              const std::string& core_root = {}, const std::vector<std::string>& own_dirs = {});
 
 // Writes 0700 executable stand-in scripts (ssh, scp, sftp, slogin, ssh-add, ssh-keygen, ssh-agent, ssh-keyscan)
 // that guide the AI to use nexus_ssh and exit 255.

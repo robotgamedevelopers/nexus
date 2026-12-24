@@ -865,19 +865,41 @@ void PlatformWallEnforcer::populate_sibling_homes(std::string_view seat_name,
         fn = sibling_homes_provider_;
     }
     if (!fn || seat_name.empty()) return;
-    const std::vector<std::string> raw_list = fn(seat_name);
-    for (const std::string& raw : raw_list) {
+    // Only the outermost listed directories go into the plan (one keeps out all that is under it), each with links
+    // followed above it alone, and none that is itself a link. Below such a directory the other AI writes: a link it put
+    // there (its memory directory turned into one to /Users, say) would otherwise name this seat's own directories as
+    // the other's and refuse this seat's start. The other AI's own start refuses a grant that is a link, so what one
+    // points to is not its to keep.
+    std::vector<std::string> listed;
+    for (const std::string& raw : fn(seat_name)) {
         if (raw.empty() || raw[0] != '/' || raw == "/") continue;
         if (raw.find('\0') != std::string::npos || raw.find('\n') != std::string::npos ||
             raw.find('\r') != std::string::npos) {
             continue;
         }
-        const std::string c = canonical_clean(raw);
-        if (c.empty() || c == "/") continue;
-        if (std::find(out.begin(), out.end(), c) == out.end()) {
-            out.push_back(c);
-        }
+        std::string p = fs::path(raw).lexically_normal().generic_string();
+        while (p.size() > 1 && p.back() == '/') p.pop_back();
+        if (p.empty() || p == "/") continue;
+        listed.push_back(std::move(p));
     }
+    for (const std::string& p : listed) {
+        const bool cf = detect_path_case_fold(p);
+        const bool held = std::any_of(listed.begin(), listed.end(), [&](const std::string& q) {
+            return q.size() < p.size() && is_same_or_under_raw(fold_wall_path(p, cf), fold_wall_path(q, cf));
+        });
+        std::string c;
+        if (held || !expected_non_symlink_dir_path(p, c).ok()) continue;
+        std::error_code ec;
+        if (fs::is_symlink(fs::symlink_status(c, ec))) continue;
+        if (std::find(out.begin(), out.end(), c) == out.end()) out.push_back(std::move(c));
+    }
+}
+
+bool PlatformWallEnforcer::directory_holds(const std::string& outer, const std::string& inner) {
+    std::string o;
+    std::string i;
+    if (!expected_non_symlink_dir_path(outer, o).ok() || !expected_non_symlink_dir_path(inner, i).ok()) return false;
+    return is_same_or_under(i, o, detect_path_case_fold(o) || detect_path_case_fold(i));
 }
 
 bool PlatformWallEnforcer::is_allowed_external_account_home(const std::string& c_raw,
@@ -1710,6 +1732,10 @@ void PlatformWallEnforcer::seed_harness_login_once(const std::string& state_dir,
     const uid_t me = ::geteuid();
 
     // F1: Check server-held marker <c_state>/migration/login-seeded/<account> (outside every AI's wall).
+    // Its text: "claimed\t<ai>\t<provider>\n" from the claim until the copy's result, then "<ai>\n" for a copy made or
+    // "failed\t<ai>\t<provider>\n" (app/engine/models/LoginSeed.tla).
+    const std::string claim_line = "claimed\t" + target_ai + "\t" + drv_name + "\n";
+    bool resume_claim = false;
     {
         struct stat st_lst{};
         if (::lstat(c_state.c_str(), &st_lst) == 0 && !S_ISLNK(st_lst.st_mode) && S_ISDIR(st_lst.st_mode)) {
@@ -1729,11 +1755,24 @@ void PlatformWallEnforcer::seed_harness_login_once(const std::string& state_dir,
                     if (ls_fd >= 0) {
                         struct stat lsfst{};
                         struct stat mkst{};
-                        const bool already =
+                        bool already =
                             (::fstat(ls_fd, &lsfst) == 0 && S_ISDIR(lsfst.st_mode) && lsfst.st_uid == me &&
                              ::fstatat(ls_fd, account.c_str(), &mkst, AT_SYMLINK_NOFOLLOW) == 0);
+                        // A marker with no result is a server that ended between its claim and its result. An empty
+                        // one copied nothing, and one that names this AI copied to this AI alone: either is taken up
+                        // again. One that names another AI stays that AI's.
+                        if (already && S_ISREG(mkst.st_mode) && mkst.st_uid == me && mkst.st_nlink == 1) {
+                            const int rfd = ::openat(ls_fd, account.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+                            if (rfd >= 0) {
+                                char head[512];
+                                const ssize_t n = ::read(rfd, head, sizeof(head));
+                                ::close(rfd);
+                                const std::string_view was(head, n > 0 ? static_cast<std::size_t>(n) : 0);
+                                resume_claim = n == 0 || was == claim_line;
+                            }
+                        }
                         ::close(ls_fd);
-                        if (already) return;
+                        if (already && !resume_claim) return;
                     }
                 }
             }
@@ -1853,10 +1892,21 @@ void PlatformWallEnforcer::seed_harness_login_once(const std::string& state_dir,
     // Nit 2: Skip writing any marker when no legacy v1 login file exists.
     if (!found_login) return;
 
-    auto write_excl_0600 = [&](const std::string& dir_path, const char* fname, std::string_view content) -> bool {
+    // The login appears whole or not at all: written beside its place, synced, then renamed there. What stands there
+    // already stays, but for an empty file of this user's, which is no login.
+    auto write_whole_0600 = [&](const std::string& dir_path, const char* fname, std::string_view content) -> bool {
         const int dfd = ::open(dir_path.c_str(), dflags);
         if (dfd < 0) return false;
-        const int wfd = ::openat(dfd, fname, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+        struct stat there{};
+        if (::fstatat(dfd, fname, &there, AT_SYMLINK_NOFOLLOW) == 0
+                ? !(S_ISREG(there.st_mode) && there.st_uid == me && there.st_size == 0)
+                : errno != ENOENT) {
+            ::close(dfd);
+            return false;
+        }
+        const std::string part = std::string(fname) + ".nexus-copy";
+        (void)::unlinkat(dfd, part.c_str(), 0);
+        const int wfd = ::openat(dfd, part.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
         if (wfd < 0) {
             ::close(dfd);
             return false;
@@ -1872,13 +1922,13 @@ void PlatformWallEnforcer::seed_harness_login_once(const std::string& state_dir,
             }
             off += static_cast<std::size_t>(nw);
         }
+        ok = ok && ::fsync(wfd) == 0;
+        ::close(wfd);
+        ok = ok && ::renameat(dfd, part.c_str(), dfd, fname) == 0;
         if (ok) {
-            (void)::fsync(wfd);
-            ::close(wfd);
             (void)::fsync(dfd);
         } else {
-            ::close(wfd);
-            (void)::unlinkat(dfd, fname, 0);
+            (void)::unlinkat(dfd, part.c_str(), 0);
         }
         ::close(dfd);
         return ok;
@@ -1927,7 +1977,8 @@ void PlatformWallEnforcer::seed_harness_login_once(const std::string& state_dir,
         ::close(ffd);
         return ok_reg;
     };
-    if (dst_exists && dst_has_regular_login_nofollow(dst_account_home)) return;
+    const bool dst_has_login = dst_exists && dst_has_regular_login_nofollow(dst_account_home);
+    if (dst_has_login && !resume_claim) return;
 
     // Atomically claim <c_state>/migration/login-seeded/<account> with O_EXCL first; hold marker_fd open while
     // copying so any destination failure records "failed\t<ai>\t<provider>\n" into the marker for the engine
@@ -1944,22 +1995,30 @@ void PlatformWallEnforcer::seed_harness_login_once(const std::string& state_dir,
     }
     const int ls_dfd = ::open(ls_canon.c_str(), dflags);
     if (ls_dfd < 0) return;
-    const int marker_fd = ::openat(ls_dfd, account.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+    const int marker_fd =
+        ::openat(ls_dfd, account.c_str(),
+                 O_WRONLY | (resume_claim ? 0 : (O_CREAT | O_EXCL)) | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0600);
     if (marker_fd < 0) {
         ::close(ls_dfd);
         return;
     }
-    auto seal_marker = [&](std::string_view content) {
-        std::size_t off = 0;
-        while (off < content.size()) {
-            const ssize_t nw = ::write(marker_fd, content.data() + off, content.size() - off);
-            if (nw < 0) {
-                if (errno == EINTR) continue;
-                break;
-            }
-            off += static_cast<std::size_t>(nw);
-        }
-        (void)::fsync(marker_fd);
+    // The new line is written over the claim, and only then is the rest cut off: a server that ends in between leaves
+    // a marker whose first line, all that is read of it, is already the result, and never an empty one.
+    auto write_marker = [&](const std::string& line) -> bool {
+        ssize_t nw = -1;
+        do {
+            nw = ::pwrite(marker_fd, line.data(), line.size(), 0);
+        } while (nw < 0 && errno == EINTR);
+        return nw == static_cast<ssize_t>(line.size()) && ::ftruncate(marker_fd, nw) == 0 && ::fsync(marker_fd) == 0;
+    };
+    // The claim is on disk before the copy starts: a server that ends in between finds whose copy it was.
+    if (!write_marker(claim_line) || ::fsync(ls_dfd) != 0) {
+        ::close(marker_fd);
+        ::close(ls_dfd);
+        return;
+    }
+    auto seal_marker = [&](const std::string& content) {
+        (void)write_marker(content);
         ::close(marker_fd);
         (void)::fsync(ls_dfd);
         ::close(ls_dfd);
@@ -1989,11 +2048,11 @@ void PlatformWallEnforcer::seed_harness_login_once(const std::string& state_dir,
             if (!ensure_owned_0700_subdir(cur_dir, part, false, next_dir).ok()) return false;
             cur_dir = std::move(next_dir);
         }
-        if (write_excl_0600(cur_dir, leaf_file, login_bytes)) return true;
+        if (write_whole_0600(cur_dir, leaf_file, login_bytes)) return true;
         return dst_has_regular_login_nofollow(dst_canon);
     };
 
-    if (perform_copy()) {
+    if (dst_has_login || perform_copy()) {
         seal_marker(target_ai + "\n");
     } else {
         seal_marker("failed\t" + target_ai + "\t" + drv_name + "\n");

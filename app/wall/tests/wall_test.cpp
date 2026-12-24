@@ -1184,22 +1184,22 @@ int main(int argc, char** argv) {
     test_darwin_mach_lookup_is_v1s(live_base);
     fs::remove_all(live_base);
     {
-        std::string smuggled = "/Users/glenn/NexusWorkspaces/emma/ok";
+        std::string smuggled = "/Users/person/work/seat/ok";
         smuggled.push_back('\0');
         smuggled += "/../../../../etc/passwd";
-        CHECK(!check_command_line("cat " + smuggled, "/Users/glenn/NexusWorkspaces/emma",
-                                  "/Users/glenn/NexusWorkspaces/emma", "/Users/glenn").ok);
-        CHECK(!check_exec_argv({"/bin/cat", smuggled}, "/Users/glenn/NexusWorkspaces/emma",
-                               "/Users/glenn/NexusWorkspaces/emma", "/Users/glenn").ok);
+        CHECK(!check_command_line("cat " + smuggled, "/Users/person/work/seat",
+                                  "/Users/person/work/seat", "/Users/person").ok);
+        CHECK(!check_exec_argv({"/bin/cat", smuggled}, "/Users/person/work/seat",
+                               "/Users/person/work/seat", "/Users/person").ok);
     }
     // F1 + F2 + F3 Slice 2 audit regression suite:
     // - <ai_home>/docs symlink -> ~/Documents rejected by wallFloor & build_plan
-    // - /Users/glenn/.SSH and Unicode/APFS case-folded variants rejected
+    // - /Users/person/.SSH and Unicode/APFS case-folded variants rejected
     // - grant-inside-deny rejected on Linux Landlock AND macOS
     // - inherited FDs > 1024 closed across full RLIMIT_NOFILE range while --dial-fd stays open
     {
         const std::string f_base = base + "/slice2_f1_f3";
-        const std::string login_h = f_base + "/Users/glenn";
+        const std::string login_h = f_base + "/Users/person";
         const std::string ai_h = f_base + "/workspaces/emma";
         const std::string docs_real = login_h + "/Documents";
         const std::string denied_root = f_base + "/secret_vault";
@@ -1218,7 +1218,7 @@ int main(int argc, char** argv) {
         CHECK(kept_sym.empty());
         CHECK(dropped.size() == 3);
 
-        // macOS APFS case-folded deny check (/Users/glenn/.SSH vs ~/.ssh) + symlink canonicalization:
+        // macOS APFS case-folded deny check (/Users/person/.SSH vs ~/.ssh) + symlink canonicalization:
         HostCapabilities mac_host;
         mac_host.os = TargetOS::macos;
         mac_host.sandbox_exec_available = true;
@@ -2246,7 +2246,31 @@ int main(int argc, char** argv) {
                 CHECK(cur_link_pos != std::string::npos && cur_link_pos > deny_pos);
             }
 
-            // Static builds/<child> carve-out gets file-read* ONLY (never process-exec*), and cannot be an exec_file!
+            // The seat's own memory lies inside ~/.nexus/server, which the command preflight protects: a command there,
+            // or naming it, passes, as the wall lets it; another seat's memory, and the server's keys, do not.
+            for (const HostCapabilities& os : {mac, lin}) {
+                const fs::path mem = mroot / ".nexus/server/ais/emma/memory";
+                fs::create_directories(mem);
+                fs::create_directories(mroot / ".nexus/server/ais/stella/memory");
+                WallPolicySpec s_m = make_base_spec();
+                s_m.extra_write_dirs = {mem.string()};
+                s_m.preflight_command = true;
+                s_m.cwd = mem.string();
+                s_m.argv = {"/bin/ls", mem.string()};
+                CHECK(build_plan(s_m, os).ok());
+                WallPolicySpec s_ro = s_m;  // granted to read only: the same
+                s_ro.extra_write_dirs.clear();
+                s_ro.extra_read_dirs = {mem.string()};
+                CHECK(build_plan(s_ro, os).ok());
+                for (const fs::path& not_ours : {mroot / ".nexus/server/ais/stella/memory", mroot / ".nexus/server/keys",
+                                                 mroot / ".nexus/server"}) {
+                    s_m.argv = {"/bin/ls", not_ours.string()};
+                    CHECK(has_refusal(build_plan(s_m, os).refusals, "root_walk_refused"));
+                }
+            }
+
+            // A granted builds/<child> is read and run, never written (as on Linux, and as v1): a helper or a harness of
+            // the running build lives there. It cannot be an exec_file.
             {
                 const fs::path bdir = mroot / ".nexus/server/builds/v2";
                 fs::create_directories(bdir);
@@ -2265,7 +2289,10 @@ int main(int argc, char** argv) {
                 const WallPlan pm_b = build_plan(s_b, mac);
                 CHECK(pm_b.ok());
                 CHECK(pm_b.darwin.profile_text.find("(allow file-read* (subpath (param \"READ0\")))") != std::string::npos);
-                CHECK(pm_b.darwin.profile_text.find("(allow process-exec* (subpath (param \"READ0\")))") == std::string::npos);
+                CHECK(pm_b.darwin.profile_text.find("(allow process-exec* (subpath (param \"READ0\")))") != std::string::npos);
+                CHECK(pm_b.darwin.profile_text.rfind("(allow process-exec* (subpath (param \"READ0\")))") >
+                      pm_b.darwin.profile_text.find("(deny file-read* file-write* process-exec* network-outbound"));
+                CHECK(pm_b.darwin.profile_text.find("file-write* (subpath (param \"READ0\")") == std::string::npos);
 
                 WallPolicySpec s_bef = make_base_spec();
                 s_bef.extra_exec_files = {bfile.string()};

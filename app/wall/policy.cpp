@@ -856,7 +856,8 @@ bool is_shell_runner(const std::string& cmd) {
 
 RefusalStatus check_commands_impl(const std::vector<std::vector<std::string>>& commands, const std::string& cwd,
                                   const std::string& ai_home, const std::string& login_home,
-                                  const std::string& tmp_dir, const std::string& core_root = {}) {
+                                  const std::string& tmp_dir, const std::string& core_root,
+                                  const std::vector<std::string>& own_dirs) {
     static const char* const kRuleText =
         "nexus forbids any command that acts on /, ~, /Users, /Volumes, /Library, /System, protected directories, "
         "or a directory above your own (find, ls, du, stat, tree, cd, globs such as /*, and mdfind anywhere)";
@@ -881,6 +882,11 @@ RefusalStatus check_commands_impl(const std::vector<std::vector<std::string>>& c
 
     auto forbidden = [&](const std::string& at) -> bool {
         if (at.empty()) return false;
+        // A directory of the seat's own that the plan grants inside a protected tree (its memory, under
+        // ~/.nexus/server/ais/<seat>): the wall lets it in, so the preflight does too.
+        for (const std::string& d : own_dirs) {
+            if (!d.empty() && under_path(at, fold_firmlink(d))) return false;
+        }
         for (const std::string& p : protected_dirs) {
             if (under_path(at, p)) return true;
         }
@@ -1497,7 +1503,7 @@ std::vector<std::string> wall_floor(const std::vector<std::string>& paths, const
 
 RefusalStatus check_command_line(const std::string& shell_line, const std::string& cwd, const std::string& ai_home,
                                  const std::string& login_home, const std::string& tmp_dir,
-                                 const std::string& core_root) {
+                                 const std::string& core_root, const std::vector<std::string>& own_dirs) {
     [[maybe_unused]] FsCacheScope fs_cache;
     if (shell_line.find('\0') != std::string::npos || cwd.find('\0') != std::string::npos ||
         ai_home.find('\0') != std::string::npos || login_home.find('\0') != std::string::npos ||
@@ -1505,12 +1511,12 @@ RefusalStatus check_command_line(const std::string& shell_line, const std::strin
         return RefusalStatus{false, "nul_byte_refused", "command or path contains embedded NUL byte"};
     }
     const auto cmds = tokenize_simple_commands(shell_line);
-    return check_commands_impl(cmds, cwd, ai_home, login_home, tmp_dir, core_root);
+    return check_commands_impl(cmds, cwd, ai_home, login_home, tmp_dir, core_root, own_dirs);
 }
 
 RefusalStatus check_exec_argv(const std::vector<std::string>& argv, const std::string& cwd, const std::string& ai_home,
                               const std::string& login_home, const std::string& tmp_dir,
-                              const std::string& core_root) {
+                              const std::string& core_root, const std::vector<std::string>& own_dirs) {
     [[maybe_unused]] FsCacheScope fs_cache;
     if (cwd.find('\0') != std::string::npos || ai_home.find('\0') != std::string::npos ||
         login_home.find('\0') != std::string::npos || tmp_dir.find('\0') != std::string::npos ||
@@ -1524,9 +1530,9 @@ RefusalStatus check_exec_argv(const std::vector<std::string>& argv, const std::s
     }
     if (argv.empty()) return RefusalStatus{true, {}, {}};
     if (is_shell_runner(argv[0]) && argv.size() >= 3 && (argv[1] == "-c" || argv[1] == "-lc")) {
-        return check_command_line(argv[2], cwd, ai_home, login_home, tmp_dir, core_root);
+        return check_command_line(argv[2], cwd, ai_home, login_home, tmp_dir, core_root, own_dirs);
     }
-    return check_commands_impl({argv}, cwd, ai_home, login_home, tmp_dir, core_root);
+    return check_commands_impl({argv}, cwd, ai_home, login_home, tmp_dir, core_root, own_dirs);
 }
 
 std::string ssh_stand_in_script(const std::string& program) {
@@ -2546,13 +2552,19 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
     const std::string eff_cwd = spec.cwd.empty() ? (spec.ai_home.empty() ? real_if_exists(".") : spec.ai_home) : spec.cwd;
     plan.resolved_cwd = real_if_exists(eff_cwd);
     if (!plan.unwalled && spec.preflight_command) {
+        std::vector<std::string> own_dirs;
+        for (const auto* granted : {&plan.write_dirs, &plan.read_dirs}) {
+            for (const std::string& g : *granted) {
+                if (is_nexus_server_carveout(g, false)) own_dirs.push_back(g);
+            }
+        }
         if (!spec.shell_line_to_check.empty()) {
             RefusalStatus cs = check_command_line(spec.shell_line_to_check, plan.resolved_cwd, spec.ai_home,
-                                                  spec.login_home, spec.tmp_dir, spec.core_root);
+                                                  spec.login_home, spec.tmp_dir, spec.core_root, own_dirs);
             if (!cs.ok) plan.refusals.push_back({cs.code, cs.message});
         }
         RefusalStatus as = check_exec_argv(spec.argv, plan.resolved_cwd, spec.ai_home, spec.login_home, spec.tmp_dir,
-                                           spec.core_root);
+                                           spec.core_root, own_dirs);
         if (!as.ok) plan.refusals.push_back({as.code, as.message});
     }
 
@@ -2700,10 +2712,8 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
         }
         for (std::size_t i = 0; i < plan.read_dirs.size(); ++i) {
             if (sbpl_path_ok(plan.read_dirs[i], "read dir")) {
-                sb << "(allow file-read* (subpath (param \"READ" << i << "\")))\n";
-                if (!is_builds_carveout(plan.read_dirs[i])) {
-                    sb << "(allow process-exec* (subpath (param \"READ" << i << "\")))\n";
-                }
+                sb << "(allow file-read* (subpath (param \"READ" << i << "\")))\n"
+                   << "(allow process-exec* (subpath (param \"READ" << i << "\")))\n";
                 plan.darwin.params.push_back("READ" + std::to_string(i) + "=" + plan.read_dirs[i]);
             }
         }
@@ -2828,10 +2838,8 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
         }
         for (std::size_t i = 0; i < plan.read_dirs.size(); ++i) {
             if (is_nexus_server_carveout(plan.read_dirs[i], true) && !under_non_implicit_deny(plan.read_dirs[i])) {
-                sb << "(allow file-read* (subpath (param \"READ" << i << "\")))\n";
-                if (!is_builds_carveout(plan.read_dirs[i])) {
-                    sb << "(allow process-exec* (subpath (param \"READ" << i << "\")))\n";
-                }
+                sb << "(allow file-read* (subpath (param \"READ" << i << "\")))\n"
+                   << "(allow process-exec* (subpath (param \"READ" << i << "\")))\n";
             }
         }
         for (std::size_t i = 0; i < plan.exec_files.size(); ++i) {
