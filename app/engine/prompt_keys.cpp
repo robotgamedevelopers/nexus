@@ -159,7 +159,8 @@ void UnifiedWindowEngine::submit_active_draft(bool interrupt) {
 void UnifiedWindowEngine::send_draft(bool after_files) {
     const auto sid = shown_session();
     if (sid == 0) return;
-    if (!active_draft_is_slash_command()) {
+    // A line after a quoted text is no command: the two are one message.
+    if (!active_draft_is_slash_command() || !shell_.draft_for_session(sid).quoted_text_blocks.empty()) {
         submit_active_draft();
         return;
     }
@@ -192,7 +193,8 @@ void UnifiedWindowEngine::send_draft(bool after_files) {
     std::istringstream words(text);
     std::string command, rest;
     words >> command;
-    if (command == "/stop" && (!(words >> rest) || rest == "all")) cancel_uploads();
+    // Only what the server carries out: it answers any other form with its usage, and stops nothing.
+    if (command == "/stop" && !(words >> rest)) cancel_uploads();
     if (send_prompt(sid, text, shell_.prompt_history_position(sid))) composer::clear_text(shell_.draft_for_session(sid));
     checkpoint_composers();
 }
@@ -204,7 +206,7 @@ bool UnifiedWindowEngine::send_prompt(std::uint64_t sid, std::string text, std::
     const auto result = submit_session_prompt(std::to_string(sid), text, &seq);
     if (!result.is_ok()) {
         shell_.append_session_command_notice(sid, view_words(kPromptModule, "refused_text", "[" + jl::json_escape(result.message) + "]"));
-        if (!slash_position) composer::hold_again(shell_.draft_for_session(sid), std::move(text));
+        if (!slash_position) composer::hold_again(shell_.draft_for_session(sid), pressed_now(), std::move(text));
         return false;
     }
     if (!slash_position) {
@@ -224,7 +226,12 @@ void UnifiedWindowEngine::apply_draft_submission_results() {
         shell_.pressed_for_session(sent.session).answered(*result);
         if (!result->accepted) {
             if (!sent.slash_position) shell_.own_prompt_refused(sent.session);
-            if (back) composer::take_back(shell_.draft_for_session(sent.session), std::move(*back));
+            if (back) {
+                auto& draft = shell_.draft_for_session(sent.session);
+                // A goal's words are the person's to the AI: held, where something was typed since.
+                if (back->slash_position && !draft.text.empty() && !goal_set_text(back->text).empty()) back->slash_position.reset();
+                composer::take_back(draft, std::move(*back));
+            }
             const std::string reason(result->payload.begin(), result->payload.end());
             shell_.append_session_command_notice(
                 sent.session, view_words(kPromptModule, "refused_text", "[" + jl::json_escape(reason) + "]"));
@@ -287,8 +294,7 @@ std::map<std::uint64_t, window::DraftState> UnifiedWindowEngine::kept_drafts() c
     auto drafts = shell_.composer_drafts();
     for (const auto& [sid, up] : draft_uploads_) {
         auto& draft = drafts[sid];
-        composer::hold_again(draft, up.typed);
-        composer::quote_again(draft, up.images);
+        composer::hold_again(draft, up.order, up.typed, up.images);
     }
     for (const auto& [sid, waiting] : after_uploads_)
         for (const auto& next : waiting) take_back_waiting(drafts[sid], next);

@@ -54,6 +54,7 @@ public:
 
     bool input(const core::interface::Input& e, double time_s, Events& events) override {
         using core::interface::InputKind;
+        window_->set_time(time_s);
         const bool taken = window_->offer(e);
         switch (e.kind) {
         case InputKind::pointer_down: {

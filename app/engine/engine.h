@@ -146,6 +146,9 @@ struct EngineConfig {
     std::function<bool(const std::string&, const std::string&)> allow_window_prompt;
     // The local L6 host enables roster-backed prompt routing for its paired window.
     bool local_roster_window = false;
+    // A Claude driver is started with the login the vault holds for its account. False until that is built (roadmap
+    // t-sp-sign-in): app/engine/secret_service.h.
+    bool login_reaches_drivers = false;
     std::string roster_selection_path;
     // The window's painter (app/engine/window_painter.h): the Prax window, given by the application module's window
     // side when the build has it (engine/engine_entry.cpp). Null: the hand-drawn window alone.
@@ -680,6 +683,7 @@ private:
         std::vector<std::uint8_t> bytes;
     };
     struct DraftUpload {
+        std::uint64_t order = 0;     // when it was pressed (composer.h pressed_after)
         std::string typed;   // the person's own text, held again if the message cannot go
         std::vector<window::QuotedImageRef> images;     // and his images
         std::string shown;   // its bubble
@@ -703,7 +707,8 @@ private:
     std::optional<DraftUpload> take_draft_with_images(std::uint64_t session_id);
     bool start_upload(std::uint64_t session_id, DraftUpload upload);
     void take_back_upload(std::uint64_t session_id, DraftUpload upload);
-    static void take_back_waiting(window::DraftState& draft, AfterUpload next);
+    void take_back_waiting(window::DraftState& draft, AfterUpload next) const;
+    std::uint64_t pressed_now() const;
     void send_after_uploads();
     std::vector<std::uint8_t> image_bytes(const window::QuotedImageRef& image) const;
     std::string image_not_loaded(const window::DraftState& draft) const;

@@ -53,7 +53,7 @@ done
 rm -rf "$work"
 {
     echo "Recorded by tools/window-reference/record.sh from v1.0.80 ($tag). Never edited by hand."
-    echo "Prax: $(sed -n 's|^set(nexus_prax_url[a-z_]* .*/\([0-9a-f]\{40\}\).*|\1|p' "$source/cmake/prax.cmake" | head -1)"
+    echo "Prax: $(grep -o 'prax/tar.gz/[0-9a-f]\{40\}' "$source/CMakeLists.txt" | head -1 | sed 's|.*/||')"
     echo "Fonts (sha256):"
     sha256sum /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf /usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf \
         /usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf

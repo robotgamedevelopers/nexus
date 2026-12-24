@@ -84,7 +84,7 @@ store::Bytes encode_window_handover(const WindowHandoverState& st) {
     const bool has_text_quotes = std::any_of(st.session_drafts.begin(), st.session_drafts.end(),
         [](const auto& draft) { return !draft.second.quoted_text_blocks.empty(); });
     const bool has_held = std::any_of(st.session_drafts.begin(), st.session_drafts.end(),
-        [](const auto& draft) { return !draft.second.held_text.empty(); });
+        [](const auto& draft) { return !draft.second.held_text.empty() || !draft.second.returned.empty(); });
     w.u32(kHandoverMagic);
     // The oldest version that holds it all, so that an older window takes it over.
     w.u16(has_held ? kHandoverVersion : has_text_quotes ? 6u : 5u);
@@ -124,7 +124,7 @@ store::Bytes encode_window_handover(const WindowHandoverState& st) {
         w.str(kv.second.text);
         if (has_held) {
             w.str(kv.second.held_text);
-            w.u64(kv.second.held_returned);
+            write_returned(w, kv.second);
         }
         w.u64(kv.second.caret);
         w.u64(kv.second.selection_anchor);
@@ -288,7 +288,7 @@ Status decode_window_handover(store::ByteSpan data, WindowHandoverState& out) {
         d.text = r.str();
         if (version >= 7u) {
             d.held_text = r.str();
-            d.held_returned = static_cast<std::size_t>(std::min<std::uint64_t>(r.u64(), d.held_text.size()));
+            if (!read_returned(r, d)) return Status::refused("window handover invalid held text");
         }
         d.caret = static_cast<std::size_t>(r.u64());
         d.selection_anchor = static_cast<std::size_t>(r.u64());
@@ -1599,8 +1599,7 @@ bool WindowShell::insert_committed_text(std::string_view text, double now_sec) {
     if (text.empty() || !lock_.input(now_sec)) return false;
     if (secrets_.is_open() && (secrets_.card().tab_id == 0 || secrets_.card().tab_id == tabs_.active_tab_id())) {
         // Typed or pasted, it is the dialog's alone, and goes nowhere else whatever of it the dialog refuses.
-        while (!text.empty() && (text.back() == '\r' || text.back() == '\n')) text.remove_suffix(1);
-        for (const char c : text) (void)secrets_.type_char(c);
+        (void)secrets_.insert_text(text);
         refresh_secret_overlay();
         return true;
     }

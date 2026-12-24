@@ -47,7 +47,7 @@ public:
         if (both(seen_, now) == both(now, seen_)) return {};
         // Once a move, written or not (v1: frame_host.h moved): a disk that refuses it is not asked again at every input.
         seen_ = now;
-        std::string text(kHeader);
+        std::string text = std::string(kHeader) + "\n";
         for (const auto& name : now) text += name + "\n";
         const auto status = core::platform::durable_replace(path_, text.data(), text.size());
         if (status.ok()) names_ = std::move(now);
@@ -55,12 +55,13 @@ public:
     }
 
 private:
-    static constexpr std::string_view kHeader = "nexus tab order 1\n";
+    static constexpr std::string_view kHeader = "nexus tab order 1";
     static constexpr std::size_t kMaxBytes = 1024u * 1024u;
 
     static bool parse(std::string_view text, std::vector<std::string>& names) {
         if (text.substr(0, kHeader.size()) != kHeader) return false;
         text.remove_prefix(kHeader.size());
+        if (!text.empty() && text.front() != '\n') return false;   // another version
         while (!text.empty()) {
             const auto end = std::min(text.find('\n'), text.size());
             if (end != 0) names.emplace_back(text.substr(0, end));

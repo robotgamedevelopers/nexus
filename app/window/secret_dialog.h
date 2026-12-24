@@ -89,6 +89,9 @@ public:
     // The field now holds `text`, as a text field with a caret of its own gives it: all of it, empty too. A line end at
     // its end goes, as in a paste; one inside it, or more than the field holds, is refused and nothing changes.
     [[nodiscard]] Status set_typed(std::string_view text);
+    // What the keyboard or a paste brought, after what is there: all of it, or, when any of it cannot be, none, and the
+    // card says why. A value is never stored as less than what was given.
+    [[nodiscard]] Status insert_text(std::string_view text);
     void backspace();
 
     // R240: Enter saves; success closes immediately with zero confirmation popup;

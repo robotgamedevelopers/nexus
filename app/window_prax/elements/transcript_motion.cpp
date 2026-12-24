@@ -23,6 +23,7 @@
 #include "pr/layout_query.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -88,6 +89,7 @@ struct Settings {
     std::string what;
     bool find_open = false;
     std::string query;
+    std::string find_of;                  // what decides which text shows: another, and it is read again
     PrColor match{}, current{}, selection{};
     double page_fraction = 0;
     std::string image_words;              // an image in a copy of text, with {image}
@@ -152,6 +154,7 @@ public:
         if (!r.number(request, "serial", 0, 9e15, serial, at + ".request") ||
             !r.text(request, "session", session, at + ".request") || !r.text(request, "what", next_.what, at + ".request") ||
             !r.flag(find, "open", open, at + ".find") || !r.text(find, "query", next_.query, at + ".find") ||
+            !r.text(find, "of", next_.find_of, at + ".find") ||
             !r.color(find, "match", match, at + ".find") || !r.color(find, "current", current, at + ".find") ||
             !r.color(*node, "selection", selection, at) ||
             !r.number(*node, "page_fraction", 0, 10, fraction, at) ||
@@ -211,16 +214,32 @@ public:
 
     // ---- A round ----
 
+    void take_up(Frame& f) override {
+        keep_places(f);
+        read_place(f, shown_);
+        // A wheel's turn off the end has moved nothing yet: it has left the end all the same.
+        PrLayoutScrollInfo info{};
+        PrLayoutVec target{};
+        leaving_ = false;
+        if (laid_at_ && prLayoutNodeScrollInfo(f.tree, scroller_, &info) && info.scrollContainer) {
+            prUiScrollTarget(f.ui, scroller_, &target);
+            leaving_ = target.y.raw < info.range.bottom.raw;
+        }
+    }
+
+    void keep_places(Frame& f) {
+        const auto kept = f.kept<ScrollPlaces>("transcript.places");
+        if (places_ == kept) return;
+        for (const auto& [id, offset] : places_->offsets) kept->offsets.insert_or_assign(id, offset);
+        places_ = kept;
+    }
+
     TranscriptPlace place(Frame& f, const TranscriptColumn& column, PrLayoutNode scroller, float viewport) override {
         const std::uint64_t session = column.session();
         now_ = f.time_s;
-        const auto kept = f.kept<ScrollPlaces>("transcript.places");
-        if (places_ != kept) {
-            for (const auto& [id, offset] : places_->offsets) kept->offsets.insert_or_assign(id, offset);
-            places_ = kept;
-        }
-        const bool came = session != shown_ || moved_;
-        if (session != shown_) {
+        keep_places(f);
+        const bool came = session != shown_;
+        if (came) {
             menu_.cancel();
             reveal_ = false;
             find_stale_ = true;
@@ -228,11 +247,11 @@ public:
         }
         scroller_ = scroller;
         shown_ = session;
-        moved_ = false;
+        const bool stood = std::exchange(moved_, false) && !came;
         asides_.clear();
         selection_.begin(f.tree, session, column.generation());
 
-        TranscriptPlace at = keep_scroll(f, session, came);
+        TranscriptPlace at = stood ? stand_again(f, session) : keep_scroll(f, session, came);
         for (const auto& request : std::exchange(requests_, {})) {
             if (request.session == session) carry_out(f, column, request.what, at);
         }
@@ -247,8 +266,24 @@ public:
     }
 
     void laid_out(Frame& f, const TranscriptColumn&) override {
-        // One frame brings a match into view; if it did not, the view is the person's again.
-        if (reveal_ && find_.current() != nullptr) reveal_ = false;
+        // One frame brings a match into view; if it did not, or there is none, the view is the person's again: one that
+        // arrives later pulls nothing.
+        if (reveal_ && (find_.current() != nullptr || !find_.pending())) reveal_ = false;
+        // The place the column takes its anchor at (scrolled), and what the person scrolls before the next round is
+        // measured from.
+        read_place(f, shown_);
+        if (const float left = std::exchange(glide_left_, 0.0f); left != 0) {
+            // The rest of the glide, over the range there is now.
+            PrLayoutVec to = prLayoutNodeScroll(f.tree, scroller_);
+            to.y = prLayoutUnitFromPx(prLayoutUnitToPx(to.y) + left);
+            prUiScrollTo(f.ui, scroller_, to, PrUiScrollBehavior_Smooth);
+        }
+        PrLayoutScrollInfo info{};
+        laid_at_.reset();
+        if (scroller_ != kPrLayoutNodeNone && prLayoutNodeScrollInfo(f.tree, scroller_, &info) && info.scrollContainer) {
+            laid_at_ = prLayoutUnitToPx(info.offset.y);
+        }
+        leaving_ = false;
         now_ = f.time_s;
     }
 
@@ -259,8 +294,10 @@ public:
 
     std::optional<float> scrolled(std::uint64_t session) const override {
         const auto kept = places_->offsets.find(session);
-        return kept == places_->offsets.end() ? std::nullopt : std::optional<float>(kept->second);
+        if (kept != places_->offsets.end()) return kept->second;
+        return session == shown_ && leaving_ ? laid_at_ : std::nullopt;
     }
+    std::optional<float> laid_at() const override { return laid_at_; }
 
     void stand(std::uint64_t session, std::optional<float> offset) override {
         if (offset) {
@@ -299,15 +336,7 @@ private:
     TranscriptPlace keep_scroll(Frame& f, std::uint64_t session, bool came) {
         auto& offsets = places_->offsets;
         if (!came) {
-            // Where the last layout has it, the person's scroll in it.
-            PrLayoutScrollInfo info{};
-            if (prLayoutNodeScrollInfo(f.tree, scroller_, &info) && info.scrollContainer) {
-                if (info.offset.y.raw < info.range.bottom.raw) {
-                    offsets[session] = prLayoutUnitToPx(info.offset.y);
-                } else {
-                    offsets.erase(session);
-                }
-            }
+            read_place(f, session);
             prUiFollowEnd(f.ui, scroller_);
         }
         const auto kept = offsets.find(session);
@@ -315,7 +344,7 @@ private:
             if (came) {
                 // Past the end, which layout clamps to the end of what this round makes: prUiFollowEnd reads the last
                 // layout, which was another session's.
-                prLayoutNodeSetScroll(f.tree, scroller_, kPastTheEnd);
+                to_end(f);
                 prUiFollowEnd(f.ui, scroller_);
             }
             return {};
@@ -324,9 +353,53 @@ private:
         return {false, kept->second};
     }
 
-    void scroll_to(Frame& f, float offset) {
-        prLayoutNodeSetScroll(f.tree, scroller_, PrLayoutVec{prLayoutUnitFromPx(0), prLayoutUnitFromPx(offset)});
+    // Where the view is now, in the last layout: the person's scroll since is in it.
+    void read_place(Frame& f, std::uint64_t session) {
+        PrLayoutScrollInfo info{};
+        if (scroller_ == kPrLayoutNodeNone || !prLayoutNodeScrollInfo(f.tree, scroller_, &info) || !info.scrollContainer) return;
+        if (info.offset.y.raw < info.range.bottom.raw) {
+            places_->offsets[session] = prLayoutUnitToPx(info.offset.y);
+        } else {
+            places_->offsets.erase(session);
+        }
     }
+
+    // The column stood the session somewhere else (stand): the same entry's place, now that entries came before it or
+    // hide mode changed. What the person scrolled since the last layout, and what is left of a wheel's glide, go on from
+    // there: neither is lost.
+    TranscriptPlace stand_again(Frame& f, std::uint64_t session) {
+        const auto kept = places_->offsets.find(session);
+        if (kept == places_->offsets.end()) {
+            to_end(f);
+            prUiFollowEnd(f.ui, scroller_);
+            return {};
+        }
+        float travelled = 0, left = 0;
+        PrLayoutScrollInfo info{};
+        if (laid_at_ && prLayoutNodeScrollInfo(f.tree, scroller_, &info) && info.scrollContainer) {
+            const float live = prLayoutUnitToPx(info.offset.y);
+            PrLayoutVec target{};
+            prUiScrollTarget(f.ui, scroller_, &target);
+            travelled = live - *laid_at_;
+            left = std::clamp(prLayoutUnitToPx(target.y), prLayoutUnitToPx(info.range.top), prLayoutUnitToPx(info.range.bottom)) - live;
+        }
+        kept->second = std::max(0.0f, kept->second + travelled);
+        scroll_to(f, kept->second);
+        glide_left_ = std::fabs(left) > 0.5f ? left : 0.0f;
+        return {false, kept->second};
+    }
+
+    // At once, and any glide under way ends: what is asked for last is where the view goes. The offset is of what this
+    // round makes, so it goes to the layout as it is: prUiScrollTo would hold it within the last layout's range.
+    void set_scroll(Frame& f, PrLayoutVec offset) {
+        prUiScrollTo(f.ui, scroller_, prLayoutNodeScroll(f.tree, scroller_), PrUiScrollBehavior_Instant);
+        glide_left_ = 0;
+        prLayoutNodeSetScroll(f.tree, scroller_, offset);
+    }
+    void scroll_to(Frame& f, float offset) {
+        set_scroll(f, PrLayoutVec{prLayoutUnitFromPx(0), prLayoutUnitFromPx(offset)});
+    }
+    void to_end(Frame& f) { set_scroll(f, kPastTheEnd); }
 
     void carry_out(Frame& f, const TranscriptColumn& column, const std::string& what, TranscriptPlace& at) {
         if (what == "page_up" || what == "page_down" || what == "top" || what == "bottom") {
@@ -341,9 +414,14 @@ private:
             const auto raw = static_cast<std::int32_t>(
                 std::clamp<std::int64_t>(to, info.range.top.raw, info.range.bottom.raw));
             reveal_ = false;
-            prLayoutNodeSetScroll(f.tree, scroller_, PrLayoutVec{prLayoutUnitFromPx(0), PrLayoutUnit{raw}});
             at.at_end = raw >= info.range.bottom.raw;
             at.offset = at.at_end ? 0 : prLayoutUnitToPx(PrLayoutUnit{raw});
+            // The end is past what the last layout had: more may stand there by the time this round is laid out.
+            if (at.at_end) {
+                to_end(f);
+            } else {
+                scroll_to(f, at.offset);
+            }
         } else if (what == "find_open") {
             find_.refresh({}, ~std::uint64_t(0), {}, true);   // the cursor starts again, on the newest match
             told_.reset();
@@ -371,7 +449,8 @@ private:
     // Counts the matches, and where the current one is to be brought into view and its item is outside it, stands the
     // view so that the item's top is a third of it down; its very line is revealed once it is lit (light).
     TranscriptPlace find(Frame& f, const TranscriptColumn& column, float viewport, TranscriptPlace at) {
-        const bool stale = std::exchange(find_stale_, false);
+        const bool stale = std::exchange(find_stale_, false) || find_of_ != set_.find_of;
+        find_of_ = set_.find_of;
         if (stale) find_.forget();
         const bool new_query = find_.query() != std::string_view(set_.query).substr(0, TranscriptFind::kMaxQueryBytes);
         if (new_query) {
@@ -490,9 +569,10 @@ private:
     }
 
     void tell_selection(Frame& f) {
+        // Said once by a new element too: the selection of the one before it went with it.
         if (told_selected_ == selected()) return;
         told_selected_ = selected();
-        f.emit(std::string("{\"kind\":\"transcript_selection\",\"selected\":") + (told_selected_ ? "true}" : "false}"));
+        f.emit(std::string("{\"kind\":\"transcript_selection\",\"selected\":") + (*told_selected_ ? "true}" : "false}"));
     }
 
     // The game hears of a copy the system took: it is what sounds.
@@ -517,6 +597,8 @@ private:
     }
 
     void quote_it(Frame& f, const TranscriptColumn& column, TextSelection::Quote quote) {
+        // The prompt is where the person goes on: nothing here keeps the keyboard, the find field least of all.
+        prUiSetFocus(f.ui, kPrLayoutNodeNone);
         if (quote.image) {
             if (set_.quote_images && quote.image->bytes) {
                 hand_over(f, "image_quoted", clip_of(*quote.image, set_.image_words));
@@ -637,11 +719,14 @@ private:
     std::shared_ptr<ScrollPlaces> places_ = std::make_shared<ScrollPlaces>();
     std::uint64_t shown_ = 0;
     bool moved_ = false;
+    float glide_left_ = 0;                  // px of a wheel's glide to go on with once this frame is laid out
+    std::optional<float> laid_at_;          // where the last layout left the shown session, at its end too
+    bool leaving_ = false;                  // at its end, with a wheel's glide off it that has moved nothing yet
     PrLayoutNode scroller_ = kPrLayoutNodeNone;
     double now_ = 0;
 
     TextSelection selection_;
-    bool told_selected_ = false;
+    std::optional<bool> told_selected_;
     std::uint64_t clips_ = 0;
 
     TranscriptFind find_;
@@ -649,6 +734,7 @@ private:
     std::uint64_t generation_ = 0;
     std::uint64_t find_frame_ = 0;
     bool find_stale_ = true;
+    std::string find_of_;
     bool reveal_ = false;
     std::optional<std::string> told_;       // the count the game was last told
     std::vector<PrLayoutNode> asides_;

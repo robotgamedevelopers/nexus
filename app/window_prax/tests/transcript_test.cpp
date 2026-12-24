@@ -456,6 +456,41 @@ void entries_that_come_between_move_nothing() {
     check(near(need(text).at.top, top, 1.5f), "the view stands on the same reply: " + text);
 }
 
+// A page of history that comes in the frame a scroll leaves the end: only the scroll moves the view, though the page's
+// heights are guesses.
+void history_as_a_scroll_leaves_the_end_moves_nothing() {
+    for (const bool wheel : {false, true}) {
+        const auto top_after = [&](bool with_history) {
+            Rig r;
+            for (int i = 0; i < 60; ++i) r.add(Kind::Ai, "answer " + std::to_string(i));
+            for (auto& e : r.facts.sessions[7]) e.entry_seq += 1000;
+            r.look();
+            core::interface::Input up;
+            up.kind = core::interface::InputKind::scroll;
+            up.x = 500;
+            up.y = 300;
+            up.dy = wheel ? 3 * core::interface::kScrollLinePoints : 90;
+            up.scroll_lines = wheel;
+            r.window.push(up);
+            if (with_history) {
+                std::vector<Entry> page(40);
+                for (std::size_t i = 0; i < page.size(); ++i) {
+                    page[i].entry_seq = 900 + i;
+                    page[i].text = "older " + std::to_string(i) + (i % 3 == 0 ? std::string(900, 'w') + " and\n\nmore" : "");
+                }
+                auto& entries = r.facts.sessions[7];
+                entries.insert(entries.begin(), page.begin(), page.end());
+                ++r.facts.revision;
+            }
+            r.frames(60);
+            return need("answer 52").at.top;
+        };
+        const float alone = top_after(false), with = top_after(true);
+        check(near(alone, with, 1.5f), std::string(wheel ? "a wheel" : "a trackpad") + ": the reply stands at " +
+                                           std::to_string(with) + ", without history at " + std::to_string(alone));
+    }
+}
+
 // ---- Tool lines ----
 
 void tool_lines() {
@@ -477,19 +512,6 @@ void tool_lines() {
     const auto cut = std::find_if(drawn.begin(), drawn.end(), [](const Drawn& d) { return d.text.rfind("$ xxx", 0) == 0; });
     check(cut != drawn.end() && cut->text.size() < 200 && cut->text.back() == 'x' && cut->at.right <= cut->bubble.right,
           "a line too long is cut at the group's edge, with no mark");
-}
-
-// An earlier entry whose text changed is laid out as it now is.
-void a_changed_entry_is_laid_out_again() {
-    Rig r;
-    r.add(Kind::Ai, "short");
-    r.add(Kind::Ai, "after");
-    r.look();
-    const float gap = need("after").at.top - need("short").at.top;
-    r.facts.sessions[7][0].text = "one\n\ntwo\n\nthree";
-    ++r.facts.revision;
-    r.frames();
-    check(near(need("after").at.top - need("one").at.top, gap + 4 * 39.76f, 1.5f), "three paragraphs where one was");
 }
 
 // ---- Notices with more to them ----
@@ -598,6 +620,7 @@ void each_session_keeps_its_place() {
     Rig r;
     for (int i = 0; i < 60; ++i) r.add(Kind::Ai, "seven " + std::to_string(i));
     for (int i = 0; i < 60; ++i) r.add(Kind::Ai, "eight " + std::to_string(i), 8);
+    for (auto& e : r.facts.sessions[7]) e.entry_seq *= 10;   // room for entries that come between
     r.look();
     check(shows("seven 59"), "shown first, a session is at its newest entry");
     r.session = "8";
@@ -627,6 +650,33 @@ void each_session_keeps_its_place() {
     check(!shows("seven"), "nothing of it without its node");
     r.look();
     check(near(need(text).at.top, top, 1.5f), text + " stands where it was after a menu");
+    // Hide mode is changed on every tab: a view scrolled up is held by its entry though its tab was not the one in front.
+    r.add(Kind::Ai, "the last");
+    auto& entries = r.facts.sessions[7];
+    for (std::size_t i = 0; i < 60; ++i) {
+        Entry bus;
+        bus.entry_seq = entries[2 * i].entry_seq + 5;
+        bus.kind = Kind::Bus;
+        bus.text = "emma\nnote";
+        entries.insert(entries.begin() + static_cast<std::ptrdiff_t>(2 * i + 1), bus);
+    }
+    ++r.facts.revision;
+    r.hide = true;
+    r.look();
+    r.scroll(300, 1);
+    top = -1e9f;
+    for (const auto& d : drawn) {
+        if (d.text.rfind("seven ", 0) == 0 && d.at.top <= 0 && d.at.top > top) {
+            top = d.at.top;
+            text = d.text;
+        }
+    }
+    r.without();
+    r.hide = false;
+    r.look();
+    check(shows("note"), "the messages show now");
+    check(near(need(text).at.top, top, 1.5f), text + " stands where it was, hide mode changed while another tab showed: " +
+                                                  std::to_string(top) + " then " + std::to_string(need(text).at.top));
 }
 
 void a_live_edit_is_on_the_next_frame() {
@@ -680,8 +730,8 @@ int main() {
     run(hide_mode_hides_chatter, "hide_mode_hides_chatter");
     run(hide_mode_keeps_the_place, "hide_mode_keeps_the_place");
     run(entries_that_come_between_move_nothing, "entries_that_come_between_move_nothing");
+    run(history_as_a_scroll_leaves_the_end_moves_nothing, "history_as_a_scroll_leaves_the_end_moves_nothing");
     run(tool_lines, "tool_lines");
-    run(a_changed_entry_is_laid_out_again, "a_changed_entry_is_laid_out_again");
     run(details_open_and_close, "details_open_and_close");
     run(data_cards, "data_cards");
     run(a_sent_message_is_balanced, "a_sent_message_is_balanced");

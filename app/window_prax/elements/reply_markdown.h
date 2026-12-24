@@ -4,6 +4,7 @@
 
 #include "pr/kit_text.h"
 
+#include <cstdint>
 #include <list>
 #include <optional>
 #include <string>
@@ -135,7 +136,10 @@ std::size_t chat_shown_while_growing(std::string_view text);
 class ChatMarkdownCache {
 public:
     const ChatMarkdown& get(std::string_view source, bool preserve_breaks = false);
+    // How many texts were parsed so far.
+    std::uint64_t parses() const { return parses_; }
 private:
+    std::uint64_t parses_ = 0;
     struct Message { std::string source; ChatMarkdown paragraphs; bool preserve_breaks; };
     std::list<Message> messages_;
 };

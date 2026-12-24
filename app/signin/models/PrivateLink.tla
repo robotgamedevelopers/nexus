@@ -7,7 +7,7 @@
 
    What is modelled is who may say what when: an exchange may be cut at any frame, by a server that starts anew with
    the link still up (ServerRestart: a new engine under the same window) or by the link itself (LinkLost: both ways
-   emptied, a new server end). The window's actions are of two kinds: "secret" (an answer or a cancel, sent again after
+   emptied, a new server end), and an action may be altered on its way (Spoil). The window's actions are of two kinds: "secret" (an answer or a cancel, sent again after
    a new exchange until it is answered, taken once by the desk behind) and "flow" (a sign-in's, never sent again).
 
    Properties:
@@ -111,14 +111,12 @@ WinState ==
        ELSE UNCHANGED <<wphase, up, pend>>
     /\ UNCHANGED <<wgen, nums, said, sgen, sphase, taken, cuts, dirty>>
 
-NotNum(n) == LAMBDA a : a.n # n
-
 WinAnswer ==
     /\ down # <<>> /\ Head(down).t = "answer"
     /\ down' = Tail(down)
     /\ LET n == Head(down).n IN
        IF wphase # "open" /\ Head(down).g = wgen /\ \E i \in DOMAIN pend : pend[i].n = n
-       THEN pend' = SelectSeq(pend, NotNum(n)) /\ said' = [said EXCEPT ![n] = "taken"]
+       THEN pend' = SelectSeq(pend, LAMBDA a : a.n # n) /\ said' = [said EXCEPT ![n] = "taken"]
        ELSE UNCHANGED <<pend, said>>
     /\ UNCHANGED <<up, wgen, wphase, nums, sgen, sphase, taken, cuts, dirty>>
 
@@ -187,9 +185,17 @@ LinkLost ==
     /\ down' = IF Bug = "silent_start" THEN <<>> ELSE <<Hello>>
     /\ UNCHANGED <<nums, taken>>
 
-Next == (\E k \in Kinds : Act(k)) \/ WinReads \/ SrvReads \/ Changed \/ ServerRestart \/ LinkLost
+\* An action altered on the way: it opens under no exchange's key.
+Spoil ==
+    /\ cuts < MaxCuts /\ cuts' = cuts + 1
+    /\ up # <<>> /\ Head(up).t = "action"
+    /\ up' = <<[Head(up) EXCEPT !.g = 0]>> \o Tail(up)
+    /\ UNCHANGED <<down, wgen, wphase, pend, nums, said, sgen, sphase, taken, dirty>>
 
-Spec == Init /\ [][Next]_vars /\ WF_vars(WinReads) /\ WF_vars(SrvReads)
+Next == (\E k \in Kinds : Act(k)) \/ WinReads \/ SrvReads \/ Changed \/ ServerRestart \/ LinkLost \/ Spoil
+
+\* PrivateServer::tick reads what came before it makes a state, so a state that never stops changing starves no action.
+Spec == Init /\ [][Next]_vars /\ WF_vars(WinReads) /\ WF_vars(SrvOpen \/ SrvKeyed \/ SrvAction) /\ WF_vars(SrvState)
 
 \* ---- properties
 

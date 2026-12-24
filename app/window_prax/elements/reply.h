@@ -156,6 +156,8 @@ public:
 
     // Text layouts made so far: a round that draws what the last one did makes none.
     std::uint64_t shapings() const { return shapings_; }
+    // Texts parsed so far: likewise.
+    std::uint64_t parses() const { return parses_.parses(); }
     PictureLoads& pictures() { return loads_; }
 
 private:

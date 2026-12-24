@@ -18,6 +18,9 @@ Step(r) ==
     CASE r.op = "type"    -> C!Type
       [] r.op = "hold"    -> C!Hold
       [] r.op = "release" -> C!Release
+      [] r.op = "upload"  -> C!Upload
+      [] r.op = "land"    -> C!Land
+      [] r.op = "fail"    -> C!Fail
       [] r.op = "take"    -> C!Take
       [] r.op = "refuse"  -> C!Refuse
       [] r.op = "apply"   -> C!Apply
