@@ -121,7 +121,7 @@ struct RuntimeAvailability {
     // Row 2.5: this AI's sessions whose account is signed out (DriverSessionManager::account_signed_out, or the session
     // held by its own driver's refused login), each with its account: their mail and wakes are held until it signs in
     // (v1 Hub::holdReason, hub.cpp:2091-2095). Set by the engine (BusEngine::set_signed_out_sessions).
-    std::map<std::uint64_t, std::string> signed_out_sessions;
+    std::map<std::uint64_t, std::string> signed_out_sessions{};
 };
 
 struct FriendStatus {
