@@ -166,18 +166,21 @@ app_drivers_tlc(app_drivers_tlc_usage_book_trace_faulty_restartwipe UsageBookTra
 app_drivers_tlc(app_drivers_tlc_owed_work AppOwedWork AppOwedWork.cfg pass NODEADLOCK)
 foreach(w NeverStarts:OwedStarts StartsStopped:StoppedOpensNothing ToldTwice:ToldOnce ForgetsChildren:CutIsTold
           StartsForever:StartsBounded NoRecovery:CutIsTold AtOnce:RetrySpaced RecoversForever:RetriesBounded
-          ForgetsGoOn:CutIsTold IdleDown:DownIsOwed HungStop:StopEnds)
+          ForgetsGoOn:CutIsTold IdleDown:DownIsOwed HungStop:StopEnds Strands:WaitingIsOwed
+          NeverDue:RecoversInTime LosesQueue:NothingLost)
     string(REPLACE ":" ";" parts "${w}")
     list(GET parts 0 witness)
     list(GET parts 1 property)
     app_drivers_tlc(app_drivers_tlc_owed_work_${witness} AppOwedWork witnesses/WOwedWork${witness}.cfg
                     invariant PROPERTY ${property} NODEADLOCK)
 endforeach()
+# A seed whose walk misses a state the walk is for fails in the walk, before TLC: it prints which counts were 0.
 foreach(seed 1 2 3 4 5 6 8 9)
     app_drivers_tlc(app_drivers_tlc_owed_work_trace_${seed} AppOwedWorkTrace AppOwedWorkTrace.cfg pass
                     WALK app_drivers_owed_work_walk DATA AppOwedWorkTraceData SEED ${seed} STEPS 800)
 endforeach()
-foreach(fault neverstarts toldtwice forgetschildren startsstopped startsforever norecovery atonce forgetsgoon idledown hungstop)
+foreach(fault neverstarts toldtwice forgetschildren startsstopped startsforever norecovery atonce recoversforever forgetsgoon
+              idledown hungstop strands)
     app_drivers_tlc(app_drivers_tlc_owed_work_trace_faulty_${fault} AppOwedWorkTrace AppOwedWorkTrace.cfg
                     invariant PROPERTY TraceMatches NODEADLOCK
                     WALK app_drivers_owed_work_walk DATA AppOwedWorkTraceData SEED 3 STEPS 800 FAULTY ${fault})

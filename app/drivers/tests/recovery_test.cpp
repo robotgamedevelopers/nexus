@@ -5,6 +5,7 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <map>
 
 namespace {
 
@@ -99,7 +100,9 @@ void a_failed_turn_goes_on_with_a_fresh_driver() {
         CHECK(poll(r, 15'100) && r.snap().queue.size() == 1);  // the idle driver is asked to end, and has its grace
         CHECK(poll(r, 15'200) && r.refusing.tries == 1);
         CHECK(poll(r, 17'100) && r.refusing.tries == 2 && r.count(kGoOn) == 1);
-        CHECK(!r.snap().driver_down && r.snap().return_owed == 0);  // ended by nexus: no crash, nothing to return
+        // Ended by nexus: no crash. It is told why (v1 recoveredWhy).
+        CHECK(!r.snap().driver_down && r.count("[nexus: Your last turn ended in an error its driver reported: ") == 1);
+        CHECK(r.count("nexus started your driver again") == 1 && r.count("RETURNED") == 0);
     }
 }
 
@@ -111,9 +114,11 @@ void a_driver_with_background_work_is_kept() {
     CHECK(r.say(failed(r), 10'100));
     CHECK(poll(r, 15'100) && r.refusing.tries == 1 && r.count(kGoOn) == 1);
     CHECK(r.snap().child_count == 2 && r.snap().open_turn_is_wake);
+    CHECK(r.count("made-up failure. Your harness is still up") == 1);
 }
 
-// v1 turnErrorRecovers_: a limit has its own path, a rate limit was retried by the harness, a login waits for the person.
+// v1 turnErrorRecovers_: a limit has its own path, and a rate limit was retried by the harness. A missing login is owed a
+// go on in v1 too, once the account signs in: v2 leaves that to the sign-in's own work (#2415), and nothing goes before.
 void limits_and_logins_owe_nothing() {
     for (const auto code : {proto::ErrorCode::UsageLimit, proto::ErrorCode::ModelLimit, proto::ErrorCode::RateLimit,
                             proto::ErrorCode::NoCredential}) {
@@ -296,6 +301,128 @@ void a_boot_that_fails_is_tried_again() {
     }
 }
 
+// Three failed starts hold it; the person's next prompt is kept and tried three times more, never left in the queue
+// with nobody trying (v1 prompt, exited).
+void a_prompt_after_the_hold_is_tried_again() {
+    ServerRig r(Harness::Mock);
+    prompt(r, "work", 10'000);
+    r.host.inject_crash_all(9);
+    CHECK(poll(r, 10'100));
+    r.refusing.refuse = true;
+    for (std::uint64_t t = 15'100; t < 15'200; ++t) (void)poll(r, t);
+    CHECK(r.snap().starts_held && r.snap().queue.size() == 1);
+    const int tries = r.refusing.tries;
+    prompt(r, "again", 20'000);
+    CHECK(r.snap().queue.size() == 2 && r.refusing.tries == tries + 1);
+    (void)poll(r, 20'001);
+    CHECK(r.refusing.tries == tries + 2);
+    r.refusing.refuse = false;
+    CHECK(poll(r, 20'002) && r.count(kGoOn) == 1);
+    CHECK(r.say(done(r), 20'100) && r.count("again") == 1);
+}
+
+// The person prompted the AI in another tab: what this one held goes, though its driver is gone.
+void a_stop_ended_elsewhere_lets_mail_go() {
+    ServerRig r(Harness::Mock);
+    prompt(r, "work", 10'000);
+    CHECK(r.mgr->blank_slate("s").is_ok());
+    CHECK(r.mgr->submit_prompt("s", "ANOTHER-AIS-MAIL", nullptr, true, 10'001).is_ok());
+    r.host.inject_crash_all(9);
+    for (std::uint64_t t = 10'100; t < 10'110; ++t) CHECK(poll(r, t));
+    CHECK(r.snap().driver_down && r.count("ANOTHER-AIS-MAIL") == 0);
+    CHECK(r.mgr->end_stop_by_person("s", 10'200).is_ok());
+    CHECK(poll(r, 10'201) && r.count("ANOTHER-AIS-MAIL") == 1 && r.count(kGoOn) == 0);
+}
+
+// The credits hold what the person did not ask for; a prompt they give while an idle driver ends goes at once.
+void a_prompt_given_as_the_driver_ends_passes_the_credits() {
+    ServerRig r(Harness::Mock);
+    prompt(r, "work", 10'000);
+    CHECK(r.say(done(r), 10'100));
+    proto::Error limit;
+    limit.cause = "limit";
+    limit.code = proto::ErrorCode::RateLimit;
+    limit.resets_at = 4'000;
+    CHECK(r.say(limit, 10'200));
+    CHECK(r.mgr->stop_idle_for_upgrade("s", 10'300).is_ok());
+    prompt(r, "typed meanwhile", 10'400);
+    CHECK(r.count("typed meanwhile") == 0);
+    CHECK(poll(r, 12'300) && r.count("typed meanwhile") == 1);
+}
+
+// What the last server saw fail is not failed now: v1 keeps both marks in memory.
+void a_restart_shows_no_old_failure() {
+    ServerRig r(Harness::Mock);
+    prompt(r, "work", 10'000);
+    CHECK(r.say(done(r), 10'100));
+    r.host.exit_all(1);
+    CHECK(poll(r, 10'200) && r.snap().last_turn_errored && r.snap().last_exit_status == 1);
+    CHECK(r.start_server(11'000));
+    CHECK(!r.snap().last_turn_errored && !r.snap().last_exit_status && r.snap().last_error_message.empty());
+    CHECK(r.mgr->session_activity("s", 11'000) == SessionActivity::Idle);
+}
+
+// A clock set back makes nothing wait longer than its own wait.
+void a_clock_set_back_does_not_hold_it() {
+    ServerRig r(Harness::Mock);
+    prompt(r, "work", 5'000'000);
+    r.host.inject_crash_all(9);
+    CHECK(poll(r, 5'000'000) && poll(r, 1'000'000));
+    CHECK(poll(r, 1'004'999) && r.count(kGoOn) == 0 && poll(r, 1'005'000) && r.count(kGoOn) == 1);
+    CHECK(r.mgr->blank_slate("s").is_ok());
+    CHECK(poll(r, 500'000) && r.snap().open_turn != 0 && poll(r, 510'000) && r.snap().open_turn == 0);
+}
+
+// /clear drops what a recovery would go on with; /restart waits for the person's prompt; a closed tab is owed nothing.
+void clear_restart_and_a_closed_tab() {
+    ServerRig r(Harness::Mock);
+    prompt(r, "work", 10'000);
+    CHECK(r.say(failed(r), 10'100));
+    CHECK(r.mgr->clear_session_context("s").is_ok());
+    CHECK(poll(r, 60'000) && poll(r, 63'000) && r.count(kGoOn) == 0 && !r.snap().go_on_owed);
+    ServerRig s(Harness::Mock);
+    prompt(s, "work", 10'000);
+    s.host.inject_crash_all(9);
+    CHECK(poll(s, 10'100));
+    CHECK(s.mgr->restart_driver("s", 10'200).is_ok());
+    for (std::uint64_t t = 10'300; t < 200'000; t += 1'000) (void)poll(s, t);
+    CHECK(s.count(kGoOn) == 0);
+    ServerRig c(Harness::Mock);
+    prompt(c, "work", 10'000);
+    c.host.inject_crash_all(9);
+    CHECK(poll(c, 10'100) && c.snap().go_on_owed);
+    c.mgr->set_live_session([](const std::string&) { return false; });
+    CHECK(poll(c, 60'000) && c.count(kGoOn) == 0 && !c.snap().go_on_owed);
+}
+
+// A new build takes the driver over with the recovery it is owed, at its own time.
+void a_handover_carries_it() {
+    ServerRig r(Harness::Mock);
+    prompt(r, "work", 10'000);
+    CHECK(r.say(children(1), 10'050) && r.say(failed(r), 10'100));
+    std::map<std::string, HandoverProcessState> held;
+    CHECK(r.mgr->detach_session_for_handover("s", held["s"]).is_ok());
+    std::unique_ptr<DriverSessionManager> next;
+    CHECK(DriverSessionManager::open_for_swap(*r.store, r.refusing, "srv1", "/srv", held, next, {}, 12'000,
+                                              [](const std::string&) { return true; }).is_ok());
+    r.mgr = std::move(next);
+    CHECK(r.snap().driver_alive && r.snap().go_on_owed);
+    CHECK(poll(r, 15'099) && r.count(kGoOn) == 0);
+    CHECK(poll(r, 15'100) && r.count(kGoOn) == 1 && r.refusing.tries == 1);
+}
+
+// A commit that fails in a recovery changes nothing in memory and starts nothing (row 3.8).
+void a_failed_commit_leaves_it_owed() {
+    ServerRig r(Harness::Mock);
+    prompt(r, "work", 10'000);
+    r.host.inject_crash_all(9);
+    CHECK(poll(r, 10'100));
+    r.mem.fail_next_write(0);
+    CHECK(!poll(r, 15'100) && r.mgr->store_failed());
+    CHECK(r.snap().driver_down && r.snap().last_turn_errored && r.snap().go_on_owed && r.snap().queue.empty());
+    CHECK(r.refusing.tries == 1 && r.count(kGoOn) == 0);
+}
+
 }  // namespace
 
 int main() {
@@ -312,6 +439,14 @@ int main() {
     an_idle_ai_is_not_down_after_a_restart();
     a_hung_stop_ends_the_driver();
     a_boot_that_fails_is_tried_again();
+    a_prompt_after_the_hold_is_tried_again();
+    a_stop_ended_elsewhere_lets_mail_go();
+    a_prompt_given_as_the_driver_ends_passes_the_credits();
+    a_restart_shows_no_old_failure();
+    a_clock_set_back_does_not_hold_it();
+    clear_restart_and_a_closed_tab();
+    a_handover_carries_it();
+    a_failed_commit_leaves_it_owed();
     std::printf("app_drivers_recovery: %d checks passed\n", g_checks);
     return 0;
 }

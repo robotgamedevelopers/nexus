@@ -52,6 +52,8 @@ struct DriverFaultToggles {
     // drops the one owed; an idle AI whose driver was alive is down after a restart; a stop has no deadline.
     bool no_recovery = false;
     bool recover_at_once = false;
+    bool recover_forever = false;
+    bool strand_failed_start = false;  // a start that fails for a prompt leaves it waiting for the next one
     bool forget_go_on = false;
     bool idle_down = false;
     bool hung_stop = false;
@@ -750,6 +752,8 @@ private:
     Status run_recovery(Runtime& rt, std::uint64_t now_ms, bool& poll_over);
     // The driver is seen gone: what waits starts a fresh one at a poll (start_owed_work).
     void start_what_waits(Runtime& rt) const;
+    // The drain; a start that fails leaves the session down, and what waits owed.
+    Status drain_or_down(Runtime& rt, std::uint64_t now_ms);
     // The open turn was told to stop: its driver has kStopTurnMs to end it, else end_hung_stop ends the driver.
     void arm_stop_deadline(Runtime& rt) const;
     bool end_hung_stop(Runtime& rt, std::uint64_t now_ms, Status& status);

@@ -5,6 +5,7 @@
 
 #include "sessions.h"
 
+#include <algorithm>
 #include <string>
 #include <tuple>
 #include <utility>
@@ -12,6 +13,7 @@
 namespace nexus::app::drivers {
 
 bool DriverSessionManager::mark_go_on(Runtime& rt, bool work) const {
+    if (faults_.recover_forever && rt.recovery.spent()) rt.recovery.run = kMaxRecoveries - 1;
     if (faults_.no_recovery || rt.recovery.spent()) return false;
     if (work) rt.snap.go_on_owed = true;
     return true;
@@ -21,6 +23,14 @@ void DriverSessionManager::owe_recovery(Runtime& rt, bool work, std::uint64_t no
     if (faults_.no_recovery) return;
     rt.recovery.owe(work, now_ms);
     if (faults_.recover_at_once && rt.recovery.owed) rt.recovery.at_ms = now_ms;
+}
+
+Status DriverSessionManager::drain_or_down(Runtime& rt, std::uint64_t now_ms) {
+    const Status ds = drain_queue_internal(rt, now_ms);
+    if (ds.is_ok() || rt.proc || store_.failed()) return ds;
+    rt.snap.driver_down = true;  // no driver: down, not at work
+    if (Status ps = persist_session(rt.snap); !ps.is_ok()) return ps;
+    return ds;
 }
 
 void DriverSessionManager::start_what_waits(Runtime& rt) const {
@@ -35,19 +45,26 @@ bool DriverSessionManager::recovery_can_run(const Runtime& rt, std::uint64_t now
     return s.open_turn == 0 && !rt.closing_since_ms && rt.codex_boot == Runtime::CodexBoot::Ready &&
            !rt.codex_boot_reaping && !rt.restart && !rt.start_owed && !s.starts_held && !s.sign_in_held &&
            !s.await_person && !s.stopped_by_person && !old_driver_ending(s.config.session_id) &&
-           s.credits.can_auto_send(now_ms, s.config.harness, s.config.account_has_fallback) &&
-           session_is_live(s.config.session_id) && !(ai_stopped_ && ai_stopped_(s.config.ai_name));
+           s.credits.can_auto_send(now_ms, s.config.harness, s.config.account_has_fallback);
 }
 
 Status DriverSessionManager::run_recovery(Runtime& rt, std::uint64_t now_ms, bool& poll_over) {
     poll_over = false;
+    rt.recovery.clock_stepped_back(now_ms);
     if (!rt.recovery.owed) {
         // v1 forgetDue: the window has passed with the AI well.
         if (rt.recovery.run != 0 && now_ms >= rt.recovery.forget_ms && !rt.snap.driver_down && !rt.snap.last_turn_errored)
             rt.recovery.run = 0;
         return Status::ok();
     }
-    if (now_ms < rt.recovery.at_ms || !recovery_can_run(rt, now_ms)) return Status::ok();
+    if (now_ms < rt.recovery.at_ms) return Status::ok();
+    if (!recovery_can_run(rt, now_ms)) return Status::ok();
+    if (!session_is_live(rt.snap.config.session_id)) {
+        rt.recovery.settle();  // a tab closed meanwhile is owed nothing
+        rt.snap.go_on_owed = false;
+        return persist_session(rt.snap);
+    }
+    if (ai_stopped_ && ai_stopped_(rt.snap.config.ai_name)) return Status::ok();
 
     SessionSnapshot& s = rt.snap;
     const bool work = rt.recovery.work;
@@ -59,7 +76,21 @@ Status DriverSessionManager::run_recovery(Runtime& rt, std::uint64_t now_ms, boo
     const bool told = !s.queue.empty() && s.queue.front().is_wake;
 
     const auto before = std::make_tuple(s.driver_down, s.last_turn_errored, s.last_error_code, s.last_error_message,
-                                        s.last_exit_status, s.go_on_owed, s.durable_live);
+                                        s.last_exit_status, s.go_on_owed, s.durable_live, s.return_owed,
+                                        s.return_sent_count, s.last_return_notice);
+    // Why it is told to go on (v1 recoveredWhy, supervisor.cpp:2714-2729). A driver that died has said its own already.
+    if (work && s.return_owed == 0) {
+        std::string said = s.last_error_message.empty() ? std::string("no cause given") : s.last_error_message;
+        while (!said.empty() && said.back() == '.') said.pop_back();
+        s.last_return_notice =
+            "nexus: Your last turn ended in an error its driver reported: " + said + ". " +
+            (at_work ? "Your harness is still up, and the sub-agents and background work it runs went on: nexus ended "
+                       "none of them."
+                     : "nexus started your driver again (your harness resumes its saved conversation) and restarted none "
+                       "of your background work.");
+        s.return_owed = 1;
+        s.return_sent_count = 0;
+    }
     s.driver_down = false;
     s.last_turn_errored = false;
     s.last_error_code.clear();
@@ -72,7 +103,7 @@ Status DriverSessionManager::run_recovery(Runtime& rt, std::uint64_t now_ms, boo
     if (Status ps = persist_session(s); !ps.is_ok()) {
         if (tell) s.queue.pop_front();
         std::tie(s.driver_down, s.last_turn_errored, s.last_error_code, s.last_error_message, s.last_exit_status,
-                 s.go_on_owed, s.durable_live) = before;
+                 s.go_on_owed, s.durable_live, s.return_owed, s.return_sent_count, s.last_return_notice) = before;
         return ps;
     }
     rt.recovery.ran(now_ms);
@@ -98,9 +129,11 @@ void DriverSessionManager::arm_stop_deadline(Runtime& rt) const {
 bool DriverSessionManager::end_hung_stop(Runtime& rt, std::uint64_t now_ms, Status& status) {
     status = Status::ok();
     if (faults_.hung_stop || rt.snap.open_turn == 0 || rt.stop_deadline_turn != rt.snap.open_turn || !rt.proc ||
-        rt.closing_since_ms || now_ms < rt.stop_deadline_ms) {
+        rt.closing_since_ms) {
         return false;
     }
+    rt.stop_deadline_ms = std::min(rt.stop_deadline_ms, now_ms + kStopTurnMs);  // a clock set back
+    if (now_ms < rt.stop_deadline_ms) return false;
     // v1's words (supervisor.cpp:2010). Nothing is owed for it: the person stopped this turn.
     end_driver_by_person(rt, now_ms, rt.snap.config.ai_name + "'s driver did not end the stopped turn within " +
                                          std::to_string(kStopTurnMs / 1000) + " seconds, so it was ended.");

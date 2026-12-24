@@ -5,9 +5,10 @@
 // recorded after each, and TLC checks the trace against models/AppOwedWork.tla through models/AppOwedWorkTrace.tla.
 //
 // Usage: app_drivers_owed_work_walk SEED STEPS OUT.tla [--faulty-KIND]
-//   KIND: neverstarts, toldtwice, forgetschildren, startsstopped, startsforever, norecovery, atonce, forgetsgoon,
-//   idledown, hungstop (DriverFaultToggles); the un-faulted model must refuse each.
-// A walk of kFullWalk steps or more with no fault must reach every state it is for, or it fails.
+//   KIND: neverstarts, toldtwice, forgetschildren, startsstopped, startsforever, norecovery, atonce, recoversforever,
+//   forgetsgoon, idledown, hungstop, strands (DriverFaultToggles); the un-faulted model must refuse each.
+// A walk of kFullWalk steps or more with no fault must reach every state it is for, or it fails (exit 3) and names the
+// one it missed. A step the manager refuses fails it too (exit 1), named.
 #include "owed_work_rig.h"
 
 #include <cstdint>
@@ -17,6 +18,7 @@
 #include <fstream>
 #include <iterator>
 #include <map>
+#include <utility>
 
 using namespace nexus::app::drivers;
 
@@ -45,6 +47,8 @@ int main(int argc, char** argv) {
         else if (kind == "startsforever") faults.starts_never_held = true;
         else if (kind == "norecovery") faults.no_recovery = true;
         else if (kind == "atonce") faults.recover_at_once = true;
+        else if (kind == "recoversforever") faults.recover_forever = true;
+        else if (kind == "strands") faults.strand_failed_start = true;
         else if (kind == "forgetsgoon") faults.forget_go_on = true;
         else if (kind == "idledown") faults.idle_down = true;
         else if (kind == "hungstop") faults.hung_stop = true;
@@ -66,7 +70,8 @@ int main(int argc, char** argv) {
     std::vector<std::string> trace;
     std::map<std::string, int> kinds;
     std::map<std::string, int> reached{{"stopped-owed", 0}, {"held", 0},       {"hung-stop", 0}, {"idle-restart", 0},
-                                       {"same-driver", 0},  {"fresh-driver", 0}, {"spent", 0}};
+                                       {"same-driver", 0},  {"fresh-driver", 0}, {"spent", 0},
+                                       {"start-failed-prompt", 0}};
     const auto record = [&](const std::string& op, std::uint32_t n = 0) {
         const SessionSnapshot& s = r.snap();
         std::string q;
@@ -81,24 +86,39 @@ int main(int argc, char** argv) {
                         ", err |-> " + tb(s.last_turn_errored) + ", down |-> " + tb(s.driver_down) + "]");
         ++kinds[op];
     };
+    const auto refused_step = [&](const char* op) {
+        std::fprintf(stderr, "owed_work_walk: the manager refused step %zu, %s\n", trace.size() + 1, op);
+        return 1;
+    };
+    bool poll_next = false;  // what a step made due is run by the next poll, before anything else is said
     while (trace.size() < steps) {
         const SessionSnapshot& s = r.snap();
         const std::uint64_t turn = s.open_turn;
-        const std::uint32_t roll = next_rand() % 100;
+        const std::uint32_t roll = std::exchange(poll_next, false) ? 99 : next_rand() % 100;
         if (roll < 12) {
             if (s.queue.size() >= kMaxQueue) continue;
-            if (!r.mgr->submit_prompt("s", "person", nullptr, false, now).is_ok()) return 1;
+            if (roll < 6 && turn == 0 && !s.driver_alive && !s.stopped_by_person && !s.queue.empty()) {
+                r.refusing.refuse = true;  // no driver can start for it: it is kept
+                const Status st = r.mgr->submit_prompt("s", "person", nullptr, false, now);
+                r.refusing.refuse = false;
+                if (!st.is_ok()) return refused_step("personfail");
+                ++reached["start-failed-prompt"];
+                record("personfail");
+                poll_next = true;
+                continue;
+            }
+            if (!r.mgr->submit_prompt("s", "person", nullptr, false, now).is_ok()) return refused_step("person");
             record("person");
         } else if (roll < 20) {
             if (s.queue.size() + 1 >= kMaxQueue || (s.open_turn == 0 && !s.stopped_by_person)) continue;
-            if (!r.mgr->submit_prompt("s", "peer", nullptr, true, now).is_ok()) return 1;
+            if (!r.mgr->submit_prompt("s", "peer", nullptr, true, now).is_ok()) return refused_step("peer");
             record("peer");
         } else if (roll < 26) {
             if (turn == 0) continue;
             proto::Done d;
             d.turn = turn;
             d.outcome = proto::Outcome::Ok;
-            if (!r.say(d, now)) return 1;
+            if (!r.say(d, now)) return refused_step("done");
             record("end");
         } else if (roll < 38) {
             if (turn == 0) continue;
@@ -107,18 +127,18 @@ int main(int argc, char** argv) {
                 e.turn = turn;
                 e.code = proto::ErrorCode::Harness;
                 e.cause = "failed";
-                if (!r.say(e, now)) return 1;
+                if (!r.say(e, now)) return refused_step("fail");
             } else {
                 proto::Done d;
                 d.turn = turn;
                 d.outcome = proto::Outcome::Error;
-                if (!r.say(d, now)) return 1;
+                if (!r.say(d, now)) return refused_step("done");
             }
             record("fail");
         } else if (roll < 46) {
             if (!s.driver_alive) continue;
             r.host.inject_crash_all(9);
-            if (!r.mgr->poll_session("s", 0, now).is_ok()) return 1;
+            if (!r.mgr->poll_session("s", 0, now).is_ok()) return refused_step("crash");
             record("crash");
         } else if (roll < 54) {
             // Not of a driver on its way out: what it says then changes how it is reaped, not what is owed.
@@ -126,17 +146,22 @@ int main(int argc, char** argv) {
             proto::ChildAgents ca;
             ca.count = s.child_count > 0 ? 0 : 1;
             if (ca.count > 0) ca.labels.push_back("agent");
-            if (!r.say(ca, now)) return 1;
+            if (!r.say(ca, now)) return refused_step("kids");
             record("kids");
         } else if (roll < 58) {
-            if (!r.mgr->blank_slate("s").is_ok()) return 1;
+            if (!r.mgr->blank_slate("s").is_ok()) return refused_step("stop");
             record("stop");
             stopping = turn != 0;
-        } else if (roll < 63) {
+        } else if (roll < 60) {
+            if (!s.stopped_by_person) continue;
+            if (!r.mgr->end_stop_by_person("s", now).is_ok()) return refused_step("stopover");
+            record("stopover");
+            poll_next = true;
+        } else if (roll < 65) {
             if (s.driver_alive && turn == 0 && s.child_count == 0) ++reached["idle-restart"];
-            const bool plain = roll < 60;
+            const bool plain = roll < 62;
             if (plain) r.mgr->shutdown();
-            if (!r.start_server(now)) return 1;
+            if (!r.start_server(now)) return refused_step("restart");
             record(plain ? "shutdown" : "restart");
         } else {
             static constexpr std::uint32_t kWaits[] = {0, 0, 0, 1, 1, 1, 2, 6, 6, 24, 24, 120};
@@ -177,8 +202,8 @@ int main(int argc, char** argv) {
     }
     std::printf("\nrecords %zu\n", trace.size());
     if (!all && argc < 5 && steps >= kFullWalk) {
-        std::fprintf(stderr, "owed_work_walk: a state this walk is for was never reached\n");
-        return 1;
+        std::fprintf(stderr, "owed_work_walk: a state this walk is for was never reached (the 0 above)\n");
+        return 3;
     }
     return f ? 0 : 1;
 }

@@ -24,15 +24,24 @@ struct Recovery {
     bool owed = false;
     bool work = false;             // the AI was at work: it is told to go on
     std::uint64_t at_ms = 0;       // when it runs
+    std::uint64_t wait_ms = 0;     // the wait it was given
     std::uint32_t run = 0;         // recoveries run in the window
     std::uint64_t forget_ms = 0;   // when the window ends
 
     bool spent() const { return run >= kMaxRecoveries; }
     void owe(bool was_at_work, std::uint64_t now_ms) {
         if (spent()) return;
-        if (!owed) at_ms = now_ms + kRecoveryBackoffMs[std::min<std::size_t>(run, std::size(kRecoveryBackoffMs) - 1)];
+        if (!owed) {
+            wait_ms = kRecoveryBackoffMs[std::min<std::size_t>(run, std::size(kRecoveryBackoffMs) - 1)];
+            at_ms = now_ms + wait_ms;
+        }
         owed = true;
         work = work || was_at_work;
+    }
+    // The clock is the polls': one set back makes nothing wait longer than its own wait.
+    void clock_stepped_back(std::uint64_t now_ms) {
+        at_ms = std::min(at_ms, now_ms + wait_ms);
+        forget_ms = std::min(forget_ms, now_ms + kRecoveryWindowMs);
     }
     void settle() {
         owed = false;

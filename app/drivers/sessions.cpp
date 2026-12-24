@@ -1140,6 +1140,14 @@ Status DriverSessionManager::recover_from_store(
             const bool down = s.sign_in_held || s.credits.held_out(now_ms) || (faults_.idle_down && idle_live);
             mutated = mutated || s.driver_down != down;
             s.driver_down = down;
+            // Nor is what the last server saw fail shown as failed now (v1 keeps crashed_ and turnErrored_ in memory).
+            if (!s.sign_in_held && !s.credits.held_out(now_ms) && (s.last_turn_errored || s.last_exit_status)) {
+                s.last_turn_errored = false;
+                s.last_error_code.clear();
+                s.last_error_message.clear();
+                s.last_exit_status.reset();
+                mutated = true;
+            }
         }
         if (adopted_proc || mutated) {
             Status ps = persist_session(s);
@@ -2269,6 +2277,7 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
         (void)rt.proc->terminate(true);
         rt.proc.reset();
         rt.snap.durable_live = false;
+        start_what_waits(rt);
         proto::Error error;
         error.code = proto::ErrorCode::Harness;
         error.turn = turn;
@@ -2330,7 +2339,11 @@ Status DriverSessionManager::drain_queue_internal(Runtime& rt, std::uint64_t now
         }
         if (boots_before_prompt(rt.snap.config.harness)) {
             Status ss = start_for_turn(rt);
-            if (!ss.is_ok()) return ss;
+            if (!ss.is_ok()) {
+                // A boot that failed has its own wait (fail_codex_boot); a start with no process is tried by the polls.
+                if (!rt.proc && !rt.recovery.owed && !faults_.strand_failed_start) start_what_waits(rt);
+                return ss;
+            }
             if (rt.codex_boot != Runtime::CodexBoot::Ready) return Status::ok();
         }
         // Pop in memory BEFORE open_turn_internal's single persist_session() so open_turn and the
@@ -2359,6 +2372,7 @@ Status DriverSessionManager::drain_queue_internal(Runtime& rt, std::uint64_t now
         }
         rt.snap.queue.push_front(std::move(next_p));
         if (store_.failed()) return os;  // fail-stop: nothing more after a failed commit
+        if (!rt.proc && !faults_.strand_failed_start) start_what_waits(rt);  // tried again by the polls
         // An open can commit before it fails (start_driver stores the session with the queue as it stands, without
         // this prompt), so the queue is stored again with it.
         if (Status ps = persist_session(rt.snap); !ps.is_ok()) return ps;
@@ -2919,7 +2933,9 @@ Status DriverSessionManager::end_stop_by_person(const std::string& session_id, s
         rt.snap.await_person = was_await;
         return ps;
     }
-    // What was held goes now, in order: the queue, then a held wake.
+    // What was held goes now, in order: the queue, then a held wake. With no driver up, and down or refused one, the polls
+    // start it.
+    if (!rt.proc) start_what_waits(rt);
     Status ds = drain_queue_internal(rt, now_ms);
     if (!ds.is_ok()) return ds;
     if (rt.snap.open_turn == 0 && rt.snap.wake_pending && !rt.snap.driver_down && !rt.snap.sign_in_held) {
@@ -3886,8 +3902,8 @@ Status DriverSessionManager::poll_session(const std::string& session_id, int tim
         // What waits starts a fresh driver: now after a driver nexus ended or one that ended idle, else at the next poll,
         // so that the bus first sees the old one gone and settles what it had given to it.
         start_what_waits(rt);
-        if (quiet_end || !rt.snap.driver_down) return start_owed_work(rt, session_id, now_ms);
-        return Status::ok();
+        // The person's prompt given meanwhile goes whatever holds the credits, as at any drain.
+        return rt.snap.driver_down ? Status::ok() : drain_or_down(rt, now_ms);
     }
     return Status::ok();
 }

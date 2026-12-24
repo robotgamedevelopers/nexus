@@ -21,6 +21,8 @@ ASSUME Len(Trace) >= 1
 
 Step(r) ==
     CASE r.op = "person"   -> M!Person
+      [] r.op = "personfail" -> M!PersonFail
+      [] r.op = "stopover" -> M!StopOver
       [] r.op = "peer"     -> M!Peer
       [] r.op = "end"      -> M!EndTurn
       [] r.op = "fail"     -> M!FailTurn
@@ -57,4 +59,6 @@ RetriesBounded == M!RetriesBounded
 StartsBounded == M!StartsBounded
 DownIsOwed == M!DownIsOwed
 StopEnds == M!StopEnds
+WaitingIsOwed == M!WaitingIsOwed
+NothingLost == M!NothingLost
 =============================================================================

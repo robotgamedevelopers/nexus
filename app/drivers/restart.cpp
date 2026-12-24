@@ -160,12 +160,7 @@ Status DriverSessionManager::start_owed_work(Runtime& rt, const std::string& ses
     // next poll until kMaxFailedStarts.
     rt.snap.driver_down = false;
     if (faults_.owed_starts_stopped) rt.snap.stopped_by_person = false;
-    const Status ds = drain_queue_internal(rt, now_ms);
-    if (ds.is_ok() || rt.proc || store_.failed()) return ds;
-    // No driver: the session is down, not at work.
-    rt.snap.driver_down = true;
-    if (Status ps = persist_session(rt.snap); !ps.is_ok()) return ps;
-    return ds;
+    return drain_or_down(rt, now_ms);
 }
 
 bool DriverSessionManager::start_after_old_driver(Runtime& rt, const std::string& session_id, std::uint64_t now_ms) {
