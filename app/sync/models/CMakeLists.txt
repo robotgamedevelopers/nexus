@@ -128,14 +128,16 @@ app_sync_tlc(app_sync_upload_trace_faulty AppUploadTrace AppUploadTrace.cfg inva
 app_sync_tlc(app_sync_upload_trace_faulty_by_id AppUploadTrace AppUploadTrace.cfg invariant PROPERTY Matches NODEADLOCK
              WALK app_sync_upload_walk DATA AppUploadTraceData SEED 1 STEPS 1 FAULTY byid)
 
-# When the window counts its server as lost by silence (app/sync/link_heard.h): a server that runs never is, one that
-# stopped is found; two reversed witnesses, and the trace walk over a real window and server sync.
+# When the window counts its server as lost by silence (app/sync/link_heard.h): a server that runs never is, a pause of
+# the window's own included, and one that stopped is found; three reversed witnesses, and the trace walk over a real
+# window and server sync, refused when the question is never sent.
 app_sync_tlc(app_sync_link_heard_tlc_model AppLinkHeard AppLinkHeard.cfg pass NODEADLOCK)
-app_sync_tlc(app_sync_link_heard_tlc_silence AppLinkHeard witnesses/WAppLinkHeardSilence.cfg invariant PROPERTY NeverFalse NODEADLOCK)
 app_sync_tlc(app_sync_link_heard_tlc_no_ask AppLinkHeard witnesses/WAppLinkHeardNoAsk.cfg invariant PROPERTY NeverFalse NODEADLOCK)
+app_sync_tlc(app_sync_link_heard_tlc_whole_gap AppLinkHeard witnesses/WAppLinkHeardWholeGap.cfg invariant PROPERTY NeverFalse NODEADLOCK)
+app_sync_tlc(app_sync_link_heard_tlc_patient AppLinkHeard witnesses/WAppLinkHeardPatient.cfg invariant PROPERTY Found NODEADLOCK)
 foreach(seed 1 2 3)
     app_sync_tlc(app_sync_link_heard_trace_${seed} AppLinkHeardTrace AppLinkHeardTrace.cfg pass
-                 WALK app_sync_link_heard_walk DATA AppLinkHeardTraceData SEED ${seed} STEPS 400)
+                 WALK app_sync_link_heard_walk DATA AppLinkHeardTraceData SEED ${seed} STEPS 600)
 endforeach()
-app_sync_tlc(app_sync_link_heard_trace_unasked AppLinkHeardTrace AppLinkHeardTrace.cfg deadlock
-             WALK app_sync_link_heard_walk DATA AppLinkHeardTraceData SEED 1 STEPS 400 FAULTY unasked)
+app_sync_tlc(app_sync_link_heard_trace_unasked AppLinkHeardTrace AppLinkHeardTrace.cfg invariant PROPERTY Matches NODEADLOCK
+             WALK app_sync_link_heard_walk DATA AppLinkHeardTraceData SEED 1 STEPS 600 FAULTY unasked)

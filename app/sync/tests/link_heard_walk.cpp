@@ -3,19 +3,22 @@
 //
 //   app_sync_link_heard_walk <seed> <steps> <out.tla> [--faulty-unasked]
 //
-// The walk is the clock (units of 1500 ms), the frames of the window, and the server's turns; a server that died takes
-// none. A running server answers within one unit. A pure function of its arguments. --faulty-unasked never sends the
-// question: the model knows it was asked, so it cannot let the time pass, and TLC refuses the trace.
+// The walk is the clock (units of 1000 ms), the frames of the window, its own pauses, and the server's turns; a server
+// that died takes none. A running server answers within one unit, and one pause may come before that. A pure function of
+// its arguments. --faulty-unasked never sends the question, and is the same walk otherwise: the server's turn answers
+// nothing, so the window still waits where the model's has its answer, and TLC refuses the trace.
 #include "link_heard.h"
 #include "session_cursor.h"
 #include "store.h"
 #include "sync.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
 #include <memory>
+#include <optional>
 #include <random>
 #include <string>
 #include <string_view>
@@ -35,6 +38,7 @@ void need(bool ok, const char* what) {
 struct Record {
     std::string op;
     bool lost = false, asked = false;
+    std::uint64_t silent = 0;   // units, at most kQuietMs of them
 };
 
 }  // namespace
@@ -60,46 +64,55 @@ int main(int argc, char** argv) {
 
     LinkHeard heard;
     std::uint64_t now = 1000;
-    need(!heard.observe(window.ready(), window.arrivals(), now), "nothing is asked of a link just heard");
-    bool alive = true, question = false, lost = false;
-    int waited = 0, said = 0, losses = 0, asks = 0;
+    need(!heard.read(std::nullopt, window.ready(), window.arrivals(), now).ask, "nothing is asked of a link just heard");
+    bool alive = true, question = false, paused = false, lost = false;
+    int waited = 0, said = 0, losses = 0, asks = 0, pauses = 0;
     std::vector<Record> records;
-    const auto record = [&](const char* op) { records.push_back({op, lost, heard.asked()}); };
+    const auto record = [&](const char* op) {
+        records.push_back({op, lost, heard.asked(), std::min<std::uint64_t>(heard.heard_ms_ago(), kQuietMs) / 1000});
+    };
+    const auto answered = [&] {
+        question = paused = false;
+        waited = 0;
+    };
     for (long k = 0; k < steps; ++k) {
-        const auto pick = rng() % 20;
-        if (pick < 8 && !(alive && question && waited >= 1 && !faulty)) {
-            now += 1500;
+        const auto pick = rng() % 24;
+        if (pick < 8 && !(alive && question && waited >= 1)) {
+            now += 1000;
             waited = alive && question ? waited + 1 : 0;
             record("time");
-        } else if (pick < 15) {
+        } else if (pick < 17 && pick >= 8) {
             need(window.tick().is_ok(), "window tick");
-            if (heard.observe(window.ready(), window.arrivals(), now)) {
+            const auto found = heard.read(std::nullopt, window.ready(), window.arrivals(), now);
+            if (found.ask) {
                 question = true;
                 ++asks;
                 if (!faulty) window.ask_heard();
             }
-            const bool was = lost;
-            lost = link_lost(LinkPhase::Connected, heard.heard_ms_ago(now));
-            losses += lost && !was;
+            losses += found.lost() && !lost;
+            lost = found.lost();
             record("frame");
-        } else if (pick < 17 && alive && question && !faulty) {
+        } else if (pick == 17 && !(alive && question && paused)) {
+            now += 3600 * 1000;
+            paused = question;
+            ++pauses;
+            record("pause");
+        } else if (pick < 21 && pick >= 18 && alive && question) {
             need(server.tick().is_ok(), "server tick");
-            question = false;
-            waited = 0;
+            answered();
             record("serve");
-        } else if (pick == 17 && alive && !faulty) {
+        } else if (pick == 21 && alive && rng() % 3 == 0) {
             const std::string text = std::to_string(++said);
             need(store->transact([&](st::Transaction& tx) {
                           return tx.put("roster", "word", st::Bytes(text.begin(), text.end()));
                       }).is_ok() && server.tick().is_ok(), "the server says something");
-            question = false;
-            waited = 0;
+            answered();
             record("say");
-        } else if (pick == 18 && alive && rng() % 3 == 0) {
+        } else if (pick == 22 && alive && rng() % 3 == 0) {
             alive = false;
             waited = 0;
             record("die");
-        } else if (pick == 19 && !alive && rng() % 3 == 0) {
+        } else if (pick == 23 && !alive && rng() % 6 == 0) {
             alive = true;
             record("go on");
         } else {
@@ -111,12 +124,12 @@ int main(int argc, char** argv) {
     for (std::size_t i = 0; i < records.size(); ++i) {
         const Record& r = records[i];
         f << "  [op |-> \"" << r.op << "\", lost |-> " << (r.lost ? "TRUE" : "FALSE") << ", asked |-> "
-          << (r.asked ? "TRUE" : "FALSE") << "]" << (i + 1 < records.size() ? ",\n" : "\n");
+          << (r.asked ? "TRUE" : "FALSE") << ", silent |-> " << r.silent << "]" << (i + 1 < records.size() ? ",\n" : "\n");
     }
     f << ">>\n====\n";
     f.close();
     if (!f) return 1;
-    std::printf("records %zu, %d questions, %d losses\n", records.size(), asks, losses);
-    if (!faulty) need(asks > 0 && losses > 0, "a walk that asks nothing or loses nothing checks too little");
+    std::printf("records %zu, %d questions, %d pauses, %d losses\n", records.size(), asks, pauses, losses);
+    if (!faulty) need(asks > 0 && pauses > 0 && losses > 0, "a walk that asks, pauses or loses nothing checks too little");
     return 0;
 }

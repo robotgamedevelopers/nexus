@@ -20,21 +20,39 @@ void check(bool ok, const char* what) {
     std::exit(1);
 }
 
-bool lost(const LinkHeard& h, std::uint64_t now) { return link_lost(LinkPhase::Connected, h.heard_ms_ago(now)); }
-
 void the_decision() {
     LinkHeard h;
-    check(!h.observe(false, 0, 1000) && h.heard_ms_ago(900000) == 0, "a link with no state is not judged by its silence");
-    check(!h.observe(true, 5, 1000), "nothing is asked of a link just made");
-    check(!h.observe(true, 5, 3999) && !h.asked(), "nor before three seconds");
-    check(h.observe(true, 5, 4000) && h.asked(), "asked at three seconds");
-    check(!h.observe(true, 5, 5000), "and once");
-    check(h.heard_ms_ago(6999) == 5999 && !lost(h, 6999), "not yet lost");
-    check(h.heard_ms_ago(7000) == kQuietMs && lost(h, 7000), "lost at six seconds, as in v1");
-    check(!h.observe(true, 6, 90000) && !h.asked() && !lost(h, 90000), "any arrival ends it at once");
-    check(h.observe(true, 6, 4000000) && !lost(h, 4000000), "after an hour with no frame it asks before it judges");
-    check(!h.observe(false, 6, 4000500) && !h.asked() && h.heard_ms_ago(5000000) == 0, "a new link starts again");
-    check(!h.observe(true, 6, 4100000) && !lost(h, 4100000), "and its first state counts as heard");
+    std::uint64_t now = 1000, arrivals = 5;
+    bool ready = false;
+    const auto frame = [&](std::uint64_t after) {
+        now += after;
+        return h.read(std::nullopt, ready, arrivals, now);
+    };
+    for (int i = 0; i < 20; ++i) check(!frame(1000).ask && h.heard_ms_ago() == 0, "a link with no state is not judged by its silence");
+    ready = true;
+    check(!frame(1000).ask, "nothing is asked of a link just made");
+    check(!frame(1000).ask && !frame(1000).ask && !frame(999).ask, "nor before three seconds");
+    check(frame(1).ask && h.asked(), "asked at three seconds");
+    check(!frame(1000).ask && !frame(1000).ask, "and once");
+    check(!frame(999).lost() && h.heard_ms_ago() == 5999, "not yet lost");
+    check(frame(1).lost() && h.heard_ms_ago() == kQuietMs, "lost at six seconds, as in v1");
+    ++arrivals;
+    check(!frame(1000).lost() && !h.asked(), "any arrival ends it at once");
+
+    // The window's own pause, with nothing asked, and with a question on its way whose answer waited as well.
+    check(!frame(3600000).lost(), "an hour with no frame is not the server's silence");
+    while (!frame(1000).ask) {
+    }
+    check(!frame(3600000).lost(), "nor with a question open");
+    ++arrivals;
+    check(!frame(16).lost() && h.heard_ms_ago() == 0, "and its answer is read next");
+    // A dead server is found all the same by a window that draws seldom.
+    int frames = 1;
+    while (!frame(60000).lost()) ++frames;
+    check(frames == 6, "six frames, however far apart");
+
+    ready = false;
+    check(!frame(1000).ask && !h.asked() && h.heard_ms_ago() == 0, "a new link starts again");
 }
 
 // Of a server on another machine its transport says how the link stands, and that is all that counts.
@@ -53,8 +71,9 @@ void a_transport_that_knows() {
     check(h.read(s, true, 7, 9000002).lost(), "lost at once");
     // Core's own child: its transport says nothing, so the window asks.
     LinkHeard own;
-    check(!own.read(std::nullopt, true, 1, 1000).ask && own.read(std::nullopt, true, 1, 4000).ask, "the window asks");
-    check(!own.read(std::nullopt, true, 1, 6999).lost() && own.read(std::nullopt, true, 1, 7000).lost(), "lost at six seconds");
+    bool asked = false;
+    for (std::uint64_t now = 1000; now <= 7000; now += 1000) asked = own.read(std::nullopt, true, 1, now).ask || asked;
+    check(asked && link_lost(LinkPhase::Connected, own.heard_ms_ago()), "the window asks, and finds it lost");
     check(own.read(std::nullopt, false, 1, 7001).phase == LinkPhase::Connecting, "a link with no state");
 }
 
@@ -105,12 +124,34 @@ void the_question() {
     check(window.arrivals() > answered, "a question the link refused is asked again");
 }
 
+// A server that knows this window as one of wire 2.0 refuses with a SyncError: an answer, and no fault of the link.
+void an_older_wire_answers_too() {
+    st::MemFs fs;
+    std::unique_ptr<st::Store> store;
+    check(st::Store::open(fs, "older", st::OpenOptions{}, store).is_ok(), "store");
+    MemoryChannelPair link;
+    ServerSync server(*store, link.server_side());
+    WindowOptions old;
+    old.version.wire_minor = 0;
+    WindowSync window(link.window_side(), old);
+    check(server.start().is_ok(), "server");
+    for (int i = 0; i < 4; ++i) check(window.tick().is_ok() && server.tick().is_ok(), "a turn");
+    check(window.tick().is_ok() && window.ready(), "its state");
+    const auto before = window.arrivals();
+    window.ask_heard();
+    check(server.tick().is_ok() && window.tick().is_ok() && window.arrivals() > before, "answered, and the link goes on");
+    check(window.last_error().is_ok(), "with no error kept");
+    check(window.request_blob("no-such-image").is_ok() && server.tick().is_ok() && !window.tick().is_ok(),
+          "any other blob's refusal is still the error it was");
+}
+
 }  // namespace
 
 int main() {
     the_decision();
     a_transport_that_knows();
     the_question();
+    an_older_wire_answers_too();
     std::puts("link_heard_test: ok");
     return 0;
 }

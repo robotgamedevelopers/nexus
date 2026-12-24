@@ -679,6 +679,8 @@ Status WindowSync::handle_sync_error(store::ByteSpan body) {
         return Status::make(Code::Failed, "malformed SyncError");
     }
     Code code = static_cast<Code>(raw_code);
+    // What a server of wire 2.0 says of the blob ask_heard asked for: its answer, and no fault of the link.
+    if (code == Code::NotFound && msg == "blob not found: " + std::string(kHeardBlob)) return Status::ok();
     last_error_ = Status::make(code, std::move(msg));
     if (code == Code::VersionMismatch) {
         refused_ = true;

@@ -498,7 +498,7 @@ public:
     void on_link_reconnected();
     // How often the link has brought anything, and a question that brings something from any server that runs:
     // what LinkHeard goes by (link_heard.h). The question is a blob no server has, whose refusal is the answer, so
-    // it needs no new message and an older server answers it too.
+    // it needs no new message; a server of wire 2.0 refuses with a SyncError that names it, which is an answer as well.
     std::uint64_t arrivals() const;
     void ask_heard();
 
