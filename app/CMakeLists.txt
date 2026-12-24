@@ -345,6 +345,9 @@ if(NEXUS_UNIFIED_ENGINE)
     set_property(SOURCE engine/window_sections/window.cpp APPEND PROPERTY COMPILE_DEFINITIONS
         NEXUS_WINDOW_VERSION="${nexus_v2_app_version}")
     add_library(application SHARED engine/engine_entry.cpp)
+    if(APPLE)
+        target_sources(application PRIVATE engine/no_native_window.cpp)
+    endif()
     target_compile_definitions(application PRIVATE
         NEXUS_APP_MODULE_EXPORTS
         NEXUS_APP_VERSION_STR="${nexus_v2_app_version}")
@@ -491,6 +494,12 @@ if(NEXUS_UNIFIED_ENGINE)
                 COMMAND /usr/bin/codesign --verify --deep --strict --verbose=2
                     "$<TARGET_BUNDLE_DIR:nexus_unified_client_app>")
             set_tests_properties(macos_nexus_app_signature PROPERTIES LABELS "functional" TIMEOUT 60)
+
+            add_test(NAME macos_nexus_app_window_classes_once
+                COMMAND ${CMAKE_COMMAND}
+                    "-DPROGRAM=$<TARGET_FILE:nexus_unified_client_app>" "-DMODULE=$<TARGET_FILE:application>"
+                    -P "${CMAKE_CURRENT_SOURCE_DIR}/engine/macos_window_classes_once.cmake")
+            set_tests_properties(macos_nexus_app_window_classes_once PROPERTIES LABELS "check" TIMEOUT 30)
 
             add_test(NAME macos_nexus_app_text_client
                 COMMAND ${CMAKE_COMMAND}

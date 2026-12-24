@@ -27,7 +27,18 @@ struct BackendHost {
     virtual Status present_surface(const SurfaceBacking* backing, const SurfaceDesc& desc,
                                    const WindowGeometry& geom, bool stretch) = 0;
     virtual void clear_surface() noexcept = 0;
+    virtual void unwatch() noexcept {}
+    virtual Status wait(const std::vector<platform::native_handle>&, FrameWake&) {
+        return Status{Code::invalid, 0, "window wait: this host has no display to wait for"};
+    }
     virtual Status poll_events(WindowEvent* out, std::size_t cap, std::size_t& out_count, WindowGeometry& in_out_geom) = 0;
+    // Whether the application has anything to draw for: not while its overlay is hidden.
+    virtual bool wants_frames() const noexcept { return true; }
+    // For an overlay's reveal (window/overlay.h): a tick of this number begins, before its poll_events; and a frame the
+    // person may see was just presented, drawn in answer to tick `answers` (Overlay::kUnknownTick when it named none,
+    // Overlay::kAnyTick for the rescue view's).
+    virtual void tick_begins(std::uint64_t tick) noexcept { (void)tick; }
+    virtual void frame_shown(std::uint64_t answers) { (void)answers; }
     virtual Status readback(const SurfaceBacking* backing, const SurfaceDesc& desc,
                             std::uint32_t& out_w, std::uint32_t& out_h, std::vector<std::uint8_t>& out_rgba) = 0;
 };

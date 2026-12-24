@@ -267,6 +267,59 @@ endforeach()
 core_tlc(core_tlc_window_trace_faulty WindowPresenterTrace WindowPresenterTrace.cfg invariant PROPERTY Matches NODEADLOCK
          WALK core_window_walk DATA WindowPresenterTraceData SEED 1 STEPS 10 FAULTY blankswap)
 
+# When the window is asked for a frame (FramePacer.tla, layer 8: window/frame_pacer.h).
+core_tlc(core_tlc_pacer FramePacer FramePacer.cfg pass)
+core_tlc(core_tlc_pacer_twoinflight FramePacer witnesses/WPacerTwoInFlight.cfg invariant PROPERTY OneInFlight)
+core_tlc(core_tlc_pacer_lostdue FramePacer witnesses/WPacerLostDue.cfg invariant PROPERTY TickKept)
+core_tlc(core_tlc_pacer_freerun FramePacer witnesses/WPacerFreeRun.cfg invariant PROPERTY NoMoreThanTicks)
+core_tlc(core_tlc_pacer_stale FramePacer witnesses/WPacerStale.cfg invariant PROPERTY AnswersInFlight)
+core_tlc(core_tlc_pacer_blank FramePacer witnesses/WPacerBlank.cfg invariant PROPERTY NeverBlank)
+foreach(seed RANGE 1 ${NEXUS_CORE_TRACE_SEEDS})
+    core_tlc(core_tlc_pacer_trace_${seed} FramePacerTrace FramePacerTrace.cfg pass
+             WALK core_frame_pacer_walk DATA FramePacerTraceData SEED ${seed} STEPS 300)
+endforeach()
+core_tlc(core_tlc_pacer_trace_faulty FramePacerTrace FramePacerTrace.cfg invariant PROPERTY Matches
+         WALK core_frame_pacer_walk DATA FramePacerTraceData SEED 1 STEPS 10 FAULTY drop)
+
+# The overlay (CoreOverlay.tla: window/overlay_rules.h and window/overlay.h; CoreToggleMotion.tla:
+# window/toggle_motion.h). One walk of the real Overlay writes both traces.
+core_tlc(core_tlc_overlay CoreOverlay CoreOverlay.cfg pass)
+core_tlc(core_tlc_overlay_no_hotkey CoreOverlay CoreOverlayNoHotkey.cfg pass)
+core_tlc(core_tlc_overlay_hidden_for_good WCoreOverlayHiddenForGood witnesses/WCoreOverlayHiddenForGood.cfg action PROPERTY RefusedShowStays NODEADLOCK)
+core_tlc(core_tlc_toggle_motion CoreToggleMotion CoreToggleMotion.cfg pass)
+core_tlc(core_tlc_overlay_escape_ignored WCoreOverlayEscapeIgnored witnesses/WCoreOverlayEscapeIgnored.cfg action PROPERTY EscapeHides NODEADLOCK)
+core_tlc(core_tlc_overlay_escape_keeps_keyed WCoreOverlayEscapeKeepsKeyed witnesses/WCoreOverlayEscapeKeepsKeyed.cfg invariant PROPERTY KeyedOnlyVisible NODEADLOCK)
+core_tlc(core_tlc_overlay_hide_before_key WCoreOverlayHideBeforeKey witnesses/WCoreOverlayHideBeforeKey.cfg action PROPERTY NoHideBeforeKey NODEADLOCK)
+core_tlc(core_tlc_overlay_hide_while_active WCoreOverlayHideWhileActive witnesses/WCoreOverlayHideWhileActive.cfg action PROPERTY NoHideWhileActive NODEADLOCK)
+core_tlc(core_tlc_overlay_loss_kept WCoreOverlayLossKept witnesses/WCoreOverlayLossKept.cfg action PROPERTY LossHides NODEADLOCK)
+core_tlc(core_tlc_overlay_hide_steals WCoreOverlayHideSteals witnesses/WCoreOverlayHideSteals.cfg action PROPERTY HideKeepsOthers NODEADLOCK)
+core_tlc(core_tlc_overlay_hide_strands WCoreOverlayHideStrands witnesses/WCoreOverlayHideStrands.cfg action PROPERTY HideReturnsKeyboard NODEADLOCK)
+core_tlc(core_tlc_overlay_hotkey_hides_unkeyed WCoreOverlayHotkeyHidesUnkeyed witnesses/WCoreOverlayHotkeyHidesUnkeyed.cfg action PROPERTY HotkeyShows NODEADLOCK)
+core_tlc(core_tlc_overlay_hotkey_only_shows WCoreOverlayHotkeyOnlyShows witnesses/WCoreOverlayHotkeyOnlyShows.cfg action PROPERTY HotkeyHides NODEADLOCK)
+core_tlc(core_tlc_overlay_refused_kept WCoreOverlayRefusedKept witnesses/WCoreOverlayRefusedKept.cfg action PROPERTY RefusedShowHides NODEADLOCK)
+core_tlc(core_tlc_overlay_reveal_unchecked WCoreOverlayRevealUnchecked witnesses/WCoreOverlayRevealUnchecked.cfg invariant PROPERTY UnkeyedIsChecked NODEADLOCK)
+core_tlc(core_tlc_overlay_key_before_frame WCoreOverlayKeyBeforeFrame witnesses/WCoreOverlayKeyBeforeFrame.cfg invariant PROPERTY NoKeyWhileVeiled NODEADLOCK)
+core_tlc(core_tlc_overlay_recover_hidden WCoreOverlayRecoverHidden witnesses/WCoreOverlayRecoverHidden.cfg invariant PROPERTY NoKeyWhileHidden NODEADLOCK)
+core_tlc(core_tlc_overlay_switch_gives_back WCoreOverlaySwitchGivesBack witnesses/WCoreOverlaySwitchGivesBack.cfg action PROPERTY SwitchKeepsKeyboard NODEADLOCK)
+core_tlc(core_tlc_overlay_switch_kept WCoreOverlaySwitchKept witnesses/WCoreOverlaySwitchKept.cfg invariant PROPERTY SwitchedIsHidden NODEADLOCK)
+core_tlc(core_tlc_overlay_stranded WCoreOverlayStranded witnesses/WCoreOverlayStranded.cfg temporal PROPERTY NeverStranded NODEADLOCK)
+core_tlc(core_tlc_toggle_afterimage WCoreToggleAfterimage witnesses/WCoreToggleAfterimage.cfg invariant PROPERTY StillIsWhole NODEADLOCK)
+core_tlc(core_tlc_toggle_every_show_moves WCoreToggleEveryShowMoves witnesses/WCoreToggleEveryShowMoves.cfg action PROPERTY OnlyTheHotkeyVeilsToAnimate NODEADLOCK)
+core_tlc(core_tlc_toggle_stale_frame WCoreToggleStaleFrame witnesses/WCoreToggleStaleFrame.cfg invariant PROPERTY VeiledIsDark NODEADLOCK)
+foreach(seed RANGE 1 ${NEXUS_CORE_TRACE_SEEDS})
+    core_tlc(core_tlc_overlay_trace_${seed} CoreOverlayTrace CoreOverlayTrace.cfg pass
+             WALK core_overlay_walk DATA CoreOverlayTraceData SEED ${seed} STEPS 800)
+    core_tlc(core_tlc_toggle_motion_trace_${seed} CoreToggleMotionTrace CoreToggleMotionTrace.cfg pass
+             WALK core_overlay_walk DATA CoreToggleMotionTraceData SEED ${seed} STEPS 800)
+endforeach()
+# Each fault is in the window the walk gives the overlay, or in an input kept from it: the bindings can fail.
+core_tlc(core_tlc_overlay_trace_strand CoreOverlayTrace CoreOverlayTrace.cfg invariant PROPERTY Matches
+         WALK core_overlay_walk DATA CoreOverlayTraceData SEED 1 STEPS 800 FAULTY strand)
+core_tlc(core_tlc_overlay_trace_switchkept CoreOverlayTrace CoreOverlayTrace.cfg deadlock
+         WALK core_overlay_walk DATA CoreOverlayTraceData SEED 1 STEPS 800 FAULTY switchkept)
+core_tlc(core_tlc_toggle_motion_trace_linger CoreToggleMotionTrace CoreToggleMotionTrace.cfg invariant PROPERTY Matches
+         WALK core_overlay_walk DATA CoreToggleMotionTraceData SEED 1 STEPS 800 FAULTY linger)
+
 # The window host's one scratch buffer (WindowScratch.tla, layer 8: window/shared_scratch.h, used by linux.cpp).
 core_tlc(core_tlc_window_scratch WindowScratch WindowScratch.cfg pass)
 core_tlc(core_tlc_window_scratch_racy WindowScratch witnesses/WScratchRacy.cfg invariant PROPERTY Exclusive)
