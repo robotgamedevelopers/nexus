@@ -3225,8 +3225,11 @@ Status DriverSessionManager::resume_after_sign_in(const std::string& session_id,
     const bool credit_held = rt.snap.credits.holds(now_ms);  // out with no reset ahead holds nothing (credits.h)
     // v1's sign-in lifts the supervisor's whole hold, the credits hold with it (Supervisor::signedIn clears held_,
     // creditsHold_ and signInHeld_, supervisor.cpp:961-971): the driver is no longer down. Out of credits, what may
-    // go is then the credits gates' to say (drain_queue_internal: the person's prompt goes, others wait).
+    // go is then the credits gates' to say (drain_queue_internal: the person's prompt goes, others wait). held_ is also
+    // what kMaxFailedStarts sets: the starts are tried again from a count of 0.
     rt.snap.driver_down = false;
+    rt.snap.starts_held = false;
+    rt.snap.failed_starts = 0;
     Status ps = persist_session(rt.snap);
     if (!ps.is_ok()) return ps;
 

@@ -124,9 +124,9 @@ ModelRefused ==
                ELSE turn' = "runs" /\ asked' = 0 /\ runs' = 0 /\ Write(0)
        ELSE turn' = "none" /\ asked' = 0 /\ runs' = 0 /\ UNCHANGED <<queue, wrong>>
 
-\* The person stops a turn whose prompt has not gone.
+\* The person stops a turn whose prompt has not gone, or what has been queued behind one already stopped.
 Stop ==
-    /\ turn = "waits" /\ turn' = "dropped" /\ queue' = 0
+    /\ turn \in {"waits", "dropped"} /\ turn' = "dropped" /\ queue' = 0
     /\ UNCHANGED <<phase, left, told, seen, runs, asked, chosen, prompts, wrong>>
 
 TurnEnds ==

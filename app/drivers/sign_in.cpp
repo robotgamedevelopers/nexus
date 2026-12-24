@@ -168,8 +168,10 @@ Status DriverSessionManager::codex_account_answered(Runtime& rt, const JsonValue
     }
     // The login cannot be used: no thread, no prompt (v1 raises before thread/start). The driver ends as a failed
     // boot does (its queued prompts stay), and the session and its account are held until the login lands.
-    (void)fail_codex_boot(rt, refused->cause);
+    // Held first: a missing login is no failed start (count_failed_start).
     hold_for_sign_in(rt, 0, now_ms);
+    rt.refused_login = false;  // fail_codex_boot ends this driver itself
+    (void)fail_codex_boot(rt, refused->cause);
     rt.snap.last_error_code = "no_credential";
     return persist_session(rt.snap);
 }
