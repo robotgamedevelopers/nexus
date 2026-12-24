@@ -242,6 +242,22 @@ Status AppHost::submit_surface(const Handle& connection, const core::interface::
     return Status{};
 }
 
+Status AppHost::submit_unchanged(const Handle& connection, std::uint64_t frame_number) {
+    if (phase_ != AppPhase::ready) {
+        return err_status(Code::invalid, std::string("app submit_unchanged: invalid phase ") + app_phase_name(phase_));
+    }
+    if (config_.side != Side::window) {
+        return err_status(Code::invalid, "app submit_unchanged: only the window side answers ticks");
+    }
+    if (agreed_minor() < 1) return err_status(Code::invalid, "app submit_unchanged: core speaks interface minor 0");
+    Message msg;
+    msg.kind = MessageKind::surface;
+    msg.surface.frame_number = frame_number;
+    msg.surface.unchanged = true;
+    if (Status s = session_.send(connection, msg); !s.ok()) return refuse(s.code, s.what);
+    return Status{};
+}
+
 Status AppHost::begin_drain() {
     if (phase_ != AppPhase::ready) {
         return err_status(Code::invalid, std::string("app begin_drain: invalid phase ") + app_phase_name(phase_));
@@ -366,6 +382,9 @@ Status AppHost::dispatch_message(Message& msg, AppHandler& handler, std::uint64_
             }
             if (phase_ != AppPhase::ready && phase_ != AppPhase::draining) {
                 return refuse(Code::invalid, "app dispatch: input received before ready");
+            }
+            if (msg.input.kind == core::interface::InputKind::paste || msg.input.kind == core::interface::InputKind::drop) {
+                return handler.on_clipboard(msg.input, std::move(msg.handle));
             }
             return handler.on_input(msg.input);
         }
