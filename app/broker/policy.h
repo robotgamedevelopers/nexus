@@ -147,6 +147,9 @@ bool verify_pq_ssh_argv(const std::vector<std::string>& argv, std::string& why);
 bool resolve_ssh_keys(const CallerContext& caller, std::vector<std::string>& out_keys, std::string& why);
 
 // SEC-02 hard GitHub safety floor: never bypassed by Starlark policy.
+// In `also`: the call names its object by an id (a GraphQL mutation), which says no repository.
+inline constexpr const char* kGithubById = "<by id>";
+
 // What a nexus_github call may be, for every caller: "" and what it reaches (out_repo: <owner>/<repo>, <owner>/* for an
 // owner's whole, "" for no repository or, for `gh search`, no one owner) and whether it writes; else the refusal. `also`:
 // what else it names (<owner>/<repo> or <owner>/*), each of which the caller must be allowed as well.

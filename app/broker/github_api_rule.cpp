@@ -139,14 +139,14 @@ bool tokenize(const std::string& d, std::vector<Token>& out) {
             while (i < d.size() && d[i] != '\n' && d[i] != '\r') ++i;
         } else if (c == '"') {
             if (d.compare(i, 3, "\"\"\"") == 0) {
-                std::size_t end = i + 3;
-                for (;;) {
-                    end = d.find("\"\"\"", end);
-                    if (end == std::string::npos) return false;
-                    break;
-                }
+                const std::size_t end = d.find("\"\"\"", i + 3);
+                if (end == std::string::npos) return false;
                 // Where exactly such a string ends, readers differ on: none that could.
-                if (d.find('\\', i) < end || (end + 3 < d.size() && d[end + 3] == '"')) return false;
+                if (std::find(d.begin() + static_cast<std::ptrdiff_t>(i), d.begin() + static_cast<std::ptrdiff_t>(end), '\\') !=
+                        d.begin() + static_cast<std::ptrdiff_t>(end) ||
+                    (end + 3 < d.size() && d[end + 3] == '"')) {
+                    return false;
+                }
                 out.push_back({d.substr(i + 3, end - i - 3), true});
                 i = end + 3;
                 continue;

@@ -1111,6 +1111,34 @@ BrokerInfraResult handle_ssh(const CallerContext& caller, const JsonValue& args,
     return finish_ssh(caller, plan, out, ledger);
 }
 
+// `gh api search/...`: the one owner most callers may not reach is left out in the query itself, before its words, which
+// stands once: in the endpoint (`search/...?...q=`), or in a field.
+static bool is_api_search(const std::vector<std::string>& args) {
+    return std::any_of(args.begin() + 1, args.end(), [](const std::string& a) {
+        const std::size_t at = a.find_first_not_of('/');
+        return at != std::string::npos && a.compare(at, 7, "search/") == 0;
+    });
+}
+static void leave_out_of_api_search(std::string& arg) {
+    static const std::string out_of_it = "-user:mas-bandwidth";
+    std::string_view path = arg;
+    while (!path.empty() && path.front() == '/') path.remove_prefix(1);
+    if (path.rfind("search/", 0) == 0) {
+        for (std::size_t at = arg.find('?'); at != std::string::npos; at = arg.find('&', at + 1)) {
+            if (arg.compare(at + 1, 2, "q=") != 0) continue;
+            arg.insert(at + 3, out_of_it + "+");
+            return;
+        }
+        return;
+    }
+    for (const std::string_view field : {"q=", "-fq=", "-f=q=", "--raw-field=q="}) {
+        if (arg.rfind(field, 0) == 0) {
+            arg.insert(field.size(), out_of_it + " ");
+            return;
+        }
+    }
+}
+
 bool read_github_secret_name(const std::string& path, const std::string& ai, std::string& name, std::string& why) {
     std::string text;
     bool present = false;
@@ -1177,14 +1205,21 @@ BrokerRunPlan plan_github(const CallerContext& caller, const JsonValue& args, co
             if (std::find(gh_args.begin(), gh_args.end(), "--") == gh_args.end()) gh_args.emplace_back("--");
             gh_args.emplace_back("-user:mas-bandwidth");
         }
-        if (writes && repo.empty()) {
+        if (gh_args[0] == "api" && is_api_search(gh_args)) {
+            for (std::size_t i = 1; i < gh_args.size(); ++i) leave_out_of_api_search(gh_args[i]);
+        }
+        if (std::find(also.begin(), also.end(), kGithubById) != also.end()) {
             return refused_plan(make_refusal(gh_args[0], repo, "github.write", caller.access_domain(), {},
                 "SEC-02 REFUSED: a GraphQL mutation names its object by an id, which does not say whose it is. Use gh pr, gh "
                 "issue, or gh api repos/<owner>/<repo>/..., which do."));
         }
     }
+    std::set<std::string> owners;
     for (const std::string& other : also) {
-        const PolicyDecision dec = may(other, writes && gh_args[0] == "issue");  // a transfer writes there too
+        if (other == kGithubById || !owners.insert(other).second) continue;
+        // A transfer writes there too. (No arguments: there may be many of these, and none of them is the call's own.)
+        const PolicyDecision dec = policy.evaluate(PolicyQuery{caller, "nexus_github", gh_args[0], other,
+                                                               writes && gh_args[0] == "issue", JsonValue::make_object()});
         if (!dec.allowed) return refused_plan(make_refusal(gh_args[0], other, dec.capability, dec.domain, dec.key_names, dec.reason));
     }
     PolicyQuery pq{caller, "nexus_github", gh_args[0], repo, writes, args};

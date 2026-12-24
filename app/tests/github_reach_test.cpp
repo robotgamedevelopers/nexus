@@ -11,6 +11,8 @@
 #include "tests/check.h"
 
 #include <algorithm>
+#include <chrono>
+#include <filesystem>
 #include <cstdio>
 #include <string>
 #include <vector>
@@ -81,7 +83,7 @@ const std::vector<Case>& cases() {
           "nodes{id isResolved comments(first:1){nodes{...c}}}}}}} fragment c on PullRequestReviewComment{body author{login}}"},
          "acme/open"},
         {{"api", "graphql", "-f", "id=PRRT_x", "-f",
-          "query=mutation($id:ID!){resolveReviewThread(input:{threadId:$id}){thread{id isResolved}}}"}, ""},
+          "query=mutation($id:ID!){resolveReviewThread(input:{threadId:$id}){thread{id isResolved}}}"}, nullptr},  // by an id
         {{"api", "repos/acme/open/branches/a%2Fb"}, nullptr},
         {{"api", "-X", "DELETE", "repos/acme/open"}, nullptr},
         {{"api", "-X", "PATCH", "repos/acme/open", "-f", "private=false"}, nullptr},
@@ -176,7 +178,27 @@ const std::vector<Case>& cases() {
           "fragment x on User{issues(first:9){nodes{title}}}"}, nullptr},
         {{"api", "graphql", "-f", "query=query{repository(owner:\"acme\",name:\"open\"){object(expression:\"\"\"a\"\"\"\"){id}}}"}, nullptr},
         {{"api", "graphql", "-f", "query=query{repository(owner:\"acme\",name:\"open\"){object(expression:\"\"\"a\\\"\"\"\"){id}}}"}, nullptr},
+        {{"api", "graphql", "-f", "operationName=B", "-f", "query=query A{repository(owner:\"acme\",name:\"open\"){id}} "
+          "mutation B{mergePullRequest(input:{pullRequestId:\"PR_x\"}){pullRequest{title}}}"}, nullptr},
+        {{"api", "graphql", "-f", "operationName=acme", "-f", "query=query acme($operationName:String=\"mas-bandwidth\"){"
+          "repository(owner:$operationName,name:\"next\"){id}}"}, nullptr},
+        // What one reader sees and the other does not.
+        {{"api", "search/issues?q=crash#+user:acme"}, nullptr},
+        {{"api", "repos/acme/open/pulls#x"}, nullptr},
+        {{"api", "-X", "GET", "search/issues?q=user:acme", "-f", "q[=crash"}, nullptr},
+        {{"api", "search/issues?q=user:acme&q[=crash"}, nullptr},
+        {{"api", "search/issues?q=crash+owner:acme"}, nullptr},
+        {{"api", "-X", "GET", "search/issues", "-f", "q=crash -\"a\\\" user:acme \\\"b\""}, nullptr},
+        {{"api", "repos/acme/open/pulls", "-f", "title=t", "-f", "base=main", "-f", "head[=mas-bandwidth:x"}, nullptr},
+        {{"api", "repos/acme/open/issues", "-f", "title=t", "-f", "labels[]=bug", "-f", "labels[]=x"}, nullptr},  // given twice
+        {{"api", "repos/acme/open/issues", "-f", "title=t", "-f", "labels[]=bug"}, "acme/open"},
+        {{"pr", "list", "-R", "acme/open", "--search", "x", "--head", "a:b\" user:mas-bandwidth \"c"}, nullptr},
+        {{"pr", "list", "-R", "acme/open", "--search", "x", "--head", "a:b\xc2\xa0user:mas-bandwidth"}, nullptr},
+        {{"api", "repos/acme/open/compare/main..mas-bandwidth:main"}, nullptr},
+        {{"api", "repos/acme/open/compare/main....x"}, nullptr},
+        {{"search", "issues", "crash NOT ."}, nullptr},
         // Ordinary work, as v1 lets it.
+        {{"pr", "merge", "5", "-R", "acme/open", "-s", "-t", "fix env"}, "acme/open"},
         {{"release", "edit", "v1", "-R", "acme/open", "--draft=false"}, "acme/open"},
         {{"release", "create", "v1", "-R", "acme/open", "-d", "-t", "env (x) or y", "-n", "notes"}, "acme/open"},
         {{"pr", "comment", "5", "-R", "acme/open", "--edit-last", "-b", "x"}, "acme/open"},
@@ -249,21 +271,53 @@ JsonValue call_args(const Args& args) {
     return out;
 }
 
-// As plan_github decides: the call's own rule, then the policy for everything it names.
-std::string decided(const Args& args, std::string& repo, bool& writes) {
+// gh's private, empty configuration directory, as the engine keeps one.
+std::string gh_empty() {
+    static const std::string dir = [] {
+        const std::string made = "github_reach_gh_empty";
+        std::error_code ec;
+        std::filesystem::create_directories(made, ec);
+#if !defined(_WIN32)
+        CHECK(::chmod(made.c_str(), 0700) == 0);
+#endif
+        return std::filesystem::absolute(made).string();
+    }();
+    return dir;
+}
+
+BrokerRunPlan planned(const Args& args) {
     BrokerDirectory dir;
     dir.owner = "pat";
     dir.github_every_ai_writes = true;
-    const DefaultPolicyEvaluator policy(dir);
-    std::vector<std::string> also;
-    std::string refused = github_security_floor(args, repo, writes, &also);
-    also.push_back(repo);
-    for (const std::string& target : also) {
-        if (!refused.empty()) break;
-        const PolicyDecision d = policy.evaluate(PolicyQuery{caller(), "nexus_github", args[0], target, writes, call_args(args)});
-        if (!d.allowed) refused = d.reason;
+    dir.github_config_dir = gh_empty();
+    dir.github_program = "/made-up/gh";
+    return plan_github(caller(), call_args(args), DefaultPolicyEvaluator(dir), dir, {"PATH=/usr/bin:/bin"});
+}
+
+bool has_arg(const BrokerRunPlan& plan, const std::string& part) {
+    for (const std::string& a : plan.spec.argv) {
+        if (a.find(part) != std::string::npos) return true;
     }
-    return refused;
+    return false;
+}
+
+void test_long_calls_are_read_once() {
+    // A line may be 1 MiB; each of these once took a time that grew with its square.
+    std::string amps = "search/issues?q=user:acme", many, again, blocks = "query{viewer{login}} ";
+    amps.append(400000, '&');
+    for (int i = 0; i < 40000; ++i) {
+        many += "-user:a" + std::to_string(i) + " ";
+        again += "user:acme ";
+        blocks += "\"\"\"a\"\"\" ";
+    }
+    const auto from = std::chrono::steady_clock::now();
+    CHECK(!planned({"api", amps}).ready);  // an empty name is no parameter's
+    CHECK(planned({"search", "issues", "--", many + "x"}).ready);
+    CHECK(planned({"search", "issues", again + "x"}).ready);
+    CHECK(!planned({"api", "graphql", "-f", "query=" + blocks}).ready);
+    const auto took = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - from).count();
+    if (took >= 10) std::fprintf(stderr, "long calls took %lld s\n", static_cast<long long>(took));
+    CHECK(took < 10);  // far above what they need, far below a square
 }
 
 void test_a_deep_document_does_not_deepen_the_stack() {
@@ -278,9 +332,12 @@ void test_a_deep_document_does_not_deepen_the_stack() {
 
 void test_the_table() {
     for (const Case& c : cases()) {
-        std::string repo;
-        bool writes = false;
-        const std::string refused = decided(c.args, repo, writes);
+        const BrokerRunPlan plan = planned(c.args);
+        const std::string refused = plan.ready ? std::string() : plan.refusal.text, repo = plan.target;
+        CHECK(plan.ready || !refused.empty());
+        if (plan.ready && (c.args[0] == "search" || (c.args[0] == "api" && has_arg(plan, "search/")))) {
+            CHECK(has_arg(plan, "-user:mas-bandwidth"));
+        }
         const bool good = c.target == nullptr ? !refused.empty() : refused.empty() && repo == c.target;
         if (!good) std::fprintf(stderr, "%s: target '%s', '%s'\n", shown(c.args).c_str(), repo.c_str(), refused.c_str());
         CHECK(good);
@@ -464,9 +521,7 @@ void test_what_reaches_github() {
         int through = 0, told = 0;
         for (const Case& c : cases()) {
             if (c.args[0] == "issue" && c.args[1] == "create") continue;  // its body names the guarded owner, as text
-            // By an id: whose it is nobody can say, so not for this caller.
-            const bool by_id = c.target != nullptr && c.args.size() > 1 && c.args[1] == "graphql" && c.args.back().find("mutation") != std::string::npos;
-            const bool expected = c.target != nullptr && !by_id;
+            const bool expected = c.target != nullptr;
             if (c.args[0] == "status" || c.args[0] == "release") continue;  // the stand-in's one answer is not theirs
             const BrokerRunPlan plan = plan_github(caller(), call_args(c.args), policy, bd, {"PATH=/usr/bin:/bin"});
             if (plan.ready != expected) std::fprintf(stderr, "%s: %s\n", shown(c.args).c_str(), plan.refusal.text.c_str());
@@ -488,7 +543,7 @@ void test_what_reaches_github() {
             const CommandOutput out = runner.run(spec, 30, {});
             std::string asked = plain(github.take());
             const bool everywhere = plan.ready && c.args[0] == "search" && *c.target == '\0';
-            if (plan.ready && c.args[0] == "search") {
+            if (plan.ready && (c.args[0] == "search" || c.args.back().find("search/") == 0 || c.args.back().find("q=") == 0)) {
                 // Every search is told to leave the guarded owner out, and says nothing else about it.
                 const std::string out_of_it = "-user:mas-bandwidth";
                 const std::size_t at = asked.find(out_of_it);
@@ -497,7 +552,8 @@ void test_what_reaches_github() {
             }
             // A flag newer than this gh asks nobody; and gh's first question may be about GitHub itself, whose answer the
             // stand-in does not have.
-            if (plan.ready && asked.find("mas-bandwidth") == std::string::npos &&
+            const bool newer = c.args.back() == "--remove-milestone" || c.args.back() == "-a";
+            if (plan.ready && (newer || c.args[1] == "merge") && asked.find("mas-bandwidth") == std::string::npos &&
                 (out.stderr_text.find("unknown ") == 0 || out.stderr_text.find("to unmarshal") != std::string::npos)) {
                 continue;
             }
@@ -538,6 +594,7 @@ int main(int argc, char** argv) {
     (void)argv;
     test_the_table();
     test_a_deep_document_does_not_deepen_the_stack();
+    test_long_calls_are_read_once();
     test_the_guarded_owner_is_refused_alone_too();
     test_every_ai_does_the_work_when_the_engine_says_so();
 #if !defined(_WIN32)
