@@ -264,7 +264,9 @@ void WindowTerminals::follow(window::WindowShell& shell, double now_s) {
     // closed and reopened at once may never have been seen gone.
     for (auto it = closing_.begin(); it != closing_.end();) {
         const auto v = view_of(it->first);
-        it = v && (it->second.empty() || v->opener == it->second) ? std::next(it) : closing_.erase(it);
+        // Closed before its first screen came: its name as it was is the one it has now, unless that is a reopen's.
+        if (v && it->second.empty() && asked(v->opener) == reopening_.end()) it->second = v->opener;
+        it = v && v->opener == it->second ? std::next(it) : closing_.erase(it);
     }
 
     std::set<tm::TerminalId> shown;
