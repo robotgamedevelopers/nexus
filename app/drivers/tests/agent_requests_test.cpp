@@ -653,7 +653,7 @@ void test_session_grok_and_antigravity() {
         const auto home = std::filesystem::absolute(h == Harness::Grok ? "agent-requests-grok" : "agent-requests-agy");
         std::error_code ec;
         std::filesystem::remove_all(home, ec);
-        r.add("acp", h, home.string());
+        r.add("acp", h, home.string().c_str());
         CHECK(r.mgr->submit_prompt("acp", "hello").is_ok());
         CHECK(r.mgr->poll_session("acp", 0, 1000).is_ok());
         const JsonValue open_id = r.id_of("session/new");
