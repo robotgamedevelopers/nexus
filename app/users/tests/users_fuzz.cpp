@@ -28,15 +28,15 @@ void fuzz_one(const std::uint8_t* data, std::size_t size) {
         pos = nl + 1;
     }
 
-    const ParsedHelperCall hc = parse_helper_argv(toks);
+    const ParsedHelperCall hc = parse_helper_argv(toks, {"owner-one"});
     if (hc.ok) {
         // Invariant: any accepted helper call has valid slug and no NUL bytes.
-        if (!is_valid_unix_slug(hc.slug) || hc.slug.find('\0') != std::string::npos) __builtin_trap();
+        if (!is_valid_unix_slug(hc.slug, {"owner-one"}) || hc.slug.find('\0') != std::string::npos) __builtin_trap();
     }
 
     std::string why;
     (void)is_valid_owner_login(raw, &why);
-    (void)is_valid_unix_slug(raw, {"glenn", "patrick"}, &why);
+    (void)is_valid_unix_slug(raw, {"owner-one", "owner-two"}, &why);
     (void)is_privileged_group(raw);
 
     std::vector<std::string> dropped;
@@ -52,7 +52,7 @@ void fuzz_one(const std::uint8_t* data, std::size_t size) {
     s0.ai_name = toks.size() > 0 ? toks[0] : "rowan";
     s0.owner_user = "glenn";
     s0.owner_uid = 501;
-    s0.owner_home = "/Users/glenn";
+    s0.owner_home = "/Users/person";
     s0.home_dir = "/Volumes/nova/ai/rowan";
     s0.tmp_dir = "/Volumes/nova/tmp/rowan";
 
@@ -61,7 +61,7 @@ void fuzz_one(const std::uint8_t* data, std::size_t size) {
     s1.unix_slug = toks.size() > 2 ? toks[2] : "emma";
     s1.owner_user = "glenn";
     s1.owner_uid = 501;
-    s1.owner_home = "/Users/glenn";
+    s1.owner_home = "/Users/person";
     s1.home_dir = toks.size() > 3 ? toks[3] : "/Volumes/nova/ai/emma";
     s1.tmp_dir = "/Volumes/nova/tmp/emma";
     if (toks.size() > 4) s1.extra_groups.push_back(toks[4]);
@@ -93,7 +93,7 @@ int main() {
         "/usr/local/bin/nexus\nuser-add\nroot",
         "glenn\n/Users/Shared/nexus-glenn\nemma\nstella",
         "rowan\nemma\nemma\n/Volumes/nova/ai/emma\nstaff\nbus.send",
-        "rowan\nemma\n-flag\n/Users/glenn/sub\nwheel\nadmin",
+        "rowan\nemma\n-flag\n/Users/person/sub\nwheel\nadmin",
     };
     for (const char* s : kSeeds) {
         fuzz_one(reinterpret_cast<const std::uint8_t*>(s), std::char_traits<char>::length(s));

@@ -53,6 +53,7 @@ const char* audit_kind_name(AuditKind kind) {
         case AuditKind::capability_refused: return "capability_refused";
         case AuditKind::ended_notice: return "ended_notice";
         case AuditKind::engine_restart: return "engine_restart";
+        case AuditKind::capability_changed: return "capability_changed";
     }
     return "unknown";
 }
@@ -73,7 +74,7 @@ bool audit_kind_from_name(const std::string& name, AuditKind& out) {
         AuditKind::reserve_acquire, AuditKind::reserve_renew, AuditKind::reserve_release,
         AuditKind::reserve_busy, AuditKind::reserve_set,
         AuditKind::housekeep_step, AuditKind::capability_refused,
-        AuditKind::ended_notice, AuditKind::engine_restart,
+        AuditKind::ended_notice, AuditKind::engine_restart, AuditKind::capability_changed,
     };
     for (AuditKind k : kAll) {
         if (name == audit_kind_name(k)) {
@@ -114,9 +115,14 @@ FileAuditSink::FileAuditSink(std::string path) : path_(std::move(path)) {
         rec.outcome = cols[5];
         if (cols.size() >= 7) rec.detail = cols[6];
         if (cache_.empty() || rec.seq > cache_.back().seq) {
-            cache_.push_back(std::move(rec));
+            keep(std::move(rec));
         }
     }
+}
+
+void FileAuditSink::keep(AuditRecord record) {
+    if (cache_.size() >= 2u * kCached) cache_.erase(cache_.begin(), cache_.begin() + static_cast<std::ptrdiff_t>(kCached));
+    cache_.push_back(std::move(record));
 }
 
 Status FileAuditSink::append(const AuditRecord& record) {
@@ -130,7 +136,7 @@ Status FileAuditSink::append(const AuditRecord& record) {
         << sanitize_field(record.outcome) << '\t' << sanitize_field(record.detail) << '\n';
     out.flush();
     if (!out) return Status{Code::os, 0, "audit: write failed on " + path_};
-    cache_.push_back(record);
+    keep(record);
     return Status{};
 }
 

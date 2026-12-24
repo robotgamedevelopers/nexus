@@ -618,6 +618,8 @@ impl Lcg {
     }
 }
 
+const WALK_GUARDED_PERSON: &str = "person@example.com";
+
 fn run_walk(dir: &Path, seed: u64, steps: usize, out_path: &Path, faulty: &str) -> Result<()> {
     let host = HostHandle::default();
     {
@@ -627,6 +629,12 @@ fn run_walk(dir: &Path, seed: u64, steps: usize, out_path: &Path, faulty: &str) 
         if faulty == "unauthwrite" || faulty == "nonadminplay" {
             st.grant_fault = faulty.to_owned();
         }
+        // The commit guard's configured owner (a made-up address), put in as config is: not a recorded write, so
+        // the walk's rev and history counts start at zero as the model's do.
+        st.records
+            .entry("commit_guard".to_owned())
+            .or_default()
+            .insert("owner".to_owned(), json!({"people": [WALK_GUARDED_PERSON]}));
     }
     let (_g, modules) = compile_all(dir, &host)?;
     let records_mod = modules.get("records.star").context("records.star missing")?;
@@ -726,7 +734,7 @@ fn run_walk(dir: &Path, seed: u64, steps: usize, out_path: &Path, faulty: &str) 
             let commits = if guard_ok {
                 json!([])
             } else {
-                json!([{"sha": "deadbeef1234", "author_mail": "glenn@mas-bandwidth.com", "committer_mail": "glenn@mas-bandwidth.com", "body": "Co-Authored-By: Claude"}])
+                json!([{"sha": "deadbeef1234", "author_mail": WALK_GUARDED_PERSON, "committer_mail": WALK_GUARDED_PERSON, "body": "Co-Authored-By: Claude"}])
             };
             let _ = call_star(guards_mod, "walk_seed_guard", &[json!("proj"), commits], &host)?;
             let st = host.0.lock().unwrap();

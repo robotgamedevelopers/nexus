@@ -67,7 +67,7 @@ void fuzz_one(const std::uint8_t* data, std::size_t size) {
     http.body = raw;
     FuzzCreds creds;
     ForgeClient forge(http, creds, audit);
-    CallerIdentity caller{"emma", "id_emma", AiOwner::glenn, "s1", "robotgamedevelopers"};
+    CallerIdentity caller{"emma", "id_emma", AiOwner::mas_owner, "s1", "robotgamedevelopers"};
     RepoRef repo{"robotgamedevelopers", "nexus"};
 
     PullRequestInfo pr;

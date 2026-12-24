@@ -157,7 +157,6 @@ public:
                         std::string* out_why = nullptr);
 [[nodiscard]] bool is_privileged_group(const std::string& group);
 [[nodiscard]] bool is_safe_unpriv_uid(std::uint32_t uid, std::uint32_t owner_uid);
-[[nodiscard]] std::uint32_t canonical_ai_uid(const std::string& slug);
 
 struct SeatSpec {
     std::string ai_name;
@@ -169,7 +168,7 @@ struct SeatSpec {
     std::string home_dir;
     std::string tmp_dir;
     std::vector<std::string> old_read_dirs;
-    std::uint32_t requested_uid = 0;  // 0 = auto-assign canonical or next free 451..499
+    std::uint32_t requested_uid = 0;  // from config; 0 = the next free 451..499 (no AI name has a built-in UID)
     std::vector<std::string> extra_groups;
     bool explicit_admin = false;
     wall::TargetOS os = wall::TargetOS::macos;
@@ -262,7 +261,9 @@ struct [[nodiscard]] ParsedHelperCall {
     std::string why;
 };
 
-[[nodiscard]] ParsedHelperCall parse_helper_argv(const std::vector<std::string>& argv);
+// owner_names: every owner login on the machine, from config. None named: every call is refused.
+[[nodiscard]] ParsedHelperCall parse_helper_argv(const std::vector<std::string>& argv,
+                                                 const std::vector<std::string>& owner_names);
 std::string runtime_root(const std::string& owner_user, bool macos);
 std::vector<std::string> sudo_launch_argv(const std::string& runtime, const std::string& slug);
 std::string sudoers_text(const std::string& owner_user, const std::string& runtime,
@@ -283,7 +284,7 @@ struct EnsureUserSpec {
     std::string home_dir;
     std::string tmp_dir;
     std::vector<std::string> extra_groups;
-    std::vector<std::string> owner_names;  // all owners on shared machine (e.g. {"glenn", "patrick"})
+    std::vector<std::string> owner_names;  // all owners on shared machine, from config (e.g. {"owner-one", "owner-two"})
     wall::TargetOS os = wall::TargetOS::macos;
     bool use_sysadminctl = false;
 };

@@ -10,6 +10,7 @@
 //      server + desktop reopen), the raw dummy secret NEVER appears anywhere while benign
 //      surrounding text ("Result: " and " done.") and "<SYNTHETIC_TOKEN>" survive cleanly.
 #include "app/engine/engine.h"
+#include "claude_token_fixture.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -214,6 +215,7 @@ void test_split_chunk_secret_redaction(const char* repo_root) {
     const auto binary = (state.path.root_path() / "fixture/bin/claude").generic_string();
     write_fixture(config_dir / "driver-launch.json",
                   R"({"version":1,"binaries":{"claude":")" + binary + R"("}})");
+    nexus::app::test::store_claude_fixture_tokens(config_dir);
 
     unsigned sends = 0;
     drivers::MockProcessHost host([&](std::string_view line) -> std::vector<std::string> {

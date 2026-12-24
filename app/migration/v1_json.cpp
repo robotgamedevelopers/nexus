@@ -20,6 +20,7 @@ const char* status_code_name(StatusCode code) noexcept {
         case StatusCode::IoError: return "io_error";
         case StatusCode::HealthFailed: return "health_failed";
         case StatusCode::ConcurrentV1Mutation: return "concurrent_v1_mutation";
+        case StatusCode::Uncertain: return "uncertain";
     }
     return "unknown";
 }
