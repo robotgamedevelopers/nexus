@@ -230,7 +230,7 @@ Status DriverSessionManager::set_aside_session(const std::string& session_id, st
     if (carried == 0) return persist_session(snap);
     const Status moved = store_.transact([&](store::Transaction& tx) {
         const auto put = [&](const SessionSnapshot& s) {
-            return tx.put(std::string(kSessionKind), s.config.session_id, serialize_session(s), store::SchemaVersion{1, 1, 1});
+            return tx.put(std::string(kSessionKind), s.config.session_id, encode_session_record(s), store::SchemaVersion{1, 1, 1});
         };
         const auto first = put(snap);
         return first.is_ok() ? put(heir->second.snap) : first;
