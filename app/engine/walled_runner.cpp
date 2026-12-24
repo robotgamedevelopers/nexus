@@ -664,6 +664,32 @@ Status place_broker_key(WalledPreparedSpawn& prepared, const vault::SecretBytes&
 #endif
 }
 
+// One of a broker run's secret files (WalledRunRequest::BrokerSecretFile): new, this login's alone, never through a link.
+Status place_secret_file(const std::string& scratch, const WalledRunRequest::BrokerSecretFile& f) {
+    const std::string path = scratch + "/" + f.file;
+    vault::SecretBytes text;
+    text.assign_utf8(f.before + std::string(f.value.view_utf8()) + f.after);
+#if !defined(_WIN32)
+    const int fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+    if (fd < 0) return Status{Code::os, errno, "the run's file " + f.file + " could not be made"};
+    core::platform::Handle h(fd);
+    std::size_t done = 0;
+    while (done < text.size()) {
+        const ssize_t n = ::write(fd, text.data() + done, text.size() - done);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) return Status{Code::os, errno, "the run's file " + f.file + " could not be written"};
+        done += static_cast<std::size_t>(n);
+    }
+    return Status{};
+#else
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    const std::string_view all = text.view_utf8();
+    out.write(all.data(), static_cast<std::streamsize>(all.size()));
+    out.close();
+    return out ? Status{} : Status{Code::os, 0, "the run's file " + f.file + " could not be written"};
+#endif
+}
+
 class DefaultOsWalledProcessBackend final : public WalledProcessBackend {
 public:
     Status execute(const WalledPreparedSpawn& prepared,
@@ -1429,7 +1455,7 @@ Status WalledProcessRunner::prepare_request(const WalledRunRequest& req, WalledP
 
     if (req.mode != WalledRunMode::BrokerOwned &&
         (!req.broker_grant.read_dirs.empty() || !req.broker_grant.net_tcp.empty() || req.broker_before ||
-         req.broker_after || req.broker_key_secret)) {
+         req.broker_after || req.broker_key_secret || !req.broker_secret_files.empty())) {
         return Status{Code::invalid, 0, "walled runner refused: a broker grant is for BrokerOwned runs only"};
     }
 
@@ -1457,6 +1483,17 @@ Status WalledProcessRunner::prepare_request(const WalledRunRequest& req, WalledP
                 for (const std::string& a : req.argv) {
                     if (a.find(sec_val.view_utf8()) != std::string::npos) {
                         return Status{Code::invalid, 0, "broker wall refused: the secret " + sec_name + " is in argv"};
+                    }
+                }
+            }
+            for (const auto& f : req.broker_secret_files) {
+                if (f.file.empty() || f.file == "." || f.file == ".." || f.file.find_first_of("/\\") != std::string::npos ||
+                    has_nul(f.file) || has_nul(f.value.view_utf8())) {
+                    return Status{Code::invalid, 0, "broker wall refused: a secret file's name or value"};
+                }
+                for (const std::string& a : req.argv) {
+                    if (!f.value.empty() && a.find(f.value.view_utf8()) != std::string::npos) {
+                        return Status{Code::invalid, 0, "broker wall refused: the secret " + f.name + " is in argv"};
                     }
                 }
             }
@@ -1685,7 +1722,7 @@ Status WalledProcessRunner::submit(WalledRunRequest req,
         cfg_.shared_redactor != nullptr ? cfg_.shared_redactor : &kDefaultStructuralRedactor;
 
     std::shared_ptr<vault::Redactor> per_run_redactor;
-    if (!req.injected_secrets.empty() || req.broker_key_secret) {
+    if (!req.injected_secrets.empty() || req.broker_key_secret || !req.broker_secret_files.empty()) {
         vault::RedactorConfig rcfg;
         rcfg.scrub_structural_keys = false;
         per_run_redactor = std::make_shared<vault::Redactor>(rcfg);
@@ -1693,6 +1730,9 @@ Status WalledProcessRunner::submit(WalledRunRequest req,
             if (!val.empty()) {
                 per_run_redactor->add_secret(name, val);
             }
+        }
+        for (const auto& f : req.broker_secret_files) {
+            if (!f.value.empty()) per_run_redactor->add_secret(f.name, f.value);
         }
     }
 
@@ -1735,6 +1775,7 @@ Status WalledProcessRunner::submit(WalledRunRequest req,
         std::function<Status(vault::SecretBytes&)> broker_key_secret;
         core::platform::Handle key_handle;
         std::vector<std::pair<std::string, vault::SecretBytes>> injected_secrets;
+        std::vector<WalledRunRequest::BrokerSecretFile> secret_files;  // each wipes its value when it goes
         std::shared_ptr<vault::Redactor> per_run_redactor;
         const vault::Redactor* shared_redactor = nullptr;
         std::shared_ptr<WalledProcessBackend> backend;
@@ -1772,6 +1813,7 @@ Status WalledProcessRunner::submit(WalledRunRequest req,
     state->broker_after = std::move(req.broker_after);
     state->broker_key_secret = std::move(req.broker_key_secret);
     state->injected_secrets = std::move(req.injected_secrets);
+    state->secret_files = std::move(req.broker_secret_files);
     state->per_run_redactor = per_run_redactor;
     state->shared_redactor = effective_shared_redactor;
     state->backend = backend_;
@@ -1827,6 +1869,10 @@ Status WalledProcessRunner::submit(WalledRunRequest req,
             }
             key.clear();
         }
+        for (const auto& f : state->secret_files) {
+            if (key_st.ok()) key_st = place_secret_file(state->prepared.scratch_dir, f);
+        }
+        state->secret_files.clear();
         ChainedStreamScrubber out_scrubber(state->per_run_redactor.get(), state->shared_redactor);
         ChainedStreamScrubber err_scrubber(state->per_run_redactor.get(), state->shared_redactor);
 

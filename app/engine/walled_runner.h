@@ -277,6 +277,19 @@ struct WalledRunRequest {
     // fails with its words.
     std::function<core::platform::Status(vault::SecretBytes& out)> broker_key_secret;
 
+    // BrokerOwned only (refused in every other mode): files the program reads its secrets from (gh's hosts.yml), written on
+    // the worker before broker_before into the run's scratch directory, 0600, and removed with it. A secret stands in no
+    // process's arguments or environment then, both of which another program of this login can read on macOS, wall or
+    // none (app/wall/policy.cpp, at sysctl-read); the walls of the AIs' seats deny the server's directory. `value` is
+    // redacted from what the program prints, as `name`; an empty one is a file of `before` and `after` alone.
+    struct BrokerSecretFile {
+        std::string file;  // its name in the scratch directory, one part
+        std::string name;
+        std::string before, after;
+        vault::SecretBytes value;
+    };
+    std::vector<BrokerSecretFile> broker_secret_files;
+
     // Optional streaming callback delivered strictly on the engine loop thread while `conn` stays open.
     std::function<void(WalledStreamKind stream, std::string_view redacted_chunk)> on_output;
 };

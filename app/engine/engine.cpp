@@ -2509,9 +2509,11 @@ Status UnifiedServerEngine::open_components(
                 return false;
             }
             std::vector<std::string> env{"NOVA_PG_DSN=" + reg.dsn};
-            vault::SecretBytes password;
-            if (vault_ && vault_->unwrap_secret("server", "server", reg.password_secret, server_pq_id_, password).ok()) {
-                env.push_back("NOVA_PG_PASSWORD=" + std::string(password.view_utf8()));
+            BrokerFleetRead read = with;
+            auto password = std::make_shared<vault::SecretBytes>();
+            if (vault_ && vault_->unwrap_secret("server", "server", reg.password_secret, server_pq_id_, *password).ok()) {
+                read.password = std::move(password);
+                read.private_dir = cfg_.state_dir + "/broker/runs/registry";  // swept at the start, as the runs are
             }
             // The read ends on the loop, after the call that asked for it: what is submitted then is still that call's,
             // on its own connection, so closing it ends the run too.
@@ -2525,7 +2527,7 @@ Status UnifiedServerEngine::open_components(
                 active_async_conn_ = conn;
                 done(std::move(snap));
             };
-            const bool sent = submit_fleet_read(*jobs, conn, caller, host, dir, env, with, std::move(on_its_connection), why);
+            const bool sent = submit_fleet_read(*jobs, conn, caller, host, dir, env, read, std::move(on_its_connection), why);
             for (std::string& kv : env) vault::wipe_memory(kv.data(), kv.size());
             return sent;
         };

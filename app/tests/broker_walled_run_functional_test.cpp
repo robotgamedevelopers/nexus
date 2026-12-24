@@ -88,6 +88,8 @@ int main() {
     {
         std::ofstream f(bin / "gh");
         f << "#!/bin/sh\n"
+             "[ -n \"$GH_TOKEN\" ] && echo 'the token is in the environment'\n"
+             "GH_TOKEN=$(sed -n 's/.*oauth_token: \"\\(.*\\)\"/\\1/p' \"$GH_CONFIG_DIR/hosts.yml\")\n"
              "printf 'tok:%s\\n' \"$GH_TOKEN\"\n"
              "printf 'args:%s\\n' \"$*\"\n"
              "printf 'err:%s\\n' \"$GH_TOKEN\" >&2\n"
@@ -159,7 +161,7 @@ int main() {
     CHECK(first.has_value());
     const std::string text = reply_text(first.value_or(""), is_err);
     CHECK(!is_err);
-    CHECK(contains(text, "tok:<GH_TOKEN>"));
+    CHECK(contains(text, "tok:<GH_TOKEN>") && !contains(text, "in the environment"));
     CHECK(contains(text, "err:<GH_TOKEN>"));
     CHECK(contains(text, "args:pr view 7 --repo robotgamedevelopers/nexus"));
     CHECK(!contains(first.value_or(""), kToken));

@@ -10,6 +10,7 @@
 #include "app/broker/ssh_github.h"
 #include "tests/check.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <string>
 #include <vector>
@@ -478,7 +479,12 @@ void test_what_reaches_github() {
                 spec.env = {"PATH=/usr/bin:/bin", "HOME=" + dir.string()};
                 spec.cwd = (dir / "gh-empty").string();
             }
-            spec.env.push_back("GH_TOKEN=made-up-token");
+            // The token as nexus gives it: gh's hosts.yml, never its environment.
+            const auto hosts = std::find_if(plan.secret_files.begin(), plan.secret_files.end(), [](const auto& f) { return f.file == "hosts.yml"; });
+            CHECK(!plan.ready || hosts != plan.secret_files.end());
+            put(dir / "to-stub" / "hosts.yml",
+                hosts != plan.secret_files.end() ? hosts->before + "made-up-token" + hosts->after
+                                                 : std::string("github.com:\n    oauth_token: \"made-up-token\"\n"), 0600);
             const CommandOutput out = runner.run(spec, 30, {});
             std::string asked = plain(github.take());
             const bool everywhere = plan.ready && c.args[0] == "search" && *c.target == '\0';

@@ -95,6 +95,13 @@ struct BrokerRunPlan {
     std::string tool;
     CommandSpec spec;
     std::vector<std::pair<std::string, std::string>> secret_env;
+    // Files the program reads a secret from, in the run's scratch directory for the run alone (the engine's
+    // WalledRunRequest::BrokerSecretFile): the value of the vault's `vault_name` between `before` and `after`, `name` in what
+    // is redacted. No vault name: a file of `before` alone.
+    struct SecretFile {
+        std::string file, name, vault_name, before, after;
+    };
+    std::vector<SecretFile> secret_files;
     // The process's own bound in ms: never 0 for these tools (a value past FOREVER is clamped to it).
     std::uint64_t timeout_ms = 0;
     // The seconds the call asked for, or its default: the number its timed-out words name.

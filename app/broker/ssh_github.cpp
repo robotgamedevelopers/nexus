@@ -1208,13 +1208,21 @@ BrokerRunPlan plan_github(const CallerContext& caller, const JsonValue& args, co
     plan.spec.argv.push_back(plan.spec.program);
     plan.spec.argv.insert(plan.spec.argv.end(), gh_args.begin(), gh_args.end());
     plan.spec.env = clean_gh_env(inherited_env, dir.github_config_dir);
-    // The token gh reads (GH_TOKEN), from the vault secret dir.github_secret_name: put in gh's environment by the
-    // runner after its plan, never in argv or in this plan, and redacted from what gh prints.
+    // The token gh reads, from the vault secret `secret`: written by the runner after its plan, never in argv, the
+    // environment or this plan, and redacted from what gh prints.
     std::string secret = dir.github_secret_name, unnamed;
     if (dir.github_secret_now && !dir.github_secret_now(caller.ai_name, secret, unnamed)) {
         return refused_plan(make_refusal(gh_args[0], repo, dec.capability, dec.domain, {}, unnamed));
     }
-    if (!secret.empty()) plan.secret_env.emplace_back("GH_TOKEN", secret);
+    if (!secret.empty()) {
+        // gh's own files, in the run's scratch directory (its working directory): never GH_TOKEN, which any program of this
+        // login can read on macOS while gh runs. "version" keeps gh from rewriting them.
+        plan.secret_files.push_back({"config.yml", "", "", "version: \"1\"\ngit_protocol: https\nprompt: disabled\n", ""});
+        plan.secret_files.push_back({"hosts.yml", "GH_TOKEN", secret, "github.com:\n    oauth_token: \"", "\"\n"});
+        for (std::string& kv : plan.spec.env) {
+            if (kv.rfind("GH_CONFIG_DIR=", 0) == 0) kv = "GH_CONFIG_DIR=.";
+        }
+    }
     // The broker's wall: gh's own config directory read-only, HTTPS out.
     plan.grant_read_dirs = {dir.github_config_dir};
     plan.grant_net_tcp = {"443"};

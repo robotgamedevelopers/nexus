@@ -111,6 +111,8 @@ public:
     int calls = 0;
     WalledPreparedSpawn last;
     std::map<std::string, std::string> last_secrets;
+    std::string hosts_seen, config_seen;  // gh's own files as it would read them
+    unsigned hosts_mode = 0;
     std::uint64_t last_deadline_ms = 0;
     std::string staged_name;           // the staged copy_to file: its name and mode
     unsigned staged_mode = 0;
@@ -130,6 +132,16 @@ public:
         for (const auto& [k, v] : secrets) last_secrets[k] = std::string(v.view_utf8());
         staged_seen.clear();
         key_seen.clear();
+        const auto whole = [&prepared](const char* name) {
+            std::ifstream in(prepared.scratch_dir + "/" + name, std::ios::binary);
+            return std::string(std::istreambuf_iterator<char>(in), {});
+        };
+        hosts_seen = whole("hosts.yml");
+        config_seen = whole("config.yml");
+#if !defined(_WIN32)
+        struct stat hosts {};
+        hosts_mode = ::stat((prepared.scratch_dir + "/hosts.yml").c_str(), &hosts) == 0 ? hosts.st_mode & 0777 : 0;
+#endif
         key_mode = 0;
         key_sealed = false;
 #if defined(__linux__)
@@ -334,13 +346,20 @@ void test_github_admin_token_injected_redacted_no_cap() {
     CHECK(rig.wall.last_broker.read_dirs.size() == 1 && contains(rig.wall.last_broker.read_dirs[0], "/broker/gh"));
     CHECK(rig.wall.last_broker.net_tcp == std::vector<std::string>{"443"});
     CHECK(contains(rig.backend->last.working_directory, "/broker/runs/ada-"));
-    // The token reaches gh only as an injected secret: never in argv, never in the planned environment.
-    CHECK(rig.backend->last_secrets.size() == 1 && rig.backend->last_secrets["GH_TOKEN"] == kFakeToken);
+    // The token reaches gh only in a file of the run's own directory, there while it runs: in no argument and no
+    // environment, planned or injected.
+    CHECK(rig.backend->last_secrets.empty());
+    CHECK(rig.backend->hosts_seen == std::string("github.com:\n    oauth_token: \"") + kFakeToken + "\"\n");
+    CHECK(rig.backend->config_seen.find("version: \"1\"") == 0);
+#if !defined(_WIN32)
+    CHECK(rig.backend->hosts_mode == 0600);
+#endif
+    CHECK(!fs::exists(rig.backend->last.scratch_dir));
     CHECK(!any_holds(rig.backend->last.argv, kFakeToken));
     CHECK(!any_holds(rig.backend->last.base_environment, kFakeToken));
     CHECK(!any_holds(rig.backend->last.base_environment, "host-token-must-not-pass"));
     CHECK(!any_holds(rig.backend->last.base_environment, "NEXUS_GITHUB_TOKEN_KEY"));
-    CHECK(any_holds(rig.backend->last.base_environment, "GH_CONFIG_DIR="));
+    CHECK(any_holds(rig.backend->last.base_environment, "GH_CONFIG_DIR=."));
     // Redacted on both streams by the runner's own redactor.
     CHECK(!contains(text, kFakeToken));
     CHECK(contains(text, "pr 42 open, token <GH_TOKEN>"));
@@ -421,7 +440,7 @@ void test_github_non_admin_runs_as_broker() {
     CHECK(rig.backend->calls == 1 && rig.wall.calls == 0 && rig.wall.broker_calls == 1);
     CHECK(rig.wall.last_broker.run_name == "bo");
     for (const std::string& rd : rig.wall.last_broker.read_dirs) CHECK(!contains(rd, "/work/"));
-    CHECK(rig.backend->last_secrets["GH_TOKEN"] == kFakeToken);
+    CHECK(contains(rig.backend->hosts_seen, kFakeToken));
     CHECK(contains(text, "rows <GH_TOKEN>") && !contains(text, kFakeToken));
     std::error_code ec;
     CHECK(!fs::exists(rig.backend->last.scratch_dir, ec));
@@ -638,8 +657,8 @@ void test_sync_path_and_plan() {
     const BrokerRunPlan plan = plan_github(ada, args, policy, dir, {"PATH=/usr/bin"});
     CHECK(plan.ready);
     CHECK(plan.timeout_ms == 86400ULL * 1000ULL);
-    CHECK(plan.secret_env.size() == 1 && plan.secret_env[0].first == "GH_TOKEN" &&
-          plan.secret_env[0].second == "GH_VAULT_NAME");
+    CHECK(plan.secret_env.empty() && plan.secret_files.size() == 2 && plan.secret_files[1].file == "hosts.yml" &&
+          plan.secret_files[1].name == "GH_TOKEN" && plan.secret_files[1].vault_name == "GH_VAULT_NAME");
     CHECK(!plan.spec.argv.empty() && plan.spec.argv[0] == "/fake/bin/gh");
     CHECK(!any_holds(plan.spec.env, "NEXUS_GITHUB_TOKEN_KEY"));
     CHECK(any_holds(plan.spec.env, "GH_NO_UPDATE_NOTIFIER=1"));
