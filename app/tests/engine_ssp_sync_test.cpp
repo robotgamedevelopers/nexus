@@ -149,5 +149,5 @@ void test_frames_past_the_links_queue_arrive() {
 
 int main() {
     test_frames_past_the_links_queue_arrive();
-    return finish("engine ssp sync");
+    return check::finish("app_engine_ssp_sync_test");
 }
