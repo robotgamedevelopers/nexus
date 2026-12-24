@@ -13,13 +13,15 @@ store::Status refuse(CommandResult& res, Code code, const std::string& why) {
 }
 
 bool carries_text(std::string_view command) noexcept {
-    return command == kCmdSessionSetModel || command == kCmdSessionSetEffort;
+    return command == kCmdSessionSetModel || command == kCmdSessionSetEffort ||
+           command == kCmdSessionSetAccount;
 }
 
 }  // namespace
 
 bool is_session_action(std::string_view command) noexcept {
-    return command == kCmdSessionStop || command == kCmdSessionTakeQueue || carries_text(command);
+    return command == kCmdSessionStop || command == kCmdSessionTakeQueue || command == kCmdSessionClose ||
+           command == kCmdSessionLoad || carries_text(command);
 }
 
 store::Bytes encode_session_action_payload(const SessionActionRequest& req) {

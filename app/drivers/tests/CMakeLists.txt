@@ -16,6 +16,9 @@ target_compile_options(app_drivers_walk PRIVATE ${app_drivers_test_warnings})
 add_executable(app_drivers_take_queue_walk take_queue_walk.cpp)
 target_link_libraries(app_drivers_take_queue_walk PRIVATE nexus_app_drivers)
 target_compile_options(app_drivers_take_queue_walk PRIVATE ${app_drivers_test_warnings})
+add_executable(app_drivers_session_account_walk session_account_walk.cpp)
+target_link_libraries(app_drivers_session_account_walk PRIVATE nexus_app_drivers)
+target_compile_options(app_drivers_session_account_walk PRIVATE ${app_drivers_test_warnings})
 
 # The Grok child batch's trace walk (models/GrokChildBatchTrace.tla).
 add_executable(app_drivers_grok_batch_walk grok_batch_walk.cpp)
@@ -152,6 +155,12 @@ if(APP_DRIVERS_TESTS)
     set_tests_properties(app_drivers_restart PROPERTIES LABELS unit TIMEOUT 60)
 
     # The person's empty Enter with prompts queued, and a model or effort set without a word.
+    # A session put on another account, and one set aside when it is closed or loaded (session_account.cpp).
+    add_executable(app_drivers_session_account_test session_account_test.cpp)
+    target_link_libraries(app_drivers_session_account_test PRIVATE nexus_app_drivers)
+    target_compile_options(app_drivers_session_account_test PRIVATE ${app_drivers_test_warnings})
+    add_test(NAME app_drivers_session_account COMMAND app_drivers_session_account_test)
+    set_tests_properties(app_drivers_session_account PROPERTIES LABELS unit TIMEOUT 60)
     add_executable(app_drivers_take_queue_test take_queue_test.cpp)
     target_link_libraries(app_drivers_take_queue_test PRIVATE nexus_app_drivers)
     target_compile_options(app_drivers_take_queue_test PRIVATE ${app_drivers_test_warnings})

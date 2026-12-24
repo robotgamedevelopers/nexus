@@ -90,6 +90,15 @@ Bytes serialize_session(const SessionSnapshot& s) {
     o["durable_live"] = s.durable_live;
     o["driver_down"] = s.driver_down;
     if (s.last_driver_pid > 1) o["last_driver_pid"] = JsonValue(static_cast<std::uint64_t>(s.last_driver_pid));
+    if (s.next_account) {
+        JsonValue::Object next;
+        next["account"] = s.next_account->account;
+        next["harness"] = std::string(harness_name(s.next_account->harness));
+        next["binary"] = s.next_account->binary;
+        next["account_home"] = s.next_account->account_home;
+        o["next_account"] = JsonValue(std::move(next));
+    }
+    if (!s.summary_owed.empty()) o["summary_owed"] = s.summary_owed;
     if (s.last_turn_errored) {
         o["last_turn_errored"] = true;
         o["last_error_code"] = s.last_error_code;
@@ -219,6 +228,14 @@ Status deserialize_session(ByteSpan raw, SessionSnapshot& out) {
     out.next_turn = next_turn_val;
     out.open_turn = doc.get_u64("open_turn").value_or(0);
     out.vendor_session_id = doc.get_str("vendor_session_id").value_or("");
+    if (const auto* next = doc.get("next_account")) {
+        const auto harness = parse_harness(next->get_str("harness").value_or(""));
+        const auto account = next->get_str("account").value_or("");
+        if (!harness || account.empty()) return Status::failed("invalid next_account");
+        out.next_account = SessionSnapshot::NextAccount{account, *harness, next->get_str("binary").value_or(""),
+                                                        next->get_str("account_home").value_or("")};
+    }
+    out.summary_owed = doc.get_str("summary_owed").value_or("");
     out.durable_live = doc.get_bool("durable_live").value_or(false);
     out.driver_down = doc.get_bool("driver_down").value_or(false);
     if (const auto lp = doc.get_u64("last_driver_pid")) out.last_driver_pid = static_cast<std::int64_t>(*lp);
@@ -1737,6 +1754,7 @@ std::string DriverSessionManager::turn_prompt(const Runtime& rt, std::string_vie
         const std::string repeat = rt.snap.return_sent_count > 0 ? " (possibly repeated)" : "";
         full_prompt += "[" + rt.snap.last_return_notice + repeat + "]\n\n";
     }
+    full_prompt += rt.snap.summary_owed;
     full_prompt += prompt;
     return full_prompt;
 }
@@ -1759,6 +1777,7 @@ bool DriverSessionManager::queued_prompt_fits(const Runtime& rt, std::string_vie
     // make the open's own line larger.
     std::string full_prompt;
     if (rt.snap.return_owed > 0) full_prompt += "[" + rt.snap.last_return_notice + " (possibly repeated)]\n\n";
+    full_prompt += rt.snap.summary_owed;
     full_prompt += prompt;
     const std::string line = turn_line(rt, full_prompt, proto::kMaxTurn, proto::kMaxInteger, false, is_peer);
     return line.size() <= max_write_line_bytes(rt.snap.config.harness);
@@ -3065,6 +3084,7 @@ Status DriverSessionManager::apply_driver_message(Runtime& rt, const proto::Driv
         rt.snap.mcp_wait_active = false;
         rt.snap.mcp_wait_nonce.clear();
         rt.snap.mcp_wait_tool.clear();
+        if (dn->outcome != proto::Outcome::Error) rt.snap.summary_owed.clear();     // the harness has it
         if (dn->outcome == proto::Outcome::Ok && !rt.snap.turn_errored) {
             (void)mark_turn_answered(rt, now_ms, true, /*release_account=*/false);  // releases nothing: cannot fail
             answered = true;
@@ -3111,6 +3131,11 @@ Status DriverSessionManager::poll_session(const std::string& session_id, int tim
     if (rt.codex_boot_reaping) {
         (void)reap_failed_codex_boot(rt);
         return Status::ok();
+    }
+    // The person's account, once nothing runs on the one before: what waited goes on it (session_account.cpp).
+    if (rt.snap.next_account && rt.snap.open_turn == 0) {
+        if (Status as = apply_next_account(rt, now_ms); !as.is_ok()) return as;
+        if (!rt.snap.next_account) return drain_queue_internal(rt, now_ms);
     }
     if (!rt.proc) return Status::ok();
 

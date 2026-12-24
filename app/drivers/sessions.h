@@ -149,6 +149,18 @@ struct SessionSnapshot {
         std::uint64_t at_ms = 0;
     };
     std::vector<TranscriptItem> transcript;
+    // The account the person chose while a turn or a child agent ran: taken once neither does (session_account.cpp).
+    struct NextAccount {
+        std::string account;
+        Harness harness = Harness::Mock;
+        std::string binary;
+        std::string account_home;
+    };
+    std::optional<NextAccount> next_account;
+    // What a harness that has none of this conversation is told before its first prompt, until a turn has carried it.
+    std::string summary_owed;
+    // The account the person sees: the chosen one, even before it is taken.
+    const std::string& shown_account() const { return next_account ? next_account->account : config.account; }
     std::optional<SessionMeter> meter;
     SessionCredits credits;
     std::vector<std::string> features; // negotiated Hello features (steer, follow-up, settled, limit, check)
@@ -377,6 +389,19 @@ public:
     // default (session_settings.cpp).
     Status set_model_or_effort(const std::string& session_id, bool model, std::string_view text);
 
+    // The session's account (session_account.cpp): from its next turn on. `notice` is said now; `go_on` is what an idle
+    // AI is told after the switch, empty for nothing.
+    struct AccountChange {
+        SessionSnapshot::NextAccount next;
+        std::string notice;
+        std::string go_on;
+    };
+    Status set_account(const std::string& session_id, AccountChange change, std::uint64_t now_ms = 0);
+
+    // A session closed or loaded: its driver is ended, no turn, notice or wake is owed, and the prompts that waited are
+    // listed under `unsent_heading`, never sent. Done again, it changes nothing.
+    Status set_aside_session(const std::string& session_id, std::string_view unsent_heading);
+
     // Requests an automated wake (`resetAt` recovery or background subagent wake); blocked while held!
     Status send_automated_wake(const std::string& session_id, std::string prompt, std::uint64_t now_ms,
                                std::uint64_t* turn_out = nullptr);
@@ -556,6 +581,7 @@ private:
     Status drain_queue_internal(Runtime& rt, std::uint64_t now_ms, std::uint64_t* turn_out = nullptr);
     // session_settings.cpp: before a turn's prompt, and for each line of the driver's (true: it was an answer to it).
     Status apply_settings(Runtime& rt);
+    Status apply_next_account(Runtime& rt, std::uint64_t now_ms);   // session_account.cpp
     bool settings_answered(Runtime& rt, std::string_view line);
     void model_of_turn_is_none(Runtime& rt);
     // take_queue.cpp

@@ -65,7 +65,7 @@ sync::SessionInfoRecord session_info_facts(const drivers::SessionSnapshot& snap,
     rec.session_id = sid;
     rec.ai = snap.config.ai_name;
     rec.harness = std::string(drivers::harness_name(snap.config.harness));
-    rec.account = snap.config.account;
+    rec.account = snap.shown_account();
     rec.model = snap.config.model;
     rec.effort = snap.config.effort;
     return rec;

@@ -58,6 +58,9 @@ drivers::Status UnifiedServerEngine::carry_out_session_action(const sync::Prompt
         return drivers_->take_queue(sid, *join->second.as_string(), now_ms);
     }
 
+    if (row.action == sync::kCmdSessionClose) return close_session(sid, now_ms);
+    if (row.action == sync::kCmdSessionSetAccount) return choose_account(sid, row.prompt, now_ms);
+
     const bool model = row.action == sync::kCmdSessionSetModel;
     if (!model && row.action != sync::kCmdSessionSetEffort)
         return drivers::Status::refused("unknown act on a session: " + row.action);
@@ -120,6 +123,8 @@ void UnifiedWindowEngine::apply_session_action_results() {
             // A stop that was not done is always said (handle_session_switch_key says one that could not be sent).
             if (it->second.command == sync::kCmdSessionStop)
                 shell_.append_session_command_notice(it->second.session_id, "Could not stop: " + why);
+            if (it->second.command == sync::kCmdSessionLoad && loading_ && loading_->session_id == it->second.session_id)
+                loading_.reset();
         }
         it = session_action_commands_.erase(it);
     }

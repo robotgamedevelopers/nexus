@@ -60,6 +60,7 @@ std::string claude_control(const std::string& id, JsonValue::Object request) {
 } // namespace
 
 Status DriverSessionManager::apply_settings(Runtime& rt) {
+    if (Status as = apply_next_account(rt, last_now_ms_); !as.is_ok()) return as;
     if (!rt.proc || !rt.snap.driver_alive || rt.snap.open_turn != 0 || rt.closing_since_ms) return Status::ok();
     const auto& cfg = rt.snap.config;
     auto& used = rt.settings;
