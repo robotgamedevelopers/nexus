@@ -388,6 +388,11 @@ void enter_signs_in(const std::string& repo_root, const std::string& provider) {
     require(pages[1] == address, "as it came");
     require(secrets.facts_json().find("code-not-finished") == std::string::npos, "the press ends the notice");
 
+    // Whose login it is, only Claude itself says, and nothing here stands in for it: the end is the other provider's.
+    if (claude) {
+        server.close();
+        return;
+    }
     hub.sign_in_enrolled("acct-alpha", provider, started[1]);
     require(desktop.pump_until([&] { return !heard.empty() && heard.back() == window::sound_event::kAccountSignedIn; }), "the ready sound");
     require(desktop.pump_until([&] { return !desktop.window().sign_in_takes_send(); }), "Enter is the prompt's again");
