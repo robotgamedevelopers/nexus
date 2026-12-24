@@ -1702,6 +1702,9 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
     }
     std::vector<std::string> floor_protected = spec.sibling_homes;
     for (const std::string& ch : core_homes) push_unique(floor_protected, ch);
+    for (const std::string& pd : spec.protected_dirs) {
+        if (is_abs(pd)) push_unique(floor_protected, pd);
+    }
     std::vector<std::string> all_denies = spec.deny_dirs;
     if (!plan.unwalled) {
         if (!spec.login_home.empty()) {

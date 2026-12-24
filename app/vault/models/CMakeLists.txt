@@ -55,6 +55,7 @@ vault_tlc(vault_wrap_tlc_model VaultWrap VaultWrap.cfg pass)
 vault_tlc(vault_wrap_tlc_regenerate VaultWrap witnesses/WVaultWrapRegenerate.cfg invariant PROPERTY CheckNeverChanges)
 vault_tlc(vault_wrap_tlc_wrap_early VaultWrap witnesses/WVaultWrapWrapEarly.cfg invariant PROPERTY WrappedOnlyUnderActive)
 vault_tlc(vault_wrap_tlc_open_plain VaultWrap witnesses/WVaultWrapOpenPlain.cfg invariant PROPERTY OpenMeansWrapped)
+vault_tlc(vault_wrap_tlc_remint VaultWrap witnesses/WVaultWrapRemint.cfg invariant PROPERTY WrappedOnlyUnderActive)
 foreach(seed 1 2 3)
     vault_tlc(vault_wrap_tlc_trace_${seed} VaultWrapTrace VaultWrapTrace.cfg pass
               WALK vault_wrap_walk DATA VaultWrapTraceData SEED ${seed} STEPS 300)

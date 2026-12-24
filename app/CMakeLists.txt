@@ -474,6 +474,15 @@ if(NEXUS_UNIFIED_ENGINE)
         target_compile_options(app_engine_server_guid_test PRIVATE ${app_warnings})
         add_test(NAME app_engine_server_guid_test COMMAND app_engine_server_guid_test)
         set_tests_properties(app_engine_server_guid_test PROPERTIES LABELS "unit;functional" TIMEOUT 60)
+        # t-sp-later-vault: the server's entry points give the engine the vault's wrapping-key store; core files off.
+        add_executable(app_engine_server_wrap_store_test engine/engine_server_wrap_store_test.cpp)
+        target_link_libraries(app_engine_server_wrap_store_test PRIVATE nexus_app_engine)
+        target_compile_options(app_engine_server_wrap_store_test PRIVATE ${app_warnings})
+        set(server_wrap_dir "${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_server_wrap_store_test")
+        file(MAKE_DIRECTORY "${server_wrap_dir}")
+        add_test(NAME app_engine_server_wrap_store_test COMMAND app_engine_server_wrap_store_test
+                 WORKING_DIRECTORY "${server_wrap_dir}")
+        set_tests_properties(app_engine_server_wrap_store_test PROPERTIES LABELS "unit;functional" TIMEOUT 60)
         # Row 5.1: the engine opens a finished import and refuses one cut off part way.
         add_executable(app_engine_import_gate_test engine/engine_import_gate_test.cpp)
         target_link_libraries(app_engine_import_gate_test PRIVATE nexus_app_engine)

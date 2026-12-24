@@ -1388,7 +1388,10 @@ Status PlatformWallEnforcer::build_job_policy(const jobs::WallSpec& spec,
 #endif
     collect_core_homes(out_pspec.core_root, out_pspec.login_home, canonical_clean(state_dir_), {},
                        out_pspec.caller_env, out_pspec.deny_dirs);
-    for (const std::string& wd : vault_wrap_dirs_) out_pspec.deny_dirs.push_back(wd);
+    for (const std::string& wd : vault_wrap_dirs_) {
+        out_pspec.deny_dirs.push_back(wd);
+        out_pspec.protected_dirs.push_back(wd);
+    }
     return validate_policy_paths(out_pspec, {});
 }
 
@@ -1515,7 +1518,10 @@ Status PlatformWallEnforcer::build_driver_policy(const drivers::SessionConfig& s
     collect_core_homes(pspec.core_root, real_login_home_, canonical_clean(state_dir_),
                        !scfg.account_home.empty() ? canonical_clean(scfg.account_home) : std::string{},
                        pspec.caller_env, pspec.deny_dirs);
-    for (const std::string& wd : vault_wrap_dirs_) pspec.deny_dirs.push_back(wd);
+    for (const std::string& wd : vault_wrap_dirs_) {
+        pspec.deny_dirs.push_back(wd);
+        pspec.protected_dirs.push_back(wd);
+    }
 
     pspec.net_deny = true;
     for (const std::string& tok : wopts.net_tcp) {

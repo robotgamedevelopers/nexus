@@ -111,19 +111,14 @@ bool FileWrapKeyStore::add(std::string_view id, const SecretBytes& key, std::str
         why = ds.format();
         return false;
     }
-    // Never written over. One writer: the server that holds this vault (the vault's registry lock is held around
-    // the open pass), so a check before the write is enough here.
-    std::error_code ec;
-    if (std::filesystem::exists(std::filesystem::symlink_status(where(id), ec))) {
-        why = "an item is already there, and is not written over: " + where(id);
-        return false;
-    }
+    // Never written over, by the file system itself: the key is linked into place, which fails if a file is there.
     SecretBytes body(kKeyFileMagic.size() + kWrapKeyBytes);
     std::memcpy(body.data(), kKeyFileMagic.data(), kKeyFileMagic.size());
     std::memcpy(body.data() + kKeyFileMagic.size(), key.data(), kWrapKeyBytes);
-    const Status ws = fs::durable_replace(where(id), body.data(), body.size());
+    bool existed = false;
+    const Status ws = fs::durable_create_new(where(id), body.data(), body.size(), &existed);
     if (!ws.ok()) {
-        why = ws.format();
+        why = existed ? "an item is already there, and is not written over: " + where(id) : ws.format();
         return false;
     }
     return true;
@@ -363,6 +358,23 @@ Status write_wrap_marker(const std::string& vault_root, const WrapMarker& marker
 // ---------------------------------------------------------------------------------------------------------------
 // VaultStore's open pass and its seat key files (models/VaultWrap.tla names each step)
 
+Status VaultStore::seat_key_files(std::vector<std::string>& seats) const {
+    namespace fs_std = std::filesystem;
+    seats.clear();
+    const std::string dir = root_dir_ + "/keys";
+    std::error_code ec;
+    if (!fs_std::exists(fs_std::symlink_status(dir, ec))) return Status::success();
+    for (fs_std::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
+        const fs_std::path p = it->path();
+        if (p.extension() != ".nxkey") continue;
+        const std::string seat = p.stem().string();
+        if (is_valid_seat_name(seat)) seats.push_back(seat);
+    }
+    if (ec) return Status::fail(ErrorCode::io_error, "cannot list " + dir + ": " + ec.message());
+    std::sort(seats.begin(), seats.end());
+    return Status::success();
+}
+
 Status VaultStore::open_wrap() {
     wrap_key_.clear();
     wrap_id_.clear();
@@ -370,6 +382,22 @@ Status VaultStore::open_wrap() {
 
     WrapMarker marker;
     if (Status ms = read_wrap_marker(root_dir_, marker); !ms.ok()) return ms;
+    if (marker.state != WrapMarker::State::active) {
+        // Refuse: wrapped seat keys with no active marker means the marker was lost (a partial restore, a deleted
+        // file). A new id and key would leave those seat keys under a key the vault no longer names.
+        std::vector<std::string> seats;
+        if (Status ls = seat_key_files(seats); !ls.ok()) return ls;
+        for (const std::string& seat : seats) {
+            SecretBytes raw;
+            if (!fs::secure_read_file(key_file_path(seat), 16384, raw, true).ok() || !is_wrapped_seat_key(raw)) continue;
+            return Status::fail(ErrorCode::tampered_or_corrupt,
+                                "seat keys in this vault are wrapped, but its wrap.nvmeta is missing or not active; "
+                                "the vault is not opened and no new wrapping key is made",
+                                seat, {}, {},
+                                "restore " + wrap_marker_path(root_dir_) +
+                                    " from the backup the vault came from (it names the wrapping key's id)");
+        }
+    }
     if (marker.state == WrapMarker::State::absent) {
         // WritePending: choose the id first, so a crash before the key is stored never leaves a key the vault forgot.
         if (Status is = new_wrap_id(marker.id); !is.ok()) return is;
@@ -429,17 +457,8 @@ Status VaultStore::open_wrap() {
     wrap_id_ = marker.id;
 
     // WrapOne, for each seat key still in plaintext: the migration of a vault made before keys were wrapped.
-    namespace fs_std = std::filesystem;
-    std::error_code ec;
     std::vector<std::string> seats;
-    for (const auto& entry : fs_std::directory_iterator(root_dir_ + "/keys", ec)) {
-        const fs_std::path p = entry.path();
-        if (p.extension() != ".nxkey") continue;
-        const std::string seat = p.stem().string();
-        if (is_valid_seat_name(seat)) seats.push_back(seat);
-    }
-    if (ec) return Status::fail(ErrorCode::io_error, "cannot list " + root_dir_ + "/keys: " + ec.message());
-    std::sort(seats.begin(), seats.end());
+    if (Status ls = seat_key_files(seats); !ls.ok()) return ls;
     for (const std::string& seat : seats) {
         const std::string path = key_file_path(seat);
         SecretBytes raw;

@@ -21,6 +21,8 @@ Step(r) ==
       [] r.op = "lose"    -> Lose
       [] r.op = "wrong"   -> PutWrong
       [] r.op = "restore" -> Restore
+      [] r.op = "losemarker"    -> LoseMarker
+      [] r.op = "restoremarker" -> RestoreMarker
       [] OTHER            -> FALSE
 
 TraceInit == Init /\ cursor = 1

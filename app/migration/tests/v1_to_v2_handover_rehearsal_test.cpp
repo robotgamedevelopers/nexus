@@ -49,8 +49,9 @@ namespace {
 #if defined(NEXUS_MIGRATION_TEST_SEAM) && NEXUS_MIGRATION_TEST_SEAM
 // Used only by the functional rehearsal, which only the test-seam build carries.
 // t-sp-later-vault: the handover stages the vault with every seat key wrapped under the server's wrapping key, kept
-// in wrap_dir (never inside v2_root), and a vault opened without that key reads none of them.
-void check_vault_keys_wrapped(const std::string& v2_root, const std::string& wrap_dir) {
+// in wrap_dir (never inside v2_root), and a vault opened without that key reads none of them. Used only by the
+// test-seam rehearsals: a build without NEXUS_MIGRATION_TEST_SEAM (the --refused case) compiles it unused.
+[[maybe_unused]] void check_vault_keys_wrapped(const std::string& v2_root, const std::string& wrap_dir) {
     namespace fs = std::filesystem;
     std::size_t keys = 0;
     for (const auto& entry : fs::directory_iterator(v2_root + "/vault/keys")) {
@@ -1107,6 +1108,17 @@ void run_functional_rehearsal_for_host(HostKind host) {
     }
     CHECK(parity.ok());
     check_vault_keys_wrapped(fx.opts.v2_root_dir, fx.opts.v2_root_dir + "-vault-wrap");
+    // The vault is verified even when v1 had no secret: a seat key gone from the staged vault fails parity.
+    {
+        V1World no_secrets = expected_commit_world;
+        no_secrets.secrets.clear();
+        CHECK(HandoverEngine::verify_v2_parity(no_secrets, fx.opts).ok());
+        const std::string key = fx.opts.v2_root_dir + "/vault/keys/server.nxkey";
+        fs::rename(key, key + ".aside");
+        CHECK(!HandoverEngine::verify_v2_parity(no_secrets, fx.opts).ok());
+        fs::rename(key + ".aside", key);
+        CHECK(HandoverEngine::verify_v2_parity(no_secrets, fx.opts).ok());
+    }
 
     // Verify staged v2 service unit contents
     {

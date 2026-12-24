@@ -178,6 +178,9 @@ private:
                                bool is_key_seed, const PqIdentity& identity, std::size_t symmetric_bits);
     void record_audit(AuditEvent ev);
     Status open_wrap();
+    // Seats with a keys/<seat>.nxkey, sorted; a vault with no keys directory yet has none. Refused when the
+    // directory is there but cannot be listed (a seat key left unread would be left unwrapped).
+    Status seat_key_files(std::vector<std::string>& seats) const;
     Status to_seat_key_file(std::string_view seat, std::string& encoded) const;
     Status from_seat_key_file(std::string_view seat, SecretBytes& file_bytes) const;
 

@@ -117,6 +117,9 @@ struct WallPolicySpec {
     std::vector<std::string> extra_read_dirs;
     std::vector<std::string> extra_write_dirs;
     std::vector<std::string> deny_dirs;
+    // Never granted, nor any directory holding one (wall_floor's protected list): the vault's seat-key wrapping
+    // directories the server resolved (app/vault/include/nexus/vault/wrap.h).
+    std::vector<std::string> protected_dirs;
     std::vector<std::string> deny_sockets;
     std::vector<std::string> outer_read_dirs;   // for SeatRole::child containment
     std::vector<std::string> outer_write_dirs;  // for SeatRole::child containment
