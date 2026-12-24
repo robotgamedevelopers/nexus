@@ -121,6 +121,16 @@ if(NEXUS_APP_TESTS)
         set_tests_properties(app_window_prax_reference_test PROPERTIES LABELS "unit;functional" TIMEOUT 60
             FIXTURES_REQUIRED window_reference_fonts
             ENVIRONMENT "FONTCONFIG_FILE=${window_references}/fonts.conf;XDG_CACHE_HOME=${window_reference_run}/cache")
+        # Its reversed witness: a header with a red pill is not v1.0.80's, and the comparison says so.
+        file(MAKE_DIRECTORY ${window_reference_run}_witness)
+        add_test(NAME app_window_prax_reference_refuses COMMAND app_window_prax_reference_test ${window_references}
+                 "{\"tab_style\":{\"selected_fill\":\"#ff0000\"}}"
+                 WORKING_DIRECTORY ${window_reference_run}_witness)
+        set_tests_properties(app_window_prax_reference_refuses PROPERTIES LABELS "unit;functional" TIMEOUT 60
+            FIXTURES_REQUIRED window_reference_fonts
+            PASS_REGULAR_EXPRESSION "FAIL: one-reply at 1x: not v1.0.80's in"
+            FAIL_REGULAR_EXPRESSION "Sanitizer;runtime error:"
+            ENVIRONMENT "FONTCONFIG_FILE=${window_references}/fonts.conf;XDG_CACHE_HOME=${window_reference_run}_witness/cache")
     endif()
 endif()
 

@@ -3,7 +3,9 @@
 // scale, times and fonts, on the same Prax commit's CPU renderer. The same size, and no pixel further than 8 of 255 from
 // v1.0.80's on any channel, but for the rectangles named below, each with its reason.
 //
-//   app_window_prax_reference_test <references> [<name>]
+//   app_window_prax_reference_test <references> [<settings layer>]
+//
+// A layer is the reversed witness's: v2 drawn with other settings than v1.0.80's is not v1.0.80's, and the test fails.
 //
 // Linux alone: a Mac sets the text in other fonts, with another antialiasing. On a difference it writes what it drew to
 // <name>-<scale>x.png in its own directory.
@@ -47,11 +49,13 @@ struct Except {
 constexpr Except kExcept[] = {
     {"", 0, 55, kWidth, kHeight, "everything under the header is drawn by hand still (pieces W1 to W10)"},
     {"empty", 0, 0, kWidth, 55, "a window with no tab has no header, and its page is drawn by hand still (W1)"},
-    {"session-menu", 0, 0, 300, 55, "the open menu and its tab are one shape in v1.0.80 (piece W6)"},
+    {"session-menu", 0, 0, 122, 55, "the open menu and its tab are one shape in v1.0.80 (piece W6)"},
+    {"session-menu", 0, 50, 332, 55, "the top of the open menu (piece W6)"},
     {"help-sheet", 0, 0, kWidth, 55, "the help sheet covers the header (piece W7)"},
 };
 
 int failures = 0;
+int not_yet = 0;   // pictures of which nothing is ported, so nothing is compared
 
 void check(bool passed, const std::string& message) {
     if (passed) return;
@@ -107,7 +111,8 @@ bool excepted(const std::string& name, float x, float y) {
     return false;
 }
 
-void compare(nexus::starlark::StarlarkHost& game, const Codecs& codecs, const fs::path& dir, int scale) {
+void compare(nexus::starlark::StarlarkHost& game, const Codecs& codecs, const fs::path& dir, int scale,
+             const std::string& layer) {
     const std::string name = dir.filename().string();
     const std::string what = name + " at " + std::to_string(scale) + "x";
     Pixels want;
@@ -126,7 +131,7 @@ void compare(nexus::starlark::StarlarkHost& game, const Codecs& codecs, const fs
     const std::string state = R"({"window":{"width":1000,"height":780,"platform":"linux"},"lock":{"locked":false},)"
                               R"("link":{"ready":true},"modal":{"open":"","covers":false},"tabs":)" +
                               jl::json_dump(fields.at("tabs")) + "}";
-    const auto made = game.call("scripts/views/window.star", "frame", "[" + state + ",{}]");
+    const auto made = game.call("scripts/views/window.star", "frame", "[" + state + "," + layer + "]");
     jl::JsonValue frame;
     if (!made.ok || !jl::parse_json(made.result_json, frame, error)) {
         check(false, what + ": the game's frame: " + made.error + error);
@@ -173,6 +178,11 @@ void compare(nexus::starlark::StarlarkHost& game, const Codecs& codecs, const fs
             y1 = std::max(y1, y);
         }
     }
+    if (compared == 0) {
+        std::cout << what << ": nothing of it is ported yet, and nothing is compared\n";
+        ++not_yet;
+        return;
+    }
     std::cout << what << ": " << compared << " pixels compared, " << wrong << " further than " << kTolerance
               << ", the furthest " << worst << '\n';
     if (wrong == 0) return;
@@ -193,15 +203,18 @@ int main(int argc, char** argv) {
     const Codecs codecs;
     int compared = 0;
     for (const auto& entry : fs::directory_iterator(references)) {
-        if (!entry.is_directory() || (argc > 2 && entry.path().filename() != argv[2])) continue;
-        for (const int scale : {1, 2}) compare(game, codecs, entry.path(), scale);
+        if (!entry.is_directory()) continue;
+        for (const int scale : {1, 2}) compare(game, codecs, entry.path(), scale, argc > 2 ? argv[2] : "{}");
         ++compared;
     }
-    check(compared >= (argc > 2 ? 1 : 6), "the references are there: " + std::to_string(compared));
+    check(compared == 6, "the six references are there: " + std::to_string(compared));
+    // `empty` and `help-sheet` at two scales: fewer once a piece ports one, never more.
+    check(not_yet <= 4, "more pictures are compared than this: " + std::to_string(not_yet) + " are not");
     if (failures != 0) {
         std::cerr << failures << " check(s) failed\n";
         return 1;
     }
-    std::cout << "window reference: all " << compared << " are v1.0.80's\n";
+    std::cout << "window reference: " << compared * 2 - not_yet << " pictures are v1.0.80's in what is ported, " << not_yet
+              << " are not compared yet\n";
     return 0;
 }
