@@ -43,7 +43,7 @@ kind; the receipt's `left_behind` lines name what none takes).
 | 16. Credential names and friends | `<S>/nexus-config/credentials.json`, `friends.json` | Read by the migration, used by nothing | **Import** |
 | 17. Rough edges and asked rounds | `<S>/house/` | No such tools yet; the importer carries the files into `<V2>/house/` in v1's format | **Import**; read once v2 has the two tools |
 | 18. Filtered bus mail | `<S>/bus-filtered/` | Nothing | **Drop** |
-| 19. Operator-installed files | `<S>/nightly/`, `ssh-identities.json`, `push-guard`, `profile/` | Nothing | **Drop**; the fleet plays install them again for v2 |
+| 19. Operator-installed files | `<S>/nightly/`, `ssh-identities.json`, `push-guard`, `profile/` | Nothing, but for the profile's `identities.json` | **Drop**; the fleet plays install them again for v2. **Import** `identities.json` |
 | 20. Things a server makes again | builds, catalogs, caches, sockets, logs, login items | Its own | **Drop** |
 | 21. What the AIs own outside `<S>` | `~/nexus/<ai>/`, `~/.ssh/nexus-git-mas/<ai>`, the phones' keys | Same places | **Share**: they are not v1's |
 
@@ -346,6 +346,10 @@ Every file v1.0.80 keeps in the window's directory, `~/.nexus/client`, and what 
   - `profile/config.json`.
 - **Recommendation: Drop.** The plays that installed them install them again into v2's directory. A token never goes
   through the importer.
+- **But the profile's `identities.json`: Import** (`app/migration/importer_identities.cpp`, 24 December 2026). It names the
+  command that gives each AI's definition, and without it every AI starts on v2 with none. The profile is the directory
+  v1's `drivers` names (`nexus_policy ai-driver <profile>`), wherever it is: that one file of it is read. Its
+  `work-routes.json` is a notice, as v2 has no work routes; its `policy.star` and `config.json` are dropped with kind 9.
 
 ### 20. Things a server makes again
 

@@ -334,6 +334,16 @@ int counts(const std::string& dir) {
         if (line.rfind("asked-every ", 0) == 0) asked = line.substr(12);
     }
     std::printf("asked_every %s\n", asked.c_str());
+    std::ifstream noted(dir + "/" + mig::kImportReceiptName);
+    std::size_t undefined = 0;
+    for (std::string line; std::getline(noted, line);) undefined += line.rfind("note\tno_definition\t", 0) == 0 ? 1 : 0;
+    const std::string identities = slurp(dir + "/nexus-config/identities.json");
+    mig::JsonValue ais;
+    const std::string ais_text = slurp(dir + "/nexus-config/ais.json");
+    if (!ais_text.empty() && !mig::parse_json(ais_text, ais).ok()) return fail("ais.json does not read");
+    const mig::JsonValue* list = ais.find("ais") != nullptr ? ais.find("ais") : ais.find("friends");
+    std::printf("identities %d sha256 %s ais %zu without_definition %zu\n", identities.empty() ? 0 : 1,
+                mig::sha256_hex_str(identities).c_str(), list == nullptr ? std::size_t{0} : list->arr.size(), undefined);
     std::printf("roster %s\n", mig::sha256_hex_str(slurp(dir + "/nexus-config/accounts.json") + "\n" +
                                                    slurp(dir + "/nexus-config/ais.json")).c_str());
     return 0;
@@ -436,6 +446,9 @@ int main(int argc, char** argv) {
         const std::string v1 = argv[2];
         mig::testing::make_v1_whole(v1);
         mig::testing::make_v1_given(v1);
+        const std::string given = slurp(v1 + "/drivers");
+        mig::testing::make_v1_profile(v1);
+        mig::testing::fixture_put(v1 + "/drivers", given + slurp(v1 + "/drivers"));
         mig::testing::make_v1_window(v1 + "-client");
         // A login's store beside it, a vault of birch's and a Claude sign-in of alder's: v1's own tools' files, made up.
         namespace fx = vault::testing;

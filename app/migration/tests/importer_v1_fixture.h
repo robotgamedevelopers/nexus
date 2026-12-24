@@ -278,6 +278,19 @@ inline void v1_appends_message(const std::string& v1, std::uint64_t seq) {
     out << std::string(rec.begin(), rec.end());
 }
 
+// The server's profile, beside v1's own directory, and v1's drivers naming it, as docs/policy.md gives both ("AI identity at
+// startup"); src/server/bus_grants.cpp queryFor reads such a line.
+inline constexpr const char* kFixtureIdentities = "{\"nova_config\": [\"/made/up/nova-config\"]}\n";
+inline std::string fixture_ai_driver(const std::string& harness, const std::string& profile) {
+    return "driver " + harness + " /made/up/venv/bin/python -I -m nexus_policy ai-driver " + profile +
+           " {ai} {harness} /made/up/node /made/up/main.js --account acct-north\n";
+}
+inline void make_v1_profile(const std::string& v1) {
+    fixture_put(v1 + "-profile/identities.json", kFixtureIdentities);
+    fixture_put(v1 + "-profile/policy.star", "# made up\n");
+    fixture_put(v1 + "/drivers", "# made up\n" + fixture_ai_driver("claude", v1 + "-profile"));
+}
+
 inline void make_v1_with_sessions(const std::string& v1) { make_v1_from(v1, fixture_store()); }
 
 inline void make_v1_for_gate(const std::string& v1) { make_v1_from(v1, fixture_store_for_gate()); }

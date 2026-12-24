@@ -190,6 +190,15 @@ add_test(NAME app_migration_importer_left_behind_test
          WORKING_DIRECTORY ${run_dir}/app_migration_importer_left_behind_test)
 set_tests_properties(app_migration_importer_left_behind_test PROPERTIES LABELS unit TIMEOUT 60)
 
+# The identities kind: the profile v1's drivers names, wherever it is, and who is left without a definition.
+add_executable(app_migration_importer_identities_test importer_identities_test.cpp)
+target_link_libraries(app_migration_importer_identities_test PRIVATE nexus_app_importer)
+target_compile_options(app_migration_importer_identities_test PRIVATE ${app_migration_warnings})
+file(MAKE_DIRECTORY ${run_dir}/app_migration_importer_identities_test)
+add_test(NAME app_migration_importer_identities_test COMMAND app_migration_importer_identities_test
+         WORKING_DIRECTORY ${run_dir}/app_migration_importer_identities_test)
+set_tests_properties(app_migration_importer_identities_test PROPERTIES LABELS unit TIMEOUT 60)
+
 # The secrets kind: v1's own stores into the vault; no value or key anywhere else, freed memory included.
 add_executable(app_migration_importer_secrets_test importer_secrets_test.cpp)
 target_link_libraries(app_migration_importer_secrets_test PRIVATE nexus_app_importer)
@@ -278,6 +287,7 @@ set(importer_sources
     ${CMAKE_CURRENT_SOURCE_DIR}/../importer_registry.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../importer_left_behind.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../importer_secrets.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/../importer_identities.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../importer_gate.h
     ${CMAKE_CURRENT_SOURCE_DIR}/../importer_gate.cpp
     # and the v1 readers it links (nexus_app_migration_v1)

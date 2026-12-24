@@ -34,7 +34,7 @@ foreach(line "sessions 3 next 4" "entries person 3 bus 6 ai 4 other 2" "messages
              "session_facts goals 1 names 1 archived 1 automatic 1 clean 0 " "notes_off ais 1 kinds 2 " " changes 2 " " drafts 2 " "quiet 0 conversations 1 " "secrets 15 "
              "driver_launch 2 " "reserve capacity 8 "
              "files cairn 3 " "files fleet-config 5 " "files nexus-config/credentials.json 1 " "files nova-registry.json 1 "
-             "files services.json 1 " "files tool-grants 1 " "left_behind 6 " "asked_every 7\n")
+             "files services.json 1 " "files tool-grants 1 " "left_behind 6 " "asked_every 7\n" "identities 1 " " ais 2 without_definition 0\n")
     string(FIND "${v1_counts}" "${line}" at)
     if(at EQUAL -1)
         message(FATAL_ERROR "engine_import_accept_test: no line \"${line}\" in:\n${v1_counts}")

@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <cerrno>
 #include <cstring>
+#include <filesystem>
 #include <functional>
 #include <set>
 #include <tuple>
@@ -961,11 +962,57 @@ void V1Source::set_run(std::unique_ptr<V1Source> client, std::unique_ptr<V1Sourc
     if (home_) home_->stopped_ = stopped;
 }
 
+std::vector<std::pair<std::string, V1Source*>> V1Source::others() const {
+    std::vector<std::pair<std::string, V1Source*>> all;
+    if (client_) all.emplace_back("client:", client_.get());
+    if (home_) all.emplace_back("home:", home_.get());
+    for (const auto& [dir, profile] : profiles_) all.emplace_back("profile:" + dir + "/", profile.get());
+    return all;
+}
+
+Status V1Source::read_profile_file(const std::string& dir, const std::string& name, std::size_t max_bytes, std::string& out,
+                                   bool& exists) {
+    out.clear();
+    exists = false;
+    if (dir.empty() || dir.front() != '/' || dir.find('\t') != std::string::npos || name.find('/') != std::string::npos) {
+        return Status::Refused("import: refusing the profile file " + dir + "/" + name);
+    }
+    // Not there: said in the receipt, so that one made after the import is seen by the release.
+    const auto absent = [&] {
+        reads_.push_back({"profile:" + dir + "/" + name, 0, std::string(kV1Absent), ""});
+        return Status::Ok();
+    };
+    auto held = profiles_.find(dir);
+    if (held == profiles_.end()) {
+        if (sealed_) return Status::Refused("import: the profile " + dir + " was not read before");
+        std::error_code ec;
+        const std::string plain = dir.substr(0, dir.find_last_not_of('/') + 1);  // v1 sees a link through its slash
+        if (std::filesystem::symlink_status(plain, ec).type() != std::filesystem::file_type::directory) return absent();
+        std::unique_ptr<V1Source> made;
+        if (const Status st = V1Source::open(plain, made); !st.ok()) return st;
+#if !defined(_WIN32)
+        struct stat opened {}, now {};
+        if (::fstat(made->root_fd_, &opened) != 0 || ::lstat(plain.c_str(), &now) != 0 || !S_ISDIR(now.st_mode) ||
+            now.st_dev != opened.st_dev || now.st_ino != opened.st_ino) {
+            return Status::ConcurrentV1Mutation("import: the profile " + dir + " changed while it was opened", "run the import again");
+        }
+#endif
+        made->stopped_ = stopped_;
+        held = profiles_.emplace(dir, std::move(made)).first;
+    }
+    const Status st = held->second->read_file_bounded(name, max_bytes, out, exists);
+    return st.ok() && !exists ? absent() : st;
+}
+
+bool V1Source::profile_has(const std::string& dir, const std::string& name) const {
+    std::error_code ec;
+    const auto type = std::filesystem::symlink_status(dir + "/" + name, ec).type();
+    return type != std::filesystem::file_type::not_found && type != std::filesystem::file_type::none;
+}
+
 std::vector<V1ReadRecord> V1Source::all_reads() const {
     std::vector<V1ReadRecord> all = reads_;
-    for (const auto& [name, other] : {std::pair<const char*, const V1Source*>{"client:", client_.get()},
-                                      std::pair<const char*, const V1Source*>{"home:", home_.get()}}) {
-        if (other == nullptr) continue;
+    for (const auto& [name, other] : others()) {
         for (V1ReadRecord r : other->reads_) {
             r.rel_path = name + r.rel_path;
             all.push_back(std::move(r));
@@ -976,15 +1023,12 @@ std::vector<V1ReadRecord> V1Source::all_reads() const {
 
 void V1Source::seal() noexcept {
     sealed_ = true;
-    if (client_) client_->sealed_ = true;
-    if (home_) home_->sealed_ = true;
+    for (const auto& [name, other] : others()) other->sealed_ = true;
 }
 
 Status V1Source::verify(std::string& changed) {
     changed.clear();
-    for (const auto& [name, other] : {std::pair<const char*, V1Source*>{"client:", client_.get()},
-                                      std::pair<const char*, V1Source*>{"home:", home_.get()}}) {
-        if (other == nullptr) continue;
+    for (const auto& [name, other] : others()) {
         if (const Status st = other->verify(changed); !st.ok()) return st;
         if (!changed.empty()) {
             changed = name + changed;

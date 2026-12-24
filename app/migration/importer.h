@@ -33,6 +33,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -79,6 +80,10 @@ inline constexpr const char* kV1GatedEndedWorkKind = "import.v1_ended";
 //   kV1NotesOffKind      per AI (keyed by its name): u64 n and n str, v1's names of the friend notes it turned off.
 inline constexpr const char* kV1SessionFactsKind = "import.v1_session";
 inline constexpr const char* kV1NotesOffKind = "import.v1_notes_off";
+
+// How the first notice of an import whose AIs have no definition begins (importer_identities.cpp): the release says it again,
+// unless the file has been put there since (importer_gate.cpp).
+inline constexpr const char* kNoDefinition = "NO DEFINITION: ";
 
 // ---- The v1 side: read only ----
 
@@ -163,6 +168,15 @@ public:
     // then carries nothing and says so in a notice. Their reads are in the receipt as "client:<path>", "home:<path>".
     V1Source* client() const noexcept { return client_.get(); }
     V1Source* home() const noexcept { return home_.get(); }
+
+    // One file of a directory v1's own configuration names, which may be outside the three (importer_identities.cpp: the
+    // server's profile), read by the same rules and in the same snapshot. Nothing else there is ever read. `dir` is absolute;
+    // one that is missing, or a link (v1 opens none), has no file: exists = false. In the receipt as "profile:<dir>/<name>",
+    // with kV1Absent for one that is not there.
+    [[nodiscard]] Status read_profile_file(const std::string& dir, const std::string& name, std::size_t max_bytes,
+                                           std::string& out, bool& exists);
+    // Whether such a directory has `name`, looked at and not read, nor in the receipt.
+    bool profile_has(const std::string& dir, const std::string& name) const;
 
     // Whether this run holds v1's own store lock, from before its first read to its end, so that v1 is not running (as the
     // gate confirms it, importer_gate.h). A kind that is to be carried at the switch only (a sign-in both servers would
@@ -299,6 +313,9 @@ private:
     bool stopped_ = false;
     std::string to_;
     std::unique_ptr<V1Source> client_, home_;
+    // The run's other directories, each with the head its paths have in the receipt.
+    std::vector<std::pair<std::string, V1Source*>> others() const;
+    std::map<std::string, std::unique_ptr<V1Source>> profiles_;  // read_profile_file's, by directory
 };
 
 // ---- The v2 side: everything written goes through here ----
@@ -502,6 +519,12 @@ std::unique_ptr<ImportKind> make_registry_kind();
 // What of v1's settings, vault jobs, rules and installed files no kind takes, by name and never by value
 // (importer_left_behind.cpp): notices, and one "note left <group> <name>" line each. Writes nothing. Count: the names.
 std::unique_ptr<ImportKind> make_left_behind_kind();
+
+// Where the AIs' definitions are asked for: identities.json of the profile v1's drivers names, into
+// <to>/nexus-config/identities.json, byte for byte. Its first notice names the AIs left without a definition, and so does a
+// "note no_definition <AI>" each. Count: 1 or 0.
+std::unique_ptr<ImportKind> make_identities_kind();
+
 // Secrets and Claude's sign-ins (docs/design/import-decisions.md kinds 1, 2 and 4), at the switch only: the login's
 // nova-secrets store (--home) into the admin's vault seat and the server's, each AI's vault into its own, each account's
 // Claude login into the server's. importer_secrets.cpp says what maps to what. Count: the values carried;
