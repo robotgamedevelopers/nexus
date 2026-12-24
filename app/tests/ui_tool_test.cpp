@@ -307,6 +307,26 @@ ThemeStarUiLayer make_layer(nexus::starlark::StarlarkHost& star, MemStore& mem) 
         });
 }
 
+// v1.0.80 accepts ui_fonts.mono in the client layer. No system font lookup is needed here.
+void test_set_mono_font() {
+    nexus::starlark::CapabilityHost caps;
+    nexus::starlark::StarlarkHost star(caps);
+    CHECK(star.load_modules({{"theme.star", read_file(NEXUS_UI_THEME_STAR)}}).ok);
+    MemStore mem;
+    ThemeStarUiLayer layer = make_layer(star, mem);
+    McpServer srv = make_server(&layer);
+    bool err = false;
+    const auto reply = text_of(call_tool(srv, emma(), 200,
+        R"({"action":"set","key":"ui_fonts.mono","value":"Menlo","who":"tester"})"), err);
+    if (err) std::fprintf(stderr, "ui_fonts.mono: %s\n", reply.c_str());
+    CHECK(!err && mem.saves == 1);
+    JsonValue saved;
+    std::string why, mono;
+    const auto* settings = parse_json(mem.layer, saved, why) ? saved.find("settings") : nullptr;
+    const auto* fonts = settings ? settings->find("ui_fonts") : nullptr;
+    CHECK(fonts && fonts->get_string("mono", mono) && mono == "Menlo");
+}
+
 void test_theme_star_is_the_validator() {
     nexus::starlark::CapabilityHost caps;
     nexus::starlark::StarlarkHost star(caps);
@@ -713,6 +733,7 @@ int main() {
     test_missing_lock_decision_refuses_changes();
     test_policy_rule_blocks_before_the_layer();
 #if defined(NEXUS_UI_TOOL_STARLARK)
+    test_set_mono_font();
     test_theme_star_is_the_validator();
     test_large_history_is_returned_without_saving();
 #endif
