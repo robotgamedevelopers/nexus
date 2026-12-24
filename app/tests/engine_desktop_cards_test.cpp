@@ -6,6 +6,7 @@
 #include "desktop_test_harness.h"
 
 #include "app/engine/secret_service.h"
+#include "app/engine/ui_layer_store.h"
 #include "app/engine/window_actions.h"
 #include "app/engine/window_host.h"
 #include "app/sync/wire.h"
@@ -199,6 +200,19 @@ void run(const std::string& repo_root) {
     sync::SyncVersion newer;
     newer.wire_major = 99;
     newer.min_reader_major = 99;
+    // A stop on a key of the person's own, set after the window last read its keys.
+    std::string error;
+    require(engine::ui_layer_store::save(server.store(), R"({"settings":{"window_keys":{"Command+K":"stop","Command+1":"tab_1"}}})",
+                                         "[]", error), error.c_str());
+    desktop.pump();
+    const auto caret = [&] {
+        std::vector<std::uint8_t> rgba;
+        nexus::core::window::TextCaret at{};
+        require(window.render_surface_rgba("scripts/sprint/dashboard.star", "build_sprint_dashboard", "", ++frame, 640, 360,
+                                           rgba, 1.0f, &at, true).ok(), "a frame");
+        return at.width != 0;
+    };
+    require(caret(), "the prompt has its caret");
     const auto before_loss = draw();
     const auto alien = sync::wire::encode_frame(newer, sync::wire::MsgType::DeltaBatch, {});
     desktop.link().inject_server_to_window(sync::kChannelState, store::ByteSpan(alien));
@@ -224,7 +238,7 @@ void run(const std::string& repo_root) {
     require(shell.open_tab_menu(alpha.tab_id, window::TabMenuKind::SessionMenu).code() != store::Status::Code::Ok, "no menu opens");
     require(shell.draft_for_session(alpha.session_id).text == "kept", "the prompt keeps its text and takes none");
     require(window.window_sync()->command_checkpoint_range().last_sequence == sent, "and nothing was queued to send");
-    require(!window.window_host()->output().has_caret, "no caret");
+    require(!window.window_host()->output().has_caret && !caret(), "no caret");
     const auto command = [&](std::uint32_t sym) {
         ci::Input in;
         in.kind = ci::InputKind::key_down;
@@ -236,13 +250,14 @@ void run(const std::string& repo_root) {
 #endif
         window.route_input(in);
     };
-    command(kEscape);
+    command('k');
     require(window.window_sync()->command_checkpoint_range().last_sequence == sent + 1, "a stop always goes");
     command('1');
     require(shell.tab_strip().active_tab_id() != alpha.tab_id && shell.disconnected_holds(), "a tab key goes on, to a tab as held");
     require(shell.select_tab(alpha.tab_id, g_now).is_ok(), "back");
     window.window_sync()->on_link_reconnected();
     require(desktop.pump_until([&] { return !shell.disconnected_holds(); }), "heard again, the card goes");
+    require(caret(), "and the caret is back");
     text("!");
     require(shell.draft_for_session(alpha.session_id).text == "kept!", "and typing goes on where it was");
     shell.draft_for_session(alpha.session_id).text.clear();
