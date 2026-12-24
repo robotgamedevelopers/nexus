@@ -5,6 +5,7 @@
 #include "../json.h"
 #include "../memory_loader.h"
 #include "../pq_sign.h"
+#include "../wall_spec.h"
 
 #include <cstdio>
 #include <filesystem>
@@ -238,6 +239,11 @@ void words_as_v1() {
         CHECK(drv::memory_reachable(h, false, true) == (shell || h == H::Codex));
         CHECK(drv::child_choice_line(h).empty() == shell);
     }
+    // What Codex's line says of a child's effort is what Codex is set to.
+    bool medium = false;
+    for (const std::string& arg : drv::codex_config_overrides({}, "", "", true, 8))
+        medium = medium || arg == "agents.default_subagent_reasoning_effort=\"medium\"";
+    CHECK(medium);
 }
 
 }  // namespace

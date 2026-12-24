@@ -1051,6 +1051,10 @@ std::vector<std::string> codex_config_overrides(const WallOptions& wall, std::st
     if (with_project_tools) {
         out.push_back("-c");
         out.push_back("features.multi_agent=true");
+        // A child whose spawn_agent names no effort runs at medium, as its startup text says (v1 codex_account.py
+        // CHILD_EFFORT; startup_text.cpp child_choice_line).
+        out.push_back("-c");
+        out.push_back("agents.default_subagent_reasoning_effort=\"medium\"");
     }
     out.push_back("-c");
     out.push_back("agents.max_concurrent_threads_per_session=" + std::to_string(clamp_max_subagents(max_subagents)));
