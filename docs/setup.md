@@ -261,6 +261,10 @@ as the server's login item. On a desktop it also:
   and now if the person is logged in;
 - links the window as `~/.local/bin/nexus`, beside `nexus-server`, so `nexus` in a terminal of the session starts it
   (run anywhere else, over ssh or on a machine with no desktop, it says there is no Wayland session and exits 1);
+- installs the desktop entry and icons under `~/.local/share` (`XDG_DATA_HOME`: `applications/nexus.desktop`, with
+  `Exec=` at that link and the line `X-Nexus-Setup=1`, and `icons/hicolor/<size>/apps/nexus.png` and the scalable SVG),
+  so GNOME's launcher and dock show nexus with its icon. A second run changes nothing; a `nexus.desktop` without that
+  line is yours and is left as it is, with a line saying so;
 - binds the hotkey. No Wayland program can take a key by itself, so the desktop's own shortcut runs
   `nexus --toggle`. On GNOME setup binds Alt-\` (Alt and the key left of 1) to it, and takes that key from GNOME's
   "switch windows of an application", which keeps Super-\`; it also takes Alt-Escape, nexus's stop key, from GNOME's

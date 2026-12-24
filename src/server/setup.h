@@ -37,6 +37,9 @@
 //              WSL with no systemd the server has no login item: it is started from this session, and the
 //              window's relay starts it after a restart. A Linux build with the window gets the window's unit too,
 //              nexus-window.service, which starts it hidden in each graphical session, and now when one is up
+//   desktop    Linux with the window: the desktop entry and icons under ~/.local/share (XDG_DATA_HOME), so that GNOME's
+//              launcher and dock show nexus with its icon; a nexus.desktop not marked X-Nexus-Setup=1 is the
+//              person's and is left, said
 //   browser    Linux with the window: a desktop with no default web browser (xdg-mime) is said, as the sign-in
 //              page opens in one on this machine
 //   hotkey     Linux with the window: the desktop's own shortcut for Alt-backtick, which runs `nexus --toggle`
@@ -149,6 +152,13 @@ bool readRecord(const std::string& text, Record* out);
 // a machine nobody is logged in to it waits for the next login rather than fail.
 std::string windowUnit(const std::string& program, const std::string& home, const std::string& path);
 inline constexpr const char* kWindowUnitName = "nexus-window.service";
+
+// The Linux window's desktop entry: the repo's linux/nexus.desktop (the one cmake --install places) with Exec= at
+// `program` (quoted as the desktop entry spec asks when it needs it) and the mark that says setup wrote it, so that
+// a nexus.desktop of the person's own is never taken for setup's. Setup places it, and the icons, under
+// ~/.local/share (XDG_DATA_HOME) when it links the window.
+std::string desktopEntryText(const std::string& tmpl, const std::string& program);
+inline constexpr const char* kDesktopMark = "X-Nexus-Setup=1";
 
 // KDE Plasma's part of the `hotkey` step. KWin holds Alt-` (and Alt-~, its reverse) for "Walk Through Windows of
 // Current Application", and its shortcut service, kglobalaccel, lives in KWin on the session bus, where `busctl
