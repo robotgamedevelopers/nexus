@@ -42,6 +42,9 @@ engine. Synced facts the game reads itself, with `sync_facts(kind, key)` (#2287)
 | Where Left and Right go at the strip's ends (round to the other end, or stay) | `scripts/views/window.star` (`strip_key`), and the layer's `tab_navigation_wrap` | the next key |
 | The tab strip: which tabs, their order, their text, which is selected, and how it looks (pill, pulse, reserved width) | `scripts/views/window_tabs.star` (`tab_view`, `tab_title`) | editing the file |
 | The kit's palette and text roles (v1's `windowTheme` mapping) | `scripts/views/window_tabs.star` (`kit_theme`) | editing the file |
+| Which sound plays when: every event of the window and the cue it plays, or none | `scripts/views/window_sounds.star` (`EVENT_CUES`) | the next press |
+| What each sound is: its pitches, length, level, notes and shape | the layer's `sounds` (`nexus_ui set sounds.tab.gain 0.03`), over the shipped ones in `scripts/views/theme.star` (`V1_LAYER_DEFAULTS`, `V1_COPY_CUE`) | the next press |
+| What `/quiet` and `/loud` answer to words after them | `scripts/views/window_sounds.star` (`QUIET_USAGE`) | the next press |
 | The line shown when a script fails to compile or to run | `scripts/views/window_tabs.star` (`with_error`, `SCRIPT_ERROR_PREFIX`, `SCRIPT_ERROR_SUFFIX`) | editing the file |
 
 The palette works as in v1. The surface settings set their slots first: `ui_colors`, `tab_style.fill` and opacity,
