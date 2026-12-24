@@ -335,7 +335,10 @@ void test_a_model_claude_has_not_goes_back() {
     r.say(kResult);
     CHECK(r.mgr->set_model_or_effort("1", true, "sonnte").is_ok());
     r.send("two");
-    r.say(R"({"type":"assistant","error":"model_not_found","message":{"role":"assistant","content":[]}})");
+    // A child agent's own model is not the session's.
+    r.say(R"({"type":"assistant","error":"model_not_found","parent_tool_use_id":"toolu_1","message":{"role":"assistant","content":[]}})");
+    CHECK(r.snap().config.model == "sonnte");
+    r.say(R"({"type":"assistant","error":"model_not_found","parent_tool_use_id":null,"message":{"role":"assistant","content":[]}})");
     CHECK(r.snap().config.model == "sonnet");
     CHECK(r.shown().find("Claude has no such model (sonnte); the model goes back to sonnet from the next turn|") !=
           std::string::npos);

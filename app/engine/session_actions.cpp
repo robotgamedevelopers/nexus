@@ -61,13 +61,19 @@ drivers::Status UnifiedServerEngine::carry_out_session_action(const sync::Prompt
     const bool model = row.action == sync::kCmdSessionSetModel;
     if (!model && row.action != sync::kCmdSessionSetEffort)
         return drivers::Status::refused("unknown act on a session: " + row.action);
-    const auto refusal = ask_game(starlark_.get(), "scripts/policy/session_settings.star", "setting_refused",
-                                  std::string("[\"") + (model ? "model" : "effort") + "\"," +
-                                      jl::json_escape(row.prompt) + ",\"" +
-                                      std::string(drivers::harness_name(snap->config.harness)) + "\"]");
-    if (!refusal) return drivers::Status::refused("the session_settings policy failed");
-    if (const auto* words = refusal->as_string()) return drivers_->append_mid_turn_notice(sid, *words);
+    if (const auto words = setting_refusal(sid, model, row.prompt)) return drivers_->append_mid_turn_notice(sid, *words);
     return drivers_->set_model_or_effort(sid, model, row.prompt);
+}
+
+std::optional<std::string> UnifiedServerEngine::setting_refusal(const std::string& sid, bool model,
+                                                                const std::string& text) {
+    const auto* snap = drivers_->session(sid);
+    const auto answer = ask_game(starlark_.get(), "scripts/policy/session_settings.star", "setting_refused",
+                                 std::string("[\"") + (model ? "model" : "effort") + "\"," + jl::json_escape(text) +
+                                     ",\"" + std::string(snap ? drivers::harness_name(snap->config.harness) : "") + "\"]");
+    // A script that fails (said in the log) refuses nothing: the harness still judges what it is told.
+    if (!answer || !answer->as_string()) return std::nullopt;
+    return *answer->as_string();
 }
 
 store::Status UnifiedServerEngine::record_action_result(const sync::PromptOutboxRecord& row,

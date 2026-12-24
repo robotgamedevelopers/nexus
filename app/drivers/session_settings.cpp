@@ -10,7 +10,7 @@
 //   - Claude is told by a control request ahead of the prompt (drivers/claude/src/driver.ts apply). What it refuses goes
 //     back to what it was, and the conversation says so; so does a model it takes and then has no such model of, which
 //     fails the turn (driver.ts revertTo).
-//   - One put back to the harness's default, which no harness can be told, ends the idle driver: the next starts on the
+//   - One put back to the harness's default, which v1's server has no way to tell a driver, ends the idle driver: the next starts on the
 //     defaults, in the same conversation (src/server/supervisor.cpp Supervisor::retire).
 //   - Grok and Antigravity are never given a model or an effort in v2, at their start or later: v1 set both on the
 //     session through the options the harness lists (drivers/rpc/nexus_rpc/backends.py acp_select). Until the adapter
@@ -63,7 +63,6 @@ Status DriverSessionManager::apply_settings(Runtime& rt) {
     if (!rt.proc || !rt.snap.driver_alive || rt.snap.open_turn != 0 || rt.closing_since_ms) return Status::ok();
     const auto& cfg = rt.snap.config;
     auto& used = rt.settings;
-    used.turn_changed.reset();
     if (used.model == cfg.model && used.effort == cfg.effort) return Status::ok();
     const bool never_given = cfg.harness == Harness::Grok || cfg.harness == Harness::Antigravity;
     const bool to_default = (!used.model.empty() && cfg.model.empty()) || (!used.effort.empty() && cfg.effort.empty());
@@ -118,7 +117,8 @@ bool DriverSessionManager::settings_answered(Runtime& rt, std::string_view line)
     if (rt.settings.turn_changed && line.find("\"model_not_found\"") != std::string_view::npos) {
         JsonValue said;
         if (parse_json(line, said, proto::kMaxVendorLineBytes).is_ok() && said.is_object() &&
-            said.get_str("type").value_or("") == "assistant" && said.get_str("error").value_or("") == "model_not_found")
+            said.get_str("type").value_or("") == "assistant" && said.get_str("error").value_or("") == "model_not_found" &&
+            said.get_str("parent_tool_use_id").value_or("").empty())      // a child agent's model is not the session's
             model_of_turn_is_none(rt);
         return false;       // the turn's own line still
     }

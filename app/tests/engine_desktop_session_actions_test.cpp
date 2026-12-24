@@ -172,6 +172,10 @@ void run(const char* repo_root) {
                 return snap()->transcript.back().text.find("banana is not a level Claude has") != std::string::npos;
             }), "that refusal is said too");
     require(snap()->config.effort == "high", "and the effort is as it was");
+    desktop.type_and_submit(alpha, "/effort bananas");
+    require(snap()->config.effort == "high" &&
+                snap()->transcript.back().text.find("bananas is not a level Claude has") != std::string::npos,
+            "a typed one is judged the same");
 
     // 5. A session this window was not given is not its to act on.
     require(desktop.window().send_session_action(sync::kCmdSessionStop, alpha.session_id + 1000).is_ok(), "ask it");
