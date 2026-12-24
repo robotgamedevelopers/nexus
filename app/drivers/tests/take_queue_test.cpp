@@ -62,11 +62,16 @@ struct Rig {
         cfg.ai_name = "ada";
         cfg.harness = harness;
         cfg.binary = "/bin/driver";
+        cfg.account_home = "/srv/homes/ada";
         CHECK(mgr->create_or_update_session(cfg).is_ok());
     }
 
     const SessionSnapshot& snap() const { return *mgr->session("1"); }
-    void send(const std::string& text) { CHECK(mgr->submit_prompt("1", text, nullptr, false, ++now).is_ok()); }
+    void send(const std::string& text) {
+        const Status sent = mgr->submit_prompt("1", text, nullptr, false, ++now);
+        if (!sent.is_ok()) std::fprintf(stderr, "a prompt of %zu bytes: %s\n", text.size(), sent.message().c_str());
+        CHECK(sent.is_ok());
+    }
     void say(const std::string& line) {
         host.enqueue_stdout_all(line);
         CHECK(mgr->poll_session("1", 0, ++now).is_ok());
@@ -126,12 +131,9 @@ void test_given_back_is_shown_once() {
 
 // To a driver whose turn takes no message back: stopped once, and one joined prompt next, whatever was typed meanwhile.
 void test_joined_next_turn() {
-    Rig r(Harness::Codex);
-    // The driver's own handshake is not this test's: a Codex thread is made by app_drivers_unit's cases.
-    CHECK(r.mgr->take_queue("1", "\n\n", ++r.now).is_ok());     // no turn open
-    CHECK(!r.mgr->joins_next_take("1"));
-
     Rig g(Harness::Grok);
+    CHECK(g.mgr->take_queue("1", " + ", ++g.now).is_ok());      // no turn open: nothing, and nothing kept for later
+    CHECK(!g.mgr->joins_next_take("1"));
     g.send("one");
     g.send("two");
     CHECK(g.mgr->take_queue("1", " + ", ++g.now).is_ok());
@@ -144,6 +146,103 @@ void test_joined_next_turn() {
     // The person's stop takes it back.
     CHECK(g.mgr->blank_slate("1").is_ok());
     CHECK(!g.mgr->joins_next_take("1"));
+}
+
+// A turn that fails before the harness took it in (Claude's usage limit): it waits again, and is shown once.
+void test_a_failed_turn_gives_it_back() {
+    Rig r;
+    r.send("one");
+    r.send("two");
+    r.send("three");
+    CHECK(r.mgr->take_queue("1", "\n\n", ++r.now).is_ok());
+    r.say(R"({"type":"rate_limit_event","rate_limit_info":{"status":"rejected","message":"out"}})");
+    CHECK(r.snap().open_turn == 0);
+    CHECK(r.snap().queue.size() == 1 && r.snap().queue.front().text == "two\n\nthree");
+    CHECK(r.shown() == "P:one|P:two\n\nthree|");
+}
+
+// The driver goes with the turn: what may not have been read is said, in v1's words, and not sent again.
+void test_a_cut_turn_says_so() {
+    Rig r;
+    r.send("one");
+    r.send("two");
+    CHECK(r.mgr->take_queue("1", "\n\n", ++r.now).is_ok());
+    r.host.exit_all(1);
+    CHECK(r.mgr->poll_session("1", 0, ++r.now).is_ok());
+    CHECK(r.snap().queue.empty());
+    CHECK(r.shown().find("N:1 message written into the turn may not have reached ada; send again what you still want "
+                         "it to have.|") != std::string::npos);
+    CHECK(r.count("two") == 1);
+}
+
+// Read and answered in its own turn, it is done with: a later turn that fails, or a driver that goes under one, neither
+// sends it again nor says it may not have been read.
+void test_a_later_turn_leaves_it_alone() {
+    for (const bool exits : {false, true}) {
+        Rig r;
+        r.send("one");
+        r.send("two");
+        CHECK(r.mgr->take_queue("1", "\n\n", ++r.now).is_ok());
+        std::string uuid = r.lines.back().substr(r.lines.back().find("\"uuid\":\"") + 8);
+        uuid = uuid.substr(0, uuid.find('"'));
+        r.say(R"({"type":"command_lifecycle","state":"completed","command_uuid":")" + uuid + R"("})");
+        r.say(kResult);
+        CHECK(r.snap().open_turn == 0);
+        r.send("three");
+        CHECK(r.snap().open_turn == 2);
+        if (exits) {
+            r.host.exit_all(1);
+            CHECK(r.mgr->poll_session("1", 0, ++r.now).is_ok());
+        } else {
+            r.say(R"({"type":"rate_limit_event","rate_limit_info":{"status":"rejected","message":"out"}})");
+        }
+        CHECK(r.snap().open_turn == 0);
+        CHECK(r.snap().queue.empty());
+        CHECK(r.count("two") == 1);
+        CHECK(r.shown().find("may not have reached") == std::string::npos);
+    }
+}
+
+// Given back at its turn's end and sent as the next turn, it is that turn's own prompt: a failure then queues nothing.
+void test_given_back_then_failed_is_not_queued_twice() {
+    Rig r;
+    r.send("one");
+    r.send("two");
+    CHECK(r.mgr->take_queue("1", "\n\n", ++r.now).is_ok());
+    r.say(kResult);
+    r.say(kResult);
+    CHECK(r.snap().open_turn == 2);
+    const std::string limit = R"({"type":"rate_limit_event","rate_limit_info":{"status":"rejected","message":"out"}})";
+    r.say(limit);
+    r.say(limit);       // once more, with no turn open
+    CHECK(r.snap().queue.empty());
+    CHECK(r.count("two") == 2);
+    CHECK(r.shown() == "P:one|P:two|");
+}
+
+// No record the store ever holds lacks them: each write has them queued or shown, so a crash after any one loses none.
+void test_no_write_lacks_them() {
+    Rig r;
+    r.send("one");
+    r.send("two");
+    unsigned writes = 0;
+    unsigned lacking = 0;
+    st::WatchFilter sessions;
+    sessions.kind = std::string(DriverSessionManager::kSessionKind);
+    const auto watcher = r.store->watch(sessions, [&](const st::WatchBatch& batch) {
+        for (const auto& event : batch.events) {
+            ++writes;
+            const std::string record(event.value.begin(), event.value.end());
+            lacking += record.find("\"two\"") == std::string::npos ? 1 : 0;
+        }
+    });
+    CHECK(r.mgr->take_queue("1", "\n\n", ++r.now).is_ok());
+    r.store->unwatch(watcher);
+    CHECK(writes >= 1 && lacking == 0);
+    r.mgr.reset();
+    CHECK(DriverSessionManager::open(*r.store, r.host, "srv1", "/srv", r.mgr).is_ok());
+    CHECK(r.snap().queue.empty());
+    CHECK(r.shown().find("P:two|") != std::string::npos);
 }
 
 // What one line cannot hold goes joined after it: nothing is lost, nothing refused.
@@ -178,9 +277,34 @@ void test_settings_say_nothing() {
     CHECK(r.snap().config.model == "sonnet" && r.snap().config.effort == "high");
 }
 
+// v1's driver tells a running Claude its model before the next turn's prompt (drivers/claude/src/driver.ts apply).
+// Expected to fail: v2's learns it only at its next start. Prints its line only at that one point.
+int running_claude_is_told() {
+    Rig r;
+    r.send("one");
+    r.say(kResult);
+    CHECK(r.snap().open_turn == 0);
+    CHECK(r.mgr->set_model_or_effort("1", true, "opus").is_ok());
+    r.send("two");
+    CHECK(r.count("two") == 1 && r.host.spawned_specs().size() == 1);
+    if (r.count("\"set_model\"") == 0) {
+        std::printf("SESSION-SETTINGS running-claude V1-NOT-MET\n");
+        return 1;
+    }
+    std::printf("a running Claude is told its model: take this case's expected failure off\n");
+    return 0;
+}
+
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    if (argc == 2 && std::string_view(argv[1]) == "--running-claude") return running_claude_is_told();
+    if (argc != 1) return 2;
+    test_a_failed_turn_gives_it_back();
+    test_a_cut_turn_says_so();
+    test_a_later_turn_leaves_it_alone();
+    test_given_back_then_failed_is_not_queued_twice();
+    test_no_write_lacks_them();
     test_written_into_the_turn();
     test_given_back_is_shown_once();
     test_joined_next_turn();

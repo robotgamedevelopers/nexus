@@ -1633,6 +1633,7 @@ Status DriverSessionManager::drain_queue_internal(Runtime& rt, std::uint64_t now
     // tried again at the next event. A prompt whose line is over the cap can never be sent: it leaves the queue
     // with a notice the person sees, and the next one is tried, so it never holds up the prompts behind it.
     while (true) {
+        settle_take(rt);
         if (rt.closing_since_ms || rt.restart_pending || rt.snap.queue.empty() || rt.snap.open_turn != 0 ||
             rt.snap.driver_down || rt.snap.sign_in_held || !stop_rule::opensByItself(rt.snap.stopped_by_person)) {
             return Status::ok();
@@ -2021,6 +2022,7 @@ Status DriverSessionManager::stop_and_clear_queue(const std::string& session_id)
     }
     rt.snap.pending_steers.clear();
     if (rt.adapter) rt.adapter->set_has_pending_steers(false);
+    rt.take = {};
     rt.discard_steers_for_turn = rt.snap.open_turn;
     return stop_open_turn(session_id);
 }
@@ -2242,9 +2244,11 @@ Status DriverSessionManager::resume_after_sign_in(const std::string& session_id,
 
     if (!rt.snap.driver_down && rt.snap.open_turn == 0 && stop_rule::opensByItself(rt.snap.stopped_by_person)) {
         if (!rt.snap.queue.empty()) {
+            before_queued_open(rt);
             SessionSnapshot::QueuedPrompt next_p = std::move(rt.snap.queue.front());
             rt.snap.queue.pop_front();
             Status os = open_turn_internal(rt, next_p.text, next_p.is_wake, now_ms, nullptr, next_p.is_peer);
+            after_queued_open(rt, os.is_ok());
             if (!os.is_ok()) {
                 rt.snap.queue.push_front(std::move(next_p));
                 (void)persist_session(rt.snap);
@@ -2444,6 +2448,7 @@ Status DriverSessionManager::apply_driver_message(Runtime& rt, const proto::Driv
     if (const auto* er = std::get_if<proto::Error>(&msg)) {
         if (er->turn && *er->turn != rt.snap.open_turn) return Status::ok();
         const auto failed_turn = rt.snap.open_turn;
+        give_back_failed_turn(rt);
         rt.snap.turn_errored = true;
         rt.snap.turn_answered = false;
         if (er->code == proto::ErrorCode::NoCredential) {
@@ -2578,6 +2583,7 @@ Status DriverSessionManager::apply_driver_message(Runtime& rt, const proto::Driv
         for (auto uit = untaken.rbegin(); uit != untaken.rend(); ++uit) {
             rt.snap.queue.push_front(SessionSnapshot::QueuedPrompt{std::move(*uit), false, false});
         }
+        settle_ended_turn(rt);
         Status ps = persist_session(rt.snap);
         if (!ps.is_ok()) return ps;
 
@@ -2791,6 +2797,7 @@ void DriverSessionManager::reset_dead_driver(Runtime& rt) {
     rt.codex_boot = Runtime::CodexBoot::Ready;
     rt.codex_boot_reaping = false;
     seal_growing_internal(rt, false);
+    say_cut_with_turn(rt);
     rt.snap.driver_alive = false;
     rt.snap.durable_live = false;
     rt.snap.last_driver_pid = 0;

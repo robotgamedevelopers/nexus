@@ -12,6 +12,7 @@
 // stop-agents (it also stops the turn it leaves running, whatever runs).
 #include "sessions.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -107,8 +108,9 @@ public:
     }
 
     // What the check is about happened: the queue joined under child agents that went on and, to a driver that takes a
-    // message into its turn, written into it and given back. A faulty walk: the fault fired.
-    bool fired() const { return fault_.empty() ? joined_ && kept_agents_ && (!claude_ || (into_turn_ && given_back_)) : fault_fired_; }
+    // message into its turn, written into it and given back; to the other, still to be joined over a missing login. A faulty walk: the fault fired.
+    bool fired() const { return fault_.empty() ? joined_ && kept_agents_ && (claude_ ? into_turn_ && given_back_ : failed_joined_)
+                                               : fault_fired_; }
 
     void write(const std::string& path) const {
         std::ofstream out(path);
@@ -138,6 +140,7 @@ private:
     }
 
     std::vector<const char*> enabled() const {
+        if (snap().sign_in_held) return {"signedin", "take", snap().queue.empty() ? "signedin" : "peer"};
         std::vector<const char*> ops = {"take", "take"};
         const bool open = snap().open_turn != 0;
         // The queue is kept short, so that turns end often enough for what the walk is about.
@@ -146,6 +149,8 @@ private:
         if (!snap().driver_down && below_rare()) ops.push_back("slate");
         if (open) {
             ops.insert(ops.end(), {"done", "done"});
+            // The mock protocol names an error; Claude's failures are tests/take_queue_test.cpp's.
+            if (!claude_) ops.push_back(below_rare() ? "nologin" : "error");
             if (below_rare()) ops.push_back("exit");
             if (agents_.size() < kMaxAgents) ops.push_back("agent+");
             if (!agents_.empty()) ops.push_back("agent-");
@@ -214,6 +219,7 @@ private:
         uuids_.clear();
         stop_line_ = false;
         const std::uint64_t before = snap().open_turn;
+        const bool joined_before = mgr_->joins_next_take(kSid);
         if (op == "send" || op == "peer") {
             ok(mgr_->submit_prompt(kSid, token(++next_), nullptr, op == "peer", ++now_), op.c_str());
         } else if (op == "take") {
@@ -232,6 +238,16 @@ private:
         } else if (op == "done") {
             end_turn();
             poll();
+        } else if (op == "error" || op == "nologin") {
+            proto::Error error;
+            error.turn = snap().open_turn;
+            error.cause = "the walk's";
+            error.code = op == "error" ? proto::ErrorCode::Harness : proto::ErrorCode::NoCredential;
+            host_.enqueue_stdout_all(proto::encode_driver_message(error));
+            poll();
+            failed_joined_ = failed_joined_ || (joined_before && snap().sign_in_held);
+        } else if (op == "signedin") {
+            ok(mgr_->resume_after_sign_in(kSid, ++now_), "sign in");
         } else if (op == "exit") {
             ++exits_;
             agents_.clear();
@@ -261,12 +277,31 @@ private:
         record(op);
     }
 
+    static std::vector<std::size_t> seq_of(const std::vector<std::vector<std::size_t>>& parts) {
+        std::vector<std::size_t> out;
+        for (const auto& p : parts) out.insert(out.end(), p.begin(), p.end());
+        return out;
+    }
+
     void record(const std::string& op) {
         const auto& s = snap();
         if (s.child_count != agents_.size())
             fail("the manager counts " + std::to_string(s.child_count) + " child agents, the walk " +
                  std::to_string(agents_.size()));
-        const char* phase = s.open_turn != 0 ? (stopping_ ? "stopping" : "working") : s.driver_down ? "down" : "idle";
+        const char* phase = s.open_turn != 0 ? (stopping_ ? "stopping" : "working") : s.sign_in_held ? "signin" : s.driver_down ? "down" : "idle";
+        // Every prompt given to the driver is in the conversation once, given back or not.
+        std::vector<std::size_t> shown;
+        for (const auto& t : s.transcript) {
+            if (t.kind != SessionSnapshot::TranscriptItem::Kind::UserPrompt) continue;
+            for (const auto id : tokens(t.text)) shown.push_back(id);
+        }
+        for (const auto& given : {seq_of(into_), turn_}) {
+            for (const auto id : given) {
+                if (std::count(shown.begin(), shown.end(), id) == 0) fail("prompt " + std::to_string(id) + " is not shown");
+            }
+        }
+        std::sort(shown.begin(), shown.end());
+        if (std::adjacent_find(shown.begin(), shown.end()) != shown.end()) fail(op + ": a prompt is shown twice");
         std::string queue = "<<";
         for (const auto& p : s.queue) {
             if (p.is_wake) fail("a wake the walk never made is queued");
@@ -304,6 +339,7 @@ private:
     bool kept_agents_ = false;
     bool into_turn_ = false;
     bool given_back_ = false;
+    bool failed_joined_ = false;
     bool fault_fired_ = false;
     std::vector<std::string> trace_;
 };

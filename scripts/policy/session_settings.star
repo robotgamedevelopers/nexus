@@ -1,7 +1,5 @@
 """What the person may set a session's model or effort to (v1.0.80 src/sync/hub.cpp Hub::set)."""
 
-__exports__ = ("setting_refused",)
-
 MAX_SETTING = 64
 
 def setting_refused(name, text):
