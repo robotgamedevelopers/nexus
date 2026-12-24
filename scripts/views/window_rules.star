@@ -45,6 +45,7 @@ load(
     "ui_keys",
 )
 load("scripts/views/window_help.star", "chord_label", "help_config", "help_sheet")
+load("scripts/views/window_prompt.star", "prompt_chords")
 load(
     "scripts/views/window_words.star",
     "ARCHIVE_SESSION",
@@ -770,6 +771,9 @@ def key_chords(layer = {}, platform = "macos"):
     kind of tab, so a layer the rules cannot read fails here, and the engine keeps the last one they could."""
     config = client_config(layer)
     window = list(_HAND_DRAWN)
+    for chord in prompt_chords(layer, platform):   # window_prompt.star event's
+        if chord and chord not in window:
+            window.append(chord)
     session = []
     for kind in ["ai", "terminal", "dashboard"]:
         state = dict(_ai_state(platform), tab = kind, tab_count = 2, prompt_open = kind == "ai")

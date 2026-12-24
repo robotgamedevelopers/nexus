@@ -238,7 +238,8 @@ private:
 
     PrLayoutNode box_ = kPrLayoutNodeNone, edit_ = kPrLayoutNodeNone;
     PrTextEditBuffer* buffer_ = nullptr;   // the text with its style runs, while something in it takes a style
-    double buffer_made_ = -1;
+    std::uint64_t buffer_made_ = 0;        // the frame that made it (Frame::serial)
+    std::string styled_;                   // the text and runs the style boxes last took their faces for
     std::optional<std::uint32_t> caret_next_;       // where an edit of ours leaves the caret, in what shows
     std::optional<std::uint32_t> settled_;          // the caret just after typing: the span it closed hides its markers
     std::uint32_t anchor_before_ = 0, caret_before_ = 0;
@@ -535,7 +536,7 @@ void Prompt::styled_buffer(Frame& f, PrKitTextArea& area) {
     if (want.size() == 1 && want[0].style == kText) want.clear();
     if (buffer_ == nullptr) {
         buffer_ = prTextEditBufferCreate(area.text);
-        buffer_made_ = f.time_s;
+        buffer_made_ = f.serial;
     }
     const auto held = prTextEditBufferText(buffer_);
     if (std::string_view(held.data, held.size) != text) prTextEditBufferSetText(buffer_, area.text);
@@ -687,7 +688,19 @@ void Prompt::style_leaves(Frame& f, PrLayoutNode box, PrLayoutNode edit, PrLayou
     bool laid = starts.size() == prTextEditBufferStyleRunCount(buffer_);
     for (std::size_t i = 0; laid && i < starts.size(); ++i) laid = starts[i] == runs[i].start;
     // Not in the frame that made a quote's buffer: the prompt grows a frame after its quote comes.
-    if (laid || (buffer_made_ == f.time_s && !shown_.quotes.empty())) return;
+    if (laid) {
+        // Faces given for the first time move the text after them: the caret is read from the layout that has them.
+        std::string now(prTextEditBufferText(buffer_).data, prTextEditBufferSize(buffer_));
+        for (std::size_t i = 0; i < starts.size(); ++i) {
+            now += '\0' + std::to_string(runs[i].start) + ':' + std::to_string(static_cast<int>(runs[i].style));
+        }
+        if (now != styled_) {
+            styled_ = std::move(now);
+            another_round(f, box);
+        }
+        return;
+    }
+    if (buffer_made_ == f.serial && !shown_.quotes.empty()) return;
     for (const auto leaf : walked) {
         PrVec2 extent{};
         (void)prUiExtent(f.ui, leaf, PrUiAxisFlag_Both, &extent);
@@ -1013,7 +1026,7 @@ void Prompt::declare(Frame& f, PrLayoutNode parent) {
     PrVec2 extent{};
     if (value == kPrLayoutNodeNone) (void)prUiExtent(f.ui, edit, PrUiAxisFlag_Both, &extent);
     else style_leaves(f, box, edit, value);
-    if (buffer_ != nullptr && buffer_made_ != f.time_s) {
+    if (buffer_ != nullptr && buffer_made_ != f.serial) {
         (void)prUiExtent(f.ui, edit, PrUiAxisFlag_Both, &extent);
         if (value != kPrLayoutNodeNone) (void)prUiExtent(f.ui, value, PrUiAxisFlag_Y, &extent);
     }
