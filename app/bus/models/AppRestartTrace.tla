@@ -30,10 +30,11 @@ TraceCodexAIs == {CodexAI}
 ObsTab(x) ==
     [proc |-> x.proc, boot |-> x.boot, turn |-> x.turn, intr |-> IF x.intr = "sent" THEN "sent" ELSE "no",
      q |-> x.q, stopped |-> x.stopped, down |-> x.down, wr |-> x.wr, stale |-> x.stale, said |-> x.said,
-     bh |-> x.bh, bq |-> x.bq, w |-> x.w]
+     bh |-> x.bh, bq |-> x.bq, w |-> x.w, fs |-> x.fs, sh |-> x.sh]
 RecTab(x) ==
     [proc |-> x.proc, boot |-> x.boot, turn |-> x.turn, intr |-> x.intr, q |-> x.q, stopped |-> x.stopped,
-     down |-> x.down, wr |-> x.wr, stale |-> x.stale, said |-> x.said, bh |-> x.bh, bq |-> x.bq, w |-> x.w]
+     down |-> x.down, wr |-> x.wr, stale |-> x.stale, said |-> x.said, bh |-> x.bh, bq |-> x.bq, w |-> x.w,
+     fs |-> x.fs, sh |-> x.sh]
 RecOut(r) == [spawned |-> r.spawned, gave |-> r.gave, again |-> r.again, pre |-> r.pre, took |-> r.took,
               wrote |-> r.wrote, answer |-> r.answer]
 
@@ -78,7 +79,7 @@ TraceNext ==
 TraceSpec == TraceInit /\ [][TraceNext]_traceVars
 
 \* The fields of the model's state and of the record that differ, in a fixed order, as text.
-TabFields == <<"proc", "boot", "turn", "intr", "q", "stopped", "down", "wr", "stale", "said", "bh", "bq", "w">>
+TabFields == <<"proc", "boot", "turn", "intr", "q", "stopped", "down", "wr", "stale", "said", "bh", "bq", "w", "fs", "sh">>
 AiList == <<"a", "b">>
 OutFields == <<"spawned", "gave", "again", "pre", "took", "wrote", "answer">>
 
