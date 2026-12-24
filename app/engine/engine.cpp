@@ -10,6 +10,7 @@
 #include "app/engine/session_facts.h"
 #include "app/engine/ui_layer_store.h"
 #include "app/engine/window_host.h"
+#include "app/engine/window_keys.h"
 #include "app/engine/window_facts.h"
 #include "app/engine/window_record_kinds.h"
 #include "app/application/surface_bridge.h"
@@ -5278,34 +5279,7 @@ Status UnifiedWindowEngine::render_surface_rgba(
     return Status{};
 }
 
-namespace {
-
-// Linux sends X11 keysyms, and macOS sends AppKit function-key symbols.
-const char* session_switch_key(std::uint32_t sym, bool menu_open) noexcept {
-    switch (sym) {
-#if defined(_WIN32)
-    case 0x26u:
-#endif
-    case 0xFF52u:
-    case 0xF700u: return "ArrowUp";
-#if defined(_WIN32)
-    case 0x28u:
-#endif
-    case 0xFF54u:
-    case 0xF701u: return "ArrowDown";
-    case '\n':
-    case '\r':
-    case 0xFF0Du: return menu_open ? "Enter" : nullptr;
-    case 27u:
-    case 0xFF1Bu: return "Escape";
-    default: return nullptr;
-    }
-}
-
-}  // namespace
-
 bool UnifiedWindowEngine::handle_session_switch_key(const core::interface::Input& input, double now_sec) {
-    namespace mod = core::interface::mod;
     const auto tab_id = shell_.tab_strip().active_tab_id();
     const auto* tab = shell_.tab_strip().find_tab(tab_id);
     if (starlark_ == nullptr || cfg_.game_root().empty() || !shell_.client_lock().draws_content() ||
@@ -5313,35 +5287,18 @@ bool UnifiedWindowEngine::handle_session_switch_key(const core::interface::Input
         return false;
     }
     const bool menu_open = shell_.active_tab_menu() == window::TabMenuKind::SessionMenu;
-    const char* key = session_switch_key(input.key_sym, menu_open);
-    const auto mods = input.modifiers & (mod::shift | mod::control | mod::alt | mod::super);
-#if defined(__APPLE__)
-    constexpr auto command = mod::super;
-#else
-    constexpr auto command = mod::alt;
-#endif
-    if (key == nullptr || (mods != command && (mods != 0u || !menu_open))) return false;
-
-    const bool other_overlay_open = !menu_open && shell_.is_prompt_suppressed();
-    std::string args = "[\"";
-    if (mods == command) args += "Command+";
-    args += key;
-    args += input.repeated ? "\",true," : "\",false,";
-    args += menu_open ? "true," : "false,";
-    args += other_overlay_open ? "true]" : "false]";
-    const auto routed = starlark_->call(
-        "scripts/views/workspace.star", "bridge_session_switch_intent", args);
-    if (!routed.ok || routed.result_json == "null") return false;
+    const auto action = key_rules_.session_key(*starlark_, win_sync_.get(), key_chord(input), input.repeated, menu_open,
+                                               !menu_open && shell_.is_prompt_suppressed());
+    using Do = SessionKeyAction::Do;
+    if (action.what == Do::NotTheirs) return false;
     if (!shell_.record_user_input(now_sec)) return true;
-    if (routed.result_json == "\"next_session\"") {
-        (void)shell_.step_session(tab_id, 1, now_sec);
-    } else if (routed.result_json == "\"previous_session\"") {
-        (void)shell_.step_session(tab_id, -1, now_sec);
-    } else if (routed.result_json == "\"confirm_session\"") {
+    if (action.what == Do::Step) {
+        (void)shell_.step_session(tab_id, action.by, now_sec, action.wrap);
+    } else if (action.what == Do::Pick) {
         (void)shell_.commit_session_selection(tab_id, now_sec);
-    } else if (routed.result_json == "\"dismiss_session_menu\"") {
+    } else if (action.what == Do::Close) {
         shell_.close_tab_menu(tab_id);
-    } else if (routed.result_json == "\"stop\"" && tab->session_id != 0) {
+    } else if (action.what == Do::Stop && tab->session_id != 0) {
         const auto status = submit_session_prompt(std::to_string(tab->session_id), "/stop");
         if (!status.is_ok()) {
             shell_.append_session_command_notice(tab->session_id, "Could not stop: " + status.message);

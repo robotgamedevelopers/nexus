@@ -35,12 +35,12 @@ void check(bool passed, const std::string& message) {
 
 bool has(const std::string& text, const std::string& part) { return text.find(part) != std::string::npos; }
 
-// The painter: refuses a tree that says "refuse", and answers inputs as the test sets.
+// The painter: refuses a tree of the kind "refuse", and answers inputs as the test sets.
 class Recorder final : public engine::WindowPainter {
 public:
     bool show(const std::string&, const std::string& view, std::string& error) override {
         ++shows;
-        if (has(view, "refuse")) {
+        if (has(view, R"("kind":"refuse")")) {
             error = "tree(refuse) is of a kind the engine does not draw";
             return false;
         }
@@ -98,6 +98,13 @@ def event(state, event, layer = {}):
 def with_error(view, error, layer = {}):
     return {"kind": "panel", "key": view["key"] + " | " + error}
 )STAR";
+
+// The key left of the space bar (app/engine/window_keys.h).
+#if defined(__APPLE__)
+constexpr std::uint32_t kCommand = ci::mod::super;
+#else
+constexpr std::uint32_t kCommand = ci::mod::alt;
+#endif
 
 struct Rig {
     fs::path root = fs::current_path() / "game";
@@ -253,7 +260,7 @@ void events_and_actions() {
     // A key: the elements, then the game's bindings, then the node with the keyboard, then the hand-drawn window.
     rig.painter->takes = false;
     const auto asked = rig.host.event_calls();
-    check(rig.key('t', ci::mod::super) && rig.shell.tab_strip().active_tab_id() == 1, "a chord the game binds");
+    check(rig.key('t', kCommand) && rig.shell.tab_strip().active_tab_id() == 1, "a chord the game binds");
     check(rig.painter->focused == 0, "never reaches the text field");
     check(!rig.key('q'), "a key nothing takes is the hand-drawn window's");
     check(rig.painter->focused == 1 && rig.host.event_calls() == asked + 2, "after the game and the keyboard's node");
@@ -261,7 +268,7 @@ void events_and_actions() {
     check(rig.key('q'), "the node with the keyboard takes it");
     rig.painter->takes = true;
     const auto before = rig.host.event_calls();
-    check(rig.key('t', ci::mod::super) && rig.host.event_calls() == before, "a key an element takes is not the game's");
+    check(rig.key('t', kCommand) && rig.host.event_calls() == before, "a key an element takes is not the game's");
 
     // A hand-drawn menu has every input.
     check(rig.shell.open_tab_menu(1, window::TabMenuKind::AccountMenu).is_ok(), "a hand-drawn menu opens");
