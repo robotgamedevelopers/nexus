@@ -789,11 +789,12 @@ private:
         if (exit_ != 0) return exited(exit_);
         std::string said;
         Talk status(job_, stage_, kStatusMs);
-        const std::optional<int> code = status.started() ? status.all(said) : std::nullopt;
+        const bool asked = status.started();
+        const std::optional<int> code = asked ? status.all(said) : std::nullopt;
         const std::string email = code && *code == 0 ? claude_status_email(said) : std::string();
         wipeBytes(said);
         if (email.empty()) {
-            log(!status.started() ? "Claude was not asked who signed in"
+            log(!asked ? "Claude was not asked who signed in"
                 : !code           ? "Claude did not answer who signed in in time"
                                   : "Claude did not say who signed in: it exited " + std::to_string(*code));
             return exited(login_status::kNotPersonal);
