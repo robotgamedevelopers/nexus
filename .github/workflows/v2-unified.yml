@@ -4,7 +4,7 @@
 # .github/unified-tests.py proves each ran (docs/ci-tiers.md, "What v2-unified runs"); the macOS leg builds all of it
 # with AppleClang and runs the macOS-only and desktop-path tests (Nexus.app's client among them). The whole-stack
 # v2_full_stack_e2e_test (mock-backed, not yet a live real-CLI or interactive-window E2E) is labelled nightly and runs in
-# neither leg.
+# neither; the leg "cutover on" runs it, in a build with the live cutover on.
 
 name: v2-unified
 
@@ -443,7 +443,8 @@ jobs:
 
   # The live cutover is off in every other build (NEXUS_ENABLE_CUTOVER, app/migration/CMakeLists.txt). This leg turns it
   # on and runs the end-to-end test that performs one, against a made-up v1 directory and a stand-in service control.
-  # Without it that path compiled and ran nowhere, and the test's fixture had been wrong for as long as nobody ran it.
+  # Without it the engine's live cutover ran nowhere (the handover's own rehearsal test calls the layer below it), and
+  # the test's fixture had been wrong for as long as nobody ran it.
   cutover-on:
     name: v2-unified (cutover on)
     if: ${{ !inputs.prime && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
