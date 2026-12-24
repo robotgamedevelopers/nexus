@@ -105,10 +105,10 @@ void test_scheduled_wake_while_crashed_and_reopen(const char* repo_root) {
         wreq.to = "alpha";
         wreq.subject = kWakeSubject;
         wreq.body = kWakeBody;
-        wreq.in = "120s";
+        wreq.in = "3s";  // before the crash's own recovery, 5 s after it (app/drivers/recovery.h)
         wreq.key = "crash-deferred-wake";
         const auto sres = server.bus().schedule(wreq);
-        require(sres.status.ok && !sres.id.empty(), "scheduled one-shot 120s wake for alpha");
+        require(sres.status.ok && !sres.id.empty(), "scheduled one-shot 3s wake for alpha");
 
         // Phase 2: Submit Turn 1 and inject driver crash (exit 137) -> driver_down + error banner.
         desktop.type_and_submit(alpha, kTurn1Prompt);
@@ -134,13 +134,13 @@ void test_scheduled_wake_while_crashed_and_reopen(const char* repo_root) {
         require(host.spawned_specs().size() == 1u, "only 1 driver spawn before wake deadline");
         desktop.verify_render_clean();
 
-        // Phase 3: Advance ManualClock +150s (past the 120s wake deadline).
+        // Phase 3: Advance ManualClock +4s (past the 3s wake deadline, before the recovery).
         // As v1 (src/sync/hub.cpp:1883-1916 deliverNote -> deliverBus -> prepareBus; src/server/drivers.cpp:1185-1202;
         // tests/server/notes_test.cpp:1051-1093): a timed message to an AI whose driver is merely not running, a crashed
         // one included, starts it, unless the person stopped it, it is signed out or its credits hold it
         // (app/drivers/peer_start.h). The wake is not kept back for an explicit recovery (row 2.7): driver #2 starts for
         // it and it is Turn 2, the driver's one failed start notwithstanding (v1 kMaxFailedStarts is 3).
-        clock.advance(150'000ULL);
+        clock.advance(4'000ULL);
         require(desktop.pump_until([&] {
                     (void)server.tick_bus();
                     const auto* drv = server.drivers().session(alpha_sid);

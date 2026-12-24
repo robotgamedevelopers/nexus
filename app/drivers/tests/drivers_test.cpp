@@ -5767,8 +5767,8 @@ void test_h3_large_prompt_and_write_failure_rollback() {
         CHECK(mgr_p2->session("h3-q")->open_turn == 0);
         CHECK(mgr_p2->session("h3-q")->next_turn == 1);
         CHECK(mgr_p2->session("h3-q")->transcript.empty());
-        // Reload's driver_down comes from durable_live restart recovery (the server stopped with the driver up).
-        CHECK(mgr_p2->session("h3-q")->driver_down);
+        // The driver was up and no server saw it end: said to the AI, and the session is merely not running.
+        CHECK(!mgr_p2->session("h3-q")->driver_down && mgr_p2->session("h3-q")->return_owed == 1);
     }
     std::printf("  [PASS] test_h3_large_prompt_and_write_failure_rollback\n");
 }

@@ -434,17 +434,15 @@ void test_cursor_meter_and_error_transitions(const char* repo_root) {
         require(desktop.pump_until([&] {
                     const auto b_state = desktop.shell().cursor_for_session(beta_id).state();
                     const auto* b_status = desktop.shell().session_status_for(beta_id);
-                    return b_state.cursor_state == sync::CursorState::Down &&
-                           b_status != nullptr && b_status->driver_down &&
-                           b_status->has_terminal_error && b_status->last_exit_status == 137;
+                    return b_state.cursor_state == sync::CursorState::Busy &&
+                           b_status != nullptr && !b_status->driver_down && !b_status->has_terminal_error;
                 }),
-                "reopened beta retained Down cursor state and terminal error status");
+                "reopened beta went on by itself: at work, its error cleared (v1 supervisor.cpp:171-192)");
 
         const auto* beta_drv = server.drivers().session(std::to_string(beta_id));
-        require(beta_drv && beta_drv->open_turn == 0 && beta_drv->last_turn_errored &&
-                    beta_drv->last_exit_status == 137,
-                "reopened driver store preserved beta terminal error");
-        require(alpha_sends == 1 && beta_sends == 1 && host.spawned_specs().size() == 2,
+        require(beta_drv && beta_drv->open_turn != 0 && beta_drv->open_turn_is_wake && !beta_drv->last_turn_errored,
+                "beta's turn is the server's word to go on");
+        require(alpha_sends == 1 && beta_sends == 1 && host.spawned_specs().size() == 3,
                 "reopen did not replay alpha or beta prompts");
     }
 }
