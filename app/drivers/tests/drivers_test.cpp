@@ -5720,7 +5720,8 @@ struct Rig {
         CHECK(open_test_mgr(*store, reload_host, "srv-1280", "/state", reloaded).is_ok());
         CHECK(reloaded->session("s") != nullptr);
         std::deque<std::string> texts;
-        for (const auto& q : reloaded->session("s")->queue) texts.push_back(q.text);
+        // Less the reopened manager's own word to go on, for a turn the store has open.
+        for (const auto& q : reloaded->session("s")->queue) if (!q.is_wake) texts.push_back(q.text);
         return texts;
     }
 };
