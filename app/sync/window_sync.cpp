@@ -272,6 +272,10 @@ Status WindowSync::flush_pending_commands() {
 
 Status WindowSync::request_blob(const std::string& blob_id) {
     if (blob_id.empty()) return Status::make(Code::Refused, "empty blob_id");
+    {
+        std::lock_guard<std::mutex> g(mu_);
+        blob_refusals_.erase(blob_id);  // asked again: the old answer is no longer the answer
+    }
     store::Writer w;
     w.str(blob_id);
     store::Bytes frame = wire::encode_frame(opts_.version, wire::MsgType::BlobRequest, w.out());
@@ -518,8 +522,21 @@ Status WindowSync::handle_blob_chunk(store::ByteSpan body) {
         }
         blobs_[blob_id] = std::move(sb.bytes);
         staging_blobs_.erase(blob_id);
+        blob_refusals_.erase(blob_id);
         observe(SyncStep::SyncBlob, applied_seq_, 0, blobs_[blob_id].size());
     }
+    return Status::ok();
+}
+
+Status WindowSync::handle_blob_refused(store::ByteSpan body) {
+    store::Reader r(body);
+    std::string blob_id = r.str();
+    std::string reason = r.str();
+    if (!r.ok() || !r.done() || blob_id.empty() || reason.empty()) {
+        return Status::make(Code::Failed, "malformed BlobRefused");
+    }
+    staging_blobs_.erase(blob_id);
+    blob_refusals_[blob_id] = std::move(reason);
     return Status::ok();
 }
 
@@ -580,6 +597,7 @@ Status WindowSync::pump_channel(const std::string& ch) {
             case wire::MsgType::DeltaBatch: hs = handle_delta_batch(body); break;
             case wire::MsgType::CommandAck: hs = handle_command_ack(body); break;
             case wire::MsgType::BlobChunk: hs = handle_blob_chunk(body); break;
+            case wire::MsgType::BlobRefused: hs = handle_blob_refused(body); break;
             case wire::MsgType::SyncError: hs = handle_sync_error(body); break;
             case wire::MsgType::WindowHello:
             case wire::MsgType::Command:
@@ -756,6 +774,12 @@ std::vector<store::Record> WindowSync::list(const std::string& kind, const std::
 }
 
 std::map<std::string, store::SchemaVersion> WindowSync::kinds() const { std::lock_guard<std::mutex> g(mu_); return kinds_; }
+
+std::optional<std::string> WindowSync::blob_refusal(const std::string& blob_id) const {
+    std::lock_guard<std::mutex> g(mu_);
+    auto it = blob_refusals_.find(blob_id);
+    return it == blob_refusals_.end() ? std::nullopt : std::optional<std::string>(it->second);
+}
 
 std::optional<store::Bytes> WindowSync::get_blob(const std::string& blob_id) const {
     std::lock_guard<std::mutex> g(mu_);

@@ -8,6 +8,7 @@
 #include <filesystem>
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -677,6 +678,77 @@ void test_blobs_and_version_mismatch_refusals() {
     CHECK(refused.message.find("sync server is too old") != std::string::npos);
     CHECK(refused.message.find("update the server") != std::string::npos);
     CHECK(win_v3.tick().code == sync_ns::Code::VersionMismatch);  // stays refused on this link
+}
+
+// A blob the server does not hold goes to its resolver (the engine's reply image reader): answered
+// at once with a refusal, or later with put_blob or refuse_blob. One request awaiting an answer is
+// enough: asked again meanwhile, the resolver is not called again. The window keeps the refusal (a
+// code) until it asks again. A wire 2.0 window, which cannot read BlobRefused, gets the SyncError it
+// always got.
+void test_blob_resolver_answers_now_or_later() {
+    store_ns::MemFs fs;
+    std::unique_ptr<store_ns::Store> store;
+    CHECK(store_ns::Store::open(fs, "blob-resolve", store_ns::OpenOptions{}, store).is_ok());
+    sync_ns::MemoryChannelPair channels;
+    sync_ns::ServerSync srv(*store, channels.server_side());
+    std::map<std::string, int> calls;
+    srv.set_blob_resolver([&](const std::string& id) {
+        ++calls[id];
+        sync_ns::ServerSync::BlobResolution r;
+        if (id == "now") r.refusal = "outside-project";
+        else if (id != "unknown") r.later = true;
+        return r;
+    });
+    CHECK(srv.start().is_ok());
+    sync_ns::WindowSync win(channels.window_side());
+    pump(srv, win);
+
+    CHECK(win.request_blob("now").is_ok());
+    CHECK(win.request_blob("unknown").is_ok());
+    CHECK(win.request_blob("later-ok").is_ok());
+    CHECK(win.request_blob("later-no").is_ok());
+    pump(srv, win);
+    CHECK(win.blob_refusal("now") == std::optional<std::string>("outside-project"));
+    CHECK(win.blob_refusal("unknown") == std::optional<std::string>("not-found"));
+    CHECK(!win.blob_refusal("later-ok") && !win.get_blob("later-ok"));
+    CHECK(srv.blobs_awaited() == 2);
+
+    // Asked again while awaited: the resolver is not called again.
+    CHECK(win.request_blob("later-ok").is_ok());
+    pump(srv, win);
+    CHECK(calls["later-ok"] == 1 && srv.blobs_awaited() == 2);
+
+    // The later answers. A refusal for a blob no request awaits sends nothing.
+    CHECK(srv.put_blob("later-ok", bytes_of("PNG-bytes")).is_ok());
+    CHECK(srv.refuse_blob("later-no", "too-large").is_ok());
+    CHECK(srv.refuse_blob("never-asked", "not-image").is_ok());
+    pump(srv, win);
+    CHECK(win.get_blob("later-ok") && str_of(*win.get_blob("later-ok")) == "PNG-bytes");
+    CHECK(win.blob_refusal("later-no") == std::optional<std::string>("too-large"));
+    CHECK(!win.blob_refusal("never-asked"));
+    CHECK(srv.blobs_awaited() == 0);
+    CHECK(srv.refuse_blob("later-no", "too-large").is_ok());  // answered once: nothing more is sent
+
+    // Asking again clears the old answer and asks the resolver again (the file may have changed).
+    CHECK(win.request_blob("now").is_ok());
+    CHECK(!win.blob_refusal("now"));
+    pump(srv, win);
+    CHECK(calls["now"] == 2);
+    CHECK(win.blob_refusal("now") == std::optional<std::string>("outside-project"));
+
+    // A wire 2.0 window: the SyncError, never a frame it cannot read.
+    sync_ns::MemoryChannelPair old_link;
+    sync_ns::ServerSync srv_old(*store, old_link.server_side());
+    CHECK(srv_old.start().is_ok());
+    sync_ns::WindowOptions old_opt;
+    old_opt.version.wire_minor = 0;
+    sync_ns::WindowSync old_win(old_link.window_side(), old_opt);
+    pump(srv_old, old_win);
+    CHECK(old_win.request_blob("missing").is_ok());
+    CHECK(srv_old.tick().is_ok());
+    const sync_ns::Status got = old_win.tick();
+    CHECK(got.code == sync_ns::Code::NotFound && got.message.find("blob not found: missing") != std::string::npos);
+    CHECK(!old_win.blob_refusal("missing"));
 }
 
 void test_functional_posix_or_win32_store_sync() {
@@ -3386,6 +3458,7 @@ int main(int argc, char** argv) {
         test_handover_zero_resync_and_idempotent_commands();
         test_lost_ack_command_only_handover();
         test_blobs_and_version_mismatch_refusals();
+        test_blob_resolver_answers_now_or_later();
         test_session_cursor_pending_waits();
         test_cursor_only_publishes_changed_sessions();
         test_stop_grey_pip();

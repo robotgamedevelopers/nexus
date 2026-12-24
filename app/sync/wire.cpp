@@ -207,7 +207,7 @@ Status pop_frame(std::vector<std::uint8_t>& rx_buf, FrameHeader& out_hdr, store:
     }
     const std::uint8_t raw_type = r.u8();
     if (!r.ok() || raw_type < static_cast<std::uint8_t>(MsgType::WindowHello) ||
-        raw_type > static_cast<std::uint8_t>(MsgType::CommandWatermark)) {
+        raw_type > static_cast<std::uint8_t>(MsgType::BlobRefused)) {
         rx_buf.clear();
         return Status::make(Code::Failed, "invalid sync message type");
     }
