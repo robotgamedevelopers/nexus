@@ -109,8 +109,8 @@ CloseConn(c) ==
                    repliesDelivered>>
     /\ UNCHANGED brokerVars
 
-\* b: a BrokerOwned run. Its plan makes a scratch directory and grants no seat root; a seat run grants its seat's
-\* roots and has no scratch directory.
+\* b: a BrokerOwned run. Its plan grants no seat root; a seat run grants its seat's roots. The plan is made here to
+\* check the request, and given up at once: the run, which may wait for a worker, has no scratch directory yet.
 SubmitRun(c, b) ==
     /\ c \in ConnSlots
     /\ b \in BOOLEAN
@@ -121,13 +121,15 @@ SubmitRun(c, b) ==
        /\ runConn' = [runConn EXCEPT ![r] = c]
        /\ phase' = [phase EXCEPT ![r] = "submitted"]
        /\ brokerRun' = [brokerRun EXCEPT ![r] = b]
-       /\ scratch' = [scratch EXCEPT ![r] = IF b THEN "made" ELSE "none"]
+       /\ UNCHANGED scratch
        /\ seatRootsGranted' = [seatRootsGranted EXCEPT ![r] = IF b THEN Fault = "broker_seat_roots" ELSE TRUE]
        /\ UNCHANGED <<connOpen, cancelRegistered, cancelPending, groupAlive,
                       leaderExited, leaderReaped, pipesOpen, drainSteps,
                       chunksEmitted, streamQueued, retired, streamDeliveredAfterRetire,
                       replyDecided, replyQueued, repliesDelivered>>
 
+\* The run's start, on the worker: its plan is made again (a broker run's scratch directory with it) and its program
+\* spawned; a run cancelled before its start never makes one.
 \* Worker spawns child process group before registering live cancel hook (opening the spawn-to-register window).
 SpawnProcess(r) ==
     /\ r \in Runs
@@ -135,11 +137,11 @@ SpawnProcess(r) ==
     /\ IF cancelPending[r]
        THEN /\ phase' = [phase EXCEPT ![r] = "completing"]
             /\ UNCHANGED <<groupAlive, pipesOpen>>
-            /\ RemoveScratch(r)
+            /\ UNCHANGED scratch
        ELSE /\ phase' = [phase EXCEPT ![r] = "spawned"]
             /\ groupAlive' = [groupAlive EXCEPT ![r] = TRUE]
             /\ pipesOpen' = [pipesOpen EXCEPT ![r] = TRUE]
-            /\ UNCHANGED scratch
+            /\ scratch' = [scratch EXCEPT ![r] = IF brokerRun[r] THEN "made" ELSE "none"]
     /\ UNCHANGED <<brokerRun, seatRootsGranted>>
     /\ UNCHANGED <<connOpen, nextRun, runConn, cancelRegistered, cancelPending,
                    leaderExited, leaderReaped, drainSteps, chunksEmitted,
@@ -186,7 +188,7 @@ CancelOrTimeout(r) ==
        ELSE /\ UNCHANGED <<replyDecided, replyQueued>>
     \* Reversed witness: removing the scratch directory when the cancel arrives, not when the program has ended.
     /\ scratch' = [scratch EXCEPT ![r] =
-        IF Fault = "broker_scratch_early" /\ brokerRun[r] THEN "removed" ELSE scratch[r]]
+        IF Fault = "broker_scratch_early" /\ scratch[r] = "made" THEN "removed" ELSE scratch[r]]
     /\ UNCHANGED <<brokerRun, seatRootsGranted>>
     /\ UNCHANGED <<connOpen, nextRun, runConn, phase, cancelRegistered, leaderReaped,
                    pipesOpen, drainSteps, chunksEmitted, streamDeliveredAfterRetire,
@@ -395,9 +397,9 @@ ScratchOnlyForBrokerRuns ==
 ScratchOutlivesProgram ==
     \A r \in Runs : scratch[r] = "removed" => (~groupAlive[r] /\ ~pipesOpen[r])
 
-\* Invariant 8 (BrokerOwned): a run that has finished has no scratch directory left.
+\* Invariant 8 (BrokerOwned): a run that has finished, or waits for its start, has no scratch directory.
 NoScratchLeak ==
-    \A r \in Runs : (brokerRun[r] /\ phase[r] \in {"completing", "done"}) => scratch[r] = "removed"
+    \A r \in Runs : (brokerRun[r] /\ phase[r] \in {"submitted", "completing", "done"}) => scratch[r] # "made"
 
 \* Invariant 9 (BrokerOwned): a broker run is never granted the caller seat's roots.
 BrokerRunsGetNoSeatRoots ==
