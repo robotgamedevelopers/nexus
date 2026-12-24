@@ -1491,8 +1491,10 @@ std::string BusEngine::delivery_status(std::string_view caller_ai, std::string_v
         if (ascii_lower(m.from_ai) != low) return {};
         switch (m.stage) {
             case MessageStage::Delivered:
-                return "DELIVERED " + utc_time(m.delivered_at_ms) + ": " + m.to_ai + " was given it in turn " +
-                       std::to_string(m.turn) + ".";
+                // A take can be retried. Its counter is not the driver's turn number (v1 Hub::busDelivery).
+                return "DELIVERED at " + (m.delivered_at_ms ? utc_time(m.delivered_at_ms)
+                                                            : "a time not known (before the server last started)") +
+                       ": " + m.to_ai + " was given it in a turn.";
             case MessageStage::Held:
                 return "QUEUED since " + utc_time(m.sent_at_ms) + ": nexus holds it. " + m.hold_reason;
             case MessageStage::Queued:

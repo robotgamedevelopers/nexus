@@ -6,6 +6,8 @@
 #include <memory>
 #include <set>
 #include <string>
+#include <string_view>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -60,6 +62,114 @@ window::TabState make_ai_tab(std::uint64_t tab_id, std::uint64_t sid, std::strin
     t.group = window::TabGroup::Ai;
     t.title = std::move(title);
     return t;
+}
+
+// The phone conversation and pad sizes from tests/ios/tests.cmake. Exercise
+// the v2 shell's draw commands, without a device, a provider or a transport.
+void test_mobile_conversation(window::FormFactor form) {
+    const bool phone = form == window::FormFactor::Phone;
+    store::MemFs fs;
+    std::unique_ptr<store::Store> st;
+    CHECK(store::Store::open(fs, "mobile", store::OpenOptions{}, st).is_ok());
+    sync::SessionProjectionInput first;
+    first.session_id = 11;
+    first.session_id_str = "11";
+    first.driver_alive = true;
+    first.transcript_entries.push_back({1, 1, sync::SyncedTranscriptKind::Ai, true, false, "first reply"});
+    CHECK(sync::publish_session_projection(*st, first).is_ok());
+    auto second = first;
+    second.session_id = 22;
+    second.session_id_str = "22";
+    second.transcript_entries.clear();
+    second.transcript_entries.push_back({1, 1, sync::SyncedTranscriptKind::Person, true, false, "second prompt"});
+    CHECK(sync::publish_session_projection(*st, second).is_ok());
+
+    sync::MemoryChannelPair pair;
+    sync::ServerSync srv(*st, pair.server_side());
+    CHECK(srv.start().is_ok());
+    sync::WindowOptions opts;
+    opts.client_id = phone ? "phone" : "pad";
+    opts.client_epoch = 1;
+    sync::WindowSync win(pair.window_side(), opts);
+    CHECK(win.send_hello().is_ok());
+
+    window::ChromeConfig chrome;
+    chrome.is_ipados = !phone;
+    window::WindowShell shell(chrome, window::PlatformAuthKind::AppleLocalAuthentication, 600.0, false);
+    const float width = phone ? 402.0f : 1032.0f;
+    const float height = phone ? 874.0f : 1376.0f;
+    // What the device says, kept here: the shell's own metrics are held to it, never taken for it.
+    window::SafeInsets safe{24, 0, 20, 0};
+    float screen_w = width, screen_h = height;
+    shell.set_viewport(form, screen_w, screen_h, safe, phone);
+    CHECK(shell.open_tab(make_ai_tab(1, 11, "Alpha")).is_ok());
+    CHECK(shell.open_tab(make_ai_tab(2, 22, "Beta")).is_ok());
+    CHECK(shell.select_tab(2, 0.0).is_ok());
+    window::WidgetTree tree;
+    window::WidgetNode slot;
+    slot.kind = window::WidgetKind::Scroll;
+    slot.session_transcript = true;
+    (void)tree.add_node(std::move(slot));
+    shell.set_panel_tree(0, std::move(tree));
+    pump(srv, win, shell);
+    CHECK(win.ready());
+
+    // A matching string alone could be offscreen or inside a clipped-out row.
+    // Check its box against the safe viewport and every enclosing clip. Keep
+    // reporting even clipped matches so negative assertions reject them too.
+    // A line's box is its whole column: text wider than its column is not seen here.
+    const auto has_text = [&](const window::RenderedFrame& frame, std::string_view text) {
+        const auto m = shell.responsive_metrics();
+        CHECK(m.viewport_w == screen_w && m.viewport_h == screen_h);
+        CHECK(m.safe.top == safe.top && m.safe.left == safe.left);
+        CHECK(m.safe.bottom == safe.bottom && m.safe.right == safe.right);
+        // Under the phone's back bar or the tablet's strip, and above the home bar.
+        CHECK(m.content_top >= safe.top + 44.0f && m.content_bottom <= screen_h - safe.bottom);
+        std::vector<window::Rect> clips{{safe.left, safe.top, screen_w - safe.left - safe.right,
+                                        screen_h - safe.top - safe.bottom}};
+        for (std::size_t i = 0; i < frame.cmd_count; ++i) {
+            const auto& cmd = frame.cmds[i];
+            if (cmd.kind == window::DrawCmdKind::ClipPush) {
+                clips.push_back(cmd.rect);
+            } else if (cmd.kind == window::DrawCmdKind::ClipPop) {
+                CHECK(clips.size() > 1);
+                if (clips.size() > 1) clips.pop_back();
+            } else if (cmd.text == text) {
+                const auto& r = cmd.rect;
+                CHECK(r.w > 0 && r.h > 0);
+                for (const auto& clip : clips) {
+                    CHECK(r.x >= clip.x && r.x + r.w <= clip.x + clip.w);
+                    CHECK(r.y >= clip.y && r.y + r.h <= clip.y + clip.h);
+                }
+                return true;
+            }
+        }
+        return false;
+    };
+    const auto portrait = shell.render_active_frame(0, &win, {}, true);
+    CHECK(has_text(portrait, "second prompt"));
+    CHECK(!has_text(portrait, "first reply"));
+    CHECK(has_text(portrait, "Alpha") == !phone);
+    CHECK(has_text(portrait, "Beta") == !phone);
+
+    // A reply delivered during rotation stays with its own conversation.
+    safe = {0, 32, 16, 32};
+    std::swap(screen_w, screen_h);
+    shell.set_viewport(form, screen_w, screen_h, safe, phone);
+    second.transcript_entries.push_back({2, 1, sync::SyncedTranscriptKind::Ai, true, false, "second reply"});
+    CHECK(sync::publish_session_projection(*st, second).is_ok());
+    pump(srv, win, shell);
+    CHECK(shell.tab_strip().active_tab_id() == 2);
+    const auto landscape = shell.render_active_frame(1, &win, {}, true);
+    CHECK(has_text(landscape, "second prompt"));
+    CHECK(has_text(landscape, "second reply"));
+    CHECK(!has_text(landscape, "first reply"));
+    CHECK(has_text(landscape, "Beta") == !phone);
+    CHECK(shell.select_tab(1, 0.0).is_ok());
+    const auto other = shell.render_active_frame(2, &win, {}, true);
+    CHECK(has_text(other, "first reply"));
+    CHECK(!has_text(other, "second prompt"));
+    CHECK(!has_text(other, "second reply"));
 }
 
 // 1. Multi-tab prompt submission + durable outbox drain + transcript/status projection (sid=1,2,3)
@@ -395,6 +505,8 @@ void test_all_five_replicated_kinds_in_one_cycle() {
 }  // namespace
 
 int main() {
+    test_mobile_conversation(window::FormFactor::Phone);
+    test_mobile_conversation(window::FormFactor::Tablet);
     test_multitab_prompts_and_link_drop_dedup();
     test_crash_recovery_uncertain_and_tab_switches();
     test_all_five_replicated_kinds_in_one_cycle();

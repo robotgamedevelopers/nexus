@@ -267,8 +267,36 @@ int main(int argc, char** argv) {
             const int idx = l.owner == "o1" ? 0 : (l.owner == "o2" ? 1 : -1);
             if (idx >= 0) { rh[idx] = l.exclusive ? 2 : l.slots; rx[idx] = l.exclusive; }
         }
+        // Ended-work lines owed: the store's (read back from disk) and the tracker's memory.
         EndedSessionState est;
-        const std::size_t owed = ds.ended->inspect("s1", est) ? est.pending_lines.size() : 0;
+        const std::size_t owed_mem = ds.ended->inspect("s1", est) ? est.pending_lines.size() : 0;
+        std::size_t owed = 0;
+        {
+            std::vector<EndedSessionState> all;
+            if (ds.ended_store->load_all(all).ok()) {
+                for (const auto& st : all) if (st.session_id == "s1") owed = st.pending_lines.size();
+            }
+        }
+        // The current job as the code holds it: its row in memory, its row in the store, its held exit.
+        auto terminal = [](JobState js) {
+            return js == JobState::exited || js == JobState::cancelled || js == JobState::lost;
+        };
+        bool mem_ended = false, dur_ended = false, exit_retired = false;
+        if (env.cur_job_id != 0) {
+            JobRecord mr;
+            if (ds.jobs->get(env.cur_job_id, mr).ok()) mem_ended = terminal(mr.state);
+            std::uint64_t nid = 0;
+            std::vector<JobRecord> rows;
+            std::uint64_t held_id = 0;
+            if (ds.job_store->load(nid, rows).ok()) {
+                for (const auto& r : rows) {
+                    if (r.id == env.cur_job_id) { dur_ended = terminal(r.state); held_id = r.held_id; }
+                }
+            }
+            nexus::core::held::HeldInfo hi;
+            exit_retired = held_id != 0 && env.held.get(held_id, hi).ok() &&
+                           hi.record.state == nexus::core::held::State::retired;
+        }
         const bool own_now = !ds.ledger->list("walk-owner").empty();
         const int tc = 8;
         std::string td = "<<";
@@ -290,6 +318,11 @@ int main(int argc, char** argv) {
                               ", up |-> " + walk::boolean(env.up) +
                               ", jobState |-> \"" + env.job_state + "\"" +
                               ", endedOwed |-> " + std::to_string(owed) +
+                              ", endedMem |-> " + std::to_string(owed_mem) +
+                              ", storeOk |-> TRUE" +  // no store fault is injected here (app/jobs/tests/jobs_walk.cpp has those)
+                              ", memEnded |-> " + walk::boolean(mem_ended) +
+                              ", durEnded |-> " + walk::boolean(dur_ended) +
+                              ", exitRetired |-> " + walk::boolean(exit_retired) +
                               ", timerDue |-> " + td +
                               ", resHeld |-> <<" + std::to_string(rh[0]) + ", " + std::to_string(rh[1]) + ">>" +
                               ", resExcl |-> <<" + walk::boolean(rx[0]) + ", " + walk::boolean(rx[1]) + ">>" +
@@ -300,13 +333,33 @@ int main(int argc, char** argv) {
 
     emit_clean("init_start");
     walk::Random rnd(args.seed);
-    bool faulted = false;
     auto fail = [](const char* msg, const Status& s) {
         std::fprintf(stderr, "jobs_walk: %s: %s\n", msg, s.what.c_str());
         return 1;
     };
 
-    while (static_cast<int>(env.records.size()) - 1 < args.steps || (faulty && !faulted)) {
+    if (faulty) {
+        // Force exactly one free slot. Waiting for a random busy reply can run
+        // forever if the capacity guard itself regresses.
+        for (int owner = 1; owner <= 2; ++owner) {
+            ReserveRequest req;
+            req.owner = owner == 1 ? "o1" : "o2";
+            req.action = "acquire";
+            req.has_slots = true;
+            req.slots = owner;
+            ReserveReply reply;
+            const auto status = ds.reserve->execute(req, reply);
+            if (!status.ok()) return fail("witness acquire", status);
+            if (reply.available != 1 || reply.state != (owner == 1 ? "held" : "busy")) {
+                std::fprintf(stderr, "jobs_walk: expected one held slot and refusal of two more\n");
+                return 1;
+            }
+            env.last_said = reply.available;
+            // Only the second event is false. Claim the refused acquire happened.
+            emit_clean("res_acq", 1, 1, owner, req.slots);
+        }
+    }
+    while (!faulty && static_cast<int>(env.records.size()) - 1 < args.steps) {
         if (!env.up) {
             // EngineStart: destroy all in-memory stores/managers and reopen fresh instances from disk!
             if (!env.held.begin_app(held_ep).ok()) return 1;
@@ -457,11 +510,6 @@ int main(int argc, char** argv) {
                     env.res_tokens[oi] = rep.your_lease.token;
                     env.res_expires[oi] = rep.your_lease.expires_unix;
                     emit_clean(try_excl ? "res_excl" : "res_acq", 1, 1, oi + 1, want);
-                } else if (faulty && want == 2 && rep.state == "busy" && rep.available == 1) {
-                    // Faulty trace lies that a 2-slot acquire succeeded when only 1 slot was free!
-                    emit_clean("res_acq", 1, 1, oi + 1, 2);
-                    faulted = true;
-                    break;
                 }
             } else {
                 rr.action = "release";

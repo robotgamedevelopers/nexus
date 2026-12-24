@@ -745,6 +745,18 @@ if(NEXUS_UNIFIED_ENGINE)
         add_test(NAME app_engine_import_release_test COMMAND app_engine_import_release_test
                  WORKING_DIRECTORY "${import_release_dir}")
         set_tests_properties(app_engine_import_release_test PROPERTIES LABELS "functional" TIMEOUT 60)
+        # Row 6.3 offline only: two imports, work and returns to the same made-up v1.
+        set(rehearsal_dir "${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_import_rehearsal")
+        file(MAKE_DIRECTORY "${rehearsal_dir}")
+        add_test(NAME app_engine_import_rehearsal COMMAND app_engine_import_release_test --rehearsal
+                 WORKING_DIRECTORY "${rehearsal_dir}")
+        set_tests_properties(app_engine_import_rehearsal PROPERTIES LABELS "functional" TIMEOUT 60)
+        # The same with 30 sessions, one conversation of 60 MB and 3,000 messages, all compared by checksum (20 s).
+        set(rehearsal_size_dir "${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_import_rehearsal_size")
+        file(MAKE_DIRECTORY "${rehearsal_size_dir}")
+        add_test(NAME app_engine_import_rehearsal_size COMMAND app_engine_import_release_test --rehearsal-size
+                 WORKING_DIRECTORY "${rehearsal_size_dir}")
+        set_tests_properties(app_engine_import_rehearsal_size PROPERTIES LABELS "functional;nightly" TIMEOUT 300)
         # Row 5.1: `nexus-engine import` end to end: a made-up v1 directory, a run, a refused second run.
         add_test(NAME nexus_engine_import_cli
                  COMMAND ${CMAKE_COMMAND} "-DENGINE=$<TARGET_FILE:nexus-engine>"
@@ -827,6 +839,21 @@ if(NEXUS_UNIFIED_ENGINE)
         target_compile_options(app_engine_window_sync_l3a_test PRIVATE ${app_warnings})
         add_test(NAME app_engine_window_sync_l3a_test COMMAND app_engine_window_sync_l3a_test)
         set_tests_properties(app_engine_window_sync_l3a_test PROPERTIES LABELS "unit;functional" TIMEOUT 60)
+        # Swap 2.15, offline only: each adapter through one scripted turn. No vendor, wall or endpoint; a real turn is separate.
+        add_executable(app_engine_provider_turn_test tests/engine_provider_turn_test.cpp)
+        target_link_libraries(app_engine_provider_turn_test PRIVATE nexus_app_drivers nexus_app_broker)
+        target_compile_options(app_engine_provider_turn_test PRIVATE ${app_warnings})
+        function(app_offline_probe scope provider)
+            set(test_name app_engine_provider_turn_offline_${scope}_${provider})
+            add_test(NAME ${test_name} COMMAND app_engine_provider_turn_test ${provider})
+            set_tests_properties(${test_name} PROPERTIES LABELS unit TIMEOUT 60)
+        endfunction()
+        app_offline_probe(tool_and_turn claude)
+        app_offline_probe(tool_and_turn grok)
+        app_offline_probe(tool_and_turn antigravity)
+        app_offline_probe(turn_only codex)
+        app_offline_probe(turn_only muse)
+        app_offline_probe(version broker)
         add_executable(app_engine_first_turn_desktop_test tests/engine_first_turn_desktop_test.cpp)
         target_link_libraries(app_engine_first_turn_desktop_test PRIVATE nexus_app_engine)
         target_compile_options(app_engine_first_turn_desktop_test PRIVATE ${app_warnings})
@@ -1414,6 +1441,27 @@ if(NEXUS_UNIFIED_ENGINE)
                        WALK app_engine_seat_streams_walk DATA EngineSeatStreamsTraceData SEED 20212 STEPS 180
                        FAULTY partial-shift)
 
+            add_executable(app_engine_turn_walk tests/engine_turn_walk.cpp)
+            target_link_libraries(app_engine_turn_walk PRIVATE nexus_app_engine)
+            target_include_directories(app_engine_turn_walk PRIVATE
+                ${CMAKE_CURRENT_SOURCE_DIR}/../core ${CMAKE_CURRENT_SOURCE_DIR}/../core/tests)
+            target_compile_options(app_engine_turn_walk PRIVATE ${app_warnings})
+            if(MSVC)
+                target_compile_definitions(app_engine_turn_walk PRIVATE _CRT_SECURE_NO_WARNINGS)
+            endif()
+            engine_tlc(app_engine_tlc_turn EngineTurn EngineTurn.cfg pass)
+            engine_tlc(app_engine_tlc_turn_drop EngineTurn witnesses/WEngineTurnDrop.cfg
+                       invariant PROPERTY Accounted)
+            engine_tlc(app_engine_tlc_turn_stale EngineTurn witnesses/WEngineTurnStale.cfg
+                       invariant PROPERTY RightTurn)
+            foreach(seed 1 2 3)
+                engine_tlc(app_engine_tlc_turn_trace_${seed} EngineTurnTrace EngineTurnTrace.cfg pass
+                           WALK app_engine_turn_walk DATA EngineTurnTraceData SEED ${seed} STEPS 32)
+            endforeach()
+            engine_tlc(app_engine_tlc_turn_trace_bad EngineTurnTrace EngineTurnTrace.cfg
+                       invariant PROPERTY Matches WALK app_engine_turn_walk DATA EngineTurnTraceData
+                       SEED 1 STEPS 32 FAULTY owner)
+
             engine_tlc(app_engine_tlc_login_seed LoginSeed LoginSeed.cfg pass NODEADLOCK)
             engine_tlc(app_engine_tlc_login_seed_stuck LoginSeed witnesses/WLoginSeedStuck.cfg
                        invariant PROPERTY NeverStuck NODEADLOCK)
@@ -1703,6 +1751,9 @@ if(NEXUS_UNIFIED_ENGINE)
             add_test(NAME app_engine_roster_keep_out_wall_test COMMAND app_engine_roster_settings_test real-wall
                      WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_roster_keep_out_wall_test)
             set_tests_properties(app_engine_roster_keep_out_wall_test PROPERTIES LABELS functional TIMEOUT 60)
+        endif()
+        if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+            add_subdirectory(tests/soak)
         endif()
         add_executable(app_engine_bus_per_record_test tests/engine_bus_per_record_test.cpp)
         target_link_libraries(app_engine_bus_per_record_test PRIVATE nexus_app_engine)

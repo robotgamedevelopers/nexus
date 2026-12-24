@@ -140,3 +140,8 @@ add_executable(app_transcript_walk transcript_walk.cpp)
 target_compile_definitions(app_transcript_walk PRIVATE ${test_defs})
 target_link_libraries(app_transcript_walk PRIVATE nexus_app_sync)
 target_compile_options(app_transcript_walk PRIVATE ${app_sync_warnings})
+
+add_executable(app_sync_prompt_walk prompt_walk.cpp)
+target_compile_definitions(app_sync_prompt_walk PRIVATE ${test_defs})
+target_link_libraries(app_sync_prompt_walk PRIVATE nexus_app_sync)
+target_compile_options(app_sync_prompt_walk PRIVATE ${app_sync_warnings})

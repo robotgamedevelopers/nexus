@@ -50,6 +50,9 @@ target_link_libraries(core_window_test PRIVATE Threads::Threads)
 # must see both orders; and core's peak memory with every external-surface slot in use. Linux only: its one user is
 # window/linux.cpp, so elsewhere these would test code no build ships (and lengthen the 2-minute Windows legs).
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    # Intercept only this executable's Wayland loader. No system display or shared library needed.
+    core_test(core_window_wayland_test window_wayland_test.cpp functional nexus_core_window)
+    target_link_options(core_window_wayland_test PRIVATE -Wl,--wrap=dlopen,--wrap=dlsym,--wrap=dlclose)
     core_test(core_window_scratch_test window_scratch_test.cpp unit nexus_core_window)
     target_link_libraries(core_window_scratch_test PRIVATE Threads::Threads)
     core_test(core_window_scratch_peak window_scratch_peak.cpp functional nexus_core_window)

@@ -1,4 +1,4 @@
-# App A1+A7 TLA+ checks (label model): AppRuntime.tla + AppBroker.tla, reversed witnesses, and traced code walks.
+# App runtime, broker and engine jobs TLA+ checks (label model): AppRuntime.tla + AppBroker.tla + AppJobsTrace.tla, reversed witnesses, and traced code walks.
 if("$ENV{TLA2TOOLS_JAR}" STREQUAL "" OR NOT EXISTS "$ENV{TLA2TOOLS_JAR}")
     message(FATAL_ERROR "NEXUS_APP_MODELS is ON but TLA2TOOLS_JAR ('$ENV{TLA2TOOLS_JAR}') is not tla2tools.jar")
 endif()
@@ -10,8 +10,11 @@ endif()
 set(app_tlc_script "${PROJECT_SOURCE_DIR}/../core/cmake/tlc.cmake")
 
 function(app_tlc name module cfg expect)
-    cmake_parse_arguments(T "NODEADLOCK" "PROPERTY;WALK;DATA;SEED;STEPS;FAULTY" "" ${ARGN})
-    set(defs -DWORK=${CMAKE_CURRENT_BINARY_DIR}/work/${name} -DMODELS=${CMAKE_CURRENT_SOURCE_DIR}
+    cmake_parse_arguments(T "NODEADLOCK" "PROPERTY;WALK;DATA;SEED;STEPS;FAULTY;MODELS" "" ${ARGN})
+    if(NOT T_MODELS)
+        set(T_MODELS "${CMAKE_CURRENT_SOURCE_DIR}")
+    endif()
+    set(defs -DWORK=${CMAKE_CURRENT_BINARY_DIR}/work/${name} -DMODELS=${T_MODELS}
              -DMODULE=${module} -DCFG=${cfg} -DEXPECT=${expect})
     if(T_PROPERTY)
         list(APPEND defs -DPROPERTY=${T_PROPERTY})
@@ -106,4 +109,17 @@ if(TARGET app_broker_ssh_job_sweep_walk)
         app_tlc(app_tlc_job_sweep_trace_faulty_${fault} JobSweepTrace JobSweepTrace.cfg invariant PROPERTY TraceMatches
                 WALK app_broker_ssh_job_sweep_walk DATA JobSweepTraceData SEED 1 STEPS 300 FAULTY ${fault})
     endforeach()
+endif()
+
+# Replay the job managers over the engine's A2 store adapters (app/engine/jobs_store.h), closed and opened again at
+# every restart. The standalone jobs walk has stores of its own. Each replay has its own working directory and data file.
+if(TARGET app_engine_jobs_walk)
+    set(engine_jobs_trace MODELS "${CMAKE_CURRENT_SOURCE_DIR}/../jobs/models"
+                          WALK app_engine_jobs_walk DATA AppJobsTraceData)
+    foreach(seed 1 2 3)
+        app_tlc(app_tlc_engine_jobs_trace_${seed} AppJobsTrace AppJobsTrace.cfg pass
+                ${engine_jobs_trace} SEED ${seed} STEPS 250)
+    endforeach()
+    app_tlc(app_tlc_engine_jobs_trace_faulty AppJobsTrace AppJobsTrace.cfg deadlock
+            ${engine_jobs_trace} SEED 1 STEPS 2 FAULTY overcapacity)
 endif()
