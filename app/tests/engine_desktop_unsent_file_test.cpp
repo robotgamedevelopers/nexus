@@ -155,7 +155,7 @@ void unwritable(const char* repo_root) {
     {
         Desktop desk(server, w.config);
         const auto sid = show_alpha(desk);
-        prompt(w, desk, sid, "kept one");
+        prompt(w, desk, sid, "written down");
         require(desk.window().flush_composer_checkpoint_for_test().ok() && fs::exists(w.file()), "the file is written");
         fs::rename(there, away);
         prompt(w, desk, sid, "unkept one");
@@ -177,8 +177,8 @@ void unwritable(const char* repo_root) {
     Desktop desk(server, w.config);
     const auto sid = show_alpha(desk);
     prompt(w, desk, sid, "after the restart");
-    for (const char* words : {"kept one", "unkept one", "unkept two", "unkept three", "after the restart"}) {
-        require(w.times(words) == 1 + (std::string(words) == "kept one" ? w.times("unkept one") : 0), words);
+    for (const char* words : {"written down", "unkept one", "unkept two", "unkept three", "after the restart"}) {
+        require(w.times(words) == 1, words);
     }
     require(desk.window().flush_composer_checkpoint_for_test().ok() && !says(desk, sid, "is not being saved"), "and is kept again");
 }
