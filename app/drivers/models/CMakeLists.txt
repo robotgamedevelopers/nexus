@@ -104,6 +104,21 @@ app_drivers_tlc(app_drivers_tlc_sign_in_trace_faulty_output AppDriversSignInTrac
                 PROPERTY Matches NODEADLOCK
                 WALK app_drivers_sign_in_walk DATA AppDriversSignInTraceData SEED 1 STEPS 200 FAULTY outputlifts)
 
+# A login refused in words that may be the network's (sign_in.cpp ask_login_reach), and its trace walk.
+app_drivers_tlc(app_drivers_tlc_login_reach AppDriversLoginReach AppDriversLoginReach.cfg pass NODEADLOCK)
+app_drivers_tlc(app_drivers_tlc_login_reach_believe AppDriversLoginReach witnesses/WAppDriversLoginReachBelieve.cfg
+                invariant PROPERTY BelievedOnlyWhenReached NODEADLOCK)
+app_drivers_tlc(app_drivers_tlc_login_reach_mail AppDriversLoginReach witnesses/WAppDriversLoginReachMailWhileCut.cfg
+                invariant PROPERTY NothingOpensWhileCut NODEADLOCK)
+app_drivers_tlc(app_drivers_tlc_login_reach_no_retry AppDriversLoginReach witnesses/WAppDriversLoginReachNoRetry.cfg
+                temporal NODEADLOCK)
+foreach(seed 1 2 3)
+    app_drivers_tlc(app_drivers_tlc_login_reach_trace_${seed} AppDriversLoginReachTrace AppDriversLoginReachTrace.cfg pass
+                    WALK app_drivers_login_reach_walk DATA AppDriversLoginReachTraceData SEED ${seed} STEPS 300)
+endforeach()
+app_drivers_tlc(app_drivers_tlc_login_reach_trace_faulty AppDriversLoginReachTrace AppDriversLoginReachTrace.cfg deadlock
+                WALK app_drivers_login_reach_walk DATA AppDriversLoginReachTraceData SEED 1 STEPS 300 FAULTY believe)
+
 # The Grok child batch (nexus_child_batch, app/drivers/grok_batch.h), ported with v1's model (main 1.0.73, #2054).
 app_drivers_tlc(app_drivers_tlc_grok_batch GrokChildBatch GrokChildBatch.cfg pass)
 app_drivers_tlc(app_drivers_tlc_grok_batch_restart_wipes GrokChildBatch witnesses/WGrokBatchRestartWipes.cfg invariant PROPERTY NoSilentLoss)

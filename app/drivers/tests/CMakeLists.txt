@@ -22,6 +22,11 @@ add_executable(app_drivers_sign_in_walk sign_in_walk.cpp)
 target_link_libraries(app_drivers_sign_in_walk PRIVATE nexus_app_drivers)
 target_compile_options(app_drivers_sign_in_walk PRIVATE ${app_drivers_test_warnings})
 
+# The walk of a login the network cut (models/AppDriversLoginReachTrace.tla).
+add_executable(app_drivers_login_reach_walk login_reach_walk.cpp)
+target_link_libraries(app_drivers_login_reach_walk PRIVATE nexus_app_drivers)
+target_compile_options(app_drivers_login_reach_walk PRIVATE ${app_drivers_test_warnings})
+
 # The Grok child batch's trace walk (models/GrokChildBatchTrace.tla).
 add_executable(app_drivers_grok_batch_walk grok_batch_walk.cpp)
 target_link_libraries(app_drivers_grok_batch_walk PRIVATE nexus_app_drivers)
@@ -259,6 +264,9 @@ if(APP_DRIVERS_TESTS)
         rpc_refusal_other_words_is_not_sign_in
         rpc_prompt_refusal_is_not_sign_in
         rpc_refusal_without_network_is_unreachable
+        rpc_refusal_is_believed_once_the_provider_answers
+        rpc_refusal_the_network_explains_is_tried_again
+        rpc_refusal_whose_stderr_names_the_network
         codex_account_read_signed_out
         codex_chatgpt_account_is_signed_in
         muse_account_read_signed_out

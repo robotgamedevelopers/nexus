@@ -271,6 +271,15 @@ public:
     // What a start is refused with while an answer is on its way.
     static constexpr std::string_view kLoginRenewing =
         "the account's login is being renewed: the driver starts at the next turn, when that is done";
+    // Asks, off the loop, whether the provider of a harness's login can be reached (v1 reach.py cut): the harness's own log
+    // since `since_ms` (0: not looked at), then a connection to the sign-in host. Answered once by login_reach_answer with
+    // the same `check`; false when it cannot be asked. With none set, a refusal is believed as it is.
+    using LoginReach = std::function<bool(const SessionConfig&, std::uint64_t check, std::uint64_t since_ms)>;
+    void set_login_reach(LoginReach fn) { login_reach_ = std::move(fn); }
+    // `why`: the network's cause in a few words, or empty when the host answered.
+    // For the walk: "ok", "asking", "cut" or "recheck".
+    std::string_view login_reach_state(const std::string& session_id) const;
+    Status login_reach_answer(const std::string& session_id, std::uint64_t check, std::string_view why, std::uint64_t now_ms);
     void set_login_renewer(LoginRenewer renewer) { login_renewer_ = std::move(renewer); }
     // The accounts Claude drivers run on, each with the program they run and whether work holds its token (v1
     // Drivers::accountUse: a turn or a background agent; a driver whose token was refused holds none).
@@ -536,6 +545,17 @@ private:
         // sign_in.cpp. A driver that was to start (a restart, a changed wall) while the login was being renewed: it starts
         // with the answer, prompt or none, so that another AI's message finds it.
         bool start_owed = false;
+        // sign_in.cpp. A refused login that may be the network's: `check` is the question out (0: none), `refusal` what is
+        // said if the host answers. `cut`: it cannot be reached; asked again at `retry_ms`, and what is not the
+        // person's waits. `tries` counts the cuts since a turn was answered, for v1's recovery backoff.
+        struct Reach {
+            std::uint64_t check = 0;
+            std::string refusal;
+            bool cut = false;
+            std::uint64_t retry_ms = 0;
+            std::size_t tries = 0;
+        } reach;
+        std::uint64_t started_ms = 0;  // the clock as this driver started, 0 when it was not known
         std::uint64_t started_seq = 0;
         // The running driver's stderr, redacted: made at its first line, dropped when a new driver is spawned or
         // adopted (v1's tail is per harness process). drain_stderr fills it; the exit cause quotes it.
@@ -575,6 +595,13 @@ private:
     bool held_for_sign_in(const Runtime& rt) const;
     bool waits_for_login(const Runtime& rt, bool person) const;
     void start_owed_driver(Runtime& rt);
+    // sign_in.cpp: a refusal the network may explain, the retry of one it did, and the two things a turn's error leaves.
+    bool ask_login_reach(Runtime& rt, const proto::Error& refusal, std::uint64_t failed_turn, std::uint64_t now_ms);
+    void login_cut(Runtime& rt, std::uint64_t failed_turn, std::uint64_t now_ms);
+    Status retry_login_if_due(Runtime& rt, std::uint64_t now_ms);
+    Status login_reached(Runtime& rt, std::uint64_t now_ms);
+    proto::Error refusal_as_read(const Runtime& rt, const proto::Error& said) const;
+    Status tell_turn_error(Runtime& rt, proto::ErrorCode code, std::string_view cause);
     bool hold_for_renewal(Runtime& rt, std::uint64_t failed_turn, std::uint64_t now_ms);
     bool person_first_while_signed_out(Runtime& rt);
     void lift_hold_for_person(Runtime& rt);
@@ -602,6 +629,7 @@ private:
     static constexpr std::string_view kSignInGoOn = "The session was interrupted. Please continue";
     // v1's first recovery backoff (drivers.h:167, recoveryBackoff{5'000, 30'000, 120'000}).
     static constexpr std::uint64_t kSignInGoOnBackoffMs = 5000;
+    static constexpr std::uint64_t kLoginRetryMs[] = {5000, 30000, 120000};
     static constexpr std::string_view kLoginWake = "The login is ready; resuming pending work.";
     static constexpr std::string_view kHeldForSignIn = "held for sign-in: its sender keeps it until the account signs in";
     void sync_steer_tracking(Runtime& rt);
@@ -678,6 +706,8 @@ private:
     WallEnvWrapper wall_env_wrapper_;
     ClaudeTokenSource claude_token_source_;
     LoginRenewer login_renewer_;
+    LoginReach login_reach_;
+    std::uint64_t login_check_seq_ = 0;
     AdminAuthority admin_authority_;
     EngineEnvLookup engine_env_;
     std::vector<std::string> walled_system_reach_;

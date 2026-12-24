@@ -99,6 +99,7 @@ public:
         return n;
     }
 
+    std::string stderr_line;  // what every driver writes to its stderr as it starts
     std::size_t spawns = 0;
     std::vector<std::pair<std::int64_t, std::string>> written;
     std::set<std::int64_t> ended;
@@ -133,6 +134,11 @@ private:
             }
             return s;
         }
+        void take_stderr_lines(std::vector<std::string>& lines, std::vector<proto::OversizedLine>& over) override {
+            h_->take_stderr_lines(lines, over);
+            if (!said_ && !r_.stderr_line.empty()) lines.push_back(r_.stderr_line);
+            said_ = true;
+        }
         ProcessExit poll_exit() override { return h_->poll_exit(); }
         Status terminate(bool force) override {
             r_.ended.insert(h_->pid());
@@ -143,6 +149,7 @@ private:
     private:
         Router& r_;
         std::unique_ptr<ProcessHandle> h_;
+        bool said_ = false;
     };
 
     MockProcessHost inner_;
@@ -910,7 +917,7 @@ bool is_open(Harness h, const std::string& method) {
 // as a function of the request id (empty: no answer).
 using Answers = std::map<std::string, std::function<std::string(std::uint64_t)>>;
 
-void rpc_turn(Rig& r, Harness h, Answers answers) {
+void rpc_answers(Rig& r, Harness h, Answers answers) {
     r.host.respond = [h, answers](const std::string& method, std::uint64_t id) -> std::vector<std::string> {
         if (auto it = answers.find(method); it != answers.end()) {
             std::string line = it->second(id);
@@ -934,6 +941,10 @@ void rpc_turn(Rig& r, Harness h, Answers answers) {
         if (method == "_x.ai/billing") return {rpc_result(id, R"({"subscription_tier":"SuperGrok","on_demand_enabled":false})")};
         return {};
     };
+}
+
+void rpc_turn(Rig& r, Harness h, Answers answers) {
+    rpc_answers(r, h, std::move(answers));
     r.add("v1", "ada", "acct-a", h);
     std::uint64_t turn = 0;
     const Status submitted = r.mgr->submit_prompt("v1", "hi", &turn, false, 1000);
@@ -1043,6 +1054,94 @@ void rpc_refusal_without_network_is_unreachable() {
                                                       R"({"cause":"dial tcp: lookup auth.x.ai: no such host"})"),
                                         true));
         CHECK(!r.s("v1").sign_in_held);
+    }
+}
+
+// What the manager asked of the network, answered by the test.
+struct Reach {
+    std::vector<std::uint64_t> asked;
+    void on(Rig& r) {
+        r.mgr->set_login_reach([this](const SessionConfig&, std::uint64_t check, std::uint64_t) {
+            asked.push_back(check);
+            return true;
+        });
+    }
+};
+
+constexpr Harness kRpcLogins[] = {Harness::Grok, Harness::Antigravity, Harness::Muse};
+
+// reach.py cut's probe (:163-189), test_reach.py: with the provider's host answering, the refusal stands as a lost login;
+// not before.
+void rpc_refusal_is_believed_once_the_provider_answers() {
+    for (Harness h : kRpcLogins) {
+        Rig r;
+        Reach net;
+        net.on(r);
+        rpc_turn(r, h, open_answered_by(h, error_body(-32000, "Authentication required"), true));
+        CHECK(net.asked.size() == 1);
+        CHECK(!r.s("v1").sign_in_held && !r.mgr->account_signed_out("acct-a") && !r.s("v1").last_turn_errored);
+        CHECK(r.mgr->login_reach_answer("v1", 999, "", 1500).is_ok());  // another question's answer
+        CHECK(!r.s("v1").sign_in_held);
+        CHECK(r.mgr->login_reach_answer("v1", net.asked[0], "", 1500).is_ok());
+        CHECK(r.s("v1").sign_in_held && r.mgr->account_signed_out("acct-a"));
+        CHECK(r.s("v1").last_error_message.find("Authentication required") != std::string::npos);
+    }
+}
+
+// Supervisor::owe and recover (supervisor.cpp:2654-2702): the login is kept, nobody is signed out, another AI's message
+// waits, and once the provider answers the cut turn goes on with nobody typing.
+void rpc_refusal_the_network_explains_is_tried_again() {
+    for (Harness h : kRpcLogins) {
+        Rig r;
+        Reach net;
+        net.on(r);
+        rpc_turn(r, h, open_answered_by(h, error_body(-32000, "Authentication required"), true));
+        CHECK(net.asked.size() == 1);
+        CHECK(r.mgr->login_reach_answer("v1", net.asked[0], "no DNS answer", 2000).is_ok());
+        CHECK(!r.s("v1").sign_in_held && !r.mgr->account_signed_out("acct-a"));
+        CHECK(r.s("v1").last_error_code == "unreachable");
+        CHECK(r.s("v1").last_error_message.find("Can't reach ") == 0 &&
+              r.s("v1").last_error_message.find("no DNS answer") != std::string::npos);
+        const std::size_t spawns = r.host.spawns;
+        CHECK(r.mgr->submit_prompt("v1", "q-mail", nullptr, true, 2100).is_ok());
+        r.poll("v1", 6900);
+        CHECK(net.asked.size() == 1 && r.host.spawns == spawns);
+        r.poll("v1", 7000);  // 5 s, then 30: v1's recovery backoff
+        CHECK(net.asked.size() == 2);
+        CHECK(r.mgr->login_reach_answer("v1", net.asked[1], "no DNS answer", 7100).is_ok());
+        const std::size_t told = r.s("v1").transcript.size();
+        r.poll("v1", 37000);
+        CHECK(net.asked.size() == 2);
+        r.poll("v1", 37100);
+        CHECK(net.asked.size() == 3 && r.s("v1").transcript.size() == told && r.host.spawns == spawns);
+        rpc_answers(r, h, {});
+        CHECK(r.mgr->login_reach_answer("v1", net.asked[2], "", 37200).is_ok());
+        for (std::uint64_t t = 37201; t < 37206; ++t) r.poll("v1", t);
+        CHECK(r.host.spawns == spawns + 1);
+        CHECK(r.host.wrote("q-mail") == 1);
+
+        // Cut again, and the person types: their prompt tries at once, whatever is being asked.
+        Rig p;
+        Reach asked;
+        asked.on(p);
+        rpc_turn(p, h, open_answered_by(h, error_body(-32000, "Authentication required"), true));
+        CHECK(p.mgr->login_reach_answer("v1", asked.asked[0], "connection refused", 2000).is_ok());
+        const std::size_t before = p.host.spawns;
+        CHECK(p.mgr->submit_prompt("v1", "q-person", nullptr, false, 2100).is_ok());
+        CHECK(p.host.spawns == before + 1);
+    }
+}
+
+// reach.py Tail: what the harness wrote to stderr is read before anything is asked.
+void rpc_refusal_whose_stderr_names_the_network() {
+    for (Harness h : kRpcLogins) {
+        Rig r;
+        Reach net;
+        net.on(r);
+        r.host.stderr_line = "E1203 token refresh: Post \"https://oauth.example\": dial tcp: lookup oauth.example: no such host";
+        rpc_turn(r, h, open_answered_by(h, error_body(-32000, "Authentication required"), true));
+        CHECK(net.asked.empty());
+        CHECK(!r.s("v1").sign_in_held && r.s("v1").last_error_code == "unreachable");
     }
 }
 
@@ -1191,6 +1290,9 @@ const Case kCases[] = {
     {"rpc_refusal_other_words_is_not_sign_in", rpc_refusal_other_words_is_not_sign_in},
     {"rpc_prompt_refusal_is_not_sign_in", rpc_prompt_refusal_is_not_sign_in},
     {"rpc_refusal_without_network_is_unreachable", rpc_refusal_without_network_is_unreachable},
+    {"rpc_refusal_is_believed_once_the_provider_answers", rpc_refusal_is_believed_once_the_provider_answers},
+    {"rpc_refusal_the_network_explains_is_tried_again", rpc_refusal_the_network_explains_is_tried_again},
+    {"rpc_refusal_whose_stderr_names_the_network", rpc_refusal_whose_stderr_names_the_network},
     {"codex_account_read_signed_out", codex_account_read_signed_out},
     {"codex_chatgpt_account_is_signed_in", codex_chatgpt_account_is_signed_in},
     {"muse_account_read_signed_out", muse_account_read_signed_out},

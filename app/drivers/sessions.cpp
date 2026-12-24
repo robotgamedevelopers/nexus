@@ -564,6 +564,7 @@ void DriverSessionManager::shutdown() {
     set_wall_wrapper(nullptr);
     set_claude_token_source(nullptr);
     set_login_renewer({});
+    set_login_reach(nullptr);
     set_admin_authority(nullptr);
     set_turn_redactor_factory(nullptr);
     sessions_.clear();
@@ -1662,6 +1663,7 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
     rt.stderr_holding_since_ms.reset();
     rt.started_key = decision;
     rt.started_seq = ++login_seq_;
+    rt.started_ms = last_now_ms_;
     rt.closing_since_ms.reset();
     rt.closing_polls = 0;
     rt.snap.driver_alive = true;
@@ -2026,6 +2028,7 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
 
     if (turn_out) *turn_out = turn;
     rt.start_owed = false;
+    rt.reach.cut = false;   // it finds out for itself; `tries` stays until a turn is answered
     rt.go_on_owed = false;  // any turn that opens settles the "go on" a refused login owed (sign_in.cpp)
     return Status::ok();
 }
@@ -2116,6 +2119,7 @@ Status DriverSessionManager::submit_prompt(const std::string& session_id, std::s
     if (is_peer && held_for_sign_in(rt)) return Status::refused(std::string(kHeldForSignIn));
     // The person's: it lifts the session's own hold, and a fresh driver starts for it (sign_in.cpp).
     if (!is_peer) lift_hold_for_person(rt);
+    if (!is_peer && rt.reach.cut) rt.reach.cut = false, rt.reach.check = 0;  // the person's prompt tries at once
     // No driver could start, for there is no login to start it on: held as a refused login is, so that its landing finds
     // the session, whatever it was before (a server restart forgets the hold, not the missing login).
     const auto hold_without_login = [&](const Status& why) {
@@ -3007,6 +3011,8 @@ Status DriverSessionManager::apply_driver_message(Runtime& rt, const proto::Driv
     }
     if (const auto* er = std::get_if<proto::Error>(&msg)) {
         if (er->turn && *er->turn != rt.snap.open_turn) return Status::ok();
+        const proto::Error said = refusal_as_read(rt, *er);
+        er = &said;
         // Row 3.8, DRV-4: the turn's end is applied to memory, committed, and kept only if the commit succeeded; a
         // failed commit leaves the turn open in memory, as the store has it, and the poll reports the failure.
         flush_turn_redactor(rt);
@@ -3017,8 +3023,12 @@ Status DriverSessionManager::apply_driver_message(Runtime& rt, const proto::Driv
         rt.snap.turn_errored = true;
         rt.snap.turn_answered = false;
         if (er->code == proto::ErrorCode::NoCredential) {
-            renewing = hold_for_renewal(rt, failed_turn, now_ms);
+            renewing = hold_for_renewal(rt, failed_turn, now_ms) || ask_login_reach(rt, *er, failed_turn, now_ms);
             if (!renewing) hold_for_sign_in(rt, failed_turn, now_ms);
+        } else if (er->code == proto::ErrorCode::Unreachable) {
+            // A harness that answered its session's request so has no session: the next turn starts a fresh one.
+            if (er->ambiguous) rt.refused_login = rt.proc != nullptr;
+            login_cut(rt, failed_turn, now_ms);
         } else if (er->code == proto::ErrorCode::UsageLimit) {
             if (failed_turn != 0) {
                 rt.snap.last_turn_errored = true;
@@ -3185,6 +3195,7 @@ Status DriverSessionManager::apply_driver_message(Runtime& rt, const proto::Driv
         }
 
         // A driver started after the refusal answered a turn: the account's login works again (sign_in.cpp).
+        if (dn->outcome == proto::Outcome::Ok && !turn_errored) rt.reach.tries = 0;
         const bool login_proved = dn->outcome == proto::Outcome::Ok && !turn_errored && login_proved_by(rt, *dn);
         if (login_proved) signed_out_.erase(rt.snap.config.account);
         // Drain next queued prompt (including any steer requeued on timeout or second unacked result).
@@ -3204,6 +3215,7 @@ Status DriverSessionManager::poll_session(const std::string& session_id, int tim
         return Status::ok();
     }
     (void)go_on_if_due(rt, now_ms);  // sign_in.cpp: the timed check of the one "go on" a refused login owed
+    if (Status ls = retry_login_if_due(rt, now_ms); !ls.is_ok()) return ls;
     if (!rt.proc) return Status::ok();
 
     std::vector<std::string> lines;

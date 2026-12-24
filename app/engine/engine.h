@@ -122,6 +122,8 @@ struct EngineConfig {
     bus::Clock* clock_override = nullptr;
     // Claude's token endpoint for tests; null: Anthropic's, over post-quantum TLS (claude_renewer.h).
     std::shared_ptr<class TokenEndpoint> claude_token_endpoint_override;
+    // Whether a provider's sign-in host answers, for tests: empty, or the network's cause (app/outbound/reach.h).
+    std::function<std::string(const std::string& host)> login_reach_override;
     // Deterministic frame time for pixel comparisons across independent renderers.
     AnimationClock::Clock::time_point (*frame_time_override)(std::uint64_t) = nullptr;
     // (actor, grant) pairs written into A2 kind "engine_grant" after the store opens.
@@ -593,6 +595,7 @@ private:
     std::shared_ptr<struct ClaudeRenewalDesk> claude_desk_;
     [[nodiscard]] struct ClaudeAccountRoster claude_account_roster(std::string_view account) const;
     void open_claude_renewals();
+    void open_login_reach();
     void tick_claude_renewals(std::uint64_t now_ms);
     void tell_claude_account(const std::string& account, const std::string& what);
     void finish_claude_renewal(const std::string& account, struct RenewalResult& result);

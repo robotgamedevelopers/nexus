@@ -1973,6 +1973,7 @@ Status UnifiedServerEngine::open_components(
     // Claude's sign-in on a descriptor, from the vault (claude_token.h), and its renewal. The manager's shutdown clears
     // both before close drops the vault.
     open_claude_renewals();
+    open_login_reach();
     drivers_->set_seat_mcp_provider({
         [se = seat_endpoints_.get()](const drivers::SessionConfig& scfg, bool admin, bool is_child,
                                      drivers::DriverSessionManager::SeatMcpBinding& out) {

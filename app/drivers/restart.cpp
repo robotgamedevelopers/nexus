@@ -142,6 +142,7 @@ void DriverSessionManager::restart_end_and_start(Runtime& rt, const std::string&
     const bool person = rt.restart_requested_by_person;
     if (person) rt.snap.sign_in_held = false;
     if (person) rt.go_on_owed = false;  // a blank slate: nothing goes on by itself
+    if (person) rt.reach = {};
     rt.restart_pending = false;
     rt.restart_requested_by_person = false;
     rt.restart_since_ms.reset();

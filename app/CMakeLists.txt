@@ -300,6 +300,7 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/claude_renewals.h
         engine/claude_renewals.cpp
         engine/claude_renewals_engine.cpp
+        engine/login_reach.cpp
         engine/engine_grants.cpp
         engine/composer_checkpoint.h
         engine/roster_selection.h

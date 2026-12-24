@@ -27,14 +27,22 @@
 //     kept, no turn opens) with nobody asked to sign in, until the renewal's answer: login_renewed lets it go on, on a
 //     fresh driver; login_lost holds it as any refused login. The same wait covers a renewal under way, which ends the
 //     token it replaces, and a start that finds the stored token ended.
+//   - "authentication required" with no reason is also what Antigravity, Grok and Muse say when their provider could not be
+//     reached (v1 drivers/rpc/nexus_rpc/reach.py). It is believed once the provider's sign-in host answers
+//     (ask_login_reach): until then the session waits, and with the network's cause found, there or in the refusal's own
+//     words, the login is kept, the person told once, and the host asked again at v1's recovery backoff until it
+//     answers; then the cut turn and what waited go on. No other session of the account is touched. Model:
+//     models/AppDriversLoginReach.tla, bound by tests/login_reach_walk.cpp.
 // Kept in memory only, as v1 keeps refused_ and its owed recovery: a server restart forgets it (hub.h:1415).
 // The model is models/AppDriversSignIn.tla, bound to this code by tests/sign_in_walk.cpp.
 // The waits for a renewal are app/engine/models/ClaudeLoginWait.tla, bound by app/tests/claude_login_wait_walk.cpp.
 #include "sessions.h"
 
 #include "common/stop_rule.h"
+#include "login_words.h"
 
 #include <algorithm>
+#include <iterator>
 
 namespace nexus::app::drivers {
 
@@ -47,6 +55,9 @@ bool DriverSessionManager::held_for_sign_in(const Runtime& rt) const {
 }
 
 bool DriverSessionManager::waits_for_login(const Runtime& rt, bool person) const {
+    // Whether the provider answers is being asked, or it did not: nothing goes until it does. (A prompt the person types
+    // meanwhile tries at once, as v1's does: submit_prompt.)
+    if (rt.reach.cut || rt.reach.check != 0) return true;
     if (!login_renewer_.ready || rt.snap.config.harness != Harness::Claude || rt.snap.config.account.empty()) return false;
     LoginRenewer::Turn turn;
     turn.starting = !rt.snap.driver_alive || rt.proc == nullptr || rt.refused_login || driver_older_than_refusal(rt);
@@ -196,6 +207,107 @@ void DriverSessionManager::end_refused_driver(Runtime& rt) {
     }
     rt.started_key.clear();
     if (rt.snap.driver_alive) reset_dead_driver(rt);
+}
+
+// The same refusal, or, where the harness wrote the network's cause to its stderr, what that says (reach.py cut).
+proto::Error DriverSessionManager::refusal_as_read(const Runtime& rt, const proto::Error& said) const {
+    proto::Error out = said;
+    if (said.code != proto::ErrorCode::NoCredential || !said.ambiguous || !rt.stderr_tail) return out;
+    for (const std::string& line : rt.stderr_tail->lines()) {
+        if (const auto why = login_network_sign(line)) {
+            out.code = proto::ErrorCode::Unreachable;
+            out.cause = login_unreachable_text(rt.snap.config.harness, *why);
+            break;
+        }
+    }
+    return out;
+}
+
+bool DriverSessionManager::ask_login_reach(Runtime& rt, const proto::Error& refusal, std::uint64_t failed_turn,
+                                           std::uint64_t now_ms) {
+    const SessionConfig& cfg = rt.snap.config;
+    if (!refusal.ambiguous || !login_reach_ || !login_host(cfg.harness) || account_signed_out(cfg.account)) return false;
+    const std::uint64_t check = ++login_check_seq_;
+    if (!login_reach_(cfg, check, rt.started_ms)) return false;
+    rt.reach.check = check;
+    rt.reach.cut = false;
+    rt.reach.refusal = refusal.cause;
+    rt.refused_login = rt.proc != nullptr;  // its session was refused: the next turn starts a fresh one
+    if (failed_turn != 0) {
+        rt.go_on_owed = true;
+        rt.go_on_due_ms = now_ms;
+    }
+    return true;
+}
+
+void DriverSessionManager::login_cut(Runtime& rt, std::uint64_t failed_turn, std::uint64_t now_ms) {
+    rt.reach.check = 0;
+    rt.reach.cut = true;
+    rt.reach.retry_ms = now_ms + kLoginRetryMs[std::min(rt.reach.tries, std::size(kLoginRetryMs) - 1)];
+    ++rt.reach.tries;
+    if (failed_turn != 0) {
+        rt.go_on_owed = true;
+        rt.go_on_due_ms = now_ms;
+    }
+}
+
+Status DriverSessionManager::retry_login_if_due(Runtime& rt, std::uint64_t now_ms) {
+    if (!rt.reach.cut || rt.reach.check != 0 || now_ms < rt.reach.retry_ms || rt.snap.open_turn != 0) return Status::ok();
+    // Nothing waits: whoever prompts next finds out.
+    if (!rt.go_on_owed && rt.snap.queue.empty() && !rt.snap.wake_pending) return Status::ok();
+    const std::uint64_t check = ++login_check_seq_;
+    if (!login_reach_ || !login_host(rt.snap.config.harness) || !login_reach_(rt.snap.config, check, 0)) {
+        return login_reached(rt, now_ms);
+    }
+    rt.reach.check = check;
+    return Status::ok();
+}
+
+Status DriverSessionManager::login_reached(Runtime& rt, std::uint64_t now_ms) {
+    rt.reach.check = 0;
+    rt.reach.cut = false;
+    if (rt.snap.open_turn != 0 || held_for_sign_in(rt)) return Status::ok();
+    if (!rt.snap.queue.empty()) return drain_queue_internal(rt, now_ms);
+    if (rt.go_on_owed) return go_on_if_due(rt, now_ms);
+    if (!rt.snap.wake_pending || rt.snap.driver_down) return Status::ok();
+    const Status sent = send_automated_wake(rt.snap.config.session_id, std::string(kLoginWake), now_ms);
+    return store_.failed() ? sent : Status::ok();
+}
+
+Status DriverSessionManager::tell_turn_error(Runtime& rt, proto::ErrorCode code, std::string_view cause) {
+    rt.snap.last_turn_errored = true;
+    rt.snap.last_error_code = code == proto::ErrorCode::Unreachable ? "unreachable" : "no_credential";
+    rt.snap.last_error_message = scrub_text(cause);
+    rt.snap.transcript.push_back(SessionSnapshot::TranscriptItem{SessionSnapshot::TranscriptItem::Kind::Notice, 0,
+                                                                 rt.snap.last_error_message});
+    return persist_session(rt.snap);
+}
+
+std::string_view DriverSessionManager::login_reach_state(const std::string& session_id) const {
+    const auto it = sessions_.find(session_id);
+    if (it == sessions_.end()) return "ok";
+    const Runtime::Reach& reach = it->second.reach;
+    return reach.cut ? (reach.check != 0 ? "recheck" : "cut") : reach.check != 0 ? "asking" : "ok";
+}
+
+Status DriverSessionManager::login_reach_answer(const std::string& session_id, std::uint64_t check, std::string_view why,
+                                                std::uint64_t now_ms) {
+    auto it = sessions_.find(session_id);
+    if (it == sessions_.end() || it->second.reach.check != check || check == 0) return Status::ok();
+    Runtime& rt = it->second;
+    const bool again = rt.reach.cut;  // a retry's question: the person has been told
+    if (!why.empty()) {
+        login_cut(rt, 0, now_ms);
+        if (again) return Status::ok();
+        return tell_turn_error(rt, proto::ErrorCode::Unreachable, login_unreachable_text(rt.snap.config.harness, why));
+    }
+    if (again) return login_reached(rt, now_ms);
+    // The provider answers, and the harness says there is no login: that is believed.
+    rt.reach.check = 0;
+    const bool cut_turn = rt.go_on_owed;
+    hold_for_sign_in(rt, 0, now_ms);
+    if (cut_turn) rt.go_on_due_ms = now_ms + kSignInGoOnBackoffMs;
+    return tell_turn_error(rt, proto::ErrorCode::NoCredential, rt.reach.refusal);
 }
 
 Status DriverSessionManager::go_on_if_due(Runtime& rt, std::uint64_t now_ms) {

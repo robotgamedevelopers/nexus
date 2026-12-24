@@ -15,6 +15,19 @@ namespace nexus::app::drivers {
 // v1 reach.ts:8-16 and reach.py:41-50: why the text says the provider could not be reached, or nothing.
 std::optional<std::string_view> login_network_sign(std::string_view text);
 
+// Where a harness's login is checked or refreshed (v1 reach.py PROVIDERS and LOGS): its provider as the person knows it,
+// the host, and the harness's own log directory under its account home, empty for none. Nothing for Claude, whose words
+// say it all (reach.ts), and Mock.
+struct LoginHost {
+    std::string_view provider;
+    std::string_view host;
+    std::string_view log_dir;
+};
+std::optional<LoginHost> login_host(Harness harness);
+
+// What the person is told while that host cannot be reached (v1 unreachable_text). `why`: a few words, or none.
+std::string login_unreachable_text(Harness harness, std::string_view why);
+
 // v1 drivers/claude/src/driver.ts:2710-2730: Claude's assistant `error` code with the message's words. NoCredential
 // for authentication_failed (Unreachable when the words say the network failed), oauth_org_not_allowed,
 // account_on_hold, verification_required and billing_error; nothing for any other code.
