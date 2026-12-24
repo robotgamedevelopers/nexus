@@ -7,8 +7,9 @@
 namespace nexus::core::window {
 
 // The cursor for a number of interface::cursor, as Prax gave v1's window (its appKitCursorFor). The ones AppKit has no
-// public cursor for (help, busy, move, scroll) are the arrow, or the open hand for what moves.
-inline NSCursor* mac_cursor(std::uint32_t shape) {
+// public cursor for (help, busy, move, scroll) are the arrow, or the open hand for what moves. Nil where AppKit gives
+// none: some are loaded from the system when asked for, which a process with no login session may be refused.
+inline NSCursor* mac_cursor_or_nil(std::uint32_t shape) {
     namespace c = interface::cursor;
     if (@available(macOS 15.0, *)) {
         const auto frame = [](NSCursorFrameResizePosition position, NSCursorFrameResizeDirections directions) {
@@ -65,6 +66,12 @@ inline NSCursor* mac_cursor(std::uint32_t shape) {
     case c::resize_row: return NSCursor.resizeUpDownCursor;
     default: return NSCursor.arrowCursor;
     }
+}
+
+// Never nil: a cursor AppKit does not give is the arrow, not the one shown before it.
+inline NSCursor* mac_cursor(std::uint32_t shape) {
+    NSCursor* const cursor = mac_cursor_or_nil(shape);
+    return cursor != nil ? cursor : NSCursor.arrowCursor;
 }
 
 }  // namespace nexus::core::window
