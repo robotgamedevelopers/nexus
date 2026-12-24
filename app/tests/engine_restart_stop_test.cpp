@@ -352,6 +352,25 @@ void test_a_cut_turns_mail_is_given_again() {
     CHECK(box.count_from(third, "MAIL-") == 0);
 }
 
+// v1's turnMail names mail alone: a wake an AI set for itself opens a turn, and a restart that cuts it gives it no
+// second time.
+void test_a_cut_turns_wake_is_not_given_again() {
+    Box box("cutwake", false);
+    if (!box.open_engine()) { CHECK(false); return; }
+    CHECK(box.add_ai("wren"));
+    const std::string a = box.open_session("wren", "main", (box.dir / "wren").string());
+    const std::string set = box.eng->handle_rpc(
+        "wren", R"({"op":"bus.send","to":"wren","subject":"later","body":"OWN-WAKE","in":"5m"})");
+    CHECK(set.find("\"ok\":true") != std::string::npos);
+    box.clock.advance(6 * 60 * 1000);
+    box.settle();
+    CHECK(box.count_from(0, "OWN-WAKE") == 1 && box.eng->drivers().session(a)->open_turn != 0);
+    CHECK(box.restart_server());
+    const auto from = box.host.writes().size();
+    box.settle();
+    CHECK(box.count_from(from, "OWN-WAKE") == 0);
+}
+
 // Stopped by the person in that turn: the mail waits for the person's prompt, through the restart.
 void test_a_stopped_ais_cut_mail_waits() {
     Box box("cutstop", false);
@@ -513,6 +532,7 @@ int main() {
     test_restart_delivers_held_mail_once();
     test_stop_all_stops_every_tab();
     test_a_cut_turns_mail_is_given_again();
+    test_a_cut_turns_wake_is_not_given_again();
     test_a_stopped_ais_cut_mail_waits();
     test_codex_boot_queue_is_accepted_once();
     if (g_failed != 0) {

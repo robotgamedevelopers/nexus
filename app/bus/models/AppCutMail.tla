@@ -14,6 +14,11 @@
 (* server may end between them (Restart with half), and the next asks the  *)
 (* bus again, which must change nothing.                                   *)
 (*                                                                         *)
+(* Holds: a harness that takes no steer while it answers (Antigravity). A  *)
+(* message for its open turn is held by the session, unwritten, though the *)
+(* bus has it as delivered; it opens the next turn. A /stop moves it to    *)
+(* the session's own queue ("kept"), and from then it is there alone.      *)
+(*                                                                         *)
 (* A step is taken with the ticks that follow it: what can be given is     *)
 (* given (Settle).                                                         *)
 (*                                                                         *)
@@ -21,16 +26,19 @@
 (* stays as it was delivered), "forgetssteers" (only what opened the turn *)
 (* comes back), "unmarked" (given again without saying so), "endedtoo"     *)
 (* (mail of a turn that ended comes back too), "wakesstopped" (given to an *)
-(* AI the person stopped).                                                 *)
+(* AI the person stopped), "twoplaces" (what a /stop keeps is still named  *)
+(* as the open turn's, so a restart gives it from both).                   *)
 (***************************************************************************)
 EXTENDS Naturals
 
-CONSTANTS Msgs, MaxRestarts, Fault
+CONSTANTS Msgs, MaxRestarts, Holds, Fault
 
-ASSUME Fault \in {"none", "dropped", "forgetssteers", "unmarked", "endedtoo", "wakesstopped"}
+ASSUME Fault \in {"none", "dropped", "forgetssteers", "unmarked", "endedtoo", "wakesstopped", "twoplaces"}
+ASSUME Holds \in BOOLEAN
 
 VARIABLES
-    stage,      \* [m -> "none" (not sent), "queued" (it waits), "given" (in the open turn), "done" (its turn ended)]
+    stage,      \* [m -> "none" (not sent), "queued" (it waits), "given" (in the open turn), "done" (its turn ended),
+                \* "held" (for the open turn, unwritten), "kept" (in the session's own queue after a /stop)]
     steered,    \* [m -> BOOLEAN]: given into a turn that was open already
     again,      \* [m -> BOOLEAN]: BusMessage::given_again
     writes,     \* [m -> Nat]: how often the driver was written it
@@ -38,67 +46,80 @@ VARIABLES
     open,       \* the AI's turn is open
     stopped,    \* stopped by the person
     restarts,
+    twice,      \* history: one message waited in two places
     woken,      \* history: a stopped AI was given something
     cuts        \* [m -> Nat], history: how often a server's end cut a turn that held it
 
-vars == <<stage, steered, again, writes, marked, open, stopped, restarts, woken, cuts>>
+vars == <<stage, steered, again, writes, marked, open, stopped, restarts, twice, woken, cuts>>
 
-Stages == {"none", "queued", "given", "done"}
+Stages == {"none", "queued", "given", "done", "held", "kept"}
+In(st, s) == {m \in Msgs : st[m] = s}
 
 TypeOK ==
     /\ stage \in [Msgs -> Stages] /\ steered \in [Msgs -> BOOLEAN] /\ again \in [Msgs -> BOOLEAN]
     /\ writes \in [Msgs -> Nat] /\ marked \in [Msgs -> BOOLEAN] /\ cuts \in [Msgs -> Nat]
-    /\ open \in BOOLEAN /\ stopped \in BOOLEAN /\ restarts \in Nat /\ woken \in BOOLEAN
+    /\ open \in BOOLEAN /\ stopped \in BOOLEAN /\ restarts \in Nat /\ woken \in BOOLEAN /\ twice \in BOOLEAN
 
 Init ==
     /\ stage = [m \in Msgs |-> "none"] /\ steered = [m \in Msgs |-> FALSE] /\ again = [m \in Msgs |-> FALSE]
     /\ writes = [m \in Msgs |-> 0] /\ marked = [m \in Msgs |-> FALSE] /\ cuts = [m \in Msgs |-> 0]
-    /\ open = FALSE /\ stopped = FALSE /\ restarts = 0 /\ woken = FALSE
+    /\ open = FALSE /\ stopped = FALSE /\ restarts = 0 /\ woken = FALSE /\ twice = FALSE
 
 \* The ticks after a step that left the stages st, the again marks ag, the turn open or not (op) and the AI stopped or
-\* not (sp): what waits is given together, into the open turn or into one it opens.
+\* not (sp): what waits is given together, into the open turn (a harness that Holds is not written it yet) or into one
+\* it opens.
 Settle(st, ag, op, sp) ==
     LET goes == IF sp /\ Fault # "wakesstopped" THEN {} ELSE {m \in Msgs : st[m] = "queued"}
-    IN /\ stage' = [m \in Msgs |-> IF m \in goes THEN "given" ELSE st[m]]
+        writ == IF op /\ Holds THEN {} ELSE goes
+    IN /\ stage' = [m \in Msgs |-> IF m \in writ THEN "given" ELSE IF m \in goes THEN "held" ELSE st[m]]
        /\ steered' = [m \in Msgs |-> IF m \in goes THEN op ELSE steered[m]]
-       /\ writes' = [m \in Msgs |-> IF m \in goes THEN writes[m] + 1 ELSE writes[m]]
-       /\ marked' = [m \in Msgs |-> IF m \in goes THEN ag[m] /\ Fault # "unmarked" ELSE marked[m]]
+       /\ writes' = [m \in Msgs |-> IF m \in writ THEN writes[m] + 1 ELSE writes[m]]
+       /\ marked' = [m \in Msgs |-> IF m \in writ THEN ag[m] /\ Fault # "unmarked" ELSE marked[m]]
        /\ again' = ag
        /\ open' = (op \/ goes # {})
        /\ woken' = (woken \/ (sp /\ goes # {}))
 
+\* One bundle at a time is held or kept, so that the queue's order needs no model.
 Send(m) ==
     /\ stage[m] = "none"
+    /\ open /\ ~stopped /\ Holds => In(stage, "held") = {} /\ In(stage, "kept") = {}
     /\ Settle([stage EXCEPT ![m] = "queued"], again, open, stopped)
-    /\ UNCHANGED <<stopped, restarts, cuts>>
+    /\ UNCHANGED <<stopped, restarts, twice, cuts>>
 
+\* What the session holds opens the next turn, unless the person stopped the AI.
 EndTurn ==
     /\ open
-    /\ Settle([m \in Msgs |-> IF stage[m] = "given" THEN "done" ELSE stage[m]], again, FALSE, stopped)
-    /\ UNCHANGED <<stopped, restarts, cuts>>
+    /\ Settle([m \in Msgs |-> IF stage[m] = "given" THEN "done"
+                             ELSE IF stage[m] \in {"held", "kept"} /\ ~stopped THEN "queued" ELSE stage[m]],
+              again, FALSE, stopped)
+    /\ UNCHANGED <<stopped, restarts, twice, cuts>>
 
 \* The person's /stop: the turn runs on until its driver ends it.
 Stop ==
     /\ stopped' = TRUE
-    /\ UNCHANGED <<stage, steered, again, writes, marked, open, restarts, woken, cuts>>
+    /\ stage' = [m \in Msgs |-> IF stage[m] = "held" THEN "kept" ELSE stage[m]]
+    /\ UNCHANGED <<steered, again, writes, marked, open, restarts, twice, woken, cuts>>
 
 \* The person's prompt opens a turn; what waited for it follows into that turn.
 Person ==
     /\ ~open
+    /\ Holds => In(stage, "kept") = {} \/ In(stage, "queued") = {}
     /\ stopped' = FALSE
     /\ Settle(stage, again, TRUE, FALSE)
-    /\ UNCHANGED <<restarts, cuts>>
+    /\ UNCHANGED <<restarts, twice, cuts>>
 
 Back(m) ==
-    \/ stage[m] = "given" /\ Fault # "dropped" /\ ~(steered[m] /\ Fault = "forgetssteers")
+    \/ stage[m] \in {"given", "held"} /\ Fault # "dropped" /\ ~(steered[m] /\ Fault = "forgetssteers")
     \/ stage[m] = "done" /\ Fault = "endedtoo"
 
 \* The server ends and the next one runs. Whether one ended half way in between changes nothing that is seen.
 Restart ==
     /\ restarts < MaxRestarts
+    /\ In(stage, "kept") = {} \/ stopped      \* else it waits for a prompt: AppOwedWork.tla
+    /\ twice' = (twice \/ (Fault = "twoplaces" /\ open /\ In(stage, "kept") # {}))
     /\ restarts' = restarts + 1
     /\ cuts' = [m \in Msgs |-> IF stage[m] = "given" THEN cuts[m] + 1 ELSE cuts[m]]
-    /\ Settle([m \in Msgs |-> IF Back(m) THEN "queued" ELSE IF stage[m] = "given" THEN "done" ELSE stage[m]],
+    /\ Settle([m \in Msgs |-> IF Back(m) THEN "queued" ELSE IF stage[m] \in {"given", "held"} THEN "done" ELSE stage[m]],
               [m \in Msgs |-> again[m] \/ Back(m)], FALSE, stopped)
     /\ UNCHANGED stopped
 
@@ -111,11 +132,12 @@ Spec == Init /\ [][Next]_vars
 OncePerCut ==
     \A m \in Msgs :
         /\ stage[m] = "none" => writes[m] = 0
-        /\ stage[m] = "queued" => writes[m] = cuts[m]
+        /\ stage[m] \in {"queued", "held", "kept"} => writes[m] = cuts[m]
         /\ stage[m] \in {"given", "done"} => writes[m] = cuts[m] + 1
 \* Whoever is given a message again is told so.
 AgainSaysSo == \A m \in Msgs : writes[m] > 1 => marked[m]
 \* It waits only for the person.
+OnePlace == ~twice
 WaitsOnlyStopped == \A m \in Msgs : stage[m] = "queued" => stopped
 StoppedIsNotWoken == ~woken
 =============================================================================

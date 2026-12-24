@@ -6,8 +6,11 @@
 // recorded, and TLC checks the trace against app/bus/models/AppCutMail.tla through AppCutMailTrace.tla.
 //
 // Usage: app_engine_cut_mail_walk SEED STEPS OUT.tla [--faulty-KIND]
-//   KIND: dropped, forgetssteers (DriverFaultToggles); the un-faulted model must refuse each.
+//   KIND: dropped, forgetssteers, twoplaces (DriverFaultToggles); the un-faulted model must refuse each.
+//   An odd seed walks Antigravity, which is written no steer while it answers, so that the session holds it; an even one
+//   the Mock harness, which is written it at once.
 #include "app/bus/bus.h"
+#include "app/drivers/json.h"
 #include "app/drivers/process.h"
 #include "app/drivers/sessions.h"
 #include "app/engine/bus_wake_sink.h"
@@ -20,6 +23,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <map>
 #include <memory>
@@ -37,7 +41,22 @@ constexpr const char* kDir = "/cut-mail-walk";
 struct World {
     store::MemFs fs;
     std::vector<std::string> prompts;  // what the driver was written: every turn's prompt and steer
+    bool antigravity = false;
+    std::string prompt_id;             // the call Antigravity's open turn answers
     drivers::MockProcessHost host{[this](std::string_view line) {
+        drivers::JsonValue call;
+        if (antigravity && drivers::parse_json(std::string(line), call).is_ok() && call.get("id") != nullptr) {
+            const std::string method = call.get_str("method").value_or("");
+            if (method == "session/new" || method == "session/load") {
+                return std::vector<std::string>{R"({"jsonrpc":"2.0","id":)" + call.get("id")->dump() +
+                                                R"(,"result":{"sessionId":"walk"}})"};
+            }
+            if (method == "session/prompt") {
+                prompt_id = call.get("id")->dump();
+                prompts.emplace_back(line);
+            }
+            return std::vector<std::string>{};
+        }
         proto::ServerMessage m;
         if (proto::decode_server_message(line, m).is_ok()) {
             if (const auto* send = std::get_if<proto::Send>(&m)) prompts.push_back(send->prompt);
@@ -87,7 +106,12 @@ struct World {
         drivers::SessionConfig cfg;
         cfg.session_id = sid;
         cfg.ai_name = "wren";
-        cfg.harness = drivers::Harness::Mock;
+        cfg.harness = antigravity ? drivers::Harness::Antigravity : drivers::Harness::Mock;
+        cfg.include_project_tools = false;
+        const auto home = std::filesystem::current_path() / "cut-mail-home";  // the harness writes its room there
+        std::error_code ec;
+        std::filesystem::create_directories(home, ec);
+        cfg.account_home = home.string();
         cfg.binary = "/bin/mock";
         return mgr->create_or_update_session(cfg).is_ok();
     }
@@ -105,13 +129,14 @@ struct World {
     }
     // As UnifiedServerEngine::tick_bus.
     void settle() {
-        for (int n = 0; n < 6; ++n) {
+        for (int n = 0; n < 8; ++n) {
             clock.advance(10);
             (void)mgr->poll_session(sid, 0, clock.now_ms());
             const auto* s = mgr->session(sid);
             bus::DriverSessionState d;
             d.driver_running = s->driver_alive && !s->driver_down;
             d.turn_open = s->open_turn != 0;
+            d.not_ready = mgr->driver_not_ready(sid);
             d.is_human_turn = d.turn_open && !s->open_turn_is_peer && !s->open_turn_is_wake;
             bus->on_driver_poll(to, d);
             if (!d.driver_running) (void)bus->on_driver_exit(to);
@@ -133,9 +158,11 @@ int main(int argc, char** argv) {
     std::uint64_t seed = std::strtoull(argv[1], nullptr, 10);
     const std::uint64_t steps = std::strtoull(argv[2], nullptr, 10);
     World w;
+    w.antigravity = seed % 2 == 1;
     if (argc >= 5) {
         if (std::strcmp(argv[4], "--faulty-dropped") == 0) w.faults.forget_turn_gives = true;
         else if (std::strcmp(argv[4], "--faulty-forgetssteers") == 0) w.faults.forget_steer_gives = true;
+        else if (std::strcmp(argv[4], "--faulty-twoplaces") == 0) w.faults.stop_keeps_gives = true;
         else {
             std::fprintf(stderr, "cut_mail_walk: unknown argument %s\n", argv[4]);
             return 2;
@@ -160,10 +187,18 @@ int main(int argc, char** argv) {
             const char* stage = "none";
             for (const auto& msg : bs.messages) {
                 if (ids[i].empty() || msg.id != ids[i]) continue;
+                const auto has = [&](const std::string& text) { return text.find(body(i)) != std::string::npos; };
+                const bool held = std::any_of(s->pending_steers.begin(), s->pending_steers.end(),
+                                              [&](const auto& p) { return has(p.text); });
+                const bool kept = std::any_of(s->queue.begin(), s->queue.end(), [&](const auto& q) { return has(q.text); });
                 switch (msg.stage) {
                     case bus::MessageStage::Queued:
-                    case bus::MessageStage::Held: stage = "queued"; break;
+                    case bus::MessageStage::Held: stage = held || kept ? "twice" : "queued"; break;
                     case bus::MessageStage::Delivered: {
+                        if (held || kept) {
+                            stage = held ? (kept ? "twice" : "held") : "kept";
+                            break;
+                        }
                         // Written into the open turn, or into one that is over: by what the driver was last written.
                         std::size_t last = 0;
                         for (std::size_t p = 0; p < w.prompts.size(); ++p)
@@ -206,12 +241,22 @@ int main(int argc, char** argv) {
     };
     const auto over = [&w] { w.prompts.push_back("TURN-ENDED"); };  // the walk's own mark between two turns
 
+    const auto waits_in_session = [&w] {  // held for the open turn, or kept after a stop
+        const auto* now = w.mgr->session(w.sid);
+        return !now->pending_steers.empty() || !now->queue.empty();
+    };
+    const auto waits_in_bus = [&w] {
+        const bus::BusState bs = w.bus->snapshot();
+        return std::any_of(bs.messages.begin(), bs.messages.end(), [](const auto& m) {
+            return m.stage == bus::MessageStage::Queued || m.stage == bus::MessageStage::Held;
+        });
+    };
     std::size_t sent = 0;
     while (trace.size() < steps) {
         const auto* s = w.mgr->session(w.sid);
         const std::uint32_t roll = next_rand() % 100;
         if (roll < 25) {
-            if (sent == kMsgs) continue;
+            if (sent == kMsgs || (w.antigravity && s->open_turn != 0 && !s->stopped_by_person && waits_in_session())) continue;
             bus::SendRequest req;
             req.from_session = w.from;
             req.to = "wren";
@@ -228,7 +273,9 @@ int main(int argc, char** argv) {
             d.turn = s->open_turn;
             d.outcome = proto::Outcome::Ok;
             over();
-            w.host.enqueue_stdout_all(proto::encode_driver_message(d));
+            w.host.enqueue_stdout_all(w.antigravity ? R"({"jsonrpc":"2.0","id":)" + w.prompt_id +
+                                                          R"(,"result":{"stopReason":"end_turn"}})"
+                                                    : proto::encode_driver_message(d));
             w.settle();
             record("end", 0);
         } else if (roll < 60) {
@@ -236,13 +283,14 @@ int main(int argc, char** argv) {
             w.settle();
             record("stop", 0);
         } else if (roll < 75) {
-            if (s->open_turn != 0) continue;
+            if (s->open_turn != 0 || (w.antigravity && waits_in_session() && waits_in_bus())) continue;
             if (!w.bus->prompted_by_person("wren").ok) return 1;
             over();
             if (!w.mgr->submit_prompt(w.sid, "person", nullptr, false, w.clock.now_ms()).is_ok()) return 1;
             w.settle();
             record("person", 0);
         } else {
+            if (waits_in_session() && s->pending_steers.empty() && !s->stopped_by_person) continue;
             over();
             if (!w.restart(next_rand() % 3 == 0)) return 1;
             w.settle();
@@ -252,7 +300,7 @@ int main(int argc, char** argv) {
     std::ofstream f(argv[3]);
     f << "------------------------- MODULE AppCutMailTraceData -------------------------\n"
          "\\* Written by app/tests/cut_mail_walk.cpp, for AppCutMailTrace.tla.\n"
-         "EXTENDS TLC\nTraceMsgs == " << kMsgs << "\nTrace == <<\n";
+         "EXTENDS TLC\nTraceHolds == " << tb(w.antigravity) << "\nTraceMsgs == " << kMsgs << "\nTrace == <<\n";
     for (std::size_t i = 0; i < trace.size(); ++i) f << "    " << trace[i] << (i + 1 < trace.size() ? ",\n" : "\n");
     f << ">>\n=============================================================================\n";
     f.close();

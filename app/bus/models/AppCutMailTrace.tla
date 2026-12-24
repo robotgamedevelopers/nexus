@@ -10,9 +10,9 @@
 (***************************************************************************)
 EXTENDS Naturals, Sequences, TLC, AppCutMailTraceData
 
-VARIABLES stage, steered, again, writes, marked, open, stopped, restarts, woken, cuts, i
+VARIABLES stage, steered, again, writes, marked, open, stopped, restarts, twice, woken, cuts, i
 
-M == INSTANCE AppCutMail WITH Msgs <- 1..TraceMsgs, MaxRestarts <- Len(Trace), Fault <- "none"
+M == INSTANCE AppCutMail WITH Msgs <- 1..TraceMsgs, MaxRestarts <- Len(Trace), Holds <- TraceHolds, Fault <- "none"
 
 ASSUME Len(Trace) >= 1
 
@@ -28,7 +28,7 @@ TraceMatches ==
     i > 1 => LET r == Trace[i - 1] IN
              /\ stage = r.stage /\ writes = r.writes /\ marked = r.marked /\ open = r.open /\ stopped = r.stopped
 
-traceVars == <<stage, steered, again, writes, marked, open, stopped, restarts, woken, cuts, i>>
+traceVars == <<stage, steered, again, writes, marked, open, stopped, restarts, twice, woken, cuts, i>>
 
 TraceInit == M!Init /\ i = 1
 TraceNext == i <= Len(Trace) /\ Step(Trace[i]) /\ i' = i + 1
@@ -38,6 +38,7 @@ TraceSpec == TraceInit /\ [][TraceNext \/ Done]_traceVars
 TypeOK == M!TypeOK
 OncePerCut == M!OncePerCut
 AgainSaysSo == M!AgainSaysSo
+OnePlace == M!OnePlace
 WaitsOnlyStopped == M!WaitsOnlyStopped
 StoppedIsNotWoken == M!StoppedIsNotWoken
 =============================================================================
