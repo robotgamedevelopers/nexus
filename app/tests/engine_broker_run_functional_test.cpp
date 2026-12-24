@@ -2,10 +2,14 @@
 // (row 1.12, t-sp-ssh-github). A broker run for a non-admin seat and for the admin seat: the program writes its
 // scratch directory (its HOME and working directory), reads a granted broker directory, and cannot read the
 // seat's own work directory or another seat's tmp, nor write the granted directory. The scratch directory is gone
-// once the run has ended. Every wait is bounded. POSIX only (registered so in CMake). Names and paths are made up.
+// once the run has ended. Then nexus_secrets exec through the engine's own rpc (v1 tools/secrets/store_exec.go): the admin's
+// command gets the named values and no other, the server's store before its own vault, off the loop, and prints them as their
+// names; an AI that is not the admin, a name nobody holds, an account's sign-in and another AI's secret are refused with
+// nothing run. Every wait is bounded. POSIX only (registered so in CMake). Names and paths are made up.
 #include "app/engine/engine.h"
 #include "app/engine/walled_runner.h"
 #include "core/platform/platform.h"
+#include "nexus/vault/vault.h"
 
 #include <chrono>
 #include <cstdio>
@@ -75,6 +79,68 @@ std::string line_value(const std::string& text, const std::string& key) {
     if (at == std::string::npos) return {};
     const std::size_t end = text.find('\n', at);
     return text.substr(at + key.size() + 1, end == std::string::npos ? std::string::npos : end - at - key.size() - 1);
+}
+
+void secrets_exec(engine::UnifiedServerEngine& eng, engine::AsyncConnectionTag conn, const fs::path& state_dir) {
+    namespace vlt = nexus::app::vault;
+    // What the import leaves (app/migration/importer_secrets.cpp), every value made up.
+    const auto keep = [&](const char* seat, const char* name, const char* value) {
+        vlt::PqIdentity id;
+        CHECK_F(eng.vault().load_local_identity(seat, id).ok());
+        CHECK_F(eng.vault().accept_secret(seat, name, vlt::SecretBytes(std::string_view(value)), id).ok());
+    };
+    keep("server", "BEAN_TOKEN", "made-up-bean-of-the-server");
+    keep("server", "ACCT_FIXTURE_OAUTH_TOKEN", "made-up-sign-in-of-fixture");
+    keep("ada", "BEAN_TOKEN", "made-up-bean-of-ada-herself");
+    keep("ada", "ACCT_OTHER_OAUTH_TOKEN", "made-up-sign-in-left-with-ada");
+    keep("ada", "SHORT_PIN", "7Q");
+    keep("ada", "PEA_TOKEN", "made-up-pea-of-ada-herself");
+    keep("bo", "BO_TOKEN", "made-up-token-of-bo-himself");
+
+    int id = 700;
+    const auto exec = [&](const char* ai, const std::string& only, const std::string& script, bool& at_once) {
+        const std::string rpc = "{\"jsonrpc\":\"2.0\",\"id\":" + std::to_string(++id) +
+                                ",\"method\":\"tools/call\",\"params\":{\"name\":\"nexus_secrets\",\"arguments\":{"
+                                "\"action\":\"exec\",\"only\":[" + only + "],\"command\":[\"sh\",\"-c\",\"" + script + "\"]}}}";
+        std::optional<std::string> late;
+        const std::string now = eng.handle_rpc_async(ai, rpc, conn, [&](std::string r) { late = std::move(r); });
+        at_once = !now.empty();
+        if (at_once) return now;
+        CHECK_F(pump_engine_until(eng, [&]() { return late.has_value(); }, 15000));
+        return *late;
+    };
+    const auto has = [](const std::string& text, const char* what) { return text.find(what) != std::string::npos; };
+
+    bool at_once = false;
+    const fs::path mark = state_dir / "ran";
+    std::string out = exec("ada", R"("BEAN_TOKEN","PEA_TOKEN")",
+                           "case $BEAN_TOKEN in *of-the-server) echo SERVER_FIRST;; esac; "
+                           "case $PEA_TOKEN in *of-ada-herself) echo OWN_VAULT;; esac; "
+                           "echo said $PEA_TOKEN; env | grep -c -e BO_TOKEN -e ACCT_; exit 3",
+                           at_once);
+    if (!has(out, "SECRETS EXEC EXIT 3")) std::fprintf(stderr, "exec: %s\n", out.c_str());
+    CHECK_F(!at_once);  // the program ran off the loop
+    CHECK_F(has(out, "SERVER_FIRST") && has(out, "OWN_VAULT") && has(out, "SECRETS EXEC EXIT 3"));
+    CHECK_F(has(out, "said ") && has(out, "PEA_TOKEN") && !has(out, "made-up"));
+    CHECK_F(has(out, "\\n0\\n"));  // neither another seat's nor a sign-in is in its environment
+
+    // A short value is handed over and redacted, one in an argument does not stop the call, and any directory will do.
+    out = exec("ada", R"("SHORT_PIN")", "cd / && echo pin=$SHORT_PIN arg=made-up-pea-of-ada-herself 7Q", at_once);
+    CHECK_F(!at_once && has(out, "pin=<SHORT_PIN>") && !has(out, "7Q") && has(out, "SECRETS EXEC EXIT 0"));
+    out = exec("ada", R"("PEA_TOKEN")", "test made-up-pea-of-ada-herself = $PEA_TOKEN && echo SAME", at_once);
+    CHECK_F(!at_once && has(out, "SAME") && has(out, "SECRETS EXEC EXIT 0"));
+
+    const std::string touch = "touch " + mark.string();
+    for (const auto& [ai, only] : {std::pair<const char*, const char*>{"bo", R"("BO_TOKEN")"},
+                                   {"ada", R"("BO_TOKEN")"},
+                                   {"ada", R"("ACCT_FIXTURE_OAUTH_TOKEN")"},
+                                   {"ada", R"("ACCT_OTHER_OAUTH_TOKEN")"},
+                                   {"ada", R"("PEA_TOKEN","NOBODY_HAS_IT")"}}) {
+        out = exec(ai, only, touch, at_once);
+        std::error_code ec;
+        CHECK_F(at_once && has(out, "\"isError\":true") && has(out, "REFUSED") && !has(out, "made-up"));
+        CHECK_F(!fs::exists(mark, ec));
+    }
 }
 
 void run_suite() {
@@ -157,6 +223,7 @@ void run_suite() {
         CHECK_F(!fs::exists(fs::path(home), ec));
         CHECK_F(!fs::exists(granted / "new", ec));
     }
+    secrets_exec(eng, conn, state_dir);
     eng.close();
 }
 

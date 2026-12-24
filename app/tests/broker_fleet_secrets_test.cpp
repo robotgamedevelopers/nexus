@@ -173,7 +173,7 @@ void test_a_play_is_handed_the_secrets_it_names() {
     CHECK(!err && b.policy->writes.size() == 4 && !b.policy->writes.back());
 }
 
-// TestSecretsNeedTheExecGrantAndPlainNames, the grant half: in v2 only a non-child admin may hand secrets to a program
+// TestSecretsNeedTheExecGrantAndPlainNames, the grant half: in v2 only the admin and its children may hand secrets to a program
 // (nexus_secrets exec's v2-secrets-exec-scope); v1's secrets.exec grant for other AIs is row 5.7's to decide. Nothing runs.
 void test_secrets_are_scoped_as_exec() {
     Bridge b;
@@ -183,9 +183,15 @@ void test_secrets_are_scoped_as_exec() {
     CallerContext child = admin_ai();
     child.is_child = true;
     child.session_id = "sess-adm-child";
-    out = b.call(child, "nexus_fleet", R"({"action":"plays","secrets":["PUSH_KEY"]})", err);
+    CallerContext plain_child = plain_ai();
+    plain_child.is_child = true;
+    out = b.call(plain_child, "nexus_fleet", R"({"action":"plays","secrets":["PUSH_KEY"]})", err);
     CHECK(err && contains(out, "v2-secrets-exec-scope"));
     CHECK(b.runner.specs.empty());
+    // The admin's child is, as for exec and as in v1.
+    (void)b.call(child, "nexus_fleet", R"({"action":"plays","secrets":["PUSH_KEY"]})", err);
+    CHECK(!err && b.runner.specs.size() == 1);
+    b.runner.specs.clear();
     // The same AI without secrets is answered as before.
     (void)b.call(plain_ai(), "nexus_fleet", R"({"action":"plays"})", err);
     CHECK(!err && b.runner.specs.size() == 1);

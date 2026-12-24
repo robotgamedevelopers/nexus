@@ -1250,6 +1250,12 @@ Status WalledProcessRunner::resolve_seat(const WalledRunRequest& req, WalledSeat
     return Status{};
 }
 
+// nexus_secrets exec, the admin's own command with the values it named: as v1's, a short value is handed over like any other,
+// and the words of its arguments are the admin's own. What it prints is still redacted.
+static bool is_admin_exec(const WalledRunRequest& req) {
+    return req.mode == WalledRunMode::AdminUnwalled && !req.secret_names.empty();
+}
+
 Status WalledProcessRunner::prepare_request(const WalledRunRequest& req, const WalledSeatConfig& seat,
                                             WalledPreparedSpawn& out_prepared) const {
     out_prepared = WalledPreparedSpawn{};
@@ -1634,7 +1640,7 @@ Status WalledProcessRunner::prepare_request(const WalledRunRequest& req, const W
             }
 
             std::vector<wall::SecretFinding> findings;
-            if (!wall::EnvArgvGuard::check(req.argv, req.untrusted_env, detector, findings)) {
+            if (!is_admin_exec(req) && !wall::EnvArgvGuard::check(req.argv, req.untrusted_env, detector, findings)) {
                 const std::string detail =
                     findings.empty() ? "secret detected" : (findings[0].location + ": " + findings[0].reason);
                 return Status{Code::invalid, 0, "wall refused: EnvArgvGuard rejected " + detail};
@@ -1679,8 +1685,8 @@ Status WalledProcessRunner::prepare_request(const WalledRunRequest& req, const W
 }
 
 // Checks the secrets `fetch_secrets` gave at the run's start: exactly the names submit checked, no NUL, and each at
-// least the redactor's minimum length (a shorter one could not be scrubbed from the output).
-static Status check_fetched_secrets(const std::vector<std::string>& names,
+// least the redactor's minimum length (a shorter one could not be scrubbed from the output) unless `short_ones`.
+static Status check_fetched_secrets(const std::vector<std::string>& names, bool short_ones,
                                     const std::vector<std::pair<std::string, vault::SecretBytes>>& secrets) {
     if (secrets.size() != names.size()) {
         return Status{Code::invalid, 0, "walled runner refused: fetched secrets do not match the names submitted"};
@@ -1693,7 +1699,7 @@ static Status check_fetched_secrets(const std::vector<std::string>& names,
             return Status{Code::invalid, 0, "walled runner refused: injected secret contains NUL byte"};
         }
         const std::size_t min_secret_len = vault::RedactorConfig{}.min_secret_len;
-        if (sec_val.size() < min_secret_len) {
+        if (sec_val.empty() || (sec_val.size() < min_secret_len && !short_ones)) {
             return Status{Code::invalid, 0,
                           "walled runner refused: injected secret shorter than redactor minimum length (" +
                               std::to_string(min_secret_len) + " bytes)"};
@@ -1873,13 +1879,17 @@ Status WalledProcessRunner::submit(WalledRunRequest req,
         }
         if (!state->request.secret_names.empty()) {
             Status fs = state->request.fetch_secrets(state->injected_secrets);
-            if (fs.ok()) fs = check_fetched_secrets(state->request.secret_names, state->injected_secrets);
+            if (fs.ok()) fs = check_fetched_secrets(state->request.secret_names, is_admin_exec(state->request),
+                                                    state->injected_secrets);
             if (!fs.ok()) return refuse_at_start(fs.what);
             vault::RedactorConfig rcfg;
             rcfg.scrub_structural_keys = false;
             auto red = std::make_shared<vault::Redactor>(rcfg);
             for (const auto& [name, val] : state->injected_secrets) {
-                if (!val.empty()) red->add_secret(name, val);
+                if (val.empty()) continue;
+                red->add_secret(name, val);
+                // One too short for the redactor's own rules, whole wherever it stands, as v1's redact does it.
+                if (is_admin_exec(state->request)) red->add_exact(name, val);
             }
             {
                 std::lock_guard<std::mutex> lk(state->out_mu);

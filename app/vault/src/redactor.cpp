@@ -95,6 +95,17 @@ void Redactor::add_secret_view(std::string_view name, std::string_view value) {
         add_cand(url_encode(value, true));
         add_cand(url_encode(value, false));
     }
+    add_rules(std::move(added));
+}
+
+void Redactor::add_exact(std::string_view name, const SecretBytes& value) {
+    if (name.empty() || value.empty()) return;
+    std::vector<Candidate> added;
+    added.push_back({std::string(value.view_utf8()), "<" + std::string(name) + ">"});
+    add_rules(std::move(added));
+}
+
+void Redactor::add_rules(std::vector<Candidate> added) {
     std::lock_guard<std::mutex> lk(mu_);
     auto next = std::make_shared<NeedleTable>();
     next->rules = table_->rules;
@@ -248,6 +259,22 @@ std::string StreamRedactor::feed(std::string_view chunk) {
     const std::size_t tail_scan_len = std::min<std::size_t>(buffer_.size(), window);
     const std::string_view tail_view(buffer_.data() + (buffer_.size() - tail_scan_len), tail_scan_len);
     std::size_t emit_len = buffer_.size() - redactor_.max_holdback_len_with(*tbl, tail_view);
+    // A whole value across that point (its end may be the start of another, or of itself: "7Q7") is not cut: the point goes
+    // back to its start, and again if that is inside one more.
+    for (bool moved = true; moved && emit_len > 0;) {
+        moved = false;
+        for (const auto& rule : tbl->rules) {
+            const std::size_t n = rule.needle.size();
+            if (n < 2) continue;
+            const std::size_t from = emit_len >= n ? emit_len - n + 1 : 0;
+            const std::size_t to = std::min(buffer_.size(), emit_len + n - 1);
+            const std::size_t at = std::string_view(buffer_).substr(from, to - from).find(rule.needle);
+            if (at == std::string_view::npos) continue;
+            emit_len = from + at;
+            moved = true;
+            break;
+        }
+    }
     bool forced = false;
     if (emit_len == 0) {
         if (buffer_.size() < window) return {};
@@ -278,7 +305,9 @@ std::string StreamRedactor::feed(std::string_view chunk) {
             out.append("[REDACTED:TOKEN]");
             swallowing_secret_token_ = true;
         }
-    } else if (emit_len > 0 && is_token_char(static_cast<unsigned char>(buffer_[emit_len - 1])) && out != slice) {
+        // Without the structural patterns, only whole values go: what follows one is the program's own output, and the
+        // holdback already keeps a value split between two chunks whole.
+    } else if (redactor_.cfg_.scrub_structural_keys && emit_len > 0 && is_token_char(static_cast<unsigned char>(buffer_[emit_len - 1])) && out != slice) {
         while (emit_len < buffer_.size() && is_token_char(static_cast<unsigned char>(buffer_[emit_len]))) ++emit_len;
         swallowing_secret_token_ = (emit_len == buffer_.size());
     }

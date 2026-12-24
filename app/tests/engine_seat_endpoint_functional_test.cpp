@@ -1411,7 +1411,7 @@ void test_per_endpoint_memory_bounds_line_limit_and_stalled_reader() {
                 eng.pump_seat_endpoints();
                 (void)try_read_line_nonblocking(sub_fd, rx, rep);
             }
-            CHECK(rep.find("child subagents cannot open or append session cairns") != std::string::npos);
+            CHECK(!rep.empty() && rep.find("child subagents") == std::string::npos);  // answered as its AI is
             ::close(sub_fd);
         }
     }

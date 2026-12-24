@@ -319,6 +319,10 @@ public:
     [[nodiscard]] bool is_seat_unusable(std::string_view seat) const noexcept {
         return vault_ && vault_->is_seat_unusable(seat);
     }
+    // The tool calls the broker answered, oldest first (the newest 4,096).
+    [[nodiscard]] std::vector<broker::AuditRecord> tool_audit() const {
+        return broker_ ? broker_->default_audit().snapshot() : std::vector<broker::AuditRecord>{};
+    }
     [[nodiscard]] const jobs::AuditSink* jobs_audit_sink() const noexcept { return jobs_audit_sink_.get(); }
     const edges::Redactor& edges_redactor() const noexcept { return *edges_redactor_; }
     bus::BusEngine& bus() noexcept { return *bus_; }
