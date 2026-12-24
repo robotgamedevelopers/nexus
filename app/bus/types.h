@@ -280,7 +280,7 @@ struct BridgeReceiveRequest {
     std::string reply_to;      // the outside bus's id of the message it answers: shown to the AI, never resolved
     // Its text, when it is more than a body here may be: a file the recipient can read, by its path in the recipient's
     // working directory. body is then empty, and the prompt names the file (v1 src/server/bus_attachment.cpp).
-    std::string file;
+    std::string file = {};
     std::uint64_t file_bytes = 0;
 };
 

@@ -139,7 +139,7 @@ struct InboundMail {
     std::string subject;
     std::string body;
     std::string reply_to;    // the outside bus's id of the message it answers, if any: shown, never resolved
-    std::string file;        // its text is in this file of the recipient's, not in body (BridgeReceiveRequest::file)
+    std::string file = {};   // its text is in this file of the recipient's, not in body (BridgeReceiveRequest::file)
     std::uint64_t file_bytes = 0;
 };
 
