@@ -61,9 +61,9 @@ bool private_fd(int fd, bool nonblocking) {
     return flags >= 0 && ::fcntl(fd, F_SETFL, flags | O_NONBLOCK) == 0;
 }
 
-bool pipe_pair(int out[2]) {
-    if (::pipe(out) != 0) return false;
-    return private_fd(out[0], true) && private_fd(out[1], false);
+// `ours_reads`: the end kept here is the one that is read, and never waits; the other goes to a program, which may.
+bool pipe_pair(int out[2], bool ours_reads) {
+    return ::pipe(out) == 0 && private_fd(out[0], ours_reads) && private_fd(out[1], false);
 }
 
 // Starts `command` in `cwd` as the leader of a session and process group of its own, its three descriptors `in`, `out`
@@ -139,7 +139,7 @@ public:
             return;
         }
         int null = above_two(::open("/dev/null", O_WRONLY | O_CLOEXEC));
-        if (null >= 0 && pipe_pair(in) && pipe_pair(out)) {
+        if (null >= 0 && pipe_pair(in, false) && pipe_pair(out, true)) {
             for (int* fd : {&in[0], &in[1], &out[0], &out[1]}) *fd = above_two(*fd);
             pid_ = start(command, stage, in[0], out[1], null, false);
         }
@@ -807,7 +807,7 @@ private:
 }  // namespace
 
 LoginInbox::LoginInbox() {
-    if (pipe_pair(wake_) && private_fd(wake_[1], true)) return;
+    if (pipe_pair(wake_, true) && private_fd(wake_[1], true)) return;
     close_fd(wake_[0]);     // no descriptor left: what is put here is seen at the run's next look instead
     close_fd(wake_[1]);
 }

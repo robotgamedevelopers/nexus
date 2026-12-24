@@ -281,6 +281,7 @@ void muse() {
     for (const std::string& no : {server("\"result\":{\"state\":\"loggedOut\"}", ""), server(in, "\"result\":{\"subscriptionActive\":false}")}) {
         Rig r("muse-no", "muse", signs, no);
         CHECK(r.finish().kind == Kind::Ended && !fs::exists(r.home / ".config/muse/auth.json"));
+        CHECK(r.end.why != "it exited 25");     // Muse said no: it was not merely out of reach
     }
     {
         // Not to be reached: no sign-in now. The next one asks again first, and has it without a browser.
