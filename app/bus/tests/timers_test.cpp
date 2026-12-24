@@ -130,6 +130,43 @@ void wake_arrives_as_one_turn_at_its_time() {
     CHECK(w.bus->cancel_wake("emma", rc.id, &why).code == "not_found");
 }
 
+// v1 Drivers gives on-time notes individually. Only overdue one-shots may share a turn.
+void simultaneous_on_time_notes_take_separate_turns() {
+    World w;
+    const auto a = w.schedule("emma", "Water plants", "5m");
+    const auto b = w.schedule("emma", "Check oven", "5m");
+    CHECK(a.status.ok && b.status.ok && a.due_at_ms == b.due_at_ms);
+    w.minutes(5);
+    const auto& turns = w.emma_driver.turns;
+    CHECK(turns.size() == 1);
+    if (!turns.empty()) CHECK(turns.front().message_ids.size() == 1);
+    w.emma_driver.turn_open = false;
+    w.pump();
+    CHECK(turns.size() == 2);
+    if (turns.size() == 2) {
+        CHECK(turns.back().message_ids.size() == 1);
+        const auto prompts = turns.front().prompt + turns.back().prompt;
+        CHECK(count_of(prompts, "body of Water plants") == 1);
+        CHECK(count_of(prompts, "body of Check oven") == 1);
+    }
+}
+
+// v1 wakeDelivered advances the cadence only once the recipient takes the turn.
+void busy_timer_lists_original_due_time_until_delivery() {
+    World w;
+    const auto timer = w.schedule("emma", "Tea", "", "5m", "tea");
+    CHECK(timer.status.ok);
+    w.emma_driver.turn_open = true;
+    w.minutes(6);
+    CHECK(w.emma_driver.turns.empty() && w.emma_driver.steered.empty());
+    const auto pending = w.bus->scheduled("emma");
+    CHECK(has(pending, timer.id + "  " + utc_time(timer.due_at_ms)));
+    w.emma_driver.turn_open = false;
+    w.pump();
+    CHECK(w.emma_driver.turns.size() == 1);
+    CHECK(has(w.bus->scheduled("emma"), timer.id + "  " + utc_time(timer.due_at_ms + 5 * kMin)));
+}
+
 void wake_waits_for_the_turn_and_stays_pending() {
     World w;
     const ScheduleReceipt rc = w.schedule("emma", "After the turn", "5m");
@@ -501,6 +538,8 @@ void refusals_keep_v1_bounds() {
 
 int main() {
     wake_arrives_as_one_turn_at_its_time();
+    simultaneous_on_time_notes_take_separate_turns();
+    busy_timer_lists_original_due_time_until_delivery();
     wake_waits_for_the_turn_and_stays_pending();
     timer_repeats_and_missed_times_are_one_delivery();
     timer_survives_restart_and_downtime_is_one_delivery();
