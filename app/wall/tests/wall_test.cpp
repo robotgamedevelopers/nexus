@@ -74,6 +74,8 @@ struct ScopedUniqueTempDir {
 #include <unistd.h>
 #if defined(__APPLE__)
 #include <mach-o/dyld.h>
+#include <mach/mach.h>
+#include <servers/bootstrap.h>
 #endif
 #endif
 
@@ -266,6 +268,19 @@ int probe_child_main(int argc, char** argv) {
         }
         std::printf("PROC_PINS_OK\n");
         return 0;
+    }
+#endif
+#if defined(__APPLE__)
+    if (mode == "mach-lookup" && argc == 4) {
+        mach_port_t port = MACH_PORT_NULL;
+        const kern_return_t kr = ::bootstrap_look_up(bootstrap_port, argv[3], &port);
+        if (kr == KERN_SUCCESS) {
+            ::mach_port_deallocate(mach_task_self(), port);
+            std::printf("LOOKUP_OK\n");
+            return 0;
+        }
+        std::printf("LOOKUP_KR=%d\n", static_cast<int>(kr));
+        return 30;
     }
 #endif
     if (mode == "env-check") {
@@ -1052,6 +1067,99 @@ void test_live_kernel_wall_probes(const std::string& base) {
 
 }  // namespace
 
+// The Seatbelt profile's Mach services are v1.0.80's, name for name (tools/sandbox/darwin.sb.tmpl): libinfo, logger
+// and trustd.agent always; the resolver's dnssd and configd only with egress ports (v1's driver profiles); never
+// com.apple.SecurityServer (securityd, the user's Keychain; v1 #1823). Live on macOS: a walled lookup of
+// SecurityServer fails where the same lookup unwalled succeeds, and a granted service still answers walled.
+void test_darwin_mach_lookup_is_v1s(const std::string& base) {
+    std::printf("-- macOS mach-lookup allow-list is v1.0.80's (no com.apple.SecurityServer)\n");
+    const std::string login_home = base + "/mach_alice";
+    const std::string ai_home = login_home + "/emma";
+    const std::string tmp_dir = base + "/mach_tmp";
+    fs::create_directories(ai_home);
+    fs::create_directories(tmp_dir);
+    HostCapabilities mac;
+    mac.os = TargetOS::macos;
+    mac.arch = CpuArch::arm64;
+    mac.sandbox_exec_available = true;
+    auto spec = [&]() {
+        WallPolicySpec s;
+        s.role = SeatRole::ai;
+        s.login_home = login_home;
+        s.ai_home = ai_home;
+        s.tmp_dir = tmp_dir;
+        s.cwd = ai_home;
+        s.net_deny = true;
+        s.preflight_command = false;
+        s.argv = {"/bin/sh"};
+        return s;
+    };
+    auto global_names = [](const std::string& text) {
+        std::vector<std::string> out;
+        const std::string key = "(global-name \"";
+        for (std::size_t at = text.find(key); at != std::string::npos; at = text.find(key, at + 1)) {
+            const std::size_t b = at + key.size();
+            out.push_back(text.substr(b, text.find('"', b) - b));
+        }
+        std::sort(out.begin(), out.end());
+        return out;
+    };
+    auto count = [](const std::string& text, const std::string& needle) {
+        std::size_t n = 0;
+        for (std::size_t at = text.find(needle); at != std::string::npos; at = text.find(needle, at + 1)) ++n;
+        return n;
+    };
+    const std::vector<std::string> v1_base = {"com.apple.system.logger", "com.apple.system.opendirectoryd.libinfo",
+                                              "com.apple.trustd.agent"};
+    {
+        const WallPlan p = build_plan(spec(), mac);
+        CHECK(p.ok());
+        CHECK(global_names(p.darwin.profile_text) == v1_base);
+        CHECK(count(p.darwin.profile_text, "(allow mach-lookup") == 1);
+        CHECK(count(p.darwin.profile_text, "(allow mach-lookup)") == 0);
+        CHECK(p.darwin.profile_text.find("SecurityServer") == std::string::npos);
+    }
+    {
+        WallPolicySpec s = spec();
+        s.net_egress_tcp = {443};
+        s.allow_gpu = true;
+        const WallPlan p = build_plan(s, mac);
+        CHECK(p.ok());
+        std::vector<std::string> want = v1_base;
+        want.push_back("com.apple.SystemConfiguration.configd");
+        want.push_back("com.apple.dnssd.service");
+        std::sort(want.begin(), want.end());
+        CHECK(global_names(p.darwin.profile_text) == want);
+        CHECK(count(p.darwin.profile_text, "(allow mach-lookup") == 3);  // base, resolver, Metal XPC
+        CHECK(count(p.darwin.profile_text, "(allow mach-lookup)") == 0);
+        CHECK(p.darwin.profile_text.find("SecurityServer") == std::string::npos);
+    }
+#if defined(__APPLE__)
+    {
+        const std::string self_exe = self_executable_path();
+        CHECK(!self_exe.empty());
+        // The fault must be real: unwalled, this process reaches securityd's service.
+        mach_port_t port = MACH_PORT_NULL;
+        const kern_return_t open_kr = ::bootstrap_look_up(bootstrap_port, "com.apple.SecurityServer", &port);
+        CHECK_DETAIL(open_kr == KERN_SUCCESS, "unwalled lookup of com.apple.SecurityServer kr=" + std::to_string(open_kr));
+        if (open_kr == KERN_SUCCESS) ::mach_port_deallocate(mach_task_self(), port);
+
+        WallPolicySpec s = spec();
+        s.extra_read_dirs = {fs::path(self_exe).parent_path().generic_string()};
+        s.argv = {self_exe, "--probe", "mach-lookup", "com.apple.SecurityServer"};
+        const RunResult denied = run_walled(s);
+        CHECK_DETAIL(denied.launched && denied.exit_code == 30 &&
+                         denied.stdout_text.find("LOOKUP_KR=") != std::string::npos,
+                     denied.stdout_text + denied.stderr_text);
+        s.argv = {self_exe, "--probe", "mach-lookup", "com.apple.system.logger"};
+        const RunResult granted = run_walled(s);
+        CHECK_DETAIL(granted.launched && granted.exit_code == 0 &&
+                         granted.stdout_text.find("LOOKUP_OK") != std::string::npos,
+                     granted.stdout_text + granted.stderr_text);
+    }
+#endif
+}
+
 int main(int argc, char** argv) {
     int probe = probe_child_main(argc, argv);
     if (probe >= 0) return probe;
@@ -1073,6 +1181,7 @@ int main(int argc, char** argv) {
     fs::remove_all(live_base);
     fs::create_directories(live_base);
     test_live_kernel_wall_probes(live_base);
+    test_darwin_mach_lookup_is_v1s(live_base);
     fs::remove_all(live_base);
     {
         std::string smuggled = "/Users/glenn/NexusWorkspaces/emma/ok";
