@@ -130,6 +130,10 @@ void Presenter::close() {
 BackendKind Presenter::backend() const noexcept { return host_ ? host_->kind() : BackendKind::headless; }
 bool Presenter::has_native_display() const noexcept { return host_ && host_->has_native_display(); }
 bool Presenter::wants_frames() const noexcept { return host_ && host_->wants_frames(); }
+void Presenter::configure_overlay(const OverlaySettings& settings) { if (host_) host_->configure_overlay(settings); }
+void Presenter::hide_overlay(bool hand_off) { if (host_) host_->hide_overlay(hand_off); }
+void Presenter::show_overlay() { if (host_) host_->show_overlay(); }
+bool Presenter::take_overlay_notice(OverlayNotice& out) { return host_ && host_->take_overlay_notice(out); }
 bool Presenter::native_close_requested() const noexcept { return host_ && host_->native_close_requested(); }
 
 PresenterSnapshot Presenter::snapshot() const noexcept {

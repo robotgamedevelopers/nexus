@@ -18,6 +18,7 @@
 #include "app/engine/roster_settings.h"
 #include "app/engine/window_host.h"
 #include "app/engine/window_key_rules.h"
+#include "app/engine/window_overlay.h"
 #include "app/engine/window_painter.h"
 #include "app/window_audio/ui_audio_output.h"
 #include "app/jobs/jobs.h"
@@ -517,6 +518,13 @@ public:
     void submit_active_draft();
     // The window's sounds: the overlay's owner raises its events there (launched, overlay_shown, overlay_hidden).
     WindowSounds& sounds() noexcept { return *sounds_; }
+    // The desktop overlay this window is in, if it is in one (app/engine/window_overlay.h).
+    WindowOverlay& overlay() noexcept { return overlay_; }
+    // Core's word of the overlay: its sound plays. False for a channel that is something else.
+    bool overlay_heard(const core::interface::Channel& channel);
+    // The overlay's settings as the layer and the scripts have them now; `reload` looks for edited scripts first, as a
+    // frame does, for a window that draws none.
+    void refresh_overlay(bool reload);
     void apply_draft_submission_results();
     // A draft that carries quoted images goes as v1 sent attachments (app/engine/attachment_send.cpp): each image
     // uploaded to the server in turn, its line in the prompt made its path there, then the prompt sent. While
@@ -574,6 +582,7 @@ private:
     window::WindowShell shell_;
     WindowKeyRules key_rules_;
     std::unique_ptr<WindowSounds> sounds_;
+    WindowOverlay overlay_;
     AnimationClock animation_clock_;
     std::unique_ptr<ComposerCheckpoint> composer_checkpoint_;
     std::uint64_t checkpoint_revision_ = 0;

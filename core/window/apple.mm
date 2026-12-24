@@ -227,7 +227,7 @@ class AppleHost final : public BackendHost { public: BackendKind kind() const no
                 }
                 if (hotkey_overlay) {
                     overlay_ = std::make_unique<AppleOverlay>(window_, opts.overlay_settings);
-                    overlay_->start();
+                    overlay_->start(opts.overlay_settings_follow);
                 } else {
                     priority_ = [[NexusForegroundPriority alloc] initWithWindow:window_
                                                                         enabled:opts.overlay_settings.foreground_priority];
@@ -361,6 +361,12 @@ class AppleHost final : public BackendHost { public: BackendKind kind() const no
     }
 
 #if !TARGET_OS_IPHONE
+    void configure_overlay(const OverlaySettings& settings) override {
+        @autoreleasepool { if (overlay_) overlay_->configure(settings); }
+    }
+    void hide_overlay(bool hand_off) override { @autoreleasepool { if (overlay_) overlay_->dismiss(hand_off); } }
+    void show_overlay() override { @autoreleasepool { if (overlay_) overlay_->present(); } }
+    bool take_overlay_notice(OverlayNotice& out) override { return overlay_ && overlay_->take_notice(out); }
     bool wants_frames() const noexcept override { return !overlay_ || overlay_->wants_frames(); }
     void tick_begins(std::uint64_t tick) noexcept override { if (overlay_) overlay_->tick_begins(tick); }
     void frame_shown(std::uint64_t answers) override {

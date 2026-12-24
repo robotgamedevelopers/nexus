@@ -53,6 +53,7 @@ void Overlay::frame_ready(std::uint64_t tick, double now) {
     const bool fresh = tick == kUnknownTick ? tick_ > veiled_at_tick_ : tick >= veiled_at_tick_;
     if (!fresh) return;
     port_.set_look(motion_.revealed(now));
+    port_.noticed(OverlayNotice::shown);
     give_keyboard(now);
     port_.stepped({OverlayOp::reveal, OverlayAct::none, false, false});
 }
@@ -71,6 +72,7 @@ void Overlay::show(bool hotkey, double now) {
     if (step == ToggleShow::reverse) {
         port_.pass_clicks(false);
         port_.set_look(motion_.look());
+        port_.noticed(OverlayNotice::shown);
     } else {
         if (!port_.cover_screen())
             std::fputs("nexus: the overlay could not be given the whole screen, so it keeps the size it has\n", stderr);
@@ -85,7 +87,10 @@ void Overlay::show(bool hotkey, double now) {
 }
 
 void Overlay::hide(bool hotkey, bool hand_off, double now) {
-    if (visible()) port_.transition(settings_.foreground_priority);
+    if (visible()) {
+        port_.transition(settings_.foreground_priority);
+        port_.noticed(OverlayNotice::hidden);
+    }
     port_.yield_focus();
     key_check_at_.reset();
     // Read before the hide, which takes the keyboard from the window.

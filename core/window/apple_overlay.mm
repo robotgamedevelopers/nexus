@@ -226,6 +226,35 @@ void scale_window(NSWindow* window, double scale) {
                 CGAffineTransformMake(k, 0, 0, k, w / 2 - (x + w / 2) * k, h / 2 - (y + h / 2) * k));
 }
 
+// A physical key by its W3C code name (UI Events KeyboardEvent code), as v1's settings name it.
+bool mac_key_of_code(const std::string& code, std::uint32_t& out) {
+    struct Key { const char* code; std::uint32_t key; };
+    static constexpr Key kKeys[] = {
+        {"KeyA", kVK_ANSI_A}, {"KeyB", kVK_ANSI_B}, {"KeyC", kVK_ANSI_C}, {"KeyD", kVK_ANSI_D}, {"KeyE", kVK_ANSI_E},
+        {"KeyF", kVK_ANSI_F}, {"KeyG", kVK_ANSI_G}, {"KeyH", kVK_ANSI_H}, {"KeyI", kVK_ANSI_I}, {"KeyJ", kVK_ANSI_J},
+        {"KeyK", kVK_ANSI_K}, {"KeyL", kVK_ANSI_L}, {"KeyM", kVK_ANSI_M}, {"KeyN", kVK_ANSI_N}, {"KeyO", kVK_ANSI_O},
+        {"KeyP", kVK_ANSI_P}, {"KeyQ", kVK_ANSI_Q}, {"KeyR", kVK_ANSI_R}, {"KeyS", kVK_ANSI_S}, {"KeyT", kVK_ANSI_T},
+        {"KeyU", kVK_ANSI_U}, {"KeyV", kVK_ANSI_V}, {"KeyW", kVK_ANSI_W}, {"KeyX", kVK_ANSI_X}, {"KeyY", kVK_ANSI_Y},
+        {"KeyZ", kVK_ANSI_Z}, {"Digit0", kVK_ANSI_0}, {"Digit1", kVK_ANSI_1}, {"Digit2", kVK_ANSI_2},
+        {"Digit3", kVK_ANSI_3}, {"Digit4", kVK_ANSI_4}, {"Digit5", kVK_ANSI_5}, {"Digit6", kVK_ANSI_6},
+        {"Digit7", kVK_ANSI_7}, {"Digit8", kVK_ANSI_8}, {"Digit9", kVK_ANSI_9}, {"Backquote", kVK_ANSI_Grave},
+        {"Minus", kVK_ANSI_Minus}, {"Equal", kVK_ANSI_Equal}, {"BracketLeft", kVK_ANSI_LeftBracket},
+        {"BracketRight", kVK_ANSI_RightBracket}, {"Backslash", kVK_ANSI_Backslash}, {"Semicolon", kVK_ANSI_Semicolon},
+        {"Quote", kVK_ANSI_Quote}, {"Comma", kVK_ANSI_Comma}, {"Period", kVK_ANSI_Period}, {"Slash", kVK_ANSI_Slash},
+        {"IntlBackslash", kVK_ISO_Section}, {"Space", kVK_Space}, {"Tab", kVK_Tab}, {"Enter", kVK_Return},
+        {"Escape", kVK_Escape}, {"Backspace", kVK_Delete}, {"Delete", kVK_ForwardDelete}, {"Home", kVK_Home},
+        {"End", kVK_End}, {"PageUp", kVK_PageUp}, {"PageDown", kVK_PageDown}, {"ArrowUp", kVK_UpArrow},
+        {"ArrowDown", kVK_DownArrow}, {"ArrowLeft", kVK_LeftArrow}, {"ArrowRight", kVK_RightArrow}, {"F1", kVK_F1},
+        {"F2", kVK_F2}, {"F3", kVK_F3}, {"F4", kVK_F4}, {"F5", kVK_F5}, {"F6", kVK_F6}, {"F7", kVK_F7}, {"F8", kVK_F8},
+        {"F9", kVK_F9}, {"F10", kVK_F10}, {"F11", kVK_F11}, {"F12", kVK_F12}, {"F13", kVK_F13}, {"F14", kVK_F14},
+        {"F15", kVK_F15}, {"F16", kVK_F16}, {"F17", kVK_F17}, {"F18", kVK_F18}, {"F19", kVK_F19}, {"F20", kVK_F20},
+    };
+    for (const auto& each : kKeys) {
+        if (code == each.code) { out = each.key; return true; }
+    }
+    return false;
+}
+
 }  // namespace
 
 NSPanel* make_overlay_panel(NSRect content) {
@@ -268,15 +297,50 @@ void AppleOverlay::watch() {
     if (front && ![front isEqual:NSRunningApplication.currentApplication]) last_other_ = front;
 }
 
-void AppleOverlay::start() {
+void AppleOverlay::start(bool settings_follow) {
     watch();
     // At the size it shows at before the first show, so that frame is already the right one.
     (void)cover_screen();
-    if (const OSStatus status = register_hotkey(); status != noErr) {
-        std::fprintf(stderr, "nexus: could not register Command-backtick (macOS error %d), so the overlay is shown now. "
-                             "Free the shortcut and relaunch nexus to enable it.\n", static_cast<int>(status));
-        overlay_.present(now());
+    if (!settings_follow) configure(overlay_.settings());
+}
+
+void AppleOverlay::configure(const OverlaySettings& next) {
+    OverlaySettings settings = next;
+    const std::string code = overlay_.settings().hotkey_code;
+    const std::uint32_t modifiers = overlay_.settings().hotkey_modifiers;
+    const bool first = !std::exchange(launched_, true);
+    OSStatus status = noErr;
+    if (first || settings.hotkey_code != code || settings.hotkey_modifiers != modifiers) {
+        unregister_hotkey();
+        status = register_hotkey(settings.hotkey_code, settings.hotkey_modifiers);
+        if (status != noErr && !first) {
+            std::fprintf(stderr, "nexus: the hotkey (%s) is not to be had (macOS error %d), so the one before stays\n",
+                         settings.hotkey_code.c_str(), static_cast<int>(status));
+            settings.hotkey_code = code;
+            settings.hotkey_modifiers = modifiers;
+            (void)register_hotkey(code, modifiers);
+        }
     }
+    if (first || settings.accessory != overlay_.settings().accessory)
+        [NSApp setActivationPolicy:settings.accessory ? NSApplicationActivationPolicyAccessory
+                                                      : NSApplicationActivationPolicyRegular];
+    [priority_ setEnabled:settings.foreground_priority];
+    overlay_.configure(std::move(settings));
+    if (!first) return;
+    if (status == noErr) {
+        noticed(OverlayNotice::launched);
+        return;
+    }
+    std::fprintf(stderr, "nexus: could not register the hotkey (%s, macOS error %d), so the overlay is shown now. Free "
+                         "the shortcut and relaunch nexus to enable it.\n", next.hotkey_code.c_str(), static_cast<int>(status));
+    present();
+}
+
+bool AppleOverlay::take_notice(OverlayNotice& out) {
+    if (notices_.empty()) return false;
+    out = notices_.front();
+    notices_.pop_front();
+    return true;
 }
 
 void AppleOverlay::frame() {
@@ -438,12 +502,18 @@ OSStatus AppleOverlay::hotkey_event(EventHandlerCallRef, EventRef event, void* c
     return noErr;
 }
 
-OSStatus AppleOverlay::register_hotkey() {
+OSStatus AppleOverlay::register_hotkey(const std::string& code, std::uint32_t modifiers) {
+    std::uint32_t key = 0;
+    if (!mac_key_of_code(code, key) || modifiers == 0) return paramErr;
+    UInt32 held = 0;
+    if (modifiers & interface::mod::super) held |= cmdKey;
+    if (modifiers & interface::mod::shift) held |= shiftKey;
+    if (modifiers & interface::mod::alt) held |= optionKey;
+    if (modifiers & interface::mod::control) held |= controlKey;
     const EventTypeSpec events[] = {{kEventClassKeyboard, kEventHotKeyPressed}, {kEventClassKeyboard, kEventHotKeyReleased}};
     EventTargetRef target = GetApplicationEventTarget();
     OSStatus status = InstallEventHandler(target, &AppleOverlay::hotkey_event, 2, events, this, &hotkey_handler_);
-    if (status == noErr)
-        status = RegisterEventHotKey(kVK_ANSI_Grave, cmdKey, kHotkeyId, target, kEventHotKeyExclusive, &hotkey_);
+    if (status == noErr) status = RegisterEventHotKey(key, held, kHotkeyId, target, kEventHotKeyExclusive, &hotkey_);
     if (status != noErr) unregister_hotkey();
     return status;
 }

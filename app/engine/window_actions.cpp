@@ -122,6 +122,14 @@ bool hide_mode(const WindowActionContext& c, const jl::JsonValue&, std::string&)
     return true;
 }
 
+// {"do": "hide_window"}: the overlay hides, and a browse through the prompt's history ends, its text staying the draft
+// (v1.0.80 src/view.cpp:10436). A window that is no overlay stays.
+bool hide_window(const WindowActionContext& c, const jl::JsonValue&, std::string&) {
+    c.shell.end_prompt_history();
+    if (c.engine != nullptr) c.engine->overlay().hide();
+    return true;
+}
+
 // {"do": "none"}: the input is the window's and does nothing (a held key's repeat); nothing under it gets it.
 bool none(const WindowActionContext&, const jl::JsonValue&, std::string&) { return true; }
 
@@ -147,6 +155,7 @@ constexpr Action kActions[] = {
     {"move_tab", move_tab},
     {"open_session_menu", open_session_menu},
     {"hide_mode", hide_mode},
+    {"hide_window", hide_window},
     {"none", none},
     {"sound", sound},
 };

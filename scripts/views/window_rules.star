@@ -738,6 +738,9 @@ def _rules_state(state):
         },
     }
 
+def _dismiss_chord(config, platform):
+    return normal_chord(ui_keys(config, platform).get("dismiss", ""), platform)
+
 def event(state, event, layer = {}):
     """The actions of a key press (window.star event), [] for one that is not this module's."""
     if event["kind"] != "key" or state.get("menu", {}).get("open") or state.get("modal", {}).get("open"):
@@ -745,6 +748,9 @@ def event(state, event, layer = {}):
     rules = _rules_state(state)
     config = client_config(layer)
     chord = event["chord"]
+    if chord and chord == _dismiss_chord(config, rules["platform"]) and rules["tab"] != "terminal" and not rules["ui"]["find_open"]:
+        # Nothing is open that it would back out of: it hides the overlay. A terminal has its own Escape.
+        return [{"do": "none" if event["repeat"] else "hide_window"}]
     binding = _bound(_tab_bindings(rules, config), chord, rules["platform"]) if chord else None
     if binding != None and rules["tab"] == "ai" and binding[1] in ["step_session", "stop"]:
         return []   # session_key's, which the engine asks next
@@ -789,6 +795,9 @@ def key_chords(layer = {}, platform = "macos"):
     config = client_config(layer)
     window = list(_HAND_DRAWN)
     session = []
+    dismiss = _dismiss_chord(config, platform)
+    if dismiss and dismiss not in window:
+        window.append(dismiss)
     for kind in ["ai", "terminal", "dashboard"]:
         state = dict(_ai_state(platform), tab = kind, tab_count = 2, prompt_open = kind == "ai")
         for binding in window_answer(state, config)["shortcuts"] + _tab_bindings(state, config):
@@ -905,12 +914,25 @@ def test_event():
         ("Command+H", False, [{"do": "hide_mode"}]),
         ("Command+N", False, []),
         ("Command+ArrowDown", False, []),
+        ("Escape", False, [{"do": "hide_window"}]),
+        ("Escape", True, [{"do": "none"}]),
         ("A", False, []),
         ("", False, []),
     ]:
         got = event(state, {"kind": "key", "chord": chord, "repeat": repeat}, layer)
         if got != want:
             fail(chord + ": " + str(got) + ", not " + str(want))
+    escape = {"kind": "key", "chord": "Escape", "repeat": False}
+    for what, open in [
+        ("a menu", {"menu": {"open": "session"}}),
+        ("a card", {"modal": {"open": "archive"}}),
+        ("the find bar", {"find": {"open": True}}),
+        ("a terminal", {"tabs": {"tabs": tabs + [{"id": "10", "kind": "terminal"}], "selected": "10"}}),
+    ]:
+        if event(dict(state, **open), escape, layer) != []:
+            fail("Escape is " + what + "'s, and hides nothing")
+    if "Escape" not in key_chords(layer, "linux")["window"]:
+        fail("the engine asks about Escape")
     if event(state, {"kind": "key", "chord": "Command+H", "repeat": False}, dict(layer, hide_mode_keys = [])) != [{"do": "none"}]:
         fail("a key unbound from hide mode does nothing, the hand-drawn window's own too")
     if event(state, {"kind": "key", "chord": "Control+H", "repeat": False}, dict(layer, window_keys = {"Control+H": "stop"})) != []:

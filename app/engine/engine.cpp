@@ -5403,6 +5403,18 @@ sync::Status UnifiedWindowEngine::tick_window_sync() {
     return status;
 }
 
+bool UnifiedWindowEngine::overlay_heard(const core::interface::Channel& channel) {
+    if (channel.name != overlay_channel::kFromCore) return false;
+    if (const char* event = overlay_.heard(channel)) sounds_->raise(event, true);
+    return true;
+}
+
+void UnifiedWindowEngine::refresh_overlay(bool reload) {
+    if (!overlay_.asked() || !starlark_) return;
+    if (reload) (void)reload_starlark_if_changed();
+    overlay_.refresh(*starlark_, win_sync_.get());
+}
+
 void UnifiedWindowEngine::route_input(const core::interface::Input& input) {
     using core::interface::InputKind;
     // Input is stamped with the clock frames are drawn on: the test's held time where one is injected
@@ -5414,6 +5426,8 @@ void UnifiedWindowEngine::route_input(const core::interface::Input& input) {
         checkpoint_roster_selection();
         return;
     }
+    if (input.kind == InputKind::key_down && !shell_.client_lock().draws_content() && starlark_ && !input.composing &&
+        !input.repeated && overlay_.lock_key(*starlark_, win_sync_.get(), key_chord(input))) return;
     switch (input.kind) {
     case InputKind::pointer_down:
         if (input.button == 0) {
@@ -5879,10 +5893,13 @@ public:
 
     Status on_input(const core::interface::Input& input) override {
         win_.route_input(input);
-        return Status{};
+        return say_overlay();
     }
 
     Status on_heartbeat(const core::interface::Heartbeat& beat) override {
+        // Before the answer, so that core has the overlay's settings when it hears the first one.
+        win_.refresh_overlay(/*reload=*/true);
+        if (Status os = say_overlay(); !os.ok()) return os;
         if (Status st = host_.send_heartbeat(conn_, beat.round); !st.ok()) return st;
         return l6_sync_status(win_.tick_window_sync());
     }
@@ -5933,6 +5950,8 @@ public:
         }
 #endif
         if (Status ss = host_.submit_surface(conn_, frame, std::move(handle)); !ss.ok()) return ss;
+        win_.refresh_overlay(/*reload=*/false);
+        if (Status os = say_overlay(); !os.ok()) return os;
         return host_.send_heartbeat(conn_, tick.frame_number);
     }
 
@@ -5940,6 +5959,10 @@ public:
         if (L6SyncTransport::handles(ch)) {
             if (Status st = transport_.accept(ch); !st.ok()) return st;
             return l6_sync_status(win_.tick_window_sync());
+        }
+        if (win_.overlay_heard(ch)) {
+            win_.refresh_overlay(/*reload=*/false);
+            return say_overlay();
         }
         if (ch.op != core::interface::ChannelOp::data) return Status{};
         if (ch.name == "echo") {
@@ -5992,6 +6015,13 @@ private:
     std::string surface_fn_;
     std::uint64_t frame_seq_ = 0;
     std::uint64_t last_gen_ = 0;
+
+    Status say_overlay() {
+        for (const auto& said : win_.overlay().take()) {
+            if (Status st = host_.send_channel(conn_, said); !st.ok()) return st;
+        }
+        return Status{};
+    }
 };
 
 }  // namespace
