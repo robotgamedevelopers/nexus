@@ -100,10 +100,11 @@ PromptEnd ==
     /\ claude' = "idle" /\ turn' = "none" /\ hold' = FALSE
     /\ UNCHANGED <<waits, heldRun, heldDone, stopped, had, hist>>
 
-\* Or the provider refuses it until a stated time.
+\* Or the provider refuses it until a stated time. Of a turn the person stopped that marks nothing (v1
+\* supervisor.cpp:1416).
 Throttled ==
     /\ claude = "prompt"
-    /\ claude' = "idle" /\ turn' = "none" /\ hold' = TRUE
+    /\ claude' = "idle" /\ turn' = "none" /\ hold' = (hold \/ ~stopped)
     /\ UNCHANGED <<waits, heldRun, heldDone, stopped, had, hist>>
 
 \* That time comes: what was held is the AI's wake, all of it one turn, which the last own turn's result ends.
