@@ -15,7 +15,10 @@
 (* A model chosen since goes as session/setModel, and the prompt that      *)
 (* needs it waits for the answer. Until then nothing of Muse's is about    *)
 (* the open turn: only that answer, 45 s without one, or the host's end    *)
-(* ends it. A host that did not answer is not used again.                  *)
+(* ends it. A host that did not answer is not used again. A choice put     *)
+(* back to none cannot be told to Muse: the next turn starts a new host    *)
+(* (session_settings.cpp). A host that is still starting for a prompt is   *)
+(* held to the same rule each time that prompt is looked at again.         *)
 (*                                                                         *)
 (* Kept out: adopting a turn Muse begins itself (here such a turn's end    *)
 (* only comes at a bad moment: Stray), the account hold after a refused    *)
@@ -34,6 +37,7 @@ VARIABLES
     runs,     \* the model the host runs; 0: not known to nexus
     asked,    \* the model of the session/setModel not answered; 0: none
     chosen,   \* the model chosen for the session; 0: none
+    used,     \* the choice the host was last given (Runtime::settings)
     turn,     \* "none"; "waits": for session/setModel; "dropped": stopped while it waited; "runs"
     queue,    \* prompts that wait
     prompts,  \* history: prompts given
@@ -41,121 +45,125 @@ VARIABLES
     lost,     \* history: a turn that waited was closed with no word, by an end that was not its own
     wrong     \* history: a prompt was written too early, or on another model than the one chosen
 
-vars == <<phase, left, told, seen, runs, asked, chosen, turn, queue, prompts, spent, lost, wrong>>
+vars == <<phase, left, told, seen, runs, asked, chosen, used, turn, queue, prompts, spent, lost, wrong>>
 
 Init ==
     /\ phase = "none" /\ left = <<>> /\ told = FALSE /\ seen = FALSE /\ runs = 0 /\ asked = 0
-    /\ chosen \in Models \cup {0} /\ turn = "none" /\ queue = 0 /\ prompts = 0 /\ spent = FALSE
+    /\ chosen \in Models \cup {0} /\ used = 0 /\ turn = "none" /\ queue = 0 /\ prompts = 0 /\ spent = FALSE
     /\ lost = FALSE /\ wrong = FALSE
 
 \* A prompt's line is written to the host now, which runs model r.
 Write(r) == wrong' = (wrong \/ phase' # "ready" \/ ~told' \/ ~seen' \/ (chosen # 0 /\ r # chosen))
 
-\* The prompt goes, or the model goes ahead of it.
-Send ==
-    IF chosen # 0 /\ chosen # runs /\ Fault # "nomodel"
-    THEN turn' = "waits" /\ asked' = chosen /\ runs' = chosen /\ UNCHANGED wrong
-    ELSE turn' = "runs" /\ asked' = 0 /\ UNCHANGED runs /\ Write(runs)
+Begin == /\ phase' = "initialize" /\ told' = FALSE /\ seen' = FALSE /\ left' = <<>> /\ spent' = FALSE
+         /\ used' = chosen /\ runs' = 0
 
-Begin == phase' = "initialize" /\ told' = FALSE /\ seen' = FALSE /\ left' = <<>> /\ spent' = FALSE
+\* The open turn's prompt goes, or the model goes ahead of it; the host runs r.
+Send(r) ==
+    IF chosen # 0 /\ chosen # r /\ Fault # "nomodel"
+    THEN turn' = "waits" /\ asked' = chosen /\ runs' = chosen /\ UNCHANGED wrong
+    ELSE turn' = "runs" /\ asked' = 0 /\ runs' = r /\ Write(r)
+
+\* The host is ready and no turn is open: the first of q prompts goes, or the host is ended for a choice put back.
+Next1(q, r) ==
+    IF q = 0
+    THEN /\ phase' = "ready" /\ left' = <<>> /\ told' = told /\ seen' = TRUE /\ queue' = 0
+         /\ turn' = "none" /\ asked' = 0 /\ runs' = r /\ UNCHANGED <<used, spent, wrong>>
+    ELSE IF used # 0 /\ chosen = 0
+    THEN Begin /\ queue' = q /\ turn' = "none" /\ asked' = 0 /\ UNCHANGED wrong
+    ELSE /\ phase' = "ready" /\ left' = <<>> /\ told' = told /\ seen' = TRUE /\ queue' = q - 1
+         /\ used' = chosen /\ UNCHANGED spent /\ Send(r)
+
+\* A host goes on with its start, a prompt waiting: to p with l left to ask, or it is ended for a choice put back.
+Starts(p, l, t, s, r) ==
+    IF used # 0 /\ chosen = 0 THEN Begin
+    ELSE phase' = p /\ left' = l /\ told' = t /\ seen' = s /\ runs' = r /\ used' = chosen /\ UNCHANGED spent
 
 Submit ==
     /\ prompts < MaxPrompts /\ prompts' = prompts + 1
     /\ UNCHANGED <<chosen, lost>>
     /\ IF phase = "none" \/ (spent /\ turn = "none")
-       THEN Begin /\ queue' = queue + 1 /\ runs' = 0 /\ UNCHANGED <<asked, turn, wrong>>
-       ELSE IF phase = "ready" /\ turn = "none"
-       THEN UNCHANGED <<phase, left, told, seen, queue, spent>> /\ Send
-       ELSE /\ queue' = queue + 1
-            /\ UNCHANGED <<phase, left, told, seen, runs, asked, turn, spent, wrong>>
+       THEN Begin /\ queue' = queue + 1 /\ UNCHANGED <<asked, turn, wrong>>
+       ELSE IF phase = "ready" /\ turn = "none" THEN Next1(1, runs)
+       ELSE /\ queue' = queue + 1 /\ UNCHANGED <<asked, turn, wrong>>
+            /\ IF phase = "ready" THEN UNCHANGED <<phase, left, told, seen, runs, used, spent>>
+               ELSE Starts(phase, left, told, seen, runs)
 
 Choose(m) ==
     /\ m # chosen /\ chosen' = m
-    /\ UNCHANGED <<phase, left, told, seen, runs, asked, turn, queue, prompts, spent, lost, wrong>>
-
-\* What waits goes, at the host's readiness or a turn's end.
-Drain == IF queue > 0 THEN queue' = queue - 1 /\ Send ELSE queue' = 0 /\ turn' = "none" /\ asked' = 0 /\ UNCHANGED <<runs, wrong>>
+    /\ UNCHANGED <<phase, left, told, seen, runs, asked, used, turn, queue, prompts, spent, lost, wrong>>
 
 Early ==  \* the prompt is written with the open (v2 before row 2.3, and before this start)
-    IF queue > 0 THEN queue' = queue - 1 /\ turn' = "runs" /\ asked' = 0 /\ UNCHANGED runs /\ Write(runs)
+    IF queue > 0 THEN queue' = queue - 1 /\ turn' = "runs" /\ asked' = 0 /\ runs' = runs /\ Write(runs)
     ELSE UNCHANGED <<queue, turn, asked, runs, wrong>>
 
 Takes ==
     /\ phase \in {"initialize", "account", "usage"}
-    /\ phase' = (CASE phase = "initialize" -> "account" [] phase = "account" -> "usage" [] OTHER -> "open")
-    /\ told' = (told \/ phase = "initialize")
-    /\ UNCHANGED <<left, seen, chosen, prompts, spent, lost>>
-    /\ IF Fault = "early" /\ phase = "usage" THEN Early ELSE UNCHANGED <<runs, asked, turn, queue, wrong>>
+    /\ UNCHANGED <<chosen, prompts, lost>>
+    /\ IF Fault = "early" /\ phase = "usage"
+       THEN phase' = "open" /\ UNCHANGED <<left, told, seen, used, spent>> /\ Early
+       ELSE /\ Starts(CASE phase = "initialize" -> "account" [] phase = "account" -> "usage" [] OTHER -> "open",
+                      left, told \/ phase = "initialize", seen, runs)
+            /\ UNCHANGED <<asked, turn, queue, wrong>>
 
 \* The open's answer: whether the session has nexus's approval mode, and whether it is on the model chosen.
 Opens(mode, same) ==
-    /\ phase = "open" /\ phase' = "settle"
-    /\ left' = (IF mode THEN <<>> ELSE <<"mode">>) \o (IF same \/ chosen = 0 THEN <<>> ELSE <<"model">>)
-               \o <<"view", "list">>
-    /\ runs' = chosen
-    /\ UNCHANGED <<told, seen, asked, chosen, turn, queue, prompts, spent, lost, wrong>>
+    /\ phase = "open"
+    /\ Starts("settle", (IF mode THEN <<>> ELSE <<"mode">>) \o (IF same \/ chosen = 0 THEN <<>> ELSE <<"model">>)
+                        \o <<"view", "list">>, told, seen, chosen)
+    /\ UNCHANGED <<asked, chosen, turn, queue, prompts, lost, wrong>>
 
 \* An answer to the one asked; c: how many children the roster holds that have not ended.
 Settles(c) ==
     /\ phase = "settle"
     /\ (Head(left) # "list" => c = 0)
     /\ LET l == Tail(left) \o [i \in 1..c |-> "close"] IN
-       /\ left' = l /\ seen' = (seen \/ Head(left) = "view")
-       /\ UNCHANGED <<told, chosen, prompts, spent, lost>>
-       /\ IF l = <<>> THEN phase' = "ready" /\ Drain
-          ELSE UNCHANGED <<phase, runs, asked, turn, queue, wrong>>
+       /\ UNCHANGED <<chosen, prompts, lost>>
+       /\ IF l = <<>> THEN Next1(queue, runs)
+          ELSE Starts(phase, l, told, seen \/ Head(left) = "view", runs) /\ UNCHANGED <<asked, turn, queue, wrong>>
 
 Refuses ==
     /\ phase \notin {"none", "ready"}
-    /\ UNCHANGED <<chosen, prompts, spent, lost>>
+    /\ UNCHANGED <<chosen, prompts, lost>>
     /\ IF phase = "settle" /\ Head(left) \in {"list", "close"}
-       THEN /\ left' = Tail(left) /\ UNCHANGED <<told, seen>>
-            /\ IF Tail(left) = <<>> THEN phase' = "ready" /\ Drain
-               ELSE UNCHANGED <<phase, runs, asked, turn, queue, wrong>>
+       THEN IF Tail(left) = <<>> THEN Next1(queue, runs)
+            ELSE Starts(phase, Tail(left), told, seen, runs) /\ UNCHANGED <<asked, turn, queue, wrong>>
        ELSE /\ phase' = "none" /\ left' = <<>> /\ told' = FALSE /\ seen' = FALSE
-            /\ runs' = 0 /\ UNCHANGED <<asked, turn, queue, wrong>>
+            /\ runs' = 0 /\ UNCHANGED <<asked, used, turn, queue, spent, wrong>>
 
 ModelTaken ==
     /\ asked # 0
-    /\ UNCHANGED <<phase, left, told, seen, chosen, prompts, spent, lost>>
-    /\ IF turn = "waits" THEN Send /\ UNCHANGED queue ELSE Drain
+    /\ UNCHANGED <<chosen, prompts, lost>>
+    /\ IF turn = "waits" THEN UNCHANGED <<phase, left, told, seen, used, queue, spent>> /\ Send(runs)
+       ELSE Next1(queue, runs)
 
-ModelRefused ==
-    /\ asked # 0
-    /\ UNCHANGED <<phase, left, told, seen, chosen, prompts, spent, lost>>
-    \* The turn fails, or was stopped; what waits asks again.
-    /\ IF queue > 0
-       THEN /\ queue' = queue - 1
-            /\ IF chosen # 0 THEN turn' = "waits" /\ asked' = chosen /\ runs' = chosen /\ UNCHANGED wrong
-               ELSE turn' = "runs" /\ asked' = 0 /\ runs' = 0 /\ Write(0)
-       ELSE turn' = "none" /\ asked' = 0 /\ runs' = 0 /\ UNCHANGED <<queue, wrong>>
+\* The turn fails, or was stopped; what waits asks again.
+ModelRefused == asked # 0 /\ UNCHANGED <<chosen, prompts, lost>> /\ Next1(queue, 0)
 
 \* The person stops a turn whose prompt has not gone, or what has been queued behind one already stopped.
 Stop ==
     /\ turn \in {"waits", "dropped"} /\ turn' = "dropped" /\ queue' = 0
-    /\ UNCHANGED <<phase, left, told, seen, runs, asked, chosen, prompts, spent, lost, wrong>>
+    /\ UNCHANGED <<phase, left, told, seen, runs, asked, chosen, used, prompts, spent, lost, wrong>>
 
-TurnEnds ==
-    /\ turn = "runs" /\ phase = "ready"
-    /\ UNCHANGED <<phase, left, told, seen, chosen, prompts, spent, lost>> /\ Drain
+TurnEnds == turn = "runs" /\ phase = "ready" /\ UNCHANGED <<chosen, prompts, lost>> /\ Next1(queue, runs)
 
 \* 45 s without the answer: the turn fails, or was stopped, and what waits goes to a new host.
 ModelLate ==
-    /\ asked # 0 /\ asked' = 0 /\ turn' = "none" /\ runs' = 0
+    /\ asked # 0 /\ asked' = 0 /\ turn' = "none"
     /\ UNCHANGED <<chosen, prompts, queue, lost, wrong>>
-    /\ IF queue > 0 THEN Begin ELSE spent' = TRUE /\ UNCHANGED <<phase, left, told, seen>>
+    /\ IF queue > 0 THEN Begin ELSE spent' = TRUE /\ runs' = 0 /\ UNCHANGED <<phase, left, told, seen, used>>
 
 \* The end of a turn that is not the open one, which has not begun in Muse.
 Stray ==
     /\ turn \in {"waits", "dropped"}
-    /\ UNCHANGED <<phase, left, told, seen, runs, asked, chosen, queue, prompts, spent, wrong>>
+    /\ UNCHANGED <<phase, left, told, seen, runs, asked, chosen, used, queue, prompts, spent, wrong>>
     /\ IF Fault = "stray" THEN turn' = "none" /\ lost' = TRUE ELSE UNCHANGED <<turn, lost>>
 
 \* The host exits. A turn is cut, and what waits goes with the next prompt.
 Exits ==
     /\ phase # "none" /\ phase' = "none" /\ left' = <<>> /\ told' = FALSE /\ seen' = FALSE
     /\ runs' = 0 /\ asked' = 0 /\ turn' = "none" /\ spent' = FALSE
-    /\ UNCHANGED <<chosen, queue, prompts, lost, wrong>>
+    /\ UNCHANGED <<chosen, used, queue, prompts, lost, wrong>>
 
 Next == \/ Submit \/ Takes \/ Refuses \/ ModelTaken \/ ModelRefused \/ ModelLate \/ Stop \/ TurnEnds
         \/ Stray \/ Exits

@@ -329,6 +329,7 @@ void test_a_long_listing_costs_each_approval_the_same() {
     CHECK(led.on_line(answer, ctx, out));
     CHECK(led.decisions() == static_cast<std::uint64_t>(kRows));
     CHECK(led.entries_read() <= 4 * static_cast<std::uint64_t>(kRows));
+    CHECK(out.log.size() <= 20);  // the first few said, and a count
     CHECK(led.decided().size() == ar::MuseApprovals::kMaxDecided && led.decided().back().approval == approvals.back());
     CHECK(led.on_line(answer, ctx, out));  // the same answer again
     CHECK(led.decisions() == static_cast<std::uint64_t>(kRows));
