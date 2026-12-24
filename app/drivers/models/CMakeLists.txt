@@ -103,7 +103,7 @@ foreach(w SkipAccount:ThreadOnlyAfterAccount OpenWhileBooting:PromptOnlyWhenRead
 endforeach()
 foreach(seed 1 2 3)
     app_drivers_tlc(app_drivers_tlc_codex_boot_trace_${seed} CodexBootTrace CodexBootTrace.cfg pass
-                    WALK app_drivers_codex_boot_walk DATA CodexBootTraceData SEED ${seed} STEPS 200)
+                    WALK app_drivers_codex_boot_walk DATA CodexBootTraceData SEED ${seed} STEPS 400)
 endforeach()
 app_drivers_tlc(app_drivers_tlc_codex_boot_trace_faulty_signin CodexBootTrace CodexBootTrace.cfg invariant
                 PROPERTY Matches NODEADLOCK

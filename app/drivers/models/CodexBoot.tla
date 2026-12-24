@@ -83,10 +83,10 @@ Submit ==
     /\ held' = FALSE
 
 \* A ready driver's process ends by itself (handle_driver_crash): its turn is cut, what waits stays, and nothing starts
-\* until the next prompt.
+\* until the next prompt. One that cut a turn leaves the driver down; an idle one just went.
 Exit ==
     /\ phase = "ready"
-    /\ phase' = "none" /\ open' = FALSE /\ down' = TRUE
+    /\ phase' = "none" /\ open' = FALSE /\ down' = (down \/ open)
     /\ UNCHANGED <<held, queue, given, taken, inOrder, checked>>
 
 \* initialize answered: initialized and account/read are written (advance_codex_boot).

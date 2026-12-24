@@ -257,7 +257,7 @@ int main(int argc, char** argv) {
             const auto resume = host.last_id("thread/resume");
             if (resume && (!id || *resume > *id)) id = resume;
             if (!id) continue;
-            const bool ok = next_rand() % 6 != 0;
+            const bool ok = next_rand() % 3 != 0;
             answer("thread", ok ? result(*id, R"({"thread":{"id":"th-walk"}})") : error(*id, -32603, "no thread"));
             op = ok ? "thread_ok" : "thread_failed";
         } else if (snap->open_turn != 0 && pick < 7) {
