@@ -374,6 +374,37 @@ void instructions_a_refused_model_kept_back_go_with_the_next_prompt() {
     CHECK(r.snap().open_turn == 0 && r.count("turn/start") == 0 && r.snap().instructions_owed);
 }
 
+// A model chosen while a host starts with no prompt waiting, and put back to none before the first one: Muse cannot be told
+// that, so the prompt goes to a new host. Chosen before the open is written, or put back before the open is answered too.
+void a_choice_put_back_during_a_start_gets_a_new_host() {
+    for (const char* until : {"initialize", "session/start", "view/subscribe"}) {
+        for (const bool back_at_once : {true, false}) {
+            Rig r;
+            r.answers = false;
+            CHECK(r.mgr->start_driver("s").is_ok());
+            const std::size_t hosts = r.host.spawned_specs().size();
+            const auto answer = [&] {
+                for (const auto& l : muse_answers::at_start(r.written.back().dump(), "root")) r.host.enqueue_stdout_all(l);
+                r.polls(1);
+            };
+            r.choose("model-b");
+            while (r.written.back().get_str("method") != until) answer();
+            if (back_at_once) r.choose("");
+            for (int i = 0; i < 8 && r.mgr->codex_boot_state("s") != "ready"; ++i) answer();
+            CHECK(r.mgr->codex_boot_state("s") == "ready");
+            if (!back_at_once) r.choose("");
+            const bool named = r.last("session/start").get("params")->get_str("modelId") == "model-b";
+            CHECK(named == !(back_at_once && std::string(until) == "initialize"));
+            r.answers = true;
+            r.written.clear();
+            r.prompt("hello");
+            r.polls();
+            CHECK(r.host.spawned_specs().size() == hosts + (named ? 1 : 0));
+            CHECK(r.count("turn/start") == 1 && r.count("session/setModel") == 0);
+        }
+    }
+}
+
 // An answer that is not the step's own goes where it belongs: Muse refuses an approval/decide of nexus's while the host
 // starts, so the approval is decided again when Muse next tells of it (agent_requests.h MuseApprovals).
 void an_approvals_answer_during_the_start_is_read() {
@@ -448,6 +479,7 @@ int main() {
     RUN(another_turns_end_does_not_end_the_waiting_one());
     RUN(a_peers_message_that_waits_for_the_model_is_kept());
     RUN(instructions_a_refused_model_kept_back_go_with_the_next_prompt());
+    RUN(a_choice_put_back_during_a_start_gets_a_new_host());
     RUN(an_approvals_answer_during_the_start_is_read());
     RUN(a_refused_step_fails_the_start());
     RUN(a_step_not_answered_fails_the_start());
