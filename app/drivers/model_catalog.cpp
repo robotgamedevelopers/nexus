@@ -7,7 +7,8 @@
 //     the question has no catalog, which is no error of the turn that runs.
 // The last catalog known is kept in the store, by harness and account; one written before stays until a driver says
 // otherwise. A name Claude has no clean word for ("claude-fable-5-2[1m]") is offered under one ("fable"), and given to
-// Claude as its own value (catalog_value). A session with no model chosen runs on the first one offered.
+// Claude as its own value (catalog_value). A session with no model chosen runs on the first one its driver
+// was offered (v1 catalog.ts startModel and modelAfterStart; backends.py: turn.model or first).
 #include "sessions.h"
 
 #include "json.h"
@@ -32,15 +33,23 @@ const HarnessCatalog* DriverSessionManager::catalog(Harness harness, const std::
 }
 
 std::string DriverSessionManager::catalog_value(const SessionConfig& cfg) const {
-    // Grok and Antigravity are never given a model yet (session_settings.cpp).
-    if (cfg.harness == Harness::Grok || cfg.harness == Harness::Antigravity) return cfg.model;
     if (const HarnessCatalog* known = catalog(cfg.harness, cfg.account)) {
         for (const auto& m : known->models) {
-            // With none chosen, the first (v1 catalog.ts startModel; backends.py: turn.model or first).
-            if (m.id == cfg.model || cfg.model.empty()) return m.value.empty() ? m.id : m.value;
+            if (m.id == cfg.model && !m.value.empty()) return m.value;
         }
     }
     return cfg.model;
+}
+
+std::string DriverSessionManager::first_offered(const HarnessCatalog* known) const {
+    // Grok and Antigravity are never given a model yet, and Muse not in its own way (session_settings.cpp).
+    if (known == nullptr || known->models.empty() || (known->harness != Harness::Claude && known->harness != Harness::Codex)) return {};
+    const auto& first = known->models.front();
+    return first.value.empty() ? first.id : first.value;
+}
+
+std::string DriverSessionManager::model_given(const Runtime& rt) const {
+    return rt.snap.config.model.empty() ? rt.settings.first : catalog_value(rt.snap.config);
 }
 
 void DriverSessionManager::note_catalog(Runtime& rt, HarnessCatalog found) {
@@ -55,6 +64,8 @@ void DriverSessionManager::note_catalog(Runtime& rt, HarnessCatalog found) {
     found.models = std::move(once);
     if (rt.adapter) rt.adapter->apply_catalog_for_agents(found);
     found.account = rt.snap.config.account;
+    // This driver's own answer, once: what another session learns later changes nothing under a running conversation.
+    rt.settings.first = first_offered(&found);
     auto& held = catalogs_[{found.harness, found.account}];
     if (found.harness == Harness::Grok || found.harness == Harness::Antigravity) {
         // Only the running model's effort levels are told: the others' stay as last told.
