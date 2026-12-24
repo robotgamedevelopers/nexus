@@ -42,14 +42,7 @@ add_library(nexus_app_window_motion STATIC
     clip_content.cpp
     image_menu.h
     quote_text.h
-    entry_lines.h
-    entry_lines.cpp
-    transcript_items.h
-    transcript_items.cpp
 )
-# For the types of a transcript's entries alone: nothing of app/sync or the store is linked.
-target_include_directories(nexus_app_window_motion PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/../sync
-    ${CMAKE_CURRENT_SOURCE_DIR}/../store ${CMAKE_CURRENT_SOURCE_DIR}/../../core)
 target_include_directories(nexus_app_window_motion PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_options(nexus_app_window_motion PRIVATE ${app_window_warnings})
 

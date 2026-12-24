@@ -63,7 +63,6 @@ app_window_tlc(app_window_tlc_ho_trace_faulty AppWindowHandoverTrace AppWindowHa
 # The page's scroller (scroll_glide.h; v1.0.80 models/Glide.tla): the spec on its small instance, its reversed witnesses,
 # the code's traces, and two faulty scrollers whose traces no step of the spec reaches.
 app_window_tlc(app_window_tlc_glide MCGlide MCGlide.cfg pass)
-set_tests_properties(app_window_tlc_glide PROPERTIES LABELS "model;nightly" TIMEOUT 0)
 app_window_tlc(app_window_tlc_glide_jump_back WGlideJumpBack witnesses/WGlideJumpBack.cfg action PROPERTY NeverBack)
 app_window_tlc(app_window_tlc_glide_clamp_top WGlideClampTop witnesses/WGlideClampTop.cfg invariant PROPERTY InRange)
 app_window_tlc(app_window_tlc_glide_pad_keeps WGlidePadKeeps witnesses/WGlidePadKeeps.cfg action PROPERTY PadStops)
