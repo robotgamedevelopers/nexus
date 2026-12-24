@@ -99,3 +99,8 @@ app_sync_tlc(app_sync_tlc_trace_faulty_wedge AppSyncTrace AppSyncTrace.cfg invar
              WALK app_sync_walk DATA AppSyncTraceData SEED 1 STEPS 1 FAULTY wedge)
 app_sync_tlc(app_sync_cursor_trace_faulty AppSyncCursorTrace AppSyncCursorTrace.cfg invariant PROPERTY Matches NODEADLOCK
              WALK app_sync_walk DATA AppSyncCursorTraceData SEED 1 STEPS 1 FAULTY pendinggrey MODE --cursor)
+
+app_sync_tlc(app_sync_transcript_restart AppSyncTranscriptTrace AppSyncTranscriptTrace.cfg pass
+             WALK app_sync_walk DATA AppSyncTranscriptTraceData SEED 1 STEPS 3 MODE --transcript)
+app_sync_tlc(app_sync_transcript_forget AppSyncTranscriptTrace AppSyncTranscriptTrace.cfg invariant PROPERTY Matches NODEADLOCK
+             WALK app_sync_walk DATA AppSyncTranscriptTraceData SEED 1 STEPS 3 MODE --transcript FAULTY forget)
