@@ -512,8 +512,9 @@ def answer_problem(answer):
 
 _TABS = [("ai", True), ("dashboard", False), ("terminal", False)]
 
-# How long the window may be left alone before it locks, in minutes. v1's nexus_ui took any value here and its window then
+# How long the window may be left alone before it locks, in minutes, as shipped and at most. v1's nexus_ui took any value here and its window then
 # ran with 10; the lock cannot be turned off.
+LOCK_IDLE_MINUTES = 10
 _LOCK_MINUTES = (1, 240)
 
 def layer_problem(layer):
@@ -527,7 +528,7 @@ def layer_problem(layer):
     for name, kind in _KINDS.items():
         if name in layer and type(layer[name]) != kind:
             return _bad(name)
-    minutes = layer.get("lock_idle_minutes", _LOCK_MINUTES[0])
+    minutes = layer.get("lock_idle_minutes", LOCK_IDLE_MINUTES)
     if not _within(minutes, _LOCK_MINUTES) or minutes != int(minutes):
         return "lock_idle_minutes must be a whole number of minutes from 1 to 240 (the lock cannot be turned off)"
     for tab, prompt_open in _TABS:
@@ -545,6 +546,30 @@ def check_layer(layer):
 
 def check_locked(key):
     return locked_rule(key)
+
+# The settings nothing in v2's window reads yet, by the piece of the window port that brings what reads them. They can be
+# shown and unset, and a layer that has them is good; set refuses them, so that no one is told a change is live that is
+# not. app_window_settings_test fails when one of these does something, and when any other does nothing.
+NOT_YET = {}
+
+def window_applies(key, value = None):
+    """Whether a value set at `key` changes the window."""
+    for names in NOT_YET.values():
+        for name in names:
+            inside, rest = value, name[len(key) + 1:]
+            under = key == name or key.startswith(name + ".")
+            if not under and name.startswith(key + "."):
+                # A whole section given at once, with the setting in it.
+                for part in rest.split("."):
+                    inside = inside.get(part) if type(inside) == "dict" else None
+                under = inside != None
+            if under:
+                return {"applies": False, "error": "v2's window does not apply " + name + " yet."}
+    return {"applies": True}
+
+def lock_seconds(layer = {}):
+    """How long the window may be left alone before it locks."""
+    return client_config(layer).get("lock_idle_minutes", LOCK_IDLE_MINUTES) * 60
 
 def settings_shown(layer):
     """What nexus_ui's show answers from: the shipped settings, and those with the person's layer over them."""
