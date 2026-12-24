@@ -4,6 +4,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -28,6 +29,24 @@ struct TrustedKey {
 Bytes sha256(const std::uint8_t* data, std::size_t len);
 Bytes sha256(std::string_view s);
 std::string sha256_hex(const std::uint8_t* data, std::size_t len);
+// SHA-256 over bytes given in pieces (a file read as a stream, in bounded memory): the digest is sha256() of the
+// pieces joined. finish() once; the stream takes no more after it.
+class Sha256Stream {
+public:
+    Sha256Stream();
+    ~Sha256Stream();
+    Sha256Stream(const Sha256Stream&) = delete;
+    Sha256Stream& operator=(const Sha256Stream&) = delete;
+    void update(const std::uint8_t* data, std::size_t len);
+    void update(std::string_view s) { update(reinterpret_cast<const std::uint8_t*>(s.data()), s.size()); }
+    Bytes finish();
+    std::string finish_hex();
+
+private:
+    struct State;
+    std::unique_ptr<State> state_;
+    bool finished_ = false;
+};
 Bytes sha512(const std::uint8_t* data, std::size_t len);
 Bytes shake128(const std::uint8_t* data, std::size_t len, std::size_t out_len);
 Bytes shake256(const std::uint8_t* data, std::size_t len, std::size_t out_len);

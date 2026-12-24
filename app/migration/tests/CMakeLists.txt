@@ -98,6 +98,15 @@ add_test(NAME app_migration_importer_test COMMAND app_migration_importer_test
          WORKING_DIRECTORY ${run_dir}/app_migration_importer_test)
 set_tests_properties(app_migration_importer_test PROPERTIES LABELS unit TIMEOUT 60)
 
+# Row 5.2: a real-shaped v1.0.80 directory (the current link, the house, streams, a v1 writing during the run).
+add_executable(app_migration_importer_real_test importer_real_test.cpp)
+target_link_libraries(app_migration_importer_real_test PRIVATE nexus_app_importer)
+target_compile_options(app_migration_importer_real_test PRIVATE ${app_migration_warnings})
+file(MAKE_DIRECTORY ${run_dir}/app_migration_importer_real_test)
+add_test(NAME app_migration_importer_real_test COMMAND app_migration_importer_real_test
+         WORKING_DIRECTORY ${run_dir}/app_migration_importer_real_test)
+set_tests_properties(app_migration_importer_real_test PROPERTIES LABELS unit TIMEOUT 60)
+
 add_executable(app_migration_importer_walk importer_walk.cpp)
 target_link_libraries(app_migration_importer_walk PRIVATE nexus_app_importer)
 target_compile_options(app_migration_importer_walk PRIVATE ${app_migration_warnings})
@@ -113,6 +122,8 @@ set(importer_sources
     ${CMAKE_CURRENT_SOURCE_DIR}/../importer.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../importer_kinds.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../importer_roster.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/../importer_build.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/../importer_house.cpp
     # and the v1 readers it links (nexus_app_migration_v1)
     ${CMAKE_CURRENT_SOURCE_DIR}/../v1_types.h
     ${CMAKE_CURRENT_SOURCE_DIR}/../v1_json.h

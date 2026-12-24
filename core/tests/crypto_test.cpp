@@ -1,6 +1,7 @@
 // Unit tests of nexus core crypto (core/crypto): FIPS-197 AES-128/256, RFC 7253 Appendix A AES-OCB3 (128 and 256
 // cross-checked against OpenSSL), Mosh 1.4.0 wire compatibility, exhaustive adversarial bit-flip tests, API refusals,
 // stateful nonce-reuse and 2^47-block guards, explicit zeroization, and concurrent stateless AEAD execution.
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <cstring>
@@ -955,6 +956,35 @@ void cnsa2_key_size_guards() {
     static_assert(kMlDsa65PublicKeyBytes == 1952 && kMlDsa65SecretKeyBytes == 4032 && kMlDsa65SignatureBytes == 3309);
 }
 
+// Sha256Stream: pieces of any size give the one-shot digest (FIPS 180-2 "abc" and the 1,000,000 'a' vector).
+void sha256_stream_matches_one_shot() {
+    phase("sha256_stream_matches_one_shot");
+    using namespace nexus::core::crypto;
+    {
+        Sha256Stream s;
+        s.update("a");
+        s.update("");
+        s.update("bc");
+        CHECK(s.finish_hex() == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+        CHECK(s.finish().empty());
+    }
+    {
+        Sha256Stream s;
+        CHECK(s.finish_hex() == sha256_hex(nullptr, 0));
+    }
+    {
+        const std::string million(1000000, 'a');
+        Sha256Stream s;
+        std::size_t at = 0;
+        for (std::size_t piece = 1; at < million.size(); piece = piece * 3 + 1) {
+            const std::size_t take = std::min(piece, million.size() - at);
+            s.update(reinterpret_cast<const std::uint8_t*>(million.data() + at), take);
+            at += take;
+        }
+        CHECK(s.finish_hex() == "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0");
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -969,5 +999,6 @@ int main() {
     pq_sign_kats_and_rng_fail_closed();
     slice1_null_guards_and_ocb_zeroization();
     cnsa2_key_size_guards();
+    sha256_stream_matches_one_shot();
     return check::finish("core_crypto_test");
 }

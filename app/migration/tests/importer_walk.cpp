@@ -86,9 +86,14 @@ void make_v1(const std::string& v1, bool good) {
     put(v1 + "/nexus-config/ais.json",
         good ? "{\"version\":2,\"ais\":[{\"name\":\"alder\",\"accounts\":[\"acct-north\"],\"admin\":true}]}\n"
              : "{\"version\":2,\"ais\":[{\"name\":\"../up\"}]}\n");
-    put(v1 + "/house/rough-edges", "edge\n");
+    // v1.0.80's layout: current -> builds/active/current -> a pair -> a placed build with its formats; the house.
+    put(v1 + "/house/edges", "nexus-house-edges 1\nkind=report\tid=e1\tai=alder\n");
+    const std::string build = "b1d0c0ffee000000000000000000000000000000000000000000000000000002";
+    put(v1 + "/builds/" + build + "/formats", "format store-record 3 3\nformat store-snapshot 4 4\n");
     std::error_code ec;
-    fs::create_directories(v1 + "/builds/active/current", ec);
+    fs::create_directories(v1 + "/builds/pair-" + build + "-none", ec);
+    fs::create_symlink("../" + build, v1 + "/builds/pair-" + build + "-none/current", ec);
+    fs::create_symlink("pair-" + build + "-none", v1 + "/builds/active", ec);
     fs::create_symlink("builds/active/current", v1 + "/current", ec);
 }
 

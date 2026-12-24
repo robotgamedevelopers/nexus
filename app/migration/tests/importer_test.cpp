@@ -105,17 +105,25 @@ const std::string kAis =
     "{\"version\":2,\"ais\":[{\"name\":\"alder\",\"accounts\":[\"acct-north\"],\"admin\":true},"
     "{\"name\":\"birch\",\"accounts\":[\"acct-north\"],\"admin\":false}]}\n";
 
-// A made-up v1 server directory: the roster, and the shapes a real one has that the roster kind must step around:
-// the `current` symbolic link, the `house/` directory, a binary store file and the board's notes.
+const std::string kBuild = "b1d0c0ffee000000000000000000000000000000000000000000000000000001";
+const std::string kFormats = "format store-record 3 3\nformat store-snapshot 4 4\nformat config 2 2\n";
+const std::string kEdges = "nexus-house-edges 1\nkind=report\tid=e1\tai=alder\n";
+
+// A made-up v1 server directory: the roster, and the shapes a real one has: the `current` symbolic link through
+// builds/active and a pair to a placed build (v1.0.80 build_manifest.h), the `house/` directory, a binary store file
+// and the board's notes.
 void make_v1(const std::string& v1, bool roster = true) {
     fs::create_directories(v1);
     if (roster) {
         put(v1 + "/nexus-config/accounts.json", kAccounts);
         put(v1 + "/nexus-config/ais.json", kAis);
     }
-    put(v1 + "/builds/active/current/VERSION", "1.0.80\n");
+    put(v1 + "/builds/" + kBuild + "/formats", kFormats);
+    fs::create_directories(v1 + "/builds/pair-" + kBuild + "-none");
+    fs::create_symlink("../" + kBuild, v1 + "/builds/pair-" + kBuild + "-none/current");
+    fs::create_symlink("pair-" + kBuild + "-none", v1 + "/builds/active");
     fs::create_symlink("builds/active/current", v1 + "/current");
-    put(v1 + "/house/rough-edges", "edge 1\n");
+    put(v1 + "/house/edges", kEdges);
     std::string snap;
     for (int i = 0; i < 4096; ++i) snap.push_back(static_cast<char>((i * 131) & 0xff));
     put(v1 + "/store/snapshot", snap);
@@ -174,6 +182,14 @@ void set_tree_read_only(const std::string& root, bool read_only) {
     }
 }
 
+// The tally of the kind named, or nullptr.
+const KindTally* kind_of(const ImportReport& rep, const std::string& name) {
+    for (const auto& [n, tally] : rep.kinds) {
+        if (n == name) return &tally;
+    }
+    return nullptr;
+}
+
 using Wrap = std::function<nexus::app::store::Fs*(nexus::app::store::Fs&)>;
 
 Status import(const std::string& from, const std::string& to, ImportReport& rep, Wrap wrap = {},
@@ -214,12 +230,11 @@ void roster_end_to_end() {
     check(!fs::exists(to + "/" + kImportMarkerName), "the marker is gone after a complete run");
     check(state_of(to) == ImportState::Complete, "the directory reads as complete");
     check(check_state_dir_openable(to).ok(), "the engine's gate opens a complete import");
-    check(rep.kinds.size() == 1 && rep.kinds[0].first == "roster" && rep.kinds[0].second.count == 2,
-          "the report names the roster with its two AIs");
+    const KindTally* roster = kind_of(rep, "roster");
+    check(roster != nullptr && roster->count == 2, "the report names the roster with its two AIs");
     const std::string summed = std::string("nexus-config/accounts.json\n") + std::to_string(kAccounts.size()) + "\n" +
                                kAccounts + "nexus-config/ais.json\n" + std::to_string(kAis.size()) + "\n" + kAis;
-    check(!rep.kinds.empty() && rep.kinds[0].second.sha256 == sha256_hex_str(summed),
-          "the roster's checksum is over what it wrote");
+    check(roster != nullptr && roster->sha256 == sha256_hex_str(summed), "the roster's checksum is over what it wrote");
     const std::string receipt = slurp(to + "/" + kImportReceiptName);
     check(receipt.rfind("nexus-import 1\n", 0) == 0, "the receipt has its header");
     check(receipt.find("kind\troster\t2\t" + sha256_hex_str(summed) + "\n") != std::string::npos,
@@ -230,8 +245,12 @@ void roster_end_to_end() {
     // Two imports of the same v1 data agree.
     ImportReport again;
     check(import(v1, t.path + "/v2-again", again).ok(), "a second import into a new directory succeeds");
-    check(!again.kinds.empty() && !rep.kinds.empty() && again.kinds[0].second.sha256 == rep.kinds[0].second.sha256,
-          "two imports of the same data have the same checksum");
+    check(again.kinds.size() == rep.kinds.size(), "two imports of the same data carry the same kinds");
+    for (std::size_t i = 0; i < again.kinds.size() && i < rep.kinds.size(); ++i) {
+        check(again.kinds[i].first == rep.kinds[i].first && again.kinds[i].second.sha256 == rep.kinds[i].second.sha256 &&
+                  again.kinds[i].second.count == rep.kinds[i].second.count,
+              "two imports of the same data have the same count and checksum for " + rep.kinds[i].first);
+    }
 }
 
 void v1_unchanged(bool read_only) {
@@ -256,8 +275,11 @@ void reads_only_what_it_needs() {
     check(import(v1, to, rep).ok(), "import for the read list succeeds");
     std::vector<std::string> read;
     for (const auto& r : rep.v1_reads) read.push_back(r.rel_path);
-    check(read == std::vector<std::string>{"nexus-config/accounts.json", "nexus-config/ais.json"},
-          "the importer read the roster files and nothing else");
+    // The build's formats (through `current`), the roster, and the house file twice: once to check and count it,
+    // once to carry it. Nothing else of v1: not the store, the notes, or any other build.
+    check(read == std::vector<std::string>{"builds/" + kBuild + "/formats", "nexus-config/accounts.json",
+                                           "nexus-config/ais.json", "house/edges", "house/edges"},
+          "the importer read the build's formats, the roster files and the house, and nothing else");
 }
 
 void nothing_outside_to() {
@@ -550,7 +572,7 @@ void no_roster() {
     ImportReport rep;
     const Status st = import(v1, to, rep);
     check(st.ok(), "a v1 with no roster imports: " + st.message);
-    check(!rep.kinds.empty() && rep.kinds[0].second.count == 0, "its roster count is 0");
+    check(kind_of(rep, "roster") != nullptr && kind_of(rep, "roster")->count == 0, "its roster count is 0");
     check(!fs::exists(to + "/nexus-config"), "no roster is written");
     check(state_of(to) == ImportState::Complete, "it is complete");
 }

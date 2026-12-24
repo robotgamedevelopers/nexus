@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <array>
 #include <cstring>
+#include <memory>
 
 extern "C" {
 #include "api.h"
@@ -186,6 +187,24 @@ Bytes sha256(std::string_view s) { return sha256(reinterpret_cast<const std::uin
 std::string sha256_hex(const std::uint8_t* data, std::size_t len) {
     if (data == nullptr && len > 0) return {};
     const Bytes d = sha256(data, len); return bytes_to_hex(d.data(), d.size());
+}
+struct Sha256Stream::State {
+    Sha256State st;
+};
+Sha256Stream::Sha256Stream() : state_(std::make_unique<State>()) {}
+Sha256Stream::~Sha256Stream() = default;
+void Sha256Stream::update(const std::uint8_t* data, std::size_t len) {
+    if (finished_ || len == 0 || data == nullptr) return;
+    state_->st.update(data, len);
+}
+Bytes Sha256Stream::finish() {
+    if (finished_) return {};
+    finished_ = true;
+    return state_->st.finish();
+}
+std::string Sha256Stream::finish_hex() {
+    const Bytes d = finish();
+    return d.empty() ? std::string() : bytes_to_hex(d.data(), d.size());
 }
 Bytes sha512(const std::uint8_t* data, std::size_t len) {
     if (data == nullptr && len > 0) return {};

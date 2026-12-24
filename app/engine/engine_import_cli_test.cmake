@@ -1,5 +1,5 @@
 # Row 5.1: `nexus-engine import --from <v1 dir> --to <new v2 state dir>` end to end, on a made-up v1 directory.
-#   - the run succeeds and prints the roster with its count of AIs
+#   - the run succeeds and prints each kind: the roster with its count of AIs, the v1 build, the house
 #   - the roster files arrive byte for byte, the receipt is there, the marker is not
 #   - every v1 file hashes the same afterwards
 #   - a second run into the same --to is refused (exit 1), and --to is unchanged
@@ -18,8 +18,14 @@ set(accounts "{\"version\":3,\"owner\":\"casey\",\"accounts\":[{\"name\":\"acct-
 set(ais "{\"version\":2,\"ais\":[{\"name\":\"alder\",\"accounts\":[\"acct-north\"],\"admin\":true},{\"name\":\"birch\",\"accounts\":[\"acct-north\"]}]}\n")
 file(WRITE "${v1}/nexus-config/accounts.json" "${accounts}")
 file(WRITE "${v1}/nexus-config/ais.json" "${ais}")
-file(WRITE "${v1}/house/rough-edges" "edge\n")
-file(WRITE "${v1}/builds/active/current/VERSION" "1.0.80\n")
+# v1.0.80's layout (row 5.2): the house, and current -> builds/active/current -> a pair -> a placed build.
+set(edges "nexus-house-edges 1\nkind=report\tid=e1\tai=alder\n")
+file(WRITE "${v1}/house/edges" "${edges}")
+set(build "b1d0c0ffee000000000000000000000000000000000000000000000000000005")
+file(WRITE "${v1}/builds/${build}/formats" "format store-record 3 3\nformat store-snapshot 4 4\n")
+file(MAKE_DIRECTORY "${v1}/builds/pair-${build}-none")
+file(CREATE_LINK "../${build}" "${v1}/builds/pair-${build}-none/current" SYMBOLIC)
+file(CREATE_LINK "pair-${build}-none" "${v1}/builds/active" SYMBOLIC)
 file(CREATE_LINK "builds/active/current" "${v1}/current" SYMBOLIC)
 
 function(hash_tree dir out)
@@ -44,13 +50,18 @@ execute_process(COMMAND "${ENGINE}" import --from "${v1}" --to "${to}"
 if(NOT rc EQUAL 0)
     message(FATAL_ERROR "engine_import_cli_test: import exited ${rc}: ${out}${err}")
 endif()
-if(NOT out MATCHES "nexus-engine import ok: kinds=1" OR NOT out MATCHES "kind roster count=2 sha256=[0-9a-f]+")
+if(NOT out MATCHES "nexus-engine import ok: kinds=3" OR NOT out MATCHES "kind roster count=2 sha256=[0-9a-f]+" OR
+   NOT out MATCHES "kind v1_build count=1 sha256=[0-9a-f]+" OR NOT out MATCHES "kind house count=1 sha256=[0-9a-f]+")
     message(FATAL_ERROR "engine_import_cli_test: unexpected output: ${out}")
 endif()
 file(READ "${to}/nexus-config/accounts.json" got_accounts)
 file(READ "${to}/nexus-config/ais.json" got_ais)
 if(NOT got_accounts STREQUAL accounts OR NOT got_ais STREQUAL ais)
     message(FATAL_ERROR "engine_import_cli_test: the roster did not arrive byte for byte")
+endif()
+file(READ "${to}/house/edges" got_edges)
+if(NOT got_edges STREQUAL edges)
+    message(FATAL_ERROR "engine_import_cli_test: the house did not arrive byte for byte")
 endif()
 if(NOT EXISTS "${to}/import-receipt" OR EXISTS "${to}/import-incomplete")
     message(FATAL_ERROR "engine_import_cli_test: expected the receipt and no marker")
