@@ -22,6 +22,7 @@ Step(r) ==
       [] r.op = "rmstage" -> S!RmStage \/ S!Cancel
       [] r.op = "stage"   -> S!MakeStage
       [] r.op = "granted" -> S!Granted
+      [] r.op = "asked"   -> S!Asked
       [] r.op = "unsure"  -> S!Unsure
       [] r.op = "end"     -> S!End /\ done = r.done
       [] r.op = "crash"   -> S!Crash

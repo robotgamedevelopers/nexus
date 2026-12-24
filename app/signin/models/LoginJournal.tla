@@ -16,10 +16,10 @@
 (* nothing more: what it left is the next one's to settle. The vendor's    *)
 (* program in a chat may renew the account's own login at any time (Renew).*)
 (*                                                                         *)
-(* Every action but Begin, Granted, Unsure, End, Crash and Renew is one    *)
-(* change of the disk. The code looks at the old login and then renames    *)
-(* over it: a renewal between the two is lost, as in v1; the model takes   *)
-(* the two as one step.                                                    *)
+(* Every action but Begin, Granted, Asked, Unsure, End, Crash and Renew is *)
+(* one change of the disk by the code. It looks at the old login and then  *)
+(* renames over it: a renewal between the two is lost, as in v1; the model *)
+(* takes the two as one step.                                              *)
 (*                                                                         *)
 (*   home    the login that is there: 0 none, else its number              *)
 (*   rec     the record, or NoRec                                          *)
@@ -63,13 +63,17 @@ Begin ==
     /\ pc = "off" /\ pc' = (IF rec = NoRec THEN "sweep" ELSE "settle") /\ at' = "start" /\ done' = FALSE /\ op' = "begin"
     /\ UNCHANGED <<home, rec, stage, cur, prior, rm, next, made>>
 
-\* The vendor says the login is good; asking may have renewed it in its stage. The record is written again, approved.
+\* Asking the vendor about the login may renew it, in its stage: the record then names a login that is gone.
+Asked ==
+    /\ pc = "settle" /\ rec.conf /\ ~Lost /\ next <= MaxGrant
+    /\ stage' = [stage EXCEPT ![rec.stage] = next] /\ next' = next + 1 /\ op' = "asked"
+    /\ UNCHANGED <<home, rec, pc, at, cur, prior, rm, done, made>>
+
+\* The vendor says the login is good. The record is written again, approved, for the login that is in the stage now.
 Approve ==
     /\ pc = "settle" /\ rec.conf /\ ~Lost
-    /\ \/ rec' = [rec EXCEPT !.conf = FALSE] /\ UNCHANGED <<stage, next>>
-       \/ next <= MaxGrant /\ stage' = [stage EXCEPT ![rec.stage] = next] /\ next' = next + 1
-          /\ rec' = [rec EXCEPT !.conf = FALSE, !.stamp = next]
-    /\ op' = "publish" /\ UNCHANGED <<home, pc, at, cur, prior, rm, done, made>>
+    /\ rec' = [rec EXCEPT !.conf = FALSE, !.stamp = stage[rec.stage]]
+    /\ op' = "publish" /\ UNCHANGED <<home, stage, pc, at, cur, prior, rm, done, next, made>>
 
 Promote ==
     /\ pc = "settle" /\ rec # NoRec /\ (~rec.conf \/ Fault = "unconfirmed") /\ home # rec.stamp /\ Staged
@@ -137,7 +141,7 @@ Renew ==
     /\ home # 0 /\ next <= MaxGrant /\ home' = next /\ next' = next + 1 /\ op' = "renew"
     /\ UNCHANGED <<rec, stage, pc, at, cur, prior, rm, done, made>>
 
-Next == Begin \/ Approve \/ Promote \/ Forget \/ RmStage \/ MakeStage \/ Granted \/ Publish \/ Unsure \/ End \/ Cancel
+Next == Begin \/ Asked \/ Approve \/ Promote \/ Forget \/ RmStage \/ MakeStage \/ Granted \/ Publish \/ Unsure \/ End \/ Cancel
         \/ Crash \/ Renew
 
 Spec == Init /\ [][Next]_vars

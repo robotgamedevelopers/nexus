@@ -131,8 +131,8 @@ struct Walk {
                     case 1: ++count["out-of-reach"]; return LoginHome::Confirmed::Unreachable;
                     case 2:
                         if (static_cast<int>(grants.size()) < kMaxGrant) {
-                            ++count["renewed-by-asking"];
                             write_login(stage);
+                            record("asked");
                         }
                         return LoginHome::Confirmed::Yes;
                     default: return LoginHome::Confirmed::Yes;
@@ -222,7 +222,7 @@ int main(int argc, char** argv) {
     std::printf("login_journal_walk: records %zu; taken:%s\n", w.records.size(), said.c_str());
     // A walk that never met one of these says nothing about it.
     std::vector<std::string> must{"begin", "stage", "granted", "publish", "promote", "forget", "rmstage", "renew", "crash", "end"};
-    if (w.confirms) must.insert(must.end(), {"unsure", "said-no", "renewed-by-asking"});
+    if (w.confirms) must.insert(must.end(), {"unsure", "said-no", "asked"});
     for (const std::string& m : must) {
         if (!silent && w.count[m] == 0) fail("the walk never took: " + m);
     }
