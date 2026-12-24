@@ -17,7 +17,7 @@ dir=$(mktemp -d ./bus-soak.XXXXXXXX)
 echo "workspace=$dir mode=$mode"
 cd "$dir"
 if [[ $mode == smoke ]]; then
-    trap 'rm -rf -- store checkpoint' EXIT
+    trap 'rm -rf -- store checkpoint rejection.log && cd .. && rmdir "$dir"' EXIT
 else
     sha256sum "$current" "$previous"
 fi
@@ -25,6 +25,10 @@ timeout -k 5s "$limit" "$current" "$mode" first
 timeout -k 5s "$limit" "$current" "$mode" resume
 timeout -k 5s 10s "$previous" "$mode" verify
 if [[ $mode == smoke ]]; then
+    echo "changed" >> checkpoint
+    rc=0
+    timeout -k 5s 5s "$current" smoke verify 2> rejection.log || rc=$?
+    [[ $rc == 1 ]] && grep -Fxq "soak failed: bus state changed across reopen" rejection.log || exit 1
     echo "same-build reopen matched (simulated time, no rollback tested)"
 else
     echo "previous-build read-only reopen matched, review store growth separately"
