@@ -19,8 +19,9 @@ namespace nexus::app::migration {
 [[nodiscard]] std::string claude_folder(std::string_view dir);
 [[nodiscard]] std::string grok_folder(std::string_view dir);
 
-// Whether a file of that name is a sign-in, or may be one: never copied, wherever it is.
-[[nodiscard]] bool sign_in_file(std::string_view name);
+// Whether a file of that name is a sign-in, or may be one: never copied, wherever it is. More names say so among the
+// settings (`setting`) than among a conversation's own files, where one left out would be missed.
+[[nodiscard]] bool sign_in_file(std::string_view name, bool setting);
 
 // Whether a session goes on in v1's own conversation at its first turn, or why it starts afresh (v1.0.80
 // src/server/supervisor.cpp:2183-2212, for the first three).

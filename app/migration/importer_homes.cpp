@@ -147,7 +147,7 @@ public:
             for (const V1DirEntry& e : *entries) {
                 if (e.name != leaf) continue;
                 std::vector<std::string> files;
-                if (const Status st = whole(home, path, e, files); !st.ok()) return st;
+                if (const Status st = whole(home, path, e, files, true); !st.ok()) return st;
                 for (const std::string& f : files) add(lay, home, ai, f, HomeFile::Folder::None, "", "", true);
             }
         }
@@ -167,20 +167,21 @@ private:
     }
 
     // Every file of `path` (itself, or all under it), as paths under `home`.
-    Status whole(const std::string& home, const std::string& path, const V1DirEntry& e, std::vector<std::string>& files) {
+    Status whole(const std::string& home, const std::string& path, const V1DirEntry& e, std::vector<std::string>& files,
+                 bool setting) {
         if (e.type == V1DirEntry::Type::File) {
-            if (sign_in_file(e.name)) ++out_.sign_ins;
+            if (sign_in_file(e.name, setting)) out_.sign_ins += left_.insert(home + "/" + path).second;
             else files.push_back(path);
             return Status::Ok();
         }
         if (e.type != V1DirEntry::Type::Dir) {
-            ++out_.links;
+            out_.links += left_.insert(home + "/" + path).second;
             return Status::Ok();
         }
         const std::vector<V1DirEntry>* entries = nullptr;
         if (const Status st = list(home + "/" + path, entries); !st.ok()) return st;
         for (const V1DirEntry& sub : *entries) {
-            if (const Status st = whole(home, path + "/" + sub.name, sub, files); !st.ok()) return st;
+            if (const Status st = whole(home, path + "/" + sub.name, sub, files, setting); !st.ok()) return st;
         }
         return Status::Ok();
     }
@@ -208,7 +209,7 @@ private:
                 continue;
             }
             std::vector<std::string> files;
-            if (const Status st = whole(home, path, e, files); !st.ok()) return st;
+            if (const Status st = whole(home, path, e, files, false); !st.ok()) return st;
             for (const Wanted* w : whose) {
                 HomeFile::Folder folder = main && !under.empty() ? lay.folder : HomeFile::Folder::None;
                 const bool own = folder == HomeFile::Folder::Claude ? under == claude_folder(w->v1_dir) || under == claude_folder(w->dir)
@@ -251,6 +252,7 @@ private:
     HomesPlan& out_;
     std::map<std::string, std::vector<V1DirEntry>> listed_;
     std::map<std::string, std::size_t> place_;
+    std::set<std::string> left_;  // counted once, whoever else looks there
 };
 
 class VendorHomesKind final : public ImportKind {
@@ -371,11 +373,17 @@ std::string grok_folder(std::string_view dir) {
     return out;
 }
 
-bool sign_in_file(std::string_view name) {
+bool sign_in_file(std::string_view name, bool setting) {
     const std::string n = lower(name);
     const auto ends = [&n](std::string_view tail) {
         return n.size() >= tail.size() && n.compare(n.size() - tail.size(), tail.size(), tail) == 0;
     };
+    // In the person's settings, any file its name says may hold one; not a text about them.
+    if (setting && !ends(".md")) {
+        for (const std::string_view word : {"token", "secret", "password", "cookie", "keyring", "login", "jwt"}) {
+            if (n.find(word) != std::string::npos) return true;
+        }
+    }
     return n.find("auth.json") != std::string::npos || n.find("oauth") != std::string::npos ||
            n.find("credential") != std::string::npos || n.rfind(".nexus-enroll", 0) == 0 || ends(".pem") ||
            ends(".key") || ends(".p12");

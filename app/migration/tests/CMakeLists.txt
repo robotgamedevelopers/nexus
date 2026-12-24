@@ -152,6 +152,15 @@ add_test(NAME app_migration_importer_dashboards_test COMMAND app_migration_impor
          WORKING_DIRECTORY ${run_dir}/app_migration_importer_dashboards_test)
 set_tests_properties(app_migration_importer_dashboards_test PROPERTIES LABELS unit TIMEOUT 60)
 
+# Kinds 5 and 6: v1's vendor homes and memories, and which conversation each session goes on in.
+add_executable(app_migration_importer_homes_test importer_homes_test.cpp)
+target_link_libraries(app_migration_importer_homes_test PRIVATE nexus_app_importer)
+target_compile_options(app_migration_importer_homes_test PRIVATE ${app_migration_warnings})
+file(MAKE_DIRECTORY ${run_dir}/app_migration_importer_homes_test)
+add_test(NAME app_migration_importer_homes_test COMMAND app_migration_importer_homes_test
+         WORKING_DIRECTORY ${run_dir}/app_migration_importer_homes_test)
+set_tests_properties(app_migration_importer_homes_test PROPERTIES LABELS unit TIMEOUT 60)
+
 add_executable(app_migration_importer_walk importer_walk.cpp)
 target_link_libraries(app_migration_importer_walk PRIVATE nexus_app_importer)
 target_compile_options(app_migration_importer_walk PRIVATE ${app_migration_warnings})

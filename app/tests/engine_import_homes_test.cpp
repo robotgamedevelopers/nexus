@@ -1,0 +1,223 @@
+// Functional test (Linux: the real wall and real processes): the first turn after an import goes on in v1's own
+// conversation, for each of the five harnesses. A made-up v1 (app/migration/tests/importer_homes_fixture.h) is imported and
+// released, the engine opens it, and each AI is prompted. Its harness is a stub, this binary under the wall: it takes the
+// conversation's id by that harness's own means (Claude --resume; Codex thread/resume; Grok and Antigravity session/load;
+// Muse session/resume, or session/start with the id), finds the conversation where that harness files it in the home it
+// was given, and writes both, and the prompt, in its working directory. An id with no file there is answered as the
+// harness does, with an error, and fails the test, as does a sign-in it can read or a summary before the prompt.
+#include "claude_token_fixture.h"
+#include "app/drivers/json.h"
+#include "app/engine/engine.h"
+#include "app/migration/importer.h"
+#include "app/migration/importer_gate.h"
+#include "app/migration/tests/importer_homes_fixture.h"
+
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <iterator>
+#include <string>
+#include <string_view>
+#include <thread>
+
+#if defined(__linux__)
+#include <unistd.h>
+
+namespace fs = std::filesystem;
+namespace mig = nexus::app::migration;
+namespace fixture = nexus::app::migration::testing;
+namespace drv = nexus::app::drivers;
+namespace engine = nexus::app::engine;
+
+namespace {
+
+int g_fails = 0;
+
+void check(bool cond, const std::string& what) {
+    if (!cond) {
+        ++g_fails;
+        std::fprintf(stderr, "FAIL: %s\n", what.c_str());
+    }
+}
+
+std::string slurp(const fs::path& p) {
+    std::ifstream in(p, std::ios::binary);
+    return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+}
+
+constexpr const char* kLog = "stub.log";
+
+// ---- The stub harness ----
+
+int stub(const std::string& provider, const std::string& resume) {
+    const fixture::HomeSeat* seat = nullptr;
+    const std::string cwd = fs::current_path().string();
+    for (const fixture::HomeSeat& s : fixture::kHomeSeats) {
+        if (provider == s.provider && fs::path(cwd).filename() == s.ai) seat = &s;
+    }
+    std::ofstream log(kLog, std::ios::app);
+    if (seat == nullptr) {
+        log << "no seat in " << cwd << std::endl;
+        return 3;
+    }
+    const char* base = std::getenv(provider == "claude" ? "CLAUDE_CONFIG_DIR" : "HOME");
+    const fs::path home = base != nullptr ? base : "";
+    // The harness's own lookup: by the id it was given, under this directory's name where it files by directory.
+    const auto held = [&](const std::string& id) {
+        fixture::HomeSeat asked = *seat;
+        asked.id = id.c_str();
+        const std::string said = slurp(home / fixture::home_conversation(asked, cwd));
+        log << "id=" << id << " said=" << said.substr(0, said.find('\n')) << std::endl;
+        return !said.empty();
+    };
+    log << "sign-in=" << (fs::exists(home / fixture::home_sign_in(*seat)) ? "yes" : "no") << std::endl;
+    if (provider == "claude" && (resume.empty() || !held(resume))) return 4;
+    for (std::string line; std::getline(std::cin, line);) {
+        if (provider == "claude") {
+            log << "in=" << line << std::endl;
+            continue;
+        }
+        drv::JsonValue doc;
+        if (!drv::parse_json(line, doc).is_ok()) continue;
+        const std::string method = doc.get_str("method").value_or("");
+        const auto id = doc.get_u64("id");
+        if (method == "session/load" || method == "thread/resume" || method == "session/resume" ||
+            method == "session/start") {
+            const auto* p = doc.get("params");
+            const std::string sid =
+                p == nullptr ? "" : p->get_str(provider == "codex" ? "threadId" : "sessionId").value_or("");
+            log << "method=" << method << std::endl;
+            if (!held(sid)) {
+                std::cout << R"({"jsonrpc":"2.0","id":)" << id.value_or(0)
+                          << R"(,"error":{"code":-32002,"message":"session not found"}})" << std::endl;
+                continue;
+            }
+            std::cout << R"({"jsonrpc":"2.0","id":)" << id.value_or(0) << R"(,"result":{"sessionId":")" << sid
+                      << R"(","session":{"sessionId":")" << sid << R"("},"thread":{"id":")" << sid << R"("}}})" << std::endl;
+        } else if (method == "session/new" || method == "thread/start") {
+            log << "method=" << method << std::endl;
+        } else {
+            log << "in=" << line << std::endl;
+            if (id) {
+                std::cout << R"({"jsonrpc":"2.0","id":)" << *id << R"(,"result":{"protocolVersion":1}})" << std::endl;
+            }
+        }
+    }
+    return 0;
+}
+
+// The harness this binary was started as, by its own command line (app/drivers/wall_spec.cpp build_launch_spec).
+std::string started_as(int argc, char** argv, std::string& resume) {
+    if (argc < 2) return {};
+    const std::string_view verb = argv[1];
+    for (int i = 1; i + 1 < argc; ++i) {
+        if (std::string_view(argv[i]) == "--resume") resume = argv[i + 1];
+    }
+    return verb == "--print" ? "claude" : verb == "app-server" ? "codex" : verb == "agent" ? "grok"
+           : verb == "acp" ? "antigravity" : verb == "serve" ? "muse" : "";
+}
+
+// ---- The test ----
+
+void first_turns(const std::string& self) {
+    std::error_code ec;
+    const fs::path root = fs::current_path() / "import-homes";
+    fs::remove_all(root, ec);
+    fs::create_directories(root / "bin");
+    fs::create_directories(root / "login");
+    const std::string v1 = (root / "v1").string(), to = (root / "v2").string(), homes = (root / "homes").string();
+    fs::copy_file(self, root / "bin/stub");
+    fs::permissions(root / "bin/stub", fs::perms::owner_all);
+    char host[256] = {};
+    (void)::gethostname(host, sizeof host - 1);
+    const std::string machine = engine::server_machine("", host);
+    const auto st = fixture::make_v1_with_homes(v1, homes, machine, ",\"old_homes\":[\"" + (root / "bin").string() + "\"]");
+    fixture::put_v1_store(v1, st);
+
+    mig::ImportOptions o;
+    o.from = v1;
+    o.to = to;
+    mig::ImportReport rep;
+    const auto imported = mig::run_import(o, rep);
+    check(imported.ok(), "the import: " + imported.message);
+    mig::GateOptions g;
+    g.from = v1;
+    g.to = to;
+    mig::GateReport gate;
+    const auto released = mig::release_v1_gate(g, gate);
+    check(released.ok(), "the release: " + released.message);
+    if (!imported.ok() || !released.ok()) return;
+    fs::rename(v1, root / "v1-gone");  // nothing of v1's directory is used from here on
+
+    std::string binaries;
+    for (const char* p : {"claude", "codex", "grok", "antigravity", "muse"}) {
+        binaries += std::string(binaries.empty() ? "" : ",") + "\"" + p + "\":\"" + (root / "bin/stub").string() + "\"";
+    }
+    std::ofstream(fs::path(to) / "nexus-config/driver-launch.json") << R"({"version":1,"binaries":{)" << binaries << "}}";
+    nexus::app::test::store_claude_fixture_tokens(fs::path(to) / "nexus-config");
+
+    engine::EngineConfig config;
+    config.state_dir = to;
+    config.game_dir = NEXUS_TEST_REPO_ROOT;
+    config.repo_root = NEXUS_TEST_REPO_ROOT;
+    config.day1_bridge_nova_clis = false;
+    config.login_home = (root / "login").string();
+    engine::UnifiedServerEngine eng(config);
+    const auto opened = eng.open();
+    check(opened.ok(), "the engine opens the import: " + opened.what);
+    if (!opened.ok()) return;
+
+    std::uint64_t now = 1'800'000'000'000ull;
+    for (const fixture::HomeSeat& s : fixture::kHomeSeats) {
+        const std::string sid = std::to_string(s.session), name = s.ai;
+        const fs::path home = fs::path(homes) / s.ai;
+        const auto* snap = eng.drivers().session(sid);
+        check(snap != nullptr && snap->config.project_dir == home.string(), name + " works in its own home");
+        const std::string prompt = "Water what " + name + " planted.";
+        const auto sent = eng.drivers().submit_prompt(sid, prompt, nullptr, false, ++now);
+        check(sent.is_ok(), name + " takes the prompt: " + sent.message());
+        std::string log;
+        for (int i = 0; i < 1000 && log.find(prompt) == std::string::npos; ++i) {  // bounded: at most 30 s
+            (void)eng.drivers().poll_session(sid, 20, now += 20);
+            log = slurp(home / kLog);
+            const auto* at = eng.drivers().session(sid);
+            if (at != nullptr && !at->driver_alive && i > 50) break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        const std::string found = std::string("id=") + s.id + " said=" + s.said + "\n";
+        const bool ok = log.find(found) != std::string::npos && log.find(prompt) != std::string::npos &&
+                        log.find("sign-in=no") != std::string::npos && log.find("sign-in=yes") == std::string::npos &&
+                        log.find("session/new") == std::string::npos && log.find("thread/start") == std::string::npos &&
+                        log.find("fresh harness session") == std::string::npos;
+        check(ok, name + "'s first turn goes on in v1's conversation; the stub said:\n" + log);
+        const auto* after = eng.drivers().session(sid);
+        check(after != nullptr && after->vendor_session_id == s.id, name + "'s session keeps v1's id");
+    }
+    check(slurp(fs::path(homes) / "ash/working-memory/MEMORY.md") == "- beans by the wall\n",
+          "ash's memory is in its home");
+    check(eng.drivers().session("1")->config.memory_dir == homes + "/ash/working-memory", "and is the one it is given");
+    eng.close();
+    if (g_fails == 0) fs::remove_all(root, ec);
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    std::string resume;
+    if (const std::string provider = started_as(argc, argv, resume); !provider.empty()) return stub(provider, resume);
+    char exe[4096];
+    const ssize_t n = ::readlink("/proc/self/exe", exe, sizeof exe - 1);
+    if (n <= 0) return 2;
+    first_turns(std::string(exe, static_cast<std::size_t>(n)));
+    std::printf("app_engine_import_homes_test: %d failed\n", g_fails);
+    return g_fails == 0 ? 0 : 1;
+}
+#else
+int main() {
+    std::printf("app_engine_import_homes_test: Linux only, nothing run\n");
+    return 0;
+}
+#endif

@@ -1325,6 +1325,18 @@ if(NEXUS_UNIFIED_ENGINE)
                      WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_roster_keep_out_wall_test)
             set_tests_properties(app_engine_roster_keep_out_wall_test PROPERTIES LABELS functional TIMEOUT 60)
         endif()
+        if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+            # Kinds 5 and 6, whole: imported, released and opened, each harness's first turn goes on in v1's conversation.
+            add_executable(app_engine_import_homes_test tests/engine_import_homes_test.cpp)
+            target_link_libraries(app_engine_import_homes_test PRIVATE nexus_app_engine nexus_app_importer)
+            target_compile_definitions(app_engine_import_homes_test PRIVATE
+                NEXUS_TEST_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/..")
+            target_compile_options(app_engine_import_homes_test PRIVATE ${app_warnings})
+            file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_import_homes_test)
+            add_test(NAME app_engine_import_homes_test COMMAND app_engine_import_homes_test
+                     WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_import_homes_test)
+            set_tests_properties(app_engine_import_homes_test PROPERTIES LABELS functional TIMEOUT 120)
+        endif()
         add_executable(app_engine_bus_per_record_test tests/engine_bus_per_record_test.cpp)
         target_link_libraries(app_engine_bus_per_record_test PRIVATE nexus_app_engine)
         target_compile_definitions(app_engine_bus_per_record_test PRIVATE NEXUS_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/..")

@@ -51,12 +51,13 @@ public:
             memories_.push_back(std::move(m));
         }
         if (shared != 0) {
-            read_notices_.push_back(std::to_string(shared) + (shared == 1 ? " memory is" : " memories are") +
-                                    " used where v1 has them" +
+            read_notices_.push_back(std::to_string(shared) + (shared == 1 ? " memory is used where v1 has it"
+                                                                          : " memories are used where v1 has them") +
                                     (v1.stopped() ? " (ais.json names them)" : ", and not copied: v1 is running"));
         }
         if (links_ != 0) {
-            read_notices_.push_back(std::to_string(links_) + " links inside memories are not carried: only plain files are");
+            read_notices_.push_back(std::to_string(links_) + (links_ == 1 ? " link inside a memory is" : " links inside memories are") +
+                                    " not carried: only plain files are");
         }
         return Status::Ok();
     }
