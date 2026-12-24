@@ -5,8 +5,8 @@
 #import <AppKit/AppKit.h>
 #include <Carbon/Carbon.h>
 
-#include <memory>
-#include <string>
+#include <functional>
+#include <vector>
 
 #include "window/overlay.h"
 #include "window/overlay_hotkey.h"
@@ -25,6 +25,8 @@ class AppleOverlay;
 
 @interface NexusOverlayWatch : NSObject
 - (instancetype)initWithOverlay:(nexus::core::window::AppleOverlay*)overlay window:(NSWindow*)window;
+// Reads the app switcher's keys every 8 ms, until AppleOverlay::read_switcher answers false.
+- (void)readSwitcher;
 - (void)stop;
 @end
 
@@ -33,9 +35,19 @@ namespace nexus::core::window {
 // A borderless panel over every space and full-screen app, which takes the keyboard without activating nexus.
 NSPanel* make_overlay_panel(NSRect content);
 
+// The keys and the mouse held now, on the whole desktop.
+struct HeldInput { bool command = false, tab = false, mouse_button = false; NSPoint mouse = NSZeroPoint; };
+
+// What the overlay reads of the desktop. A test gives its own.
+struct DesktopSources {
+    std::function<std::vector<ScreenWindow>()> windows;
+    std::function<HeldInput()> held;
+};
+DesktopSources desktop_sources();
+
 class AppleOverlay final : public OverlayPort {
 public:
-    AppleOverlay(NSWindow* window, OverlaySettings settings);
+    AppleOverlay(NSWindow* window, OverlaySettings settings, DesktopSources desktop = desktop_sources());
     ~AppleOverlay() override;
     AppleOverlay(const AppleOverlay&) = delete;
     AppleOverlay& operator=(const AppleOverlay&) = delete;
@@ -43,8 +55,16 @@ public:
     // Sizes the hidden window to the screen and registers Command-backtick. With no hotkey the overlay shows itself:
     // nothing else could show it.
     void start();
+    // The part of start() that listens to the system, with no hotkey.
+    void watch();
+    // A press of the hotkey.
+    void press() { overlay_.hotkey(now()); }
+    void dismiss(bool hand_off = false) { overlay_.dismiss(now(), hand_off); }
+    const Overlay& state() const noexcept { return overlay_; }
+    // The application draws while the window is on the screen, and not while it is hidden.
+    bool wants_frames() const noexcept { return on_screen(); }
     void tick_begins(std::uint64_t tick) noexcept { overlay_.begin_tick(tick); }
-    void frame_shown(std::uint64_t answers) { overlay_.frame_ready(answers, now()); }
+    void frame_shown(std::uint64_t answers);
     // After the tick's events.
     void frame();
     // Command-Q hides the overlay; nexus keeps running. True when the event was that key.
@@ -55,6 +75,8 @@ public:
     void resigned_key();
     void other_app_activated(NSRunningApplication* app);
     void suspended() noexcept { yielded_ = true; }
+    // Whether to go on reading.
+    bool read_switcher();
 
     bool on_screen() const noexcept override { return window_.isVisible != NO; }
     bool has_keyboard() const noexcept override { return window_.isKeyWindow != NO; }
@@ -80,6 +102,7 @@ private:
     bool launcher_opened();
 
     NSWindow* window_;
+    DesktopSources desktop_;
     Overlay overlay_;
     NexusForegroundPriority* priority_ = nil;
     NexusOverlayWatch* watch_ = nil;

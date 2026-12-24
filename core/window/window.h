@@ -46,7 +46,7 @@ struct WindowOptions {
     std::string title = "nexus";
     // An interactive macOS overlay can start hidden and register Command-backtick.
     bool global_overlay_hotkey = false;
-    // The hotkey overlay's timings and what hides it: the application's data.
+    // The hotkey overlay's timings and what hides it.
     OverlaySettings overlay_settings{};
 };
 
@@ -133,6 +133,8 @@ public: explicit Presenter(TraceObserver* observer = nullptr);
     bool has_native_display() const noexcept;
     // Set by a regular native window's user close action. The owner controls teardown.
     bool native_close_requested() const noexcept;
+    // False while an overlay is hidden: its owner is asked for no frame, and for one at once when a show begins.
+    bool wants_frames() const noexcept;
     const WindowGeometry& geometry() const noexcept { return geom_; }
     PresenterSnapshot snapshot() const noexcept;
 

@@ -129,6 +129,7 @@ void Presenter::close() {
 
 BackendKind Presenter::backend() const noexcept { return host_ ? host_->kind() : BackendKind::headless; }
 bool Presenter::has_native_display() const noexcept { return host_ && host_->has_native_display(); }
+bool Presenter::wants_frames() const noexcept { return host_ && host_->wants_frames(); }
 bool Presenter::native_close_requested() const noexcept { return host_ && host_->native_close_requested(); }
 
 PresenterSnapshot Presenter::snapshot() const noexcept {

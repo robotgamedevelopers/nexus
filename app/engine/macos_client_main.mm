@@ -231,6 +231,8 @@ public:
             }
             return {};
         }
+        // Nothing is drawn for a hidden overlay; the window's sync goes on. A show asks for a frame in the tick it begins.
+        if (!presenter.wants_frames()) return heartbeat_window(tick.frame_number);
         ci::Message frame;
         frame.kind = ci::MessageKind::frame_tick;
         frame.frame_tick = tick;
@@ -272,6 +274,7 @@ private:
             if (pending_frame_ != 0) (void)caret::decode(message.channel, window_caret_);
             return {};
         }
+        if (message.kind == ci::MessageKind::heartbeat && message.heartbeat.round == window_beat_) window_beat_ = 0;
         if (message.kind != ci::MessageKind::surface) return {};
         const auto& s = message.surface;
         if (pending_frame_ == 0 || s.frame_number != pending_frame_ ||
@@ -286,6 +289,22 @@ private:
             return st;
         }
         pending_frame_ = 0;
+        return {};
+    }
+
+    // One in flight, as with frames.
+    cp::Status heartbeat_window(std::uint64_t round) {
+        if (window_beat_ != 0) {
+            if (Clock::now() >= deadline_) return {cp::Code::closed, 0, "application window stopped answering"};
+            return {};
+        }
+        ci::Message message;
+        message.kind = ci::MessageKind::heartbeat;
+        message.heartbeat.side = ci::Side::window;
+        message.heartbeat.round = round;
+        if (auto st = window_.send(message); !st.ok()) return child_status(ci::Side::window, st);
+        window_beat_ = round;
+        deadline_ = Clock::now() + kFrameBudget;
         return {};
     }
 
@@ -316,6 +335,7 @@ private:
     Clock::time_point beat_timeout_{};
     cw::TextCaret window_caret_{};
     std::uint64_t pending_frame_ = 0;
+    std::uint64_t window_beat_ = 0;  // the heartbeat the window has not answered; 0 for none
     Clock::time_point deadline_{};
 };
 

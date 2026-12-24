@@ -361,6 +361,7 @@ class AppleHost final : public BackendHost { public: BackendKind kind() const no
     }
 
 #if !TARGET_OS_IPHONE
+    bool wants_frames() const noexcept override { return !overlay_ || overlay_->wants_frames(); }
     void tick_begins(std::uint64_t tick) noexcept override { if (overlay_) overlay_->tick_begins(tick); }
     void frame_shown(std::uint64_t answers) override {
         @autoreleasepool { if (overlay_) overlay_->frame_shown(answers); }

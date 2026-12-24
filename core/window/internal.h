@@ -28,6 +28,8 @@ struct BackendHost {
                                    const WindowGeometry& geom, bool stretch) = 0;
     virtual void clear_surface() noexcept = 0;
     virtual Status poll_events(WindowEvent* out, std::size_t cap, std::size_t& out_count, WindowGeometry& in_out_geom) = 0;
+    // Whether the application has anything to draw for: not while its overlay is hidden.
+    virtual bool wants_frames() const noexcept { return true; }
     // For an overlay's reveal (window/overlay.h): a tick of this number begins, before its poll_events; and a frame the
     // person may see was just presented, drawn in answer to tick `answers` (Overlay::kUnknownTick when it named none,
     // Overlay::kAnyTick for the rescue view's).

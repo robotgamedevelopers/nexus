@@ -61,6 +61,15 @@ if(APPLE AND NOT IOS)
         PROPERTIES LANGUAGE OBJCXX COMPILE_OPTIONS "-fobjc-arc")
     set_target_properties(core_apple_pointer_test core_apple_text_input_test
         PROPERTIES OBJCXX_STANDARD 17 OBJCXX_STANDARD_REQUIRED ON)
+    # The macOS overlay on the window server. Always built, and registered with no ctest: the Macs that run v2's jobs
+    # are a person's own (display_guard.h). It is run by hand on a fleet Mac: NEXUS_TEST_DISPLAY=1
+    # core_apple_overlay_test, then core_apple_overlay_test --screen.
+    add_executable(core_apple_overlay_test apple_overlay_test.mm)
+    target_link_libraries(core_apple_overlay_test PRIVATE nexus_core_window)
+    target_include_directories(core_apple_overlay_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_compile_options(core_apple_overlay_test PRIVATE ${core_warnings})
+    set_source_files_properties(apple_overlay_test.mm PROPERTIES LANGUAGE OBJCXX COMPILE_OPTIONS "-fobjc-arc")
+    set_target_properties(core_apple_overlay_test PROPERTIES OBJCXX_STANDARD 17 OBJCXX_STANDARD_REQUIRED ON)
 endif()
 core_test(core_rescue_test rescue_test.cpp unit nexus_core_rescue)
 core_test(core_daemon_test daemon_test.cpp unit nexus_core_daemon)

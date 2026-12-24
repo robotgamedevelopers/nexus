@@ -3,8 +3,7 @@
 // 1357-1377, 1248-1279), apart from the OS: the platform's window is an OverlayPort, and time is an argument.
 //
 // A show puts the window on the screen unseen (alpha 0) and waits for a frame of nexus's own, asked for after the
-// show; only then is the window seen and given the keyboard. The timings and what hides it are the application's data
-// (OverlaySettings); the words and the choices are not here.
+// show; only then is the window seen and given the keyboard. The timings and what hides it are data (OverlaySettings).
 //
 // Models: core/models/CoreOverlay.tla (the rules, the keyboard, the veil and the fade) and CoreToggleMotion.tla (what
 // is seen). core/tests/overlay_walk.cpp drives this class and writes the traces both are checked against.
@@ -21,7 +20,7 @@
 
 namespace nexus::core::window {
 
-// v1.0.80's shipped values (policy/rules/config.json), until the application sends its own.
+// v1.0.80's shipped values (policy/rules/config.json). They stand until the application can send its settings layer's.
 struct OverlaySettings {
     ToggleTiming timing{};
     double key_check_seconds = 0.5;    // src/main.cpp kKeyCheckSeconds

@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <utility>
 #include <vector>
 
 @interface NexusOverlayPanel : NSPanel
@@ -100,6 +101,7 @@
 
 @implementation NexusOverlayWatch {
     nexus::core::window::AppleOverlay* overlay_;  // it stops this watch before it goes
+    NSTimer* reading_;
 }
 
 - (instancetype)initWithOverlay:(nexus::core::window::AppleOverlay*)overlay window:(NSWindow*)window {
@@ -117,8 +119,22 @@
     return self;
 }
 
+- (void)readSwitcher {
+    if (reading_ || !overlay_) return;
+    __weak NexusOverlayWatch* weak = self;
+    reading_ = [NSTimer timerWithTimeInterval:0.008 repeats:YES block:^(NSTimer* timer) {
+        NexusOverlayWatch* watch = weak;
+        if (watch && watch->overlay_ && watch->overlay_->read_switcher()) return;
+        [timer invalidate];
+        if (watch) watch->reading_ = nil;
+    }];
+    [NSRunLoop.mainRunLoop addTimer:reading_ forMode:NSRunLoopCommonModes];
+}
+
 - (void)stop {
     overlay_ = nullptr;
+    [reading_ invalidate];
+    reading_ = nil;
     [NSNotificationCenter.defaultCenter removeObserver:self];
     [NSWorkspace.sharedWorkspace.notificationCenter removeObserver:self];
 }
@@ -158,6 +174,15 @@ std::vector<ScreenWindow> screen_windows() {
         out.push_back(std::move(each));
     }
     return out;
+}
+
+HeldInput held_input() {
+    HeldInput held;
+    held.command = (NSEvent.modifierFlags & NSEventModifierFlagCommand) != 0;
+    held.tab = CGEventSourceKeyState(kCGEventSourceStateCombinedSessionState, kVK_Tab);
+    held.mouse_button = NSEvent.pressedMouseButtons != 0;
+    held.mouse = NSEvent.mouseLocation;
+    return held;
 }
 
 // The window server's transform of a window, from the screen's points to the window's: what AppKit's own zoom uses. In
@@ -215,8 +240,10 @@ NSPanel* make_overlay_panel(NSRect content) {
     return panel;
 }
 
-AppleOverlay::AppleOverlay(NSWindow* window, OverlaySettings settings)
-    : window_(window), overlay_(*this, std::move(settings)) {}
+DesktopSources desktop_sources() { return {screen_windows, held_input}; }
+
+AppleOverlay::AppleOverlay(NSWindow* window, OverlaySettings settings, DesktopSources desktop)
+    : window_(window), desktop_(std::move(desktop)), overlay_(*this, std::move(settings)) {}
 
 AppleOverlay::~AppleOverlay() {
     unregister_hotkey();
@@ -227,11 +254,15 @@ AppleOverlay::~AppleOverlay() {
 
 double AppleOverlay::now() noexcept { return CACurrentMediaTime(); }
 
-void AppleOverlay::start() {
+void AppleOverlay::watch() {
     priority_ = [[NexusForegroundPriority alloc] initWithWindow:window_ enabled:overlay_.settings().foreground_priority];
     watch_ = [[NexusOverlayWatch alloc] initWithOverlay:this window:window_];
     NSRunningApplication* front = NSWorkspace.sharedWorkspace.frontmostApplication;
     if (front && ![front isEqual:NSRunningApplication.currentApplication]) last_other_ = front;
+}
+
+void AppleOverlay::start() {
+    watch();
     // At the size it shows at before the first show, so that frame is already the right one.
     (void)cover_screen();
     if (const OSStatus status = register_hotkey(); status != noErr) {
@@ -244,20 +275,29 @@ void AppleOverlay::start() {
 void AppleOverlay::frame() {
     const double t = now();
     if (transition_ && t >= transition_until_) end_transition();
-    if (has_keyboard()) {
-        // Command-Tab is the system's: no event brings its Tab, and by the time the keyboard is lost Tab may be up. The
-        // press itself, read from the key state, is the switch.
-        const bool command = (NSEvent.modifierFlags & NSEventModifierFlagCommand) != 0;
-        if (command && app_switcher_held(command, CGEventSourceKeyState(kCGEventSourceStateCombinedSessionState, kVK_Tab))) {
-            yielded_ = true;
-            overlay_.note_switched_away();
-        }
-    }
+    if (read_switcher()) [watch_ readSwitcher];
     if (launcher_check_at_ > 0 && t >= launcher_check_at_) {
         launcher_check_at_ = 0;
         (void)launcher_opened();
     }
     overlay_.frame(t);
+}
+
+void AppleOverlay::frame_shown(std::uint64_t answers) {
+    // The frame reaches the window server before the alpha that lets it be seen.
+    if (overlay_.veiled()) [CATransaction flush];
+    overlay_.frame_ready(answers, now());
+}
+
+// Command-Tab is the system's: no event brings its Tab, and by the time the keyboard is lost Tab may be up. So while the
+// overlay has the keyboard with Command held, Tab's key state is read, and the press itself is the switch.
+bool AppleOverlay::read_switcher() {
+    if (!has_keyboard() || !shown_to_person()) return false;
+    const HeldInput held = desktop_.held();
+    if (!app_switcher_held(held.command, held.tab)) return held.command;
+    yielded_ = true;
+    overlay_.note_switched_away();
+    return false;
 }
 
 bool AppleOverlay::take_quit_key(NSEvent* event) {
@@ -266,7 +306,7 @@ bool AppleOverlay::take_quit_key(NSEvent* event) {
     if ((event.type != NSEventTypeKeyDown && event.type != NSEventTypeKeyUp) || event.window != window_ ||
         (event.modifierFlags & held) != NSEventModifierFlagCommand ||
         ![event.charactersIgnoringModifiers.lowercaseString isEqualToString:@"q"]) return false;
-    if (event.type == NSEventTypeKeyDown && !event.isARepeat) overlay_.dismiss(now());
+    if (event.type == NSEventTypeKeyDown && !event.isARepeat) dismiss();
     return true;
 }
 
@@ -274,14 +314,14 @@ void AppleOverlay::became_key() {
     yielded_ = false;
     launcher_check_at_ = 0;
     if (!overlay_.settings().hide_when_apps_open.empty())
-        launchers_.keyed(screen_windows(), overlay_.settings().hide_when_apps_open);
+        launchers_.keyed(desktop_.windows(), overlay_.settings().hide_when_apps_open);
 }
 
 // A listed launcher's panel took the keyboard: the loss is on purpose, and the overlay hides.
 bool AppleOverlay::launcher_opened() {
     const auto& listed = overlay_.settings().hide_when_apps_open;
     if (listed.empty() || has_keyboard() || !shown_to_person()) return false;
-    if (!launchers_.key_lost(screen_windows(), listed)) return false;
+    if (!launchers_.key_lost(desktop_.windows(), listed)) return false;
     yielded_ = true;
     overlay_.note_switched_away();
     return true;
@@ -290,9 +330,9 @@ bool AppleOverlay::launcher_opened() {
 void AppleOverlay::resigned_key() {
     // Its panel is ordered in as it takes the keyboard: looked for now, and once more a moment after.
     if (!launcher_opened()) launcher_check_at_ = now() + kLauncherSecondLook;
-    const bool switching = app_switcher_held((NSEvent.modifierFlags & NSEventModifierFlagCommand) != 0,
-        CGEventSourceKeyState(kCGEventSourceStateCombinedSessionState, kVK_Tab));
-    const bool clicked_outside = NSEvent.pressedMouseButtons != 0 && !NSPointInRect(NSEvent.mouseLocation, window_.frame);
+    const HeldInput held = desktop_.held();
+    const bool switching = app_switcher_held(held.command, held.tab);
+    const bool clicked_outside = held.mouse_button && !NSPointInRect(held.mouse, window_.frame);
     yielded_ = yielded_ || switching || clicked_outside || NSApp.modalWindow != nil || window_.attachedSheet != nil;
 }
 
@@ -302,7 +342,7 @@ void AppleOverlay::other_app_activated(NSRunningApplication* app) {
     yielded_ = true;
     // The person went to this app: a keyboard given back after this hide goes to it, never to the app from before.
     focus_owner_ = app;
-    overlay_.dismiss(now());
+    dismiss();
 }
 
 bool AppleOverlay::cover_screen() {
@@ -386,7 +426,7 @@ OSStatus AppleOverlay::hotkey_event(EventHandlerCallRef, EventRef event, void* c
     if (status != noErr || id.signature != kHotkeyId.signature || id.id != kHotkeyId.id) return eventNotHandledErr;
     auto& self = *static_cast<AppleOverlay*>(context);
     @autoreleasepool {
-        if (self.press_.update(GetEventKind(event) == kEventHotKeyPressed)) self.overlay_.hotkey(now());
+        if (self.press_.update(GetEventKind(event) == kEventHotKeyPressed)) self.press();
     }
     return noErr;
 }
