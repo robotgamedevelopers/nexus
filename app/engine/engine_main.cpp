@@ -70,6 +70,8 @@ int main(int argc, char** argv) {
     std::string v2_root_dir;
     std::string import_from;
     std::string import_to;
+    std::string import_client;
+    std::string import_home;
     bool release_v1 = false;
     std::string server_unit_path;
     std::string macos_plist_path;
@@ -128,6 +130,8 @@ int main(int argc, char** argv) {
         else if (arg == "--v2-root-dir") v2_root_dir = next_val();
         else if (arg == "--from") import_from = next_val();
         else if (arg == "--to") import_to = next_val();
+        else if (arg == "--client") import_client = next_val();
+        else if (arg == "--home") import_home = next_val();
         else if (arg == "--release-v1") release_v1 = true;
         else if (arg == "--server-unit") server_unit_path = next_val();
         else if (arg == "--macos-plist") macos_plist_path = next_val();
@@ -332,6 +336,8 @@ int main(int argc, char** argv) {
         nexus::app::migration::ImportOptions iopts;
         iopts.from = import_from;
         iopts.to = import_to;
+        iopts.client_dir = import_client;
+        iopts.home_dir = import_home;
         nexus::app::migration::ImportReport irep;
         if (const auto st = nexus::app::migration::run_import(iopts, irep); !st.ok()) {
             std::string fix_words = st.fix;

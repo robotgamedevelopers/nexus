@@ -101,6 +101,10 @@ inline constexpr int kV1MaxLinkHops = 40;
 enum class V1Growth : std::uint8_t {
     Replaced = 0,  // any change after the read is a change: the same file (device and inode), size and times
     Appends = 1,   // bytes appended after the read are not a change: the same file, and the bytes read still its start
+    // Written only while v1 runs (a vendor CLI's home, of many thousands of files), so read only by a run that holds v1's
+    // store lock (V1Source::stopped); any other is refused. Not held open: read again, it is opened again and must be the
+    // same file, with its size and times, or ConcurrentV1Mutation.
+    Still = 2,
 };
 
 // One entry of a v1 directory, by lstat: a symbolic link is reported as one and never followed.
@@ -124,6 +128,20 @@ public:
 
     // The canonical absolute path of the v1 directory.
     const std::string& root() const noexcept { return root_; }
+
+    // The other two directories of a run (ImportOptions::client_dir, home_dir), read by the same rules and in the same
+    // snapshot: v1's window directory and the person's home. Null when the run was not given one: a kind that needs it
+    // then carries nothing and says so in a notice. Their reads are in the receipt as "client:<path>", "home:<path>".
+    V1Source* client() const noexcept { return client_.get(); }
+    V1Source* home() const noexcept { return home_.get(); }
+
+    // Whether this run holds v1's own store lock, from before its first read to its end, so that v1 is not running (as the
+    // gate confirms it, importer_gate.h). A kind that is to be carried at the switch only (a sign-in both servers would
+    // renew, a grant, a service) carries nothing when it is false, and says so in a notice.
+    bool stopped() const noexcept { return stopped_; }
+
+    // A run's to call, before any read (importer.cpp run_import).
+    void set_run(std::unique_ptr<V1Source> client, std::unique_ptr<V1Source> home, bool stopped);
     // The v1 directory's descriptor (read only), for comparing it with --to by (device, inode).
     int root_fd() const noexcept { return root_fd_; }
 
@@ -163,8 +181,9 @@ public:
     // Lists a directory ("" is the v1 directory itself). Missing: exists = false and Ok.
     [[nodiscard]] Status list_dir(std::string_view rel, std::vector<V1DirEntry>& out, bool& exists);
 
-    // Every file read so far, in the order read.
+    // Every file read so far of this directory, in the order read; all_reads() adds the other two directories'.
     const std::vector<V1ReadRecord>& reads() const noexcept { return reads_; }
+    std::vector<V1ReadRecord> all_reads() const;
     // Every symbolic link resolve() read so far, in the order read.
     const std::vector<V1LinkRecord>& links() const noexcept { return links_; }
 
@@ -183,7 +202,7 @@ public:
     // read() read: it is read from the file held open since (so a file v1 replaced since is read as it was), no
     // further than it was then, and read as far, the same bytes (ConcurrentV1Mutation if not: v1 changed it in place);
     // a file not read before, a listing or a link is refused.
-    void seal() noexcept { sealed_ = true; }
+    void seal() noexcept;
 
     // The SHA-256 of the first `length` bytes of a file this source has read at least that far, from the file held
     // open since: for a kind that wants a prefix's checksum (the complete lines of an append-only file) without
@@ -233,6 +252,8 @@ private:
     std::vector<FileSeen> files_seen_;
     std::vector<DirSeen> dirs_seen_;
     bool sealed_ = false;
+    bool stopped_ = false;
+    std::unique_ptr<V1Source> client_, home_;
 };
 
 // ---- The v2 side: everything written goes through here ----
@@ -395,6 +416,8 @@ inline constexpr int kImportSnapshotAttempts = 3;
 struct ImportOptions {
     std::string from;  // the v1 server directory
     std::string to;    // the new v2 state directory: absent (its parent must exist) or an empty directory
+    std::string client_dir;  // v1's window directory (~/.nexus/client); empty: not given
+    std::string home_dir;    // the home of the login v1 runs as; --to may be inside it; empty: not given
     // Test seam: called once --to is pinned, with the pinned file system; returns a file system that wraps it (a
     // recorder, a fault), owned by the caller and alive for the run. Whatever it returns is still under the guard.
     std::function<store::Fs*(store::Fs& pinned)> wrap_v2_fs;
