@@ -17,7 +17,8 @@
 (* the open turn: only that answer, 45 s without one, or the host's end    *)
 (* ends it. A host that did not answer is not used again. A choice put     *)
 (* back to none cannot be told to Muse: the next turn starts a new host    *)
-(* (session_settings.cpp).                                                 *)
+(* (session_settings.cpp). A host that is still starting for a prompt is   *)
+(* held to the same rule each time that prompt is looked at again.         *)
 (*                                                                         *)
 (* Kept out: adopting a turn Muse begins itself (here such a turn's end    *)
 (* only comes at a bad moment: Stray), the account hold after a refused    *)
@@ -73,14 +74,20 @@ Next1(q, r) ==
     ELSE /\ phase' = "ready" /\ left' = <<>> /\ told' = told /\ seen' = TRUE /\ queue' = q - 1
          /\ used' = chosen /\ UNCHANGED spent /\ Send(r)
 
+\* A host goes on with its start, a prompt waiting: to p with l left to ask, or it is ended for a choice put back.
+Starts(p, l, t, s, r) ==
+    IF used # 0 /\ chosen = 0 THEN Begin
+    ELSE phase' = p /\ left' = l /\ told' = t /\ seen' = s /\ runs' = r /\ used' = chosen /\ UNCHANGED spent
+
 Submit ==
     /\ prompts < MaxPrompts /\ prompts' = prompts + 1
     /\ UNCHANGED <<chosen, lost>>
     /\ IF phase = "none" \/ (spent /\ turn = "none")
        THEN Begin /\ queue' = queue + 1 /\ UNCHANGED <<asked, turn, wrong>>
        ELSE IF phase = "ready" /\ turn = "none" THEN Next1(1, runs)
-       ELSE /\ queue' = queue + 1
-            /\ UNCHANGED <<phase, left, told, seen, runs, asked, used, turn, spent, wrong>>
+       ELSE /\ queue' = queue + 1 /\ UNCHANGED <<asked, turn, wrong>>
+            /\ IF phase = "ready" THEN UNCHANGED <<phase, left, told, seen, runs, used, spent>>
+               ELSE Starts(phase, left, told, seen, runs)
 
 Choose(m) ==
     /\ m # chosen /\ chosen' = m
@@ -92,18 +99,19 @@ Early ==  \* the prompt is written with the open (v2 before row 2.3, and before 
 
 Takes ==
     /\ phase \in {"initialize", "account", "usage"}
-    /\ phase' = (CASE phase = "initialize" -> "account" [] phase = "account" -> "usage" [] OTHER -> "open")
-    /\ told' = (told \/ phase = "initialize")
-    /\ UNCHANGED <<left, seen, chosen, used, prompts, spent, lost>>
-    /\ IF Fault = "early" /\ phase = "usage" THEN Early ELSE UNCHANGED <<runs, asked, turn, queue, wrong>>
+    /\ UNCHANGED <<chosen, prompts, lost>>
+    /\ IF Fault = "early" /\ phase = "usage"
+       THEN phase' = "open" /\ UNCHANGED <<left, told, seen, used, spent>> /\ Early
+       ELSE /\ Starts(CASE phase = "initialize" -> "account" [] phase = "account" -> "usage" [] OTHER -> "open",
+                      left, told \/ phase = "initialize", seen, runs)
+            /\ UNCHANGED <<asked, turn, queue, wrong>>
 
 \* The open's answer: whether the session has nexus's approval mode, and whether it is on the model chosen.
 Opens(mode, same) ==
-    /\ phase = "open" /\ phase' = "settle"
-    /\ left' = (IF mode THEN <<>> ELSE <<"mode">>) \o (IF same \/ chosen = 0 THEN <<>> ELSE <<"model">>)
-               \o <<"view", "list">>
-    /\ runs' = chosen
-    /\ UNCHANGED <<told, seen, asked, chosen, used, turn, queue, prompts, spent, lost, wrong>>
+    /\ phase = "open"
+    /\ Starts("settle", (IF mode THEN <<>> ELSE <<"mode">>) \o (IF same \/ chosen = 0 THEN <<>> ELSE <<"model">>)
+                        \o <<"view", "list">>, told, seen, chosen)
+    /\ UNCHANGED <<asked, chosen, turn, queue, prompts, lost, wrong>>
 
 \* An answer to the one asked; c: how many children the roster holds that have not ended.
 Settles(c) ==
@@ -112,15 +120,14 @@ Settles(c) ==
     /\ LET l == Tail(left) \o [i \in 1..c |-> "close"] IN
        /\ UNCHANGED <<chosen, prompts, lost>>
        /\ IF l = <<>> THEN Next1(queue, runs)
-          ELSE /\ left' = l /\ seen' = (seen \/ Head(left) = "view")
-               /\ UNCHANGED <<phase, told, runs, asked, used, turn, queue, spent, wrong>>
+          ELSE Starts(phase, l, told, seen \/ Head(left) = "view", runs) /\ UNCHANGED <<asked, turn, queue, wrong>>
 
 Refuses ==
     /\ phase \notin {"none", "ready"}
     /\ UNCHANGED <<chosen, prompts, lost>>
     /\ IF phase = "settle" /\ Head(left) \in {"list", "close"}
        THEN IF Tail(left) = <<>> THEN Next1(queue, runs)
-            ELSE left' = Tail(left) /\ UNCHANGED <<phase, told, seen, runs, asked, used, turn, queue, spent, wrong>>
+            ELSE Starts(phase, Tail(left), told, seen, runs) /\ UNCHANGED <<asked, turn, queue, wrong>>
        ELSE /\ phase' = "none" /\ left' = <<>> /\ told' = FALSE /\ seen' = FALSE
             /\ runs' = 0 /\ UNCHANGED <<asked, used, turn, queue, spent, wrong>>
 

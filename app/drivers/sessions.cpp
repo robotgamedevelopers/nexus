@@ -3,7 +3,6 @@
 #include "sessions.h"
 #include "login_words.h"
 #include "startup_text.h"
-#include "login_words.h"
 #include "muse_resume_read.h"
 #include "peer_start.h"
 #if !defined(_WIN32)
@@ -3373,9 +3372,6 @@ std::vector<std::string> DriverSessionManager::clear_account_sign_in_hold(std::s
         Runtime& rt = sessions_.at(sid);
         const std::uint64_t before = rt.snap.next_turn;
         const bool was_held = rt.snap.sign_in_held;
-        // v1's signedIn clears held_ whatever set it: three failed starts are tried again (supervisor.cpp:961-971).
-        if (std::exchange(rt.snap.starts_held, false) && !rt.snap.credits.holds(now_ms)) rt.snap.driver_down = false;
-        rt.snap.failed_starts = 0;
         if (was_held) {
             (void)resume_after_sign_in(sid, now_ms);
         } else if (rt.snap.open_turn == 0) {
