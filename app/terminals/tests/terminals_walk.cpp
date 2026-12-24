@@ -292,13 +292,12 @@ private:
         w.window->tick();
     }
 
-    bool did(int c, const char* op, std::uint32_t x, std::uint32_t z) {
+    void did(int c, const char* op, std::uint32_t x, std::uint32_t z) {
         Window& w = windows_[c];
         ++w.sends;
         held_[c] = w.window->unanswered();
         if (w.linked) w.window->tick();         // it goes on the link; ack() read all that waited
         record(op, c, x, z);
-        return true;
     }
 
     // The window reads what the server sent: the server's count may take actions off its hands.
