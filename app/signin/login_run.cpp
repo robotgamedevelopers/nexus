@@ -98,7 +98,7 @@ pid_t start(const LoginCommand& command, const std::string& cwd, int in, int out
     }
     for (int s = 1; s < NSIG; ++s) (void)::signal(s, SIG_DFL);
     sigset_t none;
-    ::sigemptyset(&none);
+    sigemptyset(&none);  // a macro on macOS: no scope before it
     (void)::sigprocmask(SIG_SETMASK, &none, nullptr);
     (void)::umask(077);
     ::execve(argv[0], argv.data(), env.data());
