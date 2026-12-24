@@ -1034,7 +1034,8 @@ if(NEXUS_UNIFIED_ENGINE)
         file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_script_commit_test)
         add_test(NAME app_engine_script_commit_test COMMAND app_engine_script_commit_test
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_script_commit_test)
-        set_tests_properties(app_engine_script_commit_test PROPERTIES LABELS unit TIMEOUT 120)
+        # A second alone, 40 s in a whole run on a busy disk: it opens some twenty engines on real files.
+        set_tests_properties(app_engine_script_commit_test PROPERTIES LABELS unit TIMEOUT 240)
 
         add_executable(app_engine_caps_honest_test tests/engine_caps_honest_test.cpp)
         target_link_libraries(app_engine_caps_honest_test PRIVATE nexus_app_engine)

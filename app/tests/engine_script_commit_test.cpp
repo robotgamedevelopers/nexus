@@ -202,6 +202,7 @@ int main() {
     }
 
     // The script stopped at every reading of its clock.
+    std::uint64_t readings = 0;   // of one whole tick
     {
         Server s;
         CHECK(make_home(dir + "/cut") && s.open(dir + "/cut") && s.make_sprint());
@@ -221,6 +222,7 @@ int main() {
         std::printf("a tick stopped at %llu points\n", static_cast<unsigned long long>(at - 2));
         CHECK(at > 50 && at < 100'000);
         CHECK(left_something == 0);
+        readings = at;
         s.script.left = 0;
         if (state_of(*s.eng) != uncut) std::fprintf(stderr, "stopped, then whole:\n%s\nnever stopped:\n%s\n",
                                                     state_of(*s.eng).c_str(), uncut.c_str());
@@ -264,7 +266,7 @@ int main() {
             CHECK(row.has_value());
             CHECK(s.eng->store().transact([&](auto& tx) { return tx.put("sprint", "sprint/row/emma", row->value); }).is_ok());
         };
-        s.script.left = 90;   // late in the tick: the row is read and staged
+        s.script.left = readings - 5;   // late in the tick: the row is read and staged
         CHECK(tick(*s.eng, answer));
         CHECK(races == 1);
         CHECK(state_of(*s.eng) == uncut);
