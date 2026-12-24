@@ -3,7 +3,6 @@
 #include "sessions.h"
 #include "login_words.h"
 #include "startup_text.h"
-#include "login_words.h"
 #include "muse_resume_read.h"
 #include "peer_start.h"
 #if !defined(_WIN32)

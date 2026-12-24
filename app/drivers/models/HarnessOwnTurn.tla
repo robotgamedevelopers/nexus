@@ -15,8 +15,8 @@
 (* the next prompt, and once none runs a wake opens to give them.          *)
 (*                                                                         *)
 (* hold is a stated wait of the account's (a throttle): the person's       *)
-(* prompts go, a wake waits for its end; words the AI says, or a turn that *)
-(* ends well, end it.                                                      *)
+(* prompts go, a wake waits for its end; words the AI says, an agent of its *)
+(* at work in an open turn, or a turn that ends well, end it.              *)
 (*                                                                         *)
 (* Kept out: steers (HarnessSteers.tla); a turn Codex begins between a     *)
 (* prompt's writing and its reading (it joins, and if it cannot the prompt *)
@@ -160,13 +160,14 @@ HoldEnds ==
 
 AgentStarts ==
     /\ Harness = "codex" /\ run \in {"mine", "joined"} /\ agents + ended < MaxAgents
-    /\ agents' = agents + 1
-    /\ UNCHANGED <<run, mineIn, n, open, unsent, endWaits, queued, held, heldRuns, quelled, stopped, hold, shown, dropped,
+    /\ agents' = agents + 1 /\ hold' = FALSE  \* the AI is at work
+    /\ UNCHANGED <<run, mineIn, n, open, unsent, endWaits, queued, held, heldRuns, quelled, stopped, shown, dropped,
                    ended, results, gave, prompts>>
 
 AgentEnds ==
     /\ agents > 0 /\ agents' = agents - 1 /\ ended' = ended + 1
-    /\ UNCHANGED <<run, n, endWaits, stopped, hold, prompts>>
+    /\ hold' = (hold /\ (open = "none" \/ agents = 1))  \* others still at work in an open turn
+    /\ UNCHANGED <<run, n, endWaits, stopped, prompts>>
     /\ IF open = "none" /\ run # "own" THEN Rest(results \cup {ended + 1}, agents - 1)
        ELSE /\ results' = results \cup {ended + 1}
             /\ UNCHANGED <<open, unsent, mineIn, queued, held, heldRuns, quelled, shown, dropped, gave>>
