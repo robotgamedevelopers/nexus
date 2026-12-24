@@ -18,8 +18,6 @@
 #include <string>
 #include <thread>
 
-extern "C" int nexus_app_run_window(NexusAppRunOptions* options);
-
 namespace {
 
 namespace ci = nexus::core::interface;
