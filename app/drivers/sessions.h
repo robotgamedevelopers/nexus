@@ -77,6 +77,7 @@ struct SessionSnapshot {
     bool sign_in_held = false;
     bool stopped_by_person = false; // the person's stop (app/common/stop_rule.h): only the person opens a turn
     bool wake_pending = false;
+    std::string goal;               // what the harness says its goal for the session is (session_goal.cpp); empty: none
     std::uint32_t child_count = 0; // active background subagents (does NOT make turn_open == true)
     std::vector<std::string> child_labels;
     std::vector<std::string> child_models;
@@ -453,6 +454,8 @@ private:
                               std::uint64_t now_ms = 0);
     void configure_adapter_context(Runtime& rt);
     bool apply_credits_book_if_idle(SessionSnapshot& s, std::uint64_t now_ms);
+    // session_goal.cpp: what the harness said of its goal, kept with the session.
+    Status goal_reported(Runtime& rt, const proto::Goal& said);
     void mark_turn_answered(Runtime& rt, std::uint64_t now_ms = 0, bool force = false);
     Status open_turn_internal(Runtime& rt, std::string prompt, bool is_wake, std::uint64_t now_ms,
                               std::uint64_t* turn_out, bool is_peer = false);

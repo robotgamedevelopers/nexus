@@ -186,6 +186,12 @@ std::optional<std::string> credits_facts(const store::Record& r) {
         .done();
 }
 
+std::optional<std::string> goal_facts(const store::Record& r) {
+    SessionGoalRecord g;
+    if (!decode_session_goal_record(r.value, g)) return std::nullopt;
+    return Obj().num("session_id", g.session_id).str("goal", g.goal).done();
+}
+
 std::optional<std::string> dashboards_facts(const store::Record& r) {
     std::vector<Dashboard> list;
     if (!decode_dashboards_record(r.value, list)) return std::nullopt;
@@ -276,7 +282,7 @@ std::optional<std::string> record_facts_json(std::string_view kind, const store:
 bool sync_facts_kind(std::string_view kind) noexcept {
     return kind == "roster" || kind == kKindSessionName || kind == kKindSessionCursor || kind == kKindSessionMeter ||
            kind == kKindSessionAgents || kind == kKindSessionStatus || kind == kKindSessionPromptQueue ||
-           kind == kKindSessionInfo || kind == kKindSessionCredits || kind == kKindDashboards ||
+           kind == kKindSessionInfo || kind == kKindSessionCredits || kind == kKindSessionGoal || kind == kKindDashboards ||
            kind == kKindAiInfo || kind == kKindAttention || kind == kKindServerRun || kind == kKindWindowView;
 }
 
@@ -292,6 +298,7 @@ std::optional<std::string> decoded_facts(std::string_view kind, const store::Rec
     if (kind == kKindSessionPromptQueue) return queue_facts(record);
     if (kind == kKindSessionInfo) return info_facts(record);
     if (kind == kKindSessionCredits) return credits_facts(record);
+    if (kind == kKindSessionGoal) return goal_facts(record);
     if (kind == kKindDashboards) return dashboards_facts(record);
     if (kind == kKindAiInfo) return ai_facts(record);
     if (kind == kKindAttention) return attention_facts(record);
