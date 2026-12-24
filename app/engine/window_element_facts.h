@@ -30,6 +30,13 @@ struct TranscriptFacts {
     const std::vector<sync::SyncedTranscriptEntry>* entries = nullptr;   // never null in an answer
 };
 
+// A session's draft as its composer holds it: its typed text, and the caret and the selection's other end, in bytes.
+struct WindowDraft {
+    std::string text;
+    std::size_t caret = 0;
+    std::size_t anchor = 0;
+};
+
 class WindowFacts {
 public:
     using BytesFn = std::function<void(const std::uint8_t* data, std::size_t size)>;
@@ -54,6 +61,21 @@ public:
     virtual bool blob(std::string_view blob_id, const BytesFn& read) const { (void)blob_id; (void)read; return false; }
     // Why the server refused a blob (a code, which the game words); empty for no refusal.
     virtual std::string blob_refusal(std::string_view blob_id) const { (void)blob_id; return {}; }
+    // A session's draft; false when it has none.
+    virtual bool draft(std::uint64_t session_id, WindowDraft& out) const { (void)session_id; (void)out; return false; }
+};
+
+// What an element writes itself, on the input that asks for it: what is too long, or comes too often, for the game (a
+// keystroke must not call Starlark). Everything else an element does is an event the game answers (Frame::emit). Each
+// returns false, and does nothing, while the window is locked.
+class WindowEdits {
+public:
+    virtual ~WindowEdits() = default;
+
+    // The session's draft is now this; its caret and anchor are held within its text. Its quoted images and blocks stay.
+    virtual bool set_draft(std::uint64_t session_id, const WindowDraft& draft) { (void)session_id; (void)draft; return false; }
+    // Puts plain text on the system's clipboard; false where the window cannot yet.
+    virtual bool copy_text(std::string_view text) { (void)text; return false; }
 };
 
 // The part of the window that is still drawn by hand (app/window/widget_renderer.*), whole, as RGBA8 in the frame's own

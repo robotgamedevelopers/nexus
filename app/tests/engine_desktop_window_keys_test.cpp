@@ -88,7 +88,10 @@ public:
     }
     bool input(const ci::Input&, double, Events&) override { return false; }
     bool focused_input(const ci::Input&, double, Events&) override { return false; }
-    bool cancel(double, bool) override { return false; }
+    bool holds_press() const override { return false; }
+    void cancel(double, bool) override {}
+    void forget() override {}
+    engine::WindowOutput output() const override { return {}; }
     bool wants_frame(double) const override { return false; }
 };
 
