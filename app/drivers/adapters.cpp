@@ -2746,6 +2746,7 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
                         held += n.value_or(0);
                     }
                     if (told) {
+                        if (auto model = msg->get_str("model"); model && !model->empty()) claude_model_ = *model;
                         proto::MeterUpdate meter;
                         meter.context_used = held;
                         events_out.push_back(std::move(meter));
@@ -2912,6 +2913,16 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
             const bool is_err = doc.get_bool("is_error").value_or(false);
             done.outcome = is_err ? proto::Outcome::Error : proto::Outcome::Ok;
             done.session_cost_usd = doc.get_double("total_cost_usd");
+            // The context's size, by the model that answered, or by the only one there is (v1 driver.ts recordResultMeter).
+            if (const JsonValue* per = doc.get("modelUsage"); per && per->is_object()) {
+                const JsonValue* of = per->get(claude_model_);
+                if (of == nullptr && per->as_object()->size() == 1) of = &per->as_object()->begin()->second;
+                if (const auto window = of ? of->get_u64("contextWindow").value_or(0) : 0) {
+                    proto::MeterUpdate meter;
+                    meter.context_window = window;
+                    events_out.push_back(std::move(meter));
+                }
+            }
             if (const JsonValue* u = doc.get("usage")) {
                 proto::Usage pu;
                 pu.input = u->get_u64("input_tokens");

@@ -52,14 +52,18 @@ def _list(title, rows):
 
 def setting_command(command, args, harness, model, effort, catalog):
     """`command` is "model" or "effort", `args` the words after it, `model` and `effort` the session's own ("" for the
-    harness's default). {"notice": words}, or {"model", "effort"}: what to set, either or both."""
+    harness's default). {"notice": words}, or {"model", "effort"}: what to set, either or both. Another model does not keep
+    the effort of the one before."""
     models = catalog.get("models", {}) if catalog else {}
     order = [m for m in catalog.get("order", []) if m in models] if catalog else []
     if not order:
         return None
     resolved = catalog.get("resolved", {})
     labels = catalog_labels(catalog)
+    # One set before any catalog was known may be a full id: it is the choice standing for it.
     current = model or order[0]
+    if current not in models:
+        current = ([m for m in order if resolved.get(m) == current] + [current])[0]
     if command == "effort":
         choices = models.get(current, [])
         if not choices and current in models:
@@ -82,7 +86,7 @@ def setting_command(command, args, harness, model, effort, catalog):
         return _list("Models", rows)
     chosen = _chosen(args[0], order, resolved)
     if chosen and len(args) == 1:
-        return {"model": chosen}
+        return {"model": chosen} if chosen == current else {"model": chosen, "effort": ""}
     if chosen and len(args) == 2:
         efforts = models[chosen]
         if not efforts:
@@ -104,8 +108,10 @@ def _say(command, args, model = "", effort = ""):
 
 def test_setting_command():
     for command, args, model, want in [
-        ("model", ["fable"], "", {"model": "fable"}),
-        ("model", ["claude-fable-5-2"], "", {"model": "fable"}),
+        ("model", ["fable"], "", {"model": "fable", "effort": ""}),
+        ("model", ["fable"], "fable", {"model": "fable"}),
+        ("model", ["claude-fable-5-2"], "", {"model": "fable", "effort": ""}),
+        ("effort", ["low"], "claude-opus-4-1", {"effort": "low"}),
         ("model", ["Opus"], "", {"model": "opus"}),
         ("model", ["opus", "low"], "", {"model": "opus", "effort": "low"}),
         ("model", ["opus", "high"], "", {"notice": "Available effort levels for opus: low, medium."}),

@@ -88,12 +88,11 @@ std::optional<drivers::Status> UnifiedServerEngine::typed_setting(const std::str
         return it == fields->end() ? nullptr : it->second.as_string();
     };
     if (const auto* notice = text("notice")) return drivers_->append_mid_turn_notice(sid, *notice);
-    for (const bool model : {true, false}) {
-        const auto* value = text(model ? "model" : "effort");
-        if (value == nullptr) continue;
-        if (const auto set = drivers_->set_model_or_effort(sid, model, *value); !set.is_ok()) return set;
-    }
-    return drivers::Status::ok();
+    const auto given = [&](const char* name) {
+        const auto* value = text(name);
+        return value ? std::make_optional<std::string_view>(*value) : std::nullopt;
+    };
+    return drivers_->set_model_and_effort(sid, given("model"), given("effort"));
 }
 
 std::optional<std::string> UnifiedServerEngine::setting_refusal(const std::string& sid, bool model,

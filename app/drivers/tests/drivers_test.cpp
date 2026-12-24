@@ -1091,7 +1091,7 @@ void test_claude_context_is_its_last_messages() {
         CHECK(a.feed_vendor_line(line, 1, out, 1).is_ok());
         std::string all;
         for (const auto& m : out) {
-            if (const auto* mu = std::get_if<proto::MeterUpdate>(&m)) all += std::to_string(mu->context_used.value_or(0)) + ";";
+            if (const auto* mu = std::get_if<proto::MeterUpdate>(&m)) all += mu->context_window ? "of " + std::to_string(*mu->context_window) + ";" : std::to_string(mu->context_used.value_or(0)) + ";";
             if (const auto* dn = std::get_if<proto::Done>(&m)) all += dn->usage && dn->usage->context_used ? "done with it;" : "done;";
         }
         return all;
@@ -1100,6 +1100,9 @@ void test_claude_context_is_its_last_messages() {
     CHECK(held(R"({"type":"assistant","parent_tool_use_id":"t1","message":{"id":"m2","content":[],"usage":{"input_tokens":999}}})").empty());
     CHECK(held(R"({"type":"assistant","message":{"id":"m3","content":[]}})").empty());
     CHECK(held(R"({"type":"result","subtype":"success","is_error":false,"result":"done","usage":{"input_tokens":100,"output_tokens":20}})") == "done;");
+    // Its size is the answering model's, among those that ran.
+    CHECK(held(R"({"type":"assistant","message":{"id":"m4","model":"claude-opus-5-6","content":[],"usage":{"input_tokens":5}}})") == "5;");
+    CHECK(held(R"({"type":"result","subtype":"success","is_error":false,"result":"done","usage":{},"modelUsage":{"claude-haiku-4-5":{"contextWindow":200000},"claude-opus-5-6":{"contextWindow":1000000}}})") == "of 1000000;done;");
 }
 
 void test_harness_adapters_and_catalog_sweep() {

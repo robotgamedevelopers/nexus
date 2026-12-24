@@ -288,6 +288,7 @@ private:
     std::string parent_model_;
     std::string parent_effort_;
     std::string session_model_;
+    std::string claude_model_;    // the model of Claude's own last message, whose window its result tells
     std::string session_effort_;
     std::vector<std::string> offered_models_;
     std::map<std::string, std::vector<std::string>> model_efforts_;

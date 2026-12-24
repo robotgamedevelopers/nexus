@@ -94,6 +94,12 @@ void test_picker_facts(const char* repo_root) {
         require(snap()->config.model == "fable" && entries() == quiet, "a full id sets the name it stands for, unsaid");
         desktop.type_and_submit(alpha, "/model opus low");
         require(snap()->config.model == "opus" && snap()->config.effort == "low" && entries() == quiet, "both at once");
+        desktop.type_and_submit(alpha, "/model opus");
+        require(snap()->config.effort == "low", "the same model keeps its effort");
+        desktop.type_and_submit(alpha, "/model fable");
+        require(snap()->config.model == "fable" && snap()->config.effort.empty() && entries() == quiet,
+                "another model does not keep the effort of the one before");
+        desktop.type_and_submit(alpha, "/model opus low");
         desktop.type_and_submit(alpha, "/effort medium");
         require(snap()->config.effort == "low" && entries() == quiet + 1 &&
                     snap()->transcript.back().text.find("Unknown effort level for opus") == 0,

@@ -28,17 +28,24 @@
 namespace nexus::app::drivers {
 
 Status DriverSessionManager::set_model_or_effort(const std::string& session_id, bool model, std::string_view text) {
+    return model ? set_model_and_effort(session_id, text, std::nullopt) : set_model_and_effort(session_id, std::nullopt, text);
+}
+
+Status DriverSessionManager::set_model_and_effort(const std::string& session_id, std::optional<std::string_view> model,
+                                                  std::optional<std::string_view> effort) {
     const auto it = sessions_.find(session_id);
     if (it == sessions_.end()) return Status::not_found("unknown session: " + session_id);
     Runtime& rt = it->second;
     auto& cfg = rt.snap.config;
-    std::string& setting = model ? cfg.model : cfg.effort;
-    std::string next = scrub_text(text);
-    if (setting == next) return Status::ok();
-    std::swap(setting, next);
+    std::string next_model = model ? scrub_text(*model) : cfg.model;
+    std::string next_effort = effort ? scrub_text(*effort) : cfg.effort;
+    if (cfg.model == next_model && cfg.effort == next_effort) return Status::ok();
+    std::swap(cfg.model, next_model);
+    std::swap(cfg.effort, next_effort);
     const Status ps = persist_session(rt.snap);
     if (!ps.is_ok()) {
-        std::swap(setting, next);
+        std::swap(cfg.model, next_model);
+        std::swap(cfg.effort, next_effort);
         return ps;
     }
     if (rt.adapter) rt.adapter->set_parent_model_effort(cfg.model, cfg.effort);
