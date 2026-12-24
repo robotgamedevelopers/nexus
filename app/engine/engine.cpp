@@ -5750,15 +5750,24 @@ Status UnifiedWindowEngine::render_surface_rgba(
             }
         }
     }
-    const window::RenderedFrame rf = shell_.render_active_frame(animation.step, win_sync_.get(),
-                                                                 unnamed_session_, true);
-    if (text_caret) *text_caret = composer_caret::capture(rf, width_px, height_px, scale);
-    rasterize_rendered_frame(rf, width_px, height_px, out_rgba, scale, canvas_rgba_);
+    // An idle window locks by itself: the time is asked for on each frame, before anything is drawn.
+    const auto lock_at = cfg_.frame_time_override ? cfg_.frame_time_override(frame_seq) : AnimationClock::Clock::now();
+    shell_.tick_lock(std::chrono::duration<double>(lock_at.time_since_epoch()).count());
+    const auto draw_by_hand = [&] {
+        const window::RenderedFrame rf = shell_.render_active_frame(animation.step, win_sync_.get(),
+                                                                     unnamed_session_, true);
+        if (text_caret) *text_caret = composer_caret::capture(rf, width_px, height_px, scale);
+        rasterize_rendered_frame(rf, width_px, height_px, out_rgba, scale, canvas_rgba_);
+    };
+    draw_by_hand();
     if (window_host_ && starlark_) {
         if (surface_module.empty()) (void)reload_starlark_if_changed();   // the branch above did not
         // The Prax window draws the whole window, the hand-drawn picture where the game shows it (window_host.h).
         std::string why;
+        const bool cards = shell_.painter_cards();
         const bool drawn = window_host_->paint(window_host_context(frame_seq), width_px, height_px, scale, out_rgba, why);
+        // The picture above left the open card to the Prax window, which drew nothing: drawn again, with the card in it.
+        if (!drawn && cards && !shell_.painter_cards()) draw_by_hand();
         if (!drawn && why != window_host_error_) {
             std::fprintf(stderr, "nexus window: the Prax window drew nothing: %s\n", why.c_str());
         }
@@ -5771,7 +5780,8 @@ bool UnifiedWindowEngine::handle_session_switch_key(const core::interface::Input
     const auto tab_id = shell_.tab_strip().active_tab_id();
     const auto* tab = shell_.tab_strip().find_tab(tab_id);
     if (starlark_ == nullptr || cfg_.game_root().empty() || !shell_.client_lock().draws_content() ||
-        tab == nullptr || tab->group != window::TabGroup::Ai) {
+        tab == nullptr || tab->group != window::TabGroup::Ai ||
+        (shell_.secret_dialog_covers() && key_may_type(input))) {   // what is typed there is told to no script
         return false;
     }
     const bool menu_open = shell_.active_tab_menu() == window::TabMenuKind::SessionMenu;

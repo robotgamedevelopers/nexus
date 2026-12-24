@@ -1102,7 +1102,10 @@ void WindowShell::relock(LockReason why) {
 
 void WindowShell::tick_lock(double now_sec) {
     lock_.tick(now_sec);
-    if (!lock_.draws_content()) pending_archive_.reset();
+    if (lock_.draws_content()) return;
+    pending_archive_.reset();
+    cancel_prompt_selection();
+    cancel_transcript_drag();
 }
 
 bool WindowShell::record_user_input(double now_sec) { return lock_.input(now_sec); }
@@ -1284,7 +1287,7 @@ bool WindowShell::tab_header_input_clear() const noexcept {
 
 bool WindowShell::header_input(double now_sec, HeaderInput what) {
     if (what == HeaderInput::Passing) {
-        lock_.tick(now_sec);
+        tick_lock(now_sec);
         return lock_.draws_content();
     }
     if (lock_.draws_content() && lock_.input(now_sec)) return true;

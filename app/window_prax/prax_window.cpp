@@ -296,6 +296,7 @@ bool PraxWindow::set_theme(std::string_view theme_json, std::string& error) {
     if (!w.mono_family.empty()) theme.mono = family(w.mono_family);
     if (!w.default_family.empty() && w.fonts != nullptr) prFontSetSetDefaultFamily(w.fonts, family(w.default_family));
     prKitSetTheme(w.kit, &theme);
+    ++w.frame->theme_serial;
     w.theme_json.assign(theme_json.data(), theme_json.size());
     w.themed = true;
     ++w.frame->theme;
@@ -473,6 +474,7 @@ engine::WindowOutput PraxWindow::output() const {
     out.cursor = static_cast<std::uint8_t>(said.cursor);
     out.has_caret = said.hasTextInput;
     if (out.has_caret) {
+        out.secret = said.textInputKind == PrAppTextInputKind_Password;
         out.caret_x = said.textInput.left;
         out.caret_y = said.textInput.top;
         out.caret_w = said.textInput.right - said.textInput.left;
