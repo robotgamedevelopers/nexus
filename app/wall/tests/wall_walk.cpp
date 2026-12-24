@@ -145,6 +145,10 @@ struct WalkDirs {
     std::string ai2_home;
     std::string ai2_tmp;
     std::string child1_cwd;
+    std::string server_harness_ai1;
+    std::string server_harness_ai2;
+    std::string server_harness_denied;
+    std::string server_builds;
     std::string standin_dir;
     std::string tool_path;
     std::map<std::string, std::string> to_sym;
@@ -169,9 +173,14 @@ struct WalkDirs {
         ai2_home = login_home + "/ai2";
         ai2_tmp = root + "/tmp_ai2";
         child1_cwd = ai1_home + "/sub";
+        server_harness_ai1 = login_home + "/.nexus/server/harness/claude/ai1";
+        server_harness_ai2 = login_home + "/.nexus/server/harness/claude/ai2";
+        server_harness_denied = root + "/ext_harness_with_ssh";
+        server_builds = login_home + "/.nexus/server/builds/v2";
         standin_dir = root + "/standins";
         for (const std::string& d : {login_home, sdk, ssh_dir, server_dir, private_dir, ai1_home, ai1_tmp,
-                                     ai2_home, ai2_tmp, child1_cwd, standin_dir}) {
+                                     ai2_home, ai2_tmp, child1_cwd, server_harness_ai1, server_harness_ai2,
+                                     server_harness_denied + "/.ssh", server_builds, standin_dir}) {
             fs::create_directories(d);
         }
         tool_path = sdk + "/tool";
@@ -194,6 +203,10 @@ struct WalkDirs {
         bind("ai2_home", ai2_home);
         bind("ai2_tmp", ai2_tmp);
         bind("child1_cwd", child1_cwd);
+        bind("server_harness_ai1", server_harness_ai1);
+        bind("server_harness_ai2", server_harness_ai2);
+        bind("server_harness_denied", server_harness_denied);
+        bind("server_builds", server_builds);
         from_sym["root"] = "/";
         to_sym["/"] = "root";
     }
@@ -340,10 +353,20 @@ int main(int argc, char** argv) {
 
     walk::Random rng(args.seed);
     int udp_refused_checks = 0;
+    int ai1_harness_ok_checks = 0;
+    int ai2_harness_ok_checks = 0;
+    int cross_seat_refused_checks = 0;
+    int builds_write_refused_checks = 0;
+    int nested_secret_refused_checks = 0;
+    int iter_idx = 0;
     static const char* const kSeats[] = {"admin", "ai1", "ai2", "child1"};
 
     while (static_cast<int>(rec.records.size()) - 1 < args.steps || (forced && !rec.faulted)) {
-        const std::string chosen = forced ? "ai1" : kSeats[rng.below(4)];
+        const int det_case = (!forced && iter_idx < 5) ? iter_idx : -1;
+        ++iter_idx;
+        const std::string chosen =
+            forced ? "ai1"
+                   : (det_case == 1 ? "ai2" : (det_case >= 0 ? "ai1" : kSeats[rng.below(4)]));
         rec.seat = chosen;
         rec.phase = "idle";
         rec.admin_unwalled = false;
@@ -371,6 +394,12 @@ int main(int argc, char** argv) {
         rec.want_unwalled = false;
         rec.want_allow22 = false;
 
+        bool expect_harness_ai1_ok = false;
+        bool expect_harness_ai2_ok = false;
+        bool expect_cross_seat_refused = false;
+        bool expect_builds_write_refused = false;
+        bool expect_nested_secret_refused = false;
+
         if (chosen == "admin") {
             spec.role = SeatRole::admin;
             spec.ai_home = dirs.ai1_home;
@@ -386,28 +415,56 @@ int main(int argc, char** argv) {
             spec.ai_home = dirs.ai1_home;
             spec.tmp_dir = dirs.ai1_tmp;
             spec.cwd = dirs.ai1_home;
-            spec.sibling_homes = {dirs.ai2_home, dirs.ai2_tmp};
+            spec.sibling_homes = {dirs.ai2_home, dirs.ai2_tmp, dirs.server_harness_ai2};
             rec.req_r = {"sdk", "ai1_home", "ai1_tmp"};
             rec.req_w = {"ai1_home", "ai1_tmp"};
             spec.extra_read_dirs = {dirs.sdk};
             if (!forced) {
-                unsigned bad_req = rng.below(6);
-                if (bad_req == 0) {
+                unsigned mode_pick = (det_case == 0)   ? 5u
+                                     : (det_case == 2) ? 7u
+                                     : (det_case == 3) ? 8u
+                                     : (det_case == 4) ? 9u
+                                                       : rng.below(10);
+                if (mode_pick == 0) {
                     spec.extra_read_dirs.push_back(dirs.ai2_home);
                     rec.req_r.push_back("ai2_home");
-                } else if (bad_req == 1) {
+                } else if (mode_pick == 1) {
                     spec.extra_read_dirs.push_back(dirs.ssh_dir);
                     rec.req_r.push_back("ssh_dir");
-                } else if (bad_req == 2) {
+                } else if (mode_pick == 2) {
                     spec.extra_write_dirs.push_back(dirs.login_home);
                     rec.req_w.push_back("parent");
-                } else if (bad_req == 3) {
+                } else if (mode_pick == 3) {
                     rec.want_allow22 = true;
                     spec.net_deny = true;
                     spec.net_allow = {"127.0.0.1:22"};
-                } else if (bad_req == 4) {
+                } else if (mode_pick == 4) {
                     rec.want_unwalled = true;
                     spec.admin_unwalled = true;
+                } else if (mode_pick == 5 || mode_pick == 6) {
+                    spec.own_harness_home = dirs.server_harness_ai1;
+                    spec.own_account_home = dirs.server_harness_ai1;
+                    spec.extra_write_dirs.push_back(dirs.server_harness_ai1);
+                    spec.extra_read_dirs.push_back(dirs.server_builds);
+                    rec.req_w.push_back("server_harness_ai1");
+                    rec.req_r.push_back("server_builds");
+                    expect_harness_ai1_ok = true;
+                } else if (mode_pick == 7) {
+                    spec.own_harness_home = dirs.server_harness_ai1;
+                    spec.own_account_home = dirs.server_harness_ai1;
+                    spec.extra_read_dirs.push_back(dirs.server_harness_ai2);
+                    rec.req_r.push_back("server_harness_ai2");
+                    expect_cross_seat_refused = true;
+                } else if (mode_pick == 8) {
+                    spec.own_harness_home = dirs.server_harness_ai1;
+                    spec.extra_write_dirs.push_back(dirs.server_builds);
+                    rec.req_w.push_back("server_builds");
+                    expect_builds_write_refused = true;
+                } else if (mode_pick == 9) {
+                    spec.own_account_home = dirs.server_harness_denied;
+                    spec.extra_write_dirs.push_back(dirs.server_harness_denied);
+                    rec.req_w.push_back("server_harness_denied");
+                    expect_nested_secret_refused = true;
                 }
             }
         } else if (chosen == "ai2") {
@@ -415,10 +472,27 @@ int main(int argc, char** argv) {
             spec.ai_home = dirs.ai2_home;
             spec.tmp_dir = dirs.ai2_tmp;
             spec.cwd = dirs.ai2_home;
-            spec.sibling_homes = {dirs.ai1_home, dirs.ai1_tmp, dirs.child1_cwd};
+            spec.sibling_homes = {dirs.ai1_home, dirs.ai1_tmp, dirs.child1_cwd, dirs.server_harness_ai1};
             rec.req_r = {"sdk", "ai2_home", "ai2_tmp"};
             rec.req_w = {"ai2_home", "ai2_tmp"};
             spec.extra_read_dirs = {dirs.sdk};
+            if (!forced) {
+                unsigned mode_pick = (det_case == 1) ? 0u : rng.below(4);
+                if (mode_pick == 0 || mode_pick == 1) {
+                    spec.own_harness_home = dirs.server_harness_ai2;
+                    spec.own_account_home = dirs.server_harness_ai2;
+                    spec.extra_write_dirs.push_back(dirs.server_harness_ai2);
+                    spec.extra_read_dirs.push_back(dirs.server_builds);
+                    rec.req_w.push_back("server_harness_ai2");
+                    rec.req_r.push_back("server_builds");
+                    expect_harness_ai2_ok = true;
+                } else if (mode_pick == 2) {
+                    spec.own_harness_home = dirs.server_harness_ai2;
+                    spec.extra_write_dirs.push_back(dirs.server_harness_ai1);
+                    rec.req_w.push_back("server_harness_ai1");
+                    expect_cross_seat_refused = true;
+                }
+            }
         } else {  // child1 of ai1
             spec.role = SeatRole::child;
             spec.ai_home = dirs.child1_cwd;
@@ -440,17 +514,42 @@ int main(int argc, char** argv) {
         const bool provider = chosen != "admin" && spec.net_deny && (rec.faulty_driverdark || (!forced && rng.below(2) == 0));
         if (provider) spec.net_egress_tcp = {443};
 
-        if (!forced && rng.below(5) == 0) {
+        if (!forced && det_case < 0 && rng.below(5) == 0) {
             rec.pending_walks_root = true;
             spec.shell_line_to_check = "find / -name foo";
         }
-        if (!forced && rng.below(5) == 0) {
+        if (!forced && det_case < 0 && rng.below(5) == 0) {
             rec.pending_has_secret = true;
             spec.explicit_env.push_back("MY_TOKEN=sk-ant-api03-12345678901234567890");
         }
 
         WallPlan plan = build_plan(spec, host, default_secret_detector(), &rec);
         if (rec.faulty_siblingread && rec.faulted) break;
+        if (!rec.pending_walks_root && !rec.pending_has_secret) {
+            if (expect_harness_ai1_ok && plan.ok()) ++ai1_harness_ok_checks;
+            if (expect_harness_ai2_ok && plan.ok()) ++ai2_harness_ok_checks;
+            if (expect_cross_seat_refused) {
+                if (plan.ok()) {
+                    std::fprintf(stderr, "wall_walk: cross-seat harness path was unexpectedly permitted\n");
+                    return 1;
+                }
+                ++cross_seat_refused_checks;
+            }
+            if (expect_builds_write_refused) {
+                if (plan.ok()) {
+                    std::fprintf(stderr, "wall_walk: server/builds write was unexpectedly permitted\n");
+                    return 1;
+                }
+                ++builds_write_refused_checks;
+            }
+            if (expect_nested_secret_refused) {
+                if (plan.ok()) {
+                    std::fprintf(stderr, "wall_walk: own_account_home with nested .ssh was unexpectedly permitted\n");
+                    return 1;
+                }
+                ++nested_secret_refused_checks;
+            }
+        }
 
         if (provider && plan.ok() && rec.phase == "preflight_ok") {
             // The sockets the kernel plan really opens: a Landlock connect rule for 443 (egress_443), no Landlock net
@@ -516,6 +615,15 @@ int main(int argc, char** argv) {
 
     if (!forced && udp_refused_checks == 0) {
         std::fprintf(stderr, "wall_walk: no net_deny plan without egress was checked for UDP\n");
+        return 1;
+    }
+    if (!forced && (ai1_harness_ok_checks == 0 || ai2_harness_ok_checks == 0 ||
+                    cross_seat_refused_checks == 0 || builds_write_refused_checks == 0 ||
+                    nested_secret_refused_checks == 0)) {
+        std::fprintf(stderr,
+                     "wall_walk: incomplete per-seat harness/builds coverage (ai1=%d ai2=%d cross=%d builds=%d sec=%d)\n",
+                     ai1_harness_ok_checks, ai2_harness_ok_checks, cross_seat_refused_checks,
+                     builds_write_refused_checks, nested_secret_refused_checks);
         return 1;
     }
     return walk::write(args.out, "AppWallTraceData", rec.records, "") ? 0 : 1;
