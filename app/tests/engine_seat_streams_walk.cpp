@@ -117,7 +117,7 @@ int main(int argc, char** argv) {
     lim.line_limit = 2;
     lim.head_bytes = 2;
     lim.stop_read_tx = 3;
-    lim.conn_tx_cap = 4;
+    lim.conn_tx_cap = 2;
     lim.budget = 4;
     lim.read_chunk = 2;
     lim.compact_at = 2;
