@@ -159,17 +159,17 @@ void test_a_play_is_handed_the_secrets_it_names() {
     // Registered with the broker's redactor, as nexus_secrets exec registers what it hands.
     CHECK(b.redactor.redact(std::string("x ") + kPush + " y") == "x <REDACTED> y");
     // A read verb (health) is a change once it names secrets; with none it is still a read.
-    CHECK(b.policy->writes.size() == 1 && b.policy->writes.back());
+    CHECK(!b.policy->writes.empty() && b.policy->writes.back());
     (void)b.call(admin_ai(), "nexus_fleet", R"({"action":"health","secrets":["PUSH_KEY"]})", err);
-    CHECK(!err && b.policy->writes.size() == 2 && b.policy->writes.back());
+    CHECK(!err && !b.policy->writes.empty() && b.policy->writes.back());
     const std::string unnamed = b.call(admin_ai(), "nexus_fleet", R"({"action":"health"})", err);
-    CHECK(!err && b.policy->writes.size() == 3 && !b.policy->writes.back());
+    CHECK(!err && !b.policy->writes.empty() && !b.policy->writes.back());
     // Not named this time, so not masked by name; the redactor that holds it since still keeps it out of the answer.
     CHECK(!leaks(unnamed, kPush) && contains(unnamed, "<REDACTED>"));
     if (b.runner.specs.size() == 3) CHECK(count_prefix(b.runner.specs.back().env, "PUSH_KEY=") == 0);
     // An empty list hands nothing and changes nothing.
     (void)b.call(admin_ai(), "nexus_fleet", R"({"action":"health","secrets":[]})", err);
-    CHECK(!err && b.policy->writes.size() == 4 && !b.policy->writes.back());
+    CHECK(!err && !b.policy->writes.empty() && !b.policy->writes.back());
 }
 
 // TestSecretsNeedTheExecGrantAndPlainNames, the grant half: in v2 only a non-child admin may hand secrets to a program

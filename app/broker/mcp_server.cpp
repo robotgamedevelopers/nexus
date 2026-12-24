@@ -81,6 +81,17 @@ constexpr const char* kTimedSendSchemaBridge =
 constexpr const char* kTimedSendSchema =
     R"({"type":"object","properties":{"to":{"type":"string"},"subject":{"type":"string"},"body":{"type":"string"},"reply_to":{"type":"string"},)" NEXUS_TIMED_SEND_PROPS R"(},"required":["to","subject","body"],"additionalProperties":false})";
 #undef NEXUS_TIMED_SEND_PROPS
+// v1.0.80's own schema for a tool, "" when it had none of that name.
+std::string_view v1_tool_schema(std::string_view name) {
+    static constexpr std::pair<std::string_view, std::string_view> kSchemas[] = {
+#include "app/broker/v1_tool_schemas.inl"
+    };
+    for (const auto& [tool, schema] : kSchemas) {
+        if (tool == name) return schema;
+    }
+    return {};
+}
+
 // Advertise the actions with a backend under one shared status tool.
 ToolSpec bus_status_tool(bool bridge, bool timers, bool board, bool peer = false) {
     auto tool = make_tool("nexus_bus_status", "",
@@ -254,6 +265,7 @@ std::vector<ToolSpec> build_broker_tool_registry(bool include_nova_bridge, bool 
         for (ToolSpec& tool : tools) {
             if (tool.name == "nexus_registry" || tool.name == "nexus_sprint") {
                 tool.description += " In v2 this is served to the admin AI alone so far: it needs a credential of the server's.";
+                if (tool.name == "nexus_sprint") tool.description += " show and queue are not summed up yet, with full or without.";
             } else if (tool.name == "nexus_fleet") {
                 tool.description += " In v2 rented and the plays that read the fleet's record are served to the admin AI alone so far.";
             } else if (tool.name == "nexus_reserve") {
@@ -281,6 +293,17 @@ std::vector<ToolSpec> build_broker_tool_registry(bool include_nova_bridge, bool 
             tools.push_back(std::move(send));
         }
         tools.push_back(bus_status_tool(false, include_timers, include_board, include_peer_bus));
+    }
+    // What a tool takes is v1.0.80's list, field for field, so an AI is never kept from an argument its handler has.
+    // A server with only part of the bus (tests, the broker on its own) advertises that part.
+    const bool whole_bus = include_timers && include_board && include_peer_bus;
+    for (ToolSpec& tool : tools) {
+        if (tool.name == "nexus_ssh") continue;  // vaultJob, secret and login: row 5.4, with their handler
+        if (!whole_bus && tool.name.rfind("nexus_bus_", 0) == 0) continue;
+        if (const std::string_view schema = v1_tool_schema(tool.name); !schema.empty()) {
+            std::string why;
+            if (JsonValue doc; parse_json(schema, doc, why)) tool.input_schema = std::move(doc);
+        }
     }
     return tools;
 }

@@ -2565,6 +2565,10 @@ Status UnifiedServerEngine::open_components(
         spec.make_timeout_reply = [tool_name, said = std::move(plan->timed_out)]() {
             return said.empty() ? "TIMEOUT: async tool '" + tool_name + "' exceeded deadline" : said;
         };
+        spec.make_never_started_reply = [tool_name]() {
+            return "TIMEOUT: async tool '" + tool_name + "' waited its whole deadline for a free connection and never "
+                   "started: nothing was sent, so it is safe to call it again";
+        };
         spec.make_cancel_reply = [tool_name]() {
             return "CANCELLED: async tool '" + tool_name + "' was cancelled";
         };
@@ -2703,39 +2707,71 @@ Status UnifiedServerEngine::open_components(
                                      : UINT64_MAX);
 
         auto shared_prep = std::make_shared<broker::NovaBridgePreparedCall>(std::move(prep));
-        const Status st = walled_runner_->submit(
-            std::move(wreq),
-            [shared_prep, answer](WalledRunResult wres) mutable {
-                if (wres.stopped || wres.cancelled) {
-                    broker::BrokerInfraResult cancelled_res;
-                    cancelled_res.ok = false;
-                    cancelled_res.refused = false;
-                    cancelled_res.text = wres.error.empty()
-                                             ? (wres.stopped ? "STOPPED: AI seat was stopped" : "CANCELLED")
-                                             : wres.error;
-                    cancelled_res.capability = shared_prep->capability;
-                    cancelled_res.target = shared_prep->target;
-                    cancelled_res.action = shared_prep->action;
-                    cancelled_res.domain = shared_prep->domain;
-                    cancelled_res.key_names = shared_prep->key_names;
-                    answer(cancelled_res);
-                    return;
-                }
-                broker::CommandOutput out;
-                if (!wres.launched && !wres.timed_out) {
-                    out.spawn_error = wres.error.empty() ? "failed to launch helper" : wres.error;
-                }
-                out.timed_out = wres.timed_out;
-                out.exit_code = wres.timed_out ? -1 : (wres.signaled ? (128 + wres.exit_code) : wres.exit_code);
-                out.stdout_text = std::move(wres.stdout_text);
-                out.stderr_text = std::move(wres.stderr_text);
-                answer(broker::finish_nova_bridge_call(*shared_prep, out));
-            });
-        if (!st.ok()) {
-            broker::CommandOutput fail_out;
-            fail_out.spawn_error = st.what;
-            answer(broker::finish_nova_bridge_call(*shared_prep, fail_out));
+        const auto run = [this, shared_prep, answer](WalledRunRequest call) {
+            const Status st = walled_runner_->submit(
+                std::move(call),
+                [shared_prep, answer](WalledRunResult wres) mutable {
+                    if (wres.stopped || wres.cancelled) {
+                        broker::BrokerInfraResult cancelled_res;
+                        cancelled_res.ok = false;
+                        cancelled_res.refused = false;
+                        cancelled_res.text = wres.error.empty()
+                                                 ? (wres.stopped ? "STOPPED: AI seat was stopped" : "CANCELLED")
+                                                 : wres.error;
+                        cancelled_res.capability = shared_prep->capability;
+                        cancelled_res.target = shared_prep->target;
+                        cancelled_res.action = shared_prep->action;
+                        cancelled_res.domain = shared_prep->domain;
+                        cancelled_res.key_names = shared_prep->key_names;
+                        answer(cancelled_res);
+                        return;
+                    }
+                    broker::CommandOutput out;
+                    if (!wres.launched && !wres.timed_out) {
+                        out.spawn_error = wres.error.empty() ? "failed to launch helper" : wres.error;
+                    }
+                    out.timed_out = wres.timed_out;
+                    out.exit_code = wres.timed_out ? -1 : (wres.signaled ? (128 + wres.exit_code) : wres.exit_code);
+                    out.stdout_text = std::move(wres.stdout_text);
+                    out.stderr_text = std::move(wres.stderr_text);
+                    answer(broker::finish_nova_bridge_call(*shared_prep, out));
+                });
+            if (!st.ok()) {
+                broker::CommandOutput fail_out;
+                fail_out.spawn_error = st.what;
+                answer(broker::finish_nova_bridge_call(*shared_prep, fail_out));
+            }
+        };
+        if (shared_prep->first_argv.empty()) {
+            run(std::move(wreq));
+            return true;
         }
+        WalledRunRequest first;
+        first.caller_ai = wreq.caller_ai;
+        first.conn = wreq.conn;
+        first.tool_name = wreq.tool_name;
+        first.mode = wreq.mode;
+        first.helper_name = wreq.helper_name;
+        first.argv = shared_prep->first_argv;
+        first.working_directory = wreq.working_directory;
+        first.server_env = wreq.server_env;
+        first.timeout_ms = 60'000;
+        const auto then = std::make_shared<WalledRunRequest>(std::move(wreq));
+        const Status opened = walled_runner_->submit(std::move(first), [this, run, then, shared_prep, answer](WalledRunResult r) {
+            // An AI stopped, or a call given up, starts nothing more. Any other failure is the second run's to say.
+            if (r.stopped || r.cancelled || !walled_runner_) {
+                broker::BrokerInfraResult ended;
+                ended.text = r.stopped ? "STOPPED: AI seat was stopped" : "CANCELLED";
+                ended.capability = shared_prep->capability;
+                ended.target = shared_prep->target;
+                ended.action = shared_prep->action;
+                ended.domain = shared_prep->domain;
+                answer(ended);
+                return;
+            }
+            run(std::move(*then));
+        });
+        if (!opened.ok()) run(std::move(*then));
         return true;
     };
 
