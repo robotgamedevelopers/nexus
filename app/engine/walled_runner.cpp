@@ -1713,7 +1713,8 @@ Status WalledProcessRunner::submit(WalledRunRequest req,
 
     // The whole request is checked now, so a refusal is this call's answer; the plan this builds is released at once.
     // A run may wait for a worker (it is queued past 1,024 busy workers) for as long as others run: it must hold
-    // no descriptor and no secret meanwhile, so its plan is built again, and its secrets fetched, when it starts.
+    // no descriptor meanwhile, so its plan is built again, and its secrets fetched, when it starts. (A broker run's
+    // secret is read from the vault at its submit, as only the loop may read it: broker_walled_run.cpp submit_broker_run.)
     std::string resolved_session_id;
     WalledSeatConfig seat;
     {
