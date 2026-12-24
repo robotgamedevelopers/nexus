@@ -1,7 +1,7 @@
 {
  "feature": "nexus_ui",
  "v1": {
-  "rev": "01058c7a",
+  "rev": "6f6b54693",
   "generator": "tests/fixtures/v1-parity/ui/gen_fixture.py"
  },
  "placeholders": {
