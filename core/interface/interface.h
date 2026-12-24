@@ -16,7 +16,12 @@ namespace nexus::core::interface {
 
 using platform::Status;
 
-inline constexpr std::uint32_t kInterfaceMajor = 1, kInterfaceMinor = 0;
+// Minor 1 (the window port, rows 4.3, 4.5 and 4.10): a tick says when its frame will be shown and how bright the display
+// can go; a surface may answer a tick with "unchanged", names its colour space and carries the prompt's caret; input
+// carries the click count, a wheel's lines, the marked text's selection, and a paste or a drop as a kind of its own.
+// Two sides speak the lower of their minors (Session::agreed_minor): encode_message leaves out what the peer does not know, so
+// a minor 0 peer is sent the very bytes a minor 0 build sends, and a message it has no form for is refused at send.
+inline constexpr std::uint32_t kInterfaceMajor = 1, kInterfaceMinor = 1;
 inline constexpr std::size_t kMaxFrameBytes = std::size_t(16) << 20;
 
 std::uint64_t schema_build();
@@ -30,7 +35,8 @@ enum class ProcessOp : std::uint8_t { spawn = 1, hold, lend, stop };
 enum class ProcessNoticeOp : std::uint8_t { spawned = 1, held, lent, stopped, exited, failed };
 enum class SurfaceKind : std::uint8_t { iosurface = 1, dma_buf, shm, dxgi };
 enum class InputKind : std::uint8_t {
-    key_down = 1, key_up, text, pointer_down, pointer_up, pointer_move, pointer_cancel, scroll, resize, focus
+    key_down = 1, key_up, text, pointer_down, pointer_up, pointer_move, pointer_cancel, scroll, resize, focus,
+    paste, drop, pointer_leave  // minor 1
 };
 enum class Role : std::uint8_t { core = 1, application = 2 };
 enum class Phase : std::uint8_t { awaiting_hello = 1, accepted, ready, refused, closed };
@@ -81,10 +87,32 @@ struct ProcessNotice {
     std::string error;
 };
 
+// Input::scroll_phase: a trackpad's gesture and the coast after it; a wheel has none.
+namespace scroll_phase {
+inline constexpr std::uint32_t none = 0, begin = 1, change = 2, end = 3, momentum = 4;
+}
+// What a wheel's one line is in Input::dx and dy, in points (Input::scroll_lines says the delta was lines).
+inline constexpr float kScrollLinePoints = 20.0f;
+
+// Surface::format, and Surface::color_space for it.
+namespace surface_format {
+inline constexpr std::uint32_t rgba8 = 1, bgra8 = 2;
+inline constexpr std::uint32_t rgba16f = 3;  // minor 1: half floats, 8 bytes a pixel
+}
+namespace color_space {
+inline constexpr std::uint32_t unspecified = 0;    // as minor 0: the display's own, 8 bits a channel
+inline constexpr std::uint32_t srgb = 1;
+inline constexpr std::uint32_t extended_srgb = 2;  // sRGB's curve, carried on past 1.0 for light brighter than white
+}
+
 struct FrameTick {
     std::uint64_t frame_number = 0;
     std::uint32_t width_px = 0, height_px = 0;
     float width_logical = 0.0f, height_logical = 0.0f, scale = 1.0f;
+    // Minor 1. When the display will show this frame, in nanoseconds of std::chrono::steady_clock; 0: not known.
+    std::uint64_t present_at_ns = 0;
+    // How many times brighter than white the window's display shows now, and could: 1 for one that cannot, 0: not known.
+    float headroom = 0.0f, potential_headroom = 0.0f;
 };
 
 struct Surface {
@@ -93,6 +121,11 @@ struct Surface {
     float scale = 1.0f;
     SurfaceKind kind = SurfaceKind::shm;
     std::uint32_t stride = 0, format = 0;
+    // Minor 1. The tick's answer when nothing changed: the last surface stays, and no handle comes with it.
+    bool unchanged = false;
+    std::uint32_t color_space = color_space::unspecified;
+    // The prompt's caret in this surface, in pixels from its top left; no width or height: none.
+    std::uint32_t caret_x = 0, caret_y = 0, caret_width = 0, caret_height = 0;
 };
 
 struct Input {
@@ -105,6 +138,19 @@ struct Input {
     bool focused = false;
     std::uint32_t width_px = 0, height_px = 0;
     float scale = 1.0f;
+    // Minor 1. button is 0 for the left (or only) one, 1 for the right, 2 for the middle; minor 0 is sent the left one's
+    // events alone. A pointer that leaves the window with no button held is pointer_leave, at -1, -1.
+    // On pointer_down and pointer_up, which click of a run it is: 1, 2 for a double click, 3...
+    std::uint32_t clicks = 0;
+    // On scroll: a wheel's lines, kScrollLinePoints points each in dx and dy.
+    bool scroll_lines = false;
+    // On composing text: the marked text's selection, in bytes of the whole marked text.
+    std::uint32_t selection_start = 0, selection_end = 0;
+    // On paste, and drop at x, y: everything the clipboard or the drag held, for the application to choose from. text;
+    // the files' paths; an image as PNG, image_bytes long, in the file behind the message's handle; or read_failed.
+    std::vector<std::string> files = {};
+    std::uint64_t image_bytes = 0;
+    bool read_failed = false;
 };
 
 struct Message {
@@ -146,8 +192,14 @@ Status check_rollback_compat(const Manifest& candidate, const Manifest& rollback
 Status encode_manifest(const Manifest& manifest, std::vector<std::uint8_t>& out);
 Status decode_manifest(const void* data, std::size_t size, Manifest& out);
 
-Status encode_message(const Message& message, std::size_t max_frame_bytes, std::vector<std::uint8_t>& out);
+// `minor` is what the reader speaks: a later minor's fields are left out, and a message with no form in it is refused.
+Status encode_message(const Message& message, std::size_t max_frame_bytes, std::vector<std::uint8_t>& out,
+                      std::uint32_t minor = kInterfaceMinor);
 Status decode_message(const void* data, std::size_t size, Message& out);
+
+// Makes `message`, an input, what a peer of `minor` can be sent: a paste's text is minor 0's text, and what it has no
+// form for (a drop, a leave, a button that is not the left; a paste of files or an image alone) is false: send nothing.
+bool input_for_minor(Message& message, std::uint32_t minor);
 
 class Session {
 public: explicit Session(Role role, Limits limits = Limits{});
@@ -158,6 +210,8 @@ public: explicit Session(Role role, Limits limits = Limits{});
     bool has_peer() const { return has_peer_.load(std::memory_order_acquire); }
     Side peer_side() const { return peer_side_.load(std::memory_order_acquire); }
     const Hello& peer_hello() const { return peer_hello_; }
+    // The minor both sides speak: the lower of the two, 0 before the handshake.
+    std::uint32_t agreed_minor() const { return minor_.load(std::memory_order_acquire); }
     std::uint64_t hello_count() const { return hello_count_.load(std::memory_order_acquire); }
     std::uint64_t delivered_count() const { return delivered_count_.load(std::memory_order_acquire); }
 
@@ -181,6 +235,7 @@ private: Status check_limits() const;
     std::atomic<Side> peer_side_{Side::server};
     Hello peer_hello_;
     std::atomic<std::uint64_t> hello_count_{0}, delivered_count_{0};
+    std::atomic<std::uint32_t> minor_{0};
     std::vector<std::uint8_t> send_buf_, recv_buf_, decode_region_;
 };
 

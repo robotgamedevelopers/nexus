@@ -51,6 +51,7 @@ struct Trace {
     bool rescue_delivered = false;
     bool pre_hello_delivered = false;
     bool bad_frame_delivered = false;
+    std::uint32_t minor = 0;
     bool faulted = false;
 
     void sync(const Session& s) {
@@ -60,15 +61,17 @@ struct Trace {
         peer_major = has_peer ? s.peer_hello().major : 0;
         peer_min_minor = has_peer ? s.peer_hello().min_minor : 0;
         hello_count = s.hello_count();
+        minor = s.agreed_minor();
     }
 
     void emit(const char* op, const char* kind = "msg", const char* side = "server", std::uint32_t maj = 1,
-              std::uint32_t mmin = 0, std::size_t sz = 1, bool trunc = false, bool res = false, bool hdl = false) {
+              std::uint32_t mmin = 0, std::size_t sz = 1, bool trunc = false, bool res = false, bool hdl = false, std::uint32_t hello_minor = 0) {
         records.push_back("[op |-> \"" + std::string(op) + "\", kind |-> \"" + kind + "\", side |-> \"" + side +
                           "\", major |-> " + std::to_string(maj) + ", minMinor |-> " + std::to_string(mmin) +
                           ", size |-> " + std::to_string(sz) + ", truncated |-> " + walk::boolean(trunc) +
                           ", rescue |-> " + walk::boolean(res) + ", hasHandle |-> " + walk::boolean(hdl) +
-                          ", phase |-> \"" + phase + "\", peerMajor |-> " + std::to_string(peer_major) +
+                          ", helloMinor |-> " + std::to_string(hello_minor) + ", minor |-> " + std::to_string(minor) +
+                          ", newToOld |-> FALSE, phase |-> \"" + phase + "\", peerMajor |-> " + std::to_string(peer_major) +
                           ", peerMinMinor |-> " + std::to_string(peer_min_minor) +
                           ", peerSide |-> " + side_str(has_peer, peer_side) +
                           ", helloCount |-> " + std::to_string(hello_count) +
@@ -171,8 +174,8 @@ int main(int argc, char** argv) {
             }
             const Side side = rng.below(2) == 0 ? Side::window : Side::server;
             const std::uint32_t maj = (pick == 4 || (f_major && !t.faulted)) ? 2u : 1u;
-            const std::uint32_t mmin = (maj == 1 && pick == 5) ? 1u : 0u;
-            const std::uint32_t minor = mmin > 0 ? mmin : (rng.below(2) == 0 ? 0u : 2u);
+            const std::uint32_t mmin = (maj == 1 && pick == 5) ? 2u : 0u;  // core speaks minor 1
+            const std::uint32_t minor = mmin > 0 ? mmin : rng.below(3);
             Message h;
             h.kind = MessageKind::hello;
             h.hello = {side, maj, mmin, minor, schema_build(), 1, 1};
@@ -180,7 +183,7 @@ int main(int argc, char** argv) {
             if (!encode_message(h, kWalkMaxFrame, enc).ok()) return 1;
             if (!app.send(app_end, h).ok()) return 1;
             const char* sd = side == Side::window ? "window" : "server";
-            t.emit("q_hello", "hello", sd, maj, mmin, enc.size());
+            t.emit("q_hello", "hello", sd, maj, mmin, enc.size(), false, false, false, minor);
             Hello accepted;
             const platform::Status hs = core.accept_hello(core_end, accepted);
             if (hs.ok()) {
@@ -194,6 +197,7 @@ int main(int argc, char** argv) {
                 t.has_peer = true;
                 t.peer_side = side;
                 t.hello_count = 1;
+                t.minor = 0;
                 t.faulted = true;
             } else {
                 Message rep;
@@ -206,7 +210,7 @@ int main(int argc, char** argv) {
 
         // Accepted or Ready session.
         const Side peer = core.peer_side();
-        const unsigned action = rng.below(10);
+        const unsigned action = rng.below(12);
         if (action == 0 && ph == Phase::accepted) {
             Message r;
             r.kind = MessageKind::ready;
@@ -302,6 +306,46 @@ int main(int argc, char** argv) {
             Message got;
             if (!app.recv(app_end, got).ok()) return 1;
             t.emit("recv");
+        } else if (action == 10 && peer == Side::window) {
+            // The window answers a tick with "nothing changed": minor 1. One of minor 0 has no such answer: the app's own
+            // session refuses to send it, and core refuses one written all the same.
+            Message same;
+            same.kind = MessageKind::surface;
+            same.surface.frame_number = 2;
+            same.surface.unchanged = true;
+            std::vector<std::uint8_t> enc;
+            if (!encode_message(same, kWalkMaxFrame, enc).ok()) return 1;
+            const bool spoken = core.agreed_minor() >= 1;
+            if (app.send(app_end, same).ok() != spoken) return 1;
+            if (!spoken && !send_raw_frame(app_end, same)) return 1;
+            t.emit("q_msg", "unchanged", "window", 0, 0, enc.size());
+            Message got;
+            if (core.recv(core_end, got).ok() != spoken) return 1;
+            t.sync(core);
+            t.emit("recv");
+        } else if (action == 11 && peer == Side::window) {
+            // Core's paste, with an image's file or without: a paste to minor 1, and not one to minor 0.
+            const bool image = rng.below(2) == 0;
+            platform::Handle i1, i2;
+            if (!platform::local_pair(i1, i2).ok()) return 1;
+            Message paste;
+            paste.kind = MessageKind::input;
+            paste.input.kind = InputKind::paste;
+            paste.input.text = "words";
+            if (image) {
+                paste.input.image_bytes = 3;
+                paste.handle = std::move(i1);
+            }
+            std::vector<std::uint8_t> enc;
+            if (!encode_message(paste, kWalkMaxFrame, enc).ok()) return 1;
+            const bool spoken = core.agreed_minor() >= 1;
+            if (core.send(core_end, paste).ok() != spoken) return 1;
+            t.emit("send_paste", "paste", "window", 0, 0, enc.size(), false, false, image);
+            if (spoken) {
+                Message got;
+                if (!app.recv(app_end, got).ok() || got.handle.valid() != image) return 1;
+                t.emit("recv");
+            }
         } else if (action == 6) {
             // Clean close and restart.
             core_end.reset();
@@ -341,6 +385,6 @@ int main(int argc, char** argv) {
         }
     }
 
-    const std::string defs = "TraceAppMajors == {1, 2}\nTraceAppMinMinors == {0, 1}";
+    const std::string defs = "TraceAppMajors == {1, 2}\nTraceAppMinMinors == {0, 2}";
     return walk::write(args.out, "CoreInterfaceTraceData", t.records, defs) ? 0 : 1;
 }
