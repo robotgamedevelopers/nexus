@@ -155,3 +155,12 @@ add_test(NAME app_migration_shipped_seam_planted
                  "-DEXPECT=the shipped migration library is built with the test fault seam" -P ${mig_expect_script})
 set_tests_properties(app_migration_test_seam_planted app_migration_shipped_seam_planted PROPERTIES
                      LABELS check TIMEOUT 120 RESOURCE_LOCK nexus_build_dir)
+
+# Swap 6.2. An offline shadow fixture, linked without the handover controller.
+add_executable(app_migration_shadow_run shadow_run.cpp)
+target_link_libraries(app_migration_shadow_run PRIVATE nexus_app_importer)
+target_compile_options(app_migration_shadow_run PRIVATE ${app_migration_warnings})
+file(MAKE_DIRECTORY ${run_dir}/app_migration_shadow_run)
+add_test(NAME app_migration_shadow_run COMMAND app_migration_shadow_run
+         WORKING_DIRECTORY ${run_dir}/app_migration_shadow_run)
+set_tests_properties(app_migration_shadow_run PROPERTIES LABELS functional TIMEOUT 60)
