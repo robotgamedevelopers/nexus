@@ -3,6 +3,7 @@
 #include <map>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "nexus/vault/types.h"
 #include "nexus/vault/vault.h"
@@ -14,13 +15,20 @@ namespace nexus::app::vault::compat {
 Status read_legacy_account_file(const std::string& path, std::string_view secret_name,
                                 std::map<std::string, SecretBytes>& entries_out);
 
-// Decrypts a classic age v1 encrypted buffer (`-> X25519` + HKDF-SHA256 + ChaCha20-Poly1305 + HMAC header +
-// age STREAM payload) given a classic `AGE-SECRET-KEY-1...` identity (used ONLY for read-only migration into PQ vault).
-Status decrypt_age_v1_classic(std::string_view age_bytes, std::string_view age_secret_key, SecretBytes& plaintext_out);
+// Decrypts an age v1 encrypted buffer (a recipient stanza, HMAC header, HKDF-SHA256, age STREAM payload of
+// ChaCha20-Poly1305), used ONLY for the read-only migration into the PQ vault. The identity is one of the two v1's tools
+// make (filippo.io/age 1.3): post-quantum, `AGE-SECRET-KEY-PQ-1...`, opening a `-> mlkem768x25519` stanza (RFC 9180 HPKE
+// base mode, KEM MLKEM768-X25519 0x647a, HKDF-SHA256, ChaCha20-Poly1305, info "age-encryption.org/mlkem768x25519"), or
+// classic, `AGE-SECRET-KEY-1...`, opening a `-> X25519` one. auth_failed: no stanza is this identity's.
+Status decrypt_age_v1(std::string_view age_bytes, std::string_view age_secret_key, SecretBytes& plaintext_out);
 
-// Reads a SOPS YAML or JSON document (`ENC[AES256_GCM,...]` fields + `sops.age` X25519 stanza + `sops.mac` check
-// using SHA-512 over concatenated values with `lastmodified` AAD) using the classic `AGE-SECRET-KEY-1...` identity.
-Status import_sops_classic(std::string_view sops_doc, std::string_view age_secret_key,
+// The identities of an age key file (age-keygen's: `#` comment lines and one identity a line), views into `key_file`.
+std::vector<std::string_view> age_identities_of(const SecretBytes& key_file);
+
+// Reads a SOPS YAML or JSON document (`ENC[AES256_GCM,...]` fields, the data key sealed to each `sops.age` recipient in an
+// armored block of its own, and the `sops.mac` check using SHA-512 over concatenated values with `lastmodified` AAD), with
+// one age identity: the first block it opens gives the data key. auth_failed: none is this identity's.
+Status import_sops(std::string_view sops_doc, std::string_view age_secret_key,
                            std::map<std::string, SecretBytes>& entries_out);
 
 // Parses legacy key-value JSON object (`{"NAME": "value"}`) or line-oriented `NAME: value` / `NAME=value` text.

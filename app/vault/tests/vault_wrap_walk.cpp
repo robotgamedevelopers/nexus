@@ -74,7 +74,7 @@ struct Walk {
         return "unopenable";
     }
 
-    void record(const std::string& op, const std::string& seat = "none") {
+    void record(const std::string& op, const std::string& seat = "none", const std::string& lease = "none") {
         WrapMarker m;
         const std::string marker = marker_state(m);
         if (first_id.empty() && !m.id.empty()) first_id = m.id;
@@ -99,7 +99,7 @@ struct Walk {
             files[0] = "plain";
             fault_done = true;
         }
-        records.push_back("[op |-> " + q(op) + ", seat |-> " + q(seat) + ", phase |-> " + q(phase) +
+        records.push_back("[op |-> " + q(op) + ", seat |-> " + q(seat) + ", lease |-> " + q(lease) + ", phase |-> " + q(phase) +
                           ", marker |-> " + q(marker) + ", mid |-> " + q(mid) + ", check |-> " + q(check) +
                           ", storeKey |-> " + q(store_key) + ", files |-> [s1 |-> " + q(files[0]) + ", s2 |-> " +
                           q(files[1]) + ", s3 |-> " + q(files[2]) + "]]");
@@ -214,7 +214,20 @@ int main(int argc, char** argv) {
     const std::size_t want = static_cast<std::size_t>(args.steps) + 1;
     for (int pass = 0; w.records.size() < want && failures == 0 && pass < args.steps * 50; ++pass) {
         const bool active = w.marker_state(m) == "active";
-        const unsigned pick = rnd.below(12);
+        const unsigned pick = rnd.below(14);
+        // A lease beside whatever the server's store is doing: it must write nothing (the fault hook would record a
+        // step of its own, and the state read back must be as it was).
+        if (pick >= 12) {
+            VaultStore lease(w.root.string(), w.store);
+            const Status s = lease.load(/*recover=*/false);
+            if (!s.ok() && s.code != ErrorCode::missing_key && s.code != ErrorCode::registry_drift) {
+                std::fprintf(stderr, "walk: a lease failed unexpectedly: %s\n", s.format().c_str());
+                ++failures;
+                continue;
+            }
+            w.record("lease", "none", !s.ok() ? "refused" : lease.wraps_seat_keys() ? "wrapped" : "plain");
+            continue;
+        }
         // The environment takes the marker file away while the server is down, or puts it back.
         if (pick == 10 && active && w.phase == "closed" && ever_opened) {  // seat keys are wrapped by then
             saved_marker = read_all(wrap_marker_path(w.root.string()));

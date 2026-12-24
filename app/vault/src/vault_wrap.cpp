@@ -8,7 +8,9 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <iterator>
 #include <sstream>
+#include <vector>
 
 namespace nexus::app::vault {
 namespace {
@@ -57,6 +59,11 @@ bool under_or_equal(const std::filesystem::path& inner, const std::filesystem::p
 // grant cannot be narrowed under them: a wrapping key there would be readable from inside the wall.
 constexpr std::string_view kReadableInEveryWall[] = {"/usr", "/bin", "/sbin", "/lib", "/lib64", "/etc",
                                                      "/run/systemd/resolve", "/dev", "/proc"};
+
+// And on macOS these besides (app/wall/policy.cpp, darwin_system_roots).
+constexpr std::string_view kReadableInEveryMacWall[] = {
+    "/opt/homebrew", "/opt/local", "/System", "/Library/Developer", "/Library/Frameworks", "/Library/Apple",
+    "/Library/Java", "/private/etc", "/private/var/select", "/private/var/db/timezone"};
 
 std::filesystem::path clean(std::string_view p) {
     std::string s(p);
@@ -188,7 +195,9 @@ Status resolve_wrap_location(std::string_view state_dir, std::string_view env_wr
                                 " must be outside the state directory " + state.string(),
                             {}, {}, {}, "set NEXUS_VAULT_WRAP_DIR to a directory outside " + state.string());
     }
-    for (const std::string_view root : kReadableInEveryWall) {
+    std::vector<std::string_view> open_roots(std::begin(kReadableInEveryWall), std::end(kReadableInEveryWall));
+    if (apple) open_roots.insert(open_roots.end(), std::begin(kReadableInEveryMacWall), std::end(kReadableInEveryMacWall));
+    for (const std::string_view root : open_roots) {
         if (under_or_equal(dir, std::filesystem::path(root))) {
             return Status::fail(ErrorCode::invalid_argument,
                                 "the vault's wrapping key directory " + dir.string() + " is under " + std::string(root) +

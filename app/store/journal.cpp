@@ -584,6 +584,8 @@ Status Journal::commit_batch(std::uint64_t seq, std::uint16_t min_reader_major, 
 
     Status size = check_log_size();
     if (!size.is_ok()) return size;
+    Status ready = fs_.ready_to_commit();
+    if (!ready.is_ok()) return ready;
 
     encode_batch_into(seq, min_reader_major, op_count, payload, batch_scratch_);
     if (fault_ == Fault::SplitWrite) {
@@ -638,6 +640,8 @@ Status Journal::compact_streamed(std::uint64_t seq, std::uint16_t min_reader_maj
     }
     Status size = check_log_size();
     if (!size.is_ok()) return size;
+    Status ready = fs_.ready_to_commit();
+    if (!ready.is_ok()) return ready;
 
     const bool sna3 = wide || payload_bytes > max_payload_;
     const Bytes header = encode_snapshot_header(min_reader_major, seq, payload_bytes, payload_crc, sna3);

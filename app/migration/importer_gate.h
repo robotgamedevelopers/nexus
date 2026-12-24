@@ -7,6 +7,10 @@
 // v1 that starts meanwhile cannot open its store. Lock busy: refused, "v1 is still running", nothing changed. Nothing
 // is ever written in v1's directory.
 //
+// The whole of v1: an import made while v1 ran carries no secret, no sign-in and nothing else that moves only at the
+// switch (importer.h V1Source::stopped); one made without --home carries nothing of the login's secret store. The receipt
+// says so of both, and neither is ever released.
+//
 // v1 as it was imported: under that lock, --from must be the directory the import was made from, and what the import read
 // of its store, notes, config and house must be byte for byte what the import's receipt says it read. An import may be taken from a running v1, but v1 then goes on: it gives held mail, sends
 // wakes and runs prompts itself, and releasing the older import would do those again and miss what v1 wrote since. So
@@ -48,6 +52,7 @@
 #include <vector>
 
 namespace nexus::app::store {
+class Fs;
 class Store;
 }
 
@@ -67,6 +72,7 @@ struct GateOptions {
     std::string from;          // the v1 server directory
     std::string to;            // the v2 state directory the import wrote (complete)
     GateObserver* observer = nullptr;
+    store::Fs* store_fs = nullptr;  // the v2 store's file system in a test that makes one of its writes fail
 };
 
 struct GateReport {

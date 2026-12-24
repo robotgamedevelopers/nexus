@@ -26,9 +26,13 @@
 #include "app/migration/tests/importer_v1_fixture.h"
 #include "app/store/schema.h"
 #include "app/store/store.h"
+#include "app/vault/include/nexus/vault/vault.h"
+#include "app/vault/include/nexus/vault/wrap.h"
+#include "app/vault/tests/v1_store_fixture.h"
 
 #include <algorithm>
 #include <cstdio>
+#include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <map>
@@ -43,6 +47,7 @@ namespace mig = nexus::app::migration;
 namespace bus = nexus::app::bus;
 namespace drivers = nexus::app::drivers;
 namespace store = nexus::app::store;
+namespace vault = nexus::app::vault;
 
 unsigned long long ull(std::uint64_t v) { return static_cast<unsigned long long>(v); }
 
@@ -229,6 +234,31 @@ int counts(const std::string& dir) {
         for (std::size_t i = 1; i <= f.u64(0).value_or(0); ++i) lines.push_back(r.key + ":" + f.str(i).value_or("") + "\n");
     }
     std::printf("notes_off ais %zu kinds %zu sha256 %s\n", ais_off, lines.size(), sorted_sha(lines).c_str());
+    // The vault's names, seat by seat, each value decrypted (never printed): the receipt's own checksum for the kind.
+    std::map<std::string, std::vector<std::string>> kept;
+    std::error_code ec;
+    if (std::filesystem::exists(dir + "/vault", ec)) {
+        std::shared_ptr<vault::WrapKeyStore> wrap;
+        if (const auto ws = vault::make_file_server_wrap_key_store(dir, wrap); !ws.ok()) return fail(ws.message);
+        vault::VaultStore seats(dir + "/vault", wrap);
+        if (const auto ls = seats.load(); !ls.ok()) return fail("the vault does not open: " + ls.message);
+        for (const auto& seat : seats.list_seats()) {
+            vault::PqIdentity key;
+            vault::VaultPayload payload;
+            if (!seats.load_local_identity(seat.seat, key).ok() ||
+                !seats.load_seat_payload({}, seat.seat, key, payload, true).ok()) {
+                return fail("a seat does not open");
+            }
+            for (const auto& [name, value] : payload.secrets) kept[seat.seat].push_back(name);
+        }
+    }
+    std::size_t names = 0;
+    std::string all_names;
+    for (const auto& [seat, list] : kept) {
+        for (const auto& name : list) all_names += seat + "\n" + name + "\n";
+        names += list.size();
+    }
+    std::printf("secrets %zu sha256 %s\n", names, mig::sha256_hex_str(all_names).c_str());
     std::printf("roster %s\n", mig::sha256_hex_str(slurp(dir + "/nexus-config/accounts.json") + "\n" +
                                                    slurp(dir + "/nexus-config/ais.json")).c_str());
     return 0;
@@ -328,7 +358,20 @@ int main(int argc, char** argv) {
     if (mode == "counts") return counts(argv[2]);
     if (mode == "resolve") return resolve(argv[2]);
     if (mode == "fixture") {
-        mig::testing::make_v1_whole(argv[2]);
+        const std::string v1 = argv[2];
+        mig::testing::make_v1_whole(v1);
+        // A login's store beside it, a vault of birch's and a Claude sign-in of alder's: v1's own tools' files, made up.
+        namespace fx = vault::testing;
+        const std::string login = v1 + "-home/.config/nova-secrets/", slot = v1 + "/vault/birch/acct-north/.config/nova-secrets/";
+        mig::testing::fixture_put(login + fx::kStoreSeat + ".key", fx::key_file_text(fx::kStoreSeatKeyHex, true));
+        mig::testing::fixture_put(login + "store/" + fx::kStoreSeat + ".yaml", fx::kStoreFile);
+        mig::testing::fixture_put(login + "nexus-server.key", fx::key_file_text(fx::kOtherKeyHex, false));
+        mig::testing::fixture_put(login + "store/nexus-server.yaml", fx::kOtherFile);
+        mig::testing::fixture_put(v1 + "/nexus-config/credentials.json",
+                                  "{\"mail\":{\"box\":{\"secret\":\"MOX_BIRCH\"}},\"ais\":{\"birch\":{\"mail\":\"box\"}}}\n");
+        mig::testing::fixture_put(slot + "owner.key", fx::key_file_text(fx::kClassicKeyHex, false));
+        mig::testing::fixture_put(slot + "store/owner.yaml", fx::kClassicFile);
+        mig::testing::fixture_put(v1 + "/accounts/acct-north/oauth-token", "made-up-claude-token-0009\n");
         return 0;
     }
     std::fprintf(stderr, "usage: app_engine_import_accept counts|resolve|fixture <directory>\n");

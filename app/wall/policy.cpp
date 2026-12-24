@@ -1071,6 +1071,8 @@ constexpr std::uint32_t kNetlinkRoute = 0;
 constexpr std::uint32_t kMsgFastopen = 0x20000000u;
 constexpr std::uint32_t kSockStream = 1;
 constexpr std::uint32_t kSockTypeMask = 0xf;
+constexpr std::uint32_t kSolSocket = 1;
+constexpr std::uint32_t kSoLinger = 13;
 constexpr std::uint32_t kIpprotoTcp = 6;
 constexpr std::uint32_t kSockDgram = 2;
 constexpr std::uint32_t kIpprotoUdp = 17;
@@ -1080,14 +1082,14 @@ struct ArchNums {
     std::uint32_t audit;
     std::uint32_t socket, socketpair, ptrace;
     std::uint32_t uring_setup, uring_enter, uring_register;
-    std::uint32_t sendto, sendmsg, sendmmsg, listen, accept, accept4;
+    std::uint32_t sendto, sendmsg, sendmmsg, listen, accept, accept4, setsockopt;
 };
 
 ArchNums arch_nums_for(CpuArch arch) {
     if (arch == CpuArch::arm64) {
-        return {0xc00000b7u, 198, 199, 117, 425, 426, 427, 206, 211, 269, 201, 202, 242};
+        return {0xc00000b7u, 198, 199, 117, 425, 426, 427, 206, 211, 269, 201, 202, 242, 208};
     }
-    return {0xc000003eu, 41, 53, 101, 425, 426, 427, 44, 46, 307, 50, 43, 288};
+    return {0xc000003eu, 41, 53, 101, 425, 426, 427, 44, 46, 307, 50, 43, 288, 54};
 }
 
 struct SymInsn {
@@ -1145,6 +1147,11 @@ void build_seccomp(CpuArch arch, bool net_deny, bool has_ports, bool allow_udp, 
         p.push_back({"", kBpfJeqK, nr, "eperm", ""});
     }
     dst.seccomp_descriptions.push_back("eperm: ptrace and io_uring");
+    // A walled seat passes its connections to the server as descriptors. Closing a lingering socket waits as long as
+    // its opener chose, and whoever drops the last copy waits, however the seat hid it (queued in another socket it
+    // passed, past the room of one message): so no socket made in a wall can be given a linger.
+    p.push_back({"", kBpfJeqK, a.setsockopt, "sockopt", ""});
+    dst.seccomp_descriptions.push_back("eperm: setsockopt(SO_LINGER)");
 
     if (mode == NetSecMode::open && tfo_no_ssh) {
         p.push_back({"", kBpfJeqK, a.sendto, "flags3", ""});
@@ -1169,6 +1176,11 @@ void build_seccomp(CpuArch arch, bool net_deny, bool has_ports, bool allow_udp, 
         p.push_back({"fastopen", kBpfAndK, kMsgFastopen, "", ""});
         p.push_back({"", kBpfJeqK, 0, "allow", "eperm"});
     }
+
+    p.push_back({"sockopt", kBpfLdWAbs, kOffArg1, "", ""});
+    p.push_back({"", kBpfJeqK, kSolSocket, "", "allow"});
+    p.push_back({"", kBpfLdWAbs, kOffArg2, "", ""});
+    p.push_back({"", kBpfJeqK, kSoLinger, "eperm", "allow"});
 
     p.push_back({"socket", kBpfLdWAbs, kOffArg0, "", ""});
     p.push_back({"", kBpfJeqK, kAfUnix, "eperm", ""});
@@ -1473,7 +1485,6 @@ std::vector<std::string> wall_floor(const std::vector<std::string>& paths, const
                     under_harness_account ||
                     under_strict_child(nexus_dir + "/work") ||
                     under_strict_child(nexus_dir + "/tmp") ||
-                    under_strict_child(nexus_dir + "/mcp") ||
                     under_ais_memory(nexus_dir + "/ais") ||
                     under_ais_memory(nexus_dir + "/server/ais");
                 if (!allowed_nx) return true;
@@ -2358,6 +2369,59 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
         if (!spec.ssh_stand_in_dir.empty()) {
             add_dir_checked("read", spec.ssh_stand_in_dir, plan.read_dirs, true, nullptr);
         }
+        if (!spec.mcp_config_dir.empty()) {
+            add_dir_checked("read", spec.mcp_config_dir, plan.read_dirs, true, nullptr);
+        }
+        for (const std::string& raw_sock : spec.allow_unix_sockets) {
+            if (raw_sock.empty()) continue;
+            if (!is_abs(raw_sock)) {
+                plan.refusals.push_back({"bad_allow_socket", "allow_unix_sockets path must be absolute: " + raw_sock});
+                continue;
+            }
+            const std::string clean = trim_trailing_slashes(lexically_clean_posix(raw_sock));
+            if (clean == "/") {
+                plan.refusals.push_back({"bad_allow_socket", "allow_unix_sockets / is invalid"});
+                continue;
+            }
+            const std::string bp = bad_path_chars(host.os, clean);
+            if (!bp.empty()) {
+                plan.refusals.push_back({"bad_path", "allow_unix_sockets " + bp});
+                continue;
+            }
+            const std::string real = real_if_exists(clean);
+            bool denied = false;
+            for (const std::string& ds : plan.deny_sockets) {
+                if (match_os_under(clean, ds) || (!real.empty() && match_os_under(real, ds))) {
+                    denied = true;
+                    break;
+                }
+            }
+            if (denied) {
+                plan.refusals.push_back(
+                    {"allow_socket_inside_deny_sockets",
+                     "allow_unix_sockets path falls under deny_sockets: " + clean});
+                continue;
+            }
+            push_unique(plan.allow_unix_sockets, clean);
+            if (!real.empty() && bad_path_chars(host.os, real).empty()) {
+                push_unique(plan.allow_unix_sockets, real);
+            }
+        }
+        for (const std::string& raw_hf : spec.helper_exec_files) {
+            if (raw_hf.empty()) continue;
+            if (!is_abs(raw_hf)) {
+                plan.refusals.push_back({"bad_helper_exec", "helper_exec_files path must be absolute: " + raw_hf});
+                continue;
+            }
+            const std::string clean = trim_trailing_slashes(lexically_clean_posix(raw_hf));
+            const std::string bp = bad_path_chars(host.os, clean);
+            if (!bp.empty()) {
+                plan.refusals.push_back({"bad_path", "helper_exec_files " + bp});
+                continue;
+            }
+            const std::string real = real_if_exists(clean);
+            push_unique(plan.helper_exec_files, real.empty() ? clean : real);
+        }
         if (!spec.extra_exec_files.empty()) {
             std::vector<std::string> dropped;
             const std::string ai_ref = spec.ai_home.empty() ? "/" : real_if_exists(spec.ai_home);
@@ -2725,6 +2789,7 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
         all_granted.insert(all_granted.end(), plan.read_dirs.begin(), plan.read_dirs.end());
         all_granted.insert(all_granted.end(), plan.exec_files.begin(), plan.exec_files.end());
         all_granted.insert(all_granted.end(), plan.write_dirs.begin(), plan.write_dirs.end());
+        all_granted.insert(all_granted.end(), plan.allow_unix_sockets.begin(), plan.allow_unix_sockets.end());
         all_granted.insert(all_granted.end(), link_lits.begin(), link_lits.end());
         for (const std::string& anc : ancestors_sorted(all_granted)) {
             if (sbpl_path_ok(anc, "ancestor path")) {
@@ -2916,6 +2981,15 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
                 plan.darwin.params.push_back("DENY" + std::to_string(i) + "=" + plan.deny_dirs[i]);
             }
         }
+        if (!plan.allow_unix_sockets.empty()) {
+            sb << "(allow process-exec file-read* (literal \"/usr/bin/nc\"))\n";
+            for (std::size_t i = 0; i < plan.allow_unix_sockets.size(); ++i) {
+                if (sbpl_path_ok(plan.allow_unix_sockets[i], "allow unix socket")) {
+                    sb << "(allow file-read-metadata network-outbound (literal (param \"SOCK" << i << "\")))\n";
+                    plan.darwin.params.push_back("SOCK" + std::to_string(i) + "=" + plan.allow_unix_sockets[i]);
+                }
+            }
+        }
         std::size_t acct_deny_idx = 0;
         for (const std::string& ar : raw_own_roots_for_sbpl) {
             for (const char* sub : {"/.ssh", "/.aws", "/.gnupg", "/.kube", "/.nexus/core", "/.config/nova-secrets", "/.config/nova-bus"}) {
@@ -3043,6 +3117,9 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
             } else {
                 plan.linux_plan.rules.push_back({wd, plan.linux_plan.handled_fs, true});
             }
+        }
+        for (const std::string& hf : plan.helper_exec_files) {
+            plan.linux_plan.rules.push_back({hf, kFsExecute | kFsReadFile, true});
         }
         build_seccomp(host.arch, plan.net_deny, !plan.net_ports.empty() || !plan.net_egress_ports.empty(),
                       !plan.net_egress_ports.empty(), plan.no_ssh, plan.linux_plan);

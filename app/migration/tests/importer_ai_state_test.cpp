@@ -66,6 +66,8 @@ Status import(const std::string& from, const std::string& to, ImportReport& rep)
     ImportOptions o;
     o.from = from;
     o.to = to;
+    o.home_dir = from + "-home";  // a release needs an import given one
+    fs::create_directories(o.home_dir);
     return run_import(o, rep);
 }
 

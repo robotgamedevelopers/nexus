@@ -66,6 +66,7 @@ struct Record {
     std::set<std::string> live;
     bool engine_open = false;
     bool moved = false;
+    bool whole = false;
 };
 
 struct Held {
@@ -142,6 +143,7 @@ public:
         r.live = h.live;
         r.engine_open = engine_ != nullptr;
         r.moved = v1_bytes() != imported_;
+        r.whole = whole();
         records.push_back(std::move(r));
     }
 
@@ -164,6 +166,7 @@ public:
         fs::remove_all(to_, ec);
         ImportOptions o;
         o.from = v1_;
+        o.home_dir = v1_ + "-home";
         o.to = to_;
         ImportReport rep;
         if (const Status st = run_import(o, rep); !st.ok()) die("the import failed: " + st.message);
@@ -271,6 +274,16 @@ public:
     std::set<std::string> items;
 
 private:
+    // What the import now in --to says of itself, off its receipt, where the gate reads it.
+    bool whole() const {
+        std::ifstream in(to_ + "/" + kImportReceiptName, std::ios::binary);
+        for (std::string line; std::getline(in, line);) {
+            if (line == "stopped\t1") return true;
+            if (line == "stopped\t0") return false;
+        }
+        die("the import's receipt does not say whether v1 was stopped");
+    }
+
     // What the gate must find as it was imported, read off v1's directory.
     std::string v1_bytes() const {
         std::string all;
@@ -329,6 +342,7 @@ int main(int argc, char** argv) {
     auto kept = nexus::app::migration::testing::fixture_store_for_gate();
     kept.sessions[1].driver.ended_work = {"sleep (pid 42): finished on its own before 2026-09-21T13:00:00Z"};
     nexus::app::migration::testing::make_v1_from(root + "/v1", kept);
+    fs::create_directories(root + "/v1-home");
 
     nexus::app::store::Rng rng(seed);
     {
@@ -372,7 +386,7 @@ int main(int argc, char** argv) {
             out << "  [op |-> \"" << r.op << "\", v1 |-> \"" << r.v1 << "\", lock |-> \"" << r.lock
                 << "\", phase |-> \"" << r.phase << "\", gated |-> " << tla_set(r.gated) << ", live |-> "
                 << tla_set(r.live) << ", engineOpen |-> " << tla_bool(r.engine_open)
-                << ", moved |-> " << tla_bool(r.moved) << "]"
+                << ", moved |-> " << tla_bool(r.moved) << ", whole |-> " << tla_bool(r.whole) << "]"
                 << (i + 1 < walk.records.size() ? "," : "") << "\n";
         }
         out << ">>\n";

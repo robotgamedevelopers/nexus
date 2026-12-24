@@ -19,6 +19,7 @@ std::vector<std::unique_ptr<ImportKind>> default_import_kinds() {
     kinds.push_back(make_credits_kind());
     kinds.push_back(make_session_facts_kind());
     kinds.push_back(make_registry_kind());
+    kinds.push_back(make_secrets_kind());
     return kinds;
 }
 
