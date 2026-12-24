@@ -108,6 +108,8 @@ To add a kind of node: one file pair in `app/window_prax/elements/`, its line in
 | What the place of an image says while it is not shown | the layer's `ui_text` (`image_*`), and `scripts/views/reply_images.star` (`REFUSALS`) for the server's reasons | the next frame |
 | The conversation: its panel, each kind of bubble, tool lines, which entries show, /usage and /info cards | your layer (`transcript_style`, `ui_style`, `ui_colors`, `ui_text`), or `scripts/views/window_transcript.star` (`entry_look`, `transcript_node`) | the next frame |
 | What stands under the entries (a prompt not sent, a paste cut, "Out of credits") | `scripts/views/window_transcript.star` (`foot`) | the next frame |
+| Where the state's lights stand in the conversation: under the last text, or beside what the person said | `scripts/views/window_transcript.star` (`bar`) | the next frame |
+| The active goal over the conversation: its text's colour, its room, its outline and its light | the layer's `transcript_style.goal_*`, `prompt_style.caret_ink` and `transcript_style.scanner_*` (its pulse), or `scripts/views/window_transcript.star` (`goal`) | the next frame |
 | The line shown when a script fails to compile or to run | `scripts/views/window_tabs.star` (`with_error`, `SCRIPT_ERROR_PREFIX`, `SCRIPT_ERROR_SUFFIX`) | editing the file |
 
 The palette works as in v1. The surface settings set their slots first: `ui_colors`, `tab_style.fill` and opacity,
