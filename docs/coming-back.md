@@ -69,6 +69,18 @@ conversation on the ledger, but it no longer holds the pip blue: the AI is stopp
 work that runs. (This supersedes the earlier "holding it blue, as before"; once the person prompts the AI again, the
 declaration holds its conversation blue as before.)
 
+Waiting on a reply holds the pip blue too, with nothing to declare (Glenn, 2026-12-12: "When you are waiting for her
+reply, you should not have a grey pip, but a blue one."). An AI that sends another AI of this nexus a message
+(`nexus_bus_send`, not a timed one) and has had no message back from that AI since shows waiting in the session it sent
+from, as a declaration does, until the first of: a message from that AI to it; that AI stopped by the person, off duty,
+down, or out of credits with nothing running; that AI at rest after it ran since the message came (it took it and
+finished with no reply), judged by what its harness runs, never by its own pip, so its declarations, wakes and waits on
+others hold nobody blue; or an hour since the message
+(`Hub::kAwaitReplyMs`, so a forgotten conversation is never blue for long; for a longer wait, declare it or set a
+wake). A wait that ends is gone: the peer at work again later does not bring it back. It is pending work under the one rule: a stopped AI or one out of credits shows grey whatever it waits on, the
+blank slate drops every wait, and a conversation the person started fresh is held by none from before it. Nexus keeps
+these waits in memory: a server that starts again holds none (models/StopGrey.tla `AwaitShowsBlue`).
+
 The blank slate (Glenn, 2026-12-09, 15:15 ET, "Yes fine" to the proposal; his words: "I want to get it back to a blank
 slate when I go /stop, when I go and close all sessions, or I go /stop all, I expect the same blank slate after all tabs
 are closed."). When the person types `/stop all`, or closes every session tab of an AI (its last open session closed
@@ -165,7 +177,7 @@ an AI out of credits shown working; tests `server_unit_notes` `stopStaysStopped`
 
 An AI reads its own pip, and every tab's of another AI: `nexus_bus_status who <name>` gives each open session's line
 with `pip blue`, `pip grey` or `pip red`, the time its colour last changed, and why (`Hub::refresh`, `pipWhy_`): a turn
-or its harness's work, a file job, pending work it waits on, waiting for the person, stopped by the person, its driver
+or its harness's work, a file job, pending work it waits on (a wake or a declaration, or a reply from the AI it names), waiting for the person, stopped by the person, its driver
 down with the supervisor's reason, or the health check's verdict with its reason (Glenn, 2026-12-12: a tab went red and
 the AI in it, asked why, could find nothing in nexus).
 
