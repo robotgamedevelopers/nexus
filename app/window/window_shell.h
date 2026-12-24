@@ -230,8 +230,8 @@ public:
     // The light of a session's row (v1.0.80 src/frame_host.cpp sessionList): the look its state cursor has, grey for one
     // that has none, red for one out of credits.
     sync::CursorLook session_light(const sync::WindowSync& replica, std::uint64_t session_id) const;
-    // The next archive request of the active tab asks about this session, the one lit in the menu its key closed, and not
-    // about the one the tab shows.
+    // An archive asked for by the input being handled is of this session, the one lit in the menu its key closed, and not of
+    // the one the tab shows. The engine clears it with each input (engine.cpp route_input).
     void archive_lit_session(std::uint64_t session_id) noexcept { archive_lit_ = session_id; }
     const TabStrip& tab_strip() const noexcept { return tabs_; }
     ClientLock& client_lock() noexcept { return lock_; }

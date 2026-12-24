@@ -194,13 +194,13 @@ ALLOWED_ROOT_KEYS = [
 # applies none of them. Refusing them would break recorded v1 cases C04, C07 and C12.
 # The Prax window (row 4.3) is what makes those settings true.
 UNAPPLIED_ROOTS = [
-    "account_auto_label", "account_menu", "account_picker_keys", "account_picker_shortcuts",
+    "account_auto_label", "account_picker_keys", "account_picker_shortcuts",
     "account_shortcuts", "account_switch_keys", "centered_account_menu", "clear_draft_keys",
     "clock", "close_session", "command_help", "copy_message_keys", "find_bar_keys", "find_keys",
     "help", "hide_when_apps_open", "limit_choice_keys", "message_card", "modals",
     "notification_quiet_ais", "output_selection_keys", "phone", "prompt_commands",
     "prompt_selection_shortcuts", "prompt_style", "quote_style", "reload_dashboard_keys",
-    "repeating_keys", "session_menu_passes", "show_tabs", "sign_in_on_select", "sounds",
+    "repeating_keys", "show_tabs", "sign_in_on_select", "sounds",
     "tab_navigation", "tab_navigation_wrap", "tab_types", "terminal_undo_close_kept",
     "terminal_undo_close_seconds", "transcript_scroll_keys", "ui_fonts", "ui_keys", "ui_text",
 ]

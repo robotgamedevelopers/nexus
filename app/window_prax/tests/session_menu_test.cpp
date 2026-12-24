@@ -41,9 +41,9 @@ void check(bool passed, const std::string& message) {
 }
 
 #if defined(__APPLE__)
-constexpr std::uint32_t kCommand = ci::mod::super;
+constexpr std::uint32_t kCommand = ci::mod::super, kCommandKey = 0xFFEB;
 #else
-constexpr std::uint32_t kCommand = ci::mod::alt;
+constexpr std::uint32_t kCommand = ci::mod::alt, kCommandKey = 0xFFE9;
 #endif
 constexpr std::uint32_t kUp = 0xFF52, kDown = 0xFF54, kRight = 0xFF53, kEnter = 0xFF0D, kEscape = 0xFF1B;
 
@@ -357,8 +357,14 @@ void tab_keys_carry_it() {
     rig.show();
     rig.run();
     check(rig.menu(), "and again on the next AI, with Command still held");
-    (void)rig.key(kDown);
-    (void)rig.key(kEscape);
+    // Command let go, on the event that says so alone: the menu stays, and is carried no more.
+    ci::Input release;
+    release.kind = ci::InputKind::key_up;
+    release.key_sym = kCommandKey;
+    release.modifiers = kCommand;
+    (void)rig.send(release);
+    check(rig.menu(), "Command let go leaves the menu");
+    (void)rig.key(kEscape, kCommand);
     (void)rig.key(kRight, kCommand);
     rig.selected = "3";
     rig.sessions = kTwo;
@@ -369,14 +375,20 @@ void tab_keys_carry_it() {
 
 void what_the_window_believes() {
     Rig rig("menu-believes");
+    // Locked with the menu open: its node goes with all the rest, and unlocked again the state still has it open.
+    std::string error;
+    check(rig.window.set_tree(R"({"kind":"panel","key":"window","children":[]})", error), "a tree with no menu: " + error);
+    rig.run();
     rig.open = "session";
     rig.show();
     rig.run();
     check(has(rig.said(), R"("by":"gone")"), "a window that believes a closed menu open is told");
+    for (int i = 0; i < 5; ++i) rig.run();
+    check(rig.said().empty(), "once, though the state has not changed yet");
     rig.open = "";
     rig.show();
     rig.run();
-    check(rig.said().empty(), "once it knows, nothing more is said");
+    check(rig.said().empty() && !rig.menu(), "and nothing more is said");
     (void)rig.key(kDown, kCommand);
     rig.sessions = "[]";
     (void)rig.said();

@@ -11,13 +11,13 @@
 //   rows                   [{"id", "label", "light" (a colour, none for no light), "shown" (it has the mark)}]
 //   click_rows             a click on the tab opens it with at least this many rows; the keys do with one
 //   blocked                a card is over the window: no menu opens, and an open one goes
-//   believed_open          the window's state has it open; closed here all the same, it says so again
+//   believed_open          the window's state has it open: a menu made anew (the window was locked) then says it is closed
 //   wrap, repeats          the light goes round the ends; a held key keeps stepping
 //   tab_move_threshold (px), tab_move_bias    a press past the first, and that much more sideways than down, is the
 //                          tab's move
 //   keys                   lists of chords (window_config.star normal_chord): "open_previous", "open_next" open it, or
 //                          step an open one; "previous", "next", "confirm", "dismiss" are the open menu's; "carry" select a
-//                          tab and take the menu along; "pass" close it and go on. An open menu takes every other key
+//                          tab and take the menu along; "pass" close it and go on. An open menu takes every other key that has a chord
 //   fill, radius, gap, row_height, padding_x, em, max_width_em    its look; em is the tab label's size
 //   light_em, light_gap_em the light, and the space after it, in em
 //   hover_fill, hover_opacity    the lit row

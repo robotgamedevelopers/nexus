@@ -91,7 +91,9 @@ void click_opens_and_picks() {
     s = m.move(140, 60, l);
     check(s.lit && m.gesture().hovered() == std::optional<std::size_t>(0), "a row under the pointer is lit");
     check(!m.move(145, 60, l).lit, "once");
-    check(m.press(140, 60, false, l).consumed && m.open(), "a press on a row holds it");
+    (void)m.move(140, 110, l);
+    s = m.press(140, 60, false, l);
+    check(s.consumed && m.open() && !s.lit, "a press on a row holds it, and lights it in silence");
     s = m.lift(140, 60, l);
     check(s.picked == std::optional<std::string>("6") && s.closed && !m.open() && m.rows().empty(), "its lift picks it");
     (void)m.press(140, 20, true, l);
@@ -196,6 +198,32 @@ void a_card_closes_it() {
     check(m.offered(offer("a", {}, std::nullopt)).closed, "nor stays with its sessions gone");
 }
 
+// What the window is told: once each, and nothing for what it already knows.
+void notices() {
+    using Notice = DropMenu::Notice;
+    DropMenu m;
+    (void)m.offered(offer("a", {"2", "1"}, 1));
+    check(m.untold() == Notice::None, "a closed menu is no news");
+    (void)m.command(true);
+    check(m.untold() == Notice::Opened && m.untold() == Notice::None, "opened, said once");
+    m.tab_key();
+    (void)m.offered(offer("b", {"9", "8"}, 0));
+    check(m.untold() == Notice::Opened, "and again under another tab");
+    (void)m.key(Key::Escape);
+    check(m.untold() == Notice::Closed && m.untold() == Notice::None, "closed, said once");
+    m.believed_open();
+    check(m.untold() == Notice::Closed && m.untold() == Notice::None, "a window that believed one open is told once");
+}
+
+// A menu held by a press goes with its tab, whatever key took the tab away.
+void a_held_menu_is_not_carried() {
+    DropMenu m;
+    (void)m.offered(offer("a", {"2", "1"}, 1));
+    (void)m.press(140, 20, true, under_tab(2));
+    m.tab_key();
+    check(m.offered(offer("b", {"9", "8"}, 1)).closed && !m.open(), "it closes");
+}
+
 }  // namespace
 
 int main() {
@@ -208,6 +236,8 @@ int main() {
     opened_rows_stay();
     tab_keys_carry();
     a_card_closes_it();
+    notices();
+    a_held_menu_is_not_carried();
     if (failures != 0) {
         std::cerr << failures << " check(s) failed\n";
         return 1;

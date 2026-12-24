@@ -94,7 +94,7 @@ foreach(seed 1 2 3 4 5)
     app_window_tlc(app_window_tlc_menu_trace_${seed} AppSessionMenuTrace AppSessionMenuTrace.cfg pass
                    WALK app_window_session_menu_walk DATA AppSessionMenuTraceData SEED ${seed} STEPS 1000)
 endforeach()
-foreach(fault sideways click command follow pass)
+foreach(fault sideways click command follow pass told)
     app_window_tlc(app_window_tlc_menu_trace_${fault} AppSessionMenuTrace AppSessionMenuTrace.cfg deadlock
                    WALK app_window_session_menu_walk DATA AppSessionMenuTraceData SEED 1 STEPS 1000 FAULTY ${fault})
 endforeach()

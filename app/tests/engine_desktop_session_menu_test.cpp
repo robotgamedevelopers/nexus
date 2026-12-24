@@ -150,6 +150,9 @@ void test_session_menu(const char* repo_root) {
     require(!open() && asked == std::vector<std::uint64_t>{second}, "the close key is about the lit session");
     key('w', kCommand);
     require(asked.size() == 2 && asked.back() == 0, "and with no menu, about the one shown");
+    shell.archive_lit_session(second);   // left by a key that asked for no archive after all
+    key('w', kCommand);
+    require(asked.size() == 3 && asked.back() == 0, "a lit session is for the input that named it alone");
 
     // Locked with the menu open: unlocked again, no menu is left, nor a prompt that believes in one.
     key(kUp, kCommand);

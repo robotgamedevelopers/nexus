@@ -442,7 +442,6 @@ void test_theme_star_is_the_validator() {
     // Every root the frame does not apply. The sentence names that root, so dropping one from theme.star fails here.
     static const char* const kUnappliedRoots[] = {
         "account_auto_label",
-        "account_menu",
         "account_picker_keys",
         "account_picker_shortcuts",
         "account_shortcuts",
@@ -469,7 +468,6 @@ void test_theme_star_is_the_validator() {
         "quote_style",
         "reload_dashboard_keys",
         "repeating_keys",
-        "session_menu_passes",
         "show_tabs",
         "sign_in_on_select",
         "sounds",
@@ -483,7 +481,7 @@ void test_theme_star_is_the_validator() {
         "ui_keys",
         "ui_text",
     };
-    CHECK(sizeof kUnappliedRoots / sizeof kUnappliedRoots[0] == 41);
+    CHECK(sizeof kUnappliedRoots / sizeof kUnappliedRoots[0] == 39);
     int unapplied_id = 1000;
     for (const char* root : kUnappliedRoots) {
         const std::string args = std::string("{\"action\":\"set\",\"key\":\"") + root +

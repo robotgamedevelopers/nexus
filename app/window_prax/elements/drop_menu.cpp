@@ -119,32 +119,19 @@ public:
             if (spec_.rows[i].shown) offer.shown = i;
             offer.rows.push_back(spec_.rows[i].id);
         }
-        // Said in declare(): there is no frame here.
-        const auto step = menu_.offered(std::move(offer));
-        if (step.opened) {
+        const bool opened = menu_.offered(std::move(offer)).opened;
+        if (std::exchange(fresh_, false) && spec_.believed_open) menu_.believed_open();
+        if (opened) {
             rows_ = spec_.rows;
-            place_ = came_ = true;
-            went_ = false;
-        } else if (step.closed) {
-            went_ = !came_;   // one that was never said to have opened is not said to have closed
-            place_ = came_ = false;
+            place_ = true;   // a tab key brought it here: declare() finds the tab
         }
+        if (!menu_.open()) place_ = false;
     }
 
     void declare(Frame& f, PrLayoutNode parent) override {
-        if (std::exchange(place_, false) && !anchor(f, anchor_box_, text_inset_)) {
-            (void)menu_.dismiss();
-            came_ = false;
-        }
-        if (std::exchange(came_, false)) say(f, "menu_opened", "\"tab\":" + jl::json_escape(menu_.tab()) + ",\"by\":\"tab\"");
-        if (std::exchange(went_, false)) closed(f, "gone");
-        if (!menu_.open()) {
-            // The window's state still has it open though it closed a while ago: the event saying so was lost (a press
-            // cancelled as the window lost the focus), or this node is new.
-            if (spec_.believed_open && f.serial > said_closed_ + 1) closed(f, "gone");
-            return;
-        }
-        draw(f, parent);
+        if (std::exchange(place_, false) && !anchor(f, anchor_box_, text_inset_)) (void)menu_.dismiss();
+        tell(f, "gone", "tab");
+        if (menu_.open()) draw(f, parent);
     }
 
     bool event(Frame& f, const PrAppEvent& e) override {
@@ -168,6 +155,7 @@ public:
             if (!menu_.open() && e.pointer.button != 0) return false;
             MenuBox box;
             float inset = -1;
+            // One click: core counts no clicks yet, so the second press of a double-click still comes as one (piece P2).
             const bool on = !menu_.open() && e.pointer.clicks == 1 &&
                             static_cast<double>(spec_.rows.size()) >= spec_.click_rows && anchor(f, box, inset) &&
                             box.contains(p.x, p.y) && f.over(f.find(spec_.anchor), p);
@@ -261,9 +249,15 @@ private:
                (fields.empty() ? "" : ",") + fields + "}");
     }
 
-    void closed(Frame& f, const char* by, const std::string& fields = {}) {
-        said_closed_ = f.serial;
-        say(f, "menu_closed", std::string("\"by\":\"") + by + "\"" + fields);
+    // Tells the game that the menu opened or closed since it was last told, and how; `more` with a close.
+    void tell(Frame& f, const char* closed_by, const char* opened_by, const std::string& more = {}) {
+        switch (menu_.untold()) {
+        case DropMenu::Notice::Opened:
+            say(f, "menu_opened", "\"tab\":" + jl::json_escape(menu_.tab()) + ",\"by\":\"" + opened_by + "\"");
+            break;
+        case DropMenu::Notice::Closed: say(f, "menu_closed", std::string("\"by\":\"") + closed_by + "\"" + more); break;
+        case DropMenu::Notice::None: break;
+        }
     }
 
     // Tells the game what an event did. Whether the event was the menu's.
@@ -274,10 +268,9 @@ private:
             anchor_box_ = box;
             text_inset_ = inset;
             layout_ = {};
-            say(f, "menu_opened", "\"tab\":" + jl::json_escape(menu_.tab()) + ",\"by\":\"" + opener + "\"");
         }
         if (step.lit && menu_.gesture().hovered()) say(f, "menu_moved");
-        if (step.closed) closed(f, step.picked ? "pick" : why);
+        tell(f, step.picked ? "pick" : why, opener);
         if (step.picked) say(f, "menu_picked", "\"row\":" + jl::json_escape(*step.picked));
         return step.consumed;
     }
@@ -300,9 +293,8 @@ private:
             if (repeat) return true;
             const auto lit = menu_.gesture().hovered();
             const std::string row = lit && *lit < rows_.size() ? rows_[*lit].id : std::string();
-            if (menu_.pass(true).closed) {
-                closed(f, "pass", ",\"chord\":" + jl::json_escape(f.chord) + ",\"row\":" + jl::json_escape(row));
-            }
+            (void)menu_.pass(true);
+            tell(f, "pass", "", ",\"chord\":" + jl::json_escape(f.chord) + ",\"row\":" + jl::json_escape(row));
             return false;
         }
         const bool up = has(spec_.open_previous, f.chord) || has(spec_.previous, f.chord);
@@ -525,8 +517,7 @@ private:
     MenuBox anchor_box_;             // the tab, as the event that opened it found it
     float text_inset_ = -1;
     bool place_ = false;             // a tab key brought it here: its tab's place is still to be found
-    bool came_ = false, went_ = false;
-    std::uint64_t said_closed_ = 0;  // the frame that last said it closed
+    bool fresh_ = true;              // no tree yet
 };
 
 }  // namespace

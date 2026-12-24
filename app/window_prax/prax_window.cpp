@@ -45,6 +45,22 @@ namespace nexus::app::window_prax {
 namespace {
 
 const engine::WindowFacts kNoFacts;
+
+// Whether Command, by key position (app/engine/window_keys.h), is held with a key event: not with its own press or
+// release (v1: src/view.cpp routeSessionMenu, isCommandKey).
+bool command_held(const core::interface::Input& input) {
+    namespace mod = core::interface::mod;
+#if defined(__APPLE__)
+    const bool own = input.key_sym == 0xFFEBu || input.key_sym == 0xFFECu;   // as core names it (X11's Super)
+    return !own && (input.modifiers & mod::super) != 0;
+#elif defined(_WIN32)
+    const bool own = input.key_sym == 0x12u || input.key_sym == 0xA4u || input.key_sym == 0xA5u;   // VK_MENU
+    return !own && (input.modifiers & mod::alt) != 0;
+#else
+    const bool own = input.key_sym == 0xFFE9u || input.key_sym == 0xFFEAu;   // Alt
+    return !own && (input.modifiers & mod::alt) != 0;
+#endif
+}
 engine::WindowEdits g_no_edits;   // holds nothing and does nothing
 
 // The kit's palette slots by their names in pr/kit_theme.h.
@@ -390,11 +406,7 @@ bool PraxWindow::offer(const core::interface::Input& input) {
     using core::interface::InputKind;
     const bool key = input.kind == InputKind::key_down || input.kind == InputKind::key_up;
     w.frame->chord = key ? engine::key_chord(input) : std::string();
-#if defined(__APPLE__)
-    w.frame->command_held = (input.modifiers & core::interface::mod::super) != 0;
-#else
-    w.frame->command_held = (input.modifiers & core::interface::mod::alt) != 0;
-#endif
+    w.frame->command_held = command_held(input);
     const bool ends = (input.kind == InputKind::pointer_up && input.button == 0) || input.kind == InputKind::pointer_cancel;
     if (w.captured != nullptr && (ends || input.kind == InputKind::pointer_move)) {
         Element* const holder = ends ? std::exchange(w.captured, nullptr) : w.captured;

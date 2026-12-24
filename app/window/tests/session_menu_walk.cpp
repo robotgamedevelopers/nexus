@@ -5,12 +5,14 @@
 //
 // The layout is fixed: the selected tab at 100..200 x 0..40, another at 210..310 x 0..40, and the menu under the selected
 // one, three rows. Each step is a press, a move, a lift, a key, Command-Up or Command-Down, a Command tab key, Command let
-// go, a window binding on the open menu, or a cancel. The settings come from the seed, so seeds 1 to 4 walk every pair:
+// go, a window binding on the open menu, a card over the window or the sessions gone, or a cancel. After each, the walk
+// takes the notices the window gets (DropMenu::untold), and keeps what they say. Not walked: a tab key while a press holds
+// the menu. The settings come from the seed, so seeds 1 to 4 walk every pair:
 // the rows wrap on an odd seed, the menu follows the tab keys when seed / 2 is even. Pure: no clock.
 //
 // The negative checks, whose traces TLC must reject: sideways keeps the menu on a sideways move before the press is
 // decided; click leaves no menu after a click on the tab; command shows the row Command-Up/Down lights at once; follow
-// ends the following on a tab with no menu; pass lets every window binding through the open menu.
+// ends the following on a tab with no menu; pass lets every window binding through the open menu; told loses a notice.
 #include "drop_menu.h"
 
 #include <cmath>
@@ -75,7 +77,7 @@ int main(int argc, char** argv) {
     const char* fault = argc > 4 && std::strncmp(argv[4], "--faulty-", 9) == 0 ? argv[4] + 9 : "";
     const auto faulty = [&](const char* name) { return std::strcmp(fault, name) == 0; };
     if (*fault != '\0' && !faulty("sideways") && !faulty("click") && !faulty("command") && !faulty("follow") &&
-        !faulty("pass")) {
+        !faulty("pass") && !faulty("told")) {
         std::fprintf(stderr, "session_menu_walk: no fault %s\n", fault);
         return 2;
     }
@@ -119,18 +121,25 @@ int main(int argc, char** argv) {
         offer();
         return chosen;
     };
-    std::string action = "none";
+    std::string action = "none", told = "none";
     int written = 0;
     const auto record = [&](const std::string& op, const std::string& at, const std::string& way, const std::string& key,
                             std::optional<std::size_t> chosen) {
         const auto& g = menu.gesture();
+        switch (menu.untold()) {
+        case DropMenu::Notice::Opened: told = menu.tab(); break;
+        case DropMenu::Notice::Closed:
+            if (!faulty("told")) told = "none";
+            break;
+        case DropMenu::Notice::None: break;
+        }
         out << ",\n[op |-> \"" << op << "\", at |-> \"" << at << "\", way |-> \"" << way << "\", key |-> \"" << key
             << "\", phase |-> \"" << phase_name(g.phase()) << "\", hovered |-> \"" << row_name(g.hovered())
             << "\", chosen |-> \"" << row_name(chosen) << "\", decided |-> " << truth(g.decided()) << ", keyed |-> "
             << truth(g.keyed()) << ", shown |-> [a1 |-> \"" << row_name(shown[0]) << "\", a2 |-> \"" << row_name(shown[1])
             << "\"], ai |-> \"" << kTabs[active] << "\", home |-> \"" << kTabs[home] << "\", menuAI |-> \""
             << (menu.tab().empty() ? std::string("none") : menu.tab()) << "\", follow |-> " << truth(g.following())
-            << ", action |-> \"" << action << "\"]";
+            << ", action |-> \"" << action << "\", told |-> \"" << told << "\"]";
         action = "none";
         ++written;
     };
@@ -140,9 +149,9 @@ int main(int argc, char** argv) {
            "hovered |-> \"none\", chosen |-> \"none\", decided |-> FALSE, keyed |-> FALSE, shown |-> [a1 |-> \""
         << row_name(shown[0]) << "\", a2 |-> \"" << row_name(shown[1]) << "\"], ai |-> \"" << kTabs[active]
         << "\", home |-> \"" << kTabs[home]
-        << "\", menuAI |-> \"none\", follow |-> FALSE, action |-> \"none\"]";
+        << "\", menuAI |-> \"none\", follow |-> FALSE, action |-> \"none\", told |-> \"none\"]";
     while (written < steps) {
-        const unsigned kind = rng.below(19);
+        const unsigned kind = rng.below(20);
         const Spot& spot = spots[rng.below(6)];
         pre_shows = menu.open();
         pre_open = phase() == Phase::Open;
@@ -226,6 +235,15 @@ int main(int argc, char** argv) {
             if (s.closed && action == "new_session") shown[slot(active)] = rng.below(kRows);
             offer();
             record("pass", "off", "down", "esc", std::nullopt);
+        } else if (kind < 19) {
+            if (!pre_shows) continue;
+            DropMenuOffer now;
+            now.tab = kTabs[active];
+            now.blocked = rng.below(2) == 0;
+            if (now.blocked) now.rows = {"r1", "r2", "r3"};
+            (void)menu.offered(std::move(now));
+            record("gone", "off", "down", "esc", std::nullopt);
+            offer();
         } else {
             const auto s = menu.cancel();
             record("cancel", "off", "down", "esc", follow(s, false));

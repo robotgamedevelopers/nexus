@@ -77,7 +77,7 @@ To add a kind of node: one file pair in `app/window_prax/elements/`, its line in
 | Where Left and Right go at the strip's ends (round to the other end, or stay) | `scripts/views/window_tabs.star` (`event`), and the layer's `tab_navigation_wrap` | the next key |
 | The tab strip: which tabs, their order, their text, which is selected, and how it looks (pill, pulse, reserved width) | `scripts/views/window_tabs.star` (`header`, `tab_title`) | editing the file |
 | The session menu: its rows, their words, lights and mark, its look and its sounds | `scripts/views/window_menus.star`, and the layer's `account_menu` | the next time it opens; an open one's look at once |
-| The session menu's keys: which open it, step it, pick, close it, carry it to another tab or go past it | `scripts/views/window_rules.star` (`session_menu_chords`), and the layer's `window_keys`, `ui_keys`, `session_menu_passes` and `ui_flags` | the next key |
+| The session menu's keys: which open it, step it, pick, close it, carry it to another tab or go past it | `scripts/views/window_rules.star` (`session_menu_chords`), and the layer's `window_keys`, `session_menu_passes` and `ui_flags` | the next key |
 | The kit's palette and text roles (v1's `windowTheme` mapping) | `scripts/views/window_tabs.star` (`kit_theme`) | editing the file |
 | Which key does what, by tab, menu and card | `scripts/views/window_config.star` (`WINDOW_KEYS` and the maps under it) and the layer's key maps; the rules are `scripts/views/window_rules.star` (`key_action`) | the next key, for the keys that go through these rules (below) |
 | What a send key and each slash command does | `scripts/views/commands.star` (`prompt_key`, `COMMANDS`); the prompt's table is locked | as above |
@@ -93,7 +93,7 @@ The rules module answers for every key and every card, and is checked against v1
 window's keys that go through it are the tab keys, hide mode, the session menu's keys and the stop; the hand-drawn window
 still decides the rest. A piece that adds an action to `app/engine/window_actions.cpp` adds its name to `_CARRIED_OUT`
 there, and its keys follow the rules from then on. `nexus_ui set` still refuses `tab_navigation`,
-`tab_navigation_wrap`, `repeating_keys` and `ui_keys`: until it takes them, change their shipped values in the script. A key's name is made in one place, `app/engine/window_keys.h`, for macOS, Linux and Windows.
+`tab_navigation_wrap`, `repeating_keys`, `sounds` and `ui_keys`: until it takes them, change their shipped values in the script. A key's name is made in one place, `app/engine/window_keys.h`, for macOS, Linux and Windows.
 
 ## What happens on an edit
 

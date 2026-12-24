@@ -37,6 +37,7 @@ traceVars == <<phase, hovered, chosen, moving, decided, keyed, shownOf, ai, home
 Pin(s) == /\ phase' = s.phase /\ hovered' = s.hovered /\ chosen' = s.chosen /\ decided' = s.decided
           /\ keyed' = s.keyed /\ shownOf' = s.shown /\ ai' = s.ai /\ home' = s.home /\ menuAI' = s.menuAI
           /\ follow' = s.follow
+          /\ s.told = menuAI'     \* what the window was told of the menu is what it is (drop_menu.h untold)
 
 Step(s) ==
     CASE s.op = "press"  -> M!PressAt(s.at) /\ M!Follow
@@ -49,6 +50,7 @@ Step(s) ==
       [] s.op = "release" -> M!Release
       [] s.op = "select" -> M!SelectAI(s.ai)
       [] s.op = "pass"   -> M!PassKey(s.action)
+      [] s.op = "gone"   -> M!Goes
       [] OTHER           -> FALSE
 
 TraceInit == l = 1 /\ M!Init /\ shownOf = Trace[1].shown /\ ai = Trace[1].ai

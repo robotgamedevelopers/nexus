@@ -70,8 +70,9 @@
 (* menu (OnlyListedLeave).                                                 *)
 (*                                                                         *)
 (* AppSessionMenuTrace.tla checks a random walk of the code against it        *)
-(* (app/window/tests/session_menu_walk.cpp); witnesses/WSessionMenu*.tla are    *)
-(* the reversed witnesses.                                                 *)
+(* (app/window/tests/session_menu_walk.cpp); witnesses/WAppSessionMenu*.tla  *)
+(* are the reversed witnesses. home is always the tab the menu is under:   *)
+(* a tab key that carries it sets both, so the code keeps no home.         *)
 (***************************************************************************)
 EXTENDS Naturals, Sequences, FiniteSets
 
@@ -302,6 +303,13 @@ Cancel ==
          [] OTHER -> UNCHANGED <<phase, hovered, decided>>
     /\ Did("cancel", "off")
 
+\* A card comes over the window, or the AI's sessions are gone: a menu that shows goes, held or open, nothing picked.
+Goes ==
+    /\ phase \in Shows
+    /\ chosen' = None /\ keyed' = FALSE /\ menuAI' = None /\ Close
+    /\ UNCHANGED <<moving, shownOf, ai, home, follow>>
+    /\ Did("gone", "off")
+
 Press == \E at \in Places : PressAt(at)
 Move == \E at \in Places, way \in Ways : MoveTo(at, way)
 Lift == \E at \in Places : LiftAt(at)
@@ -311,7 +319,7 @@ TabStep == (\E d \in {"left", "right"} : TabKey(d)) \/ (\E t \in Tabs : TabTo(t)
 Select == \E a \in Tabs : SelectAI(a)
 Pass == \E a \in Actions : PassKey(a)
 
-NextWithPass(P, M, L, K, C, A, F, B) == ((P \/ M \/ L \/ K \/ Cancel) /\ F) \/ C \/ A \/ Select \/ B
+NextWithPass(P, M, L, K, C, A, F, B) == ((P \/ M \/ L \/ K \/ Cancel) /\ F) \/ C \/ A \/ Select \/ Goes \/ B
 NextWithAll(P, M, L, K, C, A, F) == NextWithPass(P, M, L, K, C, A, F, Pass)
 NextWithCommand(P, M, L, K, C) == NextWithAll(P, M, L, K, C, TabStep, Follow)
 NextWith(P, M, L, K) == NextWithCommand(P, M, L, K, Command)
@@ -327,7 +335,7 @@ TypeOK ==
     /\ keyed \in BOOLEAN
     /\ shownOf \in [AIs -> Rows]
     /\ ai \in Tabs /\ home \in Tabs /\ menuAI \in AIs \cup {None} /\ follow \in BOOLEAN
-    /\ last.op \in {"init", "press", "move", "side", "lift", "cancel", "select", "release"} \cup Keys \cup CmdOps \cup
+    /\ last.op \in {"init", "press", "move", "side", "lift", "cancel", "select", "release", "gone"} \cup Keys \cup CmdOps \cup
                    TabOps \cup Actions
     /\ last.at \in Places \cup Tabs /\ last.from \in Phases /\ last.decided \in BOOLEAN /\ last.lit \in Rows \cup {None}
     /\ last.shown \in [AIs -> Rows] /\ last.keyed \in BOOLEAN /\ last.ai \in Tabs /\ last.home \in Tabs
@@ -413,9 +421,9 @@ FollowLastsWhileHeld ==
 \* An open menu is modal for keys: any other key leaves it open with the same light.
 OpenIsModal == last.op = "other" /\ last.from = "open" => phase = "open" /\ hovered = last.lit
 
-\* Only Enter, Escape, a press off the rows, a listed window action and a tab key close an open menu: every other
+\* Only Enter, Escape, a press off the rows, a listed window action, a tab key and a card close an open menu: every other
 \* binding is taken.
-OnlyListedLeave == last.from = "open" /\ phase = "closed" => last.op \in {"enter", "esc", "press"} \cup Passes \cup TabOps
+OnlyListedLeave == last.from = "open" /\ phase = "closed" => last.op \in {"enter", "esc", "press", "gone"} \cup Passes \cup TabOps
 
 \* A listed action on the open menu closes it on the AI it was under, nothing picked, every session as it was but the
 \* new one new_session shows there; an unlisted one leaves the menu as it was.

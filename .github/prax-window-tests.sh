@@ -4,7 +4,7 @@
 # off) then fails here by name instead of passing with three tests fewer.
 set -euo pipefail
 build=${1:?usage: prax-window-tests.sh <build directory>}
-listed=$(ctest --test-dir "$build" -N -R 'prax|window_module|window_host')
+listed=$(ctest --test-dir "$build" -N -R 'prax|window_module|window_host|session_menu')
 missing=()
 for name in app_window_prax_test app_window_prax_session_menu_test app_window_prax_calls_prax app_window_prax_calls_prax_refuses \
     app_application_holds_no_prax app_nexus-engine_holds_no_prax app_window_module_holds_prax app_window_module_load_test \
