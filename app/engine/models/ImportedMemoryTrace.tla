@@ -21,7 +21,7 @@ Step(r) ==
 TraceInit == Init /\ cursor = 1
 TraceNext == IF cursor < Len(Trace)
     THEN /\ cursor' = cursor + 1
-         /\ Step(Trace[cursor'])
+         /\ Step(Trace[cursor']) /\ Records
     ELSE UNCHANGED allVars
 TraceSpec == TraceInit /\ [][TraceNext]_allVars
 
