@@ -16,6 +16,7 @@
 //               one of its old homes, and is refused a file in a keep-out; an AI with an old home inside a keep-out
 //               does not start (the plan refuses a grant inside a denied directory).
 //   agent ...   (internal) the probe driver real-wall starts: it reads the two start lines, probes, and exits.
+#include "claude_token_fixture.h"
 #include "app/engine/engine.h"
 #include "app/wall/wall.h"
 
@@ -267,6 +268,7 @@ void write_roster(const Scratch& s, const std::string& binary, unsigned cx1_max,
     }
     launch += "}}";
     write_file(s.state / "nexus-config/driver-launch.json", launch);
+    nexus::app::test::store_claude_fixture_tokens(s.state / "nexus-config");
 }
 
 std::string session_of(engine::UnifiedServerEngine& eng, const std::string& ai) {
