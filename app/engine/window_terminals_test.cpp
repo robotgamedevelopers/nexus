@@ -177,6 +177,27 @@ void test_no_shell_runs_unseen() {
     CHECK(early.tabs->close(early.shell, kept, 600, 16, 0));
     early.pump();
     CHECK(early.shells.views.size() == 1 && early.strip() == std::vector<TerminalId>{1});
+    // Closed once the server has spoken but before its screen came, and brought back at once.
+    Rig between;
+    const auto back = between.open();
+    between.window("w2");
+    between.link->tick();
+    between.server->tick();
+    std::vector<std::uint8_t> wire(1u << 20);
+    std::size_t got = 0;
+    CHECK(between.pair.window_side().receive(terminals::kChannelTerminals, wire.data(), wire.size(), got).is_ok());
+    const std::size_t welcome = 12u + (wire[4] | static_cast<std::size_t>(wire[5]) << 8);      // the first frame alone
+    CHECK(welcome < got);
+    between.pair.inject_server_to_window(terminals::kChannelTerminals, {wire.data(), welcome});
+    between.link->tick();
+    CHECK(between.link->linked() && !between.link->current());
+    between.tabs->follow(between.shell, 0);
+    CHECK(between.tabs->close(between.shell, back, 600, 16, 0));
+    between.tabs->reopen();
+    between.link->tick();
+    between.pair.inject_server_to_window(terminals::kChannelTerminals, {wire.data() + welcome, got - welcome});
+    between.pump();
+    CHECK(between.strip() == std::vector<TerminalId>{1} && between.tabs->find(between.active()) != nullptr);
     // Closed here and brought back by another window before this one saw it gone.
     Rig two;
     const auto shared = two.open();
