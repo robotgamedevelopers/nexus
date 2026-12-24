@@ -313,6 +313,14 @@ void a_paste_is_a_file_a_quote_or_a_link() {
     check(paste("Blue moon") == "Blue moon", "the settings turn it off, live: " + r.draft().text);
     clear();
     check(paste(" https://example.com/a ") == " https://example.com/a ", "the link's too");
+    // A link with no room for it is cut like any text, and takes none of the person's words.
+    r.layer = "{}";
+    r.look();
+    clear();
+    r.type(std::string(32 * 1024 - 8, 'y') + "the end");
+    r.key(kHome);
+    const std::string full = paste("https://example.com/abcdef\n");
+    check(full.size() == 32 * 1024 && full.substr(full.size() - 7) == "the end", "the words at the end stay");
     // One too long for what is left is cut, as any text.
     r.layer = "{}";
     r.look();

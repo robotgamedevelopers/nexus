@@ -179,6 +179,7 @@ public:
     void declare(Frame& f, PrLayoutNode parent) override;
     bool event(Frame& f, const PrAppEvent& e) override;
     bool paste(Frame& f, const PrAppEvent& e);
+    std::size_t room(const Frame& f) const;
     // Text, and the keys that edit it: the keys that move, delete and break a line, with whatever is held; the letters of
     // the edits with Command or Control; a character with nothing but Shift. Every other key is the window's.
     bool keyboard(const Frame& f, const PrAppEvent& e) const override {
@@ -1151,6 +1152,15 @@ std::string_view lone_link(std::string_view text) {
     return links.size() == 1 && links.front().start == 0 && links.front().end == link.size() ? link : std::string_view();
 }
 
+// The bytes the draft has room for, those of the selection a text replaces counted.
+std::size_t Prompt::room(const Frame& f) const {
+    const auto at = prUiTextEditSelection(f.ui, edit_);
+    const std::size_t from = std::min(shown_.toDraft(std::min(at.anchor, at.caret)), draft_.size());
+    const std::size_t to = std::min(shown_.toDraft(std::max(at.anchor, at.caret)), draft_.size());
+    const std::size_t used = draft_.size() - (to - from);
+    return used < spec_.limit ? spec_.limit - used : 0;
+}
+
 // What a paste is, before the text's own rules (v1: src/frame_host.cpp, the prompt's paste). False: text at the caret.
 bool Prompt::paste(Frame& f, const PrAppEvent& e) {
     const std::string_view text(e.input.text.data, e.input.text.size);
@@ -1185,7 +1195,7 @@ bool Prompt::paste(Frame& f, const PrAppEvent& e) {
         prUiRequestFrame(f.ui);
         return true;
     }
-    if (link.empty() || link.size() == text.size()) return false;
+    if (link.empty() || link.size() == text.size() || link.size() > room(f)) return false;
     PrAppEvent plain = e;       // the space around it goes, and it comes again as itself
     plain.input.text = PrStringView{link.data(), link.size()};
     prUiPushEvent(f.ui, kPrUiViewportMain, &plain);
@@ -1219,14 +1229,10 @@ bool Prompt::event(Frame& f, const PrAppEvent& e) {
     // Text past the room left, the selection it replaces counted, is cut to fit before the area has it: what the person
     // had stays.
     if ((e.kind == PrAppEventKind_Text || e.kind == PrAppEventKind_Paste) && f.has_keyboard(edit_)) {
-        const auto at = prUiTextEditSelection(f.ui, edit_);
-        const std::size_t from = std::min(shown_.toDraft(std::min(at.anchor, at.caret)), draft_.size());
-        const std::size_t to = std::min(shown_.toDraft(std::max(at.anchor, at.caret)), draft_.size());
-        const std::size_t used = draft_.size() - (to - from);
-        const std::size_t room = used < spec_.limit ? spec_.limit - used : 0;
+        const std::size_t left = room(f);
         const std::string_view text(e.input.text.data, e.input.text.size);
-        if (text.size() <= room) return false;
-        const std::size_t kept = cut_to(text, room);
+        if (text.size() <= left) return false;
+        const std::size_t kept = cut_to(text, left);
         f.emit("{\"kind\":\"prompt_cut\",\"given\":" + std::to_string(text.size()) + ",\"kept\":" + std::to_string(kept) + "}");
         if (kept != 0) {
             PrAppEvent cut = e;

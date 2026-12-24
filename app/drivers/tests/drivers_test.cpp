@@ -3833,6 +3833,26 @@ void test_v1_0_38_to_42_ports_and_slice2_inline_fixes() {
             CHECK(words != std::string::npos && image != std::string::npos && words < image);
             CHECK(line.find(R"("media_type":"image/png","type":"base64"},"type":"image"}])") != std::string::npos);
         }
+        // One past 2000 pixels a side, and those past what one line takes together, go as their paths, which the text says.
+        const auto place = [&](const std::string& name, std::uint32_t side, std::size_t bytes) {
+            std::string file(reinterpret_cast<const char*>(png1x1), sizeof(png1x1));
+            for (int i = 0; i < 4; ++i) file[16 + i] = file[20 + i] = static_cast<char>(side >> (24 - 8 * i));
+            file.resize(std::max(file.size(), bytes), '\0');
+            std::ofstream(img_dir / name, std::ios::binary) << file;
+            return "incoming/" + hex24 + "/" + name + "\n";
+        };
+        const auto images = [](const std::string& line) {
+            std::size_t n = 0;
+            for (auto at = line.find(R"("type":"image")"); at != line.npos; at = line.find(R"("type":"image")", at + 1)) ++n;
+            return n;
+        };
+        const auto wide = claude.encode_turn_start(4, 3, "sid", place("wide.png", 2001, 0) + place("fits.png", 2000, 0), "", "");
+        CHECK(images(wide) == 1 && wide.find("wide.png is 2001 x 2001 pixels, past the 2000 a side") != std::string::npos);
+        std::string four;
+        for (int i = 0; i < 4; ++i) four += place("big" + std::to_string(i) + ".png", 100, 3500u * 1024u);
+        const auto many = claude.encode_turn_start(5, 4, "sid", four + "which one?", "", "");
+        CHECK(images(many) == 3 && many.find("big3.png takes this prompt's images past") != std::string::npos);
+        CHECK(many.find("which one?") != std::string::npos && many.size() < max_write_line_bytes(Harness::Claude));
         for (const std::string& plain : {std::string("hello"), "see incoming/" + hex24 + "/gone.png"}) {
             CHECK(claude.encode_turn_start(3, 2, "sid", plain, "", "").find("\"content\":\"" + plain + "\"") != std::string::npos);
         }
