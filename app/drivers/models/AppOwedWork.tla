@@ -121,8 +121,7 @@ Poll(starts) ==
     LET due == ~alive /\ owed /\ queue # <<>> /\ ~stopped /\ ~held
         goes == Fault # "neverstarts" /\
                 (due \/ (Fault = "startsstopped" /\ ~alive /\ owed /\ queue # <<>> /\ stopped))
-    IN /\ missed' = (missed \/ (due /\ starts /\ ~goes))
-       /\ broke' = (broke \/ (goes /\ stopped /\ starts))
+    IN /\ broke' = (broke \/ (goes /\ stopped /\ starts))
        /\ IF ~goes
           THEN /\ owed' = (owed /\ (alive \/ Fault = "neverstarts"))
                /\ UNCHANGED <<alive, turn, queue, fails, held>>
@@ -133,6 +132,8 @@ Poll(starts) ==
                /\ held' = (fails + 1 >= MaxFails /\ Fault # "startsforever")
                /\ UNCHANGED <<alive, turn, queue, owed>>
        /\ UNCHANGED <<kids, stopped, untold, seen>>
+       \* Judged by what came of it, not by what the step meant to do.
+       /\ missed' = (missed \/ (starts /\ ~alive /\ queue # <<>> /\ ~stopped /\ ~held /\ turn' = "none"))
 
 Next == Person \/ Peer \/ EndTurn \/ Kids \/ Stop \/ Restart \/ Poll(TRUE) \/ Poll(FALSE)
 

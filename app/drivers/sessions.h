@@ -43,6 +43,9 @@ struct DriverFaultToggles {
     bool owed_never_starts = false;
     bool go_on_twice = false;
     bool forget_children = false;
+    // What was left owed opens on a stopped AI; failed starts are not counted out.
+    bool owed_starts_stopped = false;
+    bool starts_never_held = false;
 };
 
 struct SessionConfig {
@@ -248,6 +251,11 @@ public:
     // The engine answers from the bus: an archived session is a closed tab and /restart skips it.
     using LiveSession = std::function<bool(const std::string& session_id)>;
     void set_live_session(LiveSession fn) { live_session_ = std::move(fn); }
+
+    // Whether the person has this AI stopped, as the bus holds it for the whole AI. Unset: each session's own mark is
+    // all there is. What a restart left owed is not started while it says so.
+    using AiStopped = std::function<bool(const std::string& ai_name)>;
+    void set_ai_stopped(AiStopped fn) { ai_stopped_ = std::move(fn); }
 
     ~DriverSessionManager();
     // Release owned processes while the redactor and host are still valid.
@@ -647,6 +655,7 @@ private:
     EngineEnvLookup engine_env_;
     std::vector<std::string> walled_system_reach_;
     LiveSession live_session_;
+    AiStopped ai_stopped_;
     std::vector<ReapingDriver> reaping_;
     TurnRedactorFactory redactor_factory_;
     DriverLog driver_log_;

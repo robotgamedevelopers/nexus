@@ -130,7 +130,7 @@ void test_queued_prompt_survives_crash_and_reopen(const char* repo_root) {
     }
 
     // Phase 2 & 3: Reopen BOTH server & desktop on crashed state -> the queued Turn 2 goes by itself, Turn 1 never again,
-    // verify persisted error banner + queue.size() == 1, then recover cleanly in strict FIFO order.
+    // its turn clears the error banner, and the recovery prompt follows in strict FIFO order.
     {
         unsigned turn1_replays = 0;
         unsigned turn2_sends = 0;

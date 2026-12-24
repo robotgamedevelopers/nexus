@@ -35,10 +35,10 @@ std::string open_method(Harness h, bool loading) {
     }
     return "initialize";
 }
-// The wake's prompt when the driver says its children ended with no summary of them: v1's words for that wake
-// (drivers/rpc/nexus_rpc/wake.json "empty"), what the harness's turn is given, never shown to the person.
 // v1's words to an AI whose work the server's end cut (supervisor.h:100).
 constexpr std::string_view kInterruptedPrompt = "The session was interrupted. Please continue";
+// The wake's prompt when the driver says its children ended with no summary of them: v1's words for that wake
+// (drivers/rpc/nexus_rpc/wake.json "empty"), what the harness's turn is given, never shown to the person.
 constexpr std::string_view kChildrenFinishedWake = "Sub-agents finished.";
 
 JsonValue serialize_string_list(const std::vector<std::string>& values) {
@@ -590,6 +590,7 @@ void DriverSessionManager::shutdown() {
     set_admin_authority(nullptr);
     set_turn_redactor_factory(nullptr);
     live_session_ = nullptr;
+    ai_stopped_ = nullptr;
     sessions_.clear();
     // Handles SIGKILL and remember. This drain is the close path; poll_exit is not running.
     host_.reap_at_close();

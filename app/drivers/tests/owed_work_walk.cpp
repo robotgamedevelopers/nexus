@@ -5,7 +5,7 @@
 // models/AppOwedWork.tla through models/AppOwedWorkTrace.tla.
 //
 // Usage: app_drivers_owed_work_walk SEED STEPS OUT.tla [--faulty-KIND]
-//   KIND: neverstarts, toldtwice, forgetschildren (DriverFaultToggles); the un-faulted model must refuse each.
+//   KIND: neverstarts, toldtwice, forgetschildren, startsstopped, startsforever (DriverFaultToggles); the un-faulted model must refuse each.
 #include "owed_work_rig.h"
 
 #include <cstdint>
@@ -36,6 +36,8 @@ int main(int argc, char** argv) {
         if (kind == "neverstarts") faults.owed_never_starts = true;
         else if (kind == "toldtwice") faults.go_on_twice = true;
         else if (kind == "forgetschildren") faults.forget_children = true;
+        else if (kind == "startsstopped") faults.owed_starts_stopped = true;
+        else if (kind == "startsforever") faults.starts_never_held = true;
         else {
             std::fprintf(stderr, "owed_work_walk: unknown argument %s\n", argv[4]);
             return 2;
@@ -64,6 +66,9 @@ int main(int argc, char** argv) {
                         tb(s.starts_held) + "]");
         ++kinds[op];
     };
+    // The states the walk is for: a poll that finds something owed on a stopped AI, and starts held after three failed.
+    int stopped_owed = 0;
+    int held = 0;
     while (trace.size() < steps) {
         ++now;
         const SessionSnapshot& s = r.snap();
@@ -99,10 +104,12 @@ int main(int argc, char** argv) {
         } else {
             // A start is refused two times in three, so that three in a row come within a walk.
             r.refusing.refuse = next_rand() % 3 != 0;
+            if (s.stopped_by_person && !s.driver_alive && !s.queue.empty()) ++stopped_owed;
             const bool refused = r.refusing.refuse;
             (void)r.mgr->poll_session("s", 0, now);  // a start that fails is the poll's own answer
             r.refusing.refuse = false;
             record(refused ? "pollfail" : "poll");
+            if (r.snap().starts_held) ++held;
         }
     }
     std::ofstream f(argv[3]);
@@ -113,6 +120,6 @@ int main(int argc, char** argv) {
     f << ">>\n=============================================================================\n";
     f.close();
     for (const auto& [k, v] : kinds) std::printf("%s %d, ", k.c_str(), v);
-    std::printf("\nrecords %zu\n", trace.size());
+    std::printf("\nrecords %zu, polls of a stopped AI with something owed %d, with starts held %d\n", trace.size(), stopped_owed, held);
     return f ? 0 : 1;
 }
