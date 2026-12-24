@@ -14,7 +14,7 @@
 // Every value here is made up and could never be a real sign-in.
 #include "app/engine/claude_token.h"
 #include "app/engine/engine.h"
-#include "app/migration/handover.h"
+#include "app/migration/v1_json.h"
 #include "app/wall/wall.h"
 
 #include <algorithm>
@@ -317,10 +317,12 @@ drv::SessionConfig session(const fs::path& base, const char* id, const char* ai,
     scfg.account = account;
     // A program that exists, as the wall resolves the command it wraps; the stand-in spawn never runs it.
     scfg.binary = fs::exists("/usr/bin/true") ? "/usr/bin/true" : "/bin/true";
-    scfg.account_home = (base / "accounts" / account).string();
+    // The AI's own harness home, the only account home a walled seat may be given.
+    scfg.account_home = (base / "harness" / (harness == drv::Harness::Codex ? "codex" : "claude") / ai).string();
     scfg.project_dir = (base / "work" / ai).string();
     std::error_code ec;
     fs::create_directories(scfg.account_home, ec);
+    fs::permissions(scfg.account_home, fs::perms::owner_all, fs::perm_options::replace, ec);
     fs::create_directories(scfg.project_dir, ec);
     return scfg;
 }
