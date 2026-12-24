@@ -74,14 +74,12 @@ foreach(fault recordbeforerelay resend nodedupe keywithoutinbox)
 endforeach()
 
 # The person's /stop and /restart (AppRestart.tla): the owner's rules with no defect (Defects = {}), for a Codex AI
-# and for one whose harness does not boot; its liveness; then the reversed cases. Each model fault, and each known
-# defect of the code (AppRestart.tla, Defects: v2's own, and those of #2144 that land against it), must break the
-# invariant named. The traces of the code that bind this model (AppRestartTrace.tla, the walk
+# and for one whose harness does not boot; its liveness; then the reversed cases. Each model fault, and each defect the
+# code once had (AppRestart.tla, Defects), must break the invariant named. The traces of the code that bind this model (AppRestartTrace.tla, the walk
 # app/tests/restart_walk.cpp) are registered in app/CMakeLists.txt, where the engine the walk drives is built.
 # The whole model takes minutes of TLC (one queued prompt and one message: 93 s with 2 workers on a loaded bench), so
 # it runs only where the 120 s cap is lifted (the nightly): the rules, their liveness, the rules at the bounds the walk
-# keeps to (two queued prompts, two messages), and the code as it is (v2's defects but QueuedIsBusy, whose copies have
-# no bound) for the rules it keeps all the same. Every pull request runs the reversed cases below, in seconds, and the
+# keeps to (two queued prompts, two messages). Every pull request runs the reversed cases below, in seconds, and the
 # trace checks (app/CMakeLists.txt).
 if(NEXUS_TLC_UNCAPPED)
     app_bus_tlc(app_bus_tlc_restart AppRestart AppRestart.cfg pass)
@@ -89,8 +87,6 @@ if(NEXUS_TLC_UNCAPPED)
     app_bus_tlc(app_bus_tlc_restart_live AppRestart AppRestartLive.cfg pass)
     app_bus_tlc(app_bus_tlc_restart_full AppRestart AppRestartFull.cfg pass)
     app_bus_tlc(app_bus_tlc_restart_plain_full AppRestart AppRestartPlainFull.cfg pass)
-    app_bus_tlc(app_bus_tlc_restart_asis AppRestart AppRestartAsIs.cfg pass)
-    app_bus_tlc(app_bus_tlc_restart_asis_plain AppRestart AppRestartAsIsPlain.cfg pass)
 endif()
 app_bus_tlc(app_bus_tlc_restart_earlymail AppRestart witnesses/WAppRestartEarlyMail.cfg invariant
             PROPERTY HeldMailAfterPerson)
@@ -98,7 +94,7 @@ app_bus_tlc(app_bus_tlc_restart_deadready AppRestart witnesses/WAppRestartDeadRe
             PROPERTY RestartAnswerTrue)
 app_bus_tlc(app_bus_tlc_restart_oldlive AppRestart witnesses/WAppRestartOldLive.cfg invariant
             PROPERTY NoOldDriver)
-# v2's defects.
+# v2's defects before /restart was the stop path.
 app_bus_tlc(app_bus_tlc_restart_noseengate AppRestart witnesses/WAppRestartNoSeenGate.cfg invariant
             PROPERTY RestartAnswerTrue)
 app_bus_tlc(app_bus_tlc_restart_waitsforturn AppRestart witnesses/WAppRestartWaitsForTurn.cfg invariant
@@ -113,7 +109,7 @@ app_bus_tlc(app_bus_tlc_restart_siblingkeepshold AppRestart witnesses/WAppRestar
             PROPERTY HoldOnlyWhileOwed)
 app_bus_tlc(app_bus_tlc_restart_killwithheld_slate AppRestart witnesses/WAppRestartKillWithheldSlate.cfg invariant
             PROPERTY BlankSlateHolds)
-# #2144's defects, modelled so that it lands against this model.
+# The first #2144's defects.
 app_bus_tlc(app_bus_tlc_restart_killwithheld AppRestart witnesses/WAppRestartKillWithheld.cfg invariant
             PROPERTY NoOldDriver)
 app_bus_tlc(app_bus_tlc_restart_latch_hold AppRestart witnesses/WAppRestartLatchHold.cfg invariant

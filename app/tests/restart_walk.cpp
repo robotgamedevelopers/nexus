@@ -681,9 +681,10 @@ struct Walk {
         case Op::BootErr: return running && x.boot != "ready" && p->boot_id != 0 &&
                                  p->boot_kind == (x.boot == "init" ? 1 : 2);
         case Op::Timeout: {
-            // A boot to time out, or a driver older than its AI's latest /restart (one a restart waits on).
+            // A boot to time out, a driver that has said nothing yet (a restart may wait on it), or one older than its
+            // AI's latest /restart.
             for (int u = 0; u < kTabs; ++u) {
-                if ((st.tab[u].live && st.tab[u].boot != "ready") || st.tab[u].stale > 0) return true;
+                if ((st.tab[u].live && (st.tab[u].boot != "ready" || !st.tab[u].said)) || st.tab[u].stale > 0) return true;
             }
             return false;
         }
@@ -740,7 +741,7 @@ struct Walk {
                 for (int u = 0; u < kTabs; ++u) {
                     if (kTabAi[u] == a) held_mail += now.tab[u].live_ids().size();
                 }
-                if (held_mail > 0 && (answer == "ready" || answer == "started")) {
+                if (held_mail > 0 && answer != "failed") {
                     for (int u = 0; u < kTabs; ++u) {
                         if (kTabAi[u] == a) (void)eng->drivers().end_stop_by_person(sid[u], clock.now_ms());
                     }

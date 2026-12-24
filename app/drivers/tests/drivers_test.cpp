@@ -6531,7 +6531,7 @@ void test_vendor_line_over_cap_turn_rule_edges() {
     if (log.size() == 1) CHECK(log[0].find("the driver is already stopping") != std::string::npos);
     CHECK(!noticed("s-closing", "nexus reads"));
 
-    // Restarting: the person's /restart waits for the open turn.
+    // Restarting: the person's /restart ended the turn and its driver; the fresh one's line meets no turn.
     log.clear();
     {
         SessionConfig rc = mock_cfg("s-restart");
@@ -6541,12 +6541,13 @@ void test_vendor_line_over_cap_turn_rule_edges() {
     CHECK(mgr->submit_prompt("s-restart", "turn 1", nullptr, false).is_ok());
     CHECK(mgr->session("s-restart")->open_turn == 1);
     std::string answer;
-    CHECK(mgr->restart_driver("s-restart", true, ++now, &answer).is_ok());
-    CHECK(answer.find("waiting for open turns") != std::string::npos);
+    CHECK(mgr->restart_driver("s-restart", ++now, &answer).is_ok());
+    CHECK(answer.find("a fresh driver is starting") != std::string::npos);
+    CHECK(mgr->session("s-restart")->open_turn == 0);
     host.enqueue_stdout_bytes_all(std::string(70, 'r') + "\n");
     CHECK(mgr->poll_session("s-restart", 0, ++now).is_ok());
     CHECK(log.size() == 1);
-    if (log.size() == 1) CHECK(log[0].find("the driver is already stopping") != std::string::npos);
+    if (log.size() == 1) CHECK(log[0].find("no turn is open") != std::string::npos);
     CHECK(!noticed("s-restart", "nexus reads"));
     std::printf("  PASS test_vendor_line_over_cap_turn_rule_edges\n");
 }

@@ -993,9 +993,9 @@ if(NEXUS_UNIFIED_ENGINE)
         endif()
 
         # The walk's traces, checked by TLC through bus/models/AppRestartTrace.tla (with NEXUS_ENGINE_MODELS, as the
-        # EngineGrant checks above): every recorded step must be the AppRestart action its operation names. The
-        # model follows the code's known defects (AppRestartTrace.cfg, Defects), so a seed fails when the code does
-        # anything else the model does not allow, and each faulty walk must be rejected.
+        # EngineGrant checks above): every recorded step must be the AppRestart action its operation names. A
+        # seed fails when the code does anything the rules do not allow (Defects = {}), and each faulty walk must be
+        # rejected.
         if(NEXUS_ENGINE_MODELS)
             function(restart_trace_tlc name expect seed steps)
                 set(defs -DWORK=${CMAKE_CURRENT_BINARY_DIR}/models/work/${name}
@@ -1020,6 +1020,14 @@ if(NEXUS_UNIFIED_ENGINE)
             restart_trace_tlc(app_engine_tlc_restart_trace_faulty_deadready invariant 2 100 deadready)
             restart_trace_tlc(app_engine_tlc_restart_trace_faulty_oldalive invariant 1 100 oldalive)
         endif()
+
+        add_executable(app_engine_restart_stop_test tests/engine_restart_stop_test.cpp)
+        target_link_libraries(app_engine_restart_stop_test PRIVATE nexus_app_engine)
+        target_compile_definitions(app_engine_restart_stop_test PRIVATE
+            NEXUS_TEST_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/..")
+        target_compile_options(app_engine_restart_stop_test PRIVATE ${app_warnings})
+        add_test(NAME app_engine_restart_stop_test COMMAND app_engine_restart_stop_test)
+        set_tests_properties(app_engine_restart_stop_test PROPERTIES LABELS unit TIMEOUT 60)
 
         # app_engine_tests: every engine test executable defined above, found by name (engine_* or app_engine_*),
         # so v2-unified.yml builds them all with one target and a new one cannot go unbuilt in CI.

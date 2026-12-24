@@ -29,12 +29,13 @@
 (* Every action is a function of the state before it: the code decides, the     *)
 (* outside world only chooses which event comes next.                           *)
 (*                                                                              *)
-(* Defects is the set of ways the code departs from the rules; with Defects =   *)
+(* The code keeps every rule (AppRestartTrace.cfg, Defects = {}). Defects are   *)
+(* the ways it once departed from them, kept as reversed cases: with Defects =  *)
 (* {} the model is the rules and every invariant holds. Each name makes the     *)
 (* model do what the code does at the lines given beside it, so that (1) TLC    *)
 (* shows which invariant that defect breaks and (2) a trace of the code can be  *)
-(* checked past a defect already known. When a defect is fixed its name leaves  *)
-(* AppRestartTrace.cfg. Lines are of v2 at a172a85b1.                           *)
+(* checked past a defect already known. Lines are of v2 at a172a85b1, before     *)
+(* the code was fixed.                                                          *)
 (*   "NoSeenGate"     restart.cpp restart_driver, restart_end_and_start: the     *)
 (*                    fresh driver is started and the answer says so at once     *)
 (*                    ("started"), for every harness; nothing waits to see it    *)
@@ -60,9 +61,8 @@
 (*                    blank_slate: a /stop whose stop line cannot be written    *)
 (*                    leaves the turn running on its driver. (With NoSeenGate a *)
 (*                    /restart ignores the failed line and waits, as above.)     *)
-(* The code of pull request #2144 (Make /restart the stop path, then a fresh    *)
-(* driver), not on v2, departs in these ways, modelled so that it can land       *)
-(* against this model: "KillWithheld" also for /restart (a session whose stop    *)
+(* The first code of pull request #2144 (Make /restart the stop path, then a    *)
+(* fresh driver) departed in these ways: "KillWithheld" also for /restart (a session whose stop    *)
 (* line fails is neither ended nor started and the restart fails); "Latch-      *)
 (* Overrides" (only the fresh driver's own exit ends restart_pending, and at     *)
 (* Ready it sets await_person whatever the person did since); "ReadyAtFork" (a  *)
@@ -537,7 +537,8 @@ Can(C, op, t) ==
          [] op = "exit"       -> up
          [] op = "bootok"     -> up /\ x.boot # "ready"
          [] op = "booterr"    -> up /\ x.boot # "ready"
-         [] op = "timeout"    -> \E u \in Tabs : Unseen(C, u) \/ C.s[u].stale > 0
+         [] op = "timeout"    -> \E u \in Tabs : \/ Unseen(C, u) \/ C.s[u].stale > 0
+                                                 \/ (C.s[u].proc = "live" /\ ~C.s[u].said)
          [] op = "stdinclose" -> up /\ x.wr # "closed"
          [] op = "queuefull"  -> up /\ x.wr = "ok"
          [] op = "queuedrain" -> up /\ x.wr = "full"
