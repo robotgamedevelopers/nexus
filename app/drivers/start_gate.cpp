@@ -85,7 +85,7 @@ Status DriverSessionManager::refuse_start(Runtime& rt, std::string reason) {
 Status DriverSessionManager::say_refused_wait(Runtime& rt, const Status& why) {
     if (std::any_of(rt.snap.queue.begin(), rt.snap.queue.end(), [](const auto& q) { return !q.is_peer && !q.is_wake; })) {
         say_start_refused(rt, why);
-    } else {
+    } else if (rt.snap.last_error_message != scrub_text(why.message())) {  // else the start recorded itself (Codex's boot)
         rt.snap.last_turn_errored = true;
         rt.snap.last_error_code = "driver_start";
         rt.snap.last_error_message = scrub_text(why.message());
