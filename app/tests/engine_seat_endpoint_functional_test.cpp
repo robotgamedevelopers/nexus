@@ -1409,7 +1409,10 @@ void test_per_endpoint_memory_bounds_line_limit_and_stalled_reader() {
         CHECK(seps->acquire(sa, /*admin=*/true, /*is_child=*/false, a3).is_ok());
         const int again = connect_unix_stream(a3.mcp_socket);
         CHECK(again >= 0 && write_line_fd(again, batch_call(83)));
-        pump_until_lines(eng, again, rx, lines, 1, 400);
+        for (int i = 0; i < 5000 && lines.empty(); ++i) {  // bounded: 5 s for the close to end
+            pump_until_lines(eng, again, rx, lines, 1, 1);
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
         CHECK(lines.size() == 1u && lines[0].find("\"id\":83") != std::string::npos);
         ::close(again);
         ::close(other);
@@ -1989,8 +1992,10 @@ void test_walled_driver_end_to_end_linux_and_macos() {
             CHECK(std::chrono::steady_clock::now() - t0 < std::chrono::seconds(10));
             CHECK(eng.seat_endpoints()->active_client_count("73", false) == 0u);
             ::close(*dial.owned_child_fd);
-            eng.pump_seat_endpoints();
-            eng.pump_seat_endpoints();
+            for (int i = 0; i < 200; ++i) {  // the passed one is closed on the seat's lane, and then the end is read
+                eng.pump_seat_endpoints();
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
             CHECK(!eng.seat_endpoints()->wait_for_io(20));
             ::close(l);
             ::close(p);

@@ -227,6 +227,7 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/session_facts.cpp
         engine/server_dashboards.h
         engine/ui_layer_store.h
+        engine/seat_closer.h
         engine/seat_endpoints.h
         engine/seat_endpoints.cpp
         engine/window_facts.h
