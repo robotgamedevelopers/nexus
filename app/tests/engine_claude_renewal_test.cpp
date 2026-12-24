@@ -311,14 +311,12 @@ void a_lost_login_outlives_a_restart() {
     for (const int how : {0, 1, 2, 3}) {
         const bool prompt_between = how % 2 == 1;
         Rig r(true, record_of(1, kStart));
-        if (how >= 2) {  // a driver has run
-            CHECK(r.person("prompt-zero").is_ok());
-            r.answer();
-        }
+        if (how >= 2) CHECK(r.person("prompt-zero").is_ok());  // a driver has run, and its turn is open
         r.clock.now += 9 * kHour;
         r.wire->provider.live.clear();
         CHECK(r.person("first").is_ok());
         CHECK(r.look() == 1);
+        if (how >= 2) r.refuse();
         CHECK(r.snap().sign_in_held);
         r.eng->close();
         r.host.tokens.clear();
