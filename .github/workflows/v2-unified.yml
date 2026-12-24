@@ -166,6 +166,10 @@ jobs:
           cargo_bin=$(dirname "$(rustup which --toolchain "$RUSTUP_TOOLCHAIN" cargo)")
           export PATH="$cargo_bin:$PATH"
           sdk_path=$(xcrun --sdk macosx --show-sdk-path)
+          # The pinned OpenSSL of outbound calls (macOS has none to link), built once per machine into its nexus-ci
+          # cache; with it there this takes no time. 13.0 is the root CMakeLists.txt's oldest macOS for v2.
+          NEXUS_OPENSSL_ROOT=$(MACOSX_DEPLOYMENT_TARGET=13.0 bash .github/openssl-pinned.sh "$NEXUS_CACHES")
+          export NEXUS_OPENSSL_ROOT
           # -U '*_TESTS': each layer's tests option takes its default (the Linux legs say why).
           cmake -S . -B "$NEXUS_BUILD" -G Ninja -U '*_TESTS' \
             -DCMAKE_BUILD_TYPE=Release \
@@ -173,7 +177,8 @@ jobs:
             -DNEXUS_PRAX_WINDOW=ON \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache \
             -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
-            -DCMAKE_OBJCXX_COMPILER_LAUNCHER=ccache
+            -DCMAKE_OBJCXX_COMPILER_LAUNCHER=ccache \
+            "-DNEXUS_OPENSSL_ROOT=$NEXUS_OPENSSL_ROOT"
           cmake --build "$NEXUS_BUILD" --parallel "$JOBS" --target all \
             nexus_core nexus_app nexus-engine application nexus_unified_client_app nexus_application_bridge application_bridge_test packaging_cutover_test \
             build_unit_core_inputs build_unit_app_inputs nexus_ui_kit_inputs build_unit_app_window_inputs \
@@ -199,10 +204,12 @@ jobs:
           #    killall's own, differs from glibc's (under a second); the process table the kill guard reads natively
           #    (sysctl on macOS, /proc on Linux), the hook calls' wire and ledger, and their judgement off the loop.
           #  - the Prax window (row 4.3) with the Mac's fonts: app_window_prax_test and its calls-Prax check and witness.
+          #  - outbound calls (row 1.11), whose TLS library and certificate check (SecTrust) differ on macOS.
           mac_only='macos_.*|core_apple_.*|core_macos_.*'
           mac_shared='app_wall_test|app_engine_wall_test|app_engine_walled_runner_functional_test|app_engine_seat_endpoint_test|app_engine_seat_endpoint_functional_test|app_engine_descriptor_limit_test|app_engine_first_turn_desktop_test|app_engine_desktop_two_session_switch_test|app_engine_desktop_dual_provider_test|app_engine_desktop_non_admin_first_turn_test|app_engine_bridge_test|engine_composer_checkpoint_test|app_engine_roster_selection_test|nexus_engine_self_check|v1_to_v2_handover_rehearsal_test|app_migration_cutover_refused|core_all_layers_integration_test|a13_starlark_unit|ui_kit_test|starlark_offline_cache_test|app_migration_importer_test|app_migration_importer_walk|app_migration_importer_no_units|app_migration_importer_no_units_planted|app_engine_import_gate_test|nexus_engine_import_cli|app_window_prax_test|app_window_prax_calls_prax|app_window_prax_calls_prax_refuses|app_engine_desktop_prax_window_test|app_application_holds_no_prax|app_nexus-engine_holds_no_prax|app_window_module_holds_prax|app_window_module_load_test|app_window_module_install_test|app_engine_account_homes_test|app_engine_desktop_window_keys_test|app_guards_test|app_guards_words_test|app_guards_proc_table_test|app_drivers_hook_calls|app_engine_admin_guard_jobs_test'
+          mac_outbound='app_outbound_functional_test|app_outbound_test|app_outbound_secret_scan_test|app_outbound_bsky_test'
           bash .github/ctest.sh --test-dir "$NEXUS_BUILD" -LE '^nightly$' -j "$TEST_JOBS" --output-on-failure \
-            -R "^($mac_only|$mac_shared)$"
+            -R "^($mac_only|$mac_shared|$mac_outbound)$"
 
   engine-grant-models:
     name: v2-unified (engine-grant models)

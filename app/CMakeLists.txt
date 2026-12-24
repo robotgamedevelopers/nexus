@@ -137,11 +137,12 @@ app_check_link_libraries(nexus_app_seat_streams)
 app_check_link_libraries(nexus_app_broker)
 # No source under app/ carries a hash, cipher or signature of its own: core/crypto is the one copy. Allowed for now,
 # each still to move with its row: the vault's AEAD and ML-KEM (the rest of its crypto is core's since #2285),
-# the Starlark host's builtins, and edges' SHA-1 for git object names (core/crypto has no SHA-1 yet). Also allowed:
+# the Starlark host's builtins, and edges' SHA-1 for git object names (core/crypto has no SHA-1 yet). Allowed to stay:
+# outbound's MD5, for SMTP's CRAM-MD5 alone, which core/crypto is not to offer to anything else. Also allowed:
 # the users DST test, whose RNG seed is SHA-512's first initial value (a constant, not a hash), and the planted
 # fixtures below.
 set(no_own_crypto_allow
-    "app/vault/src/crypto_aead.cpp|app/vault/src/crypto_mlkem768.cpp|app/starlark/rust/src/game_builtins.rs|app/edges/commit_identity.cpp|app/users/tests/users_dst_test.cpp|app/cmake/no_own_crypto_planted/")
+    "app/vault/src/crypto_aead.cpp|app/vault/src/crypto_mlkem768.cpp|app/starlark/rust/src/game_builtins.rs|app/edges/commit_identity.cpp|app/outbound/cram_md5.cpp|app/users/tests/users_dst_test.cpp|app/cmake/no_own_crypto_planted/")
 add_test(NAME app_no_own_crypto
          COMMAND ${CMAKE_COMMAND} -DSOURCE_DIRS=${CMAKE_CURRENT_SOURCE_DIR} "-DALLOW=${no_own_crypto_allow}"
                  -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/check_no_own_crypto.cmake)
@@ -156,6 +157,7 @@ set(no_own_crypto_planted
     "aes|cmake/no_own_crypto_planted|aes_sbox.inc holds 0x63,0x7c,0x77,0x7b"
     "chacha20|cmake/no_own_crypto_planted|chacha.cc holds expand32-bytek"
     "sha1|cmake/no_own_crypto_planted|sha1.hpp holds 0xc3d2e1f0"
+    "md5|cmake/no_own_crypto_planted|md5.cpp holds 0xd76aa478"
     "mlkem_separator|cmake/no_own_crypto_planted|mlkem.mm holds 62209"
     "rust_decimal|cmake/no_own_crypto_planted|separators.rs holds 8380417"
     "rust_hex|cmake/no_own_crypto_planted|separators.rs holds 0x428a2f98"
