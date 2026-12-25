@@ -57,6 +57,8 @@ _SLASH_COMMANDS = {
     "/terminal": ("unavailable", 0),
     "/update": ("unavailable", 0),
     "/login": ("account_hint", -1),
+    # v2 runs no sign-in yet (row 2.5 part 4). Never sent as a prompt: a harness has a command of its own by that name.
+    "/signin": ("sign_in_hint", -1),
     "/select": ("account_hint", -1),
     "/switch": ("account_hint", -1),
 }
@@ -79,6 +81,8 @@ def route_slash_command(text):
     args = words[1:]
     if op == "account_hint":
         return {"op": "notice", "args": ["Use /account"]}
+    if op == "sign_in_hint":
+        return {"op": "notice", "args": ["nexus cannot run the vendor's sign-in yet: sign in with its own program, then prompt again"]}
     if op == "unavailable":
         return {"op": "notice", "args": [verb + " is unavailable in this client"]}
     if op == "usage":
@@ -88,6 +92,9 @@ def route_slash_command(text):
         return {"op": "goal", "args": [text.strip()[len(verb):].strip()]}
     if op == "name":
         return {"op": "name", "args": []}
+    if op == "stop":
+        # "/stop all" and a stop with anything after it are the same stop: every session of the AI (v1 hub.cpp:586-596).
+        return {"op": "stop", "args": []}
     if op == "restart" and args == ["window"]:
         return {"op": "restart_window", "args": []}
     if op == "restart" and args:
@@ -111,6 +118,8 @@ def test_route_slash_command():
         ("  /Extra-Usage\nmore", "notice", [_PURCHASE_NOTICE]),
         ("/buyout", "prompt", []),
         ("/stop", "stop", []),
+        ("/stop all", "stop", []),
+        ("  /stop now please", "stop", []),
         ("  /clear  ", "clear", []),
         ("/clear extra", "notice", ["Use /clear"]),
         ("/restart", "restart", []),
@@ -125,6 +134,7 @@ def test_route_slash_command():
         ("/info extra", "notice", ["Use /info"]),
         ("/model a b c", "notice", ["Use /model [model [effort]]"]),
         ("/select example", "notice", ["Use /account"]),
+        ("/signin", "notice", ["nexus cannot run the vendor's sign-in yet: sign in with its own program, then prompt again"]),
         ("/help", "notice", ["/help is unavailable in this client"]),
         ("/tmp/example", "prompt", []),
         ("/model_card", "prompt", []),

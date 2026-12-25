@@ -191,6 +191,8 @@ Status DriverSessionManager::apply_next_account(Runtime& rt, std::uint64_t now_m
         snap.last_error_code.clear();
         snap.last_error_message.clear();
         snap.wake_pending = false;
+        snap.starts_held = false;       // v1 Supervisor::setAccount: held_ and failed_
+        snap.failed_starts = 0;
     }
     (void)apply_credits_book_if_idle(snap, now_ms);
     rt.settings = {};

@@ -247,7 +247,10 @@ void SecretService::ask_again(const std::string& account) { hub_->report_signed_
 
 void SecretService::prompted(const std::string& session_id) {
     const drivers::SessionSnapshot* s = env_.drivers != nullptr ? env_.drivers->session(session_id) : nullptr;
-    if (s != nullptr && s->sign_in_held && !s->config.account.empty()) ask_again(s->config.account);
+    if (s == nullptr || s->config.account.empty()) return;
+    // The prompt itself lifts the session's own hold and tries the login once more (app/drivers/sign_in.cpp): the account
+    // stays signed out until one is there.
+    if (s->sign_in_held || env_.drivers->account_signed_out(s->config.account)) ask_again(s->config.account);
 }
 
 void SecretService::follow_holds() {

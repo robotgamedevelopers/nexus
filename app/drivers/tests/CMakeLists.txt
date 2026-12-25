@@ -12,6 +12,26 @@ add_executable(app_drivers_walk drivers_walk.cpp)
 target_link_libraries(app_drivers_walk PRIVATE nexus_app_drivers_mock_on)
 target_compile_options(app_drivers_walk PRIVATE ${app_drivers_test_warnings})
 
+# The Muse approvals' trace walk (models/MuseApprovalsTrace.tla).
+add_executable(app_drivers_muse_approvals_walk muse_approvals_walk.cpp)
+target_link_libraries(app_drivers_muse_approvals_walk PRIVATE nexus_app_drivers)
+target_compile_options(app_drivers_muse_approvals_walk PRIVATE ${app_drivers_test_warnings})
+
+# The sign-in walk (models/AppDriversSignInTrace.tla; row 2.5).
+add_executable(app_drivers_sign_in_walk sign_in_walk.cpp)
+target_link_libraries(app_drivers_sign_in_walk PRIVATE nexus_app_drivers)
+target_compile_options(app_drivers_sign_in_walk PRIVATE ${app_drivers_test_warnings})
+
+# The Codex boot walk (models/CodexBootTrace.tla; row 2.5 part 3: the account read before the thread).
+add_executable(app_drivers_codex_boot_walk codex_boot_walk.cpp)
+target_link_libraries(app_drivers_codex_boot_walk PRIVATE nexus_app_drivers)
+target_compile_options(app_drivers_codex_boot_walk PRIVATE ${app_drivers_test_warnings})
+
+# Swap row 3.10: the upgrade drain's trace walk (models/AppUpgradeDrainTrace.tla).
+add_executable(app_drivers_upgrade_drain_walk upgrade_drain_walk.cpp)
+target_link_libraries(app_drivers_upgrade_drain_walk PRIVATE nexus_app_drivers)
+target_compile_options(app_drivers_upgrade_drain_walk PRIVATE ${app_drivers_test_warnings})
+
 # The person's empty Enter with prompts queued: its trace walk (models/AppTakeQueueTrace.tla).
 add_executable(app_drivers_take_queue_walk take_queue_walk.cpp)
 target_link_libraries(app_drivers_take_queue_walk PRIVATE nexus_app_drivers)
@@ -42,7 +62,49 @@ add_executable(app_drivers_hook_calls_walk hook_calls_walk.cpp)
 target_link_libraries(app_drivers_hook_calls_walk PRIVATE nexus_app_drivers)
 target_compile_options(app_drivers_hook_calls_walk PRIVATE ${app_drivers_test_warnings})
 
+# Muse's spawn calls' trace walk (models/MuseSpawnsTrace.tla).
+add_executable(app_drivers_muse_spawns_walk muse_spawns_walk.cpp)
+target_link_libraries(app_drivers_muse_spawns_walk PRIVATE nexus_app_drivers)
+target_compile_options(app_drivers_muse_spawns_walk PRIVATE ${app_drivers_test_warnings})
+
+# Keeping each vendor CLI up to date: the trace walk (models/VendorUpdateTrace.tla).
+add_executable(app_drivers_vendor_update_walk vendor_update_walk.cpp)
+target_link_libraries(app_drivers_vendor_update_walk PRIVATE nexus_app_drivers_base)
+target_compile_options(app_drivers_vendor_update_walk PRIVATE ${app_drivers_test_warnings})
+
+# The usage book's trace walk (models/UsageBookTrace.tla).
+add_executable(app_drivers_usage_book_walk usage_book_walk.cpp)
+target_link_libraries(app_drivers_usage_book_walk PRIVATE nexus_app_drivers)
+target_compile_options(app_drivers_usage_book_walk PRIVATE ${app_drivers_test_warnings})
+
 if(APP_DRIVERS_TESTS)
+    # Muse's spawn calls (muse_spawns.h): a failed spawn's child, tied calls, the stuck line, through the adapter.
+    add_executable(app_drivers_muse_spawns_test muse_spawns_test.cpp)
+    target_link_libraries(app_drivers_muse_spawns_test PRIVATE nexus_app_drivers)
+    target_compile_options(app_drivers_muse_spawns_test PRIVATE ${app_drivers_test_warnings})
+    add_test(NAME app_drivers_muse_spawns COMMAND app_drivers_muse_spawns_test)
+    set_tests_properties(app_drivers_muse_spawns PROPERTIES LABELS unit TIMEOUT 60)
+    # The read of a Muse session's log before a resume (muse_resume_read.h): the driver's log alone. It writes only
+    # under its own working directory.
+    add_executable(app_drivers_muse_resume_read_test muse_resume_read_test.cpp)
+    target_link_libraries(app_drivers_muse_resume_read_test PRIVATE nexus_app_drivers)
+    target_compile_options(app_drivers_muse_resume_read_test PRIVATE ${app_drivers_test_warnings})
+    set(resume_read_dir ${CMAKE_CURRENT_BINARY_DIR}/muse_resume_read)
+    file(MAKE_DIRECTORY ${resume_read_dir})
+    add_test(NAME app_drivers_muse_resume_read COMMAND app_drivers_muse_resume_read_test
+             WORKING_DIRECTORY ${resume_read_dir})
+    set_tests_properties(app_drivers_muse_resume_read PROPERTIES LABELS unit TIMEOUT 60)
+    # Each seed the trace checks run (models/CMakeLists.txt) reaches every case the passing trace must hold. Each runs
+    # in a directory of its own, where it writes its trace.
+    foreach(seed 1 2 3)
+        set(walk_dir ${CMAKE_CURRENT_BINARY_DIR}/muse_spawns_walk_reach_${seed})
+        file(MAKE_DIRECTORY ${walk_dir})
+        add_test(NAME app_drivers_muse_spawns_walk_reach_${seed}
+                 COMMAND app_drivers_muse_spawns_walk ${seed} 600 MuseSpawnsTraceData.tla --reach
+                 WORKING_DIRECTORY ${walk_dir})
+        set_tests_properties(app_drivers_muse_spawns_walk_reach_${seed} PROPERTIES LABELS unit TIMEOUT 60)
+    endforeach()
+
     add_executable(muse_terminal_test muse_terminal_test.cpp)
     target_link_libraries(muse_terminal_test PRIVATE nexus_app_drivers)
     target_compile_options(muse_terminal_test PRIVATE ${app_drivers_test_warnings})
@@ -55,6 +117,13 @@ if(APP_DRIVERS_TESTS)
     target_compile_options(app_drivers_session_open_test PRIVATE ${app_drivers_test_warnings})
     add_test(NAME app_drivers_session_open COMMAND app_drivers_session_open_test)
     set_tests_properties(app_drivers_session_open PROPERTIES LABELS unit TIMEOUT 60)
+
+    # A Muse turn's completed agentMessage is its reply text, and no other turn's ever is (v1 backends.py:2962-2965).
+    add_executable(muse_reply_test muse_reply_test.cpp)
+    target_link_libraries(muse_reply_test PRIVATE nexus_app_drivers)
+    target_compile_options(muse_reply_test PRIVATE ${app_drivers_test_warnings})
+    add_test(NAME muse_reply_unit COMMAND muse_reply_test)
+    set_tests_properties(muse_reply_unit PROPERTIES LABELS unit TIMEOUT 60)
 
     add_executable(fake_vendor_cli fake_vendor_cli.cpp)
     target_link_libraries(fake_vendor_cli PRIVATE nexus_app_drivers)
@@ -69,6 +138,14 @@ if(APP_DRIVERS_TESTS)
 
     add_test(NAME app_drivers_unit COMMAND app_drivers_test --unit)
     set_tests_properties(app_drivers_unit PROPERTIES LABELS unit TIMEOUT 60)
+
+    # Swap row 3.10: an upgrade's drain over the real session manager (upgrade_drain.h).
+    add_executable(app_drivers_upgrade_drain_test upgrade_drain_test.cpp)
+    target_link_libraries(app_drivers_upgrade_drain_test PRIVATE nexus_app_drivers)
+    target_compile_options(app_drivers_upgrade_drain_test PRIVATE ${app_drivers_test_warnings})
+    add_test(NAME app_drivers_upgrade_drain_test COMMAND app_drivers_upgrade_drain_test)
+    set_tests_properties(app_drivers_upgrade_drain_test PROPERTIES LABELS unit TIMEOUT 60
+                         FAIL_REGULAR_EXPRESSION "Sanitizer|runtime error:")
 
     add_test(NAME app_drivers_stop COMMAND app_drivers_test --stop)
     set_tests_properties(app_drivers_stop PROPERTIES LABELS unit TIMEOUT 60)
@@ -105,6 +182,16 @@ if(APP_DRIVERS_TESTS)
     add_test(NAME app_drivers_hook_calls COMMAND app_drivers_hook_calls_test)
     set_tests_properties(app_drivers_hook_calls PROPERTIES LABELS unit TIMEOUT 60)
 
+    # Keeping each vendor CLI up to date (vendor_update.h): the book and the steps over a fake vendor; one test per
+    # group, so they run in parallel.
+    add_executable(app_drivers_vendor_update_test vendor_update_test.cpp)
+    target_link_libraries(app_drivers_vendor_update_test PRIVATE nexus_app_drivers_base)
+    target_compile_options(app_drivers_vendor_update_test PRIVATE ${app_drivers_test_warnings})
+    foreach(group versions engine steps text)
+        add_test(NAME app_drivers_vendor_update_${group} COMMAND app_drivers_vendor_update_test ${group})
+        set_tests_properties(app_drivers_vendor_update_${group} PROPERTIES LABELS unit TIMEOUT 60)
+    endforeach()
+
     add_test(NAME app_drivers_mock_refused COMMAND app_drivers_mock_refused_test --mock-refused)
     set_tests_properties(app_drivers_mock_refused PROPERTIES LABELS unit TIMEOUT 60)
 
@@ -128,6 +215,20 @@ if(APP_DRIVERS_TESTS)
     add_test(NAME app_drivers_cases COMMAND app_drivers_cases_test)
     set_tests_properties(app_drivers_cases PROPERTIES LABELS unit TIMEOUT 60)
 
+    # Each child agent's label, model and effort, per harness, and the rows `who` reads (child_rows.h).
+    add_executable(app_drivers_child_agents_test child_agents_test.cpp)
+    target_link_libraries(app_drivers_child_agents_test PRIVATE nexus_app_drivers)
+    target_compile_options(app_drivers_child_agents_test PRIVATE ${app_drivers_test_warnings})
+    add_test(NAME app_drivers_child_agents COMMAND app_drivers_child_agents_test)
+    set_tests_properties(app_drivers_child_agents PROPERTIES LABELS unit TIMEOUT 60)
+
+    # Where the turns, wakes, limits, steers and the upgrade's drain meet one another (rows 2.7, 2.8, 2.10, 3.10).
+    add_executable(app_drivers_crossings_test crossings_test.cpp)
+    target_link_libraries(app_drivers_crossings_test PRIVATE nexus_app_drivers)
+    target_compile_options(app_drivers_crossings_test PRIVATE ${app_drivers_test_warnings})
+    add_test(NAME app_drivers_crossings COMMAND app_drivers_crossings_test)
+    set_tests_properties(app_drivers_crossings PROPERTIES LABELS unit TIMEOUT 60)
+
     # Both halves of a POSIX spawn's process-group handshake (process_group.h), with stand-ins for setpgid.
     add_executable(app_drivers_process_group_test process_group_test.cpp)
     target_link_libraries(app_drivers_process_group_test PRIVATE nexus_app_drivers_base)
@@ -149,6 +250,20 @@ if(APP_DRIVERS_TESTS)
     target_compile_options(app_drivers_pq_sign_test PRIVATE ${app_drivers_test_warnings})
     add_test(NAME app_drivers_pq_sign COMMAND app_drivers_pq_sign_test)
     set_tests_properties(app_drivers_pq_sign PROPERTIES LABELS unit TIMEOUT 60)
+
+    # Muse approvals left unasked (row 2.4 part 2): decided once from whichever way Muse tells of them, and swept.
+    add_executable(app_drivers_muse_approvals_test muse_approvals_test.cpp)
+    target_link_libraries(app_drivers_muse_approvals_test PRIVATE nexus_app_drivers)
+    target_compile_options(app_drivers_muse_approvals_test PRIVATE ${app_drivers_test_warnings})
+    add_test(NAME app_drivers_muse_approvals COMMAND app_drivers_muse_approvals_test)
+    set_tests_properties(app_drivers_muse_approvals PROPERTIES LABELS unit TIMEOUT 60)
+
+    # Usage per account in the store (usage_book.h), across restarts; fed by the session manager's Mock driver (admin seat).
+    add_executable(app_drivers_usage_book_test usage_book_test.cpp)
+    target_link_libraries(app_drivers_usage_book_test PRIVATE nexus_app_drivers)
+    target_compile_options(app_drivers_usage_book_test PRIVATE ${app_drivers_test_warnings})
+    add_test(NAME app_drivers_usage_book COMMAND app_drivers_usage_book_test)
+    set_tests_properties(app_drivers_usage_book PROPERTIES LABELS unit TIMEOUT 60)
 
     # Renewing a Claude sign-in, part one (claude_renewal.cpp): the CLI's OAuth settings read as v1 #2140 reads them
     # (Claude Code 2.1.353), when a renewal is due, the endpoint's answer classified, and the harness update's check.
@@ -198,6 +313,102 @@ if(APP_DRIVERS_TESTS)
     target_compile_options(app_drivers_session_goal_test PRIVATE ${app_drivers_test_warnings})
     add_test(NAME app_drivers_session_goal COMMAND app_drivers_session_goal_test)
     set_tests_properties(app_drivers_session_goal PROPERTIES LABELS unit TIMEOUT 60)
+
+    # Sign-in as v1.0.80 does it (roadmap row 2.5, t-sp-sign-in): one ctest per v1 case (sign_in_test.cpp says where
+    # v1 does each). A case v2 fails today is marked below, with why, and passes only by printing its own CHECK_V1
+    # line at the check v2 fails today (PASS_REGULAR_EXPRESSION): a failure anywhere else, an abort, a sanitizer's exit
+    # or a wrapper's exit code never passes it, and a marked case that starts to pass fails until it is unmarked.
+    add_executable(app_drivers_sign_in_test sign_in_test.cpp)
+    target_link_libraries(app_drivers_sign_in_test PRIVATE nexus_app_drivers)
+    target_compile_options(app_drivers_sign_in_test PRIVATE ${app_drivers_test_warnings})
+    set(app_drivers_sign_in_cases
+        hold_on_no_credential
+        held_driver_is_ended
+        person_prompt_after_hold_starts_again
+        person_prompt_on_the_held_primary_is_refused
+        peer_prompt_while_held_is_kept
+        wake_while_held_waits
+        hold_covers_every_session_on_the_account
+        sign_in_releases_every_session_on_the_account
+        exactly_one_waiting_prompt_after_sign_in
+        sign_in_with_nothing_waiting_starts_nothing
+        cut_turn_gets_one_go_on_after_sign_in
+        waiting_prompt_settles_the_go_on
+        output_never_lifts_the_account_hold
+        restart_forgets_the_hold
+        sign_in_while_out_of_credits_is_not_down
+        admin_start_never_passes_a_sign_in_hold
+        signin_command_does_not_lift_the_hold
+        sign_in_opens_its_turn_on_a_fresh_driver
+        a_fresh_drivers_answered_turn_signs_the_account_in
+        any_driver_started_after_the_refusal_proves_the_login
+        a_clear_in_between_loses_no_proof
+        a_turn_with_no_model_answer_proves_nothing
+        a_siblings_old_driver_is_replaced_too
+        the_replaced_drivers_last_lines_are_dropped
+        unreachable_is_not_a_hold
+        claude_authentication_failed
+        claude_account_refusals
+        claude_auth_failed_without_network_is_unreachable
+        claude_limits_are_not_sign_in
+        rpc_session_refusal_grok
+        rpc_session_refusal_antigravity
+        rpc_session_refusal_muse
+        rpc_refusal_other_words_is_not_sign_in
+        rpc_prompt_refusal_is_not_sign_in
+        rpc_refusal_without_network_is_unreachable
+        codex_account_read_signed_out
+        codex_chatgpt_account_is_signed_in
+        muse_account_read_signed_out
+        muse_uncertain_subscription_keeps_the_login
+        grok_free_tier
+        antigravity_free_tier
+        paid_tiers_are_signed_in
+        antigravity_verification_is_not_sign_in
+        codex_account_read_error_keeps_the_login
+        codex_account_read_unreachable_keeps_the_login
+        codex_account_kinds
+        codex_account_read_never_answered
+        codex_account_answer_by_its_id_only
+        codex_sign_in_reads_the_account_again
+        codex_sign_in_sends_the_oldest_prompt
+        muse_account_read_answers
+        grok_billing_answers
+        failed_check_ends_the_driver
+        account_check_never_answered
+        restart_waits_for_an_unanswered_check
+        nothing_is_read_after_a_failed_check
+        a_siblings_refusal_holds_other_ais_mail
+        a_check_failed_at_the_start_is_a_failed_start
+        a_missing_login_is_no_failed_start
+        sign_in_frees_a_sibling_held_after_failed_starts
+        a_refusal_of_no_turn_strands_no_prompt)
+    # What v2 does not do yet, each case with why.
+    set(app_drivers_sign_in_expected_fail
+        # The held driver is left running: ending it waits for row 2.6 (a message starts a driver that is merely not
+        # running); ended now, other AIs' mail would be refused for good after the sign-in.
+        held_driver_is_ended
+        # v1's hub refuses the person's prompt on the primary chat of a signed-out account, whose sign-in card is the way
+        # out. v2 runs no sign-in yet (row 2.5 part 4), so the prompt tries the login again (sign_in.cpp).
+        person_prompt_on_the_held_primary_is_refused)
+    foreach(case IN LISTS app_drivers_sign_in_cases)
+        add_test(NAME app_drivers_sign_in_${case} COMMAND app_drivers_sign_in_test ${case})
+        set_tests_properties(app_drivers_sign_in_${case} PROPERTIES LABELS unit TIMEOUT 60)
+    endforeach()
+    list(JOIN app_drivers_sign_in_cases "," app_drivers_sign_in_list)
+    add_test(NAME app_drivers_sign_in_list COMMAND app_drivers_sign_in_test --check-list "${app_drivers_sign_in_list}")
+    set_tests_properties(app_drivers_sign_in_list PROPERTIES LABELS unit TIMEOUT 60)
+    foreach(case IN LISTS app_drivers_sign_in_expected_fail)
+        if(NOT case IN_LIST app_drivers_sign_in_cases)
+            message(FATAL_ERROR "app_drivers_sign_in: ${case} is marked to fail but is no case")
+        endif()
+        # Passes only on the case's own CHECK_V1 line: never on an abort, a sanitizer's exit or a wrapper's code.
+        # PASS_REGULAR_EXPRESSION ignores the exit code, and LeakSanitizer reports at exit, after that line: a
+        # sanitizer's report fails the case whatever it printed before.
+        set_tests_properties(app_drivers_sign_in_${case} PROPERTIES
+                             PASS_REGULAR_EXPRESSION "V1 BEHAVIOUR NOT MET \\[${case}\\]"
+                             FAIL_REGULAR_EXPRESSION "Sanitizer|runtime error:")
+    endforeach()
 
     # The person's empty Enter with prompts queued, and a model or effort set without a word.
     # A session put on another account, and one set aside when it is closed or loaded (session_account.cpp).

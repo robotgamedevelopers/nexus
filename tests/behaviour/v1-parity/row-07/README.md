@@ -11,6 +11,7 @@ Expected on v2 at 2542e007f (read from the source, not run; not yet wired into t
 | prompt-fresh, prompt-resumed | input = text, then MSP image part (mediaType, base64Data, width, height) | PASS (v2 already encodes it) |
 | prompt-fresh, prompt-resumed | `displayText`, `commandId` | FAIL: v2 turn/start sends neither |
 | steer-different-paste | input = steer text, then its own image part | PASS |
-| steer-different-paste | `commandId`, `expectedTurnId` | FAIL: v2 turn/steer sends neither (encode_steer has no vendor turn id) |
+| steer-different-paste | `commandId` | PASS |
+| steer-different-paste | `expectedTurnId` | FAIL here: v2 names the turn once Muse has answered its turn/start, and this rig answers none |
 | session-serves-mcp | initialize asks `sessionMcp`; session/start has `config.mcpServers.nexus` (stdio, `nc -U`, `lineDelimitedJson`) | FAIL: v2 sends no MCP config to Muse; `include_mcp` is ignored for Muse |
 | mcp-image-through-spill-and-reconnect, mcp-path-is-not-a-paste | MCP reply keeps the image block after the capped text, then the reconnect note | FAIL by name: no v2 Muse session tool server exists to drive |

@@ -2,6 +2,7 @@
 #include "wall_spec.h"
 #include "startup_text.h"
 #include "rooms.h"
+#include "muse_resume_read.h"
 
 #include "common/ai_name.h"
 
@@ -1434,7 +1435,7 @@ Status write_muse_room(std::string_view account_home, bool include_project_tools
 
 
 std::vector<std::string> settle_muse_session_subagents(std::string_view account_home, std::string_view session_id,
-                                                       const std::function<bool()>& give_up) {
+                                                       const std::function<bool()>& give_up, MuseResumeRead* seen) {
     std::vector<std::string> closed_ids;
     bool gave_up = false;
     auto stop = [&]() -> bool {
@@ -1470,6 +1471,7 @@ std::vector<std::string> settle_muse_session_subagents(std::string_view account_
         std::uint64_t last_ts = 0;
         bool parse_err = false;
         std::size_t pos = 0;
+        MuseResumeReader resume_reader;
         while (pos < content.size()) {
             const std::size_t nl = content.find('\n', pos);
             const std::string_view raw_line = (nl == std::string::npos)
@@ -1481,10 +1483,12 @@ std::vector<std::string> settle_muse_session_subagents(std::string_view account_
             const std::string trimmed = trim_copy(raw_line);
             if (trimmed.empty()) continue;
             JsonValue obj;
-            if (!parse_json(trimmed, obj).is_ok() || !obj.is_object()) {
+            if (!parse_json(trimmed, obj).is_ok()) {
                 parse_err = true;
                 break;
             }
+            if (!obj.is_object()) continue;  // passed over, as in v1 (muse_account.py settle_session_subagents)
+            if (seen) resume_reader.take(obj);
             if (auto sq = obj.get_u64("sequence"); sq && *sq > last_seq) last_seq = *sq;
             if (auto ts = obj.get_u64("recorded_at"); ts && *ts > last_ts) last_ts = *ts;
             const std::string pt = obj.get_str("payload_type").value_or("");
@@ -1493,7 +1497,9 @@ std::vector<std::string> settle_muse_session_subagents(std::string_view account_
             if (!rec || !rec->is_object()) continue;
             const std::string child = rec->get_str("subagent_id").value_or("");
             if (child.empty()) continue;
-            if (state.find(child) == state.end()) order.push_back(child);
+            // Each child once: a record before the first that sets its state (resume_context_recorded) adds it
+            // again otherwise, and it would be closed twice (v1 #2149).
+            if (std::find(order.begin(), order.end(), child) == order.end()) order.push_back(child);
             if (pt == "subagent.control.spawn_accepted" || pt == "subagent.control.attempt_admitted") {
                 state[child] = "accepted";
             } else if (pt == "subagent.control.status_updated") {
@@ -1506,6 +1512,7 @@ std::vector<std::string> settle_muse_session_subagents(std::string_view account_
             }
         }
         if (!parse_err) {
+            if (seen) *seen = resume_reader.done();
             for (const auto& cid : order) {
                 const std::string& st = state[cid];
                 if (st != "resultReady" && st != "closed") closed_ids.push_back(cid);
