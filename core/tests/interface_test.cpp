@@ -5,6 +5,10 @@
 //              messages, pre-hello & duplicate-hello refusals, rescue-chord send & receive guards, frame framing bounds
 //              (zero/oversize/corrupt/truncated), full-duplex threads, handover, channels, processes + lent handles,
 //              frame_tick, surface handle passing, heartbeats, and input events
+#if !defined(_WIN32)
+#include <unistd.h>
+#endif
+
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -1178,10 +1182,12 @@ void func_post_never_waits() {
     for (int i = 0; i < kMessages; ++i) {
         Message m;
         if (i % 3 == 0) {       // a frame, with its surface
-            platform::Handle r, w;
-            CHECK_OK(platform::local_pair(r, w));
+            // A pipe, and no socket: macOS empties a socket that nobody but a message on its way still holds.
+            int ends[2] = {-1, -1};
+            CHECK(::pipe(ends) == 0);
+            platform::Handle r(ends[0]), w(ends[1]);
             const std::string mark = "surface " + std::to_string(i);
-            CHECK_OK(platform::write_all(w, mark.data(), mark.size()));
+            CHECK(::write(static_cast<int>(w.get()), mark.data(), mark.size()) == static_cast<ssize_t>(mark.size()));
             m.kind = MessageKind::surface;
             m.surface.frame_number = static_cast<std::uint64_t>(i);
             m.surface.width_px = m.surface.height_px = 8;
