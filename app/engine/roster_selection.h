@@ -42,6 +42,10 @@ public:
         (void)shell.select_session(id, session_, 0.0);
     }
 
+    // What restore selects. Empty ai and session 0 is the Dashboard, which has no conversation.
+    [[nodiscard]] const std::string& shown_ai() const { return ai_; }
+    [[nodiscard]] std::uint64_t shown_session() const { return session_; }
+
     [[nodiscard]] core::platform::Status save(const window::WindowShell& shell) {
         const auto* tab = shell.tab_strip().active_tab();
         const bool roster_tab = tab && tab->group == window::TabGroup::Ai &&

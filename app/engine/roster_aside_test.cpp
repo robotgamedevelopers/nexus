@@ -1,6 +1,7 @@
 // A bad entry in accounts.json or ais.json is set aside. The other accounts and AIs still load.
 // Made-up names only: pat, ada, bee. recovery, a.b, claude, Main and main are the entries under test.
 #include "app/engine/engine.h"
+#include "app/store/codec.h"
 #include "app/engine/roster_aside.h"
 
 #include <chrono>
@@ -625,6 +626,130 @@ void test_absent_files_keep_vault_admin() {
 }  // namespace
 
 
+
+// The window paints one session. A driver session that only sorts first in the map is not it.
+// With no saved selection, the line goes to the primary session of the first AI tab. A saved
+// selection names the session the window shows, and the line goes there instead.
+void test_aside_line_is_on_the_window_session() {
+    const std::string accounts =
+        R"({"version":3,"owner":"pat","accounts":[{"name":"pat","provider":"claude","billing":"subscription"}]})";
+    const std::string ais_ok =
+        R"({"version":2,"ais":[{"name":"ada","accounts":["pat"],"default":"pat","admin":true}]})";
+    const std::string ais =
+        R"({"version":2,"ais":[{"name":"ada","accounts":["pat"],"default":"pat","admin":true},{"name":"bee","accounts":["pat"],"admin":false,"memory":"not-a-path"}]})";
+    const std::string aside =
+        "nexus-server: ais.json: the AI \"bee\" is set aside (invalid memory path); the other AIs stay";
+    const Written w = write_roster(accounts, ais_ok);
+    write_launch(w.root);
+
+    std::string primary;
+    std::string earlier;
+    std::string shown;
+    std::uint64_t shown_id = 0;
+    {
+        nexus::app::bus::ManualClock clock(1'700'000'000'000ull);
+        nexus::app::engine::EngineConfig cfg;
+        cfg.state_dir = w.root.string();
+        cfg.clock_override = &clock;
+        nexus::app::engine::UnifiedServerEngine eng(cfg);
+        const auto opened = eng.open();
+        CHECK(opened.ok());
+        if (!opened.ok()) {
+            std::fprintf(stderr, "open failed: %s\n", opened.what.c_str());
+            fs::remove_all(w.root);
+            return;
+        }
+        (void)transcript_text(eng, "ada", &primary);
+        CHECK(!primary.empty());
+        const auto* snap = eng.drivers().session(primary);
+        CHECK(snap != nullptr);
+        if (snap == nullptr) {
+            eng.close();
+            fs::remove_all(w.root);
+            return;
+        }
+        earlier = "0";
+        CHECK(earlier < primary);
+        shown = primary + "0";
+        CHECK(primary < shown);
+        shown_id = std::stoull(shown);
+        auto earlier_cfg = snap->config;
+        earlier_cfg.session_id = earlier;
+        auto shown_cfg = snap->config;
+        shown_cfg.session_id = shown;
+        CHECK(eng.drivers().create_or_update_session(earlier_cfg).is_ok());
+        CHECK(eng.drivers().create_or_update_session(shown_cfg).is_ok());
+        const auto rec = eng.store().get("roster", "primary:ada");
+        CHECK(rec.has_value());
+        if (rec) {
+            const std::string published(rec->value.begin(), rec->value.end());
+            CHECK(published == primary);
+        }
+        eng.close();
+    }
+
+    write_text(w.root / "nexus-config" / "ais.json", ais);
+    auto count_in = [&](nexus::app::engine::UnifiedServerEngine& eng, const std::string& sid) {
+        int n = 0;
+        const auto* snap = eng.drivers().session(sid);
+        if (snap == nullptr) return 0;
+        for (const auto& item : snap->transcript) {
+            if (item.text == aside) ++n;
+        }
+        return n;
+    };
+    {
+        nexus::app::bus::ManualClock clock(1'700'000'000'000ull);
+        nexus::app::engine::EngineConfig cfg;
+        cfg.state_dir = w.root.string();
+        cfg.clock_override = &clock;
+        nexus::app::engine::UnifiedServerEngine eng(cfg);
+        const auto opened = eng.open();
+        CHECK(opened.ok());
+        if (!opened.ok()) {
+            std::fprintf(stderr, "open failed: %s\n", opened.what.c_str());
+            fs::remove_all(w.root);
+            return;
+        }
+        CHECK(count_in(eng, primary) == 1);
+        CHECK(count_in(eng, earlier) == 0);
+        CHECK(count_in(eng, shown) == 0);
+        eng.close();
+    }
+
+    {
+        nexus::app::store::Writer writer;
+        writer.u32(1);
+        writer.str("ada");
+        writer.u64(shown_id);
+        const auto& bytes = writer.out();
+        std::ofstream out(w.root / "l6-roster-selection.bin", std::ios::binary | std::ios::trunc);
+        out.write(reinterpret_cast<const char*>(bytes.data()),
+                  static_cast<std::streamsize>(bytes.size()));
+    }
+    {
+        nexus::app::bus::ManualClock clock(1'700'000'000'000ull);
+        nexus::app::engine::EngineConfig cfg;
+        cfg.state_dir = w.root.string();
+        cfg.clock_override = &clock;
+        nexus::app::engine::UnifiedServerEngine eng(cfg);
+        const auto opened = eng.open();
+        CHECK(opened.ok());
+        if (!opened.ok()) {
+            std::fprintf(stderr, "open failed: %s\n", opened.what.c_str());
+            fs::remove_all(w.root);
+            return;
+        }
+        // The earlier open already left the line on the primary session. This open adds it
+        // once, on the session the saved selection names, and does not add a second copy.
+        CHECK(count_in(eng, shown) == 1);
+        CHECK(count_in(eng, primary) == 1);
+        CHECK(count_in(eng, earlier) == 0);
+        eng.close();
+    }
+    fs::remove_all(w.root);
+}
+
 // The person sees an aside line once. A second session of the admin, and a reload that
 // changes nothing, do not add it again.
 void test_aside_line_is_once() {
@@ -682,6 +807,7 @@ void test_aside_line_is_once() {
 
 int main() {
     test_bad_account_object();
+    test_aside_line_is_on_the_window_session();
     test_aside_line_is_once();
     test_ais_not_json();
     test_no_admin();

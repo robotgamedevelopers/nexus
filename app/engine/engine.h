@@ -530,7 +530,9 @@ private:
     // Aside lines that name the file and the entry, told once into an admin session (or the first kept AI).
     void note_roster_aside(const std::vector<std::string>& notices);
     void announce_roster_aside();
-    // One session: an admin's, or else the first kept AI's. Empty when none exists yet.
+    // One session: the one the window shows first. A saved selection names it when that
+    // session still belongs to a kept AI. Otherwise it is the primary session of the first
+    // AI tab. Empty when none exists yet.
     [[nodiscard]] std::string roster_aside_target() const;
     store::Status publish_roster_sessions();
     const drivers::SessionConfig* roster_session_template(const std::string& ai, const std::string& sid) const;

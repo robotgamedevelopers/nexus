@@ -3088,6 +3088,73 @@ void UnifiedServerEngine::note_roster_aside(const std::vector<std::string>& noti
 
 std::string UnifiedServerEngine::roster_aside_target() const {
     if (!drivers_) return {};
+    const auto kept = [&](const std::string& ai) {
+        return std::find(roster_ais_.begin(), roster_ais_.end(), ai) != roster_ais_.end();
+    };
+    const auto session_of = [&](const std::string& sid, const std::string& ai) {
+        const auto* snap = drivers_->session(sid);
+        return snap != nullptr && snap->config.ai_name == ai;
+    };
+    const auto primary_sid = [&](const std::string& ai) -> std::string {
+        if (!store_) return {};
+        const auto rec = store_->get("roster", "primary:" + ai);
+        if (!rec) return {};
+        const std::string sid = bytes_to_str(rec->value);
+        return session_of(sid, ai) ? sid : std::string{};
+    };
+
+    // The window restores l6-roster-selection.bin onto the tab it shows. Dashboard
+    // (no AI) is not a conversation. A session that is gone still leaves that AI's
+    // tab on its primary session.
+    std::string sel_path = cfg_.roster_selection_path;
+    if (sel_path.empty() && !cfg_.state_dir.empty()) sel_path = cfg_.state_dir + "/l6-roster-selection.bin";
+    if (!sel_path.empty()) {
+        RosterSelection sel(sel_path);
+        if (sel.load().ok() && !sel.shown_ai().empty() && kept(sel.shown_ai())) {
+            const std::string sid = std::to_string(sel.shown_session());
+            if (session_of(sid, sel.shown_ai())) return sid;
+            if (const std::string primary = primary_sid(sel.shown_ai()); !primary.empty()) return primary;
+        }
+    }
+
+    // No saved conversation: the primary session of the first AI tab. The strip is the
+    // primary: records, in the order tab-order.txt keeps, otherwise the store's order.
+    if (store_) {
+        std::vector<std::string> names;
+        for (const auto& rec : store_->list("roster", "primary:")) {
+            constexpr std::string_view prefix = "primary:";
+            if (rec.key.size() <= prefix.size() || rec.key.compare(0, prefix.size(), prefix) != 0) continue;
+            const std::string ai = rec.key.substr(prefix.size());
+            if (kept(ai)) names.push_back(ai);
+        }
+        if (!names.empty()) {
+            std::string order_path;
+            if (!cfg_.roster_selection_path.empty()) {
+                order_path = (std::filesystem::path(cfg_.roster_selection_path).parent_path() / "tab-order.txt").string();
+            } else if (!cfg_.state_dir.empty()) {
+                order_path = cfg_.state_dir + "/tab-order.txt";
+            }
+            if (!order_path.empty()) {
+                TabOrder order(order_path);
+                (void)order.load();
+                std::vector<window::TabState> tabs;
+                tabs.reserve(names.size());
+                for (const auto& name : names) {
+                    window::TabState tab;
+                    tab.title = name;
+                    tabs.push_back(std::move(tab));
+                }
+                order.arrange(tabs);
+                names.clear();
+                for (const auto& tab : tabs) names.push_back(tab.title);
+            }
+            for (const auto& ai : names) {
+                if (const std::string sid = primary_sid(ai); !sid.empty()) return sid;
+            }
+        }
+    }
+
+    // Nothing published for the window yet: an admin's session, or else the first kept AI's.
     bool any_admin = false;
     for (std::size_t i = 0; i < roster_ais_.size(); ++i) {
         if (i < roster_is_admin_.size() && roster_is_admin_[i]) any_admin = true;
