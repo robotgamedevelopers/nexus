@@ -502,8 +502,11 @@ void never_replaced(const std::string& root) {
             return !now || now->first != flow;
         }, "its end");
         r.pages.clear();
-        for (int i = 0; i < 200 && !r.server->async_drain_refusal().empty(); ++i) r.until([] { return true; }, ""), r.desktop->pump(1);
-        require(r.server->async_drain_refusal().empty(), "and for nothing after it: " + r.server->async_drain_refusal());
+        // The host's loop hands finished jobs back (engine_main.cpp); this one is a test's.
+        r.until([&] {
+            if (const auto jobs = r.server->shared_async_jobs()) (void)jobs->drain_completions();
+            return r.server->async_drain_refusal().empty();
+        }, "and for nothing after it");
     };
     sign_in("acct-two");        // no login comes of it
     require(!fs::exists(file), "nothing is there");
