@@ -27,6 +27,8 @@
 
 namespace nexus::app::broker {
 
+class ProjectShellHost;
+
 struct ToolSpec {
     std::string name;
     std::string description;
@@ -55,6 +57,8 @@ struct BrokerConfig {
     DutyHost* duty_host = nullptr;
     // Native immediate peer mail. Used only when the host nova bridge is disabled.
     PeerBusHost* peer_bus_host = nullptr;
+    // project_shell, for a session whose harness has no shell of its own (project_shell.h); null: not offered.
+    ProjectShellHost* project_shell = nullptr;
     // The board (nexus_bus_status board verbs); null: the server keeps no board and says so.
     BoardHost* board_host = nullptr;
     // The host must bind the caller to its own live Grok parent session. An absent result means the binding is unavailable.
@@ -89,6 +93,8 @@ public:
     explicit McpServer(BrokerConfig config);
 
     const std::vector<ToolSpec>& tools() const { return tools_; }
+    // The names tools/list gives this caller.
+    [[nodiscard]] std::set<std::string> served_names(const CallerContext& caller) const;
     OwnedWorkLedger& ledger() { return ledger_; }
     const MemoryAuditSink& default_audit() const { return default_audit_; }
     const SecretRedactor& redactor() const;

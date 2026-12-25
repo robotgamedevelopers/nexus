@@ -15,6 +15,7 @@
 #include <deque>
 #include <map>
 #include <optional>
+#include <functional>
 #include <set>
 #include <string>
 #include <string_view>
@@ -162,6 +163,8 @@ public:
     // served_tools (none until set) and a Claude can_use_tool only with claude_permission_bypass.
     void set_served_tools(std::set<std::string> tools) { served_tools_ = std::move(tools); }
     const std::set<std::string>& served_tools() const { return served_tools_; }
+    // Where the names come from instead, asked at each request: what the session's own endpoint serves then.
+    void set_served_tools_lookup(std::function<std::set<std::string>()> fn) { served_tools_lookup_ = std::move(fn); }
     void set_claude_permission_bypass(bool v) { claude_permission_bypass_ = v; }
     bool has_agent_replies() const { return !agent_replies_.empty() || !agent_request_log_.empty(); }
     std::vector<std::string> take_agent_replies() { return std::exchange(agent_replies_, {}); }
@@ -515,6 +518,7 @@ private:
     std::vector<HookCall> hook_calls_;
     // Requests from the harness (swap row 2.4).
     std::set<std::string> served_tools_;
+    std::function<std::set<std::string>()> served_tools_lookup_;
     bool claude_permission_bypass_ = false;
     agent_requests::MuseApprovals muse_approvals_;
     std::vector<std::string> agent_replies_;

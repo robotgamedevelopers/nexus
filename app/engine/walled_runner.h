@@ -113,6 +113,11 @@ struct SeatWallRequest {
     std::vector<std::string> net_tcp;
     // Other AIs' directories, as WalledSeatConfig::sibling_homes: the builder keeps them out, and asks no one else.
     std::vector<std::string> sibling_homes;
+    // An AI's own shell command (WalledRunRequest::own_command).
+    bool own_command = false;
+    std::string stand_in_dir;
+    std::vector<std::string> own_harness_reads;
+    std::string* wall_line = nullptr;  // filled with the wall's own line of what it grants
 };
 
 // The wall of a `BrokerOwned` run: its scratch directory (read-write), the read-only directories of its grant, and
@@ -181,6 +186,10 @@ struct WalledPreparedSpawn {
     int key_fd = -1;
     int key_parent_fd = -1;
     std::string key_file;
+    // WalledRunRequest::own_command: one stream, in the order written, and an end that takes the whole process tree.
+    bool one_stream = false;
+    bool whole_tree = false;
+    std::string wall_line;
 };
 
 struct WalledBackendCallbacks {
@@ -295,6 +304,26 @@ struct WalledRunRequest {
     // fails with its words.
     std::function<core::platform::Status(vault::SecretBytes& out)> broker_key_secret;
 
+    // An AI's own shell command (project_shell), for SeatWorkspace runs only. Its words are the AI's, in its own wall:
+    // neither the secret patterns nor the wall's reading of a command line refuse them (project_shell asks v1's root
+    // rule itself); the environment is checked as ever. stderr is stdout's stream, as v1 gives it. HOME is the AI's own
+    // tmp. A timeout, a cancel, a stop and a closed connection end every process it started, not its group alone.
+    bool own_command = false;
+    // own_command only: what the run's start adds, on the worker, once and before the wall is planned; not ok: nothing
+    // is spawned and the run fails with its words. It may fill server_env and the fields below, never the command.
+    // `seat` is the run's own copy: it may take a grant away (deny_write).
+    std::function<core::platform::Status(WalledRunRequest& run, WalledSeatConfig& seat, const std::atomic<bool>& cancel)>
+        at_start;
+    std::vector<std::string> server_read_dirs;  // server-chosen, read only, beside the seat's roots
+    std::string stand_in_dir;                   // the ssh stand-ins, first on PATH
+    std::vector<std::string> own_harness_reads;  // server-chosen folders of the AI's own harness home, read only
+    // own_command only: the result, on the worker, once every process of the run has ended, or none was started after an
+    // at_start that was ok. `cancel` may be set while it works: a stop, or the engine's close, then waits for it.
+    std::function<void(struct WalledRunResult& result, const std::atomic<bool>& cancel)> at_end;
+    // How much longer the coordinator waits than the run may take, so that the run's own end answers, with all it had
+    // printed (v1's margin over a helper's own deadline).
+    std::uint64_t reply_margin_ms = 0;
+
     // Optional streaming callback delivered strictly on the engine loop thread while `conn` stays open.
     std::function<void(WalledStreamKind stream, std::string_view redacted_chunk)> on_output;
 };
@@ -314,6 +343,7 @@ struct WalledRunResult {
     bool stdout_truncated = false;
     bool stderr_truncated = false;
     std::string error;
+    std::string wall_line;  // own_command: what its wall grants
 };
 
 using WalledRunCallback = std::function<void(WalledRunResult)>;
