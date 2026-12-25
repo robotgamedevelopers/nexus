@@ -2,6 +2,7 @@
 
 load("scripts/views/ui_dsl.star", "ui")
 load("scripts/views/theme.star", "resolve_theme")
+load("scripts/views/window_words.star", "COMMAND_PROBLEMS")
 
 GROUP_ORDER = ["dashboards", "ais", "terminals", "apps"]
 KIND_TO_GROUP = {
@@ -50,12 +51,14 @@ _SLASH_COMMANDS = {
     "/name": ("name", -1),
     "/new": ("unavailable", -1),
     "/quiet": ("unavailable", 0),
-    "/quit": ("unavailable", 0),
+    "/quit": ("quit_window", 0),    # the window's own, and so is "/restart window": neither is sent to the server
     "/restart": ("restart", 0),
     "/secrets": ("unavailable", 2),
     "/terminal": ("unavailable", 0),
     "/update": ("unavailable", 0),
     "/login": ("account_hint", -1),
+    # v2 runs no sign-in yet (row 2.5 part 4). Never sent as a prompt: a harness has a command of its own by that name.
+    "/signin": ("sign_in_hint", -1),
     "/select": ("account_hint", -1),
     "/switch": ("account_hint", -1),
 }
@@ -64,7 +67,7 @@ _SLASH_COMMANDS = {
 _PURCHASE_COMMANDS = ["/upgrade", "/extra-usage", "/buy", "/billing", "/subscribe", "/purchase", "/top-up", "/topup"]
 _PURCHASE_NOTICE = "nexus never buys usage, changes a plan or turns extra usage on. Do that in the provider's own settings, outside nexus."
 
-_RESTART_USAGE = "Use /restart on its own to restart this AI's driver."
+_RESTART_USAGE = "Use /restart on its own to restart this AI's driver, or /restart window to restart this window."
 
 def route_slash_command(text):
     # Permit ordinary surrounding whitespace and normalize argument separators.
@@ -78,14 +81,23 @@ def route_slash_command(text):
     args = words[1:]
     if op == "account_hint":
         return {"op": "notice", "args": ["Use /account"]}
+    if op == "sign_in_hint":
+        return {"op": "notice", "args": ["nexus cannot run the vendor's sign-in yet: sign in with its own program, then prompt again"]}
     if op == "unavailable":
         return {"op": "notice", "args": [verb + " is unavailable in this client"]}
     if op == "usage":
         return {"op": "usage", "args": []}
     if op == "name":
         return {"op": "name", "args": []}
+    if op == "stop":
+        # "/stop all" and a stop with anything after it are the same stop: every session of the AI (v1 hub.cpp:586-596).
+        return {"op": "stop", "args": []}
+    if op == "restart" and args == ["window"]:
+        return {"op": "restart_window", "args": []}
     if op == "restart" and args:
         return {"op": "notice", "args": [_RESTART_USAGE]}
+    if op == "quit_window" and args:
+        return {"op": "notice", "args": [COMMAND_PROBLEMS[verb]]}
     if len(args) > max_args:
         usage = {"model": "/model [model [effort]]", "effort": "/effort [effort]"}
         return {"op": "notice", "args": ["Use " + usage.get(op, verb)]}
@@ -101,16 +113,23 @@ def test_route_slash_command():
         ("  /Extra-Usage\nmore", "notice", [_PURCHASE_NOTICE]),
         ("/buyout", "prompt", []),
         ("/stop", "stop", []),
+        ("/stop all", "stop", []),
+        ("  /stop now please", "stop", []),
         ("  /clear  ", "clear", []),
         ("/clear extra", "notice", ["Use /clear"]),
         ("/restart", "restart", []),
         ("/restart now", "notice", [_RESTART_USAGE]),
+        (" /restart  window ", "restart_window", []),
+        ("/restart window now", "notice", [_RESTART_USAGE]),
+        (" /quit ", "quit_window", []),
+        ("/quit now", "notice", [COMMAND_PROBLEMS["/quit"]]),
         ("/info", "info", []),
         ("/name", "name", []),
         ("  /name Store survey of the sync", "name", []),
         ("/info extra", "notice", ["Use /info"]),
         ("/model a b c", "notice", ["Use /model [model [effort]]"]),
         ("/select example", "notice", ["Use /account"]),
+        ("/signin", "notice", ["nexus cannot run the vendor's sign-in yet: sign in with its own program, then prompt again"]),
         ("/help", "notice", ["/help is unavailable in this client"]),
         ("/tmp/example", "prompt", []),
         ("/model_card", "prompt", []),

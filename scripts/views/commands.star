@@ -114,7 +114,9 @@ def _window_command(state, config):
         if words[0] == "/help":
             return [{"op": "help"}]
         if words[0] == "/restart":
-            return [{"op": "restart"}] if typed == "/restart" else [{"op": "notice", "text": RESTART_TAKES_NOTHING}]
+            # The AI's restart is the server's, which the window sends it to as typed; the window's is its own.
+            own = {"/restart": "send", "/restart window": "restart"}
+            return [{"op": own[typed]}] if typed in own else [{"op": "notice", "text": RESTART_TAKES_NOTHING}]
         if typed in ["/quiet", "/quiet on"]:
             return [{"op": "quiet"}]
         if typed in ["/quiet off", "/loud"]:

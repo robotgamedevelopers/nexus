@@ -59,7 +59,8 @@ def session_menu(state, layer = {}):
             "shown": row["shown"],
         } for row in section.get("sessions", [])],
         "click_rows": CLICK_ROWS,
-        "blocked": section.get("open", "") not in ["", "session"] or bool(state.get("modal", {}).get("open")),
+        "blocked": (section.get("open", "") not in ["", "session"] or bool(state.get("modal", {}).get("open")) or
+                    bool(state.get("link", {}).get("holds"))),
         "believed_open": section.get("open", "") == "session",
         "wrap": flags.get("session_menu_wrap_sessions", True),
         "repeats": flags.get("session_menu_repeats", True),
@@ -153,6 +154,8 @@ def test_state():
         fail("no menu over a card")
     if not session_menu(dict(_TEST_STATE, menu = {"open": "account", "sessions": []}))["blocked"]:
         fail("nor over another menu")
+    if not session_menu(dict(_TEST_STATE, link = {"ready": False, "holds": True}))["blocked"]:
+        fail("nor under the Disconnected card")
     if not session_menu(dict(_TEST_STATE, menu = {"open": "session", "sessions": []}))["believed_open"]:
         fail("what the window believes is told")
     if view({"tabs": {"tabs": []}}) != []:

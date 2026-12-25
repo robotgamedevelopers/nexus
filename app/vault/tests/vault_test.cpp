@@ -1331,6 +1331,112 @@ void test_c13_first_boot_seat_crash_recovery() {
     fs_std::remove_all(root, ec);
 }
 
+// Fails the directory sync that follows a file's rename: the new file is in place, and the write says it failed.
+void fail_sync_after(const char* file) {
+    fs::set_fault_hook_for_test([want = std::string(file), landed = false](fs::FsOp op, const std::string& path) mutable {
+        if (op == fs::FsOp::rename_temp) {
+            landed = path.size() >= want.size() && path.compare(path.size() - want.size(), want.size(), want) == 0;
+        } else if (op == fs::FsOp::sync_dir && landed) {
+            landed = false;
+            return Status::fail(ErrorCode::io_error, "simulated failed directory sync");
+        }
+        return Status::success();
+    });
+}
+
+// Whether what the seat signs with its key verifies under the public key the registry names.
+bool signs_as_registered(VaultStore& vs, const PqIdentity& id) {
+    const std::string msg = "mint check";
+    std::vector<std::uint8_t> sig;
+    return vs.sign_with_minted_key("emma", "emma", "ID_EMMA", id, msg.data(), msg.size(), "ctx", sig).ok() &&
+           vs.verify_with_minted_key("emma", "ID_EMMA", msg.data(), msg.size(), "ctx", sig);
+}
+
+// A mint whose seat file is in place although its write failed: the registry gets the new public keys at the next
+// write in the same process, or at the next open, and never goes on naming keys whose seeds are gone.
+void test_mint_that_landed_is_finished() {
+    phase("a mint whose directory sync failed is finished at the next write or open");
+    for (const bool reopen : {false, true}) {
+        const ScopedUniqueTempDir tmp_guard("nexus_vault_test_mint_landed");
+        const fs_std::path root = tmp_guard.path / "vault";
+        PqIdentity id;
+        auto vs = std::make_unique<VaultStore>(root.string(), kOwner);
+        CHECK_OK(vs->load());
+        CHECK_OK(vs->create_seat_identity("emma", "emma", kOwner, id, true, true));
+        CHECK_OK(vs->mint_identity_keys("emma", id));
+        CHECK(signs_as_registered(*vs, id));
+        const std::string old_public = vs->public_keys("emma").at(0).public_line;
+        fail_sync_after("emma.nv2");
+        CHECK_REFUSED(vs->mint_identity_keys("emma", id), ErrorCode::io_error);
+        fs::set_fault_hook_for_test({});
+        if (reopen) {
+            vs = std::make_unique<VaultStore>(root.string(), kOwner);
+            CHECK_OK(vs->load());
+        } else {
+            CHECK_OK(vs->accept_secret("emma", "SECRET_A", SecretBytes("alpha-value"), id, 256));
+        }
+        CHECK(vs->public_keys("emma").at(0).public_line != old_public);
+        CHECK(signs_as_registered(*vs, id));
+        CHECK(!fs_std::exists(root / "intents" / "emma.intent"));
+    }
+}
+
+// A rekey or a mint left staged with the old seat file still in place, then a write by the same store: the staged
+// change is finished first and the write keeps it. With a rekey the caller's key is then the old one, so the value is
+// held, and a flush with the new key stores it. Catches a write sealed from what was read before.
+void test_write_after_staged_change_keeps_it() {
+    phase("a write that finishes a staged rekey or mint starts from its result");
+    const ScopedUniqueTempDir tmp_guard("nexus_vault_test_staged_write");
+    const fs_std::path root = tmp_guard.path / "vault";
+    const fs_std::path seat_file = root / "seats" / "emma.nv2";
+    const fs_std::path aside = tmp_guard.path / "old.nv2";
+    PqIdentity id, fresh;
+    CHECK_OK(generate_pq_identity(fresh));
+    VaultStore vs(root.string(), kOwner);
+    CHECK_OK(vs.load());
+    CHECK_OK(vs.create_seat_identity("emma", "emma", kOwner, id, true, true));
+    CHECK_OK(vs.accept_secret("emma", "SECRET_A", SecretBytes("alpha-value"), id, 256));
+
+    const auto old_file_back = [&] {
+        fs_std::copy_file(aside, seat_file, fs_std::copy_options::overwrite_existing);
+    };
+    fs_std::copy_file(seat_file, aside);
+    fail_sync_after("emma.nv2");
+    CHECK_REFUSED(vs.mint_identity_keys("emma", id), ErrorCode::io_error);
+    fs::set_fault_hook_for_test({});
+    old_file_back();
+    CHECK_OK(vs.accept_secret("emma", "SECRET_B", SecretBytes("beta-value"), id, 256));
+    CHECK(signs_as_registered(vs, id));
+
+    fs_std::copy_file(seat_file, aside, fs_std::copy_options::overwrite_existing);
+    fail_sync_after("emma.nv2");
+    CHECK_REFUSED(vs.rekey_seat("emma", id, fresh.pub.bech32, true, &fresh), ErrorCode::io_error);
+    fs::set_fault_hook_for_test({});
+    old_file_back();
+    CHECK_REFUSED(vs.accept_secret("emma", "SECRET_C", SecretBytes("gamma-value"), id, 256),
+                  ErrorCode::held_pending_durability);
+    CHECK(vs.has_pending_for("emma", "SECRET_C"));
+    PqIdentity now;
+    CHECK_OK(vs.load_local_identity("emma", now));
+    CHECK(now.pub.bech32 == fresh.pub.bech32);
+    std::map<std::string, PqIdentity> keys;
+    keys.emplace("emma", std::move(now));
+    CHECK_OK(vs.flush_pending(keys));
+
+    VaultStore again(root.string(), kOwner);
+    CHECK_OK(again.load());
+    PqIdentity back;
+    CHECK_OK(again.load_local_identity("emma", back));
+    const std::map<std::string, std::string> want{
+        {"SECRET_A", "alpha-value"}, {"SECRET_B", "beta-value"}, {"SECRET_C", "gamma-value"}};
+    for (const auto& [name, value] : want) {
+        SecretBytes got;
+        CHECK_OK(again.unwrap_secret("emma", "emma", name, back, got));
+        CHECK(got.view_utf8() == value);
+    }
+    CHECK(signs_as_registered(again, back));
+}
+
 void test_h15_rekey_mint_intent_crash_preserves_secrets() {
     phase("security.md H15: failed rekey/mint intent never loses later secrets on restart");
     std::error_code ec;
@@ -1539,6 +1645,8 @@ int main() {
     test_a3_vault_crash_atomicity_hrp_aad_lease_gen_and_missing_seat();
     test_c13_first_boot_seat_crash_recovery();
     test_h15_rekey_mint_intent_crash_preserves_secrets();
+    test_mint_that_landed_is_finished();
+    test_write_after_staged_change_keeps_it();
     test_mas_owner_comes_from_config();
     return check::finish("vault_unit_test");
 }

@@ -108,6 +108,8 @@ struct PraxWindow::Impl {
     std::string theme_json;                              // the theme in force, as the game wrote it
     std::string ui_family, mono_family, default_family;  // the theme's families name these (PrFontFamily holds a view)
     std::unique_ptr<Frame> frame = std::make_unique<Frame>();
+    // The element that takes this key or text for a node of its that has the keyboard, or null.
+    const Element* key_taker(const core::interface::Input& input) const;
     std::unique_ptr<ElementTree> elements = std::make_unique<ElementTree>();
 
     ~Impl() {
@@ -335,6 +337,8 @@ void PraxWindow::set_facts(const engine::WindowFacts* facts) {
     impl_->frame->facts_ = facts != nullptr ? facts : &kNoFacts;
 }
 
+void PraxWindow::set_page_host(const PageHost* host) { impl_->frame->page_host = host; }
+
 void PraxWindow::set_legacy(const engine::LegacyPicture& picture) { impl_->frame->legacy = picture; }
 
 bool PraxWindow::run(double time_s, float width, float height, std::string& error) {
@@ -433,6 +437,22 @@ bool PraxWindow::offer(const core::interface::Input& input) {
     return false;
 }
 
+void PraxWindow::let_go() {
+    if (!impl_->ran) return;
+    for (Element* element : impl_->elements->elements()) element->let_go(*impl_->frame);
+}
+
+bool PraxWindow::typed(const core::interface::Input& input) {
+    Impl& w = *impl_;
+    PrAppEvent event{};
+    if (!w.ran || !prax_event(input, event)) return false;
+    const auto& elements = w.elements->elements();
+    for (std::size_t i = elements.size(); i-- > 0;) {
+        if (elements[i]->typed(*w.frame, event)) return true;
+    }
+    return false;
+}
+
 void PraxWindow::push(const core::interface::Input& input) {
     PrAppEvent event{};
     if (impl_->ui == nullptr || !prax_event(input, event)) return;
@@ -455,14 +475,20 @@ bool PraxWindow::take_press_to_kit() { return std::exchange(impl_->frame->press_
 
 std::vector<std::string> PraxWindow::take_events() { return std::exchange(impl_->frame->events_, {}); }
 
-bool PraxWindow::keyboard(const core::interface::Input& input) const {
-    const Impl& w = *impl_;
+const Element* PraxWindow::Impl::key_taker(const core::interface::Input& input) const {
     PrAppEvent event{};
-    if (!w.ran || prUiFocus(w.ui) == kPrLayoutNodeNone || !prax_event(input, event)) return false;
-    for (const Element* element : w.elements->elements()) {
-        if (element->keyboard(*w.frame, event)) return true;
+    if (!ran || prUiFocus(ui) == kPrLayoutNodeNone || !prax_event(input, event)) return nullptr;
+    for (const Element* element : elements->elements()) {
+        if (element->keyboard(*frame, event)) return element;
     }
-    return false;
+    return nullptr;
+}
+
+bool PraxWindow::keyboard(const core::interface::Input& input) const { return impl_->key_taker(input) != nullptr; }
+
+bool PraxWindow::keeps_text(const core::interface::Input& input) const {
+    const Element* const taker = impl_->key_taker(input);
+    return taker != nullptr && taker->keeps_text();
 }
 
 engine::WindowOutput PraxWindow::output() const {

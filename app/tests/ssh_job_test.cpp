@@ -102,7 +102,8 @@ void test_quoting_is_shlex_and_round_trips() {
         CHECK(run[0] == "sh" && run[1] == "-c" && run[2] == job_script() && run[3] == "nexus-job");
         CHECK(run[4] == "run" && run[5] == kJob && run[6] == "120" && run[7] == build);
     }
-    CHECK(has(job_command("run", kJob, 120, build), "nohup"));
+    // A hangup is ignored, and not by nohup, which starts nothing in a Mac daemon's session (ssh_job.cpp).
+    CHECK(has(job_script(), "trap '' HUP; exec $s") && !has(job_script(), "nohup"));
     const std::vector<std::string> wait = shell_words(job_command("wait", kJob, 0));
     CHECK(wait.size() == 7 && wait.back() == "0");
     const std::vector<std::string> local =

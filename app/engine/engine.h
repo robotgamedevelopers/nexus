@@ -9,6 +9,7 @@
 #include "app/broker/mcp_server.h"
 #include "app/bus/bus.h"
 #include "app/drivers/sessions.h"
+#include "app/drivers/upgrade_drain.h"
 #include "app/edges/edges.h"
 #include "app/engine/ai_facts.h"
 #include "app/engine/animation_clock.h"
@@ -16,12 +17,14 @@
 #include "app/engine/committed_definition.h"
 #include "app/engine/seat_endpoints.h"
 #include "app/engine/attention_facts.h"
+#include "app/engine/client_channel.h"
 #include "app/engine/walled_runner.h"
 #include "app/engine/driver_polling.h"
 #include "app/engine/jobs_store.h"
 #include "app/engine/roster_settings.h"
 #include "app/engine/window_host.h"
 #include "app/engine/window_key_rules.h"
+#include "app/engine/window_overlay.h"
 #include "app/engine/window_painter.h"
 #include "app/window_audio/ui_audio_output.h"
 #include "app/jobs/jobs.h"
@@ -167,6 +170,9 @@ struct EngineConfig {
     // t-sp-sign-in): app/engine/secret_service.h.
     bool login_reaches_drivers = false;
     std::string roster_selection_path;
+    // Opens a web address in the system's browser, off this thread: a page's link and a sign-in's page
+    // (app/engine/window_secrets.h); false when it could not. Empty: none is opened, and the log or the card says so.
+    OpenUrl open_url;
     // The window's painter (app/engine/window_painter.h): the Prax window, given by the application module's window
     // side when the build has it (engine/engine_entry.cpp). Null: the hand-drawn window alone.
     std::shared_ptr<WindowPainter> window_painter;
@@ -175,9 +181,6 @@ struct EngineConfig {
     // none: the window plays nothing. window_sound_thread false: a test takes the voice's turns itself.
     window_audio::UiAudioOpen window_sound_output;
     bool window_sound_thread = true;
-    // Opens an address in the system's browser, for a sign-in's page (app/engine/window_secrets.h); false when it could
-    // not. Unset: no page is opened, and the person is told.
-    std::function<bool(const std::string& url)> open_url;
 #if defined(NEXUS_APP_ENGINE_TESTS)
     // Starlark functions callable over RPC besides the engine's own exported list, as (module, fn) pairs:
     // compiled only into test builds (NEXUS_APP_TESTS=ON); non-test builds have no extra-export surface.
@@ -229,6 +232,9 @@ struct ConfiguredRoster {
     std::vector<bool> is_admin;
     std::vector<std::string> accounts;
     std::vector<std::string> account_providers;
+    std::vector<bool> account_api_billed; // accounts.json "billing": "api" (the usage book keeps no windows for it)
+    std::vector<std::string> registry_accounts; // every account accounts.json names (the usage book keeps no other)
+    std::vector<std::string> registry_logins;   // each one's UsageBook::login_key, beside registry_accounts
     std::string admin_name;
     // Row 1.16: each AI's settings from ais.json and accounts.json (app/engine/roster_settings.h), by index as ais.
     std::vector<RosterAiSettings> settings;
@@ -384,6 +390,10 @@ public:
     [[nodiscard]] core::platform::Status start_sync_channel(
         sync::ChannelTransport& transport, sync::ServerOptions options = {});
     void stop_sync_channel();
+    // The window at the other end of the channel is gone and another follows on the same one: what was half said to or
+    // by it is dropped, and the next one's hello begins anew.
+    void sync_link_ended(sync::ChannelTransport& transport);
+    void clear_window_views();
     void pump_sync();
     sync::ServerSync* server_sync() noexcept { return server_sync_.get(); }
     std::size_t tick_bus();
@@ -487,7 +497,13 @@ public:
                                        core::platform::native_handle loop_connection = core::platform::invalid_handle);
 
     // Saves/restores A10 cursor & engine handover across live L7 swaps.
-    [[nodiscard]] core::platform::Status save_handover(std::vector<std::uint8_t>& out) const;
+    // save_handover is the drain's one decision (swap row 3.10, as v1.0.80's drain, src/server/drain.h; it asks
+    // drivers::UpgradeDrain). The first call starts the drain; nothing is stopped while any session holds work, and the
+    // call refuses with Code::busy, naming each AI's work. With no work held, every idle driver is stopped quietly
+    // (DriverSessionManager::stop_idle_for_upgrade) and the handover is answered. Work still held at
+    // drivers::kUpgradeDrainMs from the drain's start is not cut: the drain is withdrawn, the refusal begins with
+    // core::interface::kDrainWithdrawn, and this build serves on; a later call starts a new drain.
+    [[nodiscard]] core::platform::Status save_handover(std::vector<std::uint8_t>& out);
     // The drain core asks for (swap row 3.10): the one entry the L6 drain handler ("nexus.runtime.drain") and the tests
     // call. Async jobs in flight refuse it first (async_drain_refusal), then save_handover decides. A refusal is
     // Code::busy and the build serves on; an answer is the handover payload.
@@ -512,6 +528,8 @@ private:
     store::Status dispatch_window_prompts(std::uint64_t now_ms);
     // The person's acts on a session (session_actions.cpp).
     drivers::Status carry_out_session_action(const sync::PromptOutboxRecord& row, std::uint64_t now_ms);
+    // Why the session's harness has no such model or effort, in the game's words; nullopt when it may be tried.
+    std::optional<std::string> setting_refusal(const std::string& sid, bool model, const std::string& text);
     store::Status record_action_result(const sync::PromptOutboxRecord& row, const sync::PromptDispatchOutcome& result);
     store::Status queue_session_create(const sync::SyncCommand& cmd, store::Transaction& tx, sync::CommandResult& res);
     store::Status provision_window_sessions();
@@ -596,6 +614,8 @@ private:
     std::unique_ptr<SeatEndpointManager> seat_endpoints_;
     std::unique_ptr<drivers::DriverSessionManager> drivers_;
     DriverPolling driver_polling_;
+    // Swap row 3.10: the upgrade's drain (app/drivers/upgrade_drain.h), asked by save_handover.
+    drivers::UpgradeDrain upgrade_drain_;
 
     std::unique_ptr<A2StoreBusBackend> bus_backend_;
     std::unique_ptr<bus::Clock> owned_clock_;
@@ -722,6 +742,22 @@ public:
     [[nodiscard]] std::vector<std::string> sending_bubbles(std::uint64_t session_id) const;
     // The window's sounds: the overlay's owner raises its events there (launched, overlay_shown, overlay_hidden).
     WindowSounds& sounds() noexcept { return *sounds_; }
+    // The desktop overlay this window is in, if it is in one (app/engine/window_overlay.h).
+    WindowOverlay& overlay() noexcept { return overlay_; }
+    // Core's word of the overlay: its sound plays. False for a channel that is something else.
+    bool overlay_heard(const core::interface::Channel& channel);
+    // What the window asks of the program it is a child of (/restart window, /quit), oldest first, for its host to send.
+    // A host that is not such a child sends nothing on: the command is taken, and the window stays.
+    void ask_client(client_channel::Request request) { client_requests_.push_back(request); }
+    std::vector<client_channel::Request> take_client_requests() { return std::exchange(client_requests_, {}); }
+    void window_restart_failed(const std::string& why);
+    bool take_window_command(std::uint64_t sid);
+    // The overlay's settings as the layer and the scripts have them now, once the window has the server's layer. `reload`
+    // looks for edited scripts first, as a frame does, for a window that draws none: once a second, as v1 did.
+    void refresh_overlay(bool reload);
+    // How often the scripts in force changed, and whether the last frame was drawn with them as they are.
+    std::uint64_t script_changes() const noexcept { return script_changes_; }
+    bool scripts_drawn() const noexcept { return drawn_scripts_ == script_changes_; }
     void apply_draft_submission_results();
     // A draft that carries quoted images goes as v1 sent attachments (app/engine/attachment_send.cpp): each image
     // uploaded to the server in turn, its line in the prompt made its path there, then the prompt sent. A message
@@ -743,6 +779,7 @@ public:
     WindowSecrets* secrets() noexcept { return secrets_.get(); }
 
     sync::Status tick_window_sync();
+    void follow_link(double now_sec);   // whether the server is lost, for the window's "Disconnected" card
     void route_input(const core::interface::Input& input);
 
     // Feeds replicated store records directly into Starlark view evaluation & renders RGBA frame.
@@ -783,6 +820,8 @@ private:
     };
     std::map<std::uint64_t, SentAction> session_action_commands_;   // by sequence: sent, their results not read yet
     void sync_roster_tabs();
+    void sync_dashboard_tabs();
+    std::optional<std::uint64_t> dashboards_version_;   // the list the strip's dashboard tabs were made from
     std::optional<WindowNotch> window_notch_;
     bool dispatch_view_capability(
         const std::string& cap,
@@ -795,6 +834,10 @@ private:
     window::WindowShell shell_;
     WindowKeyRules key_rules_;
     std::unique_ptr<WindowSounds> sounds_;
+    std::vector<client_channel::Request> client_requests_;
+    WindowOverlay overlay_;
+    AnimationClock::Clock::time_point next_script_look_{};
+    std::uint64_t drawn_scripts_ = 0;     // script_changes_ as of the last frame
     AnimationClock animation_clock_;
     std::unique_ptr<ComposerCheckpoint> composer_checkpoint_;
     std::uint64_t checkpoint_revision_ = 0;
@@ -850,6 +893,8 @@ private:
     std::string attachment_words(const char* fn, const std::string& args_json) const;
     std::string view_words(const char* module, const char* fn, const std::string& args_json) const;
     std::unique_ptr<sync::WindowSync> win_sync_;
+    bool link_heard_ = false;     // this window has had its server's state
+    sync::Status link_status_;    // the last tick's
     std::unique_ptr<WindowSecrets> secrets_;
     // window_secret_card.cpp: what secrets_ asks for, in the shell's own secret dialog.
     void open_window_secrets(sync::ChannelTransport& transport);

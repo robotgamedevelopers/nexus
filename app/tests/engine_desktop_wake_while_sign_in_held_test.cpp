@@ -20,6 +20,11 @@ constexpr char kWakePartial[] = "Alpha answered deferred scheduled wake ";
 constexpr char kWakeSuffix[] = "after sign-in resume.";
 constexpr char kWakeFull[] = "Alpha answered deferred scheduled wake after sign-in resume.";
 
+// v1's one prompt for a turn the missing login cut (supervisor.h:100, kInterruptedPrompt).
+constexpr char kGoOn[] = "The session was interrupted. Please continue";
+constexpr char kGoOnPartial[] = "Alpha went on after the sign-in ";
+constexpr char kGoOnSuffix[] = "and finished.";
+
 std::string make_mock_text(std::uint64_t turn, std::string delta) {
     drivers::proto::Text txt;
     txt.turn = turn;
@@ -53,6 +58,7 @@ void test_scheduled_wake_while_sign_in_held_and_reopen(const char* repo_root) {
 
     unsigned turn1_sends = 0;
     unsigned scheduled_wake_sends = 0;
+    unsigned go_on_sends = 0;
 
     PerSessionMockHost host([&](const std::string& seat, std::string_view line) -> std::vector<std::string> {
         if (seat != "alpha") return {};
@@ -62,7 +68,11 @@ void test_scheduled_wake_while_sign_in_held_and_reopen(const char* repo_root) {
         }
         if (line.find(kWakeBody) != std::string_view::npos) {
             ++scheduled_wake_sends;
-            return {make_mock_text(2, kWakePartial)};
+            return {make_mock_text(3, kWakePartial)};
+        }
+        if (line.find(kGoOn) != std::string_view::npos) {
+            ++go_on_sends;
+            return {make_mock_text(2, kGoOnPartial)};
         }
         return {};
     });
@@ -155,7 +165,11 @@ void test_scheduled_wake_while_sign_in_held_and_reopen(const char* repo_root) {
                 "passing wake deadline while sign_in_held did not prematurely spawn or deliver wake");
         desktop.verify_render_clean();
 
-        // Phase 4 (live): clear_account_sign_in_hold("acct-alpha") + tick bus -> delivers deferred scheduled wake cleanly!
+        // Phase 4 (live): the login lands (clear_account_sign_in_hold, v1 Drivers::signedIn). As v1 does it, the turn
+        // the missing login cut is owed one recovery, due 5 s after the failure (recoveryBackoff, drivers.h:167; owe,
+        // supervisor.cpp:2654-2663) and long due here, so the sign-in sends v1's "go on" first, as turn 2 (signedIn ->
+        // advance -> recover, supervisor.cpp:961-971, 2679-2702). The scheduled wake its sender kept (deliverNote
+        // NotNow, hub.cpp:1900-1912) waits for that turn and then goes as turn 3, its own text, once.
         const auto resumed = server.drivers().clear_account_sign_in_hold("acct-alpha", clock.now_ms());
         require(resumed.size() == 1u && resumed[0] == alpha_sid,
                 "clear_account_sign_in_hold(acct-alpha) resumed alpha");
@@ -163,24 +177,34 @@ void test_scheduled_wake_while_sign_in_held_and_reopen(const char* repo_root) {
                     (void)server.tick_bus();
                     const auto* drv = server.drivers().session(alpha_sid);
                     const auto* status = desktop.shell().session_status_for(alpha_id);
+                    return go_on_sends == 1u && scheduled_wake_sends == 0u && drv && drv->open_turn == 2 &&
+                           !drv->sign_in_held && !drv->driver_down && status && !status->sign_in_held;
+                }, 64),
+                "the sign-in sent v1's one go-on first, as turn 2, ahead of the kept wake");
+        host.enqueue_stdout("alpha", make_mock_text(2, kGoOnSuffix));
+        host.enqueue_stdout("alpha", make_mock_done(2));
+        require(desktop.pump_until([&] {
+                    (void)server.tick_bus();
+                    const auto* drv = server.drivers().session(alpha_sid);
+                    const auto* status = desktop.shell().session_status_for(alpha_id);
                     const auto* view = desktop.transcript(alpha_id);
-                    return scheduled_wake_sends == 1u && drv && drv->open_turn == 2 &&
+                    return scheduled_wake_sends == 1u && go_on_sends == 1u && drv && drv->open_turn == 3 &&
                            !drv->sign_in_held && !drv->driver_down &&
                            status && !status->sign_in_held && !status->driver_down && !status->has_terminal_error &&
                            view && is_visible_stream_prefix(view->streaming_text(), kWakePartial);
                 }, 64),
-                "clearing sign_in_held delivered deferred scheduled wake cleanly");
+                "after the go-on, the kept scheduled wake was delivered once, as turn 3");
         desktop.verify_render_clean();
 
-        host.enqueue_stdout("alpha", make_mock_text(2, kWakeSuffix));
-        host.enqueue_stdout("alpha", make_mock_done(2));
+        host.enqueue_stdout("alpha", make_mock_text(3, kWakeSuffix));
+        host.enqueue_stdout("alpha", make_mock_done(3));
         require(desktop.pump_until([&] {
                     (void)server.tick_bus();
                     const auto* drv = server.drivers().session(alpha_sid);
                     const auto* view = desktop.transcript(alpha_id);
                     const auto* status = desktop.shell().session_status_for(alpha_id);
                     const auto banner = desktop.shell().session_status_banner_for(alpha_id);
-                    return drv && drv->open_turn == 0 && drv->next_turn == 3 &&
+                    return drv && drv->open_turn == 0 && drv->next_turn == 4 &&
                            !drv->sign_in_held && !drv->driver_down &&
                            status && !status->sign_in_held && !status->driver_down && !status->has_terminal_error &&
                            (!banner.has_value() || !banner->active) &&
@@ -197,7 +221,7 @@ void test_scheduled_wake_while_sign_in_held_and_reopen(const char* repo_root) {
             return false;
         };
         require(has_substr(kTurn1Prompt) && has_substr(kWakeBody) && has_substr(kWakeFull) &&
-                    turn1_sends == 1u && scheduled_wake_sends == 1u,
+                    turn1_sends == 1u && scheduled_wake_sends == 1u && go_on_sends == 1u,
                 "transcript contains Turn 1 and deferred scheduled wake reply");
         desktop.verify_render_clean();
 
@@ -240,7 +264,7 @@ void test_scheduled_wake_while_sign_in_held_and_reopen(const char* repo_root) {
             require(view->committed_entries()[i].text == settled_texts[i],
                     "reopen preserved entry verbatim");
         }
-        require(turn1_sends == 1u && scheduled_wake_sends == 1u &&
+        require(turn1_sends == 1u && scheduled_wake_sends == 1u && go_on_sends == 1u &&
                     host.spawned_specs().size() == spawns_before_reopen,
                 "reopen had zero spawns and zero replay");
         desktop.verify_render_clean();

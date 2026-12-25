@@ -32,6 +32,11 @@ int g_checks = 0;
     } while (0)
 
 const char* const kResult = R"({"type":"result","subtype":"success","is_error":false,"result":"r"})";
+// Claude's usage limit with its reset ahead: the event says which limit, and the turn's own failing result ends the turn
+// (v1 driver.ts:2271-2283).
+const char* const kLimit =
+    R"({"type":"rate_limit_event","rate_limit_info":{"status":"rejected","rateLimitType":"five_hour","resetsAt":4000}})";
+const char* const kFailed = R"({"type":"result","subtype":"success","is_error":true,"result":"You've hit your limit"})";
 
 std::string delta(const std::string& text) {
     return R"({"type":"stream_event","parent_tool_use_id":null,"event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":")" +
@@ -49,14 +54,14 @@ struct Rig {
     explicit Rig(Harness harness = Harness::Claude) {
         host.set_reply_handler([this](std::string_view line) {
             lines.emplace_back(line);
-            // Grok is given its first prompt once its session is open (row 2.3).
+            // Grok and Muse are given their first prompt once their session is open (row 2.3).
             JsonValue v;
             if (!parse_json(line, v).is_ok() || !v.get_u64("id")) return std::vector<std::string>{};
             const std::string id = std::to_string(*v.get_u64("id"));
             const auto method = v.get_str("method").value_or("");
             if (method == "initialize") return std::vector<std::string>{R"({"jsonrpc":"2.0","id":)" + id + R"(,"result":{}})"};
-            if (method == "session/new")
-                return std::vector<std::string>{R"({"jsonrpc":"2.0","id":)" + id + R"(,"result":{"sessionId":"s-1"}})"};
+            if (method == "session/new" || method == "session/start")
+                return std::vector<std::string>{R"({"jsonrpc":"2.0","id":)" + id + R"(,"result":{"sessionId":"s-1","session":{"sessionId":"s-1"}}})"};
             return std::vector<std::string>{};
         });
         CHECK(st::Store::open(mem, "take", st::OpenOptions{}, store).is_ok());
@@ -66,8 +71,8 @@ struct Rig {
         cfg.ai_name = "ada";
         cfg.harness = harness;
         cfg.binary = "/bin/driver";
-        // Grok's room is written there at each start (rooms.h), inside the test's own directory.
-        const auto home = std::filesystem::current_path() / "take-queue-homes" / "ada";
+        // Grok's and Muse's room is written there at each start (rooms.h), inside the test's own directory.
+        const auto home = std::filesystem::current_path() / "take-queue-homes" / std::string(harness_name(harness));
         std::filesystem::create_directories(home);
         std::filesystem::permissions(home, std::filesystem::perms::owner_all);
         cfg.account_home = home.string();
@@ -167,17 +172,32 @@ void test_joined_next_turn() {
     CHECK(!g.mgr->joins_next_take("1"));
 }
 
-// A turn that fails before the harness took it in (Claude's usage limit): it waits again, and is shown once.
+// A turn that fails before the harness took it in (Claude's usage limit): it waits again, and is shown once. With a reset
+// ahead it waits for that; a limit that names none holds nothing (v1 supervisor.cpp:527-554), so it is the next turn's
+// prompt at once, sent once more and never twice.
 void test_a_failed_turn_gives_it_back() {
-    Rig r;
-    r.send("one");
-    r.send("two");
-    r.send("three");
-    CHECK(r.mgr->take_queue("1", "\n\n", ++r.now).is_ok());
-    r.say(R"({"type":"rate_limit_event","rate_limit_info":{"status":"rejected","message":"out"}})");
-    CHECK(r.snap().open_turn == 0);
-    CHECK(r.snap().queue.size() == 1 && r.snap().queue.front().text == "two\n\nthree");
-    CHECK(r.shown() == "P:one|P:two\n\nthree|");
+    for (const bool reset_ahead : {true, false}) {
+        Rig r;
+        r.send("one");
+        r.send("two");
+        r.send("three");
+        CHECK(r.mgr->take_queue("1", "\n\n", ++r.now).is_ok());
+        CHECK(r.count(R"(two\n\nthree)") == 1);
+        r.say(reset_ahead ? kLimit
+                          : R"({"type":"rate_limit_event","rate_limit_info":{"status":"rejected","rateLimitType":"five_hour"}})");
+        r.say(kFailed);
+        CHECK(r.snap().open_turn == 1);     // the harness may still take it in
+        r.say(kFailed);
+        if (reset_ahead) {
+            CHECK(r.snap().open_turn == 0);
+            CHECK(r.snap().queue.size() == 1 && r.snap().queue.front().text == "two\n\nthree");
+            CHECK(r.count(R"(two\n\nthree)") == 1);
+        } else {
+            CHECK(r.snap().open_turn == 2 && r.snap().queue.empty());
+            CHECK(r.count(R"(two\n\nthree)") == 2);
+        }
+        CHECK(r.shown() == "P:one|P:two\n\nthree|");
+    }
 }
 
 // The driver goes with the turn: what may not have been read is said, in v1's words, and not sent again.
@@ -213,7 +233,8 @@ void test_a_later_turn_leaves_it_alone() {
             r.host.exit_all(1);
             CHECK(r.mgr->poll_session("1", 0, ++r.now).is_ok());
         } else {
-            r.say(R"({"type":"rate_limit_event","rate_limit_info":{"status":"rejected","message":"out"}})");
+            r.say(kLimit);
+            r.say(kFailed);
         }
         CHECK(r.snap().open_turn == 0);
         CHECK(r.snap().queue.empty());
@@ -231,9 +252,10 @@ void test_given_back_then_failed_is_not_queued_twice() {
     r.say(kResult);
     r.say(kResult);
     CHECK(r.snap().open_turn == 2);
-    const std::string limit = R"({"type":"rate_limit_event","rate_limit_info":{"status":"rejected","message":"out"}})";
-    r.say(limit);
-    r.say(limit);       // once more, with no turn open
+    r.say(kLimit);
+    r.say(kFailed);
+    r.say(kLimit);
+    r.say(kFailed);       // once more, with no turn open
     CHECK(r.snap().queue.empty());
     CHECK(r.count("\"two\"") == 2);
     CHECK(r.shown() == "P:one|P:two|");
@@ -395,6 +417,28 @@ void test_a_refused_model_goes_back() {
     CHECK(r.count("\"set_model\"") == 2);       // nothing more is asked
 }
 
+// Taken by Claude and then found to be no model of its: the turn fails, and the next goes back to the one before.
+void test_a_model_claude_has_not_goes_back() {
+    Rig r;
+    CHECK(r.mgr->set_model_or_effort("1", true, "sonnet").is_ok());
+    r.send("one");
+    r.say(kResult);
+    CHECK(r.mgr->set_model_or_effort("1", true, "sonnte").is_ok());
+    r.send("two");
+    // A child agent's own model is not the session's.
+    r.say(R"({"type":"assistant","error":"model_not_found","parent_tool_use_id":"toolu_1","message":{"role":"assistant","content":[]}})");
+    CHECK(r.snap().config.model == "sonnte");
+    r.say(R"({"type":"assistant","error":"model_not_found","parent_tool_use_id":null,"message":{"role":"assistant","content":[]}})");
+    CHECK(r.snap().config.model == "sonnet");
+    CHECK(r.shown().find("Claude has no such model (sonnte); the model goes back to sonnet from the next turn|") !=
+          std::string::npos);
+    r.say(R"({"type":"result","subtype":"success","is_error":true,"result":"no model"})");
+    const auto lines = r.lines.size();
+    r.send("three");
+    CHECK(r.lines[lines].find("\"set_model\"") != std::string::npos);
+    CHECK(r.lines[lines].find("\"sonnet\"") != std::string::npos);
+}
+
 bool has_arg(const HarnessLaunchSpec& spec, std::string_view arg) {
     for (const auto& a : spec.argv) {
         if (a == arg) return true;
@@ -423,9 +467,47 @@ void test_back_to_the_default_is_a_fresh_driver() {
     CHECK(r.count("three") == 1 && r.count("RETURNED") == 0);
 }
 
+// The turn's end and more, read at once, with a prompt queued and a setting back at its default: the fresh driver's turn
+// is not ended by what the old one wrote after.
+void test_the_old_drivers_lines_are_not_the_new_ones() {
+    Rig r;
+    CHECK(r.mgr->set_model_or_effort("1", true, "opus").is_ok());
+    r.send("one");
+    r.send("two");
+    CHECK(r.mgr->set_model_or_effort("1", true, "").is_ok());
+    r.host.enqueue_stdout_all(kResult);
+    r.host.enqueue_stdout_all(R"({"type":"rate_limit_event","rate_limit_info":{"status":"rejected","message":"out"}})");
+    r.host.enqueue_stdout_all(kResult);
+    CHECK(r.mgr->poll_session("1", 0, ++r.now).is_ok());
+    CHECK(r.host.spawned_specs().size() == 2);
+    CHECK(r.snap().open_turn == 2 && !r.snap().driver_down && !r.snap().credits.out());
+    CHECK(r.shown() == "P:one|P:two|");
+}
+
+// v1 gives Muse its model by session/setModel and its effort as reasoningEffort. Expected to fail: v2's adapter sends
+// other fields. Prints its line only at that one point.
+int muse_is_told_as_v1_tells_it() {
+    Rig r(Harness::Muse);
+    CHECK(r.mgr->set_model_or_effort("1", true, "muse-wonder").is_ok());
+    CHECK(r.mgr->set_model_or_effort("1", false, "high").is_ok());
+    r.send("one");
+    for (int i = 0; i < 4 && r.snap().open_turn == 0; ++i) CHECK(r.mgr->poll_session("1", 0, ++r.now).is_ok());
+    CHECK(r.count("turn/start") == 1);
+    if (r.count("session/setModel") == 0 || r.count("reasoningEffort") == 0) {
+        std::printf("SESSION-SETTINGS muse V1-NOT-MET\n");
+        return 1;
+    }
+    std::printf("Muse is told its model and effort as v1 tells it: take this case's expected failure off\n");
+    return 0;
+}
+
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    if (argc == 2 && std::string_view(argv[1]) == "--muse") return muse_is_told_as_v1_tells_it();
+    if (argc != 1) return 2;
+    test_a_model_claude_has_not_goes_back();
+    test_the_old_drivers_lines_are_not_the_new_ones();
     test_a_running_claude_is_told();
     test_a_refused_model_goes_back();
     test_back_to_the_default_is_a_fresh_driver();
