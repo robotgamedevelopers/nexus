@@ -582,6 +582,16 @@ void cut_short(const std::string& root) {
     test::write_fixture(r.base / "bin/ready", "x");
     r.server = std::make_unique<engine::UnifiedServerEngine>(r.config);
     require(r.server->open().ok(), "the next server");
+    // The home is the first account's again: its tab is not told that the login there is another's.
+    drivers::SessionConfig tab = r.session("alpha").config;
+    tab.session_id = "901";
+    tab.harness = drivers::Harness::Codex;
+    tab.binary = (r.base / "bin/codex").string();
+    tab.account = "acct-one";
+    tab.account_home.clear();
+    require(r.server->drivers().create_or_update_session(tab).is_ok(), "a tab on the first account");
+    const auto started = r.server->drivers().admin_start("901", true, r.clock.now_ms());
+    require(started.message().find("acct-two") == std::string::npos, "the home was given back: " + started.message());
     r.desktop = std::make_unique<Desktop>(*r.server, r.config);
     press("acct-one");
     r.until([&] { return read(file) == kCodex; }, "the login");
