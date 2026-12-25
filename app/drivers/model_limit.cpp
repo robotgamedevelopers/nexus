@@ -44,9 +44,8 @@ bool awaits_choice(const SessionSnapshot& snap) {
     return snap.model_limit.waiting && snap.model_limit.account == snap.config.account;
 }
 
-bool goes_on(std::string_view prompt) {
-    using M = DriverSessionManager;
-    return prompt == M::kSignInGoOn || prompt == M::kSignInRestored || prompt == M::kCreditsReset || prompt == M::kModelChosen;
+bool DriverSessionManager::goes_on(std::string_view prompt) {
+    return prompt == kSignInGoOn || prompt == kSignInRestored || prompt == kCreditsReset || prompt == kModelChosen;
 }
 
 bool names_a_models_limit(std::string_view said) {

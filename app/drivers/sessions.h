@@ -989,10 +989,11 @@ private:
     static constexpr std::string_view kSteerLineTooLarge = "steer line exceeds harness max write line bytes";
     // v1's one prompt for a turn its harness cut, once the session may go on (supervisor.h:100, kInterruptedPrompt).
     static constexpr std::string_view kSignInGoOn = "The session was interrupted. Please continue";
-    // nexus's other words to go on (model_limit.h goes_on): none is a request of its own.
+    // nexus's other words to go on with a request that a turn left unfinished (goes_on): none is one of its own.
     static constexpr std::string_view kSignInRestored = "Sign-in restored; resuming pending work.";
     static constexpr std::string_view kCreditsReset = "Credits have reset; resuming queued/pending work.";
     static constexpr std::string_view kModelChosen = "Automated wake: another model was chosen; resuming held work.";
+    static bool goes_on(std::string_view prompt);
     // v1's first recovery backoff (drivers.h:167, recoveryBackoff{5'000, 30'000, 120'000}).
     static constexpr std::uint64_t kSignInGoOnBackoffMs = 5000;
     static constexpr std::uint64_t kLoginRetryMs[] = {5000, 30000, 120000};

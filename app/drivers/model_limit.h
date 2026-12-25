@@ -46,9 +46,6 @@ bool limit_holds(const SessionSnapshot& snap);
 // The person's choice of another account or model is waited for.
 bool awaits_choice(const SessionSnapshot& snap);
 
-// nexus's own words to go on with a request that a turn left unfinished: their turn works on that request, not on them.
-bool goes_on(std::string_view prompt);
-
 // Whether Claude's words for a refused turn say that the model in use is out, and not the account (v1
 // drivers/claude/src/driver.ts:2730-2739): "You've reached your Fable limit", "You're out of usage credits. Switch to
 // another model to continue."
