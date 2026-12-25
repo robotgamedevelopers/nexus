@@ -33,6 +33,9 @@ target_link_libraries(app_drivers_upgrade_drain_walk PRIVATE nexus_app_drivers)
 target_compile_options(app_drivers_upgrade_drain_walk PRIVATE ${app_drivers_test_warnings})
 
 # The person's empty Enter with prompts queued: its trace walk (models/AppTakeQueueTrace.tla).
+add_executable(app_drivers_driver_ending_walk driver_ending_walk.cpp)
+target_include_directories(app_drivers_driver_ending_walk PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../../..)
+target_compile_options(app_drivers_driver_ending_walk PRIVATE ${app_drivers_test_warnings})
 add_executable(app_drivers_take_queue_walk take_queue_walk.cpp)
 target_link_libraries(app_drivers_take_queue_walk PRIVATE nexus_app_drivers)
 target_compile_options(app_drivers_take_queue_walk PRIVATE ${app_drivers_test_warnings})

@@ -306,6 +306,16 @@ app_drivers_tlc(app_drivers_tlc_upgrade_drain_trace_faulty_stopsbusy AppUpgradeD
 
 # The person's empty Enter with prompts queued (app/drivers/take_queue.cpp), ported with v1's models/TakeQueue.tla.
 app_drivers_tlc(app_drivers_tlc_take_queue AppTakeQueue AppTakeQueue.cfg pass NODEADLOCK)
+# A server that stops ends its drivers (app/drivers/driver_ending.h).
+app_drivers_tlc(app_drivers_tlc_driver_ending AppDriverEnding AppDriverEnding.cfg pass NODEADLOCK)
+app_drivers_tlc(app_drivers_tlc_driver_ending_no_time AppDriverEnding witnesses/WAppDriverEndingNoTime.cfg action
+                PROPERTY HasItsTime NODEADLOCK)
+foreach(seed 1 2 3)
+    app_drivers_tlc(app_drivers_tlc_driver_ending_trace_${seed} AppDriverEndingTrace AppDriverEndingTrace.cfg pass
+                    WALK app_drivers_driver_ending_walk DATA AppDriverEndingTraceData SEED ${seed} STEPS 300)
+endforeach()
+app_drivers_tlc(app_drivers_tlc_driver_ending_trace_hasty AppDriverEndingTrace AppDriverEndingTrace.cfg deadlock
+                WALK app_drivers_driver_ending_walk DATA AppDriverEndingTraceData SEED 1 STEPS 300 FAULTY hasty)
 app_drivers_tlc(app_drivers_tlc_take_queue_drop AppTakeQueue witnesses/WAppTakeQueueDrop.cfg invariant PROPERTY OnceInOrder)
 app_drivers_tlc(app_drivers_tlc_take_queue_single AppTakeQueue witnesses/WAppTakeQueueSingle.cfg invariant PROPERTY JoinTakesAll)
 app_drivers_tlc(app_drivers_tlc_take_queue_stop_agents AppTakeQueue witnesses/WAppTakeQueueStopAgents.cfg invariant PROPERTY KeepsAgents)

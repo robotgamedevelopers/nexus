@@ -217,9 +217,9 @@ public:
     }
 };
 
-// A graceful stop waits 2 s of the launcher's clock for the build to end, not 200 counted sleeps: under a clock whose
-// 10 ms sleep lasts a 16 ms Windows timer tick it gives up after 125 sleeps (counted, it took 200, about 3.1 s). A
-// clock that never moves still ends, at the 200 tries. The build here ignores its lifeline, so each stop waits its
+// A graceful stop waits kCoreEndMs of the launcher's clock for the build to end (boot/ordered_stop.h), not a count of
+// sleeps: under a clock whose 10 ms sleep lasts a 16 ms Windows timer tick it gives up after fewer sleeps. A clock that
+// never moves still ends, at a try for each 10 ms. The build here ignores its lifeline, so each stop waits its
 // whole time and then kills it.
 void stop_waits() {
     std::printf("-- stop waits\n");
@@ -231,11 +231,11 @@ void stop_waits() {
     CHECK_OK(boot::launch(root, tick, options, ended, &tick_stop));
     boot::clear_stop_signal();
     CHECK(tick_stop.saw_termstop);
-    CHECK(tick.sleeps == 125);
+    CHECK(tick.sleeps == boot::kCoreEndMs / 16);
     CHECK_OK(boot::launch(root, frozen, options, ended, &frozen_stop));
     boot::clear_stop_signal();
     CHECK(frozen_stop.saw_termstop);
-    CHECK(frozen.sleeps == 200);
+    CHECK(frozen.sleeps == boot::kCoreEndMs / 10);
     CHECK(!has(id, "refused") && !has(id, "good"));
 }
 

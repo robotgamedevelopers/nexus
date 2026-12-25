@@ -3189,6 +3189,11 @@ std::size_t UnifiedServerEngine::announce_bus_set_aside() {
     return told;
 }
 
+void UnifiedServerEngine::stop() {
+    if (open_ && drivers_) drivers_->end_drivers();
+    close();
+}
+
 void UnifiedServerEngine::close() {
     server_guid_.clear();
     open_ = false;
@@ -7492,6 +7497,12 @@ int run_unified_l6_side(
         // its own engine and leaves roster-backed window prompts disabled.
         cfg.local_roster_window = true;
         UnifiedServerEngine server_eng(cfg);
+        // However this side ends, but for a handover, whose drain closed the engine: its connection closed, core asking it
+        // to end (core/boot/ordered_stop.h). Its drivers get their time, and then the store closes.
+        struct EndInOrder {
+            UnifiedServerEngine& eng;
+            ~EndInOrder() { eng.stop(); }
+        } end_in_order{server_eng};
         L6ServerHandler handler(host, borrowed.handle, server_eng, transport);
         if (!hcfg.require_handover) {
             if (Status st = handler.start_server(false); !st.ok()) {

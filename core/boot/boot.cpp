@@ -1,5 +1,6 @@
 // nexus core, layer 2: boot and fallback core. boot.h says what each call promises; CoreBoot.tla names each step.
 #include "boot/boot.h"
+#include "boot/ordered_stop.h"
 
 #include <chrono>
 #include <csignal>
@@ -257,10 +258,10 @@ Status launch(const std::string& root, Clock& clock, const LaunchOptions& option
     };
     auto reap_child = [&](ExitStatus& st_out, bool graceful = false) -> Status {
         lifeline.reset(); if (!process.running()) { return Status{}; }
-        // A graceful stop: 2 s of the clock for the build to end once its lifeline is closed, then its group is killed.
+        // A graceful stop: the build has its time to end once its lifeline is closed (boot/ordered_stop.h), then its group is killed.
         if (graceful) { bool done = false; const std::int64_t stop_start_ms = clock.now_ms();
-            for (int i = 0; i < 200; ++i) { Status ps = process.poll(done, st_out); if (!ps.ok() || done) { return ps; }
-                if (clock_passed(clock, stop_start_ms, 2000)) { break; } clock.sleep_ms(10); } }
+            for (int i = 0; i < kCoreEndMs / 10; ++i) { Status ps = process.poll(done, st_out); if (!ps.ok() || done) { return ps; }
+                if (clock_passed(clock, stop_start_ms, kCoreEndMs)) { break; } clock.sleep_ms(10); } }
         Status ks = process.kill_group(), ws = process.wait(st_out); return !ks.ok() ? ks : ws;
     };
     auto finish = [&](const std::string& id) {

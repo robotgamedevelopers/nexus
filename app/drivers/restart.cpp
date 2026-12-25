@@ -19,11 +19,15 @@
 // There is no admin restart verb yet.
 #include "sessions.h"
 
+#include "driver_ending.h"
 #include "json.h"
 
 #include <algorithm>
+#include <chrono>
 #include <ctime>
+#include <functional>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -70,6 +74,40 @@ bool DriverSessionManager::old_driver_ending(const std::string& session_id) cons
 void DriverSessionManager::kill_old_drivers(const std::string& session_id) {
     for (auto& row : reaping_) {
         if (row.session_id == session_id) (void)row.proc->terminate(true);
+    }
+}
+
+void DriverSessionManager::end_drivers() {
+    end_drivers([] { return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                         std::chrono::steady_clock::now().time_since_epoch()).count()); },
+                [](int ms) { std::this_thread::sleep_for(std::chrono::milliseconds(ms)); });
+}
+
+void DriverSessionManager::end_drivers(const std::function<std::uint64_t()>& now_ms, const std::function<void(int)>& wait_ms) {
+    if (closed_) return;
+    struct Ending { ProcessHandle* proc; DriverEnding ending; };
+    std::vector<Ending> ending;
+    const std::uint64_t begun = now_ms();
+    const auto end = [&](ProcessHandle* proc) {
+        if (proc == nullptr) return;
+        (void)proc->close_stdin();
+        ending.push_back({proc, DriverEnding(begun)});
+    };
+    for (auto& [id, rt] : sessions_) end(rt.proc.get());
+    for (auto& row : reaping_) end(row.proc.get());     // one the person stopped a moment ago
+    while (!ending.empty()) {
+        const std::uint64_t now = now_ms();
+        for (auto it = ending.begin(); it != ending.end();) {
+            std::vector<std::string> unread;
+            bool eof = false;
+            (void)it->proc->read_lines(0, unread, eof);     // a driver whose pipe is full could not end
+            const auto act = it->ending.step(now, it->proc->poll_exit().exited);
+            if (act == DriverEnding::Act::terminate) (void)it->proc->terminate(false);
+            // What a driver that is gone left running in its group ends with it.
+            if (act == DriverEnding::Act::kill || act == DriverEnding::Act::done) (void)it->proc->terminate(true);
+            it = act == DriverEnding::Act::done ? ending.erase(it) : it + 1;
+        }
+        if (!ending.empty()) wait_ms(10);
     }
 }
 

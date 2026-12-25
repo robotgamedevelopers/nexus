@@ -137,6 +137,14 @@ if(NOT IOS)
     if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
         nexus_core_sign_program(core_test_hang_module)
     endif()
+    add_library(core_test_slow_end_module SHARED ${PROJECT_SOURCE_DIR}/cmake/application_stub.cpp)
+    target_compile_definitions(core_test_slow_end_module PRIVATE NEXUS_STUB_SLOW_END_MS=3000)
+    target_link_libraries(core_test_slow_end_module PRIVATE nexus_core_interface)
+    target_compile_options(core_test_slow_end_module PRIVATE ${core_warnings})
+    set_target_properties(core_test_slow_end_module PROPERTIES PREFIX "" OUTPUT_NAME "application_slow_end")
+    if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+        nexus_core_sign_program(core_test_slow_end_module)
+    endif()
     add_library(core_test_stub_b_module SHARED ${PROJECT_SOURCE_DIR}/cmake/application_stub.cpp)
     target_compile_definitions(core_test_stub_b_module PRIVATE NEXUS_STUB_VARIANT="b")
     target_link_libraries(core_test_stub_b_module PRIVATE nexus_core_interface)
@@ -150,13 +158,14 @@ if(NOT IOS)
         NEXUS_CORE_BIN="$<TARGET_FILE:nexus_core>"
         NEXUS_APP_MODULE_BIN="$<TARGET_FILE:nexus_application_module>"
         NEXUS_HANG_MODULE_BIN="$<TARGET_FILE:core_test_hang_module>"
+        NEXUS_SLOW_END_MODULE_BIN="$<TARGET_FILE:core_test_slow_end_module>"
         NEXUS_STUB_B_MODULE_BIN="$<TARGET_FILE:core_test_stub_b_module>")
     target_link_libraries(core_daemon_functional_test PRIVATE nexus_core_daemon)
     target_include_directories(core_daemon_functional_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
     target_compile_options(core_daemon_functional_test PRIVATE ${core_warnings})
     add_dependencies(core_daemon_functional_test nexus_core nexus_application_module core_test_hang_module
-                     core_test_stub_b_module)
-    foreach(case broken healthy hung shell swap reset lifeline held_swap)
+                     core_test_stub_b_module core_test_slow_end_module)
+    foreach(case broken healthy hung ordered_stop shell swap reset lifeline held_swap)
         file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/core_daemon_functional_${case})
         add_test(NAME core_daemon_functional_${case} COMMAND core_daemon_functional_test ${case}
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/core_daemon_functional_${case})
@@ -264,7 +273,7 @@ target_include_directories(core_fuzz_corpus_test PRIVATE ${PROJECT_SOURCE_DIR}/f
 target_compile_definitions(core_fuzz_corpus_test PRIVATE NEXUS_FUZZ_CORPUS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fuzz_corpus")
 
 # The model walks (core/models runs them).
-foreach(walk lock_walk durable_walk reap_walk boot_walk record_walk link_walk link_epoch_walk held_walk interface_walk supervisor_walk window_walk overlay_walk overlay_launch_walk rescue_walk handoff_walk frame_pacer_walk)
+foreach(walk lock_walk durable_walk reap_walk boot_walk record_walk link_walk link_epoch_walk held_walk interface_walk supervisor_walk window_walk overlay_walk overlay_launch_walk ordered_stop_walk rescue_walk handoff_walk frame_pacer_walk)
     add_executable(core_${walk} ${walk}.cpp)
     target_compile_definitions(core_${walk} PRIVATE ${test_definitions})
     target_link_libraries(core_${walk} PRIVATE nexus_core_boot nexus_core_record nexus_core_link nexus_core_held nexus_core_interface nexus_core_supervisor nexus_core_window nexus_core_rescue nexus_core_daemon)

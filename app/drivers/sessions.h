@@ -350,6 +350,10 @@ public:
     void set_live_session(LiveSession fn) { live_session_ = std::move(fn); }
 
     ~DriverSessionManager();
+    // The server stops: every driver ends as v1's do (driver_ending.h), all at once, at most 4 s, and is waited for.
+    // Nothing is read from them after this but to keep them from blocking. shutdown() follows.
+    void end_drivers();
+    void end_drivers(const std::function<std::uint64_t()>& now_ms, const std::function<void(int)>& wait_ms);
     // Release owned processes while the redactor and host are still valid.
     // Late starts must remain refusals until the engine constructs a new manager.
     void shutdown();

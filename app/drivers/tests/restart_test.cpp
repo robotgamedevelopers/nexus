@@ -796,7 +796,32 @@ void test_a_claude_that_refuses_initialize_is_not_ready() {
 
 } // namespace
 
+// The server stops: its drivers get v1's time, all at once, by a clock the test holds (driver_ending.h).
+void test_the_servers_stop_gives_each_driver_its_time() {
+    for (const bool deaf : {false, true}) {
+        Rig r;
+        r.add("ada", "ada");
+        r.add("bob", "bob");
+        CHECK(r.mgr->submit_prompt("ada", "work", nullptr, false, 1).is_ok());
+        CHECK(r.mgr->submit_prompt("bob", "work", nullptr, false, 1).is_ok());
+        CHECK(r.ends.running.size() == 2);
+        r.ends.ignore_term = deaf;
+        r.ends.ended.clear();
+        std::uint64_t now = 50000, ended_at = 0;
+        r.mgr->end_drivers([&] { return now; }, [&](int ms) {
+            now += static_cast<std::uint64_t>(ms);
+            if (ended_at == 0 && r.ends.running.empty()) ended_at = now;
+        });
+        if (ended_at == 0) ended_at = now;
+        CHECK(r.ends.running.empty() && r.ends.ended.size() == 2);
+        // SIGTERM after 2 s, and SIGKILL 2 s after that for one that is deaf to it; both together, not one by one.
+        CHECK(ended_at >= 50000 + (deaf ? 4000u : 2000u) && ended_at <= 50000 + (deaf ? 4050u : 2050u));
+        r.mgr->shutdown();
+    }
+}
+
 int main() {
+    test_the_servers_stop_gives_each_driver_its_time();
     test_an_empty_enter_ends_a_pending_restart();
     test_restart_queues_person_prompt_for_replacement();
     test_restart_stops_then_starts_only_its_ai();
