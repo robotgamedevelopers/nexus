@@ -554,8 +554,10 @@ std::string LoginHome::forget_login(const std::string& home, const std::string& 
     }
     // As open(): both private directories of this user alone, and the lock held. A sign-in of this account holds
     // the lock: its end, not this removal, decides what the login is.
-    for (const char* at : {home.c_str(), path.c_str()}) {
-        if (::mkdir(at, 0700) != 0 && errno != EEXIST) return std::string("the account's home was not read: ") + std::strerror(errno);
+    for (const char* place : {home.c_str(), path.c_str()}) {
+        if (::mkdir(place, 0700) != 0 && errno != EEXIST) {
+            return std::string("the account's home was not read: ") + std::strerror(errno);
+        }
     }
     Fd home_fd(::open(home.c_str(), kDirectory));
     if (home_fd.fd < 0 || !own_directory(home_fd.fd, 022)) return "the account's home is no private directory";

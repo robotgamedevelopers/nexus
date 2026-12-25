@@ -55,6 +55,10 @@ public:
 
     bool takes(const std::string& account, const std::string& what, bool vault) const override;
     bool supportsVault() const override { return true; }
+    // Removes every login name in `names` for `account` from each of `seats` (/logout): a seat never registered
+    // holds nothing, and a name not there is success. False, with why, when the vault itself cannot be written.
+    bool forget(const std::string& account, const std::vector<std::string>& seats,
+                const std::vector<std::string>& names, std::string* why);
     signin::Kept keep(const std::string& account, const std::string& what, const signin::SecretValue& value,
                       std::string* why) override;
     signin::Kept keepVault(const std::string& ai, const std::string& account, const std::string& name,
@@ -90,6 +94,9 @@ public:
         // A login of `account` was stored just now: whatever else keeps a word on the account hears it. True when that let
         // the account's sessions go on too (Claude's renewal: UnifiedServerEngine::claude_sign_in_stored).
         std::function<bool(const std::string& account, bool claude)> stored{};
+        // The account was signed out here (/logout): starts that wait for its login end refused, until a login is
+        // stored for it again.
+        std::function<void(const std::string& account)> signed_out;
     };
     // Reads accounts.json and ais.json of `state_dir`; with neither there, no account is known and nothing is asked.
     SecretService(Env env, const std::string& state_dir);
@@ -106,6 +113,11 @@ public:
     // it); the window that sent it presses it (engine.cpp apply_draft_submission_results). Said in the session when there
     // is no way to sign it in.
     void sign_in_asked(const std::string& session_id);
+    // /logout in this session (v1.0.80 src/server/server.cpp signOutWith, drivers.cpp retireForSignOut,
+    // secret_files.cpp forgetClaude): the account's saved login is removed under the locks a sign-in takes, its idle
+    // drivers are retired, and its sign-in is offered again, the conversation keeping its binding. Refused, said in
+    // the session, while its sign-in runs or its work does. Starts that wait for its login end refused, by the gate.
+    void sign_out(const std::string& session_id);
 
     // An AI's ask, on behalf of the session its connection is bound to: a secret of an account, or a named entry of the
     // AI's vault. A code when it is refused at once (signin::refusal); else empty, and `done` is called once, later,
@@ -134,7 +146,13 @@ private:
     void follow_holds();
     std::string session_name(signin::SessionId id) const;
 
+    // A Claude login's vault entries out of every seat that may hold one, under the renewal's lock.
+    std::string forget_claude_login(const VaultSecretKeeper::Account& row);
+    // Every home a saved login of `account` may be in: its sessions' account homes, then every linked AI's own.
+    std::vector<std::string> homes_for(const std::string& account) const;
+
     Env env_;
+    std::string state_dir_;
     std::vector<VaultSecretKeeper::Account> accounts_;
     std::map<std::string, std::set<std::string>> linked_;   // each AI's accounts
     std::vector<std::string> ais_;

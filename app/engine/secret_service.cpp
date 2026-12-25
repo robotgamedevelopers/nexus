@@ -1,8 +1,13 @@
 #include "app/engine/secret_service.h"
 
 #include "app/drivers/sessions.h"
+#include "app/engine/claude_grant.h"
+#include "app/engine/claude_token.h"
 #include "app/migration/handover.h"
 #include "app/migration/v1_json.h"
+#include "app/signin/login_home.h"
+#include "app/signin/secrets.h"
+#include "nexus/vault/fs.h"
 #include "app/starlark/json_lite.h"
 #include "nexus/vault/vault.h"
 #include "store.h"
@@ -10,6 +15,8 @@
 #include <algorithm>
 #include <charconv>
 #include <cstdio>
+#include <filesystem>
+#include <set>
 #include <utility>
 
 namespace nexus::app::engine {
@@ -126,10 +133,33 @@ signin::Kept VaultSecretKeeper::keepVault(const std::string& ai, const std::stri
     return put(ai, name, value, why);
 }
 
+bool VaultSecretKeeper::forget(const std::string& account, const std::vector<std::string>& seats,
+                               const std::vector<std::string>& names, std::string* why) {
+    const auto fail = [&](const std::string& what) {
+        if (why != nullptr) *why = what;
+        return false;
+    };
+    for (const std::string& seat : seats) {
+        vault::PqIdentity identity;
+        if (const vault::Status ls = vault_.load_local_identity(seat, identity); !ls.ok()) {
+            if (ls.code == vault::ErrorCode::unknown_seat) continue;  // never registered: holds nothing
+            return fail(std::string(vault::error_name(ls.code)) + ": " + ls.message);
+        }
+        for (const std::string& name : names) {
+            if (const vault::Status rs = vault_.remove_secret(seat, name, identity); !rs.ok()) {
+                return fail(std::string(vault::error_name(rs.code)) + ": " + rs.message);
+            }
+            vault_.forget_pending(seat, name);  // a value held for its asker goes with the stored one
+        }
+    }
+    return true;
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
 // SecretService
 
-SecretService::SecretService(Env env, const std::string& state_dir) : env_(std::move(env)) {
+SecretService::SecretService(Env env, const std::string& state_dir)
+    : env_(std::move(env)), state_dir_(state_dir) {
     migration::V1Registry reg;
     std::string accounts_text;
     std::string ais_text;
@@ -289,6 +319,128 @@ void SecretService::sign_in_asked(const std::string& session_id) {
     }
     if (!account.empty() && (hub_->sign_ins().live(account) || hub_->secrets().busy(account))) return;
     say(*id, "sign_in_unavailable", {account});
+}
+
+void SecretService::sign_out(const std::string& session_id) {
+    const drivers::SessionSnapshot* s = env_.drivers != nullptr ? env_.drivers->session(session_id) : nullptr;
+    const auto id = number_of(session_id);
+    if (s == nullptr || !id) return;
+    const std::string account = s->config.account;
+    if (account.empty()) {
+        say(*id, "sign_out_no_account", {});
+        return;
+    }
+    // v1 src/server/server.cpp signOutWith: a sign-in of this account finishes first.
+    if (hub_->sign_ins().live(account) || hub_->secrets().busy(account)) {
+        say(*id, "sign_out_sign_in_running", {account});
+        return;
+    }
+    if (env_.drivers == nullptr) return;
+    const std::uint64_t now = env_.now_ms ? env_.now_ms() : 0;
+    // v1 src/server/drivers.cpp retireForSignOut: work using the login refuses; only idle drivers retire. A start
+    // that waits for this very login, and a session already held for a sign-in, are no work: the gate ends the wait
+    // below, and their prompts wait for the next sign-in.
+    for (const std::string& sid : env_.drivers->session_ids()) {
+        const drivers::SessionSnapshot* o = env_.drivers->session(sid);
+        if (o == nullptr || o->config.account != account || o->sign_in_held || env_.drivers->start_waits(sid)) {
+            continue;
+        }
+        if (!o->queue.empty() || o->child_count > 0) {
+            say(*id, "sign_out_busy", {account});
+            return;
+        }
+        const std::string work = env_.drivers->upgrade_work(sid);
+        if (!work.empty() && work != drivers::DriverSessionManager::kUpgradeWorkEnding) {
+            say(*id, "sign_out_busy", {account});
+            return;
+        }
+    }
+    for (const std::string& sid : env_.drivers->session_ids()) {
+        const drivers::SessionSnapshot* o = env_.drivers->session(sid);
+        if (o == nullptr || o->config.account != account) continue;
+        if (const auto retired = env_.drivers->stop_idle_for_upgrade(sid, now); !retired.is_ok()) {
+            say(*id, "sign_out_retire_failed", {account});
+            return;
+        }
+    }
+    // The saved login goes under the locks a sign-in takes. v1 server.cpp signOutWith + secret_files.cpp forgetClaude.
+    const VaultSecretKeeper::Account* row = nullptr;
+    for (const auto& a : accounts_) {
+        if (a.facts.name == account) {
+            row = &a;
+            break;
+        }
+    }
+    if (row != nullptr && row->facts.provider == "claude" && keeper_ != nullptr) {
+        if (const std::string why = forget_claude_login(*row); !why.empty()) {
+            say(*id, "sign_out_failed", {account, why});
+            return;
+        }
+    }
+    const std::string provider = row != nullptr ? row->facts.provider : std::string();
+    for (const std::string& home : homes_for(account)) {
+        const std::string gone = signin::LoginHome::forget_login(home, provider);
+        if (gone == "busy") {
+            say(*id, "sign_out_sign_in_running", {account});
+            return;
+        }
+        if (!gone.empty()) {
+            say(*id, "sign_out_failed", {account, gone});
+            return;
+        }
+    }
+    if (env_.signed_out) env_.signed_out(account);
+    hub_->report_signed_in(account, false);  // the sign-in is offered again, as v1's card comes back
+    // A start that waited for its login ends by the gate, refused: the queue is kept and the reason said once.
+    (void)env_.drivers->login_answered(account, now);
+}
+
+std::string SecretService::forget_claude_login(const VaultSecretKeeper::Account& row) {
+    const std::string& account = row.facts.name;
+    const std::string name = verified_claude_secret_name(account);
+    // The renewal's lock (VaultClaudeSignInStore::lock): <state_dir>/vault/renewals/<NAME>.lock. Held while a
+    // renewal runs, so a renewal never writes back what this removes.
+    const std::string dir = state_dir_ + "/vault/renewals";
+    std::error_code ec;
+    std::filesystem::create_directories(dir, ec);
+    if (ec) return "the renewal's lock was not made: " + ec.message();
+    vault::fs::SlotLock lock;
+    const vault::Status ls = vault::fs::SlotLock::acquire(dir + "/" + name + ".lock", lock);
+    if (!ls.ok()) {
+        if (ls.code == vault::ErrorCode::lock_busy) return "the login lock is unavailable. Retry /logout.";
+        return std::string("the login lock was not taken: ") + ls.message();
+    }
+    std::set<std::string> seats{"server"};
+    for (const auto& [ai, accts] : linked_) {
+        if (accts.count(account) != 0) seats.insert(ai);
+    }
+    const std::vector<std::string> names{name, claude_token_secret_name(account)};
+    std::string why;
+    if (!keeper_->forget(account, {seats.begin(), seats.end()}, names, &why)) return why;
+    return {};
+}
+
+std::vector<std::string> SecretService::homes_for(const std::string& account) const {
+    std::set<std::string> homes;
+    if (env_.drivers != nullptr) {
+        for (const std::string& sid : env_.drivers->session_ids()) {
+            const drivers::SessionSnapshot* s = env_.drivers->session(sid);
+            if (s != nullptr && s->config.account == account && !s->config.account_home.empty()) {
+                homes.insert(s->config.account_home);
+            }
+        }
+    }
+    // An AI with no open session keeps the home its next session opens with (engine.cpp: account_home).
+    for (const auto& a : accounts_) {
+        if (a.facts.name != account) continue;
+        if (const auto harness = drivers::parse_harness(a.facts.provider)) {
+            for (const auto& [ai, accts] : linked_) {
+                if (accts.count(account) == 0) continue;
+                homes.insert(state_dir_ + "/harness/" + std::string(drivers::harness_name(*harness)) + "/" + ai);
+            }
+        }
+    }
+    return {homes.begin(), homes.end()};
 }
 
 void SecretService::follow_holds() {

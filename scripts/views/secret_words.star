@@ -64,6 +64,26 @@ def switch_not_made(account, stays):
     """A line in a session that waited to move to an account whose sign-in ended without a login."""
     return "The sign-in to " + account + " did not finish; this conversation stays on " + (stays or "no account") + "."
 
+def sign_out_no_account():
+    """What /logout says with no confirmed account (v1.0.80 src/frame_host.cpp logoutTarget)."""
+    return "The server has not confirmed a selected account for this conversation."
+
+def sign_out_sign_in_running(account):
+    """What /logout says while the account's sign-in runs (v1.0.80 src/server/server.cpp signOutWith)."""
+    return "Finish the browser sign-in for this account, then retry /logout."
+
+def sign_out_busy(account):
+    """What /logout says while the account's work runs (v1.0.80 src/server/drivers.cpp retireForSignOut)."""
+    return "Finish or stop the work using " + account + ", then retry /logout."
+
+def sign_out_retire_failed(account):
+    """What /logout says when an idle driver cannot be retired (v1.0.80 drivers.cpp retireForSignOut)."""
+    return "nexus could not retire the driver for " + account + ". Check the server and retry /logout."
+
+def sign_out_failed(account, reason):
+    """What /logout says when the saved login cannot be removed (v1.0.80 secret_files.cpp forgetClaude)."""
+    return "Could not log out of " + account + ": " + reason
+
 def sign_in_unavailable(account):
     """What /signin says where this server can neither run the account's sign-in nor take its login by a paste."""
     if not account:
@@ -121,6 +141,18 @@ _PAGE = {
 def sign_in_page(part, provider, account):
     """The words of the private page a sign-in is finished from (app/signin/login_page.h), one part at a time."""
     return _PAGE.get(part, "").replace("{provider}", provider_name(provider)).replace("{account}", account)
+
+def test_sign_out_words():
+    if sign_out_no_account() != "The server has not confirmed a selected account for this conversation.":
+        fail("no confirmed account")
+    if sign_out_sign_in_running("acct-a") != "Finish the browser sign-in for this account, then retry /logout.":
+        fail("a sign-in running")
+    if sign_out_busy("acct-a") != "Finish or stop the work using acct-a, then retry /logout.":
+        fail("work running")
+    if sign_out_retire_failed("acct-a") != "nexus could not retire the driver for acct-a. Check the server and retry /logout.":
+        fail("a driver not retired")
+    if sign_out_failed("acct-a", "gone") != "Could not log out of acct-a: gone":
+        fail("a removal refused")
 
 def test_sign_in_page_words():
     if sign_in_page("title", "codex", "acct-a") != "Sign in to Codex · nexus" or sign_in_page("account", "grok", "acct-a") != "nexus account acct-a":

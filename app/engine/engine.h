@@ -696,6 +696,9 @@ private:
     std::map<std::string, std::string> roster_account_emails_;
     // Claude's renewed sign-ins (claude_renewals_engine.cpp).
     std::shared_ptr<struct ClaudeRenewalDesk> claude_desk_;
+    // Accounts signed out by /logout (SecretService::sign_out): the start gate refuses starts that wait for their
+    // login until a login is stored for them again (the engine's stored hook clears them).
+    std::set<std::string> login_signed_out_;
     [[nodiscard]] struct ClaudeAccountRoster claude_account_roster(std::string_view account) const;
     void open_claude_renewals();
     void open_login_reach();

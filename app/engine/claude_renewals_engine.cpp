@@ -86,7 +86,12 @@ void UnifiedServerEngine::open_claude_renewals() {
         {now, [this](const std::string& account) { claude_desk_->book.ended_token(account); },
          [this](const std::string& account) { claude_desk_->book.has_sign_in(account); }}));
     using StartAnswer = drivers::DriverSessionManager::StartAnswer;
-    drivers_->set_login_gate([this, now](const drivers::SessionConfig& cfg, std::string&) {
+    drivers_->set_login_gate([this, now](const drivers::SessionConfig& cfg, std::string& why) {
+        // /logout ends a start that waited for the login: refused, its prompt kept and the reason said once.
+        if (login_signed_out_.count(cfg.account) != 0) {
+            why = "signed out of " + cfg.account;
+            return StartAnswer::Refused;
+        }
         if (cfg.harness != drivers::Harness::Claude || roster_account_emails_.count(cfg.account) == 0) {
             return StartAnswer::Ready;
         }

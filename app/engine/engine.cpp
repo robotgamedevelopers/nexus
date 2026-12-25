@@ -2471,10 +2471,12 @@ Status UnifiedServerEngine::open_components(
                            cfg_.login_reaches_drivers,
                            [this](const std::string& account, bool claude) {
                                if (ai_facts_) ai_facts_->signed_in(account);
+                               login_signed_out_.erase(account);  // stored again: the gate lets its starts through
                                if (!claude || !claude_desk_) return false;
                                claude_sign_in_stored(account);
                                return true;
-                           }},
+                           },
+                           [this](const std::string& account) { login_signed_out_.insert(account); }},
         cfg_.state_dir);
 
     // A7: PQ MCP Broker wired to the engine's shared vault::Redactor (retires DefaultSecretRedactor duplicate rules)
@@ -3953,6 +3955,8 @@ store::Status UnifiedServerEngine::dispatch_window_prompts(std::uint64_t now_ms)
                 ? drivers_->submit_prompt(row.session_id, row.prompt, &result.turn_id, false, now_ms)
                 : route && route->op == "sign_in" && secrets_
                 ? (secrets_->sign_in_asked(row.session_id), drivers::Status::ok())
+                : route && route->op == "sign_out" && secrets_
+                ? (secrets_->sign_out(row.session_id), drivers::Status::ok())
                 : is_action && !is_stop
                 ? carry_out_session_action(row, now_ms)
                 : apply_slash_command(*drivers_, *bus_, row.session_id, route, now_ms);
