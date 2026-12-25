@@ -93,6 +93,8 @@ add_library(nexus_app_drivers_base STATIC
     credits.cpp
     bus_given.h
     bus_given.cpp
+    model_limit.h
+    model_limit.cpp
     harness_update.h
     harness_update.cpp
     vendor_update.h
