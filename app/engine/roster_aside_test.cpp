@@ -370,7 +370,7 @@ void test_nonbool_admin_does_not_spread() {
     fs::remove_all(w.root);
 }
 
-std::string transcript_text(const nexus::app::engine::UnifiedServerEngine& eng, const std::string& ai,
+std::string transcript_text(nexus::app::engine::UnifiedServerEngine& eng, const std::string& ai,
                           std::string* sid_out) {
     std::string text;
     for (const std::string& id : eng.drivers().session_ids()) {
@@ -402,7 +402,7 @@ void write_launch(const fs::path& root) {
                std::string("{\"version\":1,\"binaries\":{\"claude\":\"") + path + "\"}}");
 }
 
-bool no_vault_admin_except(const nexus::app::engine::UnifiedServerEngine& eng, const std::string& allowed) {
+bool no_vault_admin_except(nexus::app::engine::UnifiedServerEngine& eng, const std::string& allowed) {
     for (const auto& seat : eng.vault().list_seats()) {
         if (seat.is_server || !seat.is_admin) continue;
         if (seat.seat != allowed) return false;
