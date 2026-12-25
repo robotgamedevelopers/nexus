@@ -608,6 +608,10 @@ private:
     std::unique_ptr<bus::WakeSink> bus_wake_sink_;
     std::unique_ptr<bus::BusEngine> bus_;
     bool set_aside_words_missing_ = false;
+    // Damaged-log sentence from this open's Store::open. Empty when the log was whole. Told once.
+    std::string store_log_damage_notice_;
+    bool store_log_damage_told_ = false;
+    void announce_store_log_damage();
     bool pending_failed_login_seeds_ = true;
     std::optional<std::vector<std::string>> seed_notice_tried_with_;  // the sessions there were at the last try
     bool legacy_account_homes_left_ = false;
