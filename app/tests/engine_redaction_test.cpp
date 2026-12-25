@@ -673,7 +673,9 @@ void test_driver_turn_stream_redaction() {
 
     // Persisted A2 Store record must also contain zero raw secrets!
     nexus::app::store::Record srec;
-    CHECK(eng.store().get_into(std::string(drv::DriverSessionManager::kSessionKind), "s-drv", srec));
+    const auto whole = drv::whole_session_record(eng.store(), "s-drv");
+    CHECK(whole.has_value());
+    if (whole) srec = *whole;
     const std::string raw_store(reinterpret_cast<const char*>(srec.value.data()), srec.value.size());
     CHECK(raw_store.find(reg_secret) == std::string::npos);
     CHECK(raw_store.find(live_secret) == std::string::npos);
@@ -990,7 +992,9 @@ void test_driver_prompts_metadata_notices_and_cut_seal() {
 
     // Persisted A2 Store record must contain zero raw secrets!
     nexus::app::store::Record srec;
-    CHECK(eng.store().get_into(std::string(drv::DriverSessionManager::kSessionKind), "s-meta", srec));
+    const auto whole = drv::whole_session_record(eng.store(), "s-meta");
+    CHECK(whole.has_value());
+    if (whole) srec = *whole;
     const std::string raw_store(reinterpret_cast<const char*>(srec.value.data()), srec.value.size());
     CHECK(raw_store.find(reg_secret) == std::string::npos);
     CHECK(raw_store.find(live_secret) == std::string::npos);

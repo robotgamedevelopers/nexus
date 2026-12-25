@@ -19,14 +19,14 @@ class TurnEndUndo {
 public:
     TurnEndUndo(SessionSnapshot& snap, const HarnessAdapter& adapter)
         : transcript_size_(snap.transcript.size()), adapter_(adapter.snapshot_turn_context()) {
-        std::vector<SessionSnapshot::TranscriptItem> transcript = std::move(snap.transcript);
+        auto transcript = std::move(snap.transcript);
         snap.transcript.clear();
         snap_ = snap;
         snap.transcript = std::move(transcript);
     }
 
     void restore(SessionSnapshot& snap, HarnessAdapter& adapter) {
-        std::vector<SessionSnapshot::TranscriptItem> transcript = std::move(snap.transcript);
+        auto transcript = std::move(snap.transcript);
         transcript.resize(transcript_size_);
         snap = std::move(snap_);
         snap.transcript = std::move(transcript);

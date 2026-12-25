@@ -81,7 +81,8 @@ int counts(const std::string& dir) {
     std::map<std::uint64_t, drivers::SessionSnapshot> sessions;
     for (const auto& r : st->list(std::string(drivers::DriverSessionManager::kSessionKind))) {
         drivers::SessionSnapshot s;
-        if (!drivers::decode_session_record(store::ByteSpan(r.value), s).is_ok()) return fail("a session does not decode");
+        bool move_over = false;
+        if (!drivers::SessionRecords(*st).load(r, s, move_over).is_ok()) return fail("a session does not decode");
         sessions[std::stoull(r.key)] = std::move(s);
     }
     std::printf("sessions %zu next %llu\n", sessions.size(), ull(meta.next_session_id));
