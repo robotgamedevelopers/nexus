@@ -149,7 +149,7 @@ void kept_whatever_refuses() {
         CHECK(r.s().open_turn == 0 && r.s().next_turn == 1 && r.sent().empty());
         CHECK(r.said(why) && r.s().last_turn_errored && r.s().last_error_code == "driver_start");
         // A second one waits behind the first, and says why again.
-        const auto notices = [&] {
+        const auto notices = [&r, why = why] {
             std::size_t n = 0;
             for (const auto& t : r.s().transcript) n += t.text.find(why) != std::string::npos ? 1 : 0;
             return n;
