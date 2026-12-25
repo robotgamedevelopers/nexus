@@ -2,8 +2,8 @@
 // write_some_now, write_all_timeout, send_handle_timeout). Each case is a process of its own with an alarm, for a write that
 // waits would never come back to say so.
 //
-// First it says what this system does with a bare MSG_DONTWAIT on a blocking socket. That is a fact for the log and no check:
-// Linux heeds the flag, and macOS's manual of send() does not have it.
+// First, the reason: a bare MSG_DONTWAIT on a blocking socket is heeded by Linux and not by macOS, whose manual of send()
+// does not have it. Checked, so that a pass says so; should macOS ever heed it, this says that posix.cpp fits_now can go.
 #include <fcntl.h>
 #include <signal.h>
 #include <sys/socket.h>
@@ -114,6 +114,11 @@ int main() {
     std::printf("-- this system, a bare send() with MSG_DONTWAIT on a full blocking socket\n");
     const int bare = in_a_process(bare_flag);
     std::printf("   MSG_DONTWAIT %s (%d)\n", bare == 0 ? "is heeded" : bare == 100 ? "is NOT heeded: it waited until it was ended" : "failed", bare);
+#if defined(__APPLE__)
+    CHECK(bare == 100);
+#elif defined(__linux__)
+    CHECK(bare == 0);
+#endif
     for (const std::size_t piece : {std::size_t{1000}, std::size_t{64 * 1024}, std::size_t{4 * 1024 * 1024}}) {
         std::printf("-- ours, in pieces of %zu\n", piece);
         const int code = in_a_process([&] { return never_waits(piece); });
