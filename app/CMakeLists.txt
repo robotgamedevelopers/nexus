@@ -469,7 +469,8 @@ if(NEXUS_UNIFIED_ENGINE)
         nexus_core_platform
         ${CMAKE_DL_LIBS})
     if(UNIX)
-        target_sources(nexus_app_engine PRIVATE engine/application_pair.h engine/application_pair.cpp)
+        target_sources(nexus_app_engine PRIVATE engine/application_pair.h engine/application_pair.cpp
+            engine/keeper_process.h engine/keeper_process.cpp)
     endif()
     target_compile_options(nexus_app_engine PRIVATE ${app_warnings})
     if(APPLE)

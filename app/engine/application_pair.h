@@ -1,5 +1,6 @@
-// The program with the window, as the parent of the application's two children: it starts them, passes on what they say to
-// each other, gives the window its input and its ticks and shows its frames, and carries out what AppKeeper decides when
+// The program with the window, between the application's two processes: its window is this program's child; its server is
+// kept by a process that outlives this one (keeper_process.h), which is connected to, and started where there is none.
+// This passes on what the two say to each other, gives the window its input and its ticks and shows its frames, and carries out what AppKeeper decides when
 // one of them ends, or the person restarts or quits the window, or quits nexus (app_keeper.h has the rules).
 //
 // Nothing here waits for a child, but for a hello it has begun (kGreetingMs): the loop that owns this goes on, so
@@ -30,8 +31,11 @@ namespace nexus::app::engine {
 class ApplicationPair {
 public:
     struct Options {
-        // How a child is started: the whole command line. `handover`: it is told to expect one, and waits for it.
-        std::function<std::vector<std::string>(core::interface::Side side, bool handover)> command;
+        // How a window is started: the whole command line. `handover`: it is told to expect one, and waits for it.
+        std::function<std::vector<std::string>(bool handover)> window;
+        // What starts the server's keeper and ends at once (let_go_keeper), for the server of this state directory.
+        std::vector<std::string> keeper;
+        std::string state_dir;
         core::interface::SurfaceKind surface = core::interface::SurfaceKind::iosurface;
         bool overlay = false;   // the window is one with a hotkey, whose settings are the application's
     };
@@ -78,6 +82,8 @@ public:
     // Why the last lost child was, for a check.
     const std::string& last_failure() const { return why_; }
     core::platform::Process* process_for_test(AppKeeper::Child child);
+    // The server's own process, once it is up; 0 before.
+    std::int64_t server_process() const { return server_pid_; }
     // As if the window had sent it.
     void from_server_for_test(core::interface::Message m);
     void from_window_for_test(core::interface::Message message);
@@ -88,6 +94,8 @@ private:
 
     std::unique_ptr<Process>& at(Child child);
     void start(Child child, bool handover);
+    void reach_server();
+    void end_server();
     void lose(Child child, const std::string& why);
     void close(Child child);
     void carry_out();
@@ -120,6 +128,9 @@ private:
     std::vector<std::uint8_t> handover_;            // the window's, for the one that follows it
     core::platform::Status display_status_;         // the first failure of the window itself
     std::string why_;
+    std::int64_t server_pid_ = 0;
+    double keeper_started_ = 0;                     // when its starter last was, 0 for not since the server was wanted
+    bool keeper_told_ = false;                      // to stop
 
     bool server_synced_ = false, window_synced_ = false;
     WindowLink link_;

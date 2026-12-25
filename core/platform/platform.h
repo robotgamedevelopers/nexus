@@ -261,6 +261,8 @@ public: Listener() = default;
     static Status listen(const std::string& name, Listener& out);
     // Blocks until a client connects. Refusals: closed (not listening), os.
     Status accept(Handle& out);
+    // POSIX: the listening socket, to wait on beside others (readable when a client waits). Never to be closed.
+    native_handle get() const { return handle_.get(); }
     // Takes a waiting client without blocking. got is false if none has arrived.
     Status accept_ready(Handle& out, bool& got);
     void close();

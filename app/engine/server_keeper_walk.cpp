@@ -111,7 +111,7 @@ int main(int argc, char** argv) {
                 if (keeper.takes()) record("server_speaks", keeper.passes() ? "to_app" : nullptr);
                 break;
             case 11:
-                if (rng.below(keeper.server() == ServerKeeper::Server::leaving ? 2 : 12) != 0) break;
+                if (keeper.server() == ServerKeeper::Server::none || rng.below(keeper.server() == ServerKeeper::Server::leaving ? 2 : 12) != 0) break;
                 keeper.lost(now);
                 record("lost");
                 break;

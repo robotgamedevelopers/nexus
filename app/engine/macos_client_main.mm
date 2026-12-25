@@ -3,6 +3,7 @@
 // at frame boundaries, crash fallback to Rescue View, and Core Layer 4 SSP client E2E.
 #include "app/engine/application_pair.h"
 #include "app/engine/engine.h"
+#include "app/engine/keeper_process.h"
 #include "app/engine/macos_travel.h"
 #include "app/runtime/loader.h"
 #include "core/rescue/rescue.h"
@@ -135,6 +136,34 @@ cp::Status resolve_desktop_state(const std::string& given, const std::filesystem
 // launchd, and `kill`, ask with this one: nexus quits as from its menu.
 volatile std::sig_atomic_t asked_to_end = 0;
 
+// The command line of another copy of this program, for the same application, state and scripts.
+std::vector<std::string> child_command(const std::string& exe, const char* mode, const EngineConfig& cfg,
+                                       const std::string& dylib_path) {
+    std::vector<std::string> argv = {exe, mode, "--dylib", dylib_path, "--state-dir", cfg.state_dir};
+    if (!cfg.game_root().empty()) argv.insert(argv.end(), {"--repo-root", cfg.game_root()});
+    return argv;
+}
+
+// The process that keeps the server (keeper_process.h), and the one that starts it and is gone.
+int run_server_keeper(const EngineConfig& cfg, const std::string& dylib_path, bool start_only) {
+    std::string exe;
+    auto st = cp::self_path(exe);
+    if (st.ok() && start_only) {
+        if (!cp::directory_exists(cfg.state_dir)) st = cp::durable_make_directory(cfg.state_dir);
+        if (st.ok()) st = ae::let_go_keeper(child_command(exe, "--app-keeper", cfg, dylib_path), cfg.state_dir);
+    }
+    if (!st.ok()) std::fprintf(stderr, "Nexus.app: %s\n", st.what.c_str());
+    if (start_only || !st.ok()) ::_exit(st.ok() ? 0 : 1);
+    ae::KeeperOptions options;
+    options.state_dir = cfg.state_dir;
+    options.command = [&](bool handover) {
+        auto argv = child_command(exe, "--app-server", cfg, dylib_path);
+        if (handover) argv.push_back(ae::kHandoverArgument);
+        return argv;
+    };
+    return ae::run_keeper(options);
+}
+
 int run_live_window(EngineConfig cfg, const std::string& dylib_path, bool headless, bool overlay, bool once,
                     bool fault_once) {
     const auto failure = [](const cp::Status& st) {
@@ -172,11 +201,11 @@ int run_live_window(EngineConfig cfg, const std::string& dylib_path, bool headle
     if (auto st = cp::self_path(exe); !st.ok()) return failure(st);
     ae::ApplicationPair::Options options;
     options.overlay = opts.global_overlay_hotkey;
-    options.command = [&](ci::Side side, bool handover) {
-        std::vector<std::string> argv = {exe, side == ci::Side::server ? "--app-server" : "--app-window", "--dylib",
-                                         dylib_path, "--state-dir", cfg.state_dir};
-        if (cfg.fold_peer_talk && side == ci::Side::window) argv.push_back("--fold-peer-talk");
-        if (!cfg.game_root().empty()) argv.insert(argv.end(), {"--repo-root", cfg.game_root()});
+    options.state_dir = cfg.state_dir;
+    options.keeper = child_command(exe, "--app-keeper-start", cfg, dylib_path);
+    options.window = [&](bool handover) {
+        auto argv = child_command(exe, "--app-window", cfg, dylib_path);
+        if (cfg.fold_peer_talk) argv.push_back("--fold-peer-talk");
         if (handover) argv.push_back(ae::kHandoverArgument);
         return argv;
     };
@@ -225,12 +254,11 @@ int run_live_window(EngineConfig cfg, const std::string& dylib_path, bool headle
                     }
                     if (fault_once && !faulted) {
                         auto* window = pair.process_for_test(ae::AppKeeper::Child::window);
-                        server_before = pair.process_for_test(ae::AppKeeper::Child::server)->pid();
+                        server_before = pair.server_process();
                         if (auto st = window->kill_group(); !st.ok()) return give_up(st);
                         faulted = true;
                     } else if (!fault_once || (saw_rescue && !presenter.snapshot().rescue_active && !display.rescue().active())) {
-                        const auto* server = pair.process_for_test(ae::AppKeeper::Child::server);
-                        if (fault_once && (server == nullptr || server->pid() != server_before))
+                        if (fault_once && pair.server_process() != server_before)
                             return give_up({cp::Code::invalid, 0, "the server did not outlive its window"});
                         pair.quit_and_wait();
                         if (fault_once) {
@@ -297,6 +325,8 @@ int main(int argc, char** argv) {
             else if (arg == "--connect-file") connect_file = next_val();
             else if (arg == "--app-window" && i == 1) mode = "app-window";
             else if (arg == "--app-server" && i == 1) mode = "app-server";
+            else if (arg == "--app-keeper" && i == 1) mode = "app-keeper";
+            else if (arg == "--app-keeper-start" && i == 1) mode = "app-keeper-start";
             else if (arg == ae::kHandoverArgument) expect_handover = true;
             else if (arg == "--once") once = true;
             else if (arg == "--fault-once") once = fault_once = true;
@@ -321,16 +351,18 @@ int main(int argc, char** argv) {
         }
 
         const bool application_child = mode == "app-window" || mode == "app-server";
-        if (mode == "interactive" || application_child) {
+        const bool server_keeper = mode == "app-keeper" || mode == "app-keeper-start";
+        if (mode == "interactive" || application_child || server_keeper) {
             const char* home = NSHomeDirectory().fileSystemRepresentation;
             const auto status = resolve_desktop_state(cfg.state_dir, home ? home : "",
-                                                      headless || application_child, cfg.state_dir);
+                                                      headless || application_child || server_keeper, cfg.state_dir);
             if (!status.ok()) {
                 std::fprintf(stderr, "Nexus.app: %s\n", status.what.c_str());
                 return 2;
             }
         }
 
+        if (server_keeper) return run_server_keeper(cfg, dylib_path, mode == "app-keeper-start");
         if (application_child) {
             const auto side = mode == "app-server" ? ci::Side::server : ci::Side::window;
             return run_application_child(side, cfg, dylib_path, expect_handover);

@@ -9,10 +9,12 @@
 //   5. "/quit", typed: no window, the server still there; opened again, what was typed is there;
 //   0. (hurt, on its own) a window that hangs, one that sends what nobody can read, and one that floods a server that is busy: each
 //      costs the window alone. The server is the same process, and its AI's turn goes on through all of it;
+//   7. (outlive, on its own) the whole program is killed: the server and its AI's turn go on, and the next is linked to them;
 //   6. nexus quits: the window first, and the server ends by itself with its store closed.
 #include "app/engine/application_pair.h"
 #include "app/engine/composer_checkpoint.h"
 #include "app/engine/engine.h"
+#include "app/engine/keeper_process.h"
 #include "app/tests/desktop_test_harness.h"
 #include "core/window/internal.h"
 
@@ -123,10 +125,8 @@ int child(ci::Side side, const std::string& state, const std::string& root, bool
 
 class Program {
 public:
-    Program(std::string self, std::string root) : self_(std::move(self)), root_(std::move(root)) {
-        nexus::app::test::write_roster_fixtures(state_.path,
-            R"({"version":2,"ais":[{"name":"alpha","accounts":["fixture"],"admin":true}]})");
-        std::filesystem::create_directory(state_.path / "home");
+    Program(std::string self, std::string root, std::filesystem::path dir)
+        : self_(std::move(self)), root_(std::move(root)), dir_(std::move(dir)) {
         cw::WindowOptions window;
         window.initial = {640, 400, 1.0f, {}, true};
         require(display_.open(window, 3, cw::make_backend_host()).ok(), "open the window");
@@ -134,10 +134,11 @@ public:
 #if !defined(__APPLE__)
         options.surface = ci::SurfaceKind::shm;
 #endif
-        options.command = [this](ci::Side side, bool handover) {
-            if (handover && side == ci::Side::window && break_next_)
-                return std::vector<std::string>{self_, "--broken"};
-            std::vector<std::string> argv{self_, side == ci::Side::server ? "--server" : "--window", state_.path.string(), root_};
+        options.state_dir = dir_.string();
+        options.keeper = {self_, "--keeper-start", dir_.string(), root_};
+        options.window = [this](bool handover) {
+            if (handover && break_next_) return std::vector<std::string>{self_, "--broken"};
+            std::vector<std::string> argv{self_, "--window", dir_.string(), root_};
             if (handover) argv.push_back(ae::kHandoverArgument);
             return argv;
         };
@@ -213,7 +214,7 @@ public:
     }
     // What the window keeps of the prompts, on the disk.
     std::string draft() {
-        ae::ComposerCheckpoint file((state_.path / "l6-composers.bin").string());
+        ae::ComposerCheckpoint file((dir_ / "l6-composers.bin").string());
         ae::ComposerCheckpoint::Snapshot saved;
         if (!file.load(saved).ok()) return {};
         for (const auto& [session, draft] : saved.drafts) if (!draft.text.empty()) return draft.text;
@@ -228,19 +229,20 @@ public:
     }
 
     std::int64_t pid(Child which) {
+        if (which == Child::server) return pair_->server_process();
         const auto* p = pair_->process_for_test(which);
         return p != nullptr ? p->pid() : 0;
     }
     Life life(Child which) const { return pair_->keeper().life(which); }
     cw::Presenter& presenter() { return display_.presenter(); }
     ae::ApplicationPair& pair() { return *pair_; }
-    const std::filesystem::path& state() const { return state_.path; }
+    const std::filesystem::path& state() const { return dir_; }
     bool there() const { return there_; }
     void break_next(bool broken) { break_next_ = broken; }
 
 private:
     std::string self_, root_;
-    Scratch state_{"nexus-application-pair"};
+    std::filesystem::path dir_;
     nexus::core::rescue::DisplayRuntime display_;
     std::unique_ptr<ae::ApplicationPair> pair_;
     bool break_next_ = false, there_ = true;
@@ -248,17 +250,17 @@ private:
 
 constexpr std::uint32_t kEnter = 13, kBackspace = 8;
 
-// A window may lose itself and nothing else (Glenn, 2026-12-24: "a client may only lose its own connection").
-void hurt(const std::string& self, const std::string& root) {
-    Program nexus(self, root);
-    nexus.settled("the two come up");
-    const auto server = nexus.pid(Child::server);
-    const auto words = [&] {
-        int n = 0;
-        std::ifstream(nexus.state() / "words") >> n;
-        return n;
-    };
-    // The AI's turn, asked for in the window.
+struct State : Scratch {
+    State() : Scratch("nexus-pair") {
+        nexus::app::test::write_roster_fixtures(path,
+            R"({"version":2,"ais":[{"name":"alpha","accounts":["fixture"],"admin":true}]})");
+        std::filesystem::create_directory(path / "home");
+    }
+};
+
+// The AI's turn, asked for in the window.
+template <typename Words>
+void begin_turn(Program& nexus, Words words) {
     float x = 40;
     nexus.until([&] {
         nexus.click(x += 20, 16);
@@ -269,6 +271,81 @@ void hurt(const std::string& self, const std::string& root) {
         for (int i = 0; i < 150 && words() == 0; ++i) nexus.turn();
         return words() > 0;
     }, "the AI's turn begins");
+}
+int words_in(const std::filesystem::path& dir) {
+    int n = 0;
+    std::ifstream(dir / "words") >> n;
+    return n;
+}
+bool alive(std::int64_t pid) { return pid > 0 && ::kill(static_cast<pid_t>(pid), 0) == 0; }
+template <typename Done>
+void wait_for(Done done, const std::string& what, int seconds = 25) {
+    const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(seconds);
+    while (!done()) {
+        must(std::chrono::steady_clock::now() < end, what);
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+}
+
+// The whole program, for outlive() to kill: it begins an AI's turn, says who its server is, and goes on.
+int program(const std::string& self, const std::string& state, const std::string& root) {
+    Program nexus(self, root, state);
+    nexus.settled("the two come up");
+    if (words_in(state) == 0) begin_turn(nexus, [&] { return words_in(state); });
+    std::ofstream(std::filesystem::path(state) / "server.tmp") << nexus.pid(Child::server);
+    std::filesystem::rename(std::filesystem::path(state) / "server.tmp", std::filesystem::path(state) / "server");
+    for (;;) nexus.turn();
+}
+
+// The server and its AI's turn outlive the program with the window, however it ends; only quitting nexus ends them.
+void outlive(const std::string& self, const std::string& root) {
+    State state;
+    const auto begin = [&](cp::Process& out) {
+        cp::SpawnOptions spawn;
+        spawn.argv = {self, "--program", state.path.string(), root};
+        spawn.handles = {{2, cp::standard_handle(2)}};
+        require(cp::Process::spawn(spawn, out).ok(), "start the program");
+    };
+    // Two at once: one server comes of it.
+    cp::Process first, second;
+    begin(first);
+    begin(second);
+    std::int64_t server = 0;
+    wait_for([&] { std::ifstream(state.path / "server") >> server; return server != 0; }, "a program is up, and the AI's turn goes on", 60);
+    for (auto* p : {&first, &second}) {
+        cp::ExitStatus status{};
+        require(p->kill_group().ok() && p->wait(status).ok(), "kill the program and all that is its own");
+    }
+    require(alive(server), "the server is there");
+    const int said = words_in(state.path);
+    wait_for([&] { return words_in(state.path) > said + 20; }, "the AI's turn goes on with no program there");
+    {
+        Program nexus(self, root, state.path);
+        nexus.settled("nexus is opened again");
+        require(nexus.pid(Child::server) == server, "it is the same server");
+        const int now = words_in(state.path);
+        nexus.until([&] { return words_in(state.path) > now + 5; }, "and the same turn goes on");
+        // This one goes without a word, as a crash does.
+    }
+    // The server is lost with nobody there: it is started again, and is there for the next.
+    require(::kill(static_cast<pid_t>(server), SIGKILL) == 0, "end the server");
+    Program nexus(self, root, state.path);
+    nexus.until([&] { return nexus.pid(Child::server) != 0 && nexus.pid(Child::server) != server; }, "another server");
+    nexus.settled("opened after a lost server");
+    server = nexus.pid(Child::server);
+    nexus.pair().quit_and_wait();
+    require(!alive(server), "quitting nexus ends the server");
+    wait_for([&] { return ae::signal_keeper(state.path.string(), 0).code == cp::Code::not_found; }, "and what kept it", 5);
+}
+
+// A window may lose itself and nothing else (Glenn, 2026-12-24: "a client may only lose its own connection").
+void hurt(const std::string& self, const std::string& root) {
+    State state;
+    Program nexus(self, root, state.path);
+    nexus.settled("the two come up");
+    const auto server = nexus.pid(Child::server);
+    const auto words = [&] { return words_in(nexus.state()); };
+    begin_turn(nexus, words);
 
     const auto goes_on = [&](const std::string& what) {
         nexus.settled(what + ": a window shows again");
@@ -341,7 +418,8 @@ void hurt(const std::string& self, const std::string& root) {
 }
 
 void run(const std::string& self, const std::string& root) {
-    Program nexus(self, root);
+    State state;
+    Program nexus(self, root, state.path);
     nexus.settled("the two come up");
     const auto server = nexus.pid(Child::server);
     auto window = nexus.pid(Child::window);
@@ -474,6 +552,28 @@ void run(const std::string& self, const std::string& root) {
 int main(int argc, char** argv) {
     const std::string mode = argc > 1 ? argv[1] : "";
     if (mode == "--broken") return 3;
+    if (mode == "--keeper-start" || mode == "--keeper" || mode == "--program") {
+        std::string self;
+        if (argc < 4 || !cp::self_path(self).ok()) return 2;
+        const std::string state = argv[2], root = argv[3];
+        if (mode == "--keeper-start") ::_exit(ae::let_go_keeper({self, "--keeper", state, root}, state).ok() ? 0 : 1);
+        if (mode == "--program") {
+            try {
+                return program(self, state, root);
+            } catch (const std::exception& e) {
+                std::cerr << "program: " << e.what() << '\n';
+                return 1;
+            }
+        }
+        ae::KeeperOptions options;
+        options.state_dir = state;
+        options.command = [&](bool handover) {
+            std::vector<std::string> server{self, "--server", state, root};
+            if (handover) server.push_back(ae::kHandoverArgument);
+            return server;
+        };
+        return ae::run_keeper(options);
+    }
     if (mode == "--server" || mode == "--window") {
         if (argc < 4) return 2;
         const bool handover = argc > 4 && std::string(argv[4]) == ae::kHandoverArgument;
@@ -486,6 +586,7 @@ int main(int argc, char** argv) {
         const std::string root = std::filesystem::absolute(argv[1]).lexically_normal().string();
         run(self, root);
         hurt(self, root);
+        outlive(self, root);
         std::cout << "application pair passed\n";
     } catch (const std::exception& e) {
         std::cerr << e.what() << '\n';

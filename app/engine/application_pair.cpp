@@ -2,12 +2,15 @@
 
 #include "app/engine/client_channel.h"
 #include "app/engine/composer_caret_channel.h"
+#include "app/engine/keeper_process.h"
 #include "app/engine/overlay_channel.h"
 
 #include <poll.h>
 
 #include <chrono>
+#include <csignal>
 #include <cstdio>
+#include <cstdlib>
 #include <thread>
 #include <utility>
 
@@ -34,6 +37,8 @@ constexpr std::size_t kServerUnread = 64u * 1024u, kLargestPiece = 96u * 1024u, 
 // A window that sends this much more than its server reads ends by itself, and so does a child that leaves this much unread:
 // twice the largest frame of the sync.
 constexpr std::size_t kMostHeld = 64u * 1024u * 1024u;
+// While no keeper answers, one is started this often: one that finds another there ends by itself.
+constexpr double kKeeperAgain = 1;
 constexpr double kWindowBudget = 5, kServerBudget = 30, kServerBeatEvery = 1, kReadSeconds = 0.005;
 
 std::uint64_t nanoseconds(double seconds) { return static_cast<std::uint64_t>(seconds * 1e9); }
@@ -90,7 +95,7 @@ struct ApplicationPair::Process {
     bool greeted = false;
     ci::Session session{ci::Role::core, limits()};
     cp::Handle connection;
-    cp::Process process;    // destroyed first: it ends the child, whatever it still does
+    cp::Process process;    // destroyed first: it ends the child, whatever it still does. The server's: its keeper's starter
 };
 
 ApplicationPair::ApplicationPair(Options options, core::rescue::DisplayRuntime& display)
@@ -120,10 +125,16 @@ void ApplicationPair::begin() {
 // ---- Children come and go ----
 
 void ApplicationPair::start(Child child, bool handover) {
-    const auto side = child == Child::server ? ci::Side::server : ci::Side::window;
-    auto p = std::make_unique<Process>(side, handover);
+    if (child == Child::server) {
+        // Whether it follows a lost one is its keeper's to know.
+        server_ = std::make_unique<Process>(ci::Side::server, false);
+        keeper_started_ = 0;
+        keeper_told_ = false;
+        return reach_server();
+    }
+    auto p = std::make_unique<Process>(ci::Side::window, handover);
     cp::SpawnOptions spawn;
-    spawn.argv = options_.command(side, handover);
+    spawn.argv = options_.window(handover);
     cp::Handle app_end;
     cp::Status st = cp::local_pair(p->connection, app_end);
     if (st.ok()) {
@@ -138,6 +149,44 @@ void ApplicationPair::start(Child child, bool handover) {
     }
 }
 
+// Connects to the server's keeper, and has one started where there is none. Asked again each turn until it is there; that
+// it takes too long is AppKeeper's to say.
+void ApplicationPair::reach_server() {
+    if (!server_ || server_->connection.valid() || keeper_told_) return;
+    const auto st = cp::connect_local(keeper_socket(options_.state_dir), server_->connection);
+    if (st.ok()) return;
+    if (st.code != cp::Code::not_found) return lose(Child::server, st.what);
+    auto& starter = server_->process;
+    if (starter.running()) {
+        bool ended = false;
+        cp::ExitStatus status{};
+        if (starter.poll(ended, status).ok() && !ended) return;
+        if (status.signaled || status.code != 0) return lose(Child::server, "what keeps it could not be started");
+    }
+    const double now = AwakeClock::seconds();
+    if (keeper_.life(Child::server) == Life::leaving || (keeper_started_ != 0 && now - keeper_started_ < kKeeperAgain)) return;
+    keeper_started_ = now;
+    cp::SpawnOptions spawn;
+    spawn.argv = options_.keeper;
+    if (const auto err = cp::standard_handle(2); err != cp::invalid_handle) spawn.handles = {{2, err}};
+    if (const auto started = cp::Process::spawn(spawn, starter); !started.ok())
+        lose(Child::server, "what keeps it could not be started: " + started.what);
+}
+
+// nexus quits, and the server with it: its keeper is told, and that its connection closes, or that it is there no more,
+// is the server's end.
+void ApplicationPair::end_server() {
+    if (!server_ || (keeper_told_ && server_->connection.valid())) return;
+    const auto st = signal_keeper(options_.state_dir, keeper_told_ ? 0 : SIGTERM);
+    if (st.ok()) {
+        keeper_told_ = true;
+        return;
+    }
+    // None there. One that was started a moment ago may still come.
+    const bool may_come = !keeper_told_ && keeper_started_ != 0 && AwakeClock::seconds() - keeper_started_ < kKeeperAgain;
+    if (!may_come) lose(Child::server, st.what);
+}
+
 void ApplicationPair::close(Child child) {
     auto& p = at(child);
     if (!p || !p->connection.valid()) return;
@@ -150,24 +199,25 @@ void ApplicationPair::lose(Child child, const std::string& why) {
     const Life was = keeper_.life(child);
     if (was != Life::leaving) {
         why_ = std::string(name_of(child)) + ": " + why;
+        if (child == Child::server) why_ += " (" + keeper_log(options_.state_dir) + " may say more)";
         std::fprintf(stderr, "nexus: %s\n", why_.c_str());
     }
     if (child == Child::next) restart_why_ = "ended";
+    if (child == Child::server) server_pid_ = 0;
     close(child);
     at(child).reset();
     keeper_.lost(child, AwakeClock::seconds());
 }
 
 void ApplicationPair::poll_exits() {
-    for (const Child child : {Child::server, Child::window, Child::next, Child::old}) {
+    // The server is its keeper's child: what is seen of its end here is the end of the connection.
+    for (const Child child : {Child::window, Child::next, Child::old}) {
         auto& p = at(child);
         // One with a connection still open is read to its end first: that is where its last words and its end show.
         if (!p || p->connection.valid()) continue;
         bool ended = false;
         cp::ExitStatus status{};
         if (!p->process.poll(ended, status).ok() || ended) {
-            if (child == Child::server && keeper_.goal() == AppKeeper::Goal::quit && (status.signaled || status.code != 0))
-                std::fprintf(stderr, "nexus: the application server ended with %d as nexus quit\n", status.code);
             lose(child, "it ended");
         }
     }
@@ -223,10 +273,14 @@ void ApplicationPair::carry_out() {
                         to_server(channel(cc::link_ended()));
                     }
                     break;
-                case Act::let_go: close(order.child); break;
+                case Act::let_go:
+                    if (order.child == Child::server) end_server();
+                    else close(order.child);
+                    break;
                 case Act::kill:
                     close(order.child);
-                    p.reset();
+                    p.reset();      // of the server only the connection: it is its keeper's, which ends it in its time
+                    if (order.child == Child::server) server_pid_ = 0;
                     break;
                 case Act::failed: show_failure(order.child); break;
                 case Act::refused:
@@ -312,6 +366,8 @@ void ApplicationPair::display_ticked(std::uint64_t present_at_ns) {
 }
 
 cp::Status ApplicationPair::receive() {
+    if (keeper_.life(Child::server) == Life::starting) reach_server();
+    else if (keeper_.life(Child::server) == Life::leaving) end_server();
     for (const Child child : {Child::server, Child::window, Child::next}) {
         if (!at(child) || !at(child)->connection.valid()) continue;
         if (const auto st = at(child)->session.flush(at(child)->connection); !st.ok()) lose(child, st.what);
@@ -344,14 +400,6 @@ cp::Status ApplicationPair::greet(Child child) {
     if (auto st = p.session.accept_hello(p.connection, hello); !st.ok()) return st;
     if (hello.side != p.side) return {cp::Code::invalid, 0, "hello named the other side"};
     p.greeted = true;
-    if (child == Child::server && p.expects_handover) {
-        // Nothing to give a server that follows one that was lost: it reads its store, and what was open there.
-        ci::Message m;
-        m.kind = ci::MessageKind::handover;
-        m.handover = {ci::Side::server, 1, {}};
-        p.expects_handover = false;
-        if (auto st = p.send(std::move(m)); !st.ok()) return st;
-    }
     keeper_.hello(child, AwakeClock::seconds());
     return {};
 }
@@ -374,6 +422,7 @@ cp::Status ApplicationPair::read(Child child) {
     if (!got) return {cp::Code::busy, 0, ""};
     if (m.kind == ci::MessageKind::ready) {
         if (m.ready.side != p.side) return {cp::Code::invalid, 0, "ready named the other side"};
+        if (child == Child::server) server_pid_ = std::strtoll(m.ready.detail.c_str(), nullptr, 10);
         keeper_.ready(child, AwakeClock::seconds());
         return {};
     }
@@ -612,8 +661,11 @@ void ApplicationPair::beat_window(std::uint64_t round) {
 void ApplicationPair::beat_server() {
     const double now = AwakeClock::seconds();
     if (server_beat_ != 0) {
-        if (now >= server_beat_deadline_) lose(Child::server, "it stopped answering");
-        return;
+        if (now < server_beat_deadline_) return;
+        // Its keeper answers, whatever the server does: one that does not has hung, and no other can come while it is there.
+        // The server ends in order by itself as its connection goes with the keeper.
+        (void)signal_keeper(options_.state_dir, SIGKILL);
+        return lose(Child::server, "what keeps it stopped answering");
     }
     if (now < next_server_beat_) return;
     ci::Message m;
