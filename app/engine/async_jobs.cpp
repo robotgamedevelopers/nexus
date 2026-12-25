@@ -993,7 +993,7 @@ void AsyncJobCoordinator::set_thread_spawn_fault_for_test(bool fail) {
     force_thread_spawn_fault_ = fail;
 }
 
-void AsyncJobCoordinator::shutdown() {
+void AsyncJobCoordinator::shutdown(bool join) {
     std::vector<AsyncJobSpec::CancelFn> cancels;
     std::vector<std::thread> to_join;
     std::vector<WorkItem> dropped;
@@ -1037,13 +1037,14 @@ void AsyncJobCoordinator::shutdown() {
             rec->on_reply = {};
         }
         completions_.clear();
-        to_join.swap(workers_);
+        if (join) to_join.swap(workers_);
         worker_cv_.notify_all();
     }
     for (auto& fn : cancels) {
         try { fn(); } catch (...) {}
     }
     dropped.clear();
+    if (!join) return;
     for (auto& worker : to_join) {
         if (worker.joinable()) worker.join();
     }

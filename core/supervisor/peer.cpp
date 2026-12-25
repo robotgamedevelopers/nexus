@@ -1,7 +1,11 @@
 // nexus core: the production application peer. See peer.h.
 #include "supervisor/peer.h"
 
+#include "boot/ordered_stop.h"
+
+#include <cstdio>
 #include <utility>
+#include <vector>
 
 namespace nexus::core::supervisor {
 
@@ -39,9 +43,42 @@ ProcessPeer::ProcessPeer(std::string root, window::Presenter& presenter, boot::C
     : root_(std::move(root)), presenter_(presenter), clock_(clock), beat_every_ms_(beat_every_ms) {}
 
 ProcessPeer::~ProcessPeer() {
+    end_all();
+}
+
+// Core's own ordinary end (boot/ordered_stop.h).
+void ProcessPeer::end_all() {
+    struct Ending { Side* server; Side* window; boot::OrderedStop stop; };
+    std::vector<Ending> ending;
     for (auto& kv : pairs_) {
-        stop(kv.second);
+        for (Side& side : kv.second.sides) {
+            side.session.reset();
+            side.conn.reset();      // the ask: a side whose connection closed ends by itself
+        }
+        ending.push_back({&kv.second.sides[0], &kv.second.sides[1], boot::OrderedStop(clock_.now_ms())});
     }
+    const auto gone = [](Side& side) {
+        if (!side.proc.running()) return true;
+        bool done = false;
+        platform::ExitStatus status{};
+        return !side.proc.poll(done, status).ok() || done;
+    };
+    for (bool waiting = !ending.empty(); waiting;) {
+        waiting = false;
+        for (Ending& each : ending) {
+            const bool server = gone(*each.server), window = gone(*each.window);
+            const auto kill = each.stop.due(clock_.now_ms(), server, window);
+            if (kill.server) {
+                std::fprintf(stderr, "nexus core: the application server did not end in %lld ms, so it is killed\n",
+                             static_cast<long long>(boot::kServerEndMs));
+                (void)each.server->proc.kill_group();
+            }
+            if (kill.window) (void)each.window->proc.kill_group();
+            waiting |= !server || !window;
+        }
+        if (waiting) clock_.sleep_ms(5);
+    }
+    pairs_.clear();
 }
 
 Status ProcessPeer::start_pair(PairId pair, const std::string& build_id, const std::string& app_dir,

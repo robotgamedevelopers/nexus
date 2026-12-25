@@ -179,7 +179,7 @@ struct Daemon {
     int stop() {
         lifeline.reset();
         platform::ExitStatus ex{};
-        if (!wait_for(10000, [&] { return !running(); })) {
+        if (!wait_for(20000, [&] { return !running(); })) {
             (void)proc.kill_group();
             (void)proc.wait(ex);
             return -1;
@@ -240,6 +240,22 @@ void test_hung_application() {
     CHECK(status.find("heartbeat stalled") != std::string::npos);
     CHECK(d.running() && r.good());
     CHECK(d.stop() == 0);
+}
+
+// An ordinary stop: the application still has 3 s of work when core closes its connection, and does it. Before, core killed
+// it at once, and the launcher would have killed core after 2 s.
+void test_ordered_stop() {
+    std::printf("-- an ordinary stop waits for the application\n");
+    Root r("ordered_stop", NEXUS_SLOW_END_MODULE_BIN);
+    Daemon d(r);
+    CHECK(wait_for(30000, [&] { return field(r.status(), "app.phase") == "running" && r.good(); }));
+    const std::string note = r.root + "/ended-in-order";
+    CHECK(!fs::exists(note));
+    const auto t0 = std::chrono::steady_clock::now();
+    CHECK(d.stop() == 0);
+    const auto took = std::chrono::steady_clock::now() - t0;
+    CHECK(fs::exists(note));
+    CHECK(took >= std::chrono::milliseconds(2900) && took < std::chrono::milliseconds(9000));
 }
 
 std::string control_test_directory(const std::string& prefix) {
@@ -786,6 +802,7 @@ int main(int argc, char** argv) {
     if (which == "broken") test_broken_application();
     if (which == "healthy") test_healthy_application();
     if (which == "hung") test_hung_application();
+    if (which == "ordered_stop") test_ordered_stop();
     if (which == "shell") test_rescue_shell();
     if (which == "swap") {
         test_control_reconnect();

@@ -164,11 +164,14 @@ void service_files() {
     CHECK(out.find("<string>/Users/a b/.nexus/core/boot</string>\n\t\t<string>boot</string>\n\t\t<string>/Users/a b/.nexus/core</string>") !=
           std::string::npos);
     CHECK(out.find("<key>KeepAlive</key>\n\t<true/>") != std::string::npos);
+    CHECK(out.find("<key>ExitTimeOut</key>\n\t<integer>30</integer>") != std::string::npos);
     CHECK_OK(boot::service_text(boot::Service::launchd, "/x/&<>\"'", "/r", out));
     CHECK(out.find("<string>/x/&amp;&lt;&gt;&quot;&apos;</string>") != std::string::npos);
 
     CHECK_OK(boot::service_text(boot::Service::systemd, "/home/a b/boot", "/home/a b/core", out));
     CHECK(out.find("ExecStart=\"/home/a b/boot\" boot \"/home/a b/core\"\n") != std::string::npos);
+    // The launcher alone is asked, and asks the rest in order; the whole group is swept up at the end.
+    CHECK(out.find("KillMode=mixed\n") != std::string::npos && out.find("TimeoutStopSec=30\n") != std::string::npos);
     CHECK(out.find("Restart=always\n") != std::string::npos && out.find("StartLimitIntervalSec=0\n") != std::string::npos);
     CHECK_OK(boot::service_text(boot::Service::systemd, "/x/%h$HOME\\\"", "/r", out));
     CHECK(out.find("ExecStart=\"/x/%%h$$HOME\\\\\\\"\" boot \"/r\"") != std::string::npos);

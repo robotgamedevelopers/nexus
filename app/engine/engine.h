@@ -314,6 +314,8 @@ public:
     // Stop engine calls and release borrowed component references before closing.
     // Close releases the store and reaps drivers still owned by this engine.
     void close();
+    // As close, but every driver first has its time to end (drivers' end_drivers): for a server that stops, and waits for it.
+    void stop();
 
     [[nodiscard]] bool is_open() const noexcept { return open_; }
     [[nodiscard]] const EngineConfig& config() const noexcept { return cfg_; }

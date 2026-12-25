@@ -3189,6 +3189,16 @@ std::size_t UnifiedServerEngine::announce_bus_set_aside() {
     return told;
 }
 
+// Every commit is on the disk when it is made, so a job that does not hear its cancel, and is still joined by close() when
+// core's time is up, loses nothing of the store's.
+void UnifiedServerEngine::stop() {
+    if (open_) {
+        if (const auto jobs = shared_async_jobs()) jobs->shutdown(/*join=*/false);
+        if (drivers_) drivers_->end_drivers();
+    }
+    close();
+}
+
 void UnifiedServerEngine::close() {
     server_guid_.clear();
     open_ = false;
@@ -7492,6 +7502,12 @@ int run_unified_l6_side(
         // its own engine and leaves roster-backed window prompts disabled.
         cfg.local_roster_window = true;
         UnifiedServerEngine server_eng(cfg);
+        // Core asks this side to end by closing its connection (core/boot/ordered_stop.h): its drivers get their time, and
+        // then the store closes. A side that failed, its store among it, ends at once, to be started again; but for a window
+        // that stopped reading, whose dropped link reads as a closed one here.
+        const auto asked_to_end = [&server_eng](const Status& why) {
+            if (why.code == Code::closed) server_eng.stop();
+        };
         L6ServerHandler handler(host, borrowed.handle, server_eng, transport);
         if (!hcfg.require_handover) {
             if (Status st = handler.start_server(false); !st.ok()) {
@@ -7500,21 +7516,25 @@ int run_unified_l6_side(
             }
         }
         if (Status s = host.handshake(borrowed.handle); !s.ok()) {
+            asked_to_end(s);
             write_opt_error(options, s.what);
             return static_cast<int>(s.code);
         }
         while (!host.can_mark_ready()) {
             if (Status s = host.recv_once(borrowed.handle, handler); !s.ok()) {
+                asked_to_end(s);
                 write_opt_error(options, s.what);
                 return static_cast<int>(s.code);
             }
         }
         if (Status s = host.mark_ready(borrowed.handle, "nexus-engine-server-ready"); !s.ok()) {
+            asked_to_end(s);
             write_opt_error(options, s.what);
             return static_cast<int>(s.code);
         }
         while (host.phase() == runtime::AppPhase::ready || host.phase() == runtime::AppPhase::draining) {
             if (Status fs = handler.flush_deferred_replies(); !fs.ok()) {
+                asked_to_end(fs);
                 if (fs.code == Code::closed && host.phase() == runtime::AppPhase::closed) return 0;
                 write_opt_error(options, fs.what);
                 return static_cast<int>(fs.code);
@@ -7522,11 +7542,13 @@ int run_unified_l6_side(
             bool got_msg = false;
             Status s = host.poll_recv_once(borrowed.handle, handler, got_msg);
             if (!s.ok()) {
+                asked_to_end(s);
                 if (s.code == Code::closed && host.phase() == runtime::AppPhase::closed) return 0;
                 write_opt_error(options, s.what);
                 return static_cast<int>(s.code);
             }
             if (Status fs = handler.flush_deferred_replies(); !fs.ok()) {
+                asked_to_end(fs);
                 if (fs.code == Code::closed && host.phase() == runtime::AppPhase::closed) return 0;
                 write_opt_error(options, fs.what);
                 return static_cast<int>(fs.code);
@@ -7538,6 +7560,7 @@ int run_unified_l6_side(
                 const int slice_ms = server_eng.has_active_async_work() ? 2 : server_wait_ms(server_eng.drivers_at_work());
                 if (server_eng.wait_for_seat_or_async_wakeup(slice_ms, borrowed.handle.get())) {
                     if (Status wfs = handler.flush_deferred_replies(); !wfs.ok()) {
+                        asked_to_end(wfs);
                         if (wfs.code == Code::closed && host.phase() == runtime::AppPhase::closed) return 0;
                         write_opt_error(options, wfs.what);
                         return static_cast<int>(wfs.code);
@@ -7547,6 +7570,7 @@ int run_unified_l6_side(
             if (!got_msg && host.phase() == runtime::AppPhase::ready) {
                 // Nothing from the parent: look at the drivers, on this loop's own pace and not the heartbeat's.
                 if (Status ps = handler.push_drivers(); !ps.ok()) {
+                    asked_to_end(ps);
                     write_opt_error(options, ps.what);
                     return static_cast<int>(ps.code);
                 }
