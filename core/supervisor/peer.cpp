@@ -1,6 +1,7 @@
 // nexus core: the production application peer. See peer.h.
 #include "supervisor/peer.h"
 
+#include <algorithm>
 #include <utility>
 
 namespace nexus::core::supervisor {
