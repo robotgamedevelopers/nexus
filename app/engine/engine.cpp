@@ -5565,18 +5565,19 @@ std::string UnifiedServerEngine::handle_rpc_inner(
             ~RestoreConn() { slot = prev; }
         } restore_conn{active_async_conn_, active_async_conn_};
         active_async_conn_ = conn;
-        // The AI is told once that its connection to these tools dropped and came back (app/drivers/tool_link.h): taken when
-        // its next call comes, since the answer to one from before the drop reaches nobody.
-        const std::string note = method == "tools/call" && !caller.is_child && drivers_
-                                     ? drivers_->take_tool_note(caller.session_id) : std::string();
-        if (note.empty()) return broker_->handle_json(caller, request_json, std::move(on_reply));
+        // The AI is told once that its connection to these tools dropped and came back (app/drivers/tool_link.h). A call
+        // that came before the drop has no note: its answer reaches nobody.
+        const auto note = method == "tools/call" && !caller.is_child && drivers_ ? drivers_->tool_note(caller.session_id)
+                                                                                 : nullptr;
+        if (!note) return broker_->handle_json(caller, request_json, std::move(on_reply));
+        const auto told = [note](std::string said) {
+            if (!note->given && !said.empty()) note->given = drivers::join_tool_note(said, note->text);
+            return said;
+        };
         if (on_reply) {
-            on_reply = [reply = std::move(on_reply), note](std::string said) {
-                reply(drivers::with_tool_note(std::move(said), note));
-            };
+            on_reply = [reply = std::move(on_reply), told](std::string late) { reply(told(std::move(late))); };
         }
-        std::string said = broker_->handle_json(caller, request_json, std::move(on_reply));
-        return said.empty() ? said : drivers::with_tool_note(std::move(said), note);
+        return told(broker_->handle_json(caller, request_json, std::move(on_reply)));
     }
 
     // Direct Engine / Game RPC (`{"op": "..."}`)

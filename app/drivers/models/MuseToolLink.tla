@@ -17,7 +17,11 @@
 (* Kept out, as the code has none of it: a connection that ends with no    *)
 (* notice, and one nexus's own side ends (v1's Close, Hear and Drop); a    *)
 (* host that exits (its next one has a new link); a turn of Muse's own,    *)
-(* which puts the replacement off to the turn after.                       *)
+(* which puts the replacement off to the turn after; a host that lost its  *)
+(* tools before its first turn, which runs that turn first; a request Muse *)
+(* never answers (45 s, then as down: Recovers assumes an answer); other   *)
+(* servers and sessions, which have requests of their own; and a note      *)
+(* whose result reached nobody.                                            *)
 (***************************************************************************)
 EXTENDS Naturals, Sequences
 

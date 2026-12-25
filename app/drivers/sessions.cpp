@@ -539,7 +539,8 @@ struct DriverContinuation {
     std::uint64_t discard_steers_for_turn;
     std::string unsent_prompt;
     std::string unsent_peer_text;
-    std::string tool_note;
+    std::shared_ptr<ToolNote> tool_note;
+    bool finished_since_start = false;
     DriverSessionManager::Runtime::TakeQueue take;
     DriverSessionManager::Runtime::Settings settings;
     std::unique_ptr<HarnessAdapter> adapter;
@@ -575,6 +576,7 @@ struct DriverContinuation {
           pid(process_id), next_req_id(rt.next_req_id), next_steer_id(rt.next_steer_id),
           discard_steers_for_turn(rt.discard_steers_for_turn),
           unsent_prompt(rt.unsent_prompt), unsent_peer_text(rt.unsent_peer_text), tool_note(rt.tool_note),
+          finished_since_start(rt.finished_since_start),
           take(std::move(rt.take)),
           settings(std::move(rt.settings)),
           adapter(std::make_unique<HarnessAdapter>(*rt.adapter)),
@@ -609,6 +611,7 @@ struct DriverContinuation {
         rt.unsent_prompt = std::move(unsent_prompt);
         rt.unsent_peer_text = std::move(unsent_peer_text);
         rt.tool_note = std::move(tool_note);
+        rt.finished_since_start = finished_since_start;
         rt.discard_steers_for_turn = discard_steers_for_turn;
         rt.take = std::move(take);
         rt.settings = std::move(settings);
@@ -4203,8 +4206,11 @@ void DriverSessionManager::stop_for_wall_change(Runtime& rt) {
 
 void DriverSessionManager::replace_host_without_tools(Runtime& rt) {
     if (!rt.proc || !rt.adapter || rt.snap.open_turn != 0 || rt.closing_since_ms ||
-        rt.codex_boot != Runtime::CodexBoot::Ready || !rt.adapter->tool_link().down())
+        rt.codex_boot != Runtime::CodexBoot::Ready || !rt.adapter->tool_link().lost(last_now_ms_))
         return;
+    // Only a host kept from an earlier turn (v1 Turn.run, `if kept`): one that lost its tools as it started runs its turn, or
+    // the next would be replaced for the same cause, and the prompt never sent.
+    if (!rt.finished_since_start) return;
     // What the harness said in a turn of its own is shown first, in the turn that opens now: the next one replaces it.
     if (rt.adapter->own_turn_running() || !rt.adapter->held_own_turn_lines().empty()) return;
     const std::string cause = rt.adapter->tool_link().cause();
@@ -4212,7 +4218,7 @@ void DriverSessionManager::replace_host_without_tools(Runtime& rt) {
              "tools were down (" + cause + ")");
     const bool had_work = rt.snap.child_count > 0;
     stop_for_wall_change(rt);
-    rt.tool_note = ToolLink::new_host_note(cause);
+    rt.tool_note = std::make_shared<ToolNote>(ToolNote{ToolLink::new_host_note(cause)});
     if (had_work && rt.snap.return_owed > 0) {
         rt.snap.last_return_notice = "RETURNED: your driver was restarted because its connection to the nexus tools could not "
                                      "be brought back.";
@@ -4220,12 +4226,13 @@ void DriverSessionManager::replace_host_without_tools(Runtime& rt) {
     }
 }
 
-std::string DriverSessionManager::take_tool_note(const std::string& session_id) {
+std::shared_ptr<ToolNote> DriverSessionManager::tool_note(const std::string& session_id) const {
     const auto it = sessions_.find(session_id);
-    if (it == sessions_.end() || !it->second.adapter) return {};
-    std::string last = it->second.adapter->tool_link().take_note();
-    std::string first = std::exchange(it->second.tool_note, {});
-    return last.empty() ? first : last;
+    if (it == sessions_.end() || !it->second.adapter) return nullptr;
+    // One of this host's own is the later one.
+    const auto& own = it->second.adapter->tool_link().note();
+    const auto& note = own ? own : it->second.tool_note;
+    return note && !note->given ? note : nullptr;
 }
 
 void DriverSessionManager::begin_hook_launch(Runtime& rt) {

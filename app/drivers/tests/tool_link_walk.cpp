@@ -8,6 +8,7 @@
 #include <deque>
 #include <fstream>
 #include <string>
+#include <utility>
 #include <vector>
 
 using namespace nexus::app::drivers;
@@ -69,7 +70,7 @@ int main(int argc, char** argv) {
                 hq.pop_front();
                 if (deaf && doc.get("method") != nullptr) break;
                 std::vector<std::string> replies, log;
-                if (!link.on_line(doc, replies, log)) return 1;
+                if (!link.on_line(doc, "root", 0, replies, log)) return 1;
                 for (const auto& r : replies) {
                     JsonValue asked;
                     if (!parse_json(r, asked).is_ok() || asked.get_str("method") != "mcpServer/reconnect" ||
@@ -77,7 +78,7 @@ int main(int argc, char** argv) {
                         return 1;
                     dq.push_back(std::strtoull(asked.get_str("id")->substr(ToolLink::kIdPrefix.size()).c_str(), nullptr, 10));
                 }
-                if (link.note() == ToolLink::reconnected_note(link.cause())) note = "reconnected";
+                if (link.note() && !link.note()->given) note = "reconnected";
                 break;
             }
             default:
@@ -91,7 +92,7 @@ int main(int argc, char** argv) {
                     ++replaced;
                 } else if (up && note != "none") {
                     op = "tells";
-                    if (note == "reconnected" && link.take_note().empty()) return 1;
+                    if (note == "reconnected" && (!link.note() || std::exchange(link.note()->given, true))) return 1;
                     note = "none";
                     ++told;
                 } else {

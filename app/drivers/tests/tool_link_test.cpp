@@ -95,6 +95,13 @@ struct Rig {
             R"(","terminal":"completed"}})");
         CHECK(snap().open_turn == 0);
     }
+    // The note as the AI's next tool result would give it.
+    std::string told() {
+        const auto note = mgr->tool_note("s");
+        if (!note) return "";
+        note->given = true;
+        return note->text;
+    }
     void answer(const std::string& body) {
         say(R"({"jsonrpc":"2.0","id":)" + last("mcpServer/reconnect").get("id")->dump() + "," + body + "}");
     }
@@ -132,11 +139,11 @@ void a_forfeit_is_answered_with_a_reconnect() {
         const JsonValue ask = r.last("mcpServer/reconnect");
         CHECK(ask.get_str("id") == "nexus-reconnect-1" && ask.get("params")->as_object()->size() == 2);
         CHECK(ask.get("params")->get_str("sessionId") == "root" && ask.get("params")->get_str("server") == "nexus");
-        CHECK(r.mgr->take_tool_note("s").empty());
+        CHECK(r.told().empty());
         r.answer(kUp);
         CHECK(r.snap().open_turn == open && !r.snap().last_turn_errored);
-        CHECK(r.mgr->take_tool_note("s") == words("reconnected"));
-        CHECK(r.mgr->take_tool_note("s").empty());
+        CHECK(r.told() == words("reconnected"));
+        CHECK(r.told().empty());
         if (in_turn) r.ends();
         r.turn("more");
         CHECK(r.host.spawned_specs().size() == hosts);
@@ -155,12 +162,12 @@ void a_host_that_cannot_reconnect_is_replaced() {
     }
     CHECK(r.count("mcpServer/reconnect") == 3 && r.snap().open_turn != 0);
     r.ends();
-    CHECK(r.host.spawned_specs().size() == hosts && r.mgr->take_tool_note("s").empty());
+    CHECK(r.host.spawned_specs().size() == hosts && r.told().empty());
     r.turn("more");
     CHECK(r.host.spawned_specs().size() == hosts + 1 && r.count("session/resume") == 1);
     CHECK(r.last("turn/start").get("params")->get_str("displayText") == "more" && r.snap().return_owed == 0);
-    CHECK(r.mgr->take_tool_note("s") == words("new-host"));
-    CHECK(r.mgr->take_tool_note("s").empty());
+    CHECK(r.told() == words("new-host"));
+    CHECK(r.told().empty());
     r.ends();
     r.turn("and more");
     CHECK(r.host.spawned_specs().size() == hosts + 1);
@@ -175,9 +182,9 @@ void only_the_latest_answer_counts() {
     r.say(kForfeit);
     CHECK(r.count("mcpServer/reconnect") == 2);
     r.say(R"({"jsonrpc":"2.0","id":)" + first + "," + kUp + "}");
-    CHECK(r.mgr->take_tool_note("s").empty());
+    CHECK(r.told().empty());
     r.answer(kUp);
-    CHECK(!r.mgr->take_tool_note("s").empty() && r.snap().open_turn != 0);
+    CHECK(!r.told().empty() && r.snap().open_turn != 0);
 }
 
 // While a resumed session opens, its notifications are a replay and dropped; this one is news.
@@ -197,16 +204,76 @@ void a_forfeit_while_a_conversation_is_resumed_is_heard() {
     CHECK(r.count("mcpServer/reconnect") == 1);
 }
 
-// The note joins what the tool said; an error's words have it too; anything else is left as it is.
+// The link goes down while the host starts: it has had no turn, so its turn runs on it, and only the next has a new one.
+void a_host_that_starts_without_its_tools_still_runs_the_prompt() {
+    Rig r;
+    CHECK(r.mgr->start_driver("s").is_ok());
+    const std::size_t hosts = r.host.spawned_specs().size();
+    r.polls(5);
+    CHECK(r.mgr->codex_boot_state("s") != "ready");
+    r.say(R"({"jsonrpc":"2.0","method":"mcpServer/forfeited","params":{}})");  // names nothing to ask back: down at once
+    r.turn("work");
+    CHECK(r.host.spawned_specs().size() == hosts && r.count("turn/start") == 1);
+    r.ends();
+    r.turn("more");
+    CHECK(r.host.spawned_specs().size() == hosts + 1 && r.count("turn/start") == 2);
+}
+
+// Another server of Muse's, or a sub-agent's session: asked back too, and the AI's own link is not touched by either.
+void anothers_forfeit_costs_the_host_nothing() {
+    for (const char* whose : {R"("sessionId":"root","server":"other")", R"("sessionId":"child","server":"nexus")"}) {
+        Rig r;
+        r.turn("work");
+        const std::size_t hosts = r.host.spawned_specs().size();
+        r.say(R"({"jsonrpc":"2.0","method":"mcpServer/forfeited","params":{)" + std::string(whose) + "}}");
+        const std::string theirs = r.last("mcpServer/reconnect").get("id")->dump();
+        r.say(kForfeit);  // the AI's own at the same time: neither overtakes the other
+        CHECK(r.count("mcpServer/reconnect") == 2);
+        r.answer(kUp);
+        CHECK(r.told() == words("reconnected"));
+        r.say(R"({"jsonrpc":"2.0","id":)" + theirs + "," + kRefused + "}");
+        for (int i = 0; i < 2; ++i) r.answer(kRefused);
+        CHECK(r.count("mcpServer/reconnect") == 4 && r.told().empty());
+        r.ends();
+        r.turn("more");
+        CHECK(r.host.spawned_specs().size() == hosts);
+    }
+}
+
+// JSON-RPC allows an error of null beside a result; and a request with no answer in 45 s is no way back.
+void a_null_error_is_none_and_silence_is_down() {
+    Rig r;
+    r.turn("work");
+    const std::size_t hosts = r.host.spawned_specs().size();
+    r.say(kForfeit);
+    r.answer(R"("error":null,"result":{"reconnected":true})");
+    CHECK(!r.told().empty() && r.count("mcpServer/reconnect") == 1);
+    r.say(kForfeit);
+    r.ends();
+    r.now += ToolLink::kAnswerMs - 1'000;
+    r.turn("in time");
+    CHECK(r.host.spawned_specs().size() == hosts);
+    r.now += 1'000;
+    r.ends();
+    r.turn("late");
+    CHECK(r.host.spawned_specs().size() == hosts + 1 && r.told() == words("new-host"));
+}
+
+// The note joins what the tool said; an error's words have it too; anything else is left as it is, the note not given.
 void the_note_goes_with_a_tools_answer() {
-    const std::string ok = with_tool_note(R"({"jsonrpc":"2.0","id":7,"result":{"content":[{"type":"text","text":"done"}],"isError":false}})", "N");
+    std::string ok = R"({"jsonrpc":"2.0","id":7,"result":{"content":[{"type":"text","text":"done"}],"isError":false}})";
     JsonValue v;
-    CHECK(parse_json(ok, v).is_ok() && v.get_u64("id") == 7u && v.get("result")->get_bool("isError") == false);
+    CHECK(join_tool_note(ok, "N") && parse_json(ok, v).is_ok());
+    CHECK(v.get_u64("id") == 7u && v.get("result")->get_bool("isError") == false);
     const auto& content = *v.get("result")->get("content")->as_array();
     CHECK(content.size() == 2 && content[0].get_str("text") == "done" && content[1].get_str("text") == "N");
-    CHECK(parse_json(with_tool_note(R"({"jsonrpc":"2.0","id":"a","error":{"code":-32000,"message":"REFUSED"}})", "N"), v).is_ok());
+    std::string refused = R"({"jsonrpc":"2.0","id":"a","error":{"code":-32000,"message":"REFUSED"}})";
+    CHECK(join_tool_note(refused, "N") && parse_json(refused, v).is_ok());
     CHECK(v.get("error")->get_str("message") == "REFUSED\nN" && v.get("error")->get_i64("code") == -32000);
-    for (const char* other : {"", "not json", R"({"jsonrpc":"2.0","id":1,"result":{}})"}) CHECK(with_tool_note(other, "N") == other);
+    for (const char* other : {"", "not json", R"({"jsonrpc":"2.0","id":1,"result":{}})"}) {
+        std::string same = other;
+        CHECK(!join_tool_note(same, "N") && same == other);
+    }
 }
 
 }  // namespace
@@ -222,6 +289,9 @@ int main() {
     RUN(a_host_that_cannot_reconnect_is_replaced());
     RUN(only_the_latest_answer_counts());
     RUN(a_forfeit_while_a_conversation_is_resumed_is_heard());
+    RUN(a_host_that_starts_without_its_tools_still_runs_the_prompt());
+    RUN(anothers_forfeit_costs_the_host_nothing());
+    RUN(a_null_error_is_none_and_silence_is_down());
     RUN(the_note_goes_with_a_tools_answer());
     std::printf("PASS tool_link_test\n");
     return 0;

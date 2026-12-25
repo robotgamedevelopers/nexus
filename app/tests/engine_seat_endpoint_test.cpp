@@ -1092,7 +1092,104 @@ void test_clear_session_context_releases_parent_and_child_endpoints() {
     (void)cp::remove_tree(dir);
 }
 
+// What Muse did to the AI's connection to these tools is told once (app/drivers/tool_link.h): with the first answer that can
+// carry it, given at once or late, never to a sub-agent, and not with a call that came before the drop.
+void test_the_ai_is_told_its_tools_came_back() {
+    const std::string dir = "seat-ep-tool-note";
+    setup_roster_dir(dir);
+    FakeBusClock clock(6000);
+    drivers::MockProcessHost host([](std::string_view line) {
+        drivers::JsonValue v;
+        if (drivers::parse_json(line, v).is_ok() && v.get_str("method") == "mcpServer/reconnect") {
+            return std::vector<std::string>{R"({"jsonrpc":"2.0","id":)" + v.get("id")->dump() + R"(,"result":{"reconnected":true}})"};
+        }
+        return drivers::muse_answers::at_start(line, "root");
+    });
+    engine::EngineConfig cfg;
+    cfg.state_dir = fs::absolute(fs::path(dir)).string();
+    cfg.repo_root = NEXUS_REPO_ROOT;
+    cfg.clock_override = &clock;
+    cfg.driver_process_host_override = &host;
+    cfg.async_jobs_manual_executor = true;
+    engine::UnifiedServerEngine eng(cfg);
+    CHECK(eng.open().ok());
+    eng.set_async_mcp_tool_planner(
+        [](const broker::CallerContext&, const std::string& tool_name,
+           const broker::JsonValue&) -> std::optional<engine::UnifiedServerEngine::AsyncMcpToolPlan> {
+            if (tool_name != "nexus_fleet") return std::nullopt;
+            engine::UnifiedServerEngine::AsyncMcpToolPlan plan;
+            plan.timeout_ms = 30000;
+            plan.work = [](const std::atomic<bool>&) {
+                broker::BrokerInfraResult r;
+                r.ok = true;
+                r.text = "fleet-ok";
+                r.capability = "fleet.status";
+                return r;
+            };
+            return plan;
+        });
+    drivers::SessionConfig sc;
+    sc.session_id = "61";
+    sc.ai_name = "rowan";
+    sc.harness = drivers::Harness::Muse;
+    sc.account = "fixture";
+    sc.binary = "/bin/sh";
+    sc.account_home = fs::absolute(fs::path(dir) / "harness" / "muse" / "rowan").string();
+    sc.project_dir = fs::absolute(fs::path(dir) / "work" / "rowan").string();
+    sc.include_project_tools = true;
+    fs::create_directories(sc.account_home);
+    fs::create_directories(sc.project_dir);
+    CHECK(eng.drivers().create_or_update_session(sc).is_ok());
+    CHECK(eng.drivers().start_driver("61").is_ok());
+    drivers::DriverSessionManager::SeatMcpBinding child;
+    CHECK(eng.drivers().acquire_child_seat_mcp("61", child).is_ok());
+    std::uint64_t now = 6000;
+    const auto polls = [&](int n) {
+        for (int i = 0; i < n; ++i) (void)eng.drivers().poll_session("61", 0, now += 10);
+    };
+    polls(drivers::muse_answers::kStartPolls);
+    const auto drop = [&] {
+        host.enqueue_stdout_all(R"({"jsonrpc":"2.0","method":"mcpServer/forfeited","params":{"sessionId":"root","server":"nexus","reason":"operationTimeout"}})");
+        polls(2);
+    };
+    const std::string kNote = "nexus: your connection to the nexus tools dropped";
+    std::string late;
+    const auto call = [&](const char* tool, bool is_child) {
+        late.clear();
+        return eng.seat_endpoints()->send_virtual_request(
+            "61", is_child,
+            R"({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":")" + std::string(tool) +
+                R"(","arguments":{"action":"status"}}})",
+            [&late](std::string r) { late = std::move(r); });
+    };
+    const auto finish = [&] {
+        CHECK(eng.async_jobs().run_next_manual_work());
+        CHECK(eng.drain_async_completions() == 1);
+    };
+
+    CHECK(call("nexus_fleet", false).empty());  // came before the drop
+    drop();
+    finish();
+    CHECK(late.find("fleet-ok") != std::string::npos && late.find(kNote) == std::string::npos);
+    CHECK(call("nexus_fleet", true).empty());
+    finish();
+    CHECK(late.find("fleet-ok") != std::string::npos && late.find(kNote) == std::string::npos);
+    CHECK(call("nexus_fleet", false).empty());
+    finish();
+    CHECK(late.find("fleet-ok") != std::string::npos && late.find(kNote) != std::string::npos);
+    CHECK(call("nexus_fleet", false).empty());
+    finish();
+    CHECK(late.find("fleet-ok") != std::string::npos && late.find(kNote) == std::string::npos);
+
+    drop();
+    CHECK(call("no_such_tool", false).find(kNote) != std::string::npos);  // an answer given at once
+    CHECK(call("no_such_tool", false).find(kNote) == std::string::npos);
+    eng.close();
+    (void)cp::remove_tree(dir);
+}
+
 int main() {
+    test_the_ai_is_told_its_tools_came_back();
     test_all_five_harnesses_receive_per_seat_endpoints();
     test_transport_caller_context_child_refusals_and_spoof_resistance();
     test_slash_stop_cancels_only_target_seat_async_jobs();

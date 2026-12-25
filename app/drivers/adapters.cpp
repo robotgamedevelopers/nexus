@@ -2838,7 +2838,8 @@ Status HarnessAdapter::read_vendor_line(std::string_view line, std::uint64_t act
         }
     }
     if (muse_stuck_answer(doc)) return Status::ok();
-    if (harness_ == Harness::Muse && tool_link_.on_line(doc, agent_replies_, agent_request_log_)) return Status::ok();
+    if (harness_ == Harness::Muse && 
+        tool_link_.on_line(doc, vendor_sid_, now_ms, agent_replies_, agent_request_log_)) return Status::ok();
     // A request the harness waits on is answered at once and is no event of the turn (swap row 2.4).
     if (answer_agent_request(doc, now_ms)) return Status::ok();
     if (take_codex_goal_answer(doc, events_out)) return Status::ok();

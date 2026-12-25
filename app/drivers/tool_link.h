@@ -5,15 +5,21 @@
 // server when one call passes its own limit (3 minutes in 1.4.25), says mcpServer/forfeited, and reconnects only when told
 // by mcpServer/reconnect. Untold, every nexus tool of the AI answers that the connection is closed, in every later turn.
 //   - a forfeit is answered with a reconnect at once, a refused one asked again kRetries times;
-//   - then the link is down, and the next turn starts a new host (sessions.cpp replace_host_without_tools);
+//   - then the link is down, and the next turn starts a new host, if this one has had a turn
+//     (sessions.cpp replace_host_without_tools); so it does when a request has had no answer for kAnswerMs, where v1 waits
+//     for ever;
 //   - the AI is told once, with its next tool result: what dropped, and how it came back.
-// Only the answer to the latest request counts: a forfeit since has overtaken an older one.
+// Only the root session's nexus server is the AI's tools: another server, or a sub-agent's session, is asked back in the
+// same way and says nothing of the link, where v1 takes any for it. Only the answer to the latest request counts: a forfeit
+// since has overtaken an older one.
 // The model is models/MuseToolLink.tla, bound to this code by tests/tool_link_walk.cpp.
 // Not here: a connection that ends with no notice, on Muse or another harness (tool_link.py closed, dropped).
 
 #include "json.h"
 
 #include <cstdint>
+#include <map>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -21,39 +27,65 @@
 
 namespace nexus::app::drivers {
 
+// What the AI is to be told. Every tool result made until it is given offers it; the one that carries it gives it.
+struct ToolNote {
+    std::string text;
+    bool given = false;
+};
+
 class ToolLink {
 public:
     enum class State : std::uint8_t { Up, Reconnecting, Down };
     static constexpr int kRetries = 2;
+    static constexpr std::uint64_t kAnswerMs = 45'000;
     static constexpr std::string_view kIdPrefix = "nexus-reconnect-";
+    static constexpr std::string_view kOtherPrefix = "nexus-reconnect-other-";
+    static constexpr std::string_view kServer = "nexus";
 
     // A line of Muse's. True: it was about the link, and is no event of any turn. What it is answered goes to replies, and
     // what the server's log says to log.
-    bool on_line(const JsonValue& doc, std::vector<std::string>& replies, std::vector<std::string>& log);
+    // root: the AI's own session, "" before it is known.
+    bool on_line(const JsonValue& doc, std::string_view root, std::uint64_t now_ms, std::vector<std::string>& replies,
+                 std::vector<std::string>& log);
 
     State state() const { return state_; }
     bool down() const { return state_ == State::Down; }
+    // Down, or asked back and not answered in time.
+    bool lost(std::uint64_t now_ms) const {
+        return down() || (state_ == State::Reconnecting && now_ms >= asked_ms_ + kAnswerMs);
+    }
     int tries() const { return tries_; }
     std::uint64_t asked() const { return asked_; }
     const std::string& cause() const { return cause_; }
-    // The line the AI has not been given yet; "" for none. Taken once.
-    const std::string& note() const { return note_; }
-    std::string take_note() { return std::exchange(note_, {}); }
+    // The last note, given or not; null when the link never came back on this host.
+    const std::shared_ptr<ToolNote>& note() const { return note_; }
 
     static std::string reconnected_note(std::string_view cause);
     static std::string new_host_note(std::string_view cause);
 
 private:
-    void ask(std::vector<std::string>& replies);
+    struct Other {
+        std::string session, server;
+        int tries = 0;
+    };
+    static constexpr std::size_t kMaxOthers = 32;  // asked and not answered; one more is only logged
+
+    void ask(std::uint64_t now_ms, std::vector<std::string>& replies);
+    void ask_other(Other other, std::vector<std::string>& replies, std::vector<std::string>& log);
     void give_up(const std::string& why, std::vector<std::string>& log);
 
     State state_ = State::Up;
-    int tries_ = 0;           // refused reconnects since the link was last up
+    int tries_ = 0;            // refused reconnects since the link was last up
     std::uint64_t asked_ = 0;  // the number of the latest request
-    std::string cause_, session_, server_, note_;
+    std::uint64_t asked_ms_ = 0;
+    std::string cause_, session_, server_;
+    std::shared_ptr<ToolNote> note_;
+    std::map<std::string, Other> others_;  // by the id they were asked with
+    std::uint64_t others_asked_ = 0;
 };
 
-// An MCP answer to a tools/call with note as one more text of its result, or behind the words of its error.
-std::string with_tool_note(std::string reply, std::string_view note);
+// Adds note to an MCP answer to a tools/call: one more text of its result, or behind the words of its error. False, and the
+// answer untouched, when it has neither.
+bool join_tool_note(std::string& reply, std::string_view note);
 
 }  // namespace nexus::app::drivers
