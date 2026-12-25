@@ -114,7 +114,6 @@ std::string SignInHub::act_claim(const std::string& window, const PrivateAction&
         const std::optional<HubSession> s = env_.session ? env_.session(action.session) : std::nullopt;
         const auto linked = [&](const std::string& ai) { return env_.linked && env_.linked(ai, action.account); };
         const bool out = signs_in(action.account) && signedIn_.count(action.account) == 0;
-        std::fprintf(stderr, "DEBUG claim s=%d ai=%s acct=%s want=%s linked=%d signs=%d out=%d\n", int(s.has_value()), s ? s->ai.c_str() : "", s ? s->account.c_str() : "", action.account.c_str(), int(s && linked(s->ai)), int(signs_in(action.account)), int(out));
         if (!action.ai.empty()) {
             // Enrolling an account of the AI's leaves every session where it is.
             const bool own = s && s->ai == action.ai && (s->primary ? s->account == action.account : linked(s->ai));

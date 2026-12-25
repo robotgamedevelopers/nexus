@@ -112,7 +112,8 @@ struct Rig {
             "fi\n" + signs_in + "\n");
         fs::permissions(program, fs::perms::owner_all);
         test::write_fixture(state / "nexus-config/driver-launch.json",
-                            R"({"version":1,"binaries":{")" + provider + "\":\"" + program.string() + "\"}}");
+                            R"({"version":1,"binaries":{")" + provider + "\":\"" + program.string() + "\"" +
+                                (runs_elsewhere ? R"(,"claude":"/bin/true")" : "") + "}}");
         config.state_dir = state.string();
         config.game_dir = repo_root;
         config.day1_bridge_nova_clis = false;
