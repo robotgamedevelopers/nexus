@@ -1264,7 +1264,11 @@ if(NEXUS_UNIFIED_ENGINE)
                      WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_descriptor_limit_test)
             set_tests_properties(app_engine_descriptor_limit_test PROPERTIES LABELS functional TIMEOUT 60)
         endif()
-        foreach(walk IN ITEMS ai_facts attention_facts project_shell protected_paths)
+        set(app_engine_plain_walks ai_facts attention_facts project_shell protected_paths)
+        if(NOT WIN32)
+            list(APPEND app_engine_plain_walks git_gateway)
+        endif()
+        foreach(walk IN LISTS app_engine_plain_walks)
             add_executable(app_engine_${walk}_walk tests/engine_${walk}_walk.cpp)
             target_link_libraries(app_engine_${walk}_walk PRIVATE nexus_app_engine)
             target_compile_options(app_engine_${walk}_walk PRIVATE ${app_warnings})
@@ -1844,6 +1848,25 @@ if(NEXUS_UNIFIED_ENGINE)
                 engine_tlc(app_engine_tlc_project_shell_trace_${seed} EngineProjectShellTrace EngineProjectShellTrace.cfg
                            pass WALK app_engine_project_shell_walk DATA EngineProjectShellTraceData SEED ${seed} STEPS 150)
             endforeach()
+            # The connections of walled AIs' git (GitGateway, GitGrant): the model with its liveness, four reversed
+            # witnesses, the walk over real connections at three seeds, and its two reversed walks.
+            engine_tlc(app_engine_tlc_git_gateway EngineGitGateway EngineGitGateway.cfg pass NODEADLOCK)
+            foreach(w IN ITEMS "Stranger OnlyTheNamedRun" "NoWidth AtMostItsWidth" "LateWord OneVoice" "StopLeaves NoneRunsStopped")
+                string(REPLACE " " ";" w "${w}")
+                list(GET w 0 fault)
+                list(GET w 1 broken)
+                engine_tlc(app_engine_tlc_git_gateway_${fault} EngineGitGateway
+                           witnesses/WEngineGitGateway${fault}.cfg invariant PROPERTY ${broken} NODEADLOCK)
+            endforeach()
+            foreach(seed IN ITEMS 1 2 3)
+                engine_tlc(app_engine_tlc_git_gateway_trace_${seed} EngineGitGatewayTrace EngineGitGatewayTrace.cfg pass
+                           WALK app_engine_git_gateway_walk DATA EngineGitGatewayTraceData SEED ${seed} STEPS 120)
+            endforeach()
+            engine_tlc(app_engine_tlc_git_gateway_trace_said EngineGitGatewayTrace EngineGitGatewayTrace.cfg
+                       invariant PROPERTY Matches
+                       WALK app_engine_git_gateway_walk DATA EngineGitGatewayTraceData SEED 1 STEPS 120 FAULTY said)
+            engine_tlc(app_engine_tlc_git_gateway_trace_step EngineGitGatewayTrace EngineGitGatewayTrace.cfg deadlock
+                       WALK app_engine_git_gateway_walk DATA EngineGitGatewayTraceData SEED 1 STEPS 60 FAULTY step)
             # The protected paths of a project several commands run in (ProtectedProject).
             engine_tlc(app_engine_tlc_protected_paths EngineProtectedPaths EngineProtectedPaths.cfg pass NODEADLOCK)
             engine_tlc(app_engine_tlc_protected_paths_own_before EngineProtectedPaths
