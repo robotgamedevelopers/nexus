@@ -67,6 +67,13 @@ target_compile_options(app_store_dst_torture_test PRIVATE ${app_store_warnings})
 add_test(NAME app_store_dst_torture COMMAND app_store_dst_torture_test --seeds=1000)
 set_tests_properties(app_store_dst_torture PROPERTIES LABELS functional TIMEOUT 60)
 
+add_executable(app_store_aside_test store_aside_test.cpp)
+target_compile_definitions(app_store_aside_test PRIVATE ${test_defs})
+target_link_libraries(app_store_aside_test PRIVATE nexus_app_store)
+target_compile_options(app_store_aside_test PRIVATE ${app_store_warnings})
+add_test(NAME store_aside COMMAND app_store_aside_test)
+set_tests_properties(store_aside PROPERTIES LABELS unit TIMEOUT 60)
+
 # A store snapshot written and read a piece at a time, whatever its size (swap row 3.6; audit 06 M9).
 add_executable(app_store_snapshot_stream_test snapshot_stream_test.cpp)
 target_compile_definitions(app_store_snapshot_stream_test PRIVATE ${test_defs})
