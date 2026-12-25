@@ -1070,7 +1070,7 @@ Status VaultStore::mint_identity_keys(std::string_view seat, const PqIdentity& i
         // keys at the next write or open. Dropped, it would go on naming keys whose seeds are gone.
         if (seat_file_is(seat_file_path(seat), before)) return abort_mint(sws, true);
         if (secret_observer_) {
-            for (const auto& kv : payload.key_seeds) secret_observer_(kv.first, kv.second);
+            for (const auto& kv : payload.key_seeds) secret_observer_(seat, kv.first, kv.second);
         }
         return sws;
     }

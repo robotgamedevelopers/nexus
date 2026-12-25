@@ -132,7 +132,7 @@ void UnifiedWindowEngine::open_vault_dialog(const std::string& request) {
     namespace jl = starlark::detail;
     const auto& vault = secrets_->vault();
     // A layer whose words cannot be used leaves nexus's own.
-    for (const std::string& layer : {window_layer_json(win_sync_.get()), std::string("{}")}) {
+    for (const std::string& layer : {window_layer(), std::string("{}")}) {
         const auto said = call_view("scripts/views/window_vault.star", "typed_line",
                                     "[" + jl::json_escape(vault.account) + "," + jl::json_escape(vault.name) + "," +
                                         jl::json_escape(vault.why) + "," + layer + "]");

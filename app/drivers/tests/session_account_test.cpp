@@ -214,7 +214,7 @@ void test_the_summary_names_who_said_it() {
 }
 
 // A restart starts the account chosen while the turn it ends ran.
-void test_a_restart_takes_the_choice() {
+void test_a_restart_takes_the_choice_at_once() {
     Rig r;
     r.send("one");
     r.choose("home");
@@ -354,7 +354,7 @@ int main() {
     test_kept_over_a_restart();
     test_another_harness_is_told();
     test_the_summary_names_who_said_it();
-    test_a_restart_takes_the_choice();
+    test_a_restart_takes_the_choice_at_once();
     test_set_aside();
     test_set_aside_beside_one_that_cannot_start();
     test_the_same_request_again();
