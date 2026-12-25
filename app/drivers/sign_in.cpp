@@ -320,11 +320,14 @@ Status DriverSessionManager::login_reached(Runtime& rt, std::uint64_t now_ms) {
         return Status::ok();
     }
     rt.reach.cut = false;
-    if (rt.snap.open_turn != 0 || held_for_sign_in(rt)) return Status::ok();
-    if (rt.login_wait) {
+    // A start that waits goes on, though the account was signed out meanwhile (a sibling session's refusal): it runs, or it is
+    // refused and says so. Nothing else would ever ask for it, and a restart would be starting for ever.
+    if (rt.login_wait && rt.snap.open_turn == 0) {
         const Status ss = start_arrived(rt, now_ms);  // refused, it has said so
-        return store_.failed() ? ss : Status::ok();
+        if (store_.failed()) return ss;
+        if (!ss.is_ok() || waits_to_start(rt) || rt.snap.open_turn != 0 || !rt.snap.queue.empty()) return Status::ok();
     }
+    if (rt.snap.open_turn != 0 || held_for_sign_in(rt)) return Status::ok();
     // An account check that failed ended its driver and marked it down (end_unchecked_driver): that was the network's too.
     if (!rt.snap.credits.held_out(now_ms)) rt.snap.driver_down = false;
     if (!rt.snap.queue.empty()) return drain_queue_internal(rt, now_ms);

@@ -629,7 +629,7 @@ struct DriverContinuation {
 bool DriverSessionManager::driver_not_ready(const std::string& session_id) const {
     const auto it = sessions_.find(session_id);
     if (it == sessions_.end()) return false;
-    if (!it->second.proc) return waits_to_start(it->second);
+    if (!it->second.proc || waits_to_start(it->second)) return waits_to_start(it->second);
     return it->second.codex_boot != Runtime::CodexBoot::Ready || it->second.closing_since_ms.has_value() ||
            login_changes(it->second) || turn_waits_for_network(it->second);
 }
@@ -1954,6 +1954,10 @@ void DriverSessionManager::count_failed_start(Runtime& rt) {
 Status DriverSessionManager::start_for_turn(Runtime& rt) {
     const std::uint32_t before = rt.snap.failed_starts;
     Status ss = start_driver(rt.snap.config.session_id);
+    if (!ss.is_ok() && !rt.proc) {
+        end_start_wait(rt);  // refused before the gate, an earlier wait of its start is over too: it is not refused twice
+        hold_if_no_login(rt, ss);
+    }
     // A boot that failed inside the start has counted itself (fail_codex_boot).
     if (!ss.is_ok() && !rt.proc && rt.snap.failed_starts == before) {
         rt.finished_since_start = false;
@@ -2620,13 +2624,6 @@ Status DriverSessionManager::submit_prompt_internal(const std::string& session_i
     // the place of the "go on" that a refused login owed.
     const bool owed = !is_peer && std::exchange(rt.go_on_owed, false);
     if (!is_peer && rt.reach.cut) end_login_cut(rt);
-    // No driver could start, for there is no login to start it on: held as a refused login is, so that its landing finds
-    // the session, whatever it was before (a server restart forgets the hold, not the missing login).
-    const auto hold_without_login = [&](const Status& why) {
-        if (is_peer || rt.snap.open_turn != 0 || why.message().rfind("no-credential: ", 0) != 0) return;
-        hold_for_sign_in(rt, 0, effective_now);
-        (void)persist_session(rt.snap);
-    };
     // Any prompt, the person's or another AI's, tries a held start again from a count of 0 (v1 supervisor.cpp:927-932).
     if (rt.snap.starts_held) {
         rt.snap.starts_held = false;
@@ -2743,7 +2740,6 @@ Status DriverSessionManager::submit_prompt_internal(const std::string& session_i
         if (!ds.is_ok() && cleared_down) {
             rt.snap.driver_down = true;
         }
-        if (!ds.is_ok()) hold_without_login(ds);
         return Status::ok();
     }
     const auto previous_turn = rt.snap.next_turn;
@@ -2756,7 +2752,6 @@ Status DriverSessionManager::submit_prompt_internal(const std::string& session_i
     const std::string kept = is_peer ? std::string() : prompt;
     const SessionSnapshot::QueuedPrompt shown{{}, is_peer, false, false, std::move(bus_shown)};
     Status os = open_turn_internal(rt, std::move(prompt), false, effective_now, turn_out, is_peer, &shown);
-    if (!os.is_ok()) hold_without_login(os);
     if (os.is_ok() && !is_peer) settle_held_wakes(rt, effective_now);
     if (!os.is_ok() && !is_peer && rt.start_refused && rt.snap.open_turn == 0 && rt.snap.next_turn == previous_turn) {
         // No driver would start, for whatever reason: what the person wrote is taken all the same. It waits at the front
@@ -3198,8 +3193,10 @@ Status DriverSessionManager::end_stop_by_person(const std::string& session_id, s
     // It is the end of a restart that was still starting, as the person's prompt is (AppRestart.tla DoEnter).
     clear_pending_restart(rt.snap.config.ai_name);
     // What was held goes now, in order: the queue, then a held wake.
-    rt.start_refused = false;
+    const bool refused_before = std::exchange(rt.start_refused, false);
     Status ds = drain_queue_internal(rt, now_ms);
+    // Nothing was tried: its start is still the refused one, which a login that lands tries again.
+    if (refused_before && ds.is_ok() && rt.snap.driver_down && !rt.proc) rt.start_refused = true;
     if (!ds.is_ok() && rt.start_refused) return Status::ok();  // the stop has ended; what waited waits for a driver
     if (!ds.is_ok()) return ds;
     if (rt.snap.open_turn == 0 && rt.snap.wake_pending && !rt.snap.driver_down && !rt.snap.sign_in_held) {

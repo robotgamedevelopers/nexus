@@ -1140,6 +1140,40 @@ void rpc_refusal_the_network_explains_is_tried_again() {
     }
 }
 
+// A /restart that waits for the network, while another AI's session on the account finds that the login is lost: once the
+// provider answers, the restart goes on, and it ends, up or refused. It never waits for ever.
+void a_restart_cut_by_the_network_ends_though_the_account_is_signed_out() {
+    for (Harness h : kRpcLogins) {
+        Rig r;
+        Reach net;
+        net.on(r);
+        rpc_turn(r, h, {});
+        REQUIRE(prompt_written(r, h));
+        r.add("v2", "bo", "acct-a", h);
+        rpc_answers(r, h, open_answered_by(h, error_body(-32000, "Authentication required"), true));
+        CHECK(r.mgr->restart_driver("v1", 2000).is_ok());
+        for (std::uint64_t t = 2001; t < 2600; t += 100) r.poll("v1", t);
+        REQUIRE(net.asked.size() == 1);
+        CHECK(r.mgr->login_reach_answer("v1", net.asked[0], "no DNS answer", 2600).is_ok());
+        CHECK(r.s("v1").stopped_by_person && r.mgr->start_waits("v1"));
+        // The network is back for the other session: its host answers, so its refusal is believed.
+        CHECK(r.mgr->submit_prompt("v2", "hello", nullptr, false, 2700).is_ok());
+        for (std::uint64_t t = 2701; t < 2706; ++t) r.poll("v2", t);
+        REQUIRE(net.asked.size() == 2);
+        CHECK(r.mgr->login_reach_answer("v2", net.asked[1], "", 2710).is_ok());
+        CHECK(r.mgr->account_signed_out("acct-a"));
+        // The restart's own question again, and it is answered.
+        for (std::uint64_t t = 2800; t < 9000 && net.asked.size() < 3; t += 200) r.poll("v1", t);
+        REQUIRE(net.asked.size() == 3);
+        CHECK(r.mgr->login_reach_answer("v1", net.asked[2], "", 9000).is_ok());
+        for (std::uint64_t t = 9001; t < 9300; t += 10) r.poll("v1", t);
+        if (net.asked.size() == 4) CHECK(r.mgr->login_reach_answer("v1", net.asked[3], "", 9300).is_ok());
+        for (std::uint64_t t = 9301; t < 9600; t += 10) r.poll("v1", t);
+        CHECK(!r.mgr->start_waits("v1"));
+        CHECK(r.s("v1").stopped_by_person && r.s("v1").last_turn_errored);  // the login is lost: the restart failed, and says so
+    }
+}
+
 // reach.py Tail: what the harness wrote to stderr is read before anything is asked.
 void rpc_refusal_whose_stderr_names_the_network() {
     for (Harness h : kRpcLogins) {

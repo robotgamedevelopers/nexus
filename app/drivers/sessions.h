@@ -896,6 +896,9 @@ private:
     Status start_arrived(Runtime& rt, std::uint64_t now_ms);
     // A start that waited is refused: what waited in the queue stays, and the reason is said once.
     Status refuse_start(Runtime& rt, std::string reason);
+    // No driver could start, for there is no login to start it on: held as a refused login is, so that its landing finds the
+    // session and other AIs' messages wait for it. A missing login is no failed start: before it is counted.
+    void hold_if_no_login(Runtime& rt, const Status& why);
     // The reason, once: beside the person's prompt when one waits, else as the session's last error. Stores the session.
     Status say_refused_wait(Runtime& rt, const Status& why);
     // Its tab was closed while it waited: the wait and its part in a restart are over.

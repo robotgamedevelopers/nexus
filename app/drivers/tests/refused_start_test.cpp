@@ -286,6 +286,54 @@ void codex_is_no_exception() {
     CHECK(r.say("second words").is_ok() && r.s().queue.size() == 2 && r.s().queue[0].text == "first words");
 }
 
+// The same where every start waits for the AI's definition first: a login that is not there is found by the start that
+// waited, and is a missing login all the same. It is no failed start, other AIs' messages wait for it, and its landing gets
+// the prompt sent, after a server's restart too.
+void a_missing_login_after_the_wait() {
+    for (const bool restart : {false, true}) {
+        Rig r;
+        const auto needs = [&] { r.mgr->set_definition_required([](const std::string&) { return true; }); };
+        const auto land = [&] {
+            CommittedInstructionsResult def;
+            def.prompt_text = "You are a made-up AI.";
+            def.commit_sha = std::string(40, 'a');
+            for (const auto& id : r.mgr->take_wanted_definitions()) (void)r.mgr->definition_landed(id, Status::ok(), def, ++r.now);
+        };
+        needs();
+        r.add();
+        r.login_refuses = "no-credential: the account acct-a is not logged in";
+        CHECK(r.say("first words").is_ok() && r.s().queue.size() == 1 && r.mgr->start_waits("1"));
+        land();
+        CHECK(r.s().sign_in_held && r.mgr->account_signed_out("acct-a") && r.s().failed_starts == 0);
+        CHECK(r.s().queue.size() == 1 && r.said("is not logged in"));
+        CHECK(!r.say("another AI's", true).is_ok());
+        if (restart) {
+            r.reopen();
+            needs();
+        }
+        r.login_refuses.clear();
+        (void)r.mgr->clear_account_sign_in_hold("acct-a", ++r.now);
+        land();
+        for (int i = 0; i < 3; ++i) CHECK(r.mgr->poll_session("1", 0, ++r.now).is_ok());
+        CHECK(r.sent() == "first" && r.s().open_turn != 0 && r.s().queue.empty() && !r.s().driver_down);
+    }
+}
+
+// A wait whose tab may not start any more is over with the refusal: it is said and counted once.
+void a_refusal_ends_the_wait_before_it() {
+    Rig r;
+    r.mgr->set_definition_required([](const std::string&) { return true; });
+    r.add();
+    CHECK(r.say("first words").is_ok() && r.mgr->start_waits("1"));
+    CHECK(r.mgr->take_wanted_definitions().size() == 1);
+    r.mgr->set_start_refusal([](const SessionConfig&) { return std::string("it belongs on another machine"); });
+    CHECK(r.say("second words").is_ok() && !r.mgr->start_waits("1"));
+    CHECK(r.mgr->definition_landed("1", Status::ok(), CommittedInstructionsResult{}, ++r.now).is_ok());
+    std::size_t said = 0;
+    for (const auto& t : r.s().transcript) said += t.text.find("another machine") != std::string::npos ? 1 : 0;
+    CHECK(said == 1 && r.s().failed_starts == 1 && r.s().queue.size() == 2);
+}
+
 }  // namespace
 
 int main() {
@@ -299,6 +347,8 @@ int main() {
     the_words_are_the_engines();
     too_large_is_still_refused();
     codex_is_no_exception();
+    a_missing_login_after_the_wait();
+    a_refusal_ends_the_wait_before_it();
     std::printf("refused_start_test: ok\n");
     return 0;
 }
