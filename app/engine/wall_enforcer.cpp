@@ -2327,6 +2327,13 @@ Status PlatformWallEnforcer::wrap_seat_argv(const SeatWallRequest& req,
     pspec.preflight_command = !req.own_command;
     pspec.scan_argv_for_secrets = !req.own_command;
     pspec.ssh_stand_in_dir = req.stand_in_dir;
+    if (req.own_command) {
+        // As v1's project shell (project_tools.py shell_command, which names no --net-deny): any machine, any port, this
+        // machine's own too, and on Linux a server of its own. Not port 22: no wall of v2's has it (no_ssh). No Unix
+        // socket either, so no other AI's tools and no daemon that listens on one.
+        pspec.net_deny = false;
+        pspec.net_egress_tcp.clear();
+    }
     if (req.own_command) pspec.explicit_env.push_back("HOME=" + pspec.tmp_dir);
     pspec.argv = argv;
 

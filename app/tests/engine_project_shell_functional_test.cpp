@@ -30,8 +30,11 @@
 #if defined(__linux__) || defined(__APPLE__)
 #include <cerrno>
 #include <csignal>
+#include <arpa/inet.h>
 #include <fcntl.h>
+#include <netinet/in.h>
 #include <poll.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -522,7 +525,7 @@ void test_harness(drivers::Harness harness, const std::string& name) {
     EXPECT(a, !a.error && starts(a.text, "Exit 0\nhello from the project\n" + rig.project.string() + "\n" + tmp + "|" + tmp +
                                              "|0\nerr\n"));
     EXPECT(a, has(a.text, "\nWALL read="));  // the conversation's first call names its wall
-    EXPECT(a, has(a.text, " egress=tcp:443") || has(a.text, "... [the WALL line is "));  // its own wall's network
+    EXPECT(a, has(a.text, " net=open ssh=denied") || has(a.text, "... [the WALL line is "));
     CHECK(slurp(rig.project / "made.txt") == "made\n");
     a = rig.one("echo again");
     EXPECT(a, a.text == "Exit 0\nagain\n");  // and no other does, while it is the same
@@ -543,6 +546,46 @@ void test_harness(drivers::Harness harness, const std::string& name) {
     EXPECT(a, a.error && !fs::exists(rig.root / "proj" / "wren" / "x") && !fs::exists(rig.home / "x"));
     a = rig.one("ssh somewhere true");
     EXPECT(a, a.error && starts(a.text, "Exit 255\n") && has(a.text, "nexus_ssh"));
+
+    // The network, as v1's shell has it: this machine's own ports and any other, and on Linux a server of the
+    // command's own; not port 22, and no Unix socket.
+    {
+        const int l = ::socket(AF_INET, SOCK_STREAM, 0);
+        struct sockaddr_in at{};
+        at.sin_family = AF_INET;
+        at.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        socklen_t len = sizeof(at);
+        CHECK(::bind(l, reinterpret_cast<struct sockaddr*>(&at), len) == 0 && ::listen(l, 1) == 0 &&
+              ::getsockname(l, reinterpret_cast<struct sockaddr*>(&at), &len) == 0);
+        std::thread server([l]() {
+            struct pollfd p = {l, POLLIN, 0};
+            if (::poll(&p, 1, 30000) != 1) return;
+            const int c = ::accept(l, nullptr, nullptr);
+            char asked[256];
+            (void)!::read(c, asked, sizeof(asked));
+            const std::string page = "HTTP/1.0 200 OK\r\n\r\nplain http\n";
+            (void)!::write(c, page.data(), page.size());
+            ::close(c);
+        });
+        const std::string port = std::to_string(ntohs(at.sin_port));
+#if defined(__linux__)
+        a = rig.one("python3 -c \"import urllib.request as u; print(u.urlopen('http://127.0.0.1:" + port + "/').read().decode(), end='')\"");
+        EXPECT(a, a.text == "Exit 0\nplain http\n");
+        a = rig.one("python3 - <<'PY'\nimport socket, threading\ns = socket.create_server(('127.0.0.1', 0))\n"
+                    "threading.Thread(target=lambda: s.accept()[0].sendall(b'its own server'), daemon=True).start()\n"
+                    "print(socket.create_connection(s.getsockname()).recv(99).decode())\n"
+                    "for what in (lambda: socket.create_connection(('127.0.0.1', 22), 3), lambda: socket.socket(socket.AF_UNIX)):\n"
+                    "    try:\n        what()\n        print('OPEN')\n    except PermissionError:\n        print('closed')\nPY");
+        EXPECT(a, a.text == "Exit 0\nits own server\nclosed\nclosed\n");
+#else
+        a = rig.one("printf 'GET / HTTP/1.0\\r\\n\\r\\n' | /usr/bin/nc 127.0.0.1 " + port);
+        EXPECT(a, has(a.text, "plain http\n"));
+        a = rig.one("/usr/bin/nc -w 3 -v 127.0.0.1 22 </dev/null");
+        EXPECT(a, a.error && has(a.text, "not permitted"));
+#endif
+        server.join();
+        ::close(l);
+    }
 
     // The refusals.
     a = rig.one("   ");

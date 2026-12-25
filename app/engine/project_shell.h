@@ -10,9 +10,11 @@
 // and for the admin AI, which has no wall, not one that left the group and lost its parent, nor any that left the
 // group once the shell itself has ended.
 //
-// Two differences from v1: the network is the AI's own wall's (its session's ports, 443 unless set), where v1's shell
-// had an open one; and a call the harness or the person ended is answered at once, so the refusal for a protected path
-// it changed is not said, though the path is put back.
+// The network is open, as v1's: every machine and port but 22, which no wall of v2's has. On macOS, as in v1, that is
+// outbound only, so a command cannot serve there.
+//
+// One difference from v1: a call the harness or the person ended is answered at once, so the refusal for a protected
+// path it changed is not said, though the path is put back.
 // app/engine/models/EngineProjectShell.tla; tests/engine_project_shell_walk.cpp walks this class against it.
 #pragma once
 

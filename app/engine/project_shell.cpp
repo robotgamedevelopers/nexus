@@ -196,7 +196,6 @@ void ProjectShell::call(const broker::CallerContext& caller, const std::string& 
     req.mode = WalledRunMode::SeatWorkspace;
     req.own_command = true;
     req.argv = {"/bin/sh", "-c", run->ask.command};
-    req.inherit_session_net_tcp = true;
     req.timeout_ms = run->ask.timeout_ms;
     req.reply_margin_ms = broker::kProjectShellMarginSeconds * 1000;
     req.command_hint = "<command>";
