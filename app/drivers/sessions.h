@@ -590,8 +590,7 @@ public:
     void set_auto_moves(bool on) { auto_moves_ = on; }
     std::vector<std::string> limits_reached() const;
     Status limit_left(const std::string& session_id, std::uint64_t now_ms);
-    Status switch_model_after_limit(const std::string& session_id, const std::string& model, const std::string& notice,
-                                    std::uint64_t now_ms);
+    Status switch_model_after_limit(const std::string& session_id, const std::string& model, std::uint64_t now_ms);
     // Scans all sessions for expired `resetAt` holds and dispatches automatic wake turns.
     std::vector<std::string> check_reset_auto_wakes(std::uint64_t now_ms);
     // v1.0.43 (NeverOutWithCredits): clears OutOfCredits + driver_down + CreditsBook across ALL sibling sessions on `account` and dispatches pending wakes.

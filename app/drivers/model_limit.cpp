@@ -99,14 +99,11 @@ Status DriverSessionManager::limit_left(const std::string& session_id, std::uint
 }
 
 Status DriverSessionManager::switch_model_after_limit(const std::string& session_id, const std::string& model,
-                                                      const std::string& notice, std::uint64_t now_ms) {
+                                                      std::uint64_t now_ms) {
     const auto it = sessions_.find(session_id);
     if (it == sessions_.end()) return Status::not_found("unknown session: " + session_id);
     if (now_ms > 0) last_now_ms_ = now_ms;
     if (!awaits_choice(it->second.snap)) return Status::refused("no model's limit waits");
-    if (!notice.empty()) {
-        if (Status ns = append_mid_turn_notice(session_id, notice); !ns.is_ok()) return ns;
-    }
     return set_model_or_effort(session_id, /*model=*/true, model);
 }
 

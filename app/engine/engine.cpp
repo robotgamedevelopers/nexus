@@ -881,7 +881,7 @@ bool same_launch_settings(const drivers::SessionConfig& a, const drivers::Sessio
            a.instance == b.instance && a.account == b.account &&
            a.limited == b.limited && a.max_subagents == b.max_subagents && a.memory_dir == b.memory_dir &&
            a.memory_off == b.memory_off && a.read_dirs == b.read_dirs && a.keep_out == b.keep_out &&
-           a.api_billed == b.api_billed;
+           a.api_billed == b.api_billed && a.auto_account == b.auto_account;
 }
 
 // The account and harness of a stored session of the roster's AI `i`, as v1 settles them (Hub::settleOne, hub.cpp:3523-3545):
@@ -891,6 +891,13 @@ bool same_launch_settings(const drivers::SessionConfig& a, const drivers::Sessio
 void settle_account(const ConfiguredRoster& roster, std::size_t i, drivers::SessionConfig& config) {
     if (config.account.empty() || i >= roster.account_lists.size()) return;
     const auto& linked = roster.account_lists[i];
+    if (config.auto_account) {
+        // The automatic choice is among the AI's subscriptions: with one or none left there is nothing to choose.
+        const auto n = std::count_if(linked.begin(), linked.end(), [&](const std::string& name) {
+            return std::find(roster.subscriptions.begin(), roster.subscriptions.end(), name) != roster.subscriptions.end();
+        });
+        config.auto_account = n > 1;
+    }
     const bool own = std::find(linked.begin(), linked.end(), config.account) != linked.end();
     const std::string account = own || roster.accounts[i].empty() ? config.account : roster.accounts[i];
     if (!own && account == config.account) return;
@@ -2192,6 +2199,7 @@ Status UnifiedServerEngine::open_components(
     // Claude's sign-in on a descriptor, from the vault (claude_token.h), and its renewal. The manager's shutdown clears
     // both before close drops the vault.
     open_claude_renewals();
+    drivers_->set_auto_moves(true);
     open_login_reach();
     drivers_->set_start_refused_words([this](const std::string& reason) -> std::string {
         if (!starlark_) return {};
@@ -4367,6 +4375,7 @@ std::size_t UnifiedServerEngine::tick_bus() {
         feed_driver_holds(*bus_, *drivers_, now_ms);
     }
     if (drivers_) tick_claude_renewals(bus_clock_ ? bus_clock_->now_ms() : 0ULL);
+    settle_limits(bus_clock_ ? bus_clock_->now_ms() : 0ULL);
     retry_failed_login_seed_notice();
     if (legacy_account_homes_left_) legacy_account_homes_left_ = !move_legacy_account_homes();
     (void)announce_bus_set_aside();

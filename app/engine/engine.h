@@ -698,6 +698,15 @@ private:
     void open_claude_renewals();
     void open_login_reach();
     void tick_claude_renewals(std::uint64_t now_ms);
+    // session_limits.cpp: what a session goes on on after a limit. False: the server has nothing for it.
+    void settle_limits(std::uint64_t now_ms);
+    bool settle_account_limit(const std::string& sid, const drivers::SessionSnapshot& snap, std::uint64_t now_ms);
+    bool settle_model_limit(const std::string& sid, const drivers::SessionSnapshot& snap, std::uint64_t now_ms);
+    void say_moved(const std::string& sid, const std::string& account);
+    [[nodiscard]] std::string ask_after_limit(const char* fn, const std::string& args) const;
+    [[nodiscard]] bool has_login(const drivers::SessionConfig& cfg) const;
+    [[nodiscard]] std::optional<drivers::SessionConfig> on_account(const drivers::SessionConfig& cfg,
+                                                                   const std::string& account) const;
     void tell_claude_account(const std::string& account, const std::string& what, bool only_waiting = false);
     void finish_claude_renewal(const std::string& account, struct RenewalResult& result);
     void hide_claude_sign_in(std::string_view account, std::string_view access, std::string_view refresh);

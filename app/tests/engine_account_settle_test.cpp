@@ -72,6 +72,7 @@ struct Server {
         test::store_claude_fixture_tokens(base / "nexus-config");
         engine::EngineConfig cfg;
         cfg.state_dir = base.string();
+        cfg.repo_root = NEXUS_TEST_REPO_ROOT;  // the game's choice and words (scripts/policy/after_limit.star)
         cfg.driver_process_host_override = &host;
         cfg.clock_override = &clock;
         cfg.wall_exec_bin = (base / "bin/nexus-wall-exec").string();
@@ -97,10 +98,11 @@ struct Server {
         CHECK(eng->drivers().create_or_update_session(cfg).is_ok());
         return cfg.session_id;
     }
-    // Claude's account is at its limit: the event, then the result that ends the turn.
-    void limit() {
+    // Claude's account, or its model, is at its limit: the event, then the result that ends the turn.
+    void limit(const std::string& window = "five_hour") {
         host.enqueue_stdout_all(R"({"type":"system","subtype":"init","claude_code_version":"2.1.322","session_id":"v"})");
-        host.enqueue_stdout_all(R"({"type":"rate_limit_event","rate_limit_info":{"status":"rejected","rateLimitType":"five_hour","message":"5h usage limit reached","resetsAt":1800009000}})");
+        host.enqueue_stdout_all(R"({"type":"rate_limit_event","rate_limit_info":{"status":"rejected","rateLimitType":")" + window +
+                                R"(","message":"usage limit reached","resetsAt":1800009000}})");
         host.enqueue_stdout_all(R"({"type":"result","subtype":"success","is_error":true,"result":"5h usage limit reached","session_id":"v"})");
     }
     void set(const std::string& id, const std::function<void(drv::SessionConfig&)>& change) {
@@ -221,6 +223,75 @@ void what_waited_for_the_old_account_goes_on() {
     CHECK(t.snap(one).queue.size() == 1 && t.snap(one).driver_down);
 }
 
+std::string last_notice(const drv::SessionSnapshot& s) {
+    for (auto it = s.transcript.rbegin(); it != s.transcript.rend(); ++it) {
+        if (it->kind == drv::SessionSnapshot::TranscriptItem::Kind::Notice) return it->text;
+    }
+    return {};
+}
+
+// On the automatic choice, an account at its limit: the session moves to the AI's next subscription, and the cut work goes on
+// there, in the same conversation; with all of them out it stays. Not on the automatic choice, it stays at once.
+void an_account_limit_moves_the_session() {
+    for (const bool automatic : {true, false}) {
+        Server s(automatic ? "auto" : "pinned");
+        s.clock.set(1'800'000'000'000ULL);
+        s.start(R"(["a","b"])");
+        const std::string id = s.main_tab();
+        s.set(id, [&](auto& c) { c.auto_account = automatic; });
+        CHECK(s.eng->drivers().submit_prompt(id, "first-words", nullptr, false, s.clock.now_ms()).is_ok());
+        s.limit();
+        for (int i = 0; i < 4; ++i) (void)s.eng->tick_bus();
+        if (!automatic) {
+            CHECK(s.snap(id).config.account == "a" && s.snap(id).credits.out() && s.snap(id).open_turn == 0);
+            continue;
+        }
+        CHECK(s.snap(id).config.account == "b" && s.snap(id).config.auto_account && !s.snap(id).credits.out());
+        CHECK_MSG(last_notice(s.snap(id)) == "Switched to b", last_notice(s.snap(id)));
+        CHECK(s.snap(id).open_turn != 0 && s.host.sent("The session was interrupted. Please continue") == 1);
+        CHECK(s.host.sent("first-words") == 1 && !s.snap(id).last_turn_errored);
+        // b is out too, and a until its reset: nothing is tried again.
+        s.limit();
+        const std::size_t lines = s.host.lines.size();
+        for (int i = 0; i < 4; ++i) (void)s.eng->tick_bus();
+        CHECK(s.snap(id).config.account == "b" && s.snap(id).credits.out() && s.snap(id).driver_down);
+        CHECK(s.host.lines.size() == lines && !drv::limit_holds(s.snap(id)));
+    }
+}
+
+// The next account is another provider's: its harness has none of the conversation, so the request itself goes again.
+void an_account_limit_moves_to_another_provider() {
+    Server s("auto-provider");
+    s.clock.set(1'800'000'000'000ULL);
+    s.start(R"(["a","c"])");
+    const std::string id = s.main_tab();
+    s.set(id, [](auto& c) { c.auto_account = true; });
+    CHECK(s.eng->drivers().submit_prompt(id, "first-words", nullptr, false, s.clock.now_ms()).is_ok());
+    s.limit();
+    for (int i = 0; i < 4; ++i) (void)s.eng->tick_bus();
+    CHECK(s.snap(id).config.account == "c" && s.snap(id).config.harness == drv::Harness::Codex);
+    CHECK(fs::path(s.snap(id).config.binary).filename() == "codex" && s.snap(id).vendor_session_id.empty());
+    CHECK(s.snap(id).queue.size() == 1 && s.snap(id).queue.front().text == "first-words");  // Codex opens its thread first
+}
+
+// Fable's own week is used up: the account goes on, on opus, by itself.
+void a_model_limit_goes_to_opus() {
+    Server s("fable");
+    s.clock.set(1'800'000'000'000ULL);
+    s.start(R"(["a","b"])");
+    const std::string id = s.main_tab();
+    s.set(id, [](auto& c) { c.model = "fable"; });
+    CHECK(s.eng->drivers().submit_prompt(id, "first-words", nullptr, false, s.clock.now_ms()).is_ok());
+    CHECK(s.eng->drivers().submit_prompt(id, "second-words", nullptr, false, s.clock.now_ms()).is_ok());
+    s.limit("seven_day_fable");
+    for (int i = 0; i < 4; ++i) (void)s.eng->tick_bus();
+    CHECK(s.snap(id).config.account == "a" && s.snap(id).config.model == "opus" && !s.snap(id).credits.out());
+    CHECK_MSG(last_notice(s.snap(id)) == "Switched to Opus. Out of Fable credits", last_notice(s.snap(id)));
+    CHECK(s.host.sent("set_model") == 1 && s.snap(id).open_turn != 0 && s.snap(id).open_turn_is_wake);
+    CHECK(s.host.sent("The session was interrupted. Please continue") == 1 && s.host.sent("second-words") == 0);
+    CHECK(s.snap(id).queue.size() == 1);
+}
+
 }  // namespace
 
 int main() {
@@ -228,5 +299,8 @@ int main() {
     nothing_to_run_on();
     from_the_retired_shared_home();
     what_waited_for_the_old_account_goes_on();
+    an_account_limit_moves_the_session();
+    an_account_limit_moves_to_another_provider();
+    a_model_limit_goes_to_opus();
     return check::finish("engine_account_settle_test");
 }

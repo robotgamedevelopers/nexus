@@ -54,6 +54,9 @@ public:
     // Test-only: every write fails while set.
     bool fail_writes_for_test = false;
 
+    // The server moved the session to something else by itself: said to the person where no window shows it.
+    void switched(std::uint64_t sid, const std::string& text) { mark(sid, sync::AttentionReason::Failed, text, {}); }
+
 private:
     struct Seen {
         drivers::SessionActivity activity = drivers::SessionActivity::Idle;

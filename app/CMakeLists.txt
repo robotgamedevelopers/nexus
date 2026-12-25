@@ -323,6 +323,7 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/claude_renewals.cpp
         engine/claude_renewals_engine.cpp
         engine/login_reach.cpp
+        engine/session_limits.cpp
         engine/engine_grants.cpp
         engine/broker_walled_run.h
         engine/broker_walled_run.cpp
@@ -2040,6 +2041,7 @@ if(NEXUS_UNIFIED_ENGINE)
         add_executable(app_engine_account_settle_test tests/engine_account_settle_test.cpp)
         target_link_libraries(app_engine_account_settle_test PRIVATE nexus_app_engine)
         target_compile_options(app_engine_account_settle_test PRIVATE ${app_warnings})
+        target_compile_definitions(app_engine_account_settle_test PRIVATE NEXUS_TEST_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/..")
         file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_account_settle_test)
         add_test(NAME app_engine_account_settle_test COMMAND app_engine_account_settle_test
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_account_settle_test)
