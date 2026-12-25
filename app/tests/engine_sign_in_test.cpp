@@ -513,6 +513,7 @@ void never_replaced(const std::string& root) {
     test::write_fixture(r.base / "bin/ready", "x");
     sign_in("acct-one");
     require(read(file) == kCodex, "the first account's login");
+    r.until([&] { return !hub().sign_ins().live("acct-two"); }, "the second account's offer goes with it");
     const auto refused = [&](const char* when) {
         hub().report_signed_in("acct-two", false);
         require(!hub().sign_ins().live("acct-two") && hub().request_sign_in("acct-two") == signin::refusal::kNoSignIn, when);

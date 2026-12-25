@@ -148,6 +148,7 @@ private:
     std::unique_ptr<signin::SignInHub> hub_;
     std::unique_ptr<signin::PrivateServer> link_;
     std::set<std::string> held_;                            // the accounts a session is held for, as last seen
+    bool stored_ = false;                   // a login was stored since the last tick: its home is that account's now
     std::map<std::string, std::uint64_t> asked_for_;    // the flow /signin asked for, by account, until it ends
     std::map<std::string, Seen> seen_;                      // each session, as last seen
     bool followed_ = false;

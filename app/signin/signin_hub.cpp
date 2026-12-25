@@ -332,6 +332,14 @@ void SignInHub::report_signed_in(const std::string& name, bool in) {
     (void)ask_secret(SecretAsker{}, name, loginFile(a->provider), std::string());
 }
 
+void SignInHub::withdraw_stale_offers() {
+    if (!env_.accounts) return;
+    for (const HubAccount& a : env_.accounts()) {
+        const auto flow = signIns_.flowOf(a.name);
+        if (flow && flow->second == SignInState::Needed && !signs_in(a.name)) do_sign_ins(signIns_.signedIn(a.name));
+    }
+}
+
 void SignInHub::sign_in_url(const std::string& name, std::uint64_t id, const SecretValue& url) {
     do_sign_ins(signIns_.url(name, id, url));
 }

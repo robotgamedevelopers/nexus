@@ -196,6 +196,7 @@ SecretService::SecretService(Env env, const std::string& state_dir) : env_(std::
         const bool reaches = env_.login_reaches_drivers || (a != accounts_.end() && a->facts.provider != "claude");
         if (!reaches || env_.drivers == nullptr) return;
         if (account != answered_) {
+            stored_ = true;
             // A login that was stored just now. Claude's renewal learns of it first. A driver that runs on the login before
             // it is replaced at its next turn: it may be another person's, or no longer good.
             const bool claude = a != accounts_.end() && a->facts.provider == "claude";
@@ -346,6 +347,7 @@ void SecretService::follow_holds() {
 }
 
 void SecretService::tick() {
+    if (std::exchange(stored_, false)) hub_->withdraw_stale_offers();
     follow_holds();
     if (link_) link_->tick();
     const auto at = hub_->wake_at();

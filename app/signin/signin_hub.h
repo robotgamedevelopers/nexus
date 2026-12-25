@@ -149,6 +149,8 @@ public:
 
     // ---- What drivers and the runner report.
     void report_signed_in(const std::string& account, bool signed_in);
+    // An offer nobody has pressed goes when its account cannot be signed in here any more (its home took another's login).
+    void withdraw_stale_offers();
     void sign_in_url(const std::string& account, std::uint64_t id, const SecretValue& url);
     void sign_in_code_wanted(const std::string& account, std::uint64_t id);
     void sign_in_paste_page(const std::string& account, std::uint64_t id, const SecretValue& url);
