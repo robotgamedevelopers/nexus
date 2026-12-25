@@ -7765,6 +7765,7 @@ int run_unified_l6_side(
         write_opt_error(options, st.what);
         return static_cast<int>(st.code);
     }
+    std::size_t stuck_at = 0;       // what was unsent at the last turn that waited
     while (host.phase() == runtime::AppPhase::ready || host.phase() == runtime::AppPhase::draining) {
         // The parent may have nothing to say for as long as it likes (a menu held open, the Mac asleep): only a message
         // that has begun is timed.
@@ -7774,8 +7775,10 @@ int run_unified_l6_side(
             bool got = false;
             s = host.poll_recv_once(borrowed.handle, handler, got);
             if (s.ok() && !got) {
-                core::platform::wait_ready(borrowed.handle, true, 5);
-                if (host.session().unsent() == waits) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                // Room for a byte may be too little for what is next (a descriptor, on macOS). So room is watched for only
+                // after a turn in which something went: never a tight loop.
+                core::platform::wait_ready(borrowed.handle, waits != stuck_at, 5);
+                stuck_at = waits;
             }
         } else {
             if (!wait_for_message(borrowed.handle, 1000)) continue;

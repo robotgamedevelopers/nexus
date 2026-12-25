@@ -367,7 +367,10 @@ cp::Status ApplicationPair::read(Child child) {
     }
     ci::Message m;
     bool got = false;
-    if (auto st = p.session.poll_recv(p.connection, m, got); !st.ok()) return st;
+    if (auto st = p.session.poll_recv(p.connection, m, got); !st.ok()) {
+        if (st.code == cp::Code::busy) st.code = cp::Code::closed;     // a descriptor that never came: an end, with its reason
+        return st;
+    }
     if (!got) return {cp::Code::busy, 0, ""};
     if (m.kind == ci::MessageKind::ready) {
         if (m.ready.side != p.side) return {cp::Code::invalid, 0, "ready named the other side"};
