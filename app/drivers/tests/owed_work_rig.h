@@ -17,10 +17,12 @@ class RefusingHost final : public ProcessHost {
 public:
     explicit RefusingHost(MockProcessHost& inner) : inner_(inner) {}
     bool refuse = false;
+    bool missing = false;   // something the start needs is not there: the answer is a refusal, not a failure
     int tries = 0;
     Status spawn(const HarnessLaunchSpec& spec, const std::vector<int>& fds,
                  std::unique_ptr<ProcessHandle>& out) override {
         ++tries;
+        if (missing) return Status::refused("something is missing");
         return refuse ? Status::failed("spawn refused") : inner_.spawn(spec, fds, out);
     }
     Status adopt(const HandoverProcessState& state, std::unique_ptr<ProcessHandle>& out) override {

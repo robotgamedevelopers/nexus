@@ -22,6 +22,10 @@ ASSUME Len(Trace) >= 1
 Step(r) ==
     CASE r.op = "person"   -> M!Person
       [] r.op = "personfail" -> M!PersonFail
+      [] r.op = "personrefused" -> M!PersonRefused
+      [] r.op = "lacks"    -> M!Lacks
+      [] r.op = "found"    -> M!Found
+      [] r.op = "landed"   -> M!Landed
       [] r.op = "stopover" -> M!StopOver
       [] r.op = "peer"     -> M!Peer
       [] r.op = "end"      -> M!EndTurn
@@ -38,7 +42,7 @@ TraceMatches ==
     i > 1 => LET r == Trace[i - 1] IN
              /\ s.alive = r.alive /\ s.turn = r.turn /\ s.kids = r.kids /\ s.queue = r.queue
              /\ s.stopped = r.stopped /\ s.fails = r.fails /\ s.held = r.held
-             /\ s.err = r.err /\ s.down = r.down
+             /\ s.err = r.err /\ s.down = r.down /\ (s.refused /\ ~s.alive) = r.refused
              /\ r.drivers = IF s.alive THEN 1 ELSE 0
 
 traceVars == <<s, i>>
@@ -60,5 +64,8 @@ StartsBounded == M!StartsBounded
 DownIsOwed == M!DownIsOwed
 StopEnds == M!StopEnds
 WaitingIsOwed == M!WaitingIsOwed
+FailedIsTried == M!FailedIsTried
+RefusedCountsNothing == M!RefusedCountsNothing
+RefusedWaits == M!RefusedWaits
 NothingLost == M!NothingLost
 =============================================================================

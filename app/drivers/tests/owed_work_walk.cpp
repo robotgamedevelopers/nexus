@@ -70,7 +70,7 @@ int main(int argc, char** argv) {
     std::vector<std::string> trace;
     std::map<std::string, int> kinds;
     std::map<std::string, int> reached{{"stopped-owed", 0}, {"held", 0},       {"hung-stop", 0}, {"idle-restart", 0},
-                                       {"same-driver", 0},  {"fresh-driver", 0}, {"spent", 0},
+                                       {"same-driver", 0},  {"fresh-driver", 0}, {"spent", 0},      {"refused", 0},     {"refused-landed", 0},
                                        {"prompt-after-hold", 0}};
     const auto record = [&](const std::string& op, std::uint32_t n = 0) {
         const SessionSnapshot& s = r.snap();
@@ -83,7 +83,7 @@ int main(int argc, char** argv) {
                         ", drivers |-> " + std::to_string(r.host.running()) + ", turn |-> \"" + turn + "\", kids |-> " +
                         tb(s.child_count > 0) + ", queue |-> <<" + q + ">>, stopped |-> " + tb(s.stopped_by_person) +
                         ", fails |-> " + std::to_string(s.failed_starts) + ", held |-> " + tb(s.starts_held) +
-                        ", err |-> " + tb(s.last_turn_errored) + ", down |-> " + tb(s.driver_down) + "]");
+                        ", err |-> " + tb(s.last_turn_errored) + ", down |-> " + tb(s.driver_down) + ", refused |-> " + tb(r.mgr->start_is_refused("s")) + "]");
         ++kinds[op];
     };
     const auto refused_step = [&](const char* op) {
@@ -98,6 +98,13 @@ int main(int argc, char** argv) {
         const std::uint32_t roll = std::exchange(poll_next, false) ? 99 : next_rand() % 100;
         if (roll < 12) {
             if (s.queue.size() >= kMaxQueue) continue;
+            if (r.refusing.missing && turn == 0 && !s.driver_alive) {
+                if (!r.mgr->submit_prompt("s", "person", nullptr, false, now).is_ok()) return refused_step("personrefused");
+                ++reached["refused"];
+                record("personrefused");
+                poll_next = true;
+                continue;
+            }
             if (roll < 6 && turn == 0 && !s.driver_alive && !s.stopped_by_person && !s.queue.empty()) {
                 if (s.starts_held && polled) ++reached["prompt-after-hold"];
                 r.refusing.refuse = true;  // no driver can start for it: it is kept
@@ -164,6 +171,20 @@ int main(int argc, char** argv) {
             if (plain) r.mgr->shutdown();
             if (!r.start_server(now)) return refused_step("restart");
             record(plain ? "shutdown" : "restart");
+        } else if (roll < 66) {
+            if (!r.refusing.missing) {
+                if (roll != 62) continue;  // now and then
+                r.refusing.missing = true;
+                record("lacks");
+            } else if (roll < 65 || turn != 0) {
+                r.refusing.missing = false;
+                record("found");
+            } else {
+                r.refusing.missing = false;
+                if (r.mgr->start_is_refused("s")) ++reached["refused-landed"];
+                (void)r.mgr->clear_account_sign_in_hold("acct", now);
+                record("landed");
+            }
         } else {
             static constexpr std::uint32_t kWaits[] = {0, 0, 1, 1, 1, 2, 6, 6, 24, 24, 24, 120};
             const std::uint32_t n = kWaits[next_rand() % std::size(kWaits)];
