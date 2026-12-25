@@ -339,7 +339,7 @@ void test_two_windows_shared_account_sign_in(const char* repo_root) {
         test::require(pump_until([&] {
                           const auto* drv = server.drivers().session(alpha_sid);
                           return drv && drv->open_turn == 1 && drv->queue.size() == 1u &&
-                                 drv->queue.front().text == kAlphaTurn2Prompt;
+                                 drv->queue.front().post.text == kAlphaTurn2Prompt;
                       }),
                       "alpha Turn 2 queued cleanly behind open Turn 1");
         host.enqueue_stdout("alpha", make_mock_no_cred(1, "acct-shared token expired on alpha"));
@@ -374,7 +374,7 @@ void test_two_windows_shared_account_sign_in(const char* repo_root) {
         test::require(pump_until([&] {
                           const auto* drv = server.drivers().session(beta_sid);
                           return drv && drv->open_turn == 1 && drv->queue.size() == 1u &&
-                                 drv->queue.front().text == kBetaTurn2Prompt;
+                                 drv->queue.front().post.text == kBetaTurn2Prompt;
                       }),
                       "beta Turn 2 queued cleanly behind open Turn 1");
         host.enqueue_stdout("beta", make_mock_no_cred(1, "acct-shared token expired on beta"));

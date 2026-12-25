@@ -588,7 +588,7 @@ struct Walk {
                 if (!q.is_peer) {
                     x.queue.emplace_back();
                 } else {
-                    x.queue.push_back(ids_of(t, q.text));
+                    x.queue.push_back(ids_of(t, q.post.text));
                 }
             }
             x.stopped = snap->stopped_by_person;
@@ -598,7 +598,7 @@ struct Walk {
             x.strays = host.strays(t, p != nullptr ? p->pid : -1) + host.beside[t];
             x.said = x.live && p->said;
             for (const auto& ps : snap->pending_steers) {
-                if (!ps.person) x.steers += static_cast<int>(mail_tokens(ps.text).size());
+                if (!ps.person) x.steers += static_cast<int>(mail_tokens(ps.post.text).size());
             }
             for (const auto& m : bs.messages) {
                 if (m.to_session != bus_sid[t]) continue;

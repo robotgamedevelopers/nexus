@@ -370,7 +370,7 @@ void run_two_windows_credits_sync_test(const char* repo_root) {
         const auto* held_a = win_a.session_status(alpha_id);
         const auto* held_b = win_b.session_status(alpha_id);
         test::require(wake_sends == 0u && winb_sends == 0u && held && held->credits.out() &&
-                          held->queue.size() == 1u && held->queue.front().text == kWinBPrompt &&
+                          held->queue.size() == 1u && held->queue.front().post.text == kWinBPrompt &&
                           held_a && held_a->credits_out && held_b && held_b->credits_out,
                       "both windows remained held with Window B's prompt queued until the deadline");
         win_a.verify_render_clean();

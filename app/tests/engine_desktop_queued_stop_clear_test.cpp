@@ -105,7 +105,7 @@ void test_queued_stop_clear_and_reopen(const char* repo_root) {
         require(desktop.pump_until([&] {
                     const auto* drv = server.drivers().session(alpha_sid);
                     return drv && drv->open_turn == 1 && drv->queue.size() == 1 &&
-                           drv->queue[0].text == kDiscarded;
+                           drv->queue[0].post.text == kDiscarded;
                 }),
                 "prompt queued behind open turn 1");
         require(sends == 1u, "queued prompt did not dispatch while turn 1 stayed open");

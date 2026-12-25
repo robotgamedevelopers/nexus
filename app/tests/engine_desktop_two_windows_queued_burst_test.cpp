@@ -294,7 +294,7 @@ void run_two_windows_queued_burst_test(const char* repo_root) {
         win_b.type_and_enter(alpha_b, p2);
         check(pump_until([&]() {
             const auto* drv = server.drivers().session(alpha_sid_str);
-            return drv && drv->queue.size() == 1u && drv->queue[0].text == p2;
+            return drv && drv->queue.size() == 1u && drv->queue[0].post.text == p2;
         }), "Window B Prompt 2 queued behind open Turn 1");
         check(win_b.draft(alpha_sid).text.empty(), "Window B draft cleared after queueing Prompt 2");
 
@@ -302,14 +302,14 @@ void run_two_windows_queued_burst_test(const char* repo_root) {
         check(pump_until([&]() {
             const auto* drv = server.drivers().session(alpha_sid_str);
             return drv && drv->queue.size() == 2u &&
-                   drv->queue[0].text == p2 && drv->queue[1].text == p3;
+                   drv->queue[0].post.text == p2 && drv->queue[1].post.text == p3;
         }), "Window A Prompt 3 queued behind Prompt 2 in strict FIFO [Prompt 2, Prompt 3]");
         check(win_a.draft(alpha_sid).text.empty(), "Window A draft cleared after queueing Prompt 3");
 
         {
             const auto* drv = server.drivers().session(alpha_sid_str);
             check(drv && drv->open_turn == 1 && drv->queue.size() == 2u &&
-                      drv->queue[0].text == p2 && drv->queue[1].text == p3,
+                      drv->queue[0].post.text == p2 && drv->queue[1].post.text == p3,
                   "strict FIFO queue [Prompt 2, Prompt 3] held while Turn 1 remains open");
         }
         check(sends == 1u && sent_order == std::vector<int>({1}),
@@ -327,7 +327,7 @@ void run_two_windows_queued_burst_test(const char* repo_root) {
             const auto* tb = win_b.transcript(alpha_sid);
             return sends == 2u && sent_order == std::vector<int>({1, 2}) &&
                    drv && drv->open_turn == 2 &&
-                   drv->queue.size() == 1u && drv->queue[0].text == p3 &&
+                   drv->queue.size() == 1u && drv->queue[0].post.text == p3 &&
                    ta && tb &&
                    test::is_visible_stream_prefix(ta->streaming_text(), r2_part) &&
                    test::is_visible_stream_prefix(tb->streaming_text(), r2_part);

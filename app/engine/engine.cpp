@@ -3830,8 +3830,8 @@ static sync::SessionProjectionInput driver_projection(const drivers::SessionSnap
     input.last_error_code = snap.last_error_code;
     input.last_error_message = snap.last_error_message;
     for (const auto& prompt : snap.queue) {
-        if (!prompt.is_peer && !prompt.is_wake && !prompt.text.empty()) {
-            input.queued_person_prompts.push_back(prompt.text);
+        if (!prompt.is_peer && !prompt.is_wake && !prompt.post.text.empty()) {
+            input.queued_person_prompts.push_back(prompt.post.text);
         }
     }
     if (!with_transcript) return input;
