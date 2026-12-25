@@ -5,6 +5,8 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
+#include <random>
 
 namespace {
 
@@ -202,6 +204,11 @@ void a_definition_that_could_not_be_read_is_asked_again() {
     ServerRig r(Harness::Grok);
     const auto require = [&](bool on) {
         r.mgr->set_definition_required([on](const std::string&) { return on; });
+        r.mgr->set_wall_wrapper([](const SessionConfig&, const HarnessLaunchOptions&, std::vector<std::string>& argv,
+                                   std::vector<int>&) {
+            argv.insert(argv.begin(), {"/test/wall-exec", "--"});
+            return Status::ok();
+        });
     };
     const auto wait_of = [&] { return r.mgr->definition_wait("s"); };
     using Wait = DriverSessionManager::DefinitionWait;
@@ -227,6 +234,12 @@ void a_definition_that_could_not_be_read_is_asked_again() {
         CHECK(r.mgr->poll_session("s", 0, now + 1).is_ok());
     };
     CHECK(r.ok);
+    const auto home = std::filesystem::temp_directory_path() / ("nexus-owed-work-" + std::to_string(std::random_device{}()));
+    SessionConfig cfg = r.snap().config;
+    cfg.account_home = (home / "account").string();
+    cfg.project_dir = (home / "work").string();
+    std::filesystem::create_directories(cfg.project_dir);
+    CHECK(r.mgr->create_or_update_session(cfg).is_ok());
     require(true);
     CHECK(r.mgr->submit_prompt("s", "queued", nullptr, false, 2000).is_ok());
     CHECK(r.snap().queue.size() == 1 && wait_of() == Wait::Wanted);
@@ -261,6 +274,8 @@ void a_definition_that_could_not_be_read_is_asked_again() {
     CHECK(!land(Status::refused("ada is missing or disabled"), 6002).is_ok());
     for (std::uint64_t t = 6003; t < 6020; ++t) CHECK(r.mgr->poll_session("s", 0, t).is_ok());
     CHECK(wait_of() == Wait::None && r.snap().queue.size() == 1 && notices("ada is missing or disabled") == 1);
+    std::error_code ec;
+    std::filesystem::remove_all(home, ec);
 }
 
 // A harness that opens its session first boots once for it, and a boot that fails is tried again.
