@@ -72,7 +72,7 @@ int stand_in(int argc, char** argv) {
                 broker::JsonValue v;
                 std::string why;
                 if (broker::parse_json(held.substr(0, nl), v, why) && v.find("id") != nullptr && v.find("method") != nullptr) {
-                    const std::string line = "{\"jsonrpc\":\"2.0\",\"id\":" + broker::dump_json(*v.find("id")) + ",\"result\":{}}\n";
+                    const std::string line = "{\"jsonrpc\":\"2.0\",\"id\":" + broker::dump_json(*v.find("id")) + R"(,"result":{"account":{"type":"chatgpt","planType":"pro"},"thread":{"id":"t-1"}}})" + "\n";
                     (void)!::write(1, line.data(), line.size());
                 }
             }
