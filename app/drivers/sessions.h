@@ -316,6 +316,12 @@ public:
     void set_admin_authority(AdminAuthority fn) { admin_authority_ = std::move(fn); }
     bool seat_is_admin(const std::string& ai_name) const { return admin_authority_ && admin_authority_(ai_name); }
 
+    // The names of the tools a session's own endpoint serves its harness (the engine: its broker's list for that AI).
+    // Grok, Antigravity and Muse ask before each tool call, and only a call to one of these is allowed (row 2.4): with
+    // none set, or for a session without project tools, none is.
+    using ServedTools = std::function<std::set<std::string>(const SessionConfig&)>;
+    void set_served_tools(ServedTools fn) { served_tools_ = std::move(fn); }
+
     // Row 1.14: where a Claude driver's PATH, USER, LOGNAME, SHELL and TERM come from (driver_base_env, wall_spec.h),
     // and the directories every walled driver's wall reads (the platform's system roots) that a walled PATH or SHELL
     // may name; a session's own project_dir and read_dirs are added to those at each start. The engine sets both at
@@ -424,6 +430,11 @@ public:
     Status steer_bus_turn(const std::string& session_id, std::string text, const BusGive& give,
                           std::optional<std::vector<std::string>> bus_shown = std::nullopt);
     BusGiven bus_given(std::uint64_t bus_session) const;
+
+    // Whether a message of the person's waits behind the open turn of a harness that takes none while it works
+    // (Antigravity): a tool the turn waits on is then ended, so that the message runs (v1 driver.py
+    // has_pending_person_steer).
+    [[nodiscard]] bool person_waits_behind_turn(const std::string& session_id) const;
 
     // A Muse session's stuck line (muse_spawns.h, muse_stuck_line.cpp): when its host owes the line and a turn is open,
     // steers `text` into that turn as no person's; Muse's answer marks it said on this host. Returns whether it was written; a line
@@ -917,6 +928,7 @@ private:
     // Every launch's hook-call number, across all sessions and runtimes (a runtime replaced keeps none of its own).
     HookLaunchNumbers hook_launch_numbers_;
     AdminAuthority admin_authority_;
+    ServedTools served_tools_;
     EngineEnvLookup engine_env_;
     std::vector<std::string> walled_system_reach_;
     LiveSession live_session_;

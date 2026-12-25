@@ -6,6 +6,8 @@
 add_library(nexus_app_guards STATIC
     shell_words.h
     shell_words.cpp
+    roots.h
+    roots.cpp
     ssh_identity.h
     ssh_identity.cpp
     nexus_kill.h
@@ -30,6 +32,15 @@ if(NEXUS_APP_TESTS)
     file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/guards_test)
     add_test(NAME app_guards_test COMMAND guards_test WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/guards_test)
     set_tests_properties(app_guards_test PROPERTIES TIMEOUT 60)
+
+    # The root rule against v1's own corpus, by spelling alone.
+    add_executable(guards_roots_test tests/roots_test.cpp)
+    target_link_libraries(guards_roots_test PRIVATE nexus_app_guards)
+    target_compile_options(guards_roots_test PRIVATE ${app_warnings})
+    target_compile_definitions(guards_roots_test PRIVATE
+        NEXUS_ROOT_CORPUS="${CMAKE_CURRENT_SOURCE_DIR}/../../tests/wall/root-commands.txt")
+    add_test(NAME app_guards_roots_test COMMAND guards_roots_test)
+    set_tests_properties(app_guards_roots_test PROPERTIES LABELS unit TIMEOUT 60)
 
     # The process table read natively (proc_table.h): functional, it reads this machine's own processes.
     add_executable(guards_proc_table_test tests/proc_table_test.cpp)

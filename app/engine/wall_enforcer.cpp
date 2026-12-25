@@ -1435,7 +1435,8 @@ Status PlatformWallEnforcer::wrap_with_plan(const wall::WallPolicySpec& pspec,
                                             std::vector<int>* driver_preserve_fds,
                                             std::vector<std::string>* out_env,
                                             const std::string& own_account,
-                                            const BrokerWallRequest* broker) const {
+                                            const BrokerWallRequest* broker,
+                                            std::string* wall_line) const {
     if (argv.empty()) {
         return Status{Code::invalid, 0, "wall refused: empty command argv"};
     }
@@ -1469,6 +1470,7 @@ Status PlatformWallEnforcer::wrap_with_plan(const wall::WallPolicySpec& pspec,
     if (plan.unwalled) {
         return Status{Code::invalid, 0, "wall refused: non-admin process cannot run unwalled"};
     }
+    if (wall_line != nullptr) *wall_line = plan.wall_line;
     if (plan.write_dirs.size() != expected_writes.size()) {
         return Status{Code::invalid, 0, "wall refused: write_dirs count mismatch in built plan"};
     }
@@ -2313,10 +2315,26 @@ Status PlatformWallEnforcer::wrap_seat_argv(const SeatWallRequest& req,
     wopts.net_tcp = req.net_tcp;
 
     wall::WallPolicySpec pspec;
+    if (!req.own_harness_reads.empty()) {
+        // Folders of the seat's own harness home (an Antigravity AI's answers that agy wrote to a file): the home is
+        // named so that the checks know them for the seat's own, and only these folders are granted.
+        pspec.own_harness_home = seat_harness_home(real_login_home_, drivers::Harness::Antigravity, req.seat_name);
+        wopts.read_dirs.insert(wopts.read_dirs.end(), req.own_harness_reads.begin(), req.own_harness_reads.end());
+    }
     if (Status bs = build_driver_policy(scfg, wopts, req.sibling_homes, pspec); !bs.ok()) {
         return bs;
     }
-    pspec.preflight_command = true;
+    pspec.preflight_command = !req.own_command;
+    pspec.scan_argv_for_secrets = !req.own_command;
+    pspec.ssh_stand_in_dir = req.stand_in_dir;
+    if (req.own_command) {
+        // As v1's project shell (project_tools.py shell_command, which names no --net-deny): any machine, any port, this
+        // machine's own too, and on Linux a server of its own. Not port 22: no wall of v2's has it (no_ssh). No Unix
+        // socket either, so no other AI's tools and no daemon that listens on one.
+        pspec.net_deny = false;
+        pspec.net_egress_tcp.clear();
+    }
+    if (req.own_command) pspec.explicit_env.push_back("HOME=" + pspec.tmp_dir);
     pspec.argv = argv;
 
     auto is_stripped_env_name = [](const std::string& name) -> bool {
@@ -2372,7 +2390,12 @@ Status PlatformWallEnforcer::wrap_seat_argv(const SeatWallRequest& req,
     add_baseline_env("USER", nullptr);
     add_baseline_env("LOGNAME", nullptr);
 
-    return wrap_with_plan(pspec, argv, nullptr, &preserve_fds, &environment);
+    const Status ws = wrap_with_plan(pspec, argv, nullptr, &preserve_fds, &environment, {}, nullptr, req.wall_line);
+#if defined(__linux__)
+    // What the command leaves behind stays its child, so that its end reaches it (process_tree.h).
+    if (ws.ok() && req.own_command) argv.insert(argv.begin() + 1, "--subreaper");
+#endif
+    return ws;
 }
 
 Status PlatformWallEnforcer::wrap_broker_argv(const BrokerWallRequest& req,
