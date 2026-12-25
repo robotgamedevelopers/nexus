@@ -81,15 +81,28 @@ int counts(const std::string& dir) {
     std::map<std::uint64_t, drivers::SessionSnapshot> sessions;
     for (const auto& r : st->list(std::string(drivers::DriverSessionManager::kSessionKind))) {
         drivers::SessionSnapshot s;
-        if (!drivers::decode_session_record(store::ByteSpan(r.value), s).is_ok()) return fail("a session does not decode");
+        bool move_over = false;
+        if (!drivers::SessionRecords(*st).load(r, s, move_over).is_ok()) return fail("a session does not decode");
         sessions[std::stoull(r.key)] = std::move(s);
     }
     std::printf("sessions %zu next %llu\n", sessions.size(), ull(meta.next_session_id));
+    // A session cut for length, as the receipt names it: its tab's first entry is the import's own notice of that.
+    std::map<std::uint64_t, std::string> cut;
+    std::ifstream receipt(dir + "/" + std::string(mig::kImportReceiptName), std::ios::binary);
+    for (std::string line; std::getline(receipt, line);) {
+        const std::string head = "notice\tsessions\tsession ", mid = " is too long for one record of v2: its first ";
+        const auto at = line.find(mid);
+        if (line.compare(0, head.size(), head) != 0 || at == std::string::npos) continue;
+        const std::string n = line.substr(at + mid.size());
+        cut[std::stoull(line.substr(head.size(), at - head.size()))] = n.substr(0, n.find(' '));
+    }
     std::size_t person = 0, peer = 0, ai = 0, other = 0;
     for (const auto& [id, s] : sessions) {
         std::string all;
         std::size_t timed = 0;
-        for (const auto& it : s.transcript) {
+        const bool was_cut = cut.count(id) != 0 && !s.transcript.empty();
+        for (std::size_t n = was_cut ? 1 : 0; n < s.transcript.size(); ++n) {
+            const auto& it = s.transcript[n];
             using Kind = drivers::SessionSnapshot::TranscriptItem::Kind;
             char k = 'N';
             if (it.kind == Kind::UserPrompt) k = it.peer ? 'B' : 'P';
@@ -98,8 +111,8 @@ int counts(const std::string& dir) {
             if (it.at_ms != 0) ++timed;
             all += std::string(1, k) + " " + std::to_string(it.at_ms) + " " + std::to_string(it.text.size()) + "\n" + it.text;
         }
-        std::printf("session %llu entries %zu timed %zu sha256 %s\n", ull(id), s.transcript.size(), timed,
-                    mig::sha256_hex_str(all).c_str());
+        std::printf("session %llu entries %zu timed %zu sha256 %s%s\n", ull(id), s.transcript.size() - (was_cut ? 1 : 0), timed,
+                    mig::sha256_hex_str(all).c_str(), was_cut ? (" cut " + cut[id]).c_str() : "");
     }
     std::printf("entries person %zu bus %zu ai %zu other %zu\n", person, peer, ai, other);
 
@@ -268,7 +281,16 @@ int main(int argc, char** argv) {
     if (mode == "counts") return counts(argv[2]);
     if (mode == "resolve") return resolve(argv[2]);
     if (mode == "fixture") {
-        mig::testing::make_v1_for_gate(argv[2]);
+        // As make_v1_for_gate, with a past of alder's that a /clear put behind it: neither side may count a thing of it.
+        mig::V1StoreState st = mig::testing::fixture_store_for_gate();
+        auto& alder = st.sessions[1].transcript;
+        const std::string held = "nx-2-99999999999999999999999999999999";
+        mig::V1Entry mail = mig::testing::fixture_entry(5, "nexus/birch\nOld seeds\n\nForget these.", mig::testing::kT0 + 100);
+        mail.bus_prompt = "Nexus message from birch (id " + held + ")\nSent: 2026-09-21T13:40:00Z\n\nOld seeds";
+        alder.insert(alder.begin(), {mig::testing::fixture_entry(0, "Forget the fence.", mig::testing::kT0 + 50), mail,
+                                     mig::testing::fixture_entry(4, "Context cleared.", mig::testing::kT0 + 200)});
+        st.raw_applied["nexus:held:1:" + held] = 1;
+        mig::testing::make_v1_from(argv[2], st);
         return 0;
     }
     std::fprintf(stderr, "usage: app_engine_import_accept counts|resolve|fixture <directory>\n");

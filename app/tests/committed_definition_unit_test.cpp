@@ -52,9 +52,13 @@ struct Rig {
     std::optional<engine::WalledProcessRunner> runner;
     std::optional<engine::CommittedDefinitionLoader> loader;
     std::vector<Done> done;
+    std::vector<std::string> asked;    // the AIs whose row was asked of the registry
+    engine::RegistryLanded pending;    // the registry run out
     bool admin = false;
     bool seat_known = true;
     std::map<std::string, engine::AsyncConnectionTag> conns;
+
+    std::vector<std::string> other_tab;  // what the same AI's other session writes
 
     explicit Rig(const std::string& name, std::string git = "/usr/bin/git") {
         root = fs::current_path() / ("committed-" + name);
@@ -86,6 +90,7 @@ struct Rig {
             sc.session_id = "7";
             sc.is_admin = admin;
             sc.rw_roots = {home.string()};
+            sc.ai_writes = other_tab;
             return sc;
         };
         runner.emplace(coord, cfg);
@@ -100,7 +105,13 @@ struct Rig {
             },
             lcfg,
             [this](const std::string& s, std::uint64_t g, const drv::Status& st,
-                   const drv::CommittedInstructionsResult& r) { done.push_back(Done{s, g, st, r}); });
+                   const drv::CommittedInstructionsResult& r) { done.push_back(Done{s, g, st, r}); },
+            nullptr,
+            [this](const std::string&, const std::string& ai, engine::RegistryLanded landed) {
+                asked.push_back(ai);
+                pending = std::move(landed);
+                return nexus::core::platform::Status{};
+            });
     }
     ~Rig() {
         loader.reset();
@@ -292,6 +303,113 @@ void a_home_through_a_link() {
     for (const auto& a : r.backend->argvs) CHECK(a.size() > 6 && a[6] == r.home.string());
 }
 
+// v1's whole resolve: the registry's row, then its home. The row's home need not be where the AI works; the wall reads
+// it for the run. An answer for a superseded load is dropped, and a registry that fails is the load's refusal.
+void from_the_registry() {
+    Rig r("registry");
+    const fs::path away = r.root / "away";
+    fs::create_directories(away);
+    rig::Checkout k = r.backend->checkouts.at(r.home.string());
+    k.top = fs::canonical(away).string();
+    r.backend->checkouts[k.top] = k;
+    const std::string row = R"({"result":{"status":"ok"},"items":[{"kind":"friend","fields":{"name":"nova",)"
+                            R"("harness":"codex","enabled":true,"note":"","startup":{"home":")" + k.top +
+                            R"(","prefix":"P","files":["README.md"]}}}]})";
+    (void)r.loader->load_from_registry("7", "nova", "codex");
+    CHECK(r.asked == std::vector<std::string>{"nova"} && r.done.empty() && r.backend->argvs.empty());
+    const auto stale = r.pending;
+    (void)r.loader->load_from_registry("7", "nova", "codex");
+    CHECK(r.loader->view("7")->stale_in_flight == 1);
+    stale(false, "late");
+    CHECK(r.done.empty() && r.loader->view("7")->stale_in_flight == 0);
+    r.pending(true, row);
+    CHECK(r.run_all() == 5);
+    CHECK(r.done.size() == 1 && r.done[0].status.is_ok());
+    if (r.done.empty()) return;
+    if (!r.done[0].status.is_ok()) std::fprintf(stderr, "registry: %s\n", r.done[0].status.message().c_str());
+    CHECK(r.done[0].result.prompt_text == "P\n\nHome checkout: " + k.top +
+          "\n\nnova-config friend: {\"name\": \"nova\", \"harness\": \"codex\", \"note\": \"\"}\n\n"
+          "# README.md\n\n# Nova\nCommitted words.\n");
+    (void)r.loader->load_from_registry("7", "nova", "codex");
+    r.pending(false, "it exited 1");
+    CHECK(r.done.size() == 2 && !r.done[1].status.is_ok() &&
+          r.done[1].status.message() == "nova-config could not read nova's definition: it exited 1");
+    // It may pass by itself, so it is a failure; an AI that is not there or is disabled is a refusal.
+    CHECK(r.done.size() == 2 && r.done[1].status.code() == drv::Status::Code::Failed);
+    (void)r.loader->load_from_registry("7", "nova", "codex");
+    r.pending(true, R"({"result":{"status":"ok"},"items":[{"kind":"friend","fields":{"name":"nova","enabled":false}}]})");
+    CHECK(r.done.size() == 3 && r.done[2].status.code() == drv::Status::Code::Refused);
+}
+
+// v1 takes up to 32 files, and with the registry's own run that is the most a load makes.
+void as_many_files_as_v1_takes() {
+    Rig r("many");
+    auto& files = r.backend->checkouts.at(r.home.string()).files;
+    std::string names;
+    for (int i = 0; i < 32; ++i) {
+        const std::string name = "f" + std::to_string(i) + ".md";
+        files[name] = {"100644", "WORD-" + std::to_string(i) + "\n"};
+        names += (i ? ",\"" : "\"") + name + "\"";
+    }
+    (void)r.loader->load_from_registry("7", "nova", "codex");
+    r.pending(true, R"({"result":{"status":"ok"},"items":[{"kind":"friend","fields":{"name":"nova","harness":"codex",)"
+                    R"("enabled":true,"note":"","startup":{"home":")" + r.home.string() + R"(","prefix":"P","files":[)" +
+                        names + "]}}}]}");
+    CHECK(r.run_all() == 98);
+    CHECK(r.done.size() == 1 && r.done[0].status.is_ok());
+    if (!r.done.empty() && !r.done[0].status.is_ok()) std::fprintf(stderr, "many: %s\n", r.done[0].status.message().c_str());
+    CHECK(!r.done.empty() && r.done[0].result.prompt_text.find("WORD-31") != std::string::npos);
+}
+
+// The server's read of a home follows the owner's links, never one the AI could have made: a link in a directory the
+// AI writes that leads out of it is refused before any run.
+void a_home_the_ai_moved() {
+    Rig r("moved");
+    const fs::path other = r.root / "other";
+    fs::create_directories(other / "deep");
+    rig::Checkout k = r.backend->checkouts.at(r.home.string());
+    k.top = fs::canonical(other / "deep").string();
+    r.backend->checkouts[k.top] = k;
+    fs::create_directory_symlink(other, r.home / "sub");
+    auto d = r.def();
+    for (const fs::path& named : {r.home / "sub" / "deep", r.root / "owner-link"}) {
+        // The second is the owner's own link, and it leads through the AI's.
+        std::error_code ec;
+        if (named.filename() == "owner-link") fs::create_directory_symlink(r.home / "sub" / "deep", named, ec);
+        d.home_repo_dir = named.string();
+        const std::size_t before = r.done.size();
+        (void)r.loader->load("7", d);
+        CHECK(r.done.size() == before + 1 && !r.done.back().status.is_ok());
+        CHECK(r.done.back().status.message().find("goes through a link in a directory the AI writes") != std::string::npos);
+    }
+    CHECK(r.backend->argvs.empty());
+    // A link the AI made from another of its tabs, in a directory this one does not write.
+    fs::create_directories(r.root / "tab2");
+    r.other_tab = {fs::canonical(r.root / "tab2").string()};
+    fs::create_directory_symlink(other / "deep", r.root / "tab2" / "home");
+    d.home_repo_dir = (r.root / "tab2" / "home").string();
+    (void)r.loader->load("7", d);
+    CHECK(r.done.size() == 3 && !r.done.back().status.is_ok() && r.backend->argvs.empty());
+    fs::create_directory_symlink(other / "deep", r.root / "owners");
+    d.home_repo_dir = (r.root / "owners").string();
+    (void)r.loader->load("7", d);
+    CHECK(r.run_all() == 8);
+    CHECK(r.done.back().status.is_ok());
+}
+
+// The AI's stop is not the server's: a read under way, or begun while the AI is stopped (/restart), goes on.
+void a_stopped_ai_is_still_read() {
+    Rig r("stopped");
+    (void)r.loader->load("7", r.def());
+    CHECK(r.step());
+    r.coord.on_ai_stopped("nova");
+    CHECK(r.run_all() == 7);
+    CHECK(r.done.size() == 1 && r.done[0].status.is_ok());
+    (void)r.loader->load("7", r.def());
+    CHECK(r.run_all() == 8);
+    CHECK(r.done.size() == 2 && r.done[1].status.is_ok());
+}
+
 void no_git_program() {
     Rig r("no-git", "");
     (void)r.loader->load("7", r.def());
@@ -338,6 +456,10 @@ int main() {
     superseded_and_forgotten();
     every_refusal();
     a_home_through_a_link();
+    from_the_registry();
+    as_many_files_as_v1_takes();
+    a_home_the_ai_moved();
+    a_stopped_ai_is_still_read();
     no_git_program();
     admin_runs_unwalled_as_in_v1();
     std::printf("app_engine_committed_definition_unit_test: %d checks, %d failed\n", g_checks, g_fails);

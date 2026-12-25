@@ -15,6 +15,7 @@
 #include "app/engine/animation_clock.h"
 #include "app/engine/async_jobs.h"
 #include "app/engine/committed_definition.h"
+#include "app/engine/script_commit.h"
 #include "app/engine/seat_endpoints.h"
 #include "app/engine/attention_facts.h"
 #include "app/engine/client_channel.h"
@@ -25,6 +26,7 @@
 #include "app/engine/window_host.h"
 #include "app/engine/window_key_rules.h"
 #include "app/engine/window_overlay.h"
+#include "app/engine/tab_start.h"
 #include "app/engine/window_painter.h"
 #include "app/window_audio/ui_audio_output.h"
 #include "app/jobs/jobs.h"
@@ -186,6 +188,11 @@ struct EngineConfig {
     // The wall-clock deadline of one script call, for a test whose answer must not depend on how busy the machine is.
     // 0: the product's own (starlark::EvalLimits).
     std::uint64_t starlark_deadline_ms = 0;
+    // The clocks of a script call, for a test that stops one at a point of its choice. Null: the machine's.
+    NexusA13EvalClock starlark_clock{};
+    // Asked at each step of carrying out a committed call's effects ("committed", "sent", "erased"); true leaves
+    // everything as it is there, as the end of the process would.
+    std::function<bool(const char* step)> script_outbox_stop;
 #endif
     // Deterministic manual off-loop executor for unit tests (zero real threads or sleeps).
     bool async_jobs_manual_executor = false;
@@ -196,12 +203,14 @@ struct EngineConfig {
     bool seat_endpoints_synthetic_dial_fd = false;
     std::shared_ptr<WalledProcessBackend> walled_process_backend_override;
     const SeatWallBuilder* seat_wall_builder_override = nullptr;
-    // Row 1.16 part 2b: each AI's startup definition (v1's registry row: its startup home, prefix and files, and its
-    // name, harness, model, pronouns and note; policy/ai_identity.py resolve), by AI name. At open every session of an
-    // AI it names has its committed definition read, with git inside that AI's wall (committed_definition.h), and the
-    // text becomes the base of the session's startup text. Unset, or none for an AI: none is read for it.
+    // Row 1.16: an AI's startup definition, asked at each of its driver's starts. In production it is nova-config's row,
+    // through <state_dir>/nexus-config/identities.json as v1's profile has it (committed_definition.h
+    // load_from_registry). This stands in for the registry in tests: the definition by AI name, or none for an AI
+    // that starts without one.
     std::function<std::optional<drivers::CommittedInstructionsRequest>(const std::string& ai)>
         committed_definition_source;
+    // Tests' stand-in for running the registry command; nullptr runs it.
+    broker::ProcessRunner* registry_runner = nullptr;
     // git's absolute path for those reads; empty: found at open (find_git_program).
     std::string git_program;
     // Stands in for the program run that reads the fleet's registry for nexus_ssh (tests).
@@ -239,6 +248,8 @@ struct ConfiguredRoster {
     std::vector<std::string> account_names;
     // The two files as parsed, for the AIs' facts (app/engine/ai_facts.h).
     migration::V1Registry registry;
+    std::map<std::string, std::string> provider_of;  // each account's provider
+    std::vector<std::string> subscriptions;  // those of account_names that are not API-billed (roster_limited)
 };
 
 [[nodiscard]] core::platform::Status load_configured_roster(const std::string& state_dir, ConfiguredRoster& out);
@@ -531,6 +542,15 @@ private:
     store::Status project_driver(const drivers::SessionSnapshot& snap, std::uint64_t sid);
     bool recover_prompts_ = true;
     std::map<std::uint64_t, sync::SessionActivityInputs> published_activity_;
+    // One script call for an AI: what it writes, sends and claims is committed when it has returned, or not at all
+    // (script_commit.h).
+    [[nodiscard]] starlark::CallResult call_script(const std::string& module, const std::string& fn,
+                                                   const std::string& args_json, bool exported_only,
+                                                   const std::string& caller_ai, bool in_sprint_verb);
+    // Carries out the effects committed calls left. False when one is still owed because the store failed. `refused`
+    // gets the first effect refused for good, which is also audited.
+    bool settle_script_outbox(std::string* refused = nullptr);
+    [[nodiscard]] std::string apply_script_effect(const ScriptEffect& effect, const std::string& upstream_id);
     std::map<std::uint64_t, std::string> published_stamp_;  // what each session was when its projection was last published
     // What each session's transcript records hold, so a projection writes only what changed.
     sync::TranscriptLog transcript_log_;
@@ -538,6 +558,13 @@ private:
         const std::string& cap,
         const std::string& args_json,
         const starlark::CapabilityHost::CallContext& call_ctx,
+        std::string& out_json,
+        bool& handled);
+    bool dispatch_script_capability(
+        const std::string& cap,
+        const std::string& args_json,
+        const starlark::CapabilityHost::CallContext& call_ctx,
+        ScriptTx& script,
         std::string& out_json,
         bool& handled);
 
@@ -636,7 +663,10 @@ private:
     // Row 1.16 part 2b; after walled_runner_, so it goes first. Its runs' connections: one per session, bound to it.
     std::unique_ptr<CommittedDefinitionLoader> committed_loader_;
     std::map<std::string, AsyncConnectionTag> committed_conns_;
-    void load_committed_definitions();
+    void read_wanted_definitions();
+    void make_committed_loader();
+    core::platform::Status ask_registry(const std::string& session_id, const std::string& ai, RegistryLanded landed);
+    AsyncConnectionTag committed_conn(const std::string& session_id, const std::string& ai);
     AsyncConnectionTag default_async_conn_;
     AsyncConnectionTag active_async_conn_;
     AsyncMcpToolPlanner async_mcp_planner_;
@@ -653,6 +683,7 @@ private:
     mutable std::mutex async_conn_sessions_mu_;
     std::map<std::uint64_t, BoundConnectionSession> async_conn_sessions_;
 
+    std::mutex script_outbox_mu_;
     mutable std::mutex game_mu_;
     std::map<std::string, std::string> active_reserves_;
 
@@ -669,6 +700,9 @@ private:
     std::vector<bool> roster_is_admin_;
     std::vector<std::string> roster_accounts_;
     std::vector<std::vector<std::string>> roster_account_lists_;
+    LaunchRoster launch_roster_;  // what tab_start_refusal judges each start by; filled at open
+    core::platform::Status fill_launch_roster(const ConfiguredRoster& loaded, const std::map<std::string, std::string>& programs,
+                                              bool cold_start);
     std::vector<std::string> roster_account_names_;
     [[nodiscard]] bool is_sprint_verb_export(const std::string& mod, const std::string& fn) const;
     [[nodiscard]] bool authorize_starlark_rpc(const std::string& caller_ai, const std::string& mod,

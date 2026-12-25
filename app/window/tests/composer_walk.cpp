@@ -51,7 +51,7 @@ long came_back(const DraftState& draft) {
     for (const auto& message : draft.returned)
         if (message.bytes != 0) bytes += message.bytes + kHeldJoin.size();
     const auto part = draft.held_text.substr(0, bytes);
-    return std::count(part.begin(), part.end(), 't');
+    return static_cast<long>(std::count(part.begin(), part.end(), 't'));
 }
 
 }  // namespace

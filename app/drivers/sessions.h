@@ -8,11 +8,14 @@
 #include "harness_update.h"
 #include "memory_loader.h"
 #include "meter.h"
+#include "muse_boot.h"
 #include "usage_book.h"
 #include "child_process.h"
 #include "protocol.h"
+#include "session_record.h"
 #include "status.h"
 #include "stderr_tail.h"
+#include "transcript_list.h"
 #include "wall_spec.h"
 
 #include <cstdint>
@@ -40,6 +43,14 @@ struct DriverFaultToggles {
     // Reversed witness (AppDriversTrace, faulty walk strandchildwake): the children's wake only marks wake_pending.
     bool strand_child_wake = false;
     bool peer_steer_while_held = false;   // the walk's fault: another AI's steer goes into a held turn
+    // owed_work_walk.cpp's faults (AppOwedWork.tla): what a restart left owed waits for a prompt; the AI is told to go on
+    // again at every restart that word waits through; background work a restart cut leaves no mark.
+    bool owed_never_starts = false;
+    bool go_on_twice = false;
+    bool forget_children = false;
+    // What was left owed opens on a stopped AI; failed starts are not counted out.
+    bool owed_starts_stopped = false;
+    bool starts_never_held = false;
 };
 
 struct SessionConfig {
@@ -54,6 +65,9 @@ struct SessionConfig {
     std::string binary;
     std::string account_home;
     std::string project_dir;
+    // The AI's instance (ais.json) the session belongs to, when it is not its default one: the engine takes its
+    // directory from there at each open.
+    std::string instance;
     std::string memory_dir;
     // ais.json's "memory": false (v1's --no-memory, src/server/home.cpp addMemory): no memory directory, and the
     // harness's own memory is turned off too (Claude's autoMemoryEnabled, Codex's memories, Grok's GROK_MEMORY).
@@ -182,7 +196,7 @@ struct SessionSnapshot {
         std::uint32_t detail_start = 0;
         std::uint32_t account_email_end = 0;
     };
-    std::vector<TranscriptItem> transcript;
+    TranscriptList<TranscriptItem> transcript;
     // Moves with every message applied and every save: a reader that saw this number and the lengths has seen the texts
     // (engine.cpp projection_stamp). An entry changed in place, its length the same, must move it.
     mutable std::uint64_t revision = 0;
@@ -195,7 +209,12 @@ struct SessionSnapshot {
 // A session's durable record (DriverSessionManager::kSessionKind), as the manager writes and reads it: the importer
 // (app/migration, row 5.3) writes v1's sessions with these, never by hand.
 Bytes encode_session_record(const SessionSnapshot& s);
-[[nodiscard]] Status decode_session_record(ByteSpan raw, SessionSnapshot& out);
+// `has_transcript`: whether the record had one in it; the store's own is a log (session_record.h).
+[[nodiscard]] Status decode_session_record(ByteSpan raw, SessionSnapshot& out, bool* has_transcript = nullptr);
+// The session without its transcript, and one entry of it, as the store keeps them.
+Bytes encode_session_head(const SessionSnapshot& s);
+Bytes encode_transcript_item(const SessionSnapshot::TranscriptItem& item);
+[[nodiscard]] Status decode_transcript_item(ByteSpan raw, SessionSnapshot::TranscriptItem& out);
 
 enum class SessionActivity { Working, Busy, Idle, Down };
 
@@ -304,6 +323,10 @@ public:
                             const std::optional<std::string>& deny_reason);
     // The calls a session's driver asked and nexus has not answered (tests, the walk).
     const HookCallLedger* hook_call_ledger(const std::string& session_id) const;
+    // What the conversation says when the person's prompt was kept because no driver could start, given why. The engine
+    // answers from Starlark (scripts/views/driver_notices.star). With none set, or no answer, the reason stands alone.
+    using StartRefusedWords = std::function<std::string(const std::string& reason)>;
+    void set_start_refused_words(StartRefusedWords fn) { start_refused_words_ = std::move(fn); }
 
     // Whether this build of the library may start a Mock-harness driver for a non-admin session. Only the test
     // variant (nexus_app_drivers_mock_on, compiled with NEXUS_DRIVERS_MOCK_HARNESS=1) answers true: a Mock driver
@@ -313,6 +336,10 @@ public:
     // Whether an AI is admin: the server's authority, asked by ai_name at every start (the engine answers from the
     // vault's seat registry, SeatRecord::is_admin). With none set, every AI is non-admin, so walled or refused.
     using AdminAuthority = std::function<bool(const std::string& ai_name)>;
+    // Why a session's driver may not start with what the server's files say now, or empty: asked at each start, before
+    // anything is written or spawned (app/engine/tab_start.h).
+    using StartRefusal = std::function<std::string(const SessionConfig& cfg)>;
+    void set_start_refusal(StartRefusal fn) { start_refusal_ = std::move(fn); }
     void set_admin_authority(AdminAuthority fn) { admin_authority_ = std::move(fn); }
     bool seat_is_admin(const std::string& ai_name) const { return admin_authority_ && admin_authority_(ai_name); }
 
@@ -349,6 +376,11 @@ public:
     using LiveSession = std::function<bool(const std::string& session_id)>;
     void set_live_session(LiveSession fn) { live_session_ = std::move(fn); }
 
+    // Whether the person has this AI stopped, as the bus holds it for the whole AI. Unset: each session's own mark is
+    // all there is. What a restart left owed is not started while it says so.
+    using AiStopped = std::function<bool(const std::string& ai_name)>;
+    void set_ai_stopped(AiStopped fn) { ai_stopped_ = std::move(fn); }
+
     ~DriverSessionManager();
     // Release owned processes while the redactor and host are still valid.
     // Late starts must remain refusals until the engine constructs a new manager.
@@ -371,6 +403,9 @@ public:
                                 std::uint64_t now_ms = 0);
     std::int64_t driver_pid(const std::string& session_id) const;
     std::set<std::string> seats_with_live_processes() const;
+    // Every session of `ai_name` on `harness`, closed ones too, starts its next conversation afresh: the harness's home
+    // it was held in is no longer the AI's. Refused while one of them runs.
+    Status forget_conversations(const std::string& ai_name, Harness harness);
 
     Status create_or_update_session(const SessionConfig& cfg);
     const SessionSnapshot* session(const std::string& session_id) const;
@@ -392,6 +427,41 @@ public:
     // with git inside the AI's wall): the committed text becomes the base of the session's startup text.
     Status apply_committed_instructions(const std::string& session_id, const CommittedInstructionsResult& res);
 
+
+    // Row 1.16: v1 resolves an AI's definition at every driver start and refuses the start when it cannot. With a
+    // requirement set, start_driver for an AI it names only marks the start as wanting its definition and returns ok
+    // with no driver; prompts wait in the session's queue, as for Codex's boot. The engine takes the wanting sessions
+    // on its next pass (take_wanted_definitions: never inside the start, since a /restart stops the AI's jobs after
+    // its start), reads each definition off the loop, and lands it: the driver then starts on it and the queue goes,
+    // or the start is refused with the reason and the queue stays. One landing is good for one start. A person's stop
+    // ends the wait. The state machine is app/engine/models/StartDefinition.tla.
+    using DefinitionRequired = std::function<bool(const std::string& ai_name)>;
+    void set_definition_required(DefinitionRequired fn) { definition_required_ = std::move(fn); }
+    std::vector<std::string> take_wanted_definitions();
+    Status definition_landed(const std::string& session_id, const Status& read, const CommittedInstructionsResult& result,
+                             std::uint64_t now_ms);
+    enum class DefinitionWait : std::uint8_t { None = 0, Wanted = 1, Loading = 2, Fresh = 3 };
+    DefinitionWait definition_wait(const std::string& session_id) const;
+    // The start's second need, its account's login: asked at each start once its definition is there, and again when
+    // login_answered says that something of the account has changed. Ready launches; Waits keeps the start waiting, the
+    // asked one having to call login_answered(account) when it knows; Refused, with why, ends the start (start_gate.cpp).
+    // It must not block: it says what is known now. Mock has no login. With no gate set, nothing is waited for.
+    enum class StartAnswer : std::uint8_t { Ready, Waits, Refused };
+    using LoginGate = std::function<StartAnswer(const SessionConfig& cfg, std::string& why)>;
+    void set_login_gate(LoginGate fn) { login_gate_ = std::move(fn); }
+    Status login_answered(const std::string& account, std::uint64_t now_ms);
+    // Whether the session's start waits for one of its needs now, with no driver.
+    bool start_waits(const std::string& session_id) const;
+    // Whether a driver started for it now is not ready for a prompt at once: it boots, or its start may have to wait.
+    bool starts_before_prompt(const std::string& session_id) const;
+    // Whether the idle driver that runs is ended and started again before it is given another prompt: what decided its
+    // launch has changed, or it was handed over with its instructions unread.
+    bool starts_again_first(const std::string& session_id) const;
+    // Whether its tab is open (set_live_session); true with no one to ask.
+    bool tab_is_open(const std::string& session_id) const { return session_is_live(session_id); }
+    // Every session record that `work` stores goes in one commit, when it returns: at a store of a real size a commit can
+    // write the whole of it, and a server's first open may change every tab. A driver started meanwhile commits first.
+    Status in_one_commit(const std::function<Status()>& work);
 
     // Spawns driver process (setting durable_live BEFORE spawn so unseen crash preserves RETURNED).
     // dial_fd: the MCP project bridge's descriptor (v1's --dial-fd); kept across the spawn and the wall.
@@ -424,7 +494,6 @@ public:
     Status steer_bus_turn(const std::string& session_id, std::string text, const BusGive& give,
                           std::optional<std::vector<std::string>> bus_shown = std::nullopt);
     BusGiven bus_given(std::uint64_t bus_session) const;
-
     // A Muse session's stuck line (muse_spawns.h, muse_stuck_line.cpp): when its host owes the line and a turn is open,
     // steers `text` into that turn as no person's; Muse's answer marks it said on this host. Returns whether it was written; a line
     // owed with no turn open, or one the turn refused, stays owed for the next turn on the same host.
@@ -592,16 +661,27 @@ private:
         std::string committed_prompt;
         // startup_context without the lines on the AI's own tools: what Antigravity's nexus-worker definition carries.
         std::string standing_text;
-        // Initialize, then ReadAccount (v1 backends.py:1736-1745: account/read before the thread; sign_in.cpp), then
-        // OpenThread. models/CodexBoot.tla.
-        enum class CodexBoot { Ready, Initialize, ReadAccount, OpenThread };
+        // Where a start that waits for something stands (start_gate.cpp).
+        DefinitionWait definition = DefinitionWait::None;
+        bool login_wait = false;
+        // Initialize, then ReadAccount (Codex and Muse: v1 backends.py:1736-1745, muse_account.py:444-457; sign_in.cpp),
+        // then OpenThread, then for Muse Settle (muse_boot.h). models/CodexBoot.tla, models/MuseHost.tla.
+        enum class CodexBoot { Ready, Initialize, ReadAccount, OpenThread, Settle };
         CodexBoot codex_boot = CodexBoot::Ready;
         std::uint64_t codex_boot_req_id = 0;
         std::optional<std::uint64_t> codex_boot_started_ms;
         // The account check a Muse or Grok driver owes an answer to, and since when (HarnessAdapter::open_account_check).
         std::uint64_t account_check = 0;
         std::uint64_t account_check_since_ms = 0;
+        bool start_refused = false;     // the last start made for a turn was refused (start_for_turn)
         bool codex_boot_reaping = false;
+        // Muse (muse_host.cpp): the check of the account that is asked (account/read, then usage/refresh), what is left to
+        // ask once the session is open, the model the host runs, and the session/setModel a prompt (unsent_prompt) waits for.
+        std::string muse_check;
+        MuseBoot muse_settle;
+        std::string muse_model;
+        std::uint64_t muse_model_req = 0;
+        std::uint64_t muse_model_since_ms = 0;
         // A /restart whose fresh drivers are not all seen alive yet (restart.cpp; AppRestart.tla pending, seen).
         // Not persisted: a server that ends meanwhile keeps the stop.
         struct PendingRestart {
@@ -615,6 +695,11 @@ private:
         // since when. Apart from the pending restart: the person's prompt in another tab ends that, not what this tab
         // is owed. A /stop cancels both.
         bool start_owed = false;
+        // The server found prompts waiting in this session's record and no driver to adopt: its polls start one for them
+        // (start_owed_work). In memory only: the next server reads it from the record again.
+        bool work_owed = false;
+        // The first poll after the server's start has been answered with no driver running.
+        bool polled_since_open = false;
         std::optional<std::uint64_t> start_owed_since_ms;
         std::uint64_t next_req_id = 1;
         std::uint64_t next_steer_id = 1;
@@ -698,17 +783,18 @@ private:
                          DriverFaultToggles faults);
 
     Status persist_session(const SessionSnapshot& snap);
-    Status persist_record(const std::string& session_id, Bytes record);
-    // The record, with the bus's evidence in the same transaction while a submit_bus_prompt or steer_bus_turn for this
-    // session has not yet stored it (bus_give_); then the evidence is spent.
-    Status persist_given(const std::string& session_id, Bytes record, BusGivenAs as);
+    Status commit_sessions(const std::set<std::string>& ids);
+    Status one_commit_error_;  // the first of its commits that a start made and that failed
+    std::set<std::string>* one_commit_ = nullptr;  // in_one_commit: the sessions changed and not yet stored
+    // The session, with the bus's evidence in the same transaction while a submit_bus_prompt or steer_bus_turn for it has
+    // not yet stored it (bus_give_); then the evidence is spent.
     Status persist_session_given(const SessionSnapshot& snap, BusGivenAs as);
     // The bus's give for this session that no record holds yet. Read before a commit that may store it, so a prompt
-    // that then never reaches the driver is taken back with its evidence (take_back_given): the record as it should
+    // that then never reaches the driver is taken back with its evidence (take_back_given): the session as it should
     // now read, and no attempt, in one transaction. A give an earlier commit of the call stored (the queue the
     // prompt joined) is not in it, and its evidence stays.
     std::optional<BusGive> unspent_give(const std::string& session_id) const;
-    Status take_back_given(const std::string& session_id, Bytes record, const std::optional<BusGive>& give);
+    Status take_back_given(const SessionSnapshot& snap, const std::optional<BusGive>& give);
     Status recover_from_store(const std::map<std::string, HandoverProcessState>* live_handovers = nullptr,
                               std::uint64_t now_ms = 0);
     void configure_adapter_context(Runtime& rt);
@@ -758,8 +844,41 @@ private:
     Status take_driver_wake(Runtime& rt, std::string prompt, std::uint64_t now_ms);
     // A held_wake goes once nothing holds it (v1 Supervisor::tick, supervisor.cpp:1962-1975).
     Status send_held_wake(Runtime& rt, std::uint64_t now_ms);
+    // start_gate.cpp: the ONE place a start waits, and its one way on and one way out.
+    // The start's needs, asked in order: the AI's definition, then its account's login. ready: all are there, launch now.
+    // Ok and not ready: the start waits, with no driver; start_arrived goes on from there. Not ok: refused, with the reason.
+    Status pass_start_gate(Runtime& rt, bool& ready);
+    // What a start waited for is there: the start again, which launches or waits for its next need.
+    Status start_arrived(Runtime& rt, std::uint64_t now_ms);
+    // A start that waited is refused, or failed (the code says which): what waited in the queue stays, and the reason is
+    // said once.
+    Status refuse_start(Runtime& rt, const Status& why);
+    // The reason, once: beside the person's prompt when one waits, else as the session's last error. Stores the session.
+    Status say_refused_wait(Runtime& rt, const Status& why);
+    // After the last failed start in a row (restart.cpp): no more is tried by itself.
+    void say_starts_held(Runtime& rt, const Status& last);
+    // Its tab was closed while it waited: the wait and its part in a restart are over.
+    bool closed_meanwhile(Runtime& rt);
+    // The wait is over, whatever for: launched, refused, or the person's stop. A late answer then starts nothing.
+    static void end_start_wait(Runtime& rt) {
+        rt.definition = DefinitionWait::None;
+        rt.login_wait = false;
+    }
+    static bool waits_to_start(const Runtime& rt) {
+        return rt.definition == DefinitionWait::Wanted || rt.definition == DefinitionWait::Loading || rt.login_wait;
+    }
+    bool needs_definition(const Runtime& rt) const;
+    // A running driver whose instructions ride its first prompt (Grok, Muse) and are not in this process: it was
+    // handed over between its start and that prompt. Nothing was said to it yet, so it is started again.
+    bool owes_unread_definition(const Runtime& rt) const;
+    // A driver whose first line could not be written is ended, and marked down.
+    Status end_unspoken_driver(Runtime& rt, Status why);
+    void say_start_refused(Runtime& rt, const Status& why);
+    Status keep_refused_prompt(Runtime& rt, std::string_view prompt, bool first, const Status& why);
     // session_settings.cpp: before a turn's prompt, and for each line of the driver's (true: it was an answer to it).
     Status apply_settings(Runtime& rt);
+    // One was put back to the harness's default, which an idle driver learns only by being started again.
+    static bool setting_needs_new_driver(const Runtime& rt);
     bool settings_answered(Runtime& rt, std::string_view line);
     void model_of_turn_is_none(Runtime& rt);
     // take_queue.cpp
@@ -783,10 +902,26 @@ private:
     static void count_failed_start(Runtime& rt);
     // start_driver for a prompt or a message: a start that fails before there is a process is a failed start too (v1
     // drivers.cpp:2424-2427), so what waits does not try it without end.
+    // Refused (no login, a wall that says no, a program that is not there), it leaves Runtime::start_refused, and the
+    // person's prompt it was for is kept, said and queued, never lost.
     Status start_for_turn(Runtime& rt);
     // The harness has lost the session it was asked to resume: a new one is opened (v1 backends.py:578-590).
     Status reopen_lost_session(Runtime& rt, std::uint64_t now_ms);
     Status advance_codex_boot(Runtime& rt, std::string_view line, std::uint64_t now_ms);
+    // muse_host.cpp: a Muse host's start, request by request, and a model chosen since, before the prompt that needs it.
+    Status start_muse_boot(Runtime& rt);
+    Status advance_muse_boot(Runtime& rt, const JsonValue& doc, std::uint64_t now_ms);
+    Status settle_muse_boot(Runtime& rt, const JsonValue& open, std::uint64_t now_ms);
+    Status write_muse_boot_call(Runtime& rt, std::string_view method, std::uint64_t now_ms);
+    std::string boot_method(const Runtime& rt) const;
+    static bool muse_model_changed(const Runtime& rt);
+    // The turn the harness's lines can be about: none while the open one has not begun in Muse, which waits for the answer
+    // to session/setModel. A turn Muse runs meanwhile is its own, and its end is not the open one's.
+    static std::uint64_t begun_turn(const Runtime& rt) { return rt.muse_model_req != 0 ? 0 : rt.snap.open_turn; }
+    Status send_muse_model(Runtime& rt, std::string prompt_line);
+    Status take_muse_model_answer(Runtime& rt, std::string_view line, std::uint64_t now_ms, bool& taken);
+    Status end_unbegun_muse_turn(Runtime& rt, std::string why, std::uint64_t now_ms);
+    Status check_muse_model_deadline(Runtime& rt, std::uint64_t now_ms);
     Status apply_driver_message(Runtime& rt, const proto::DriverMessage& msg, std::uint64_t now_ms);
     Status apply_driver_message_unflushed(Runtime& rt, const proto::DriverMessage& msg, std::uint64_t now_ms);
     Status push_pending_steers(Runtime& rt, std::uint64_t now_ms);
@@ -873,6 +1008,8 @@ private:
     Status start_fresh_driver(Runtime& rt, const std::string& session_id, std::uint64_t now_ms);
     // The poll's part of a restart whose old driver was still ending: true when the poll is over.
     bool start_after_old_driver(Runtime& rt, const std::string& session_id, std::uint64_t now_ms);
+    // Starts a driver for what waited when the server started (v1 Drivers::start, drivers.cpp:1099-1114).
+    Status start_owed_work(Runtime& rt, const std::string& session_id, std::uint64_t now_ms);
     // Whether a line of a fresh driver shows it up: a line of its protocol, and for Claude no refused initialize.
     static bool line_says_up(Harness harness, std::string_view line);
     // A pending restart of the AI: taken back (the person did something else), failed (every session stays stopped),
@@ -892,6 +1029,7 @@ private:
     };
 
     store::Store& store_;
+    SessionRecords records_;
     ProcessHost& host_;
     std::string server_guid_;
     std::uint64_t last_now_ms_ = 0;
@@ -916,10 +1054,16 @@ private:
     GuardJudge guard_judge_;
     // Every launch's hook-call number, across all sessions and runtimes (a runtime replaced keeps none of its own).
     HookLaunchNumbers hook_launch_numbers_;
+    StartRefusedWords start_refused_words_;
     AdminAuthority admin_authority_;
+    StartRefusal start_refusal_;
+    bool start_refused(const SessionConfig& cfg) const { return start_refusal_ && !start_refusal_(cfg).empty(); }
+    DefinitionRequired definition_required_;
+    LoginGate login_gate_;
     EngineEnvLookup engine_env_;
     std::vector<std::string> walled_system_reach_;
     LiveSession live_session_;
+    AiStopped ai_stopped_;
     std::vector<ReapingDriver> reaping_;
     TurnRedactorFactory redactor_factory_;
     DriverLog driver_log_;

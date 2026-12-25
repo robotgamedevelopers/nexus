@@ -3,6 +3,7 @@
 // checks the order of the prompts. Mock processes only: no real time, sockets or network.
 #include "sessions.h"
 #include "json.h"
+#include "muse_answers.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -52,8 +53,9 @@ struct Rig {
     std::uint64_t now = 1000;
 
     explicit Rig(Harness harness = Harness::Claude) {
-        host.set_reply_handler([this](std::string_view line) {
+        host.set_reply_handler([this, harness](std::string_view line) {
             lines.emplace_back(line);
+            if (harness == Harness::Muse) return muse_answers::at_start(line, "s-1");
             // Grok and Muse are given their first prompt once their session is open (row 2.3).
             JsonValue v;
             if (!parse_json(line, v).is_ok() || !v.get_u64("id")) return std::vector<std::string>{};
@@ -261,28 +263,26 @@ void test_given_back_then_failed_is_not_queued_twice() {
     CHECK(r.shown() == "P:one|P:two|");
 }
 
-// No record the store ever holds lacks them: each write has them queued or shown, so a crash after any one loses none.
+// At no moment does the store lack them: after each write they are queued or shown, so a crash after any one loses none.
 void test_no_write_lacks_them() {
     Rig r;
     r.send("one");
     r.send("two");
     unsigned writes = 0;
     unsigned lacking = 0;
-    st::WatchFilter sessions;
-    sessions.kind = std::string(DriverSessionManager::kSessionKind);
-    const auto watcher = r.store->watch(sessions, [&](const st::WatchBatch& batch) {
-        for (const auto& event : batch.events) {
-            ++writes;
-            const std::string record(event.value.begin(), event.value.end());
-            lacking += record.find("\"two\"") == std::string::npos ? 1 : 0;
-        }
+    // After every transaction, whatever it wrote: what a server that opened the store then would find.
+    const auto watcher = r.store->watch({}, [&](const st::WatchBatch&) {
+        ++writes;
+        const auto stored = whole_session_record(*r.store, "1");
+        const std::string record = stored ? std::string(stored->value.begin(), stored->value.end()) : std::string();
+        lacking += record.find("\"two\"") == std::string::npos ? 1 : 0;
     });
     CHECK(r.mgr->take_queue("1", "\n\n", ++r.now).is_ok());
     r.store->unwatch(watcher);
     CHECK(writes >= 1 && lacking == 0);
     r.mgr.reset();
     CHECK(DriverSessionManager::open(*r.store, r.host, "srv1", "/srv", r.mgr).is_ok());
-    CHECK(r.snap().queue.empty());
+    CHECK(r.snap().queue.size() == 1 && r.snap().queue[0].is_wake);  // the cut turn's "go on" alone (v1 supervisor.cpp:171-192)
     CHECK(r.shown().find("P:two|") != std::string::npos);
 }
 
@@ -484,27 +484,21 @@ void test_the_old_drivers_lines_are_not_the_new_ones() {
     CHECK(r.shown() == "P:one|P:two|");
 }
 
-// v1 gives Muse its model by session/setModel and its effort as reasoningEffort. Expected to fail: v2's adapter sends
-// other fields. Prints its line only at that one point.
-int muse_is_told_as_v1_tells_it() {
+// v1 gives Muse its model by session/setModel, where the session is on another, and its effort as reasoningEffort.
+void test_muse_is_told_as_v1_tells_it() {
     Rig r(Harness::Muse);
     CHECK(r.mgr->set_model_or_effort("1", true, "muse-wonder").is_ok());
     CHECK(r.mgr->set_model_or_effort("1", false, "high").is_ok());
     r.send("one");
-    for (int i = 0; i < 4 && r.snap().open_turn == 0; ++i) CHECK(r.mgr->poll_session("1", 0, ++r.now).is_ok());
+    for (int i = 0; i < 12 && r.snap().open_turn == 0; ++i) CHECK(r.mgr->poll_session("1", 0, ++r.now).is_ok());
     CHECK(r.count("turn/start") == 1);
-    if (r.count("session/setModel") == 0 || r.count("reasoningEffort") == 0) {
-        std::printf("SESSION-SETTINGS muse V1-NOT-MET\n");
-        return 1;
-    }
-    std::printf("Muse is told its model and effort as v1 tells it: take this case's expected failure off\n");
-    return 0;
+    CHECK(r.count("session/setModel") == 1 && r.count(R"("reasoningEffort":"high")") == 1);
 }
 
 } // namespace
 
 int main(int argc, char** argv) {
-    if (argc == 2 && std::string_view(argv[1]) == "--muse") return muse_is_told_as_v1_tells_it();
+    (void)argv;
     if (argc != 1) return 2;
     test_a_model_claude_has_not_goes_back();
     test_the_old_drivers_lines_are_not_the_new_ones();
@@ -523,6 +517,7 @@ int main(int argc, char** argv) {
     test_one_shown_already_is_not_shown_again();
     test_a_failed_commit_stops_nothing();
     test_settings_say_nothing();
+    test_muse_is_told_as_v1_tells_it();
     std::printf("app_drivers_take_queue: %d checks passed\n", g_checks);
     return 0;
 }

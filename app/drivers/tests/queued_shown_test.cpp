@@ -108,16 +108,25 @@ void test_release_drains() {
 
     // recovery: v1's turn is cut as after a v2 restart.
     CHECK(s->open_turn == 0 && s->driver_down && s->return_owed >= 1);
-    CHECK(s->queue.size() == 2 && s->queue[0].shown && !s->queue[1].shown);
+    // The cut turn is told to go on, ahead of what v1 had waiting.
+    CHECK(s->queue.size() == 3 && s->queue[0].is_wake && s->queue[1].shown && !s->queue[2].shown);
     CHECK(s->transcript.size() == 1);
 
-    // shown: the held mail's turn opens with no second entry; its prompt goes to the driver (with RETURNED).
+    // shown: the held mail's turn opens with no second entry; its prompt goes to the driver (RETURNED went with the go on).
     CHECK(mgr->admin_start("7", true, 2000).is_ok());
-    CHECK(s->open_turn == 3);
+    CHECK(s->open_turn == 3 && s->open_turn_is_wake && s->transcript.size() == 1);
+    CHECK(writes.size() == 1 && writes[0].find("RETURNED:") != std::string::npos);
+    writes.clear();
+    {
+        proto::Done dn;
+        dn.turn = 3;
+        host.enqueue_stdout_all(proto::encode_driver_message(dn));
+    }
+    CHECK(mgr->poll_session("7", 0, 2500).is_ok());
+    CHECK(s->open_turn == 4);
     CHECK(s->open_turn_is_peer);
     CHECK(s->transcript.size() == 1 && user_items(*s, kHeld) == 1);
-    CHECK(writes.size() == 1 && writes[0].find("The gate") != std::string::npos &&
-          writes[0].find("RETURNED:") != std::string::npos);
+    CHECK(writes.size() == 1 && writes[0].find("The gate") != std::string::npos);
     CHECK(s->queue.size() == 1 && s->queue[0].text == kPerson);
 
     // not_shown: after its Done, the person's prompt opens the next turn and adds its one entry.
@@ -128,15 +137,15 @@ void test_release_drains() {
         host.enqueue_stdout_all(proto::encode_driver_message(dn));
     }
     CHECK(mgr->poll_session("7", 0, 3000).is_ok());
-    CHECK(s->open_turn == 4);
+    CHECK(s->open_turn == 5);
     CHECK(user_items(*s, kPerson) == 1 && user_items(*s, kHeld) == 1);
     CHECK(s->queue.empty());
 
     // The record the manager keeps says the same.
-    st::Record rec;
-    CHECK(store->get_into(std::string(DriverSessionManager::kSessionKind), "7", rec));
+    const auto rec = whole_session_record(*store, "7");
+    CHECK(rec.has_value());
     SessionSnapshot stored;
-    CHECK(decode_session_record(st::ByteSpan(rec.value), stored).is_ok());
+    CHECK(decode_session_record(st::ByteSpan(rec->value), stored).is_ok());
     CHECK(stored.queue.empty() && user_items(stored, kHeld) == 1 && user_items(stored, kPerson) == 1);
     std::printf("  PASS test_release_drains\n");
 }

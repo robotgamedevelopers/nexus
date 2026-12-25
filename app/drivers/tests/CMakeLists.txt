@@ -8,6 +8,10 @@ else()
     set(app_drivers_test_warnings -Wall -Wextra -Wpedantic -Wswitch-enum -Werror)
 endif()
 
+# How a session's transcript is kept: its trace walk (models/AppSessionRecordTrace.tla).
+add_executable(app_drivers_session_record_walk session_record_walk.cpp)
+target_link_libraries(app_drivers_session_record_walk PRIVATE nexus_app_drivers)
+target_compile_options(app_drivers_session_record_walk PRIVATE ${app_drivers_test_warnings})
 add_executable(app_drivers_walk drivers_walk.cpp)
 target_link_libraries(app_drivers_walk PRIVATE nexus_app_drivers_mock_on)
 target_compile_options(app_drivers_walk PRIVATE ${app_drivers_test_warnings})
@@ -28,9 +32,17 @@ target_link_libraries(app_drivers_codex_boot_walk PRIVATE nexus_app_drivers)
 target_compile_options(app_drivers_codex_boot_walk PRIVATE ${app_drivers_test_warnings})
 
 # Swap row 3.10: the upgrade drain's trace walk (models/AppUpgradeDrainTrace.tla).
+add_executable(app_drivers_owed_work_walk owed_work_walk.cpp)
+target_link_libraries(app_drivers_owed_work_walk PRIVATE nexus_app_drivers)
+target_compile_options(app_drivers_owed_work_walk PRIVATE ${app_drivers_test_warnings})
 add_executable(app_drivers_upgrade_drain_walk upgrade_drain_walk.cpp)
 target_link_libraries(app_drivers_upgrade_drain_walk PRIVATE nexus_app_drivers)
 target_compile_options(app_drivers_upgrade_drain_walk PRIVATE ${app_drivers_test_warnings})
+
+# A Muse host's start: its trace walk (models/MuseHostTrace.tla).
+add_executable(app_drivers_muse_host_walk muse_host_walk.cpp)
+target_link_libraries(app_drivers_muse_host_walk PRIVATE nexus_app_drivers)
+target_compile_options(app_drivers_muse_host_walk PRIVATE ${app_drivers_test_warnings})
 
 # The person's empty Enter with prompts queued: its trace walk (models/AppTakeQueueTrace.tla).
 add_executable(app_drivers_take_queue_walk take_queue_walk.cpp)
@@ -107,6 +119,17 @@ if(APP_DRIVERS_TESTS)
     add_test(NAME app_drivers_session_open COMMAND app_drivers_session_open_test)
     set_tests_properties(app_drivers_session_open PROPERTIES LABELS unit TIMEOUT 60)
 
+    # What nexus writes to a Muse host, against the recorded requests v1's Muse took (muse_host.cpp).
+    add_executable(app_drivers_muse_host_test muse_host_test.cpp)
+    target_link_libraries(app_drivers_muse_host_test PRIVATE nexus_app_drivers)
+    target_compile_definitions(app_drivers_muse_host_test PRIVATE
+                               NEXUS_RPC_FIXTURES="${PROJECT_SOURCE_DIR}/../../drivers/rpc/fixtures")
+    target_compile_options(app_drivers_muse_host_test PRIVATE ${app_drivers_test_warnings})
+    file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_drivers_muse_host)
+    add_test(NAME app_drivers_muse_host COMMAND app_drivers_muse_host_test
+             WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_drivers_muse_host)
+    set_tests_properties(app_drivers_muse_host PROPERTIES LABELS unit TIMEOUT 60)
+
     # A Muse turn's completed agentMessage is its reply text, and no other turn's ever is (v1 backends.py:2962-2965).
     add_executable(muse_reply_test muse_reply_test.cpp)
     target_link_libraries(muse_reply_test PRIVATE nexus_app_drivers)
@@ -136,8 +159,21 @@ if(APP_DRIVERS_TESTS)
     set_tests_properties(app_drivers_upgrade_drain_test PROPERTIES LABELS unit TIMEOUT 60
                          FAIL_REGULAR_EXPRESSION "Sanitizer|runtime error:")
 
+    add_test(NAME app_drivers_midturn_restart COMMAND app_drivers_test --midturn-restart)
+    set_tests_properties(app_drivers_midturn_restart PROPERTIES LABELS unit TIMEOUT 60)
+
     add_test(NAME app_drivers_stop COMMAND app_drivers_test --stop)
     set_tests_properties(app_drivers_stop PROPERTIES LABELS unit TIMEOUT 60)
+
+    # How a session is kept in the store, its transcript as a log (session_record.h), and what that costs (run by hand).
+    add_executable(app_drivers_session_record_test session_record_test.cpp)
+    target_link_libraries(app_drivers_session_record_test PRIVATE nexus_app_drivers)
+    target_compile_options(app_drivers_session_record_test PRIVATE ${app_drivers_test_warnings})
+    add_test(NAME app_drivers_session_record COMMAND app_drivers_session_record_test)
+    set_tests_properties(app_drivers_session_record PROPERTIES LABELS unit TIMEOUT 60)
+    add_executable(app_drivers_session_record_bench EXCLUDE_FROM_ALL session_record_bench.cpp)
+    target_link_libraries(app_drivers_session_record_bench PRIVATE nexus_app_drivers)
+    target_compile_options(app_drivers_session_record_bench PRIVATE ${app_drivers_test_warnings})
 
     add_test(NAME app_drivers_functional COMMAND app_drivers_test --functional)
     set_tests_properties(app_drivers_functional PROPERTIES LABELS functional TIMEOUT 60)
@@ -218,6 +254,13 @@ if(APP_DRIVERS_TESTS)
     add_test(NAME app_drivers_crossings COMMAND app_drivers_crossings_test)
     set_tests_properties(app_drivers_crossings PROPERTIES LABELS unit TIMEOUT 60)
 
+    # What a server's restart left owed starts by itself, once, and never on a stopped AI (row 2.9).
+    add_executable(app_drivers_owed_work_test owed_work_test.cpp)
+    target_link_libraries(app_drivers_owed_work_test PRIVATE nexus_app_drivers)
+    target_compile_options(app_drivers_owed_work_test PRIVATE ${app_drivers_test_warnings})
+    add_test(NAME app_drivers_owed_work COMMAND app_drivers_owed_work_test)
+    set_tests_properties(app_drivers_owed_work PROPERTIES LABELS unit TIMEOUT 60)
+
     # Both halves of a POSIX spawn's process-group handshake (process_group.h), with stand-ins for setpgid.
     add_executable(app_drivers_process_group_test process_group_test.cpp)
     target_link_libraries(app_drivers_process_group_test PRIVATE nexus_app_drivers_base)
@@ -273,6 +316,13 @@ if(APP_DRIVERS_TESTS)
         add_test(NAME app_drivers_rooms COMMAND app_drivers_rooms_test)
         set_tests_properties(app_drivers_rooms PROPERTIES LABELS unit TIMEOUT 60)
     endif()
+
+    # What the person wrote is kept when no driver would start, whatever refused it.
+    add_executable(app_drivers_refused_start_test refused_start_test.cpp)
+    target_link_libraries(app_drivers_refused_start_test PRIVATE nexus_app_drivers)
+    target_compile_options(app_drivers_refused_start_test PRIVATE ${app_drivers_test_warnings})
+    add_test(NAME app_drivers_refused_start COMMAND app_drivers_refused_start_test)
+    set_tests_properties(app_drivers_refused_start PROPERTIES LABELS unit TIMEOUT 60)
 
     # Row 3.8 (after-commit): a failed preempt yield, a refused account release, and the exactness of a failed turn's
     # undo. MemFs and scripted hosts only.
@@ -365,13 +415,17 @@ if(APP_DRIVERS_TESTS)
         grok_billing_answers
         failed_check_ends_the_driver
         account_check_never_answered
-        restart_waits_for_an_unanswered_check
+        restart_while_a_check_waits
+        sign_in_lifts_the_hold_of_failed_starts
         nothing_is_read_after_a_failed_check
         a_siblings_refusal_holds_other_ais_mail
         a_check_failed_at_the_start_is_a_failed_start
         a_missing_login_is_no_failed_start
         sign_in_frees_a_sibling_held_after_failed_starts
-        a_refusal_of_no_turn_strands_no_prompt)
+        a_refusal_of_no_turn_strands_no_prompt
+        child_agents_of_a_refused_driver_are_told_of
+        a_stop_while_codex_reads_its_account
+        a_restart_while_codex_reads_its_account)
     # What v2 does not do yet, each case with why.
     set(app_drivers_sign_in_expected_fail
         # The held driver is left running: ending it waits for row 2.6 (a message starts a driver that is merely not
@@ -405,12 +459,6 @@ if(APP_DRIVERS_TESTS)
     target_compile_options(app_drivers_take_queue_test PRIVATE ${app_drivers_test_warnings})
     add_test(NAME app_drivers_take_queue COMMAND app_drivers_take_queue_test)
     set_tests_properties(app_drivers_take_queue PROPERTIES LABELS unit TIMEOUT 60)
-    # Expected to fail: Muse's adapter does not send its model and effort as v1 does (session_settings.cpp).
-    add_test(NAME app_drivers_settings_muse COMMAND app_drivers_take_queue_test --muse)
-    set_tests_properties(app_drivers_settings_muse PROPERTIES LABELS "unit;expected-fail" TIMEOUT 60
-                         PASS_REGULAR_EXPRESSION "SESSION-SETTINGS muse V1-NOT-MET"
-                         FAIL_REGULAR_EXPRESSION "Sanitizer|runtime error:")
-
     # Usage limits as in v1.0.80 (roadmap 2.8): one test per v1 case, those v2 does not meet yet marked with why.
     include(${CMAKE_CURRENT_SOURCE_DIR}/limits_credits.cmake)
 endif()
