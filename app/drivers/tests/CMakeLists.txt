@@ -32,6 +32,11 @@ add_executable(app_drivers_upgrade_drain_walk upgrade_drain_walk.cpp)
 target_link_libraries(app_drivers_upgrade_drain_walk PRIVATE nexus_app_drivers)
 target_compile_options(app_drivers_upgrade_drain_walk PRIVATE ${app_drivers_test_warnings})
 
+# Muse's connection to its nexus tools: its trace walk (models/MuseToolLinkTrace.tla).
+add_executable(app_drivers_tool_link_walk tool_link_walk.cpp)
+target_link_libraries(app_drivers_tool_link_walk PRIVATE nexus_app_drivers)
+target_compile_options(app_drivers_tool_link_walk PRIVATE ${app_drivers_test_warnings})
+
 # A Muse host's start: its trace walk (models/MuseHostTrace.tla).
 add_executable(app_drivers_muse_host_walk muse_host_walk.cpp)
 target_link_libraries(app_drivers_muse_host_walk PRIVATE nexus_app_drivers)
@@ -124,6 +129,17 @@ if(APP_DRIVERS_TESTS)
     target_compile_options(app_drivers_session_open_test PRIVATE ${app_drivers_test_warnings})
     add_test(NAME app_drivers_session_open COMMAND app_drivers_session_open_test)
     set_tests_properties(app_drivers_session_open PROPERTIES LABELS unit TIMEOUT 60)
+
+    # Muse's nexus tools after a call that passed Muse's own limit (tool_link.h); the AI's words are v1's cases.
+    add_executable(app_drivers_tool_link_test tool_link_test.cpp)
+    target_link_libraries(app_drivers_tool_link_test PRIVATE nexus_app_drivers)
+    target_compile_definitions(app_drivers_tool_link_test PRIVATE
+                               NEXUS_TOOL_LINK_CASES="${PROJECT_SOURCE_DIR}/../../tests/driver/tool_link_cases.json")
+    target_compile_options(app_drivers_tool_link_test PRIVATE ${app_drivers_test_warnings})
+    file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_drivers_tool_link)
+    add_test(NAME app_drivers_tool_link COMMAND app_drivers_tool_link_test
+             WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_drivers_tool_link)
+    set_tests_properties(app_drivers_tool_link PROPERTIES LABELS unit TIMEOUT 60)
 
     # What nexus writes to a Muse host, against the recorded requests v1's Muse took (muse_host.cpp).
     add_executable(app_drivers_muse_host_test muse_host_test.cpp)

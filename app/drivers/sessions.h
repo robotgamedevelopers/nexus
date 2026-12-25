@@ -464,6 +464,8 @@ public:
     // Whether a prompt given now would only wait in the session's queue for its driver: it is starting, or ending. The
     // bus keeps another AI's message meanwhile (EngineBusWakeSink), so a stop still finds it there.
     bool driver_not_ready(const std::string& session_id) const;
+    // The line the AI is owed about its connection to the nexus tools (tool_link.h), for its next tool result; "" for none.
+    std::string take_tool_note(const std::string& session_id);
     // Row 2.3: the harnesses whose first prompt waits for the session id their open answers (Runtime::codex_boot is
     // every such harness's boot; the name is kept while the restart walk binds the same state). Claude opens no session
     // before its first prompt, as v1's Claude driver does not (drivers/claude/src/main.ts:184-196).
@@ -609,6 +611,7 @@ private:
         std::string muse_model;
         std::uint64_t muse_model_req = 0;
         std::uint64_t muse_model_since_ms = 0;
+        std::string tool_note;  // for the AI on the host that took the place of one without its tools (tool_link.h)
         bool host_exited = false;  // the last host's end was its own, by a status or a signal
         // A /restart whose fresh drivers are not all seen alive yet (restart.cpp; AppRestart.tla pending, seen).
         // Not persisted: a server that ends meanwhile keeps the stop.
@@ -768,6 +771,8 @@ private:
     Status send_held_wake(Runtime& rt, std::uint64_t now_ms);
     // session_settings.cpp: before a turn's prompt, and for each line of the driver's (true: it was an answer to it).
     Status apply_settings(Runtime& rt);
+    // A Muse host whose nexus tools could not be brought back is ended at a turn's start, and a new one runs the turn.
+    void replace_host_without_tools(Runtime& rt);
     bool settings_answered(Runtime& rt, std::string_view line);
     void model_of_turn_is_none(Runtime& rt);
     // take_queue.cpp

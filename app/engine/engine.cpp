@@ -5565,7 +5565,18 @@ std::string UnifiedServerEngine::handle_rpc_inner(
             ~RestoreConn() { slot = prev; }
         } restore_conn{active_async_conn_, active_async_conn_};
         active_async_conn_ = conn;
-        return broker_->handle_json(caller, request_json, std::move(on_reply));
+        // The AI is told once that its connection to these tools dropped and came back (app/drivers/tool_link.h): taken when
+        // its next call comes, since the answer to one from before the drop reaches nobody.
+        const std::string note = method == "tools/call" && !caller.is_child && drivers_
+                                     ? drivers_->take_tool_note(caller.session_id) : std::string();
+        if (note.empty()) return broker_->handle_json(caller, request_json, std::move(on_reply));
+        if (on_reply) {
+            on_reply = [reply = std::move(on_reply), note](std::string said) {
+                reply(drivers::with_tool_note(std::move(said), note));
+            };
+        }
+        std::string said = broker_->handle_json(caller, request_json, std::move(on_reply));
+        return said.empty() ? said : drivers::with_tool_note(std::move(said), note);
     }
 
     // Direct Engine / Game RPC (`{"op": "..."}`)

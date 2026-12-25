@@ -539,6 +539,7 @@ struct DriverContinuation {
     std::uint64_t discard_steers_for_turn;
     std::string unsent_prompt;
     std::string unsent_peer_text;
+    std::string tool_note;
     DriverSessionManager::Runtime::TakeQueue take;
     DriverSessionManager::Runtime::Settings settings;
     std::unique_ptr<HarnessAdapter> adapter;
@@ -573,7 +574,7 @@ struct DriverContinuation {
         : global_id(rt.snap.global_id), open_turn(rt.snap.open_turn), next_turn(rt.snap.next_turn),
           pid(process_id), next_req_id(rt.next_req_id), next_steer_id(rt.next_steer_id),
           discard_steers_for_turn(rt.discard_steers_for_turn),
-          unsent_prompt(rt.unsent_prompt), unsent_peer_text(rt.unsent_peer_text),
+          unsent_prompt(rt.unsent_prompt), unsent_peer_text(rt.unsent_peer_text), tool_note(rt.tool_note),
           take(std::move(rt.take)),
           settings(std::move(rt.settings)),
           adapter(std::make_unique<HarnessAdapter>(*rt.adapter)),
@@ -607,6 +608,7 @@ struct DriverContinuation {
         rt.next_steer_id = next_steer_id;
         rt.unsent_prompt = std::move(unsent_prompt);
         rt.unsent_peer_text = std::move(unsent_peer_text);
+        rt.tool_note = std::move(tool_note);
         rt.discard_steers_for_turn = discard_steers_for_turn;
         rt.take = std::move(take);
         rt.settings = std::move(settings);
@@ -1963,7 +1965,8 @@ Status DriverSessionManager::advance_codex_boot(Runtime& rt, std::string_view li
         const bool replays = rt.snap.config.harness != Harness::Muse ||
                              (loading && rt.codex_boot == Runtime::CodexBoot::OpenThread);
         if (!asked.empty() && !doc.get("id") && replays &&
-            !(rt.snap.config.harness == Harness::Grok && asked == "_x.ai/models/update")) {
+            !(rt.snap.config.harness == Harness::Grok && asked == "_x.ai/models/update") &&
+            !(rt.snap.config.harness == Harness::Muse && asked == "mcpServer/forfeited")) {  // no replay (tool_link.h)
             return Status::ok();
         }
         const std::string method = open_method(rt.snap.config.harness, loading);
@@ -2122,6 +2125,7 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
         return Status::refused("cannot open turn while driver is down or held for sign-in");
     }
     end_refused_driver(rt);  // sign_in.cpp: a turn never opens on a driver that holds a refused login
+    if (!adopt) replace_host_without_tools(rt);
     // The harness's own turn runs already: a setting waits for the next turn, never ending the driver under it.
     if (!adopt) {
         if (Status as = apply_settings(rt); !as.is_ok()) return as;
@@ -2399,6 +2403,7 @@ Status DriverSessionManager::drain_queue_internal(Runtime& rt, std::uint64_t now
         }
         if (boots_before_prompt(rt.snap.config.harness)) {
             end_refused_driver(rt);
+            replace_host_without_tools(rt);
             if (Status as = apply_settings(rt); !as.is_ok()) return as;
             Status ss = start_for_turn(rt);
             if (!ss.is_ok()) return ss;
@@ -4194,6 +4199,33 @@ void DriverSessionManager::stop_for_wall_change(Runtime& rt) {
         rt.snap.last_return_notice = "RETURNED: your driver was restarted because what its wall depends on changed.";
     }
     (void)persist_session(rt.snap);
+}
+
+void DriverSessionManager::replace_host_without_tools(Runtime& rt) {
+    if (!rt.proc || !rt.adapter || rt.snap.open_turn != 0 || rt.closing_since_ms ||
+        rt.codex_boot != Runtime::CodexBoot::Ready || !rt.adapter->tool_link().down())
+        return;
+    // What the harness said in a turn of its own is shown first, in the turn that opens now: the next one replaces it.
+    if (rt.adapter->own_turn_running() || !rt.adapter->held_own_turn_lines().empty()) return;
+    const std::string cause = rt.adapter->tool_link().cause();
+    log_line("nexus drivers[" + rt.snap.config.session_id + "]: starting a new host for this turn: the last one's nexus "
+             "tools were down (" + cause + ")");
+    const bool had_work = rt.snap.child_count > 0;
+    stop_for_wall_change(rt);
+    rt.tool_note = ToolLink::new_host_note(cause);
+    if (had_work && rt.snap.return_owed > 0) {
+        rt.snap.last_return_notice = "RETURNED: your driver was restarted because its connection to the nexus tools could not "
+                                     "be brought back.";
+        (void)persist_session(rt.snap);
+    }
+}
+
+std::string DriverSessionManager::take_tool_note(const std::string& session_id) {
+    const auto it = sessions_.find(session_id);
+    if (it == sessions_.end() || !it->second.adapter) return {};
+    std::string last = it->second.adapter->tool_link().take_note();
+    std::string first = std::exchange(it->second.tool_note, {});
+    return last.empty() ? first : last;
 }
 
 void DriverSessionManager::begin_hook_launch(Runtime& rt) {

@@ -6,6 +6,7 @@
 #include "claude_child_runs.h"
 #include "json.h"
 #include "meter.h"
+#include "tool_link.h"
 #include "protocol.h"
 #include "codex_images.h"
 #include "hook_calls.h"
@@ -171,6 +172,9 @@ public:
     bool has_agent_replies() const { return !agent_replies_.empty() || !agent_request_log_.empty(); }
     std::vector<std::string> take_agent_replies() { return std::exchange(agent_replies_, {}); }
     std::vector<std::string> take_agent_request_log() { return std::exchange(agent_request_log_, {}); }
+    // Muse's connection to the nexus tools (tool_link.h).
+    ToolLink& tool_link() { return tool_link_; }
+    const ToolLink& tool_link() const { return tool_link_; }
     // The clock, each poll: Muse's approval sweep when it is due (agent_requests::MuseApprovals::tick).
     void tick_agent_requests(std::uint64_t now_ms);
     const agent_requests::MuseApprovals& muse_approvals() const { return muse_approvals_; }
@@ -592,6 +596,7 @@ private:
     std::set<std::string> served_tools_;
     bool claude_permission_bypass_ = false;
     agent_requests::MuseApprovals muse_approvals_;
+    ToolLink tool_link_;
     std::vector<std::string> agent_replies_;
     std::vector<std::string> agent_request_log_;
 };

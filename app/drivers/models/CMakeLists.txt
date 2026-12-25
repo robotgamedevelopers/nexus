@@ -325,6 +325,21 @@ foreach(fault unread neverends)
                     WALK app_drivers_grok_own_turn_walk DATA GrokOwnTurnTraceData SEED 1 STEPS 160 FAULTY ${fault})
 endforeach()
 
+# Muse's connection to its nexus tools (app/drivers/tool_link.h): forfeited, asked back, or a new host.
+app_drivers_tlc(app_drivers_tlc_muse_tool_link MuseToolLink MuseToolLink.cfg pass NODEADLOCK)
+foreach(witness Deaf Stale)
+    string(TOLOWER ${witness} lower)
+    app_drivers_tlc(app_drivers_tlc_muse_tool_link_${lower} MuseToolLink witnesses/WMuseToolLink${witness}.cfg invariant
+                    PROPERTY Known NODEADLOCK)
+endforeach()
+foreach(seed 1 2 3 4)
+    app_drivers_tlc(app_drivers_tlc_muse_tool_link_trace_${seed} MuseToolLinkTrace MuseToolLinkTrace.cfg pass
+                    WALK app_drivers_tool_link_walk DATA MuseToolLinkTraceData SEED ${seed} STEPS 300)
+endforeach()
+app_drivers_tlc(app_drivers_tlc_muse_tool_link_trace_faulty_deaf MuseToolLinkTrace MuseToolLinkTrace.cfg invariant
+                PROPERTY TraceMatches
+                WALK app_drivers_tool_link_walk DATA MuseToolLinkTraceData SEED 1 STEPS 300 FAULTY deaf)
+
 # A Muse host's start and the model a prompt runs on (app/drivers/muse_host.cpp): one request after another, the prompt last.
 app_drivers_tlc(app_drivers_tlc_muse_host MuseHost MuseHost.cfg pass NODEADLOCK)
 foreach(w Early:PromptInPlace NoModel:PromptInPlace Stray:WaitingTurnKept)
