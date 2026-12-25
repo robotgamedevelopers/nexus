@@ -13,7 +13,7 @@ struct WindowComfort {
     bool saving_power = false;
     // Whether scroll bars lie over the content and show while it scrolls, or stand beside it; none where the system says
     // nothing of them, which leaves Prax's own (v1.0.80 on Linux).
-    std::optional<bool> overlay_scrollbars;
+    std::optional<bool> overlay_scrollbars = std::nullopt;
 };
 
 // Asks the system now. The window role alone gives it to its engine (engine/engine_entry.cpp).
