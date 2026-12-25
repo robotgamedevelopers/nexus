@@ -544,4 +544,75 @@ int LoginHome::commit() {
     return recover(true);
 }
 
+std::string LoginHome::forget_login(const std::string& home, const std::string& provider) {
+    const std::string path = beside(home);
+    if (home.empty() || home.front() != '/' || path.empty()) return "the account has no home of its own";
+    struct stat st{};
+    // Neither the home nor a sign-in beside it: no login was ever kept here.
+    if (::lstat(home.c_str(), &st) != 0 && (errno == ENOENT || errno == ENOTDIR)) {
+        if (::lstat(path.c_str(), &st) != 0 && (errno == ENOENT || errno == ENOTDIR)) return {};
+    }
+    // As open(): both private directories of this user alone, and the lock held. A sign-in of this account holds
+    // the lock: its end, not this removal, decides what the login is.
+    for (const char* at : {home.c_str(), path.c_str()}) {
+        if (::mkdir(at, 0700) != 0 && errno != EEXIST) return std::string("the account's home was not read: ") + std::strerror(errno);
+    }
+    Fd home_fd(::open(home.c_str(), kDirectory));
+    if (home_fd.fd < 0 || !own_directory(home_fd.fd, 022)) return "the account's home is no private directory";
+    Fd dir(::open(path.c_str(), kDirectory));
+    if (dir.fd < 0 || !own_directory(dir.fd, 077)) return "the account's home is no private directory";
+    if (::fstatat(dir.fd, kLock, &st, AT_SYMLINK_NOFOLLOW) == 0 && S_ISREG(st.st_mode) && st.st_uid == ::geteuid() &&
+        (st.st_mode & 0777) != 0600 && ::fchmodat(dir.fd, kLock, 0600, 0) != 0) {
+        return "the account's sign-in lock is shut";
+    }
+    Fd lock(::openat(dir.fd, kLock, O_RDWR | O_CREAT | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0600));
+    if (lock.fd < 0 || ::fstat(lock.fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_uid != ::geteuid() ||
+        st.st_nlink != 1 || (st.st_mode & 077) != 0) {
+        return "the account's sign-in lock is no private file";
+    }
+    if (::flock(lock.fd, LOCK_EX | LOCK_NB) != 0) return "busy";
+    // The login first (v1 forgetClaude: the store before its journal): a run cut between leaves a record of no
+    // login, which the next sign-in's settle drops, never a login the record no longer names.
+    const std::optional<LoginFile> file = vendor_login_file(provider);
+    if (file) {
+        const Fd leaf(open_dirs(home_fd.fd, file->dirs, false));
+        if (leaf.fd >= 0) {
+            if (::unlinkat(leaf.fd, file->name.c_str(), 0) != 0 && errno != ENOENT) {
+                return std::string("the account's login was not removed: ") + std::strerror(errno);
+            }
+            if (!sync_fd(leaf.fd)) return "the account's login was not removed: its directory was not synced";
+        } else if (!means_none(errno)) {
+            return std::string("the account's login was not read: ") + std::strerror(errno);
+        }
+    }
+    // Then the journal's record and every stage left behind.
+    if (::unlinkat(dir.fd, kRecord, 0) != 0 && errno != ENOENT) {
+        return std::string("the sign-in's record was not dropped: ") + std::strerror(errno);
+    }
+    const int at = ::openat(dir.fd, ".", kDirectory);
+    if (at >= 0) {
+        if (DIR* d = ::fdopendir(at)) {
+            std::vector<std::string> names;
+            while (const dirent* e = ::readdir(d)) {
+                if (stage_name_ok(e->d_name)) names.emplace_back(e->d_name);
+            }
+            ::closedir(d);
+            std::sort(names.begin(), names.end());
+            for (const std::string& n : names) {
+                struct stat sst{};
+                if (::fstatat(dir.fd, n.c_str(), &sst, AT_SYMLINK_NOFOLLOW) != 0 || !S_ISDIR(sst.st_mode) ||
+                    sst.st_uid != ::geteuid()) {
+                    continue;
+                }
+                std::error_code ec;
+                std::filesystem::remove_all(std::filesystem::path(path) / n, ec);
+            }
+        } else {
+            ::close(at);
+        }
+    }
+    if (!sync_fd(dir.fd)) return "the account's home was not synced";
+    return {};
+}
+
 }  // namespace nexus::app::signin

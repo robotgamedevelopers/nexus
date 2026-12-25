@@ -74,6 +74,12 @@ public:
     // The last error's words, for the server's log alone: never a path's content.
     const std::string& trouble() const { return trouble_; }
 
+    // Removes the account's login (/logout): its home file where the provider keeps one, the journal's record
+    // and every stage left behind, under the beside-directory's lock, as a sign-in's own run settles. A home, file or
+    // record that is not there is success, as a logout removes what is there. "busy": a sign-in of this account holds
+    // the lock; anything else is words for the logout's refusal.
+    static std::string forget_login(const std::string& home, const std::string& provider);
+
     // The stamp of the login that is there; empty for none. For the tests and the walk.
     std::string login_stamp();
     bool journalled() const;
