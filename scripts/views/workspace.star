@@ -42,7 +42,7 @@ _SLASH_COMMANDS = {
     "/goal": ("unavailable", -1),
     "/help": ("unavailable", 0),
     "/load": ("unavailable", 0),
-    "/logout": ("unavailable", 0),
+    "/logout": ("sign_out", 0),
     "/loud": ("unavailable", 0),
     "/merge": ("unavailable", 0),
     # The server answers /name itself, when the window sends it (app/sync/prompt_outbox.cpp apply_session_name):
@@ -92,7 +92,8 @@ def route_slash_command(text):
     if op == "restart" and args:
         return {"op": "notice", "args": [_RESTART_USAGE]}
     if len(args) > max_args:
-        usage = {"model": "/model [model [effort]]", "effort": "/effort [effort]", "sign_in": "/signin"}
+        usage = {"model": "/model [model [effort]]", "effort": "/effort [effort]", "sign_in": "/signin",
+                 "sign_out": "/logout"}
         return {"op": "notice", "args": ["Use " + usage.get(op, verb)]}
     return {"op": op, "args": args}
 

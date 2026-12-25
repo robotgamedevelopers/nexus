@@ -18,7 +18,7 @@ load("scripts/views/window_words.star", "fill")
 HEADING_GAP = 0.8
 PULSE = {"scanner_curve": [[0, 0], [0.5, 1], [1, 0]], "scanner_motion": "ease", "scanner_seconds": 1.5, "scanner_pulse_floor": 0.12, "scanner_peak": 3}
 
-_NAMES = {"archive": "archive_session", "secret": "secret"}
+_NAMES = {"archive": "archive_session", "secret": "secret", "logout": "logout"}
 
 def _outline(config):
     """The ring of a card that has the person's input: the prompt's caret, breathing slower (src/view.cpp modalOutline)."""
@@ -119,6 +119,8 @@ def view(state, layer = {}):
         }
         fields["ask"] = config["ui_text"]["sign_in_code_hint"] if ask["kind"] == "code" else ask_line(ask)
         fields.update({"account": ask["account"], "what": ask["what"], "why": ask["why"]})
+    elif modal["open"] == "logout":
+        fields["account"] = modal.get("account", "")
     else:
         fields["session"] = modal["session"] or config["ui_text"].get("session_unnamed", "session")
     align = "center" if declared["title_align"] == "center" else "start"
