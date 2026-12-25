@@ -42,6 +42,16 @@ std::string str_of(const Bytes& b) {
     return std::string(b.begin(), b.end());
 }
 
+// Sentence for a last committed frame that is present and whose payload CRC failed.
+std::string committed_tail_sentence(const std::string& dir, const std::string& aside, std::uint64_t cut_bytes,
+                                    std::uint64_t seq) {
+    return "nexus-server: store " + dir +
+           ": DAMAGED: the last change saved was damaged and is not in use (1 whole batch, " +
+           std::to_string(cut_bytes) + " bytes cut, seq " + std::to_string(seq) + " to seq " + std::to_string(seq) +
+           "); it is kept in " + dir + "/" + aside + ", and the store goes on from the batches before that change";
+}
+
+
 void test_retention_budget_after_reopen() {
     MemFs mem;
     OpenOptions opts;
@@ -821,6 +831,8 @@ void test_committed_log_floor_and_restore() {
     CHECK(repair->append(ByteSpan(full).subspan(boundary, full.size() - boundary)).is_ok());
     CHECK(repair->sync().is_ok());
     repair.reset();
+    Bytes prefix;
+    CHECK(mem.read_whole("floor/log", prefix).is_ok());
     CHECK(write("four").is_ok());
     CHECK(mem.read_whole("floor/log", full).is_ok());
     CHECK(mem.read_whole("floor/log.floor", floor).is_ok());
@@ -854,8 +866,56 @@ void test_committed_log_floor_and_restore() {
     CHECK(mem.write_new("floor/log", full).is_ok());
     CHECK(mem.sync_dir("floor").is_ok());
     mem.corrupt_durable("floor/log", full.size() - 1);
-    check_refusal();
-    mem.corrupt_durable("floor/log", full.size() - 1);
+    // The bytes of the last committed frame are present; only the payload CRC is wrong.
+    // Read-only still refuses and writes nothing. A writable open keeps that frame aside.
+    CHECK(get_u64(floor.data() + 4) == 4);
+    CHECK(get_u64(floor.data() + 12) == full.size());
+    CHECK(prefix.size() < full.size());
+    opts.read_only = true;
+    {
+        const Status st = Store::open(mem, "floor", opts, s);
+        CHECK(st.code() == Status::Code::Failed);
+        CHECK(st.message().find("committed") != std::string::npos);
+        CHECK(!s);
+        Bytes damaged = full;
+        damaged.back() ^= 0x5Au;
+        CHECK(mem.read_whole("floor/log", actual).is_ok() && actual == damaged);
+        CHECK(mem.read_whole("floor/log.floor", actual).is_ok() && actual == floor);
+        CHECK(mem.read_whole("floor/snapshot", actual).is_ok() && actual == snapshot);
+        std::vector<std::string> names;
+        CHECK(mem.list("floor", names).is_ok());
+        for (const std::string& name : names) {
+            CHECK(name.find("aside-log") == std::string::npos);
+        }
+    }
+    opts.read_only = false;
+    RecoveryReport report;
+    const Status opened = Store::open(mem, "floor", opts, s, &report);
+    CHECK(opened.is_ok());
+    CHECK(s->seq() == 3);
+    CHECK(s->get("fleet_machine", "one") && s->get("fleet_history", "one"));
+    CHECK(s->get("fleet_machine", "two") && s->get("fleet_history", "two"));
+    CHECK(s->get("fleet_machine", "three") && s->get("fleet_history", "three"));
+    CHECK(!s->get("fleet_machine", "four") && !s->get("fleet_history", "four"));
+    const std::string aside_name = "aside-log-" + std::to_string(prefix.size());
+    const std::uint64_t cut_bytes = static_cast<std::uint64_t>(full.size() - prefix.size());
+    CHECK(report.notice == committed_tail_sentence("floor", aside_name, cut_bytes, 4));
+    Bytes kept;
+    CHECK(mem.read_whole("floor/" + aside_name, kept).is_ok());
+    Bytes tail(full.begin() + static_cast<std::ptrdiff_t>(prefix.size()), full.end());
+    tail.back() ^= 0x5Au;
+    CHECK(kept == tail);
+    CHECK(mem.read_whole("floor/log", actual).is_ok() && actual == prefix);
+    CHECK(mem.read_whole("floor/log.floor", actual).is_ok());
+    CHECK(actual.size() == 24);
+    CHECK(get_u64(actual.data() + 4) == 3);
+    CHECK(get_u64(actual.data() + 12) == prefix.size());
+    CHECK(mem.read_whole("floor/snapshot", actual).is_ok() && actual == snapshot);
+    CHECK(s->close().is_ok());
+    s.reset();
+    CHECK(mem.write_new("floor/log", full).is_ok());
+    CHECK(mem.write_new("floor/log.floor", floor).is_ok());
+    CHECK(mem.sync_dir("floor").is_ok());
     CHECK(Store::open(mem, "floor", opts, s).is_ok());
     CHECK(s->seq() == 4 && s->get("fleet_machine", "four") && s->get("fleet_history", "four"));
     CHECK(s->compact().is_ok());
@@ -866,6 +926,229 @@ void test_committed_log_floor_and_restore() {
     CHECK(s->seq() == 4 && s->get("fleet_machine", "four") && s->get("fleet_history", "four"));
 
     std::printf("  PASS test_committed_log_floor_and_restore\n");
+}
+
+
+void test_committed_damaged_tail_aside_stops() {
+    // A torn tail with no floor is still cut in place. No aside file.
+    {
+        MemFs mem;
+        OpenOptions opts;
+        opts.auto_compact_bytes = 0;
+        std::unique_ptr<Store> s;
+        CHECK(Store::open(mem, "torn", opts, s).is_ok());
+        CHECK(s->transact([](Transaction& tx) { return tx.put("t", "k", bytes_of("v")); }).is_ok());
+        CHECK(s->close().is_ok());
+        CHECK(mem.remove("torn/log.floor").is_ok());
+        CHECK(mem.sync_dir("torn").is_ok());
+        std::unique_ptr<AppendFile> extra;
+        CHECK(mem.open_append("torn/log", extra).is_ok());
+        const std::uint8_t junk[4] = {0x01, 0x02, 0x03, 0x04};
+        CHECK(extra->append(ByteSpan(junk)).is_ok());
+        CHECK(extra->sync().is_ok());
+        extra.reset();
+        RecoveryReport rep;
+        CHECK(Store::open(mem, "torn", opts, s, &rep).is_ok());
+        CHECK(rep.notice.empty());
+        CHECK(rep.truncated_tail_bytes == 4);
+        CHECK(s->seq() == 1 && s->get("t", "k"));
+        std::vector<std::string> names;
+        CHECK(mem.list("torn", names).is_ok());
+        for (const std::string& name : names) {
+            CHECK(name.find("aside-log") == std::string::npos);
+        }
+        CHECK(s->close().is_ok());
+    }
+
+    struct CommittedTail {
+        Bytes log;
+        Bytes floor;
+        Bytes snapshot;
+        Bytes prefix;
+    };
+    CommittedTail src;
+    {
+        MemFs mem;
+        OpenOptions opts;
+        opts.auto_compact_bytes = 0;
+        std::unique_ptr<Store> s;
+        const auto write = [&](const char* key) {
+            return s->transact([&](Transaction& tx) {
+                Status put = tx.put("fleet_machine", key, bytes_of("value"));
+                if (!put.is_ok()) return put;
+                return tx.put("fleet_history", key, bytes_of("changed"));
+            });
+        };
+        CHECK(Store::open(mem, "kept", opts, s).is_ok());
+        CHECK(write("one").is_ok());
+        CHECK(s->compact().is_ok());
+        CHECK(write("two").is_ok());
+        const auto boundary = mem.durable_size("kept/log");
+        CHECK(write("three").is_ok());
+        Bytes through_three;
+        CHECK(mem.read_whole("kept/log", through_three).is_ok());
+        CHECK(mem.truncate_and_sync("kept/log", boundary).is_ok());
+        CHECK(write("four").code() == Status::Code::Refused);
+        std::unique_ptr<AppendFile> repair;
+        CHECK(mem.open_append("kept/log", repair).is_ok());
+        CHECK(repair->append(ByteSpan(through_three).subspan(boundary, through_three.size() - boundary)).is_ok());
+        CHECK(repair->sync().is_ok());
+        repair.reset();
+        CHECK(mem.read_whole("kept/log", src.prefix).is_ok());
+        CHECK(write("four").is_ok());
+        CHECK(mem.read_whole("kept/log", src.log).is_ok());
+        CHECK(mem.read_whole("kept/log.floor", src.floor).is_ok());
+        CHECK(mem.read_whole("kept/snapshot", src.snapshot).is_ok());
+        CHECK(s->close().is_ok());
+    }
+    CHECK(src.prefix.size() < src.log.size());
+    CHECK(get_u64(src.floor.data() + 4) == 4);
+    CHECK(get_u64(src.floor.data() + 12) == src.log.size());
+    const std::uint64_t cut_bytes = static_cast<std::uint64_t>(src.log.size() - src.prefix.size());
+    const std::string aside_base = "aside-log-" + std::to_string(src.prefix.size());
+    Bytes damaged = src.log;
+    damaged.back() ^= 0x5Au;
+    Bytes tail(src.log.begin() + static_cast<std::ptrdiff_t>(src.prefix.size()), src.log.end());
+    tail.back() ^= 0x5Au;
+
+    OpenOptions opts;
+    opts.auto_compact_bytes = 0;
+    const auto load = [&](MemFs& mem) {
+        CHECK(mem.make_dir("kept").is_ok());
+        CHECK(mem.write_new("kept/log", damaged).is_ok());
+        CHECK(mem.write_new("kept/log.floor", src.floor).is_ok());
+        CHECK(mem.write_new("kept/snapshot", src.snapshot).is_ok());
+        CHECK(mem.sync_dir("kept").is_ok());
+    };
+    const auto refuse_unchanged = [&](MemFs& mem, const Status& st) {
+        CHECK(st.code() == Status::Code::Failed);
+        CHECK(st.message().find("left as it is") != std::string::npos);
+        Bytes got;
+        CHECK(mem.read_whole("kept/log", got).is_ok() && got == damaged);
+        CHECK(mem.read_whole("kept/log.floor", got).is_ok() && got == src.floor);
+        CHECK(mem.read_whole("kept/snapshot", got).is_ok() && got == src.snapshot);
+        std::vector<std::string> names;
+        CHECK(mem.list("kept", names).is_ok());
+        for (const std::string& name : names) {
+            if (name.find("aside-log") == std::string::npos) continue;
+            CHECK(mem.durable_size("kept/" + name) == 0);
+        }
+        mem.crash(MemFs::CrashPlan{});
+        names.clear();
+        CHECK(mem.list("kept", names).is_ok());
+        for (const std::string& name : names) {
+            CHECK(name.find("aside-log") == std::string::npos);
+        }
+        CHECK(mem.read_whole("kept/log", got).is_ok() && got == damaged);
+        CHECK(mem.read_whole("kept/log.floor", got).is_ok() && got == src.floor);
+        CHECK(mem.durable_size("kept/log") == damaged.size());
+    };
+
+    {
+        MemFs mem;
+        load(mem);
+        mem.fail_next_write();
+        std::unique_ptr<Store> s;
+        refuse_unchanged(mem, Store::open(mem, "kept", opts, s));
+        CHECK(!s);
+    }
+    {
+        MemFs mem;
+        load(mem);
+        mem.fail_next_sync();
+        std::unique_ptr<Store> s;
+        refuse_unchanged(mem, Store::open(mem, "kept", opts, s));
+        CHECK(!s);
+    }
+    {
+        class AsideDirFail : public MemFs {
+        public:
+            bool fail_syncdir = false;
+            Status sync_dir(const std::string& dir) override {
+                if (fail_syncdir) {
+                    fail_syncdir = false;
+                    return Status::failed("injected aside directory sync failure");
+                }
+                return MemFs::sync_dir(dir);
+            }
+        };
+        AsideDirFail mem;
+        load(mem);
+        mem.fail_syncdir = true;
+        std::unique_ptr<Store> s;
+        refuse_unchanged(mem, Store::open(mem, "kept", opts, s));
+        CHECK(!s);
+    }
+
+    // Aside directory sync finished. The next step (floor, then the log) has not run.
+    {
+        MemFs mem;
+        load(mem);
+        bool once = true;
+        mem.set_step_observer([&](const char* what, const std::string& path) {
+            if (once && std::string(what) == "syncdir" && path == "kept") {
+                once = false;
+                mem.kill();
+            }
+        });
+        std::unique_ptr<Store> s;
+        const Status st = Store::open(mem, "kept", opts, s);
+        CHECK(st.code() == Status::Code::Failed);
+        CHECK(!s);
+        mem.set_step_observer(nullptr);
+        mem.crash(MemFs::CrashPlan{});
+        Bytes got;
+        CHECK(mem.read_whole("kept/log", got).is_ok() && got == damaged);
+        CHECK(mem.read_whole("kept/log.floor", got).is_ok() && got == src.floor);
+        Bytes kept_aside;
+        CHECK(mem.read_whole("kept/" + aside_base, kept_aside).is_ok() && kept_aside == tail);
+        RecoveryReport rep;
+        CHECK(Store::open(mem, "kept", opts, s, &rep).is_ok());
+        CHECK(rep.notice == committed_tail_sentence("kept", aside_base + ".1", cut_bytes, 4));
+        CHECK(s->seq() == 3);
+        CHECK(s->get("fleet_machine", "one") && s->get("fleet_machine", "three"));
+        CHECK(!s->get("fleet_machine", "four") && !s->get("fleet_history", "four"));
+        CHECK(mem.read_whole("kept/log", got).is_ok() && got == src.prefix);
+        CHECK(mem.read_whole("kept/log.floor", got).is_ok());
+        CHECK(get_u64(got.data() + 4) == 3);
+        CHECK(get_u64(got.data() + 12) == src.prefix.size());
+        CHECK(s->close().is_ok());
+    }
+
+    // Floor removal is durable, and the log is still the old length. The next open cuts it.
+    // Cutting first would leave the log shorter than the floor, and that open would keep refusing.
+    {
+        MemFs mem;
+        load(mem);
+        int syncdirs = 0;
+        mem.set_step_observer([&](const char* what, const std::string& path) {
+            if (std::string(what) == "syncdir" && path == "kept" && ++syncdirs == 2) {
+                mem.kill();
+            }
+        });
+        std::unique_ptr<Store> s;
+        const Status st = Store::open(mem, "kept", opts, s);
+        CHECK(st.code() == Status::Code::Failed);
+        CHECK(!s);
+        mem.set_step_observer(nullptr);
+        mem.crash(MemFs::CrashPlan{});
+        Bytes got;
+        CHECK(mem.read_whole("kept/log", got).is_ok() && got == damaged);
+        CHECK(mem.durable_size("kept/log") == damaged.size());
+        CHECK(mem.read_whole("kept/log.floor", got).code() == Status::Code::NotFound);
+        Bytes kept_aside;
+        CHECK(mem.read_whole("kept/" + aside_base, kept_aside).is_ok() && kept_aside == tail);
+        CHECK(Store::open(mem, "kept", opts, s).is_ok());
+        CHECK(s->seq() == 3);
+        CHECK(s->get("fleet_machine", "three") && !s->get("fleet_machine", "four"));
+        CHECK(mem.read_whole("kept/log", got).is_ok() && got == src.prefix);
+        CHECK(mem.read_whole("kept/log.floor", got).is_ok());
+        CHECK(get_u64(got.data() + 4) == 3);
+        CHECK(get_u64(got.data() + 12) == src.prefix.size());
+        CHECK(s->close().is_ok());
+    }
+
+    std::printf("  PASS test_committed_damaged_tail_aside_stops\n");
 }
 
 void test_floor_publish_failures() {
@@ -2241,6 +2524,7 @@ int main(int argc, char** argv) {
         test_mid_log_corruption_fails_loudly();
         test_legacy_floor_enrollment();
         test_committed_log_floor_and_restore();
+        test_committed_damaged_tail_aside_stops();
         test_floor_publish_failures();
         test_crash_after_parallel_floor_staging();
         test_sync_and_write_io_failures();
