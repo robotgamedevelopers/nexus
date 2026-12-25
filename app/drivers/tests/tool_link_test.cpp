@@ -200,8 +200,47 @@ void a_forfeit_while_a_conversation_is_resumed_is_heard() {
         for (const auto& l : muse_answers::at_start(r.written.back().dump(), "root")) r.host.enqueue_stdout_all(l);
         r.polls(1);
     }
-    r.say(kForfeit);
+    // A sub-agent's meanwhile is not the AI's own.
+    r.say(R"({"jsonrpc":"2.0","method":"mcpServer/forfeited","params":{"sessionId":"child","server":"nexus"}})");
     CHECK(r.count("mcpServer/reconnect") == 1);
+    CHECK(r.last("mcpServer/reconnect").get_str("id") != "nexus-reconnect-1");
+    r.say(kForfeit);
+    CHECK(r.count("mcpServer/reconnect") == 2 && r.last("mcpServer/reconnect").get_str("id") == "nexus-reconnect-1");
+}
+
+// Two prompts wait while the host that lost its tools ends its turn: the new one is given them in their order.
+void what_waits_keeps_its_order_on_the_new_host() {
+    Rig r;
+    r.turn("work");
+    const std::size_t hosts = r.host.spawned_specs().size();
+    r.say(kForfeit);
+    for (int i = 0; i < 3; ++i) r.answer(kRefused);
+    for (const char* text : {"first", "second"}) {
+        CHECK(r.mgr->submit_prompt("s", text, nullptr, /*is_peer=*/true, r.now += 10).is_ok());
+    }
+    CHECK(r.snap().queue.size() == 2 && r.snap().open_turn != 0);
+    r.say(R"({"jsonrpc":"2.0","method":"turn/completed","params":{"sessionId":"root","turnId":"t1","terminal":"completed"}})");
+    r.polls(muse_answers::kStartPolls);
+    CHECK(r.host.spawned_specs().size() == hosts + 1 && r.snap().open_turn != 0);
+    CHECK(r.last("turn/start").get("params")->get_str("displayText")->find("first") != std::string::npos);
+    CHECK(r.snap().queue.size() == 1 && r.snap().queue.front().text == "second");
+}
+
+// Its sub-agents end with the host, and the AI is told why in the turn that opens.
+void sub_agents_of_the_old_host_are_returned() {
+    Rig r;
+    r.turn("work");
+    r.say(R"({"jsonrpc":"2.0","method":"item/started","params":{"sessionId":"root","item":{"itemId":"c1","kind":"subagent","status":"inProgress","controlStatus":"running","agentPath":"main/spark/1","turnId":"t1"}}})");
+    r.say(kForfeit);
+    for (int i = 0; i < 3; ++i) r.answer(kRefused);
+    r.ends();
+    CHECK(r.snap().child_count == 1);
+    const std::size_t hosts = r.host.spawned_specs().size();
+    r.turn("more");
+    CHECK(r.host.spawned_specs().size() == hosts + 1 && r.snap().child_count == 0);
+    const std::string sent = r.last("turn/start").dump();
+    CHECK(sent.find("RETURNED: your driver was restarted because its connection to the nexus tools") != std::string::npos);
+    CHECK(sent.find("more") != std::string::npos);
 }
 
 // The link goes down while the host starts: it has had no turn, so its turn runs on it, and only the next has a new one.
@@ -289,6 +328,8 @@ int main() {
     RUN(a_host_that_cannot_reconnect_is_replaced());
     RUN(only_the_latest_answer_counts());
     RUN(a_forfeit_while_a_conversation_is_resumed_is_heard());
+    RUN(what_waits_keeps_its_order_on_the_new_host());
+    RUN(sub_agents_of_the_old_host_are_returned());
     RUN(a_host_that_starts_without_its_tools_still_runs_the_prompt());
     RUN(anothers_forfeit_costs_the_host_nothing());
     RUN(a_null_error_is_none_and_silence_is_down());

@@ -27,7 +27,8 @@
 
 namespace nexus::app::drivers {
 
-// What the AI is to be told. Every tool result made until it is given offers it; the one that carries it gives it.
+// What the AI is to be told. Every answer of the broker's to a tool call offers it until one has carried it. nexus cannot see
+// an answer thrown away: a call the person's stop or Muse's cancel ended can carry it to nobody.
 struct ToolNote {
     std::string text;
     bool given = false;
