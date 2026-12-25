@@ -76,6 +76,29 @@ def _one(f, inner, back):
     if k == "old-gone":
         return ("the update removed " + g("version") + ", which running turns use, and it could not be put back: " +
                 g("detail"))
+    if k == "book-unreadable":
+        return ("the book of vendor updates does not read" + (": " + inner if inner else "") +
+                "; no harness is updated until it does")
+    if k == "book-not-saved":
+        return "the book of vendor updates could not be saved" + (": " + inner if inner else "")
+    if k == "job-not-submitted":
+        return "the step could not be started" + (": " + inner if inner else "")
+    if k == "step-did-not-finish":
+        return "the step ended before it finished"
+    if k == "on-loop":
+        return "the step was asked to run on the server's loop, so nothing ran"
+    if k == "no-jobs":
+        return "the server runs no jobs"
+    if k == "job-refused":
+        return "the server refused the job: " + g("detail")
+    if k == "no-store":
+        return "the server has no store"
+    if k == "store-refused":
+        return "the store refused it: " + g("detail")
+    if k == "start-held-updating":
+        return "a start on " + g("harness") + " waits while it is updated in place"
+    if k == "start-held-going-back":
+        return "a start on " + g("harness") + " waits while it goes back to " + g("from")
     if k == "printed-no-version":
         return "`" + g("program") + " --version` printed no version"
     if k == "check-printed-no-version":
@@ -107,6 +130,66 @@ def _one(f, inner, back):
         return "no copy of " + (g("version") if g("version") else "the version before") + " was kept"
     if k == "back-not":
         return "after going back the version is not " + g("version")
+    # nexus's own copy of Codex (app/drivers/vendor_fetch.h; v1's nexus_rpc/harness_fetch.py, its words)
+    if k == "no-fetch":
+        return "nexus has no fetcher for " + g("harness") + " here, so nothing was installed"
+    if k == "fetch-failed":
+        what = g("harness") + (" " + g("version") if g("version") else "'s newest")
+        return "nexus could not fetch " + what + ", so nothing was installed: " + inner
+    if k == "fetch-placed-nothing":
+        return "nexus's fetch of " + g("harness") + " named no file it placed; nothing was switched"
+    if k == "places-not-file":
+        return ("the last link of " + g("program") + " does not name its file, so the version fetched could not be " +
+                "switched to; nothing was installed")
+    if k == "switch-failed":
+        return "the version fetched to " + g("placed") + " could not be switched to: " + g("detail")
+    if k == "no-answer-after-fetch":
+        return "after nexus switched it to the version fetched, " + g("program") + " answers no version: " + inner
+    if k == "back-onto-tried":
+        return ("the copy of " + g("version") + " would go back over " + g("path") + ", the file the version tried " +
+                "runs from, so it was not put back")
+    if k == "fetch-platform":
+        return ("no vendor build is fetched for " + g("system") + " on " + g("machine") + ": nexus fetches for Linux " +
+                "and macOS, on x86-64 and arm64 (on Windows, run nexus in WSL2)")
+    if k == "fetch-no-target":
+        return "Codex has no release for " + g("os") + " " + g("arch")
+    if k == "fetch-not-codex":
+        return "nexus fetches Codex here, not " + g("harness")
+    if k == "fetch-not-version":
+        return "'" + g("version") + "' is not a version"
+    if k == "fetch-vendor-not-version":
+        return "the vendor's version '" + g("version") + "' is not a version"
+    if k == "fetch-directory":
+        return g("directory") + " is not an absolute directory"
+    if k == "fetch-not-https":
+        return g("url") + " is not an HTTPS address"
+    if k == "fetch-no-network":
+        return "nexus has no way to the network here"
+    if k == "fetch-too-large":
+        return g("url") + " is larger than " + g("limit") + " bytes"
+    if k == "fetch-not-json":
+        return g("what") + " is not JSON"
+    if k == "fetch-not-object":
+        return g("what") + " is not a JSON object"
+    if k == "fetch-no-release":
+        return g("where") + " names no rust-v release"
+    if k == "fetch-wrong-release":
+        return g("where") + " is the release of " + g("found") + ", not " + g("version")
+    if k == "fetch-no-asset":
+        return "the Codex " + g("version") + " release has no one asset " + g("name")
+    if k == "fetch-asset-elsewhere":
+        return "the Codex " + g("version") + " release's " + g("name") + " is not at " + g("prefix")
+    if k == "fetch-no-digest":
+        return "the Codex " + g("version") + " release names no SHA-256 for " + g("name")
+    if k == "fetch-digest":
+        return (g("url") + ": its SHA256 is " + g("got") + ", and the vendor's is " + g("expected") +
+                ": not kept")
+    if k == "fetch-archive":
+        return g("url") + " is not a gzip tar archive nexus reads: " + ARCHIVE_FAULTS.get(g("fault"), g("fault"))
+    if k == "fetch-no-program":
+        return g("url") + " does not hold one program named " + g("name")
+    if k == "fetch-place":
+        return g("path") + " could not be written: " + g("detail")
     if k == "book-header":
         return "its first line is not `" + g("header") + "`"
     if k == "book-orphan-line":
@@ -152,6 +235,9 @@ def _one(f, inner, back):
                 "; update " + g("harness") + " by hand (" + vendor_update_manual(g("harness")) + ")")
     if k == "failed":
         return "the update failed, nothing changed: " + inner
+    if k == "will-go-back":
+        return ("the step did not end (" + inner + "); it may have installed, so " + g("from") +
+                " goes back at the next quiet moment, and starts run its copy or wait meanwhile")
 
     # what a harness is doing (the state column of `harnesses`)
     if k == "pinned":
@@ -205,6 +291,21 @@ def vendor_update_text(note):
     for n in reversed(_chain(note)):
         said = _one(n, said, _plain(_sub(n, "back")) if n["kind"] == "back-failed" else "")
     return said
+
+# Why an archive was refused (app/drivers/inflate.h Fault).
+ARCHIVE_FAULTS = {
+    "truncated": "it ends before its data does",
+    "header": "its gzip header is not one",
+    "block": "a compressed block is malformed",
+    "code": "a Huffman code in it is malformed",
+    "symbol": "a compressed symbol in it is malformed",
+    "distance": "a back reference in it points before its start",
+    "too-large": "it inflates past the limit",
+    "crc": "its CRC-32 does not match what it inflates to",
+    "size": "its length does not match what it inflates to",
+    "trailing": "bytes follow its last member",
+    "tar": "its tar headers are not ones nexus reads",
+}
 
 LOOKS = ["looked", "look-failed"]
 CHECKS = ["check-failed", "newer", "stays-refused", "stays-under-ceiling", "up-to-date"]
@@ -287,9 +388,100 @@ def test_vendor_updates_policy():
                    "why.program": "/srv/harness-binaries/codex"},
          "harness codex: the update failed, nothing changed: /srv/harness-binaries/codex is not an install codex's own " +
          "updater can update, so nothing was run; update it the way it was installed"),
+        ("claude", {"kind": "failed", "why": "book-not-saved", "why.why": "store-refused",
+                    "why.why.detail": "disk full"},
+         "harness claude: the update failed, nothing changed: the book of vendor updates could not be saved: the " +
+         "store refused it: disk full"),
+        ("grok", {"kind": "failed", "why": "job-not-submitted", "why.why": "job-refused", "why.why.detail": "closed"},
+         "harness grok: the update failed, nothing changed: the step could not be started: the server refused the " +
+         "job: closed"),
+        ("claude", {"kind": "newer", "harness": "claude", "installed": "2.1.289", "latest": "2.1.355",
+                    "beside": "yes"},
+         "harness claude: checked: 2.1.355 is newer than 2.1.289; it is installed beside the version the AIs on " +
+         "claude run, which their running turns keep"),
+        ("claude", {"kind": "will-go-back", "from": "2.1.289", "why": "step-did-not-finish"},
+         "harness claude: the step did not end (the step ended before it finished); it may have installed, so " +
+         "2.1.289 goes back at the next quiet moment, and starts run its copy or wait meanwhile"),
+        ("codex", {"kind": "check-failed", "why": "step-did-not-finish"},
+         "harness codex: checked: the check failed: the step ended before it finished"),
+        ("codex", {"kind": "look-failed", "why": "on-loop"},
+         "harness codex: looked: its version could not be read: the step was asked to run on the server's loop, so " +
+         "nothing ran"),
         ("muse", {"kind": "look-failed", "why": "printed-no-version", "why.program": "/h/bin/muse"},
          "harness muse: looked: its version could not be read: `/h/bin/muse --version` printed no version"),
+        # nexus's own copy of Codex: v1's own words (drivers/rpc/nexus_rpc/harness_fetch.py, src/server/harness_update.cpp
+        # on rowan/harness-update-busy-fleet), each under the update's failure.
+        ("codex", {"kind": "failed", "why": "fetch-failed", "why.harness": "codex", "why.version": "0.154.0",
+                   "why.why": "fetch-digest", "why.why.url": "https://github.com/openai/codex/releases/download/a.tgz",
+                   "why.why.got": "ab", "why.why.expected": "cd"},
+         "harness codex: the update failed, nothing changed: nexus could not fetch codex 0.154.0, so nothing was " +
+         "installed: https://github.com/openai/codex/releases/download/a.tgz: its SHA256 is ab, and the vendor's is " +
+         "cd: not kept"),
+        ("codex", {"kind": "failed", "why": "fetch-failed", "why.harness": "codex", "why.why": "fetch-no-release",
+                   "why.why.where": "https://api.github.com/repos/openai/codex/releases/latest"},
+         "harness codex: the update failed, nothing changed: nexus could not fetch codex's newest, so nothing was " +
+         "installed: https://api.github.com/repos/openai/codex/releases/latest names no rust-v release"),
+        ("codex", {"kind": "failed", "why": "places-not-file", "why.program": "/srv/harness-binaries/codex"},
+         "harness codex: the update failed, nothing changed: the last link of /srv/harness-binaries/codex does not " +
+         "name its file, so the version fetched could not be switched to; nothing was installed"),
+        ("codex", {"kind": "failed", "why": "switch-failed", "why.placed": "/srv/hb/codex-0.154.0-linux-x86_64/codex",
+                   "why.detail": "read-only"},
+         "harness codex: the update failed, nothing changed: the version fetched to " +
+         "/srv/hb/codex-0.154.0-linux-x86_64/codex could not be switched to: read-only"),
+        ("codex", {"kind": "failed", "why": "no-fetch", "why.harness": "codex"},
+         "harness codex: the update failed, nothing changed: nexus has no fetcher for codex here, so nothing was " +
+         "installed"),
+        ("codex", {"kind": "failed", "why": "fetch-placed-nothing", "why.harness": "codex"},
+         "harness codex: the update failed, nothing changed: nexus's fetch of codex named no file it placed; nothing " +
+         "was switched"),
+        ("codex", {"kind": "refused", "from": "0.153.4", "to": "(no version)", "why": "no-answer-after-fetch",
+                   "why.program": "/srv/hb/codex", "why.why": "command", "why.why.command": "/srv/hb/codex --version",
+                   "why.why.end": "exited", "why.why.code": "1"},
+         "harness codex: refused (no version) and went back to 0.153.4: after nexus switched it to the version " +
+         "fetched, /srv/hb/codex answers no version: `/srv/hb/codex --version` exited with status 1"),
+        ("codex", {"kind": "back-failed", "harness": "codex", "from": "0.153.4", "to": "0.154.0",
+                   "back": "back-onto-tried", "back.version": "0.153.4", "back.path": "/srv/hb/codex-0.154.0/codex"},
+         "harness codex: refused 0.154.0 but could not go back to 0.153.4: the copy of 0.153.4 would go back over " +
+         "/srv/hb/codex-0.154.0/codex, the file the version tried runs from, so it was not put back; update codex " +
+         "by hand (`codex update`)"),
     ]
+    fetches = [
+        ({"kind": "fetch-platform", "system": "win32", "machine": "x86_64"},
+         "no vendor build is fetched for win32 on x86_64: nexus fetches for Linux and macOS, on x86-64 and arm64 " +
+         "(on Windows, run nexus in WSL2)"),
+        ({"kind": "fetch-no-target", "os": "freebsd", "arch": "x86_64"}, "Codex has no release for freebsd x86_64"),
+        ({"kind": "fetch-not-codex", "harness": "grok"}, "nexus fetches Codex here, not grok"),
+        ({"kind": "fetch-not-version", "version": "../x"}, "'../x' is not a version"),
+        ({"kind": "fetch-vendor-not-version", "version": "x/y"}, "the vendor's version 'x/y' is not a version"),
+        ({"kind": "fetch-directory", "directory": "rel/dir"}, "rel/dir is not an absolute directory"),
+        ({"kind": "fetch-not-https", "url": "http://x"}, "http://x is not an HTTPS address"),
+        ({"kind": "fetch-no-network"}, "nexus has no way to the network here"),
+        ({"kind": "fetch-too-large", "url": "https://x", "limit": "16777216"}, "https://x is larger than 16777216 bytes"),
+        ({"kind": "fetch-not-json", "what": "https://x"}, "https://x is not JSON"),
+        ({"kind": "fetch-not-object", "what": "https://x"}, "https://x is not a JSON object"),
+        ({"kind": "fetch-wrong-release", "where": "https://x/tags/rust-v0.154.0", "found": "0.155.0",
+          "version": "0.154.0"}, "https://x/tags/rust-v0.154.0 is the release of 0.155.0, not 0.154.0"),
+        ({"kind": "fetch-no-asset", "version": "0.154.0", "name": "codex-aarch64-apple-darwin.tar.gz", "count": "2"},
+         "the Codex 0.154.0 release has no one asset codex-aarch64-apple-darwin.tar.gz"),
+        ({"kind": "fetch-asset-elsewhere", "version": "0.154.0", "name": "codex-a.tar.gz",
+          "prefix": "https://github.com/openai/codex/releases/download/"},
+         "the Codex 0.154.0 release's codex-a.tar.gz is not at https://github.com/openai/codex/releases/download/"),
+        ({"kind": "fetch-no-digest", "version": "0.154.0", "name": "codex-a.tar.gz"},
+         "the Codex 0.154.0 release names no SHA-256 for codex-a.tar.gz"),
+        ({"kind": "fetch-archive", "url": "https://x", "fault": "crc"},
+         "https://x is not a gzip tar archive nexus reads: its CRC-32 does not match what it inflates to"),
+        ({"kind": "fetch-no-program", "url": "https://x", "name": "codex-a"},
+         "https://x does not hold one program named codex-a"),
+        ({"kind": "fetch-place", "path": "/srv/hb/codex-0.154.0-linux-x86_64/codex", "detail": "No space left on device"},
+         "/srv/hb/codex-0.154.0-linux-x86_64/codex could not be written: No space left on device"),
+    ]
+    for note, want in fetches:
+        if vendor_update_text(note) != want:
+            fail("vendor_update_text(%s): %s" % (note["kind"], vendor_update_text(note)))
+    for fault in ["truncated", "header", "block", "code", "symbol", "distance", "too-large", "crc", "size", "trailing",
+                  "tar"]:
+        if fault not in ARCHIVE_FAULTS:
+            fail("every archive fault has words: " + fault)
     for harness, note, want in cases:
         said = vendor_update_line(harness, note)
         if said != want:
@@ -303,6 +495,14 @@ def test_vendor_updates_policy():
         ({"kind": "going-back", "from": "1.0.92"}, "going back to 1.0.92 after a stop in the middle of an update"),
         ({"kind": "phase", "phase": "waiting", "target": "2.1.333"}, "waiting to install 2.1.333"),
         ({"kind": "phase", "phase": "idle"}, "idle"),
+        ({"kind": "book-unreadable", "why": "no-store"},
+         "the book of vendor updates does not read: the server has no store; no harness is updated until it does"),
+        ({"kind": "book-unreadable"}, "the book of vendor updates does not read; no harness is updated until it does"),
+        ({"kind": "no-jobs"}, "the server runs no jobs"),
+        ({"kind": "start-held-updating", "harness": "antigravity"},
+         "a start on antigravity waits while it is updated in place"),
+        ({"kind": "start-held-going-back", "harness": "claude", "from": "2.1.289"},
+         "a start on claude waits while it goes back to 2.1.289"),
         ({"kind": "foreign", "harness": "codex", "version": "0.153.4", "program": "/srv/harness-binaries/codex"},
          "on 0.153.4, at /srv/harness-binaries/codex, which its own updater cannot update; reports its version; " +
          "update it the way it was installed"),

@@ -326,6 +326,8 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/engine_grants.cpp
         engine/broker_walled_run.h
         engine/broker_walled_run.cpp
+        engine/vendor_updates.h
+        engine/vendor_updates.cpp
         engine/composer_checkpoint.h
         engine/roster_selection.h
         engine/tab_order.h

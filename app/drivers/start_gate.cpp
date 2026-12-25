@@ -7,11 +7,13 @@
 //   start_driver -> pass_start_gate: 1. the AI's committed definition (set_definition_required)
 //                                    2. its account's login            (set_login_gate; and sign_in.cpp, for a provider
 //                                       that cannot be reached)
+//                                    3. its program                    (set_program_gate: a vendor's update may hold it)
 //                                    then the launch
 //
 //   A need that is not there yet: start_driver returns ok with no driver, and waits_to_start says so. Prompts wait in the
 //     session's queue meanwhile, and another AI's message stays the bus's (driver_not_ready).
-//   What was waited for has come (definition_landed, login_answered, login_reached): start_arrived, which starts again from the first
+//   What was waited for has come (definition_landed, login_answered, login_reached,
+//     programs_answered): start_arrived, which starts again from the first
 //     need. A definition that landed is good for the one start it was read for, however long that waits for its login.
 //   Refused, at any need: refuse_start. The queue is kept, the reason is said once, and it counts as a failed start (v1
 //     supervisor.cpp:1893-1929), so another AI's message does not try it without end. A start that belongs to a /restart
@@ -32,7 +34,7 @@ namespace nexus::app::drivers {
 
 Status DriverSessionManager::pass_start_gate(Runtime& rt, bool& ready) {
     ready = false;
-    rt.login_wait = false;
+    rt.login_wait = rt.program_wait = false;
     if (needs_definition(rt) && rt.definition != DefinitionWait::Fresh) {
         if (rt.definition == DefinitionWait::None) rt.definition = DefinitionWait::Wanted;
         return Status::ok();
@@ -49,6 +51,13 @@ Status DriverSessionManager::pass_start_gate(Runtime& rt, bool& ready) {
             case StartAnswer::Refused:
                 end_start_wait(rt);
                 return Status::refused(why.empty() ? std::string("its login was refused") : std::move(why));
+        }
+    }
+    if (program_gate_ && rt.snap.config.harness != Harness::Mock) {
+        std::string program, held;
+        if (!program_gate_(rt.snap.config.harness, rt.snap.config.binary, &program, &held)) {
+            rt.program_wait = true;
+            return Status::ok();
         }
     }
     end_start_wait(rt);
@@ -185,6 +194,24 @@ Status DriverSessionManager::login_answered(const std::string& account, std::uin
         if (!ss.is_ok() && first.is_ok()) first = std::move(ss);
     }
     return first;
+}
+
+// ---- 3. Its program, while its vendor's update changes it in place ----
+
+Status DriverSessionManager::programs_answered(std::uint64_t now_ms) {
+    std::vector<std::string> waiting;
+    for (const auto& [id, rt] : sessions_) {
+        if (rt.program_wait) waiting.push_back(id);
+    }
+    for (const std::string& id : waiting) {
+        const auto it = sessions_.find(id);
+        if (it == sessions_.end() || !it->second.program_wait) continue;
+        std::string program, held;
+        if (program_gate_ && !program_gate_(it->second.snap.config.harness, it->second.snap.config.binary, &program, &held)) continue;
+        const Status ss = start_arrived(it->second, now_ms);
+        if (!ss.is_ok() && store_.failed()) return ss;
+    }
+    return Status::ok();
 }
 
 }  // namespace nexus::app::drivers

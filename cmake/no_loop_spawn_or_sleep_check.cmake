@@ -59,6 +59,8 @@ set(PINNED_ALLOW_ENTRIES
     "app/engine/application_pair.cpp=3"
     # Nexus.app's own loop (Presenter::wait, for the display, the person or a child), not the server RPC loop.
     "app/engine/macos_client_main.mm=1"
+    # A vendor update step's worker waiting (bounded wait_for x1) for the walled run it handed to the loop; never the loop.
+    "app/engine/vendor_updates.cpp=1"
 )
 
 if(DEFINED EXTRA_ALLOW_FILE AND NOT "${EXTRA_ALLOW_FILE}" STREQUAL "")

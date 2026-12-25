@@ -19,6 +19,7 @@
 #include "app/engine/attention_facts.h"
 #include "app/engine/client_channel.h"
 #include "app/engine/walled_runner.h"
+#include "app/engine/vendor_updates.h"
 #include "app/engine/driver_polling.h"
 #include "app/engine/jobs_store.h"
 #include "app/engine/roster_settings.h"
@@ -143,6 +144,8 @@ struct EngineConfig {
     std::shared_ptr<class TokenEndpoint> claude_token_endpoint_override;
     // Whether a provider's sign-in host answers, for tests: empty, or the network's cause (app/outbound/reach.h).
     std::function<std::string(const std::string& host)> login_reach_override;
+    // The files a vendor's update reads and writes, for tests (vendor_update_posix.h in the server).
+    std::function<drivers::vendor_update::Ports()> vendor_file_ports_override;
     // Deterministic frame time for pixel comparisons across independent renderers.
     AnimationClock::Clock::time_point (*frame_time_override)(std::uint64_t) = nullptr;
     // The date the window's clock shows; with the frames' time held and no date given, the window has no clock.
@@ -655,6 +658,7 @@ private:
     void make_committed_loader();
     core::platform::Status ask_registry(const std::string& session_id, const std::string& ai, RegistryLanded landed);
     AsyncConnectionTag committed_conn(const std::string& session_id, const std::string& ai);
+    std::unique_ptr<VendorUpdates> vendor_updates_;   // the vendor CLI updater (vendor_updates.h)
     AsyncConnectionTag default_async_conn_;
     AsyncConnectionTag active_async_conn_;
     AsyncMcpToolPlanner async_mcp_planner_;

@@ -65,6 +65,10 @@ target_compile_options(app_drivers_muse_spawns_walk PRIVATE ${app_drivers_test_w
 add_executable(app_drivers_vendor_update_walk vendor_update_walk.cpp)
 target_link_libraries(app_drivers_vendor_update_walk PRIVATE nexus_app_drivers_base)
 target_compile_options(app_drivers_vendor_update_walk PRIVATE ${app_drivers_test_warnings})
+# The server's half of it (vendor_update_service.h): the trace walk (models/VendorUpdateServiceTrace.tla).
+add_executable(app_drivers_vendor_update_service_walk vendor_update_service_walk.cpp)
+target_link_libraries(app_drivers_vendor_update_service_walk PRIVATE nexus_app_drivers_base)
+target_compile_options(app_drivers_vendor_update_service_walk PRIVATE ${app_drivers_test_warnings})
 
 # The usage book's trace walk (models/UsageBookTrace.tla).
 add_executable(app_drivers_usage_book_walk usage_book_walk.cpp)
@@ -181,10 +185,48 @@ if(APP_DRIVERS_TESTS)
     add_executable(app_drivers_vendor_update_test vendor_update_test.cpp)
     target_link_libraries(app_drivers_vendor_update_test PRIVATE nexus_app_drivers_base)
     target_compile_options(app_drivers_vendor_update_test PRIVATE ${app_drivers_test_warnings})
-    foreach(group versions engine steps text)
+    foreach(group versions engine steps text places)
         add_test(NAME app_drivers_vendor_update_${group} COMMAND app_drivers_vendor_update_test ${group})
         set_tests_properties(app_drivers_vendor_update_${group} PROPERTIES LABELS unit TIMEOUT 60)
     endforeach()
+    # The server's half (vendor_update_service.h): the tick, the start gate, the book, the narrowed run port.
+    add_executable(app_drivers_vendor_update_service_test vendor_update_service_test.cpp)
+    target_link_libraries(app_drivers_vendor_update_service_test PRIVATE nexus_app_drivers_base)
+    target_compile_options(app_drivers_vendor_update_service_test PRIVATE ${app_drivers_test_warnings})
+    foreach(group cycle gate unended book narrow)
+        add_test(NAME app_drivers_vendor_update_service_${group} COMMAND app_drivers_vendor_update_service_test ${group})
+        set_tests_properties(app_drivers_vendor_update_service_${group} PROPERTIES LABELS unit TIMEOUT 60)
+    endforeach()
+
+    # The real file ports of a vendor update (vendor_update_posix.h) on a real filesystem, and update() and recover()
+    # over them with a fake run and canary: Claude's, Codex's and a plain file's shapes, in a directory of its own in
+    # the working directory. POSIX only: on Windows the ports refuse.
+    if(NOT WIN32)
+        add_executable(app_drivers_vendor_update_posix_test vendor_update_posix_test.cpp)
+        target_link_libraries(app_drivers_vendor_update_posix_test PRIVATE nexus_app_drivers_base)
+        target_compile_options(app_drivers_vendor_update_posix_test PRIVATE ${app_drivers_test_warnings})
+        add_test(NAME app_drivers_vendor_update_posix COMMAND app_drivers_vendor_update_posix_test)
+        set_tests_properties(app_drivers_vendor_update_posix PROPERTIES LABELS functional TIMEOUT 60
+            WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+    endif()
+
+    # gzip, DEFLATE and ustar read from memory (inflate.h): Python-made vectors, built streams, every refusal.
+    add_executable(app_drivers_inflate_test inflate_test.cpp)
+    target_link_libraries(app_drivers_inflate_test PRIVATE nexus_app_drivers_base)
+    target_compile_options(app_drivers_inflate_test PRIVATE ${app_drivers_test_warnings})
+    add_test(NAME app_drivers_inflate COMMAND app_drivers_inflate_test)
+    set_tests_properties(app_drivers_inflate PROPERTIES LABELS unit TIMEOUT 60)
+
+    # nexus's own fetch of Codex (vendor_fetch.h): a fake network, files only in the test's own directory.
+    if(NOT WIN32)
+        add_executable(app_drivers_vendor_fetch_test vendor_fetch_test.cpp)
+        target_link_libraries(app_drivers_vendor_fetch_test PRIVATE nexus_app_drivers_base)
+        target_compile_options(app_drivers_vendor_fetch_test PRIVATE ${app_drivers_test_warnings})
+        foreach(group release archive place port)
+            add_test(NAME app_drivers_vendor_fetch_${group} COMMAND app_drivers_vendor_fetch_test ${group})
+            set_tests_properties(app_drivers_vendor_fetch_${group} PROPERTIES LABELS unit TIMEOUT 60)
+        endforeach()
+    endif()
 
     add_test(NAME app_drivers_mock_refused COMMAND app_drivers_mock_refused_test --mock-refused)
     set_tests_properties(app_drivers_mock_refused PROPERTIES LABELS unit TIMEOUT 60)

@@ -2753,6 +2753,23 @@ Status UnifiedServerEngine::open_components(
         std::fprintf(stderr, "nexus-server: no %s: every AI starts without its definition in nova-config\n",
                      identities_path(cfg_.state_dir).c_str());
     }
+    // Not on a stand-in process host, whose programs are no vendor's: a test that wants it gives its own file ports.
+    if (drivers_ && store_ && (cfg_.driver_process_host_override == nullptr || cfg_.vendor_file_ports_override)) {
+        VendorUpdates::Config vcfg;
+        vcfg.state_dir = cfg_.state_dir;
+        vcfg.jobs = created_jobs;
+        vcfg.conn = default_async_conn_;
+        vcfg.runner = walled_runner_.get();
+        vcfg.store = store_.get();
+        vcfg.drivers = drivers_.get();
+        vcfg.starlark = starlark_.get();
+        vcfg.now_ms = [clk = bus_clock_]() -> std::uint64_t { return clk != nullptr ? clk->now_ms() : 0ULL; };
+        vcfg.file_ports = cfg_.vendor_file_ports_override
+                              ? cfg_.vendor_file_ports_override
+                              : [] { return drivers::vendor_update::posix_file_ports(); };
+        vendor_updates_ = std::make_unique<VendorUpdates>(std::move(vcfg));
+        vendor_updates_->open();
+    }
 
     bcfg.child_batch_visible = [this](const broker::CallerContext& caller) {
         return child_batch_hooks_.visible && child_batch_hooks_.visible(caller);
@@ -3432,10 +3449,12 @@ std::size_t UnifiedServerEngine::announce_bus_set_aside() {
 void UnifiedServerEngine::close() {
     server_guid_.clear();
     open_ = false;
+    if (vendor_updates_) vendor_updates_->close();   // its workers' waits end before the coordinator joins them
     if (seat_endpoints_) seat_endpoints_->shutdown();
     if (const auto jobs = shared_async_jobs()) jobs->shutdown();
     committed_loader_.reset();
     committed_conns_.clear();
+    vendor_updates_.reset();
     walled_runner_.reset();
     {
         std::lock_guard<std::mutex> lock(pending_batch_mu_);
@@ -4293,6 +4312,7 @@ std::size_t UnifiedServerEngine::tick_bus() {
         if (cfg_.allow_window_prompt && !dispatch_window_prompts(now_ms).is_ok()) {
             std::fprintf(stderr, "nexus engine: prompt delivery needs recovery\n");
         }
+        if (vendor_updates_) vendor_updates_->tick();
         const auto local_routes = window_prompt_routes();
         // How long a turn ran and when an AI is checked again are told by a clock that is never set back (v1
         // server.cpp:124); a test's clock is both.

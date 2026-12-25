@@ -85,9 +85,13 @@ struct Updater {
     // The directory (a part of a path) its updater installs each version in and switches a link into: a program whose
     // chain passes through it is updated beside its old version (through_own_dir()). Empty: none.
     std::string beside_dir;
-    bool automatic() const { return !install.empty(); }
+    // Its install is nexus's own fetch (Ports::fetch; own_copy, as v1's `places`): no program is run; the version is
+    // placed beside the one before and the program's last link switched to it (a program that is a file is made a
+    // link). It installs beside, and may begin while turns run whether or not the program resolves through a link.
+    bool places = false;
+    bool automatic() const { return !install.empty() || places; }
     bool can_check() const { return !check.empty(); }
-    bool named() const;                 // install names {version}
+    bool named() const;                 // install names {version} (nexus's own fetch always does)
 };
 
 // The harnesses nexus knows how to update, and how (v1.0.80's table).
@@ -156,6 +160,13 @@ struct Book {
     // before_chain; not written): the real file before stays where it is, so starts are pinned to it, and the way
     // back after a stop may run while turns run (it only switches links back).
     bool before_beside = false;
+    // The program is nexus's own copy (use()'s `own`: own_copy gave a placing updater for it): it may begin while turns
+    // run, link or not (v1's besideInstall: `places` alone suffices). Not kept: use() says it each time.
+    bool own = false;
+    // During a step (from its start, kept across a stop): the file or directory the copy in kept_unit was made of (the
+    // one the program's last link named, or the program itself), where a recovery puts the version before back. v2's
+    // key; empty for a book from before it.
+    std::string kept_was;
     Outcome outcome = Outcome::None;
     Note check_note;                    // what the last check or look said
     Note update_note;                   // the last update, refusal or failure
@@ -225,7 +236,9 @@ public:
     // the program resolves through its updater's own directory (through_own_dir() of its chain, read by the server);
     // only then may an updater that installs beside (Updater::beside) begin while turns run, as v1's besideInstall: any
     // other program (its own file, or a link of npm's or brew's) waits for a quiet moment. update() checks it again.
-    Note use(const std::string& harness, const std::string& program, bool linked = false);
+    // `own`: the program is nexus's own copy (own_copy() gave a placing updater for it), which installs beside with or
+    // without a link; it also lifts a `foreign` mark (that install is now nexus's to update).
+    Note use(const std::string& harness, const std::string& program, bool linked = false, bool own = false);
     // The step the last next() took has begun: where its copy of the version before is kept, the chain the program
     // resolves through and its real file (kept_paths(), read before anything is changed).
     void begin_step(const std::string& harness, const Kept& kept);
@@ -297,6 +310,11 @@ struct Ports {
     // The no-provider check of every AI on `harness`, as their sessions would start now on the program as it is
     // installed: never the copy starts are pinned to while a step runs.
     std::function<bool(const std::string& harness, std::vector<Ready>* ais, Note* why)> canary;
+    // nexus's own fetch, for an updater that places (Updater::places): `version` of `harness` (its newest when empty)
+    // fetched for this machine, verified, and placed in a file of its own beside the version before, never over a file
+    // a running turn uses; that file's absolute path in `placed`. The real one is vendor_fetch.h fetch_port(); empty
+    // where the server has none (a placing update then fails, nothing installed).
+    std::function<bool(const std::string& harness, const std::string& version, std::string* placed, Note* why)> fetch;
 };
 
 // The program's chain passes through its updater's own directory, with an updater that installs beside (a link of
@@ -313,6 +331,7 @@ struct Kept {
     std::string program;
     std::vector<Link> chain;
     std::string real;
+    std::string was;   // what the copy is of: the file or directory the program's last link names, or the program
 };
 Kept kept_paths(const std::string& program, const std::string& from, const std::string& keep_dir, Ports& ports);
 
@@ -335,10 +354,12 @@ Result update(const Updater& u, const std::string& program, const std::string& t
 // empty), that chain is put back, each link that names something else flipped back, innermost first, the version
 // before put back from the copy the book names where it is gone. Without one (a v1.0.80 book), the copy the book
 // names (`kept_unit`; for a v1.0.80 book, which names none, the one copy in keep_dir/from that is whole) goes back
-// where the program's last link names now.
+// where the program's last link names now, or to `kept_was` (the book's): where the copy came from, for nexus's own copies,
+// whose every version's file bears the same name (codex-<version>-<platform>/codex); it is taken only when it is the
+// program, or beside (or in a directory beside) the file the program's last link names now.
 Result recover(const std::string& program, const std::string& from, const std::string& kept_unit,
                const std::string& keep_dir, Ports& ports, const std::vector<Link>& before_chain = {},
-               const std::string& before_real = {});
+               const std::string& before_real = {}, const std::string& kept_was = {});
 // The program file a start of the harness runs while its book is in a step or read back in the middle of one: the real
 // file it ran before the step, while it is there (an updater that installs beside leaves it, in its bundle); else the
 // copy the book names, when it is under keep_dir/from and whole. "" when there is none: no copy was kept yet, so the
@@ -346,5 +367,15 @@ Result recover(const std::string& program, const std::string& from, const std::s
 // be pinned to it (part 2's server holds starts then). The real file before is taken only when the recorded chain
 // passes through the updater's own directory (Book::before_beside): any other may be rewritten in place.
 std::string pin_for(const Book& b, const std::string& keep_dir, Ports& ports);
+
+// The directory nexus places its own copies of harness programs in: `server_dir`/harness-binaries (v1's).
+std::string harness_binaries(const std::string& server_dir);
+// The updater for a harness program nexus holds in its own folder (`real`, the program's real file, under
+// harness_binaries(`server_dir`)), as v1's ownCopy: Codex there was placed by nexus (vendor_fetch.h), and `codex update`
+// cannot update it (it finds no install method of its own); it is updated as nexus placed it: fetched for this machine
+// through Ports::fetch into harness-binaries/codex-<version>-<os>-<arch>/codex and the program's last link switched to
+// it (Updater::places, beside). Any other program, or another harness, `u` as it is (a Codex elsewhere that is not
+// its standalone install stays foreign: updated by hand).
+Updater own_copy(const Updater& u, const std::string& real, const std::string& server_dir);
 
 } // namespace nexus::app::drivers::vendor_update

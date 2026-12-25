@@ -262,10 +262,16 @@ endforeach()
 # Seeds 37 and 52: Claude's two links on macOS (seed 1 mod 3, the walk's bundle shape) with a stop mid-step (2 mod 5).
 # Seeds 2 and 26: an updater that installs beside on a program outside its own directory (2 mod 3, 2 or 3 mod 4): its
 # own file (2), behind another installer's link (26).
-foreach(seed 1 2 3 4 5 6 7 8 26 37 52)
+# Seeds from 100 walk nexus's own copy of Codex (own_copy: its fetch places, update() switches the link): 102, 112 and
+# 118 with the program a file of its own at first (102 also stops mid-step and leaves no version once, 112 stops), 103
+# a link that goes back from a version once.
+foreach(seed 1 2 3 4 5 6 7 8 26 37 52 102 103 112 118)
     app_drivers_tlc(app_drivers_tlc_vendor_update_trace_${seed} VendorUpdateTrace VendorUpdateTrace.cfg pass
                     WALK app_drivers_vendor_update_walk DATA VendorUpdateTraceData SEED ${seed} STEPS 200)
 endforeach()
+# nopin on nexus's own copy whose program is a file: unpinned, a start runs the version on trial through the new link.
+app_drivers_tlc(app_drivers_tlc_vendor_update_trace_faulty_nopin_own VendorUpdateTrace VendorUpdateTrace.cfg deadlock
+                WALK app_drivers_vendor_update_walk DATA VendorUpdateTraceData SEED 102 STEPS 200 FAULTY nopin)
 # Faulty C++ walks: the un-faulted model must reject each (a step it cannot take to the code's state).
 foreach(fault busy keep nopin rate crashpin anylink)
     app_drivers_tlc(app_drivers_tlc_vendor_update_trace_faulty_${fault} VendorUpdateTrace VendorUpdateTrace.cfg deadlock
@@ -340,3 +346,29 @@ endforeach()
 app_drivers_tlc(app_drivers_tlc_take_queue_trace_faulty_stop_agents AppTakeQueueTrace AppTakeQueueTrace.cfg invariant
                 PROPERTY TraceKeepsAgents
                 WALK app_drivers_take_queue_walk DATA AppTakeQueueTraceData SEED 1 STEPS 120 FAULTY stop-agents)
+# The server's half of it (app/drivers/vendor_update_service.h): one step at a time, the pin set and the book saved
+# before the job, the start gate, a stop at any point, a book that does not read.
+app_drivers_tlc(app_drivers_tlc_vendor_update_service VendorUpdateService VendorUpdateService.cfg pass)
+# Reversed witnesses: each planted fault must be refused by the invariant it breaks.
+foreach(pair SubmitFirst:SavedBeforeJob PinLate:StartsOnGood InPlacePin:StartsOnGood FreshBook:NoFreshBook
+             AbortLifts:StartsOnGood TwoRun:OneAtATime)
+    string(REPLACE ":" ";" parts ${pair})
+    list(GET parts 0 fault)
+    list(GET parts 1 invariant)
+    string(TOLOWER ${fault} lower)
+    app_drivers_tlc(app_drivers_tlc_vendor_update_service_witness_${lower} VendorUpdateService
+                    witnesses/WVendorUpdateService${fault}.cfg invariant PROPERTY ${invariant})
+endforeach()
+foreach(seed 1 2 3 4 5 6 7 8)
+    app_drivers_tlc(app_drivers_tlc_vendor_update_service_trace_${seed} VendorUpdateServiceTrace
+                    VendorUpdateServiceTrace.cfg pass
+                    WALK app_drivers_vendor_update_service_walk DATA VendorUpdateServiceTraceData SEED ${seed} STEPS 200)
+endforeach()
+# Faulty C++ walks (each fault in the walk's own hooks and fakes, none in Service): the un-faulted model must reject
+# each (a record no step of the spec reaches).
+foreach(fault submitfirst pinlate inplacepin freshbook)
+    app_drivers_tlc(app_drivers_tlc_vendor_update_service_trace_faulty_${fault} VendorUpdateServiceTrace
+                    VendorUpdateServiceTrace.cfg deadlock
+                    WALK app_drivers_vendor_update_service_walk DATA VendorUpdateServiceTraceData SEED 1 STEPS 120
+                    FAULTY ${fault})
+endforeach()

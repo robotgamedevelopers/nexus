@@ -348,6 +348,13 @@ public:
     // answers from Starlark (scripts/views/driver_notices.star). With none set, or no answer, the reason stands alone.
     using StartRefusedWords = std::function<std::string(const std::string& reason)>;
     void set_start_refused_words(StartRefusedWords fn) { start_refused_words_ = std::move(fn); }
+    // What a start runs while its harness's vendor CLI is being updated (vendor_update_service.h Service::start):
+    // true with the program to run in place of the session's binary, or false with why the start is held.
+    using ProgramGate = std::function<bool(Harness, const std::string& binary, std::string* program,
+                                           std::string* held)>;
+    void set_program_gate(ProgramGate fn) { program_gate_ = std::move(fn); }
+    // The starts that waited for a program ask the gate again: called when a step of an update may have ended.
+    Status programs_answered(std::uint64_t now_ms);
 
     // Whether this build of the library may start a Mock-harness driver for a non-admin session. Only the test
     // variant (nexus_app_drivers_mock_on, compiled with NEXUS_DRIVERS_MOCK_HARNESS=1) answers true: a Mock driver
@@ -639,7 +646,8 @@ public:
     SessionActivity session_activity(const std::string& session_id, std::uint64_t now_ms = 0) const;
     SessionActivity shown_activity(const std::string& session_id, std::uint64_t now_ms = 0) const;
 
-    // Quiet check across all sessions sharing `harness` (for safe-moment CLI updates).
+    // Quiet check across all sessions sharing `harness` (for safe-moment CLI updates): no turn open and no background
+    // work (a sub-agent) on any of them, as v1.0.80's Drivers::harnessQuiet.
     bool all_turns_quiet(Harness harness) const;
 
     // Swap row 3.10 (app/drivers/upgrade_drain.cpp), as v1.0.80's drain (src/server/drain.h): what an upgrade waits
@@ -681,6 +689,7 @@ private:
         // Where a start that waits for something stands (start_gate.cpp).
         DefinitionWait definition = DefinitionWait::None;
         bool login_wait = false;
+        bool program_wait = false;
         // Initialize, then ReadAccount (v1 backends.py:1736-1745: account/read before the thread; sign_in.cpp), then
         // OpenThread. models/CodexBoot.tla.
         enum class CodexBoot { Ready, Initialize, ReadAccount, OpenThread };
@@ -904,9 +913,11 @@ private:
     static void end_start_wait(Runtime& rt) {
         rt.definition = DefinitionWait::None;
         rt.login_wait = false;
+        rt.program_wait = false;
     }
     static bool waits_to_start(const Runtime& rt) {
-        return rt.definition == DefinitionWait::Wanted || rt.definition == DefinitionWait::Loading || rt.login_wait;
+        return rt.definition == DefinitionWait::Wanted || rt.definition == DefinitionWait::Loading || rt.login_wait ||
+               rt.program_wait;
     }
     bool needs_definition(const Runtime& rt) const;
     // A running driver whose instructions ride its first prompt (Grok, Muse) and are not in this process: it was
@@ -1087,6 +1098,7 @@ private:
     // Every launch's hook-call number, across all sessions and runtimes (a runtime replaced keeps none of its own).
     HookLaunchNumbers hook_launch_numbers_;
     StartRefusedWords start_refused_words_;
+    ProgramGate program_gate_;
     AdminAuthority admin_authority_;
     StartRefusal start_refusal_;
     bool start_refused(const SessionConfig& cfg) const { return start_refusal_ && !start_refusal_(cfg).empty(); }

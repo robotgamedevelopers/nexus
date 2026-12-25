@@ -661,6 +661,7 @@ void DriverSessionManager::shutdown() {
     set_start_refusal(nullptr);
     set_definition_required(nullptr);
     set_login_gate(nullptr);
+    set_program_gate(nullptr);
     set_turn_redactor_factory(nullptr);
     live_session_ = nullptr;
     sessions_.clear();
@@ -1670,6 +1671,14 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
     HarnessLaunchOptions lopts;
     lopts.harness = rt.snap.config.harness;
     lopts.binary = rt.snap.config.binary;
+    if (program_gate_) {
+        // While its vendor CLI is updated, a start runs the version before (vendor_update_service.h); one that must wait
+        // for the update waited in the gate (start_gate.cpp).
+        std::string held;
+        if (!program_gate_(rt.snap.config.harness, rt.snap.config.binary, &lopts.binary, &held)) {
+            return Status::refused("its program is being updated: " + held);
+        }
+    }
     lopts.account_home = rt.snap.config.account_home;
     lopts.resume_session = rt.snap.vendor_session_id;
     lopts.model = rt.snap.config.model;
@@ -5009,7 +5018,7 @@ SessionActivity DriverSessionManager::shown_activity(const std::string& session_
 
 bool DriverSessionManager::all_turns_quiet(Harness harness) const {
     for (const auto& [_, rt] : sessions_) {
-        if (rt.snap.config.harness == harness && rt.snap.open_turn != 0) return false;
+        if (rt.snap.config.harness == harness && (rt.snap.open_turn != 0 || rt.snap.child_count != 0)) return false;
     }
     return true;
 }
