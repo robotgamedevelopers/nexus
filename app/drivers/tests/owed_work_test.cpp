@@ -5,6 +5,8 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
+#include <random>
 
 namespace {
 
@@ -196,6 +198,86 @@ void failed_starts_stop_at_three() {
     CHECK(r.count(kGoOn) == 1 && r.snap().queue.size() == 1);
 }
 
+// After a server's restart every start asks for the AI's definition first. A read that failed is tried again by the polls,
+// quietly, and the third in a row is said and the last; a definition that is refused is said and tried once.
+void a_definition_that_could_not_be_read_is_asked_again() {
+    ServerRig r(Harness::Grok);
+    const auto require = [&](bool on) {
+        r.mgr->set_definition_required([on](const std::string&) { return on; });
+        r.mgr->set_wall_wrapper([](const SessionConfig&, const HarnessLaunchOptions&, std::vector<std::string>& argv,
+                                   std::vector<int>&) {
+            argv.insert(argv.begin(), {"/test/wall-exec", "--"});
+            return Status::ok();
+        });
+    };
+    const auto wait_of = [&] { return r.mgr->definition_wait("s"); };
+    using Wait = DriverSessionManager::DefinitionWait;
+    CommittedInstructionsResult def;
+    def.prompt_text = "You are a made-up AI.";
+    def.commit_sha = std::string(40, 'a');
+    const auto land = [&](const Status& read, std::uint64_t now) {
+        CHECK(wait_of() == Wait::Wanted);
+        CHECK(r.mgr->take_wanted_definitions().size() == 1);
+        const Status landed = r.mgr->definition_landed("s", read, def, now);
+        if (read.is_ok() && !landed.is_ok()) std::fprintf(stderr, "not started: %s\n", landed.message().c_str());
+        return landed;
+    };
+    const auto notices = [&](const char* words) {
+        std::size_t n = 0;
+        for (const auto& t : r.snap().transcript) n += t.text.find(words) != std::string::npos ? 1 : 0;
+        return n;
+    };
+    const auto restart = [&](std::uint64_t now) {
+        CHECK(r.start_server(now));
+        require(true);
+        first_poll(r, now);
+        CHECK(r.mgr->poll_session("s", 0, now + 1).is_ok());
+    };
+    CHECK(r.ok);
+    const auto home = std::filesystem::temp_directory_path() / ("nexus-owed-work-" + std::to_string(std::random_device{}()));
+    SessionConfig cfg = r.snap().config;
+    cfg.account_home = (home / "account").string();
+    cfg.project_dir = (home / "work").string();
+    std::filesystem::create_directories(cfg.project_dir);
+    CHECK(r.mgr->create_or_update_session(cfg).is_ok());
+    require(true);
+    CHECK(r.mgr->submit_prompt("s", "queued", nullptr, false, 2000).is_ok());
+    CHECK(r.snap().queue.size() == 1 && wait_of() == Wait::Wanted);
+
+    // The registry is not up yet: the first read fails, the second lands, and the prompt goes by itself.
+    restart(3000);
+    const int tries = r.refusing.tries;
+    CHECK(!land(Status::failed("the registry did not answer"), 3002).is_ok());
+    CHECK(wait_of() == Wait::None && r.snap().driver_down && r.snap().failed_starts == 1);
+    CHECK(notices("the registry did not answer") == 0 && r.snap().last_error_message == "the registry did not answer");
+    CHECK(r.mgr->poll_session("s", 0, 3003).is_ok());
+    CHECK(land(Status::ok(), 3004).is_ok());
+    CHECK(r.refusing.tries == tries + 1 && r.snap().driver_alive && !r.snap().driver_down);
+
+    // Three in a row: held, said once, the prompt kept.
+    CHECK(r.mgr->blank_slate("s").is_ok());
+    CHECK(r.start_server(4000));
+    require(true);
+    CHECK(r.mgr->submit_prompt("s", "kept", nullptr, false, 4001).is_ok());
+    restart(5000);
+    for (std::uint64_t t = 5002; t < 5020 && wait_of() == Wait::Wanted; ++t) {
+        CHECK(!land(Status::failed("the registry did not answer"), t).is_ok());
+        CHECK(r.mgr->poll_session("s", 0, t).is_ok());
+    }
+    CHECK(r.snap().starts_held && r.snap().failed_starts == 3 && r.snap().queue.size() == 1);
+    CHECK(notices("the registry did not answer") == 1 && notices("nexus stopped starting ada's driver") == 1);
+    for (std::uint64_t t = 5020; t < 5030; ++t) CHECK(r.mgr->poll_session("s", 0, t).is_ok());
+    CHECK(wait_of() == Wait::None && r.snap().driver_down);
+
+    // Refused: one try, said, and the prompt waits for the next one.
+    restart(6000);
+    CHECK(!land(Status::refused("ada is missing or disabled"), 6002).is_ok());
+    for (std::uint64_t t = 6003; t < 6020; ++t) CHECK(r.mgr->poll_session("s", 0, t).is_ok());
+    CHECK(wait_of() == Wait::None && r.snap().queue.size() == 1 && notices("ada is missing or disabled") == 1);
+    std::error_code ec;
+    std::filesystem::remove_all(home, ec);
+}
+
 // A harness that opens its session first boots once for it, and a boot that fails is tried again.
 void a_booting_harness_gets_it_after_its_open() {
     ServerRig r(Harness::Codex);
@@ -240,6 +322,7 @@ int main() {
     a_credits_hold_keeps_the_persons_queue();
     a_stop_of_the_whole_ai_holds_every_tab();
     failed_starts_stop_at_three();
+    a_definition_that_could_not_be_read_is_asked_again();
     a_booting_harness_gets_it_after_its_open();
     std::printf("app_drivers_owed_work: %d checks passed\n", g_checks);
     return 0;

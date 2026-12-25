@@ -850,10 +850,13 @@ private:
     Status pass_start_gate(Runtime& rt, bool& ready);
     // What a start waited for is there: the start again, which launches or waits for its next need.
     Status start_arrived(Runtime& rt, std::uint64_t now_ms);
-    // A start that waited is refused: what waited in the queue stays, and the reason is said once.
-    Status refuse_start(Runtime& rt, std::string reason);
+    // A start that waited is refused, or failed (the code says which): what waited in the queue stays, and the reason is
+    // said once.
+    Status refuse_start(Runtime& rt, const Status& why);
     // The reason, once: beside the person's prompt when one waits, else as the session's last error. Stores the session.
     Status say_refused_wait(Runtime& rt, const Status& why);
+    // After the last failed start in a row (restart.cpp): no more is tried by itself.
+    void say_starts_held(Runtime& rt, const Status& last);
     // Its tab was closed while it waited: the wait and its part in a restart are over.
     bool closed_meanwhile(Runtime& rt);
     // The wait is over, whatever for: launched, refused, or the person's stop. A late answer then starts nothing.
