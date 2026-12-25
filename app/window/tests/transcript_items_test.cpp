@@ -225,7 +225,7 @@ void heights_go_with_the_mode() {
     Table t;
     t.entries = {person("a"), ai("one"), bus("emma\nhi"), ai("two"), person("b")};
     t.group(false);
-    t.all.laid_out(900, {{0, 80}, {1, 40}, {2, 120}, {3, 50}, {4, 80}}, t.size);
+    t.all.laid_out(900, {{0, 80.0f}, {1, 40.0f}, {2, 120.0f}, {3, 50.0f}, {4, 80.0f}}, t.size);
     t.hidden.laid_out(900, {}, t.size);
     t.group(true);
     const ItemSource hide = t.source(true);
