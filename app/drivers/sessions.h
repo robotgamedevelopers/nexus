@@ -8,6 +8,7 @@
 #include "harness_update.h"
 #include "memory_loader.h"
 #include "meter.h"
+#include "muse_boot.h"
 #include "usage_book.h"
 #include "child_process.h"
 #include "protocol.h"
@@ -486,7 +487,6 @@ public:
     Status steer_bus_turn(const std::string& session_id, std::string text, const BusGive& give,
                           std::optional<std::vector<std::string>> bus_shown = std::nullopt);
     BusGiven bus_given(std::uint64_t bus_session) const;
-
     // A Muse session's stuck line (muse_spawns.h, muse_stuck_line.cpp): when its host owes the line and a turn is open,
     // steers `text` into that turn as no person's; Muse's answer marks it said on this host. Returns whether it was written; a line
     // owed with no turn open, or one the turn refused, stays owed for the next turn on the same host.
@@ -657,9 +657,9 @@ private:
         // Where a start that waits for something stands (start_gate.cpp).
         DefinitionWait definition = DefinitionWait::None;
         bool login_wait = false;
-        // Initialize, then ReadAccount (v1 backends.py:1736-1745: account/read before the thread; sign_in.cpp), then
-        // OpenThread. models/CodexBoot.tla.
-        enum class CodexBoot { Ready, Initialize, ReadAccount, OpenThread };
+        // Initialize, then ReadAccount (Codex and Muse: v1 backends.py:1736-1745, muse_account.py:444-457; sign_in.cpp),
+        // then OpenThread, then for Muse Settle (muse_boot.h). models/CodexBoot.tla, models/MuseHost.tla.
+        enum class CodexBoot { Ready, Initialize, ReadAccount, OpenThread, Settle };
         CodexBoot codex_boot = CodexBoot::Ready;
         std::uint64_t codex_boot_req_id = 0;
         std::optional<std::uint64_t> codex_boot_started_ms;
@@ -668,6 +668,13 @@ private:
         std::uint64_t account_check_since_ms = 0;
         bool start_refused = false;     // the last start made for a turn was refused (start_for_turn)
         bool codex_boot_reaping = false;
+        // Muse (muse_host.cpp): the check of the account that is asked (account/read, then usage/refresh), what is left to
+        // ask once the session is open, the model the host runs, and the session/setModel a prompt (unsent_prompt) waits for.
+        std::string muse_check;
+        MuseBoot muse_settle;
+        std::string muse_model;
+        std::uint64_t muse_model_req = 0;
+        std::uint64_t muse_model_since_ms = 0;
         // A /restart whose fresh drivers are not all seen alive yet (restart.cpp; AppRestart.tla pending, seen).
         // Not persisted: a server that ends meanwhile keeps the stop.
         struct PendingRestart {
@@ -893,6 +900,20 @@ private:
     // The harness has lost the session it was asked to resume: a new one is opened (v1 backends.py:578-590).
     Status reopen_lost_session(Runtime& rt, std::uint64_t now_ms);
     Status advance_codex_boot(Runtime& rt, std::string_view line, std::uint64_t now_ms);
+    // muse_host.cpp: a Muse host's start, request by request, and a model chosen since, before the prompt that needs it.
+    Status start_muse_boot(Runtime& rt);
+    Status advance_muse_boot(Runtime& rt, const JsonValue& doc, std::uint64_t now_ms);
+    Status settle_muse_boot(Runtime& rt, const JsonValue& open, std::uint64_t now_ms);
+    Status write_muse_boot_call(Runtime& rt, std::string_view method, std::uint64_t now_ms);
+    std::string boot_method(const Runtime& rt) const;
+    static bool muse_model_changed(const Runtime& rt);
+    // The turn the harness's lines can be about: none while the open one has not begun in Muse, which waits for the answer
+    // to session/setModel. A turn Muse runs meanwhile is its own, and its end is not the open one's.
+    static std::uint64_t begun_turn(const Runtime& rt) { return rt.muse_model_req != 0 ? 0 : rt.snap.open_turn; }
+    Status send_muse_model(Runtime& rt, std::string prompt_line);
+    Status take_muse_model_answer(Runtime& rt, std::string_view line, std::uint64_t now_ms, bool& taken);
+    Status end_unbegun_muse_turn(Runtime& rt, std::string why, std::uint64_t now_ms);
+    Status check_muse_model_deadline(Runtime& rt, std::uint64_t now_ms);
     Status apply_driver_message(Runtime& rt, const proto::DriverMessage& msg, std::uint64_t now_ms);
     Status apply_driver_message_unflushed(Runtime& rt, const proto::DriverMessage& msg, std::uint64_t now_ms);
     Status push_pending_steers(Runtime& rt, std::uint64_t now_ms);

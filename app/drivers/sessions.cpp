@@ -634,7 +634,8 @@ bool DriverSessionManager::driver_not_ready(const std::string& session_id) const
     const auto it = sessions_.find(session_id);
     if (it == sessions_.end()) return false;
     if (!it->second.proc) return waits_to_start(it->second);
-    return it->second.codex_boot != Runtime::CodexBoot::Ready || it->second.closing_since_ms.has_value();
+    return it->second.codex_boot != Runtime::CodexBoot::Ready || it->second.muse_model_req != 0 ||
+           it->second.closing_since_ms.has_value();
 }
 
 bool DriverSessionManager::boots_before_prompt(Harness h) {
@@ -1335,6 +1336,7 @@ Status DriverSessionManager::detach_session_for_handover(const std::string& sess
     if (!rt.proc || !rt.snap.driver_alive) return Status::refused("session driver is not running");
     if (rt.codex_boot != Runtime::CodexBoot::Ready)
         return Status::refused("Codex driver is starting; retry handover after its thread is ready");
+    if (rt.muse_model_req != 0) return Status::refused("the driver changes its model; retry handover after its answer");
     if (rt.restart || rt.start_owed || rt.closing_since_ms.has_value())
         return Status::refused("cannot detach while the driver is closing or restarting");
     // Custom streams can depend on the predecessor's lifetime. Never flush a
@@ -1900,6 +1902,7 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
         if (!ws.is_ok()) return fail_codex_boot(rt, "Could not send Codex initialize. Restart the driver to retry.");
         return Status::ok();
     }
+    if (rt.snap.config.harness == Harness::Muse) return start_muse_boot(rt);  // muse_host.cpp
     if (rt.snap.config.harness != Harness::Mock) {
         const std::string init_msg = rt.adapter->encode_initialize(rt.next_req_id++, rt.startup_context);
         if (!init_msg.empty()) {
@@ -2040,6 +2043,7 @@ Status DriverSessionManager::reopen_lost_session(Runtime& rt, std::uint64_t now_
     rt.codex_boot = Runtime::CodexBoot::OpenThread;
     rt.codex_boot_started_ms = now_ms;
     rt.codex_boot_req_id = rt.next_req_id++;
+    rt.adapter->set_command_clock(now_ms);
     const grok_batch::McpCommand* mcp_cmd = rt.seat_mcp.has_value() ? &rt.seat_mcp->mcp_command : nullptr;
     const std::string line = with_session_open_instructions(
         rt.snap.config.harness,
@@ -2067,7 +2071,13 @@ Status DriverSessionManager::advance_codex_boot(Runtime& rt, std::string_view li
         }
         const std::string asked = doc.get_str("method").value_or("");
         const bool loading = !rt.snap.vendor_session_id.empty();
-        if (!asked.empty() && !doc.get("id") && (loading || rt.snap.config.harness != Harness::Muse) &&
+        if (rt.snap.config.harness == Harness::Muse && rt.codex_boot != Runtime::CodexBoot::OpenThread &&
+            asked.empty() && doc.get_u64("id") == rt.codex_boot_req_id) {
+            return advance_muse_boot(rt, doc, now_ms);  // muse_host.cpp: what comes before its open and after it
+        }
+        const bool replays = rt.snap.config.harness != Harness::Muse ||
+                             (loading && rt.codex_boot == Runtime::CodexBoot::OpenThread);
+        if (!asked.empty() && !doc.get("id") && replays &&
             !(rt.snap.config.harness == Harness::Grok && asked == "_x.ai/models/update")) {
             return Status::ok();
         }
@@ -2083,12 +2093,10 @@ Status DriverSessionManager::advance_codex_boot(Runtime& rt, std::string_view li
             const auto login = err ? rpc_login_refusal(method, *err, std::nullopt) : std::nullopt;
             if (login && login->code == proto::ErrorCode::NoCredential) {
                 hold_for_sign_in(rt, 0, now_ms);
-                rt.refused_login = false;  // fail_codex_boot ends this driver
-                return fail_codex_boot(rt, "The harness refused " + method + ": " + words);
+                rt.refused_login = false;  // fail_codex_boot ends this driver itself
             }
             if (login) return fail_codex_boot(rt, login->cause);
-            return fail_codex_boot(rt, words.empty() ? "The harness refused " + method + "."
-                                                     : "The harness refused " + method + ": " + words);
+            return fail_codex_boot(rt, refused_words(method, err));
         }
         std::vector<proto::DriverMessage> evs;
         const Status fed = rt.adapter->feed_vendor_line(line, 0, evs, now_ms);
@@ -2103,12 +2111,14 @@ Status DriverSessionManager::advance_codex_boot(Runtime& rt, std::string_view li
         if (!rt.proc || rt.codex_boot_reaping) return Status::ok();
         if (!open_answer) {
             // An earlier call's answer: the open's own time starts now, as each of v1's calls has its own.
-            if (asked.empty()) rt.codex_boot_started_ms = now_ms;
+            // (Muse's calls have none ahead of them; an answer to an approval of nexus's says nothing of the step.)
+            if (asked.empty() && rt.snap.config.harness != Harness::Muse) rt.codex_boot_started_ms = now_ms;
             return Status::ok();
         }
         if (rt.adapter->vendor_session_id().empty() || rt.snap.vendor_session_id.empty()) {
             return fail_codex_boot(rt, "The harness answered " + method + " with no session id.");
         }
+        if (rt.snap.config.harness == Harness::Muse) return settle_muse_boot(rt, *result, now_ms);
         rt.codex_boot = Runtime::CodexBoot::Ready;
         // Antigravity's room names the nexus tools again as soon as its session is open: a load may rewrite the file.
         if (rt.snap.config.harness == Harness::Antigravity && rt.snap.config.include_project_tools &&
@@ -2427,6 +2437,9 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
         if (rt.adapter->prompt_waits() && !adopt) {
             rt.unsent_prompt = line;
             if (is_peer) rt.unsent_peer_text = scrub_text(prompt);
+        } else if (muse_model_changed(rt) && !adopt) {
+            ws = send_muse_model(rt, line);  // muse_host.cpp: the prompt goes at its answer
+            if (ws.is_ok() && is_peer) rt.unsent_peer_text = scrub_text(prompt);
         } else if (!adopt) ws = rt.proc->write_line(line);
     } catch (const std::exception& error) {
         uncertain_write = std::string("The driver threw while submitting this turn: ") + error.what();
@@ -2807,11 +2820,15 @@ void DriverSessionManager::sync_steer_tracking(Runtime& rt) {
 
 Status DriverSessionManager::push_pending_steers(Runtime& rt, std::uint64_t now_ms) {
     if (rt.snap.open_turn == 0 || !rt.proc || rt.closing_since_ms) return Status::ok();
+    if (rt.muse_model_req != 0) return Status::ok();  // the turn has not begun in Muse (muse_host.cpp)
     if (!rt.unsent_prompt.empty()) {
         // The turn's own prompt first, once Claude's own turn has ended.
         if (rt.adapter->prompt_waits()) return Status::ok();
+        const bool model_first = muse_model_changed(rt);
         const std::string prompt = std::exchange(rt.unsent_prompt, {});
-        if (!rt.proc->write_line(prompt).is_ok()) {
+        const Status written = model_first ? send_muse_model(rt, prompt) : rt.proc->write_line(prompt);
+        if (written.is_ok() && model_first) return Status::ok();  // the prompt waits again
+        if (!written.is_ok()) {
             // Recorded as open and never sent: a driver that takes no line is ended, and the exit path cuts the turn
             // with it, told to the AI as any cut turn is.
             (void)rt.proc->terminate(true);
@@ -3150,7 +3167,9 @@ Status DriverSessionManager::blank_slate(const std::string& session_id, DriverBl
     const bool own_turn = rt.adapter && rt.adapter->own_turn_running();
     if (rt.adapter && rt.snap.open_turn == 0) rt.adapter->quell_own_turn();
     drop_unsent_prompt(rt);
-    if ((rt.snap.open_turn != 0 || rt.snap.child_count > 0 || own_turn) && rt.proc && rt.adapter && !rt.closing_since_ms &&
+    if (rt.muse_model_req != 0 && rt.snap.child_count == 0) {
+        rep.turn_stopped = true;  // nothing runs in Muse yet (drop_unsent_prompt)
+    } else if ((rt.snap.open_turn != 0 || rt.snap.child_count > 0 || own_turn) && rt.proc && rt.adapter && !rt.closing_since_ms &&
         !rt.proc->poll_exit().exited) {
         // Background children can outlive the turn. The Mock protocol requires a positive turn ID.
         auto turn = rt.snap.open_turn;
@@ -3241,6 +3260,7 @@ Status DriverSessionManager::stop_open_turn(const std::string& session_id) {
     Runtime& rt = it->second;
     if (rt.snap.open_turn == 0 || !rt.proc || rt.closing_since_ms) return Status::ok();
     drop_unsent_prompt(rt);
+    if (rt.muse_model_req != 0) return Status::ok();
     const std::string line = rt.adapter->encode_stop(rt.next_req_id++, rt.snap.open_turn, rt.snap.vendor_session_id);
     return rt.proc->write_line(line);
 }
@@ -3373,6 +3393,7 @@ void DriverSessionManager::drop_unsent_prompt(Runtime& rt) {
     rt.unsent_peer_text.clear();
     if (rt.unsent_prompt.empty()) return;
     rt.unsent_prompt.clear();
+    if (rt.muse_model_req != 0) return;  // no turn of Muse's runs: the answer it waits for ends the open one
     if (rt.adapter) rt.adapter->own_turn_ends_open_turn();
 }
 
@@ -4099,9 +4120,14 @@ Status DriverSessionManager::poll_session(const std::string& session_id, int tim
             if (rt.driver_number != reading) return Status::ok();
             continue;
         }
+        if (rt.muse_model_req != 0) {
+            bool taken = false;
+            if (Status ms = take_muse_model_answer(rt, ln, now_ms, taken); !ms.is_ok()) return ms;
+            if (taken) continue;
+        }
         if (settings_answered(rt, ln)) continue;
         std::vector<proto::DriverMessage> evs;
-        Status fs = rt.adapter->feed_vendor_line(ln, rt.snap.open_turn, evs, now_ms);
+        Status fs = rt.adapter->feed_vendor_line(ln, begun_turn(rt), evs, now_ms);
         dispatch_hook_calls(session_id, rt);
         write_agent_replies(session_id, *rt.adapter, same_process());
         if (!fs.is_ok() && rt.adapter->last_line_fault() != VendorLineFault::None) {
@@ -4144,8 +4170,7 @@ Status DriverSessionManager::poll_session(const std::string& session_id, int tim
         if (rt.snap.config.harness != Harness::Codex) {
             // v1's words for a call not answered in time (driver.py:1893-1897).
             return fail_codex_boot(rt, "The harness failed to start or returned an invalid or late RPC response (no "
-                                       "answer to " + open_method(rt.snap.config.harness,
-                                                                  !rt.snap.vendor_session_id.empty()) +
+                                       "answer to " + boot_method(rt) +
                                        " within 45 s).");
         }
         return fail_codex_boot(rt, rt.codex_boot == Runtime::CodexBoot::Initialize
@@ -4163,6 +4188,10 @@ Status DriverSessionManager::poll_session(const std::string& session_id, int tim
         if (!rt.proc) return Status::ok();
     }
     if (observe_pending_restart(rt, session_id, now_ms, says_up, ex)) return Status::ok();
+    if (!rt.closing_since_ms) {
+        if (Status ds = check_muse_model_deadline(rt, now_ms); !ds.is_ok()) return ds;
+        if (!rt.proc) return Status::ok();
+    }
     if (rt.snap.open_turn != 0 && !rt.closing_since_ms) {
         rt.adapter->advance_clock(now_ms);
         std::vector<proto::DriverMessage> timeout_evs;
@@ -4473,6 +4502,8 @@ void DriverSessionManager::reset_dead_driver(Runtime& rt) {
     rt.snap.child_models.clear();
     rt.snap.child_efforts.clear();
     rt.unsent_prompt.clear();
+    rt.muse_model_req = 0;
+    rt.muse_model.clear();
     give_back_unsent_peer(std::exchange(rt.unsent_peer_text, {}), rt.snap.queue);
     // A harness's own turn held for a wake ended with the driver that held it: nothing is left to adopt. The "go on" a
     // usage limit owes at its reset stays owed (v1 supervisor.cpp:1860-1876 forgets heldWake_, never limitWake_).
@@ -4866,8 +4897,16 @@ Status DriverSessionManager::feed_raw_chunk(const std::string& session_id, proto
             return bs;
         }
         if (ended_by_unreadable) return Status::ok();
+        if (rt.muse_model_req != 0) {
+            bool taken = false;
+            if (Status ms = take_muse_model_answer(rt, line, now_ms, taken); !ms.is_ok()) {
+                cb_err = ms;
+                return ms;
+            }
+            if (taken) return Status::ok();
+        }
         evs.clear();
-        Status fs = rt.adapter->feed_vendor_line(line, rt.snap.open_turn, evs, now_ms);
+        Status fs = rt.adapter->feed_vendor_line(line, begun_turn(rt), evs, now_ms);
         dispatch_hook_calls(session_id, rt);
         write_agent_replies(session_id, *rt.adapter, same_process());
         if (!fs.is_ok() && rt.adapter->last_line_fault() != VendorLineFault::None) {
