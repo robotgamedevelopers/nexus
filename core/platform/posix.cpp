@@ -1576,12 +1576,18 @@ static std::size_t fits_now(int fd, std::size_t most) {
 #endif
 }
 
-// Whether the connection can be written at this moment.
+// Whether a write of fits_now() bytes may be tried at this moment. Elsewhere than on macOS the write itself says so, by the
+// flag; Linux's poll would say no while three quarters of the room are still there.
 static bool writable_now(int fd) {
+#if defined(__APPLE__)
     struct pollfd p{fd, POLLOUT, 0};
     int n;
     while ((n = ::poll(&p, 1, 0)) < 0 && errno == EINTR) {}
     return n > 0;       // an error or a hangup too: the write then says which
+#else
+    (void)fd;
+    return true;
+#endif
 }
 
 Status write_all_timeout(const Handle& connection, const void* data, std::size_t size, int timeout_ms) {
