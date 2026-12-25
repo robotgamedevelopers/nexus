@@ -263,6 +263,17 @@ core_test(core_fuzz_corpus_test fuzz_corpus_test.cpp functional)
 target_include_directories(core_fuzz_corpus_test PRIVATE ${PROJECT_SOURCE_DIR}/fuzz)
 target_compile_definitions(core_fuzz_corpus_test PRIVATE NEXUS_FUZZ_CORPUS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fuzz_corpus")
 
+# No write of the platform's that is given a time waits longer, whoever does not read. It says too what this system does with
+# a bare MSG_DONTWAIT.
+if(NOT WIN32)
+    add_executable(core_write_wait_test write_wait_test.cpp)
+    target_link_libraries(core_write_wait_test PRIVATE nexus_core_platform)
+    target_include_directories(core_write_wait_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_compile_options(core_write_wait_test PRIVATE ${core_warnings})
+    add_test(NAME core_write_wait_test COMMAND core_write_wait_test)
+    set_tests_properties(core_write_wait_test PROPERTIES LABELS functional TIMEOUT 60)
+endif()
+
 # Core between an application's two sides (supervisor/peer.cpp): neither waits for the other. The test is its own application.
 if(NOT WIN32)
     add_executable(core_peer_test peer_test.cpp)

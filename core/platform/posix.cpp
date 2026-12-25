@@ -1409,6 +1409,10 @@ Status local_pair(Handle& a, Handle& b) {
     // through in each turn of its loop. The system may give less.
     const int room = 1024 * 1024;
     for (const int fd : fds) (void)::setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &room, sizeof room);
+#if defined(__APPLE__)
+    const int piece = 16 * 1024;    // what one write may take (fits_now)
+    for (const int fd : fds) (void)::setsockopt(fd, SOL_SOCKET, SO_SNDLOWAT, &piece, sizeof piece);
+#endif
     a = std::move(first);
     b = std::move(second);
     return Status{};
@@ -1556,6 +1560,30 @@ static Status poll_fd_ready(int fd, short events, std::chrono::steady_clock::tim
     }
 }
 
+// How much one write may take, just after poll said that the connection can be written, and never wait.
+// macOS does not promise that send() heeds MSG_DONTWAIT (its manual has no such flag). What it does promise is that a
+// socket is writable once SO_SNDLOWAT bytes fit, so no more than that is written at a time. O_NONBLOCK would do too, but it
+// belongs to the open socket: a thread that reads from this end, or another holder of it, would find it changed.
+static std::size_t fits_now(int fd, std::size_t most) {
+#if defined(__APPLE__)
+    int low = 0;
+    socklen_t size = sizeof low;
+    if (::getsockopt(fd, SOL_SOCKET, SO_SNDLOWAT, &low, &size) != 0 || low < 1) low = 1;
+    return std::min(most, static_cast<std::size_t>(low));
+#else
+    (void)fd;
+    return most;
+#endif
+}
+
+// Whether the connection can be written at this moment.
+static bool writable_now(int fd) {
+    struct pollfd p{fd, POLLOUT, 0};
+    int n;
+    while ((n = ::poll(&p, 1, 0)) < 0 && errno == EINTR) {}
+    return n > 0;       // an error or a hangup too: the write then says which
+}
+
 Status write_all_timeout(const Handle& connection, const void* data, std::size_t size, int timeout_ms) {
     if (!connection.valid()) return refuse(Code::os, EBADF, "write: invalid handle");
     if (size > 0 && data == nullptr) return refuse(Code::invalid, 0, "write: null data");
@@ -1568,7 +1596,7 @@ Status write_all_timeout(const Handle& connection, const void* data, std::size_t
         short rev = 0; std::int64_t elapsed = 0;
         if (Status ps = poll_fd_ready(fd, POLLOUT, start, timeout_ms, "write", rev, elapsed); !ps.ok()) return ps;
         if ((rev & (POLLERR | POLLNVAL)) != 0 && (rev & POLLOUT) == 0) return refuse(Code::closed, EPIPE, "write: connection error");
-        const std::size_t chunk = std::min<std::size_t>(size - done, 4096u);
+        const std::size_t chunk = fits_now(fd, std::min<std::size_t>(size - done, 4096u));
         ssize_t n = ::send(fd, bytes + done, chunk, send_flags | MSG_DONTWAIT);
         int err = n < 0 ? errno : 0;
         if (n < 0 && err == ENOTSOCK) {
@@ -1598,10 +1626,11 @@ Status write_some_now(const Handle& connection, const void* data, std::size_t si
     const char* bytes = static_cast<const char*>(data);
     while (wrote < size) {
         // A write of one piece is taken whole or in part, never waited for: the piece after says which it was.
-        const std::size_t piece = std::min<std::size_t>(size - wrote, 64u * 1024u);
         const int fd = static_cast<int>(connection.get());
         if (!connection.valid()) return refuse(Code::os, EBADF, "write: invalid handle");
         ensure_nosigpipe(fd);
+        if (!writable_now(fd)) return wrote > 0 ? Status{} : Status{Code::busy, EAGAIN, "busy"};
+        const std::size_t piece = fits_now(fd, std::min<std::size_t>(size - wrote, 64u * 1024u));
         const ssize_t n = ::send(fd, bytes + wrote, piece, send_flags | MSG_DONTWAIT);
         if (n > 0) { wrote += static_cast<std::size_t>(n); continue; }
         if (n < 0 && errno == EINTR) continue;
@@ -1656,7 +1685,13 @@ Status send_handle_timeout(const Handle& connection, native_handle handle, int t
     ensure_nosigpipe(static_cast<int>(connection.get()));
     const auto start = std::chrono::steady_clock::now();
     for (;;) {
-        ssize_t n = ::sendmsg(static_cast<int>(connection.get()), &message, send_flags | (timeout_ms < 0 ? 0 : MSG_DONTWAIT));
+        ssize_t n = -1;
+        // One byte and a descriptor are less than SO_SNDLOWAT: where poll says there is room, they fit.
+        if (timeout_ms < 0 || writable_now(static_cast<int>(connection.get()))) {
+            n = ::sendmsg(static_cast<int>(connection.get()), &message, send_flags | (timeout_ms < 0 ? 0 : MSG_DONTWAIT));
+        } else {
+            errno = EAGAIN;
+        }
         if (n == 1) return Status{};
         if (n < 0 && errno == EINTR) continue;
         if (n < 0 && timeout_ms >= 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == ENOBUFS)) {
