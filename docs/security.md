@@ -113,13 +113,14 @@ broker starts those programs with their credentials, in the broker's own wall. A
 (`is_child`).
 
 The admin AI's sub-agent is trusted as the admin is. `nexus_secrets` exec, the admin's alone among the AIs, starts a
-program outside the wall, as the server's login and with the secrets the call names, for the admin's sub-agent too; so
-what that login can reach, it can reach. The policy also lets the admin and its sub-agents manage seats, and every AI and
+program outside the wall, as the server's login and with the secrets the call names (never an account's sign-in), for the
+admin's sub-agent too; so what that login can reach, it can reach. The policy also lets the admin and its sub-agents manage seats, and every AI and
 its sub-agents ask the person for a value of the AI's vault; this build does not serve either yet.
 
 The limits that follow are those of single tools, and no wall around the admin's sub-agent. nexus does not give a
 sub-agent `nexus_child_batch`, as in v1, nor `nexus_game_call`. It starts none of the tools' nova helpers for one when
-the helper needs a password of the server's, as for the fleet's registry, or is handed a secret. The admin's own helpers
+the helper needs a password of the server's, as for the fleet's registry, or is handed a secret; the one
+exception is the server's own fixed read of the fleet's machines before a `nexus_ssh` call. The admin's own helpers
 run outside the wall and its plays reach the login's ssh agent; its sub-agents' helpers are walled and get no agent. And
 where the server's policy leaves the other AIs no login on a machine, `nexus_ssh` gives the admin's sub-agents none.
 
