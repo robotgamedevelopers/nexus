@@ -1410,7 +1410,7 @@ Status local_pair(Handle& a, Handle& b) {
     const int room = 1024 * 1024;
     for (const int fd : fds) {
         (void)::setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &room, sizeof room);
-        (void)::setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &room, sizeof room);    // macOS: a write has room by the smaller of the two
+        (void)::setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &room, sizeof room);    // macOS: poll says there is room by this one too
     }
     a = std::move(first);
     b = std::move(second);

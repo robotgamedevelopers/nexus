@@ -437,8 +437,9 @@ void run(const std::string& self, const std::string& root) {
     // what is typed goes nowhere.
     nexus.until([&] {
         nexus.type("-");
-        for (int i = 0; i < 100 && nexus.draft() == "kept words!?"; ++i) nexus.turn();
-        return nexus.draft() != "kept words!?";
+        const auto taken = [&] { return nexus.draft().rfind("kept words!?-", 0) == 0; };
+        for (int i = 0; i < 100 && !taken(); ++i) nexus.turn();
+        return taken();
     }, "the AI's prompt takes what is typed again");
     command("/quit");
     nexus.until([&] { return nexus.life(Child::window) == Life::none && nexus.life(Child::next) == Life::none; }, "the window ends");

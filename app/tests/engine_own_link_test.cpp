@@ -146,6 +146,23 @@ private:
     std::deque<ci::Channel> unheard_;
 };
 
+// The server answers all the while. What core waits for is each answer, 5 s for a beat: so the longest of them counts, and not
+// how fast a full machine gets through all of the work.
+void answers_in_time(Child& server, const char* when) {
+    const auto ms = [](Clock::time_point from) {
+        return static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - from).count());
+    };
+    const auto began = Clock::now();
+    long long longest = 0;
+    for (int i = 0; i < 5; ++i) {
+        const auto asked = Clock::now();
+        server.lives(when);
+        longest = std::max(longest, ms(asked));
+    }
+    std::fprintf(stderr, "%s: 5 answers in %lld ms, the longest %lld ms\n", when, ms(began), longest);
+    require(longest < 4000, "and before core gives it up");
+}
+
 struct World {
     explicit World(const char* repo_root) : state("nexus-own-link"), away("nexus-own-link-window") {
         write_roster_fixtures(state.path, R"({"version":2,"ais":[{"name":"alpha","accounts":["fixture"],"admin":true,"memory":false}]})");
@@ -332,8 +349,9 @@ void busy(const char* repo_root) {
         server.turn();      // core reads whatever it sends
         server.forget();
     }
-    for (int i = 0; i < 5; ++i) server.lives("the server answers between two of a window's requests");
-    require(Clock::now() - began < std::chrono::seconds(4), "and before core gives it up");
+    std::fprintf(stderr, "8000 requests sent in %lld ms\n",
+                 static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - began).count()));
+    answers_in_time(server, "the server answers between two of a window's requests");
 }
 
 // The same with commands, each of which the server writes down: as many as it holds before their hello, and as many again.
@@ -370,9 +388,7 @@ void busy_with_commands(const char* repo_root) {
         server.send(ci::ChannelOp::data, "app.pair.sync.cmd", 257, command(seq));
         if (seq % 50 == 0) server.turn();
     }
-    const auto began = Clock::now();
-    for (int i = 0; i < 5; ++i) server.lives("the server answers between a window's commands");
-    require(Clock::now() - began < std::chrono::seconds(4), "and before core gives it up");
+    answers_in_time(server, "the server answers between a window's commands");
     require(server.closes == 0, "for they are all in good form");
 }
 
