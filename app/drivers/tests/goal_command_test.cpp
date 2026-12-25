@@ -385,6 +385,22 @@ void test_a_kept_goal_is_sent_again() {
     CHECK(r.snap().goal.empty() && r.snap().queue.empty());
 }
 
+// Redacted whole, then cut: a made-up secret straddling byte 400 leaves nothing behind (cold read 1d;
+// 047143b23 scrubs before it cuts, since a secret cut in two would pass for none). The made-up key uses the
+// nexus-only nxkey prefix, keeping provider-shaped literals out of the tree (one blocked the push).
+void test_a_secret_across_the_cut_is_redacted_whole() {
+    Rig r(Harness::Claude);
+    r.send("one");
+    r.goal("win");
+    // 389 filler bytes, a space, then a made-up key starting at byte 390: the 16-byte prefix spans the old cut
+    // point, so cut-then-scrub kept its head with no matchable prefix, and the fragment leaked. Built in two halves
+    // so no key-shaped literal sits in the tree (push protection); the runtime bytes are one made-up nxkey key.
+    const std::string head = std::string("nxkey-secret-") + "v2-";
+    r.claude_says(std::string(389, 'x') + " " + head + "Q7Q7Q7Q7Q7Q7Q7Q7");
+    CHECK(r.snap().note_owed.find("nxkey-secr") == std::string::npos);
+    CHECK(r.snap().note_owed.find("[REDACTED") != std::string::npos);
+}
+
 } // namespace
 
 int main() {
@@ -398,5 +414,6 @@ int main() {
     test_a_stop_while_it_is_set();
     test_codex_is_asked_on_its_thread();
     test_a_kept_goal_is_sent_again();
+    test_a_secret_across_the_cut_is_redacted_whole();
     std::printf("goal command: %d checks passed\n", g_checks);
 }
