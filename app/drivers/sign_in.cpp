@@ -122,7 +122,14 @@ void DriverSessionManager::end_refused_driver(Runtime& rt) {
         rt.proc.reset();
     }
     rt.started_key.clear();
+    // Its child agents end with it, and the AI is told with its next prompt, as when any other driver's end cuts work
+    // (v1 supervisor.cpp:1841-1860).
+    const bool had_children = rt.snap.child_count > 0;
     if (rt.snap.driver_alive) reset_dead_driver(rt);
+    if (!had_children || faults_.drop_turn_return_on_crash) return;
+    if (rt.snap.return_owed == 0) ++rt.snap.return_owed;
+    rt.snap.last_return_notice = "RETURNED: your driver was replaced after its login was refused, and your child agents "
+                                 "ended with it.";
 }
 
 Status DriverSessionManager::go_on_if_due(Runtime& rt, std::uint64_t now_ms) {
