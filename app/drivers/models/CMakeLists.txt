@@ -304,6 +304,27 @@ app_drivers_tlc(app_drivers_tlc_upgrade_drain_trace_faulty_stopsbusy AppUpgradeD
                 invariant PROPERTY TraceMatches NODEADLOCK
                 WALK app_drivers_upgrade_drain_walk DATA AppUpgradeDrainTraceData SEED 1 STEPS 3 FAULTY stopsbusy)
 
+# A Muse host's start and the model a prompt runs on (app/drivers/muse_host.cpp): one request after another, the prompt last.
+app_drivers_tlc(app_drivers_tlc_muse_host MuseHost MuseHost.cfg pass NODEADLOCK)
+foreach(w Early:PromptInPlace NoModel:PromptInPlace Stray:WaitingTurnKept)
+    string(REPLACE ":" ";" parts "${w}")
+    list(GET parts 0 witness)
+    list(GET parts 1 property)
+    string(TOLOWER ${witness} lower)
+    app_drivers_tlc(app_drivers_tlc_muse_host_${lower} MuseHost witnesses/WMuseHost${witness}.cfg invariant
+                    PROPERTY ${property} NODEADLOCK)
+endforeach()
+foreach(seed 1 2 3 4 5 6)
+    app_drivers_tlc(app_drivers_tlc_muse_host_trace_${seed} MuseHostTrace MuseHostTrace.cfg pass
+                    WALK app_drivers_muse_host_walk DATA MuseHostTraceData SEED ${seed} STEPS 200)
+endforeach()
+# Faulty walks: the notice initialized never reaches the stand-in; session/setModel names the other model.
+foreach(fault unasked oldmodel)
+    app_drivers_tlc(app_drivers_tlc_muse_host_trace_faulty_${fault} MuseHostTrace MuseHostTrace.cfg invariant
+                    PROPERTY TraceMatches
+                    WALK app_drivers_muse_host_walk DATA MuseHostTraceData SEED 1 STEPS 200 FAULTY ${fault})
+endforeach()
+
 # The person's empty Enter with prompts queued (app/drivers/take_queue.cpp), ported with v1's models/TakeQueue.tla.
 app_drivers_tlc(app_drivers_tlc_take_queue AppTakeQueue AppTakeQueue.cfg pass NODEADLOCK)
 app_drivers_tlc(app_drivers_tlc_take_queue_drop AppTakeQueue witnesses/WAppTakeQueueDrop.cfg invariant PROPERTY OnceInOrder)

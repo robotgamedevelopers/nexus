@@ -15,9 +15,8 @@
 //   - Grok and Antigravity are never given a model or an effort in v2, at their start or later: v1 set both on the
 //     session through the options the harness lists (drivers/rpc/nexus_rpc/backends.py acp_select). Until the adapter
 //     does (roadmap row 1.16), the choice is kept and shown, and does not reach them.
-//   - Muse is sent both on turn/start as `model` and `effort`; v1 sends session/setModel and turn/start's
-//     reasoningEffort (backends.py muse_prompt). That is its adapter's to put right: take_queue_test --muse states it,
-//     expected to fail.
+//   - Muse is given its model by session/setModel, ahead of the prompt that needs it (muse_host.cpp), and its effort as
+//     turn/start's reasoningEffort (backends.py muse_prompt).
 // A driver is never ended for a setting while a child agent, or a turn Claude began itself, runs in it: the setting waits
 // for the first turn without one.
 #include "sessions.h"

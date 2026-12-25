@@ -32,6 +32,11 @@ add_executable(app_drivers_upgrade_drain_walk upgrade_drain_walk.cpp)
 target_link_libraries(app_drivers_upgrade_drain_walk PRIVATE nexus_app_drivers)
 target_compile_options(app_drivers_upgrade_drain_walk PRIVATE ${app_drivers_test_warnings})
 
+# A Muse host's start: its trace walk (models/MuseHostTrace.tla).
+add_executable(app_drivers_muse_host_walk muse_host_walk.cpp)
+target_link_libraries(app_drivers_muse_host_walk PRIVATE nexus_app_drivers)
+target_compile_options(app_drivers_muse_host_walk PRIVATE ${app_drivers_test_warnings})
+
 # The person's empty Enter with prompts queued: its trace walk (models/AppTakeQueueTrace.tla).
 add_executable(app_drivers_take_queue_walk take_queue_walk.cpp)
 target_link_libraries(app_drivers_take_queue_walk PRIVATE nexus_app_drivers)
@@ -106,6 +111,17 @@ if(APP_DRIVERS_TESTS)
     target_compile_options(app_drivers_session_open_test PRIVATE ${app_drivers_test_warnings})
     add_test(NAME app_drivers_session_open COMMAND app_drivers_session_open_test)
     set_tests_properties(app_drivers_session_open PROPERTIES LABELS unit TIMEOUT 60)
+
+    # What nexus writes to a Muse host, against the recorded requests v1's Muse took (muse_host.cpp).
+    add_executable(app_drivers_muse_host_test muse_host_test.cpp)
+    target_link_libraries(app_drivers_muse_host_test PRIVATE nexus_app_drivers)
+    target_compile_definitions(app_drivers_muse_host_test PRIVATE
+                               NEXUS_RPC_FIXTURES="${PROJECT_SOURCE_DIR}/../../drivers/rpc/fixtures")
+    target_compile_options(app_drivers_muse_host_test PRIVATE ${app_drivers_test_warnings})
+    file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_drivers_muse_host)
+    add_test(NAME app_drivers_muse_host COMMAND app_drivers_muse_host_test
+             WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_drivers_muse_host)
+    set_tests_properties(app_drivers_muse_host PROPERTIES LABELS unit TIMEOUT 60)
 
     # A Muse turn's completed agentMessage is its reply text, and no other turn's ever is (v1 backends.py:2962-2965).
     add_executable(muse_reply_test muse_reply_test.cpp)
@@ -365,7 +381,8 @@ if(APP_DRIVERS_TESTS)
         grok_billing_answers
         failed_check_ends_the_driver
         account_check_never_answered
-        restart_waits_for_an_unanswered_check
+        restart_while_a_check_waits
+        sign_in_lifts_the_hold_of_failed_starts
         nothing_is_read_after_a_failed_check
         a_siblings_refusal_holds_other_ais_mail
         a_check_failed_at_the_start_is_a_failed_start
@@ -405,12 +422,6 @@ if(APP_DRIVERS_TESTS)
     target_compile_options(app_drivers_take_queue_test PRIVATE ${app_drivers_test_warnings})
     add_test(NAME app_drivers_take_queue COMMAND app_drivers_take_queue_test)
     set_tests_properties(app_drivers_take_queue PROPERTIES LABELS unit TIMEOUT 60)
-    # Expected to fail: Muse's adapter does not send its model and effort as v1 does (session_settings.cpp).
-    add_test(NAME app_drivers_settings_muse COMMAND app_drivers_take_queue_test --muse)
-    set_tests_properties(app_drivers_settings_muse PROPERTIES LABELS "unit;expected-fail" TIMEOUT 60
-                         PASS_REGULAR_EXPRESSION "SESSION-SETTINGS muse V1-NOT-MET"
-                         FAIL_REGULAR_EXPRESSION "Sanitizer|runtime error:")
-
     # Usage limits as in v1.0.80 (roadmap 2.8): one test per v1 case, those v2 does not meet yet marked with why.
     include(${CMAKE_CURRENT_SOURCE_DIR}/limits_credits.cmake)
 endif()
