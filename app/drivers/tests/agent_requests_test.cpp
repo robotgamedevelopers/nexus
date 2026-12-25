@@ -9,6 +9,7 @@
 #include "adapters.h"
 #include "agent_requests.h"
 #include "sessions.h"
+#include "muse_answers.h"
 
 #include "store/fs.h"
 #include "store/store.h"
@@ -766,10 +767,10 @@ void test_session_muse() {
     Rig r;
     r.add("mu", Harness::Muse, "");
     CHECK(r.mgr->submit_prompt("mu", "hello").is_ok());
-    CHECK(r.mgr->poll_session("mu", 0, 1000).is_ok());
-    const JsonValue start_id = r.id_of("session/start");
-    r.host.enqueue_stdout_all(R"({"jsonrpc":"2.0","id":)" + start_id.dump() + R"(,"result":{"session":{"id":"root"}}})");
-    CHECK(r.mgr->poll_session("mu", 0, 1010).is_ok());
+    for (std::uint64_t t = 1000; t < 1000 + muse_answers::kStartPolls; ++t) {
+        for (const auto& l : muse_answers::at_start(r.written.back(), "root")) r.host.enqueue_stdout_all(l);
+        CHECK(r.mgr->poll_session("mu", 0, t).is_ok());
+    }
     const JsonValue turn_id = r.id_of("turn/start");
     r.host.enqueue_stdout_all(R"({"jsonrpc":"2.0","id":)" + turn_id.dump() + R"(,"result":{"turnId":"t"}})");
     enqueue_lines(r.host, kAsk);

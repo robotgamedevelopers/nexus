@@ -20,6 +20,7 @@
 #include "app/engine/engine.h"
 #include "app/wall/wall.h"
 #include "app/drivers/memory_loader.h"
+#include "app/drivers/tests/muse_answers.h"
 #include "app/drivers/startup_text.h"
 #include "committed_definition_rig.h"
 
@@ -469,7 +470,7 @@ void every_setting_every_harness() {
     eng.close();
 }
 
-// Grok and Antigravity are never told the session's model; Muse is (on turn/start). Each AI's answer is checked
+// Grok and Antigravity are never told the session's model; Muse is (as its session starts). Each AI's answer is checked
 // exactly: Muse told, Grok and Antigravity not, so a crash or any other failure fails the test. The day Grok or
 // Antigravity is told its model, its "not told" check fails by name: flip it to "told" in that pull request.
 void acp_model() {
@@ -480,6 +481,8 @@ void acp_model() {
     // Each session's open is answered with a session id, so its first prompt goes (row 2.3).
     host.inner.set_reply_handler([&](std::string_view line) -> std::vector<std::string> {
         written.emplace_back(line);
+        // Muse's start, one request after another (muse_host.cpp).
+        if (auto muse = drv::muse_answers::at_start(line, "root"); !muse.empty()) return muse;
         if (line.find("\"method\":\"session/new\"") == std::string_view::npos &&
             line.find("\"method\":\"session/start\"") == std::string_view::npos)
             return {};
@@ -506,7 +509,9 @@ void acp_model() {
         const std::size_t before = host.launches.size();
         if (!eng.drivers().start_driver(id).is_ok() || host.launches.size() != before + 1) return std::nullopt;
         if (!eng.drivers().submit_prompt(id, "hello").is_ok()) return std::nullopt;
-        if (!eng.drivers().poll_session(id, 0, clock.now_ms()).is_ok()) return std::nullopt;
+        for (int i = 0; i < drv::muse_answers::kStartPolls; ++i) {
+            if (!eng.drivers().poll_session(id, 0, clock.now_ms()).is_ok()) return std::nullopt;
+        }
         if (eng.drivers().session(id)->open_turn == 0) return std::nullopt;
         bool told = any_arg_contains(host.launches.back().spec.argv, chosen.model);
         for (const auto& line : written) told = told || line.find(chosen.model) != std::string::npos;
@@ -554,6 +559,9 @@ void startup_text_handed_over() {
         }
         // The open is answered too: Grok, Antigravity and Muse are given their first prompt only then (row 2.3).
         const std::string method = doc.get_str("method").value_or("");
+        if (method != "session/start") {
+            if (auto muse = drv::muse_answers::at_start(line, "fixture-sid"); !muse.empty()) return muse;
+        }
         if ((method == "session/new" || method == "session/start") && doc.get_u64("id").has_value()) {
             return {"{\"jsonrpc\":\"2.0\",\"id\":" + std::to_string(*doc.get_u64("id")) +
                     ",\"result\":{\"sessionId\":\"fixture-sid\",\"session\":{\"sessionId\":\"fixture-sid\"}}}"};
@@ -584,6 +592,7 @@ void startup_text_handed_over() {
             continue;
         }
         for (int i = 0; i < 4; ++i) (void)eng.drivers().poll_session(id, 0, now += 10);
+        for (int i = 0; i < drv::muse_answers::kStartPolls; ++i) (void)eng.drivers().poll_session(id, 0, now += 10);
         CHECK(eng.drivers().submit_prompt(id, "first").is_ok());
         for (int i = 0; i < 4; ++i) (void)eng.drivers().poll_session(id, 0, now += 10);
         const std::string agents_block = std::string(drv::kProjectAgentsBegin) + "\nThe project's rules, from " +

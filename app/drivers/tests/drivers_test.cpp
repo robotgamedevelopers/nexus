@@ -143,6 +143,20 @@ void open_vendor_session(DriverSessionManager& mgr, MockProcessHost& host, const
     const auto h = mgr.session(id)->config.harness;
     if (h != Harness::Grok && h != Harness::Antigravity && h != Harness::Muse) return;
     CHECK(mgr.start_driver(id).is_ok());
+    if (h == Harness::Muse) {
+        // Its start asks one thing after another (muse_host.cpp), with the request ids 1 to 6.
+        int req = 0;
+        for (const std::string& body : std::vector<std::string>{
+                 "{}", R"({"state":"accountLogin","credentialRequired":true})", R"({"subscriptionActive":true})",
+                 R"({"session":{"sessionId":")" + vendor_sid +
+                     R"(","approvalMode":{"mode":"promptUnmatched"}},"viewCursor":"v:1"})",
+                 "{}", R"({"subagents":[]})"}) {
+            host.enqueue_stdout_all(R"({"jsonrpc":"2.0","id":)" + std::to_string(++req) + R"(,"result":)" + body + "}");
+            CHECK(mgr.poll_session(id, 0, now_ms).is_ok());
+        }
+        CHECK(mgr.session(id)->vendor_session_id == vendor_sid);
+        return;
+    }
     host.enqueue_stdout_all(R"({"jsonrpc":"2.0","id":2,"result":{"sessionId":")" + vendor_sid + R"("}})");
     CHECK(mgr.poll_session(id, 0, now_ms).is_ok());
     CHECK(mgr.session(id)->vendor_session_id == vendor_sid);
@@ -2504,13 +2518,14 @@ void test_codex_failed_turn_keeps_driver_and_child() {
         R"({"method":"turn/completed","params":{"threadId":"root","turn":{"id":"second","status":"completed"}}})");
     poll(1005);
     const auto* recovered = mgr->session(cfg.session_id);
-    CHECK(recovered->open_turn == 0 && recovered->child_count == 0);
+    // The agent ended in the turn and the AI did not wait for it: its result opens the wake after it (own_turn_test).
+    CHECK(recovered->open_turn == 3 && recovered->open_turn_is_wake && recovered->child_count == 0);
     CHECK(!recovered->last_turn_errored && recovered->last_error_message.empty());
     CHECK(recovered->transcript.back().text == "Recovered");
     CHECK(mgr->driver_pid(cfg.session_id) == pid);
     CHECK(host.spawned_specs().size() == 1);
-    CHECK(methods == (std::vector<std::string>{"initialize", "initialized", "account/read", "thread/start",
-                                                "thread/goal/get", "turn/start", "turn/start"}));
+    CHECK(methods == (std::vector<std::string>{"initialize", "initialized", "account/read", "thread/start", "thread/goal/get",
+                                                "turn/start", "turn/start", "turn/start"}));
 }
 
 void test_codex_boot_waits_for_thread_before_first_prompt() {

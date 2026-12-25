@@ -938,6 +938,9 @@ void rpc_turn(Rig& r, Harness h, Answers answers) {
         }
         if (method == "usage/refresh") return {rpc_result(id, R"({"subscriptionActive":true,"tierName":"Fixture"})")};
         if (method == "_x.ai/billing") return {rpc_result(id, R"({"subscription_tier":"SuperGrok","on_demand_enabled":false})")};
+        // What is left of Muse's start (muse_boot.h).
+        if (method == "view/subscribe" || method == "session/setApprovalMode") return {rpc_result(id, "{}")};
+        if (method == "subagent/list") return {rpc_result(id, R"({"subagents":[]})")};
         return {};
     };
     r.add("v1", "ada", "acct-a", h);
@@ -945,7 +948,7 @@ void rpc_turn(Rig& r, Harness h, Answers answers) {
     const Status submitted = r.mgr->submit_prompt("v1", "hi", &turn, false, 1000);
     if (!submitted.is_ok()) std::fprintf(stderr, "%s: %s\n", harness_label(h), submitted.message().c_str());
     REQUIRE(submitted.is_ok());
-    for (std::uint64_t t : {1001ULL, 1002ULL, 1003ULL, 1004ULL}) r.poll("v1", t);
+    for (std::uint64_t t = 1001; t <= 1010; ++t) r.poll("v1", t);
     // The rig reached the harness: initialize and the session's open request were written, so a case can never pass
     // on a session that was never opened.
     REQUIRE(r.host.wrote("\"initialize\"") >= 1);
@@ -953,7 +956,8 @@ void rpc_turn(Rig& r, Harness h, Answers answers) {
     if (h == Harness::Codex) {
         REQUIRE(r.host.wrote("\"thread/start\"") + r.host.wrote("\"account/read\"") >= 1);
     } else {
-        REQUIRE(r.host.wrote(h == Harness::Muse ? "\"session/start\"" : "\"session/new\"") >= 1);
+        // (Muse's account is read before its open too.)
+        REQUIRE(r.host.wrote(h == Harness::Muse ? "\"account/read\"" : "\"session/new\"") >= 1);
     }
 }
 
@@ -1111,8 +1115,7 @@ void failed_keeping_the_login(Rig& r, std::string_view words) {
 
 // muse_account.py:450-457 (an uncertain answer is a harness failure: the login is kept). v1 test:
 // test_muse_account.py:63 (test_uncertain_subscription_preserves_login: revoked False). v1 raises before session/start,
-// so its prompt is never sent; v2 writes the session's open and the first prompt while the checks are answered (until
-// row 2.3 holds it back), so the check fails that turn and ends its driver: the same failure, said in v1's words.
+// so its prompt is never sent, and neither is v2's (muse_host.cpp).
 void muse_uncertain_subscription_keeps_the_login() {
     Rig r;
     rpc_turn(r, Harness::Muse,
@@ -1256,10 +1259,10 @@ void codex_account_read_never_answered() {
     Rig r;
     rpc_turn(r, Harness::Codex, Answers{{"account/read", [](std::uint64_t) { return std::string(); }}});
     CHECK(r.host.wrote("\"account/read\"") == 1);
-    r.poll("v1", 1004 + 44'000);
+    r.poll("v1", 1010 + 44'000);
     CHECK(r.s("v1").last_error_code.empty());
     CHECK(r.s("v1").queue.size() == 1);
-    r.poll("v1", 1004 + 46'000);
+    r.poll("v1", 1010 + 46'000);
     codex_boot_failed_keeping_the_login(r, "account check timed out");
 }
 
@@ -1279,16 +1282,17 @@ void failed_check_ends_the_driver() {
         good = true;
         // A minute later: the new driver's check has its own 45 s, whatever became of the old one's.
         const std::uint64_t turn = r.person("v1", "again", 62'000);
-        for (std::uint64_t t = 62'001; t < 62'006; ++t) r.poll("v1", t);
+        for (std::uint64_t t = 62'001; t < 62'014; ++t) r.poll("v1", t);
         CHECK(turn != 0 || r.s("v1").open_turn != 0);
         CHECK(r.host.wrote("\"" + method + "\"") == 2);     // the new driver is checked by itself
         CHECK(r.s("v1").driver_alive && r.s("v1").open_turn != 0);
     }
 }
 
-// Muse and Grok: a check that is never answered fails the turn at v1's 45 s, and its driver ends.
+// Grok: a check that is never answered fails the turn at v1's 45 s, and its driver ends. (Muse's is a step of its start:
+// muse_host_test.cpp a_step_not_answered_fails_the_start.)
 void account_check_never_answered() {
-    for (const Harness h : {Harness::Grok, Harness::Muse}) {
+    for (const Harness h : {Harness::Grok}) {
         Rig r;
         const std::string method = h == Harness::Grok ? "_x.ai/billing" : "account/read";
         rpc_turn(r, h, Answers{{method, [](std::uint64_t) { return std::string(); }}});
@@ -1301,21 +1305,49 @@ void account_check_never_answered() {
     }
 }
 
-// A /restart that waits for the turn is done by the check that ends it, and is over then: it never cuts a later turn.
-void restart_waits_for_an_unanswered_check() {
+// A /restart while a check is not answered yet ends that driver and starts another, whose check has its own 45 s.
+void restart_while_a_check_waits() {
     Rig r;
     rpc_turn(r, Harness::Grok, Answers{{"_x.ai/billing", [](std::uint64_t) { return std::string(); }}});
     REQUIRE(r.s("v1").open_turn != 0);
     const std::int64_t old = r.pid("v1");
     REQUIRE(r.mgr->restart_driver("v1", 45'500).is_ok());
-    r.poll("v1", 1004 + 46'000);
-    CHECK(r.s("v1").open_turn == 0 && r.pid("v1") != old && r.s("v1").driver_alive);   // the restart's own new driver
+    for (std::uint64_t t = 45'501; t < 45'504; ++t) r.poll("v1", t);
+    CHECK(r.s("v1").open_turn == 0 && r.pid("v1") != old && r.s("v1").driver_alive);
     (void)r.person("v1", "after", 48'000);
     for (std::uint64_t t = 48'001; t < 48'004; ++t) r.poll("v1", t);
     const std::uint64_t turn = r.s("v1").open_turn;
     CHECK(turn != 0);
-    r.poll("v1", 90'000);       // long past the restart's own deadline, and inside the new check's
+    r.poll("v1", 90'000);       // long past the old check's deadline, and inside the new one's
     CHECK(r.s("v1").open_turn == turn);
+}
+
+// supervisor.cpp:961-971 (signedIn clears held_, whatever set it): three starts failed for another reason, and the login
+// that lands tries them again, for a session that was never held for it as well.
+void sign_in_lifts_the_hold_of_failed_starts() {
+    Rig r;
+    bool good = false;
+    r.host.respond = [&good](const std::string& method, std::uint64_t id) -> std::vector<std::string> {
+        if (method == "initialize") return {good ? rpc_result(id, "{}") : rpc_error(id, -32603, "no network")};
+        if (method == "account/read") return {rpc_result(id, R"({"account":{"type":"chatgpt","planType":"plus"}})")};
+        if (method == "thread/start") return {rpc_result(id, R"({"thread":{"id":"th-1"}})")};
+        return {};
+    };
+    r.add("v1", "ada", "acct-a", Harness::Codex);
+    (void)r.person("v1", "one", 1000);
+    for (std::uint64_t t = 1001; t < 1006; ++t) r.poll("v1", t);
+    for (int i = 0; i < 2; ++i) {
+        (void)r.mgr->start_driver("v1");  // two more, by no prompt: a prompt would count from 0 again
+        for (std::uint64_t t = 2001; t < 2006; ++t) r.poll("v1", t);
+    }
+    REQUIRE(r.s("v1").starts_held);
+    REQUIRE(!r.s("v1").sign_in_held && !r.s("v1").driver_alive && r.host.wrote("\"turn/start\"") == 0);
+    good = true;
+    const std::size_t spawns = r.host.spawns;
+    (void)r.mgr->clear_account_sign_in_hold("acct-a", 4000);
+    for (std::uint64_t t = 4001; t < 4010; ++t) r.poll("v1", t);
+    CHECK(r.host.spawns == spawns + 1);
+    CHECK(r.host.wrote("\"turn/start\"") == 1);
 }
 
 // What a refused driver wrote after its check is nobody's: no child of it is counted on a session with no driver.
@@ -1662,7 +1694,8 @@ const Case kCases[] = {
     {"grok_billing_answers", grok_billing_answers},
     {"failed_check_ends_the_driver", failed_check_ends_the_driver},
     {"account_check_never_answered", account_check_never_answered},
-    {"restart_waits_for_an_unanswered_check", restart_waits_for_an_unanswered_check},
+    {"restart_while_a_check_waits", restart_while_a_check_waits},
+    {"sign_in_lifts_the_hold_of_failed_starts", sign_in_lifts_the_hold_of_failed_starts},
     {"nothing_is_read_after_a_failed_check", nothing_is_read_after_a_failed_check},
     {"a_siblings_refusal_holds_other_ais_mail", a_siblings_refusal_holds_other_ais_mail},
     {"a_check_failed_at_the_start_is_a_failed_start", a_check_failed_at_the_start_is_a_failed_start},

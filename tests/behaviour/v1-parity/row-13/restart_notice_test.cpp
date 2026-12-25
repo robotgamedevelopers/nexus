@@ -100,6 +100,8 @@ struct FakeVendor {
         }
         if (method == "initialize") {
             result("{}");
+        } else if (method == "account/read") {
+            result(R"({"account":{"type":"chatgpt","planType":"plus"}})");
         } else if (method == "session/new") {
             opens.push_back(method);
             result(R"({"sessionId":"acp-sess-0001"})");

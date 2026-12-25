@@ -304,6 +304,89 @@ app_drivers_tlc(app_drivers_tlc_upgrade_drain_trace_faulty_stopsbusy AppUpgradeD
                 invariant PROPERTY TraceMatches NODEADLOCK
                 WALK app_drivers_upgrade_drain_walk DATA AppUpgradeDrainTraceData SEED 1 STEPS 3 FAULTY stopsbusy)
 
+# The turns Grok begins itself (app/drivers/grok_own_turn.cpp): adopted as the wake's, none of their words lost.
+app_drivers_tlc(app_drivers_tlc_grok_own_turn GrokOwnTurn GrokOwnTurn.cfg pass NODEADLOCK)
+foreach(w Unread:NothingLost Folds:PromptNotFolded NeverEnds:WakeCloses)
+    string(REPLACE ":" ";" parts "${w}")
+    list(GET parts 0 witness)
+    list(GET parts 1 property)
+    string(TOLOWER ${witness} lower)
+    app_drivers_tlc(app_drivers_tlc_grok_own_turn_${lower} GrokOwnTurn witnesses/WGrokOwnTurn${witness}.cfg invariant
+                    PROPERTY ${property} NODEADLOCK)
+endforeach()
+foreach(seed 1 2 3 4 5 6)
+    app_drivers_tlc(app_drivers_tlc_grok_own_turn_trace_${seed} GrokOwnTurnTrace GrokOwnTurnTrace.cfg pass
+                    WALK app_drivers_grok_own_turn_walk DATA GrokOwnTurnTraceData SEED ${seed} STEPS 160)
+endforeach()
+# Faulty walks: the code does not get the line it must read, and the model refuses what it then does.
+foreach(fault unread neverends)
+    app_drivers_tlc(app_drivers_tlc_grok_own_turn_trace_faulty_${fault} GrokOwnTurnTrace GrokOwnTurnTrace.cfg invariant
+                    PROPERTY TraceMatches
+                    WALK app_drivers_grok_own_turn_walk DATA GrokOwnTurnTraceData SEED 1 STEPS 160 FAULTY ${fault})
+endforeach()
+
+# A Muse host's start and the model a prompt runs on (app/drivers/muse_host.cpp): one request after another, the prompt last.
+app_drivers_tlc(app_drivers_tlc_muse_host MuseHost MuseHost.cfg pass NODEADLOCK)
+foreach(w Early:PromptInPlace NoModel:PromptInPlace Stray:WaitingTurnKept)
+    string(REPLACE ":" ";" parts "${w}")
+    list(GET parts 0 witness)
+    list(GET parts 1 property)
+    string(TOLOWER ${witness} lower)
+    app_drivers_tlc(app_drivers_tlc_muse_host_${lower} MuseHost witnesses/WMuseHost${witness}.cfg invariant
+                    PROPERTY ${property} NODEADLOCK)
+endforeach()
+foreach(seed 1 2 3 4 5 6)
+    app_drivers_tlc(app_drivers_tlc_muse_host_trace_${seed} MuseHostTrace MuseHostTrace.cfg pass
+                    WALK app_drivers_muse_host_walk DATA MuseHostTraceData SEED ${seed} STEPS 200)
+endforeach()
+# Faulty walks: the notice initialized never reaches the stand-in; session/setModel names the other model.
+foreach(fault unasked oldmodel)
+    app_drivers_tlc(app_drivers_tlc_muse_host_trace_faulty_${fault} MuseHostTrace MuseHostTrace.cfg invariant
+                    PROPERTY TraceMatches
+                    WALK app_drivers_muse_host_walk DATA MuseHostTraceData SEED 1 STEPS 200 FAULTY ${fault})
+endforeach()
+
+# Another AI's messages steered into a turn of Codex, Grok or Muse that may be over (app/drivers/harness_own_turn.cpp):
+# the turn's end waits for their answers, and none is lost, given twice, or ends another turn. Seeds: 0 mod 3 Grok, 1 Codex,
+# 2 Muse.
+app_drivers_tlc(app_drivers_tlc_harness_steers HarnessSteers HarnessSteers.cfg pass NODEADLOCK)
+app_drivers_tlc(app_drivers_tlc_harness_steers_endsatonce HarnessSteers witnesses/WHarnessSteersEndsAtOnce.cfg invariant
+                PROPERTY NothingLost NODEADLOCK)
+app_drivers_tlc(app_drivers_tlc_harness_steers_refusalfails HarnessSteers witnesses/WHarnessSteersRefusalFails.cfg invariant
+                PROPERTY NoTurnHurt NODEADLOCK)
+foreach(seed 1 2 3 4 5 6)
+    app_drivers_tlc(app_drivers_tlc_harness_steers_trace_${seed} HarnessSteersTrace HarnessSteersTrace.cfg pass
+                    WALK app_drivers_harness_steers_walk DATA HarnessSteersTraceData SEED ${seed} STEPS 200)
+endforeach()
+# A refusal never reaches the code: the turn stays open where the model's has closed.
+app_drivers_tlc(app_drivers_tlc_harness_steers_trace_faulty_lost HarnessSteersTrace HarnessSteersTrace.cfg invariant
+                PROPERTY TraceMatches
+                WALK app_drivers_harness_steers_walk DATA HarnessSteersTraceData SEED 1 STEPS 200 FAULTY lost)
+
+# The turns Codex and Muse begin themselves, and the results of Codex's agents (app/drivers/harness_own_turn.cpp). Seeds: odd
+# Codex, even Muse.
+foreach(harness Codex Muse)
+    string(TOLOWER ${harness} lower)
+    app_drivers_tlc(app_drivers_tlc_harness_own_turn_${lower} HarnessOwnTurn HarnessOwnTurn${harness}.cfg pass NODEADLOCK)
+endforeach()
+foreach(w Unread:NothingLost NoWake:ResultsWake Twice:ResultsKept FirstEnd:PromptHasItsTurn)
+    string(REPLACE ":" ";" parts "${w}")
+    list(GET parts 0 witness)
+    list(GET parts 1 property)
+    string(TOLOWER ${witness} lower)
+    app_drivers_tlc(app_drivers_tlc_harness_own_turn_${lower} HarnessOwnTurn witnesses/WHarnessOwnTurn${witness}.cfg
+                    invariant PROPERTY ${property} NODEADLOCK)
+endforeach()
+foreach(seed 1 2 3 4 5 6 7 8)
+    app_drivers_tlc(app_drivers_tlc_harness_own_turn_trace_${seed} HarnessOwnTurnTrace HarnessOwnTurnTrace.cfg pass
+                    WALK app_drivers_harness_own_turn_walk DATA HarnessOwnTurnTraceData SEED ${seed} STEPS 200)
+endforeach()
+foreach(fault unread noend)
+    app_drivers_tlc(app_drivers_tlc_harness_own_turn_trace_faulty_${fault} HarnessOwnTurnTrace HarnessOwnTurnTrace.cfg
+                    invariant PROPERTY TraceMatches
+                    WALK app_drivers_harness_own_turn_walk DATA HarnessOwnTurnTraceData SEED 1 STEPS 200 FAULTY ${fault})
+endforeach()
+
 # The person's empty Enter with prompts queued (app/drivers/take_queue.cpp), ported with v1's models/TakeQueue.tla.
 app_drivers_tlc(app_drivers_tlc_take_queue AppTakeQueue AppTakeQueue.cfg pass NODEADLOCK)
 app_drivers_tlc(app_drivers_tlc_take_queue_drop AppTakeQueue witnesses/WAppTakeQueueDrop.cfg invariant PROPERTY OnceInOrder)

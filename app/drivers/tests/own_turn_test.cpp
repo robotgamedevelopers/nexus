@@ -1,0 +1,655 @@
+// Where a JSON-RPC harness's answers and own turns cross nexus's turns (harness_own_turn.cpp), as v1.0.80's rpc driver
+// has them, through the real session manager with a mock process. The lines have the shape of the recorded wires
+// (drivers/rpc/fixtures/codex-0.167.2-steer-late.json, -subagent-after-turn.json, -goal.json; muse-1.4.25-steer-late.json,
+// -subagent-after-turn.json; grok-1.0.88-*.json); every id and text is made up. No real time, sockets or network.
+#include "sessions.h"
+#include "json.h"
+#include "muse_answers.h"
+
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace {
+
+using namespace nexus::app::drivers;
+namespace st = nexus::app::store;
+namespace fs = std::filesystem;
+
+#define CHECK(x)                                                               \
+    do {                                                                       \
+        if (!(x)) {                                                            \
+            std::fprintf(stderr, "CHECK FAILED at line %d: %s\n", __LINE__, #x); \
+            std::exit(1);                                                      \
+        }                                                                      \
+    } while (0)
+
+struct Rig {
+    st::MemFs mem;
+    std::unique_ptr<st::Store> store;
+    std::vector<std::string> written;
+    MockProcessHost host;
+    std::unique_ptr<DriverSessionManager> mgr;
+    Harness h;
+    std::uint64_t now = 1000;
+
+    explicit Rig(Harness harness) : h(harness) {
+        host.set_reply_handler([this](std::string_view line) {
+            written.emplace_back(line);
+            return std::vector<std::string>{};
+        });
+        CHECK(st::Store::open(mem, "own-turn", st::OpenOptions{}, store).is_ok());
+        CHECK(DriverSessionManager::open(*store, host, "srv1", "/srv", mgr).is_ok());
+        mgr->set_admin_authority([](const std::string&) { return true; });
+        SessionConfig cfg;
+        cfg.session_id = "s";
+        cfg.ai_name = "ada";
+        cfg.harness = h;
+        cfg.binary = "/bin/driver";
+        static int made = 0;
+        const fs::path home = fs::current_path() / "own-turn-homes" / std::to_string(++made);
+        fs::create_directories(home);
+        cfg.account_home = home.string();
+        cfg.include_project_tools = false;
+        CHECK(mgr->create_or_update_session(cfg).is_ok());
+        CHECK(mgr->start_driver("s").is_ok());
+        poll();
+        if (h == Harness::Codex) {
+            answer("initialize", "{}");
+            answer("account/read", R"({"account":{"type":"chatgpt","planType":"plus"}})");
+            answer("thread/start", R"({"thread":{"id":"root"}})");
+        } else if (h == Harness::Muse) {
+            for (int i = 0; i < muse_answers::kStartPolls; ++i) {
+                for (const auto& l : muse_answers::at_start(written.back(), "root")) out(l);
+            }
+        } else if (h == Harness::Grok || h == Harness::Antigravity) {
+            answer("session/new", R"({"sessionId":"root"})");
+        }
+    }
+    const SessionSnapshot& snap() const { return *mgr->session("s"); }
+    void poll() { CHECK(mgr->poll_session("s", 0, ++now).is_ok()); }
+    void out(std::string_view line) {
+        host.enqueue_stdout_all(line);
+        poll();
+    }
+    std::uint64_t person(const char* text) {
+        std::uint64_t turn = 0;
+        CHECK(mgr->submit_prompt("s", text, &turn, false, ++now).is_ok());
+        return turn;
+    }
+    void peer_steer(const char* text) {
+        CHECK(mgr->steer_open_turn("s", text, false, nullptr, ++now).is_ok());
+        poll();
+    }
+    JsonValue last(const char* method) const {
+        for (auto it = written.rbegin(); it != written.rend(); ++it) {
+            JsonValue v;
+            if (parse_json(*it, v).is_ok() && v.get_str("method") == std::string(method)) return v;
+        }
+        std::fprintf(stderr, "no %s was written\n", method);
+        std::exit(1);
+    }
+    void answer(const char* method, const std::string& result) {
+        out(R"({"jsonrpc":"2.0","id":)" + last(method).get("id")->dump() + R"(,"result":)" + result + "}");
+    }
+    void refuse(const char* method, const std::string& error) {
+        out(R"({"jsonrpc":"2.0","id":)" + last(method).get("id")->dump() + R"(,"error":)" + error + "}");
+    }
+    std::size_t count(std::string_view needle) const {
+        std::size_t n = 0;
+        for (const auto& w : written) n += w.find(needle) != std::string::npos ? 1 : 0;
+        return n;
+    }
+    std::string ai_text() const {
+        std::string all;
+        for (const auto& t : snap().transcript) {
+            if (t.kind == SessionSnapshot::TranscriptItem::Kind::AiText) all += t.text + "|";
+        }
+        return all + snap().growing_text;
+    }
+    std::string notices() const {
+        std::string all;
+        for (const auto& t : snap().transcript) {
+            if (t.kind == SessionSnapshot::TranscriptItem::Kind::Notice) all += t.text + "|";
+        }
+        return all;
+    }
+
+    // The harness's turn, on the AI's own thread.
+    void begins(const std::string& id) {
+        if (h == Harness::Codex)
+            out(R"({"method":"turn/started","params":{"threadId":"root","turn":{"id":")" + id + R"(","items":[],"status":"inProgress"}}})");
+        else
+            out(R"({"jsonrpc":"2.0","method":"turn/started","params":{"sessionId":"root","turnId":")" + id + R"("}})");
+    }
+    void says(const std::string& id, const std::string& text) {
+        if (h == Harness::Codex)
+            out(R"({"method":"item/completed","params":{"threadId":"root","turnId":")" + id +
+                R"(","item":{"type":"agentMessage","id":"m-)" + id + text + R"(","text":")" + text + R"("}}})");
+        else
+            out(R"({"jsonrpc":"2.0","method":"item/completed","params":{"sessionId":"root","item":{"itemId":"m-)" + id + text +
+                R"(","kind":"agentMessage","status":"completed","text":")" + text + R"(","turnId":")" + id + R"("}}})");
+    }
+    void ends(const std::string& id, const char* how = "completed") {
+        if (h == Harness::Codex)
+            out(R"({"method":"turn/completed","params":{"threadId":"root","turn":{"id":")" + id + R"(","items":[],"status":")" +
+                how + R"("}}})");
+        else if (h == Harness::Muse)
+            out(R"({"jsonrpc":"2.0","method":"turn/completed","params":{"sessionId":"root","turnId":")" + id +
+                R"(","terminal":")" + how + R"("}})");
+        else
+            answer("session/prompt", R"({"stopReason":"end_turn"})");
+    }
+    // The harness takes the prompt just written as the turn id.
+    void takes(const std::string& id) {
+        if (h == Harness::Codex) answer("turn/start", R"({"turn":{"id":")" + id + R"(","items":[],"status":"inProgress"}})");
+        if (h == Harness::Muse) answer("turn/start", R"({"status":"accepted","turnId":")" + id + R"("})");
+        if (h == Harness::Codex || h == Harness::Muse) begins(id);
+    }
+    const char* steer_method() const { return h == Harness::Grok ? "_x.ai/interject" : "turn/steer"; }
+    const char* start_method() const { return h == Harness::Grok ? "session/prompt" : "turn/start"; }
+    static const char* late() { return R"({"code":-32600,"message":"no active turn to steer"})"; }
+
+    // A Codex agent of the AI's own thread.
+    void agent(const std::string& id, const char* kind, const char* turn = "t1") {
+        out(R"({"method":"item/completed","params":{"threadId":"root","turnId":")" + std::string(turn) +
+            R"(","item":{"type":"subAgentActivity","kind":")" + kind + R"(","agentThreadId":")" + id +
+            R"(","agentPath":"/root/)" + id + R"("}}})");
+    }
+    void agent_ends(const std::string& id, const std::string& text) {
+        out(R"({"method":"turn/completed","params":{"threadId":")" + id + R"(","turn":{"id":"turn-)" + id +
+            R"(","status":"completed","items":[{"type":"reasoning","id":"r"},{"type":"agentMessage","id":"a","text":")" + text +
+            R"("}]}}})");
+    }
+};
+
+// v1 driver.py steered_end (1098-1141) and Rpc.read (472-503): the harness's turn ended while another AI's message was on
+// its way into it. The turn's end waits for the answer; refused, the message is the next turn's prompt, that turn is not
+// touched by the refusal, and nobody is told of an error.
+void a_steer_refused_after_the_end_goes_first_in_the_next_turn(Harness h) {
+    Rig r(h);
+    const std::uint64_t first = r.person("work");
+    r.takes("t1");
+    r.peer_steer("MAIL-FROM-BO");
+    CHECK(r.count("MAIL-FROM-BO") == 1);
+    CHECK(r.mgr->submit_prompt("s", "the person's next", nullptr, false, ++r.now).is_ok());
+    r.ends("t1");
+    CHECK(r.snap().open_turn == first);  // the end waits
+    r.refuse(r.steer_method(), Rig::late());
+    CHECK(r.snap().open_turn == first + 1 && r.snap().open_turn_is_peer);
+    CHECK(r.count("MAIL-FROM-BO") == 2);
+    CHECK(r.last(r.start_method()).dump().find("MAIL-FROM-BO") != std::string::npos);
+    CHECK(r.snap().queue.size() == 1 && r.snap().queue.front().text == "the person's next");
+    CHECK(!r.snap().last_turn_errored && r.notices().empty());
+    r.takes("t2");
+    r.ends("t2");
+    CHECK(r.snap().open_turn == first + 2 && r.count("the person's next") == 1);
+}
+
+// The harness took it: the turn ends once it says so, and the message is not given again.
+void a_steer_taken_after_the_end_is_given_once(Harness h) {
+    Rig r(h);
+    const std::uint64_t first = r.person("work");
+    r.takes("t1");
+    r.peer_steer("MAIL-FROM-BO");
+    r.ends("t1");
+    CHECK(r.snap().open_turn == first);
+    r.answer(r.steer_method(), "{}");
+    CHECK(r.snap().open_turn == 0 && r.snap().queue.empty() && r.count("MAIL-FROM-BO") == 1);
+}
+
+// A harness that never answers does not hold the turn for ever.
+void a_steer_never_answered_does_not_hold_the_turn(Harness h) {
+    Rig r(h);
+    const std::uint64_t first = r.person("work");
+    r.takes("t1");
+    r.peer_steer("MAIL-FROM-BO");
+    r.ends("t1");
+    r.now += HarnessAdapter::kClaudeSteerAckTimeoutMs - 10;
+    r.poll();
+    CHECK(r.snap().open_turn == first);
+    r.now += 10;
+    r.poll();
+    CHECK(r.snap().open_turn == first + 1 && r.count("MAIL-FROM-BO") == 2);
+}
+
+// v1 driver.py:539-540: an answer to a call nexus never made fails the turn at once, whatever steer is unanswered.
+void an_answer_to_no_call_fails_the_turn_at_once(Harness h) {
+    Rig r(h);
+    const std::uint64_t first = r.person("work");
+    r.takes("t1");
+    r.peer_steer("MAIL-FROM-BO");
+    r.out(R"({"jsonrpc":"2.0","id":987654,"error":{"code":-32603,"message":"no such call"}})");
+    CHECK(r.snap().open_turn == first + 1 && r.snap().open_turn_is_peer && r.count("MAIL-FROM-BO") == 2);
+    CHECK(r.notices().find("no such call") != std::string::npos || r.snap().last_error_message.find("no such call") != std::string::npos);
+}
+
+// v1 backends.py codex_turn, raise_failed: a turn that failed waits as well, and what it did not take is kept.
+void a_failed_turn_gives_the_steer_back() {
+    Rig r(Harness::Codex);
+    const std::uint64_t first = r.person("work");
+    r.takes("t1");
+    r.peer_steer("MAIL-FROM-BO");
+    r.ends("t1", "failed");
+    CHECK(r.snap().open_turn == first);
+    r.refuse("turn/steer", Rig::late());
+    CHECK(r.snap().open_turn == first + 1 && r.snap().open_turn_is_peer && r.count("MAIL-FROM-BO") == 2);
+}
+
+// v1 supervisor.cpp:1684-1728 (giveBack): another AI's message that waits while Antigravity generates is the next turn's
+// when the turn ends in an error.
+void an_unwritten_steer_outlives_antigravitys_error() {
+    Rig r(Harness::Antigravity);
+    const std::uint64_t first = r.person("work");
+    r.peer_steer("MAIL-FROM-BO");
+    CHECK(r.count("MAIL-FROM-BO") == 0);
+    r.refuse("session/prompt", R"({"code":-32000,"message":"the model failed"})");
+    CHECK(r.snap().open_turn == first + 1 && r.snap().open_turn_is_peer && r.count("MAIL-FROM-BO") == 1);
+}
+
+// Antigravity refuses a steer it was given: another AI's message, not the person's words.
+void a_steer_antigravity_refuses_goes_back() {
+    Rig r(Harness::Antigravity);
+    const std::uint64_t first = r.person("work");
+    r.peer_steer("MAIL-FROM-BO");
+    r.out(R"({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"root","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"so far"}}}})");
+    r.now += HarnessAdapter::kAntigravityIdleSettleMs;
+    r.poll();
+    CHECK(r.count("MAIL-FROM-BO") == 1);
+    const std::string steer = r.last("session/prompt").get("id")->dump();
+    r.out(R"({"jsonrpc":"2.0","id":)" + steer + R"(,"error":{"code":-32000,"message":"no"}})");
+    CHECK(r.snap().open_turn == first);
+    r.out(R"({"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}})");
+    CHECK(r.snap().open_turn == first + 1 && r.snap().open_turn_is_peer && r.count("MAIL-FROM-BO") == 2);
+}
+
+// v1 supervisor.cpp:1684-1728: what Claude never took in goes back as whose words it is.
+void a_message_claude_never_took_stays_another_ais() {
+    Rig r(Harness::Claude);
+    const std::uint64_t first = r.person("work");
+    r.peer_steer("MAIL-FROM-BO");
+    CHECK(r.count("MAIL-FROM-BO") == 1);
+    r.out(R"({"type":"result","subtype":"success","is_error":false})");
+    r.now += HarnessAdapter::kClaudeSteerAckTimeoutMs;
+    r.poll();
+    CHECK(r.snap().open_turn == first + 1 && r.snap().open_turn_is_peer && r.count("MAIL-FROM-BO") == 2);
+}
+
+// The answer to nexus's own stop ends no turn and fails none (v1's interrupt has the id -1, never read as the turn's).
+void a_stops_answer_is_no_event_of_the_turn() {
+    Rig r(Harness::Codex);
+    r.person("work");
+    r.takes("t1");
+    CHECK(r.mgr->blank_slate("s").is_ok());
+    r.refuse("turn/interrupt", R"({"code":-32600,"message":"no active turn to interrupt"})");
+    CHECK(r.snap().open_turn != 0);
+    r.ends("t1", "interrupted");
+    CHECK(r.snap().open_turn == 0 && !r.snap().last_turn_errored);
+}
+
+// v1 codex_idle and codex_prompt (fixtures/codex-0.167.2-subagent-after-turn.json): Codex begins no turn when agents end.
+// Once none runs, a wake opens by itself and its prompt is their results in full.
+void codex_results_open_a_wake() {
+    Rig r(Harness::Codex);
+    const std::uint64_t first = r.person("spawn two agents");
+    r.takes("t1");
+    r.agent("ada", "started");
+    r.agent("bo", "started");
+    r.ends("t1");
+    CHECK(r.snap().open_turn == 0 && r.snap().child_count == 2);
+    r.agent_ends("ada", "RESULT-A");
+    CHECK(r.snap().open_turn == 0 && r.snap().child_count == 1);
+    r.agent_ends("bo", "RESULT-B");
+    CHECK(r.snap().open_turn == first + 1 && r.snap().open_turn_is_wake && r.snap().child_count == 0);
+    const JsonValue start = r.last("turn/start");
+    CHECK(start.get("params")->get("input")->as_array()->front().get_str("text") ==
+          "[nexus: your sub-agents finished while no turn was open. Their results follow.]\n\n"
+          "Sub-agent /root/ada finished. Its result:\nRESULT-A\n\nSub-agent /root/bo finished. Its result:\nRESULT-B");
+    r.agent("bo", "completed", "t0");  // what Codex says of it after
+    r.takes("t2");
+    r.says("t2", "BOTH-READ");
+    r.ends("t2");
+    CHECK(r.snap().open_turn == 0 && r.ai_text() == "BOTH-READ|");
+    r.poll();
+    CHECK(r.snap().open_turn == 0 && r.count("RESULT-A") == 1);
+}
+
+// A prompt that comes first has the results ahead of it, and no wake follows.
+void codex_results_go_ahead_of_a_prompt() {
+    Rig r(Harness::Codex);
+    r.person("spawn two agents");
+    r.takes("t1");
+    r.agent("ada", "started");
+    r.agent("bo", "started");
+    r.ends("t1");
+    r.agent_ends("ada", "RESULT-A");
+    const std::uint64_t second = r.person("and now?");
+    CHECK(r.last("turn/start").get("params")->get("input")->as_array()->front().get_str("text") ==
+          "[nexus: your sub-agents finished while no turn was open. Their results follow.]\n\n"
+          "Sub-agent /root/ada finished. Its result:\nRESULT-A\n\n---\n\nand now?");
+    r.takes("t2");
+    r.agent_ends("bo", "RESULT-B");  // in the turn: a wake of its own after it
+    CHECK(r.snap().open_turn == second);
+    r.ends("t2");
+    CHECK(r.snap().open_turn == second + 1 && r.snap().open_turn_is_wake);
+    CHECK(r.count("RESULT-A") == 1 && r.count("RESULT-B") == 1);
+}
+
+// The AI waited for the agent itself: its result is not given again (v1 codex_turn; models/RpcWake.tla, Taken).
+void results_the_ai_waited_for_open_nothing() {
+    Rig r(Harness::Codex);
+    r.person("spawn one and wait");
+    r.takes("t1");
+    r.agent("ada", "started");
+    r.agent_ends("ada", "RESULT-A");
+    r.out(R"({"method":"item/completed","params":{"threadId":"root","turnId":"t1","item":{"type":"collabAgentToolCall","tool":"wait","agentsStates":{}}}})");
+    r.ends("t1");
+    CHECK(r.snap().open_turn == 0 && r.count("RESULT-A") == 0);
+}
+
+// v1 CodexAgents (backends.py:838-860): an agent's own agents and a new turn on an agent's thread count as well.
+void the_whole_family_of_agents_counts() {
+    Rig r(Harness::Codex);
+    r.person("spawn");
+    r.takes("t1");
+    r.agent("ada", "started");
+    r.out(R"({"method":"item/completed","params":{"threadId":"ada","turnId":"x","item":{"type":"subAgentActivity","kind":"started","agentThreadId":"cy","agentPath":"/root/ada/cy"}}})");
+    CHECK(r.snap().child_count == 2);
+    r.agent_ends("cy", "C");
+    r.agent_ends("ada", "A");
+    CHECK(r.snap().child_count == 0);
+    r.out(R"({"method":"turn/started","params":{"threadId":"ada","turn":{"id":"again"}}})");
+    CHECK(r.snap().child_count == 1 && r.snap().child_labels.front() == "/root/ada");
+    r.out(R"({"method":"turn/started","params":{"threadId":"stranger","turn":{"id":"again"}}})");
+    CHECK(r.snap().child_count == 1);
+}
+
+// v1 codex_idle (backends.py:2057-2060): a turn Codex starts to go on with its goal is the wake's; nothing is written.
+// Muse's own turn to give the AI its sub-agents' results likewise (muse_idle, 3029-3058;
+// fixtures/muse-1.4.25-subagent-after-turn.json).
+void the_harnesss_own_turn_is_shown(Harness h) {
+    Rig r(h);
+    const std::uint64_t first = r.person("work");
+    r.takes("t1");
+    if (h == Harness::Muse)
+        r.out(R"({"jsonrpc":"2.0","method":"item/started","params":{"sessionId":"root","item":{"itemId":"c1","kind":"subagent","status":"inProgress","controlStatus":"running","agentPath":"main/spark/1","turnId":"t1"}}})");
+    r.ends("t1");
+    if (h == Harness::Muse) {
+        CHECK(r.snap().child_count == 1);
+        r.out(R"({"jsonrpc":"2.0","method":"item/updated","params":{"sessionId":"root","item":{"itemId":"c1","kind":"subagent","status":"inProgress","controlStatus":"resultReady","role":"spark","result":{"summary":"FOUND-IT"},"turnId":"t1"}}})");
+        CHECK(r.snap().child_count == 0 && r.snap().open_turn == 0);  // Muse wakes its AI itself
+    }
+    const std::size_t written = r.written.size();
+    r.begins("own");
+    CHECK(r.snap().open_turn == first + 1 && r.snap().open_turn_is_wake);
+    r.says("own", "THE-RESULT");
+    CHECK(r.written.size() == written);
+    r.peer_steer("MAIL-FROM-BO");
+    CHECK(r.last("turn/steer").get("params")->get_str("expectedTurnId") == "own");
+    r.answer("turn/steer", "{}");
+    r.ends("own");
+    CHECK(r.snap().open_turn == 0 && r.ai_text() == "THE-RESULT|");
+    r.person("next");
+    r.takes("t3");
+    r.says("t3", "ANSWER");
+    r.ends("t3");
+    CHECK(r.ai_text() == "THE-RESULT|ANSWER|" && r.snap().open_turn == 0);
+}
+
+// While a stated wait holds the account, the own turn's wake is kept; a prompt of the person's that crosses it.
+void hold(Rig& r) {
+    r.person("work");
+    r.takes("t1");
+    r.ends("t1");
+    r.person("more");
+    r.takes("t2");
+    r.refuse("turn/start", R"({"message":"rate limit","data":{"resetsAt":9000}})");
+    CHECK(r.snap().open_turn == 0 && r.snap().credits.holds(r.now));
+    if (r.h == Harness::Codex) r.ends("t2", "failed");
+}
+
+void a_prompt_crosses_muses_own_turn() {
+    Rig r(Harness::Muse);
+    hold(r);
+    r.begins("own");
+    r.says("own", "OWN-ONE");
+    CHECK(r.snap().open_turn == 0 && !r.snap().held_wake.empty());
+    const std::uint64_t turn = r.person("the person's prompt");
+    CHECK(turn != 0 && r.snap().open_turn == turn && r.count("the person's prompt") == 0);  // it waits (v1 muse_prompt)
+    CHECK(r.ai_text().find("OWN-ONE") != std::string::npos);
+    r.says("own", "OWN-TWO");
+    r.ends("own");
+    CHECK(r.snap().open_turn == turn && r.count("the person's prompt") == 1);
+    r.takes("t3");
+    r.says("t3", "THE-ANSWER");
+    r.ends("t3");
+    CHECK(r.snap().open_turn == 0 && r.ai_text() == "OWN-ONE|OWN-TWO|THE-ANSWER|");
+}
+
+// The same while the prompt waits for a model chosen since (muse_host.cpp): the own turn that began meanwhile goes first.
+void muses_own_turn_begins_while_a_prompt_waits_for_its_model() {
+    Rig r(Harness::Muse);
+    r.person("one");
+    r.takes("t1");
+    r.ends("t1");
+    SessionConfig c = r.snap().config;
+    c.model = "model-b";
+    CHECK(r.mgr->create_or_update_session(c).is_ok());
+    const std::uint64_t turn = r.person("PROMPT-TWO");
+    CHECK(r.count("session/setModel") == 1 && r.count("PROMPT-TWO") == 0);
+    r.begins("own");
+    r.says("own", "OWN");
+    CHECK(r.snap().open_turn == turn);
+    r.answer("session/setModel", "{}");
+    CHECK(r.snap().open_turn == turn && r.count("PROMPT-TWO") == 0);
+    r.ends("own");
+    CHECK(r.snap().open_turn == turn && r.count("PROMPT-TWO") == 1);
+    r.takes("t2");
+    r.says("t2", "ANSWER");
+    r.ends("t2");
+    CHECK(r.snap().open_turn == 0 && r.ai_text() == "OWN|ANSWER|");
+}
+
+// An agent begun in an own turn that is held (the account waits out a limit), and ended before that turn is shown: it is
+// counted while it runs and not after, and on Codex its result reaches the AI.
+void an_agent_of_a_held_own_turn_is_counted_and_heard(Harness h) {
+    Rig r(h);
+    hold(r);
+    r.begins("own");
+    CHECK(r.snap().open_turn == 0 && !r.snap().held_wake.empty());
+    if (h == Harness::Codex) {
+        r.agent("ada", "started", "own");
+    } else {
+        r.out(R"({"jsonrpc":"2.0","method":"item/started","params":{"sessionId":"root","item":{"itemId":"c1","kind":"subagent","status":"inProgress","controlStatus":"running","agentPath":"main/spark/1","turnId":"own"}}})");
+    }
+    CHECK(r.snap().child_count == 1);
+    if (h == Harness::Codex) r.agent_ends("ada", "RESULT-A");
+    r.says("own", "OWN-ONE");
+    r.ends("own");
+    if (h == Harness::Codex) {
+        r.agent("ada", "completed", "own");
+    } else {
+        r.out(R"({"jsonrpc":"2.0","method":"item/updated","params":{"sessionId":"root","item":{"itemId":"c1","kind":"subagent","status":"inProgress","controlStatus":"resultReady","role":"spark","result":{"summary":"FOUND-IT"},"turnId":"own"}}})");
+    }
+    CHECK(r.snap().child_count == 0 && r.snap().open_turn == 0);
+    r.person("the person's prompt");
+    CHECK(r.snap().child_count == 0 && r.ai_text().find("OWN-ONE") != std::string::npos);
+    if (h == Harness::Codex) CHECK(r.count("RESULT-A") == 1);
+}
+
+// Muse 1.4.25 can show a child of a spawn it then refuses (muse_spawns.h). In a held own turn as in any: it is not counted,
+// before that turn is shown or after.
+void a_failed_spawn_of_a_held_own_turn_is_not_counted() {
+    Rig r(Harness::Muse);
+    hold(r);
+    r.begins("own");
+    const auto item = [&](const char* method, const char* body) {
+        r.out(R"({"jsonrpc":"2.0","method":")" + std::string(method) + R"(","params":{"sessionId":"root","item":{"turnId":"own",)" + body + "}}}");
+    };
+    item("item/started", R"("itemId":"call-x","kind":"toolCall","tool":"subagent_spawn","callId":"x","status":"inProgress","args":"{\"task_name\":\"x\"}")");
+    item("item/started", R"("itemId":"c1","kind":"subagent","status":"inProgress","controlStatus":"accepted","agentPath":"main/x/1")");
+    CHECK(r.snap().child_count == 1);
+    item("item/completed", R"("itemId":"call-x","kind":"toolCall","tool":"subagent_spawn","callId":"x","status":"failed","args":"{\"task_name\":\"x\"}","failureReason":"no")");
+    CHECK(r.snap().open_turn == 0 && r.snap().child_count == 0);
+    r.ends("own");
+    r.person("the person's prompt");
+    CHECK(r.snap().child_count == 0);
+}
+
+// /stop while the prompt waits for its model and Muse runs a turn of its own: that turn is interrupted, by its id, and
+// shows nothing.
+void a_stop_while_the_model_is_asked_stops_muses_own_turn(bool slate) {
+    Rig r(Harness::Muse);
+    r.person("one");
+    r.takes("t1");
+    r.ends("t1");
+    SessionConfig c = r.snap().config;
+    c.model = "model-b";
+    CHECK(r.mgr->create_or_update_session(c).is_ok());
+    const std::uint64_t turn = r.person("PROMPT-TWO");
+    r.begins("own");
+    CHECK(r.snap().open_turn == turn && r.count("turn/interrupt") == 0);
+    CHECK((slate ? r.mgr->blank_slate("s").is_ok() : r.mgr->stop_open_turn("s").is_ok()));
+    CHECK(r.count("turn/interrupt") == 1);
+    CHECK(r.last("turn/interrupt").get("params")->get_str("turnId") == "own");
+    r.answer("session/setModel", "{}");
+    CHECK(r.snap().open_turn == 0 && !r.snap().last_turn_errored && r.count("PROMPT-TWO") == 0);
+    r.says("own", "NOT-SHOWN");
+    r.ends("own", "cancelled");
+    r.person("go on");
+    r.takes("t3");
+    r.says("t3", "ANSWER");
+    r.ends("t3");
+    CHECK(r.snap().open_turn == 0 && r.ai_text() == "ANSWER|");
+}
+
+// v1 grok_idle, _acp_prompt: Grok's own turn that comes while another AI's message waits out a limit is shown in the turn
+// that opens next, never dropped.
+void groks_own_turn_is_kept_while_mail_waits() {
+    Rig r(Harness::Grok);
+    r.person("work");
+    r.ends("t1");
+    r.person("more");
+    CHECK(r.mgr->submit_prompt("s", "MAIL-FROM-BO", nullptr, true, ++r.now).is_ok());
+    r.refuse("session/prompt", R"({"message":"rate limit","data":{"resetsAt":9000}})");
+    CHECK(r.snap().open_turn == 0 && r.snap().credits.holds(r.now) && r.snap().queue.size() == 1);
+    r.out(R"({"jsonrpc":"2.0","method":"_x.ai/queue/changed","params":{"entries":[],"runningKind":"prompt","runningPromptId":"subagent-completed-c","sessionId":"root"}})");
+    r.out(R"({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"root","update":{"content":{"text":"OWN","type":"text"},"sessionUpdate":"agent_message_chunk"}}})");
+    r.out(R"({"jsonrpc":"2.0","method":"_x.ai/session_notification","params":{"sessionId":"root","update":{"sessionUpdate":"turn_completed","prompt_id":"subagent-completed-c","stop_reason":"end_turn"}}})");
+    CHECK(r.snap().open_turn == 0 && r.count("session/cancel") == 0);
+    r.person("the person's prompt");
+    CHECK(r.snap().open_turn != 0 && r.ai_text().find("OWN") != std::string::npos);
+    CHECK(r.count("the person's prompt") == 1);
+}
+
+// Codex: turn/start joins the turn that runs, and its answer says so (backends.py:1851-1857).
+void a_prompt_joins_codexs_own_turn() {
+    Rig r(Harness::Codex);
+    hold(r);
+    r.begins("own");
+    r.says("own", "OWN-ONE");
+    const std::uint64_t turn = r.person("the person's prompt");
+    CHECK(r.snap().open_turn == turn && r.count("the person's prompt") == 1);
+    r.answer("turn/start", R"({"turn":{"id":"own"}})");
+    r.says("own", "THE-ANSWER");
+    r.ends("own");
+    CHECK(r.snap().open_turn == 0 && r.ai_text() == "OWN-ONE|THE-ANSWER|");
+}
+
+// The own turn was over when the prompt came: the prompt has a turn of its own, and only that one's end is its end.
+void codexs_own_turn_ends_before_the_prompt_is_taken() {
+    Rig r(Harness::Codex);
+    hold(r);
+    r.begins("own");
+    const std::uint64_t turn = r.person("the person's prompt");
+    r.says("own", "OWN-ONE");
+    r.ends("own");
+    CHECK(r.snap().open_turn == turn);  // nobody knows yet whose end it is
+    r.takes("t3");
+    CHECK(r.snap().open_turn == turn);
+    r.says("t3", "THE-ANSWER");
+    r.ends("t3");
+    CHECK(r.snap().open_turn == 0 && r.ai_text() == "OWN-ONE|THE-ANSWER|");
+}
+
+// The prompt is refused after the own turn that ran had ended: the turn ends with the refusal, at once.
+void a_prompt_refused_past_codexs_own_turn_ends_its_turn() {
+    Rig r(Harness::Codex);
+    hold(r);
+    r.begins("own");
+    const std::uint64_t turn = r.person("the person's prompt");
+    r.ends("own");
+    CHECK(r.snap().open_turn == turn);
+    r.refuse("turn/start", R"({"code":-32000,"message":"no"})");
+    CHECK(r.snap().open_turn == 0 && r.snap().last_turn_errored);
+}
+
+// Stopped by the person: a turn the harness begins itself is interrupted and shows nothing (v1 driver.ts stopOwn).
+void a_stopped_ais_own_turn_is_interrupted(Harness h) {
+    Rig r(h);
+    r.person("work");
+    r.takes("t1");
+    CHECK(r.mgr->blank_slate("s").is_ok());
+    r.ends("t1", h == Harness::Codex ? "interrupted" : "cancelled");
+    CHECK(r.snap().open_turn == 0);
+    r.begins("own");
+    CHECK(r.snap().open_turn == 0);
+    CHECK(r.last("turn/interrupt").get("params")->get_str("turnId") == "own");
+    r.says("own", "NOT-SHOWN");
+    r.ends("own", h == Harness::Codex ? "interrupted" : "cancelled");
+    r.person("go on");
+    r.takes("t3");
+    r.says("t3", "ANSWER");
+    r.ends("t3");
+    CHECK(r.snap().open_turn == 0 && r.ai_text() == "ANSWER|");
+}
+
+}  // namespace
+
+// A case's name as the argument runs that one alone.
+int main(int argc, char** argv) {
+    const std::string only = argc > 1 ? argv[1] : "";
+    int ran = 0;
+#define RUN(call)                                                                 \
+    do {                                                                          \
+        if (!only.empty() && std::string(#call).rfind(only + "(", 0) != 0) break; \
+        ++ran;                                                                    \
+        std::printf("RUN %s\n", #call);                                           \
+        std::fflush(stdout);                                                      \
+        call;                                                                     \
+    } while (0)
+    for (const Harness h : {Harness::Codex, Harness::Muse, Harness::Grok}) {
+        RUN(a_steer_refused_after_the_end_goes_first_in_the_next_turn(h));
+        RUN(a_steer_taken_after_the_end_is_given_once(h));
+        RUN(a_steer_never_answered_does_not_hold_the_turn(h));
+        RUN(an_answer_to_no_call_fails_the_turn_at_once(h));
+    }
+    RUN(a_failed_turn_gives_the_steer_back());
+    RUN(an_unwritten_steer_outlives_antigravitys_error());
+    RUN(a_steer_antigravity_refuses_goes_back());
+    RUN(a_message_claude_never_took_stays_another_ais());
+    RUN(a_stops_answer_is_no_event_of_the_turn());
+    RUN(codex_results_open_a_wake());
+    RUN(codex_results_go_ahead_of_a_prompt());
+    RUN(results_the_ai_waited_for_open_nothing());
+    RUN(the_whole_family_of_agents_counts());
+    for (const Harness h : {Harness::Codex, Harness::Muse}) {
+        RUN(the_harnesss_own_turn_is_shown(h));
+        RUN(a_stopped_ais_own_turn_is_interrupted(h));
+        RUN(an_agent_of_a_held_own_turn_is_counted_and_heard(h));
+    }
+    RUN(a_prompt_crosses_muses_own_turn());
+    RUN(muses_own_turn_begins_while_a_prompt_waits_for_its_model());
+    for (const bool slate : {true, false}) RUN(a_stop_while_the_model_is_asked_stops_muses_own_turn(slate));
+    RUN(a_failed_spawn_of_a_held_own_turn_is_not_counted());
+    RUN(groks_own_turn_is_kept_while_mail_waits());
+    RUN(a_prompt_joins_codexs_own_turn());
+    RUN(codexs_own_turn_ends_before_the_prompt_is_taken());
+    RUN(a_prompt_refused_past_codexs_own_turn_ends_its_turn());
+    CHECK(ran > 0);
+    std::printf("PASS own_turn_test\n");
+    return 0;
+}

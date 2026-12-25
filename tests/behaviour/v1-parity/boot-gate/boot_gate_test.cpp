@@ -390,6 +390,12 @@ struct Rig {
     void polls(int n, std::uint64_t step = 50) {
         for (int i = 0; i < n; ++i) (void)poll(step);
     }
+    // Polls until the session's open is written: what a harness is asked before it is answered at once (Codex and Muse:
+    // initialize and the account's checks). At least one poll: the open's time starts there. Bounded: 11 of 10 ms.
+    void until_open() {
+        (void)poll(10);
+        for (int i = 0; i < 10 && vendor.opens.empty(); ++i) (void)poll(10);
+    }
     // Polls until the session has no open turn and nothing queued (bounded: 40 polls of 50 ms).
     void settle() {
         for (int i = 0; i < 40; ++i) {
@@ -452,7 +458,7 @@ void prompt_waits_for_id(Harness h) {
     r.vendor.hold_open = true;
     const Status s = r.mgr->submit_prompt(r.sid, kPrompt, nullptr, false, r.now += 10);
     check(s.is_ok(), label(sc, h, "accepted while booting"), "submit_prompt refused: " + s.message());
-    r.polls(2);
+    r.until_open();
     check(r.prompt_lines() == 0, label(sc, h, "not given before the id"),
           std::to_string(r.prompt_lines()) + " prompt line(s) written before the session-open answer (v1 awaits it, "
           "backends.py:2218 / 2880 / 1763)");
@@ -507,7 +513,7 @@ void boot_never_completes(Harness h) {
     // Codex's account is read and answered before its open is written (v1 backends.py:1736-1745), each on a poll of its
     // own; v1's 45 s are each request's.
     (void)r.poll(10);
-    for (int i = 0; h == Harness::Codex && i < 4 && r.vendor.opens.empty(); ++i) (void)r.poll(10);
+    for (int i = 0; (h == Harness::Codex || h == Harness::Muse) && i < 4 && r.vendor.opens.empty(); ++i) (void)r.poll(10);
     if (r.vendor.opens.empty()) setup_failed(label(sc, h, "rig"), "the open request was never written");
     const std::uint64_t opened = r.now;
     (void)r.mgr->poll_session(r.sid, 0, r.now = opened + 44'000);
@@ -535,7 +541,7 @@ void dies_during_boot(Harness h) {
     }
     r.vendor.hold_open = true;
     (void)r.mgr->submit_prompt(r.sid, kPrompt, nullptr, false, r.now += 10);
-    (void)r.poll(10);
+    r.until_open();
     r.host->exit_all(1);
     r.polls(6, 10);
     check(r.prompt_lines() == 0, label(sc, h, "not given to a booting harness"),
@@ -562,6 +568,7 @@ void load_replay_dropped(Harness h) {
     r.vendor.muse_top_level_id = true;
     (void)r.mgr->start_driver(r.sid);
     for (int i = 0; i < 8 && r.snap().vendor_session_id.empty(); ++i) (void)r.poll();
+    r.polls(4);  // what Muse is asked once its session is open
     r.host->exit_all(0);
     for (int i = 0; i < 8 && r.snap().driver_alive; ++i) (void)r.poll();
     if (r.snap().vendor_session_id != stored || r.snap().driver_alive || r.snap().driver_down) {
@@ -578,7 +585,7 @@ void load_replay_dropped(Harness h) {
 
     r.vendor.hold_open = true;
     (void)r.mgr->submit_prompt(r.sid, kPrompt, nullptr, false, r.now += 10);
-    r.polls(2);
+    r.until_open();
     // The load request, as v1 writes it.
     {
         const std::string want = acp(h) ? "session/load" : h == Harness::Muse ? "session/resume" : "thread/resume";
