@@ -262,6 +262,18 @@ private:
             snap.stopped_by_person = stopped(s.info.ai_name);
             std::uint64_t turns = 0;
             snap.transcript = transcript_of(s.transcript, turns);
+            // Bus messages v1 kept no prompt for are told by their display, marked id unknown: count them in
+            // the receipt.
+            const std::size_t no_envelope = std::count_if(s.transcript.begin(), s.transcript.end(),
+                                                          [](const V1Entry& e) {
+                                                              return e.kind == 5u && e.bus_prompt.empty();
+                                                          });
+            if (no_envelope != 0) {
+                read_notices_.push_back("session " + std::to_string(id) + " carries " +
+                                        std::to_string(no_envelope) + " bus message" +
+                                        (no_envelope == 1 ? "" : "s") +
+                                        " with no saved prompt: told by their display, marked id unknown");
+            }
             snap.next_turn = std::max<std::uint64_t>({1, s.driver.next_turn, turns + 1});
             records.emplace_back(snap.config.session_id, drivers::encode_session_record(snap));
             const std::vector<std::string> waiting = waiting_of(id, s);

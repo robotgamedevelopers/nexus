@@ -2184,8 +2184,12 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
             rt.snap.transcript.push_back(std::move(bus));
         }
     } else if (!is_wake && !shown && !prompt.empty() && !rt.take.entry_shown) {
-        rt.snap.transcript.push_back(
-            SessionSnapshot::TranscriptItem{SessionSnapshot::TranscriptItem::Kind::UserPrompt, turn, scrub_text(prompt), is_peer});
+        SessionSnapshot::TranscriptItem user{SessionSnapshot::TranscriptItem::Kind::UserPrompt, turn,
+                                             scrub_text(prompt), is_peer};
+        // A peer's prompt is the envelope itself: keep it, so the fresh session is told it whole (never marked
+        // unidentified for want of an envelope).
+        if (is_peer) user.bus_prompt = user.text;
+        rt.snap.transcript.push_back(std::move(user));
     }
     if (is_wake) rt.snap.wake_pending = false;
 

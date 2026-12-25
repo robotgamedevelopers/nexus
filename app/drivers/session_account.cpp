@@ -66,14 +66,23 @@ std::string summary_of(const SessionSnapshot& snap) {
     for (auto it = snap.transcript.rbegin(); it != snap.transcript.rend(); ++it) {
         // A bus message is told as the AI was given it (TranscriptItem::bus_prompt: the envelope, whose head names
         // the id and which names the file its text came in), not the display alone: v1.0.80 src/server/drivers.cpp
-        // summaryOf. Entries from before the envelope was kept tell their text, as the person's own prompts do.
+        // summaryOf. A record with no envelope kept (an old one, or an import whose v1 tail had none) is told by
+        // its display, with its sender and time as far as the entry has them, and one plain word that its id is
+        // not known; the id is never invented.
         const bool bus = it->kind == Item::Kind::Bus || it->peer;
-        const std::string& telling = bus && !it->bus_prompt.empty() ? it->bus_prompt : it->text;
-        const std::string who = it->kind == Item::Kind::AiText   ? "You: "
-                                : it->kind == Item::Kind::Notice ? "nexus: "
-                                : it->kind == Item::Kind::Tool   ? "Tool activity: "
-                                : bus ? "Message bus: "
-                                      : "The person: ";
+        const bool told = bus && !it->bus_prompt.empty();
+        const std::string& telling = told ? it->bus_prompt : it->text;
+        std::string who;
+        if (!bus) {
+            who = it->kind == Item::Kind::AiText   ? "You: "
+                  : it->kind == Item::Kind::Notice ? "nexus: "
+                  : it->kind == Item::Kind::Tool   ? "Tool activity: "
+                                                   : "The person: ";
+        } else if (told) {
+            who = "Message bus: ";
+        } else {
+            who = "Message bus (unidentified" + (it->at_ms != 0 ? ", sent " + utc_of(it->at_ms) : "") + "): ";
+        }
         if (left <= who.size() + 1) break;
         parts.push_back(who + tail_of(summary_lines(telling), left - who.size() - 1) + "\n");
         left -= parts.back().size();
