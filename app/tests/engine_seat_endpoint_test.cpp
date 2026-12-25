@@ -1125,7 +1125,8 @@ void test_a_harness_that_asks_is_allowed_what_its_endpoint_serves() {
                         drivers::JsonValue line;
                         if (!drivers::parse_json(written[answered], line).is_ok() || !line.get("method") || !line.get("id")) continue;
                         host.enqueue_stdout_all(R"({"jsonrpc":"2.0","id":)" + line.get("id")->dump() +
-                                                R"(,"result":{"sessionId":"s","session":{"id":"s"}}})");
+                                                R"(,"result":{"sessionId":"s","session":{"id":"s"},"subscription_tier":"SuperGrok",)"
+                                                R"("state":"accountLogin","credentialRequired":true,"subscriptionActive":true}})");
                     }
                     CHECK(eng.drivers().poll_session(sid, 0, now += 10).is_ok());
                 }

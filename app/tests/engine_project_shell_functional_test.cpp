@@ -245,7 +245,9 @@ int stand_in_harness() {
                 }
                 turn = answer;
             } else {
-                send_line(1, answer + "{\"protocolVersion\":1,\"agentCapabilities\":{\"loadSession\":true}}}");
+                // Its start, and what Grok and Muse are asked of the account: a paid one, signed in.
+                send_line(1, answer + R"({"protocolVersion":1,"agentCapabilities":{"loadSession":true},"subscription_tier":"SuperGrok",)"
+                                      R"("state":"accountLogin","credentialRequired":true,"subscriptionActive":true}})");
             }
         }
         if (mcp.out >= 0 && fds[1].revents != 0) {
