@@ -102,7 +102,7 @@ public: virtual ~AppPeer() = default;
     virtual void poll_events(std::vector<AppEvent>& out) = 0;
     virtual bool pair_alive(PairId) const { return true; }
     // Input from the window for the pair it shows (the daemon routes it; the rescue chord never comes here).
-    virtual void send_input(PairId pair, const interface::Message& message) {
+    virtual void send_input(PairId pair, interface::Message& message) {
         (void)pair;
         (void)message;
     }

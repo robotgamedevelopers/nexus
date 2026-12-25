@@ -341,7 +341,10 @@ Status RescueSession::on_input(const nexus::core::interface::Input& input, const
         }
         // A printable key reaches the shell as the text event the window sends with it: here only the keys with no
         // text of their own (Enter, the arrows, ...) and control chords are typed, so nothing is typed twice.
-        if (kc == KeyCode::unknown && (input.modifiers & nexus::core::interface::mod::control) == 0) {
+        // Nor is a key that is a name and no character, whatever is held: a modifier (X11's 0xFFxx, and Command on a Mac)
+        // or one of AppKit's keys that the terminal has no sequence for (0xF7xx).
+        const bool names_a_key = input.key_sym >= 0xF700u && input.key_sym <= 0xFFFFu;
+        if (kc == KeyCode::unknown && (names_a_key || (input.modifiers & nexus::core::interface::mod::control) == 0)) {
             result.consumed = true;
             return {};
         }
@@ -370,6 +373,7 @@ Status RescueSession::on_input(const nexus::core::interface::Input& input, const
     }
     case K::scroll: result.consumed = true; if (std::int32_t d = static_cast<std::int32_t>(input.dy); d != 0) scroll_view(d); return {};
     case K::key_up: case K::pointer_down: case K::pointer_up: case K::pointer_move: case K::pointer_cancel: case K::resize: case K::focus:
+    case K::pointer_leave: case K::paste: case K::drop:  // the rescue terminal takes no clipboard (Presenter::pop_input)
         result.consumed = true; return {};
     }
     return {};

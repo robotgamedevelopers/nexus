@@ -23,9 +23,9 @@
 // asks again every second (core/supervisor/daemon.cpp take_queued_swap). So an upgrade with any AI that has ever
 // answered waits without end.
 //
-// Each case is one CTest test (app/CMakeLists.txt). A case that states v1 behaviour v2 lacks yet calls expect_v1 at
-// its single expected point: there, and only there, main prints the case's fixed line "upgrade-keeps <case>:
-// EXPECTED-FAIL row 3.10", which the test's PASS_REGULAR_EXPRESSION matches. Any other failure (setup, the rig, a
+// Each case is one CTest test (app/CMakeLists.txt). The row's own checks go through expect_v1: until the product
+// change they were each case's single expected point, where main prints the case's fixed line "upgrade-keeps <case>:
+// EXPECTED-FAIL row 3.10" (a mark's PASS_REGULAR_EXPRESSION); with the change and no mark, that line fails the case. Any other failure (setup, the rig, a
 // different check, a usage error, an unknown exception) prints no such line. The rig case passes and proves the
 // harness: a drain with no driver ever started hands over, and the next build answers.
 //
@@ -120,7 +120,10 @@ struct Script {
 };
 
 std::string init_line(std::string_view vendor_session) {
-    return std::string(R"({"type":"system","subtype":"init","session_id":")") + std::string(vendor_session) + R"("})";
+    // The made-up Claude says its version, as a real one does: an admin Claude that says none is stopped by the shell
+    // guards' version gate (app/drivers/hook_calls.h claude_holds_guard_hooks) before it runs a tool.
+    return std::string(R"({"type":"system","subtype":"init","session_id":")") + std::string(vendor_session) +
+           R"(","claude_code_version":"2.1.322"})";
 }
 
 std::string start_line(std::string_view message_id) {
@@ -207,6 +210,25 @@ void pump_quiet(Desktop& desktop, engine::UnifiedServerEngine& server, unsigned 
         (void)server.tick_bus();
         desktop.pump(2);
     }
+}
+
+// The drain at its quiet point, as v1 reaches it (endQuietly): the first ask closes every idle driver's input and
+// answers wait, naming no AI; the fake drivers never exit by themselves, so v1's endGrace passes and the engine's poll
+// ends them quietly; the next ask hands over. Returns that last answer.
+cp::Status drain_at_quiet_point(Desktop& desktop, engine::UnifiedServerEngine& server, bus::ManualClock& clock,
+                                std::vector<std::uint8_t>& payload) {
+    const auto first = drain_once(server, payload);
+    if (first.ok()) return first;
+    require(first.code == cp::Code::busy && first.what == "draining: the drivers are ending",
+            "at the quiet point the first ask ends the idle drivers and waits for them");
+    for (const auto& id : server.drivers().session_ids()) {
+        const auto work = server.drivers().upgrade_work(id);
+        require(work.empty() || work == drivers::DriverSessionManager::kUpgradeWorkEnding,
+                "at the quiet point no session holds work");
+    }
+    clock.advance(drivers::DriverSessionManager::kUpgradeEndGraceMs);
+    pump_quiet(desktop, server);
+    return drain_once(server, payload);
 }
 
 bool turn_settled(Desktop& desktop, engine::UnifiedServerEngine& server, const window::TabState& tab,
@@ -327,9 +349,9 @@ void case_idle(const char* repo_root) {
                     "after its turn alpha's driver is alive and idle");
             step(name, "alpha idle with a live driver");
 
-            // The row: the drain does not wait on an idle driver. With no work it hands over at once, and the idle
-            // driver is stopped then.
-            const auto drained = drain_once(server, payload);
+            // The row: the drain does not wait on an idle driver. With no work it ends it gently, and hands over once
+            // it is gone.
+            const auto drained = drain_at_quiet_point(desktop, server, clock, payload);
             expect_v1(drained.ok() && !payload.empty());
             step(name, "drain answered at once");
             require(!host1.seat_alive("alpha") && server.drivers().driver_pid(alpha_sid) <= 0,
@@ -432,7 +454,7 @@ void case_open_turn(const char* repo_root) {
             enqueue_completion(host1, "alpha", "to the end.", "Working to the end.");
             require(settle(desktop, server, [&] { return turn_settled(desktop, server, alpha, 2); }),
                     "alpha's turn ended by itself");
-            const auto done = drain_once(server, payload);
+            const auto done = drain_at_quiet_point(desktop, server, clock, payload);
             expect_v1(done.ok() && !payload.empty());
             require(!host1.seat_alive("alpha") && !snap(server, alpha_sid).driver_down &&
                         snap(server, alpha_sid).return_owed == 0 && !host1.seat_alive("beta") &&
@@ -491,6 +513,8 @@ void case_endless(const char* repo_root) {
 
     const auto first = drain_once(server, payload);
     require(!first.ok() && first.code == cp::Code::busy, "the drain waits for the open turn");
+    require(first.what == "draining: work is still running (an open turn or a background agent)",
+            "the refusal is v1's fixed wording and names no AI");
     step(name, "drain asked");
 
     clock.advance(kV1DrainMs - 1);
@@ -504,6 +528,7 @@ void case_endless(const char* repo_root) {
     // At the deadline the drain is withdrawn and says nothing was cut (v1 handover.cpp:1213-1222).
     expect_v1(at_deadline.what.find("withdrawn") != std::string::npos &&
               at_deadline.what.find("nothing was cut") != std::string::npos);
+    require(at_deadline.what.find("alpha") == std::string::npos, "the withdrawal names no AI, as v1's does");
     require(host1.seat_alive("alpha") && snap(server, alpha_sid).open_turn == 1 &&
                 snap(server, alpha_sid).return_owed == 0 && !snap(server, alpha_sid).driver_down,
             "alpha's turn runs on: not cut, nothing owed");
@@ -516,7 +541,7 @@ void case_endless(const char* repo_root) {
 
     // A later drain is a new one, with its own deadline; at this quiet point it hands over at once.
     clock.advance(kV1DrainMs * 3);
-    const auto again = drain_once(server, payload);
+    const auto again = drain_at_quiet_point(desktop, server, clock, payload);
     require(again.ok() && !payload.empty(), "a later drain at a quiet point hands over");
     require(!host1.seat_alive("alpha") && !snap(server, alpha_sid).driver_down,
             "and alpha's idle driver was stopped quietly");
@@ -599,7 +624,7 @@ void case_queued_mail(const char* repo_root) {
             enqueue_completion(host1, "alpha", "end.", "Two end.");
             require(settle(desktop, server, [&] { return turn_settled(desktop, server, alpha, 4); }),
                     "turn two ended");
-            const auto done = drain_once(server, payload);
+            const auto done = drain_at_quiet_point(desktop, server, clock, payload);
             expect_v1(done.ok() && !payload.empty());
             step(name, "handed over at the quiet point");
         }
@@ -695,7 +720,17 @@ void case_background(const char* repo_root) {
         "alpha",
         R"({"type":"system","subtype":"task_notification","task_id":"task_bg_1","run_id":"r1","status":"completed","summary":"done"})");
     require(settle(desktop, server, [&] { return snap(server, alpha_sid).child_count == 0; }), "the agent ended");
-    const auto done = drain_once(server, payload);
+    // Claude has the result queued and begins a turn of its own to hand it over: that is work too (v1 driver.ts syncBusy).
+    const auto handing = drain_once(server, payload);
+    require(!handing.ok() && handing.code == cp::Code::busy && host1.seat_alive("alpha"),
+            "the drain waits for the hand-over");
+    enqueue_completion(host1, "alpha", "done.", "The agent is done.");
+    require(settle(desktop, server, [&] {
+                const auto& s = snap(server, alpha_sid);
+                return s.open_turn == 0 && server.drivers().upgrade_work(alpha_sid).empty();
+            }),
+            "the hand-over's turn ended");
+    const auto done = drain_at_quiet_point(desktop, server, clock, payload);
     expect_v1(done.ok() && !payload.empty());
     require(!host1.seat_alive("alpha") && !snap(server, alpha_sid).driver_down, "alpha was stopped quietly");
     step(name, "agent ended, drain answered");

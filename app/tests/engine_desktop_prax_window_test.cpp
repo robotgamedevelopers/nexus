@@ -1,10 +1,12 @@
-// The window child draws its header with the Prax window (roadmap row 4.3, part 2): a desktop window engine given the
-// Prax painter, over the real ServerSync and WindowSync, draws the AI tabs' strip with Prax's kit from the game's entry
-// (scripts/views/window.star), at scale 1 and 2; a click on a tab there selects it, and on the selected tab opens its
-// session menu; a drag that began below the header and ends in it stays the hand-drawn window's; a menu or popup keeps
-// the header Prax's but takes its input (read live); focus lost and Escape cancel a press or drag; clicks go through
-// the lock (activity, idle refusal); a drag moves a tab within its group; Left and Right step from a dashboard's
-// clicked tab, and are the prompt's on an AI's; and
+// The window child draws the whole window with Prax (roadmap row 4.3): a desktop window engine given the Prax painter, over
+// the real ServerSync and WindowSync, draws the tree of the game's entry (scripts/views/window.star), the AI tabs' strip
+// with Prax's kit and the hand-drawn page under it, at scale 1 and 2; a still window calls no Starlark over 100 ticks; a
+// word, a colour and a layout edited in Starlark, and a setting, are drawn on the next frame, and a broken edit or
+// setting leaves the last good window; a click on a tab there selects it, and on the selected tab opens its
+// session menu, drawn by Prax with it; a drag that began below the header and ends in it stays the hand-drawn window's; a
+// hand-drawn popup keeps the header Prax's but takes its input (read live); focus lost and Escape cancel a press or drag;
+// clicks go through the lock (activity, idle refusal); a drag moves a tab within its group; Left and Right step from a
+// dashboard's clicked tab, and are the prompt's on an AI's; and
 // nothing is painted or taken under a dialog's scrim or the lock screen.
 //
 // The frame clock is held at one instant (frame_time_override), so the selected pill is drawn at the moment of its
@@ -12,13 +14,18 @@
 // flash and draws it at 0.5, (67, 99, 128).
 #include "desktop_test_harness.h"
 
+#include "app/engine/ui_layer_store.h"
+#include "app/engine/window_facts_reader.h"
 #include "app/window_prax/prax_painter.h"
 
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
-#include <optional>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
+#include <iterator>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -85,6 +92,46 @@ void test_prax_header(const char* repo_root) {
     const auto band = static_cast<std::uint32_t>(strip.divider_y + strip.divider_height);
     require(count_near(rgba, kW, band, 99, 145, 188, 8) > 50, "the header's selected pill is Prax's, as it flashes");
     require(count_near(rgba, kW, band, 67, 99, 128, 4) < 20, "the hand-drawn pill is not what is shown");
+
+    // Nothing changes: no call to the game, however many frames are drawn (roadmap row 4.3: "a still window makes zero
+    // Starlark calls").
+    {
+        const auto* host = desktop.window().window_host();
+        require(host != nullptr, "the window has its host");
+        const auto frames = host->frame_calls(), events = host->event_calls();
+        for (std::uint64_t tick = 0; tick < 100; ++tick) {
+            g_now += 1.0 / 60.0;
+            require(desktop.window()
+                        .render_surface_rgba("scripts/sprint/dashboard.star", "build_sprint_dashboard", "",
+                                             2000 + tick, kW, kH, rgba, 1.0f, nullptr, true)
+                        .ok(),
+                    "render a still frame");
+        }
+        require(host->frame_calls() == frames && host->event_calls() == events,
+                "a still window calls no Starlark over 100 ticks");
+        g_now = 0.0;
+    }
+
+    // A camera housing over the window's top: the strip and its pill stand clear of it, and come back when it goes.
+    {
+        const auto draw = [&](std::uint64_t frame) {
+            require(desktop.window()
+                        .render_surface_rgba("scripts/sprint/dashboard.star", "build_sprint_dashboard", "", frame, kW, kH,
+                                             rgba, 1.0f, nullptr, true)
+                        .ok(),
+                    "render a frame under a camera housing");
+        };
+        draw(2199);
+        const std::vector<std::uint8_t> clear = rgba;
+        desktop.window().set_window_notch(220.0f, 0.0f, 420.0f, 32.0f);
+        draw(2200);
+        require(count_near(rgba, kW, 32, 99, 145, 188, 8) == 0,
+                "the window is too narrow for tabs beside the housing: nothing is drawn as high as it is");
+        require(count_near(rgba, kW, band + 32, 99, 145, 188, 8) > 50, "the header stands under it");
+        desktop.window().set_window_notch(0.0f, 0.0f, 0.0f, 0.0f);
+        draw(2201);
+        require(rgba == clear, "with none the header is where it was");
+    }
 
     // A click in the strip: across its middle, left to right, until the window's selected tab is beta.
     namespace ci = nexus::core::interface;
@@ -178,19 +225,20 @@ void test_prax_header(const char* repo_root) {
     click_at(beta_x);
     require(desktop.shell().tab_strip().active_tab_id() == beta.tab_id, "and a click on beta's selects beta again");
 
-    // A click on the selected tab opens its session menu, as the hand-drawn strip's does (window_shell.cpp
-    // click_native_tab; v1.0.80 src/view.cpp routeSessionMenu, anchored on the active tab).
+    // A click on the selected tab opens its session menu (v1.0.80 src/view.cpp routeSessionMenu, anchored on the active
+    // tab; app/window_prax/elements/drop_menu.cpp). engine_desktop_session_menu_test has the rest of it.
     render_at(1004);
     require(desktop.shell().set_tab_sessions(beta.tab_id, {beta.session_id, beta.session_id + 1000}).is_ok(),
             "beta's tab holds two sessions");
     click_at(beta_x);
     require(desktop.shell().active_tab_menu() == window::TabMenuKind::SessionMenu,
             "a click on the selected tab in the Prax strip opens its session menu");
-    // With the menu open the header stays Prax's, but its input is not: a click there is the shell's, which closes
-    // the menu, and selects no tab.
+    // With the menu open its tab is one shape with it, in its fill, and a click in the header is the menu's: it closes,
+    // and no tab is selected.
     render_at(1005);
-    require(count_near(rgba, kW, band, 99, 145, 188, 8) > 50, "with the session menu open the header is still Prax's");
-    require(!desktop.shell().tab_header_input_clear(), "and takes no input");
+    require(count_near(rgba, kW, band, 99, 145, 188, 8) == 0 && count_near(rgba, kW, band, 0x2a, 0x2a, 0x2a, 2) > 500,
+            "with the session menu open its tab is one shape with it");
+    require(desktop.shell().tab_header_input_clear(), "and the window still has its input");
     click_at(alpha_x);
     require(desktop.shell().active_tab_menu() == window::TabMenuKind::None, "a click in the header closes the menu");
     require(desktop.shell().tab_strip().active_tab_id() == beta.tab_id, "and selects no tab");
@@ -345,6 +393,24 @@ void test_prax_header(const char* repo_root) {
         click_at(alpha_x, false);
         require(!lock.draws_content() && desktop.shell().tab_strip().active_tab_id() == beta.tab_id,
                 "at 2070 s, 70 s after the unlock, the window locks: the hover kept nothing awake");
+        // No input at all: the frame drawn at the lock's time is the lock's, with nothing of the header in it.
+        lock = window::ClientLock(60.0, true);
+        g_now = 3000.0;
+        require(lock.answer(lock.prompt(), window::LockAnswer::Granted, g_now), "unlocked at 3000 s");
+        g_now = 3059.0;
+        render_at(1010);
+        require(lock.draws_content(), "at 3059 s it is unlocked still");
+        // The selected tab's blue, at whatever light its pulse has: nothing else up there has a hue.
+        const auto pill = [&] {
+            std::size_t n = 0;
+            for (std::size_t i = 0; i + 3 < rgba.size() && i / 4 / kW < band; i += 4) n += rgba[i + 2] > rgba[i] + 30 ? 1 : 0;
+            return n;
+        };
+        require(pill() > 1000, "and shows its selected tab");
+        g_now = 3060.0;
+        render_at(1011);
+        require(!lock.draws_content() && lock.reason() == window::LockReason::Idle, "idle for its 60 s, it locks on the frame");
+        require(pill() == 0, "and that frame shows no tab");
         desktop.shell().client_lock() = window::ClientLock(600.0, false);
         g_now = 0.0;
     }
@@ -439,13 +505,211 @@ void test_prax_header(const char* repo_root) {
     require(desktop.shell().tab_strip().active_tab_id() == beta.tab_id, "a locked window's header takes no click");
 }
 
+// The owner's goal: the whole window is changed in Starlark or config, live. Each edit is drawn on the next frame of the
+// same running window; one that breaks leaves the last good window, with a line that says so.
+void test_live_edits(const char* repo_root) {
+    namespace fs = std::filesystem;
+    Scratch state("nexus-prax-live");
+    Scratch game("nexus-prax-live-game");
+    fs::copy(fs::path(repo_root) / "scripts", game.path / "scripts", fs::copy_options::recursive);
+    write_roster_fixtures(state.path,
+        R"({"version":2,"ais":[{"name":"alpha","accounts":["fixture"],"admin":true}]})");
+    PerSessionMockHost host([](const std::string&, std::string_view) { return std::vector<std::string>{}; });
+    bus::ManualClock clock;
+    engine::EngineConfig config;
+    config.state_dir = state.path.string();
+    config.game_dir = game.path.string();
+    config.day1_bridge_nova_clis = false;
+    config.server_guid = "0193a6f2-4c1e-7d3b-9a52-61f0c8e2b844";
+    config.clock_override = &clock;
+    config.driver_process_host_override = &host;
+    config.local_roster_window = true;
+    config.frame_time_override = [](std::uint64_t) {
+        return engine::AnimationClock::Clock::time_point{} +
+               std::chrono::duration_cast<engine::AnimationClock::Clock::duration>(std::chrono::duration<double>(g_now));
+    };
+    config.window_painter = window_prax::make_prax_painter();
+    g_now = 0.0;
+    engine::UnifiedServerEngine server(config);
+    require(server.open().ok(), "a fresh server");
+    Desktop desktop(server, config);
+    desktop.select(desktop.tab("alpha"));
+    g_now = 20.0;   // the pill's flash is spent, and its pulse's sine is zero: at rest, (67, 99, 128)
+
+    constexpr std::uint32_t kW = 640, kH = 360;
+    std::vector<std::uint8_t> rgba;
+    const auto draw = [&] {
+        for (int round = 0; round < 4; ++round) {
+            server.pump_sync();
+            require(desktop.window()
+                        .render_surface_rgba("scripts/sprint/dashboard.star", "build_sprint_dashboard", "", 1000, kW, kH,
+                                             rgba, 1.0f, nullptr, true)
+                        .ok(),
+                    "render a frame");
+        }
+    };
+    const auto file = game.path / "scripts" / "views" / "window_tabs.star";
+    std::string source;
+    {
+        std::ifstream in(file, std::ios::binary);
+        source.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    }
+    int step = 0;
+    const auto save = [&](const std::string& text) {
+        const auto was = fs::last_write_time(file);
+        std::ofstream(file, std::ios::binary | std::ios::trunc) << text;
+        // Moved on, so that the edit is seen on a file system with coarse times.
+        fs::last_write_time(file, was + std::chrono::seconds(2 * ++step));
+        draw();
+    };
+    const auto edited = [&](const std::string& from, const std::string& to) {
+        const auto at = source.find(from);
+        require(at != std::string::npos, ("window_tabs.star has: " + from).c_str());
+        source.replace(at, from.size(), to);
+        save(source);
+        require(desktop.window().starlark_last_error().empty(), desktop.window().starlark_last_error().c_str());
+    };
+    // How much of the header (its first 55 rows) is a colour.
+    const auto header = [&](int r, int g, int b) { return count_near(rgba, kW, 55, r, g, b, 6); };
+    // The first row of the divider's colour, down the window's right edge, where no tab is.
+    const auto divider_row = [&]() -> std::uint32_t {
+        for (std::uint32_t y = 0; y < kH; ++y) {
+            const auto* p = rgba.data() + (static_cast<std::size_t>(y) * kW + kW - 4) * 4u;
+            if (p[0] == 0x68 && p[1] == 0x68 && p[2] == 0x68) return y;
+        }
+        return kH;
+    };
+
+    draw();
+    const std::size_t pill = header(67, 99, 128);
+    require(pill > 500, "the selected pill at rest");
+    require(divider_row() == 54, "the header is v1's 55 high");
+
+    // A word: a longer title makes a wider pill.
+    edited("        return name[:1].upper() + name[1:]\n",
+           "        return name[:1].upper() + name[1:] + (\" the first\" if name == \"alpha\" else \"\")\n");
+    require(header(67, 99, 128) > pill + pill / 2, "a word edited in Starlark is drawn on the next frame");
+
+    // A layout: the header's row taller.
+    edited("    row_height = tabs[\"height\"] + theme[\"strip_border_height\"]\n",
+           "    row_height = tabs[\"height\"] + theme[\"strip_border_height\"] + 20\n");
+    require(divider_row() == 74, "a layout edited in Starlark is drawn on the next frame");
+
+    // A colour, in Starlark, and then the same one as a setting, which wins.
+    edited("                \"color\": tabs[\"selected_fill\"],\n", "                \"color\": \"#ff0000\",\n");
+    require(header(67, 99, 128) == 0 && header(128, 0, 0) > pill, "a colour edited in Starlark is drawn on the next frame");
+    edited("                \"color\": \"#ff0000\",\n", "                \"color\": tabs[\"selected_fill\"],\n");
+    const auto layer = [&](const std::string& settings) {
+        std::string error;
+        require(engine::ui_layer_store::save(server.store(), "{\"settings\":" + settings + "}", "[]", error), error.c_str());
+        draw();
+    };
+    layer(R"({"tab_style":{"selected_fill":"#00ff00"}})");
+    require(header(0, 128, 0) > pill, "a colour set in the settings layer is drawn on the next frame");
+    layer(R"({"tab_style":{"tab_height":500,"height":52}})");
+    require(header(0, 128, 0) > pill, "a setting that does not resolve leaves the last good ones, not the defaults");
+    layer(R"({"ui_style":{"body_size":5000}})");
+    require(header(0, 128, 0) > pill, "nor does one the engine refuses: a text size out of its range");
+    layer("{}");
+    require(header(67, 99, 128) > pill, "and v1's come back with them gone");
+
+    // What an element reads itself: the window's own replica, and nothing of it once the window is locked.
+    {
+        std::vector<sync::SyncedTranscriptEntry> said(1);
+        said[0].entry_seq = 1;
+        said[0].turn_id = 1;
+        said[0].text = "hello";
+        const auto put = [&] {
+            const auto bytes = sync::encode_synced_transcript(4242, 1, said);
+            const auto status = server.store().transact([&](store::Transaction& tx) {
+                return tx.put(sync::kKindSessionTranscript, "4242", bytes);
+            });
+            require(status.is_ok(), "a transcript is stored");
+            draw();
+        };
+        put();
+        engine::WindowFactsReader facts;
+        facts.set_source(desktop.window_sync(), desktop.shell());
+        const auto held = facts.transcript(4242);
+        require(held && held->entries->size() == 1 && held->entries->front().text == "hello" && held->open_turn_id == 1,
+                "an element reads a session's transcript");
+        said[0].text = "hello again";
+        put();
+        const auto grown = facts.transcript(4242);
+        require(grown && grown->revision != held->revision && grown->entries->front().text == "hello again",
+                "and what it grew to, at a new revision");
+        // A long one comes to a new window with its newest entries first, and the older ones after them, with no word more
+        // said in it.
+        {
+            sync::SessionProjectionInput in;
+            in.session_id = 4243;
+            in.driver_alive = true;
+            for (int i = 0; i < 40; ++i) {
+                sync::SyncedTranscriptEntry entry;
+                entry.turn_id = 1;
+                entry.sealed = true;
+                entry.text = "line " + std::to_string(i);
+                in.transcript_entries.push_back(std::move(entry));
+            }
+            sync::TranscriptLog log;
+            require(sync::publish_session_projection(server.store(), in, nullptr, &log).is_ok(), "a long transcript is stored");
+            sync::MemoryChannelPair pair;
+            sync::ServerSync serving(server.store(), pair.server_side());
+            require(serving.start().is_ok(), "a server's end");
+            sync::WindowOptions options;
+            options.history_on_request = true;
+            sync::WindowSync arriving(pair.window_side(), options);
+            const auto pump = [&](int rounds) {
+                while (rounds-- > 0) require(arriving.tick().is_ok() && serving.tick().is_ok() && arriving.tick().is_ok(), "the link");
+            };
+            pump(4);
+            engine::WindowFactsReader reader;
+            reader.set_source(&arriving, desktop.shell());
+            const auto newest = reader.transcript(4243);
+            require(newest && newest->entries->size() == sync::kHistoryTailEntries && newest->entries->back().text == "line 39",
+                    "its newest entries are there first");
+            const auto revision = newest->revision;
+            arriving.want_history(4243);
+            pump(12);
+            const auto whole = reader.transcript(4243);
+            require(whole && whole->entries->size() == 40 && whole->entries->front().text == "line 0" &&
+                        whole->revision != revision,
+                    "and the older ones are read once they came");
+        }
+        require(facts.version(engine::ui_layer_store::kLayerKind, engine::ui_layer_store::kLayerKey) != 0,
+                "and a record's version");
+        desktop.shell().client_lock() = window::ClientLock(60.0, true);
+        facts.set_source(desktop.window_sync(), desktop.shell());
+        bool read = false;
+        require(!facts.transcript(4242) && facts.version(sync::kKindSessionTranscript, "4242") == 0 &&
+                    !facts.record(sync::kKindSessionTranscript, "4242", [&](const std::uint8_t*, std::size_t) { read = true; }) &&
+                    !read,
+                "locked, it reads nothing");
+        desktop.shell().client_lock() = window::ClientLock(600.0, false);
+        draw();
+    }
+
+    // A broken edit: the last good window, and a line under its header in the theme's danger colour.
+    const auto good = rgba;
+    save(source + "\ndef broken(:\n");
+    require(!desktop.window().starlark_last_error().empty(), "the broken edit is refused");
+    require(std::equal(good.begin(), good.begin() + 74 * kW * 4, rgba.begin()), "the header is the last good one");
+    require(!std::equal(good.begin(), good.end(), rgba.begin()), "with a line that says so under it");
+    save(source);
+    require(std::equal(good.begin(), good.begin() + 74 * kW * 4, rgba.begin()) &&
+                desktop.window().starlark_last_error().empty(),
+            "mended, the line is gone");
+    g_now = 0.0;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
     try {
         require(argc == 2, "expected the Nexus source root");
         test_prax_header(argv[1]);
-        std::cout << "desktop Prax window header passed\n";
+        test_live_edits(argv[1]);
+        std::cout << "desktop Prax window passed\n";
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;

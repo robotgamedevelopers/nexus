@@ -50,7 +50,7 @@ public:
     void poll_events(std::vector<AppEvent>& out) override;
     bool pair_alive(PairId pair) const override;
     bool terminal_handover(PairId pair) const override;
-    void send_input(PairId pair, const interface::Message& message) override;
+    void send_input(PairId pair, interface::Message& message) override;
     void set_held(held::Manager& manager, const ManagerHeldHost& host) {
         held_ = &manager;
         held_host_ = &host;
@@ -70,6 +70,7 @@ private:
         // Messages sent since the side last said anything: core sends a tick only while few are unanswered, so a
         // side that stops reading never fills its connection and never holds up core's frame.
         int unanswered = 0;
+        bool must_draw = false;  // the presenter did not take its last surface
         std::uint64_t round = 0;
         std::vector<std::uint8_t> handover;
         bool drain_pending = false;

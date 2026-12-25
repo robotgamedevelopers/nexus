@@ -46,6 +46,7 @@ struct DispatchScratch {
     BusState st;
     bool cached_valid = false;
     std::uint64_t cached_version = 0;
+    std::uint64_t cached_outside = 0;  // the store's outside_generation when cached_version was read
     std::string cached_bytes;
     std::string combined;
     WakeDeliveryRequest req;
@@ -80,6 +81,8 @@ public:
     Status mark_session_replied(std::uint64_t session_id);
     // Archiving is one way: no BusEngine call sets archived back to false. A restore, if one is ever
     // wanted, is its own named call outside every close/archive path (AppBus.tla ArchivedStaysArchived).
+    // Any such restore must change the prune rule first (prune.h): the prune forgets a closed conversation's
+    // finished mail because archiving is one way, and v1 can reopen an archived session and still answer for it.
     Status archive_session(std::uint64_t session_id);
 
     // Messaging & bridge (#1016 §3, bridge spec, secret scan)
@@ -108,9 +111,17 @@ public:
     Status stop_by_person(std::string_view ai_name, BusBlankSlate* out = nullptr);
     // The person's prompt to the AI ends its stop; held mail is released, in order, behind that prompt.
     Status prompted_by_person(std::string_view ai_name);
-    // Whether the person stopped the AI (an unreadable store answers true: no turn opens on a guess).
+    /* A ready restart: clear the stop flag and keep mail held until the person prompts. */
+    Status hold_for_person(std::string_view ai_name);
+    /* Whether mail is held for the person's next prompt. An unreadable store answers true. */
+    bool awaiting_person(std::string_view ai_name) const;
+    /* Whether the person stopped the AI (an unreadable store answers true: no turn opens on a guess). */
     bool stopped(std::string_view ai_name) const;
     void set_availability(std::string ai_name, RuntimeAvailability avail);
+    // The driver-fed holds of an AI (row 2.6), from DriverSessionManager state: a change is written into its
+    // availability, held mail is released or held again, and every session's retry time is cleared. No change, no
+    // write. Returns whether it changed.
+    bool set_driver_holds(std::string ai_name, const DriverHolds& holds);
     // #1919 producer: record that this AI's health check timed out (Unknown — never red in who).
     // Bus-side only; the engine-side checker that calls this is wired separately.
     void set_health_unknown(std::string ai_name, bool unknown);
@@ -202,6 +213,24 @@ private:
     Status record_unrecorded_finish_locked(std::uint64_t session_id);
     void notify_sent_and_bridge_withdraw(BusState& st, std::string_view reserved_lower);
     ScanResult scan_text(std::string_view text, SecretPolicy policy, const RedactorFn& redactor) const;
+    // Row 2.10: every message whose stage is unknown and whose recipient has not been told is told, as a notice with
+    // no content, through WakeSink::tell; told ones are marked. Returns how many were told.
+    std::size_t tell_unknowns();
+
+    // Swap row 3.1: the bus as the store last held it, decoded, kept while the store's meta version says nothing
+    // else wrote since; an operation then decodes no record and encodes only the records it changed.
+    struct DecodedCache {
+        bool valid = false;
+        std::uint64_t version = 0;
+        std::uint64_t outside = 0;  // the store's outside_generation read before the state was read
+        std::string meta_bytes;
+        BusState st;
+    };
+    bool cache_current_unlocked() const;
+    void cache_set_unlocked(std::uint64_t version, std::uint64_t outside, const std::string& meta_bytes,
+                            const BusState& st) const;
+    void cache_after_commit_unlocked(std::uint64_t version, std::uint64_t outside, const std::string& meta_bytes,
+                                     BusState&& st) const;
 
     StoreBackend& store_;
     Clock& clock_;
@@ -212,7 +241,10 @@ private:
     mutable std::mutex mu_;
     bool aside_owed_maybe_ = true;  // false only after a load found no owed notice and no commit wrote one since
     std::map<std::string, RuntimeAvailability> avail_;
+    std::map<std::string, DriverHolds> driver_holds_;
     std::map<std::uint64_t, DriverSessionState> drivers_;
+    // Session -> the clock millisecond before which dispatch_session does not try it (WakeDeliveryOutcome::retry_at_ms).
+    std::map<std::uint64_t, std::uint64_t> retry_at_;
     // #1919: per-session pip (colour, since it last changed, why), observed in who().
     struct PipState {
         std::string colour;
@@ -228,6 +260,7 @@ private:
     OutsideRelayFn outside_relay_fn_;
     RedactorFn redactor_;
     BusFault fault_ = BusFault::None;
+    mutable DecodedCache cache_;
 };
 
 } // namespace nexus::app::bus

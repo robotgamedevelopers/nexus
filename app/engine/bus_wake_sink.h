@@ -21,7 +21,7 @@
 
 namespace nexus::app::engine {
 
-class EngineBusWakeSink final : public bus::WakeSink {
+class EngineBusWakeSink : public bus::WakeSink {
 public:
     // Fault builds the broken sink for a test's negative control; the engine never sets one.
     //   ProbeByLiveness  the probe of before row 3.8's restart half: a driver that is down never had it, and a live
@@ -34,6 +34,10 @@ public:
     bus::WakeDeliveryOutcome deliver(const bus::WakeDeliveryRequest& req) override;
     ReconcileProbe probe_attempt(std::uint64_t session_id, std::uint64_t attempt_id,
                                  const std::string& message_id) override;
+    // Row 2.10: tells the recipient a nexus notice (a message whose stage is unknown), never a message's content: into
+    // its open turn, or as a turn of its own when idle. False when it cannot be told now (no live driver, the person's
+    // stop, a turn waiting for the person); the bus tells it again later.
+    bool tell(std::uint64_t session_id, const std::string& recipient_ai, const std::string& notice) override;
 
 private:
     std::string resolve_session_id(std::uint64_t session_id, const std::string& recipient_ai) const;

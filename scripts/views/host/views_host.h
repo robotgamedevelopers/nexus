@@ -60,6 +60,11 @@ public:
     bool dispatch(const std::string& capability, const std::string& args_json, std::string& out);
     std::vector<detail::JsonValue> traces() const;
 
+    // Tests only: every later call of `capability` answers `ok` with `out` in place of this host's own answer (a
+    // host that refuses, or answers what it should not), and keeps the arguments it was called with.
+    void answer_for_test(const std::string& capability, bool ok, const std::string& out);
+    std::string last_args_for_test(const std::string& capability) const;
+
 private:
     bool dry_run_ = false;
     mutable std::mutex mu_;
@@ -73,6 +78,8 @@ private:
     std::map<std::string, std::set<std::string>> grants_{{"emma", {"admin"}}};
     std::vector<detail::JsonValue> messages_;
     std::vector<detail::JsonValue> traces_;
+    std::map<std::string, std::pair<bool, std::string>> forced_answers_;
+    std::map<std::string, std::string> forced_args_;
 };
 
 class CompiledBundle {

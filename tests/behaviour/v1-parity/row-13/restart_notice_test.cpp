@@ -106,6 +106,9 @@ struct FakeVendor {
         } else if (method == "session/load") {
             opens.push_back(method);
             result("{}");
+        } else if (method == "account/read") {
+            // Codex reads its account before it opens a thread (v1 backends.py:1736-1745): a signed-in, paid one.
+            result(R"({"account":{"type":"chatgpt","email":"person@example.com","planType":"plus"},"requiresOpenaiAuth":true})");
         } else if (method == "thread/start" || method == "thread/resume") {
             opens.push_back(method);
             result(R"({"thread":{"id":"thr-0001"}})");
@@ -189,7 +192,8 @@ struct Rig {
             r.fail("submit_prompt " + quoted(prompt) + " refused: " + s.message());
             return false;
         }
-        for (int i = 0; i < 8 && mgr->session(sid)->open_turn != 0; ++i) {
+        // A prompt may wait in the queue while the harness opens its session (row 2.3): poll until it has run.
+        for (int i = 0; i < 8 && (mgr->session(sid)->open_turn != 0 || !mgr->session(sid)->queue.empty()); ++i) {
             if (!poll().is_ok()) break;
         }
         if (mgr->session(sid)->open_turn != 0) {

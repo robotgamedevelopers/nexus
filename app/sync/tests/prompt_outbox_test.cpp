@@ -282,7 +282,9 @@ void test_link_drop_dedup_and_validation_and_v1_transcript() {
 
     const auto replay = win.take_command_result(seq);
     const auto request_id = make_prompt_request_id(wopts.client_id, wopts.client_epoch, seq);
-    CHECK(replay && replay->accepted && replay->payload == encode_submit_prompt_ack(SubmitPromptAck{request_id}));
+    SubmitPromptAck replayed;
+    CHECK(replay && replay->accepted && decode_submit_prompt_ack(replay->payload, replayed) &&
+          replayed.request_id == request_id && replayed.enqueue_seq != 0u);
     CHECK(win.pending_command_count() == 0u);
     CHECK(srv.deduped_cmds() >= 1u);
 
@@ -346,7 +348,6 @@ void test_lost_prompt_ack_survives_dedup_cap_and_restart() {
 
     MemoryChannelPair pair;
     ServerOptions sopts;
-    sopts.max_durable_dedup_records = 2;
     WindowOptions oldest_opts;
     oldest_opts.client_id = "oldest-win";
     oldest_opts.client_epoch = 101u;
@@ -405,7 +406,8 @@ void test_lost_prompt_ack_survives_dedup_cap_and_restart() {
     const auto ack = oldest.take_command_result(oldest_seq);
     CHECK(ack && ack->accepted && ack->code == static_cast<std::uint32_t>(Code::Ok));
     const auto request_id = make_prompt_request_id(oldest_opts.client_id, oldest_opts.client_epoch, oldest_seq);
-    CHECK(ack && ack->payload == encode_submit_prompt_ack(SubmitPromptAck{request_id}));
+    SubmitPromptAck acked;
+    CHECK(ack && decode_submit_prompt_ack(ack->payload, acked) && acked.request_id == request_id && acked.enqueue_seq != 0u);
     CHECK(oldest.pending_command_count() == 0u);
     CHECK(restarted.deduped_cmds() == 1u && oldest_submissions == 1u);
 

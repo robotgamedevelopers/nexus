@@ -221,6 +221,10 @@ std::string encode_driver_message(const DriverMessage& msg) {
         o["kind"] = "credential";
         o["billing"] = billing_str(cr->billing);
         if (!cr->plan.empty()) o["plan"] = cr->plan;
+    } else if (const auto* gl = std::get_if<Goal>(&msg)) {
+        o["kind"] = "goal";
+        o["state"] = gl->state;
+        if (!gl->text.empty()) o["text"] = gl->text;
     } else if (const auto* ses = std::get_if<Session>(&msg)) {
         o["kind"] = "session";
         o["id"] = ses->id;
@@ -236,6 +240,10 @@ std::string encode_driver_message(const DriverMessage& msg) {
         o["turn"] = JsonValue(tl->turn);
         o["name"] = tl->name;
         o["summary"] = tl->summary;
+    } else if (const auto* cp = std::get_if<Compaction>(&msg)) {
+        o["kind"] = "compaction";
+        o["phase"] = cp->start ? "start" : "end";
+        if (!cp->start) o["ok"] = cp->ok;
     } else if (const auto* us = std::get_if<Usage>(&msg)) {
         o["kind"] = "usage";
         o["usage"] = JsonValue(usage_to_obj(*us));
@@ -435,6 +443,11 @@ Status decode_driver_message(std::string_view line, DriverMessage& out) {
         auto name = doc.get_str("name");
         if (!turn || *turn == 0 || !name) return Status::refused("invalid tool message");
         out = Tool{*turn, *name, doc.get_str("summary").value_or("")};
+    } else if (*kind == "compaction") {
+        const auto phase = doc.get_str("phase").value_or("");
+        const auto ok = doc.get_bool("ok");
+        if (phase != "start" && (phase != "end" || !ok)) return Status::refused("invalid compaction message");
+        out = Compaction{phase == "start", ok.value_or(false)};
     } else if (*kind == "usage") {
         const JsonValue* u = doc.get("usage");
         if (!u || !u->is_object()) return Status::refused("invalid usage message");
@@ -525,6 +538,10 @@ Status decode_driver_message(std::string_view line, DriverMessage& out) {
         bq.name = doc.get_str("name").value_or("");
         bq.attach = parse_str_array(doc.get("attach"));
         out = std::move(bq);
+    } else if (*kind == "goal") {
+        auto state = doc.get_str("state");
+        if (!state || state->empty()) return Status::refused("invalid goal message");
+        out = Goal{*state, doc.get_str("text").value_or("")};
     } else if (*kind == "wake") {
         auto prompt = doc.get_str("prompt");
         if (!prompt) return Status::refused("invalid wake message");
