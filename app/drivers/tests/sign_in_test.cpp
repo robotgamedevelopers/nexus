@@ -1485,9 +1485,10 @@ void child_agents_of_a_refused_driver_are_told_of() {
         for (std::uint64_t t = 2001; t < 2004; ++t) r.poll("s1", t);
         CHECK(r.pid("s1") != old && r.s("s1").child_count == 0);
         CHECK(r.host.wrote("q-second") == 1);
-        CHECK(r.host.wrote("RETURNED") == (agents ? 1u : 0u));
+        CHECK(r.host.wrote("notice ended-work-") == (agents ? 1u : 0u) && r.host.wrote("RETURNED") == 0);
+        CHECK(r.host.wrote("audit") == (agents ? 1u : 0u));
         r.done("s1", 2, proto::Outcome::Ok, 2100);
-        CHECK(r.s("s1").return_owed == 0);
+        CHECK(r.s("s1").ended.empty() && r.s("s1").return_owed == 0);
     }
 }
 
