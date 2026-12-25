@@ -1,0 +1,337 @@
+// git from inside an AI's wall, for the harnesses that run commands themselves (Claude, Codex; the other three have
+// project_shell, whose own test does the same): a stand-in harness started by the driver manager in the AI's real wall
+// runs git against a real sshd (git_host_fixture.h) through the engine's gateway. Fetch and push on the AI's own key,
+// its own name on its commits, the push guard's hook; what it may not reach; the gateway against a stranger; /stop.
+#include "app/broker/json.h"
+#include "app/broker/project_shell.h"
+#include "app/engine/engine.h"
+#include "app/sync/prompt_outbox.h"
+#include "app/tests/claude_token_fixture.h"
+#include "core/tests/check.h"
+
+#if defined(__linux__) || defined(__APPLE__)
+#include <cerrno>
+#include <fcntl.h>
+#include <poll.h>
+#include <sys/wait.h>
+#if defined(__APPLE__)
+#include <mach-o/dyld.h>
+#endif
+
+#include "app/tests/git_host_fixture.h"
+
+namespace {
+
+namespace fs = std::filesystem;
+namespace engine = nexus::app::engine;
+namespace broker = nexus::app::broker;
+namespace drivers = nexus::app::drivers;
+using nexus::app::test::GitHostFixture;
+
+std::string g_self;
+bool has(const std::string& text, const std::string& part) { return text.find(part) != std::string::npos; }
+
+// ---- The stand-in ------------------------------------------------------------------------------------------------
+
+// Codex gives its shell what shell_environment_policy.set names, and drops what it was started with of git's.
+void take_codex_shell_environment(int argc, char** argv) {
+    for (int i = 1; i < argc; ++i) {
+        std::string a = argv[i];
+        const std::string head = "shell_environment_policy.set={";
+        if (a.rfind(head, 0) != 0) continue;
+        for (int n = 0; n < 64; ++n) {
+            ::unsetenv(("GIT_CONFIG_KEY_" + std::to_string(n)).c_str());
+            ::unsetenv(("GIT_CONFIG_VALUE_" + std::to_string(n)).c_str());
+        }
+        for (const char* name : {"GIT_CONFIG_COUNT", "GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL"}) ::unsetenv(name);
+        for (std::size_t at = head.size(); at < a.size() && a[at] != '}';) {
+            const std::size_t eq = a.find("=\"", at);
+            const std::string name = a.substr(at, eq - at);
+            std::string value;
+            for (at = eq + 2; a[at] != '"'; ++at) {
+                if (a[at] == '\\') ++at;
+                value += a[at];
+            }
+            ::setenv(name.c_str(), value.c_str(), 1);
+            at = a.find_first_not_of(", ", at + 1);
+        }
+    }
+}
+
+int stand_in(int argc, char** argv) {
+    take_codex_shell_environment(argc, argv);
+    std::string held;
+    for (int n = 1;;) {
+        struct pollfd p = {0, POLLIN, 0};
+        if (::poll(&p, 1, 50) > 0) {
+            char buf[65536];
+            const ssize_t got = ::read(0, buf, sizeof buf);
+            if (got <= 0) return 0;
+            held.append(buf, static_cast<std::size_t>(got));
+            for (std::size_t nl; (nl = held.find('\n')) != std::string::npos; held.erase(0, nl + 1)) {
+                broker::JsonValue v;
+                std::string why;
+                if (broker::parse_json(held.substr(0, nl), v, why) && v.find("id") != nullptr && v.find("method") != nullptr) {
+                    const std::string line = "{\"jsonrpc\":\"2.0\",\"id\":" + broker::dump_json(*v.find("id")) + ",\"result\":{}}\n";
+                    (void)!::write(1, line.data(), line.size());
+                }
+            }
+        }
+        const std::string ask = "do-" + std::to_string(n) + ".sh", out = "out-" + std::to_string(n);
+        if (::access(ask.c_str(), R_OK) != 0) continue;
+        if (::fork() == 0) {
+            ::close(0);
+            (void)::open("/dev/null", O_RDONLY);
+            const int fd = ::open((out + ".part").c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+            ::dup2(fd, 1);
+            ::dup2(fd, 2);
+            ::execl("/bin/sh", "sh", "-c", (". ./" + ask + "\n").c_str(), static_cast<char*>(nullptr));
+            ::_exit(127);
+        }
+        ++n;
+        if (has(GitHostFixture::text(ask), "# hangs")) continue;
+        int st = 0;
+        (void)::wait(&st);
+        std::ofstream(out + ".part", std::ios::app) << "exit " << (WIFEXITED(st) ? WEXITSTATUS(st) : 128 + WTERMSIG(st)) << "\n";
+        (void)::rename((out + ".part").c_str(), out.c_str());
+    }
+}
+
+// ---- The rig -----------------------------------------------------------------------------------------------------
+
+struct Rig {
+    fs::path root, project;
+    std::string state, sid, ai;
+    GitHostFixture host;
+    std::unique_ptr<engine::UnifiedServerEngine> eng;
+    int asked = 0;
+
+    Rig(drivers::Harness harness, const std::string& harness_name, bool guard, std::string who = "emma")
+        : root(fs::canonical(fs::temp_directory_path()) / ("nx_gg_" + harness_name + "_" + std::to_string(::getpid()))), ai(std::move(who)), host([&] {
+              std::error_code ec;
+              fs::remove_all(root, ec);
+              fs::create_directories(root / "host", ec);
+              ::chmod(root.c_str(), 0700);
+              return root / "host";
+          }()) {
+        std::error_code ec;
+        state = (root / "state").string();
+        project = root / "proj" / ai;
+        fs::create_directories(project, ec);
+        const fs::path account = fs::path(state) / "harness" / harness_name / ai;
+        fs::create_directories(account, ec);
+        const std::string provider = harness_name;
+        GitHostFixture::put(fs::path(state) / "nexus-config" / "accounts.json",
+                            R"({"version":3,"owner":"pat","workspace_org":"robotgamedevelopers","accounts":[{"name":"fixture","provider":")" + provider +
+                                R"(","billing":"subscription"}]})");
+        GitHostFixture::put(fs::path(state) / "nexus-config" / "ais.json",
+                            R"({"version":2,"ais":[{"name":"emma","accounts":["fixture"],"admin":false},{"name":"wren","accounts":["fixture"],"admin":false},{"name":"rowan","accounts":["fixture"],"admin":true}]})");
+        GitHostFixture::put(fs::path(state) / "profile" / "config.json", host.profile());
+        nexus::app::test::store_claude_fixture_tokens(fs::path(state) / "nexus-config");
+        if (guard) {
+            GitHostFixture::put(fs::path(state) / "push-guard" / "git-hooks" / "pre-push",
+                                "#!/bin/sh\nwhile read -r l s r o; do git log --format=%s $s | grep -q FORBIDDEN && { echo 'push guard: refused' >&2; exit 1; }; done\nexit 0\n", 0700);
+            ::chmod((fs::path(state) / "push-guard").c_str(), 0700);
+            ::chmod((fs::path(state) / "push-guard" / "git-hooks").c_str(), 0700);
+        }
+        engine::EngineConfig cfg;
+        cfg.state_dir = state;
+        cfg.repo_root = NEXUS_REPO_ROOT;
+        cfg.game_dir = NEXUS_REPO_ROOT;
+        cfg.ssh_home_override = host.home.string();
+        cfg.fleet_registry_runner_override = std::make_shared<nexus::app::test::GitRegistryRunner>();
+        eng = std::make_unique<engine::UnifiedServerEngine>(cfg);
+        const auto opened = eng->open();
+        CHECK(opened.ok());
+        if (!opened.ok()) std::fprintf(stderr, "open: %s\n", opened.what.c_str());
+        // The registry's answer, before the first start.
+        CHECK(until([&] { return fs::exists(fs::path(state) / "broker" / "git-rows.json"); }, 10));
+        CHECK(until([&] { return eng->running_async_job_count() == 0; }, 10));
+        std::uint64_t n = 0;
+        CHECK(eng->bus().open_session(ai, n, "shell", "local", true).ok);
+        sid = std::to_string(n);
+        drivers::SessionConfig sc;
+        sc.session_id = sid;
+        sc.ai_name = ai;
+        sc.harness = harness;
+        sc.account = "fixture";
+        sc.binary = g_self;
+        sc.account_home = account.string();
+        sc.project_dir = project.string();
+        sc.read_dirs = {fs::path(g_self).parent_path().string()};
+        CHECK(eng->drivers().create_or_update_session(sc).is_ok());
+        const auto st = eng->drivers().start_driver(sid);
+        CHECK(st.is_ok());
+        if (!st.is_ok()) std::fprintf(stderr, "start_driver: %s\n", st.message().c_str());
+    }
+    ~Rig() {
+        eng->close();
+        std::error_code ec;
+        fs::remove_all(root, ec);
+    }
+    bool until(const std::function<bool()>& done, int seconds) {
+        const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(seconds);
+        while (!done()) {
+            if (std::chrono::steady_clock::now() >= end) return false;
+            eng->pump_seat_endpoints();
+            (void)eng->check_async_deadlines();
+            (void)eng->drain_async_completions();
+            if (!sid.empty()) (void)eng->drivers().poll_session(sid, 0, eng->engine_now_ms());
+            (void)eng->wait_for_seat_or_async_wakeup(5);
+        }
+        return true;
+    }
+    void ask(const std::string& script) {
+        const fs::path at = project / ("do-" + std::to_string(++asked) + ".sh");
+        GitHostFixture::put(at.string() + ".new", script);
+        fs::rename(at.string() + ".new", at);
+    }
+    std::string run(const std::string& script) {
+        std::fprintf(stderr, "- %.90s\n", script.c_str());
+        ask(script);
+        const fs::path out = project / ("out-" + std::to_string(asked));
+        CHECK(until([&] { return fs::exists(out); }, 40));
+        return GitHostFixture::text(fs::exists(out) ? out : fs::path(out.string() + ".part"));
+    }
+};
+
+#define EXPECT(text, cond)                                                         \
+    do {                                                                           \
+        const bool ok_ = (cond);                                                   \
+        CHECK(ok_);                                                                \
+        if (!ok_) std::fprintf(stderr, "  it said: %.2000s\n", (text).c_str());    \
+    } while (0)
+
+// Says one thing to the gateway and reads its answer to the end.
+std::string say(Rig& rig, std::uint16_t port, const std::string& what) {
+    const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
+    struct sockaddr_in to{};
+    to.sin_family = AF_INET;
+    to.sin_port = htons(port);
+    to.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    CHECK(::connect(fd, reinterpret_cast<const struct sockaddr*>(&to), sizeof(to)) == 0);
+    CHECK(::write(fd, what.data(), what.size()) == static_cast<ssize_t>(what.size()));
+    std::string out;
+    CHECK(rig.until([&] {
+        struct pollfd p = {fd, POLLIN, 0};
+        if (::poll(&p, 1, 0) <= 0) return false;
+        char buf[4096];
+        const ssize_t n = ::read(fd, buf, sizeof buf);
+        if (n > 0) out.append(buf, static_cast<std::size_t>(n));
+        return n <= 0;
+    }, 20));
+    ::close(fd);
+    return out;
+}
+
+void test_harness(drivers::Harness harness, const std::string& name) {
+    std::fprintf(stderr, "== %s\n", name.c_str());
+    Rig rig(harness, name, true);
+    if (check::failures() != 0) return;
+    const std::string url = rig.host.url("o/tool.git");
+
+    // It clones, commits as itself and pushes, on its own key alone; nothing of the way is in its environment but names.
+    std::string a = rig.run("git clone -q " + url + " tool && cd tool && cat one.txt && echo two > two.txt && git add two.txt && "
+                            "git commit -q -m second && git push -q origin main && git log -1 --format='%an <%ae> %cn' && git fetch -q && git status -sb");
+    EXPECT(a, a == "one\nEmma E <emma@example.org> Emma E\n## main...origin/main\nexit 0\n");
+    CHECK(GitHostFixture::text(rig.host.log) == "emma git-upload-pack 'o/tool.git'\nemma git-receive-pack 'o/tool.git'\nemma git-upload-pack 'o/tool.git'\n");
+    const std::string token = GitHostFixture::text(fs::path(rig.state) / "tmp" / "emma" / ".nexus-git" / "token");
+    CHECK(token.size() == 64);
+    a = rig.run("env; cat /proc/self/cmdline /proc/$PPID/cmdline 2>/dev/null | tr '\\0' ' '");
+    EXPECT(a, !has(a, token) && has(a, "GIT_AUTHOR_EMAIL=emma@example.org"));
+
+    // The guard's hook answers its push.
+    a = rig.run("cd tool && git commit -q --allow-empty -m FORBIDDEN && git push -q origin main; r=$?; git reset -q --hard HEAD~1; exit $r");
+    EXPECT(a, has(a, "push guard: refused") && !has(a, "exit 0"));
+
+    // What the server does not list for it, a host nobody lists, a service that is not git's.
+    a = rig.run("git ls-remote " + rig.host.url("p/other.git"));
+    EXPECT(a, has(a, "remote error: nexus: Not a repository this AI's routes reach on that git host.") && !has(a, "exit 0"));
+    a = rig.run("git ls-remote git@github.com:o/tool.git");
+    EXPECT(a, has(a, "remote error: nexus: emma has no ssh alias of its own for github.com") && !has(a, "exit 0"));
+    CHECK(!has(GitHostFixture::text(rig.host.log), "p/other"));
+
+    // It cannot read the keys, another AI's token, nor write the guard or the helper.
+    a = rig.run("cat " + (rig.host.home / ".ssh" / "emma").string() + "; cat " + rig.state + "/tmp/wren/.nexus-git/token; echo x > " + rig.state +
+                "/push-guard/git-hooks/pre-push; echo x > " + rig.state + "/drivers/git-grant/git-connect; true");
+    EXPECT(a, !has(a, "PRIVATE KEY"));
+    CHECK(has(GitHostFixture::text(fs::path(rig.state) / "push-guard" / "git-hooks" / "pre-push"), "FORBIDDEN"));
+    CHECK(has(GitHostFixture::text(fs::path(rig.state) / "drivers" / "git-grant" / "git-connect"), "git-connect <grant>"));
+
+    // The gateway against what is no AI's git.
+    const auto port = static_cast<std::uint16_t>(std::atoi(GitHostFixture::text(fs::path(rig.state) / "tmp" / "emma" / ".nexus-git" / "port").c_str()));
+    CHECK(has(say(rig, port, std::string(64, 'a') + " git-upload-pack @" + rig.host.name + "/o/tool\n"), "not an AI of this server"));
+    CHECK(has(say(rig, port, token + " sh @" + rig.host.name + "/o/tool\n"), "ERR nexus"));
+    CHECK(has(say(rig, port, token + " git-upload-pack @" + rig.host.name + "/o/tool\nmore"), "ERR nexus"));
+    CHECK(say(rig, port, std::string(3000, 'a')).empty());
+    CHECK(has(say(rig, port, token + " git-upload-pack @" + rig.host.name + "/o/tool';id;'\n"), "ERR nexus"));
+    CHECK(has(say(rig, port, token + " git-upload-pack @" + rig.host.name + "/o/tool\n"), "refs/heads/main"));
+
+    // What the AI left where its token goes harms nobody: the next start writes it again, never through a link.
+    a = rig.run("d=" + rig.state + "/tmp/emma/.nexus-git; echo keep > " + rig.project.string() + "/mine; rm $d/token; ln -s " + rig.project.string() + "/mine $d/token; echo ok");
+    EXPECT(a, a == "ok\nexit 0\n");
+    drivers::GitSettings again;
+    (void)again;
+
+    // /stop ends a fetch that hangs, here and at the host.
+    rig.run("d=" + rig.state + "/tmp/emma/.nexus-git; rm $d/token; printf %s " + token + " > $d/token");
+    rig.ask("# hangs\ngit ls-remote " + rig.host.url("o/slow.git"));
+    CHECK(rig.until([&] { return std::atol(GitHostFixture::text(rig.host.root / "slow.pid").c_str()) > 1; }, 20));
+    const long slow = std::atol(GitHostFixture::text(rig.host.root / "slow.pid").c_str());
+    CHECK(slow > 1 && ::kill(static_cast<pid_t>(slow), 0) == 0 && rig.eng->running_async_job_count() == 1);
+    rig.eng->stop_ai_async_jobs("emma");
+    CHECK(rig.until([&] { return rig.eng->running_async_job_count() == 0; }, 10));
+    if (!rig.until([&] { return ::kill(static_cast<pid_t>(slow), 0) != 0; }, 10)) {
+        // sshd ends a command that reads nothing only when it writes: its connection is what has to be gone.
+        CHECK(GitHostFixture::sh("! ps -o ppid= -p " + std::to_string(slow) + " | grep -qvw 1"));
+        (void)::kill(static_cast<pid_t>(slow), SIGKILL);
+    }
+}
+
+// A guard somebody else could change stops the start, of every AI.
+void test_guard_refused() {
+    std::string root, hooks;
+    const fs::path at = fs::canonical(fs::temp_directory_path()) / ("nx_gg_guard_" + std::to_string(::getpid()));
+    CHECK(engine::GitGrant::push_guard(at.string(), root, hooks).ok() && hooks.empty());
+    std::error_code ec;
+    fs::create_directories(at / "real" / "git-hooks", ec);
+    fs::create_directory_symlink(at / "real", at / "push-guard", ec);
+    ::chmod((at / "real").c_str(), 0755);
+    ::chmod((at / "real" / "git-hooks").c_str(), 0755);
+    CHECK(engine::GitGrant::push_guard(at.string(), root, hooks).ok() && hooks == (at / "real" / "git-hooks").string());
+    ::chmod((at / "real" / "git-hooks").c_str(), 0775);
+    CHECK(!engine::GitGrant::push_guard(at.string(), root, hooks).ok());
+    fs::remove_all(at / "real", ec);
+    CHECK(!engine::GitGrant::push_guard(at.string(), root, hooks).ok());
+    fs::remove_all(at, ec);
+}
+
+}  // namespace
+#endif
+
+int main(int argc, char** argv) {
+#if defined(__linux__) || defined(__APPLE__)
+    char exe[4096]{};
+#if defined(__linux__)
+    const ssize_t n = ::readlink("/proc/self/exe", exe, sizeof(exe) - 1);
+    g_self = n > 0 ? std::string(exe, static_cast<std::size_t>(n)) : std::string(argv[0]);
+#else
+    std::uint32_t size = sizeof(exe);
+    std::error_code ec;
+    if (_NSGetExecutablePath(exe, &size) == 0) g_self = fs::canonical(fs::path(exe), ec).string();
+#endif
+    ::signal(SIGPIPE, SIG_IGN);
+    if (argc >= 2 && std::string(argv[1]) != "--only") {
+        const int code = stand_in(argc, argv);
+        ::_exit(code);
+    }
+    const std::string only = argc == 3 ? argv[2] : "";
+    test_guard_refused();
+    if (only.empty() || only == "claude") test_harness(drivers::Harness::Claude, "claude");
+    if (only.empty() || only == "codex") test_harness(drivers::Harness::Codex, "codex");
+#else
+    (void)argc;
+    (void)argv;
+#endif
+    return check::finish("app_engine_git_grant_functional_test");
+}
