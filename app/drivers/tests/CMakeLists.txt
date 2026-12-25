@@ -28,6 +28,9 @@ target_link_libraries(app_drivers_codex_boot_walk PRIVATE nexus_app_drivers)
 target_compile_options(app_drivers_codex_boot_walk PRIVATE ${app_drivers_test_warnings})
 
 # Swap row 3.10: the upgrade drain's trace walk (models/AppUpgradeDrainTrace.tla).
+add_executable(app_drivers_owed_work_walk owed_work_walk.cpp)
+target_link_libraries(app_drivers_owed_work_walk PRIVATE nexus_app_drivers)
+target_compile_options(app_drivers_owed_work_walk PRIVATE ${app_drivers_test_warnings})
 add_executable(app_drivers_upgrade_drain_walk upgrade_drain_walk.cpp)
 target_link_libraries(app_drivers_upgrade_drain_walk PRIVATE nexus_app_drivers)
 target_compile_options(app_drivers_upgrade_drain_walk PRIVATE ${app_drivers_test_warnings})
@@ -136,6 +139,9 @@ if(APP_DRIVERS_TESTS)
     set_tests_properties(app_drivers_upgrade_drain_test PROPERTIES LABELS unit TIMEOUT 60
                          FAIL_REGULAR_EXPRESSION "Sanitizer|runtime error:")
 
+    add_test(NAME app_drivers_midturn_restart COMMAND app_drivers_test --midturn-restart)
+    set_tests_properties(app_drivers_midturn_restart PROPERTIES LABELS unit TIMEOUT 60)
+
     add_test(NAME app_drivers_stop COMMAND app_drivers_test --stop)
     set_tests_properties(app_drivers_stop PROPERTIES LABELS unit TIMEOUT 60)
 
@@ -217,6 +223,13 @@ if(APP_DRIVERS_TESTS)
     target_compile_options(app_drivers_crossings_test PRIVATE ${app_drivers_test_warnings})
     add_test(NAME app_drivers_crossings COMMAND app_drivers_crossings_test)
     set_tests_properties(app_drivers_crossings PROPERTIES LABELS unit TIMEOUT 60)
+
+    # What a server's restart left owed starts by itself, once, and never on a stopped AI (row 2.9).
+    add_executable(app_drivers_owed_work_test owed_work_test.cpp)
+    target_link_libraries(app_drivers_owed_work_test PRIVATE nexus_app_drivers)
+    target_compile_options(app_drivers_owed_work_test PRIVATE ${app_drivers_test_warnings})
+    add_test(NAME app_drivers_owed_work COMMAND app_drivers_owed_work_test)
+    set_tests_properties(app_drivers_owed_work PROPERTIES LABELS unit TIMEOUT 60)
 
     # Both halves of a POSIX spawn's process-group handshake (process_group.h), with stand-ins for setpgid.
     add_executable(app_drivers_process_group_test process_group_test.cpp)
