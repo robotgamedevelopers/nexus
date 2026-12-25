@@ -207,16 +207,18 @@ void test_sign_in_held_queued_prompt_survives_reopen(const char* repo_root) {
         }
         const auto* reopened_drv = server.drivers().session(alpha_sid);
         const auto* reopened_status = desktop.shell().session_status_for(alpha_id);
-        require(reopened_host.spawned_specs().empty() &&
-                    turn1_replays == 0u && turn2_sends == 0u && turn3_sends == 0u &&
-                    reopened_drv && reopened_drv->open_turn == 0 && !reopened_drv->sign_in_held &&
-                    reopened_drv->queue.size() == 1u &&
+        // The hold is forgotten, so the prompt that waited goes by itself, once (v1 src/server/drivers.cpp:1099-1175): the
+        // login is tried again.
+        require(reopened_host.spawned_specs().size() == 1u &&
+                    turn1_replays == 0u && turn2_sends == 1u && turn3_sends == 0u &&
+                    reopened_drv && reopened_drv->open_turn == 2 && !reopened_drv->sign_in_held &&
+                    reopened_drv->queue.empty() &&
                     reopened_status && !reopened_status->sign_in_held &&
                     count_pending_outbox_rows(server.store()) == 0u,
-                "reopen forgot the sign-in hold (v1 hub.h:1415), replayed nothing, started nothing and kept queued Turn 2");
+                "reopen forgot the sign-in hold (v1 hub.h:1415), replayed nothing and gave queued Turn 2 once");
         desktop.verify_render_clean();
 
-        // Phase 3: the person's Turn 3 starts a driver; queued Turn 2 goes first.
+        // Phase 3: the person's Turn 3 waits behind Turn 2.
         desktop.type_and_submit(alpha, kTurn3Prompt);
         require(desktop.pump_until([&] {
                     (void)server.tick_bus();
@@ -229,7 +231,7 @@ void test_sign_in_held_queued_prompt_survives_reopen(const char* repo_root) {
                            status && !status->sign_in_held && !status->driver_down &&
                            view && is_visible_stream_prefix(view->streaming_text(), kTurn2Partial);
                 }, 64),
-                "the person's prompt started a fresh driver and queued Turn 2 went first");
+                "the person's prompt waits behind Turn 2, on the one driver");
         desktop.verify_render_clean();
 
         enqueue_completion(reopened_host, "alpha", kTurn2Suffix, kTurn2Full);

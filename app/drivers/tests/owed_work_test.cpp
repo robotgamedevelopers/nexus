@@ -222,6 +222,8 @@ void a_booting_harness_gets_it_after_its_open() {
     for (std::uint64_t t = 3002; t < 3010; ++t) (void)r.mgr->poll_session("s", 0, t);
     CHECK(r.refusing.tries == tries + 2 && r.snap().queue.size() == 1);
     CHECK(out(R"({"id":)" + id_of("initialize") + R"(,"result":{}})", 3011));
+    CHECK(out(R"({"id":)" + id_of("account/read") +
+                  R"(,"result":{"account":{"type":"chatgpt","email":"person@example.com","planType":"plus"}}})", 3011));
     CHECK(out(R"({"id":)" + id_of("thread/start") + R"(,"result":{"thread":{"id":"th"}}})", 3012));
     CHECK(r.snap().open_turn != 0 && r.snap().queue.empty() && r.count("queued") == 1);
     CHECK(r.refusing.tries == tries + 2);

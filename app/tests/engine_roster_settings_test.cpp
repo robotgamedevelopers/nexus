@@ -1133,7 +1133,9 @@ void committed_from_the_registry() {
     engine::UnifiedServerEngine two(r.config);
     CHECK(two.open().ok());
     CHECK(two.drivers().session(id)->queue.size() == 1);
+    // The first poll says that the old driver is gone; the next one starts what waited (restart.cpp start_owed_work).
     CHECK(two.drivers().poll_session(id, 0, 5000).is_ok());
+    CHECK(two.drivers().poll_session(id, 0, 5001).is_ok());
     (void)r.settle(two);
     CHECK(r.host.launches.size() == launched + 1);
     two.close();
