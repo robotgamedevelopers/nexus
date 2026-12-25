@@ -965,7 +965,7 @@ void test_a_refusal_ends_the_start_the_other_tab_is_owed() {
     std::printf("  PASS test_a_refusal_ends_the_start_the_other_tab_is_owed\n");
 }
 
-// A start refused at once ends as one that waited does: said once, counted once, and not tried again at every poll.
+// A start refused at once ends as one that waited does: said once, no failure, and not tried again at every poll.
 void test_a_start_refused_at_once_is_tried_once() {
     Gated r;
     r.mgr->set_start_refusal([](const SessionConfig&) { return std::string("it belongs on another machine"); });
@@ -976,7 +976,7 @@ void test_a_start_refused_at_once_is_tried_once() {
         return n;
     };
     for (std::uint64_t now = 1001; now < 1010; ++now) CHECK(r.mgr->poll_session("w1", 0, now).is_ok());
-    CHECK(notices() == 1 && r.mgr->session("w1")->failed_starts == 1 && !r.mgr->session("w1")->starts_held);
+    CHECK(notices() == 1 && r.mgr->session("w1")->failed_starts == 0 && !r.mgr->session("w1")->starts_held);
     CHECK(r.mgr->session("w1")->queue.size() == 1 && r.mgr->session("w1")->driver_down);
     // The next prompt tries again, and what waited goes first.
     r.mgr->set_start_refusal(nullptr);

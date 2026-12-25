@@ -150,7 +150,14 @@ void kept_whatever_refuses() {
         CHECK(r.s().open_turn == 0 && r.s().next_turn == 1 && r.sent().empty());
         CHECK(r.said(why) && r.s().last_turn_errored && r.s().last_error_code == "driver_start");
         // A second one waits behind the first, and says why again.
+        const auto notices = [&r, why = why] {
+            std::size_t n = 0;
+            for (const auto& t : r.s().transcript) n += t.text.find(why) != std::string::npos ? 1 : 0;
+            return n;
+        };
+        CHECK(notices() == 1);
         CHECK(r.say("second words").is_ok() && r.s().queue.size() == 2 && r.s().queue[1].text == "second words");
+        CHECK(notices() == 2);
         // It is stored: a server's restart keeps both, in order.
         r.reopen();
         CHECK(r.s().queue.size() == 2 && r.s().queue[0].text == "first words");
