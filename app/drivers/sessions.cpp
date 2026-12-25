@@ -1954,7 +1954,7 @@ void DriverSessionManager::count_failed_start(Runtime& rt) {
 Status DriverSessionManager::start_for_turn(Runtime& rt) {
     const std::uint32_t before = rt.snap.failed_starts;
     Status ss = start_driver(rt.snap.config.session_id);
-    if (!ss.is_ok() && !rt.proc) {
+    if (!ss.is_ok() && !rt.proc && !store_.failed()) {
         end_start_wait(rt);  // refused before the gate, an earlier wait of its start is over too: it is not refused twice
         hold_if_no_login(rt, ss);
     }
@@ -1964,8 +1964,8 @@ Status DriverSessionManager::start_for_turn(Runtime& rt) {
         count_failed_start(rt);
     }
     // Down, as after a refusal that came later (start_gate.cpp refuse_start): what waits in the queue is not tried again at
-    // every poll, but at the next prompt or message.
-    if (!ss.is_ok() && !rt.proc) rt.snap.driver_down = true;
+    // every poll, but at the next prompt or message. Not after a failed commit: the session stays as the store has it.
+    if (!ss.is_ok() && !rt.proc && !store_.failed()) rt.snap.driver_down = true;
     rt.start_refused = !ss.is_ok() && !store_.failed();  // after a failed commit nothing more is kept: fail-stop
     return ss;
 }
