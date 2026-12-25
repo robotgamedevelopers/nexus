@@ -41,6 +41,10 @@ namespace nexus::app::store { class Store; }
 namespace nexus::app::vault { class VaultStore; }
 namespace nexus::app::drivers { class DriverSessionManager; }
 
+namespace nexus::app::drivers {
+struct SessionConfig;
+}
+
 namespace nexus::app::engine {
 
 // The account's own secret, or an AI's named entry, in the engine's vault.

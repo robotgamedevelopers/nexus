@@ -166,11 +166,14 @@ std::string UnifiedServerEngine::login_home_holder(drivers::Harness harness, con
 
 bool UnifiedServerEngine::claim_login_home(const std::string& account, drivers::Harness harness, const std::string& ai,
                                            const std::string& home) {
-    const std::string holder = login_home_holder(harness, ai);
     const auto file = signin::vendor_login_file(drivers::harness_name(harness));
-    if (!holder.empty() || !file) return holder.empty() || holder == account || home.find("/harness/") == std::string::npos;
+    // Kept already (for this account: the target was chosen so), or a home of its own that no other account shares.
+    const std::filesystem::path own = std::filesystem::path("harness") / std::string(drivers::harness_name(harness)) / ai;
+    const std::filesystem::path given = home;
+    const bool shared = given.filename() == own.filename() && given.parent_path().filename() == own.parent_path().filename();
+    if (!login_home_holder(harness, ai).empty() || !file || !shared) return true;
     const std::string key = home_key(harness, ai);
-    const auto kept = store_->transact([&](store::Transaction& tx) { return tx.put("roster", "home:" + key, str_to_bytes(account)); });
+    const auto kept = store_->transact([&](store::Transaction& tx) { return tx.put("roster", "home:" + key, store::Bytes(account.begin(), account.end())); });
     if (!kept.is_ok()) return false;
     launch_roster_.home_account[key] = account;
     std::filesystem::path path = home;
