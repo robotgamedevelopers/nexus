@@ -38,6 +38,7 @@ public:
     // The person's quiet choices for `server`, kept in `home` (quiet.txt, session-quiet.txt). Without a call every
     // conversation is loud and /quiet is refused.
     void keep(const std::string& home, const std::string& server);
+    void read_again() { if (!home_.empty()) keep(std::string(home_), std::string(server_)); }
 
     // Something happened: the game's actions for it are carried out. The overlay's own events (launched, shown, hidden)
     // are heard over the lock screen, as v1's were; every other needs the window unlocked.
@@ -65,6 +66,7 @@ private:
     Host host_;
     window_audio::UiAudio voice_;
     window_audio::SoundChoices choices_;
+    std::string home_;
     std::string server_;
     class Keeper;                   // writes the choices, off the window's loop (v1's StoreWriter)
     std::unique_ptr<Keeper> keeper_;    // null: no home

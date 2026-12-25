@@ -23,6 +23,8 @@
 
 namespace nexus::app::window_prax {
 
+struct PageHost;
+
 // A frame's pixels: RGBA8, straight alpha, rows top down, `width_px` * 4 bytes a row.
 struct Pixels {
     std::uint32_t width_px = 0;
@@ -71,6 +73,8 @@ public:
     void set_scale(float pixel_ratio);
     // What the elements read themselves; null for nothing. It outlives its use.
     void set_facts(const engine::WindowFacts* facts);
+    // A test's network and clocks for the pages made after it (page/page_view.h); it outlives its use.
+    void set_page_host(const PageHost* host);
     // What the elements write themselves; null for nothing. It outlives its use.
     void set_edits(engine::WindowEdits* edits);
     // The hand-drawn window's picture for the next runs; its pixels are read during them.
@@ -90,6 +94,10 @@ public:
     // Offers an input to the elements, the topmost first; whether one took it. An element that takes a press of the
     // primary button gets its moves and its end alone. Nothing before the first run.
     bool offer(const core::interface::Input& input);
+    // A key press or text that neither an element nor the game's bindings took, for an element that is typed into.
+    bool typed(const core::interface::Input& input);
+    // The window lost the keyboard.
+    void let_go();
     // Gives an input to Prax's kit, for the next run.
     void push(const core::interface::Input& input);
     // The window's clock, for the inputs that follow: a pause in the frames is not a pause in them.
@@ -105,6 +113,8 @@ public:
 
     // Whether a key or text is for the element that has the keyboard, and taking the keyboard away.
     bool keyboard(const core::interface::Input& input) const;
+    // Whether the element that takes this key says that it types nothing (Element::keeps_text).
+    bool keeps_text(const core::interface::Input& input) const;
     void blur();
 
     // The caret and the cursor, as of the last run.

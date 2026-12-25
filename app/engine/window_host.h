@@ -16,10 +16,13 @@
 //   to it while a secret's card is open or the window is locked (window_keys.h key_may_type).
 //
 // The order an input goes: something hand-drawn that is over the window has it first (a menu, a dialog, the lock); then
-// the elements and Prax's kit; then, for a key, the game's bindings, and then the node with the keyboard; and what is
-// left is the hand-drawn window's (the caller's), until its pieces are ported.
+// what a key that pressed a button types or repeats goes nowhere (kept_key.h); then the elements and Prax's kit; then,
+// for a key, the game's bindings, and then the node with the keyboard; and what is left is the hand-drawn window's (the
+// caller's), until its pieces are ported.
 #pragma once
 
+#include "app/engine/kept_key.h"
+#include "app/engine/window_actions.h"
 #include "app/engine/window_facts_reader.h"
 #include "app/engine/window_key_rules.h"
 #include "app/engine/window_painter.h"
@@ -30,6 +33,7 @@
 #include "core/interface/interface.h"
 
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -56,6 +60,9 @@ public:
         const starlark::StarlarkHost& game;
         sync::WindowSync* sync = nullptr;          // null: no server yet
         UnifiedWindowEngine* engine = nullptr;     // for the actions that need it
+        const OpenUrl* open_url = nullptr;         // what opens a link, null for none
+        std::string version;                       // this nexus's own, as the window says it
+        std::string home;                          // the window's own directory, empty for none
         const std::string* layer_json = nullptr;   // the settings layer, for a test; null: the one the sync holds
         std::string script_error;                  // why the last edit of the scripts was not taken, empty for none
         std::uint64_t scripts = 0;                 // changes whenever the scripts in force do
@@ -81,6 +88,9 @@ public:
     // How often the game has been called, for the tests of cost.
     std::uint64_t frame_calls() const noexcept { return frame_calls_; }
     std::uint64_t event_calls() const noexcept { return event_calls_; }
+    // The lines written to stderr of what failed: one a cause, however often the window is
+    // drawn while it lasts; one that was over (a frame drew) and comes back is said again.
+    std::uint64_t lines_said() const noexcept { return lines_said_; }
 
 private:
     struct Good {
@@ -91,7 +101,7 @@ private:
     bool draw_with(const Context& context, const std::string& layer, Good& out, std::string& why);
     bool refresh(const Context& context, std::string& error);
     // Says a failure on stderr, once for as long as it lasts, not on each change of the state meanwhile.
-    void say(const char* what, const std::string& why);
+    void say(const char* cause, const char* what, const std::string& why);
     bool call(const Context& context, const char* fn, const std::string& args, std::string& out) const;
     // Gives the game each event and carries out its actions; `asked` counts them.
     void dispatch(const Context& context, const WindowPainter::Events& events);
@@ -99,6 +109,7 @@ private:
     // `layer` is the settings layer it is asked with, the one that is drawn for null.
     bool ask(const Context& context, const std::string& event, std::string& actions, const std::string* layer = nullptr);
     void act(const Context& context, const std::string& actions);
+    bool rescue_key(const Context& context, const core::interface::Input& input);
     bool locked_input(const Context& context, const core::interface::Input& input);
 
     std::shared_ptr<WindowPainter> painter_;
@@ -117,14 +128,17 @@ private:
     std::string drawn_layer_ = "{}";   // the settings layer the painter's tree was made with, a card's too
     Good good_;                 // the last frame the game made and the engine took, with nothing hand-drawn over it
     bool painted_ = false;      // the last frame drawn is the window's, not the hand-drawn picture alone
+    bool held_ = false;         // the Disconnected card was over the page at the last frame
     bool covered_ = false;      // a card was over the page at the last frame
     bool painted_locked_ = false;   // and it was the lock's
     bool drawable_ = false;     // the painter holds a tree for the state as it is
     std::string failure_;       // why not
-    std::string said_;          // what say() last said, empty once it is over
+    std::map<std::string, std::string> said_;   // what say() last said of each cause, until it is over
+    KeptKey kept_key_;          // the key that pressed a button, until it is let go
     std::vector<std::uint8_t> frame_;
     std::uint64_t frame_calls_ = 0;
     std::uint64_t event_calls_ = 0;
+    std::uint64_t lines_said_ = 0;
 };
 
 }  // namespace nexus::app::engine
