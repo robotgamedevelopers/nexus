@@ -409,6 +409,58 @@ void bad_store_refuses() {
     check(!fs::exists(t.path + "/v2b"), "and --to is never made");
 }
 
+
+// A bus entry keeps the prompt v1 gave with it, and one v1 kept no prompt for is counted in the receipt.
+void bus_entries_keep_their_prompts_and_count_the_missing() {
+    TempDir t;
+    const std::string v1 = t.path + "/v1", to = t.path + "/v2";
+    V1StoreState st;
+    st.next_session = 2;
+    V1Session& a = st.sessions[1];
+    a.id = 1;
+    a.info.ai_name = "alder";
+    a.info.harness = "claude";
+    a.info.account = "acct-north";
+    a.info.model = "model-a";
+    a.info.effort = "medium";
+    a.transcript.push_back(fixture_entry(0, "Plan the garden.", kT0 + 1000));
+    V1Entry kept = fixture_entry(5, "nexus/birch\nGates\n\nMend the gate.", kT0 + 2000);
+    kept.bus_prompt = "Nexus message from birch (id nx-2-aaa)\nSent: 2026-09-21T13:46:44Z\n\nGates\n\nMend the gate.";
+    a.transcript.push_back(kept);
+    // Written before v1 kept prompts: text alone, no envelope.
+    a.transcript.push_back(fixture_entry(5, "nexus/cedar\nShed\n\nFix the roof.", kT0 + 3000));
+    a.driver.next_turn = 2;
+    make_v1_from(v1, st);
+    ImportReport rep;
+    check(import(v1, to, rep).ok(), "a v1 with bus entries imports");
+    auto os = store::make_os_fs();
+    std::unique_ptr<store::Store> s2;
+    store::OpenOptions opts;
+    opts.create_if_missing = false;
+    check(store::Store::open(*os, to + "/store", opts, s2).is_ok(), "the v2 store opens");
+    if (!s2) return;
+    store::Record rec;
+    check(s2->get_into(std::string(drivers::DriverSessionManager::kSessionKind), "1", rec),
+          "the session record is there");
+    drivers::SessionSnapshot snap;
+    check(drivers::decode_session_record(store::ByteSpan(rec.value.data(), rec.value.size()), snap).ok(),
+          "the record decodes");
+    using K = drivers::SessionSnapshot::TranscriptItem::Kind;
+    check(snap.transcript.size() == 3, "all three entries are carried");
+    if (snap.transcript.size() == 3) {
+        check(snap.transcript[1].peer && snap.transcript[1].text == "nexus/birch\nGates\n\nMend the gate.",
+              "the bus message is a peer prompt, as v1 showed it");
+        check(snap.transcript[1].bus_prompt == kept.bus_prompt, "its envelope is kept");
+        check(snap.transcript[2].peer && snap.transcript[2].bus_prompt.empty(),
+              "the one v1 kept no prompt for stays display alone");
+    }
+    check(slurp(to + "/" + kImportReceiptName).find("1 bus message") != std::string::npos &&
+                  slurp(to + "/" + kImportReceiptName).find("no saved prompt") != std::string::npos,
+          "the receipt counts the message without an envelope");
+    s2.reset();
+}
+
+
 }  // namespace
 
 int main() {
@@ -418,6 +470,7 @@ int main() {
     no_epoch_mints();
     no_store();
     bad_store_refuses();
+    bus_entries_keep_their_prompts_and_count_the_missing();
     stopped_stays_stopped();
     too_long_refuses();
     if (failures != 0) {

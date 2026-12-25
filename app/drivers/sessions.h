@@ -97,9 +97,9 @@ struct SessionSnapshot {
     // names all three, so no path can carry two of the three and lose the third (an heir handoff, /stop, an
     // untaken steer).
     struct BusPost {
-        std::string text;
-        std::optional<std::vector<std::string>> shown;
-        std::optional<std::vector<std::string>> envelope;
+        std::string text{};
+        std::optional<std::vector<std::string>> shown{};
+        std::optional<std::vector<std::string>> envelope{};
         // The post as a prompt that shows nothing more: its entries were made already (a steer given back, an
         // untaken peer steer, a stop). The text rides for the driver's next turn; shown and envelope ride empty.
         BusPost withheld() const { return BusPost{/*text=*/text, /*shown=*/std::vector<std::string>{}, /*envelope=*/std::vector<std::string>{}}; }
