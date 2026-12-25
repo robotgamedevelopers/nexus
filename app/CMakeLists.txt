@@ -390,6 +390,7 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/window_overlay.cpp
         engine/awake_clock.h
         engine/app_keeper.h
+        engine/server_keeper.h
         engine/client_channel.h
         engine/window_link.h
         engine/wall_enforcer.h
@@ -875,6 +876,9 @@ if(NEXUS_UNIFIED_ENGINE)
         add_executable(app_engine_app_keeper_walk engine/app_keeper_walk.cpp)
         target_include_directories(app_engine_app_keeper_walk PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)
         target_compile_options(app_engine_app_keeper_walk PRIVATE ${app_warnings})
+        add_executable(app_engine_server_keeper_walk engine/server_keeper_walk.cpp)
+        target_include_directories(app_engine_server_keeper_walk PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)
+        target_compile_options(app_engine_server_keeper_walk PRIVATE ${app_warnings})
         add_executable(app_engine_window_link_walk engine/window_link_walk.cpp)
         target_include_directories(app_engine_window_link_walk PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)
         target_compile_options(app_engine_window_link_walk PRIVATE ${app_warnings})
@@ -1742,6 +1746,19 @@ if(NEXUS_UNIFIED_ENGINE)
             engine_tlc(app_engine_tlc_app_keeper_trace_bad EngineAppKeeperTrace EngineAppKeeperTrace.cfg
                        invariant PROPERTY Matches
                        WALK app_engine_app_keeper_walk DATA EngineAppKeeperTraceData SEED 1 STEPS 1500 FAULTY serverfirst)
+            # The process that keeps the server while Nexus.app comes and goes (app/engine/server_keeper.h).
+            engine_tlc(app_engine_tlc_server_keeper EngineServerKeeper EngineServerKeeper.cfg pass NODEADLOCK)
+            engine_tlc(app_engine_tlc_server_keeper_app_ends EngineServerKeeper witnesses/WEngineServerKeeperAppEnds.cfg
+                       invariant PROPERTY OnlyTheWordEnds NODEADLOCK)
+            engine_tlc(app_engine_tlc_server_keeper_stale EngineServerKeeper witnesses/WEngineServerKeeperStale.cfg
+                       invariant PROPERTY NothingStale NODEADLOCK)
+            foreach(seed 1 2 3 4)
+                engine_tlc(app_engine_tlc_server_keeper_trace_${seed} EngineServerKeeperTrace EngineServerKeeperTrace.cfg pass
+                           WALK app_engine_server_keeper_walk DATA EngineServerKeeperTraceData SEED ${seed} STEPS 5000)
+            endforeach()
+            engine_tlc(app_engine_tlc_server_keeper_trace_bad EngineServerKeeperTrace EngineServerKeeperTrace.cfg
+                       invariant PROPERTY Matches
+                       WALK app_engine_server_keeper_walk DATA EngineServerKeeperTraceData SEED 1 STEPS 1500 FAULTY forgets)
             engine_tlc(app_engine_tlc_window_press EngineWindowPress EngineWindowPress.cfg pass NODEADLOCK)
             engine_tlc(app_engine_tlc_window_press_cancel EngineWindowPress witnesses/WEngineWindowPressCancelForgets.cfg
                        invariant PROPERTY HeldWhereItBegan NODEADLOCK)
