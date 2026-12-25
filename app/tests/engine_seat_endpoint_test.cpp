@@ -1134,6 +1134,15 @@ void test_a_harness_that_asks_is_allowed_what_its_endpoint_serves() {
             CHECK(eng.drivers().restart_driver(sid, now += 10, nullptr).is_ok());
             settle();
 
+            {
+                const auto* snap = eng.drivers().session(sid);
+                CHECK(snap != nullptr && snap->driver_alive);
+                if (snap != nullptr && !snap->driver_alive) {
+                    std::fprintf(stderr, "%s: down %d, sign-in held %d, error '%s' '%s'\n", name.c_str(), snap->driver_down,
+                                 snap->sign_in_held, snap->last_error_code.c_str(), snap->last_error_message.c_str());
+                }
+            }
+
             // What the endpoint says it serves.
             std::vector<std::string> served;
             if (project_tools) {
