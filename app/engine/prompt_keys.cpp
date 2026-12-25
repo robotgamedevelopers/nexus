@@ -88,7 +88,14 @@ bool UnifiedWindowEngine::prompt_key(const std::string& key, double now_sec) {
     const bool uploading = draft_upload_pending(sid);
     if (key == "Command+Enter" && !sending_bubbles(sid).empty()) ++queued;
 
+    // /logout asks first, naming the account it signs out: the link, and the shown session's confirmed account.
+    std::string account;
+    if (win_sync_) {
+        if (const auto info = sync::read_replicated_session_info(*win_sync_, sid)) account = info->account;
+    }
     std::string state = "{\"key\":" + jl::json_escape(key) + ",\"text\":" + jl::json_escape(text);
+    state += std::string(",\"linked\":") + json_bool(win_sync_ != nullptr && win_sync_->ready());
+    state += std::string(",\"account\":") + jl::json_escape(account);
     state += std::string(",\"held\":") + json_bool(composer::holds(draft));
     state += std::string(",\"busy\":") + json_bool(busy) + ",\"queued\":" + std::to_string(queued);
     state += std::string(",\"waits\":") + json_bool(waits);

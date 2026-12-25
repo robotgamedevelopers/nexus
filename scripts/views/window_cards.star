@@ -120,7 +120,13 @@ def view(state, layer = {}):
         fields["ask"] = config["ui_text"]["sign_in_code_hint"] if ask["kind"] == "code" else ask_line(ask)
         fields.update({"account": ask["account"], "what": ask["what"], "why": ask["why"]})
     elif modal["open"] == "logout":
-        fields["account"] = modal.get("account", "")
+        # The question names the account by its email, as /logout asks: the accounts list's label for it, its name
+        # where no email is known.
+        shown = modal.get("account", "")
+        for row in state.get("ui", {}).get("accounts", []):
+            if row.get("name") == modal.get("account") and row.get("label"):
+                shown = row["label"]
+        fields["account"] = shown
     else:
         fields["session"] = modal["session"] or config["ui_text"].get("session_unnamed", "session")
     align = "center" if declared["title_align"] == "center" else "start"
@@ -205,12 +211,13 @@ def event(state, event, layer = {}):
 
 _ASK = {"kind": "secret", "id": "4", "account": "acct-a", "what": "oauth-token", "asker": "ada", "why": "to sign in", "own": "", "provider": ""}
 
-def _state(modal, ask = None, lock = {"locked": False}):
+def _state(modal, ask = None, lock = {"locked": False}, ui = {}):
     return {
         "window": {"width": 1000, "height": 780, "platform": "macos"},
         "lock": lock,
         "modal": modal,
         "secrets": {"ask": ask},
+        "ui": ui,
     }
 
 def test_an_ask_says_who_and_why():
@@ -234,6 +241,12 @@ def test_the_logout_question_names_the_account():
     card = view(_state({"open": "logout", "account": "work"}))[0]
     if [c["kind"] for c in card["children"]] != ["label"] or card["children"][0]["text"] != "Log out of work?":
         fail("the question alone, naming the account")
+
+def test_the_logout_question_names_the_accounts_email():
+    ui = {"accounts": [{"name": "work", "label": "pat@example.com"}, {"name": "home", "label": "home"}]}
+    card = view(_state({"open": "logout", "account": "work"}, ui = ui))[0]
+    if card["children"][0]["text"] != "Log out of pat@example.com?":
+        fail("the question names the email, as the account is signed in")
 
 def test_a_question_has_no_buttons():
     card = view(_state({"open": "archive", "session": "tidy up"}))[0]

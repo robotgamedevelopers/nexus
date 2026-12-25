@@ -12,10 +12,12 @@ load(
     "COMMAND_HELP",
     "COMMAND_PROBLEMS",
     "LOGOUT_NEEDS_ENTER",
+    "LOGOUT_NO_ACCOUNT",
     "MERGE_TAKES_NOTHING",
     "REMOVED_COMMANDS",
     "RESTART_TAKES_NOTHING",
     "TAKES_NOTHING",
+    "say",
     "UNLISTED_COMMANDS",
     "UNLISTED_FORMS",
     "fill",
@@ -132,8 +134,20 @@ def _window_command(state, config):
             return [{"op": alone[typed]}]
     if key == "Enter" and text.strip() == config.get("close_session", {}).get("confirm", CLOSE_CONFIRM):
         return [{"op": "close_session"}]
+    # /logout asks first, naming the account (window_cards.star logout): the window's question, never a prompt.
+    # v1.0.80 window.star prompt_key + src/frame_host.cpp logoutTarget.
     if text == "/logout":
-        return [{"op": "sign_out"}] if key == "Enter" else [{"op": "notice", "text": LOGOUT_NEEDS_ENTER}]
+        if key != "Enter":
+            return [{"op": "notice", "text": LOGOUT_NEEDS_ENTER}]
+        if not state.get("linked", False):
+            return [{"op": "notice", "text": say(config, "connect_sign_out")}]
+        if not state.get("account", ""):
+            return [{"op": "notice", "text": LOGOUT_NO_ACCOUNT}]
+        return [{"op": "sign_out"}]
+
+def logout_selection_changed():
+    """The question's answer when its tab no longer shows its conversation (v1.0.80 frame_host.cpp)."""
+    return "The selection changed. Open /logout in the conversation you want to log out of."
     if key in ["Enter", "Command+Enter"] and words:
         if words[0] in REMOVED_COMMANDS:
             return [{"op": "notice", "text": REMOVED_COMMANDS[words[0]]}]

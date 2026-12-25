@@ -25,7 +25,7 @@ load("scripts/views/window_words.star", "say")
 
 # What prompt_key may ask for that this window does itself. Its other window commands (/help, /load, /new, ...) go to the
 # server as typed, which says what it can do with each, until the piece that shows them carries them out.
-_CARRIED_OUT = ["hold", "release", "nudge", "take_queue", "interrupt", "send", "queue", "notice"]
+_CARRIED_OUT = ["hold", "release", "nudge", "take_queue", "interrupt", "send", "queue", "notice", "ask_logout"]
 
 def prompt_chords(layer = {}, platform = "macos"):
     """Every chord that is the prompt's own, with its name."""
@@ -70,6 +70,10 @@ def prompt_actions(state, layer = {}):
     command = slash_command(text, config)
     ops = prompt_key(state, config)
     names = [op["op"] for op in ops]
+    if names == ["sign_out"]:
+        # /logout asks first, naming the account: the window's logout question, cleared of its draft (7.10). The
+        # question's answer submits the sign-out to the server (window_actions.star ask_logout).
+        return [{"do": "ask_logout", "account": state.get("account", "")}]
     if [n for n in names if n not in _CARRIED_OUT] or (command and text.split()[0] == "/account"):
         ops = [{"op": "send" if command else "hold"}]
         names = [ops[0]["op"]]
@@ -109,8 +113,9 @@ def prompt_actions(state, layer = {}):
             out += (_sound("prompt_sent") if _is_goal(text) or not command else []) + [{"do": "send_draft", "after_files": waits}]
     return out
 
-def _press(key, text = "", held = False, busy = False, queued = 0, **more):
-    state = {"key": key, "text": text, "held": held, "busy": busy, "queued": queued, "waits": held or bool(text.strip())}
+def _press(key, text = "", held = False, busy = False, queued = 0, linked = True, account = "acct-one", **more):
+    state = {"key": key, "text": text, "held": held, "busy": busy, "queued": queued, "linked": linked,
+             "account": account, "waits": held or bool(text.strip())}
     state.update(more)
     out = []
     for action in prompt_actions(state, {}):
