@@ -937,6 +937,13 @@ if(NEXUS_UNIFIED_ENGINE)
         add_test(NAME app_engine_window_transcript_actions_test COMMAND app_engine_window_transcript_actions_test)
         set_tests_properties(app_engine_window_transcript_actions_test PROPERTIES LABELS "unit" TIMEOUT 30)
 
+        # A paste or a drop, in v1's order: files, then an image, then text (prompt_file.h).
+        add_executable(app_engine_prompt_file_test engine/prompt_file_test.cpp)
+        target_link_libraries(app_engine_prompt_file_test PRIVATE nexus_app_engine)
+        target_compile_options(app_engine_prompt_file_test PRIVATE ${app_warnings})
+        add_test(NAME app_engine_prompt_file_test COMMAND app_engine_prompt_file_test "${CMAKE_CURRENT_SOURCE_DIR}/..")
+        set_tests_properties(app_engine_prompt_file_test PROPERTIES LABELS "unit" TIMEOUT 60)
+
         add_executable(app_engine_window_kept_key_walk engine/window_kept_key_walk.cpp)
         target_include_directories(app_engine_window_kept_key_walk PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)
         target_compile_options(app_engine_window_kept_key_walk PRIVATE ${app_warnings})
