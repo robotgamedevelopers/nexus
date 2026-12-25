@@ -1250,7 +1250,7 @@ void test_secrets_exec_env_cwd_and_audit() {
     }
     CHECK(runner.specs.empty());
 
-    // 3. v2 is stricter than v1, which takes any directory and program (store_exec.go:149-158), where no use is lost. No
+    // 3. v2 is stricter than v1, which takes any directory and program (store_exec.go:149-158). No
     //    system or credential directory, by its real path; no program that changes who runs or holds nexus's keys, by its
     //    name on the PATH, its link's target or its setuid bit. For a sub-agent the same.
     const std::string child_dir = base + "/.ssh", plain_link = base + "/to_work";

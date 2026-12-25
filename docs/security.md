@@ -108,16 +108,20 @@ nothing scp sends can be swapped for a link. root, nova and the server's own log
 
 A sub-agent acts as its AI, as in v1.0.80, where both share one connection to the nexus tools. It sends bus messages and
 mail and sets the AI's presence as the AI does, and to everybody else each is the AI's own act: a message or a presence
-does not say that a sub-agent sent it. When its AI is the admin it may also run `nexus_secrets` exec, manage seats and
-write to GitHub. The server's audit record, written with a call's answer, says that a sub-agent made it (`is_child`). A
-request for a value of the AI's vault carries the same mark, for the card that asks the person; the tool does not open
-that card yet.
+does not say that a sub-agent sent it. It uses `nexus_ssh`, and `nexus_github` with the writes its AI is granted: the
+broker starts those programs with their credentials, in the broker's own wall. A call's audit record marks a sub-agent's
+(`is_child`).
 
-Some things stay the AI's alone: `nexus_child_batch`, as in v1; every helper that needs or is handed a password of the
-server's (the registry's writes and a fleet play with secrets among them), which v2 starts for no sub-agent;
-`nexus_game_call`; and what is the admin's own: its helpers run outside the wall and its plays reach the login's ssh
-agent, where its sub-agents' helpers are walled and get no agent, and it may log in on a machine where the other AIs
-have no login.
+The admin AI's sub-agent is trusted as the admin is. `nexus_secrets` exec, the admin's alone among the AIs, starts a
+program outside the wall, as the server's login and with the secrets the call names, for the admin's sub-agent too; so
+what that login can reach, it can reach. The policy also lets the admin and its sub-agents manage seats, and every AI and
+its sub-agents ask the person for a value of the AI's vault; this build does not serve either yet.
+
+The limits that follow are those of single tools, and no wall around the admin's sub-agent. nexus does not give a
+sub-agent `nexus_child_batch`, as in v1, nor `nexus_game_call`. It starts none of the tools' nova helpers for one when
+the helper needs a password of the server's, as for the fleet's registry, or is handed a secret. The admin's own helpers
+run outside the wall and its plays reach the login's ssh agent; its sub-agents' helpers are walled and get no agent. And
+where the server's policy leaves the other AIs no login on a machine, `nexus_ssh` gives the admin's sub-agents none.
 
 ### The push guard
 
