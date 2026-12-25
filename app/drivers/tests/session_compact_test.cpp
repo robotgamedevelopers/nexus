@@ -26,7 +26,7 @@ namespace st = nexus::app::store;
 
 const char* const kResult = R"({"type":"result","subtype":"success","is_error":false,"result":"r"})";
 const char* const kInit = R"({"type":"system","subtype":"init","session_id":"vendor-1"})";
-const char* const kOut = R"({"type":"rate_limit_event","rate_limit_info":{"status":"rejected","message":"out"}})";
+const char* const kOut = R"({"type":"rate_limit_event","rate_limit_info":{"status":"rejected","message":"out","resetsAt":1900000000}})";
 constexpr std::uint64_t kNow = 1'798'128'000'000;   // 2026-12-24T16:00:00Z
 
 using Compacted = DriverSessionManager::Compacted;

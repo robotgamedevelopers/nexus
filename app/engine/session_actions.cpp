@@ -95,7 +95,7 @@ std::optional<drivers::Status> UnifiedServerEngine::typed_setting(const std::str
         const auto it = fields->find(name);
         return it == fields->end() ? nullptr : it->second.as_string();
     };
-    if (const auto* notice = text("notice")) return drivers_->append_mid_turn_notice(sid, *notice);
+    if (const auto* notice = text("notice")) return drivers_->append_answer(sid, *notice);
     const auto given = [&](const char* name) {
         const auto* value = text(name);
         return value ? std::make_optional<std::string_view>(*value) : std::nullopt;

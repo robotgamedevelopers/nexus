@@ -28,7 +28,7 @@ int g_checks = 0;
     } while (0)
 
 const char* const kResult = R"({"type":"result","subtype":"success","is_error":false,"result":"r"})";
-const char* const kOut = R"({"type":"rate_limit_event","rate_limit_info":{"status":"rejected","message":"out"}})";
+const char* const kOut = R"({"type":"rate_limit_event","rate_limit_info":{"status":"rejected","message":"out","resetsAt":1900000000}})";
 const char* const kGoOn = "Switched to another account. Please continue";
 
 struct Rig {

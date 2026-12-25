@@ -99,6 +99,7 @@ struct World {
     void step() {
         if (server) {
             (void)server->tick_bus();
+            server->tick_terminals();
             door->pump();
         }
         if (beside) beside();
