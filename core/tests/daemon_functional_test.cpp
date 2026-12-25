@@ -242,6 +242,25 @@ void test_hung_application() {
     CHECK(d.stop() == 0);
 }
 
+// A missing transition invalidates the rest of a swap sequence. Report the last
+// observation before stopping the daemon, so a later timeout cannot hide it.
+bool await_status(Root& root, Daemon& daemon, const std::string& expected, int ms = 20000,
+                  bool require_good = false, bool require_shun = false) {
+    std::string status;
+    const bool ready = wait_for(ms, [&] {
+        status = root.status();
+        return field(status, "daemon").find(expected) != std::string::npos &&
+               (!require_good || root.good()) &&
+               (!require_shun || field(status, "app.shun_count") == "1");
+    });
+    if (!ready) {
+        std::fprintf(stderr, "Waiting for daemon '%s', last status\n%s\n", expected.c_str(), status.c_str());
+        CHECK(daemon.stop() == 0);
+    }
+    CHECK(ready);
+    return ready;
+}
+
 // An open that takes longer than the two seconds a hello is given: the server says that it opens, so core waits, and
 // neither restarts nor shuns it (supervisor_test.cpp has one longer than the whole time for the check). One that is refused for something a person mends is tried again
 // until it is let through, with the reason in the status.
@@ -253,7 +272,8 @@ void test_slow_and_refused_open() {
         CHECK_OK(platform::durable_replace(r.root + "/stub_open", slow.data(), slow.size()));
         const auto began = std::chrono::steady_clock::now();
         Daemon d(r);
-        CHECK(wait_for(30000, [&] { return field(r.status(), "app.phase") == "running"; }));
+        CHECK(await_status(r, d, "opening_s=", 10000));
+        CHECK(await_status(r, d, "phase=running last_good=" + r.app_id, 30000));
         CHECK(std::chrono::steady_clock::now() - began >= std::chrono::seconds(6));
         const std::string status = r.status();
         CHECK(field(status, "app.shun_count") == "0" && field(status, "app.last_good") == r.app_id);
@@ -265,14 +285,14 @@ void test_slow_and_refused_open() {
         const std::string refuse = "refuse ais.json does not read";
         CHECK_OK(platform::durable_replace(r.root + "/stub_open", refuse.data(), refuse.size()));
         Daemon d(r);
-        CHECK(wait_for(20000, [&] { return r.status().find("ais.json does not read") != std::string::npos; }));
+        CHECK(await_status(r, d, "ais.json does not read"));
         std::this_thread::sleep_for(std::chrono::milliseconds(12000));  // two more tries
         const std::string status = r.status();
         CHECK(field(status, "app.shun_count") == "0" && field(status, "app.last_good") == r.app_id);
-        CHECK(field(status, "app.phase") != "rescue");
+        CHECK(field(status, "daemon").find("phase=rescue") == std::string::npos);
         std::error_code ec;
         fs::remove(r.root + "/stub_open", ec);
-        CHECK(wait_for(20000, [&] { return field(r.status(), "app.phase") == "running"; }));
+        CHECK(await_status(r, d, "phase=running last_good=" + r.app_id));
         CHECK(field(r.status(), "app.shun_count") == "0");
         CHECK(d.running() && d.stop() == 0);
     }
@@ -438,25 +458,6 @@ void test_control_reconnect() {
         listener.close();
     }
     fs::remove_all(root);
-}
-
-// A missing transition invalidates the rest of a swap sequence. Report the last
-// observation before stopping the daemon, so a later timeout cannot hide it.
-bool await_status(Root& root, Daemon& daemon, const std::string& expected, int ms = 20000,
-                  bool require_good = false, bool require_shun = false) {
-    std::string status;
-    const bool ready = wait_for(ms, [&] {
-        status = root.status();
-        return field(status, "daemon").find(expected) != std::string::npos &&
-               (!require_good || root.good()) &&
-               (!require_shun || field(status, "app.shun_count") == "1");
-    });
-    if (!ready) {
-        std::fprintf(stderr, "Waiting for daemon '%s', last status\n%s\n", expected.c_str(), status.c_str());
-        CHECK(daemon.stop() == 0);
-    }
-    CHECK(ready);
-    return ready;
 }
 
 // `core swap`, `core place-app --activate` and `core rollback` reach the running daemon over its control channel and

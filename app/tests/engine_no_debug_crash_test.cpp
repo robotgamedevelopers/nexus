@@ -64,7 +64,9 @@ void check_side_survives_debug_crash(const std::string& mode, ci::Side side, con
     CHECK(hello.side == side);
 
     ci::Message rmsg{};
-    CHECK(sess.recv(core_conn, rmsg).ok());
+    do {  // the server says that it opens its store before it is ready
+        CHECK(sess.recv(core_conn, rmsg).ok());
+    } while (rmsg.kind == ci::MessageKind::channel && rmsg.channel.name == ci::kOpeningChannel);
     CHECK(rmsg.kind == ci::MessageKind::ready);
 
     // Only the window initiates sync. Consume its initial hello before testing echo.

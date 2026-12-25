@@ -132,7 +132,9 @@ void test_l6_server_loop_drain_refusal_unwind_and_flush_before_handover() {
     ci::Hello hello{};
     CHECK(core_sess.accept_hello(core_end, hello).ok());
     ci::Message ready{};
-    CHECK(core_sess.recv(core_end, ready).ok());
+    do {  // the server says that it opens its store before it is ready
+        CHECK(core_sess.recv(core_end, ready).ok());
+    } while (ready.kind == ci::MessageKind::channel && ready.channel.name == ci::kOpeningChannel);
     CHECK(ready.kind == ci::MessageKind::ready);
 
     // 1. Open channel 55 and launch job #1.
