@@ -2,7 +2,7 @@
 (***************************************************************************)
 (* Muse's connection to its nexus tools across the life of its host        *)
 (* (app/drivers/tool_link.h; sessions.cpp replace_host_without_tools and   *)
-(* take_tool_note), after v1's models/ToolLink.tla.                        *)
+(* tool_note), after v1's models/ToolLink.tla.                             *)
 (*                                                                         *)
 (* Muse forfeits the tool server when a call passes its own limit: it ends *)
 (* the connection, says so, and reconnects only when told. conn is the     *)

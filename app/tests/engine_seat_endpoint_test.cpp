@@ -1154,11 +1154,12 @@ void test_the_ai_is_told_its_tools_came_back() {
     };
     const std::string kNote = "nexus: your connection to the nexus tools dropped";
     std::string late;
+    int id = 0;  // one is refused if it comes twice on a connection
     const auto call = [&](const char* tool, bool is_child) {
         late.clear();
         return eng.seat_endpoints()->send_virtual_request(
             "61", is_child,
-            R"({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":")" + std::string(tool) +
+            R"({"jsonrpc":"2.0","id":)" + std::to_string(++id) + R"(,"method":"tools/call","params":{"name":")" + std::string(tool) +
                 R"(","arguments":{"action":"status"}}})",
             [&late](std::string r) { late = std::move(r); });
     };
@@ -1182,8 +1183,11 @@ void test_the_ai_is_told_its_tools_came_back() {
     CHECK(late.find("fleet-ok") != std::string::npos && late.find(kNote) == std::string::npos);
 
     drop();
+    CHECK(call("nexus_fleet", false).empty());  // a call that is still out holds the note for nobody
     CHECK(call("no_such_tool", false).find(kNote) != std::string::npos);  // an answer given at once
     CHECK(call("no_such_tool", false).find(kNote) == std::string::npos);
+    finish();
+    CHECK(late.find("fleet-ok") != std::string::npos && late.find(kNote) == std::string::npos);
     eng.close();
     (void)cp::remove_tree(dir);
 }
