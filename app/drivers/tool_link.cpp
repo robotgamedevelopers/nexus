@@ -111,7 +111,7 @@ std::string with_tool_note(std::string reply, std::string_view note) {
         JsonValue::Object text;
         text["type"] = "text";
         text["text"] = std::string(note);
-        content.push_back(JsonValue(std::move(text)));
+        content.emplace_back(std::move(text));
         JsonValue::Object with = *result->as_object();
         with["content"] = JsonValue(std::move(content));
         out["result"] = JsonValue(std::move(with));
