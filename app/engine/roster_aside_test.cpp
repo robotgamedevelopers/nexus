@@ -624,8 +624,65 @@ void test_absent_files_keep_vault_admin() {
 
 }  // namespace
 
+
+// The person sees an aside line once. A second session of the admin, and a reload that
+// changes nothing, do not add it again.
+void test_aside_line_is_once() {
+    const std::string accounts =
+        R"({"version":3,"owner":"pat","accounts":[{"name":"pat","provider":"claude","billing":"subscription"}]})";
+    const std::string ais =
+        R"({"version":2,"ais":[{"name":"ada","accounts":["pat"],"default":"pat","admin":true},{"name":"bee","accounts":["pat"],"admin":false,"memory":"not-a-path"}]})";
+    const std::string aside =
+        "nexus-server: ais.json: the AI \"bee\" is set aside (invalid memory path); the other AIs stay";
+    const Written w = write_roster(accounts, ais);
+    write_launch(w.root);
+    nexus::app::bus::ManualClock clock(1'700'000'000'000ull);
+    nexus::app::engine::EngineConfig cfg;
+    cfg.state_dir = w.root.string();
+    cfg.clock_override = &clock;
+    nexus::app::engine::UnifiedServerEngine eng(cfg);
+    const auto opened = eng.open();
+    CHECK(opened.ok());
+    if (!opened.ok()) {
+        std::fprintf(stderr, "open failed: %s\n", opened.what.c_str());
+        fs::remove_all(w.root);
+        return;
+    }
+    std::string ada_sid;
+    (void)transcript_text(eng, "ada", &ada_sid);
+    CHECK(!ada_sid.empty());
+    const auto* first = eng.drivers().session(ada_sid);
+    CHECK(first != nullptr);
+    auto count_in = [&](const std::string& sid) {
+        int n = 0;
+        const auto* snap = eng.drivers().session(sid);
+        if (snap == nullptr) return 0;
+        for (const auto& item : snap->transcript) {
+            if (item.text == aside) ++n;
+        }
+        return n;
+    };
+    CHECK(count_in(ada_sid) == 1);
+    const std::string tab = ada_sid + "-tab";
+    auto tab_cfg = first->config;
+    tab_cfg.session_id = tab;
+    CHECK(eng.drivers().create_or_update_session(tab_cfg).is_ok());
+    CHECK(count_in(tab) == 0);
+    const auto again = eng.reload_configured_roster();
+    CHECK(again.ok());
+    CHECK(count_in(ada_sid) == 1);
+    CHECK(count_in(tab) == 0);
+    const auto third = eng.reload_configured_roster();
+    CHECK(third.ok());
+    CHECK(count_in(ada_sid) == 1);
+    CHECK(count_in(tab) == 0);
+    eng.close();
+    fs::remove_all(w.root);
+}
+
 int main() {
     test_bad_account_object();
+    test_aside_line_is_once();
     test_ais_not_json();
     test_no_admin();
     test_recovery_not_admin_on_ada();
