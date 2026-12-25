@@ -31,7 +31,13 @@ int main(int argc, char** argv) {
     std::deque<std::uint64_t> dq;
     std::vector<std::string> trace;
     std::size_t forfeits = 0, reads = 0, replaced = 0, told = 0;
+    std::size_t idle = 0;
     while (trace.size() < want) {
+        // Never told, Muse has nothing more to do: the last state again, up to the length asked for.
+        if (deaf && !trace.empty() && ++idle > 10'000) {
+            trace.push_back(trace.back());
+            continue;
+        }
         std::string op, outcome;
         switch (roll(6)) {
             case 0:
@@ -92,6 +98,7 @@ int main(int argc, char** argv) {
                     continue;
                 }
         }
+        idle = 0;
         std::string asked;
         for (const auto n : dq) asked += (asked.empty() ? "" : ", ") + std::to_string(n);
         const char* state = link.state() == ToolLink::State::Up ? "up" : link.down() ? "down" : "reconnecting";
