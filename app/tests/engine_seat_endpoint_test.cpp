@@ -1164,7 +1164,7 @@ void test_a_harness_that_asks_is_allowed_what_its_endpoint_serves() {
                     ask = R"("method":"session/request_permission","params":{"sessionId":"s","options":[{"optionId":"yes","kind":"allow_once"},{"optionId":"no","kind":"reject_once"}],"toolCall":{"toolCallId":"c","name":"call_mcp_tool","args":)" +
                           args + R"(,"rawInput":)" + args + "}}";
                 } else {
-                    ask = R"("method":"approval/request","params":{"sessionId":"s","approvalId":"a","toolName":"mcp__nexus__)" + tool +
+                    ask = R"("method":"approval/request","params":{"sessionId":"s","approvalId":"ap-)" + id + R"(","toolName":"mcp__nexus__)" + tool +
                           R"(","subject":{"kind":"tool","toolName":"mcp__nexus__)" + tool +
                           R"("},"availableChoices":[{"choiceId":"yes","decision":"approved","scope":"once"},{"choiceId":"no","decision":"abort","scope":"once"}]})";
                 }
