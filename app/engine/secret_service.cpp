@@ -126,6 +126,27 @@ signin::Kept VaultSecretKeeper::keepVault(const std::string& ai, const std::stri
     return put(ai, name, value, why);
 }
 
+bool VaultSecretKeeper::entries(const std::string& ai, const std::string& account, std::vector<std::string>& names) const {
+    vault::PqIdentity identity;
+    vault::VaultPayload payload;    // wiped as it goes
+    if (!vault_.load_local_identity(ai, identity).ok() || !vault_.load_seat_payload(ai, ai, identity, payload, true).ok()) return false;
+    names.clear();
+    for (const auto& held : payload.secrets) {
+        if (signin::isVaultSecretName(held.first) && takes(account, held.first, true)) names.push_back(held.first);
+    }
+    return true;
+}
+
+bool VaultSecretKeeper::entry(const std::string& ai, const std::string& account, const std::string& name,
+                              signin::SecretValue& value) {
+    if (!signin::isVaultSecretName(name) || !takes(account, name, true)) return false;
+    vault::PqIdentity identity;
+    vault::SecretBytes held;
+    if (!vault_.load_local_identity(ai, identity).ok() || !vault_.unwrap_secret(ai, ai, name, identity, held).ok()) return false;
+    value = signin::SecretValue(held.view_utf8());
+    return true;
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
 // SecretService
 
@@ -226,6 +247,9 @@ void SecretService::attach(std::uint64_t window, sync::ChannelTransport& transpo
     signin::PrivateServer::Hooks hooks;
     hooks.state = [this](const std::string& window) { return hub_->state_for(window); };
     hooks.act = [this](const std::string& window, const signin::PrivateAction& action) { return hub_->act(window, action); };
+    hooks.vault = [this](const std::string&, const signin::PrivateAction& action, signin::SecretValue& reply) {
+        return vault_page(action, reply);
+    };
     hooks.gone = [this](const std::string& window) { hub_->window_gone(window); };
     hooks.come = [this] {
         hub_->windows_changed();
@@ -241,6 +265,31 @@ void SecretService::detach(std::uint64_t window) {
     if (it == links_.end()) return;
     const std::unique_ptr<signin::PrivateServer> going = std::move(it->second);
     links_.erase(it);
+}
+
+// v1.0.80's `vault-window` and `vault-scope` (src/server/server.cpp:1511, :3885): only for a session that is, now, that
+// AI's on that account. The seat is the session's AI's, whatever the window names.
+std::string SecretService::vault_page(const signin::PrivateAction& action, signin::SecretValue& reply) {
+    const drivers::SessionSnapshot* s = env_.drivers != nullptr ? env_.drivers->session(session_name(action.session)) : nullptr;
+    if (!keeper_) return signin::kNoVault;
+    if (s == nullptr || s->config.ai_name.empty() || s->config.account.empty() || s->config.ai_name != action.ai ||
+        s->config.account != action.account) {
+        return signin::act_refusal::kSessionChanged;
+    }
+    const std::string ai = s->config.ai_name, account = s->config.account;
+    constexpr const char* kFailed = "vault-failed";
+    if (action.kind == signin::PrivateActionKind::VaultNames) {
+        std::vector<std::string> names;
+        if (!keeper_->entries(ai, account, names)) return kFailed;
+        std::string lines;
+        for (const auto& name : names) lines += name + "\n";
+        reply = signin::SecretValue(lines);
+        return {};
+    }
+    if (action.kind == signin::PrivateActionKind::VaultShow) return keeper_->entry(ai, account, action.name, reply) ? "" : kFailed;
+    if (!signin::isVaultSecretName(action.name) || !keeper_->takes(account, action.name, true)) return signin::refusal::kNameTaken;
+    if (const std::string shape = signin::secretShapeCode(action.secret, true); !shape.empty()) return shape;
+    return keeper_->keepVault(ai, account, action.name, action.secret, nullptr) == signin::Kept::Durable ? "" : kFailed;
 }
 
 void SecretService::ask_again(const std::string& account) { hub_->report_signed_in(account, false); }
@@ -295,6 +344,13 @@ void SecretService::follow_holds() {
 
 void SecretService::tick() {
     follow_holds();
+    // One window's vault request a pass, in turn: each opens the vault's file on this loop (private_link.h beat).
+    if (!links_.empty()) {
+        auto next = links_.upper_bound(beaten_);
+        if (next == links_.end()) next = links_.begin();
+        beaten_ = next->first;
+        next->second->beat();
+    }
     for (const auto& [name, link] : links_) link->tick();
     const auto at = hub_->wake_at();
     if (at && env_.now_ms && *at <= env_.now_ms()) hub_->tick();

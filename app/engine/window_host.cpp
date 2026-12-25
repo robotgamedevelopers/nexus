@@ -45,7 +45,7 @@ bool is_escape(const core::interface::Input& input) { return key_name(input) == 
 // (scripts/views/window_cards.star, window_pickers.star); where it cannot, the hand-drawn one shows, of those that have one.
 bool hand_drawn_covers(const window::WindowShell& shell) {
     return !shell.client_lock().draws_content() || shell.secret_dialog_covers() || shell.archive_question_open() ||
-           shell.help_open() || shell.picker() != nullptr;
+           shell.help_open() || shell.vault_card_open() || shell.picker() != nullptr;
 }
 
 }  // namespace
@@ -77,6 +77,7 @@ void WindowHost::say(const char* cause, const char* what, const std::string& why
 
 bool WindowHost::refresh(const Context& c, std::string& error) {
     facts_.set_source(c.sync, c.shell);
+    facts_.set_secrets(c.engine != nullptr ? c.engine->secrets() : nullptr);
     facts_.set_home(c.home);
     edits_.set_target(c.shell);
     edits_.set_terminals(c.terminals);
@@ -140,9 +141,10 @@ bool WindowHost::refresh(const Context& c, std::string& error) {
     // Whose cards the person sees: the hand-drawn window's where the game has none to show, and the game's once it is
     // drawn (paint).
     if (!ok) {
-        // The help sheet and a picker have no hand-drawn one to stand in: they close, or would come and go with each frame.
+        // The help sheet, the vault's pages and a picker have no hand-drawn one to stand in: they close, or would come and go with each frame.
         if (c.shell.help_open()) c.shell.set_help(false);
         c.shell.close_picker();
+        c.shell.set_vault_card(false);
         c.shell.set_painter_cards(false);
     }
     if (ok) {
@@ -212,7 +214,7 @@ KeysOpen WindowHost::keys_open(const Context& c) const {
     open.set(KeyHolder::Lock, !shell.client_lock().draws_content());
     open.set(KeyHolder::Secret, shell.secret_dialog_covers());
     open.set(KeyHolder::Help, shell.help_open());
-    open.set(KeyHolder::Card, shell.archive_question_open());
+    open.set(KeyHolder::Card, shell.archive_question_open() || shell.vault_card_open());
     open.set(KeyHolder::Lost, shell.disconnected_holds());
     open.set(KeyHolder::Picker, shell.picker() != nullptr);
     open.set(KeyHolder::HandMenu, shell.hand_menu_open());
@@ -322,7 +324,10 @@ bool WindowHost::paint(const Context& c, std::uint32_t width_px, std::uint32_t h
     if (!painted_ || !hand_drawn_covers(c.shell)) c.shell.set_menus_painted(painted_ && painter_->draws_menus());
     // A card that was not drawn has no input: the hand-drawn window has its own again, drawn and answered there.
     c.shell.set_painter_cards(painted_);
-    if (!painted_) c.shell.close_picker();   // nor does it come back over what the person went on to do
+    if (!painted_) {
+        c.shell.close_picker();     // nor does it come back over what the person went on to do
+        c.shell.set_vault_card(false);
+    }
     dispatch(c, events);
     return painted_;
 }
@@ -370,6 +375,7 @@ bool WindowHost::input(const Context& c, const core::interface::Input& input) {
     // was typed or copy what was selected. Then nothing of the painter's runs with what a locked window could read.
     (void)c.shell.header_input(c.time_s, HeaderInput::Passing);
     facts_.set_source(c.sync, c.shell);
+    facts_.set_secrets(c.engine != nullptr ? c.engine->secrets() : nullptr);
     edits_.set_target(c.shell);
     edits_.set_terminals(c.terminals);
     facts_.set_terminals(c.terminals);
@@ -458,8 +464,8 @@ bool WindowHost::input(const Context& c, const core::interface::Input& input) {
             return true;
         }
         if (card && !event_error_.empty()) {
-            // Its script failed: the hand-drawn window has the card, and this key; help or a picker closes and keeps it.
-            const bool closes = c.shell.help_open() || c.shell.picker() != nullptr;
+            // Its script failed: the hand-drawn window has the card, and this key; help, a page of the vault or a picker closes and keeps it.
+            const bool closes = c.shell.help_open() || c.shell.vault_card_open() || c.shell.picker() != nullptr;
             (void)refresh(c, error);
             return closes;
         }

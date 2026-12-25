@@ -389,9 +389,88 @@ private:
     PrLayoutNode node_ = kPrLayoutNodeNone;
 };
 
+// A stored value: the same pill, eight dots in it, and the value itself only while the pill is pressed (v1.0.80
+// src/view.cpp modalCard, "held"). The value is WindowFacts vault_text's; while it is pressed Prax has it as the label's text,
+// as in v1, which is not wiped.
+class SecretHeld final : public Element {
+public:
+    bool read(Reader& r, const JsonValue& node, const std::string& where) override {
+        next_ = {};
+        if (given_key().empty()) return r.fail(where + " has no key");
+        if (!r.length(node, "height", next_.height, where) || !r.color(node, "fill", next_.fill, where) ||
+            !r.length(node, "margin_top", next_.margin_top, where)) {
+            return false;
+        }
+        if (const auto* border = Reader::field(node, "border")) {
+            if (!r.length(*border, "width", next_.border_width, where + ".border") ||
+                !r.color(*border, "color", next_.border_color, where + ".border")) {
+                return false;
+            }
+        }
+        return next_.height ? true : r.fail(where + " has no height");
+    }
+
+    void commit() override { spec_ = std::move(next_); }
+
+    void declare(Frame& f, PrLayoutNode parent) override {
+        auto box = prLayoutBoxStyleDefault();
+        box.display = PrLayoutDisplay_Flex;
+        box.boxSizing = PrLayoutBoxSizing_BorderBox;
+        box.overflowX = box.overflowY = PrLayoutOverflow_Hidden;
+        auto flex = prLayoutFlexStyleDefault();
+        flex.direction = PrLayoutFlexDirection_Column;
+        flex.justifyContent = PrLayoutAlignment_Center;
+        auto record = prLayoutStyleDefault();
+        record.groups[PrLayoutGroup_Box] = prLayoutBoxStyleIntern(f.tree, &box);
+        record.groups[PrLayoutGroup_Flex] = prLayoutFlexStyleIntern(f.tree, &flex);
+        node_ = prUiElement(f.ui, parent, ui_key(), prLayoutStyleIntern(f.tree, &record), PrUiFlag_Pressable);
+        const float height = *spec_.height;
+        PrKitPlace place{};
+        place.width = prKitPercent(100);
+        place.height = prKitPx(height);
+        place.margin.top = spec_.margin_top.value_or(0.0f);
+        place.align = PrKitAlign_Stretch;
+        prKitPlace(f.kit, node_, place);
+        f.restyle_decoration(node_, [&](PrLayoutDecorationStyle& d) {
+            if (spec_.fill) d.background = prColor16FromColor(*spec_.fill);
+            for (int side = 0; side < PrRectSide_Count; ++side) {
+                if (spec_.border_color) d.borderColor[side] = prColor16FromColor(*spec_.border_color);
+                d.borderStyle[side] = PrDrawBorderStyle_Solid;
+            }
+            d.outlineWidth = prLayoutUnitFromPx(0);
+            for (auto& corner : d.radii) corner = prLayoutLengthPx(height / 2);
+        });
+        f.restyle_box(node_, [&](PrLayoutBoxStyle& box) {
+            for (auto& b : box.border) b = prLayoutUnitFromPx(spec_.border_width.value_or(0.0f));
+            box.padding[PrRectSide_Left] = box.padding[PrRectSide_Right] = prLayoutLengthPx(height / 2);
+        });
+        pressed_ = prUiIsPressed(f.ui, node_, 0);
+        PrKitTextStyle style{};
+        style.role = PrKitTextRole_Body;
+        style.tone = PrKitTone_Primary;
+        style.align = PrKitTextAlign_Center;
+        style.wrap = PrKitWrap_Clip;
+        const std::string_view shown = pressed_ ? f.facts().vault_text() : std::string_view("\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022");
+        (void)prKitLabel(f.kit, node_, PrKitLabel{.key = prHashString(view_of("value"), ui_key()), .text = view_of(shown)}, style);
+        f.remember(given_key(), node_);     // its box, never what it shows
+    }
+
+    bool wants_frame(double) const override { return pressed_; }
+
+private:
+    struct Spec {
+        std::optional<float> height, margin_top, border_width;
+        std::optional<PrColor> fill, border_color;
+    };
+    Spec spec_, next_;
+    PrLayoutNode node_ = kPrLayoutNodeNone;
+    bool pressed_ = false;
+};
+
 }  // namespace
 
 std::unique_ptr<Element> make_card() { return std::make_unique<Card>(); }
 std::unique_ptr<Element> make_secret_field() { return std::make_unique<SecretField>(); }
+std::unique_ptr<Element> make_secret_held() { return std::make_unique<SecretHeld>(); }
 
 }  // namespace nexus::app::window_prax

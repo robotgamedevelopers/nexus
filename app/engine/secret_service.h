@@ -58,6 +58,11 @@ public:
     signin::Kept keepVault(const std::string& ai, const std::string& account, const std::string& name,
                            const signin::SecretValue& value, std::string* why) override;
 
+    // The entries of an AI's own vault, as the person's pages show them: never an account's login or a minted key, which
+    // live in the same seat (takes). False when the vault could not be read.
+    bool entries(const std::string& ai, const std::string& account, std::vector<std::string>& names) const;
+    bool entry(const std::string& ai, const std::string& account, const std::string& name, signin::SecretValue& value);
+
 private:
     const Account* find(const std::string& name) const;
     signin::Kept put(const std::string& seat, const std::string& name, const signin::SecretValue& value,
@@ -108,6 +113,8 @@ public:
     // The session's asker went (its connection closed): its answer is told to nobody.
     void forget_asker(std::uint64_t session);
 
+    // The person's page of an AI's vault (asks_vault): what the window's sealed channel is answered.
+    std::string vault_page(const signin::PrivateAction& action, signin::SecretValue& reply);
     signin::SignInHub& hub() { return *hub_; }
     void set_runner(signin::SignInHub::Runner runner, const std::string& host) { hub_->set_runner(std::move(runner), host); }
     bool window_linked() const {
@@ -132,6 +139,7 @@ private:
     std::unique_ptr<VaultSecretKeeper> keeper_;
     std::unique_ptr<signin::SignInHub> hub_;
     std::map<std::uint64_t, std::unique_ptr<signin::PrivateServer>> links_;
+    std::uint64_t beaten_ = 0;      // the window whose vault request may run last, in turn (tick)
     std::set<std::string> held_;                            // the accounts a session is held for, as last seen
     std::map<std::string, Seen> seen_;                      // each session, as last seen
     bool followed_ = false;

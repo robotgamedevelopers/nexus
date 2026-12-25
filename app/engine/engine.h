@@ -808,6 +808,8 @@ public:
     // A command entered for the person, the draft as it was once it went; and a typed one that ran here, out of the prompt.
     void enter_command(const std::string& text, double now_sec);
     void command_ran(bool remember);
+    // /secrets: the names of the vault of the AI in front, an entry of it, or the card that asks for one's value.
+    bool open_vault(const std::string& action, const std::string& name);
     // An act on a session that was not done, said in the conversation it was asked in, in the game's words.
     void act_refused(std::uint64_t session_id, const std::string& command, const std::string& why);
     std::uint64_t shown_session() const;     // 0: no AI's tab, or the window is locked
@@ -1046,6 +1048,8 @@ private:
     // window_secret_card.cpp: what secrets_ asks for, in the shell's own secret dialog.
     void open_window_secrets(sync::ChannelTransport& transport);
     void show_secret_ask();
+    void open_vault_dialog(const std::string& request);
+    bool shown_vault_ = false;      // one of the vault's pages that takes no typing is the shell's card
     std::string shown_secret_;      // the ask the dialog holds, empty for none
     std::uint64_t sync_link_id_ = 0;                     // its connection when win_sync_ last spoke on it
     std::uint64_t terminals_link_id_ = 0;                // and when terminal_link_ did

@@ -3,7 +3,9 @@
 // (scripts/views/window_cards.star); without the Prax window, or while its script cannot draw, the hand-drawn one shows.
 #include "app/engine/engine.h"
 
+#include "app/engine/window_host.h"
 #include "app/engine/window_secrets.h"
+#include "app/signin/signin_hub.h"
 #include "app/sync/session_info.h"
 #include "app/starlark/json_lite.h"
 #include "app/sync/sync.h"
@@ -18,6 +20,12 @@ namespace {
 // An ask's name in the dialog: its own among secrets and codes both.
 std::string request_of(const WindowSecrets::Ask& ask) {
     return (ask.kind == WindowSecrets::AskKind::Code ? "code-" : "secret-") + std::to_string(ask.id);
+}
+
+std::string vault_request(const WindowSecrets::Vault& vault) { return "vault-" + std::to_string(vault.id); }
+
+bool takes_a_value(const WindowSecrets::Vault& vault) {
+    return vault.page == WindowSecrets::VaultPage::Write || vault.page == WindowSecrets::VaultPage::Saving;
 }
 
 std::string name_of(const WindowSecrets::Ask& ask) {
@@ -37,8 +45,20 @@ void UnifiedWindowEngine::open_window_secrets(sync::ChannelTransport& transport)
         const auto info = sync::read_replicated_session_info(*win_sync_, tab->session_id);
         return {tab->session_id, info ? info->account : std::string()};
     };
+    env.active_ai = [this]() -> std::string {
+        const auto* tab = shell_.tab_strip().active_tab();
+        if (tab == nullptr || tab->group != window::TabGroup::Ai || tab->session_id == 0 || !win_sync_) return {};
+        const auto info = sync::read_replicated_session_info(*win_sync_, tab->session_id);
+        return info ? info->ai : std::string();
+    };
     secrets_ = std::make_unique<WindowSecrets>(transport, std::move(env));
     shell_.set_secret_save_handler([this](const std::string&, const std::string& name, const std::string& value) {
+        if (secrets_ && takes_a_value(secrets_->vault()) && shown_secret_ == vault_request(secrets_->vault())) {
+            // Its card stays until the vault has it, and keeps what was typed for another try.
+            if (!secrets_->save_vault(signin::SecretValue(value))) return window::Status::refused("nothing to save");
+            shell_.secret_dialog().hold(true);      // what is kept for another try is what was sent
+            return window::Status::busy("being saved");
+        }
         const auto ask = secrets_ ? secrets_->ask() : std::nullopt;
         // The very request the dialog shows, by its kind and names too: sign-ins count their own numbers.
         if (!ask || request_of(*ask) != shown_secret_ || name_of(*ask) != name ||
@@ -47,6 +67,7 @@ void UnifiedWindowEngine::open_window_secrets(sync::ChannelTransport& transport)
         }
         // No value, or no code: not sent, and the dialog stays for one, still this request's.
         if (!secrets_->answer(*ask, signin::SecretValue(value))) return window::Status::refused("nothing to send");
+        secrets_->set_on_card({});
         shown_secret_.clear();      // sent once, on this press; the dialog goes with it, as v1's did
         return window::Status::ok();
     });
@@ -55,23 +76,38 @@ void UnifiedWindowEngine::open_window_secrets(sync::ChannelTransport& transport)
 void UnifiedWindowEngine::show_secret_ask() {
     if (shell_.client_lock().draws_content()) secrets_->unlock();
     else secrets_->lock();
-    const auto ask = secrets_->ask();
-    const std::string wanted = ask ? request_of(*ask) : std::string();
+    // The vault's own pages come first, as in v1; an AI's ask waits until they are closed.
+    if (shown_vault_ && !shell_.vault_card()) secrets_->close_vault();     // Escape, or a press outside
+    const auto& vault = secrets_->vault();
+    const bool open = vault.page != WindowSecrets::VaultPage::None, typed = takes_a_value(vault);
+    shown_vault_ = open && !typed;
+    shell_.set_vault_card(shown_vault_);
+    const auto ask = open ? std::nullopt : secrets_->ask();
+    const std::string wanted = typed ? vault_request(vault) : ask ? request_of(*ask) : std::string();
     const auto& dialog = shell_.secret_dialog();
     const bool showing = dialog.is_open() && !shown_secret_.empty() && dialog.card().request_id == shown_secret_;
     if (!shown_secret_.empty() && !showing) {
         // Escape, or a press outside, closed it: the person cancelled, for every window.
-        if (wanted == shown_secret_) secrets_->cancel(*ask);
+        // An ask is cancelled by its own name: a page of the vault may have opened since, and an ask that is no longer the
+        // server's is not there to cancel.
+        if (wanted == shown_secret_ && typed) secrets_->close_vault();
+        else if (secrets_->on_card()) secrets_->cancel(*secrets_->on_card());
+        secrets_->set_on_card({});
         shown_secret_.clear();
         return;     // the next one, if there is one, opens on the next tick
     }
-    if (showing && wanted == shown_secret_) return;
+    if (showing && wanted == shown_secret_) {
+        if (typed) shell_.secret_dialog().hold(vault.page == WindowSecrets::VaultPage::Saving);
+        return;
+    }
     if (showing) {  // answered elsewhere, ended, or the window locked: it goes, and what was typed is wiped
+        secrets_->set_on_card({});
         shown_secret_.clear();
         (void)shell_.cancel_secret_dialog(false);
         return;
     }
     if (wanted.empty() || dialog.is_open()) return;
+    if (typed) return open_vault_dialog(wanted);
     const std::string asker = ask->asker.empty() ? std::string("nexus") : ask->asker;
     // Who asks and why, or what nexus says of it, in the game's words (v1 src/view.cpp askLine).
     namespace jl = starlark::detail;
@@ -84,9 +120,37 @@ void UnifiedWindowEngine::show_secret_ask() {
     // Without its words the card would not say who asks, or that it is a vault's entry: it waits for them.
     if (!said.ok || !jl::parse_json(said.result_json, line, bad) || line.as_string() == nullptr) return;
     // Tab 0: over the whole window, whichever tab is in front.
-    if (shell_.open_ai_vault_prompt(0, asker, ask->account, name_of(*ask), wanted, *line.as_string()).is_ok()) {
+    if (shell_.open_ai_vault_prompt(0, asker, ask->account, name_of(*ask), wanted, *line.as_string(),
+                                    ask->own == signin::own_words::kVaultEntry ? signin::kVaultValueBytes : signin::kSecretValueBytes).is_ok()) {
         shown_secret_ = wanted;
+        secrets_->set_on_card(ask);
     }
+}
+
+// The page that asks for an entry's value: the same field as an ask's, its value in the dialog alone.
+void UnifiedWindowEngine::open_vault_dialog(const std::string& request) {
+    namespace jl = starlark::detail;
+    const auto& vault = secrets_->vault();
+    // A layer whose words cannot be used leaves nexus's own.
+    for (const std::string& layer : {window_layer_json(win_sync_.get()), std::string("{}")}) {
+        const auto said = call_view("scripts/views/window_vault.star", "typed_line",
+                                    "[" + jl::json_escape(vault.account) + "," + jl::json_escape(vault.name) + "," +
+                                        jl::json_escape(vault.why) + "," + layer + "]");
+        jl::JsonValue line;
+        std::string bad;
+        if (!said.ok || !jl::parse_json(said.result_json, line, bad) || line.as_string() == nullptr) continue;
+        if (!shell_.open_ai_vault_prompt(0, "nexus", vault.account, vault.name, request, *line.as_string(), signin::kVaultValueBytes).is_ok()) break;
+        shown_secret_ = request;
+        return;
+    }
+    secrets_->close_vault();    // never a page nobody sees, which would hold back every ask
+}
+
+bool UnifiedWindowEngine::open_vault(const std::string& action, const std::string& name) {
+    if (!secrets_ || !secrets_->open_vault(action, name)) return false;
+    shown_vault_ = false;   // a card put away since the last beat was another page's
+    show_secret_ask();      // its card is there on the press
+    return secrets_->vault().page != WindowSecrets::VaultPage::None;
 }
 
 }  // namespace nexus::app::engine

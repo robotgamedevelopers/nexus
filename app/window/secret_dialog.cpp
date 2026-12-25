@@ -115,7 +115,7 @@ Status SecretDialogController::open_user_prompt(std::uint64_t tab_id,
                                                 std::string ai_name,
                                                 std::string account,
                                                 std::string key_name) {
-    return open_impl(tab_id, std::move(ai_name), std::move(account), std::move(key_name), {}, false, {});
+    return open_impl(tab_id, std::move(ai_name), std::move(account), std::move(key_name), {}, false, {}, kMaxSecretBytes);
 }
 
 Status SecretDialogController::open_ai_vault_prompt(std::uint64_t tab_id,
@@ -123,12 +123,13 @@ Status SecretDialogController::open_ai_vault_prompt(std::uint64_t tab_id,
                                                     std::string account,
                                                     std::string key_name,
                                                     std::string request_id,
-                                                    std::string line) {
+                                                    std::string line,
+                                                    std::size_t most_bytes) {
     if (request_id.empty() || request_id.size() > 128) {
         return Status::refused("AI vault prompt requires non-empty request_id");
     }
     return open_impl(tab_id, std::move(ai_name), std::move(account), std::move(key_name), std::move(request_id), true,
-                     std::move(line));
+                     std::move(line), most_bytes);
 }
 
 Status SecretDialogController::open_impl(std::uint64_t tab_id,
@@ -137,7 +138,8 @@ Status SecretDialogController::open_impl(std::uint64_t tab_id,
                                          std::string key_name,
                                          std::string request_id,
                                          bool ai_initiated,
-                                         std::string line) {
+                                         std::string line,
+                                         std::size_t most_bytes) {
     // A request in its own words is the whole window's, whichever tab is in front (v1.0.80 src/view.cpp): tab 0.
     if (tab_id == 0 && line.empty()) return Status::refused("secret dialog requires non-zero tab_id");
     if (!is_safe_ai_name(ai_name)) return Status::refused("invalid vault AI name");
@@ -160,7 +162,9 @@ Status SecretDialogController::open_impl(std::uint64_t tab_id,
     secure_wipe_string(card_.pill.secret_bytes);
     // Room for the longest value from the first: a string that grew as it was typed would free smaller copies of what
     // was typed so far, unwiped.
-    card_.pill.secret_bytes.reserve(kMaxSecretBytes);
+    card_.pill.secret_bytes.reserve(most_bytes);
+    most_bytes_ = most_bytes;
+    held_ = false;
     card_.open = true;
     card_.tab_id = tab_id;
     card_.vault_scope = "vault/" + ai_name + "/" + account;
@@ -178,12 +182,12 @@ Status SecretDialogController::open_impl(std::uint64_t tab_id,
 }
 
 Status SecretDialogController::paste(std::string_view text) {
-    if (!card_.open) return Status::refused("secret dialog is not open");
+    if (!card_.open || held_) return Status::refused("secret dialog is not open");
     while (!text.empty() && (text.back() == '\r' || text.back() == '\n')) {
         text.remove_suffix(1);
     }
     if (text.empty()) return Status::refused("pasted secret is empty");
-    if (text.size() > kMaxSecretBytes) return Status::refused("pasted secret exceeds 16 KiB");
+    if (text.size() > most_bytes_) return Status::refused("pasted secret is too long");
     for (char rc : text) {
         const unsigned char c = static_cast<unsigned char>(rc);
         if (c == '\0' || c == '\r' || c == '\n') {
@@ -199,7 +203,7 @@ Status SecretDialogController::paste(std::string_view text) {
 }
 
 Status SecretDialogController::set_typed(std::string_view text) {
-    if (!card_.open) return Status::refused("secret dialog is not open");
+    if (!card_.open || held_) return Status::refused("secret dialog is not open");
     if (!text.empty()) return paste(text);
     secure_wipe_string(card_.pill.secret_bytes);
     card_.error_message.clear();
@@ -207,10 +211,10 @@ Status SecretDialogController::set_typed(std::string_view text) {
 }
 
 Status SecretDialogController::type_char(char ch) {
-    if (!card_.open) return Status::refused("secret dialog is not open");
+    if (!card_.open || held_) return Status::refused("secret dialog is not open");
     const unsigned char u = static_cast<unsigned char>(ch);
     if (u < 0x20 || u == 0x7F) return Status::refused("control character rejected in secret input");
-    if (card_.pill.secret_bytes.size() >= kMaxSecretBytes) return Status::refused("secret exceeds 16 KiB");
+    if (card_.pill.secret_bytes.size() >= most_bytes_) return Status::refused("secret is too long");
     card_.pill.secret_bytes.push_back(ch);
     card_.pill.text_align = TextAlign::Center;
     card_.error_message.clear();
@@ -218,7 +222,7 @@ Status SecretDialogController::type_char(char ch) {
 }
 
 Status SecretDialogController::insert_text(std::string_view text) {
-    if (!card_.open) return Status::refused("secret dialog is not open");
+    if (!card_.open || held_) return Status::refused("secret dialog is not open");
     while (!text.empty() && (text.back() == '\r' || text.back() == '\n')) text.remove_suffix(1);
     for (const char ch : text) {
         const unsigned char u = static_cast<unsigned char>(ch);
@@ -227,9 +231,9 @@ Status SecretDialogController::insert_text(std::string_view text) {
             return Status::refused("control character rejected in secret input");
         }
     }
-    if (text.size() > kMaxSecretBytes - card_.pill.secret_bytes.size()) {
-        card_.error_message = "Secret is longer than 16 KiB";
-        return Status::refused("secret exceeds 16 KiB");
+    if (text.size() > most_bytes_ - card_.pill.secret_bytes.size()) {
+        card_.error_message = "Secret is longer than " + std::to_string(most_bytes_ / 1024) + " KiB";
+        return Status::refused("secret is too long");
     }
     card_.pill.secret_bytes.append(text);
     card_.pill.text_align = TextAlign::Center;
@@ -238,7 +242,7 @@ Status SecretDialogController::insert_text(std::string_view text) {
 }
 
 void SecretDialogController::backspace() {
-    if (!card_.open || card_.pill.secret_bytes.empty()) return;
+    if (!card_.open || held_ || card_.pill.secret_bytes.empty()) return;
     volatile char* p = const_cast<volatile char*>(&card_.pill.secret_bytes.back());
     *p = '\0';
     card_.pill.secret_bytes.pop_back();

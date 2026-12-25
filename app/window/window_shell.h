@@ -138,7 +138,8 @@ public:
                                               std::string account,
                                               std::string key_name,
                                               std::string request_id,
-                                              std::string line = {});
+                                              std::string line = {},
+                                              std::size_t most_bytes = 16384);
     [[nodiscard]] Status paste_into_secret_dialog(std::string_view text);
     SecretPromptOutcome submit_secret_dialog(const SecretDialogController::SaveSecretFn& save_fn = {});
     SecretResultNotice cancel_secret_dialog(bool refused = false);
@@ -157,6 +158,11 @@ public:
     // /help's sheet, over the whole window: only a painter that draws the cards shows it, so it is open under no other.
     void set_help(bool open) noexcept { help_ = open; }
     bool help_open() const noexcept { return help_ && painter_cards_ && lock_.draws_content(); }
+    // One of the vault's pages that takes no typing (/secrets): the names, an entry, a line. As with help, only a painter
+    // that draws the cards shows one.
+    void set_vault_card(bool open) noexcept { vault_card_ = open; }
+    bool vault_card() const noexcept { return vault_card_; }
+    bool vault_card_open() const noexcept { return vault_card_ && painter_cards_ && lock_.draws_content(); }
     // The open picker, over the page of the tab in front. As with help, only a painter that draws the cards shows one, so
     // none opens under another. It goes with its tab, and when a value is asked for (settle_picker, once each round:
     // v1.0.80 src/view.cpp describeWindow).
@@ -479,6 +485,7 @@ private:
     std::optional<PendingArchive> pending_archive_;
     bool painter_cards_ = false;
     bool help_ = false;
+    bool vault_card_ = false;
     WindowPicker picker_;
     DisconnectNotice disconnect_;
     std::string link_refusal_;

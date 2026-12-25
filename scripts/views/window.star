@@ -28,6 +28,7 @@ load("scripts/views/window_cards.star", "lock_view", cards_event = "event", card
 load("scripts/views/window_pickers.star", pickers_event = "event", pickers_view = "view")
 load("scripts/views/window_dashboard.star", "shows_page", dashboard_event = "event", dashboard_kept = "KEPT", dashboard_view = "view")
 load("scripts/views/window_empty.star", "has_no_tab", empty_types = "types", empty_view = "view")
+load("scripts/views/window_vault.star", vault_event = "event", vault_view = "view")
 load("scripts/views/window_rules.star", rules_event = "event")
 load("scripts/views/window_transcript.star", transcript_event = "event", transcript_shows = "shows", transcript_view = "view")
 load("scripts/views/window_tabs.star", "in_groups", "kit_theme", "window_panel", tabs_event = "event", tabs_view = "view", tabs_with_error = "with_error")
@@ -41,7 +42,7 @@ load("scripts/views/window_terminal.star", "selected_terminal", close_terminal =
 HAND_DRAWN = {"kind": "legacy", "key": "page", "flex": "fill", "min_height": 0}
 
 # The parts' event functions, asked in this order until one answers.
-_EVENTS = [cards_event, pickers_event, menus_event, terminal_event, tabs_event, reply_event, transcript_event, prompt_event, dashboard_event, rules_event]
+_EVENTS = [vault_event, cards_event, pickers_event, menus_event, terminal_event, tabs_event, reply_event, transcript_event, prompt_event, dashboard_event, rules_event]
 
 def _theme(layer):
     theme = kit_theme(layer)
@@ -79,7 +80,7 @@ def frame(state, layer = {}):
         # The lock's card and nothing else: no tab, no page, no word of a conversation is in the tree. A dashboard goes on running, unnamed.
         return {"theme": _theme(layer), "view": window_panel(lock_view(state, layer) + [dashboard_kept]), "mac_mode": mac}
     state = in_groups(state, layer)
-    parts = tabs_view(state, layer) + _page(state, layer) + menus_view(state, layer) + pickers_view(state, layer) + cards_view(state, layer)
+    parts = tabs_view(state, layer) + _page(state, layer) + menus_view(state, layer) + pickers_view(state, layer) + vault_view(state, layer) + cards_view(state, layer)
     theme = _theme(layer)
     if link_view(state, layer):
         theme["types"].update(link_types(layer))

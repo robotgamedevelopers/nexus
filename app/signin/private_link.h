@@ -109,6 +109,8 @@ public:
         std::function<PrivateState(const std::string& window)> state;
         // A window's action; empty, or the code its answer carries.
         std::function<std::string(const std::string& window, const PrivateAction& action)> act;
+        // A vault's action (asks_vault): the same, and with an empty code what its answer carries, at most kVaultValueBytes.
+        std::function<std::string(const std::string& window, const PrivateAction& action, SecretValue& reply)> vault;
         std::function<void(const std::string& window)> gone;
         std::function<void()> come;     // a window can now be given requests and offers
     };
@@ -118,6 +120,10 @@ public:
     PrivateServer& operator=(const PrivateServer&) = delete;
 
     void tick();
+    // Once a pass of the engine's loop: one vault action (asks_vault) may run, for each reads and opens the vault's file. A
+    // second one waits, and all the window sent after it, so that a window that floods has no other's time.
+    void beat() { beat_ = true; }
+    bool waits_for_beat() const { return held_.has_value(); }
     void changed() { dirty_ = true; }
     // Whether a window has made its exchange: it can show a secret's card and take a sign-in.
     bool linked() const { return up_.ready(); }
@@ -129,6 +135,7 @@ private:
     void on_open(const std::vector<std::uint8_t>& body);
     void on_keyed(const std::vector<std::uint8_t>& body);
     void on_action(const std::vector<std::uint8_t>& body);
+    void answer(const PrivateAction& action);
     void offer_key();
     void forget();
     void ask_open();
@@ -142,6 +149,8 @@ private:
     PrivateSeal up_, down_;
     std::string window_;
     std::uint64_t last_num_ = 0;
+    std::optional<PrivateAction> held_;     // the vault action that waits for the next beat
+    bool beat_ = true;
     bool dirty_ = false;
     std::uint64_t refused_ = 0;
 };
@@ -164,8 +173,10 @@ public:
     // Sends an action (its num is set here) and gives its number. It is sent now or when the exchange is made. One the
     // server could not read (a name or a value past its bound) is not sent: its answer is kTooLarge at once.
     std::uint64_t send(PrivateAction action);
-    // The server's answer to it, once: empty when it was taken, else a code.
-    std::optional<std::string> take_answer(std::uint64_t num);
+    // The server's answer to it, once: empty when it was taken, else a code; and in `value` what it carried.
+    std::optional<std::string> take_answer(std::uint64_t num, SecretValue* value = nullptr);
+    // Nobody asks for this answer any longer: what it carries, now or when it comes, is wiped.
+    void forget(std::uint64_t num);
     std::size_t unanswered() const { return pending_.size(); }
     // The trace walk's faulty run alone (tests/private_link_walk): a sign-in's action is sent again after a new exchange.
     void inject_resend_fault() { resend_fault_ = true; }
@@ -174,6 +185,7 @@ private:
     struct Pending {
         PrivateAction action;
         bool sent = false;
+        bool forgotten = false;
     };
     void open();
     void on_key(const std::vector<std::uint8_t>& body);
@@ -190,7 +202,11 @@ private:
     std::uint64_t revision_ = 0;
     std::uint64_t next_num_ = 0;
     std::deque<Pending> pending_;
-    std::map<std::uint64_t, std::string> answers_;
+    struct Said {
+        std::string code;
+        SecretValue value;
+    };
+    std::map<std::uint64_t, Said> answers_;
     bool resend_fault_ = false;
 };
 

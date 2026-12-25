@@ -55,6 +55,7 @@ constexpr Kind kKinds[] = {
     {"card", make_card},
     {"selector", make_selector},
     {"secret_field", make_secret_field},
+    {"secret_held", make_secret_held},
     {"help_sheet", make_help_sheet},
 };
 

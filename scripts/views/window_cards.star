@@ -13,6 +13,7 @@ load("scripts/views/window_config.star", "client_config", "normal_chord", "ui_ke
 load("scripts/views/window_help.star", "help_sheet")
 load("scripts/views/window_rules.star", "lost_key_passes", "modals")
 load("scripts/views/window_tabs.star", "header_height")
+load("scripts/views/window_sounds.star", sound_event = "event")
 load("scripts/views/window_words.star", "fill")
 
 # What v1.0.80 kept in its code: a value the layer may still give (src/ui_settings.h, window_accounts.star).
@@ -61,6 +62,15 @@ def _card(config, key, children, wide = False):
     card["dim"] = {"color": "#000000" + _hex2(int(message["backdrop_opacity"] * 255 + 0.5))}
     return card
 
+def plain_card(config, key, title, lines, field = None):
+    """A modal of a title, lines and a field, or none (src/view.cpp modalCard): wide with one."""
+    children = [_line(title, "display")] + [_line(line, "body") for line in lines if line]
+    return _card(config, key, children + ([field] if field else []), wide = field != None)
+
+def pill(config, kind, key):
+    """The one long pill a value is typed or shown in."""
+    return dict(_pill(config), kind = kind, key = key)
+
 def rows_card(config, key, window, message, child, strip = 0):
     """A card of rows (src/view.cpp selectorModalCard with its face): `child`, a selector, in it. `message` is the
     message_card in force, with what the rows add to it; `window`, the window's size. With `strip`, the height of the tab
@@ -81,6 +91,14 @@ def rows_card(config, key, window, message, child, strip = 0):
 
 def _line(text, role, align = "center"):
     return {"kind": "label", "text": text, "role": role, "tone": "inverse", "wrap": "wrap", "align": align}
+
+def vault_typed_line(account, name, why, layer = {}):
+    """What the card says that asks for an entry's value; `why` is a word's name in ui_text (src/frame_host.cpp openVault,
+    fetchVault; src/view.cpp askLine)."""
+    text = client_config(layer)["ui_text"]
+    if why == "vault_enter_value":
+        return name + ": " + text[why]
+    return text[why] if why else account + ": " + name
 
 def ask_line(ask):
     """What an ask's card says (secret_words.star ask_line); a sign-in's code has its own words."""
@@ -128,6 +146,8 @@ def view(state, layer = {}):
     if not modal.get("open"):
         return [_disconnected(client_config(layer), layer, state["link"].get("refusal", ""))] if state.get("link", {}).get("holds") else []
     config = client_config(layer)
+    if modal["open"] == "vault":
+        return []   # window_vault.star's
     if modal["open"] == "help":
         return [_help(config, state["window"])]
     declared = modals(config)[_NAMES[modal["open"]]]
@@ -136,7 +156,11 @@ def view(state, layer = {}):
         ask = state.get("secrets", {}).get("ask") or {
             "kind": "secret", "account": modal.get("account", ""), "what": modal.get("what", ""), "asker": "", "why": "", "own": "",
         }
-        fields["ask"] = config["ui_text"]["sign_in_code_hint"] if ask["kind"] == "code" else ask_line(ask)
+        vault = state.get("secrets", {}).get("vault")
+        if vault:   # the person's own page, over any ask that waits
+            fields["ask"] = vault_typed_line(vault["account"], vault["name"], vault["why"], layer)
+        else:
+            fields["ask"] = config["ui_text"]["sign_in_code_hint"] if ask["kind"] == "code" else ask_line(ask)
         fields.update({"account": ask["account"], "what": ask["what"], "why": ask["why"]})
     else:
         fields["session"] = modal["session"] or config["ui_text"].get("session_unnamed", "session")
@@ -219,7 +243,13 @@ def event(state, event, layer = {}):
     config = client_config(layer)
     for name, action in [("confirm", "card_accept"), ("dismiss", "card_dismiss")]:
         if _is_key(event["chord"], name, config, platform):
-            return [{"do": "none" if event["repeat"] else action}]
+            if event["repeat"]:
+                return [{"do": "none"}]
+            # Return on a card that has a value sends it, and is heard (src/view.cpp askCard).
+            sends = name == "confirm" and state["modal"]["open"] == "secret" and not state["modal"].get("empty", True)
+            vault = state.get("secrets", {}).get("vault")
+            sends = sends and not (vault and vault["page"] == "saving")
+            return (sound_event("modal_accepted") if sends else []) + [{"do": action}]
     return []
 
 _ASK = {"kind": "secret", "id": "4", "account": "acct-a", "what": "oauth-token", "asker": "ada", "why": "to sign in", "own": "", "provider": ""}
@@ -289,6 +319,8 @@ def test_card_keys():
         return event(state, {"kind": "key", "chord": chord, "repeat": repeat})
     if key("Enter") != [{"do": "card_accept"}] or key("Escape") != [{"do": "card_dismiss"}] or key("Enter", True) != [{"do": "none"}]:
         fail("Return and Escape, on the press")
+    if [a["do"] for a in event(dict(state, modal = {"open": "secret", "empty": False}), {"kind": "key", "chord": "Enter", "repeat": False}, {})] != ["sound", "card_accept"]:
+        fail("a value sent is heard")
     if key("A") != [] or key("Command+T") != []:
         fail("the rest is the field's")
     if event(state, {"kind": "card_outside", "card": "secret"}) != [{"do": "card_dismiss"}]:

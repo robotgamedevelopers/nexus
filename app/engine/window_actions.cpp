@@ -4,6 +4,7 @@
 #include "app/engine/window_sounds.h"
 
 #include "app/engine/window_picker_actions.h"
+#include "app/engine/window_secrets.h"
 #include "app/engine/window_transcript_actions.h"
 
 #include "app/engine/tab_layout.h"
@@ -226,6 +227,11 @@ bool card_accept(const WindowActionContext& c, const jl::JsonValue&, std::string
 bool card_dismiss(const WindowActionContext& c, const jl::JsonValue&, std::string&) {
     if (c.shell.help_open()) {
         c.shell.set_help(false);
+        return true;
+    }
+    if (c.shell.vault_card_open()) {
+        c.shell.set_vault_card(false);      // the engine closes the page with it, and wipes what it held
+        if (c.engine != nullptr && c.engine->secrets() != nullptr) c.engine->secrets()->close_vault();
         return true;
     }
     if (!c.shell.secret_dialog_covers() && !c.shell.archive_question_open()) return true;
@@ -451,6 +457,8 @@ constexpr Action kActions[] = {
     {"load_session", load_session},
     {"new_session", new_session},
     {"set_account", set_account},
+    {"vault_open", vault_open},
+    {"vault_point", vault_point},
     {"hide_window", hide_window},
     {"restart_window", restart_window},
     {"quit_window", quit_window},
