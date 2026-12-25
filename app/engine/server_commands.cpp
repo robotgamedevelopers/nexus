@@ -52,10 +52,13 @@ bool UnifiedServerEngine::answers_command(std::string_view op) {
 drivers::Status UnifiedServerEngine::answer_command(const std::string& sid, std::string_view op, std::uint64_t now_ms) {
     const auto* snap = drivers_->session(sid);
     if (snap == nullptr) return drivers::Status::not_found("unknown session: " + sid);
+    // A script that fails (said in the log by ask) still answers: in words naming the command, never the
+    // driver. A failed dispatch would tell the person "The driver could not accept this prompt."
+    // (scripts/views/session_labels.star), blaming the driver for the command's own script.
     const auto say = [&](const std::optional<jl::JsonValue>& answer) {
         const auto* text = answer ? answer->as_string() : nullptr;
-        return text != nullptr ? drivers_->append_answer(sid, *text)
-                               : drivers::Status::refused("command_answers.star gave no answer");
+        if (text != nullptr) return drivers_->append_answer(sid, *text);
+        return drivers_->append_answer(sid, "/" + std::string(op) + " could not be answered.");
     };
 
     if (op == "compact") {

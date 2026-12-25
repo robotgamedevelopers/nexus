@@ -101,6 +101,11 @@ struct SessionSnapshot {
         // What the transcript shows of it when its turn opens (submit_prompt's bus_shown). Not given: the prompt
         // itself. Given and empty: nothing, for its entry is there already (a steer given back) or there is none.
         std::optional<std::vector<std::string>> bus_shown{};
+        // What the AI is given of each message in it, entry for entry parallel to bus_shown (bus/traits.h
+        // WakeDeliveryRequest::bus_full): the envelope, whose head names the id. A fresh harness session after
+        // /compact is told this, not the display (v1.0.80 src/store/store.h: a bus entry's tail is the prompt the
+        // AI was given).
+        std::optional<std::vector<std::string>> bus_full{};
     };
     std::deque<QueuedPrompt> queue;
     std::uint32_t return_owed = 0; // unconfirmed cut-turn RETURNED / ended-work notices
@@ -144,6 +149,8 @@ struct SessionSnapshot {
         std::string text;
         bool person = true;
         std::optional<std::vector<std::string>> bus_shown{};
+        // What the AI is given of each message in it, parallel to bus_shown above, told after /compact.
+        std::optional<std::vector<std::string>> bus_full{};
     };
     std::deque<PendingSteer> pending_steers;
     std::vector<PendingSteer> peer_steers_sent;  // other AIs' messages written into this turn; in memory only
@@ -170,6 +177,12 @@ struct SessionSnapshot {
         bool compaction = false;
         std::uint32_t detail_start = 0;
         std::uint32_t account_email_end = 0;
+        // The prompt the AI was given of this message (its envelope: the head with the id, what it replies to, its
+        // subject and text between the sender's marks, nexus's note after them); text stays what the person sees.
+        // Empty for entries that carry no message (old records, non-bus kinds, peer prompts given whole). The
+        // summary that seeds a fresh harness session after /compact tells this (v1.0.80 src/server/drivers.cpp
+        // summaryOf: the bus envelope holds the subject and attachment path that the display may omit).
+        std::string bus_prompt{};
     };
     std::vector<TranscriptItem> transcript;
     // Moves with every message applied and every save: a reader that saw this number and the lengths has seen the texts
@@ -417,7 +430,8 @@ public:
     // sender, a newline, the text), an entry each when the turn opens; empty shows none, and left out shows the prompt.
     Status submit_prompt(const std::string& session_id, std::string prompt, std::uint64_t* turn_out = nullptr,
                          bool is_peer = false, std::uint64_t now_ms = 0,
-                         std::optional<std::vector<std::string>> bus_shown = std::nullopt);
+                         std::optional<std::vector<std::string>> bus_shown = std::nullopt,
+                         std::optional<std::vector<std::string>> bus_full = std::nullopt);
 
     // Tracks blocked MCP tool waits for live person-steer preemption on prompt-queuing harnesses (Antigravity).
     Status begin_mcp_wait(const std::string& session_id, std::string call_id, std::string tool_name = "mcp");
@@ -427,16 +441,19 @@ public:
     // immediately preempts the MCP wait with a fast yield notice without sending `session/cancel`.
     Status steer_open_turn(const std::string& session_id, std::string text, bool person = true,
                            std::string* yield_notice_out = nullptr, std::uint64_t now_ms = 0,
-                           std::optional<std::vector<std::string>> bus_shown = std::nullopt);
+                           std::optional<std::vector<std::string>> bus_shown = std::nullopt,
+                           std::optional<std::vector<std::string>> bus_full = std::nullopt);
 
     // Row 3.8 (BUS-1 restart half): submit_prompt and a peer's steer_open_turn for a prompt the bus hands over. The
     // session record that first takes the prompt (the turn it opens, the steer it is about to send, the queue it joins)
     // is stored in one transaction with the bus attempt (bus_given.h); bus_given reads it back by bus session.
     Status submit_bus_prompt(const std::string& session_id, std::string prompt, const BusGive& give,
                              std::uint64_t* turn_out = nullptr, bool is_peer = true,
-                             std::optional<std::vector<std::string>> bus_shown = std::nullopt);
+                             std::optional<std::vector<std::string>> bus_shown = std::nullopt,
+                             std::optional<std::vector<std::string>> bus_full = std::nullopt);
     Status steer_bus_turn(const std::string& session_id, std::string text, const BusGive& give,
-                          std::optional<std::vector<std::string>> bus_shown = std::nullopt);
+                          std::optional<std::vector<std::string>> bus_shown = std::nullopt,
+                          std::optional<std::vector<std::string>> bus_full = std::nullopt);
     BusGiven bus_given(std::uint64_t bus_session) const;
 
     // A person's /stop also discards the session's waiting work.
@@ -831,7 +848,8 @@ private:
                                  const ProcessExit& ex);
     Status submit_prompt_internal(const std::string& session_id, std::string prompt, std::uint64_t* turn_out,
                                   bool is_peer, std::uint64_t now_ms,
-                                  std::optional<std::vector<std::string>> bus_shown = std::nullopt);
+                                  std::optional<std::vector<std::string>> bus_shown = std::nullopt,
+                                  std::optional<std::vector<std::string>> bus_full = std::nullopt);
 
     struct ReapingDriver {
         std::string session_id;

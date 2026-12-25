@@ -83,6 +83,9 @@ std::vector<Item> transcript_of(const std::vector<V1Entry>& entries, std::uint64
                 it.kind = Item::Kind::UserPrompt;
                 it.peer = true;
                 it.turn = ++turns;
+                // The prompt the AI was given of it, told after /compact (v1.0.80 src/store/store.h: a bus entry's
+                // tail); its text stays what v1 showed (drivers::SessionSnapshot::TranscriptItem::bus_prompt).
+                it.bus_prompt = e.bus_prompt;
                 break;
             case 1:
                 it.kind = Item::Kind::AiText;

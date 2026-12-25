@@ -162,6 +162,7 @@ Bytes serialize_session(const SessionSnapshot& s) {
         to["kind"] = ks;
         to["turn"] = JsonValue(ti.turn);
         to["text"] = ti.text;
+        if (!ti.bus_prompt.empty()) to["bus_prompt"] = ti.bus_prompt;
         if (ti.peer) to["peer"] = true;
         if (ti.at_ms != 0) to["at_ms"] = JsonValue(ti.at_ms);
         if (ti.continues) to["continues"] = true;
@@ -181,6 +182,7 @@ Bytes serialize_session(const SessionSnapshot& s) {
         qo["is_wake"] = q.is_wake;
         if (q.shown) qo["shown"] = true;
         if (q.bus_shown) qo["bus_shown"] = serialize_string_list(*q.bus_shown);
+        if (q.bus_full) qo["bus_full"] = serialize_string_list(*q.bus_full);
         qa.emplace_back(std::move(qo));
     }
     o["queue"] = JsonValue(std::move(qa));
@@ -319,6 +321,7 @@ Status deserialize_session(ByteSpan raw, SessionSnapshot& out) {
             else ti.kind = SessionSnapshot::TranscriptItem::Kind::Notice;
             ti.turn = item.get_u64("turn").value_or(0);
             ti.text = item.get_str("text").value_or("");
+            ti.bus_prompt = item.get_str("bus_prompt").value_or("");
             ti.peer = item.get_bool("peer").value_or(false);
             ti.at_ms = item.get_u64("at_ms").value_or(0);
             ti.continues = item.get_bool("continues").value_or(false);
@@ -347,6 +350,10 @@ Status deserialize_session(ByteSpan raw, SessionSnapshot& out) {
                 if (item.get("bus_shown") != nullptr) {
                     Status shown = deserialize_string_list(item.get("bus_shown"), "bus_shown", qp.bus_shown.emplace());
                     if (!shown.is_ok()) return shown;
+                }
+                if (item.get("bus_full") != nullptr) {
+                    Status full = deserialize_string_list(item.get("bus_full"), "bus_full", qp.bus_full.emplace());
+                    if (!full.is_ok()) return full;
                 }
                 out.queue.push_back(std::move(qp));
             }
@@ -1004,15 +1011,19 @@ struct BusGiveScope {
 
 Status DriverSessionManager::submit_bus_prompt(const std::string& session_id, std::string prompt, const BusGive& give,
                                                std::uint64_t* turn_out, bool is_peer,
-                                               std::optional<std::vector<std::string>> bus_shown) {
+                                               std::optional<std::vector<std::string>> bus_shown,
+                                               std::optional<std::vector<std::string>> bus_full) {
     BusGiveScope scope(bus_give_, bus_give_session_, give, session_id);
-    return submit_prompt(session_id, std::move(prompt), turn_out, is_peer, 0, std::move(bus_shown));
+    return submit_prompt(session_id, std::move(prompt), turn_out, is_peer, 0, std::move(bus_shown),
+                         std::move(bus_full));
 }
 
 Status DriverSessionManager::steer_bus_turn(const std::string& session_id, std::string text, const BusGive& give,
-                                            std::optional<std::vector<std::string>> bus_shown) {
+                                            std::optional<std::vector<std::string>> bus_shown,
+                                            std::optional<std::vector<std::string>> bus_full) {
     BusGiveScope scope(bus_give_, bus_give_session_, give, session_id);
-    return steer_open_turn(session_id, std::move(text), /*person=*/false, nullptr, 0, std::move(bus_shown));
+    return steer_open_turn(session_id, std::move(text), /*person=*/false, nullptr, 0, std::move(bus_shown),
+                           std::move(bus_full));
 }
 
 BusGiven DriverSessionManager::bus_given(std::uint64_t bus_session) const {
@@ -2045,6 +2056,7 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
         if (queued != nullptr) {
             waits.shown = queued->shown;
             waits.bus_shown = queued->bus_shown;
+            waits.bus_full = queued->bus_full;
         }
         rt.snap.queue.push_back(std::move(waits));
         if (turn_out) *turn_out = 0;
@@ -2161,8 +2173,14 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
     const bool shown = queued != nullptr && queued->shown;
     if (queued != nullptr && queued->bus_shown) {
         // Another AI's message is a Bus entry of its own (v1 Hub::deliverBus), one for each the turn was given.
-        for (const auto& text : *queued->bus_shown) {
-            rt.snap.transcript.push_back(SessionSnapshot::TranscriptItem{SessionSnapshot::TranscriptItem::Kind::Bus, turn, text, is_peer});
+        // Each keeps the envelope the AI was given of it (TranscriptItem::bus_prompt): the per-message one when the
+        // bus gave it, else the delivery's own prompt (exact for one message). The person sees the display alone.
+        for (std::size_t i = 0; i < queued->bus_shown->size(); ++i) {
+            SessionSnapshot::TranscriptItem bus{SessionSnapshot::TranscriptItem::Kind::Bus, turn,
+                                                (*queued->bus_shown)[i], is_peer};
+            if (queued->bus_full && i < queued->bus_full->size()) bus.bus_prompt = (*queued->bus_full)[i];
+            else bus.bus_prompt = prompt;
+            rt.snap.transcript.push_back(std::move(bus));
         }
     } else if (!is_wake && !shown && !prompt.empty() && !rt.take.entry_shown) {
         rt.snap.transcript.push_back(
@@ -2309,8 +2327,10 @@ Status DriverSessionManager::drain_queue_internal(Runtime& rt, std::uint64_t now
 
 Status DriverSessionManager::submit_prompt(const std::string& session_id, std::string prompt,
                                            std::uint64_t* turn_out, bool is_peer, std::uint64_t now_ms,
-                                           std::optional<std::vector<std::string>> bus_shown) {
-    Status st = submit_prompt_internal(session_id, std::move(prompt), turn_out, is_peer, now_ms, std::move(bus_shown));
+                                           std::optional<std::vector<std::string>> bus_shown,
+                                           std::optional<std::vector<std::string>> bus_full) {
+    Status st = submit_prompt_internal(session_id, std::move(prompt), turn_out, is_peer, now_ms, std::move(bus_shown),
+                                       std::move(bus_full));
     // The person's prompt is the end of a restart that was still starting (AppRestart.tla DoPrompt).
     if (st.is_ok() && !is_peer) clear_pending_restart(sessions_.find(session_id)->second.snap.config.ai_name);
     return st;
@@ -2318,7 +2338,8 @@ Status DriverSessionManager::submit_prompt(const std::string& session_id, std::s
 
 Status DriverSessionManager::submit_prompt_internal(const std::string& session_id, std::string prompt,
                                                     std::uint64_t* turn_out, bool is_peer, std::uint64_t now_ms,
-                                                    std::optional<std::vector<std::string>> bus_shown) {
+                                                    std::optional<std::vector<std::string>> bus_shown,
+                                                    std::optional<std::vector<std::string>> bus_full) {
     if (!is_peer && prompt.empty()) return Status::refused("prompt is empty");
     if (now_ms > 0) last_now_ms_ = now_ms;
     const std::uint64_t effective_now = (now_ms > 0) ? now_ms : last_now_ms_;
@@ -2327,6 +2348,9 @@ Status DriverSessionManager::submit_prompt_internal(const std::string& session_i
     Runtime& rt = it->second;
     if (bus_shown) {
         for (auto& shown : *bus_shown) shown = scrub_text(shown);
+    }
+    if (bus_full) {
+        for (auto& full : *bus_full) full = scrub_text(full);
     }
 
     // An open the harness refused for want of a login is tried again by the person's own prompt, and by nothing else.
@@ -2343,7 +2367,8 @@ Status DriverSessionManager::submit_prompt_internal(const std::string& session_i
         if (is_peer) {
             std::string scrubbed = scrub_text(prompt);
             if (!queued_prompt_fits(rt, scrubbed, is_peer)) return Status::refused(std::string(kPromptLineTooLarge));
-            rt.snap.queue.push_back(SessionSnapshot::QueuedPrompt{std::move(scrubbed), is_peer, false, false, bus_shown});
+            rt.snap.queue.push_back(SessionSnapshot::QueuedPrompt{std::move(scrubbed), is_peer, false, false, bus_shown,
+                                                              std::move(bus_full)});
             if (turn_out) *turn_out = 0;
             Status ps = persist_session_given(rt.snap, BusGivenAs::Queued);
             if (!ps.is_ok()) rt.snap.queue.pop_back();
@@ -2377,7 +2402,8 @@ Status DriverSessionManager::submit_prompt_internal(const std::string& session_i
     if (rt.closing_since_ms || (rt.snap.open_turn != 0 && !faults_.allow_overlapping_turns)) {
         std::string scrubbed = scrub_text(prompt);
         if (!queued_prompt_fits(rt, scrubbed, is_peer)) return Status::refused(std::string(kPromptLineTooLarge));
-        rt.snap.queue.push_back(SessionSnapshot::QueuedPrompt{std::move(scrubbed), is_peer, false, false, bus_shown});
+        rt.snap.queue.push_back(SessionSnapshot::QueuedPrompt{std::move(scrubbed), is_peer, false, false, bus_shown,
+                                                              std::move(bus_full)});
         if (turn_out) *turn_out = 0;
         Status ps = persist_session_given(rt.snap, BusGivenAs::Queued);
         if (!ps.is_ok()) rt.snap.queue.pop_back();
@@ -2415,7 +2441,8 @@ Status DriverSessionManager::submit_prompt_internal(const std::string& session_i
             if (cleared_down) rt.snap.driver_down = true;
             return Status::refused(std::string(kPromptLineTooLarge));
         }
-        SessionSnapshot::QueuedPrompt queued{std::move(scrubbed), is_peer, false, false, bus_shown};
+        SessionSnapshot::QueuedPrompt queued{std::move(scrubbed), is_peer, false, false, bus_shown,
+                                              std::move(bus_full)};
         const bool was_stopped = rt.snap.stopped_by_person;
         const bool was_await = rt.snap.await_person;
         if (person_first) {
@@ -2453,7 +2480,8 @@ Status DriverSessionManager::submit_prompt_internal(const std::string& session_i
         rt.snap.stopped_by_person = false;
         rt.snap.await_person = false;
     }
-    const SessionSnapshot::QueuedPrompt shown{{}, is_peer, false, false, std::move(bus_shown)};
+    const SessionSnapshot::QueuedPrompt shown{{}, is_peer, false, false, std::move(bus_shown),
+                                                 std::move(bus_full)};
     Status os = open_turn_internal(rt, std::move(prompt), false, effective_now, turn_out, is_peer, &shown);
     if (person_first && !os.is_ok() && rt.snap.next_turn == previous_turn) {
         rt.snap.stopped_by_person = was_stopped;
@@ -2569,7 +2597,8 @@ Status DriverSessionManager::push_pending_steers(Runtime& rt, std::uint64_t now_
 
 Status DriverSessionManager::steer_open_turn(const std::string& session_id, std::string text, bool person,
                                              std::string* yield_notice_out, std::uint64_t now_ms,
-                                             std::optional<std::vector<std::string>> bus_shown) {
+                                             std::optional<std::vector<std::string>> bus_shown,
+                                             std::optional<std::vector<std::string>> bus_full) {
     auto it = sessions_.find(session_id);
     if (it == sessions_.end()) return Status::not_found("unknown session: " + session_id);
     Runtime& rt = it->second;
@@ -2605,6 +2634,9 @@ Status DriverSessionManager::steer_open_turn(const std::string& session_id, std:
     if (bus_shown) {
         for (auto& shown : *bus_shown) shown = scrub_text(shown);
     }
+    if (bus_full) {
+        for (auto& full : *bus_full) full = scrub_text(full);
+    }
     rt.snap.last_steer_sent_cancel = false;
     const bool mcp_busy = rt.snap.mcp_wait_active || rt.adapter->has_active_mcp_call();
     const bool preempt = person && harness_queues(rt.snap.config.harness) && mcp_busy;
@@ -2637,7 +2669,8 @@ Status DriverSessionManager::steer_open_turn(const std::string& session_id, std:
         rt.snap.last_mcp_yield_notice = notice;
     }
     const std::uint64_t sid = rt.next_steer_id++;
-    rt.snap.pending_steers.push_back(SessionSnapshot::PendingSteer{sid, std::move(text), person, bus_shown});
+    // Copied, not moved: the transcript below tells a steer without per-message prompts its whole prompt.
+    rt.snap.pending_steers.push_back(SessionSnapshot::PendingSteer{sid, text, person, bus_shown, bus_full});
     const auto drop_this_steer = [&rt, sid]() {
         auto& q = rt.snap.pending_steers;
         const std::size_t before = q.size();
@@ -2719,11 +2752,16 @@ Status DriverSessionManager::steer_open_turn(const std::string& session_id, std:
     const bool shows = bus_shown && !bus_shown->empty();
     if (!shows && rt.snap.open_turn_is_peer == peer_before_dispatch) return Status::ok();
     if (shows) {
-        // Another AI's message taken into the turn stands below what the AI had said (v1 Hub::deliverBus).
+        // Another AI's message taken into the turn stands below what the AI had said (v1 Hub::deliverBus). Each
+        // keeps the envelope the AI was given of it: the per-message one when the bus gave it, else the steer's
+        // own prompt (exact for one message).
         std::vector<SessionSnapshot::TranscriptItem> items;
-        for (const auto& shown : *bus_shown) {
-            items.push_back(SessionSnapshot::TranscriptItem{SessionSnapshot::TranscriptItem::Kind::Bus, rt.snap.open_turn, shown,
-                                                            rt.snap.open_turn_is_peer});
+        for (std::size_t i = 0; i < bus_shown->size(); ++i) {
+            SessionSnapshot::TranscriptItem bus{SessionSnapshot::TranscriptItem::Kind::Bus, rt.snap.open_turn,
+                                                (*bus_shown)[i], rt.snap.open_turn_is_peer};
+            if (bus_full && i < bus_full->size()) bus.bus_prompt = (*bus_full)[i];
+            else bus.bus_prompt = text;
+            items.push_back(std::move(bus));
         }
         append_items_internal(rt, std::move(items));
     }
@@ -2878,7 +2916,8 @@ Status DriverSessionManager::clear_session_context(const std::string& session_id
         if (prompt.is_peer || prompt.is_wake) fresh.snap.queue.push_back(prompt);
     }
     for (const auto& steer : current.snap.pending_steers) {
-        if (!steer.person) fresh.snap.queue.push_back({steer.text, true, false, false, steer.bus_shown});
+        if (!steer.person)
+            fresh.snap.queue.push_back({steer.text, true, false, false, steer.bus_shown, steer.bus_full});
     }
     fresh.adapter = std::make_unique<HarnessAdapter>(fresh.snap.config.harness);
     configure_adapter_context(fresh);

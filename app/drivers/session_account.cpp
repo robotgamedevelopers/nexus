@@ -64,13 +64,18 @@ std::string summary_of(const SessionSnapshot& snap) {
     std::vector<std::string> parts;
     std::size_t left = kSummaryBytes;
     for (auto it = snap.transcript.rbegin(); it != snap.transcript.rend(); ++it) {
+        // A bus message is told as the AI was given it (TranscriptItem::bus_prompt: the envelope, whose head names
+        // the id and which names the file its text came in), not the display alone: v1.0.80 src/server/drivers.cpp
+        // summaryOf. Entries from before the envelope was kept tell their text, as the person's own prompts do.
+        const bool bus = it->kind == Item::Kind::Bus || it->peer;
+        const std::string& telling = bus && !it->bus_prompt.empty() ? it->bus_prompt : it->text;
         const std::string who = it->kind == Item::Kind::AiText   ? "You: "
                                 : it->kind == Item::Kind::Notice ? "nexus: "
                                 : it->kind == Item::Kind::Tool   ? "Tool activity: "
-                                : it->kind == Item::Kind::Bus || it->peer ? "Message bus: "
-                                                                 : "The person: ";
+                                : bus ? "Message bus: "
+                                      : "The person: ";
         if (left <= who.size() + 1) break;
-        parts.push_back(who + tail_of(summary_lines(it->text), left - who.size() - 1) + "\n");
+        parts.push_back(who + tail_of(summary_lines(telling), left - who.size() - 1) + "\n");
         left -= parts.back().size();
     }
     std::string text = "[nexus: this conversation with " + snap.config.ai_name +

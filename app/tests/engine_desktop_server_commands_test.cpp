@@ -266,6 +266,22 @@ void out_of_credits(const char* root) {
     require(r.snap().credits.out(), "and it is still out");
 }
 
+// A command whose answering script fails blames the command, never the driver: /info with a broken
+// command_answers.star is answered with words naming /info, and no driver failure is recorded for it.
+void script_failure(const char* root) {
+    Rig r(root);
+    // A runtime failure only: the reload's own tests call session_info with another AI, so the tree loads.
+    edit(r.game / "scripts/views/command_answers.star", "def session_info(state):",
+         "def session_info(state):\n    if state[\"ai\"] == \"alpha\": fail(\"broken for the test\")");
+    bool changed = false;
+    require(r.server->reload_starlark_if_changed(&changed).ok && changed, "the broken script is taken");
+    const auto out = r.answers("/info");
+    require(out.size() == 1, "a failed command is still answered");
+    if (out[0].find("/info") == std::string::npos) require(false, "the words name /info");
+    if (out[0].find("driver") != std::string::npos || out[0].find("Driver") != std::string::npos)
+        require(false, "the words never blame the driver");
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -277,7 +293,8 @@ int main(int argc, char** argv) {
         update(argv[1]);
         signed_out(argv[1]);
         out_of_credits(argv[1]);
-        std::cout << "desktop server commands: 6/6 phases passed\n";
+        script_failure(argv[1]);
+        std::cout << "desktop server commands: 7/7 phases passed\n";
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;
