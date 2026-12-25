@@ -320,6 +320,17 @@ core_tlc(core_tlc_overlay_trace_switchkept CoreOverlayTrace CoreOverlayTrace.cfg
 core_tlc(core_tlc_toggle_motion_trace_linger CoreToggleMotionTrace CoreToggleMotionTrace.cfg invariant PROPERTY Matches
          WALK core_overlay_walk DATA CoreToggleMotionTraceData SEED 1 STEPS 800 FAULTY linger)
 
+# An ordinary stop, from the launcher down (CoreStop.tla: boot/ordered_stop.h).
+core_tlc(core_tlc_stop CoreStop CoreStop.cfg pass NODEADLOCK)
+core_tlc(core_tlc_stop_at_once CoreStop witnesses/WCoreStopKillAtOnce.cfg invariant PROPERTY StepIsWhole NODEADLOCK)
+core_tlc(core_tlc_stop_short_launcher CoreStop witnesses/WCoreStopShortLauncher.cfg invariant PROPERTY NextFindsNothing NODEADLOCK)
+foreach(seed RANGE 1 ${NEXUS_CORE_TRACE_SEEDS})
+    core_tlc(core_tlc_stop_trace_${seed} CoreStopTrace CoreStopTrace.cfg pass
+             WALK core_ordered_stop_walk DATA CoreStopTraceData SEED ${seed} STEPS 400)
+endforeach()
+core_tlc(core_tlc_stop_trace_early CoreStopTrace CoreStopTrace.cfg deadlock
+         WALK core_ordered_stop_walk DATA CoreStopTraceData SEED 1 STEPS 400 FAULTY early)
+
 # How the overlay comes by its hotkey (CoreOverlayLaunch.tla: window/overlay_launch.h).
 core_tlc(core_tlc_overlay_launch CoreOverlayLaunch CoreOverlayLaunch.cfg pass)
 core_tlc(core_tlc_overlay_launch_early WCoreOverlayLaunchEarly witnesses/WCoreOverlayLaunchEarly.cfg invariant PROPERTY NothingBeforeSettings NODEADLOCK)

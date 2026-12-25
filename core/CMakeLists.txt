@@ -76,7 +76,7 @@ endif()
 
 # ---- Layer 2: boot and fallback core ----
 
-add_library(nexus_core_boot STATIC boot/boot.h boot/boot.cpp)
+add_library(nexus_core_boot STATIC boot/boot.h boot/ordered_stop.h boot/boot.cpp)
 target_link_libraries(nexus_core_boot PUBLIC nexus_core_platform nexus_core_crypto)
 target_compile_options(nexus_core_boot PRIVATE ${core_warnings})
 

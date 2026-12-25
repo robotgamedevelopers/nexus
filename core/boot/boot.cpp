@@ -1,5 +1,6 @@
 // nexus core, layer 2: boot and fallback core. boot.h says what each call promises; CoreBoot.tla names each step.
 #include "boot/boot.h"
+#include "boot/ordered_stop.h"
 
 #include <chrono>
 #include <csignal>
@@ -257,10 +258,10 @@ Status launch(const std::string& root, Clock& clock, const LaunchOptions& option
     };
     auto reap_child = [&](ExitStatus& st_out, bool graceful = false) -> Status {
         lifeline.reset(); if (!process.running()) { return Status{}; }
-        // A graceful stop: 2 s of the clock for the build to end once its lifeline is closed, then its group is killed.
+        // A graceful stop: the build has its time to end once its lifeline is closed (boot/ordered_stop.h), then its group is killed.
         if (graceful) { bool done = false; const std::int64_t stop_start_ms = clock.now_ms();
-            for (int i = 0; i < 200; ++i) { Status ps = process.poll(done, st_out); if (!ps.ok() || done) { return ps; }
-                if (clock_passed(clock, stop_start_ms, 2000)) { break; } clock.sleep_ms(10); } }
+            for (int i = 0; i < kCoreEndMs / 10; ++i) { Status ps = process.poll(done, st_out); if (!ps.ok() || done) { return ps; }
+                if (clock_passed(clock, stop_start_ms, kCoreEndMs)) { break; } clock.sleep_ms(10); } }
         Status ks = process.kill_group(), ws = process.wait(st_out); return !ks.ok() ? ks : ws;
     };
     auto finish = [&](const std::string& id) {
@@ -387,9 +388,9 @@ Status service_text(Service kind, const std::string& boot, const std::string& ro
     }
     const std::string b = escaped(boot, kind), r = escaped(root, kind);
     if (kind == Service::launchd) {
-        out = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n\t<key>Label</key>\n\t<string>" + std::string(launchd_label) + "</string>\n\t<key>ProgramArguments</key>\n\t<array>\n\t\t<string>" + b + "</string>\n\t\t<string>boot</string>\n\t\t<string>" + r + "</string>\n\t</array>\n\t<key>RunAtLoad</key>\n\t<true/>\n\t<key>KeepAlive</key>\n\t<true/>\n\t<key>StandardOutPath</key>\n\t<string>" + r + "/boot.log</string>\n\t<key>StandardErrorPath</key>\n\t<string>" + r + "/boot.log</string>\n</dict>\n</plist>\n";
+        out = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n\t<key>Label</key>\n\t<string>" + std::string(launchd_label) + "</string>\n\t<key>ProgramArguments</key>\n\t<array>\n\t\t<string>" + b + "</string>\n\t\t<string>boot</string>\n\t\t<string>" + r + "</string>\n\t</array>\n\t<key>RunAtLoad</key>\n\t<true/>\n\t<key>KeepAlive</key>\n\t<true/>\n\t<key>ExitTimeOut</key>\n\t<integer>" + std::to_string(kServiceEndSeconds) + "</integer>\n\t<key>StandardOutPath</key>\n\t<string>" + r + "/boot.log</string>\n\t<key>StandardErrorPath</key>\n\t<string>" + r + "/boot.log</string>\n</dict>\n</plist>\n";
     } else {
-        out = "[Unit]\nDescription=nexus core (the launcher)\nStartLimitIntervalSec=0\n\n[Service]\nExecStart=\"" + b + "\" boot \"" + r + "\"\nRestart=always\nRestartSec=1\n\n[Install]\nWantedBy=default.target\n";
+        out = "[Unit]\nDescription=nexus core (the launcher)\nStartLimitIntervalSec=0\n\n[Service]\nExecStart=\"" + b + "\" boot \"" + r + "\"\nRestart=always\nRestartSec=1\nKillMode=mixed\nTimeoutStopSec=" + std::to_string(kServiceEndSeconds) + "\n\n[Install]\nWantedBy=default.target\n";
     }
     return Status{};
 }
