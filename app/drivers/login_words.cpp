@@ -294,4 +294,19 @@ std::optional<proto::Error> grok_billing_answer(const JsonValue& reply, std::opt
     return login_subscription("grok", {result->get("subscription_tier")}, turn);
 }
 
+bool names_a_models_limit(std::string_view said) {
+    std::string words;
+    for (const char c : said.substr(0, 4096)) words += c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c;
+    for (const std::string_view own : {"'s", "\xe2\x80\x99s"}) {  // "Fable's weekly limit"
+        for (std::size_t at = 0; (at = words.find("fable" + std::string(own), at)) != std::string::npos; at += 5) words.erase(at + 5, own.size());
+    }
+    for (const std::string_view sign : {"fable limit", "fable usage limit", "fable weekly limit", "fable credit limit", "out of fable",
+                                        "limit for fable", "limit for claude fable", "limit for claude-fable", "limit reached for fable",
+                                        "limit reached for claude fable", "limit reached for claude-fable",
+                                        "switch to another model", "switch to a different model"}) {
+        if (words.find(sign) != std::string::npos) return true;
+    }
+    return false;
+}
+
 } // namespace nexus::app::drivers

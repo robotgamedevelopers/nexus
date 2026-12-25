@@ -2,7 +2,6 @@
 #include "agent_requests.h"
 #include "grok_batch.h"
 #include "login_words.h"
-#include "model_limit.h"
 #include "tool_line.h"
 
 #include <algorithm>

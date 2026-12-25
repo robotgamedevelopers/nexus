@@ -16,7 +16,6 @@
 
 #include <cstdint>
 #include <string>
-#include <string_view>
 #include <vector>
 
 namespace nexus::app::drivers {
@@ -45,10 +44,5 @@ bool limit_holds(const SessionSnapshot& snap);
 
 // The person's choice of another account or model is waited for.
 bool awaits_choice(const SessionSnapshot& snap);
-
-// Whether Claude's words for a refused turn say that the model in use is out, and not the account (v1
-// drivers/claude/src/driver.ts:2730-2739): "You've reached your Fable limit", "You're out of usage credits. Switch to
-// another model to continue."
-bool names_a_models_limit(std::string_view said);
 
 } // namespace nexus::app::drivers

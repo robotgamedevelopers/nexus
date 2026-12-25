@@ -1,6 +1,7 @@
 // A model's own limit (model_limit.h), as v1.0.80's (src/server/supervisor.cpp:1357): which limits are the model's and not
 // the account's, what is held while the person's choice is waited for, and what ends it. No process, no real time: a mock host and an
 // in-memory store.
+#include "login_words.h"
 #include "sessions.h"
 
 #include <cstdio>
