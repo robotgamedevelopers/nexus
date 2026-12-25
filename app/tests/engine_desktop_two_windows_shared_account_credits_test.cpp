@@ -372,7 +372,7 @@ void run_two_windows_shared_account_credits_test(const char* repo_root) {
         test::require(pump_until([&] {
                           const auto* drv = server.drivers().session(beta_sid);
                           return drv && drv->open_turn == 1 && drv->queue.size() == 1u &&
-                                 drv->queue.front().text == kBetaQueuedPrompt;
+                                 drv->queue.front().post.text == kBetaQueuedPrompt;
                       }),
                       "Phase 2: Window B queued follow-up prompt behind beta Turn 1");
         test::require(beta_queued_sends == 0u && host.spawned_specs().size() == 2u,
@@ -400,7 +400,7 @@ void run_two_windows_shared_account_credits_test(const char* repo_root) {
                           const auto bb_b = win_b.banner_for(beta_id);
                           return adrv && adrv->open_turn == 0 && adrv->credits.out() && adrv->driver_down &&
                                  bdrv && bdrv->open_turn == 0 && bdrv->credits.out() && bdrv->driver_down &&
-                                 bdrv->queue.size() == 1u && bdrv->queue.front().text == kBetaQueuedPrompt &&
+                                 bdrv->queue.size() == 1u && bdrv->queue.front().post.text == kBetaQueuedPrompt &&
                                  sa_a && sa_a->credits_out && sa_a->driver_down && sa_a->has_terminal_error &&
                                  sa_b && sa_b->credits_out && sa_b->driver_down && sa_b->has_terminal_error &&
                                  sb_a && sb_a->credits_out && sb_a->driver_down && sb_a->has_terminal_error &&
@@ -436,7 +436,7 @@ void run_two_windows_shared_account_credits_test(const char* repo_root) {
             const auto* adrv = server.drivers().session(alpha_sid);
             const auto* bdrv = server.drivers().session(beta_sid);
             test::require(adrv && adrv->credits.out() && bdrv && bdrv->credits.out() &&
-                              bdrv->queue.size() == 1u && bdrv->queue.front().text == kBetaQueuedPrompt &&
+                              bdrv->queue.size() == 1u && bdrv->queue.front().post.text == kBetaQueuedPrompt &&
                               alpha_wake_sends == 0u && beta_wake_sends == 0u && beta_queued_sends == 0u &&
                               host.spawned_specs().size() == 2u,
                           "Phase 2: both alpha and beta stayed held right up to resetsAt");

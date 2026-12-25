@@ -64,13 +64,33 @@ std::string summary_of(const SessionSnapshot& snap) {
     std::vector<std::string> parts;
     std::size_t left = kSummaryBytes;
     for (auto it = snap.transcript.rbegin(); it != snap.transcript.rend(); ++it) {
-        const std::string who = it->kind == Item::Kind::AiText   ? "You: "
-                                : it->kind == Item::Kind::Notice ? "nexus: "
-                                : it->kind == Item::Kind::Tool   ? "Tool activity: "
-                                : it->kind == Item::Kind::Bus || it->peer ? "Message bus: "
-                                                                 : "The person: ";
+        // A bus message is told as the AI was given it (TranscriptItem::bus_prompt: the envelope, whose head names
+        // the id and which names the file its text came in), not the display alone: v1.0.80 src/server/drivers.cpp
+        // summaryOf. A record with no envelope kept (an old one, or an import whose v1 tail had none) is told by
+        // its display, with its sender and time as far as the entry has them, and one plain word that its id is
+        // not known; the id is never invented.
+        const bool bus = it->kind == Item::Kind::Bus || it->peer;
+        bool told = bus && !it->bus_prompt.empty();
+        if (bus && !told && it->kind == Item::Kind::UserPrompt && it->peer) {
+            // A live peer prompt from before envelopes were kept: its text IS the envelope, id line and all.
+            // Tell it as usual; 'unidentified' only where we truly do not know.
+            const std::string head = it->text.substr(0, it->text.find('\n'));
+            told = head.find("(id ") != std::string::npos;
+        }
+        const std::string& telling = told ? it->bus_prompt : it->text;
+        std::string who;
+        if (!bus) {
+            who = it->kind == Item::Kind::AiText   ? "You: "
+                  : it->kind == Item::Kind::Notice ? "nexus: "
+                  : it->kind == Item::Kind::Tool   ? "Tool activity: "
+                                                   : "The person: ";
+        } else if (told) {
+            who = "Message bus: ";
+        } else {
+            who = "Message bus (unidentified" + (it->at_ms != 0 ? ", sent " + utc_of(it->at_ms) : "") + "): ";
+        }
         if (left <= who.size() + 1) break;
-        parts.push_back(who + tail_of(summary_lines(it->text), left - who.size() - 1) + "\n");
+        parts.push_back(who + tail_of(summary_lines(telling), left - who.size() - 1) + "\n");
         left -= parts.back().size();
     }
     std::string text = "[nexus: this conversation with " + snap.config.ai_name +
@@ -114,7 +134,8 @@ Status DriverSessionManager::set_account(const std::string& session_id, AccountC
     const std::string before = cfg.account;
     if (Status as = apply_next_account(rt, now_ms); !as.is_ok()) return as;
     if (go_on && cfg.account != before && !rt.snap.driver_down) {
-        rt.snap.queue.push_back(SessionSnapshot::QueuedPrompt{std::move(change.go_on), false, true});
+        rt.snap.queue.push_back(SessionSnapshot::QueuedPrompt{
+            SessionSnapshot::BusPost{std::move(change.go_on)}, false, true});
         if (Status ps = persist_session(rt.snap); !ps.is_ok()) {
             rt.snap.queue.pop_back();
             return ps;
@@ -253,17 +274,23 @@ Status DriverSessionManager::set_aside_session(const std::string& session_id, st
     rt.started_key.clear();
     std::vector<std::string> unsent;
     std::size_t carried = 0;
-    const auto leave = [&](std::string text, bool persons) {
+    const auto hand = [&](SessionSnapshot::QueuedPrompt qp) {
+        heir->second.snap.queue.push_back(std::move(qp));
+        ++carried;
+    };
+    const auto leave = [&](SessionSnapshot::QueuedPrompt qp, bool persons) {
         if (persons || heir == sessions_.end()) {
-            unsent.push_back(std::move(text));
+            unsent.push_back(std::move(qp.post.text));
         } else {
-            heir->second.snap.queue.push_back(SessionSnapshot::QueuedPrompt{std::move(text), true, false});
-            ++carried;
+            hand(std::move(qp));
         }
     };
-    for (auto& steer : snap.pending_steers) leave(std::move(steer.text), steer.person);
+    for (auto& steer : snap.pending_steers) {
+        // Its entries were made when it was steered: nothing is shown again (BusPost::withheld).
+        leave(SessionSnapshot::QueuedPrompt{std::move(steer.post).withheld(), true, false, false}, steer.person);
+    }
     for (auto& prompt : snap.queue) {
-        if (!prompt.is_wake) leave(std::move(prompt.text), !prompt.is_peer);
+        if (!prompt.is_wake) leave(std::move(prompt), !prompt.is_peer);
     }
     snap.pending_steers.clear();
     snap.queue.clear();

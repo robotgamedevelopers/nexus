@@ -124,7 +124,7 @@ done
         check(birch != nullptr && birch->queue.size() == 4, "birch's owed prompts are queued");
 
         const auto* alder = eng.drivers().session("1");
-        check(alder != nullptr && alder->queue.size() == 1 && alder->queue[0].text == "And the gate?",
+        check(alder != nullptr && alder->queue.size() == 1 && alder->queue[0].post.text == "And the gate?",
               "alder's queue is the person's prompt");
         check(alder != nullptr && items_with(*alder, held_text) == 0 && items_with(*alder, held_prompt) == 0,
               "the held message has no entry until it is given");

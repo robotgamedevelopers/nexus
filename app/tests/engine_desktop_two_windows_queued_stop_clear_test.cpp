@@ -269,7 +269,7 @@ void test_two_windows_queued_stop_clear(const char* repo_root) {
         test::require(pump_until([&] {
                           const auto* drv = server.drivers().session(alpha_sid);
                           return drv && drv->open_turn == 1 && drv->queue.size() == 1u &&
-                                 drv->queue[0].text == kDiscardedPrompt;
+                                 drv->queue[0].post.text == kDiscardedPrompt;
                       }),
                       "Window B prompt queued behind open Turn 1 (queue.size() == 1)");
         test::require(discarded_sends == 0u, "queued prompt did not dispatch while Turn 1 open");

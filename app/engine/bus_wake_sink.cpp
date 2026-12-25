@@ -32,7 +32,7 @@ bus::WakeDeliveryOutcome EngineBusWakeSink::deliver(const bus::WakeDeliveryReque
     const drivers::BusGive give{req.session_id, req.expected_attempt};
     if (snap->open_turn != 0) {
         if (req.is_turn_open_steer) {
-            const auto st = drivers_.steer_bus_turn(sid, req.prompt, give, req.bus_shown);
+            const auto st = drivers_.steer_bus_turn(sid, req.prompt, give, req.bus_shown, req.bus_full);
             if (st.is_ok()) {
                 out.kind = bus::WakeDeliveryOutcome::Kind::AcceptedInTurn;
                 out.vendor_turn_id = "turn-" + sid + "-" + std::to_string(snap->open_turn);
@@ -60,7 +60,8 @@ bus::WakeDeliveryOutcome EngineBusWakeSink::deliver(const bus::WakeDeliveryReque
         return out;
     }
     std::uint64_t turn_id = 0;
-    const auto st = drivers_.submit_bus_prompt(sid, req.prompt, give, &turn_id, /*is_peer=*/req.peer_talk, req.bus_shown);
+    const auto st = drivers_.submit_bus_prompt(sid, req.prompt, give, &turn_id, /*is_peer=*/req.peer_talk,
+                                                     req.bus_shown, req.bus_full);
     if (st.is_ok()) {
         // Turn 0: it joined the session's queue (an earlier prompt still waiting), which is stored and which the driver
         // sends itself. The driver has it, so the bus must not give it again (AppRestart.tla QueuedIsBusy).

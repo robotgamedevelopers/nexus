@@ -126,12 +126,33 @@ void test_timed_messages() {
     check(shown[0].find("[2 of 2] OVERDUE") != std::string::npos, "the second of them");
 }
 
+void test_full_prompts_parallel_shown() {
+    // What the AI is given of each message, entry for entry parallel to what the person sees: the envelope, whose
+    // head names the id (v1.0.80 src/store/store.h: a bus entry's tail is the prompt the AI was given).
+    World w;
+    const std::string to = "rowan." + std::to_string(w.rowan);
+    const auto first = w.bus.send(SendRequest{w.emma, {}, to, "first", "one\ntwo", {}, {}});
+    const auto second = w.bus.send(SendRequest{w.emma, {}, to, "second", "three", {}, {}});
+    check(first.status.ok && second.status.ok, "sent");
+    const auto shown = w.give();
+    check(shown.size() == 2, "two entries");
+    if (shown.size() != 2) return;
+    const auto& full = w.sink.delivered[0].bus_full;
+    check(full.size() == shown.size(), "one full prompt per shown entry");
+    if (full.size() != 2) return;
+    check(full[0].find("(id " + first.message_id + ")") != std::string::npos, "the first envelope names its id");
+    check(full[1].find("(id " + second.message_id + ")") != std::string::npos, "the second names its own");
+    check(full[0].find(second.message_id) == std::string::npos, "and nothing of the other's");
+    check(shown[0].find(first.message_id) == std::string::npos, "the display names no id");
+}
+
 }  // namespace
 
 int main() {
     test_messages_of_one_delivery_each_have_an_entry();
     test_outside_sender_goes_by_its_bare_name();
     test_timed_messages();
+    test_full_prompts_parallel_shown();
     std::printf("shown: %d checks, %d failed\n", g_checks, g_failed);
     return g_failed == 0 ? 0 : 1;
 }

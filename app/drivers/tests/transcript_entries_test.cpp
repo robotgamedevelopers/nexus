@@ -188,12 +188,12 @@ void test_queued_bus_message_is_shown_when_its_turn_opens() {
     std::uint64_t queued = 9;
     CHECK(b.mgr->submit_prompt("7", "ENVELOPE", &queued, true, 0, std::vector<std::string>{"nexus/rowan\nhello\n\nhi"}).is_ok());
     CHECK(queued == 0 && b.items().size() == 1);
-    CHECK(b.snap().queue.size() == 1 && b.snap().queue[0].bus_shown->size() == 1);
+    CHECK(b.snap().queue.size() == 1 && b.snap().queue[0].post.shown->size() == 1);
     {
         std::unique_ptr<DriverSessionManager> again;    // what a restarted server reads
         CHECK(DriverSessionManager::open(*b.store, b.host, "guid", "/srv", again).is_ok());
         const auto& queue = again->session("7")->queue;
-        CHECK(queue.size() == 1 && queue[0].bus_shown == std::vector<std::string>{"nexus/rowan\nhello\n\nhi"});
+        CHECK(queue.size() == 1 && queue[0].post.shown == std::vector<std::string>{"nexus/rowan\nhello\n\nhi"});
     }
     b.say(proto::Done{turn, proto::Outcome::Ok, {}, {}});
     CHECK(b.items().size() == 2 && b.items()[1].kind == Kind::Bus && b.items()[1].text == "nexus/rowan\nhello\n\nhi");

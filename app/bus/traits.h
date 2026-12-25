@@ -352,6 +352,11 @@ struct WakeDeliveryRequest {
     // What the person sees of each message in it: its sender on the first line, then its text (scheduler.h
     // shown_messages).
     std::vector<std::string> bus_shown;
+    // What the AI is given of each message in it, entry for entry parallel to bus_shown: the envelope (its head with
+    // the id, what it replies to, its subject and text between the sender's marks, nexus's note after them). The
+    // transcript keeps the display; a fresh harness session after /compact is told this (v1.0.80 src/store/store.h:
+    // a bus entry's tail is the prompt the AI was given).
+    std::vector<std::string> bus_full;
     bool peer_talk = true;
     bool is_turn_open_steer = false;
     std::uint64_t expected_attempt = 0;

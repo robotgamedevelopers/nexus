@@ -78,6 +78,7 @@ void append_delivery_prompt(std::string& out, const BusMessage& msg, std::uint64
     out.append(prompt);
 }
 
+
 bool ascii_iequals_local(std::string_view a, std::string_view b) noexcept {
     if (a.size() != b.size()) return false;
     for (std::size_t i = 0; i < a.size(); ++i) {
@@ -94,6 +95,42 @@ Presence find_presence_ci(const BusState& st, std::string_view ai_name) {
         if (ascii_iequals_local(k, ai_name)) return v;
     }
     return Presence{};
+}
+
+// What the AI is given of each message of one delivery, entry for entry parallel to shown_messages
+// (scheduler.cpp): the overdue group as one entry, then one entry per message the person is shown, each the text
+// the turn carries for it (append_delivery_prompt, with the moved prefix). A message the person is not shown (an
+// own broadcast come back) has no entry here either. WakeDeliveryRequest::bus_full.
+std::vector<std::string> full_prompts_for(const std::vector<BusMessage*>& batch,
+                                          const std::vector<std::pair<BusMessage*, const ScheduledWake*>>& overdue,
+                                          std::uint64_t now_ms) {
+    std::vector<std::string> out;
+    if (!overdue.empty()) {
+        // The overdue group's one entry, built exactly as the delivery builds it above.
+        std::vector<std::pair<const ScheduledWake*, std::string>> items;
+        for (const auto& o : overdue) {
+            std::string_view prompt = o.first->prompt;
+            if (prompt.substr(0, kOneShotHeader.size()) == kOneShotHeader)
+                prompt.remove_prefix(kOneShotHeader.size());
+            std::string rendered;
+            if (o.first->own_moved) rendered = "[nexus: your own message, moved]\n";
+            rendered.append(prompt);
+            items.emplace_back(o.second, std::move(rendered));
+        }
+        out.push_back(overdue_prompt(items, now_ms));
+    }
+    for (std::size_t i = overdue.size(); i < batch.size(); ++i) {
+        const BusMessage& m = *batch[i];
+        // The grouping of shown_messages (scheduler.cpp): an entry exactly when it shows one.
+        const bool shown = m.from_timer || m.upstream_id.empty() ||
+                           ascii_lower(m.from_ai) != ascii_lower(m.to_ai);
+        if (!shown) continue;
+        std::string one;
+        if (m.own_moved) one += "[nexus: your own message, moved]\n";
+        append_delivery_prompt(one, m, now_ms, batch.size() == 1);
+        out.push_back(std::move(one));
+    }
+    return out;
 }
 
 // Session zero is internal traffic and retains its sequence-based namespace.
@@ -2255,6 +2292,7 @@ DispatchReport BusEngine::dispatch_session(std::uint64_t session_id, DispatchScr
                 std::vector<const ScheduledWake*> late;
                 for (const auto& o : overdue) late.push_back(o.second);
                 scratch.req.bus_shown = shown_messages(st, batch, late, now_ms);
+                scratch.req.bus_full = full_prompts_for(batch, overdue, now_ms);
             }
 
             if (!drv.turn_open) {
@@ -2296,6 +2334,7 @@ DispatchReport BusEngine::dispatch_session(std::uint64_t session_id, DispatchScr
     if (active_redactor && !scratch.req.prompt.empty()) {
         scratch.req.prompt = active_redactor(scratch.req.prompt);
         for (auto& shown : scratch.req.bus_shown) shown = active_redactor(shown);
+        for (auto& full : scratch.req.bus_full) full = active_redactor(full);
     }
     rep.attempted_messages = scratch.req.message_ids.size();
     WakeDeliveryOutcome outcome = sink_.deliver(scratch.req);

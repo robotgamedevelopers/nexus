@@ -362,7 +362,7 @@ void test_queued_turn_burst_and_midturn_notice(const char* repo_root) {
                 "prompt 2 and prompt 3 queued while turn 1 remained open");
         const auto* queued = server.drivers().session(alpha_sid);
         require(queued && queued->open_turn == 1 && queued->queue.size() == 2 &&
-                    queued->queue[0].text == kPrompt2 && queued->queue[1].text == kPrompt3,
+                    queued->queue[0].post.text == kPrompt2 && queued->queue[1].post.text == kPrompt3,
                 "queued prompts preserved strict FIFO order [prompt 2, prompt 3]");
         require(sent_order == std::vector<int>({1}),
                 "queued prompts did not dispatch while turn 1 was still open");

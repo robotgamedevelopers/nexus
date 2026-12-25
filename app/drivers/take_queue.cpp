@@ -64,13 +64,13 @@ std::size_t DriverSessionManager::join_persons_prompts(const Runtime& rt, std::s
         if (entry == nullptr && p.shown) break;
         std::string next = out;
         if (parts != 0) next += join;
-        next += p.text;
+        next += p.post.text;
         if (parts != 0 && !queued_prompt_fits(rt, next, false)) break;
         out = std::move(next);
         ++parts;
         if (entry == nullptr || p.shown) continue;
         if (!entry->empty()) *entry += join;
-        *entry += p.text;
+        *entry += p.post.text;
     }
     return parts;
 }
@@ -152,7 +152,8 @@ void DriverSessionManager::give_back_failed_turn(Runtime& rt) {
     rt.settings.turn_changed.reset();
     auto texts = untaken_of_turn(rt);
     for (auto it = texts.rbegin(); it != texts.rend(); ++it) {
-        rt.snap.queue.push_front(SessionSnapshot::QueuedPrompt{*it, false, false});
+        rt.snap.queue.push_front(
+            SessionSnapshot::QueuedPrompt{SessionSnapshot::BusPost{*it}, false, false});
     }
     for (auto& text : texts) rt.take.returned.push_back(std::move(text));
 }
@@ -182,7 +183,9 @@ void DriverSessionManager::settle_ended_turn(Runtime& rt) {
     for (auto& s : rt.take.steered) {
         const bool back = refused.count(s.steer_id) != 0 &&
                           std::any_of(rt.snap.queue.begin(), rt.snap.queue.end(),
-                                      [&](const auto& p) { return is_persons(p) && p.text == s.text; });
+                                      [&](const auto& p) {
+                                          return is_persons(p) && p.post.text == s.text;
+                                      });
         if (back) rt.take.returned.push_back(std::move(s.text));
     }
     rt.take.steered.clear();
@@ -193,7 +196,7 @@ void DriverSessionManager::before_queued_open(Runtime& rt) {
     auto& queue = rt.snap.queue;
     take.entry_shown = false;
     if (queue.empty() || !is_persons(queue.front())) return;
-    if (!take.returned.empty() && take.returned.front() == queue.front().text) {
+    if (!take.returned.empty() && take.returned.front() == queue.front().post.text) {
         take.entry_shown = true;    // opens alone, before the joined ones
         return;
     }
@@ -201,7 +204,7 @@ void DriverSessionManager::before_queued_open(Runtime& rt) {
     std::string text;
     std::size_t left = join_persons_prompts(rt, take.join, text);
     std::deque<SessionSnapshot::QueuedPrompt> rest;
-    rest.push_back(SessionSnapshot::QueuedPrompt{std::move(text), false, false});
+    rest.push_back(SessionSnapshot::QueuedPrompt{SessionSnapshot::BusPost{std::move(text)}, false, false});
     for (auto& p : queue) {
         if (left != 0 && is_persons(p)) {
             --left;
