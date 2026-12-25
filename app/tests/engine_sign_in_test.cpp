@@ -500,6 +500,11 @@ void restart_keeps_the_offer(const std::string& root) {
     r.host.enqueue_stdout("alpha", drivers::proto::encode_driver_message(text));
     r.host.enqueue_stdout("alpha", drivers::proto::encode_driver_message(done));
     r.until([&] { return r.session("alpha").turn_answered && r.session("alpha").open_turn == 0; }, "its answer");
+    // A stand-in's start asks for no login: from here on the tab's driver is the real kind.
+    drivers::SessionConfig real = r.session("alpha").config;
+    real.harness = drivers::Harness::Codex;
+    real.binary = (r.base / "bin/codex").string();
+    require(drivers.create_or_update_session(real).is_ok() && r.session("alpha").turn_answered, "the same tab, its answer kept");
     // The next start waits, and finds that there is no login; the one after it waits too.
     using Answer = drivers::DriverSessionManager::StartAnswer;
     Answer now = Answer::Waits;
