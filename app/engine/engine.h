@@ -9,6 +9,7 @@
 #include "app/broker/mcp_server.h"
 #include "app/bus/bus.h"
 #include "app/drivers/sessions.h"
+#include "app/engine/merge_record.h"
 #include "app/edges/edges.h"
 #include "app/engine/ai_facts.h"
 #include "app/engine/animation_clock.h"
@@ -464,6 +465,19 @@ private:
     sync::Status may_load_session(const std::string& sid, const store::Transaction& tx) const;
     drivers::Status load_session(const std::string& sid);
     drivers::Status close_session(const std::string& sid);
+    // /merge and /close all, typed (merge_close_all.cpp; v1.0.80 docs/merge.md): every open session of the AI
+    // stopped first and archived at once, never waited on, and one session left. fail_merge_record is the merge's
+    // failure path and settle_merges finishes what a restart left behind, exactly once across restarts.
+    drivers::Status merge_sessions(const std::string& sid, std::uint64_t now_ms);
+    drivers::Status close_all_sessions(const std::string& sid, std::uint64_t now_ms);
+    drivers::Status fail_merge_record(const StoredMerge& stored, const std::string& why);
+    drivers::Status abort_merge(const StoredMerge& stored, const std::string& why);
+    drivers::Status settle_merges();
+    std::vector<MergeWork> merge_sources(const std::string& ai);
+    drivers::Status write_merge_record(const StoredMerge& stored);
+    drivers::Status make_merge_session(const std::string& ai, const std::string& typed_sid,
+                                       const std::vector<MergeWork>& sources, std::string& fresh);
+    drivers::Status stop_archive_sources(const std::vector<MergeWork>& sources, const std::string& heir);
     drivers::Status choose_account(const std::string& sid, const std::string& choice, const std::string& request,
                                    std::uint64_t now_ms);
     // At open: a close the server went in the middle of is finished, and a session whose account its AI no longer has,

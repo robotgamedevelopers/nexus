@@ -3510,6 +3510,7 @@ store::Status UnifiedServerEngine::record_prompt_result(const sync::PromptOutbox
 store::Status UnifiedServerEngine::dispatch_window_prompts(std::uint64_t now_ms) {
     if (recover_prompts_) {
         if (const auto settled = settle_closed_sessions(); !settled.is_ok()) return store::Status::failed(settled.message());
+        if (const auto merges = settle_merges(); !merges.is_ok()) return store::Status::failed(merges.message());
         auto recovered = sync::recover_prompt_outbox(*store_, [this](const auto& row) {
             return record_prompt_result(row, nullptr);
         });
@@ -3539,6 +3540,8 @@ store::Status UnifiedServerEngine::dispatch_window_prompts(std::uint64_t now_ms)
                                          : route_slash_command(starlark_.get(), row.prompt);
             const bool is_prompt = route && route->op == "prompt";
             const bool is_goal = route && !is_action && route->op == "goal" && route->args.size() == 1;
+            const bool is_merge = route && !is_action && route->op == "merge" && route->args.empty();
+            const bool is_close_all = route && !is_action && route->op == "close_all" && route->args.empty();
             bool goal_set = false;
             if (is_prompt && ai_facts_) {
                 if (const auto* asked = drivers_->session(row.session_id)) ai_facts_->prompted(asked->config.ai_name);
@@ -3556,6 +3559,10 @@ store::Status UnifiedServerEngine::dispatch_window_prompts(std::uint64_t now_ms)
                 ? carry_out_session_action(row, now_ms)
                 : is_goal
                 ? goal_command(row.session_id, route->args[0], now_ms, goal_set)
+                : is_merge
+                ? merge_sessions(row.session_id, now_ms)
+                : is_close_all
+                ? close_all_sessions(row.session_id, now_ms)
                 : refusal
                 ? drivers_->append_mid_turn_notice(row.session_id, *refusal)
                 : apply_slash_command(*drivers_, *bus_, row.session_id, route, now_ms);

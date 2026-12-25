@@ -2498,6 +2498,15 @@ Status DriverSessionManager::steer_open_turn(const std::string& session_id, std:
     return persist_session(rt.snap);
 }
 
+Status DriverSessionManager::requeue_prompts(const std::string& session_id,
+                                               const std::vector<std::string>& texts) {
+    auto it = sessions_.find(session_id);
+    if (it == sessions_.end()) return Status::not_found("unknown session: " + session_id);
+    Runtime& rt = it->second;
+    for (const auto& text : texts) rt.snap.queue.push_back(SessionSnapshot::QueuedPrompt{text, false, false});
+    return persist_session(rt.snap);
+}
+
 Status DriverSessionManager::stop_and_clear_queue(const std::string& session_id) {
     auto it = sessions_.find(session_id);
     if (it == sessions_.end()) return Status::not_found("unknown session: " + session_id);

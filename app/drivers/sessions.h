@@ -389,6 +389,10 @@ public:
     Status steer_bus_turn(const std::string& session_id, std::string text, const BusGive& give);
     BusGiven bus_given(std::uint64_t bus_session) const;
 
+    // Queues the person's prompts behind the session's own, sending nothing: what a failed /merge gives back
+    // to the sessions it archived (merge_record.h), exactly once across restarts.
+    Status requeue_prompts(const std::string& session_id, const std::vector<std::string>& texts);
+
     // A person's /stop also discards the session's waiting work.
     Status stop_and_clear_queue(const std::string& session_id);
     Status clear_session_context(const std::string& session_id);
