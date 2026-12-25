@@ -1624,7 +1624,7 @@ Status UnifiedServerEngine::open_components(
     }
     roster_files_present_ = false;
     roster_aside_pending_.clear();
-    roster_aside_tried_.reset();
+    roster_aside_shown_.clear();
     ConfiguredRoster loaded;
     if (Status rs = load_configured_roster(cfg_.state_dir, loaded); !rs.ok()) return rs;
     DriverBinaries binaries;
@@ -3071,18 +3071,23 @@ bool aside_line_names_entry(std::string_view line) {
 }  // namespace
 
 void UnifiedServerEngine::note_roster_aside(const std::vector<std::string>& notices) {
-    std::vector<std::string> next;
-    next.reserve(notices.size());
+    // A line already shown this open is not shown again. A reload that finds the same damage
+    // adds nothing, and a tab that opens later is not a new occasion.
+    std::vector<std::string> fresh;
+    fresh.reserve(notices.size());
     for (const std::string& line : notices) {
-        if (aside_line_names_entry(line)) next.push_back(line);
+        if (!aside_line_names_entry(line)) continue;
+        if (std::find(roster_aside_shown_.begin(), roster_aside_shown_.end(), line) != roster_aside_shown_.end()) {
+            continue;
+        }
+        if (std::find(fresh.begin(), fresh.end(), line) != fresh.end()) continue;
+        fresh.push_back(line);
     }
-    roster_aside_pending_ = std::move(next);
-    roster_aside_tried_.reset();
+    roster_aside_pending_ = std::move(fresh);
 }
 
-std::vector<std::string> UnifiedServerEngine::roster_aside_targets() const {
-    std::vector<std::string> out;
-    if (!drivers_) return out;
+std::string UnifiedServerEngine::roster_aside_target() const {
+    if (!drivers_) return {};
     bool any_admin = false;
     for (std::size_t i = 0; i < roster_ais_.size(); ++i) {
         if (i < roster_is_admin_.size() && roster_is_admin_[i]) any_admin = true;
@@ -3093,43 +3098,28 @@ std::vector<std::string> UnifiedServerEngine::roster_aside_targets() const {
         if (snap == nullptr) continue;
         const std::string& ai = snap->config.ai_name;
         if (any_admin) {
-            if (seat_is_admin(ai)) out.push_back(sid);
+            if (seat_is_admin(ai)) return sid;
         } else if (!first.empty() && ai == first) {
-            out.push_back(sid);
+            return sid;
         }
     }
-    return out;
+    return {};
 }
 
 void UnifiedServerEngine::announce_roster_aside() {
     if (!drivers_ || roster_aside_pending_.empty()) return;
-    const std::vector<std::string> ids = drivers_->session_ids();
-    if (roster_aside_tried_ && *roster_aside_tried_ == ids) return;
-    const std::vector<std::string> targets = roster_aside_targets();
-    if (targets.empty()) {
-        roster_aside_tried_ = ids;
-        return;
-    }
-    bool told = true;
-    for (const std::string& sid : targets) {
-        for (const std::string& line : roster_aside_pending_) {
-            const auto* snap = drivers_->session(sid);
-            if (snap == nullptr) {
-                told = false;
-                continue;
-            }
-            bool there = false;
-            for (const auto& item : snap->transcript) {
-                if (item.text == line) {
-                    there = true;
-                    break;
-                }
-            }
-            if (there) continue;
-            if (!drivers_->append_mid_turn_notice(sid, line).is_ok()) told = false;
+    const std::string sid = roster_aside_target();
+    if (sid.empty()) return;
+    while (!roster_aside_pending_.empty()) {
+        const std::string line = roster_aside_pending_.front();
+        if (std::find(roster_aside_shown_.begin(), roster_aside_shown_.end(), line) != roster_aside_shown_.end()) {
+            roster_aside_pending_.erase(roster_aside_pending_.begin());
+            continue;
         }
+        if (!drivers_->append_mid_turn_notice(sid, line).is_ok()) return;
+        roster_aside_shown_.push_back(line);
+        roster_aside_pending_.erase(roster_aside_pending_.begin());
     }
-    if (told) roster_aside_tried_ = drivers_->session_ids();
 }
 
 std::size_t UnifiedServerEngine::announce_bus_set_aside() {
@@ -3171,7 +3161,7 @@ std::size_t UnifiedServerEngine::announce_bus_set_aside() {
 void UnifiedServerEngine::close() {
     roster_files_present_ = false;
     roster_aside_pending_.clear();
-    roster_aside_tried_.reset();
+    roster_aside_shown_.clear();
     server_guid_.clear();
     open_ = false;
     if (seat_endpoints_) seat_endpoints_->shutdown();

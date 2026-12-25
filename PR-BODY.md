@@ -81,3 +81,7 @@ Not reached. /srv/ns-shared/nxb is not on this machine, so `nxb 16 v2p sync jo-a
 ## Head
 
 Branch johnny/v2-open-aside. The failing tests are 137a5c917788017c63c583382381d7a16056a52f. The delivery and the empty-roster demotion are the commit after that one.
+
+## How often the person sees a line
+
+One session gets each aside line once per open: an admin's session, or the first kept AI's when nobody is admin. A later tab does not get it. A reload that finds the same lines adds nothing. A reload that finds a new line adds that line once. At 359b14fe2 the line went to every admin session, and a new session made it run again, so a new tab received it. An unchanged reload did not add a second copy to a session that already had the exact text.

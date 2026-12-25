@@ -530,7 +530,8 @@ private:
     // Aside lines that name the file and the entry, told once into an admin session (or the first kept AI).
     void note_roster_aside(const std::vector<std::string>& notices);
     void announce_roster_aside();
-    [[nodiscard]] std::vector<std::string> roster_aside_targets() const;
+    // One session: an admin's, or else the first kept AI's. Empty when none exists yet.
+    [[nodiscard]] std::string roster_aside_target() const;
     store::Status publish_roster_sessions();
     const drivers::SessionConfig* roster_session_template(const std::string& ai, const std::string& sid) const;
     store::Status finish_session_create(const store::Record& request, std::uint64_t sid,
@@ -680,8 +681,8 @@ private:
     // Both roster files were present. False when both are absent: that is not an empty kept roster.
     bool roster_files_present_ = false;
     std::vector<std::string> roster_aside_pending_;
-    // session_ids() last considered for the pending lines. The same ids on a later tick are not told again.
-    std::optional<std::vector<std::string>> roster_aside_tried_;
+    // Lines already put in one session this open. A reload of the same damage, and a later tab, do not add them.
+    std::vector<std::string> roster_aside_shown_;
     [[nodiscard]] bool is_sprint_verb_export(const std::string& mod, const std::string& fn) const;
     [[nodiscard]] bool authorize_starlark_rpc(const std::string& caller_ai, const std::string& mod,
                                               const std::string& fn, std::string& args_json,
