@@ -44,7 +44,7 @@ _SLASH_COMMANDS = {
     "/load": ("unavailable", 0),
     "/logout": ("unavailable", 0),
     "/loud": ("unavailable", 0),
-    "/merge": ("unavailable", 0),
+    "/merge": ("merge", 0),
     # The server answers /name itself, when the window sends it (app/sync/prompt_outbox.cpp apply_session_name):
     # it never reaches a driver. Routed here so the window counts it as a command.
     "/name": ("name", -1),
@@ -76,6 +76,12 @@ def route_slash_command(text):
     verb = words[0]
     op, max_args = _SLASH_COMMANDS[verb]
     args = words[1:]
+    if verb == "/merge" and args:
+        return {"op": "notice", "args": ["Use /merge on its own: it merges every session of this AI into one."]}
+    if verb == "/close" and args == ["all"]:
+        return {"op": "close_all", "args": []}
+    if verb == "/close" and args:
+        return {"op": "notice", "args": ["/close takes nothing after it but all: /close all closes every session of this AI."]}
     if op == "account_hint":
         return {"op": "notice", "args": ["Use /account"]}
     if op == "unavailable":
@@ -117,6 +123,14 @@ def test_route_slash_command():
         ("/model a b c", "notice", ["Use /model [model [effort]]"]),
         ("/select example", "notice", ["Use /account"]),
         ("/help", "notice", ["/help is unavailable in this client"]),
+        ("/merge", "merge", []),
+        ("  /merge  ", "merge", []),
+        ("/merge extra", "notice", ["Use /merge on its own: it merges every session of this AI into one."]),
+        ("/close all", "close_all", []),
+        ("  /close\tall  ", "close_all", []),
+        ("/close all extra", "notice", ["/close takes nothing after it but all: /close all closes every session of this AI."]),
+        ("/close everything", "notice", ["/close takes nothing after it but all: /close all closes every session of this AI."]),
+        ("/close", "notice", ["/close is unavailable in this client"]),
         ("/tmp/example", "prompt", []),
         ("/model_card", "prompt", []),
         ("note /stop", "prompt", []),
