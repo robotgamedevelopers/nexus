@@ -147,7 +147,8 @@ Status DriverSessionManager::start_owed_work(Runtime& rt, const std::string& ses
     // they give now is the check.
     const bool persons = std::any_of(rt.snap.queue.begin(), rt.snap.queue.end(),
                                      [](const SessionSnapshot::QueuedPrompt& q) { return !q.is_peer && !q.is_wake; });
-    if (held_for_sign_in(rt) || (!persons && rt.snap.await_person) ||
+    // An account signed out by another session's refusal holds what is not the person's, as at any drain (sign_in.cpp).
+    if (rt.snap.sign_in_held || (!persons && (rt.snap.await_person || held_for_sign_in(rt))) ||
         !rt.snap.credits.can_auto_send(now_ms, rt.snap.config.harness, rt.snap.config.account_has_fallback)) {
         return Status::ok();
     }

@@ -24,8 +24,7 @@ Status DriverSessionManager::start_muse_boot(Runtime& rt) {
     // Owed to the first prompt of a conversation the driver begins, none for one it resumes, which has them (row 1.16).
     rt.snap.instructions_owed = rt.snap.vendor_session_id.empty() || rt.snap.instructions_owed;
     Status ws = rt.proc->write_line(rt.adapter->encode_initialize(rt.codex_boot_req_id, rt.startup_context));
-    if (!ws.is_ok()) release_runtime_seat_mcp(rt);
-    return ws;
+    return ws.is_ok() ? ws : end_unspoken_driver(rt, std::move(ws));  // as every harness whose first line is refused
 }
 
 std::string DriverSessionManager::boot_method(const Runtime& rt) const {

@@ -1028,11 +1028,13 @@ Status DriverSessionManager::commit_sessions(const std::set<std::string>& ids) {
     if (snaps.empty()) return Status::ok();
     Status all = records_.commit(snaps);
     if (all.is_ok() || store_.failed()) return all;
-    // One of them is refused (too large): the others are stored all the same, each by itself. A refused commit has
-    // changed nothing of what SessionRecords knows to be stored.
+    // One of them is refused (too large), or all of them are too much for one commit: each is stored by itself, and what
+    // is not stored then is the failure. A refused commit has changed nothing of what SessionRecords knows to be stored.
+    all = Status::ok();
     for (const SessionSnapshot* snap : snaps) {
         const Status ps = records_.commit(*snap);
         if (store_.failed()) return ps;
+        if (!ps.is_ok() && all.is_ok()) all = ps;
         if (!ps.is_ok()) log_line("nexus drivers[" + snap->config.session_id + "]: its record was not stored: " + ps.message());
     }
     return all;
@@ -4075,7 +4077,13 @@ Status DriverSessionManager::poll_session(const std::string& session_id, int tim
     if (!rt.proc) {
         // The fresh driver of a restart was ended by something else, and none took its place.
         if (rt.restart) fail_pending_restart(rt.snap.config.ai_name, "the fresh driver did not start");
-        return start_owed_work(rt, session_id, now_ms);
+        if (rt.work_owed) return start_owed_work(rt, session_id, now_ms);
+        // What waits with no driver and nothing that says why: a rate limit's wait, say, that has passed since the driver
+        // went. The drain asks every hold. A start refused before leaves the session down, so it is not tried here.
+        if (!rt.snap.queue.empty() && !rt.snap.driver_down && starts_before_prompt(session_id) && session_is_live(session_id)) {
+            return drain_queue_internal(rt, now_ms);
+        }
+        return Status::ok();
     }
 
     std::vector<std::string> lines;
