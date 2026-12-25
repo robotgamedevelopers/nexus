@@ -169,21 +169,24 @@ Status DriverSessionManager::start_owed_work(Runtime& rt, const std::string& ses
     // No driver: the session is down, not at work, and the last failed start says that no more is tried.
     if (faults_.starts_never_held) rt.snap.starts_held = false;
     rt.snap.driver_down = true;
-    if (rt.snap.starts_held) {
-        std::string why = scrub_text(ds.message());
-        while (!why.empty() && why.back() == '.') why.pop_back();
-        rt.snap.last_turn_errored = true;
-        rt.snap.last_error_code = "start_failed";
-        rt.snap.last_error_message = why;
-        // v1's words (supervisor.cpp:1915-1924).
-        rt.snap.transcript.push_back(SessionSnapshot::TranscriptItem{
-            SessionSnapshot::TranscriptItem::Kind::Notice, 0,
-            "nexus stopped starting " + rt.snap.config.ai_name + "'s driver after " +
-                std::to_string(rt.snap.failed_starts) + " failed starts in a row. The last: " + why +
-                ". Your next prompt to " + rt.snap.config.ai_name + " tries again."});
-    }
+    if (rt.snap.starts_held) say_starts_held(rt, ds);
     if (Status ps = persist_session(rt.snap); !ps.is_ok()) return ps;
     return ds;
+}
+
+void DriverSessionManager::say_starts_held(Runtime& rt, const Status& last) {
+    std::string why = scrub_text(last.message());
+    while (!why.empty() && why.back() == '.') why.pop_back();
+    rt.snap.last_turn_errored = true;
+    rt.snap.last_error_code = "start_failed";
+    rt.snap.last_error_message = why;
+    // v1's words (supervisor.cpp:1915-1924).
+    std::string text = "nexus stopped starting " + rt.snap.config.ai_name + "'s driver after " +
+                       std::to_string(rt.snap.failed_starts) + " failed starts in a row. The last: " + why +
+                       ". Your next prompt to " + rt.snap.config.ai_name + " tries again.";
+    if (!rt.snap.transcript.empty() && rt.snap.transcript.back().text == text) return;  // said already, for this start
+    rt.snap.transcript.push_back(
+        SessionSnapshot::TranscriptItem{SessionSnapshot::TranscriptItem::Kind::Notice, 0, std::move(text)});
 }
 
 bool DriverSessionManager::start_after_old_driver(Runtime& rt, const std::string& session_id, std::uint64_t now_ms) {

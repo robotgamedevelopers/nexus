@@ -59,32 +59,41 @@ Status DriverSessionManager::start_arrived(Runtime& rt, std::uint64_t now_ms) {
     if (!ss.is_ok()) {
         // One that failed inside the start, after its process was there, has counted itself.
         if (rt.snap.failed_starts != failed_before && !rt.restart) return ss;
-        return refuse_start(rt, ss.message());
+        return refuse_start(rt, ss);
     }
     if (waits_to_start(rt)) return Status::ok();
     return drain_queue_internal(rt, now_ms);
 }
 
-Status DriverSessionManager::refuse_start(Runtime& rt, std::string reason) {
+Status DriverSessionManager::refuse_start(Runtime& rt, const Status& why) {
     if (closed_meanwhile(rt)) return Status::ok();
     end_start_wait(rt);
     rt.snap.driver_down = true;
-    rt.work_owed = false;  // not tried again by the polls (restart.cpp start_owed_work)
+    // Something it needs is missing: the polls do not try again what a server's end left owed. Anything else (a definition
+    // that could not be asked for or read, a process that did not come up) is a failure, and they do, up to
+    // kMaxFailedStarts (restart.cpp start_owed_work).
+    if (why.code() == Status::Code::Refused) rt.work_owed = false;
     if (rt.restart) {
-        fail_pending_restart(rt.snap.config.ai_name, reason);
-        return Status::refused(std::move(reason));
+        rt.work_owed = false;
+        fail_pending_restart(rt.snap.config.ai_name, why.message());
+        return why;
     }
     rt.finished_since_start = false;
     count_failed_start(rt);
     // As a start refused at once (keep_refused_prompt): the person's prompt it was for waits in the queue, and the
     // conversation says why.
     rt.start_refused = true;
-    Status ps = say_refused_wait(rt, Status::refused(reason));
-    return ps.is_ok() ? Status::refused(std::move(reason)) : ps;
+    Status ps = say_refused_wait(rt, why);
+    return ps.is_ok() ? why : ps;
 }
 
 Status DriverSessionManager::say_refused_wait(Runtime& rt, const Status& why) {
-    if (std::any_of(rt.snap.queue.begin(), rt.snap.queue.end(), [](const auto& q) { return !q.is_peer && !q.is_wake; })) {
+    // Still to be tried by the polls: said when they give up, not at each try.
+    const bool tried_again = rt.work_owed && why.code() != Status::Code::Refused;
+    if (tried_again && rt.snap.starts_held) {
+        say_starts_held(rt, why);
+    } else if (!tried_again && std::any_of(rt.snap.queue.begin(), rt.snap.queue.end(),
+                                           [](const auto& q) { return !q.is_peer && !q.is_wake; })) {
         say_start_refused(rt, why);
     } else if (rt.snap.last_error_message != scrub_text(why.message())) {  // else the start recorded itself (Codex's boot)
         rt.snap.last_turn_errored = true;
@@ -159,8 +168,8 @@ Status DriverSessionManager::definition_landed(const std::string& session_id, co
     Runtime& rt = it->second;
     // A stop, a restart or a reset since: this answer is for a start nobody waits on.
     if (rt.definition != DefinitionWait::Loading) return Status::ok();
-    if (!read.is_ok()) return refuse_start(rt, read.message());
-    if (Status as = apply_committed_instructions(session_id, result); !as.is_ok()) return refuse_start(rt, as.message());
+    if (!read.is_ok()) return refuse_start(rt, read);
+    if (Status as = apply_committed_instructions(session_id, result); !as.is_ok()) return refuse_start(rt, as);
     rt.definition = DefinitionWait::Fresh;
     return start_arrived(rt, now_ms);
 }
