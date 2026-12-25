@@ -480,6 +480,25 @@ void an_agent_of_a_held_own_turn_is_counted_and_heard(Harness h) {
     if (h == Harness::Codex) CHECK(r.count("RESULT-A") == 1);
 }
 
+// Muse 1.4.25 can show a child of a spawn it then refuses (muse_spawns.h). In a held own turn as in any: it is not counted,
+// before that turn is shown or after.
+void a_failed_spawn_of_a_held_own_turn_is_not_counted() {
+    Rig r(Harness::Muse);
+    hold(r);
+    r.begins("own");
+    const auto item = [&](const char* method, const char* body) {
+        r.out(R"({"jsonrpc":"2.0","method":")" + std::string(method) + R"(","params":{"sessionId":"root","item":{"turnId":"own",)" + body + "}}}");
+    };
+    item("item/started", R"("itemId":"call-x","kind":"toolCall","tool":"subagent_spawn","callId":"x","status":"inProgress","args":{"task_name":"x"})");
+    item("item/started", R"("itemId":"c1","kind":"subagent","status":"inProgress","controlStatus":"accepted","agentPath":"main/x/1")");
+    CHECK(r.snap().child_count == 1);
+    item("item/completed", R"("itemId":"call-x","kind":"toolCall","tool":"subagent_spawn","callId":"x","status":"failed","args":{"task_name":"x"},"failureReason":"no")");
+    CHECK(r.snap().open_turn == 0 && r.snap().child_count == 0);
+    r.ends("own");
+    r.person("the person's prompt");
+    CHECK(r.snap().child_count == 0);
+}
+
 // /stop while the prompt waits for its model and Muse runs a turn of its own: that turn is interrupted, by its id, and
 // shows nothing.
 void a_stop_while_the_model_is_asked_stops_muses_own_turn(bool slate) {
@@ -625,6 +644,7 @@ int main(int argc, char** argv) {
     RUN(a_prompt_crosses_muses_own_turn());
     RUN(muses_own_turn_begins_while_a_prompt_waits_for_its_model());
     for (const bool slate : {true, false}) RUN(a_stop_while_the_model_is_asked_stops_muses_own_turn(slate));
+    RUN(a_failed_spawn_of_a_held_own_turn_is_not_counted());
     RUN(groks_own_turn_is_kept_while_mail_waits());
     RUN(a_prompt_joins_codexs_own_turn());
     RUN(codexs_own_turn_ends_before_the_prompt_is_taken());

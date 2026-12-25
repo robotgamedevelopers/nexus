@@ -34,7 +34,9 @@ bool about_agent(Harness harness, const JsonValue& params) {
         return type == "subAgentActivity" || type == "collabAgentToolCall";
     }
     const auto kind = item->get_str("kind");
-    return kind == "subagent" || kind == "reminderChild";
+    // The call that starts one with it, in its order: a child is told from a failed spawn by the calls open when it is seen
+    // (muse_spawns.h).
+    return kind == "subagent" || kind == "reminderChild" || (kind == "toolCall" && item->get_str("tool") == "subagent_spawn");
 }
 
 }  // namespace
