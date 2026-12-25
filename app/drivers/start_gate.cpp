@@ -73,6 +73,7 @@ Status DriverSessionManager::start_arrived(Runtime& rt, std::uint64_t now_ms) {
 Status DriverSessionManager::refuse_start(Runtime& rt, std::string reason) {
     if (closed_meanwhile(rt)) return Status::ok();
     end_start_wait(rt);
+    hold_if_no_login(rt, Status::refused(reason));
     rt.snap.driver_down = true;
     if (rt.restart) {
         fail_pending_restart(rt.snap.config.ai_name, reason);
@@ -85,6 +86,11 @@ Status DriverSessionManager::refuse_start(Runtime& rt, std::string reason) {
     rt.start_refused = true;
     Status ps = say_refused_wait(rt, Status::refused(reason));
     return ps.is_ok() ? Status::refused(std::move(reason)) : ps;
+}
+
+void DriverSessionManager::hold_if_no_login(Runtime& rt, const Status& why) {
+    if (rt.snap.open_turn != 0 || why.message().rfind("no-credential: ", 0) != 0) return;
+    hold_for_sign_in(rt, 0, last_now_ms_);
 }
 
 Status DriverSessionManager::say_refused_wait(Runtime& rt, const Status& why) {
