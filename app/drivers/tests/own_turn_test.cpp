@@ -489,10 +489,10 @@ void a_failed_spawn_of_a_held_own_turn_is_not_counted() {
     const auto item = [&](const char* method, const char* body) {
         r.out(R"({"jsonrpc":"2.0","method":")" + std::string(method) + R"(","params":{"sessionId":"root","item":{"turnId":"own",)" + body + "}}}");
     };
-    item("item/started", R"("itemId":"call-x","kind":"toolCall","tool":"subagent_spawn","callId":"x","status":"inProgress","args":{"task_name":"x"})");
+    item("item/started", R"("itemId":"call-x","kind":"toolCall","tool":"subagent_spawn","callId":"x","status":"inProgress","args":"{\"task_name\":\"x\"}")");
     item("item/started", R"("itemId":"c1","kind":"subagent","status":"inProgress","controlStatus":"accepted","agentPath":"main/x/1")");
     CHECK(r.snap().child_count == 1);
-    item("item/completed", R"("itemId":"call-x","kind":"toolCall","tool":"subagent_spawn","callId":"x","status":"failed","args":{"task_name":"x"},"failureReason":"no")");
+    item("item/completed", R"("itemId":"call-x","kind":"toolCall","tool":"subagent_spawn","callId":"x","status":"failed","args":"{\"task_name\":\"x\"}","failureReason":"no")");
     CHECK(r.snap().open_turn == 0 && r.snap().child_count == 0);
     r.ends("own");
     r.person("the person's prompt");
