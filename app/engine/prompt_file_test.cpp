@@ -2,6 +2,7 @@
 // A failed read attaches nothing. The draft checks use made-up bytes only.
 #include "app/engine/prompt_file.h"
 #include "app/engine/engine.h"
+#include "core/window/window.h"
 
 #include <chrono>
 #include <cstdint>
@@ -33,6 +34,7 @@ int failures = 0;
 using nexus::app::engine::PromptFileStep;
 using nexus::app::engine::prompt_file_step;
 namespace ci = nexus::core::interface;
+namespace cp = nexus::core::platform;
 namespace ae = nexus::app::engine;
 namespace fs = std::filesystem;
 
@@ -99,7 +101,7 @@ void draft_takes_a_file(const char* repo_root) {
     nowhere.kind = ci::InputKind::drop;
     nowhere.files = {absent.string()};
     nowhere.text = "NOT-INSERTED";
-    engine.take_clipboard(nowhere, core::platform::Handle{});
+    engine.take_clipboard(nowhere, cp::Handle{});
     CHECK(shell.focused_composer_session() == 0);
     CHECK(shell.draft_for_session(101).quoted_images.empty());
     CHECK(shell.draft_for_session(101).text.empty());
@@ -181,7 +183,7 @@ void draft_takes_a_file(const char* repo_root) {
         image.kind = ci::InputKind::paste;
         image.image_bytes = sizeof raw - 1;
         image.text = "ALSO-TEXT";
-        engine.take_clipboard(image, core::platform::Handle(static_cast<core::platform::native_handle>(fd)));
+        engine.take_clipboard(image, cp::Handle(static_cast<cp::native_handle>(fd)));
         CHECK(draft.text == "pic");
         CHECK(draft.quoted_images.size() == 1);
         if (draft.quoted_images.size() == 1) {
