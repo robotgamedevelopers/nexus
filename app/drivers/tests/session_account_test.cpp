@@ -28,7 +28,9 @@ int g_checks = 0;
     } while (0)
 
 const char* const kResult = R"({"type":"result","subtype":"success","is_error":false,"result":"r"})";
-const char* const kOut = R"({"type":"rate_limit_event","rate_limit_info":{"status":"rejected","message":"out","resetsAt":1900000000}})";
+// A limit: the window that is out, said first, and the turn it fails.
+const char* const kFailed = R"({"type":"result","subtype":"error_during_execution","is_error":true})";
+const char* const kOut = R"({"type":"rate_limit_event","rate_limit_info":{"status":"rejected","rateLimitType":"five_hour","resetsAt":1900000000}})";
 const char* const kGoOn = "Switched to another account. Please continue";
 
 struct Rig {
@@ -143,6 +145,7 @@ void test_lifts_the_limit() {
         r.send("two");
         if (before) r.choose("home");
         r.say(kOut);
+        r.say(kFailed);
         if (!before) {
             CHECK(r.snap().credits.out() && r.snap().open_turn == 0 && r.snap().queue.size() == 1);
             r.choose("home");
@@ -310,6 +313,7 @@ void test_a_limit_does_not_wait_for_agents() {
     r.send("one");
     r.say(R"({"type":"system","subtype":"task_started","task_id":"t","task_type":"local_agent","is_backgrounded":true,"description":"w"})");
     r.say(kOut);
+    r.say(kFailed);
     CHECK(r.snap().credits.out() && r.snap().child_count == 1);
     r.choose("home");
     CHECK(r.snap().config.account == "home" && !r.snap().credits.out() && r.snap().child_count == 0);

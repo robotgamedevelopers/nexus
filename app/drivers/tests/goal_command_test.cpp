@@ -274,7 +274,8 @@ void test_a_goal_in_a_turn_that_fails() {
     Rig r(Harness::Claude);
     r.send("one");
     r.goal("win");
-    r.say(R"({"type":"rate_limit_event","rate_limit_info":{"status":"rejected","message":"out","resetsAt":1900000000}})");
+    r.say(R"({"type":"rate_limit_event","rate_limit_info":{"status":"rejected","rateLimitType":"five_hour","resetsAt":1900000000}})");
+    r.say(R"({"type":"result","subtype":"error_during_execution","is_error":true})");
     CHECK(r.snap().open_turn == 0 && r.snap().queue.size() == 1 && r.snap().queue.front().command);
     CHECK(r.shown() == "one|/goal win|");
     Rig g(Harness::Claude);

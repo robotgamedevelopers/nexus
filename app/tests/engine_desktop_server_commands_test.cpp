@@ -24,7 +24,7 @@ constexpr char kOut[] = R"({"type":"rate_limit_event","rate_limit_info":{"status
 constexpr char kModels[] =
     R"({"type":"control_response","response":{"subtype":"success","request_id":"init-1","response":{"models":[)"
     R"({"value":"opus","resolvedModel":"claude-opus-5-6","displayName":"Opus","supportedEffortLevels":["low","high"]},)"
-    R"({"value":"haiku","resolvedModel":"claude-haiku-4-5","displayName":"Haiku"}]}}})";
+    R"({"value":"haiku","resolvedModel":"claude-haiku-4-5","displayName":"Haiku","supportedEffortLevels":["low","high"]}]}}})";
 
 void edit(const fs::path& file, const std::string& from, const std::string& to) {
     std::ifstream in(file);

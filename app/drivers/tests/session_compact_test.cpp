@@ -26,7 +26,9 @@ namespace st = nexus::app::store;
 
 const char* const kResult = R"({"type":"result","subtype":"success","is_error":false,"result":"r"})";
 const char* const kInit = R"({"type":"system","subtype":"init","session_id":"vendor-1"})";
-const char* const kOut = R"({"type":"rate_limit_event","rate_limit_info":{"status":"rejected","message":"out","resetsAt":1900000000}})";
+// A limit: the window that is out, said first, and the turn it fails.
+const char* const kFailed = R"({"type":"result","subtype":"error_during_execution","is_error":true})";
+const char* const kOut = R"({"type":"rate_limit_event","rate_limit_info":{"status":"rejected","rateLimitType":"five_hour","resetsAt":1900000000}})";
 constexpr std::uint64_t kNow = 1'798'128'000'000;   // 2026-12-24T16:00:00Z
 
 using Compacted = DriverSessionManager::Compacted;
@@ -168,7 +170,7 @@ void test_out_of_credits() {
     Rig r;
     r.send("blue");
     r.say(kOut);
-    r.say(kResult);
+    r.say(kFailed);
     CHECK(r.snap().credits.out() && r.snap().open_turn == 0 && r.snap().queue.empty());
     const bool down = r.snap().driver_down;
     CHECK(r.compact() == Compacted::Done);
