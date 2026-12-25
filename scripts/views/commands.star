@@ -144,16 +144,16 @@ def _window_command(state, config):
         if not state.get("account", ""):
             return [{"op": "notice", "text": LOGOUT_NO_ACCOUNT}]
         return [{"op": "sign_out"}]
-
-def logout_selection_changed():
-    """The question's answer when its tab no longer shows its conversation (v1.0.80 frame_host.cpp)."""
-    return "The selection changed. Open /logout in the conversation you want to log out of."
     if key in ["Enter", "Command+Enter"] and words:
         if words[0] in REMOVED_COMMANDS:
             return [{"op": "notice", "text": REMOVED_COMMANDS[words[0]]}]
         if COMMANDS.get(words[0], ("", False))[0] == "window":
             return [{"op": "notice", "text": _command_problem(words[0])}]
     return None
+
+def logout_selection_changed():
+    """The question's answer when its tab no longer shows its conversation (v1.0.80 frame_host.cpp)."""
+    return "The selection changed. Open /logout in the conversation you want to log out of."
 
 def prompt_key(state, config):
     """What a send key does: `state` is {"key": one of PROMPT_SEND_KEYS, "text": the draft, "held": text or files held
