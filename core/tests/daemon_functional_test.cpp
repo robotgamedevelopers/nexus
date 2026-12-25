@@ -242,6 +242,14 @@ void test_hung_application() {
     CHECK(d.stop() == 0);
 }
 
+std::string control_test_directory(const std::string& prefix) {
+#if defined(_WIN32)
+    return fs::absolute(prefix + std::to_string(platform::current_process_id())).string();
+#else
+    return "/tmp/" + prefix + std::to_string(platform::current_process_id());
+#endif
+}
+
 // A missing transition invalidates the rest of a swap sequence. Report the last
 // observation before stopping the daemon, so a later timeout cannot hide it.
 bool await_status(Root& root, Daemon& daemon, const std::string& expected, int ms = 20000,
@@ -267,7 +275,7 @@ bool await_status(Root& root, Daemon& daemon, const std::string& expected, int m
 void test_slow_and_refused_open() {
     std::printf("-- a slow open is waited for, a refused one tried again; nothing is shunned\n");
     {
-        Root r("slow_open", NEXUS_APP_MODULE_BIN);
+        Root r(control_test_directory("nexus-slow-"), NEXUS_APP_MODULE_BIN);
         const std::string slow = "slow 6000";
         CHECK_OK(platform::durable_replace(r.root + "/stub_open", slow.data(), slow.size()));
         const auto began = std::chrono::steady_clock::now();
@@ -281,7 +289,7 @@ void test_slow_and_refused_open() {
         CHECK(d.running() && d.stop() == 0);
     }
     {
-        Root r("refused_open", NEXUS_APP_MODULE_BIN);
+        Root r(control_test_directory("nexus-refused-"), NEXUS_APP_MODULE_BIN);
         const std::string refuse = "refuse ais.json does not read";
         CHECK_OK(platform::durable_replace(r.root + "/stub_open", refuse.data(), refuse.size()));
         Daemon d(r);
@@ -298,13 +306,6 @@ void test_slow_and_refused_open() {
     }
 }
 
-std::string control_test_directory(const std::string& prefix) {
-#if defined(_WIN32)
-    return fs::absolute(prefix + std::to_string(platform::current_process_id())).string();
-#else
-    return "/tmp/" + prefix + std::to_string(platform::current_process_id());
-#endif
-}
 
 // Use a scripted control peer so the disconnect happens after a reply prefix was sent.
 void test_control_reconnect() {

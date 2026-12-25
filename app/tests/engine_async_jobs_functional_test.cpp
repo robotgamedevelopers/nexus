@@ -131,10 +131,17 @@ void test_l6_server_loop_drain_refusal_unwind_and_flush_before_handover() {
     ci::Session core_sess(ci::Role::core);
     ci::Hello hello{};
     CHECK(core_sess.accept_hello(core_end, hello).ok());
+    // The next message but for two that come when they will: the server opens its store (before it is ready), and its greeting on
+    // the channel for secrets and sign-ins (app/signin/private_link.h).
+    const auto next = [&](ci::Message& out) {
+        do {
+            if (const auto st = core_sess.recv(core_end, out); !st.ok()) return st;
+        } while (out.kind == ci::MessageKind::channel &&
+                 (out.channel.name == ci::kOpeningChannel || out.channel.name == "app.pair.sync.private"));
+        return cp::Status{};
+    };
     ci::Message ready{};
-    do {  // the server says that it opens its store before it is ready
-        CHECK(core_sess.recv(core_end, ready).ok());
-    } while (ready.kind == ci::MessageKind::channel && ready.channel.name == ci::kOpeningChannel);
+    CHECK(next(ready).ok());
     CHECK(ready.kind == ci::MessageKind::ready);
 
     // 1. Open channel 55 and launch job #1.
@@ -163,7 +170,7 @@ void test_l6_server_loop_drain_refusal_unwind_and_flush_before_handover() {
     CHECK(core_sess.send(core_end, fast_msg).ok());
 
     ci::Message fast_rep{};
-    CHECK(core_sess.recv(core_end, fast_rep).ok());
+    CHECK(next(fast_rep).ok());
     CHECK(fast_rep.kind == ci::MessageKind::channel && fast_rep.channel.id == 56);
 
     // 3. Advance clock 5s -> drain is refused naming (glenn nexus_fleet 5s).
@@ -174,7 +181,7 @@ void test_l6_server_loop_drain_refusal_unwind_and_flush_before_handover() {
     CHECK(core_sess.send(core_end, drain1).ok());
 
     ci::Message ref1{};
-    CHECK(core_sess.recv(core_end, ref1).ok());
+    CHECK(next(ref1).ok());
     CHECK(ref1.kind == ci::MessageKind::channel && ref1.channel.op == ci::ChannelOp::close);
     CHECK(ref1.channel.reason == "async jobs in flight: glenn nexus_fleet 5s");
 
@@ -185,7 +192,7 @@ void test_l6_server_loop_drain_refusal_unwind_and_flush_before_handover() {
     }
     latch_cv.notify_all();
     ci::Message rep1{};
-    CHECK(core_sess.recv(core_end, rep1).ok());
+    CHECK(next(rep1).ok());
     CHECK(rep1.kind == ci::MessageKind::channel && rep1.channel.id == 55);
     const std::string rep1_text(rep1.channel.payload.begin(), rep1.channel.payload.end());
     CHECK(rep1_text.find("l6-deferred-ok-glenn-1") != std::string::npos);
@@ -206,7 +213,7 @@ void test_l6_server_loop_drain_refusal_unwind_and_flush_before_handover() {
     // Advance clock past 10s timeout -> receive TIMEOUT reply on channel 55 while worker #2 stays in work()!
     clock.set_ms(31000);
     ci::Message rep2{};
-    CHECK(core_sess.recv(core_end, rep2).ok());
+    CHECK(next(rep2).ok());
     const std::string rep2_text(rep2.channel.payload.begin(), rep2.channel.payload.end());
     CHECK(rep2_text.find("TIMEOUT:") != std::string::npos);
 
@@ -217,7 +224,7 @@ void test_l6_server_loop_drain_refusal_unwind_and_flush_before_handover() {
     CHECK(core_sess.send(core_end, drain_stopping).ok());
 
     ci::Message ref_stopping{};
-    CHECK(core_sess.recv(core_end, ref_stopping).ok());
+    CHECK(next(ref_stopping).ok());
     CHECK(ref_stopping.kind == ci::MessageKind::channel && ref_stopping.channel.op == ci::ChannelOp::close);
     CHECK(ref_stopping.channel.reason == "async jobs in flight: glenn nexus_fleet 11s (stopping)");
 
@@ -257,7 +264,7 @@ void test_l6_server_loop_drain_refusal_unwind_and_flush_before_handover() {
 
         for (;;) {
             ci::Message m{};
-            CHECK(core_sess.recv(core_end, m).ok());
+            CHECK(next(m).ok());
             if (m.kind == ci::MessageKind::channel && m.channel.id == 55 && m.channel.op == ci::ChannelOp::data) {
                 const std::string t(m.channel.payload.begin(), m.channel.payload.end());
                 CHECK(t.find("l6-deferred-ok-glenn-3") != std::string::npos);
