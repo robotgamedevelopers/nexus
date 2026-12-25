@@ -162,7 +162,8 @@ Status DriverSessionManager::end_unbegun_muse_turn(Runtime& rt, std::string why,
     rt.unsent_peer_text.clear();
     const std::uint64_t turn = rt.snap.open_turn;
     if (turn == 0) return Status::ok();
-    // The instructions the prompt carried go with the next one.
+    // The instructions the prompt carried go with the next one, and the notice of ended work.
+    take_back_ended_notice(rt);
     rt.snap.owe_cut_instructions();
     if (stopped) {
         proto::Done done;

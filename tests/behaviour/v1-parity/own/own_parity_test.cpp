@@ -1,28 +1,30 @@
 // v1 parity, card `own`: nexus_own (declare, release by own-<n> or ended-work-<n>, list) and the ended-work notice,
-// driven through v2's MCP surface (app/broker McpServer::handle_json) and v2's ended-work tracker (app/jobs
-// EndedWorkTracker::write_notice), compared with v1's behaviour as data: tests/fixtures/v1-parity/own/cases.json
+// driven through v2's MCP surface (app/broker McpServer::handle_json) and the session's notice of ended work
+// (app/drivers/ended_work.h EndedWorkNotice), compared with v1's behaviour as data: tests/fixtures/v1-parity/own/cases.json
 // (its README cites the main source lines of each case).
 //
 // Expected to FAIL on v2 as of e7a726da4: v2's nexus_own answers in its own words, keeps no wall clock, loses the
-// ledger on a new server, and cannot release an ended-work notice. Each case is a check (common/v1_check.h): exit 1
+// ledger on a new server. The notice and its release are v1's (rowan/v2-ended-work). Each case is a check (common/v1_check.h): exit 1
 // when one fails, with what differed; 0 when v2 behaves as v1 did; 2 when the fixture cannot be read.
 //
 // Two adapter points name what a v2 port must expose, and are the only lines a port should need to touch here:
 //   Harness::restart          a new McpServer over the same durable state (today: a fresh McpServer, which forgets)
-//   Harness::plant_ended_work a notice of ended work waiting for a conversation (today: no way through the MCP
-//                             surface, so it returns false and the case fails, saying so)
+//   Harness::plant_ended_work a notice of ended work waiting for a conversation, which the broker reaches as the
+//                             engine gives it (BrokerConfig::ended_work_list, release_ended_work)
 // No real time, sockets, network or processes: the clock is the fixture's, and nothing is run.
 
 #include "app/broker/json.h"
 #include "app/broker/mcp_server.h"
-#include "jobs/jobs.h"
+#include "ended_work.h"
 #include "../common/v1_check.h"
 
 #include <cstdio>
 #include <fstream>
+#include <map>
 #include <memory>
 #include <sstream>
 #include <string>
+#include <utility>
 #include <vector>
 
 #ifndef NEXUS_OWN_FIXTURE
@@ -31,6 +33,7 @@
 
 namespace {
 
+namespace drivers = nexus::app::drivers;
 using nexus::app::broker::BrokerConfig;
 using nexus::app::broker::CallerContext;
 using nexus::app::broker::JsonKind;
@@ -90,6 +93,27 @@ struct Harness {
         BrokerConfig cfg;
         cfg.directory.owner = "person";
         cfg.clock_ms = [this] { return now_ms; };
+        cfg.ended_work_list = [this](const CallerContext& c) {
+            std::vector<std::string> out;
+            for (const auto& [session, p] : planted) {
+                if (p.ai != c.ai_name) continue;
+                for (auto& line : p.notice.listed(session)) out.push_back(std::move(line));
+            }
+            return out;
+        };
+        cfg.release_ended_work = [this](const CallerContext& c, const std::string& number, std::string& answer,
+                                        std::string& why) {
+            for (auto& [session, p] : planted) {
+                std::vector<std::string> carried;
+                if (p.ai != c.ai_name ||
+                    !p.notice.release(drivers::EndedWorkNotice::number_of(number), carried, p.next_turn)) {
+                    continue;
+                }
+                answer += (answer.empty() ? "" : "\n") + drivers::EndedWorkNotice::released(number, session, carried);
+            }
+            if (answer.empty()) why = drivers::EndedWorkNotice::none_waits(number);
+            return !answer.empty();
+        };
         server = std::make_unique<McpServer>(std::move(cfg));
     }
 
@@ -99,14 +123,24 @@ struct Harness {
 
     // ADAPTER: put a notice of ended work, as v1's driver end leaves it, on conversation `session` of AI `ai`: its
     // id `notice`, its lines as sent, newer evidence seen while it was in flight (`later`), and the conversation's
-    // next turn (the id of the notice that evidence becomes). v2's MCP surface reaches no ended-work state today.
+    // next turn (the id of the notice that evidence becomes).
+    struct Planted {
+        std::string ai;
+        drivers::EndedWorkNotice notice;
+        std::uint64_t next_turn = 0;
+    };
+    std::map<std::string, Planted> planted;
     bool plant_ended_work(const std::string& ai, const std::string& session, std::uint64_t notice,
                           const std::vector<std::string>& lines, const std::vector<std::string>& later,
                           std::uint64_t next_turn, std::string& why) {
-        (void)ai, (void)session, (void)notice, (void)lines, (void)later, (void)next_turn;
-        why = "v2 has no way to put an ended-work notice where nexus_own reaches it (McpServer holds no ended-work "
-              "state; app/jobs EndedWorkTracker is not given to the broker)";
-        return false;
+        (void)why;
+        drivers::EndedWorkNotice n;
+        n.lines = lines;
+        n.id = notice;
+        n.later = later;
+        n.turn = later.empty() ? 0 : next_turn - 1;
+        planted[session] = Planted{ai, std::move(n), next_turn};
+        return true;
     }
 
     static CallerContext caller(const std::string& ai, const std::string& session) {
@@ -264,79 +298,59 @@ void run_scenario(const JsonValue& s) {
     report("own/" + name, problem);
 }
 
-// The notice that opens the next prompt, from v2's tracker. v1's id is the conversation's turn number; v2 numbers
-// its own, so the id v2 gives is put in the expected block in place of v1's, and the rest is compared exactly.
+// The notice that opens the next prompt, from the code that writes it (app/drivers/ended_work.h): every line is made
+// here from what the fixture says of each process, then the notice's lines and its block are compared exactly.
 void run_notice(const JsonValue& n) {
-    namespace jobs = nexus::app::jobs;
     std::string name, block;
     std::int64_t v1_id = 0, repeat = 0;
     n.get_string("name", name);
     n.get_string("block", block);
     n.get_int("notice", v1_id);
     n.get_int("repeat", repeat);
-    const JsonValue* structured = n.find("structured");
-    if (structured == nullptr) {
-        report("own/notice/" + name, "  v2's EndedWorkLine has no form for these lines (a sub-agent or task of the "
-                                     "harness): want\n  " + quoted(block));
-        return;
-    }
-    jobs::ManualClock clock(1797336000);
-    jobs::MemoryAuditSink sink;
-    jobs::AuditLog audit(clock, &sink);
-    jobs::EndedWorkTracker tracker(clock, audit);
-    const std::string session = "7";
-    std::vector<jobs::EndedWorkLine> lines;
-    bool crash = false;
-    for (const auto& s : structured->array_val) {
-        jobs::EndedWorkLine l;
-        std::string outcome;
-        std::int64_t pid = 0, at = 0, verified = 0;
-        s.get_string("label", l.label);
-        s.get_int("pid", pid);
-        s.get_string("outcome", outcome);
-        s.get_int("at_unix", at);
-        s.get_int("verified_unix", verified);
-        l.pid = pid;
-        l.at_unix = at;
-        l.verified_at_unix = verified;
-        if (outcome == "ended") l.outcome = jobs::EndedOutcome::ended;
-        else if (outcome == "finished_on_own") l.outcome = jobs::EndedOutcome::finished_on_own;
-        else if (outcome == "asked_unknown") l.outcome = jobs::EndedOutcome::asked_unknown;
-        else if (outcome == "left_running") l.outcome = jobs::EndedOutcome::left_running;
-        else crash = true;
-        if (!crash) lines.push_back(l);
-    }
+    const std::string at = "2026-12-15T11:58:00Z", gone = "2026-12-15T11:58:05Z";  // at_unix, verified_unix
+    std::vector<std::string> lines;
     std::string problem;
-    const auto ok = [&](const jobs::Status& st, const char* what) {
-        if (!st.ok()) problem += std::string("  ") + what + " failed: " + st.what + "\n";
-    };
-    std::uint64_t id = 0;
-    std::string got;
-    bool has = false;
-    if (crash) {
-        // A driver no server saw end: live when the engine went, and not adopted after.
-        ok(tracker.start_session(session), "start_session");
-        clock.set(1797335880);
-        ok(tracker.restore_after_restart(), "restore_after_restart");
+    if (const JsonValue* structured = n.find("structured")) {
+        for (const auto& s : structured->array_val) {
+            drivers::JobRow row;
+            std::string outcome;
+            std::int64_t pid = 0;
+            s.get_string("label", row.name);
+            s.get_int("pid", pid);
+            s.get_string("outcome", outcome);
+            row.pid = row.pgid = pid;
+            row.job = true;
+            drivers::Tracked before, after;
+            drivers::EndPlan plan;
+            if (outcome == "ended") {
+                lines.push_back(drivers::gone_line(drivers::job_key(row), at, gone));
+                continue;
+            }
+            if (outcome == "driver_unknown") {
+                lines.push_back(drivers::unseen_end_line());
+                continue;
+            }
+            if (outcome == "finished_on_own") before.push_back(row);
+            else after.push_back(row);
+            if (outcome == "asked_unknown") plan.targets.push_back(row);
+            else if (outcome != "finished_on_own" && outcome != "left_running") problem += "  unknown outcome " + outcome + "\n";
+            for (auto& line : drivers::ended_work_lines(before, after, plan, 1, at)) lines.push_back(std::move(line));
+        }
     } else {
-        ok(tracker.start_session(session), "start_session");
-        ok(tracker.note_session_ended(session, lines), "note_session_ended");
+        // The fixture's own case: one named sub-agent whose driver nexus ended, two unnamed whose driver ended itself.
+        lines = drivers::child_lines({"lint sweep"}, 1, true, at);
+        for (auto& line : drivers::child_lines({}, 2, false, at)) lines.push_back(std::move(line));
     }
-    if (repeat == 1) {          // written, then nexus restarted before the driver confirmed it
-        ok(tracker.write_notice(session, id, got, has), "write_notice");
-        ok(tracker.restore_after_restart(), "restore_after_restart");
-    } else if (repeat == 2) {   // written, then its driver ended before confirming it
-        ok(tracker.write_notice(session, id, got, has), "write_notice");
-        ok(tracker.start_session(session), "start_session");
-        ok(tracker.note_session_ended(session, {}), "note_session_ended");
+    drivers::EndedWorkNotice notice;
+    notice.note(std::move(lines), static_cast<std::uint64_t>(v1_id));
+    if (repeat != 0) {  // written, then nexus restarted (1), or its driver ended (2), before it was confirmed
+        notice.turn = static_cast<std::uint64_t>(v1_id);
+        notice.resend(static_cast<std::uint8_t>(repeat));
     }
-    ok(tracker.write_notice(session, id, got, has), "write_notice");
-    std::string want = block;
-    const std::string v1_head = "ended-work-" + std::to_string(v1_id) + ",";
-    if (const auto at = want.find(v1_head); has && at != std::string::npos)
-        want.replace(at, v1_head.size(), "ended-work-" + std::to_string(id) + ",");
-    if (!has) problem += "  no notice was written\n";
-    else if (got != want) problem += "  block: want " + quoted(want) + "\n         got  " + quoted(got) + "\n";
+    if (notice.lines != strings(n.find("lines"))) problem += "  the lines are not v1's\n";
+    if (const std::string got = notice.block(); got != block) {
+        problem += "  block: want " + quoted(block) + "\n         got  " + quoted(got) + "\n";
+    }
     report("own/notice/" + name, problem);
 }
 

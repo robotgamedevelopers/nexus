@@ -389,3 +389,25 @@ endforeach()
 app_drivers_tlc(app_drivers_tlc_session_record_trace_forgot AppSessionRecordTrace AppSessionRecordTrace.cfg invariant
                 PROPERTY Matches NODEADLOCK
                 WALK app_drivers_session_record_walk DATA AppSessionRecordTraceData SEED 1 STEPS 400 FAULTY forgot)
+
+# What a driver started, ended with it and told to the AI (ended_work.h, driver_jobs.cpp): the model, a reversed witness
+# for each wrong code it must refuse, and the trace walk over the real manager, two faulty walks refused.
+app_drivers_tlc(app_drivers_tlc_ended_work AppEndedWork AppEndedWork.cfg pass NODEADLOCK)
+app_drivers_tlc(app_drivers_tlc_ended_work_group_only AppEndedWork witnesses/WAppEndedWorkGroupOnly.cfg invariant PROPERTY NoGhost)
+app_drivers_tlc(app_drivers_tlc_ended_work_whole_tree AppEndedWork witnesses/WAppEndedWorkWholeTree.cfg invariant PROPERTY Spared)
+app_drivers_tlc(app_drivers_tlc_ended_work_unstored_stop AppEndedWork witnesses/WAppEndedWorkUnstoredStop.cfg invariant
+                PROPERTY UnknownOnce)
+app_drivers_tlc(app_drivers_tlc_ended_work_one_step AppEndedWork witnesses/WAppEndedWorkOneStep.cfg invariant PROPERTY Told)
+app_drivers_tlc(app_drivers_tlc_ended_work_keeps_finished AppEndedWork witnesses/WAppEndedWorkKeepsFinished.cfg invariant
+                PROPERTY NoOldNews)
+app_drivers_tlc(app_drivers_tlc_ended_work_evidence_in_memory AppEndedWork witnesses/WAppEndedWorkEvidenceInMemory.cfg
+                invariant PROPERTY Told)
+foreach(seed 1 2 3 4)
+    app_drivers_tlc(app_drivers_tlc_ended_work_trace_${seed} AppEndedWorkTrace AppEndedWorkTrace.cfg pass
+                    WALK app_drivers_ended_work_walk DATA AppEndedWorkTraceData SEED ${seed} STEPS 300)
+endforeach()
+foreach(fault guessed unstored)
+    app_drivers_tlc(app_drivers_tlc_ended_work_trace_faulty_${fault} AppEndedWorkTrace AppEndedWorkTrace.cfg
+                    invariant PROPERTY Matches
+                    WALK app_drivers_ended_work_walk DATA AppEndedWorkTraceData SEED 1 STEPS 300 FAULTY ${fault})
+endforeach()

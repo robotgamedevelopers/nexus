@@ -119,19 +119,11 @@ void DriverSessionManager::end_refused_driver(Runtime& rt) {
     const bool unusable = rt.refused_login || (rt.proc && rt.muse_model_req != 0);
     if (!unusable && !(rt.proc && rt.snap.child_count == 0 && driver_older_than_refusal(rt))) return;
     rt.refused_login = false;
-    if (rt.proc) {
-        (void)rt.proc->terminate(true);
-        rt.proc.reset();
-    }
+    // Its child agents and background jobs end with it, and the AI is told with its next prompt (driver_ends).
+    end_driver_now(rt, last_now_ms_);
+    rt.proc.reset();
     rt.started_key.clear();
-    // Its child agents end with it, and the AI is told with its next prompt, as when any other driver's end cuts work
-    // (v1 supervisor.cpp:1841-1860).
-    const bool had_children = rt.snap.child_count > 0;
     if (rt.snap.driver_alive) reset_dead_driver(rt);
-    if (!had_children || faults_.drop_turn_return_on_crash) return;
-    if (rt.snap.return_owed == 0) ++rt.snap.return_owed;
-    // Its login was refused, or Muse did not answer a change of its model (muse_host.cpp): the words fit both.
-    rt.snap.last_return_notice = "RETURNED: your driver was replaced before this turn, and your child agents ended with it.";
 }
 
 Status DriverSessionManager::go_on_if_due(Runtime& rt, std::uint64_t now_ms) {
@@ -148,7 +140,7 @@ Status DriverSessionManager::end_unchecked_driver(Runtime& rt, const proto::Erro
     // A driver that failed its check while it started is a failed start: another AI's mail starts it kMaxFailedStarts
     // times and no more (peer_start.h). A turn that ended, or a missing login, is none (count_failed_start).
     count_failed_start(rt, why.cause);
-    if (rt.proc) (void)rt.proc->terminate(true);
+    end_driver_now(rt, last_now_ms_);
     reset_dead_driver(rt);
     rt.codex_boot_reaping = rt.proc != nullptr;     // whichever harness it is: a new driver waits for the old one's end
     (void)reap_failed_codex_boot(rt);

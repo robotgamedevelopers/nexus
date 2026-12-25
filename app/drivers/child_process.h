@@ -1,5 +1,6 @@
 #pragma once
 
+#include "ended_work.h"
 #include "protocol.h"
 #include "status.h"
 #include "wall_spec.h"
@@ -48,6 +49,9 @@ public:
     virtual Status read_lines(int timeout_ms, std::vector<std::string>& lines_out, bool& eof_out) = 0;
     virtual ProcessExit poll_exit() = 0;
     virtual Status terminate(bool force = false) = 0;
+    // Whether the driver's pid is still its own: its exit has not been collected (a zombie holds it too). Asking collects
+    // nothing. Once false, the pid and the group's number may be another program's.
+    virtual bool holds_pid() const { return true; }
     virtual std::int64_t pid() const = 0;
     // The stdout lines that passed proto::kMaxVendorLineBytes since the last call, each recorded when it passed the
     // limit, appended to out oldest first (LineReader::take_oversized). The reader drops the rest of such a line and
@@ -83,6 +87,15 @@ public:
     // after the sessions are gone. A child still unreaped is logged once; nothing waits for it after that.
     // The poll path does not call this.
     virtual void reap_at_close() {}
+
+    // This user's processes, for following what each driver started (ended_work.h). Empty when they cannot be read, and
+    // on a host with none: no evidence of anything, so nothing is signalled on it.
+    virtual std::vector<JobRow> processes() { return {}; }
+    // SIGTERM, or SIGKILL with `force`, to a process group, or to one process: only ever ids a look just read.
+    virtual void signal_job_group(std::int64_t pgid, bool force) { (void)pgid; (void)force; }
+    virtual void signal_job(std::int64_t pid, bool force) { (void)pid; (void)force; }
+    // A moment's wait in a close, for the jobs told to stop to go. Nothing else calls it: the loop never waits.
+    virtual void pause_at_close() {}
     virtual Status adopt(const HandoverProcessState& state, std::unique_ptr<ProcessHandle>& out) {
         (void)state;
         out.reset();
@@ -108,6 +121,23 @@ public:
     Status adopt(const HandoverProcessState& state, std::unique_ptr<ProcessHandle>& out) override;
 
     const std::vector<HarnessLaunchSpec>& spawned_specs() const { return spawned_; }
+
+    // A driver that outlives its SIGTERM and ends only by SIGKILL.
+    bool ignore_term = false;
+
+    // The process table tests and walks give it. A signal is recorded and answered by on_signal, which may change the
+    // table; with none set, SIGTERM and SIGKILL both end what they hit.
+    std::vector<JobRow> table;
+    struct JobSignal {
+        std::int64_t id = 0;
+        bool group = false;
+        bool force = false;
+    };
+    std::vector<JobSignal> job_signals;
+    std::function<void(const JobSignal&)> on_signal;
+    std::vector<JobRow> processes() override { return table; }
+    void signal_job_group(std::int64_t pgid, bool force) override { signalled({pgid, true, force}); }
+    void signal_job(std::int64_t pid, bool force) override { signalled({pid, false, force}); }
     void inject_crash_all(int sig = 9);
     void enqueue_stdout_all(std::string_view line);
     // Raw stdout bytes, cut into lines by each live mock driver's own proto::LineReader as the POSIX and Win32
@@ -127,6 +157,7 @@ public:
     std::size_t running() const;
 
 private:
+    void signalled(JobSignal s);
     class MockHandle;
     MockReplyFn on_write_;
     std::vector<HarnessLaunchSpec> spawned_;

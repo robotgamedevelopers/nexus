@@ -2602,6 +2602,15 @@ Status UnifiedServerEngine::open_components(
     broker_timer_port_ = std::make_unique<broker::BusTimerPort>(*bus_);
     bcfg.timer_port = broker_timer_port_.get();
     duty_host_ = std::make_unique<broker::BusDutyHost>(*bus_, *bus_clock_);
+    bcfg.ended_work_list = [this](const broker::CallerContext& caller) {
+        return drivers_ ? drivers_->ended_work_list(caller.ai_name) : std::vector<std::string>{};
+    };
+    bcfg.release_ended_work = [this](const broker::CallerContext& caller, const std::string& number,
+                                     std::string& answer, std::string& why) {
+        if (drivers_) return drivers_->release_ended_work(caller.ai_name, number, answer, why);
+        why = "the server is stopping";
+        return false;
+    };
     bcfg.duty_host = duty_host_.get();
 
     auto created_jobs = std::make_shared<AsyncJobCoordinator>(cfg_.async_jobs_manual_executor);

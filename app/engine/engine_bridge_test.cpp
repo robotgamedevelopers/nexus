@@ -302,8 +302,9 @@ done
         return;
     }
     const auto* stopped = recovered.drivers().session(session.session_id);
-    // Closed with the driver idle: it is merely not running, and nothing is owed for it.
-    CHECK(stopped && !stopped->driver_alive && !stopped->driver_down && stopped->return_owed == 0);
+    // An ordinary stop saw its idle driver end: the session is not down, and its AI is told nothing.
+    CHECK(stopped && !stopped->driver_alive && !stopped->durable_live && !stopped->driver_down &&
+          stopped->return_owed == 0 && stopped->ended.empty());
     CHECK(recovered.drivers().driver_pid(session.session_id) == -1);
     CHECK(recovered.save_handover(cursor).ok() && !cursor.empty());
     if (stopped) {

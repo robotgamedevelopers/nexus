@@ -4,22 +4,32 @@
 #include "stderr_tail.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cstring>
 #include <limits>
 #include <chrono>
 #include <mutex>
+#include <sstream>
+#include <string>
 #include <vector>
 
 #if !defined(_WIN32)
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
 #include <sched.h>
 #include <sys/ioctl.h>
 #include <signal.h>
+#include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#if defined(__APPLE__)
+#include <libproc.h>
+#include <sys/proc.h>
+#include <sys/proc_info.h>
+#endif
 #endif
 
 namespace nexus::app::drivers {
@@ -52,6 +62,24 @@ int child_wait_error(pid_t pid) {
         result = ::waitid(P_PID, static_cast<id_t>(pid), &info, WEXITED | WNOHANG | WNOWAIT);
     } while (result < 0 && errno == EINTR);
     return result == 0 ? 0 : errno;
+}
+
+std::atomic<int (*)(pid_t, int)> g_kill{nullptr};
+
+// Every signal to a driver or its group goes through here (set_kill_for_test). `target` is -pid for the group.
+int send_signal(pid_t target, int sig) {
+    if (const auto stand_in = g_kill.load()) return stand_in(target, sig);
+    return ::kill(target, sig);
+}
+
+ChildLook look_at_child(pid_t pid) {
+    siginfo_t info{};
+    int result;
+    do {
+        result = ::waitid(P_PID, static_cast<id_t>(pid), &info, WEXITED | WNOHANG | WNOWAIT);
+    } while (result < 0 && errno == EINTR);
+    if (result < 0) return errno == ECHILD ? ChildLook::NotOurs : ChildLook::Running;
+    return info.si_pid == pid ? ChildLook::Exited : ChildLook::Running;
 }
 
 // waitpid has no timeout. After SIGKILL, reap once with WNOHANG. A child that has not
@@ -175,7 +203,7 @@ void drain_remembered_children() noexcept {
 void abandon_child(pid_t pid) noexcept {
     if (pid <= 0) return;
     if (child_wait_error(pid) == 0) {
-        if (::kill(-pid, SIGKILL) != 0 && errno == ESRCH) (void)::kill(pid, SIGKILL);
+        if (send_signal(-pid, SIGKILL) != 0 && errno == ESRCH) (void)send_signal(pid, SIGKILL);
     }
     if (!reap_pid_nonblocking(pid)) remember_unreaped_child(pid);
 }
@@ -287,18 +315,19 @@ public:
         reap_remembered_children();
         if (pid_ <= 0) return {};
         if (!reaped_) {
-            int st = 0;
-            pid_t r;
-            do {
-                r = ::waitpid(pid_, &st, WNOHANG);
-            } while (r < 0 && errno == EINTR);
-            if (r == pid_) {
-                reaped_ = true;
-                if (WIFEXITED(st)) exit_status_ = WEXITSTATUS(st);
-                else if (WIFSIGNALED(st)) exit_signal_ = WTERMSIG(st);
-            } else if (r < 0 && errno == ECHILD) {
-                reaped_ = true;
-            }
+            // What is left of a gone driver's group is killed before its exit is collected (v1 Drivers::collect).
+            reaped_ = collect_exited_leader([&] { return look_at_child(pid_); }, [&] { signal_group(SIGKILL); }, [&] {
+                int st = 0;
+                pid_t r;
+                do {
+                    r = ::waitpid(pid_, &st, WNOHANG);
+                } while (r < 0 && errno == EINTR);
+                if (r == pid_) {
+                    if (WIFEXITED(st)) exit_status_ = WEXITSTATUS(st);
+                    else if (WIFSIGNALED(st)) exit_signal_ = WTERMSIG(st);
+                }
+                return r == pid_ || (r < 0 && errno == ECHILD);
+            });
         }
         return ProcessExit{reaped_, exit_status_, exit_signal_};
     }
@@ -313,15 +342,14 @@ public:
                 return Status::failed("waitid before terminating POSIX driver failed: errno " + std::to_string(err));
             }
         }
-        // The root may already have been reaped: its group is still signaled, so a child it spawned does not survive,
-        // but never its pid alone, which may be another process's by now.
-        const int sig = force ? SIGKILL : SIGTERM;
-        if (reaped_) (void)::kill(-pid_, sig);
-        else signal_group(sig);
+        // Collected: its group was killed just before (poll_exit), and the number may be another program's by now.
+        if (reaped_) return Status::ok();
+        signal_group(force ? SIGKILL : SIGTERM);
         return Status::ok();
     }
 
     std::int64_t pid() const override { return static_cast<std::int64_t>(pid_); }
+    bool holds_pid() const override { return pid_ > 0 && !reaped_; }
     void take_oversized_lines(std::vector<proto::OversizedLine>& out) override { reader_.take_oversized(out); }
     void finish_stderr() override {
         if (err_fd_ < 0) return;
@@ -412,7 +440,7 @@ private:
     }
 
     void signal_group(int sig) const {
-        if (::kill(-pid_, sig) != 0 && errno == ESRCH) (void)::kill(pid_, sig);
+        if (send_signal(-pid_, sig) != 0 && errno == ESRCH) (void)send_signal(pid_, sig);
     }
 
     Status flush_stdin() {
@@ -493,10 +521,84 @@ bool is_forbidden_child_env_var(std::string_view key) noexcept {
            ci_pfx("LD_") || ci_pfx("DYLD_");
 }
 
+// This user's processes: on macOS from libproc, on Linux from /proc/<pid>/stat (v1 src/server/drivers.cpp userProcesses).
+// One that ends while it is read is left out, and so is a zombie. A name's bytes outside printable ASCII are shown as '?'.
+std::vector<JobRow> user_processes() {
+    std::vector<JobRow> rows;
+    const auto printable = [](std::string name) {
+        for (char& c : name) {
+            if (c < 0x20 || c > 0x7e) c = '?';
+        }
+        return name;
+    };
+    const uid_t me = ::getuid();
+#if defined(__APPLE__)
+    std::vector<pid_t> pids(4096);
+    for (;;) {
+        const int n = ::proc_listallpids(pids.data(), static_cast<int>(pids.size() * sizeof(pid_t)));
+        if (n < 0) return rows;
+        if (static_cast<std::size_t>(n) < pids.size()) {
+            pids.resize(static_cast<std::size_t>(n));
+            break;
+        }
+        pids.resize(pids.size() * 2);
+    }
+    for (const pid_t pid : pids) {
+        if (pid <= 1) continue;
+        struct proc_bsdinfo info {};
+        if (::proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, sizeof info) != static_cast<int>(sizeof info)) continue;
+        if (info.pbi_uid != me || info.pbi_status == SZOMB) continue;
+        rows.push_back(JobRow{pid, static_cast<std::int64_t>(info.pbi_ppid), static_cast<std::int64_t>(info.pbi_pgid),
+                               info.pbi_start_tvsec * 1'000'000ull + info.pbi_start_tvusec, printable(info.pbi_comm),
+                               false});
+    }
+#elif defined(__linux__)
+    DIR* const dir = ::opendir("/proc");
+    if (dir == nullptr) return rows;
+    while (const dirent* const e = ::readdir(dir)) {
+        const std::string_view name = e->d_name;
+        if (name.empty() || name.find_first_not_of("0123456789") != std::string_view::npos) continue;
+        const std::string path = "/proc/" + std::string(name) + "/stat";
+        const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+        if (fd < 0) continue;
+        struct stat st {};
+        char buf[1024];
+        const ssize_t n = ::fstat(fd, &st) == 0 && st.st_uid == me ? ::read(fd, buf, sizeof buf) : -1;
+        ::close(fd);
+        if (n <= 0) continue;
+        // pid (comm) state ppid pgrp ... starttime (field 22). The name may hold spaces and parentheses.
+        const std::string line(buf, static_cast<std::size_t>(n));
+        const auto open = line.find('('), close = line.rfind(')');
+        if (open == std::string::npos || close == std::string::npos || close < open) continue;
+        std::istringstream rest(line.substr(close + 1));
+        std::string state;
+        long long ppid = 0, pgrp = 0, skip = 0;
+        unsigned long long start = 0;
+        rest >> state >> ppid >> pgrp;
+        for (int i = 0; i < 16 && rest; ++i) rest >> skip;
+        rest >> start;
+        if (!rest || state == "Z") continue;
+        rows.push_back(JobRow{std::strtoll(line.c_str(), nullptr, 10), ppid, pgrp, start,
+                               printable(line.substr(open + 1, close - open - 1)), false});
+    }
+    ::closedir(dir);
+#endif
+    return rows;
+}
+
 class PosixProcessHost final : public ProcessHost {
 public:
     ~PosixProcessHost() override { drain_remembered_children(); }
     void reap_at_close() override { drain_remembered_children(); }
+
+    std::vector<JobRow> processes() override { return user_processes(); }
+    void signal_job_group(std::int64_t pgid, bool force) override {
+        if (pgid > 1 && pgid != ::getpgrp()) (void)::killpg(static_cast<pid_t>(pgid), force ? SIGKILL : SIGTERM);
+    }
+    void signal_job(std::int64_t pid, bool force) override {
+        if (pid > 1 && pid != ::getpid()) (void)::kill(static_cast<pid_t>(pid), force ? SIGKILL : SIGTERM);
+    }
+    void pause_at_close() override { (void)::poll(nullptr, 0, 10); }
 
     Status spawn(const HarnessLaunchSpec& spec, const std::vector<int>& preserve_fds,
                  std::unique_ptr<ProcessHandle>& out) override {
@@ -620,6 +722,8 @@ public:
 };
 
 } // namespace
+
+void set_kill_for_test(int (*stand_in)(pid_t, int)) { g_kill.store(stand_in); }
 
 std::unique_ptr<ProcessHost> make_os_process_host() {
     return std::make_unique<PosixProcessHost>();

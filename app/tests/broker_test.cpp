@@ -263,6 +263,51 @@ void test_json_and_mcp_stringified_args_re_fc59146b() {
     CHECK(srv.default_audit().snapshot().size() == 5);
 }
 
+// nexus_own and a notice of ended work: the list shows what the engine keeps for the caller, the release goes to the
+// engine by the caller's connection and the number of the id, its own answer comes back, and a helper reaches neither.
+void test_own_ended_work() {
+    BrokerConfig cfg;
+    cfg.directory = sample_directory();
+    std::vector<std::pair<std::string, std::string>> asked;
+    cfg.ended_work_list = [](const CallerContext& c) {
+        return c.ai_name == "emma" ? std::vector<std::string>{"- notice ended-work-5, conversation 7:", "  - zsh (pid 9): x"}
+                                   : std::vector<std::string>{};
+    };
+    cfg.release_ended_work = [&](const CallerContext& c, const std::string& number, std::string& answer, std::string& why) {
+        asked.emplace_back(c.ai_name, number);
+        if (c.ai_name == "emma" && number == "5") {
+            answer = "Released ended-work-5";
+            return true;
+        }
+        why = "No notice";
+        return false;
+    };
+    McpServer srv(std::move(cfg));
+    CallerContext emma;
+    emma.ai_name = "emma";
+    emma.owner = "glenn";
+    emma.workspace_org = "mas-bandwidth";
+    emma.session_id = "sess-1";
+    bool is_err = true;
+    std::string text = extract_text(call_tool_json(srv, emma, 1, "nexus_own", R"({"action":"list"})"), is_err);
+    CHECK(!is_err && text.find("\nWhat became of your previous drivers' background work, not yet confirmed received:\n"
+                               "- notice ended-work-5, conversation 7:\n  - zsh (pid 9): x") != std::string::npos);
+    text = extract_text(call_tool_json(srv, emma, 2, "nexus_own", R"({"action":"release","id":"ended-work-5"})"), is_err);
+    CHECK(!is_err && text == "Released ended-work-5");
+    text = extract_text(call_tool_json(srv, emma, 3, "nexus_own", R"({"action":"release","id":"ended-work-6"})"), is_err);
+    CHECK(is_err && text.find("No notice") != std::string::npos);
+    CHECK((asked == std::vector<std::pair<std::string, std::string>>{{"emma", "5"}, {"emma", "6"}}));
+    // A caller named in the request is refused before anything is asked.
+    (void)extract_text(call_tool_json(srv, emma, 4, "nexus_own", R"({"action":"release","id":"ended-work-5","ai":"ada"})"), is_err);
+    CHECK(is_err && asked.size() == 2);
+    CallerContext child = emma;
+    child.is_child = true;
+    (void)extract_text(call_tool_json(srv, child, 5, "nexus_own", R"({"action":"release","id":"ended-work-5"})"), is_err);
+    CHECK(is_err && asked.size() == 2);
+    text = extract_text(call_tool_json(srv, child, 6, "nexus_own", R"({"action":"list"})"), is_err);
+    CHECK(text.find("ended-work") == std::string::npos);
+}
+
 void test_caller_spoofing_and_secrets_exec_scope() {
     MemoryAuditSink audit;
     RecordingProcessRunner runner;
@@ -2958,6 +3003,7 @@ static void test_owned_work_ledger_is_bounded_as_v1() {
 int main() {
     test_owned_work_ledger_is_bounded_as_v1();
     test_json_and_mcp_stringified_args_re_fc59146b();
+    test_own_ended_work();
     test_caller_spoofing_and_secrets_exec_scope();
     test_ssh_owner_domains_pq_flags_and_auto_ledger();
     test_mas_owner_is_configured_never_built_in();
