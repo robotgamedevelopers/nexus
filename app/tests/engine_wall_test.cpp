@@ -1359,7 +1359,9 @@ void test_walled_job_and_driver_enforcement() {
                 for (const fs::path& guard : {prod_state / "push-guard", prod_state / "server" / "push-guard"}) {
                     jobs::WallSpec writes = ada_ws;
                     writes.rw_paths.push_back(guard.string());
-                    core::held::SpawnRequest req = ada_req;
+                    core::held::SpawnRequest req;
+                    req.directory = ada_work.string();
+                    req.argv = {"/bin/sh"};
                     CHECK(!custom_enf.wrap(writes, req).ok());
                 }
             }
