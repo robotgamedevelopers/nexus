@@ -17,11 +17,13 @@
 #include <cstring>
 #include <mutex>
 #include <thread>
+#include <utility>
 
 namespace nexus::app::application {
 namespace {
 
 constexpr std::uint32_t kPixelBgra32 = 0x42475241u;
+constexpr std::uint32_t kPixelRgbaHalf = 0x52476841u;  // 'RGhA', kCVPixelFormatType_64RGBAHalf
 
 struct AppleMachReqRcv {
     mach_msg_header_t hdr;
@@ -42,6 +44,9 @@ struct MachSlot {
     std::uint64_t token = 0;
     std::uint32_t stride = 0;
     void* locked_ptr = nullptr;
+    // The file core reads the slot's name and token from. It never changes for a slot, so it is made with the slot and
+    // each frame sends a duplicate: a file made for every frame cost its commit up to 94 ms (NOTES-GPU.md, tracer 2).
+    int capability = -1;
 };
 
 kern_return_t register_bootstrap_port(const char* name, mach_port_t port) noexcept {
@@ -107,6 +112,32 @@ public:
         return allocate_slots(width_px, height_px, out_error);
     }
 
+    bool resize_to(std::uint32_t width_px, std::uint32_t height_px, SurfaceDepth depth, std::string& out_error) override {
+        const SurfaceDepth before = std::exchange(depth_, depth);
+        if (!initialized_ || depth == before) {
+            if (resize(width_px, height_px, out_error)) return true;
+        } else if (allocate_slots(width_px, height_px, out_error)) {
+            return true;
+        }
+        depth_ = before;
+        return false;
+    }
+
+    bool acquire_gpu_slot(GpuSlot& out, std::string& out_error) override {
+        if (!initialized_) {
+            out_error = "mac surface: not initialized";
+            return false;
+        }
+        std::lock_guard<std::mutex> lk(mu_);
+        const std::uint32_t idx = cursor_ % static_cast<std::uint32_t>(kBridgeSlotCount);
+        if (!slots_[idx].surf) {
+            out_error = "mac surface: slot missing IOSurface";
+            return false;
+        }
+        out = GpuSlot{idx, slots_[idx].surf, generation_};
+        return true;
+    }
+
     bool acquire_write_slot(
         std::uint32_t& out_slot,
         std::uint8_t*& out_bgra,
@@ -114,6 +145,10 @@ public:
         std::string& out_error) override {
         if (!initialized_) {
             out_error = "mac surface: not initialized";
+            return false;
+        }
+        if (depth_ != SurfaceDepth::bgra8) {
+            out_error = "mac surface: a half-float slot is the GPU's";
             return false;
         }
         const std::uint32_t idx = cursor_ % static_cast<std::uint32_t>(kBridgeSlotCount);
@@ -160,44 +195,29 @@ public:
             return false;
         }
         IOSurfaceRef surf = nullptr;
-        std::uint64_t token = 0;
         std::uint32_t stride = 0;
+        bool locked = false;
+        int capability = -1;
         {
             std::lock_guard<std::mutex> lk(mu_);
             MachSlot& sl = slots_[slot];
             surf = sl.surf;
-            token = sl.token;
             stride = sl.stride;
-            sl.locked_ptr = nullptr;
+            capability = sl.capability;
+            locked = std::exchange(sl.locked_ptr, nullptr) != nullptr;
         }
         if (!surf) {
             out_error = "mac surface: missing IOSurface on commit";
             return false;
         }
-        IOSurfaceUnlock(surf, 0, nullptr);
+        if (locked) IOSurfaceUnlock(surf, 0, nullptr);
         cursor_ = (slot + 1u) % static_cast<std::uint32_t>(kBridgeSlotCount);
 
-        AppleIoSurfaceCap cap{};
-        cap.magic = kNxioCapMagic;
-        cap.slot = slot;
-        cap.token = token;
-        std::memcpy(cap.name, service_name_, sizeof(cap.name));
-        cap.name[sizeof(cap.name) - 1] = '\0';
-
-        char tmpl[] = "/tmp/nexus_nxio_XXXXXX";
-        const int fd = ::mkstemp(tmpl);
+        const int fd = ::fcntl(capability, F_DUPFD_CLOEXEC, 0);
         if (fd < 0) {
-            out_error = std::string("mac surface: mkstemp failed: ") + std::strerror(errno);
+            out_error = std::string("mac surface: F_DUPFD_CLOEXEC failed: ") + std::strerror(errno);
             return false;
         }
-        ::unlink(tmpl);
-        const ssize_t wr = ::pwrite(fd, &cap, sizeof(cap), 0);
-        if (wr != static_cast<ssize_t>(sizeof(cap))) {
-            ::close(fd);
-            out_error = "mac surface: failed writing NXIO capability";
-            return false;
-        }
-        (void)::fcntl(fd, F_SETFD, FD_CLOEXEC);
 
         out_meta = core::interface::Surface{};
         out_meta.frame_number = frame_seq;
@@ -206,7 +226,9 @@ public:
         out_meta.scale = scale > 0.0f ? scale : 1.0f;
         out_meta.kind = core::interface::SurfaceKind::iosurface;
         out_meta.stride = stride;
-        out_meta.format = 2u; // PixelFormat::bgra8
+        const bool half = depth_ == SurfaceDepth::rgba16f;
+        out_meta.format = half ? core::interface::surface_format::rgba16f : core::interface::surface_format::bgra8;
+        out_meta.color_space = half ? core::interface::color_space::extended_srgb : core::interface::color_space::srgb;
         out_handle = core::platform::Handle(static_cast<core::platform::native_handle>(fd));
         return true;
     }
@@ -237,26 +259,32 @@ private:
     bool allocate_slots(std::uint32_t width_px, std::uint32_t height_px, std::string& out_error) {
         std::array<MachSlot, kBridgeSlotCount> next{};
         @autoreleasepool {
-            const std::uint32_t row_bytes = width_px * 4u;
+            const bool half = depth_ == SurfaceDepth::rgba16f;
+            const std::uint32_t pixel_bytes = half ? 8u : 4u;
+            // Rows as the system aligns them, which the GPU needs.
+            const std::size_t row_bytes = IOSurfaceAlignProperty(kIOSurfaceBytesPerRow, static_cast<std::size_t>(width_px) * pixel_bytes);
             NSDictionary* props = @{
                 (__bridge NSString*)kIOSurfaceWidth : @(width_px),
                 (__bridge NSString*)kIOSurfaceHeight : @(height_px),
-                (__bridge NSString*)kIOSurfaceBytesPerElement : @4,
+                (__bridge NSString*)kIOSurfaceBytesPerElement : @(pixel_bytes),
                 (__bridge NSString*)kIOSurfaceBytesPerRow : @(row_bytes),
-                (__bridge NSString*)kIOSurfacePixelFormat : @(kPixelBgra32),
+                (__bridge NSString*)kIOSurfacePixelFormat : @(half ? kPixelRgbaHalf : kPixelBgra32),
             };
             for (std::size_t i = 0; i < kBridgeSlotCount; ++i) {
                 IOSurfaceRef s = IOSurfaceCreate((__bridge CFDictionaryRef)props);
                 if (!s) {
-                    for (std::size_t j = 0; j < i; ++j) {
-                        if (next[j].surf) CFRelease(next[j].surf);
-                    }
+                    for (std::size_t j = 0; j < i; ++j) release_slot(next[j]);
                     out_error = "mac surface: IOSurfaceCreate failed";
                     return false;
                 }
                 next[i].surf = s;
                 next[i].token = g_token_seq.fetch_add(1, std::memory_order_relaxed);
                 next[i].stride = static_cast<std::uint32_t>(IOSurfaceGetBytesPerRow(s));
+                next[i].capability = make_capability(static_cast<std::uint32_t>(i), next[i].token, out_error);
+                if (next[i].capability < 0) {
+                    for (std::size_t j = 0; j <= i; ++j) release_slot(next[j]);
+                    return false;
+                }
             }
         }
         std::lock_guard<std::mutex> lk(mu_);
@@ -265,22 +293,46 @@ private:
         width_px_ = width_px;
         height_px_ = height_px;
         cursor_ = 0;
+        ++generation_;
         return true;
     }
 
-    void release_slots_locked() noexcept {
-        for (auto& sl : slots_) {
-            if (sl.surf) {
-                if (sl.locked_ptr != nullptr) {
-                    IOSurfaceUnlock(sl.surf, 0, nullptr);
-                    sl.locked_ptr = nullptr;
-                }
-                CFRelease(sl.surf);
-                sl.surf = nullptr;
-            }
-            sl.token = 0;
-            sl.stride = 0;
+    // The slot's NXIO capability in a file with no name, or -1 with the reason.
+    int make_capability(std::uint32_t slot, std::uint64_t token, std::string& out_error) const {
+        AppleIoSurfaceCap cap{};
+        cap.magic = kNxioCapMagic;
+        cap.slot = slot;
+        cap.token = token;
+        std::memcpy(cap.name, service_name_, sizeof(cap.name));
+        cap.name[sizeof(cap.name) - 1] = '\0';
+
+        char tmpl[] = "/tmp/nexus_nxio_XXXXXX";
+        const int fd = ::mkstemp(tmpl);
+        if (fd < 0) {
+            out_error = std::string("mac surface: mkstemp failed: ") + std::strerror(errno);
+            return -1;
         }
+        ::unlink(tmpl);
+        if (::pwrite(fd, &cap, sizeof(cap), 0) != static_cast<ssize_t>(sizeof(cap))) {
+            ::close(fd);
+            out_error = "mac surface: failed writing NXIO capability";
+            return -1;
+        }
+        (void)::fcntl(fd, F_SETFD, FD_CLOEXEC);
+        return fd;
+    }
+
+    static void release_slot(MachSlot& sl) noexcept {
+        if (sl.surf) {
+            if (sl.locked_ptr != nullptr) IOSurfaceUnlock(sl.surf, 0, nullptr);
+            CFRelease(sl.surf);
+        }
+        if (sl.capability >= 0) ::close(sl.capability);
+        sl = MachSlot{};
+    }
+
+    void release_slots_locked() noexcept {
+        for (auto& sl : slots_) release_slot(sl);
     }
 
     void run_rpc() {
@@ -354,6 +406,8 @@ private:
     std::uint32_t width_px_ = 0;
     std::uint32_t height_px_ = 0;
     std::uint32_t cursor_ = 0;
+    std::uint64_t generation_ = 0;
+    SurfaceDepth depth_ = SurfaceDepth::bgra8;
     bool initialized_ = false;
     std::atomic<bool> stop_{true};
     std::thread rpc_thread_;

@@ -542,6 +542,13 @@ void test_macos_keys_type_once() {
     CHECK(type_mac_key(sess, 0xF703u, 0, "\xEF\x9C\x83") == "\x1b[C");
     CHECK(type_mac_key(sess, 0xF728u, 0, "\xEF\x9C\xA8") == "\x1b[3~");
     CHECK(type_mac_key(sess, 'c', control, "\x03") == "\x03");
+    CHECK(type_mac_key(sess, 0xF704u, 0, "\xEF\x9C\x84") == "\x1b[P");
+    // Keys that are names, not characters, and that the terminal has no sequence for type nothing, Control held or not:
+    // Command, X11's Shift, AppKit's F13.
+    for (const std::uint32_t name : {0xFFEBu, 0xFFECu, 0xFFE1u, 0xF710u}) {
+        CHECK(type_mac_key(sess, name, super, "").empty());
+        CHECK(type_mac_key(sess, name, control | super, "").empty());
+    }
     CHECK(type_mac_key(sess, 'e', alt, "\xC3\xA9") == "\xC3\xA9");
     // A paste of several lines is not a key: it goes through whole.
     interface::Input paste{};

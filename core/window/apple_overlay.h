@@ -5,11 +5,14 @@
 #import <AppKit/AppKit.h>
 #include <Carbon/Carbon.h>
 
+#include <deque>
 #include <functional>
+#include <string>
 #include <vector>
 
 #include "window/overlay.h"
 #include "window/overlay_hotkey.h"
+#include "window/overlay_launch.h"
 
 namespace nexus::core::window {
 class AppleOverlay;
@@ -52,14 +55,21 @@ public:
     AppleOverlay(const AppleOverlay&) = delete;
     AppleOverlay& operator=(const AppleOverlay&) = delete;
 
-    // Sizes the hidden window to the screen and registers Command-backtick. With no hotkey the overlay shows itself:
-    // nothing else could show it.
-    void start();
+    // Sizes the hidden window to the screen and registers the hotkey, or waits with it for the first configure().
+    void start(bool settings_follow);
+    // The first registers the hotkey; with none the overlay shows itself, since nothing else could show it. A later one
+    // changes what differs, and a hotkey that cannot be had leaves the one before.
+    void configure(const OverlaySettings& settings);
     // The part of start() that listens to the system, with no hotkey.
     void watch();
     // A press of the hotkey.
     void press() { overlay_.hotkey(now()); }
     void dismiss(bool hand_off = false) { overlay_.dismiss(now(), hand_off); }
+    void present() { overlay_.present(now()); }
+    // Gone with its hotkey while its process stays (the window was quit), or there again, hidden, for the settings that
+    // follow to register a hotkey as a launch's do.
+    void set_there(bool there);
+    bool take_notice(OverlayNotice& out);
     const Overlay& state() const noexcept { return overlay_; }
     // The application draws while the window is on the screen, and not while it is hidden.
     bool wants_frames() const noexcept { return on_screen(); }
@@ -91,11 +101,12 @@ public:
     void protect_focus(bool enabled, bool keyed) override;
     void yield_focus() override { yielded_ = true; }
     void transition(bool foreground_priority) override;
+    void noticed(OverlayNotice notice) override { notices_.push_back(notice); }
 
 private:
     static double now() noexcept;
     static OSStatus hotkey_event(EventHandlerCallRef, EventRef event, void* context);
-    OSStatus register_hotkey();
+    OSStatus register_hotkey(const std::string& code, std::uint32_t modifiers);
     void unregister_hotkey();
     void end_transition() noexcept;
     bool shown_to_person() const noexcept { return on_screen() && !window_.miniaturized && window_.alphaValue > 0; }
@@ -116,6 +127,8 @@ private:
     EventHotKeyRef hotkey_ = nullptr;
     EventHandlerRef hotkey_handler_ = nullptr;
     OverlayHotkeyPress press_;
+    OverlayHotkeyHolder holder_;
+    std::deque<OverlayNotice> notices_;
 };
 
 }  // namespace nexus::core::window

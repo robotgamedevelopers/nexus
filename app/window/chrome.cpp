@@ -222,6 +222,31 @@ Status TabStrip::reconcile_roster_tabs(const std::vector<TabState>& roster) {
     return Status::ok();
 }
 
+void TabStrip::reconcile_dashboard_tabs(const std::vector<TabState>& dashboards) {
+    const auto wanted = [&](const TabState& tab) {
+        return std::any_of(dashboards.begin(), dashboards.end(),
+                           [&](const TabState& d) { return d.tab_id == tab.tab_id; });
+    };
+    // Those that went, first: one that showed gives its place to its neighbour, as v2's closed tab does (v1.0.80, src/model.cpp
+    // remove_at, goes back to the tab selected before it, and to the neighbour when there was none).
+    bool changed = false;
+    for (std::size_t i = tabs_.size(); i-- > 0;) {
+        if (tabs_[i].group != TabGroup::Dashboard || wanted(tabs_[i])) continue;
+        const bool shown = tabs_[i].tab_id == active_tab_id_;
+        tabs_.erase(tabs_.begin() + static_cast<std::ptrdiff_t>(i));
+        if (shown) active_tab_id_ = tabs_.empty() ? 0 : tabs_[std::min(i, tabs_.size() - 1)].tab_id;
+        changed = true;
+    }
+    for (const TabState& tab : dashboards) {
+        if (find_tab(tab.tab_id) != nullptr) continue;
+        const std::size_t at = group_insert_index(TabGroup::Dashboard);
+        tabs_.insert(tabs_.begin() + static_cast<std::ptrdiff_t>(at), tab);
+        changed = true;
+    }
+    if (changed) cancel_drag();
+    if (find_tab(active_tab_id_) == nullptr) active_tab_id_ = tabs_.empty() ? 0 : tabs_[0].tab_id;
+}
+
 Status TabStrip::open_ai_named_session(std::uint64_t tab_id,
                                        std::uint64_t session_id,
                                        std::string name,

@@ -14,7 +14,9 @@ CONSTANTS MaxPrompts, MaxStarts, Fault
 \* conversation is still to be told them. carried: the open turn's prompt told them; cut before its end, they are owed
 \* again. lost: the running driver was handed over by a swap, so the text its start composed is not in this process.
 \* untold: a prompt that owed them went without them.
-\* restarting: a /restart waits for the open turn to end.
+\* restarting: a /restart waits to see its fresh driver up; the AI is stopped till then (AppRestart.tla has the whole of it).
+\* Two moments of it are one step here: the old driver still ending, with the start owed and no wait yet
+\* (app/drivers/tests/restart_test.cpp), and the fresh one up and not yet seen (AppRestart.tla, pending and seen).
 VARIABLES wait, alive, down, stopped, turn, q, given, sent, dropped, spawns, oks, stopEnded, conv, owed, carried, lost, untold, restarting
 
 ride == <<conv, owed, carried, lost, untold>>
@@ -36,7 +38,7 @@ Cut == owed' = (owed \/ carried) /\ carried' = FALSE /\ UNCHANGED <<conv, lost, 
 Submit ==
     /\ given < MaxPrompts
     /\ given' = given + 1
-    /\ stopped' = FALSE
+    /\ stopped' = FALSE /\ restarting' = FALSE
     /\ IF turn
        THEN q' = q + 1 /\ UNCHANGED <<wait, alive, down, turn, sent, ride>>
        ELSE IF alive /\ (~(owed /\ lost) \/ Fault = "handover-forgets")
@@ -44,7 +46,7 @@ Submit ==
             /\ carried' = owed /\ owed' = FALSE /\ untold' = (untold \/ (owed /\ lost))
             /\ UNCHANGED <<wait, alive, down, q, conv, lost>>
        ELSE q' = q + 1 /\ alive' = FALSE /\ down' = FALSE /\ wait' = Asked(wait) /\ UNCHANGED <<turn, sent, ride>>
-    /\ UNCHANGED <<dropped, spawns, oks, stopEnded, restarting>>
+    /\ UNCHANGED <<dropped, spawns, oks, stopEnded>>
 
 \* The read goes out. Fault "stop-ends-read": as the AI's own job, which its stop refuses.
 Take ==
@@ -68,40 +70,37 @@ Started ==
 LandOk ==
     /\ spawns < MaxStarts
     /\ IF wait = "loading" \/ (Fault = "late-lands" /\ ~alive)
-       THEN oks' = oks + (IF wait = "loading" THEN 1 ELSE 0) /\ wait' = "none" /\ Started
-       ELSE UNCHANGED <<wait, alive, down, turn, q, sent, spawns, oks, ride>>
-    /\ UNCHANGED <<stopped, given, dropped, stopEnded, restarting>>
+       THEN /\ oks' = oks + (IF wait = "loading" THEN 1 ELSE 0) /\ wait' = "none" /\ Started
+            \* The restart's driver is up: the stop ends, and the AI waits for the person.
+            /\ stopped' = (stopped /\ ~restarting) /\ restarting' = FALSE
+       ELSE UNCHANGED <<wait, alive, down, stopped, turn, q, sent, spawns, oks, ride, restarting>>
+    /\ UNCHANGED <<given, dropped, stopEnded>>
 
 \* Fault "refused-starts": a definition that cannot be read starts the driver without one (v2 before this row).
 LandRefused ==
     /\ spawns < MaxStarts
-    /\ IF wait # "loading" THEN UNCHANGED <<wait, alive, down, turn, q, sent, spawns, ride>>
-       ELSE /\ wait' = "none"
+    /\ IF wait # "loading" THEN UNCHANGED <<wait, alive, down, turn, q, sent, spawns, ride, restarting>>
+       ELSE /\ wait' = "none" /\ restarting' = FALSE
             /\ IF Fault = "refused-starts" THEN Started
                ELSE down' = TRUE /\ UNCHANGED <<alive, turn, q, sent, spawns, ride>>
-    /\ UNCHANGED <<stopped, given, dropped, oks, stopEnded, restarting>>
+    /\ UNCHANGED <<stopped, given, dropped, oks, stopEnded>>
 
 \* The person's stop: the wait ends and the queued prompts go. An open turn ends when the harness says so.
 Stop ==
     /\ wait' = "none" /\ stopped' = TRUE
-    /\ dropped' = dropped + q /\ q' = 0
-    /\ UNCHANGED <<alive, down, turn, given, sent, spawns, oks, stopEnded, ride, restarting>>
+    /\ dropped' = dropped + q /\ q' = 0 /\ restarting' = FALSE
+    /\ UNCHANGED <<alive, down, turn, given, sent, spawns, oks, stopEnded, ride>>
 
-\* A restart that waited for the turn ends the driver and asks its start now; what was queued since stays queued.
 TurnEnds ==
     /\ turn
-    /\ restarting' = FALSE
-    /\ IF restarting
-       THEN turn' = FALSE /\ alive' = FALSE /\ down' = FALSE /\ wait' = "wanted" /\ UNCHANGED <<q, sent>>
-       ELSE /\ UNCHANGED <<alive, down, wait>>
-            /\ IF q > 0 /\ ~stopped
-               THEN q' = q - 1 /\ sent' = sent + 1 /\ UNCHANGED turn
-               ELSE turn' = FALSE /\ UNCHANGED <<q, sent>>
+    /\ IF q > 0 /\ ~stopped
+       THEN q' = q - 1 /\ sent' = sent + 1 /\ UNCHANGED turn
+       ELSE turn' = FALSE /\ UNCHANGED <<q, sent>>
     /\ carried' = FALSE
-    /\ UNCHANGED <<stopped, given, dropped, spawns, oks, stopEnded, conv, owed, lost, untold>>
+    /\ UNCHANGED <<wait, alive, down, stopped, given, dropped, spawns, oks, stopEnded, conv, owed, lost, untold, restarting>>
 
 DriverEnds ==
-    /\ alive /\ ~restarting
+    /\ alive
     /\ alive' = FALSE /\ turn' = FALSE /\ down' = TRUE
     /\ Cut
     /\ UNCHANGED <<wait, stopped, q, given, sent, dropped, spawns, oks, stopEnded, restarting>>
@@ -112,14 +111,12 @@ Start ==
     /\ wait' = Asked(wait)
     /\ UNCHANGED <<alive, down, stopped, turn, q, given, sent, dropped, spawns, oks, stopEnded, ride, restarting>>
 
-\* The person's /restart: the stop, the old driver's end, and a start. With no turn open all in one step; else the end
-\* and the start wait for the turn's (TurnEnds). The AI stays stopped until the person prompts.
+\* The person's /restart: the stop, the old driver's end with its open turn, and a start, in one step.
 Restart ==
     /\ stopped' = TRUE /\ dropped' = dropped + q /\ q' = 0
-    /\ IF turn
-       THEN restarting' = TRUE /\ wait' = "none" /\ UNCHANGED <<alive, down>>
-       ELSE alive' = FALSE /\ down' = FALSE /\ wait' = "wanted" /\ UNCHANGED restarting
-    /\ UNCHANGED <<turn, given, sent, spawns, oks, stopEnded, ride>>
+    /\ alive' = FALSE /\ turn' = FALSE /\ down' = FALSE /\ wait' = "wanted" /\ restarting' = TRUE
+    /\ Cut
+    /\ UNCHANGED <<given, sent, spawns, oks, stopEnded>>
 
 \* A swap hands the running driver to the next process. What its start composed stays behind.
 Handover ==
@@ -157,6 +154,8 @@ TypeOK ==
 OneReadPerStart == spawns = oks
 \* A driver that is up waits for nothing.
 UpWaitsForNothing == alive => wait = "none"
+\* A restart that is starting has a start under way, and the AI is stopped meanwhile.
+RestartIsStarting == restarting => stopped /\ ~alive /\ wait # "none"
 \* A turn needs a driver.
 TurnNeedsDriver == turn => alive
 \* Every prompt was sent, waits, or was dropped by the person's stop.

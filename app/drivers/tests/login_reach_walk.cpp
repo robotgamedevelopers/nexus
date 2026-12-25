@@ -157,6 +157,13 @@ int main(int argc, char** argv) {
         while (records.size() <= steps) {
             const SessionSnapshot& s = w->snap();
             const std::string state(w->mgr->login_reach_state("s"));
+            const std::string_view now_boots = w->mgr->codex_boot_state("s");
+            if (s.queue.size() >= 4 && state == "ok" && s.open_turn == 0 && (now_boots == "none" || !s.driver_alive)) {
+                // The harness said it was the network once too often (kMaxCutsSaid): only the next prompt tries again, and
+                // the queue is as long as this walk lets it grow.
+                reset();
+                continue;
+            }
             switch (below(8)) {
                 case 0:
                 case 1: {

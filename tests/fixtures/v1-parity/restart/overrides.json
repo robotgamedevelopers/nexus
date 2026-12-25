@@ -2,15 +2,6 @@
   "about": "Deliberate v2 differences from the generator record in cases.jsonl. The parity test applies each patch and reports it. An override is only a difference we mean to keep.",
   "overrides": [
     {
-      "case": "words-after",
-      "reason": "v2 has no /restart window (row 2.9)",
-      "patch": {
-        "expect": {
-          "answer": "Use /restart on its own to restart this AI's driver."
-        }
-      }
-    },
-    {
       "case": "cut-at-stop-deadline",
       "reason": "no stopping window exists in v2: /restart never waits (row 2.9)",
       "patch": {

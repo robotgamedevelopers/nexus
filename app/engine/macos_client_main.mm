@@ -1,9 +1,9 @@
 // Nexus.app (macOS Client): hosts Core Layer 8 AppKit/IOSurface + Overlay hooks,
 // Core Layer 9 Rescue View (DisplayRuntime), dynamic application.dylib live hot-swap
 // at frame boundaries, crash fallback to Rescue View, and Core Layer 4 SSP client E2E.
+#include "app/engine/application_pair.h"
 #include "app/engine/engine.h"
 #include "app/engine/macos_travel.h"
-#include "app/engine/composer_caret_channel.h"
 #include "app/runtime/loader.h"
 #include "core/rescue/rescue.h"
 #include "core/window/internal.h"
@@ -12,14 +12,14 @@
 #import <Foundation/Foundation.h>
 
 #include <algorithm>
-#include <cerrno>
 #include <chrono>
+#include <cmath>
+#include <csignal>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <memory>
-#include <poll.h>
 #include <string>
 #include <thread>
 #include <utility>
@@ -60,286 +60,21 @@ std::string default_dylib_beside_exe(const char* argv0) {
 }
 
 using nexus::app::engine::EngineConfig;
+namespace ae = nexus::app::engine;
 namespace cw = nexus::core::window;
 namespace cr = nexus::core::rescue;
 namespace ci = nexus::core::interface;
 namespace cp = nexus::core::platform;
 
-constexpr cw::OwnerId kWindowOwner = 1;
-using Clock = std::chrono::steady_clock;
-constexpr auto kFrameBudget = std::chrono::seconds(5);
-
-cp::Status render_rescue(cr::DisplayRuntime& display, const std::string& message);
+constexpr auto kOnceBudget = std::chrono::seconds(20);
+// The app's own menu, which shows only where nexus is no overlay.
+constexpr char kQuitLabel[] = "Quit Nexus";
 
 const char* application_name(ci::Side side) {
     return side == ci::Side::server ? "application server" : "application window";
 }
 
-class ApplicationChild {
-public:
-    explicit ApplicationChild(ci::Side side) : side_(side), session_(ci::Role::core, limits()) {}
-
-    cp::Status start(const EngineConfig& cfg, const std::string& exe, const std::string& dylib_path) {
-        cp::SpawnOptions options;
-        const char* mode = side_ == ci::Side::server ? "--app-server" : "--app-window";
-        options.argv = {exe, mode, "--dylib", dylib_path, "--state-dir", cfg.state_dir};
-        if (cfg.fold_peer_talk && side_ == ci::Side::window) options.argv.push_back("--fold-peer-talk");
-        if (!cfg.game_root().empty()) {
-            options.argv.insert(options.argv.end(), {"--repo-root", cfg.game_root()});
-        }
-        cp::Handle app_end;
-        if (auto st = cp::local_pair(connection_, app_end); !st.ok()) return st;
-        options.handles = {{0, app_end.get()}};
-        const auto stderr_handle = cp::standard_handle(2);
-        if (stderr_handle != cp::invalid_handle) options.handles.push_back({2, stderr_handle});
-        return cp::Process::spawn(options, process_);
-    }
-
-    cp::Status accept_ready() {
-        // The server opens durable state before hello. Allow startup more time
-        // than a message on an established connection.
-        const auto deadline = Clock::now() + kFrameBudget;
-        pollfd descriptor{static_cast<int>(connection_.get()), POLLIN, 0};
-        for (;;) {
-            const auto remaining = std::chrono::ceil<std::chrono::milliseconds>(deadline - Clock::now());
-            if (remaining.count() <= 0) return {cp::Code::closed, 0, "startup handshake timed out"};
-            const int ready = ::poll(&descriptor, 1, static_cast<int>(remaining.count()));
-            if (ready > 0) break;
-            if (ready == 0) return {cp::Code::closed, 0, "startup handshake timed out"};
-            if (errno != EINTR) return {cp::Code::os, errno, "could not poll for startup handshake"};
-        }
-        ci::Hello hello;
-        if (auto st = session_.accept_hello(connection_, hello); !st.ok()) return st;
-        if (hello.side != side_) return {cp::Code::invalid, 0, "hello named the other side"};
-        ci::Message message;
-        if (auto st = session_.recv(connection_, message); !st.ok()) return st;
-        if (message.kind != ci::MessageKind::ready || message.ready.side != side_) {
-            return {cp::Code::invalid, 0, "expected ready from the same side"};
-        }
-        return {};
-    }
-
-    cp::Status send(const ci::Message& message) {
-        return session_.send(connection_, message);
-    }
-
-    cp::Status receive(ci::Message& message, bool& received) {
-        return session_.poll_recv(connection_, message, received);
-    }
-
-    void close_connection() { connection_.reset(); }
-
-    bool exited() {
-        if (!process_.running()) return true;
-        cp::ExitStatus status{};
-        bool ended = false;
-        return process_.poll(ended, status).ok() && ended;
-    }
-
-private:
-    static ci::Limits limits() {
-        ci::Limits limits;
-        limits.io_timeout_ms = 250;
-        return limits;
-    }
-
-    ci::Side side_;
-    cp::Process process_;
-    cp::Handle connection_;
-    ci::Session session_;
-};
-
-cp::Status child_status(ci::Side side, cp::Status status) {
-    if (!status.ok()) status.what = std::string(application_name(side)) + ": " + status.what;
-    return status;
-}
-
-class LocalApplicationPair {
-public:
-    cp::Status start(const EngineConfig& cfg, const std::string& dylib_path) {
-        std::string exe;
-        if (auto st = cp::self_path(exe); !st.ok()) return st;
-        if (auto st = server_.start(cfg, exe, dylib_path); !st.ok()) return child_status(ci::Side::server, st);
-        if (auto st = window_.start(cfg, exe, dylib_path); !st.ok()) return child_status(ci::Side::window, st);
-        if (auto st = server_.accept_ready(); !st.ok()) return child_status(ci::Side::server, st);
-        return child_status(ci::Side::window, window_.accept_ready());
-    }
-
-    ~LocalApplicationPair() {
-        window_.close_connection();
-        server_.close_connection();
-        // EOF permits the engines to release their stores and held work. Process
-        // owns the fallback termination when either child cannot exit on EOF.
-        const auto deadline = Clock::now() + std::chrono::milliseconds(250);
-        while (Clock::now() < deadline) {
-            const bool window_exited = window_.exited();
-            const bool server_exited = server_.exited();
-            if (window_exited && server_exited) break;
-            std::this_thread::sleep_for(std::chrono::milliseconds(5));
-        }
-    }
-
-    bool exchanged_sync() const { return forwarded_window_sync_ && forwarded_server_sync_; }
-
-    cp::Status step(cr::DisplayRuntime& display, const ci::FrameTick& tick) {
-        auto& presenter = display.presenter();
-        // Keep only one frame request in flight. A slow application cannot queue
-        // up obsolete frames or stall the next Cocoa event poll with writes.
-        for (int i = 0; i < 32; ++i) {
-            ci::Message from_server;
-            ci::Message from_window;
-            bool server_message = false;
-            bool window_message = false;
-            if (auto st = server_.receive(from_server, server_message); !st.ok()) {
-                return child_status(ci::Side::server, st);
-            }
-            if (auto st = window_.receive(from_window, window_message); !st.ok()) {
-                return child_status(ci::Side::window, st);
-            }
-            if (!server_message && !window_message) break;
-            if (server_message) {
-                if (auto st = handle_server(from_server); !st.ok()) return st;
-            }
-            if (window_message) {
-                if (auto st = handle_window(presenter, from_window); !st.ok()) return st;
-            }
-        }
-        if (auto st = heartbeat_server(Clock::now()); !st.ok()) return st;
-
-        for (int i = 0; i < 64; ++i) {
-            ci::Message input;
-            cw::OwnerId target = cw::kRescueOwner;
-            bool rescue_toggle = false;
-            const bool received = presenter.pop_input(input, target, rescue_toggle);
-            if (rescue_toggle) {
-                if (presenter.snapshot().rescue_active) {
-                    if (auto st = render_rescue(display, "Press the rescue shortcut again to return to Nexus.\r\n"); !st.ok()) {
-                        return st;
-                    }
-                }
-                continue;
-            }
-            if (!received) break;
-            if (target == kWindowOwner) {
-                if (auto st = window_.send(input); !st.ok()) return st;
-            }
-        }
-
-        if (pending_frame_ != 0) {
-            if (Clock::now() >= deadline_) {
-                return cp::Status{cp::Code::closed, 0, "application window stopped producing frames"};
-            }
-            return {};
-        }
-        // Nothing is drawn for a hidden overlay; the window's sync goes on. A show asks for a frame in the tick it begins.
-        if (!presenter.wants_frames()) return heartbeat_window(tick.frame_number);
-        ci::Message frame;
-        frame.kind = ci::MessageKind::frame_tick;
-        frame.frame_tick = tick;
-        if (auto st = window_.send(frame); !st.ok()) return st;
-        pending_frame_ = tick.frame_number;
-        deadline_ = Clock::now() + kFrameBudget;
-        return {};
-    }
-
-private:
-    static bool pair_channel(const ci::Message& message) {
-        return message.kind == ci::MessageKind::channel && message.channel.name.rfind("app.pair.", 0) == 0;
-    }
-
-    static bool sync_state_data(const ci::Message& message) {
-        return message.channel.name == "app.pair.sync.state" &&
-               message.channel.op == ci::ChannelOp::data && !message.channel.payload.empty();
-    }
-
-    cp::Status handle_server(const ci::Message& message) {
-        if (pair_channel(message)) {
-            if (auto st = window_.send(message); !st.ok()) return child_status(ci::Side::window, st);
-            forwarded_server_sync_ |= sync_state_data(message);
-        } else if (message.kind == ci::MessageKind::heartbeat &&
-                   message.heartbeat.side == ci::Side::server && message.heartbeat.round == beat_round_) {
-            beat_pending_ = false;
-        }
-        return {};
-    }
-
-    cp::Status handle_window(cw::Presenter& presenter, ci::Message& message) {
-        if (pair_channel(message)) {
-            if (auto st = server_.send(message); !st.ok()) return child_status(ci::Side::server, st);
-            forwarded_window_sync_ |= sync_state_data(message);
-            return {};
-        }
-        namespace caret = nexus::app::engine::composer_caret;
-        if (message.kind == ci::MessageKind::channel && message.channel.name == caret::kChannelName) {
-            if (pending_frame_ != 0) (void)caret::decode(message.channel, window_caret_);
-            return {};
-        }
-        if (message.kind == ci::MessageKind::heartbeat && message.heartbeat.round == window_beat_) window_beat_ = 0;
-        if (message.kind != ci::MessageKind::surface) return {};
-        const auto& s = message.surface;
-        if (pending_frame_ == 0 || s.frame_number != pending_frame_ ||
-            s.kind != ci::SurfaceKind::iosurface || !message.handle.valid() ||
-            (s.format != 1 && s.format != 2)) {
-            return {cp::Code::invalid, 0, "application returned an invalid IOSurface frame"};
-        }
-        const auto format = s.format == 2 ? cw::PixelFormat::bgra8 : cw::PixelFormat::rgba8;
-        const cw::SurfaceDesc desc{s.frame_number, s.width_px, s.height_px, s.scale, s.kind, s.stride, format, window_caret_,
-                                    s.frame_number};
-        if (auto st = presenter.submit_surface(kWindowOwner, desc, nullptr, std::move(message.handle)); !st.ok()) {
-            return st;
-        }
-        pending_frame_ = 0;
-        return {};
-    }
-
-    // One in flight, as with frames.
-    cp::Status heartbeat_window(std::uint64_t round) {
-        if (window_beat_ != 0) {
-            if (Clock::now() >= deadline_) return {cp::Code::closed, 0, "application window stopped answering"};
-            return {};
-        }
-        ci::Message message;
-        message.kind = ci::MessageKind::heartbeat;
-        message.heartbeat.side = ci::Side::window;
-        message.heartbeat.round = round;
-        if (auto st = window_.send(message); !st.ok()) return child_status(ci::Side::window, st);
-        window_beat_ = round;
-        deadline_ = Clock::now() + kFrameBudget;
-        return {};
-    }
-
-    cp::Status heartbeat_server(Clock::time_point now) {
-        if (beat_pending_) {
-            if (now >= beat_timeout_) return {cp::Code::closed, 0, "application server stopped answering"};
-            return {};
-        }
-        if (now < next_beat_) return {};
-        ci::Message message;
-        message.kind = ci::MessageKind::heartbeat;
-        message.heartbeat.side = ci::Side::server;
-        message.heartbeat.round = ++beat_round_;
-        if (auto st = server_.send(message); !st.ok()) return child_status(ci::Side::server, st);
-        beat_pending_ = true;
-        beat_timeout_ = now + kFrameBudget;
-        next_beat_ = now + std::chrono::seconds(1);
-        return {};
-    }
-
-    ApplicationChild server_{ci::Side::server};
-    ApplicationChild window_{ci::Side::window};
-    bool forwarded_server_sync_ = false;
-    bool forwarded_window_sync_ = false;
-    bool beat_pending_ = false;
-    std::uint64_t beat_round_ = 0;
-    Clock::time_point next_beat_{};
-    Clock::time_point beat_timeout_{};
-    cw::TextCaret window_caret_{};
-    std::uint64_t pending_frame_ = 0;
-    std::uint64_t window_beat_ = 0;  // the heartbeat the window has not answered; 0 for none
-    Clock::time_point deadline_{};
-};
-
-int run_application_child(ci::Side side, const EngineConfig& cfg, const std::string& dylib_path) {
+int run_application_child(ci::Side side, const EngineConfig& cfg, const std::string& dylib_path, bool expect_handover) {
     if (!cp::is_lifeline_handle(cp::standard_handle(0))) {
         std::fprintf(stderr, "Nexus.app %s requires an inherited IPC connection\n", application_name(side));
         return 2;
@@ -356,30 +91,13 @@ int run_application_child(ci::Side side, const EngineConfig& cfg, const std::str
     auto status = nexus::app::runtime::AppModule::load(dylib_path, module);
     if (status.ok()) {
         cp::Handle conn(cp::standard_handle(0));
-        status = module.run(side, conn, false, 0, 0);
+        status = module.run(side, conn, expect_handover, 0, 0);
     }
     if (!status.ok()) {
         std::fprintf(stderr, "Nexus.app %s: %s\n", application_name(side), status.what.c_str());
         return 1;
     }
     return 0;
-}
-
-cp::Status render_rescue(cr::DisplayRuntime& display, const std::string& message) {
-    display.rescue().activate_chord();
-    display.feed_pty(reinterpret_cast<const std::uint8_t*>(message.data()), message.size());
-    constexpr std::uint32_t width = 640, height = 360;
-    std::vector<std::uint8_t> pixels(width * height * 4u);
-    cr::RenderTarget target{pixels.data(), width, height, width * 4u, 1, cr::RenderTarget::PixelFormat::rgba8};
-    if (const auto st = display.rescue().render(target); !st.ok()) return {st.code, st.os_error, st.what};
-    return display.presenter().submit_rescue_rgba(width, height, target.stride_bytes, pixels.data());
-}
-
-cp::Status show_window_failure(cr::DisplayRuntime& display, const cp::Status& failure) {
-    auto& presenter = display.presenter();
-    if (auto st = presenter.notify_owner_fault(kWindowOwner, true); !st.ok()) return st;
-    if (auto st = presenter.enter_rescue(); !st.ok()) return st;
-    return render_rescue(display, "Local application pair failed. See the client log.\r\n\r\n" + failure.what + "\r\n");
 }
 
 cp::Status resolve_desktop_state(const std::string& given, const std::filesystem::path& home,
@@ -414,21 +132,11 @@ cp::Status resolve_desktop_state(const std::string& given, const std::filesystem
     return {};
 }
 
-// Between ticks the main run loop runs, so that a timer set on it (the overlay's, for the app switcher's keys) fires.
-void wait_in_run_loop(double seconds) {
-    const double end = CFAbsoluteTimeGetCurrent() + seconds;
-    for (double left = seconds; left > 0 && left <= seconds; left = end - CFAbsoluteTimeGetCurrent()) {
-        @autoreleasepool {
-            // Finished: the loop has nothing to wait for, so it would return at once each time.
-            if (CFRunLoopRunInMode(kCFRunLoopDefaultMode, left, false) == kCFRunLoopRunFinished) {
-                std::this_thread::sleep_for(std::chrono::duration<double>(left));
-                return;
-            }
-        }
-    }
-}
+// launchd, and `kill`, ask with this one: nexus quits as from its menu.
+volatile std::sig_atomic_t asked_to_end = 0;
 
-int run_live_window(EngineConfig cfg, const std::string& dylib_path, bool headless, bool overlay, bool once) {
+int run_live_window(EngineConfig cfg, const std::string& dylib_path, bool headless, bool overlay, bool once,
+                    bool fault_once) {
     const auto failure = [](const cp::Status& st) {
         std::fprintf(stderr, "Nexus.app: %s\n", st.what.c_str());
         return 1;
@@ -438,52 +146,104 @@ int run_live_window(EngineConfig cfg, const std::string& dylib_path, bool headle
     opts.headless = headless;
     opts.overlay = overlay;
     opts.global_overlay_hotkey = overlay && !headless;
+    opts.overlay_settings_follow = true;
     opts.title = "Nexus";
+    opts.quit_label = kQuitLabel;
     opts.initial.width_px = cfg.viewport_w;
     opts.initial.height_px = cfg.viewport_h;
     opts.initial.scale = cfg.scale;
+    if (!headless) {
+        // v1's window as it opens (policy/rules/config.json window_width and window_height), in points, at the display's
+        // own scale. From then on every tick carries the window's real size and scale.
+        const CGFloat scale = NSScreen.mainScreen.backingScaleFactor;
+        opts.initial.scale = scale > 0.0 ? static_cast<float>(scale) : 1.0f;
+        opts.initial.width_px = static_cast<std::uint32_t>(std::lround(1000.0f * opts.initial.scale));
+        opts.initial.height_px = static_cast<std::uint32_t>(std::lround(780.0f * opts.initial.scale));
+    }
     // Use the Apple backing even without a window server so --once tests import
-    // the child’s real IOSurface, instead of treating its handle as opaque.
+    // the child's real IOSurface, instead of treating its handle as opaque.
     if (auto st = display.open(opts, 3, cw::make_backend_host()); !st.ok()) return failure(st);
     auto& presenter = display.presenter();
     if (!headless) {
         if (!presenter.has_native_display()) return failure({cp::Code::os, 0, "no macOS GUI session"});
     }
-    if (auto st = presenter.activate_initial(kWindowOwner); !st.ok()) return failure(st);
 
-    auto pair = std::make_unique<LocalApplicationPair>();
-    auto status = pair->start(cfg, dylib_path);
-    const auto once_deadline = Clock::now() + kFrameBudget;
+    std::string exe;
+    if (auto st = cp::self_path(exe); !st.ok()) return failure(st);
+    ae::ApplicationPair::Options options;
+    options.overlay = opts.global_overlay_hotkey;
+    options.command = [&](ci::Side side, bool handover) {
+        std::vector<std::string> argv = {exe, side == ci::Side::server ? "--app-server" : "--app-window", "--dylib",
+                                         dylib_path, "--state-dir", cfg.state_dir};
+        if (cfg.fold_peer_talk && side == ci::Side::window) argv.push_back("--fold-peer-talk");
+        if (!cfg.game_root().empty()) argv.insert(argv.end(), {"--repo-root", cfg.game_root()});
+        if (handover) argv.push_back(ae::kHandoverArgument);
+        return argv;
+    };
+    ae::ApplicationPair pair(std::move(options), display);
+    pair.before_close = [&presenter] { presenter.unwatch(); };
+    pair.native_window = [&presenter](bool there) { presenter.set_there(there); };
+    presenter.on_terminate([&pair] { pair.quit_and_wait(); });
+    std::signal(SIGTERM, [](int) { asked_to_end = 1; });
+    pair.begin();
+    // The window itself cannot go on: the children still end in order, with what they hold saved.
+    const auto give_up = [&](const cp::Status& st) {
+        pair.quit_and_wait();
+        return failure(st);
+    };
+
+    std::int64_t server_before = 0;
+    bool faulted = false, saw_rescue = false;   // --fault-once: the window was killed, and the rescue view came up for it
+    const auto once_deadline = std::chrono::steady_clock::now() + kOnceBudget;
     for (;;) {
         @autoreleasepool {
-            if (!status.ok()) {
-                (void)failure(status);
-                if (headless) return 1;
-                pair.reset();
-                if (auto st = show_window_failure(display, status); !st.ok()) return failure(st);
-                status = {};
-            }
+            // Nothing here sleeps: the loop turns when the display is ready for a frame, the person did something, or a
+            // side sent something, and what came is shown or sent on in the same turn.
+            cw::FrameWake wake;
+            if (auto st = presenter.wait(pair.connections(), wake); !st.ok()) return give_up(st);
+            if (wake.display_ticked) pair.display_ticked(wake.present_at_ns);
+            if (auto st = pair.receive(); !st.ok()) return give_up(st);
+            if (asked_to_end || presenter.take_quit_asked()) pair.quit();
+            if (pair.done()) return 0;
             ci::FrameTick tick;
-            const auto ticked = presenter.tick_frame(tick);
-            if (presenter.native_close_requested()) return 0;
-            if (!ticked.ok()) return failure(ticked);
-            if (once && Clock::now() >= once_deadline) {
-                return failure({cp::Code::closed, 0, "local application pair did not complete sync and render"});
-            }
-            if (once && pair->exchanged_sync() && presenter.snapshot().presented_owner == kWindowOwner) {
-                std::uint32_t w = 0, h = 0;
-                std::vector<std::uint8_t> pixels;
-                if (auto st = presenter.readback_presented(w, h, pixels); !st.ok()) return failure(st);
-                if (w != tick.width_px || h != tick.height_px ||
-                    std::none_of(pixels.begin(), pixels.end(), [](std::uint8_t value) { return value != 0; })) {
-                    return failure({cp::Code::invalid, 0, "application presented an empty or wrong-sized first frame"});
+            if (auto st = presenter.tick_frame(tick); !st.ok()) return give_up(st);
+            // The window's close button ends the window, as /quit does: the server and every AI go on.
+            if (presenter.native_close_requested()) pair.quit_window();
+            if (presenter.take_reopened()) pair.open_window();
+            if (once) {
+                saw_rescue |= presenter.snapshot().rescue_active;
+                if (!faulted && !pair.last_failure().empty()) return give_up({cp::Code::closed, 0, pair.last_failure()});
+                if (std::chrono::steady_clock::now() >= once_deadline)
+                    return give_up({cp::Code::closed, 0, "local application pair did not complete sync and render"});
+                if (pair.exchanged_sync() && presenter.snapshot().presented_owner == pair.window_owner()) {
+                    std::uint32_t w = 0, h = 0;
+                    std::vector<std::uint8_t> pixels;
+                    if (auto st = presenter.readback_presented(w, h, pixels); !st.ok()) return failure(st);
+                    if (w != tick.width_px || h != tick.height_px ||
+                        std::none_of(pixels.begin(), pixels.end(), [](std::uint8_t value) { return value != 0; })) {
+                        return failure({cp::Code::invalid, 0, "application presented an empty or wrong-sized first frame"});
+                    }
+                    if (fault_once && !faulted) {
+                        auto* window = pair.process_for_test(ae::AppKeeper::Child::window);
+                        server_before = pair.process_for_test(ae::AppKeeper::Child::server)->pid();
+                        if (auto st = window->kill_group(); !st.ok()) return give_up(st);
+                        faulted = true;
+                    } else if (!fault_once || (saw_rescue && !presenter.snapshot().rescue_active && !display.rescue().active())) {
+                        const auto* server = pair.process_for_test(ae::AppKeeper::Child::server);
+                        if (fault_once && (server == nullptr || server->pid() != server_before))
+                            return give_up({cp::Code::invalid, 0, "the server did not outlive its window"});
+                        pair.quit_and_wait();
+                        if (fault_once) {
+                            std::printf("Nexus.app restart ok: Rescue shown, a new window presented %ux%u, the same server\n", w, h);
+                            return 0;
+                        }
+                        std::printf("Nexus.app interactive startup ok: bidirectional local sync and child IOSurface %ux%u\n", w, h);
+                        return 0;
+                    }
                 }
-                std::printf("Nexus.app interactive startup ok: bidirectional local sync and child IOSurface %ux%u\n", w, h);
-                return 0;
             }
-            if (pair) status = pair->step(display, tick);
+            if (auto st = pair.step(tick); !st.ok()) return give_up(st);
         }
-        wait_in_run_loop(0.016);
     }
 }
 
@@ -515,6 +275,8 @@ int main(int argc, char** argv) {
         bool overlay = true;
         bool send_shutdown = false;
         bool once = false;
+        bool expect_handover = false;
+        bool fault_once = false;
 
         for (int i = 1; i < argc; ++i) {
             const std::string arg = argv[i];
@@ -535,7 +297,9 @@ int main(int argc, char** argv) {
             else if (arg == "--connect-file") connect_file = next_val();
             else if (arg == "--app-window" && i == 1) mode = "app-window";
             else if (arg == "--app-server" && i == 1) mode = "app-server";
+            else if (arg == ae::kHandoverArgument) expect_handover = true;
             else if (arg == "--once") once = true;
+            else if (arg == "--fault-once") once = fault_once = true;
             else if (arg == "--gui") headless = false;
             else if (arg == "--headless") headless = true;
             else if (arg == "--no-overlay") overlay = false;
@@ -569,14 +333,14 @@ int main(int argc, char** argv) {
 
         if (application_child) {
             const auto side = mode == "app-server" ? ci::Side::server : ci::Side::window;
-            return run_application_child(side, cfg, dylib_path);
+            return run_application_child(side, cfg, dylib_path, expect_handover);
         }
         if (mode == "interactive") {
             if (once && !headless) {
                 std::fprintf(stderr, "Nexus.app: --once requires --headless\n");
                 return 2;
             }
-            return run_live_window(cfg, dylib_path, headless, overlay, once);
+            return run_live_window(cfg, dylib_path, headless, overlay, once, fault_once);
         }
 
         if (mode == "ssp-client") {
