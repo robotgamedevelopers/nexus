@@ -435,6 +435,27 @@ void test_input_translation_and_rescue_chord() {
     CHECK(p.pop_input(msg, target, rescue_toggle));
     CHECK(msg.input.text.empty());
 
+    // A paste with everything a clipboard can hold, its image's file sent with the message; the next event carries none.
+    win::WindowEvent whole{};
+    whole.kind = iface::InputKind::paste;
+    whole.paste_text = "words";
+    whole.files = {"/tmp/a b.png"};
+    nexus::core::platform::Handle image, image_far;
+    CHECK_OK(nexus::core::platform::local_pair(image, image_far));
+    whole.image = std::make_shared<nexus::core::platform::Handle>(std::move(image));
+    whole.image_bytes = 3;
+    CHECK_OK(p.inject_event(whole));
+    win::WindowEvent click{};
+    click.kind = iface::InputKind::pointer_down;
+    click.clicks = 2;
+    CHECK_OK(p.inject_event(click));
+    CHECK(p.pop_input(msg, target, rescue_toggle));
+    CHECK(msg.input.kind == iface::InputKind::paste && msg.input.text == "words" && msg.input.files == whole.files &&
+          msg.input.image_bytes == 3 && msg.handle.valid());
+    CHECK(p.pop_input(msg, target, rescue_toggle));
+    CHECK(msg.input.kind == iface::InputKind::pointer_down && msg.input.clicks == 2 && msg.input.files.empty() &&
+          msg.input.image_bytes == 0 && !msg.handle.valid());
+
     // Inject Cmd+Ctrl+Shift+R + trailing Text("R") + KeyUp('R'): ALL MUST BE INTERCEPTED & NEVER REACH APP!
     win::WindowEvent chord_down{};
     chord_down.kind = iface::InputKind::key_down;
@@ -1202,6 +1223,36 @@ void test_overlay_is_revealed_by_a_fresh_frame() {
     }
 }
 
+// A still window answers the tick with "unchanged" and sends no surface: the one it gave before is its frame for that
+// tick, so the overlay is revealed by it, if it is of the window's size; and only the owner on the screen reveals.
+void test_overlay_is_revealed_by_an_unchanged_frame() {
+    phase("test_overlay_is_revealed_by_an_unchanged_frame");
+    overlay_fake::Port port;
+    win::Overlay overlay(port);
+    FaultControl ctrl;
+    ctrl.overlay = &overlay;
+    win::Presenter p;
+    win::WindowOptions opts;
+    opts.initial = {16, 16, 1.0f, {}, true};
+    CHECK_OK(p.open_with_host(opts, std::make_unique<MockBackendHost>(win::make_headless_backend_host(), &ctrl)));
+    CHECK_OK(p.activate_initial(1));
+    CHECK_REFUSED(p.frame_unchanged(2, 1), platform::Code::not_found);
+    const auto px = solid_rgba(16, 16, 0xAAu, 0x10u, 0x20u, 0xFFu);
+    iface::FrameTick before{}, tick{};
+    CHECK_OK(p.tick_frame(before));
+    win::SurfaceDesc d{before.frame_number, 16, 16, 1.0f, iface::SurfaceKind::shm, 16u * 4u, win::PixelFormat::rgba8};
+    d.answers_tick = before.frame_number;
+    CHECK_OK(p.submit_surface(1, d, px.data()));
+    CHECK_OK(p.tick_frame(before));
+    ctrl.press_hotkey = true;
+    CHECK_OK(p.tick_frame(tick));
+    CHECK(overlay.veiled());
+    CHECK_OK(p.frame_unchanged(1, before.frame_number));  // the answer to a tick from before the press
+    CHECK(overlay.veiled());
+    CHECK_OK(p.frame_unchanged(1, tick.frame_number));
+    CHECK(!overlay.veiled() && port.alpha > 0);
+}
+
 int main() {
     test_geometry_and_refusals();
     test_invalid_custom_rescue_chord_refused();
@@ -1217,5 +1268,6 @@ int main() {
     test_slice1_surface_bounds_and_last_frame_preservation();
     test_linux_external_shm_no_sigbus();
     test_overlay_is_revealed_by_a_fresh_frame();
+    test_overlay_is_revealed_by_an_unchanged_frame();
     return check::finish("window");
 }

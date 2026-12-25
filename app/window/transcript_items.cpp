@@ -45,6 +45,17 @@ void TranscriptItems::clear() {
 }
 
 void TranscriptItems::clear_for(const std::vector<std::uint64_t>& seqs, const ItemSizes& sizes) {
+    if (entries_ == 0 && !kept_.empty()) {
+        // Not grouped since the last time: what was kept then stands, but for the entries that changed or went.
+        std::vector<std::uint64_t> same;
+        for (const std::uint64_t seq : seqs) {
+            if (seq != 0) same.push_back(seq);
+        }
+        kept_.erase(std::remove_if(kept_.begin(), kept_.end(), [&](const Kept& k) {
+            return !std::binary_search(same.begin(), same.end(), k.first) || !std::binary_search(same.begin(), same.end(), k.last);
+        }), kept_.end());
+        return;
+    }
     std::vector<Kept> kept;
     std::vector<Item> parts;
     for (std::size_t i = 0, next = 0; i < items_.size(); i = next) {
@@ -100,6 +111,7 @@ void TranscriptItems::take_back(const ItemSource& source) {
 
 void TranscriptItems::forget_heights() {
     for (auto& item : items_) item.height = 0;
+    for (auto& part : kept_parts_) part.height = 0;
 }
 
 void TranscriptItems::push(Item item) { items_.push_back(item); }

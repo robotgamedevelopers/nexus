@@ -261,9 +261,10 @@ private:
                 p.boot_kind = 1;
                 p.boot_id = json_id(line).value_or(0);
             } else if (line.find("\"method\":\"account/read\"") != std::string_view::npos) {
-                // Between the two boot steps, answered at once: models/CodexBoot.tla has the account's own.
+                // Between the two it reads its account (models/CodexBoot.tla has that step): signed in, and answered at
+                // once, so a bootok goes from initialize to the thread as the model has it.
                 p.out.push_back("{\"id\":" + std::to_string(json_id(line).value_or(0)) +
-                                R"(,"result":{"account":{"type":"chatgpt","planType":"plus"}}})");
+                                R"(,"result":{"account":{"type":"chatgpt","email":"person@example.com","planType":"plus"},"requiresOpenaiAuth":true}})");
             } else if (line.find("\"method\":\"thread/start\"") != std::string_view::npos ||
                        line.find("\"method\":\"thread/resume\"") != std::string_view::npos) {
                 p.boot_kind = 2;

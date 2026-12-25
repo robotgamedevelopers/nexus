@@ -21,7 +21,7 @@ Two references, and why:
 - `main@01058c7a` (v1.0.73, the v1 freeze the v2 sync took). Its `/stop` blank slate (`src/server/supervisor.cpp:1064` `Supervisor::blankSlate`, `src/sync/hub.cpp:5993` `Hub::blankSlate`) and its ended-work notice (`src/server/supervisor.cpp:2818-2828` `endedWorkBlock`, `:1841-1859`) are the parts `/restart` reuses, and are cited from main.
 - `rowan/restart-on-1903@ede2c0499` (on main `c51d389de`). That branch is where the person's restart of an AI's driver was built. It never merged.
 
-On main today, a `/restart` typed in an AI's tab restarts the window only (`policy/rules/client/window.star`, the window command). It does not restart the AI's driver. This fixture's driven rows implement the owner's ruling of 2026-12-11 ("Restart should restart", "you should probably implicitly /stop before you restart"), not v1's current behaviour on main. Main's window-only `/restart` is recorded as case `window-own`, not as a target. v2 has no `/restart window`.
+On main today, a `/restart` typed in an AI's tab restarts the window only (`policy/rules/client/window.star`, the window command). It does not restart the AI's driver. This fixture's driven rows implement the owner's ruling of 2026-12-11 ("Restart should restart", "you should probably implicitly /stop before you restart"), not v1's current behaviour on main. Main's window-only `/restart` is recorded as case `window-own`, not as a target.
 
 The admin's restart of another AI does exist on main (`nexus_bus_status` action `restart`, `Drivers::adminRestart`). v2 has no such verb yet. That is a real gap under roadmap row 1.6, which is why `admin-keeps-stop`, `admin-keeps-sign-in` and `admin-friend-note` stay listed.
 
@@ -36,7 +36,6 @@ The admin's restart of another AI does exist on main (`nexus_bus_status` action 
 
 `overrides.json`, beside `cases.jsonl`, is the shared shape from `tests/behaviour/v1-parity/common/overrides.h`: `about`, then `overrides` of `{case, reason, patch}`. A missing file means no overrides. The test applies each patch, prints `v1_parity_restart: named difference: <case>: <reason>`, and summarizes `v1_parity_restart: N cases, D named differences, F failed`.
 
-- `words-after`: v2 has no `/restart window`. The answer is "Use /restart on its own to restart this AI's driver."
 - `cut-at-stop-deadline`: no stopping window exists in v2; `/restart` never waits. A live driver is cut at once: "This turn was ended by the restart: its driver was ended with its child agents before the turn's end." `cut-on-exit-while-stopping` is not overridden: a driver that has already exited is cut with "its driver exited before the turn's end."
 
 ## Driven
@@ -65,7 +64,7 @@ These come from the unmerged branch `restart-on-1903`, not from main's current `
 
 ### On main, not a v2 /restart target
 
-- `window-own`: on main, `/restart` in an AI's tab restarts the window only. `words-after` shows that extra words do not restart the AI. v2 has no `/restart window`.
+- `window-own`: on main, `/restart` in an AI's tab restarts the window only. `words-after` shows that extra words do not restart the AI. v2 has both: `/restart` for the AI and `/restart window` for the window.
 
 ### Roadmap row 2.10
 

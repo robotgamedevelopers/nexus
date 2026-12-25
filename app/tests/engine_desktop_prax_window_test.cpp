@@ -393,6 +393,24 @@ void test_prax_header(const char* repo_root) {
         click_at(alpha_x, false);
         require(!lock.draws_content() && desktop.shell().tab_strip().active_tab_id() == beta.tab_id,
                 "at 2070 s, 70 s after the unlock, the window locks: the hover kept nothing awake");
+        // No input at all: the frame drawn at the lock's time is the lock's, with nothing of the header in it.
+        lock = window::ClientLock(60.0, true);
+        g_now = 3000.0;
+        require(lock.answer(lock.prompt(), window::LockAnswer::Granted, g_now), "unlocked at 3000 s");
+        g_now = 3059.0;
+        render_at(1010);
+        require(lock.draws_content(), "at 3059 s it is unlocked still");
+        // The selected tab's blue, at whatever light its pulse has: nothing else up there has a hue.
+        const auto pill = [&] {
+            std::size_t n = 0;
+            for (std::size_t i = 0; i + 3 < rgba.size() && i / 4 / kW < band; i += 4) n += rgba[i + 2] > rgba[i] + 30 ? 1 : 0;
+            return n;
+        };
+        require(pill() > 1000, "and shows its selected tab");
+        g_now = 3060.0;
+        render_at(1011);
+        require(!lock.draws_content() && lock.reason() == window::LockReason::Idle, "idle for its 60 s, it locks on the frame");
+        require(pill() == 0, "and that frame shows no tab");
         desktop.shell().client_lock() = window::ClientLock(600.0, false);
         g_now = 0.0;
     }
@@ -620,6 +638,44 @@ void test_live_edits(const char* repo_root) {
         const auto grown = facts.transcript(4242);
         require(grown && grown->revision != held->revision && grown->entries->front().text == "hello again",
                 "and what it grew to, at a new revision");
+        // A long one comes to a new window with its newest entries first, and the older ones after them, with no word more
+        // said in it.
+        {
+            sync::SessionProjectionInput in;
+            in.session_id = 4243;
+            in.driver_alive = true;
+            for (int i = 0; i < 40; ++i) {
+                sync::SyncedTranscriptEntry entry;
+                entry.turn_id = 1;
+                entry.sealed = true;
+                entry.text = "line " + std::to_string(i);
+                in.transcript_entries.push_back(std::move(entry));
+            }
+            sync::TranscriptLog log;
+            require(sync::publish_session_projection(server.store(), in, nullptr, &log).is_ok(), "a long transcript is stored");
+            sync::MemoryChannelPair pair;
+            sync::ServerSync serving(server.store(), pair.server_side());
+            require(serving.start().is_ok(), "a server's end");
+            sync::WindowOptions options;
+            options.history_on_request = true;
+            sync::WindowSync arriving(pair.window_side(), options);
+            const auto pump = [&](int rounds) {
+                while (rounds-- > 0) require(arriving.tick().is_ok() && serving.tick().is_ok() && arriving.tick().is_ok(), "the link");
+            };
+            pump(4);
+            engine::WindowFactsReader reader;
+            reader.set_source(&arriving, desktop.shell());
+            const auto newest = reader.transcript(4243);
+            require(newest && newest->entries->size() == sync::kHistoryTailEntries && newest->entries->back().text == "line 39",
+                    "its newest entries are there first");
+            const auto revision = newest->revision;
+            arriving.want_history(4243);
+            pump(12);
+            const auto whole = reader.transcript(4243);
+            require(whole && whole->entries->size() == 40 && whole->entries->front().text == "line 0" &&
+                        whole->revision != revision,
+                    "and the older ones are read once they came");
+        }
         require(facts.version(engine::ui_layer_store::kLayerKind, engine::ui_layer_store::kLayerKey) != 0,
                 "and a record's version");
         desktop.shell().client_lock() = window::ClientLock(60.0, true);

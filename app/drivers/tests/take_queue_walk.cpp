@@ -148,7 +148,7 @@ private:
         else if (claude_ && !open && snap().stopped_by_person && !agents_.empty()) return {"own+"};
         // The queue is kept short, so that turns end often enough for what the walk is about.
         if (snap().queue.size() < 5) ops.insert(ops.end(), {"send", "send", "send"});
-        if (snap().queue.size() < 5 && (!snap().driver_down || !snap().queue.empty())) ops.push_back("peer");
+        if (snap().queue.size() < 5) ops.push_back("peer");
         if (!snap().driver_down && below_rare()) ops.push_back("slate");
         if (open && own_) {
             if (below_rare()) ops.push_back("exit");
@@ -225,6 +225,7 @@ private:
         uuids_.clear();
         stop_line_ = false;
         const std::uint64_t before = snap().open_turn;
+        const std::int64_t driver = mgr_->driver_pid(kSid);
         const bool joined_before = mgr_->joins_next_take(kSid);
         if (op == "send" || op == "peer") {
             ok(mgr_->submit_prompt(kSid, token(++next_), nullptr, op == "peer", ++now_), op.c_str());
@@ -264,6 +265,7 @@ private:
             error.code = op == "error" ? proto::ErrorCode::Harness : proto::ErrorCode::NoCredential;
             host_.enqueue_stdout_all(proto::encode_driver_message(error));
             poll();
+            refused_ = refused_ || snap().sign_in_held;
             failed_joined_ = failed_joined_ || (joined_before && snap().sign_in_held);
         } else if (op == "signedin") {
             ok(mgr_->resume_after_sign_in(kSid, ++now_), "sign in");
@@ -271,8 +273,14 @@ private:
             ++exits_;
             agents_.clear();
             own_ = false;
+            refused_ = false;
             host_.exit_all(1);
             poll();
+        }
+        // The driver whose login was refused is replaced as a turn opens, and its child agents are gone with it.
+        if (refused_ && mgr_->driver_pid(kSid) != driver) {
+            agents_.clear();
+            refused_ = false;
         }
         const std::uint64_t turn = snap().open_turn;
         if (op == "take") {
@@ -368,6 +376,7 @@ private:
     bool own_ = false;              // Claude is in a turn it began itself
     bool unsent_ = false;           // and the open turn's prompt waits for its end
     bool taken_unsent_ = false;
+    bool refused_ = false;          // the driver's login was refused, and no turn has opened since
     bool failed_joined_ = false;
     bool fault_fired_ = false;
     std::vector<std::string> trace_;

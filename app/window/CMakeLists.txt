@@ -56,10 +56,14 @@ target_compile_options(nexus_app_window_motion PRIVATE ${app_window_warnings})
 add_library(nexus_app_window STATIC
     window.h
     chrome.h
+    dashboard_page.h
+    page_turns.h
     chrome.cpp
     client_lock.h
     client_lock.cpp
     composer.h
+    disconnected.h
+    disconnected.cpp
     transcript.h
     transcript.cpp
     transcript_control.h

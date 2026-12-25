@@ -60,6 +60,7 @@ using jl::JsonValue;
 
 class Element;
 class ElementTree;
+struct PageHost;   // page/page_view.h
 class Frame;
 
 // The ranges a value must be in to be drawn: validity, not taste. A length is logical px.
@@ -150,6 +151,7 @@ public:
     std::string chord;                            // the key event's, as the game spells one (app/engine/window_keys.h)
     bool command_held = false;                    // whether Command is, with a key event
     bool press_to_kit = false;                    // set by event(): the press this element took is the kit's from here on
+    const PageHost* page_host = nullptr;          // a test's network and clocks for a page, null in production
     std::vector<PrLayoutNode> legacy_nodes;       // where it shows, the last round's: its input is not the window's
 
     // The synced data. Never null: a window with none has facts that answer nothing.
@@ -286,6 +288,15 @@ public:
         (void)e;
         return false;
     }
+    // The window lost the keyboard: what an element holds down by a key is let go, for its release never comes.
+    virtual void let_go(Frame& f) { (void)f; }
+    // A key press, or text, that no element's event() and none of the game's bindings took (the topmost first): for an
+    // element that is typed into without Prax's own focus. True: taken.
+    virtual bool typed(Frame& f, const PrAppEvent& e) {
+        (void)f;
+        (void)e;
+        return false;
+    }
     // Whether this key or text is for a node of this element's that has the keyboard (Frame::has_keyboard): the kit
     // then gets it. Asked only once no event() took it and the game has no binding for it.
     virtual bool keyboard(const Frame& f, const PrAppEvent& e) const {
@@ -293,6 +304,8 @@ public:
         (void)e;
         return false;
     }
+    // Whether a key that keyboard() took types nothing: its text goes nowhere, even once the key took this element away.
+    virtual bool keeps_text() const { return false; }
     // Whether an animation of this element is running.
     virtual bool wants_frame(double now_s) const {
         (void)now_s;

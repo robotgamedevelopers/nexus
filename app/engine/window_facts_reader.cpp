@@ -60,17 +60,19 @@ bool WindowFactsReader::record(std::string_view kind, std::string_view key, cons
 std::optional<TranscriptFacts> WindowFactsReader::transcript(std::uint64_t session_id) const {
     if (sync_ == nullptr || session_id == 0) return std::nullopt;
     const std::string key = std::to_string(session_id);
-    const std::uint64_t revision = sync_->record_version(sync::kKindSessionTranscript, key);
-    if (revision == 0) {
+    const std::uint64_t version = sync_->record_version(sync::kKindSessionTranscript, key);
+    if (version == 0) {
         transcripts_.erase(session_id);
         return std::nullopt;
     }
+    // Older entries that come on request change no head: where the window starts is part of what was read.
+    const std::uint64_t first = sync_->history_first(session_id);
     auto held = transcripts_.find(session_id);
-    if (held == transcripts_.end() || held->second.revision != revision) {
+    if (held == transcripts_.end() || held->second.version != version || held->second.first != first) {
         const auto record = sync_->get(sync::kKindSessionTranscript, key);
         if (!record) return std::nullopt;
         sync::TranscriptHead head;
-        const bool kept = held != transcripts_.end() && held->second.head &&
+        const bool kept = held != transcripts_.end() && held->second.head && held->second.first == first &&
                           sync::decode_transcript_head(store::ByteSpan(record->value.data(), record->value.size()), head) &&
                           same_sealed(*held->second.head, head) && read_tail(head, held->second);
         if (!kept) {
@@ -86,7 +88,9 @@ std::optional<TranscriptFacts> WindowFactsReader::transcript(std::uint64_t sessi
             }
             held = transcripts_.insert_or_assign(session_id, std::move(next)).first;
         }
-        held->second.revision = revision;
+        held->second.version = version;
+        held->second.first = first;
+        held->second.revision = ++reads_;
     }
     TranscriptFacts out;
     out.revision = held->second.revision;
