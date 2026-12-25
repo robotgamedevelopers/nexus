@@ -441,7 +441,7 @@ std::string McpServer::plan_and_run_broker_call(const CallerContext& caller, con
             ? plan_ssh(caller, tool_args, policy, config_.directory, config_.inherited_env,
                        config_.directory.supported_ssh_key_algorithms, /*copy_in_scratch=*/true)
         : tool_name == "nexus_secrets"
-            ? plan_secrets_exec(caller, tool_args, policy)
+            ? plan_secrets_exec(caller, tool_args, policy, config_.directory)
             : plan_github(caller, tool_args, policy, config_.directory, config_.inherited_env));
     if (!plan->ready) return make_tool_response(&request_id, tool_name, plan->refusal, caller, start_ms);
     BrokerRunDone done = [this, caller, tool_name, request_id, start_ms, shared_reply, plan](const CommandOutput& out) {

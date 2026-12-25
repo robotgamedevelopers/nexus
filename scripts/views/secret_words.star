@@ -27,6 +27,8 @@ def own_words(own, account, what):
         return account + " has no login, and this nexus window is too old to sign in in the browser: paste its " + what
     if own == "vault-entry":
         return "Enter value for " + what + " (" + account + ")"
+    if own == "vault-entry-child":
+        return "a sub-agent of this AI asks: enter value for " + what + " (" + account + ")"
     return ""
 
 def ask_line(asker, account, what, why, own):
@@ -34,7 +36,7 @@ def ask_line(asker, account, what, why, own):
 
     An entry of the AI's vault always says that it is one, whatever its reason: it is never taken for a login."""
     line = own_words(own, account, what)
-    if own == "vault-entry" and why:
+    if own in ("vault-entry", "vault-entry-child") and why:
         line = line + ": " + why
     elif why:
         line = why
@@ -104,6 +106,12 @@ def test_card_words():
         fail("a missing login")
     if own_words("", "acct-a", "oauth-token") != "":
         fail("an AI's own reason has no words of nexus's")
+
+def test_a_sub_agents_ask_says_so():
+    if ask_line("ada", "acct-a", "K", "", "vault-entry-child") != "ada: a sub-agent of this AI asks: enter value for K (acct-a)":
+        fail("a sub-agent's ask")
+    if ask_line("ada", "acct-a", "K", "for the push", "vault-entry-child") != "ada: a sub-agent of this AI asks: enter value for K (acct-a): for the push":
+        fail("a sub-agent's ask, with its reason")
 
 def test_an_entry_never_passes_for_a_login():
     if ask_line("ada", "acct-a", "K", "sign me in", "vault-entry") != "ada: Enter value for K (acct-a): sign me in":

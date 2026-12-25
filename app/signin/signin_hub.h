@@ -64,6 +64,7 @@ constexpr const char* kLoginMissing = "login-missing";  // the account has no lo
 constexpr const char* kNotOneToken = "not-one-token";   // what was pasted before was not one token
 constexpr const char* kWindowTooOld = "window-too-old"; // no linked window signs in in the browser
 constexpr const char* kVaultEntry = "vault-entry";      // a named entry of the AI's vault
+constexpr const char* kVaultEntryChild = "vault-entry-child";  // the same, asked for by a sub-agent of the AI
 }  // namespace own_words
 
 // Why a window's action did nothing, for its card (act).
@@ -137,7 +138,7 @@ public:
     // ---- Asks. Empty when taken; else a code (refusal).
     std::string ask_secret(const SecretAsker& asker, const std::string& account, const std::string& what,
                            const std::string& why);
-    std::string ask_vault_secret(const SecretAsker& asker, const std::string& name);
+    std::string ask_vault_secret(const SecretAsker& asker, const std::string& name, bool by_child = false);
     std::string request_sign_in(const std::string& account);
     // The person chose the account for a session. The choice asks for no sign-in: an account counts as signed in until
     // its provider refuses it. Only one refused already in this run is offered again (v1 Hub::set; models/SignIn.tla

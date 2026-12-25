@@ -1297,7 +1297,8 @@ std::string program_on_path(const std::string& name, const std::string& path) {
 
 }  // namespace
 
-BrokerRunPlan plan_secrets_exec(const CallerContext& caller, const JsonValue& args, const PolicyEvaluator& policy) {
+BrokerRunPlan plan_secrets_exec(const CallerContext& caller, const JsonValue& args, const PolicyEvaluator& policy,
+                                const BrokerDirectory& dir) {
     static const std::set<std::string_view> allowed = {"action", "name", "seat", "publicKey", "names", "only",
                                                        "command", "cwd", "timeoutSeconds"};
     static const std::set<std::string_view> spoof = {"ai", "account", "owner", "session_id", "is_admin", "admin", "as"};
@@ -1342,20 +1343,15 @@ BrokerRunPlan plan_secrets_exec(const CallerContext& caller, const JsonValue& ar
     std::string path, raw_cwd;
     plan.spec.env = secrets_exec_env(path);
     args.get_string("cwd", raw_cwd);
-    // Any absolute directory and any program, as v1's: the admin's own shell has no wall, so a list here would keep out
-    // nothing. No cwd: the runner's, the directory the session works in.
-    if (!raw_cwd.empty()) {
-        std::error_code ec;
-        if (has_nul(raw_cwd) || !std::filesystem::path(raw_cwd).is_absolute() || !std::filesystem::is_directory(raw_cwd, ec)) {
-            return refuse("SECRETS EXEC REFUSED reason=other: the working directory \"" + raw_cwd +
-                          "\" is not an absolute directory");
-        }
-        plan.spec.cwd = raw_cwd;
-    }
     const std::string program = program_on_path(plan.spec.argv[0], path);
     if (program.empty()) {
         return refuse("SECRETS EXEC REFUSED reason=no-command: no program " + plan.spec.argv[0] + " on the PATH " + path);
     }
+    std::vector<std::string> own;
+    if (!dir.ai_work_root_base.empty()) own.push_back(dir.ai_work_root_base + "/" + caller.ai_name);
+    if (dir.resolve_ai_project_dir) own.push_back(dir.resolve_ai_project_dir(caller));
+    // No cwd: the runner's, the directory the session works in.
+    if (!validate_secrets_exec_target(program, raw_cwd, own, plan.spec.cwd, why)) return refuse(why);
     plan.spec.program = plan.spec.argv[0] = program;
     plan.tool = "nexus_secrets";
     plan.as_admin = true;
@@ -1414,7 +1410,7 @@ BrokerInfraResult handle_secrets(const CallerContext& caller, const JsonValue& a
     }
 
     if (action == "exec") {
-        BrokerRunPlan plan = plan_secrets_exec(caller, args, policy);
+        BrokerRunPlan plan = plan_secrets_exec(caller, args, policy, dir);
         if (!plan.ready) return std::move(plan.refusal);
         for (const auto& [env_name, name] : plan.secret_env) {
             const auto it = dir.raw_secrets_for_tests.find(name);
@@ -1434,7 +1430,8 @@ BrokerInfraResult handle_secrets(const CallerContext& caller, const JsonValue& a
         }
         const std::string& acct = caller.bound_account();
         const std::string vault_path = "vault/" + caller.ai_name + "/" + acct;
-        VaultPromptAnswer ans = vault_prompt->prompt_secret({caller.ai_name, acct, caller.session_id, target, vault_path});
+        VaultPromptAnswer ans = vault_prompt->prompt_secret({caller.ai_name, acct, caller.session_id, target, vault_path,
+                                                               caller.is_child});
         if (!ans.secret_value.empty() && redactor != nullptr) redactor->register_secret(ans.secret_value);
         switch (ans.outcome) {
             case VaultPromptOutcome::Cancelled:
@@ -2923,7 +2920,13 @@ NovaBridgePreparedCall prepare_nova_bridge_call(
     }
 
     // nexus_fleet secrets: each named value in the play's environment; whoever runs it gives its output back with each
-    // as <NAME>.
+    // as <NAME>. A sub-agent's play is handed none (engine.cpp, async_nova_bridge) and is told so before the store is
+    // read: the answer is the same whether a name is there or not.
+    if (!secret_names.empty() && caller.is_child) {
+        for (auto& kv : secret_env) wipe_secret(kv.second);
+        return immediate(make_refusal(policy_action, bin_name, dec.capability, dec.domain, secret_names,
+                                      std::string(tool_name) + ": a sub-agent's play is handed no secrets"));
+    }
     if (!secret_names.empty()) {
         std::vector<std::pair<std::string, std::string>> handed;
         std::string missing;

@@ -161,6 +161,12 @@ int run(const std::string& repo_root) {
         desktop.pump();
         require(answers.back() == "stored" && vault_value(server, "beta", "EXAMPLE_KEY") == kValue &&
                     vault_value(server, "alpha", "EXAMPLE_KEY") == "(none)", "in beta's seat alone");
+        require(server.secrets()->ask_vault(beta_id, "SECOND_KEY", answered, /*by_child=*/true).empty(), "beta's sub-agent asks");
+        desktop.pump();
+        require(dialog.is_open() && drawn(desktop.window(), "beta: a sub-agent of this AI asks: enter value for SECOND_KEY (fixture)"),
+                "the card says that a sub-agent asks");
+        key(desktop.window(), 27);
+        desktop.pump();
         require(server.secrets()->ask_vault(beta_id, entry, answered) == signin::refusal::kNameTaken &&
                     server.secrets()->ask_vault(beta_id, "ID_BETA", answered) == signin::refusal::kNameTaken &&
                     server.secrets()->ask_vault(beta_id, "OAUTH_token", answered) == signin::refusal::kNameTaken,

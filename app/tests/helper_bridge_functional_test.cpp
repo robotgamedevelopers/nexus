@@ -384,10 +384,9 @@ void run_helper_bridge_functional_suite() {
             const McpReply rep = call_mcp_tool(eng, "rowan", admin, there ? 33 : 34, "nexus_fleet", play);
             CHECK_HF((rep.text.find("not in the store") == std::string::npos) == there);
             CHECK_HF(rep.raw.find(kBusPw) == std::string::npos);
-            // The admin's sub-agent is handed none for a play: the engine starts nothing for it.
+            // The admin's sub-agent is refused before the store is read: one answer, whether the name is there or not.
             const McpReply sub = call_mcp_tool(eng, "rowan", worker, there ? 35 : 36, "nexus_fleet", play);
-            CHECK_HF(sub.is_error && sub.raw.find(kBusPw) == std::string::npos);
-            CHECK_HF((sub.text.find("its sub-agents neither") != std::string::npos) == there);
+            CHECK_HF(sub.is_error && sub.text.find("a sub-agent's play is handed no secrets") != std::string::npos);
         }
     }
 

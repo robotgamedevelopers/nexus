@@ -104,6 +104,15 @@ never the path opened again, and
 every broker call's own folder is under the server login's `~/.nexus/server/broker-tmp`, never where the AI writes, so
 nothing scp sends can be swapped for a link. root, nova and the server's own login are never a deploy login.
 
+### An AI and its sub-agents
+
+A sub-agent acts as its AI, as in v1.0.80, where both share one connection to the nexus tools. What the AI may do it may:
+send bus messages and mail, set the AI's presence, start or restart another AI and run `nexus_secrets` exec when its AI is
+the admin. To everybody else that is the AI's own act: a message or a presence does not say that a sub-agent sent it. The
+server's audit does, for every call (`is_child`), and so does the card that asks the person for a secret. Two things are
+the AI's alone: `nexus_child_batch`, as in v1, and a helper that holds a password of the server's, which v2 never starts
+for a sub-agent.
+
 ### The push guard
 
 The push guard is a set of git hooks (`push-guard.yml` installs them, `tools/toolkit/assets/fleet`): its `pre-push`

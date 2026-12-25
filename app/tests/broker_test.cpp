@@ -744,10 +744,20 @@ void test_r241_nexus_secrets_live_vault_prompt() {
     CHECK(prompt.requests[0].session_id == "tab-emma-1");
     CHECK(prompt.requests[0].key_name == "OPENAI_KEY");
     CHECK(prompt.requests[0].vault_path == "vault/emma/person-work");
+    CHECK(!prompt.requests[0].by_child);
     CHECK(store.writes.size() == 1);
     CHECK(store.writes[0].vault_path == "vault/emma/person-work");
     CHECK(store.writes[0].key_name == "OPENAI_KEY");
     CHECK(store.writes[0].plaintext == "TOP_SECRET_R241_TOKEN_987");
+
+    // A sub-agent may ask, as in v1, and the card is told that one does.
+    {
+        CallerContext child = emma;
+        child.is_child = true;
+        prompt.next_answer = VaultPromptAnswer{VaultPromptOutcome::Cancelled, "", ""};
+        (void)extract_text(call_tool_json(srv, child, 1001, "nexus_secrets", R"({"action":"set","name":"OPENAI_KEY"})"), is_err);
+        CHECK(is_err && prompt.requests.size() == 2 && prompt.requests[1].by_child && prompt.requests[1].ai == "emma");
+    }
 
     // 2. Cancelled returns strictly "cancelled" without writing to Vault.
     prompt.next_answer = VaultPromptAnswer{VaultPromptOutcome::Cancelled, "", ""};
@@ -1240,13 +1250,59 @@ void test_secrets_exec_env_cwd_and_audit() {
     }
     CHECK(runner.specs.empty());
 
-    // 3. Any other is taken, and any program: the admin's own shell has no wall (v1 store_exec.go).
-    for (const std::string& cwd : {std::string("/"), std::string("/etc"), outside_dir, link_escape}) {
-        (void)extract_text(call_tool_json(srv, admin, id++, "nexus_secrets",
-                                          "{\"action\":\"exec\",\"only\":[\"API_KEY_DEMO\"],\"cwd\":\"" + cwd +
-                                              "\",\"command\":[\"/bin/chmod\",\"ok\"]}"),
-                           is_err);
-        CHECK(!is_err && !runner.specs.empty() && runner.specs.back().cwd == cwd);
+    // 3. v2 is stricter than v1, which takes any directory and program (store_exec.go:149-158), where no use is lost. No
+    //    system or credential directory, by its real path; no program that changes who runs or holds nexus's keys, by its
+    //    name on the PATH, its link's target or its setuid bit. For a sub-agent the same.
+    const std::string child_dir = base + "/.ssh", plain_link = base + "/to_work";
+    const std::string link_chmod = base + "/harmless", suid = base + "/suid";
+    CHECK_OK(nexus::core::platform::durable_make_directory(child_dir));
+    for (const std::string& path : {plain_link, link_chmod}) ::unlink(path.c_str());
+    CHECK(::symlink(allowed_sub.c_str(), plain_link.c_str()) == 0);
+    CHECK(::symlink("/bin/chmod", link_chmod.c_str()) == 0);
+    {
+        std::ofstream file(suid);
+        file << "#!/bin/sh\n";
+    }
+    CHECK(::chmod(suid.c_str(), 04755) == 0);
+    const auto exec = [&](bool by_child, const std::string& cwd, const std::string& program) {
+        CallerContext who = admin;
+        who.is_child = by_child;
+        const std::string at = cwd.empty() ? "" : "\"cwd\":\"" + cwd + "\",";
+        return extract_text(call_tool_json(srv, who, id++, "nexus_secrets",
+                                           "{\"action\":\"exec\",\"only\":[\"API_KEY_DEMO\"]," + at + "\"command\":[\"" +
+                                               program + "\",\"ok\"]}"),
+                            is_err);
+    };
+    for (const bool by_child : {false, true}) {
+        for (const std::string& cwd : {std::string("/"), std::string("/etc"), link_escape, child_dir, base + "/work/../work"}) {
+            const std::string words = exec(by_child, cwd, "/bin/echo");
+            if (!is_err) std::fprintf(stderr, "exec took cwd %s: %s\n", cwd.c_str(), words.c_str());
+            CHECK(is_err && words.find("SEC REFUSED") != std::string::npos);
+        }
+        for (const std::string& program : {std::string("/bin/chmod"), std::string("chmod"), link_chmod, suid,
+                                           std::string("/usr/bin/../bin/env"), std::string("/opt/none/nova-secrets")}) {
+            const std::string words = exec(by_child, "", program);
+            if (!is_err) std::fprintf(stderr, "exec took program %s: %s\n", program.c_str(), words.c_str());
+            CHECK(is_err && words.find("SEC REFUSED") != std::string::npos);
+        }
+        CHECK(runner.specs.empty());
+        // Any other directory is taken, by its real path, and a shell with any arguments: v1's own use.
+        char real[PATH_MAX];
+        for (const std::string& cwd : {outside_dir, plain_link}) {
+            (void)exec(by_child, cwd, "/bin/sh");
+            CHECK(::realpath(cwd.c_str(), real) != nullptr);
+            CHECK(!is_err && !runner.specs.empty() && runner.specs.back().cwd == real);
+        }
+        runner.specs.clear();
+    }
+    // The caller's own directory is taken wherever it lies; another AI's beside it is not.
+    {
+        std::string out_cwd, why;
+        const std::string own = child_dir + "/emma", other = child_dir + "/stella";
+        CHECK_OK(nexus::core::platform::durable_make_directory(own));
+        CHECK_OK(nexus::core::platform::durable_make_directory(other));
+        CHECK(validate_secrets_exec_target("/bin/sh", own, {own}, out_cwd, why) && !out_cwd.empty());
+        CHECK(!validate_secrets_exec_target("/bin/sh", other, {own}, out_cwd, why) && out_cwd.empty());
     }
     // A failed command's output is in the answer and not in the audit record.
     runner.next_output.exit_code = 3;
@@ -2988,7 +3044,7 @@ static void test_owned_work_ledger_is_bounded_as_v1() {
 
 // In v1 an AI's sub-agents share its one connection, so what the AI may do they may. Each call below is answered to a
 // sub-agent as to its AI, starts the same program if any, and the audit says it was a sub-agent's. The one exception is
-// not here: a helper that needs a credential of the server's (row 1.5).
+// not here: a helper that needs a credential of the server's, or is handed one (row 1.5).
 void test_a_child_may_do_what_its_ai_may() {
     const std::pair<const char*, const char*> calls[] = {
         {"nexus_secrets", R"({"action":"set","name":"K"})"},
@@ -2997,7 +3053,6 @@ void test_a_child_may_do_what_its_ai_may() {
         {"nexus_secrets", R"({"action":"seat add","seat":"s1","publicKey":"age1x"})"},
         {"nexus_secrets", R"({"action":"seat remove","seat":"s1"})"},
         {"nexus_secrets", R"({"action":"grant","name":"K","seat":"s1"})"},
-        {"nexus_fleet", R"({"action":"plays","secrets":["NOT_STORED"]})"},
         {"nexus_github", R"({"args":["pr","create","--title","t","--body","b","--repo","robotgamedevelopers/docs"]})"},
         {"nexus_github", R"({"args":["pr","merge","7","--repo","robotgamedevelopers/nexus"]})"},
         {"nexus_cairn", R"({"action":"open"})"},

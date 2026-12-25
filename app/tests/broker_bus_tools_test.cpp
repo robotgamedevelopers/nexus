@@ -401,6 +401,18 @@ void test_native_bus_tools() {
     auto restart_row = call(srv, emma, "nexus_bus_status", obj2("action", "restart", "name", "rowan"));
     CHECK(restart_row.first && restart_row.second == broker::kSessionRestartMissing);
     CHECK(world.messages() == before_admin);
+    // The admin's sub-agent as the admin, as in v1: it may ask, and it cannot restart its own AI. An ordinary AI's cannot ask.
+    {
+        auto child = emma;
+        child.is_child = true;
+        CHECK(call(srv, child, "nexus_bus_status", obj2("action", "restart", "name", "rowan")) == restart_row);
+        CHECK(has(call(srv, child, "nexus_bus_status", obj2("action", "restart", "name", "emma")).second, "You cannot restart yourself"));
+        auto other = child;
+        other.is_admin = false;
+        for (const char* verb : {"start", "restart"}) {
+            CHECK(has(call(srv, other, "nexus_bus_status", obj2("action", verb, "name", "rowan")).second, "Only an AI with fleet admin"));
+        }
+    }
     auto self = call(srv, emma, "nexus_bus_status", obj2("action", "restart", "name", "emma"));
     CHECK(self.first && has(self.second, "You cannot restart yourself"));
     auto user = call(srv, person, "nexus_bus_status", obj2("action", "start", "name", "rowan"));

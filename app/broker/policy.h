@@ -149,6 +149,13 @@ struct BrokerDirectory {
     std::map<std::string, std::string> raw_secrets_for_tests;
 };
 
+// What nexus_secrets exec may start, and where. v1 asks only that the directory is absolute and there (tools/secrets/
+// store_exec.go:149-158) and takes any program; v2 is stricter where no use is lost: no program that changes who runs or
+// that holds nexus's own keys, by its name, its real name or its setuid bit, and no system or credential directory. A
+// directory is taken by its real path. The caller's own directories (own_dirs) and the volumes other checkouts lie on are
+// taken. This stops a slip, not the admin: a shell it starts may run anything.
+bool validate_secrets_exec_target(const std::string& program, const std::string& cwd,
+                                  const std::vector<std::string>& own_dirs, std::string& out_cwd, std::string& why);
 bool verify_pq_tls(const PqTlsSessionInfo& info, std::string& why);
 std::string select_ssh_key_algorithms(std::string_view preferred, const std::set<std::string>& supported);
 bool verify_pq_ssh_argv(const std::vector<std::string>& argv, std::string& why);

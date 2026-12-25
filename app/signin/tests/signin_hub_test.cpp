@@ -246,6 +246,11 @@ void vault() {
     CHECK(s.keeper.vault.size() == 1 && s.keeper.vault["g/a2/EXAMPLE_KEY"] == kValue && s.keeper.files.empty());
     CHECK(s.signed_in.empty());
     CHECK(s.hub->ask_vault_secret(SecretAsker{2, 2, "g"}, "../UP") == refusal::kBadName);
+    // A sub-agent's ask says that it is one.
+    CHECK(s.hub->ask_vault_secret(SecretAsker{2, 3, "g"}, "OTHER_KEY", /*by_child=*/true).empty());
+    const PrivateState c = s.hub->state_for(kOne);
+    CHECK(c.requests.size() == 1 && c.requests[0].own == own_words::kVaultEntryChild);
+    s.hub->act(kOne, act(PrivateActionKind::SecretAnswer, c.requests[0].id, kValue));
     CHECK(s.hub->ask_vault_secret(SecretAsker{0, 2, "g"}, "EXAMPLE_KEY") == refusal::kNoSession);
     s.clean();
 }

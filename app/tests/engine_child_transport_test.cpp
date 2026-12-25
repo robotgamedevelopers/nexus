@@ -129,7 +129,7 @@ int main() {
     const std::string child_exec = eng.handle_rpc_async("quinn", rpc("nexus_secrets", exec_args), child, {});
     const std::string child_fleet = eng.handle_rpc_async("quinn", rpc("nexus_fleet", fleet_args), child, {});
     CHECK(reached_runner(child_exec));
-    CHECK(child_fleet.find("not in the store") != std::string::npos);
+    CHECK(child_fleet.find("a sub-agent's play is handed no secrets") != std::string::npos);
     CHECK(marked_child(eng, eng.handle_rpc_async("quinn", rpc("nexus_secrets", grant_args), child, {})));
     CHECK(!marked_child(eng, eng.handle_rpc_async("quinn", rpc("nexus_secrets", grant_args), plain, {})));
 
@@ -183,7 +183,8 @@ int main() {
     CHECK(marked_child(eng, eng.handle_driver_rpc(child_cred, rpc("nexus_secrets", grant_args))));
     CHECK(marked_child(eng, eng.handle_driver_rpc(child_cred, rpc("nexus_secrets", grant_args, ",\"is_child\":false"))));
     CHECK(reached_runner(eng.handle_driver_rpc(child_cred, rpc("nexus_secrets", exec_args))));
-    CHECK(eng.handle_driver_rpc(child_cred, rpc("nexus_fleet", fleet_args)).find("not in the store") != std::string::npos);
+    CHECK(eng.handle_driver_rpc(child_cred, rpc("nexus_fleet", fleet_args)).find("a sub-agent's play is handed no secrets") !=
+          std::string::npos);
 
     // A parent credential for the same seat and session does not erase the child credential.
     std::string admin_cred;
@@ -213,7 +214,7 @@ int main() {
     const std::string seat_child_fleet =
         eng.seat_endpoints()->send_virtual_request("9", true, rpc("nexus_fleet", fleet_args));
     CHECK(reached_runner(seat_child_exec));
-    CHECK(seat_child_fleet.find("not in the store") != std::string::npos);
+    CHECK(seat_child_fleet.find("a sub-agent's play is handed no secrets") != std::string::npos);
     CHECK(marked_child(eng, eng.seat_endpoints()->send_virtual_request("9", true, rpc("nexus_secrets", grant_args))));
     CHECK(!marked_child(eng, eng.seat_endpoints()->send_virtual_request("9", false, rpc("nexus_secrets", grant_args))));
     const std::string seat_parent_exec =

@@ -355,6 +355,8 @@ BrokerInfraResult handle_status(const CallerContext& caller, const JsonValue& ar
         if (!only_keys(args, {"action", "name"}) || !args.get_string("name", name) || !is_name(name)) {
             return refuse(kStatusRefusal);
         }
+        // By the AI, its sub-agents as itself, as in v1 (src/server/drivers.cpp:2954-2961 and 3029-3036 ask who the session's
+        // AI is, and its sub-agents call over the same connection). The audit record says which it was.
         if (!caller.is_admin) return refuse(kFleetAdmin);
         if (action == "restart" && same_ai(name, caller.ai_name)) return refuse(kSelfRestart);
     }

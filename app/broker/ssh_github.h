@@ -219,7 +219,8 @@ BrokerInfraResult handle_github(const CallerContext& caller, const JsonValue& ar
 // its own name. The engine looks them up (engine.cpp broker_run): the server's seat of the vault, then the caller's own.
 // The command runs off the loop; the look-ups are made on it. Kept of what it prints: the first 1 MiB of each of its two
 // streams (v1: of both together).
-BrokerRunPlan plan_secrets_exec(const CallerContext& caller, const JsonValue& args, const PolicyEvaluator& policy);
+BrokerRunPlan plan_secrets_exec(const CallerContext& caller, const JsonValue& args, const PolicyEvaluator& policy,
+                                const BrokerDirectory& dir);
 BrokerInfraResult finish_secrets_exec(const BrokerRunPlan& plan, const CommandOutput& out);
 
 // Every action; exec here is the synchronous path of a server with no walled runner, given only what a test puts in `dir`.

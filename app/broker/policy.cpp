@@ -11,13 +11,13 @@
 #include <array>
 #include <cctype>
 #include <cstring>
+#include <filesystem>
 
 #if defined(_WIN32)
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
 #include <windows.h>
-#include <filesystem>
 #else
 #include <errno.h>
 #include <fcntl.h>
@@ -184,11 +184,54 @@ bool has_path_component(std::string_view path, std::string_view part) {
     return false;
 }
 
+std::string base_program_name(std::string_view p) {
+    const std::size_t sep = p.find_last_of("/\\");
+    std::string b = to_lower(sep == std::string_view::npos ? p : p.substr(sep + 1));
+    if (b.size() > 4 && b.substr(b.size() - 4) == ".exe") b.resize(b.size() - 4);
+    return b;
+}
+
+bool is_forbidden_exec_basename(std::string_view base) {
+    static constexpr std::array<const char*, 46> kBlocked = {
+        "sudo", "su", "doas", "pkexec", "dzdo", "pfexec", "run0", "gosu", "chroot", "nsenter", "unshare",
+        "mount", "umount", "fusermount", "fusermount3", "passwd", "chsh", "chfn", "newgrp", "gpasswd",
+        "usermod", "useradd", "groupmod", "visudo", "chown", "chmod", "chflags", "setfacl", "chattr",
+        "launchctl", "systemctl", "service", "security", "dscl", "csrutil", "spctl", "kextload", "kmutil",
+        "ssh-agent", "ssh-add", "nexus_broker_host", "nexus_app_host", "nexus-server", "nova-secrets",
+        "gdb", "lldb",
+    };
+    for (const char* b : kBlocked) if (base == b) return true;
+    return base == "strace" || base == "dtrace" || base == "ptrace";
+}
+
 bool under_dir_prefix(std::string_view path, std::string_view root) {
     if (root.empty()) return false;
     while (root.size() > 1 && root.back() == '/') root.remove_suffix(1);
     if (path == root) return true;
     return path.size() > root.size() && path.substr(0, root.size()) == root && path[root.size()] == '/';
+}
+
+bool is_forbidden_cwd_tree(std::string_view canon) {
+    if (canon.empty() || canon == "/") return true;
+    for (const char* comp : {".ssh", ".gnupg", ".aws", ".kube", ".nexus"}) {
+        if (has_path_component(canon, comp)) return true;
+    }
+    static constexpr std::array<const char*, 12> kBlockedTrees = {
+        "/etc", "/private/etc", "/usr", "/bin", "/sbin", "/System", "/Library",
+        "/root", "/proc", "/sys", "/dev", "/boot",
+    };
+    for (const char* t : kBlockedTrees) if (under_dir_prefix(canon, t)) return true;
+    if (canon == "/Users" || canon == "/home" || canon == "/var" || canon == "/private" || canon == "/private/var") {
+        return true;
+    }
+    // Reject bare /Users/<owner> or /home/<owner> root (require a concrete project/tmp subdirectory).
+    for (std::string_view prefix : {std::string_view("/Users/"), std::string_view("/home/")}) {
+        if (canon.rfind(prefix, 0) == 0) {
+            const std::string_view rest = canon.substr(prefix.size());
+            if (rest.empty() || rest.find('/') == std::string_view::npos) return true;
+        }
+    }
+    return false;
 }
 
 bool has_github_repo_write_grant(const BrokerDirectory& dir, const std::string& ai, std::string_view target_repo) {
@@ -704,6 +747,56 @@ bool validate_ssh_copy_local_path(const std::string& raw_path, bool is_copy_to, 
     }
     return ssh_copy_place(canon_target, canon_roots, true, out, why);
 #endif
+}
+
+bool validate_secrets_exec_target(const std::string& program, const std::string& cwd,
+                                  const std::vector<std::string>& own_dirs, std::string& out_cwd, std::string& why) {
+    namespace fs = std::filesystem;
+    why.clear();
+    out_cwd.clear();
+    std::error_code ec;
+    if (program.empty()) { why = "SEC REFUSED: invalid program path for nexus_secrets exec"; return false; }
+    for (const unsigned char c : program) {
+        if (c < 0x20u || c == 0x7Fu) { why = "SEC REFUSED: control character in program path"; return false; }
+    }
+    if (has_path_component(program, "..")) {
+        why = "SEC REFUSED: path traversal '..' forbidden in nexus_secrets exec program";
+        return false;
+    }
+    const fs::path real_program = fs::canonical(program, ec);
+    if (is_forbidden_exec_basename(base_program_name(program)) ||
+        (!ec && is_forbidden_exec_basename(base_program_name(real_program.generic_string())))) {
+        why = "SEC REFUSED: executing privilege-escalation or broker binary '" + program + "' is forbidden";
+        return false;
+    }
+    const fs::file_status mode = fs::status(program, ec);
+    if (!ec && (mode.permissions() & (fs::perms::set_uid | fs::perms::set_gid)) != fs::perms::none) {
+        why = "SEC REFUSED: setuid/setgid executable '" + program + "' is forbidden in nexus_secrets exec";
+        return false;
+    }
+
+    if (cwd.empty()) return true;
+    if (cwd.find('\0') != std::string::npos || !fs::path(cwd).is_absolute() || !fs::is_directory(cwd, ec)) {
+        why = "SECRETS EXEC REFUSED reason=other: the working directory \"" + cwd + "\" is not an absolute directory";
+        return false;
+    }
+    const std::string real_cwd = has_path_component(cwd, "..") ? std::string() : fs::canonical(cwd, ec).generic_string();
+    if (ec || real_cwd.empty()) {
+        why = "SEC REFUSED: invalid or traversal cwd '" + cwd + "'";
+        return false;
+    }
+    bool own = false;
+    for (const std::string& dir : own_dirs) {
+        if (dir.empty()) continue;
+        const std::string real_dir = fs::canonical(dir, ec).generic_string();
+        own = own || (!ec && real_dir != "/" && under_dir_prefix(real_cwd, real_dir));
+    }
+    if (!own && is_forbidden_cwd_tree(real_cwd)) {
+        why = "SEC REFUSED: nexus_secrets exec cwd '" + real_cwd + "' is a system or credential directory";
+        return false;
+    }
+    out_cwd = real_cwd;
+    return true;
 }
 
 bool verify_pq_tls(const PqTlsSessionInfo& info, std::string& why) {
@@ -1311,7 +1404,9 @@ PolicyDecision DefaultPolicyEvaluator::evaluate(const PolicyQuery& query) const 
     } else if (query.tool == "nexus_secrets") {
         dec.capability = "secrets." + query.action;
         if (query.action == "exec") {
-            // The seat's admin mark decides, for its children too, as in v1: the audit record says which it was.
+            // The seat's admin mark decides, for its children too, as in v1 (tools/secrets/mcp.go:242-251, by the AI and
+            // its account alone): there an AI's children share its one connection to these tools (drivers/rpc/README.md:58).
+            // The audit record says which it was.
             if (!query.caller.is_admin) {
                 dec.allowed = false;
                 dec.reason = secrets_exec_scope_refusal();
@@ -1330,6 +1425,7 @@ PolicyDecision DefaultPolicyEvaluator::evaluate(const PolicyQuery& query) const 
             dec.allowed = true;
         } else if (query.action == "grant" || query.action == "seat add" || query.action == "seat remove" ||
                    query.action == "init") {
+            // A child as its AI: v1 asks the AI's own grant (mcp.go:219-220 and 281-282). v2 asks more: the admin mark.
             if (!query.caller.is_admin) {
                 dec.allowed = false;
                 dec.reason = "SEC REFUSED: nexus_secrets " + query.action + " requires the admin AI";
@@ -1380,6 +1476,8 @@ PolicyDecision DefaultPolicyEvaluator::evaluate(const PolicyQuery& query) const 
             return dec;
         }
         if (query.writes) {
+            // A child as its AI: v1 serves nexus_github over the one connection and its policy knows no child
+            // (policy/rules/server/github.star); its worker sessions lack nexus_child_batch alone (driver.py:1761).
             const bool admin_ok = query.caller.is_admin;
             const bool ai_grant = dir_.github_write_ais.count(query.caller.ai_name) > 0;
             const bool repo_grant = has_github_repo_write_grant(dir_, query.caller.ai_name, query.target);
