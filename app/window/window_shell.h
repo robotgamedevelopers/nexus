@@ -145,6 +145,16 @@ public:
     bool archive_question_open() const noexcept;
     // The question's words and the session it names (empty for an unnamed one); empty when none is open.
     std::string archive_question_label() const;
+    // /logout's question, naming by name the account its conversation is on (the card shows its email): Enter signs
+    // out, Escape or a press outside backs out. The engine submits the sign-out for the question's conversation.
+    using LogoutSubmitFn = std::function<bool(std::uint64_t, std::uint64_t)>;
+    void set_logout_submit_handler(LogoutSubmitFn submit);
+    UiAction request_logout_question(std::uint64_t tab_id, std::uint64_t session_id, const std::string& account);
+    bool logout_question_open() const noexcept;
+    // The account the open question names, by its name; empty when none is open.
+    std::string logout_question_account() const;
+    QuestionOverlay logout_question(const ResponsiveMetrics& metrics) const noexcept;
+    UiAction submit_logout_question(std::uint64_t tab_id, std::uint64_t session_id);
     // /help's sheet, over the whole window: only a painter that draws the cards shows it, so it is open under no other.
     void set_help(bool open) noexcept { help_ = open; }
     bool help_open() const noexcept { return help_ && painter_cards_ && lock_.draws_content(); }
@@ -410,6 +420,13 @@ private:
         std::string title;
         std::string label;      // the session's own name, empty for one with none
     };
+    struct PendingLogout {
+        std::uint64_t tab_id = 0;
+        std::uint64_t session_id = 0;
+        std::string account;    // the conversation's account, by its name; the card shows its email
+    };
+    LogoutSubmitFn logout_submit_;
+    std::optional<PendingLogout> pending_logout_;
 
     ArchiveTargetFn archive_target_;
     ArchiveSubmitFn archive_submit_;

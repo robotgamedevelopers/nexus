@@ -13,6 +13,10 @@ std::string modal(const WindowStateInput& in) {
         return "{\"open\":\"secret\",\"account\":" + nexus::starlark::detail::json_escape(card.account) +
                ",\"what\":" + nexus::starlark::detail::json_escape(card.pill.key_name) + "}";
     }
+    if (in.shell.logout_question_open()) {
+        return "{\"open\":\"logout\",\"account\":" +
+               nexus::starlark::detail::json_escape(in.shell.logout_question_account()) + "}";
+    }
     if (!in.shell.archive_question_open()) return "{\"open\":\"\"}";
     return "{\"open\":\"archive\",\"session\":" +
            nexus::starlark::detail::json_escape(in.shell.archive_question_label()) + "}";

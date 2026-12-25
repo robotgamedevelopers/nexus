@@ -753,6 +753,9 @@ public:
     void take_queue();
     void clear_prompt();
     void prompt_notice(const std::string& text);
+    // /logout's question for the shown conversation's account (window_actions.cpp ask_logout): opens it and clears
+    // the draft; its answer submits the sign-out to the server. False, with why, when no conversation is shown.
+    bool request_logout(const std::string& account, std::string& why);
     // What this window sent and the state heard does not show yet.
     const window::SentPrompts& sent_prompts() const noexcept { return sent_prompts_; }
     // The session's sending bubbles, oldest first, the one whose files are still going last.

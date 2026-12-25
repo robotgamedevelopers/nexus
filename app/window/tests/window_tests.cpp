@@ -3667,6 +3667,77 @@ void test_composer_grapheme_geometry() {
 }
 
 
+void test_logout_question_names_account_and_answers() {
+    WindowShell shell({}, PlatformAuthKind::AppleLocalAuthentication, 600.0, false);
+    TabState tab;
+    tab.tab_id = 41;
+    tab.session_id = 101;
+    tab.title = "Emma";
+    CHECK(shell.open_tab(tab).is_ok());
+
+    unsigned submits = 0;
+    std::uint64_t sent_tab = 0;
+    std::uint64_t sent_session = 0;
+    const auto wire = [&] {
+        shell.set_logout_submit_handler([&](std::uint64_t tab_id, std::uint64_t session_id) {
+            ++submits;
+            sent_tab = tab_id;
+            sent_session = session_id;
+            return true;
+        });
+    };
+    const auto press = [&](const KeyEvent& event) { return shell.key_press(event, 1.0); };
+
+    // Without a handler or an account there is no question.
+    shell.set_logout_submit_handler({});
+    CHECK(shell.request_logout_question(41, 101, "acct-one").kind == UiActionKind::None);
+    CHECK(!shell.logout_question_open());
+    wire();
+    CHECK(shell.request_logout_question(41, 101, "").kind == UiActionKind::None);
+    CHECK(!shell.logout_question_open());
+
+    CHECK(shell.request_logout_question(41, 101, "acct-one").action_id == "ask_logout_question");
+    CHECK(shell.logout_question_open() && shell.logout_question_account() == "acct-one");
+    CHECK(shell.is_prompt_suppressed());
+    const auto frame = shell.render_active_frame();
+    CHECK(frame.cmd_count >= 3);
+    CHECK(frame.cmds[frame.cmd_count - 1].kind == DrawCmdKind::TextRun);
+    CHECK(frame.cmds[frame.cmd_count - 1].text == "Log out of acct-one?");
+    const Rect card = frame.cmds[frame.cmd_count - 1].rect;
+    CHECK(shell.click(card.x + 1, card.y + 1, 1.0).kind == UiActionKind::None);
+    CHECK(shell.logout_question_open());
+
+    KeyEvent enter{KeyCode::Enter};
+    enter.repeated = true;
+    CHECK(press(enter).kind == UiActionKind::None);
+    CHECK(shell.logout_question_open());
+    enter.repeated = false;
+    enter.super_or_cmd = true;
+    CHECK(press(enter).kind == UiActionKind::None);
+    CHECK(shell.logout_question_open() && submits == 0);
+    enter.super_or_cmd = false;
+    CHECK(press(KeyEvent{KeyCode::Escape}).kind == UiActionKind::DismissModal);
+    CHECK(!shell.logout_question_open() && submits == 0);
+
+    CHECK(shell.request_logout_question(41, 101, "acct-one").action_id == "ask_logout_question");
+    CHECK(shell.click(0, 0, 1.0).kind == UiActionKind::DismissModal);
+    CHECK(!shell.logout_question_open() && submits == 0);
+
+    CHECK(shell.request_logout_question(41, 101, "acct-one").action_id == "ask_logout_question");
+    CHECK(press(enter).action_id == "logout_question");
+    CHECK(!shell.logout_question_open() && submits == 1 && sent_tab == 41 && sent_session == 101);
+
+    // The question is the tab's: switching tabs closes it.
+    CHECK(shell.request_logout_question(41, 101, "acct-one").action_id == "ask_logout_question");
+    TabState other;
+    other.tab_id = 42;
+    other.session_id = 102;
+    CHECK(shell.open_tab(other).is_ok());
+    CHECK(shell.select_tab(42, 1.0).is_ok());
+    CHECK(!shell.logout_question_open());
+    CHECK(shell.select_tab(41, 1.0).is_ok());
+}
+
 void test_command_w_archives_sessions_without_closing_the_ai_tab() {
     WindowShell shell({}, PlatformAuthKind::AppleLocalAuthentication, 600.0, false);
     TabState tab;
@@ -3818,6 +3889,7 @@ int main() {
     test_focused_prompt_history();
     test_slash_prompt_history_remains_per_session();
     test_command_w_archives_sessions_without_closing_the_ai_tab();
+    test_logout_question_names_account_and_answers();
     test_new_session_shortcut();
     test_session_menu_renders_and_selects_visible_rows();
     test_chrome_tabs_groups_drag_pips_undo_and_responsive();

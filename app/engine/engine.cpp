@@ -6350,6 +6350,15 @@ Status UnifiedWindowEngine::open(sync::ChannelTransport* sync_transport, bool aw
     }
     win_sync_ = std::move(pending);
     if (sync_transport != nullptr) open_window_secrets(*sync_transport);
+    // /logout's question answers by submitting the sign-out for its conversation (SecretService::sign_out).
+    shell_.set_logout_submit_handler([this](std::uint64_t tab_id, std::uint64_t session_id) {
+        const auto* tab = shell_.tab_strip().active_tab();
+        if (tab == nullptr || tab->tab_id != tab_id || tab->session_id != session_id) {
+            prompt_notice(view_words("scripts/views/commands.star", "logout_selection_changed", "[]"));
+            return false;
+        }
+        return send_prompt(session_id, "/logout", std::nullopt);
+    });
     open_ = true;
     return Status{};
 }

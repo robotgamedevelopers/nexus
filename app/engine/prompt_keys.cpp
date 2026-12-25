@@ -132,6 +132,17 @@ void UnifiedWindowEngine::clear_prompt() {
     (void)composer::clear(shell_.draft_for_session(sid));
 }
 
+bool UnifiedWindowEngine::request_logout(const std::string& account, std::string& why) {
+    const auto* tab = shell_.tab_strip().active_tab();
+    if (tab == nullptr || tab->group != window::TabGroup::Ai || tab->session_id == 0 || account.empty()) {
+        why = "no conversation is shown";
+        return false;
+    }
+    shell_.request_logout_question(tab->tab_id, tab->session_id, account);
+    clear_prompt();   // ui-spec 7.10: asking clears the draft
+    return true;
+}
+
 void UnifiedWindowEngine::prompt_notice(const std::string& text) {
     if (const auto sid = shown_session(); sid != 0) shell_.append_session_command_notice(sid, text);
 }

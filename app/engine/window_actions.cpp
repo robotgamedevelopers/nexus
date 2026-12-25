@@ -146,10 +146,24 @@ bool hide_mode(const WindowActionContext& c, const jl::JsonValue&, std::string&)
     return true;
 }
 
+// {"do": "ask_logout"}: the logout question for this conversation's account, naming it (window_cards.star
+// logout); nothing where there is no window to act on. The question's answer submits the sign-out to the server.
+bool ask_logout(const WindowActionContext& c, const jl::JsonValue& action, std::string& why) {
+    const auto* account = text_field(action, "account");
+    if (account == nullptr || account->empty()) {
+        why = "it needs the account";
+        return false;
+    }
+    if (!with_engine(c, why)) return false;
+    return c.engine->request_logout(*account, why);
+}
+
 // {"do": "card_accept"}: Return on the card that is open, the secret dialog or the archive question; nothing with none.
 bool card_accept(const WindowActionContext& c, const jl::JsonValue&, std::string&) {
     if (c.shell.help_open()) return true;   // nothing to answer
-    if (!c.shell.secret_dialog_covers() && !c.shell.archive_question_open()) return true;
+    if (!c.shell.secret_dialog_covers() && !c.shell.archive_question_open() && !c.shell.logout_question_open()) {
+        return true;
+    }
     window::KeyEvent key;
     key.key = window::KeyCode::Enter;
     (void)c.shell.key_press(key, c.now_s);
@@ -162,7 +176,9 @@ bool card_dismiss(const WindowActionContext& c, const jl::JsonValue&, std::strin
         c.shell.set_help(false);
         return true;
     }
-    if (!c.shell.secret_dialog_covers() && !c.shell.archive_question_open()) return true;
+    if (!c.shell.secret_dialog_covers() && !c.shell.archive_question_open() && !c.shell.logout_question_open()) {
+        return true;
+    }
     window::KeyEvent key;
     key.key = window::KeyCode::Escape;
     (void)c.shell.key_press(key, c.now_s);
@@ -275,6 +291,7 @@ constexpr Action kActions[] = {
     {"show_help", show_help},
     {"card_accept", card_accept},
     {"card_dismiss", card_dismiss},
+    {"ask_logout", ask_logout},
     {"ask_unlock", ask_unlock, true},
     {"sound", sound},
     {"nudge", nudge},
