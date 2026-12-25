@@ -326,23 +326,22 @@ void test_desktop_two_windows_queued_crash(const char* repo_root) {
             const auto* stb = win_b.session_status(alpha_id);
             const auto ba = win_a.status_banner(alpha_id);
             const auto bb = win_b.status_banner(alpha_id);
-            test::require(drv && drv->open_turn == 0 && drv->driver_down && drv->queue.size() == 1u &&
-                              sta && stb && sta->driver_down && sta->has_terminal_error &&
-                              stb->driver_down && stb->has_terminal_error &&
-                              sta->last_exit_status.value_or(0) == 137 &&
-                              stb->last_exit_status.value_or(0) == 137 &&
-                              ba.has_value() && ba->active && bb.has_value() && bb->active &&
-                              win_a.cursor_look(alpha_id) != sync::CursorLook::Pulse &&
-                              win_b.cursor_look(alpha_id) != sync::CursorLook::Pulse &&
-                              turn1_sends == 1u && turn2_sends == 0u && recovery_sends == 0u &&
-                              host.spawned_specs().size() == 1u &&
+            // Queued Turn 2 goes by itself on one fresh driver (v1 supervisor.cpp advance), and Turn 1 never again.
+            test::require(drv && drv->open_turn == 2 && !drv->driver_down && drv->queue.empty() &&
+                              sta && stb && !sta->driver_down && !sta->has_terminal_error &&
+                              !stb->driver_down && !stb->has_terminal_error &&
+                              (!ba.has_value() || !ba->active) && (!bb.has_value() || !bb->active) &&
+                              win_a.cursor_look(alpha_id) == sync::CursorLook::Pulse &&
+                              win_b.cursor_look(alpha_id) == sync::CursorLook::Pulse &&
+                              turn1_sends == 1u && turn2_sends == 1u && recovery_sends == 0u &&
+                              host.spawned_specs().size() == 2u &&
                               count_pending_outbox_rows(server.store()) == 0u,
-                          "Phase 3: both windows synchronously reflected exit-137 crash with zero crash-looping");
+                          "Phase 3: after exit 137 both windows show Turn 2 at work on a fresh driver, with zero crash-looping");
         }
         win_a.verify_render_clean();
         win_b.verify_render_clean();
 
-        // Phase 4: Window A submits explicit recovery -> fresh driver #2 drains Turn 2 FIFO, then Turn 3.
+        // Phase 4: Window A submits explicit recovery -> it waits behind Turn 2 on driver #2, then is Turn 3.
         win_a.type_and_submit(alpha_a, kRecoveryPrompt, [&] { pump_all(4); });
         for (unsigned i = 0; i < 64; ++i) {
             pump_all(1);
@@ -365,7 +364,7 @@ void test_desktop_two_windows_queued_crash(const char* repo_root) {
                               test::is_visible_stream_prefix(vb->streaming_text(), kTurn2Partial) &&
                               sta && stb && !sta->driver_down && !sta->has_terminal_error &&
                               !stb->driver_down && !stb->has_terminal_error,
-                          "Phase 4: fresh driver #2 cleared crash status and drained queued Turn 2 first (FIFO)");
+                          "Phase 4: the recovery prompt waits behind Turn 2 on driver #2 (FIFO)");
         }
         win_a.verify_render_clean();
         win_b.verify_render_clean();

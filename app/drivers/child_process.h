@@ -123,6 +123,8 @@ public:
     void close_stdout_all();
     // Each live mock driver exits on its own with this status.
     void exit_all(int code);
+    // Mock drivers that have not exited.
+    std::size_t running() const;
 
 private:
     class MockHandle;

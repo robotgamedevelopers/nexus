@@ -5,6 +5,7 @@
 #include "json.h"
 #include "sessions.h"
 
+#include <filesystem>
 #include <memory>
 #include <string>
 #include <utility>
@@ -21,6 +22,9 @@ public:
                  std::unique_ptr<ProcessHandle>& out) override {
         ++tries;
         return refuse ? Status::failed("spawn refused") : inner_.spawn(spec, fds, out);
+    }
+    Status adopt(const HandoverProcessState& state, std::unique_ptr<ProcessHandle>& out) override {
+        return inner_.adopt(state, out);
     }
 
 private:
@@ -49,7 +53,7 @@ struct ServerRig {
         cfg.harness = h;
         cfg.account = "acct";
         cfg.binary = "/bin/driver";
-        if (h != Harness::Mock) cfg.account_home = "/srv/fixture-account";
+        if (h != Harness::Mock) cfg.account_home = (std::filesystem::current_path() / "owed-work-home").string();
         cfg.include_project_tools = false;
         ok = mgr->create_or_update_session(cfg).is_ok();
     }

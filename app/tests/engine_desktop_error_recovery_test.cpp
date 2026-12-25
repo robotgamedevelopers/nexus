@@ -199,6 +199,14 @@ public:
     }
     ~Desktop() { server_.stop_sync_channel(); }
 
+    template <class Done>
+    bool pump_until(Done&& done, unsigned rounds = 48) {
+        for (unsigned i = 0; i < rounds; ++i) {
+            if (done()) return true;
+            pump();
+        }
+        return done();
+    }
     void pump() {
         for (unsigned round = 0; round < 8; ++round) {
             server_.pump_sync();
@@ -273,6 +281,7 @@ void test_error_recovery_and_draft_preservation(const char* repo_root) {
 
     unsigned alpha_sends = 0;
     unsigned alpha_recovery_sends = 0;
+    unsigned alpha_go_ons = 0;
     unsigned beta_sends = 0;
     PerSessionMockHost host([&](const std::string& seat, std::string_view line) -> std::vector<std::string> {
         if (seat == "alpha" && line.find(kAlphaDraft) != std::string_view::npos) {
@@ -281,6 +290,10 @@ void test_error_recovery_and_draft_preservation(const char* repo_root) {
                 R"({"type":"stream_event","parent_tool_use_id":null,"event":{"type":"message_start","message":{"id":"alpha-crash-msg"}}})",
                 std::string(R"({"type":"stream_event","parent_tool_use_id":null,"event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":")") + kAlphaPartial + R"("}}})",
             };
+        }
+        if (seat == "alpha" && line.find("The session was interrupted. Please continue") != std::string_view::npos) {
+            ++alpha_go_ons;
+            return {R"({"type":"result","subtype":"success","is_error":false,"result":"ok"})"};
         }
         if (seat == "alpha" && line.find(kAlphaRecoveryPrompt) != std::string_view::npos) {
             ++alpha_recovery_sends;
@@ -421,7 +434,14 @@ void test_error_recovery_and_draft_preservation(const char* repo_root) {
         const auto beta = desktop.tab("beta");
         require(alpha.session_id == alpha_id && beta.session_id == beta_id,
                 "reopened roster retained alpha and beta session identities");
-        require(alpha_sends == 1 && beta_sends == 1 && host.spawned_specs().size() == 2,
+        // The cut turn is told to go on by itself (v1 supervisor.cpp:171-192), on a fresh driver; nothing is replayed.
+        require(desktop.pump_until([&] {
+                    (void)server.tick_bus();
+                    const auto* drv = server.drivers().session(std::to_string(alpha_id));
+                    return alpha_go_ons == 1 && drv && drv->open_turn == 0 && drv->queue.empty();
+                }),
+                "the reopened server told alpha to go on");
+        require(alpha_sends == 1 && beta_sends == 1 && host.spawned_specs().size() == 3,
                 "server reopen did not replay crashed alpha prompt or beta prompt");
 
         // Beta's earlier completed turn survived reopen intact.
@@ -433,19 +453,18 @@ void test_error_recovery_and_draft_preservation(const char* repo_root) {
                     beta_view->committed_entries()[1].text == kBetaAnswer,
                 "beta completed transcript survived reopen");
 
-        // Alpha persisted error is visible after reopen before the recovery turn.
+        // The turn it went on with cleared alpha's error.
         desktop.select(alpha);
         const auto* alpha_reopen_drv = server.drivers().session(std::to_string(alpha_id));
         require(alpha_reopen_drv && alpha_reopen_drv->open_turn == 0 &&
-                    alpha_reopen_drv->last_turn_errored &&
-                    alpha_reopen_drv->last_exit_status == 137,
-                "reopened driver store preserved alpha terminal error metadata");
+                    !alpha_reopen_drv->last_turn_errored && !alpha_reopen_drv->driver_down,
+                "alpha went on and its terminal error is cleared");
 
-        // Submit a fresh recovery turn on alpha -> spawns fresh driver, completes cleanly, clears error.
+        // Submit a turn on alpha: it completes cleanly on the driver that went on.
         desktop.type_only(alpha, kAlphaRecoveryPrompt);
         desktop.submit_current_draft(alpha);
         require(alpha_recovery_sends == 1 && alpha_sends == 1 && host.spawned_specs().size() == 3,
-                "recovery turn spawned fresh alpha driver without replaying old prompt");
+                "the person's turn started no further driver and replayed nothing");
 
         const auto* alpha_recovered_drv = server.drivers().session(std::to_string(alpha_id));
         require(alpha_recovered_drv && alpha_recovered_drv->open_turn == 0 &&

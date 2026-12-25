@@ -23,7 +23,7 @@ inline std::map<std::string, bus::DriverHolds> driver_holds_of(const drivers::Dr
         const drivers::SessionSnapshot* s = d.session(id);
         if (s == nullptr || s->config.ai_name.empty()) continue;
         bus::DriverHolds& h = out[bus::ascii_lower(s->config.ai_name)];
-        if (s->starts_held) ++h.starts_held;
+        if (s->starts_held || d.start_is_refused(id)) ++h.starts_held;  // a change of it tries the mail again
         if (d.held_for_sign_in(id) && !h.signed_out) {
             h.signed_out = true;
             h.account = s->config.account;

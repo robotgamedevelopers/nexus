@@ -1,38 +1,47 @@
 -------------------------- MODULE AppOwedWorkTrace --------------------------
 (***************************************************************************)
 (* Trace validation: TLC checks that a trace of the C++ session manager,   *)
-(* its server stopped and opened again over one store, is a behaviour of   *)
-(* AppOwedWork.tla. Written by app/drivers/tests/owed_work_walk.cpp. Each  *)
-(* record names the step and the code's state after it. `owed` is not     *)
-(* recorded (the manager keeps it to itself): a wrong one shows at the    *)
-(* next poll. The seam: the fake process host, which refuses a start when  *)
-(* the walk says so.                                                       *)
+(* its driver dying, failing and hanging and its server stopped and opened *)
+(* again over one store, is a behaviour of AppOwedWork.tla, with v1's own  *)
+(* waits (units of 5 s: 5 s, 30 s, 2 min; 10 min; 10 s). Written by        *)
+(* app/drivers/tests/owed_work_walk.cpp. Each record names the step and    *)
+(* the code's state after it. What the manager keeps to itself (owed, the  *)
+(* recovery and its wait) is not recorded: a wrong one shows at a later    *)
+(* poll. `drivers` counts the live processes the host holds. The seam: the *)
+(* fake process host, which refuses a start when the walk says so.         *)
 (***************************************************************************)
 EXTENDS Naturals, Sequences, TLC, AppOwedWorkTraceData
 
-VARIABLES alive, turn, kids, queue, stopped, fails, held, owed, seen, missed, broke, untold, i
+VARIABLES s, i
 
-M == INSTANCE AppOwedWork WITH MaxQueue <- TraceMaxQueue, MaxFails <- 3, Fault <- "none"
+M == INSTANCE AppOwedWork WITH MaxQueue <- TraceMaxQueue, MaxFails <- 3, Backoff <- <<1, 6, 24>>, Window <- 120,
+                               StopWait <- 2, Passes <- {0}, Fault <- "none"
 
 ASSUME Len(Trace) >= 1
 
 Step(r) ==
     CASE r.op = "person"   -> M!Person
+      [] r.op = "personfail" -> M!PersonFail
+      [] r.op = "stopover" -> M!StopOver
       [] r.op = "peer"     -> M!Peer
       [] r.op = "end"      -> M!EndTurn
+      [] r.op = "fail"     -> M!FailTurn
+      [] r.op = "crash"    -> M!Crash
       [] r.op = "kids"     -> M!Kids
       [] r.op = "stop"     -> M!Stop
-      [] r.op = "restart"  -> M!Restart
-      [] r.op = "poll"     -> M!Poll(TRUE)
-      [] r.op = "pollfail" -> M!Poll(FALSE)
+      [] r.op \in {"restart", "shutdown"} -> M!Restart
+      [] r.op = "poll"     -> M!Poll(r.n, TRUE)
+      [] r.op = "pollfail" -> M!Poll(r.n, FALSE)
       [] OTHER             -> FALSE
 
 TraceMatches ==
     i > 1 => LET r == Trace[i - 1] IN
-             /\ alive = r.alive /\ turn = r.turn /\ kids = r.kids /\ queue = r.queue
-             /\ stopped = r.stopped /\ fails = r.fails /\ held = r.held
+             /\ s.alive = r.alive /\ s.turn = r.turn /\ s.kids = r.kids /\ s.queue = r.queue
+             /\ s.stopped = r.stopped /\ s.fails = r.fails /\ s.held = r.held
+             /\ s.err = r.err /\ s.down = r.down
+             /\ r.drivers = IF s.alive THEN 1 ELSE 0
 
-traceVars == <<alive, turn, kids, queue, stopped, fails, held, owed, seen, missed, broke, untold, i>>
+traceVars == <<s, i>>
 
 TraceInit == M!Init /\ i = 1
 TraceNext == i <= Len(Trace) /\ Step(Trace[i]) /\ i' = i + 1
@@ -44,5 +53,12 @@ OwedStarts == M!OwedStarts
 StoppedOpensNothing == M!StoppedOpensNothing
 ToldOnce == M!ToldOnce
 CutIsTold == M!CutIsTold
+RecoversInTime == M!RecoversInTime
+RetrySpaced == M!RetrySpaced
+RetriesBounded == M!RetriesBounded
 StartsBounded == M!StartsBounded
+DownIsOwed == M!DownIsOwed
+StopEnds == M!StopEnds
+WaitingIsOwed == M!WaitingIsOwed
+NothingLost == M!NothingLost
 =============================================================================

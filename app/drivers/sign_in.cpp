@@ -147,7 +147,7 @@ Status DriverSessionManager::go_on_if_due(Runtime& rt, std::uint64_t now_ms) {
 Status DriverSessionManager::end_unchecked_driver(Runtime& rt, const proto::Error& why, bool had_turn) {
     // A driver that failed its check while it started is a failed start: another AI's mail starts it kMaxFailedStarts
     // times and no more (peer_start.h). A turn that ended, or a missing login, is none (count_failed_start).
-    count_failed_start(rt);
+    count_failed_start(rt, why.cause);
     if (rt.proc) (void)rt.proc->terminate(true);
     reset_dead_driver(rt);
     rt.codex_boot_reaping = rt.proc != nullptr;     // whichever harness it is: a new driver waits for the old one's end

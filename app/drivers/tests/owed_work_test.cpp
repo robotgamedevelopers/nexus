@@ -220,11 +220,14 @@ void a_booting_harness_gets_it_after_its_open() {
     CHECK(r.refusing.tries == tries + 1 && r.snap().open_turn == 0);
     r.host.exit_all(1);
     for (std::uint64_t t = 3002; t < 3010; ++t) (void)r.mgr->poll_session("s", 0, t);
-    CHECK(r.refusing.tries == tries + 2 && r.snap().queue.size() == 1);
-    CHECK(out(R"({"id":)" + id_of("initialize") + R"(,"result":{}})", 3011));
+    // A harness that would not start is tried again after the recovery's wait, 5 s (recovery.h).
+    CHECK(r.refusing.tries == tries + 1 && r.snap().queue.size() == 1 && r.snap().driver_down);
+    CHECK(r.mgr->poll_session("s", 0, 3002 + 4999).is_ok() && r.refusing.tries == tries + 1);
+    CHECK(r.mgr->poll_session("s", 0, 3002 + 5000).is_ok() && r.refusing.tries == tries + 2);
+    CHECK(out(R"({"id":)" + id_of("initialize") + R"(,"result":{}})", 8011));
     CHECK(out(R"({"id":)" + id_of("account/read") +
-                  R"(,"result":{"account":{"type":"chatgpt","email":"person@example.com","planType":"plus"}}})", 3011));
-    CHECK(out(R"({"id":)" + id_of("thread/start") + R"(,"result":{"thread":{"id":"th"}}})", 3012));
+                  R"(,"result":{"account":{"type":"chatgpt","email":"person@example.com","planType":"plus"}}})", 8011));
+    CHECK(out(R"({"id":)" + id_of("thread/start") + R"(,"result":{"thread":{"id":"th"}}})", 8012));
     CHECK(r.snap().open_turn != 0 && r.snap().queue.empty() && r.count("queued") == 1);
     CHECK(r.refusing.tries == tries + 2);
 }

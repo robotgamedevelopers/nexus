@@ -1549,7 +1549,8 @@ void test_one_turn_child_separation_and_ended_work_return() {
     CHECK(open_test_mgr(*store2, host2, "guid-a", "/srv", mgr2).is_ok());
     const auto* snap = mgr2->session("42");
     CHECK(snap != nullptr);
-    CHECK(snap->open_turn == 0 && snap->driver_down && snap->return_owed >= 1);
+    // Not down: what was cut goes on by itself (owed_work_test.cpp), as every session of v1's next server.
+    CHECK(snap->open_turn == 0 && !snap->driver_down && snap->return_owed >= 1);
 
     // Background child_agents between turns leave open_turn == 0 (`turn_open` separate from `child_count`).
     CHECK(mgr2->admin_start("42", true, 1000).is_ok()); // Auto-dispatches queued "second" with RETURNED notice!
@@ -4662,7 +4663,7 @@ void test_v1_0_44_max_subagents_child_models_and_swap_credits() {
 
 
 void test_h2_person_prompt_wakes_down_driver_and_respects_holds() {
-    // 1. Server restart (recover_from_store sets driver_down=true): person prompt wakes driver cleanly.
+    // 1. Server restart (its driver is merely not running): person prompt wakes driver cleanly.
     {
         st::MemFs mem;
         {
@@ -4691,7 +4692,7 @@ void test_h2_person_prompt_wakes_down_driver_and_respects_holds() {
         });
         std::unique_ptr<DriverSessionManager> mgr2;
         CHECK(open_test_mgr(*store2, host2, "g-h2", "/srv", mgr2).is_ok());
-        CHECK(mgr2->session("s-restart")->driver_down);
+        CHECK(!mgr2->session("s-restart")->driver_down);  // merely not running
 
         // Person prompt MUST wake the driver and clear driver_down. The turn the restart cut is told to go on first, as
         // v1's constructor has it (supervisor.cpp:171-192); the person's prompt is the next.
@@ -4739,7 +4740,7 @@ void test_h2_person_prompt_wakes_down_driver_and_respects_holds() {
         });
         std::unique_ptr<DriverSessionManager> mgr2;
         CHECK(open_test_mgr(*store2, host2, "g-h2", "/srv", mgr2).is_ok());
-        CHECK(mgr2->session("s-restart")->driver_down);
+        CHECK(!mgr2->session("s-restart")->driver_down);  // merely not running
         CHECK(mgr2->submit_prompt("s-restart", "peer-ping", nullptr, /*is_peer=*/true).is_ok());
         CHECK(!mgr2->session("s-restart")->driver_down);
         CHECK(mgr2->session("s-restart")->driver_alive);
@@ -4986,11 +4987,12 @@ void test_throwing_queued_write_consumes_the_turn() {
 
     CHECK(open_test_mgr(*store, host, "uncertain-write", "/srv", mgr).is_ok());
     CHECK(mgr->session(cfg.session_id)->open_turn == 0);
-    CHECK(mgr->session(cfg.session_id)->queue.empty());
+    // The turn was cut at work, so the AI is told to go on; the prompt that may have reached the driver is not sent again.
+    CHECK(mgr->session(cfg.session_id)->queue.size() == 1 && mgr->session(cfg.session_id)->queue.front().is_wake);
     CHECK(mgr->session(cfg.session_id)->transcript.back().text.find("failed after taking the frame") != std::string::npos);
-    std::uint64_t turn = 0;
-    CHECK(mgr->submit_prompt(cfg.session_id, "next", &turn).is_ok());
-    CHECK(turn == 3 && writes == 3);
+    CHECK(mgr->submit_prompt(cfg.session_id, "next").is_ok());
+    CHECK(mgr->session(cfg.session_id)->open_turn == 3 && mgr->session(cfg.session_id)->open_turn_is_wake && writes == 3);
+    CHECK(mgr->session(cfg.session_id)->queue.size() == 1 && mgr->session(cfg.session_id)->queue.front().text == "next");
     std::puts("  PASS test_throwing_queued_write_consumes_the_turn");
 }
 
@@ -5792,8 +5794,8 @@ void test_h3_large_prompt_and_write_failure_rollback() {
         CHECK(mgr_reloaded->session("h3-q")->next_turn == 2);
         CHECK(mgr_reloaded->session("h3-q")->transcript.size() == 1);
         CHECK(mgr_reloaded->session("h3-q")->return_owed == 1);
-        // driver_down here comes from restart recovery (the stored open turn), not a quarantine.
-        CHECK(mgr_reloaded->session("h3-q")->driver_down);
+        // Neither a restart nor a quarantine leaves it down.
+        CHECK(!mgr_reloaded->session("h3-q")->driver_down);
 
         // (b) The open's commit fails: nothing is written to the driver, which keeps running with no turn open, and
         //     reload from store has no phantom open turn (driver_down=true there from durable_live, EndedWork).
@@ -5828,8 +5830,8 @@ void test_h3_large_prompt_and_write_failure_rollback() {
         CHECK(mgr_p2->session("h3-q")->open_turn == 0);
         CHECK(mgr_p2->session("h3-q")->next_turn == 1);
         CHECK(mgr_p2->session("h3-q")->transcript.empty());
-        // Reload's driver_down comes from durable_live restart recovery (the server stopped with the driver up).
-        CHECK(mgr_p2->session("h3-q")->driver_down);
+        // The driver was up and no server saw it end: said to the AI, and the session is merely not running.
+        CHECK(!mgr_p2->session("h3-q")->driver_down && mgr_p2->session("h3-q")->return_owed == 1);
     }
     std::printf("  [PASS] test_h3_large_prompt_and_write_failure_rollback\n");
 }
@@ -5930,7 +5932,8 @@ struct Rig {
         CHECK(reloaded->session("s") != nullptr);
         std::deque<std::string> texts;
         // Less the reopened manager's own word to go on, for a turn the store has open.
-        for (const auto& q : reloaded->session("s")->queue) if (!q.is_wake) texts.push_back(q.text);
+        for (const auto& q : reloaded->session("s")->queue)
+            if (!texts.empty() || !q.is_wake || q.text != "The session was interrupted. Please continue") texts.push_back(q.text);
         return texts;
     }
 };
@@ -5968,12 +5971,11 @@ void test_terminal_projection_persists_until_next_turn() {
         CHECK(st::Store::open(mem, "terminal", st::OpenOptions{}, store).is_ok());
         CHECK(open_test_mgr(*store, host, "terminal-server", "/terminal", mgr).is_ok());
     };
-    auto check_failure = [&] {
-        const auto* snap = mgr->session("terminal");
-        CHECK(snap->last_turn_errored);
-        CHECK(snap->last_error_code == "driver_turn_failed");
-        CHECK(snap->last_error_message == "Synthetic failure");
-        CHECK(snap->last_exit_status == -9);
+    auto check_failure = [&](const SessionSnapshot& snap) {
+        CHECK(snap.last_turn_errored);
+        CHECK(snap.last_error_code == "driver_turn_failed");
+        CHECK(snap.last_error_message == "Synthetic failure");
+        CHECK(snap.last_exit_status == -9);
     };
     auto check_empty = [&](const char* id) {
         const auto* snap = mgr->session(id);
@@ -5982,32 +5984,52 @@ void test_terminal_projection_persists_until_next_turn() {
         CHECK(snap->last_error_message.empty());
         CHECK(!snap->last_exit_status);
     };
+    // The record itself holds the failure, and gives back what the writer put.
+    const auto stored = [&](const char* id) {
+        const auto rec = store->get(kind, id);
+        CHECK(rec.has_value());
+        SessionSnapshot s;
+        CHECK(decode_session_record(st::ByteSpan(rec->value), s).is_ok());
+        return s;
+    };
+    check_failure(stored("terminal"));
+    {
+        SessionSnapshot again;
+        const st::Bytes raw = encode_session_record(stored("terminal"));
+        CHECK(decode_session_record(st::ByteSpan(raw), again).is_ok());
+        check_failure(again);
+    }
+    CHECK(stored("zero").last_exit_status == 0);
+    // A new server shows nothing failed now (v1 keeps the marks in memory), and stores that.
+    for (int i = 0; i < 2; ++i) {
+        reopen();
+        for (const char* id : {"old", "malformed", "terminal", "zero"}) check_empty(id);
+        CHECK(!stored("terminal").last_turn_errored && !stored("terminal").last_exit_status);
+        CHECK(mgr->session("old")->global_id == "terminal-server.old");
+        CHECK(mgr->corrupt_sessions().empty());
+    }
 
-    reopen(); // Cold recovery rewrites records that had a live driver.
-    check_failure();
-    check_empty("old");
-    CHECK(mgr->session("old")->global_id == "terminal-server.old");
-    check_empty("malformed");
-    CHECK(mgr->session("zero")->last_exit_status == 0);
-    CHECK(mgr->corrupt_sessions().empty());
-    reopen(); // Read what the new writer produced.
-    CHECK(mgr->session("zero")->last_exit_status == 0);
-    check_failure();
-
-    CHECK(mgr->start_driver("terminal").is_ok());
-    check_failure();
+    // This server's own failure stays shown through an open that fails, and goes when a turn opens.
+    CHECK(mgr->submit_prompt("terminal", "fails").is_ok());
+    CHECK(mgr->session("terminal")->open_turn == 2);
+    proto::Error failure;
+    failure.turn = 2;
+    failure.code = proto::ErrorCode::Harness;
+    failure.cause = "Synthetic failure";
+    proto::LineReader lr;
+    CHECK(mgr->feed_raw_chunk("terminal", lr, proto::encode_driver_message(failure) + "\n", 1000).is_ok());
+    const auto shown = [&] {
+        const auto* snap = mgr->session("terminal");
+        CHECK(snap->open_turn == 0 && snap->last_turn_errored);
+        CHECK(snap->last_error_code == "driver_turn_failed" && snap->last_error_message == "Synthetic failure");
+    };
+    shown();
     host.fail_writes = true;
     CHECK(!mgr->submit_prompt("terminal", "fails before delivery").is_ok());
-    CHECK(mgr->session("terminal")->open_turn == 0);
-    check_failure();
-    reopen();
-    check_failure();
-
+    shown();
     host.fail_writes = false;
     CHECK(mgr->submit_prompt("terminal", "next turn").is_ok());
-    CHECK(mgr->session("terminal")->open_turn == 2);
-    check_empty("terminal");
-    reopen();
+    CHECK(mgr->session("terminal")->open_turn == 3);
     check_empty("terminal");
 }
 
@@ -8886,7 +8908,7 @@ void test_swap_validates_session_identity_and_launch_settings() {
     CHECK(mgr->corrupt_sessions().size() == 1 && mgr->corrupt_sessions().front().key == "foreign");
     for (const std::string id : {"thread", "limit", "model"}) {
         const auto* cut = mgr->session(id);
-        CHECK(cut && cut->driver_down && !cut->driver_alive && !cut->durable_live);
+        CHECK(cut && !cut->driver_down && !cut->driver_alive && !cut->durable_live);
         CHECK(mgr->driver_pid(id) == -1 && cut->open_turn == 0 && cut->return_owed == 1);
         CHECK(!cut->mcp_wait_active && cut->mcp_wait_nonce.empty() && cut->mcp_wait_tool.empty());
     }
@@ -8975,7 +8997,7 @@ void test_swap_recovers_lost_or_refused_driver() {
         CHECK(mgr->driver_pid(cfg.session_id) == -1);
         const auto* snap = mgr->session(cfg.session_id);
         CHECK(snap != nullptr);
-        CHECK(snap->open_turn == 0 && snap->driver_down && !snap->durable_live);
+        CHECK(snap->open_turn == 0 && !snap->driver_down && !snap->durable_live);
         // The cut turn is told to go on, once, ahead of what waits.
         CHECK(snap->return_owed == 1 && snap->queue.size() == 2 && snap->queue.front().is_wake);
         CHECK(snap->queue.back().text == "queued work" && writes.empty());
@@ -9607,15 +9629,20 @@ void test_terminal_notice_order_and_no_prompt_replay() {
     {
         const auto* snap = mgr2->session("7");
         CHECK(snap != nullptr);
-        CHECK(snap->last_turn_errored);
-        CHECK(snap->last_error_code == "other");
-        CHECK(snap->last_error_message.find("fixture-cli-died") != std::string::npos);
+        // A new server shows nothing failed now (v1 keeps the mark in memory); what was said stays in the session.
+        CHECK(!snap->last_turn_errored && snap->last_error_code.empty() && snap->last_error_message.empty());
         CHECK(has_prompt(*snap, "window-prompt-7"));
         CHECK(notices(*snap, "fixture-cli-died") == 1);
     }
-    std::uint64_t next = 0;
-    CHECK(mgr2->submit_prompt("7", "next-prompt", &next, false).is_ok());
-    CHECK(next != 0);
+    // The server ended while the failed turn's recovery was owed: the AI is told to go on first, then the prompt goes.
+    CHECK(mgr2->submit_prompt("7", "next-prompt", nullptr, false).is_ok());
+    CHECK(mgr2->session("7")->open_turn_is_wake && mgr2->session("7")->queue.size() == 1);
+    CHECK(!mgr2->session("7")->last_turn_errored);
+    proto::Done went_on;
+    went_on.turn = mgr2->session("7")->open_turn;
+    host2.enqueue_stdout_all(proto::encode_driver_message(went_on));
+    CHECK(mgr2->poll_session("7", 0, 2000).is_ok());
+    CHECK(mgr2->session("7")->open_turn == went_on.turn + 1);
     CHECK(!mgr2->session("7")->last_turn_errored);
     CHECK(mgr2->session("7")->last_error_code.empty());
     CHECK(mgr2->session("7")->last_error_message.empty());

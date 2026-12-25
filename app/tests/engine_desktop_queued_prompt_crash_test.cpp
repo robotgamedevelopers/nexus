@@ -126,34 +126,30 @@ void test_queued_prompt_when_turn1_crashes_and_reopen(const char* repo_root) {
                     const auto* drv = server.drivers().session(alpha_sid);
                     const auto* status = desktop.shell().session_status_for(alpha_id);
                     const auto banner = desktop.shell().session_status_banner_for(alpha_id);
-                    return drv && drv->open_turn == 0 && drv->driver_down &&
-                           drv->last_exit_status && *drv->last_exit_status == 137 &&
-                           status && status->driver_down && status->has_terminal_error &&
-                           status->last_exit_status && *status->last_exit_status == 137 &&
-                           banner.has_value() && banner->active && !banner->summary.empty();
+                    return drv && drv->open_turn == 2 && !drv->driver_down && drv->queue.empty() &&
+                           status && !status->driver_down && !status->has_terminal_error &&
+                           (!banner.has_value() || !banner->active);
                 }),
-                "driver exit 137 surfaced driver_down, has_terminal_error, last_exit_status==137, and visible banner");
+                "queued Turn 2 went by itself on a fresh driver after exit 137, as v1 (supervisor.cpp advance)");
 
-        // Pump extra rounds to prove zero silent replay loop into the dead driver and zero stuck outbox rows.
+        // Pump extra rounds to prove Turn 1 is never replayed, one fresh driver, and zero stuck outbox rows.
         for (unsigned i = 0; i < 6; ++i) {
             (void)server.tick_bus();
             desktop.pump(2);
         }
         const auto* post_crash_drv = server.drivers().session(alpha_sid);
-        require(post_crash_drv && post_crash_drv->open_turn == 0 && post_crash_drv->driver_down &&
-                    post_crash_drv->queue.size() == 1u &&
-                    turn1_sends == 1u && turn2_sends == 0u && recovery_sends == 0u &&
-                    host.spawned_specs().size() == 1u &&
+        require(post_crash_drv && post_crash_drv->open_turn == 2 && !post_crash_drv->driver_down &&
+                    turn1_sends == 1u && turn2_sends == 1u && recovery_sends == 0u &&
+                    host.spawned_specs().size() == 2u &&
                     count_pending_outbox_rows(server.store()) == 0u,
-                "post-crash state preserved queued Turn 2 without silent replay loop or stuck outbox rows");
+                "Turn 2 went once and Turn 1 never again, with no stuck outbox rows");
         desktop.verify_render_clean();
 
-        // Phase 3: Submit explicit recovery prompt (wakes fresh driver #2) -> strict FIFO drains queued Turn 2
-        // first, then recovery Turn 3, clearing driver_down and has_terminal_error cleanly.
+        // Phase 3: Submit an explicit recovery prompt: it waits behind Turn 2 on driver #2, in strict FIFO order.
         desktop.type_and_submit(alpha, kRecoveryPrompt);
         const auto* first_stream = wait_for_stream(desktop, alpha_id);
         require(host.spawned_specs().size() == 2u && first_stream != nullptr,
-                "explicit recovery submission spawned fresh driver #2 and began streaming");
+                "the recovery prompt started no driver of its own");
         require(turn2_sends == 1u && recovery_sends == 0u &&
                     is_visible_stream_prefix(first_stream->streaming_text(), kTurn2Partial),
                 "queued Turn 2 streamed before the recovery prompt");
@@ -165,7 +161,7 @@ void test_queued_prompt_when_turn1_crashes_and_reopen(const char* repo_root) {
                            status && !status->driver_down && !status->has_terminal_error &&
                            desktop.shell().cursor_for_session(alpha_id).state().look == sync::CursorLook::Pulse;
                 }),
-                "fresh driver #2 cleared driver_down and has_terminal_error");
+                "the recovery prompt waits while Turn 2 runs on driver #2");
         desktop.verify_render_clean();
 
         // Settle Turn 2 -> remaining prompt drains immediately as Turn 3 with empty queue.

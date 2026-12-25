@@ -278,25 +278,31 @@ app_drivers_tlc(app_drivers_tlc_usage_book_trace_faulty_restartwipe UsageBookTra
                 PROPERTY TraceMatches WALK app_drivers_usage_book_walk DATA UsageBookTraceData SEED 1 STEPS 200
                 FAULTY restartwipe)
 
-# What a server's restart leaves owed (DriverSessionManager::start_owed_work): the model, its reversed witnesses, and the
-# trace walk over the real manager, whose server is stopped and opened again; each faulty walk must be refused.
+# How a session carries on by itself after a failure (recovery.cpp, start_owed_work): the model, its reversed witnesses,
+# and the trace walk over the real manager, whose drivers die, fail and hang and whose server is stopped and opened
+# again; each faulty walk must be refused.
 app_drivers_tlc(app_drivers_tlc_owed_work AppOwedWork AppOwedWork.cfg pass NODEADLOCK)
 foreach(w NeverStarts:OwedStarts StartsStopped:StoppedOpensNothing ToldTwice:ToldOnce ForgetsChildren:CutIsTold
-          StartsForever:StartsBounded)
+          StartsForever:StartsBounded NoRecovery:CutIsTold AtOnce:RetrySpaced RecoversForever:RetriesBounded
+          ForgetsGoOn:CutIsTold IdleDown:DownIsOwed HungStop:StopEnds Strands:WaitingIsOwed
+          NeverDue:RecoversInTime LosesQueue:NothingLost)
     string(REPLACE ":" ";" parts "${w}")
     list(GET parts 0 witness)
     list(GET parts 1 property)
     app_drivers_tlc(app_drivers_tlc_owed_work_${witness} AppOwedWork witnesses/WOwedWork${witness}.cfg
                     invariant PROPERTY ${property} NODEADLOCK)
 endforeach()
-foreach(seed 1 2 3 4 5 6 7 8)
+# The walk fails, before TLC, on a seed that misses a state it is for, and prints which count was 0: so these are the
+# first eight seeds that reach them all. Seeds 1 to 14, the others too, were each accepted by the model (24 December).
+foreach(seed 3 6 7 9 13 16 17 20)
     app_drivers_tlc(app_drivers_tlc_owed_work_trace_${seed} AppOwedWorkTrace AppOwedWorkTrace.cfg pass
-                    WALK app_drivers_owed_work_walk DATA AppOwedWorkTraceData SEED ${seed} STEPS 600)
+                    WALK app_drivers_owed_work_walk DATA AppOwedWorkTraceData SEED ${seed} STEPS 1600)
 endforeach()
-foreach(fault neverstarts toldtwice forgetschildren startsstopped startsforever)
+foreach(fault neverstarts toldtwice forgetschildren startsstopped startsforever norecovery atonce recoversforever forgetsgoon
+              idledown hungstop strands)
     app_drivers_tlc(app_drivers_tlc_owed_work_trace_faulty_${fault} AppOwedWorkTrace AppOwedWorkTrace.cfg
                     invariant PROPERTY TraceMatches NODEADLOCK
-                    WALK app_drivers_owed_work_walk DATA AppOwedWorkTraceData SEED 6 STEPS 600 FAULTY ${fault})
+                    WALK app_drivers_owed_work_walk DATA AppOwedWorkTraceData SEED 3 STEPS 1600 FAULTY ${fault})
 endforeach()
 
 # Swap row 3.10: an upgrade's drain (app/drivers/upgrade_drain.h). The model, its reversed witnesses, and the trace walk

@@ -12,9 +12,16 @@
 //     session's queue meanwhile, and another AI's message stays the bus's (driver_not_ready).
 //   What was waited for has come (definition_landed, login_answered): start_arrived, which starts again from the first
 //     need. A definition that landed is good for the one start it was read for, however long that waits for its login.
-//   Refused, at any need: refuse_start. The queue is kept, the reason is said once, and it counts as a failed start (v1
-//     supervisor.cpp:1893-1929), so another AI's message does not try it without end. A start that belongs to a /restart
+//   Refused, at any need: refuse_start. The queue is kept and the reason is said once. A start that belongs to a /restart
 //     fails that restart instead (fail_pending_restart), which says it.
+//
+// A start that is not ok is one of two things, and start_was_refused is the only place that says which:
+//   Refused: something it needs is missing (a login, the definition, a wall or an admin rule that says no). It is no
+//     failure and counts no try. It waits until that changes (clear_account_sign_in_hold, definition_landed), or for the
+//     next prompt; another AI's message waits in the bus for new mail (bus_wake_sink.cpp).
+//   Failed: its process did not come up, or died before its first turn. It is tried again by itself while work waits,
+//     kMaxFailedStarts times in a row (v1 supervisor.cpp:1893-1929) with the recovery's waits (recovery.h), then held and
+//     said. Model: app/drivers/models/AppOwedWork.tla (RefusedNeverCounts, FailedIsTried).
 //   The person's stop, /clear, another /restart: end_start_wait. An answer that comes after it starts nothing.
 //
 // The old driver of a /restart goes first (start_after_old_driver, restart.cpp): the gate is asked once it has gone.
@@ -59,10 +66,19 @@ Status DriverSessionManager::start_arrived(Runtime& rt, std::uint64_t now_ms) {
     if (!ss.is_ok()) {
         // One that failed inside the start, after its process was there, has counted itself.
         if (rt.snap.failed_starts != failed_before && !rt.restart) return ss;
-        return refuse_start(rt, ss.message());
+        if (rt.restart || start_was_refused(rt, ss) || store_.failed()) return refuse_start(rt, ss.message());
+        rt.start_failed = true;
+        start_did_fail(rt, ss);
+        if (!faults_.strand_failed_start) start_what_waits(rt);
+        return ss;
     }
     if (waits_to_start(rt)) return Status::ok();
     return drain_queue_internal(rt, now_ms);
+}
+
+bool DriverSessionManager::start_was_refused(const Runtime& rt, const Status& why) {
+    // A login found missing as the harness booted has set its hold (sign_in.cpp): it is that hold, no failure.
+    return why.code() == Status::Code::Refused || rt.snap.sign_in_held;
 }
 
 Status DriverSessionManager::refuse_start(Runtime& rt, std::string reason) {
@@ -73,11 +89,10 @@ Status DriverSessionManager::refuse_start(Runtime& rt, std::string reason) {
         fail_pending_restart(rt.snap.config.ai_name, reason);
         return Status::refused(std::move(reason));
     }
-    rt.finished_since_start = false;
-    count_failed_start(rt);
     // As a start refused at once (keep_refused_prompt): the person's prompt it was for waits in the queue, and the
     // conversation says why.
     rt.start_refused = true;
+    rt.start_failed = false;
     Status ps = say_refused_wait(rt, Status::refused(reason));
     return ps.is_ok() ? Status::refused(std::move(reason)) : ps;
 }
@@ -119,6 +134,11 @@ bool DriverSessionManager::starts_again_first(const std::string& session_id) con
     }
     return launch_key(rt.snap.config) != rt.started_key || start_refused(rt.snap.config) || owes_unread_definition(rt) ||
            (setting_needs_new_driver(rt) && rt.snap.child_count == 0 && !rt.adapter->own_turn_running());
+}
+
+bool DriverSessionManager::start_is_refused(const std::string& session_id) const {
+    const auto it = sessions_.find(session_id);
+    return it != sessions_.end() && it->second.start_refused && !it->second.proc;
 }
 
 bool DriverSessionManager::start_waits(const std::string& session_id) const {

@@ -1,149 +1,291 @@
 ----------------------------- MODULE AppOwedWork -----------------------------
 (***************************************************************************)
-(* What a server's restart leaves owed to one AI's session, and how it     *)
-(* starts by itself (DriverSessionManager: recover_from_store marks it,    *)
-(* start_owed_work starts it), as v1.0.80's Supervisor constructor         *)
-(* (src/server/supervisor.cpp:171-192) and Drivers::start.                 *)
+(* How one AI's session carries on by itself when something fails, as      *)
+(* v1.0.80's Supervisor (src/server/supervisor.cpp): the server's restart  *)
+(* (constructor, 175-215), a driver that dies (exited, abandon), a turn    *)
+(* that ends in a harness error (close), the recovery owed (owe, recover,  *)
+(* recoveryDue), a start that fails (exited's count) and a stop the driver *)
+(* never answers (stopOpen, tick). The code: DriverSessionManager,         *)
+(* app/drivers/recovery.cpp, restart.cpp (start_owed_work), sessions.cpp   *)
+(* (recover_from_store, poll_session).                                     *)
 (*                                                                         *)
-(* The server stops at any point (Restart: a crash, a kill, a power loss) *)
-(* and the next one opens the same record. Work it cut, an open turn or   *)
-(* background work, is told to go on ("w", the server's own word), ahead   *)
-(* of what waits, unless the person had stopped the AI or a "w" waits      *)
-(* already. Then, while prompts wait, each poll of a session with no       *)
-(* driver starts one and gives it the first, up to MaxFails failed starts. *)
-(* A stopped AI stays stopped: its work goes behind the person's prompt.  *)
+(* The server stops at any point (Restart: a stop, a crash, a power loss)  *)
+(* and the next one opens the same record. Work it cut, an open turn,      *)
+(* background work or a recovery still owed, is told to go on ("w", the    *)
+(* server's own word), ahead of what waits, unless the person had stopped  *)
+(* the AI or a "w" waits already. Then, while prompts wait, each poll of a *)
+(* session with no driver starts one and gives it the first, up to         *)
+(* MaxFails failed starts in a row.                                        *)
 (*                                                                         *)
-(* Credits, sign-in and the wait after a /restart also keep it back; they  *)
-(* are left to tests/owed_work_test.cpp and to AppDrivers.tla.             *)
+(* A driver that dies, or a turn that ends in an error, owes a recovery:   *)
+(* after Backoff[n] the failure shown is cleared, and an AI that was at    *)
+(* work is told to go on, on a fresh driver, or on the same one where it   *)
+(* still runs background work. After Len(Backoff) recoveries none is owed  *)
+(* until Window has passed with the AI well, or the server restarts. Any   *)
+(* turn that opens settles it. What waits behind a dead driver starts one  *)
+(* at the next poll, as v1's advance does.                                 *)
 (*                                                                         *)
-(* Fault names a reversed witness: "neverstarts" (v2 before: what waits,   *)
-(* waits for a prompt), "startsstopped", "toldtwice" (a "w" at every    *)
-(* restart one waits through), "forgetschildren" (background work leaves no mark), and    *)
-(* "startsforever" (failed starts are not counted out).                    *)
+(* Time comes with the polls, in units (the trace's: 5 s); StopWait is     *)
+(* v1's 10 s for a stopped turn's end, EndWait the grace of a driver ended *)
+(* with nothing open. Credits, sign-in, the wait after a /restart and the  *)
+(* boots of Codex, Grok, Antigravity and Muse are left to the tests        *)
+(* (owed_work_test.cpp, recovery_test.cpp) and to AppDrivers.tla.          *)
+(*                                                                         *)
+(* Fault names a reversed witness: "neverstarts" (what waits, waits for a  *)
+(* prompt), "startsstopped", "toldtwice" (a "w" at every restart one waits *)
+(* through), "forgetschildren" (background work leaves no mark),           *)
+(* "startsforever" (failed starts are not counted out), "norecovery" (v2   *)
+(* before: a dead driver or a failed turn is owed nothing), "atonce" (a    *)
+(* recovery does not wait), "recoversforever", "forgetsgoon" (a restart    *)
+(* drops the recovery that was owed), "idledown" (v2 before: an idle AI    *)
+(* whose driver was alive is down after a restart), "hungstop" (v2 before: *)
+(* a stop has no deadline), "strands" (a start that fails for a prompt     *)
+(* leaves it waiting for the next), "neverdue" (a recovery whose time has  *)
+(* come does not run), "losesqueue" (a dead driver takes what waits).      *)
 (***************************************************************************)
 EXTENDS Naturals, Sequences
 
-CONSTANTS MaxQueue, MaxFails, Fault
+CONSTANTS MaxQueue, MaxFails, Backoff, Window, StopWait, Passes, Fault
 
-ASSUME Fault \in {"none", "neverstarts", "startsstopped", "toldtwice", "forgetschildren", "startsforever"}
+ASSUME Fault \in {"none", "neverstarts", "startsstopped", "toldtwice", "forgetschildren", "startsforever",
+                  "norecovery", "atonce", "recoversforever", "forgetsgoon", "idledown", "hungstop", "strands",
+                  "neverdue", "losesqueue"}
 
-VARIABLES
-    alive,      \* a driver runs (SessionSnapshot::driver_alive)
-    turn,       \* the open turn: "none", "w" (the server's), "p" (the person's), "m" (another AI's)
-    kids,       \* background work runs (child_count > 0)
-    queue,      \* what waits, oldest first (SessionSnapshot::queue)
-    stopped,    \* stopped by the person
-    fails,      \* failed starts in a row
-    held,       \* no more starts until a prompt (starts_held)
-    owed,       \* Runtime::work_owed
-    seen,       \* a poll has said, since this server started, that the old driver is gone (Runtime::polled_since_open)
-    missed,     \* history: a poll that could start what was owed did not
-    broke,      \* history: a poll opened a turn on a stopped AI
-    untold      \* history: a restart cut work and left no word of it
+EndWait == 1
+MaxRuns == Len(Backoff)
+\* The waits of the exhaustive configurations; the trace uses v1's own.
+SmallBackoff == <<1, 2, 2>>
 
-vars == <<alive, turn, kids, queue, stopped, fails, held, owed, seen, missed, broke, untold>>
-hist == <<seen, missed, broke, untold>>
+(* s, the session:                                                         *)
+(*   alive    a driver runs (SessionSnapshot::driver_alive)                 *)
+(*   ending   it was ended with nothing open and has not gone yet           *)
+(*            (Runtime::upgrade_ending), endLeft until it is made to        *)
+(*   turn     the open turn: "none", "w" (the server's), "p" (the person's),*)
+(*            "m" (another AI's)                                            *)
+(*   kids     background work runs (child_count > 0)                        *)
+(*   queue    what waits, oldest first                                      *)
+(*   stopped  stopped by the person                                         *)
+(*   stopping the open turn was told to stop; stopLeft until its driver is  *)
+(*            ended for not ending it                                       *)
+(*   done     this driver has finished a turn (finished_since_start)        *)
+(*   fails, held   failed starts in a row; no more until a prompt           *)
+(*   owed, seen    Runtime::work_owed, polled_since_open                    *)
+(*   err, down     last_turn_errored, driver_down                           *)
+(*   rec, work, left   a recovery is owed, tells the AI to go on, and when  *)
+(*   runs, window  recoveries run in the window, and what is left of it     *)
+(* and history: missed (a poll that could start what was owed did not),     *)
+(* late (a poll left a recovery that was due),                              *)
+(* broke (a turn opened on a stopped AI), lost (work was cut and nothing    *)
+(* has gone on since), waited (units since the recovery was owed), early (a *)
+(* recovery ran before its wait).                                           *)
+VARIABLE s
+vars == <<s>>
 
 Kinds == {"w", "p", "m"}
+Min(a, b) == IF a < b THEN a ELSE b
+Less(a, n) == IF a > n THEN a - n ELSE 0
+Told(q) == q # <<>> /\ Head(q) = "w"
 
-TypeOK ==
-    /\ alive \in BOOLEAN /\ kids \in BOOLEAN /\ stopped \in BOOLEAN /\ held \in BOOLEAN /\ owed \in BOOLEAN
-    /\ seen \in BOOLEAN
-    /\ turn \in Kinds \cup {"none"}
-    /\ Len(queue) <= MaxQueue + 1 /\ \A n \in 1..Len(queue) : queue[n] \in Kinds
-    /\ (turn # "none" \/ kids) => alive
+Init == s = [alive |-> FALSE, ending |-> FALSE, endLeft |-> 0, turn |-> "none", kids |-> FALSE, queue |-> <<>>,
+             stopped |-> FALSE, stopping |-> FALSE, stopLeft |-> 0, done |-> FALSE, fails |-> 0, held |-> FALSE,
+             owed |-> FALSE, seen |-> FALSE, err |-> FALSE, down |-> FALSE, rec |-> FALSE, work |-> FALSE,
+             left |-> 0, runs |-> 0, window |-> 0,
+             missed |-> FALSE, late |-> FALSE, broke |-> FALSE, lost |-> FALSE, waited |-> 0, early |-> FALSE]
 
-Init ==
-    /\ alive = FALSE /\ turn = "none" /\ kids = FALSE /\ queue = <<>> /\ stopped = FALSE
-    /\ fails = 0 /\ held = FALSE /\ owed = FALSE /\ seen = FALSE
-    /\ missed = FALSE /\ broke = FALSE /\ untold = FALSE
+Settled(t) == [t EXCEPT !.rec = FALSE, !.work = FALSE, !.left = 0, !.waited = 0]
 
-\* The person's prompt. Behind an open turn it waits, first if it ends a stop; at rest it opens a turn, or what waited
-\* before it does.
+\* A turn opens: it settles what was owed.
+Open(t, k) ==
+    [Settled(t) EXCEPT !.turn = k, !.stopping = FALSE, !.stopLeft = 0, !.err = FALSE, !.down = FALSE, !.owed = FALSE,
+                       !.lost = FALSE, !.broke = t.broke \/ t.stopped]
+
+Start(t) == IF t.alive THEN t ELSE [t EXCEPT !.alive = TRUE, !.done = FALSE]
+
+\* v1 owe: `w`, the AI was at work and is told to go on.
+Owe(t, w) ==
+    IF Fault = "norecovery" \/ (t.runs >= MaxRuns /\ Fault # "recoversforever") THEN t
+    ELSE LET wait == IF Fault = "atonce" THEN 0 ELSE Backoff[Min(t.runs + 1, MaxRuns)] IN
+         [t EXCEPT !.rec = TRUE, !.work = t.work \/ w,
+                   !.left = IF t.rec THEN t.left ELSE wait, !.waited = IF t.rec THEN t.waited ELSE 0]
+
+\* A failed start leaves the session broken: a recovery is owed that clears it, with nothing to go on with (v1 abandon,
+\* phase Starting).
+FailedStart(t) ==
+    [Owe(t, FALSE) EXCEPT !.fails = Min(t.fails + 1, MaxFails + 1),
+              !.held = t.held \/ (t.fails + 1 >= MaxFails /\ Fault # "startsforever")]
+
+\* drain_queue_internal: the first that waits opens, on a driver started for it where none runs.
+Drain(t, starts) ==
+    IF t.queue = <<>> \/ t.turn # "none" \/ t.ending \/ t.down \/ t.held \/ (t.stopped /\ Fault # "startsstopped")
+    THEN t
+    ELSE IF t.alive \/ starts THEN Open([Start(t) EXCEPT !.queue = Tail(t.queue)], Head(t.queue))
+    ELSE FailedStart(t)
+
+Runnable(t) == t.rec /\ t.turn = "none" /\ ~t.ending /\ ~t.held /\ ~t.stopped
+Due(t) == Runnable(t) /\ t.left = 0
+
+\* v1 recover, due: what it leaves is what the same poll goes on with.
+Recover(t) ==
+    LET q == IF t.work /\ ~Told(t.queue) THEN <<"w">> \o t.queue ELSE t.queue
+        fresh == t.work /\ t.alive /\ ~t.kids       \* an idle driver is ended for a fresh one; one at work is kept
+    IN [Settled(t) EXCEPT !.runs = Min(t.runs + 1, MaxRuns + 1), !.window = IF t.runs = 0 THEN Window ELSE t.window,
+                          !.early = t.early \/ t.waited < Backoff[Min(t.runs + 1, MaxRuns)],
+                          !.err = FALSE, !.down = FALSE, !.queue = q,
+                          !.owed = IF t.alive THEN t.owed ELSE q # <<>>, !.seen = t.seen \/ ~t.alive,
+                          !.ending = fresh, !.endLeft = IF fresh THEN EndWait ELSE 0]
+
+\* start_owed_work, with no driver. The first poll after the server's start that finds something owed starts nothing: it
+\* says to the bus that the old driver is gone, before a fresh one takes its place.
+StartOwed(t, starts) ==
+    IF ~t.owed THEN t
+    ELSE IF ~t.seen THEN [t EXCEPT !.seen = TRUE]
+    ELSE LET due == t.queue # <<>> /\ ~t.held /\ ~t.stopped IN
+         IF ~due /\ ~(Fault = "startsstopped" /\ t.queue # <<>> /\ ~t.held) THEN [t EXCEPT !.owed = FALSE]
+         ELSE IF Fault = "neverstarts" THEN t
+         ELSE LET d == Drain([t EXCEPT !.down = FALSE], starts) IN
+              \* A start that fails leaves the session down, and the last one says so.
+              IF d.alive THEN d ELSE [d EXCEPT !.down = TRUE, !.err = d.err \/ d.held]
+
+\* The driver has gone, and what ran in it.
+Gone(t0) ==
+    LET t == IF Fault = "losesqueue" THEN [t0 EXCEPT !.queue = <<>>] ELSE t0 IN
+    [t EXCEPT !.alive = FALSE, !.ending = FALSE, !.endLeft = 0, !.turn = "none", !.kids = FALSE,
+              !.stopping = FALSE, !.stopLeft = 0, !.owed = t.queue # <<>>, !.seen = TRUE]
+
+\* v1 forgetDue: the window passes with nothing owed and the AI well.
+Forgot(t) == IF t.runs > 0 /\ ~t.rec /\ ~t.err /\ ~t.down /\ t.window = 0 THEN [t EXCEPT !.runs = 0] ELSE t
+
+Aged(t, n) == [t EXCEPT !.left = Less(t.left, n), !.window = Less(t.window, n), !.stopLeft = Less(t.stopLeft, n),
+                        !.endLeft = Less(t.endLeft, n),
+                        !.waited = IF t.rec THEN Min(t.waited + n, Backoff[MaxRuns]) ELSE 0]
+\* A poll, n units after the last. `starts`: whether a driver can start now.
+Polled(t0, starts) ==
+    LET t == Forgot(t0) IN
+    IF Due(t) /\ Fault # "neverdue" THEN LET r == Recover(t) IN IF r.alive THEN Drain(r, starts) ELSE StartOwed(r, starts)
+    ELSE IF ~t.alive THEN StartOwed(t, starts)
+    ELSE IF t.ending THEN IF t.endLeft = 0 THEN StartOwed(Gone(t), starts) ELSE t
+    ELSE IF t.turn # "none" /\ t.stopping /\ t.stopLeft = 0 /\ Fault # "hungstop" THEN Gone(t)
+    ELSE Drain(t, starts)
+\* missed and late are judged by what came of the poll, not by what it meant to do.
+Poll(n, starts) ==
+    s' = LET t == Polled(Aged(s, n), starts) IN
+         [t EXCEPT !.missed = s.missed \/ (starts /\ ~s.alive /\ s.seen /\ s.queue # <<>> /\ ~s.stopped /\ ~s.held
+                                          /\ t.turn = "none"),
+                   !.late = s.late \/ Due(t)]
+
+\* The person's prompt. Behind an open turn, or a driver on its way out, it waits, first if it ends a stop; at rest it
+\* opens a turn, or what waited before it does.
 Person ==
-    /\ Len(queue) < MaxQueue
-    /\ stopped' = FALSE /\ held' = FALSE
-    /\ fails' = IF held THEN 0 ELSE fails
-    /\ IF turn # "none"
-       THEN /\ queue' = IF stopped THEN <<"p">> \o queue ELSE Append(queue, "p")
-            /\ UNCHANGED <<alive, turn, owed>>
-       ELSE /\ alive' = TRUE /\ owed' = FALSE
-            /\ IF stopped \/ queue = <<>>
-               THEN turn' = "p" /\ UNCHANGED queue
-               ELSE turn' = Head(queue) /\ queue' = Append(Tail(queue), "p")
-    /\ UNCHANGED <<kids, hist>>
+    /\ Len(s.queue) < MaxQueue
+    /\ LET t == [s EXCEPT !.stopped = FALSE, !.held = FALSE, !.fails = IF s.held THEN 0 ELSE s.fails] IN
+       s' = IF s.turn # "none" \/ s.ending
+            THEN [t EXCEPT !.queue = IF s.stopped THEN <<"p">> \o s.queue ELSE Append(s.queue, "p")]
+            ELSE IF s.stopped \/ s.queue = <<>> THEN Open(Start(t), "p")
+            ELSE Drain([t EXCEPT !.queue = Append(s.queue, "p"), !.down = FALSE], TRUE)
+
+\* The same behind what waits already, when no driver runs and none can start: it is kept, and the start is tried again
+\* by the polls.
+PersonFail ==
+    /\ Len(s.queue) < MaxQueue
+    /\ s.turn = "none" /\ ~s.alive /\ ~s.stopped /\ s.queue # <<>>
+    /\ LET t == FailedStart([s EXCEPT !.held = FALSE, !.fails = IF s.held THEN 0 ELSE s.fails,
+                                      !.queue = Append(s.queue, "p")])
+       IN s' = [t EXCEPT !.owed = Fault # "strands", !.seen = TRUE, !.err = t.err \/ t.held]
+
+\* The person prompted the AI in another tab of it: the stop ends here too, and what was held goes on.
+StopOver ==
+    /\ s.stopped
+    /\ LET t == [s EXCEPT !.stopped = FALSE]
+           u == IF s.alive THEN t ELSE [t EXCEPT !.owed = s.queue # <<>>, !.seen = TRUE]
+       IN s' = Drain(u, TRUE)
 
 \* Another AI's message given to a session with a turn open, or to a stopped one: it waits.
 Peer ==
-    /\ turn # "none" \/ stopped
-    /\ Len(queue) < MaxQueue - 1     \* the bound leaves room for the person's prompt, which ends a stop
-    /\ queue' = Append(queue, "m")
-    /\ held' = FALSE /\ fails' = IF held THEN 0 ELSE fails
-    /\ UNCHANGED <<alive, turn, kids, stopped, owed, hist>>
+    /\ s.turn # "none" \/ s.stopped
+    /\ Len(s.queue) < MaxQueue - 1     \* the bound leaves room for the person's prompt, which ends a stop
+    /\ s' = [s EXCEPT !.queue = Append(s.queue, "m"), !.held = FALSE, !.fails = IF s.held THEN 0 ELSE s.fails]
+
+TurnOver(t) == [t EXCEPT !.turn = "none", !.stopping = FALSE, !.stopLeft = 0, !.fails = 0, !.done = TRUE]
 
 \* The driver ends its turn; the next that waits opens, but not on a stopped AI.
-EndTurn ==
-    /\ turn # "none"
-    /\ fails' = 0
-    /\ IF stopped \/ queue = <<>>
-       THEN turn' = "none" /\ UNCHANGED queue
-       ELSE turn' = Head(queue) /\ queue' = Tail(queue)
-    /\ UNCHANGED <<alive, kids, stopped, held, owed, hist>>
+\* This step and the next three come with a poll of their own, at the time of the last.
+EndTurn == s.turn # "none" /\ s' = Drain(TurnOver(Forgot(s)), TRUE)
 
-Kids == alive /\ kids' = ~kids /\ UNCHANGED <<alive, turn, queue, stopped, fails, held, owed, hist>>
+\* The turn ends in an error of the harness's, no limit and no login. One the person had stopped is not told to go on.
+FailTurn ==
+    /\ s.turn # "none"
+    /\ s' = Drain([Owe(TurnOver(Forgot(s)), ~s.stopping) EXCEPT !.err = TRUE, !.lost = ~s.stopping], TRUE)
 
-\* The person's /stop: only other AIs' messages are kept. The turn runs on until its driver ends it.
+\* The driver dies. One that had been ended with nothing open goes as it would have.
+Crash ==
+    /\ s.alive
+    /\ s' = IF s.ending THEN StartOwed(Gone(s), TRUE)
+            ELSE LET cut == s.turn # "none"
+                     goes == cut /\ ~s.stopping
+                     t == IF s.done THEN Gone(Forgot(s)) ELSE FailedStart(Gone(Forgot(s)))
+                 IN Drain([Owe(t, goes) EXCEPT !.err = TRUE, !.down = cut \/ s.kids, !.lost = s.lost \/ goes], TRUE)
+
+Kids == s.alive /\ ~s.ending /\ s' = [Forgot(s) EXCEPT !.kids = ~s.kids]
+
+\* The person's /stop: only other AIs' messages are kept, and a recovery owed tells nobody to go on. The turn runs on
+\* until its driver ends it, for StopWait at most.
 Stop ==
-    /\ stopped' = TRUE
-    /\ queue' = SelectSeq(queue, LAMBDA k : k = "m")
-    /\ UNCHANGED <<alive, turn, kids, fails, held, owed, hist>>
-
-Told(q) == q # <<>> /\ Head(q) = "w"
+    s' = [s EXCEPT !.stopped = TRUE, !.queue = SelectSeq(s.queue, LAMBDA k : k = "m"), !.work = FALSE, !.lost = FALSE,
+                   !.stopping = s.turn # "none",
+                   !.stopLeft = IF s.turn = "none" THEN 0 ELSE IF s.stopping THEN s.stopLeft ELSE StopWait]
 
 Restart ==
-    LET cut == turn # "none" \/ kids
-        marked == turn # "none" \/ (kids /\ Fault # "forgetschildren")
-        again == Fault = "toldtwice" /\ Told(queue)
-        q == IF ~stopped /\ ((marked /\ ~Told(queue)) \/ again) THEN <<"w">> \o queue ELSE queue
-    IN /\ queue' = q
-       /\ owed' = (q # <<>>)
-       /\ alive' = FALSE /\ turn' = "none" /\ kids' = FALSE /\ fails' = 0 /\ held' = FALSE
-       /\ seen' = FALSE
-       /\ untold' = (untold \/ (cut /\ ~stopped /\ ~Told(q)))
-       /\ UNCHANGED <<stopped, missed, broke>>
+    LET cut == s.turn # "none" \/ s.kids \/ (s.rec /\ s.work)
+        marked == \/ s.turn # "none"
+                  \/ s.kids /\ Fault # "forgetschildren"
+                  \/ s.rec /\ s.work /\ Fault # "forgetsgoon"
+        again == Fault = "toldtwice" /\ Told(s.queue)
+        q == IF ~s.stopped /\ ((marked /\ ~Told(s.queue)) \/ again) THEN <<"w">> \o s.queue ELSE s.queue
+    IN s' = [Settled(Gone(s)) EXCEPT !.queue = q, !.owed = q # <<>>, !.seen = FALSE, !.fails = 0, !.held = FALSE,
+                                     !.done = FALSE, !.runs = 0, !.window = 0, !.lost = cut /\ ~s.stopped,
+                                     !.err = FALSE,
+                                     !.down = Fault = "idledown" /\ s.alive]
 
-\* A poll. `starts`: whether a driver can start now. The first after the server's start that finds something owed starts
-\* nothing: it says to the bus that the old driver is gone, before a fresh one takes its place.
-FirstPoll == ~alive /\ owed /\ ~seen
-
-Poll(starts) ==
-    IF FirstPoll THEN seen' = TRUE /\ UNCHANGED <<alive, turn, kids, queue, stopped, fails, held, owed, missed, broke, untold>> ELSE
-    LET due == ~alive /\ owed /\ queue # <<>> /\ ~stopped /\ ~held
-        goes == Fault # "neverstarts" /\
-                (due \/ (Fault = "startsstopped" /\ ~alive /\ owed /\ queue # <<>> /\ stopped))
-    IN /\ broke' = (broke \/ (goes /\ stopped /\ starts))
-       /\ IF ~goes
-          THEN /\ owed' = (owed /\ (alive \/ Fault = "neverstarts"))
-               /\ UNCHANGED <<alive, turn, queue, fails, held>>
-          ELSE IF starts
-          THEN /\ alive' = TRUE /\ turn' = Head(queue) /\ queue' = Tail(queue) /\ owed' = FALSE
-               /\ UNCHANGED <<fails, held>>
-          ELSE /\ fails' = fails + 1
-               /\ held' = (fails + 1 >= MaxFails /\ Fault # "startsforever")
-               /\ UNCHANGED <<alive, turn, queue, owed>>
-       /\ UNCHANGED <<kids, stopped, untold, seen>>
-       \* Judged by what came of it, not by what the step meant to do.
-       /\ missed' = (missed \/ (starts /\ ~alive /\ queue # <<>> /\ ~stopped /\ ~held /\ turn' = "none"))
-
-Next == Person \/ Peer \/ EndTurn \/ Kids \/ Stop \/ Restart \/ Poll(TRUE) \/ Poll(FALSE)
+Next == \/ Person \/ PersonFail \/ StopOver \/ Peer \/ EndTurn \/ FailTurn \/ Crash \/ Kids \/ Stop \/ Restart
+        \/ \E n \in Passes \cup {0}, starts \in BOOLEAN : Poll(n, starts)
 
 Spec == Init /\ [][Next]_vars
 
-\* What a restart left owed starts at the first poll after that one that can start it, with nobody prompting.
-OwedStarts == ~missed
-StoppedOpensNothing == ~broke
+TypeOK ==
+    /\ s.turn \in Kinds \cup {"none"}
+    /\ Len(s.queue) <= MaxQueue + 1 /\ \A n \in 1..Len(s.queue) : s.queue[n] \in Kinds
+    \* At most one driver, and nothing runs without it.
+    /\ (s.turn # "none" \/ s.kids \/ s.ending) => s.alive
+    /\ s.ending => s.turn = "none" /\ ~s.kids
+    /\ s.stopping => s.turn # "none"
+    /\ s.work => s.rec
+
+\* What was left owed starts at the first poll that can start it, with nobody prompting.
+OwedStarts == ~s.missed
+StoppedOpensNothing == ~s.broke
+\* What waits with no driver is owed a start: no prompt is accepted and then left to the next one.
+WaitingIsOwed == s.queue # <<>> /\ ~s.alive /\ ~s.stopped /\ ~s.held => s.owed
 \* One word to go on at a time, however often the server restarts.
-ToldOnce == Len(SelectSeq(queue, LAMBDA k : k = "w")) <= 1
-CutIsTold == ~untold
-StartsBounded == fails <= MaxFails
+ToldOnce == Len(SelectSeq(s.queue, LAMBDA k : k = "w")) <= 1
+\* Work that was cut goes on: by a word that waits, by what waits (its turn settles it), by a recovery owed. Else only
+\* the recoveries or the starts are spent, and the person's prompt is the next.
+CutIsTold == s.lost => s.queue # <<>> \/ (s.rec /\ s.work) \/ s.held \/ s.runs >= MaxRuns
+\* A recovery whose time has come and that can run has run in that poll.
+RecoversInTime == ~s.late
+RetrySpaced == ~s.early
+RetriesBounded == s.runs <= MaxRuns
+StartsBounded == s.fails <= MaxFails
+\* An AI shown down is one that comes back by itself, or whose tries are spent, or that the person stopped.
+DownIsOwed == s.down => s.rec \/ s.owed \/ s.held \/ s.stopped \/ s.runs >= MaxRuns
+\* Every open turn ends: a stopped one at its deadline at the latest.
+StopEnds == ~(s.turn # "none" /\ s.stopping /\ s.stopLeft = 0)
+
+\* Another AI's message leaves the queue only to open its turn, the person's prompt only so or at the person's stop.
+Count(q, k) == Len(SelectSeq(q, LAMBDA x : x = k))
+NothingLost ==
+    [][/\ Count(s'.queue, "m") < Count(s.queue, "m") =>
+            Count(s'.queue, "m") = Count(s.queue, "m") - 1 /\ s'.turn = "m"
+       /\ Count(s'.queue, "p") < Count(s.queue, "p") /\ s'.stopped = s.stopped =>
+            (s.stopped /\ s'.queue = SelectSeq(s.queue, LAMBDA k : k = "m"))
+            \/ (Count(s'.queue, "p") = Count(s.queue, "p") - 1 /\ s'.turn = "p")]_vars
 =============================================================================

@@ -105,6 +105,7 @@ public:
     }
     std::size_t stdout_line_limit() const override { return reader_.max_line_bytes(); }
     void close_stdout() { stdout_closed_ = true; }
+    bool running() const { return !exited_; }
     void exit_with(int code) {
         if (!exited_) {
             exited_ = true;
@@ -165,6 +166,10 @@ void MockProcessHost::enqueue_stderr_bytes_all(std::string_view bytes) {
 
 void MockProcessHost::close_stdout_all() {
     for (auto* h : handles_) h->close_stdout();
+}
+
+std::size_t MockProcessHost::running() const {
+    return static_cast<std::size_t>(std::count_if(handles_.begin(), handles_.end(), [](const auto* h) { return h->running(); }));
 }
 
 void MockProcessHost::exit_all(int code) {

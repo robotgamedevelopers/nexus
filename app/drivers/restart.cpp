@@ -128,20 +128,19 @@ Status DriverSessionManager::start_fresh_driver(Runtime& rt, const std::string& 
 }
 
 Status DriverSessionManager::start_owed_work(Runtime& rt, const std::string& session_id, std::uint64_t now_ms) {
-    if (!rt.work_owed || waits_to_start(rt)) return Status::ok();  // a start that waits goes on by itself (start_gate.cpp)
+    // A start that waits goes on by itself, and one that was refused waits for what it lacks (start_gate.cpp).
+    if (!rt.work_owed || waits_to_start(rt) || rt.start_refused) return Status::ok();
     // The first poll only says that the old driver is gone: the bus settles what it had given to it (on_driver_exit)
     // before a fresh one runs in its place.
     if (!std::exchange(rt.polled_since_open, true)) return Status::ok();
+    if (old_driver_ending(session_id)) return Status::ok();  // never two on one conversation; KILLed after its grace
     // A stopped AI stays stopped: the person's prompt goes first there and what is left follows it. After the last failed
     // start the next prompt tries again.
     if (rt.snap.queue.empty() || rt.snap.open_turn != 0 || rt.snap.starts_held ||
-        (rt.snap.stopped_by_person && !faults_.owed_starts_stopped) || !session_is_live(session_id)) {
+        (rt.snap.stopped_by_person && !faults_.owed_starts_stopped)) {
         rt.work_owed = false;
         return Status::ok();
     }
-    // The stop is the AI's (v1 Supervisor::stoppedNow): a server that ended while it was being given to each tab left
-    // one that does not know of it.
-    if (ai_stopped_ && ai_stopped_(rt.snap.config.ai_name)) return Status::ok();
     // Still owed, and started once this ends: a sign-in, the person's prompt after a /restart, or a credits hold. That
     // one keeps the person's queued prompts too, as v1's held start does (supervisor.cpp:201-215, 2173): only a prompt
     // they give now is the check.
@@ -151,30 +150,18 @@ Status DriverSessionManager::start_owed_work(Runtime& rt, const std::string& ses
         !rt.snap.credits.can_auto_send(now_ms, rt.snap.config.harness, rt.snap.config.account_has_fallback)) {
         return Status::ok();
     }
+    // The bus's answers, asked last: a closed tab is owed nothing, and the stop is the AI's (v1 Supervisor::stoppedNow),
+    // so a server that ended while it was being given to each tab left one that does not know of it.
+    if (!session_is_live(session_id)) {
+        rt.work_owed = false;
+        return Status::ok();
+    }
+    if (ai_stopped_ && ai_stopped_(rt.snap.config.ai_name)) return Status::ok();
     // Down because the server went, not because this driver failed: a start that fails is counted, and tried again by the
     // next poll until kMaxFailedStarts.
     rt.snap.driver_down = false;
     if (faults_.owed_starts_stopped) rt.snap.stopped_by_person = false;
-    const Status ds = drain_queue_internal(rt, now_ms);
-    if (ds.is_ok() || rt.proc || store_.failed()) return ds;
-    // No driver: the session is down, not at work, and the last failed start says that no more is tried.
-    if (faults_.starts_never_held) rt.snap.starts_held = false;
-    rt.snap.driver_down = true;
-    if (rt.snap.starts_held) {
-        std::string why = scrub_text(ds.message());
-        while (!why.empty() && why.back() == '.') why.pop_back();
-        rt.snap.last_turn_errored = true;
-        rt.snap.last_error_code = "start_failed";
-        rt.snap.last_error_message = why;
-        // v1's words (supervisor.cpp:1915-1924).
-        rt.snap.transcript.push_back(SessionSnapshot::TranscriptItem{
-            SessionSnapshot::TranscriptItem::Kind::Notice, 0,
-            "nexus stopped starting " + rt.snap.config.ai_name + "'s driver after " +
-                std::to_string(rt.snap.failed_starts) + " failed starts in a row. The last: " + why +
-                ". Your next prompt to " + rt.snap.config.ai_name + " tries again."});
-    }
-    if (Status ps = persist_session(rt.snap); !ps.is_ok()) return ps;
-    return ds;
+    return drain_or_down(rt, now_ms);
 }
 
 bool DriverSessionManager::start_after_old_driver(Runtime& rt, const std::string& session_id, std::uint64_t now_ms) {
@@ -284,7 +271,7 @@ bool DriverSessionManager::observe_pending_restart(Runtime& rt, const std::strin
             park_stopped_driver(other, now_ms);
             reset_dead_driver(other);
             other.snap.driver_down = true;
-            count_failed_start(other);
+            count_failed_start(other, "it said nothing for " + std::to_string(kCodexBootStepTimeoutMs / 1000) + " s");
         }
         fail_pending_restart(ai, "the fresh driver said nothing for " +
                                      std::to_string(kCodexBootStepTimeoutMs / 1000) + " s");
