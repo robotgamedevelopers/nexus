@@ -130,8 +130,8 @@ void DriverSessionManager::end_refused_driver(Runtime& rt) {
     if (rt.snap.driver_alive) reset_dead_driver(rt);
     if (!had_children || faults_.drop_turn_return_on_crash) return;
     if (rt.snap.return_owed == 0) ++rt.snap.return_owed;
-    rt.snap.last_return_notice = "RETURNED: your driver was replaced after its login was refused, and your child agents "
-                                 "ended with it.";
+    // Its login was refused, or Muse did not answer a change of its model (muse_host.cpp): the words fit both.
+    rt.snap.last_return_notice = "RETURNED: your driver was replaced before this turn, and your child agents ended with it.";
 }
 
 Status DriverSessionManager::go_on_if_due(Runtime& rt, std::uint64_t now_ms) {

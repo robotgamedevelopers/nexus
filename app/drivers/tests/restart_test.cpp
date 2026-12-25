@@ -918,7 +918,7 @@ void test_a_prompt_waits_with_its_start() {
     CHECK(!r.answer("w1", Answer::Refused).is_ok());
     CHECK(!r.mgr->start_waits("w1") && r.mgr->session("w1")->queue.size() == 1);
     CHECK(r.last_notice("w1").find("the login of account-w1 is refused") != std::string::npos);
-    CHECK(r.mgr->session("w1")->failed_starts == 1 && r.mgr->session("w1")->driver_down);
+    CHECK(r.mgr->session("w1")->failed_starts == 0 && r.mgr->session("w1")->driver_down);  // refused: no failure
 
     // The next prompt tries again; a definition is read again for it, and the prompts go in order.
     r.login.erase("account-w1");

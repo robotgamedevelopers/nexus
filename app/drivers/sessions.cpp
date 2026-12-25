@@ -1042,11 +1042,13 @@ Status DriverSessionManager::commit_sessions(const std::set<std::string>& ids) {
     if (snaps.empty()) return Status::ok();
     Status all = records_.commit(snaps);
     if (all.is_ok() || store_.failed()) return all;
-    // One of them is refused (too large): the others are stored all the same, each by itself. A refused commit has
-    // changed nothing of what SessionRecords knows to be stored.
+    // One of them is refused (too large), or all of them are too much for one commit: each is stored by itself, and what
+    // is not stored then is the failure. A refused commit has changed nothing of what SessionRecords knows to be stored.
+    all = Status::ok();
     for (const SessionSnapshot* snap : snaps) {
         const Status ps = records_.commit(*snap);
         if (store_.failed()) return ps;
+        if (!ps.is_ok() && all.is_ok()) all = ps;
         if (!ps.is_ok()) log_line("nexus drivers[" + snap->config.session_id + "]: its record was not stored: " + ps.message());
     }
     return all;
@@ -2034,6 +2036,7 @@ void DriverSessionManager::start_did_fail(Runtime& rt, const Status& why) {
     rt.finished_since_start = false;
     count_failed_start(rt, why.message());
     owe_recovery(rt, false, last_now_ms_);  // what it leaves shown is cleared (v1 abandon)
+    retry_failed_start(rt);
     if (!rt.snap.starts_held) return;
     // There was no process whose end says what failed.
     rt.snap.last_turn_errored = true;
@@ -2600,10 +2603,9 @@ Status DriverSessionManager::drain_queue_internal(Runtime& rt, std::uint64_t now
             launch_key(rt.snap.config) != rt.started_key || start_refused(rt.snap.config) || owes_unread_definition(rt)) {
             Status ss = start_for_turn(rt);
             if (!ss.is_ok()) {
-                // Refused, it is said here, whichever event tried the queue, and waits (start_gate.cpp). Failed, the polls
-                // try it again; a boot that failed has its own wait (fail_codex_boot).
+                // Refused, it is said here, whichever event tried the queue, and waits. Failed, it is tried again by itself
+                // (start_gate.cpp).
                 if (rt.start_refused) (void)say_refused_wait(rt, ss);
-                else if (!rt.proc && !rt.snap.driver_down && !faults_.strand_failed_start) start_what_waits(rt);
                 return ss;
             }
             if (rt.codex_boot != Runtime::CodexBoot::Ready || waits_to_start(rt)) return Status::ok();
@@ -2672,7 +2674,7 @@ Status DriverSessionManager::keep_refused_prompt(Runtime& rt, std::string_view p
     rt.snap.await_person = false;
     // A start that failed is tried again by itself, and said once it is held (count_failed_start); only a refusal is said.
     const std::size_t entries = rt.snap.transcript.size();
-    if (rt.start_failed) start_what_waits(rt);
+    if (rt.start_failed) retry_failed_start(rt);
     else say_start_refused(rt, why);
     Status ps = persist_session(rt.snap);
     if (!ps.is_ok()) {
@@ -4173,7 +4175,13 @@ Status DriverSessionManager::poll_session(const std::string& session_id, int tim
     if (!rt.proc) {
         // The fresh driver of a restart was ended by something else, and none took its place.
         if (rt.restart) fail_pending_restart(rt.snap.config.ai_name, "the fresh driver did not start");
-        return start_owed_work(rt, session_id, now_ms);
+        if (rt.work_owed) return start_owed_work(rt, session_id, now_ms);
+        // What waits with no driver and nothing that says why: a rate limit's wait, say, that has passed since the driver
+        // went. The drain asks every hold. A start refused before leaves the session down, so it is not tried here.
+        if (!rt.snap.queue.empty() && !rt.snap.driver_down && starts_before_prompt(session_id) && session_is_live(session_id)) {
+            return drain_queue_internal(rt, now_ms);
+        }
+        return Status::ok();
     }
 
     std::vector<std::string> lines;

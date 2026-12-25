@@ -47,6 +47,7 @@ public:
 class Host final : public ProcessHost {
 public:
     Status spawn(const HarnessLaunchSpec& spec, const std::vector<int>& fds, std::unique_ptr<ProcessHandle>& out) override {
+        if (at_try) at_try();
         if (!refuses.empty()) return Status::failed(refuses);
         if (at_spawn) at_spawn();
         ++spawned;
@@ -58,6 +59,7 @@ public:
     }
     std::string refuses;
     std::function<void()> at_spawn;
+    std::function<void()> at_try;
     int spawned = 0;
     bool ends_at_once = false;
     std::vector<std::string> written;
@@ -138,8 +140,7 @@ struct Rig {
 void kept_whatever_refuses() {
     const std::vector<std::pair<std::string, std::function<std::string&(Rig&)>>> refusals{
         {"no-credential: the account acct-a is not logged in", [](Rig& r) -> std::string& { return r.login_refuses; }},
-        {"wall refused: a directory", [](Rig& r) -> std::string& { return r.wall_refuses; }},
-        {"no such program", [](Rig& r) -> std::string& { return r.host.refuses; }}};
+        {"wall refused: a directory", [](Rig& r) -> std::string& { return r.wall_refuses; }}};
     for (const auto& [why, set] : refusals) {
         Rig r;
         r.add();
@@ -234,28 +235,51 @@ void the_end_of_a_stop_is_no_failure() {
     CHECK(!r.s().stopped_by_person && r.s().queue.size() == 1);
 }
 
-// A program that ends before its first line is a refused start: said once, and not started over and over by its own exit.
-void a_program_that_ends_at_once() {
+// A start whose process does not come up, or ends before its first line, has failed: nothing it needs is missing. The
+// prompt is kept, the polls try it again, and after three in a row it is held and said once (v1 supervisor.cpp:1893-1929);
+// the next prompt tries from a count of 0.
+void a_failed_start_is_tried_three_times() {
     for (const Harness h : {Harness::Muse, Harness::Claude}) {
-        Rig r;
-        r.add(h);
-        r.host.ends_at_once = true;
-        CHECK(r.say("first words").is_ok());
-        CHECK(r.host.spawned == 1 && r.s().queue.size() == 1 && r.s().open_turn == 0 && r.said("Broken pipe"));
-        for (int i = 0; i < 5; ++i) {
-            // A harness that opens its session first says its failed boot to the poll that sees it, once, as Codex does.
-            const Status ps = r.mgr->poll_session("1", 0, ++r.now);
-            CHECK(ps.is_ok() || (h == Harness::Muse && i == 0));
+        for (const bool spawns : {true, false}) {
+            Rig r;
+            r.add(h);
+            int tries = 0;
+            r.host.at_try = [&] { ++tries; };
+            r.host.ends_at_once = spawns;
+            if (!spawns) r.host.refuses = "no such program";
+            CHECK(r.say("first words").is_ok() && tries == 1);
+            CHECK(r.s().queue.size() == 1 && r.s().open_turn == 0 && r.s().failed_starts == 1 && !r.said("Not sent yet"));
+            // Past the recovery's waits, 5 s, 30 s and 120 s, and long after.
+            for (const std::uint64_t wait : {1, 5'000, 30'000, 120'000, 1, 1, 600'000, 1}) {
+                r.now += wait;
+                (void)r.mgr->poll_session("1", 0, r.now);
+                (void)r.mgr->poll_session("1", 0, ++r.now);
+            }
+            CHECK(tries == 3 && r.s().starts_held && r.s().queue.size() == 1);
+            CHECK(r.said("failed starts in a row"));
+            r.host.ends_at_once = false;
+            r.host.refuses.clear();
+            CHECK(r.say("second words").is_ok() && tries == 4 && !r.s().starts_held);
+            // Muse opens its session first, so both still wait for it, in order; Claude has the first of them.
+            CHECK(r.s().queue.size() == (h == Harness::Muse ? 2u : 1u));
+            CHECK(r.sent() == (h == Harness::Muse ? "" : "first"));
         }
-        CHECK(r.host.spawned == 1 && r.s().queue.size() == 1);
-        CHECK(r.say("second words").is_ok() && r.host.spawned == 2 && r.s().queue.size() == 2);  // the person tries again
-        r.host.ends_at_once = false;
-        CHECK(r.say("third words").is_ok());
-        // Muse opens its session first, so all three still wait for it, in order; Claude has the first of them.
-        const bool boots = DriverSessionManager::boots_before_prompt(h);
-        CHECK(r.host.spawned == 3 && r.s().queue.size() == (boots ? 3u : 2u) && (r.s().open_turn != 0) != boots);
-        CHECK(r.s().queue.back().text == "third words");
     }
+}
+
+// Refused for want of something: no failure, no count, and no try by the polls, however long.
+void a_refused_start_is_not_tried_by_itself() {
+    Rig r;
+    r.add();
+    int tries = 0;
+    r.host.at_try = [&] { ++tries; };
+    r.wall_refuses = "wall refused: a directory";
+    CHECK(r.say("first words").is_ok());
+    for (int i = 0; i < 20; ++i) CHECK(r.mgr->poll_session("1", 0, r.now += 60'000).is_ok());
+    CHECK(tries == 0 && r.s().failed_starts == 0 && !r.s().starts_held && r.s().queue.size() == 1);
+    CHECK(r.mgr->start_is_refused("1"));
+    r.wall_refuses.clear();
+    CHECK(r.say("second words").is_ok() && tries == 1 && r.sent() == "first" && !r.mgr->start_is_refused("1"));
 }
 
 void the_words_are_the_engines() {
@@ -299,7 +323,8 @@ int main() {
     a_sign_in_hold_is_tried_again();
     stored_through_the_start();
     the_end_of_a_stop_is_no_failure();
-    a_program_that_ends_at_once();
+    a_failed_start_is_tried_three_times();
+    a_refused_start_is_not_tried_by_itself();
     the_words_are_the_engines();
     too_large_is_still_refused();
     codex_is_no_exception();

@@ -876,6 +876,7 @@ private:
     // Of a start that is not ok: something it needs is missing (true), or its process did not come up or died (false).
     static bool start_was_refused(const Runtime& rt, const Status& why);
     void start_did_fail(Runtime& rt, const Status& why);
+    void retry_failed_start(Runtime& rt) const;
     // The reason, once: beside the person's prompt when one waits, else as the session's last error. Stores the session.
     Status say_refused_wait(Runtime& rt, const Status& why);
     // Its tab was closed while it waited: the wait and its part in a restart are over.

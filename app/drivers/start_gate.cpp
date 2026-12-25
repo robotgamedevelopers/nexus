@@ -69,7 +69,6 @@ Status DriverSessionManager::start_arrived(Runtime& rt, std::uint64_t now_ms) {
         if (rt.restart || start_was_refused(rt, ss) || store_.failed()) return refuse_start(rt, ss.message());
         rt.start_failed = true;
         start_did_fail(rt, ss);
-        if (!faults_.strand_failed_start) start_what_waits(rt);
         return ss;
     }
     if (waits_to_start(rt)) return Status::ok();
@@ -79,6 +78,14 @@ Status DriverSessionManager::start_arrived(Runtime& rt, std::uint64_t now_ms) {
 bool DriverSessionManager::start_was_refused(const Runtime& rt, const Status& why) {
     // A login found missing as the harness booted has set its hold (sign_in.cpp): it is that hold, no failure.
     return why.code() == Status::Code::Refused || rt.snap.sign_in_held;
+}
+
+void DriverSessionManager::retry_failed_start(Runtime& rt) const {
+    if (faults_.strand_failed_start) return;
+    // A harness that opens its session first is tried again after the recovery's wait, as after a boot that failed later
+    // (fail_codex_boot); any other at the next poll.
+    if (rt.recovery.owed && boots_before_prompt(rt.snap.config.harness)) rt.work_owed = false;
+    else start_what_waits(rt);
 }
 
 Status DriverSessionManager::refuse_start(Runtime& rt, std::string reason) {
@@ -99,7 +106,11 @@ Status DriverSessionManager::refuse_start(Runtime& rt, std::string reason) {
 
 Status DriverSessionManager::say_refused_wait(Runtime& rt, const Status& why) {
     if (std::any_of(rt.snap.queue.begin(), rt.snap.queue.end(), [](const auto& q) { return !q.is_peer && !q.is_wake; })) {
+        // Once for a refusal, however often a poll tries it (restart.cpp start_owed_work).
+        const std::size_t before = rt.snap.transcript.size();
+        const std::string last = before == 0 ? std::string() : rt.snap.transcript[before - 1].text;
         say_start_refused(rt, why);
+        if (before != 0 && rt.snap.transcript[before].text == last) rt.snap.transcript.resize(before);
     } else if (rt.snap.last_error_message != scrub_text(why.message())) {  // else the start recorded itself (Codex's boot)
         rt.snap.last_turn_errored = true;
         rt.snap.last_error_code = "driver_start";
