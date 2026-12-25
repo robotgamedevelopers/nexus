@@ -110,7 +110,7 @@ void CommittedDefinitionLoader::ask_registry(const std::string& session_id, Load
         load.in_flight = false;
         --load.runs;
         finish(session_id, load,
-               drivers::Status::refused(ai + "'s definition could not be asked of nova-config: " + submitted.what), {});
+               drivers::Status::failed(ai + "'s definition could not be asked of nova-config: " + submitted.what), {});
     }
 }
 
@@ -122,7 +122,7 @@ void CommittedDefinitionLoader::registry_landed(const std::string& session_id, s
     const std::string ai = load.def.ai_name;
     if (!ok) {
         finish(session_id, load,
-               drivers::Status::refused("nova-config could not read " + ai + "'s definition: " + answer), {});
+               drivers::Status::failed("nova-config could not read " + ai + "'s definition: " + answer), {});
         return;
     }
     drivers::CommittedInstructionsRequest def;
@@ -245,7 +245,7 @@ void CommittedDefinitionLoader::advance(const std::string& session_id) {
         load.in_flight = false;
         --load.runs;
         finish(session_id, load,
-               drivers::Status::refused(load.def.ai_name + "'s home checkout could not be read in its wall: " +
+               drivers::Status::failed(load.def.ai_name + "'s home checkout could not be read in its wall: " +
                                         submitted.what),
                {});
     }
@@ -260,7 +260,7 @@ void CommittedDefinitionLoader::landed(const std::string& session_id, std::uint6
         std::string why = r.timed_out ? "it timed out" : r.cancelled || r.stopped ? "it was stopped"
                           : r.signaled ? "it was killed" : (r.error.empty() ? "it did not start" : r.error);
         finish(session_id, load,
-               drivers::Status::refused(load.def.ai_name + "'s home checkout could not be read in its wall: git " +
+               drivers::Status::failed(load.def.ai_name + "'s home checkout could not be read in its wall: git " +
                                         why),
                {});
         return;

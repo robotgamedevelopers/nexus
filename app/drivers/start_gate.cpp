@@ -19,7 +19,8 @@
 //   Refused: something it needs is missing (a login, the definition, a wall or an admin rule that says no). It is no
 //     failure and counts no try. It waits until that changes (clear_account_sign_in_hold, definition_landed), or for the
 //     next prompt; another AI's message waits in the bus for new mail (bus_wake_sink.cpp).
-//   Failed: its process did not come up, or died before its first turn. It is tried again by itself while work waits,
+//   Failed: its process did not come up, or died before its first turn, or something could not be asked for or read (the
+//     definition, while its registry does not answer). It is tried again by itself while work waits,
 //     kMaxFailedStarts times in a row (v1 supervisor.cpp:1893-1929) with the recovery's waits (recovery.h), then held and
 //     said. Model: app/drivers/models/AppOwedWork.tla (RefusedNeverCounts, FailedIsTried).
 //   The person's stop, /clear, another /restart: end_start_wait. An answer that comes after it starts nothing.
@@ -66,10 +67,7 @@ Status DriverSessionManager::start_arrived(Runtime& rt, std::uint64_t now_ms) {
     if (!ss.is_ok()) {
         // One that failed inside the start, after its process was there, has counted itself.
         if (rt.snap.failed_starts != failed_before && !rt.restart) return ss;
-        if (rt.restart || start_was_refused(rt, ss) || store_.failed()) return refuse_start(rt, ss.message());
-        rt.start_failed = true;
-        start_did_fail(rt, ss);
-        return ss;
+        return end_waited_start(rt, ss);
     }
     if (waits_to_start(rt)) return Status::ok();
     return drain_queue_internal(rt, now_ms);
@@ -88,21 +86,30 @@ void DriverSessionManager::retry_failed_start(Runtime& rt) const {
     else start_what_waits(rt);
 }
 
-Status DriverSessionManager::refuse_start(Runtime& rt, std::string reason) {
+Status DriverSessionManager::end_waited_start(Runtime& rt, const Status& why) {
+    if (rt.restart || start_was_refused(rt, why) || store_.failed()) return refuse_start(rt, why);
+    if (closed_meanwhile(rt)) return Status::ok();
+    end_start_wait(rt);
+    rt.start_failed = true;
+    start_did_fail(rt, why);
+    return why;
+}
+
+Status DriverSessionManager::refuse_start(Runtime& rt, const Status& why) {
     if (closed_meanwhile(rt)) return Status::ok();
     end_start_wait(rt);
     rt.snap.driver_down = true;
     rt.work_owed = false;  // not tried again by the polls (restart.cpp start_owed_work)
     if (rt.restart) {
-        fail_pending_restart(rt.snap.config.ai_name, reason);
-        return Status::refused(std::move(reason));
+        fail_pending_restart(rt.snap.config.ai_name, why.message());
+        return why;
     }
     // As a start refused at once (keep_refused_prompt): the person's prompt it was for waits in the queue, and the
     // conversation says why.
     rt.start_refused = true;
     rt.start_failed = false;
-    Status ps = say_refused_wait(rt, Status::refused(reason));
-    return ps.is_ok() ? Status::refused(std::move(reason)) : ps;
+    Status ps = say_refused_wait(rt, why);
+    return ps.is_ok() ? why : ps;
 }
 
 Status DriverSessionManager::say_refused_wait(Runtime& rt, const Status& why) {
@@ -186,8 +193,8 @@ Status DriverSessionManager::definition_landed(const std::string& session_id, co
     Runtime& rt = it->second;
     // A stop, a restart or a reset since: this answer is for a start nobody waits on.
     if (rt.definition != DefinitionWait::Loading) return Status::ok();
-    if (!read.is_ok()) return refuse_start(rt, read.message());
-    if (Status as = apply_committed_instructions(session_id, result); !as.is_ok()) return refuse_start(rt, as.message());
+    if (!read.is_ok()) return end_waited_start(rt, read);
+    if (Status as = apply_committed_instructions(session_id, result); !as.is_ok()) return end_waited_start(rt, as);
     rt.definition = DefinitionWait::Fresh;
     return start_arrived(rt, now_ms);
 }

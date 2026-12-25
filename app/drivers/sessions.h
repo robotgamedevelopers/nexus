@@ -871,8 +871,10 @@ private:
     Status pass_start_gate(Runtime& rt, bool& ready);
     // What a start waited for is there: the start again, which launches or waits for its next need.
     Status start_arrived(Runtime& rt, std::uint64_t now_ms);
+    // A start that waited is not ok: refused (refuse_start) or failed (start_did_fail), as start_was_refused says.
+    Status end_waited_start(Runtime& rt, const Status& why);
     // A start that waited is refused: what waited in the queue stays, and the reason is said once.
-    Status refuse_start(Runtime& rt, std::string reason);
+    Status refuse_start(Runtime& rt, const Status& why);
     // Of a start that is not ok: something it needs is missing (true), or its process did not come up or died (false).
     static bool start_was_refused(const Runtime& rt, const Status& why);
     void start_did_fail(Runtime& rt, const Status& why);
