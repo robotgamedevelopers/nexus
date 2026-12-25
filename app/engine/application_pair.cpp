@@ -6,9 +6,9 @@
 
 #include <poll.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
-#include <deque>
 #include <thread>
 #include <utility>
 
@@ -143,7 +143,9 @@ void ApplicationPair::lose(Child child, const std::string& why) {
     // So is what was taken for it and not sent.
     if (child == Child::window && was != Life::leaving && secret_input_) {
         drop_typed_ = true;
-        std::erase_if(held_input_, [](const ci::Message& m) { return is_typed(m.input.kind); });
+        held_input_.erase(std::remove_if(held_input_.begin(), held_input_.end(),
+                                         [](const ci::Message& m) { return is_typed(m.input.kind); }),
+                          held_input_.end());
     }
     close(child);
     at(child).reset();
