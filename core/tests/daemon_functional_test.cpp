@@ -30,6 +30,7 @@
 #include "rescue/terminal.h"
 #include "supervisor/control_timeout.h"
 #include "supervisor/daemon.h"
+#include "supervisor/peer.h"
 
 using namespace nexus::core;
 namespace fs = std::filesystem;

@@ -229,14 +229,14 @@ void ProcessPeer::pump(PairId pair, Pair& p, std::int64_t now, bool awaiting_dra
         Side& sibling = p.sides[1 - r];
         // A side may speak to its sibling as soon as it is ready, and the sibling (a server that opens a large store) may
         // be minutes from it. What it says is kept, in order; the rest is read as ever, or its connection fills with its
-        // answers to core's beats, and it gives core up.
-        if (sibling.ready && sibling.session && !sibling.handed_over && !side.for_sibling.empty()) {
-            for (auto& m : std::exchange(side.for_sibling, {})) {
-                if (Status s = sibling.session->send(sibling.conn, m); !s.ok()) {
-                    ended(pair, sibling, 1 - r, s.what);
-                    break;
-                }
+        // answers to core's beats, and it gives core up. It is given on at the pace of any other step: the sibling may be
+        // sending its own first words.
+        if (sibling.ready && sibling.session && !sibling.ended && !sibling.handed_over && !side.for_sibling.empty()) {
+            const std::size_t some = std::min<std::size_t>(side.for_sibling.size(), 32);
+            for (std::size_t i = 0; i < some && !sibling.ended; ++i) {
+                if (Status s = sibling.session->send(sibling.conn, side.for_sibling[i]); !s.ok()) ended(pair, sibling, 1 - r, s.what);
             }
+            side.for_sibling.erase(side.for_sibling.begin(), side.for_sibling.begin() + static_cast<std::ptrdiff_t>(some));
         }
         for (int n = 0; n < 32 && side.session; ++n) {
             if (side.for_sibling.size() >= kMaxKeptForSibling) break;  // it waits in the connection, as it would for any reader
@@ -306,7 +306,8 @@ void ProcessPeer::pump(PairId pair, Pair& p, std::int64_t now, bool awaiting_dra
                     side.must_draw = true;  // it takes the frame for shown: the next tick asks for one, not "unchanged"
                 }
             } else if (m.kind == interface::MessageKind::channel && m.channel.name.rfind("app.pair.", 0) == 0 &&
-                       side.ready && !sibling.ready && !sibling.ended) {
+                       side.ready && !sibling.ended && !sibling.handed_over &&
+                       (!sibling.ready || !side.for_sibling.empty())) {
                 side.for_sibling.push_back(std::move(m));
             } else if (m.kind == interface::MessageKind::channel &&
                        m.channel.name.rfind("app.pair.", 0) == 0 && side.ready &&
