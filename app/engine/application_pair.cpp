@@ -354,7 +354,9 @@ cp::Status ApplicationPair::read(Child child) {
 }
 
 cp::Status ApplicationPair::from_server(ci::Message& m) {
-    if (m.kind == ci::MessageKind::channel && cc::is_link(m.channel, ci::ChannelOp::open)) {
+    if (m.kind == ci::MessageKind::channel && m.channel.name == ci::kOpeningChannel) {
+        keeper_.opening(Child::server, AwakeClock::seconds());
+    } else if (m.kind == ci::MessageKind::channel && cc::is_link(m.channel, ci::ChannelOp::open)) {
         link_.answered();
     } else if (pair_channel(m)) {
         // What it still says to a window that is gone is nobody's.

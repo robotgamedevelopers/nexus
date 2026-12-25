@@ -14,9 +14,11 @@
 #pragma once
 
 #include "app/drivers/sessions.h"
+#include "app/engine/claude_renewer.h"
 #include "nexus/vault/vault.h"
 
 #include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <string>
 #include <string_view>
@@ -35,6 +37,9 @@ std::string claude_token_secret_name(std::string_view account);
 struct ClaudeAccountRoster {
     std::vector<std::string> holders;
     std::vector<std::string> accounts;
+    // The account's configured email, or empty. With one the account's login is the verified sign-in the server renews
+    // (claude_renewer.h, v1's requiresVerifiedEmail) and never its oauth-token; without one, the oauth-token alone.
+    std::string email;
 };
 using ClaudeAccountRosterLookup = std::function<ClaudeAccountRoster(std::string_view account)>;
 
@@ -70,6 +75,29 @@ drivers::Status claude_token_pipe(std::string_view token, int& read_fd_out);
 // redactor from the vault; a padded one would leave the token itself unlisted). The name is the vault entry's.
 using ClaudeTokenRedactor = std::function<void(std::string_view name, std::string_view token)>;
 
+// An account's verified sign-in as a start finds it.
+struct VerifiedStart {
+    enum class Is : std::uint8_t {
+        token,    // the stored access token has more than a minute left
+        renewing, // it has ended and the renewer is to renew it: a start waits
+        none,     // the vault holds no such sign-in
+        lost,     // only the person can sign in: the provider ended it, or its renewal was not confirmed in two tries
+        other,    // it is another email's
+        failed,   // the vault or the record could not be read (why)
+    } is = Is::none;
+    ClaudeSignIn signed_in;
+    std::string why;
+};
+VerifiedStart verified_start(vault::VaultStore& vault, std::string_view account, const ClaudeAccountRoster& roster,
+                             double now_ms);
+
+// What the token source tells the renewals of (claude_renewals.h). Any may be empty.
+struct VerifiedHooks {
+    std::function<double()> now_ms;                       // the wall clock
+    std::function<void(const std::string& account)> ended;  // a start found the stored token ended
+    std::function<void(const std::string& account)> given;  // a start was handed the stored token
+};
+
 // The DriverSessionManager's ClaudeTokenSource over `vault`, which must outlive the manager's use of it (the engine
 // shuts the manager down, which clears the source, before it drops the vault). Refused, no-credential, with v1's cause
 // and fix (account.ts readAccount, makeToken): a session with no account, an account whose name collides with another
@@ -77,6 +105,7 @@ using ClaudeTokenRedactor = std::function<void(std::string_view name, std::strin
 // on one line, or a vault failure. A refusal names the vault entry, never its value.
 drivers::DriverSessionManager::ClaudeTokenSource make_claude_token_source(vault::VaultStore& vault,
                                                                            ClaudeAccountRosterLookup roster,
-                                                                           ClaudeTokenRedactor redact);
+                                                                           ClaudeTokenRedactor redact,
+                                                                           VerifiedHooks verified = {});
 
 } // namespace nexus::app::engine

@@ -419,12 +419,13 @@ void DisplayRuntime::close() noexcept { presenter_.close(); rescue_rgba_.clear()
 platform::Status DisplayRuntime::step_frame(supervisor::Supervisor& sup, interface::FrameTick& out_tick) {
     // A refusal from the supervisor's step (a save it retries) is reported after the frame, never instead of it.
     const platform::Status stepped = sup.step();
+    const bool persons = session_.active() && !notice_;  // opened by the person, or for a rescue
     sup.on_frame_tick(); const auto snap = sup.snapshot(); session_.sync_supervisor(snap, restart_budget_);
     using supervisor::Phase;
     // A store that opens for a second or more is shown as that, with no shell and no input; nothing else is there to show.
     const bool opening = snap.opening_ms >= 1000 && !session_.active();
     if (snap.phase == Phase::rescue) notice_ = false;
-    else if (opening || snap.phase == Phase::refused) notice_ = true;
+    else if (opening || (snap.phase == Phase::refused && !persons)) notice_ = true;
     if (session_.active() || opening) {
         if (Status rs = session_.render({rescue_rgba_.data(), rescue_w_, rescue_h_, rescue_w_ * 4u, scale_, RenderTarget::PixelFormat::rgba8}); !rs.ok()) return {rs.code, rs.os_error, rs.what};
         if (auto s = presenter_.submit_rescue_rgba(rescue_w_, rescue_h_, rescue_w_ * 4u, rescue_rgba_.data()); !s.ok()) return s;
@@ -449,6 +450,7 @@ platform::Status DisplayRuntime::route_next_input(bool& out_had_event, interface
         out_had_event = true;
         if (presenter_.snapshot().rescue_active) {
             session_.activate_chord();
+            notice_ = false;  // the person's now: it does not go by itself
         } else if (!session_.try_return_to_app().ok()) {
             // The chord asked to leave rescue with no good build to show: the window stays in rescue.
             return presenter_.enter_rescue();
@@ -462,6 +464,7 @@ platform::Status DisplayRuntime::route_next_input(bool& out_had_event, interface
         do {
             InputResult ir{};
             if (Status rs = session_.on_input(out_app_msg.input, chord_, buf, sizeof(buf), ir, off); !rs.ok()) return {rs.code, rs.os_error, rs.what};
+            if (ir.bytes_written > 0) notice_ = false;  // they are at work in its shell: they leave it by the chord
             if (ir.bytes_written > 0) out_pty_bytes.insert(out_pty_bytes.end(), buf, buf + ir.bytes_written);
             off += ir.text_consumed;
             if (ir.consumed || ir.text_consumed == 0) break;

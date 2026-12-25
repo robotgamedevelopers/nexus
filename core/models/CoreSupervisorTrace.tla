@@ -46,7 +46,7 @@ Step(r) ==
                                                                  candHasSurface, candAlive, liveCands, candHbOk, probReady,
                                                                  swapFromRunning, connUp, heldAlive, diskFull, ballast,
                                                                  enospcBricked, recordUnreadable, clobberedUnreadable, crashes,
-                                                                 daemon, marked, shell, markDropped, keyReplaced, staleManifestKept>>
+                                                                 daemon, marked, shell, markDropped, keyReplaced, staleManifestKept, fromRefused>>
       [] r.op = "cand_refused"            -> CandRefused
       [] r.op = "lg_refused"              -> RestartLgRefused
       [] r.op = "lg_retry"                -> RetryRefused

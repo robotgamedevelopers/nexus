@@ -42,7 +42,8 @@ bus::WakeDeliveryOutcome EngineBusWakeSink::deliver(const bus::WakeDeliveryReque
     // src/server/supervisor.cpp:2173), unless something holds it (app/drivers/peer_start.h): then not again until
     // the hold ends, at its time or on a change of state. After its failed starts it is tried again only for new
     // mail (v1 supervisor.cpp:927-932), and the message's receipt says its wake failed (v1 hub.cpp:2343-2345).
-    const bool running = snap->driver_alive && !snap->driver_down;
+    // One that must be ended and started again first is not running for this: the message stays the bus's meanwhile.
+    const bool running = snap->driver_alive && !snap->driver_down && !drivers_.starts_again_first(sid);
     // A timed message starts it as another AI's mail does (row 2.7): v1 gives both through Hub::deliverBus
     // (src/sync/hub.cpp:1883-1916) to the same pending supervisor (src/server/drivers.cpp:1185-1202).
     const bool signed_out = drivers_.held_for_sign_in(sid);
@@ -68,7 +69,13 @@ bus::WakeDeliveryOutcome EngineBusWakeSink::deliver(const bus::WakeDeliveryReque
             out.retry_at_ms = bus::kRetryOnNewMail;
             return out;
         }
-        if (drivers::DriverSessionManager::boots_before_prompt(snap->config.harness)) {
+        if (drivers_.start_waits(sid)) {
+            // Its start waits for what it needs, or for a refused driver to be gone: it goes on by itself.
+            out.kind = bus::WakeDeliveryOutcome::Kind::BusyRetryLater;
+            out.detail = "the driver is starting: " + sid;
+            return out;
+        }
+        if (drivers_.starts_before_prompt(sid)) {
             // It opens its session first: started now, and the message given once it takes a prompt.
             const auto started = drivers_.start_for_message(sid);
             out.kind = started.is_ok() ? bus::WakeDeliveryOutcome::Kind::BusyRetryLater
@@ -186,7 +193,7 @@ std::string EngineBusWakeSink::resolve_session_id(std::uint64_t session_id, cons
     for (const auto& id : drivers_.session_ids()) {
         const drivers::SessionSnapshot* snap = drivers_.session(id);
         if (snap == nullptr) continue;
-        if (bus::ascii_lower(snap->config.ai_name) != target_low) continue;
+        if (bus::ascii_lower(snap->config.ai_name) != target_low || !drivers_.tab_is_open(id)) continue;
         if (snap->driver_alive && !snap->driver_down) return id;
         if (fallback.empty()) fallback = id;
     }

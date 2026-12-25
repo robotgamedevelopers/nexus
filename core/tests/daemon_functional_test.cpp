@@ -250,6 +250,103 @@ std::string control_test_directory(const std::string& prefix) {
 #endif
 }
 
+// One side of an application, run by this program as `core app` runs one (ProcessPeer starts its own executable). The window
+// is ready at once, speaks to its server at once, and answers core; the server says that it opens until `go` is there,
+// then writes down what the window had said.
+int waiting_side(const std::string& role, const std::string& root) {
+    const bool server = role == "server";
+    std::printf("IFACE\n");
+    std::fflush(stdout);
+    platform::Handle conn(platform::standard_handle(0));
+    interface::Limits limits;
+    limits.io_timeout_ms = 5000;
+    interface::Session session(interface::Role::application, limits);
+    interface::Hello hello;
+    hello.side = server ? interface::Side::server : interface::Side::window;
+    hello.major = interface::kInterfaceMajor;
+    hello.minor = interface::kInterfaceMinor;
+    hello.schema_build = interface::schema_build();
+    if (!session.client_handshake(conn, hello, nullptr).ok()) return 1;
+    const auto say = [&](const std::string& name, const std::string& text) {
+        interface::Message m;
+        m.kind = interface::MessageKind::channel;
+        m.channel = {interface::ChannelOp::data, 1, name, {}, {text.begin(), text.end()}};
+        return session.send(conn, m).ok();
+    };
+    while (server && !fs::exists(root + "/go")) {
+        if (!say(interface::kOpeningChannel, "")) return 1;
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    interface::Message ready;
+    ready.kind = interface::MessageKind::ready;
+    ready.ready = {hello.side, "waiting"};
+    if (!session.send(conn, ready).ok()) return 1;
+    for (int i = 1; !server && i <= 3; ++i) {
+        if (!say("app.pair.test", std::to_string(i))) return 1;
+    }
+    std::string heard;
+    std::uint64_t round = 0;
+    for (;;) {
+        interface::Message in;
+        limits.io_timeout_ms = 30000;
+        if (!session.recv(conn, in).ok()) return 0;
+        if (in.kind == interface::MessageKind::channel && server) {
+            heard.append(in.channel.payload.begin(), in.channel.payload.end());
+            if (heard.size() == 3 && !platform::durable_replace(root + "/heard", heard.data(), heard.size()).ok()) return 1;
+        } else if (in.kind == interface::MessageKind::heartbeat || in.kind == interface::MessageKind::frame_tick) {
+            interface::Message out;
+            out.kind = interface::MessageKind::heartbeat;
+            out.heartbeat = {hello.side, ++round};
+            if (!session.send(conn, out).ok()) return 1;
+        }
+    }
+}
+
+// The server opens for more than an hour of core's clock, and the window is there all the while: core goes on reading it,
+// or its connection fills with its answers to core's beats and it gives up. What it said to the server first is kept.
+void test_a_live_window_beside_a_long_open() {
+    std::printf("-- a window that waits an hour for its server is read all the while\n");
+    struct Clock final : boot::Clock {
+        std::int64_t now = 1000;
+        std::int64_t now_ms() override { return now; }
+        void sleep_ms(int ms) override { now += ms; }
+    } clock;
+    const std::string root = fs::absolute("long-open").string();
+    fs::remove_all(root);
+    fs::create_directories(root);
+    window::Presenter presenter;
+    supervisor::ProcessPeer peer(root, presenter, clock);
+    const auto started = peer.start_pair(1, "long-open", root, {});
+    CHECK_OK(started);
+    if (!started.ok()) return;
+    int beats = 0, opening = 0;
+    std::vector<supervisor::AppEvent> events;
+    const auto turn = [&] {
+        clock.now += 1000;
+        peer.send_frame_tick(1, 1);
+        events.clear();
+        peer.poll_events(events);
+        for (const auto& ev : events) {
+            if (ev.kind == supervisor::AppEvent::Kind::exited) std::fprintf(stderr, "gone: %s\n", ev.detail.c_str());
+            CHECK(ev.kind != supervisor::AppEvent::Kind::exited);
+            beats += ev.kind == supervisor::AppEvent::Kind::heartbeat && ev.role == supervisor::AppRole::window ? 1 : 0;
+            opening += ev.kind == supervisor::AppEvent::Kind::opening ? 1 : 0;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    };
+    for (int s = 0; s < 6000 && peer.pair_alive(1); ++s) turn();
+    CHECK(peer.pair_alive(1) && beats > 5000 && opening > 10);
+    CHECK_OK(platform::durable_replace(root + "/go", "1", 1));
+    CHECK(wait_for(10000, [&] {
+        turn();
+        return fs::exists(root + "/heard");
+    }));
+    std::string heard;
+    CHECK_OK(platform::read_file(root + "/heard", 16, heard));
+    CHECK(heard == "123" && peer.pair_alive(1));
+    CHECK_OK(peer.stop_pair(1));
+}
+
 // A missing transition invalidates the rest of a swap sequence. Report the last
 // observation before stopping the daemon, so a later timeout cannot hide it.
 bool await_status(Root& root, Daemon& daemon, const std::string& expected, int ms = 20000,
@@ -824,7 +921,11 @@ int main(int argc, char** argv) {
     if (which == "broken") test_broken_application();
     if (which == "healthy") test_healthy_application();
     if (which == "hung") test_hung_application();
-    if (which == "opening") test_slow_and_refused_open();
+    if (which == "app" && argc >= 4) return waiting_side(argv[2], argv[3]);
+    if (which == "opening") {
+        test_a_live_window_beside_a_long_open();
+        test_slow_and_refused_open();
+    }
     if (which == "shell") test_rescue_shell();
     if (which == "swap") {
         test_control_reconnect();

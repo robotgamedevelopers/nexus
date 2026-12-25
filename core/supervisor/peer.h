@@ -75,6 +75,7 @@ private:
         bool drain_pending = false;
         bool handed_over = false;
         Status drain_result;
+        std::vector<interface::Message> for_sibling;  // said to the other side before that one was ready, in order
     };
     struct Pair {
         std::string build_id;

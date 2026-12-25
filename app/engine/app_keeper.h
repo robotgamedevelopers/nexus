@@ -79,6 +79,10 @@ public:
         s.life = Life::up;
         s.up_since = now;
     }
+    // The server says that it is still opening its store: its time runs from now.
+    void opening(Child child, double now) {
+        if (child == Child::server && server_.life == Life::starting) server_.deadline = now + kServerStartSeconds;
+    }
     // The window gave what it holds, and is ending.
     void handed_over(double now) {
         if (window_.life != Life::up || !asked_) return;

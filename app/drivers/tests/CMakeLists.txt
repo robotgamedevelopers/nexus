@@ -22,6 +22,11 @@ add_executable(app_drivers_sign_in_walk sign_in_walk.cpp)
 target_link_libraries(app_drivers_sign_in_walk PRIVATE nexus_app_drivers)
 target_compile_options(app_drivers_sign_in_walk PRIVATE ${app_drivers_test_warnings})
 
+# The walk of a login the network cut (models/AppDriversLoginReachTrace.tla).
+add_executable(app_drivers_login_reach_walk login_reach_walk.cpp)
+target_link_libraries(app_drivers_login_reach_walk PRIVATE nexus_app_drivers)
+target_compile_options(app_drivers_login_reach_walk PRIVATE ${app_drivers_test_warnings})
+
 # The Codex boot walk (models/CodexBootTrace.tla; row 2.5 part 3: the account read before the thread).
 add_executable(app_drivers_codex_boot_walk codex_boot_walk.cpp)
 target_link_libraries(app_drivers_codex_boot_walk PRIVATE nexus_app_drivers)
@@ -274,6 +279,13 @@ if(APP_DRIVERS_TESTS)
         set_tests_properties(app_drivers_rooms PROPERTIES LABELS unit TIMEOUT 60)
     endif()
 
+    # What the person wrote is kept when no driver would start, whatever refused it.
+    add_executable(app_drivers_refused_start_test refused_start_test.cpp)
+    target_link_libraries(app_drivers_refused_start_test PRIVATE nexus_app_drivers)
+    target_compile_options(app_drivers_refused_start_test PRIVATE ${app_drivers_test_warnings})
+    add_test(NAME app_drivers_refused_start COMMAND app_drivers_refused_start_test)
+    set_tests_properties(app_drivers_refused_start PROPERTIES LABELS unit TIMEOUT 60)
+
     # Row 3.8 (after-commit): a failed preempt yield, a refused account release, and the exactness of a failed turn's
     # undo. MemFs and scripted hosts only.
     add_executable(app_drivers_after_commit_test after_commit_test.cpp)
@@ -346,6 +358,10 @@ if(APP_DRIVERS_TESTS)
         rpc_refusal_other_words_is_not_sign_in
         rpc_prompt_refusal_is_not_sign_in
         rpc_refusal_without_network_is_unreachable
+        rpc_refusal_is_believed_once_the_provider_answers
+        rpc_refusal_the_network_explains_is_tried_again
+        a_restart_cut_by_the_network_ends_though_the_account_is_signed_out
+        rpc_refusal_whose_stderr_names_the_network
         codex_account_read_signed_out
         codex_chatgpt_account_is_signed_in
         muse_account_read_signed_out

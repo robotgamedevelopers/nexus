@@ -1,6 +1,7 @@
 // Row 1.16 part 2b: each AI's committed definition, read with git inside that AI's own wall (committed_definition.h).
 #include "app/engine/committed_definition.h"
 
+#include "app/drivers/registry_definition.h"
 #include "core/platform/platform.h"
 
 #include <sstream>
@@ -19,7 +20,7 @@ constexpr const char* kPendingRun = "committed definition: git run pending";
 
 }  // namespace
 
-std::string find_git_program() {
+std::string find_on_path(const std::string& name) {
 #if !defined(_WIN32)
     std::string path_env;
     if (core::platform::environment_value("PATH", path_env)) {
@@ -27,10 +28,19 @@ std::string find_git_program() {
         std::string dir;
         while (std::getline(ss, dir, ':')) {
             if (dir.empty() || dir.front() != '/') continue;
-            const std::string cand = dir + "/git";
+            const std::string cand = dir + "/" + name;
             if (::access(cand.c_str(), X_OK) == 0) return cand;
         }
     }
+#else
+    (void)name;
+#endif
+    return {};
+}
+
+std::string find_git_program() {
+#if !defined(_WIN32)
+    if (std::string found = find_on_path("git"); !found.empty()) return found;
     for (const char* p : {"/usr/bin/git", "/opt/homebrew/bin/git", "/usr/local/bin/git"}) {
         if (::access(p, X_OK) == 0) return p;
     }
@@ -40,23 +50,90 @@ std::string find_git_program() {
 
 CommittedDefinitionLoader::CommittedDefinitionLoader(WalledProcessRunner& runner, CommittedLoadConnection conn,
                                                      CommittedLoadConfig config, CommittedLoadDone done,
-                                                     drivers::RealpathFn realpath_fn)
+                                                     drivers::RealpathFn realpath_fn, RegistryRead registry)
     : runner_(runner),
       conn_(std::move(conn)),
       config_(std::move(config)),
       done_(std::move(done)),
-      realpath_fn_(realpath_fn ? std::move(realpath_fn) : drivers::RealpathFn(drivers::posix_realpath)) {}
+      realpath_fn_(realpath_fn ? std::move(realpath_fn) : drivers::RealpathFn(drivers::posix_realpath)),
+      registry_(std::move(registry)) {}
 
 std::uint64_t CommittedDefinitionLoader::load(const std::string& session_id, drivers::CommittedInstructionsRequest def) {
+    Load fresh;
+    fresh.def = std::move(def);
+    return begin(session_id, std::move(fresh));
+}
+
+std::uint64_t CommittedDefinitionLoader::load_from_registry(const std::string& session_id, const std::string& ai,
+                                                            const std::string& harness) {
+    Load fresh;
+    fresh.def.ai_name = ai;
+    fresh.def.harness = harness;
+    fresh.registry_owed = true;
+    return begin(session_id, std::move(fresh));
+}
+
+std::uint64_t CommittedDefinitionLoader::begin(const std::string& session_id, Load fresh) {
     auto it = loads_.find(session_id);
     if (it != loads_.end() && it->second.in_flight) ++stale_in_flight_[session_id];
-    Load fresh;
     fresh.generation = next_generation_++;
-    fresh.def = std::move(def);
+    const std::uint64_t generation = fresh.generation;
     loads_[session_id] = std::move(fresh);
-    const std::uint64_t generation = loads_[session_id].generation;
     advance(session_id);
     return generation;
+}
+
+bool CommittedDefinitionLoader::drop_stale(const std::string& session_id, std::uint64_t generation) {
+    const auto it = loads_.find(session_id);
+    if (it != loads_.end() && it->second.generation == generation) return false;
+    auto stale = stale_in_flight_.find(session_id);
+    if (stale != stale_in_flight_.end() && stale->second > 0 && --stale->second == 0) stale_in_flight_.erase(stale);
+    return true;
+}
+
+void CommittedDefinitionLoader::ask_registry(const std::string& session_id, Load& load) {
+    const std::string ai = load.def.ai_name;
+    if (!registry_) {
+        finish(session_id, load, drivers::Status::refused(ai + "'s definition cannot be read: no registry"), {});
+        return;
+    }
+    const std::uint64_t generation = load.generation;
+    std::weak_ptr<int> alive = alive_;
+    load.in_flight = true;
+    ++load.runs;
+    const core::platform::Status submitted =
+        registry_(session_id, ai, [this, alive, session_id, generation](bool ok, std::string answer) {
+            if (alive.expired()) return;
+            registry_landed(session_id, generation, ok, std::move(answer));
+        });
+    if (!submitted.ok()) {
+        load.in_flight = false;
+        --load.runs;
+        finish(session_id, load,
+               drivers::Status::refused(ai + "'s definition could not be asked of nova-config: " + submitted.what), {});
+    }
+}
+
+void CommittedDefinitionLoader::registry_landed(const std::string& session_id, std::uint64_t generation, bool ok,
+                                                std::string answer) {
+    if (drop_stale(session_id, generation)) return;
+    Load& load = loads_.at(session_id);
+    load.in_flight = false;
+    const std::string ai = load.def.ai_name;
+    if (!ok) {
+        finish(session_id, load,
+               drivers::Status::refused("nova-config could not read " + ai + "'s definition: " + answer), {});
+        return;
+    }
+    drivers::CommittedInstructionsRequest def;
+    const drivers::Status read = drivers::parse_registry_definition(answer, ai, load.def.harness, def);
+    if (!read.is_ok()) {
+        finish(session_id, load, read, {});
+        return;
+    }
+    load.def = std::move(def);
+    load.registry_owed = false;
+    advance(session_id);
 }
 
 void CommittedDefinitionLoader::forget(const std::string& session_id) {
@@ -96,6 +173,10 @@ void CommittedDefinitionLoader::advance(const std::string& session_id) {
     if (it == loads_.end()) return;
     Load& load = it->second;
     if (load.phase == CommittedLoadPhase::Done || load.in_flight) return;
+    if (load.registry_owed) {
+        ask_registry(session_id, load);
+        return;
+    }
 
     // The reader over the answers so far: the first git command without one is the run to make next.
     std::optional<std::vector<std::string>> missing;
@@ -140,6 +221,8 @@ void CommittedDefinitionLoader::advance(const std::string& session_id) {
     req.argv = {config_.git_program, "-C", home};
     req.argv.insert(req.argv.end(), missing->begin(), missing->end());
     req.working_directory = home;
+    req.server_ro_roots = {load.def.home_repo_dir};  // as named: it need not be where the AI works
+    req.server_job = true;
     req.timeout_ms = config_.timeout_ms;
     // One byte past the reader's own bound, so a blob it would refuse is seen whole enough to be refused, never cut.
     OutputCapSpec cap;
@@ -170,13 +253,8 @@ void CommittedDefinitionLoader::advance(const std::string& session_id) {
 
 void CommittedDefinitionLoader::landed(const std::string& session_id, std::uint64_t generation,
                                        std::vector<std::string> git_args, WalledRunResult r) {
-    auto it = loads_.find(session_id);
-    if (it == loads_.end() || it->second.generation != generation) {
-        auto stale = stale_in_flight_.find(session_id);
-        if (stale != stale_in_flight_.end() && stale->second > 0 && --stale->second == 0) stale_in_flight_.erase(stale);
-        return;
-    }
-    Load& load = it->second;
+    if (drop_stale(session_id, generation)) return;
+    Load& load = loads_.at(session_id);
     load.in_flight = false;
     if (!r.launched || r.timed_out || r.cancelled || r.stopped || r.signaled) {
         std::string why = r.timed_out ? "it timed out" : r.cancelled || r.stopped ? "it was stopped"

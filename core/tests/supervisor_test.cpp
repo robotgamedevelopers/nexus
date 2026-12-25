@@ -839,12 +839,38 @@ void test_refused_open_never_shuns() {
         e.clock.now += e.opts.refused_retry_ms;
         CHECK_OK(e.sup.step());
     }
+    // Another build is tried meanwhile, and crashes in its check or in its probation: it is shunned, and last_good is
+    // what is tried again, as before; it does not end in rescue.
+    for (const bool in_probation : {false, true}) {
+        std::string b2;
+        CHECK_OK(e.sup.place(make_pkg(in_probation ? "refused_try2" : "refused_try1"), b2));
+        e.peer.push(e.sup.snapshot().last_good_pair, supervisor::AppRole::server, supervisor::AppEvent::Kind::open_refused, {0, 0}, 0,
+                    "ais.json does not read");
+        CHECK_OK(e.sup.step());
+        CHECK_OK(e.sup.swap(b2));
+        const auto tried = e.sup.snapshot().candidate_pair;
+        if (in_probation) {
+            e.peer.pass_check(tried, 600);
+            CHECK_OK(e.sup.step());
+            e.sup.on_frame_tick();
+            CHECK(e.sup.snapshot().phase == supervisor::Phase::probation);
+        }
+        e.peer.push(tried, supervisor::AppRole::server, supervisor::AppEvent::Kind::exited, {1, 0}, 0, "");
+        CHECK_OK(e.sup.step());
+        e.sup.on_frame_tick();
+        const auto snap = e.sup.snapshot();
+        CHECK(e.sup.is_shunned(b2) && snap.phase == supervisor::Phase::refused && snap.last_good == b1);
+        CHECK(snap.rescue_reason.find("ais.json does not read") != std::string::npos);
+        e.clock.now += e.opts.refused_retry_ms;
+        CHECK_OK(e.sup.step());
+        CHECK(e.sup.snapshot().phase == supervisor::Phase::restarting_last_good);
+    }
     // The person mends it: the same build runs.
     e.peer.pass_check(e.sup.snapshot().last_good_pair, 400);
     CHECK_OK(e.sup.step());
     e.sup.on_frame_tick();
     CHECK(e.sup.snapshot().phase == supervisor::Phase::running && e.sup.snapshot().last_good == b1);
-    CHECK(e.sup.snapshot().shun_count == 0);
+    CHECK(e.sup.snapshot().shun_count == 2);
 }
 
 // A server that says it opens its store has the time for the check from when it said so last: however long it opens, it is

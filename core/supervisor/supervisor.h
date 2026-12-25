@@ -276,7 +276,7 @@ private: friend struct WalkFaultAccess;
     // A start of last_good that failed, judged at the next step as a failed restart is (begin_restart_last_good).
     std::string pending_start_fail_;
     bool lg_idle_ = false, lg_has_new_surface_ = false, cand_has_new_surface_ = false, restart_ready_to_present_ = false;
-    bool swap_from_running_ = false, has_clock_ms_ = false, fault_early_promote_ = false;
+    bool swap_from_running_ = false, swap_from_refused_ = false, has_clock_ms_ = false, fault_early_promote_ = false;
     std::uint64_t presented_surface_ = 0, lg_surface_ = 0, lg_pending_surface_ = 0, cand_pending_surface_ = 0;
     std::vector<std::uint8_t> cand_handover_;
     // Live incumbent window state for cold rollback, scoped to this swap.

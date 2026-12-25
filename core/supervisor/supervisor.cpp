@@ -197,11 +197,13 @@ Status Supervisor::swap(const std::string& build_id) { if (Status vs = validate_
     const auto prev_ho = record_.handover;
     const auto prev_held = record_.held_ids;
     swap_from_running_ = lg_pair_ != 0;
+    swap_from_refused_ = phase_ == Phase::refused;
     terminal_drain_ = false;
-    rollback_window_handover_.clear();
+    // From refused, what the last server and window handed over is still nobody's: the candidate has it.
+    if (!swap_from_refused_) rollback_window_handover_.clear();
     auto abort_swap = [&](const Status& failure) {
         if (terminal_drain_) begin_restart_last_good(failure.what, monotonic_now_ms());
-        else rollback_window_handover_.clear();
+        else if (!swap_from_refused_) rollback_window_handover_.clear();
         return failure;
     };
     if (swap_from_running_) {
@@ -233,7 +235,8 @@ Status Supervisor::swap(const std::string& build_id) { if (Status vs = validate_
 
     const PairId cid = next_pair_id_++;
     // Window drafts belong to this live transfer, outside the durable boot record.
-    s = peer_.start_pair_with_window_handover(cid, build_id, app_dir(build_id), record_.handover,
+    s = peer_.start_pair_with_window_handover(cid, build_id, app_dir(build_id),
+                                              unsaved_server_handover_.empty() ? record_.handover : unsaved_server_handover_,
                                               rollback_window_handover_, options_.candidate_limits);
     if (!s.ok()) {
         add_shun(build_id, "failed to start: " + s.what, now);
@@ -304,7 +307,11 @@ void Supervisor::fail_checking_candidate(const std::string& reason, Step obs_ste
         emit(Step::lg_idle_crash, record_.last_good);
     }
     if (lg_pair_ == 0) {
-        if ((terminal_drain_ || !rollback_window_handover_.empty()) && !record_.last_good.empty()) {
+        if (swap_from_refused_ && !record_.last_good.empty()) {
+            // Back to what the swap was asked from: last_good is tried again until what refuses it is mended.
+            (void)save_record_durable();
+            refuse_last_good(refused ? reason : std::string(refused_why_), now);
+        } else if ((terminal_drain_ || !rollback_window_handover_.empty()) && !record_.last_good.empty()) {
             if (Status s = save_record_durable(); s.ok()) {
                 active_pair_ = 0;
                 begin_restart_last_good(reason, now);
@@ -445,8 +452,8 @@ Status Supervisor::step() {
         return options_.headless || elapsed_at_least(now, frame_wait_since_ms_, std::max<std::int64_t>(1, options_.max_frame_wait_ms));
     };
 
-    // Shown while nothing else is (rescue/render.cpp): last_good is being started, and its server opens a large store.
-    opening_ms_ = phase_ == Phase::restarting_last_good && active_pair_ == 0 && check_.opening_since_ms != 0 && !check_.server_ready
+    // Shown while nothing else is (rescue/render.cpp): a server opens a large store, and none serves meanwhile.
+    opening_ms_ = (phase_ == Phase::restarting_last_good || phase_ == Phase::checking) && active_pair_ == 0 && check_.opening_since_ms != 0 && !check_.server_ready
                       ? now - check_.opening_since_ms
                       : 0;
     switch (phase_) {
@@ -550,6 +557,7 @@ Status Supervisor::step() {
                 }
                 stop_and_revoke(lg_pair_);
                 rollback_window_handover_.clear();
+                unsaved_server_handover_.clear();
                 lg_pair_ = cand_pair_; cand_pair_ = 0;
                 lg_surface_ = cand_pending_surface_ != 0 ? cand_pending_surface_ : check_.surface_handle;
                 presented_surface_ = lg_surface_; active_pair_ = lg_pair_; lg_idle_ = false;
@@ -690,6 +698,10 @@ void Supervisor::perform_frame_rollback(std::int64_t now) {
         (void)save_record_durable();
         begin_restart_last_good(failed_why, now);
         emit(Step::frame_rollback, record_.last_good);
+    } else if (swap_from_refused_ && !record_.last_good.empty()) {
+        (void)save_record_durable();
+        refuse_last_good(std::string(refused_why_), now);
+        emit(Step::frame_rollback, record_.last_good);
     } else if (!swap_from_running_ || record_.last_good.empty()) {
         active_pair_ = 0; transition_rescue(failed_id, failed_why); emit(Step::frame_rollback, record_.last_good);
     } else {
@@ -738,7 +750,7 @@ StatusSnapshot Supervisor::snapshot() const {
         s.rescue_build = record_.last_good;
         s.rescue_reason = "refused to open, tried again every " + std::to_string(options_.refused_retry_ms / 1000) + " s: " + refused_why_;
     }
-    if (phase_ == Phase::restarting_last_good) s.opening_ms = opening_ms_;
+    if (phase_ == Phase::restarting_last_good || phase_ == Phase::checking) s.opening_ms = opening_ms_;
     s.active_slot = (phase_ == Phase::probation || phase_ == Phase::rollback_pending) ? ActiveSlot::candidate
                   : ((active_pair_ != 0 && active_pair_ == lg_pair_) ? ActiveSlot::last_good : ActiveSlot::none);
     s.active_pair = active_pair_; s.last_good_pair = lg_pair_; s.candidate_pair = cand_pair_;

@@ -16,6 +16,8 @@ constexpr std::int64_t kHandoverWaitMs = 1000;
 constexpr char kDrainChannel[] = "nexus.runtime.drain";
 // Frame ticks unanswered before core stops ticking a window (an application answers each with a heartbeat).
 constexpr int kMaxUnanswered = 8;
+// What one side may say to the other before that one is ready: a greeting and what was typed.
+constexpr std::size_t kMaxKeptForSibling = 4096;
 
 AppRole role_of(int r) {
     return r == 0 ? AppRole::server : AppRole::window;
@@ -225,10 +227,19 @@ void ProcessPeer::pump(PairId pair, Pair& p, std::int64_t now, bool awaiting_dra
             continue;
         }
         Side& sibling = p.sides[1 - r];
+        // A side may speak to its sibling as soon as it is ready, and the sibling (a server that opens a large store) may
+        // be minutes from it. What it says is kept, in order; the rest is read as ever, or its connection fills with its
+        // answers to core's beats, and it gives core up.
+        if (sibling.ready && sibling.session && !sibling.handed_over && !side.for_sibling.empty()) {
+            for (auto& m : std::exchange(side.for_sibling, {})) {
+                if (Status s = sibling.session->send(sibling.conn, m); !s.ok()) {
+                    ended(pair, sibling, 1 - r, s.what);
+                    break;
+                }
+            }
+        }
         for (int n = 0; n < 32 && side.session; ++n) {
-            // A side may send its first channel frame immediately after ready. Leave
-            // it in the socket until its sibling can receive it, preserving wire order.
-            if (side.ready && !sibling.ready && !sibling.ended) break;
+            if (side.for_sibling.size() >= kMaxKeptForSibling) break;  // it waits in the connection, as it would for any reader
             interface::Message m{};
             bool got = false;
             const Status ps = side.session->poll_recv(side.conn, m, got);
@@ -294,6 +305,9 @@ void ProcessPeer::pump(PairId pair, Pair& p, std::int64_t now, bool awaiting_dra
                 } else {
                     side.must_draw = true;  // it takes the frame for shown: the next tick asks for one, not "unchanged"
                 }
+            } else if (m.kind == interface::MessageKind::channel && m.channel.name.rfind("app.pair.", 0) == 0 &&
+                       side.ready && !sibling.ready && !sibling.ended) {
+                side.for_sibling.push_back(std::move(m));
             } else if (m.kind == interface::MessageKind::channel &&
                        m.channel.name.rfind("app.pair.", 0) == 0 && side.ready &&
                        sibling.ready && sibling.session && !sibling.handed_over) {
