@@ -240,6 +240,8 @@ struct ConfiguredRoster {
     std::vector<std::string> account_names;
     // The two files as parsed, for the AIs' facts (app/engine/ai_facts.h).
     migration::V1Registry registry;
+    // Every notice decide_open_roster wrote to stderr. Delivery keeps only lines that name an entry.
+    std::vector<std::string> notices;
 };
 
 [[nodiscard]] core::platform::Status load_configured_roster(const std::string& state_dir, ConfiguredRoster& out);
@@ -525,6 +527,10 @@ private:
     store::Status record_action_result(const sync::PromptOutboxRecord& row, const sync::PromptDispatchOutcome& result);
     store::Status queue_session_create(const sync::SyncCommand& cmd, store::Transaction& tx, sync::CommandResult& res);
     store::Status provision_window_sessions();
+    // Aside lines that name the file and the entry, told once into an admin session (or the first kept AI).
+    void note_roster_aside(const std::vector<std::string>& notices);
+    void announce_roster_aside();
+    [[nodiscard]] std::vector<std::string> roster_aside_targets() const;
     store::Status publish_roster_sessions();
     const drivers::SessionConfig* roster_session_template(const std::string& ai, const std::string& sid) const;
     store::Status finish_session_create(const store::Record& request, std::uint64_t sid,
@@ -671,6 +677,11 @@ private:
     std::vector<std::string> roster_accounts_;
     std::vector<std::vector<std::string>> roster_account_lists_;
     std::vector<std::string> roster_account_names_;
+    // Both roster files were present. False when both are absent: that is not an empty kept roster.
+    bool roster_files_present_ = false;
+    std::vector<std::string> roster_aside_pending_;
+    // session_ids() last considered for the pending lines. The same ids on a later tick are not told again.
+    std::optional<std::vector<std::string>> roster_aside_tried_;
     [[nodiscard]] bool is_sprint_verb_export(const std::string& mod, const std::string& fn) const;
     [[nodiscard]] bool authorize_starlark_rpc(const std::string& caller_ai, const std::string& mod,
                                               const std::string& fn, std::string& args_json,

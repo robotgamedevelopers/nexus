@@ -1022,6 +1022,7 @@ Status fill_roster_from_config(const std::string& state_dir, ConfiguredRoster& o
     }
     for (const auto& entry : reg.accounts) out.account_names.push_back(entry.name);
     out.registry = std::move(decision.registry);
+    out.notices = std::move(decision.notices);
     return Status{};
 }
 
@@ -1621,6 +1622,9 @@ Status UnifiedServerEngine::open_components(
     if (const migration::Status gate = migration::check_state_dir_openable(cfg_.state_dir); !gate.ok()) {
         return Status{Code::invalid, 0, gate.message + (gate.fix.empty() ? "" : "; " + gate.fix)};
     }
+    roster_files_present_ = false;
+    roster_aside_pending_.clear();
+    roster_aside_tried_.reset();
     ConfiguredRoster loaded;
     if (Status rs = load_configured_roster(cfg_.state_dir, loaded); !rs.ok()) return rs;
     DriverBinaries binaries;
@@ -1634,6 +1638,7 @@ Status UnifiedServerEngine::open_components(
     roster_accounts_ = loaded.accounts;
     roster_account_lists_ = std::move(loaded.account_lists);
     roster_account_names_ = std::move(loaded.account_names);
+    roster_files_present_ = loaded.files_present;
     std::error_code ec;
     std::filesystem::create_directories(cfg_.state_dir + "/store", ec);
     std::filesystem::create_directories(cfg_.state_dir + "/vault", ec);
@@ -1718,7 +1723,8 @@ Status UnifiedServerEngine::open_components(
             return Status{Code::os, 0, "A3 create_seat_identity failed: " + cs.message};
         }
     }
-    if (!roster_ais_.empty()) {
+    // Both files absent is not an empty kept roster, so this stays skipped and the vault bit remains.
+    if (roster_files_present_) {
         // Demote any non-server vault seat removed from the roster so it can never remain unwalled.
         for (const auto& seat_rec : vault_->list_seats()) {
             if (seat_rec.is_server || !seat_rec.is_admin) continue;
@@ -2791,6 +2797,8 @@ Status UnifiedServerEngine::open_components(
 
     broker_ = std::make_unique<broker::McpServer>(std::move(bcfg));
 
+    note_roster_aside(loaded.notices);
+    announce_roster_aside();
     open_ = true;
     return Status{};
 }
@@ -3046,6 +3054,84 @@ std::size_t UnifiedServerEngine::announce_failed_login_seeds() {
     return told;
 }
 
+
+namespace {
+
+// A line the person is told: it names accounts.json or ais.json and one entry. A whole file, a top-level
+// field, or "no AI is marked admin" stays on stderr only.
+bool aside_line_names_entry(std::string_view line) {
+    const bool file = line.find("accounts.json:") != std::string_view::npos ||
+                      line.find("ais.json:") != std::string_view::npos;
+    if (!file) return false;
+    return line.find("the account \"") != std::string_view::npos ||
+           line.find("the AI \"") != std::string_view::npos ||
+           line.find("limit_keeps_out \"") != std::string_view::npos;
+}
+
+}  // namespace
+
+void UnifiedServerEngine::note_roster_aside(const std::vector<std::string>& notices) {
+    std::vector<std::string> next;
+    next.reserve(notices.size());
+    for (const std::string& line : notices) {
+        if (aside_line_names_entry(line)) next.push_back(line);
+    }
+    roster_aside_pending_ = std::move(next);
+    roster_aside_tried_.reset();
+}
+
+std::vector<std::string> UnifiedServerEngine::roster_aside_targets() const {
+    std::vector<std::string> out;
+    if (!drivers_) return out;
+    bool any_admin = false;
+    for (std::size_t i = 0; i < roster_ais_.size(); ++i) {
+        if (i < roster_is_admin_.size() && roster_is_admin_[i]) any_admin = true;
+    }
+    const std::string first = roster_ais_.empty() ? std::string() : roster_ais_.front();
+    for (const std::string& sid : drivers_->session_ids()) {
+        const auto* snap = drivers_->session(sid);
+        if (snap == nullptr) continue;
+        const std::string& ai = snap->config.ai_name;
+        if (any_admin) {
+            if (seat_is_admin(ai)) out.push_back(sid);
+        } else if (!first.empty() && ai == first) {
+            out.push_back(sid);
+        }
+    }
+    return out;
+}
+
+void UnifiedServerEngine::announce_roster_aside() {
+    if (!drivers_ || roster_aside_pending_.empty()) return;
+    const std::vector<std::string> ids = drivers_->session_ids();
+    if (roster_aside_tried_ && *roster_aside_tried_ == ids) return;
+    const std::vector<std::string> targets = roster_aside_targets();
+    if (targets.empty()) {
+        roster_aside_tried_ = ids;
+        return;
+    }
+    bool told = true;
+    for (const std::string& sid : targets) {
+        for (const std::string& line : roster_aside_pending_) {
+            const auto* snap = drivers_->session(sid);
+            if (snap == nullptr) {
+                told = false;
+                continue;
+            }
+            bool there = false;
+            for (const auto& item : snap->transcript) {
+                if (item.text == line) {
+                    there = true;
+                    break;
+                }
+            }
+            if (there) continue;
+            if (!drivers_->append_mid_turn_notice(sid, line).is_ok()) told = false;
+        }
+    }
+    if (told) roster_aside_tried_ = drivers_->session_ids();
+}
+
 std::size_t UnifiedServerEngine::announce_bus_set_aside() {
     // No conversation yet: nothing to tell into, and no store read on this tick.
     if (!bus_ || !starlark_ || !drivers_ || drivers_->session_ids().empty()) return 0;
@@ -3083,6 +3169,9 @@ std::size_t UnifiedServerEngine::announce_bus_set_aside() {
 }
 
 void UnifiedServerEngine::close() {
+    roster_files_present_ = false;
+    roster_aside_pending_.clear();
+    roster_aside_tried_.reset();
     server_guid_.clear();
     open_ = false;
     if (seat_endpoints_) seat_endpoints_->shutdown();
@@ -3482,6 +3571,7 @@ store::Status UnifiedServerEngine::provision_window_sessions() {
         if (!finished.is_ok()) return finished;
     }
     retry_failed_login_seed_notice();
+    announce_roster_aside();
     return store::Status::ok();
 }
 
@@ -4061,6 +4151,7 @@ Status UnifiedServerEngine::reload_configured_roster() {
     if (!loaded.files_present) {
         return Status{Code::invalid, 0, "reload_configured_roster: accounts.json and ais.json not present"};
     }
+    roster_files_present_ = true;
     roster_owner_ = std::move(loaded.owner);
     roster_org_ = std::move(loaded.workspace_org);
     roster_admin_ = std::move(loaded.admin_name);
@@ -4134,6 +4225,8 @@ Status UnifiedServerEngine::reload_configured_roster() {
             }
         }
     }
+    note_roster_aside(loaded.notices);
+    announce_roster_aside();
     return Status{};
 }
 
@@ -4145,6 +4238,8 @@ bool UnifiedServerEngine::seat_is_admin(const std::string& ai_name) const {
         }
         return false;
     }
+    // Files present and nobody kept: do not trust a vault admin bit left from an earlier roster.
+    if (roster_files_present_) return false;
     if (vault_) {
         const auto* rec = vault_->find_seat(ai_name);
         if (rec != nullptr && !rec->is_server) return rec->is_admin;
