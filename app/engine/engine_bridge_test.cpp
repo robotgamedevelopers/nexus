@@ -617,7 +617,14 @@ int main() {
         bad_cfg.state_dir = corrupt.string();
         bad_cfg.clock_override = &clock;
         nexus::app::engine::UnifiedServerEngine bad_eng(bad_cfg);
-        CHECK(!bad_eng.open().ok());
+        const auto bad_opened = bad_eng.open();
+        CHECK(bad_opened.ok());
+        if (bad_opened.ok()) {
+            CHECK(!bad_eng.has_configured_roster());
+            CHECK(bad_eng.vault().find_seat("pat-ai-1") == nullptr);
+            CHECK(bad_eng.vault().find_seat("pat-ai-2") == nullptr);
+            bad_eng.close();
+        }
 
         const fs::path noadmin = roster_root / "noadmin";
         fs::create_directories(noadmin / "nexus-config");
@@ -634,8 +641,13 @@ int main() {
         noadmin_cfg.clock_override = &clock;
         nexus::app::engine::UnifiedServerEngine noadmin_eng(noadmin_cfg);
         const auto noadmin_opened = noadmin_eng.open();
-        CHECK(!noadmin_opened.ok());
-        CHECK(noadmin_opened.what.find("admin") != std::string::npos);
+        CHECK(noadmin_opened.ok());
+        if (noadmin_opened.ok()) {
+            const auto* seat = noadmin_eng.vault().find_seat("pat-ai-1");
+            CHECK(seat != nullptr && !seat->is_admin);
+            CHECK(!noadmin_eng.seat_is_admin("pat-ai-1"));
+            noadmin_eng.close();
+        }
 
         const fs::path emptyais = roster_root / "emptyais";
         fs::create_directories(emptyais / "nexus-config");
@@ -652,8 +664,12 @@ int main() {
         empty_cfg.clock_override = &clock;
         nexus::app::engine::UnifiedServerEngine empty_eng(empty_cfg);
         const auto empty_opened = empty_eng.open();
-        CHECK(!empty_opened.ok());
-        CHECK(empty_opened.what.find("empty") != std::string::npos);
+        CHECK(empty_opened.ok());
+        if (empty_opened.ok()) {
+            CHECK(!empty_eng.has_configured_roster());
+            CHECK(empty_eng.vault().find_seat("pat-ai-1") == nullptr);
+            empty_eng.close();
+        }
 
         const fs::path osowner = roster_root / "osowner";
         fs::create_directories(osowner / "nexus-config");

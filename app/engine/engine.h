@@ -213,8 +213,9 @@ struct EngineConfig {
 
 // AI roster and owner loaded from <state_dir>/nexus-config/{accounts,ais}.json.
 // Both files absent: files_present is false and the roster is empty.
-// One file missing, corrupt JSON, or a registry the v1 validators refuse: load fails closed.
-// A present roster with no seat marked "admin": true fails closed. The first seat is not admin.
+// One file missing, or an owner or mas_owner that is empty or unsafe, still fails closed.
+// A file that is not a JSON object, and each bad account or AI, is set aside. The other entries load.
+// No kept AI has admin true: the roster still loads, admin_name stays empty, and nobody is made admin.
 // workspace_org stays empty unless accounts.json or ais.json names one. No org is hard-coded.
 struct ConfiguredRoster {
     bool files_present = false;

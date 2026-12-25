@@ -1502,6 +1502,11 @@ if(NEXUS_UNIFIED_ENGINE)
             engine_tlc(app_engine_tlc_grant_trace EngineGrantTrace EngineGrantTrace.cfg pass
                        WALK app_engine_grant_walk DATA EngineGrantTraceData SEED 1 STEPS 24)
 
+            # A bad roster entry is set aside. The reversed witness copies that entry's admin onto another AI.
+            engine_tlc(app_engine_tlc_roster_aside RosterAside RosterAside.cfg pass NODEADLOCK)
+            engine_tlc(app_engine_tlc_roster_aside_promote RosterAside witnesses/WRosterAsidePromote.cfg
+                       invariant PROPERTY NoBorrowedAdmin NODEADLOCK)
+
             # Row 1.3: a seat endpoint's connections (SeatStreams). On every pull request: the model at a budget of 2
             # with its deadlock check, nine reversed witnesses, and the trace walk with its reversed (faulty) walk.
             # Nightly (each takes minutes): the model at a budget of 4, its four-byte and carriage-return size, its
