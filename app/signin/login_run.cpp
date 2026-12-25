@@ -925,6 +925,11 @@ LoginEnd run_login(const LoginJob& job) {
 
 std::string login_directory(const std::string& home) { return LoginHome::beside(home); }
 
+bool login_pending(const std::string& home) {
+    struct stat st{};
+    return ::lstat((LoginHome::beside(home) + "/record").c_str(), &st) == 0;
+}
+
 void sweep_login(const std::string& home, const std::string& provider, const std::string& account) {
     std::string why;
     LoginHome::Env env;

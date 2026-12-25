@@ -99,10 +99,10 @@ public:
     void tick();
     // The provider's word on an account, while it is being told to the hub (SecretService::Env::probe).
     bool confirms(const std::string& account) const { return !confirming_.empty() && confirming_ == account; }
-    // For the walk: the flow an account's run is for and the one waiting to start, 0 for none.
     // The account whose run goes into `home` now, its end included; empty for none.
     std::string running_in(const std::string& home) const;
     bool running(const std::string& account) const { return runs_.count(account) != 0; }
+    // For the walk: the flow an account's run is for and the one waiting to start, 0 for none.
     std::pair<std::uint64_t, std::uint64_t> state_of(const std::string& account) const;
 
     static constexpr const char* kSeat = "nexus/sign-in";      // no AI's name holds a '/'

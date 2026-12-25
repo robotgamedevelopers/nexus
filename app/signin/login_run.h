@@ -111,6 +111,8 @@ struct LoginJob {
 LoginEnd run_login(const LoginJob& job);
 // The directory a sign-in into `home` is made in, beside it.
 std::string login_directory(const std::string& home);
+// Whether a run that was killed left a login beside `home` that may still land there.
+bool login_pending(const std::string& home);
 // Settles what a killed run left beside the home `home` (a server's start): a login that had only to be moved is moved,
 // and nothing else of them stays.
 // `account`: whose home it is; what a run of another's left is given up.

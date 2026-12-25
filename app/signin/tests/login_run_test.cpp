@@ -308,17 +308,27 @@ void never_anothers() {
             LoginHome::Env env;
             env.account = account;
             env.confirm = [says](const std::string&) { return says; };
+            // One that is killed before the move leaves a login that only has to be moved.
+            env.step = [=](const char* change) {
+                if (sweeps && account == "ada" && std::string(change) == "promote") throw 1;
+            };
             return LoginHome::open(home.string(), "muse", std::move(env), &why);
         };
         {
-            const auto run = open("ada", LoginHome::Confirmed::Unreachable);
+            const auto run = open("ada", sweeps ? LoginHome::Confirmed::Yes : LoginHome::Confirmed::Unreachable);
             const fs::path file = fs::path(run->make_stage(&why)) / ".config/muse/auth.json";
             fs::create_directories(file.parent_path());
             fs::permissions(file.parent_path().parent_path(), fs::perms::owner_all);
             fs::permissions(file.parent_path(), fs::perms::owner_all);
             std::ofstream(file) << made;
             fs::permissions(file, fs::perms::owner_read | fs::perms::owner_write);
-            CHECK(run->commit() == login_status::kUnconfirmed && run->journalled());
+            int out = login_status::kUnconfirmed;
+            try {
+                out = run->commit();
+            } catch (int) {
+                run->killed();
+            }
+            CHECK(out == login_status::kUnconfirmed && run->journalled() && login_pending(home.string()));
         }
         if (sweeps) sweep_login(home.string(), "muse", "pat");
         const auto run = open("pat", LoginHome::Confirmed::Yes);

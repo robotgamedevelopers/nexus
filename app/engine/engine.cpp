@@ -22,6 +22,7 @@
 #include "app/engine/server_pace.h"
 #include "app/engine/session_facts.h"
 #include "app/engine/sign_in_runner.h"
+#include "app/signin/login_run.h"
 #include "app/engine/store_health.h"
 #include "app/engine/ui_layer_store.h"
 #include "app/engine/window_host.h"
@@ -3134,8 +3135,19 @@ Status UnifiedServerEngine::fill_launch_roster(const ConfiguredRoster& loaded, c
             const std::string key = home_key(harness, ai);
             const auto kept = store_->get("roster", "home:" + key);
             std::string was = kept ? std::string(kept->value.begin(), kept->value.end()) : std::string();
-            // A home with no login in it is nobody's yet, whoever it was kept for (a sign-in the server's end cut short).
-            if (is_own(was) && !login_there((std::filesystem::path(cfg_.state_dir) / "harness" / name / ai).string(), harness)) was.clear();
+            // A sign-in the server's end cut short, that left no login: the home is given back to whom it was kept for.
+            if (const auto before = store_->get("roster", "home-was:" + key)) {
+                const std::string home = (std::filesystem::path(cfg_.state_dir) / "harness" / name / ai).string();
+                const bool landed = login_there(home, harness);
+                if (landed || !signin::login_pending(home)) {
+                    if (!landed) was.assign(before->value.begin() + 1, before->value.end());
+                    const auto settled = store_->transact([&](store::Transaction& tx) {
+                        if (auto st = tx.erase("roster", "home-was:" + key); landed || !st.is_ok()) return st;
+                        return was.empty() ? tx.erase("roster", "home:" + key) : tx.put("roster", "home:" + key, str_to_bytes(was));
+                    });
+                    if (!settled.is_ok()) return Status{Code::os, 0, "could not give a home back after a sign-in: " + settled.message()};
+                }
+            }
             if (!was.empty() && (is_own(was) || own.empty())) {
                 next.home_account[key] = was;
                 continue;

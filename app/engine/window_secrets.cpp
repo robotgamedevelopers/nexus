@@ -391,6 +391,8 @@ void WindowSecrets::settle_answers() {
         const std::string account = it->first;
         it = pending_claims_.erase(it);
         if (said->empty() || *said == signin::kLinkLost) continue;
+        // Whose login is in the way, with nothing offered here: /signin has said it in the conversation.
+        if (said->rfind("home-taken:", 0) == 0 && offer_for(account) == nullptr) continue;
         // A code, and with some a name after it.
         const std::size_t colon = said->find(':');
         say_for(account, false, said->substr(0, colon), colon == std::string::npos ? std::string() : said->substr(colon + 1));

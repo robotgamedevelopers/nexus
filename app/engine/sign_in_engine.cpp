@@ -194,8 +194,7 @@ std::string UnifiedServerEngine::login_home_taken(const std::string& ai, drivers
         if (s == nullptr || s->config.harness != harness) continue;
         const std::string& theirs = s->config.account_home;
         if (!same_directory(theirs.empty() ? shared_login_home(cfg_.state_dir, harness, s->config.ai_name) : theirs, in)) continue;
-        if (s->config.account == account) return {};
-        other = s->config.account;
+        if (s->config.account != account) other = s->config.account;
     }
     return other;
 }
@@ -204,10 +203,15 @@ bool UnifiedServerEngine::claim_login_home(const std::string& account, drivers::
                                            const std::string& home) {
     if (!login_home_taken(ai, harness, home, account).empty()) return false;
     if (!same_directory(home, shared_login_home(cfg_.state_dir, harness, ai))) return true;     // no other AI or account shares it
-    const std::string was = login_home_holder(harness, ai);
+    std::string was = login_home_holder(harness, ai);
     if (was == account) return true;
     const std::string key = home_key(harness, ai);
+    // Taken over from a claim that was never settled: whose it was before that one.
+    if (const auto before = store_->get("roster", "home-was:" + key)) was.assign(before->value.begin() + 1, before->value.end());
     const auto kept = store_->transact([&](store::Transaction& tx) {
+        // Whose it was, for the next start of a server that ends in the middle (fill_launch_roster).
+        const std::string before = "=" + was;   // "=" alone: nobody's
+        if (auto st = tx.put("roster", "home-was:" + key, store::Bytes(before.begin(), before.end())); !st.is_ok()) return st;
         return tx.put("roster", "home:" + key, store::Bytes(account.begin(), account.end()));
     });
     if (!kept.is_ok()) return false;
@@ -221,12 +225,14 @@ void UnifiedServerEngine::settle_login_home(const std::string& account) {
     if (it == claimed_login_homes_.end()) return;
     const ClaimedHome claimed = std::move(it->second);
     claimed_login_homes_.erase(it);
-    if (login_there(claimed.home, claimed.harness)) return;
-    const auto back = store_->transact([&](store::Transaction& tx) {
+    const bool landed = login_there(claimed.home, claimed.harness);
+    if (!landed && signin::login_pending(claimed.home)) return;     // it may still land, for this account alone
+    const auto settled = store_->transact([&](store::Transaction& tx) {
+        if (auto st = tx.erase("roster", "home-was:" + claimed.key); landed || !st.is_ok()) return st;
         return claimed.was.empty() ? tx.erase("roster", "home:" + claimed.key)
                                    : tx.put("roster", "home:" + claimed.key, store::Bytes(claimed.was.begin(), claimed.was.end()));
     });
-    if (!back.is_ok()) return;
+    if (!settled.is_ok() || landed) return;
     if (claimed.was.empty()) launch_roster_.home_account.erase(claimed.key);
     else launch_roster_.home_account[claimed.key] = claimed.was;
 }
