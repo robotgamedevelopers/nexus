@@ -2476,6 +2476,10 @@ Status UnifiedServerEngine::open_components(
                                if (!claude || !claude_desk_) return false;
                                claude_sign_in_stored(account);
                                return true;
+                           },
+                           [this](const drivers::SessionConfig& tab) {
+                               const std::string holder = login_home_holder(tab.harness, tab.ai_name);
+                               return holder == tab.account ? std::string() : holder;
                            }},
         cfg_.state_dir);
 
@@ -6922,9 +6926,26 @@ void UnifiedWindowEngine::follow_link(double now_sec) {
     // src/frame_host.cpp, View::refusal).
     shell_.set_link_refusal(link_status_.code == sync::Code::VersionMismatch ? link_status_.message : std::string());
     link_heard_ = link_heard_ || !lost;
+    // A link that drops ends what the window was doing over it, and one that is back begins its sealed exchange anew.
+    if (secrets_ && link_heard_ && lost != link_was_lost_) secrets_->link_lost();
+    link_was_lost_ = link_heard_ && lost;
     shell_.disconnect_notice().observe(link_heard_ && lost, static_cast<std::uint64_t>(std::max(0.0, now_sec) * 1000.0));
     if (shell_.disconnected_holds()) shell_.end_held_tab_input();
 }
+
+namespace {
+// Shift, Control, Caps Lock, Meta, Alt, Super and Hyper, left and right, as key_sym names them: X11's names, and on
+// Windows its own key codes.
+bool modifier_key(std::uint32_t key_sym) {
+#if defined(_WIN32)
+    if ((key_sym >= 0x10 && key_sym <= 0x12) || key_sym == 0x14 || key_sym == 0x5B || key_sym == 0x5C ||
+        (key_sym >= 0xA0 && key_sym <= 0xA5)) {
+        return true;
+    }
+#endif
+    return key_sym >= 0xFFE1 && key_sym <= 0xFFEE;
+}
+}  // namespace
 
 void UnifiedWindowEngine::route_input(const core::interface::Input& input) {
     using core::interface::InputKind;
@@ -6937,6 +6958,11 @@ void UnifiedWindowEngine::route_input(const core::interface::Input& input) {
     // Before the window host: a drawn lock card takes every key there is. Never one that may be of a password.
     if (input.kind == InputKind::key_down && !key_may_type(input) && !shell_.client_lock().draws_content() && starlark_ && !input.composing &&
         !input.repeated && overlay_.lock_key(*starlark_, win_sync_.get(), key_chord(input))) return;
+    // What the person does in a tab, a card over it included, ends its sign-in's notice; one that answers the same press comes
+    // after. A modifier alone is no act: the code to type on a page stays while its browser is brought up.
+    const bool acts = (input.kind == InputKind::key_down && !input.repeated && !modifier_key(input.key_sym)) ||
+                      input.kind == InputKind::text || input.kind == InputKind::paste;
+    if (secrets_ && acts && shown_session() != 0) secrets_->person_acted(shown_session());
     if (window_host_ && starlark_ && window_host_->input(window_host_context(input_frame_seq_), input)) {
         checkpoint_roster_selection();
         return;

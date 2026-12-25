@@ -10,6 +10,7 @@ v1.0.80 is the specification: src/view.cpp transcript(), declareItem() and the r
 policy/rules/config.json (window_config.star). Lengths are logical px at the text scale `scale`.
 """
 
+load("scripts/views/secret_words.star", "notice_text")
 load("scripts/views/window_config.star", "client_config")
 load("scripts/views/window_find.star", "find_bar", "motion", find_event = "event")
 load("scripts/views/window_reply.star", "PROMPT_PADDING_X", "REPLY_WIDTH", "reply_look")
@@ -280,9 +281,15 @@ def foot(state, layer = {}, scale = 1):
     config = client_config(layer)
     session = state.get("session", {})
     nodes = []
+    notice = state.get("secrets", {}).get("notices", {}).get(session.get("id", ""))
+    said = {
+        "problem": session.get("problem", ""),
+        "sign_in": notice_text(notice, session.get("device_code", "")) if notice else "",
+        "cut": session.get("cut", ""),
+    }
     for name in ["problem", "sign_in", "cut"]:
-        if session.get(name, ""):
-            nodes.append({"kind": "bubble", "key": name, "look": entry_look("notice", {}, layer, scale), "text": session[name]})
+        if said[name]:
+            nodes.append({"kind": "bubble", "key": name, "look": entry_look("notice", {}, layer, scale), "text": said[name]})
     credits = session.get("credits")
     if credits:
         lines = [{"text": say(config, "credits_out")}]
@@ -436,6 +443,14 @@ def test_the_foot_says_what_the_state_does():
     said += [line["text"] for node in foot(state) for line in node.get("lines", [])]
     if "Not sent." not in said or "ada@example.com" not in said:
         fail("the foot: %s" % said)
+
+def test_a_sign_ins_notice_stands_in_its_own_tab():
+    notice = {"code": "device-code", "account": "acct-a", "provider": "grok", "detail": ""}
+    state = dict(_STATE, session = dict(_STATE["session"], id = "7", device_code = "WXYZ-1234"), secrets = {"notices": {"7": notice}})
+    if not [n for n in foot(state) if n["key"] == "sign_in" and "WXYZ-1234" in n["text"]]:
+        fail("the notice of the session that shows: %s" % foot(state))
+    if foot(dict(state, secrets = {"notices": {"8": notice}})) != []:
+        fail("another tab's notice does not show here")
 
 def test_a_reset_time_is_local_and_twelve_hour():
     layer = {"ui_text": {"credits_resets_at": "{hour12}:{minute} {ampm}"}, "clock": {"am": "a", "pm": "p"}}

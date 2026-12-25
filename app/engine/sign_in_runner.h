@@ -52,6 +52,7 @@ class SignInRunner {
 public:
     struct Target {
         std::string home;           // harness/<provider>/<seat>
+        std::string ai;             // whose home it is
         std::string binary;         // the provider's program
     };
     struct Env {
@@ -66,6 +67,8 @@ public:
         // Nothing when no home can take the account's login: one that serves another account is never given it, as the two
         // would be one file (v2 has one home for an AI's provider, where v1 had one for each account).
         std::function<std::optional<Target>(const signin::HubAccount& account)> target;
+        // Keeps the target's home for the account, before its program starts (not Claude's, which has none). False: no start.
+        std::function<bool(const signin::HubAccount& account, const Target& target)> claim;
         std::function<std::string(const std::string& part, const std::string& provider, const std::string& account)> words;
         // What puts a verified Claude login (v1's verified-claude.json) in the vault for `account`. Asked on the loop; what
         // it answers is called on the run's own thread, as it waits for a renewal of the account to end. False, with

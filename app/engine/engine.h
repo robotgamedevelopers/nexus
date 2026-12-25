@@ -531,6 +531,12 @@ private:
     void open_sign_ins(const std::map<std::string, std::string>& binaries, const PlatformWallEnforcer* wall,
                        const std::map<std::string, std::string>& driver_env);
     bool switch_session_account(const std::string& session_id, const std::string& account);
+    // The account whose login the AI's home for `harness` holds or is kept for (launch_roster_); empty for nobody's.
+    std::string login_home_holder(drivers::Harness harness, const std::string& ai) const;
+    // Keeps that home for `account` from the start of its sign-in, so that no other account's login ever takes the place
+    // of its own unsaid; and gives it up when the sign-in ended and left no login there.
+    bool claim_login_home(const std::string& account, drivers::Harness harness, const std::string& ai, const std::string& home);
+    void settle_login_home(const std::string& account);
     // A blob the window asks for that the server does not hold: a reply image, judged and read off the loop
     // (app/engine/reply_image_engine.cpp).
     sync::ServerSync::BlobResolution resolve_window_blob(const std::string& blob_id);
@@ -697,6 +703,11 @@ private:
     std::vector<bool> roster_is_admin_;
     std::vector<std::string> roster_accounts_;
     std::vector<std::vector<std::string>> roster_account_lists_;
+    struct ClaimedHome {
+        std::string key;
+        std::string file;       // the login's, in the home
+    };
+    std::map<std::string, ClaimedHome> claimed_login_homes_;    // by account, while its sign-in runs
     LaunchRoster launch_roster_;  // what tab_start_refusal judges each start by; filled at open
     core::platform::Status fill_launch_roster(const ConfiguredRoster& loaded, const std::map<std::string, std::string>& programs,
                                               bool cold_start);
@@ -752,6 +763,10 @@ public:
     // name for it; the rest are the actions the game answers with (app/engine/window_actions.cpp).
     bool prompt_key(const std::string& key, double now_sec);
     void nudge_shown();
+    // The account of the shown session has lost its login: a send signs it in, and what is typed stays (window_secret_card.cpp).
+    std::optional<sync::LinkedAccount> shown_account() const;
+    bool sign_in_takes_send() const;
+    void sign_in_shown();
     void hold_draft();
     void submit_active_draft(bool interrupt = false);
     void send_draft(bool after_files = false);
@@ -916,6 +931,7 @@ private:
     std::string view_words(const char* module, const char* fn, const std::string& args_json) const;
     std::unique_ptr<sync::WindowSync> win_sync_;
     bool link_heard_ = false;     // this window has had its server's state
+    bool link_was_lost_ = false;  // what follow_link last told secrets_
     sync::Status link_status_;    // the last tick's
     std::unique_ptr<WindowSecrets> secrets_;
     // window_secret_card.cpp: what secrets_ asks for, in the shell's own secret dialog.

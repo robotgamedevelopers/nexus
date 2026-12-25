@@ -227,6 +227,7 @@ void SignInRunner::start(std::uint64_t id, const std::string& name, bool device)
         return refuse("no program is set up to sign " + a->provider + " in");
     }
     if (env_.wall == nullptr || !env_.jobs || env_.harness_root.empty()) return refuse("this server starts no programs");
+    if (!target->home.empty() && env_.claim && !env_.claim(*a, *target)) return refuse("its home could not be kept for it");
 
     const bool claude = *harness == drivers::Harness::Claude;
     LoginJob job;

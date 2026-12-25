@@ -6,7 +6,9 @@
 #include "app/engine/claude_token.h"
 #include "app/engine/secret_service.h"
 #include "app/engine/sign_in_runner.h"
+#include "app/engine/tab_start.h"
 #include "app/signin/signin_gate.h"
+#include "app/signin/vendor_login.h"
 #include "app/starlark/json_lite.h"
 
 #include <algorithm>
@@ -89,15 +91,23 @@ void UnifiedServerEngine::open_sign_ins(const std::map<std::string, std::string>
             found = &s->config;
             held = s->sign_in_held;
         }
+        // A home that holds another account's login, or is kept for it, takes no other: the two would be one file. That
+        // stands when no session of the other is open any more (/signin says whose it is: home_taken_by).
+        const auto free = [&](const std::string& ai, const std::string& home) {
+            const std::string holder = login_home_holder(*harness, ai);
+            return holder.empty() || holder == account.name || home != home_of(ai);
+        };
         SignInRunner::Target out;
         if (found != nullptr) {
             out.home = home_of(found->ai_name, found->account_home);
+            out.ai = found->ai_name;
             out.binary = found->binary;
+            if (*harness != drivers::Harness::Claude && !free(out.ai, out.home)) return std::nullopt;
         } else if (*harness != drivers::Harness::Claude) {
             // No session is on it: the first AI it is given to whose home serves no other account.
             for (const std::string& ai : secrets_->given_to(account.name)) {
                 const std::string home = home_of(ai);
-                bool taken = false;
+                bool taken = !free(ai, home);
                 for (const std::string& sid : drivers_->session_ids()) {
                     const auto* s = drivers_->session(sid);
                     taken = taken || (s != nullptr && s->config.ai_name == ai && s->config.account != account.name &&
@@ -105,6 +115,7 @@ void UnifiedServerEngine::open_sign_ins(const std::map<std::string, std::string>
                 }
                 if (!taken) {
                     out.home = home;
+                    out.ai = ai;
                     break;
                 }
             }
@@ -134,13 +145,49 @@ void UnifiedServerEngine::open_sign_ins(const std::map<std::string, std::string>
             return store_claude_sign_in(where, vault::SecretBytes(std::string_view(record.bytes())), pause, *why);
         };
     };
+    env.claim = [this](const signin::HubAccount& account, const SignInRunner::Target& target) {
+        const auto harness = drivers::parse_harness(account.provider);
+        return harness && (*harness == drivers::Harness::Claude || claim_login_home(account.name, *harness, target.ai, target.home));
+    };
     env.over = [this](const std::string& account) {
+        settle_login_home(account);
         if (drivers_) (void)drivers_->login_answered(account, bus_clock_ ? bus_clock_->now_ms() : 0);
     };
     env.now_ms = [this] { return bus_clock_ ? bus_clock_->now_ms() : std::uint64_t{0}; };
     env.run = cfg_.sign_in_run_override;
     sign_ins_ = std::make_unique<SignInRunner>(std::move(env), secrets_->hub());
     secrets_->set_runner(sign_ins_->hooks(), signin::localHostName());
+}
+
+std::string UnifiedServerEngine::login_home_holder(drivers::Harness harness, const std::string& ai) const {
+    const auto it = launch_roster_.home_account.find(home_key(harness, ai));
+    return it == launch_roster_.home_account.end() || !login_in_home(harness) ? std::string() : it->second;
+}
+
+bool UnifiedServerEngine::claim_login_home(const std::string& account, drivers::Harness harness, const std::string& ai,
+                                           const std::string& home) {
+    const std::string holder = login_home_holder(harness, ai);
+    const auto file = signin::vendor_login_file(drivers::harness_name(harness));
+    if (!holder.empty() || !file) return holder.empty() || holder == account || home.find("/harness/") == std::string::npos;
+    const std::string key = home_key(harness, ai);
+    const auto kept = store_->transact([&](store::Transaction& tx) { return tx.put("roster", "home:" + key, str_to_bytes(account)); });
+    if (!kept.is_ok()) return false;
+    launch_roster_.home_account[key] = account;
+    std::filesystem::path path = home;
+    for (const std::string& dir : file->dirs) path /= dir;
+    claimed_login_homes_[account] = ClaimedHome{key, (path / file->name).string()};
+    return true;
+}
+
+void UnifiedServerEngine::settle_login_home(const std::string& account) {
+    const auto it = claimed_login_homes_.find(account);
+    if (it == claimed_login_homes_.end()) return;
+    const ClaimedHome claimed = std::move(it->second);
+    claimed_login_homes_.erase(it);
+    std::error_code ec;
+    if (std::filesystem::symlink_status(claimed.file, ec).type() != std::filesystem::file_type::not_found) return;
+    const auto gone = store_->transact([&](store::Transaction& tx) { return tx.erase("roster", "home:" + claimed.key); });
+    if (gone.is_ok()) launch_roster_.home_account.erase(claimed.key);
 }
 
 // Another of the session's AI's accounts, as its person chose or its sign-in turned out: a Claude one for a Claude one,

@@ -75,7 +75,7 @@ struct Rig {
 
     // `accounts`: accounts.json's rows; alpha is on the first, and beta too when `both`.
     Rig(const std::string& name, std::string provider_name, const std::string& signs_in, const std::string& repo_root,
-        const std::string& email = {}, bool real_driver = false)
+        const std::string& email = {}, bool real_driver = false, bool runs_elsewhere = false)
         : provider(std::move(provider_name)) {
         base = fs::canonical(fs::current_path()) / name;
         fs::remove_all(base);
@@ -87,9 +87,12 @@ struct Rig {
         test::write_fixture(state / "nexus-config/accounts.json",
                             R"({"version":3,"owner":"pat","accounts":[{"name":"acct-one","provider":")" + provider +
                                 R"(","billing":"subscription")" + more + R"(},{"name":"acct-two","provider":")" + provider +
-                                R"(","billing":"subscription")" + (email.empty() ? "" : ",\"email\":\"ada@example.com\"") + "}]}");
+                                R"(","billing":"subscription")" + (email.empty() ? "" : ",\"email\":\"ada@example.com\"") +
+                                R"(},{"name":"acct-main","provider":"claude","billing":"subscription"}]})");
         test::write_fixture(state / "nexus-config/ais.json",
-                            R"({"version":2,"ais":[{"name":"alpha","accounts":["acct-one","acct-two"],"default":"acct-one","admin":true},)"
+                            std::string(R"({"version":2,"ais":[{"name":"alpha","accounts":["acct-one","acct-two")") +
+                                (runs_elsewhere ? R"(,"acct-main"],"default":"acct-main","admin":true},)"
+                                                : R"(],"default":"acct-one","admin":true},)") +
                             R"({"name":"beta","accounts":["acct-one"]}]})");
         const fs::path program = base / "bin" / provider;
         // What the wall must refuse, tried first: another AI's home, the login that is there, the server's own files, the
@@ -476,6 +479,61 @@ void waiting_start(const std::string& root) {
     drivers.set_login_gate({});
 }
 
+// One home, two accounts: the login that is there is never replaced by another account's unsaid, not when no session of
+// its account is open, and not after a restart. A sign-in that left none keeps the home for nobody.
+void never_replaced(const std::string& root) {
+    Rig r("engine-sign-in-kept", "codex", "if [ -e \"${0%/*}/ready\" ]; then printf '%s' '" + kCodex +
+          "' > \"$CODEX_HOME/auth.json\"; exit 0; fi\nexit 1", root, {}, false, true);
+    const fs::path file = r.state / "harness/codex/alpha/.codex/auth.json";
+    const auto hub = [&]() -> signin::SignInHub& { return r.server->secrets()->hub(); };
+    const auto sign_in = [&](const std::string& account) {
+        hub().report_signed_in(account, false);
+        r.until([&] { return r.offered(); }, "the offer");
+        const auto tab = r.desktop->tab("alpha");
+        r.desktop->select(tab);
+        const auto flow = hub().sign_ins().flowOf(account)->first;
+        r.desktop->window().secrets()->sign_in(tab.session_id, account, "codex");
+        r.until([&] { return !r.pages.empty(); }, "the page");
+        (void)fetch(r.pages.back());
+        require(!r.server->async_drain_refusal().empty(), "an upgrade waits for it");
+        r.until([&] {
+            const auto now = hub().sign_ins().flowOf(account);
+            return !now || now->first != flow;
+        }, "its end");
+        r.pages.clear();
+        r.until([&] { return r.server->async_drain_refusal().empty(); }, "and for nothing after it");
+    };
+    sign_in("acct-two");        // no login comes of it
+    require(!fs::exists(file), "nothing is there");
+    test::write_fixture(r.base / "bin/ready", "x");
+    sign_in("acct-one");
+    require(read(file) == kCodex, "the first account's login");
+    const auto refused = [&](const char* when) {
+        hub().report_signed_in("acct-two", false);
+        require(!hub().sign_ins().live("acct-two") && hub().request_sign_in("acct-two") == signin::refusal::kNoSignIn, when);
+        drivers::SessionConfig tab = r.session("alpha").config;
+        tab.session_id = "901";
+        tab.harness = drivers::Harness::Codex;
+        tab.binary = (r.base / "bin/codex").string();
+        tab.account = "acct-two";
+        tab.account_home.clear();
+        require(r.server->drivers().create_or_update_session(tab).is_ok(), "a tab on the second account");
+        require(!hub().sign_ins().live("acct-two") && hub().request_sign_in("acct-two") == signin::refusal::kNoSignIn, when);
+        r.server->secrets()->sign_in_asked("901");
+        const auto& said = r.server->drivers().session("901")->transcript;
+        require(!said.empty() && said.back().text.find("alpha's Codex login is the account acct-one's") != std::string::npos, "and says whose it is");
+        require(read(file) == kCodex, "the first account's login stays");
+    };
+    refused("no session of the first account is open");
+    r.desktop.reset();
+    r.server->close();
+    r.server = std::make_unique<engine::UnifiedServerEngine>(r.config);
+    require(r.server->open().ok(), "the next server");
+    refused("after a restart");
+    hub().report_signed_in("acct-one", false);
+    require(hub().sign_ins().live("acct-one"), "its own account may sign in again");
+}
+
 // Every way a sign-in ends without a login for the account lets a start that waits for one ask again. The wait has no
 // deadline of its own: a way that said nothing would leave the tab waiting for ever.
 void every_end_is_heard(const std::string& root) {
@@ -615,6 +673,7 @@ int main(int argc, char** argv) {
     run("claude, its own email", [&] { claude_verified(root, "Pat@Example.com"); });
     run("claude, another account's", [&] { claude_verified(root, "ada@example.com"); });
     run("a start that waits", [&] { waiting_start(root); });
+    run("never replaced", [&] { never_replaced(root); });
     run("every end is heard", [&] { every_end_is_heard(root); });
     run("claude, a second account", [&] { claude_second(root); });
     run("claude, nobody's", [&] { claude_verified(root, "eve@example.com"); });
