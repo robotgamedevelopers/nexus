@@ -211,6 +211,7 @@ std::string say(Rig& rig, std::uint16_t port, const std::string& what) {
     to.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     CHECK(::connect(fd, reinterpret_cast<const struct sockaddr*>(&to), sizeof(to)) == 0);
     CHECK(::write(fd, what.data(), what.size()) == static_cast<ssize_t>(what.size()));
+    (void)::shutdown(fd, SHUT_WR);
     std::string out;
     CHECK(rig.until([&] {
         struct pollfd p = {fd, POLLIN, 0};
@@ -270,8 +271,6 @@ void test_harness(drivers::Harness harness, const std::string& name) {
     // What the AI left where its token goes harms nobody: the next start writes it again, never through a link.
     a = rig.run("d=" + rig.state + "/tmp/emma/.nexus-git; echo keep > " + rig.project.string() + "/mine; rm $d/token; ln -s " + rig.project.string() + "/mine $d/token; echo ok");
     EXPECT(a, a == "ok\nexit 0\n");
-    drivers::GitSettings again;
-    (void)again;
 
     // /stop ends a fetch that hangs, here and at the host.
     rig.run("d=" + rig.state + "/tmp/emma/.nexus-git; rm $d/token; printf %s " + token + " > $d/token");
@@ -282,11 +281,9 @@ void test_harness(drivers::Harness harness, const std::string& name) {
     CHECK(::kill(static_cast<pid_t>(slow), 0) == 0 && rig.eng->running_async_job_count() == 1);
     rig.eng->stop_ai_async_jobs("emma");
     CHECK(rig.until([&] { return rig.eng->running_async_job_count() == 0; }, 10));
-    if (!rig.until([&] { return ::kill(static_cast<pid_t>(slow), 0) != 0; }, 10)) {
-        // sshd ends a command that reads nothing only when it writes: its connection is what has to be gone.
-        CHECK(GitHostFixture::sh("! ps -o ppid= -p " + std::to_string(slow) + " | grep -qvw 1"));
-        (void)::kill(static_cast<pid_t>(slow), SIGKILL);
-    }
+    // The server's ssh for it; what the host still runs is the host's (this one's sleeps, and hears of nothing).
+    CHECK(rig.until([&] { return GitHostFixture::sh("! pgrep -f \"git-upload-pack 'o/slo[w]\" >/dev/null"); }, 10));
+    (void)::kill(static_cast<pid_t>(slow), SIGKILL);
 }
 
 // A guard somebody else could change stops the start, of every AI.
