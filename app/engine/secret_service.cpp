@@ -310,7 +310,9 @@ void SecretService::follow_holds() {
         if (s == nullptr || s->config.account.empty()) continue;
         const std::string& account = s->config.account;
         if (s->sign_in_held) held.insert(account);
-        const Seen seen{account, s->turn_answered && !s->sign_in_held};
+        // A /restart, or a prompt, lifts the hold of a session whose last turn was answered, on an account that is signed
+        // out all the same: no answer came of it, and the offer stands.
+        const Seen seen{account, s->turn_answered && !s->sign_in_held && !env_.drivers->account_signed_out(account)};
         // An answered turn is the provider's word that the login works. A hold that merely ended is not: /restart, a
         // move to another account and a closed session end one too.
         const auto before = seen_.find(sid);

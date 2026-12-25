@@ -483,6 +483,50 @@ void waiting_start(const std::string& root) {
     drivers.set_login_gate({});
 }
 
+// A tab whose last turn was answered, held since for a lost login: a /restart lifts its hold while its new driver waits to
+// start. That is no answer of the provider's, and the sign-in that is offered stays, as it is.
+void restart_keeps_the_offer(const std::string& root) {
+    Rig r("engine-sign-in-restarted", "codex", "exit 1", root);
+    auto& drivers = r.server->drivers();
+    const std::string sid = r.session("alpha").config.session_id;
+    std::uint64_t turn = 0;
+    require(drivers.submit_prompt(sid, "hello", &turn, false, r.clock.now_ms()).is_ok() && turn != 0, "a turn");
+    drivers::proto::Text text;
+    text.turn = turn;
+    text.delta = "an answer";
+    drivers::proto::Done done;
+    done.turn = turn;
+    done.outcome = drivers::proto::Outcome::Ok;
+    r.host.enqueue_stdout("alpha", drivers::proto::encode_driver_message(text));
+    r.host.enqueue_stdout("alpha", drivers::proto::encode_driver_message(done));
+    r.until([&] { return r.session("alpha").turn_answered && r.session("alpha").open_turn == 0; }, "its answer");
+    // The next start waits, and finds that there is no login; the one after it waits too.
+    using Answer = drivers::DriverSessionManager::StartAnswer;
+    Answer now = Answer::Waits;
+    drivers.set_login_gate([&](const drivers::SessionConfig&, std::string& why) {
+        if (now == Answer::Refused) why = "no-credential: the account acct-one is not logged in";
+        return now;
+    });
+    const auto restart_waits = [&] {
+        (void)drivers.restart_driver(sid, r.clock.now_ms());
+        r.until([&] { return drivers.start_waits(sid); }, "the restart's start waits");
+    };
+    restart_waits();
+    now = Answer::Refused;
+    (void)drivers.login_answered("acct-one", r.clock.now_ms());
+    r.until([&] { return r.session("alpha").sign_in_held; }, "the hold");
+    r.until([&] { return r.offered(); }, "the offer");
+    const auto offer = [&] { return r.server->secrets()->hub().sign_ins().flowOf("acct-one"); };
+    const auto first = offer();
+    require(first && first->second == signin::SignInState::Needed, "it is offered");
+    now = Answer::Waits;
+    restart_waits();
+    require(!r.session("alpha").sign_in_held && r.session("alpha").turn_answered, "its hold is lifted");
+    for (int i = 0; i < 20; ++i) r.desktop->pump(1);
+    require(offer() == first, "the offer stands");
+    drivers.set_login_gate({});
+}
+
 // One home, two accounts: the login that is there is never replaced by another account's unsaid, not when no session of
 // its account is open, and not after a restart. A sign-in that left none keeps the home for nobody.
 void never_replaced(const std::string& root) {
@@ -737,6 +781,7 @@ int main(int argc, char** argv) {
     run("claude, its own email", [&] { claude_verified(root, "Pat@Example.com"); });
     run("claude, another account's", [&] { claude_verified(root, "ada@example.com"); });
     run("a start that waits", [&] { waiting_start(root); });
+    run("a restart keeps the offer", [&] { restart_keeps_the_offer(root); });
     run("never replaced", [&] { never_replaced(root); });
     run("cut short", [&] { cut_short(root); });
     run("every end is heard", [&] { every_end_is_heard(root); });
