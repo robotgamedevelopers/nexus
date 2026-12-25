@@ -2945,6 +2945,7 @@ Status UnifiedServerEngine::open_components(
             return "ok";
         };
         spec.holds_descriptor = plan->holds_descriptor;
+        spec.few_at_once = plan->few_at_once;
         spec.on_cancel = std::move(plan->on_cancel);
         spec.on_reply = [answer, slot, tool_name, domain](std::string kind) {
             if (kind == "ok") {
@@ -3005,6 +3006,7 @@ Status UnifiedServerEngine::open_components(
         plan.work = std::move(work.run);
         plan.timeout_ms = work.limit_ms;
         plan.timed_out = std::move(work.timed_out);
+        plan.few_at_once = true;
         return submit_tool_job(caller, tool_name, std::move(plan), std::move(answer));
     };
     configure_house(bcfg);

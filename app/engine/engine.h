@@ -83,6 +83,7 @@ struct AsyncMcpToolPlan {
     AsyncJobSpec::CancelFn on_cancel;
     std::function<void(std::uint64_t job_id)> on_submitted;
     bool holds_descriptor = false;  // AsyncJobSpec::holds_descriptor: the work has a socket open while it runs
+    bool few_at_once = false;       // AsyncJobSpec::few_at_once: the work keeps a processor busy
     std::string timed_out{};  // the answer at timeout_ms; empty: the engine's own words
 };
 using AsyncMcpToolPlanner = std::function<std::optional<AsyncMcpToolPlan>(

@@ -53,6 +53,15 @@ bool drawn(engine::UnifiedWindowEngine& window, const std::string& text) {
     return false;
 }
 
+// The card breaks a long line in pieces: whether one of them starts so.
+bool drawn_from(engine::UnifiedWindowEngine& window, const std::string& start) {
+    const auto frame = window.shell().render_active_frame(1, window.window_sync());
+    for (std::size_t i = 0; i < frame.cmd_count; ++i) {
+        if (frame.cmds[i].kind == window::DrawCmdKind::TextRun && std::string(frame.cmds[i].text).rfind(start, 0) == 0) return true;
+    }
+    return false;
+}
+
 std::string vault_value(engine::UnifiedServerEngine& server, const std::string& seat, const std::string& name) {
     vault::PqIdentity id;
     require(server.vault().load_local_identity(seat, id).ok(), "the seat's identity");
@@ -163,7 +172,7 @@ int run(const std::string& repo_root) {
                     vault_value(server, "alpha", "EXAMPLE_KEY") == "(none)", "in beta's seat alone");
         require(server.secrets()->ask_vault(beta_id, "SECOND_KEY", answered, /*by_child=*/true).empty(), "beta's sub-agent asks");
         desktop.pump();
-        require(dialog.is_open() && drawn(desktop.window(), "beta: a sub-agent of this AI asks: enter value for SECOND_KEY (fixture)"),
+        require(dialog.is_open() && drawn_from(desktop.window(), "beta: a sub-agent asks: enter"),
                 "the card says that a sub-agent asks");
         key(desktop.window(), 27);
         desktop.pump();

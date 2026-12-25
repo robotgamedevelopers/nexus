@@ -368,7 +368,7 @@ void AsyncJobCoordinator::start_queued_locked(Room& room, bool caller_takes_one)
 void AsyncJobCoordinator::unqueue_ended_locked(std::vector<WorkItem>& dropped) {
     for (auto it = waiting_work_.begin(); it != waiting_work_.end();) {
         if (it->second.rec->state != AsyncJobState::queued) {
-            (void)descriptor_slots_.drop(it->first);
+            (void)slots_of(*it->second.rec).drop(it->first);
             it->second.rec->waiting = false;
             dropped.push_back(std::move(it->second));
             it = waiting_work_.erase(it);
@@ -412,8 +412,8 @@ Status AsyncJobCoordinator::submit(AsyncJobSpec spec, std::uint64_t* out_job_id)
     // queued behind the others (row 3.9).
     const bool with_work = static_cast<bool>(spec.work);
     // One that holds a descriptor needs a slot first (descriptor_slots.h).
-    const bool holds = with_work && spec.holds_descriptor;
-    const bool waits = holds && !descriptor_slots_.has_room();
+    const bool holds = with_work && (spec.holds_descriptor || spec.few_at_once);
+    const bool waits = holds && !(spec.few_at_once ? few_slots_ : descriptor_slots_).has_room();
     Room& room = room_of(spec.reserved_room);
     const bool start_now = with_work && !waits && room.queue.empty() && room.busy_workers < max_workers_;
     if (start_now) {
@@ -423,6 +423,7 @@ Status AsyncJobCoordinator::submit(AsyncJobSpec spec, std::uint64_t* out_job_id)
     auto rec = std::make_shared<JobRecord>();
     rec->job_id = ++next_job_id_;
     rec->reserved_room = spec.reserved_room;
+    rec->few_at_once = spec.few_at_once;
     rec->ai_key = key;
     rec->ai_name = std::move(spec.ai_name);
     rec->session_id = std::move(spec.session_id);
@@ -452,7 +453,7 @@ Status AsyncJobCoordinator::submit(AsyncJobSpec spec, std::uint64_t* out_job_id)
     if (out_job_id) *out_job_id = jid;
 
     if (holds) {
-        rec->holds_slot = descriptor_slots_.admit(jid, key);
+        rec->holds_slot = slots_of(*rec).admit(jid, key);
         rec->waiting = !rec->holds_slot;
     }
     if (rec->waiting) {
@@ -470,7 +471,7 @@ Status AsyncJobCoordinator::submit(AsyncJobSpec spec, std::uint64_t* out_job_id)
 void AsyncJobCoordinator::release_slot_locked(JobRecord& rec) {
     if (!rec.holds_slot) return;
     rec.holds_slot = false;
-    const auto next = descriptor_slots_.finish(rec.ai_key);
+    const auto next = slots_of(rec).finish(rec.ai_key);
     if (!next) return;
     const auto it = waiting_work_.find(*next);
     if (it == waiting_work_.end()) return;  // never: a job leaves both together
@@ -1023,6 +1024,7 @@ void AsyncJobCoordinator::shutdown() {
         }
         waiting_work_.clear();
         descriptor_slots_ = DescriptorSlots(descriptor_slots_.slots());
+        few_slots_ = DescriptorSlots(few_slots_.slots());
         for (auto& [jid, rec] : jobs_) {
             (void)jid;
             if (is_live(rec->state)) {

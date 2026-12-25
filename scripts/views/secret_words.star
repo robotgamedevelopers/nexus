@@ -28,7 +28,7 @@ def own_words(own, account, what):
     if own == "vault-entry":
         return "Enter value for " + what + " (" + account + ")"
     if own == "vault-entry-child":
-        return "a sub-agent of this AI asks: enter value for " + what + " (" + account + ")"
+        return "a sub-agent asks: enter value for " + what + " (" + account + ")"
     return ""
 
 def ask_line(asker, account, what, why, own):
@@ -108,9 +108,9 @@ def test_card_words():
         fail("an AI's own reason has no words of nexus's")
 
 def test_a_sub_agents_ask_says_so():
-    if ask_line("ada", "acct-a", "K", "", "vault-entry-child") != "ada: a sub-agent of this AI asks: enter value for K (acct-a)":
+    if ask_line("ada", "acct-a", "K", "", "vault-entry-child") != "ada: a sub-agent asks: enter value for K (acct-a)":
         fail("a sub-agent's ask")
-    if ask_line("ada", "acct-a", "K", "for the push", "vault-entry-child") != "ada: a sub-agent of this AI asks: enter value for K (acct-a): for the push":
+    if ask_line("ada", "acct-a", "K", "for the push", "vault-entry-child") != "ada: a sub-agent asks: enter value for K (acct-a): for the push":
         fail("a sub-agent's ask, with its reason")
 
 def test_an_entry_never_passes_for_a_login():

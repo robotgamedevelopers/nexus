@@ -77,6 +77,7 @@ struct BrokerConfig {
     // thread before destroying the broker; returns false for synchronous tools.
     std::function<bool(const CallerContext&, const std::string&, const JsonValue&, AsyncToolAnswer)> async_tool_call;
     // Runs `work` off the owner's loop and answers as async_tool_call does. Unset or false: the call runs at once.
+    // The host runs a few of these at once and the AIs take turns (AsyncJobSpec::few_at_once).
     // After limit_ms (0: none) `stop` is set and the answer is an error whose text is timed_out.
     struct ToolWork {
         std::function<BrokerInfraResult(const std::atomic<bool>& stop)> run;
