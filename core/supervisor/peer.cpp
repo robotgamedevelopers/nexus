@@ -144,9 +144,8 @@ Status ProcessPeer::start_side(PairId pair, Pair& p, int r, const std::string& b
         interface::Message hm{};
         hm.kind = interface::MessageKind::handover;
         hm.handover = {side_of(r), 1, handover};
-        if (Status s = side.session->send(side.conn, hm); !s.ok()) {
-            return s;
-        }
+        // It may have refused its open and ended without reading this: judged by what it said, as at any other time.
+        if (Status s = side.session->send(side.conn, hm); !s.ok()) ended(pair, side, r, s.what);
     }
     return Status{};
 }

@@ -1839,7 +1839,7 @@ Status UnifiedServerEngine::open_components(
         const Status why{Code::os, 0, "A2 Store::open failed: " + st_open.message()};
         return st_open.code() == store::Status::Code::Busy ? refuse(why) : why;
     }
-    if (const auto gs = resolve_server_guid(*store_, cfg_, server_guid_); !gs.ok()) return gs;
+    if (const auto gs = resolve_server_guid(*store_, cfg_, server_guid_); !gs.ok()) return refuse(gs);
     for (const auto& [actor, grant] : cfg_.initial_grants) {
         if (Status gs = seed_initial_grant(actor, grant); !gs.ok()) return gs;
     }
@@ -1878,7 +1878,7 @@ Status UnifiedServerEngine::open_components(
         if (const auto cs = vault_->create_seat_identity(
                 "server", "server", vault::parse_owner(roster_owner_), server_pq_id_, false, true);
             !cs.ok()) {
-            return Status{Code::os, 0, "A3 create_seat_identity failed: " + cs.message};
+            return refuse(Status{Code::os, 0, "A3 create_seat_identity failed: " + cs.message});
         }
     } else {
         if (const auto ls = vault_->load_local_identity("server", server_pq_id_); !ls.ok()) {
@@ -1891,7 +1891,7 @@ Status UnifiedServerEngine::open_components(
         if (const auto* existing = vault_->find_seat(ai_name); existing != nullptr) {
             if (existing->is_admin != is_admin) {
                 if (const auto sa = vault_->set_seat_admin(ai_name, is_admin); !sa.ok()) {
-                    return Status{Code::os, 0, "A3 set_seat_admin failed: " + sa.message};
+                    return refuse(Status{Code::os, 0, "A3 set_seat_admin failed: " + sa.message});
                 }
             }
             continue;
@@ -1900,7 +1900,7 @@ Status UnifiedServerEngine::open_components(
         if (const auto cs = vault_->create_seat_identity(
                 ai_name, ai_name, vault::parse_owner(roster_owner_), ai_id, is_admin, false);
             !cs.ok()) {
-            return Status{Code::os, 0, "A3 create_seat_identity failed: " + cs.message};
+            return refuse(Status{Code::os, 0, "A3 create_seat_identity failed: " + cs.message});
         }
     }
     if (!roster_ais_.empty()) {
@@ -1910,7 +1910,7 @@ Status UnifiedServerEngine::open_components(
             const bool in_roster = std::find(roster_ais_.begin(), roster_ais_.end(), seat_rec.seat) != roster_ais_.end();
             if (!in_roster) {
                 if (const auto sa = vault_->set_seat_admin(seat_rec.seat, false); !sa.ok()) {
-                    return Status{Code::os, 0, "A3 demote removed seat failed: " + sa.message};
+                    return refuse(Status{Code::os, 0, "A3 demote removed seat failed: " + sa.message});
                 }
             }
         }

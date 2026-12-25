@@ -832,12 +832,18 @@ void test_refused_open_never_shuns() {
         CHECK_OK(e.sup.step());
         const auto snap = e.sup.snapshot();
         CHECK(snap.phase == supervisor::Phase::refused && snap.last_good == b1 && snap.good_ring == ring);
-        CHECK(snap.shun_count == 0 && snap.lg_crashes_in_window == 1);
+        CHECK(snap.shun_count == 0 && snap.lg_crashes_in_window == 0);
         CHECK(snap.rescue_reason.find("ais.json does not read") != std::string::npos);
         CHECK_OK(e.sup.step());
         CHECK(e.sup.snapshot().phase == supervisor::Phase::refused);  // not at once: after its wait
         e.clock.now += e.opts.refused_retry_ms;
         CHECK_OK(e.sup.step());
+        // On a busy machine every other try does not even come up: that is counted, and forgotten at the next refusal.
+        if (n % 2 == 0) {
+            e.peer.push(e.sup.snapshot().last_good_pair, supervisor::AppRole::server, supervisor::AppEvent::Kind::exited, {1, 0}, 0, "");
+            CHECK_OK(e.sup.step());
+            CHECK(e.sup.snapshot().lg_crashes_in_window == 1);
+        }
     }
     // Another build is tried meanwhile, and crashes in its check or in its probation: it is shunned, and last_good is
     // what is tried again, as before; it does not end in rescue.

@@ -124,7 +124,7 @@ RingRange(r) == {r[i] : i \in 1..Len(r)}
 \* mode of its own, for the refused states double the model.
 Refusals == Mode \in {"refusals", "shunrefused"}
 \* A store may take any time to open. Its server says so meanwhile, and core's time for the check runs from when it said so
-\* last (waits_from_ms), so a healthy build never runs out of it. Mode "slowopen" is the old core: a healthy build that
+\* last (waits_from_ms), so a healthy build never runs out of it: CoreOpening.tla shows that, and is where it is modelled. Mode "slowopen" is the old core: a healthy build that
 \* opened slowly had no hello to show in time, and had failed.
 CandMayFail == cand \notin Healthy \/ Mode = "slowopen"
 LgMayFail == lastGood \notin Healthy \/ Mode = "slowopen"
@@ -715,15 +715,19 @@ CandRefused ==
     /\ goodRing' = IF Mode = "shunrefused" THEN ShunRing(goodRing, cand, lastGood) ELSE goodRing
     /\ liveCands' = liveCands \ {cand}
     /\ probation' = None
-    /\ phase' = IF lgAlive THEN "running" ELSE IF lastGood # None THEN "refused" ELSE "rescue"
+    \* A server that had to end for the swap (terminal_drain_) is started again at once; otherwise last_good waits, refused.
+    /\ \/ phase' = IF lgAlive THEN "running" ELSE IF lastGood # None THEN "refused" ELSE "rescue"
+       \/ swapFromRunning /\ ~lgAlive /\ lastGood # None /\ phase' = "restarting"
+    /\ lgReadyToPresent' = IF phase' = "restarting" THEN FALSE ELSE lgReadyToPresent
     /\ active' = IF lgAlive THEN "lg" ELSE "none"
     /\ presentedSurface' = IF lgAlive THEN lastGood ELSE None
     /\ rescueBuild' = IF lgAlive \/ lastGood # None THEN rescueBuild ELSE cand
     /\ EmergencyPersist
     /\ ResetCand
-    /\ UNCHANGED <<placedMem, placedDisk, placedSigned, lastGood, promoted, lgAlive, lgReadyToPresent, lgCrashes, connUp, heldAlive, skippedRing, recordUnreadable, clobberedUnreadable, crashes, daemon, marked, shell, markDropped, keyReplaced, staleManifestKept, fromRefused>>
+    /\ UNCHANGED <<placedMem, placedDisk, placedSigned, lastGood, promoted, lgAlive, lgCrashes, connUp, heldAlive, skippedRing, recordUnreadable, clobberedUnreadable, crashes, daemon, marked, shell, markDropped, keyReplaced, staleManifestKept, fromRefused>>
 
 \* last_good's own open refused: nothing counted, nothing shunned, the ring as it was; shown, and tried again.
+\* It came as far as its open, so the starts that failed before are no crash loop.
 RestartLgRefused ==
     /\ Refusals
     /\ phase = "restarting"
@@ -732,7 +736,8 @@ RestartLgRefused ==
     /\ lgAlive' = FALSE
     /\ active' = "none"
     /\ presentedSurface' = None
-    /\ UNCHANGED <<placedMem, placedDisk, placedSigned, lastGood, goodRing, promoted, probation, shun, failed, cand, candCompat, candHello, candSelfCheck, candReady, candHasSurface, candAlive, liveCands, candHbOk, probReady, lgReadyToPresent, lgCrashes, swapFromRunning, connUp, heldAlive, diskFull, ballast, enospcBricked, skippedRing, rescueBuild, recordUnreadable, clobberedUnreadable, crashes, daemon, marked, shell, markDropped, keyReplaced, staleManifestKept, fromRefused>>
+    /\ lgCrashes' = 0
+    /\ UNCHANGED <<placedMem, placedDisk, placedSigned, lastGood, goodRing, promoted, probation, shun, failed, cand, candCompat, candHello, candSelfCheck, candReady, candHasSurface, candAlive, liveCands, candHbOk, probReady, lgReadyToPresent, swapFromRunning, connUp, heldAlive, diskFull, ballast, enospcBricked, skippedRing, rescueBuild, recordUnreadable, clobberedUnreadable, crashes, daemon, marked, shell, markDropped, keyReplaced, staleManifestKept, fromRefused>>
 
 RetryRefused ==
     /\ Refusals

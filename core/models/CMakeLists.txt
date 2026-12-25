@@ -231,6 +231,11 @@ core_tlc(core_tlc_supervisor_nohbsend CoreSupervisor witnesses/WSupervisorNohbse
 core_tlc(core_tlc_supervisor_noshell CoreSupervisor witnesses/WSupervisorNoshell.cfg temporal PROPERTY ShellBehindRescue)
 core_tlc(core_tlc_supervisor_activatedirect CoreSupervisor witnesses/WSupervisorActivatedirect.cfg invariant PROPERTY LastGoodPromoted)
 core_tlc(core_tlc_supervisor_shuninterrupted CoreSupervisor witnesses/WSupervisorShuninterrupted.cfg invariant PROPERTY HealthyNeverShunned)
+# The slow open itself, and the window that waits beside it (CoreOpening.tla).
+core_tlc(core_tlc_opening CoreOpening CoreOpening.cfg pass)
+core_tlc(core_tlc_opening_unread CoreOpening witnesses/WOpeningUnread.cfg invariant PROPERTY NeverJudged)
+core_tlc(core_tlc_opening_fixedtime CoreOpening witnesses/WOpeningFixedtime.cfg invariant PROPERTY NeverJudged)
+core_tlc(core_tlc_opening_refusedisfailed CoreOpening witnesses/WOpeningRefusedisfailed.cfg invariant PROPERTY NeverJudged)
 core_tlc(core_tlc_supervisor_refusals CoreSupervisor CoreSupervisorRefusals.cfg pass)
 core_tlc(core_tlc_supervisor_slowopen CoreSupervisor witnesses/WSupervisorSlowopen.cfg invariant PROPERTY HealthyNeverShunned)
 core_tlc(core_tlc_supervisor_shunrefused CoreSupervisor witnesses/WSupervisorShunrefused.cfg invariant PROPERTY HealthyNeverShunned)

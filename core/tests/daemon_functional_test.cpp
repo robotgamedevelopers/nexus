@@ -274,6 +274,11 @@ int waiting_side(const std::string& role, const std::string& root) {
         m.channel = {interface::ChannelOp::data, 1, name, {}, {text.begin(), text.end()}};
         return session.send(conn, m).ok();
     };
+    if (server && fs::exists(root + "/refuse")) {
+        std::printf("REFUSED ais.json does not read\n");
+        std::fflush(stdout);
+        return interface::kOpenRefusedExit;
+    }
     while (server && !fs::exists(root + "/go")) {
         if (!say(interface::kOpeningChannel, "")) return 1;
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
@@ -345,6 +350,34 @@ void test_a_live_window_beside_a_long_open() {
     std::string heard;
     CHECK_OK(platform::read_file(root + "/heard", 16, heard));
     CHECK(heard == "123" && peer.pair_alive(1));
+    CHECK_OK(peer.stop_pair(1));
+}
+
+// The server refuses its open right after its hello, and core has more to hand over than their connection holds: that is a
+// refusal too, not a start that failed.
+void test_a_refusal_with_a_handover_unread() {
+    std::printf("-- a refusal is one, also when a handover waits unread\n");
+    const std::string root = fs::absolute("refused-handover").string();
+    fs::remove_all(root);
+    fs::create_directories(root);
+    CHECK_OK(platform::durable_replace(root + "/refuse", "1", 1));
+    window::Presenter presenter;
+    boot::Clock& clock = boot::system_clock();
+    supervisor::ProcessPeer peer(root, presenter, clock);
+    CHECK_OK(peer.start_pair(1, "refused-handover", root, std::vector<std::uint8_t>(4u << 20, 7)));
+    std::vector<supervisor::AppEvent> events;
+    CHECK(wait_for(10000, [&] {
+        peer.poll_events(events);
+        for (const auto& ev : events) {
+            if (ev.role == supervisor::AppRole::server && ev.kind == supervisor::AppEvent::Kind::open_refused) return true;
+        }
+        return false;
+    }));
+    for (const auto& ev : events) {
+        if (ev.role != supervisor::AppRole::server) continue;
+        CHECK(ev.kind == supervisor::AppEvent::Kind::hello || ev.kind == supervisor::AppEvent::Kind::open_refused);
+        if (ev.kind == supervisor::AppEvent::Kind::open_refused) CHECK(ev.detail == "ais.json does not read");
+    }
     CHECK_OK(peer.stop_pair(1));
 }
 
@@ -925,6 +958,7 @@ int main(int argc, char** argv) {
     if (which == "app" && argc >= 4) return waiting_side(argv[2], argv[3]);
     if (which == "opening") {
         test_a_live_window_beside_a_long_open();
+        test_a_refusal_with_a_handover_unread();
         test_slow_and_refused_open();
     }
     if (which == "shell") test_rescue_shell();

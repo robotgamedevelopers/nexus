@@ -36,12 +36,12 @@ private:
     void run() {
         const auto until = std::chrono::steady_clock::now() + kLongest;
         std::unique_lock<std::mutex> lock(mu_);
-        while (!done_ && std::chrono::steady_clock::now() < until) {
+        do {  // once at least, however soon the open is over
             lock.unlock();
             const bool said = say_();
             lock.lock();
             if (!said || cv_.wait_for(lock, every_, [this] { return done_; })) return;
-        }
+        } while (std::chrono::steady_clock::now() < until);
     }
 
     std::function<bool()> say_;

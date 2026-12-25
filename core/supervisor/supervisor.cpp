@@ -602,6 +602,8 @@ Status Supervisor::step() {
         case Phase::restarting_last_good: {
             for (const AppEvent& ev : events) {
                 if (ev.kind != AppEvent::Kind::open_refused || ev.pair != lg_pair_ || lg_pair_ == 0) continue;
+                // It came as far as its open: starts that failed before (a busy machine, a try every few seconds) are no crash loop.
+                lg_crash_times_.clear();
                 refuse_last_good(ev.detail.empty() ? "it did not say why" : ev.detail, now);
                 emit(Step::lg_refused, record_.last_good, false, refused_why_);
                 return Status{};
