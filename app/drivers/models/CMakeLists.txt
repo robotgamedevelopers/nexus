@@ -351,8 +351,8 @@ app_drivers_tlc(app_drivers_tlc_model_limit_stuck AppModelLimit witnesses/WAppMo
 app_drivers_tlc(app_drivers_tlc_model_limit_lost AppModelLimit witnesses/WAppModelLimitLost.cfg invariant PROPERTY CutGoesOn NODEADLOCK)
 foreach(seed 1 2 3)
     app_drivers_tlc(app_drivers_tlc_model_limit_trace_${seed} AppModelLimitTrace AppModelLimitTrace.cfg pass
-                    WALK app_drivers_model_limit_walk DATA AppModelLimitTraceData SEED ${seed} STEPS 300)
+                    WALK app_drivers_model_limit_walk DATA AppModelLimitTraceData SEED ${seed} STEPS 800)
 endforeach()
 app_drivers_tlc(app_drivers_tlc_model_limit_trace_unchosen AppModelLimitTrace AppModelLimitTrace.cfg invariant
                 PROPERTY Matches NODEADLOCK
-                WALK app_drivers_model_limit_walk DATA AppModelLimitTraceData SEED 1 STEPS 300 FAULTY unchosen)
+                WALK app_drivers_model_limit_walk DATA AppModelLimitTraceData SEED 1 STEPS 800 FAULTY unchosen)
