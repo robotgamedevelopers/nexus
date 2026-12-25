@@ -789,7 +789,9 @@ bool validate_secrets_exec_target(const std::string& program, const std::string&
     for (const std::string& dir : own_dirs) {
         if (dir.empty()) continue;
         const std::string real_dir = fs::canonical(dir, ec).generic_string();
-        own = own || (!ec && real_dir != "/" && under_dir_prefix(real_cwd, real_dir));
+        if (ec || real_dir == "/" || !under_dir_prefix(real_cwd, real_dir)) continue;
+        // Where it lies is no matter; a credential directory inside it still is (it may be the login's home).
+        own = own || !is_forbidden_cwd_tree("/own" + real_cwd.substr(real_dir.size()));
     }
     if (!own && is_forbidden_cwd_tree(real_cwd)) {
         why = "SEC REFUSED: nexus_secrets exec cwd '" + real_cwd + "' is a system or credential directory";

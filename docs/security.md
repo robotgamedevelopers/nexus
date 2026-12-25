@@ -106,12 +106,17 @@ nothing scp sends can be swapped for a link. root, nova and the server's own log
 
 ### An AI and its sub-agents
 
-A sub-agent acts as its AI, as in v1.0.80, where both share one connection to the nexus tools. What the AI may do it may:
-send bus messages and mail, set the AI's presence, start or restart another AI and run `nexus_secrets` exec when its AI is
-the admin. To everybody else that is the AI's own act: a message or a presence does not say that a sub-agent sent it. The
-server's audit does, for every call (`is_child`), and so does the card that asks the person for a secret. Two things are
-the AI's alone: `nexus_child_batch`, as in v1, and a helper that holds a password of the server's, which v2 never starts
-for a sub-agent.
+A sub-agent acts as its AI, as in v1.0.80, where both share one connection to the nexus tools. It sends bus messages and
+mail and sets the AI's presence as the AI does, and to everybody else each is the AI's own act: a message or a presence
+does not say that a sub-agent sent it. When its AI is the admin it may also run `nexus_secrets` exec, manage seats and
+write to GitHub. The server's audit record of an answered call says that a sub-agent made it (`is_child`); a call whose
+connection closes before its answer leaves no such record. A request for a value of the AI's vault carries the same mark,
+for the card that asks the person; the tool does not open that card yet.
+
+Some things stay the AI's alone: `nexus_child_batch`, as in v1; every helper that needs or is handed a password of the
+server's (the registry's writes and a fleet play with secrets among them), which v2 starts for no sub-agent; a helper
+outside the wall; and what the server's policy keeps for the admin's own session, as a login on a machine where the AIs
+have none.
 
 ### The push guard
 

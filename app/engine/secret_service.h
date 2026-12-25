@@ -103,7 +103,7 @@ public:
     using Answered = std::function<void(const signin::SecretReply& reply)>;
     std::string ask(std::uint64_t session, const std::string& account, const std::string& what, const std::string& why,
                     Answered done);
-    std::string ask_vault(std::uint64_t session, const std::string& name, Answered done, bool by_child = false);
+    std::string ask_vault(std::uint64_t session, const std::string& name, Answered done, bool by_child);
     // The session's asker went (its connection closed): its answer is told to nobody.
     void forget_asker(std::uint64_t session);
 

@@ -138,7 +138,7 @@ public:
     // ---- Asks. Empty when taken; else a code (refusal).
     std::string ask_secret(const SecretAsker& asker, const std::string& account, const std::string& what,
                            const std::string& why);
-    std::string ask_vault_secret(const SecretAsker& asker, const std::string& name, bool by_child = false);
+    std::string ask_vault_secret(const SecretAsker& asker, const std::string& name, bool by_child);
     std::string request_sign_in(const std::string& account);
     // The person chose the account for a session. The choice asks for no sign-in: an account counts as signed in until
     // its provider refuses it. Only one refused already in this run is offered again (v1 Hub::set; models/SignIn.tla

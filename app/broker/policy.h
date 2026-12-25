@@ -152,8 +152,9 @@ struct BrokerDirectory {
 // What nexus_secrets exec may start, and where. v1 asks only that the directory is absolute and there (tools/secrets/
 // store_exec.go:149-158) and takes any program; v2 is stricter where no use is lost: no program that changes who runs or
 // that holds nexus's own keys, by its name, its real name or its setuid bit, and no system or credential directory. A
-// directory is taken by its real path. The caller's own directories (own_dirs) and the volumes other checkouts lie on are
-// taken. This stops a slip, not the admin: a shell it starts may run anything.
+// directory is taken by its real path. The caller's work and project directories (own_dirs) are taken wherever they lie,
+// and so are the volumes other checkouts lie on. Only the program itself is judged: this stops a slip, not the admin,
+// whose shell or env may start anything.
 bool validate_secrets_exec_target(const std::string& program, const std::string& cwd,
                                   const std::vector<std::string>& own_dirs, std::string& out_cwd, std::string& why);
 bool verify_pq_tls(const PqTlsSessionInfo& info, std::string& why);

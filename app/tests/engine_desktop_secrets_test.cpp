@@ -161,7 +161,7 @@ int run(const std::string& repo_root) {
         require(!dialog.is_open() && answers.back() == "cancelled", "Escape cancels");
 
         // The vault's own entries are the AI's, in its own seat; names of the accounts' logins and of keys are refused.
-        require(server.secrets()->ask_vault(beta_id, "EXAMPLE_KEY", answered).empty(), "beta asks for an entry");
+        require(server.secrets()->ask_vault(beta_id, "EXAMPLE_KEY", answered, false).empty(), "beta asks for an entry");
         desktop.pump();
         require(dialog.is_open() && dialog.card().ai_name == "beta" &&
                     drawn(desktop.window(), "beta: Enter value for EXAMPLE_KEY (fixture)"), "beta's entry is asked for, as one");
@@ -176,9 +176,9 @@ int run(const std::string& repo_root) {
                 "the card says that a sub-agent asks");
         key(desktop.window(), 27);
         desktop.pump();
-        require(server.secrets()->ask_vault(beta_id, entry, answered) == signin::refusal::kNameTaken &&
-                    server.secrets()->ask_vault(beta_id, "ID_BETA", answered) == signin::refusal::kNameTaken &&
-                    server.secrets()->ask_vault(beta_id, "OAUTH_token", answered) == signin::refusal::kNameTaken,
+        require(server.secrets()->ask_vault(beta_id, entry, answered, false) == signin::refusal::kNameTaken &&
+                    server.secrets()->ask_vault(beta_id, "ID_BETA", answered, false) == signin::refusal::kNameTaken &&
+                    server.secrets()->ask_vault(beta_id, "OAUTH_token", answered, false) == signin::refusal::kNameTaken,
                 "an entry never takes a login's or a key's place, nor its looks");
 
         // A request left open when its window goes is shown by the next one.

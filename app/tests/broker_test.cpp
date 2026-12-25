@@ -1303,6 +1303,8 @@ void test_secrets_exec_env_cwd_and_audit() {
         CHECK_OK(nexus::core::platform::durable_make_directory(other));
         CHECK(validate_secrets_exec_target("/bin/sh", own, {own}, out_cwd, why) && !out_cwd.empty());
         CHECK(!validate_secrets_exec_target("/bin/sh", other, {own}, out_cwd, why) && out_cwd.empty());
+        // A project that is a whole home does not open the credential directory in it.
+        CHECK(!validate_secrets_exec_target("/bin/sh", child_dir, {base}, out_cwd, why) && out_cwd.empty());
     }
     // A failed command's output is in the answer and not in the audit record.
     runner.next_output.exit_code = 3;

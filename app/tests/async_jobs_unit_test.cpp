@@ -256,9 +256,6 @@ void test_pruning_dropped_completions_and_limits_and_stop() {
     live_coord.shutdown();
 }
 
-// Jobs that wait for a descriptor slot. The time spent waiting never cuts the work short (a mail call stopped in the
-// middle of its send would be told as refused, and sent twice); it has no deadline while it waits; and each way out of the
-// wait but its turn (cancel, connection, AI stop, shutdown) leaves the slots right.
 // One AI asks for many searches at once: kFewAtOnce run, the rest wait, none is refused; another AI's one goes next, not
 // after them all; and ordinary jobs and descriptors' are not held up by any of it.
 void test_few_at_once_and_in_turns() {
@@ -292,12 +289,30 @@ void test_few_at_once_and_in_turns() {
     CHECK(coord.active_worker_count() == engine::kFewAtOnce + 2);
     CHECK(coord.finish_manual_worker(many[0]));
     CHECK(!waiting(theirs) && waiting(many[engine::kFewAtOnce]));
-    // The many go with their connection, and the slots come back whole.
+    // The many go with their connection; once the workers that ran are done, every slot is free again: exactly
+    // kFewAtOnce of a new AI's run, though others were cancelled or their AI stopped while they waited.
     coord.on_connection_closed(conn.connection_id);
     CHECK(!waiting(many.back()));
+    CHECK(coord.finish_manual_worker(theirs));
+    for (std::size_t i = 1; i <= engine::kFewAtOnce; ++i) (void)coord.finish_manual_worker(many[i]);
+    std::vector<std::uint64_t> held;
+    for (std::size_t i = 0; i < engine::kFewAtOnce; ++i) held.push_back(submit("ivy", other, true, false));
+    for (const std::uint64_t id : held) CHECK(!waiting(id));
+    const auto cancelled = submit("ivy", other, true, false);
+    const auto stopped = submit("zed", other, true, false);
+    const auto last = submit("ada", other, true, false);
+    CHECK(waiting(cancelled) && waiting(stopped) && waiting(last));
+    CHECK(coord.cancel_job(cancelled));
+    coord.on_ai_stopped("zed");
+    CHECK(!waiting(cancelled) && !waiting(stopped) && waiting(last));
+    CHECK(coord.finish_manual_worker(held[0]));
+    CHECK(!waiting(last));
     coord.shutdown();
 }
 
+// Jobs that wait for a descriptor slot. The time spent waiting never cuts the work short (a mail call stopped in the
+// middle of its send would be told as refused, and sent twice); it has no deadline while it waits; and each way out of the
+// wait but its turn (cancel, connection, AI stop, shutdown) leaves the slots right.
 void test_waiting_for_a_descriptor_slot() {
     engine::AsyncJobCoordinator coord(/*manual_executor=*/true);
     coord.set_descriptor_slots(1);
