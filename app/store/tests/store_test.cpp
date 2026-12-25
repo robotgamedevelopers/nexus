@@ -596,8 +596,8 @@ void test_torn_tail_with_embedded_valid_frame_h4() {
         run_case("corrupt-crc-at-eof-with-embedded-TXB2", std::move(torn));
     }
 
-    // Case C (non-destructive safety): corrupt batch #1 header + two valid seq=2/seq=3 frames + 10 trailing
-    // garbage bytes MUST refuse as mid-log corruption and MUST NOT silently truncate valid committed frames.
+    // Case C: corrupt batch #1 header, two later whole frames, and trailing garbage. The hole is kept
+    // aside and open applies only the intact prefix (here empty). The later frames are not applied.
     {
         MemFs mem;
         {
@@ -617,16 +617,26 @@ void test_torn_tail_with_embedded_valid_frame_h4() {
         CHECK(test_mem.make_dir("s_mid_tail").is_ok());
         CHECK(test_mem.write_new("s_mid_tail/log", log).is_ok());
         CHECK(test_mem.sync_dir("s_mid_tail").is_ok());
-        const std::uint64_t orig_size = test_mem.durable_size("s_mid_tail/log");
         std::unique_ptr<Store> reopened;
-        Status st = Store::open(test_mem, "s_mid_tail", OpenOptions{}, reopened);
-        if (st.is_ok()) {
-            std::fprintf(stderr, "H4 Case C silently truncated valid seq=2/seq=3 frames behind trailing garbage!\n");
+        RecoveryReport rep;
+        Status st = Store::open(test_mem, "s_mid_tail", OpenOptions{}, reopened, &rep);
+        if (!st.is_ok()) {
+            std::fprintf(stderr, "H4 Case C open failed: %s\n", st.message().c_str());
         }
-        CHECK(st.code() == Status::Code::Failed);
-        CHECK(reopened == nullptr);
-        CHECK(st.message().find("mid-log corruption") != std::string::npos);
-        CHECK(test_mem.durable_size("s_mid_tail/log") == orig_size);
+        CHECK(st.is_ok());
+        CHECK(reopened != nullptr);
+        CHECK(!reopened->get("t", "k1").has_value());
+        CHECK(!reopened->get("t", "k2").has_value());
+        CHECK(!reopened->get("t", "k3").has_value());
+        CHECK(rep.notice.find("DAMAGED:") != std::string::npos);
+        CHECK(rep.notice.find("s_mid_tail/aside-log-0") != std::string::npos);
+        Bytes kept;
+        CHECK(test_mem.read_whole("s_mid_tail/aside-log-0", kept).is_ok());
+        CHECK(kept == log);
+        Bytes live;
+        CHECK(test_mem.read_whole("s_mid_tail/log", live).is_ok());
+        CHECK(live.empty());
+        CHECK(reopened->close().is_ok());
     }
 
     std::printf("  PASS test_torn_tail_with_embedded_valid_frame_h4\n");
@@ -641,29 +651,65 @@ void test_mid_log_corruption_fails_loudly() {
         CHECK(s->transact([](Transaction& tx) { return tx.put("t", "k2", bytes_of("second")); }).is_ok());
         CHECK(s->close().is_ok());
     }
+    Bytes original;
+    CHECK(mem.read_whole("store/log", original).is_ok());
 
-    // Corrupt a payload byte in batch #1 while batch #2 remains intact: MUST fail loudly!
-    const std::uint64_t orig_size = mem.durable_size("store/log");
-    mem.corrupt_durable("store/log", 33, 0xFFu);
+    // Payload CRC of batch #1 flipped, batch #2 left whole: open the empty prefix and keep the cut bytes.
+    {
+        MemFs damaged = mem;
+        damaged.corrupt_durable("store/log", 33, 0xFFu);
+        Bytes cut;
+        CHECK(damaged.read_whole("store/log", cut).is_ok());
+        std::unique_ptr<Store> reopened;
+        RecoveryReport rep;
+        Status st = Store::open(damaged, "store", OpenOptions{}, reopened, &rep);
+        if (!st.is_ok()) {
+            std::fprintf(stderr, "mid-log payload open failed: %s\n", st.message().c_str());
+        }
+        CHECK(st.is_ok());
+        CHECK(reopened != nullptr);
+        CHECK(!reopened->get("t", "k1").has_value());
+        CHECK(!reopened->get("t", "k2").has_value());
+        CHECK(rep.notice.find("DAMAGED:") != std::string::npos);
+        CHECK(rep.notice.find("1 whole batch") != std::string::npos);
+        CHECK(rep.notice.find("seq 1 to seq 2") != std::string::npos);
+        CHECK(rep.notice.find(std::to_string(cut.size()) + " bytes") != std::string::npos);
+        Bytes kept;
+        CHECK(damaged.read_whole("store/aside-log-0", kept).is_ok());
+        CHECK(kept == cut);
+        Bytes live;
+        CHECK(damaged.read_whole("store/log", live).is_ok());
+        CHECK(live.empty());
+        CHECK(reopened->close().is_ok());
+    }
 
-    std::unique_ptr<Store> reopened;
-    Status st = Store::open(mem, "store", OpenOptions{}, reopened);
-    CHECK(st.code() == Status::Code::Failed);
-    CHECK(reopened == nullptr);
-    CHECK(st.message().find("mid-log corruption") != std::string::npos);
-    CHECK(st.message().find("intact batch") != std::string::npos);
-    // Non-destructive: log was NOT silently truncated on disk!
-    CHECK(mem.durable_size("store/log") == orig_size);
+    // Header of batch #1 corrupted, batch #2 left whole: same keep-aside open, prefix empty.
+    {
+        MemFs damaged = mem;
+        Bytes log;
+        CHECK(damaged.read_whole("store/log", log).is_ok());
+        CHECK(log == original);
+        log[2] ^= 0x11u;
+        CHECK(damaged.write_new("store/log", log).is_ok());
+        CHECK(damaged.sync_dir("store").is_ok());
+        std::unique_ptr<Store> reopened;
+        RecoveryReport rep;
+        Status st = Store::open(damaged, "store", OpenOptions{}, reopened, &rep);
+        if (!st.is_ok()) {
+            std::fprintf(stderr, "mid-log header open failed: %s\n", st.message().c_str());
+        }
+        CHECK(st.is_ok());
+        CHECK(!reopened->get("t", "k1").has_value());
+        CHECK(!reopened->get("t", "k2").has_value());
+        CHECK(rep.notice.find("DAMAGED:") != std::string::npos);
+        CHECK(rep.notice.find("store/aside-log-0") != std::string::npos);
+        Bytes kept;
+        CHECK(damaged.read_whole("store/aside-log-0", kept).is_ok());
+        CHECK(kept == log);
+        CHECK(reopened->close().is_ok());
+    }
 
-    // Corrupt header of batch #1 similarly fails loudly without truncating batch #2.
-    mem.corrupt_durable("store/log", 33, 0xFFu); // undo payload flip
-    mem.corrupt_durable("store/log", 2, 0x11u);  // corrupt magic in batch 1 header
-    st = Store::open(mem, "store", OpenOptions{}, reopened);
-    CHECK(st.code() == Status::Code::Failed);
-    CHECK(st.message().find("mid-log corruption") != std::string::npos);
-    CHECK(mem.durable_size("store/log") == orig_size);
-
-    // Corrupt snapshot must also fail loudly.
+    // A damaged snapshot is the data, not the build: open fails and the file stays.
     MemFs snap_mem;
     {
         std::unique_ptr<Store> s;
@@ -672,11 +718,26 @@ void test_mid_log_corruption_fails_loudly() {
         CHECK(s->compact().is_ok());
         CHECK(s->close().is_ok());
     }
+    Bytes snap_before;
+    CHECK(snap_mem.read_whole("snapdir/snapshot", snap_before).is_ok());
+    Bytes log_before;
+    CHECK(snap_mem.read_whole("snapdir/log", log_before).is_ok());
     snap_mem.corrupt_durable("snapdir/snapshot", 35, 0x5Au);
     std::unique_ptr<Store> snap_reopen;
     Status sst = Store::open(snap_mem, "snapdir", OpenOptions{}, snap_reopen);
     CHECK(sst.code() == Status::Code::Failed);
-    CHECK(sst.message().find("corrupt snapshot") != std::string::npos);
+    CHECK(snap_reopen == nullptr);
+    CHECK(sst.message().find("the snapshot is damaged") != std::string::npos);
+    CHECK(sst.message().find("not the build") != std::string::npos);
+    CHECK(sst.message().find("journal snapdir:") != std::string::npos);
+    CHECK(sst.message().find("backup") != std::string::npos);
+    Bytes snap_after;
+    CHECK(snap_mem.read_whole("snapdir/snapshot", snap_after).is_ok());
+    CHECK(snap_after != snap_before);
+    CHECK(snap_after.size() == snap_before.size());
+    Bytes log_after;
+    CHECK(snap_mem.read_whole("snapdir/log", log_after).is_ok());
+    CHECK(log_after == log_before);
     std::printf("  PASS test_mid_log_corruption_fails_loudly\n");
 }
 

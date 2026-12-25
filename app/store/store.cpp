@@ -2,6 +2,7 @@
 #include "snapshot_stream.h"
 
 #include <algorithm>
+#include <cstdio>
 #include <limits>
 
 namespace nexus::app::store {
@@ -406,7 +407,7 @@ Status Store::open(Fs& fs, std::string dir, OpenOptions opts, std::unique_ptr<St
             return r.status().is_ok() ? ds : r.status();
         }
         if (r.crc() != rec.snapshot_payload_crc) {
-            return Status::failed("journal " + s->dir_ + ": corrupt snapshot payload CRC mismatch; restore from backup");
+            return Journal::damaged_snapshot(s->dir_, "payload CRC mismatch");
         }
     }
     rec.snapshot_file.reset();
@@ -436,6 +437,10 @@ Status Store::open(Fs& fs, std::string dir, OpenOptions opts, std::unique_ptr<St
         report->replayed_batches = rec.batches.size();
         report->truncated_tail_bytes = rec.truncated_tail_bytes;
         report->recovered_from_covered_snapshot = rec.recovered_from_covered_snapshot;
+        report->notice = rec.notice;
+    }
+    if (!rec.notice.empty()) {
+        std::fprintf(stderr, "%s\n", rec.notice.c_str());
     }
 
     out = std::move(s);
