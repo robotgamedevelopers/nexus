@@ -52,7 +52,10 @@ COMMAND_HELP = [
     (["/help"], "/help", "Show help"),
     (["/quiet"], "/quiet", "Mute sounds"),
     (["/loud"], "/loud", "Unmute sounds"),
-    (["/restart"], "/restart", "Restart window"),
+    # The owner, 2026-12-11 and 12: /restart restarts the AI of the tab, and /restart window this window (v1.0.80's
+    # /restart was the window's).
+    (["/restart"], "/restart", "Restart AI"),
+    (["/restart window"], "/restart", "Restart window"),
     (["/close"], "/close", "Close session"),
     (["/close all"], "/close", "Close all sessions"),
     (["/quit"], "/quit", "Quit window"),
@@ -60,7 +63,7 @@ COMMAND_HELP = [
 
 # Commands that work when typed and are not on the sheet, and forms of one that are not.
 UNLISTED_COMMANDS = ["/secrets"]
-UNLISTED_FORMS = ["/goal"]
+UNLISTED_FORMS = ["/goal", "/restart window"]
 
 # Commands taken out, and what a person who types one is told. None is ever sent to the AI.
 REMOVED_COMMANDS = {
@@ -83,7 +86,14 @@ COMMAND_PROBLEMS = {
 }
 ACCOUNT_PICKER_OPEN = "Close the open picker first, then press Enter on {command}."
 TAKES_NOTHING = "{command} takes nothing after it."
-RESTART_TAKES_NOTHING = "/restart takes nothing after it. It restarts this window only, never the server or any AI's session."
+RESTART_TAKES_NOTHING = "Use /restart on its own to restart this AI's driver, or /restart window to restart this window."
+RESTART_FAILED = "Restart failed: {why}. This window keeps running."
+RESTART_FAILED_WHY = {
+    "not_started": "the new window could not be started",
+    "ended": "the new window ended before it was up",
+    "late": "the new window was not up in time",
+    "unsaved": "this window could not save what it holds",
+}
 MERGE_TAKES_NOTHING = "Use /merge on its own: it merges every session of this AI into one."
 LOGOUT_NEEDS_ENTER = "Press Enter to log out of the selected account."
 
@@ -186,6 +196,14 @@ HELP_ROWS = {
 }
 DOUBLE_CLICK = "double-click"
 
+# The control under the selected AI's title, where the accounts are not a card (v1.0.80: src/frame_host.cpp
+# accountCaption), and the button after the last tab.
+ACCOUNT_NAMED = "Account · {account}"
+ACCOUNT_AUTO = "Account · {auto}"
+ACCOUNT_AUTO_NAMED = "Account · {auto} ({account})"
+ACCOUNT_NONE = "Account · None"
+NEW_TERMINAL_BUTTON = "+"
+
 # How a chord reads, part by part, as a Mac keyboard prints it: a modifier by its symbol, any other key by the word on
 # it, arrows as arrows. A Mac's delete is Backspace, and forward delete has no key of its own, so both read "delete".
 HELP_KEY_NAMES = {
@@ -208,6 +226,14 @@ HELP_KEY_NAMES_PC = {
 }
 
 HELP_PC_SHIFTED = {"?": "/", "+": "="}
+
+def restart_failed(why):
+    """The window's restart did not come off, and the window stays."""
+    return fill(RESTART_FAILED, why = RESTART_FAILED_WHY.get(why, why))
+
+def test_restart_failed():
+    if restart_failed("late") != "Restart failed: the new window was not up in time. This window keeps running.":
+        fail(restart_failed("late"))
 
 def test_say_fills_placeholders_once():
     config = {"ui_text": {"x": "{a} of {b}, {c}"}}

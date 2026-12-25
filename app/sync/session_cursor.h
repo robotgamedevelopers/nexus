@@ -369,7 +369,9 @@ struct KnightRiderCapMetadata {
 enum class SyncedTranscriptKind : std::uint8_t {
     Person = 0,
     Ai = 1,
-    CommandNotice = 2,
+    CommandNotice = 2,  // any notice; v1's EntryKind::Notice
+    Tool = 3,           // one line for a tool the AI used, "<name>: <what it acts on>"
+    Bus = 4,            // another AI's message: its sender on the first line, then what it said
 };
 
 struct SyncedTranscriptEntry {
@@ -380,6 +382,13 @@ struct SyncedTranscriptEntry {
     bool continues = false;
     std::string text;
     bool peer = false;
+    // Marks of a notice (v1.0.80 src/sync/sessions.h SessionEntry): it answers the person's own command or act; it
+    // says the AI's context was compacted; the byte where its technical detail starts; the byte where the account's
+    // email ends in a switch notice. Zero: none. Head format 1 carries none of them.
+    bool answer = false;
+    bool compaction = false;
+    std::uint32_t detail_start = 0;
+    std::uint32_t account_email_end = 0;
 };
 
 [[nodiscard]] store::Bytes encode_synced_transcript(std::uint64_t session_id,

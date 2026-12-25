@@ -44,6 +44,10 @@ struct TraceStep {
     std::uint64_t cli_active = 1;
     bool mcp_wait = false;
     std::uint64_t in_flight_steers = 0;
+    bool sign_in_held = false;
+    bool stopped = false;
+    std::uint64_t wakes_queued = 0;
+    bool open_wake = false;
     // Which code path made the step, where one model action has more than one: "reader" for the crash step reached
     // through a stdout line over the reader's limit (row 1.15), "" otherwise. Written to the trace and read by
     // nothing in the model; it lets a checked trace be searched for the step.
@@ -55,10 +59,14 @@ struct TraceStep {
     std::uint64_t stored_seq = 0;
     bool stored_out = false;
     std::uint64_t wrote = 0;
+    std::uint64_t queue_len = 0;
+    std::uint64_t turn_seq = 0;  // turns opened so far (next_turn - 1); not written
+    std::uint64_t unwritten_steers = 0;  // accepted and not written to the harness; not written to the trace
 };
 
 std::string tbool(bool b) { return b ? "TRUE" : "FALSE"; }
 
+// reset_at 0: the limit says no reset time (AppDrivers.tla HitQuotaLimit(s, FALSE)).
 std::string make_usage_limit_json(Harness h, std::uint64_t turn, std::uint64_t reset_at, const char* msg) {
     if (h == Harness::Antigravity) {
         return std::string(R"({"jsonrpc":"2.0","error":{"code":-32029,"message":")") + msg +
@@ -69,7 +77,7 @@ std::string make_usage_limit_json(Harness h, std::uint64_t turn, std::uint64_t r
     e.fix = "wait";
     e.turn = turn;
     e.code = proto::ErrorCode::UsageLimit;
-    e.resets_at = reset_at;
+    if (reset_at != 0) e.resets_at = reset_at;
     return proto::encode_driver_message(e);
 }
 
@@ -171,6 +179,8 @@ int main(int argc, char** argv) {
     if (faulty == "cancelonpreempt") faults.send_cancel_on_person_preempt = true;
     if (faulty == "ignorekillsubagent") faults.ignore_manage_subagents_kill = true;
     if (faulty == "concurrentsteer") faults.unbounded_queue_steers = true;
+    if (faulty == "strandchildwake") faults.strand_child_wake = true;
+    if (faulty == "peersteerwhileheld") faults.peer_steer_while_held = true;
 
     std::unique_ptr<DriverSessionManager> mgr;
     if (!DriverSessionManager::open(*store, host, "srv-guid-walk", "/srv", mgr, faults).is_ok()) return 1;
@@ -252,6 +262,13 @@ int main(int argc, char** argv) {
         ts.return_carried = snap->return_carried;
         ts.cli_active = (ub != nullptr && ub->installed_version != "1.0.0") ? 2 : 1;
         ts.in_flight_steers = static_cast<std::uint64_t>(snap->in_flight_steers.size());
+        ts.sign_in_held = snap->sign_in_held;
+        ts.stopped = snap->stopped_by_person;
+        for (const auto& q : snap->queue) ts.wakes_queued += q.is_wake ? 1 : 0;
+        ts.open_wake = snap->open_turn_is_wake;
+        ts.queue_len = snap->queue.size();
+        ts.turn_seq = snap->next_turn - 1;
+        ts.unwritten_steers = snap->pending_steers.size();
         return ts;
     };
 
@@ -266,13 +283,54 @@ int main(int argc, char** argv) {
     std::vector<TraceStep> trace;
     std::size_t reader_cuts = 0;
     trace.push_back(emit_state("init"));
+    // A step that ends a turn gives the steers its harness never took back to the queue (row 2.10, give_back.h), and
+    // the queue's oldest then opens in the same step, as it does at an admin start. The model has an action for each:
+    // the steers join the queue, the turn ends, the next opens; only the last is the state the code was seen in.
+    // As many join as the turn held: a turn that opens from anything else, a steer given back twice or one lost ends the
+    // walk here, before the model is asked.
+    const auto record = [&trace](TraceStep ts) {
+        const TraceStep before = trace.back();
+        if (ts.op == "complete_ok" || ts.op == "quota_limit" || ts.op == "crash" || ts.op == "sign_out" ||
+            ts.op == "admin_start") {
+            const std::uint64_t opened = ts.turn_seq - before.turn_seq;
+            const std::uint64_t least = before.queue_len + before.unwritten_steers;
+            const std::uint64_t now = ts.queue_len + opened;
+            if (now < least || now > least + before.in_flight_steers) {
+                std::fprintf(stderr, "app_drivers_walk: %s at record %zu: %llu waited and %llu unwritten and %llu "
+                             "written steers were held, and %llu wait or opened after it\n", ts.op.c_str(), trace.size(),
+                             static_cast<unsigned long long>(before.queue_len),
+                             static_cast<unsigned long long>(before.unwritten_steers),
+                             static_cast<unsigned long long>(before.in_flight_steers),
+                             static_cast<unsigned long long>(now));
+                std::exit(1);
+            }
+            for (std::uint64_t back = before.queue_len; back < ts.queue_len + opened; ++back) {
+                TraceStep queued = before;
+                queued.op = "queue";
+                queued.observed = false;
+                trace.push_back(std::move(queued));
+            }
+            if (opened != 0) {
+                TraceStep ended = ts;
+                ended.observed = false;
+                trace.push_back(std::move(ended));
+                ts.op = "take_queued";
+            }
+        }
+        trace.push_back(std::move(ts));
+    };
 
     auto drain_and_switch = [&](bool want_fallback, Harness want_harness) -> bool {
         if (cfg.harness == want_harness && has_fallback == want_fallback) return false;
+        if (mgr->session("s1")->sign_in_held && mgr->session("s1")->queue.empty()) {
+            if (!mgr->resume_after_sign_in("s1", clock * 1000ULL).is_ok()) return 1;
+            record(emit_state("sign_in"));
+            return true;
+        }
         if (mgr->session("s1")->open_turn != 0) {
             host.enqueue_stdout_all(make_done_ok_json(cfg.harness, mgr->session("s1")->open_turn));
             if (!mgr->poll_session("s1", 0, clock * 1000ULL).is_ok()) return 1;
-            trace.push_back(emit_state("complete_ok"));
+            record(emit_state("complete_ok"));
             return true;
         }
         if (children_shadow > 0) {
@@ -281,7 +339,7 @@ int main(int argc, char** argv) {
             host.enqueue_stdout_all(
                 make_child_msg_json(cfg.harness, children_shadow, old_c == 2 ? "sub-2" : "sub-1", false));
             if (!mgr->poll_session("s1", 0, clock * 1000ULL).is_ok()) return 1;
-            trace.push_back(emit_state("finish_child"));
+            record(emit_state(cfg.harness == Harness::Antigravity ? "finish_child_quiet" : "finish_child"));
             return true;
         }
         if (mgr->session("s1")->driver_alive) {
@@ -291,18 +349,18 @@ int main(int argc, char** argv) {
                                    cur->meter->quota, cur->config.model).empty()) {
                 host.enqueue_stdout_all(make_meter_quota_json(false));
                 if (!mgr->poll_session("s1", 0, clock * 1000ULL).is_ok()) return 1;
-                trace.push_back(emit_state("meter_quota", false));
+                record(emit_state("meter_quota", false));
                 return true;
             }
             if (!mgr->handle_driver_crash("s1", "harness switch").is_ok()) return 1;
-                        trace.push_back(emit_state("crash"));
+                        record(emit_state("crash"));
             return true;
         }
         has_fallback = want_fallback;
         cfg.account_has_fallback = want_fallback;
         cfg.harness = want_harness;
         if (!mgr->create_or_update_session(cfg).is_ok()) return 1;
-        trace.push_back(emit_state("fallback", want_fallback));
+        record(emit_state("fallback", want_fallback));
         return true;
     };
 
@@ -310,37 +368,67 @@ int main(int argc, char** argv) {
     std::string commit_fault;  // the kind of step whose commit the store failed (row 3.8); empty until then
     for (std::uint64_t step = 0; trace.size() < min_steps + 40 && step < 1200; ++step) {
         const SessionSnapshot* snap = mgr->session("s1");
-        const bool is_held = snap->credits.out() && snap->credits.reset_at() > clock && !has_fallback;
+        const bool is_held = snap->credits.out() && snap->credits.reset_at() > clock;
 
         // Deterministic fault trigger past halfway point so clean prefix + violation trace are captured cleanly.
         if (!faulty.empty() && !fault_fired && trace.size() >= min_steps) {
             if (faulty == "wakewhilethrottled") {
                 if (drain_and_switch(false, Harness::Mock)) continue;
-                if (snap->driver_down && (!snap->credits.out() || has_fallback) && !snap->credits.out()) {
+                if (snap->driver_down && !snap->credits.out()) {
                     if (mgr->admin_start("s1", true, clock * 1000ULL).is_ok()) {
                         if (!settle()) return 1;
-                        trace.push_back(emit_state("admin_start"));
+                        record(emit_state("admin_start"));
                         continue;
                     }
                 }
                 if (!snap->credits.out() && snap->open_turn == 0 && !snap->driver_down) {
                     if (mgr->submit_prompt("s1", "pre-limit", nullptr, false).is_ok()) {
                         if (!settle()) return 1;
-                                                                        trace.push_back(emit_state("open"));
+                                                                        record(emit_state("open"));
                         continue;
                     }
                 }
                 if (snap->open_turn != 0 && !has_fallback) {
                     host.enqueue_stdout_all(make_usage_limit_json(cfg.harness, snap->open_turn, clock + 1, "limit"));
                     if (!mgr->poll_session("s1", 0, clock * 1000ULL).is_ok()) return 1;
-                                                            trace.push_back(emit_state("quota_limit"));
+                                                            record(emit_state("quota_limit"));
                     continue;
                 }
                 if (is_held && snap->wake_pending && snap->open_turn == 0) {
                     if (mgr->send_automated_wake("s1", "illegal-early-wake", clock * 1000ULL).is_ok()) {
                         if (!settle()) return 1;
                                                 fault_fired = true;
-                        trace.push_back(emit_state("wake"));
+                        record(emit_state("wake"));
+                        break;
+                    }
+                }
+            } else if (faulty == "peersteerwhileheld") {
+                // Another AI's message steered into the person's turn that opened while held (AppDrivers.tla
+                // PeerSteer): the manager's own check is off, so the steer goes, and the model has no such step.
+                if (drain_and_switch(false, Harness::Mock)) continue;
+                if (snap->driver_down && !snap->credits.out()) {
+                    if (mgr->admin_start("s1", true, clock * 1000ULL).is_ok()) {
+                        record(emit_state("admin_start"));
+                        continue;
+                    }
+                }
+                if (snap->open_turn == 0 && (is_held || !snap->driver_down)) {
+                    if (mgr->submit_prompt("s1", is_held ? "check" : "pre-limit", nullptr, false,
+                                           clock * 1000ULL).is_ok()) {
+                        record(emit_state("open"));
+                        continue;
+                    }
+                }
+                if (snap->open_turn != 0 && !is_held) {
+                    host.enqueue_stdout_all(make_usage_limit_json(cfg.harness, snap->open_turn, clock + 1, "limit"));
+                    if (!mgr->poll_session("s1", 0, clock * 1000ULL).is_ok()) return 1;
+                    record(emit_state("quota_limit"));
+                    continue;
+                }
+                if (snap->open_turn != 0 && is_held) {
+                    if (mgr->steer_open_turn("s1", "peer-while-held", false, nullptr, clock * 1000ULL).is_ok()) {
+                        fault_fired = true;
+                        record(emit_state("peer_steer"));
                         break;
                     }
                 }
@@ -349,28 +437,28 @@ int main(int argc, char** argv) {
                 if (snap->driver_down && !snap->credits.out() && !snap->credits.out()) {
                     if (mgr->admin_start("s1", true, clock * 1000ULL).is_ok()) {
                         if (!settle()) return 1;
-                        trace.push_back(emit_state("admin_start"));
+                        record(emit_state("admin_start"));
                         continue;
                     }
                 }
                 if (!snap->driver_down && snap->open_turn == 0) {
                     if (mgr->submit_prompt("s1", "pre-zero", nullptr, false).is_ok()) {
                         if (!settle()) return 1;
-                                                                        trace.push_back(emit_state("open"));
+                                                                        record(emit_state("open"));
                         continue;
                     }
                 }
                 if (snap->open_turn != 0 && !has_fallback) {
                     host.enqueue_stdout_all(make_usage_limit_json(cfg.harness, snap->open_turn, clock + 1, "0% quota"));
                     if (!mgr->poll_session("s1", 0, clock * 1000ULL).is_ok()) return 1;
-                                                            trace.push_back(emit_state("quota_limit"));
+                                                            record(emit_state("quota_limit"));
                     continue;
                 }
                 if (snap->driver_down && snap->credits.out() && !has_fallback) {
                     if (mgr->admin_start("s1", true, clock * 1000ULL).is_ok()) {
                         if (!settle()) return 1;
                         fault_fired = true;
-                        trace.push_back(emit_state("admin_start"));
+                        record(emit_state("admin_start"));
                         break;
                     }
                 }
@@ -378,7 +466,7 @@ int main(int argc, char** argv) {
                 if (snap->open_turn != 0) {
                     host.enqueue_stdout_all(make_done_ok_json(cfg.harness, snap->open_turn));
                     if (!mgr->poll_session("s1", 0, clock * 1000ULL).is_ok()) return 1;
-                    trace.push_back(emit_state("complete_ok"));
+                    record(emit_state("complete_ok"));
                     continue;
                 }
                 const UpdateBook* ub = mgr->updater().book("mock");
@@ -405,14 +493,14 @@ int main(int argc, char** argv) {
                         "mock", clock * 1000ULL, "1.99.0", trusted, UpdatePolicy{}, true, ports);
                     if (ures.end == UpdateResult::End::Updated) return 1;
                     fault_fired = true;
-                    trace.push_back(emit_state("try_cli", false, false, true));
+                    record(emit_state("try_cli", false, false, true));
                     break;
                 }
             } else if (faulty == "lostturnreturn") {
                 if (snap->open_turn == 0 && !snap->driver_down) {
                     if (mgr->submit_prompt("s1", "before-crash", nullptr, false).is_ok()) {
                         if (!settle()) return 1;
-                                                                        trace.push_back(emit_state("open"));
+                                                                        record(emit_state("open"));
                         continue;
                     }
                 }
@@ -420,7 +508,7 @@ int main(int argc, char** argv) {
                     if (!mgr->handle_driver_crash("s1", "abrupt crash").is_ok()) return 1;
                                                             children_shadow = 0;
                     fault_fired = true;
-                    trace.push_back(emit_state("crash"));
+                    record(emit_state("crash"));
                     break;
                 }
             } else if (faulty == "cancelonpreempt") {
@@ -429,7 +517,7 @@ int main(int argc, char** argv) {
                     if (snap->open_turn == 0 && !snap->driver_down) {
                         if (mgr->submit_prompt("s1", "peer-turn", nullptr, true).is_ok()) {
                             if (!settle()) return 1;
-                                                                                    trace.push_back(emit_state("open"));
+                                                                                    record(emit_state("open"));
                             continue;
                         }
                     }
@@ -437,13 +525,13 @@ int main(int argc, char** argv) {
                         children_shadow = 1;
                         host.enqueue_stdout_all(make_agy_invoke_subagent_json("inv-cop", "Worker 1"));
                         if (!mgr->poll_session("s1", 0, clock * 1000ULL).is_ok()) return 1;
-                        trace.push_back(emit_state("spawn_child"));
+                        record(emit_state("spawn_child"));
                         continue;
                     }
                     if (snap->open_turn != 0 && !snap->mcp_wait_active) {
                         host.enqueue_stdout_all(make_mcp_call_json("mcp-f", "nexus_bus_status"));
                         if (!mgr->poll_session("s1", 0, clock * 1000ULL).is_ok()) return 1;
-                        trace.push_back(emit_state("begin_mcp"));
+                        record(emit_state("begin_mcp"));
                         continue;
                     }
                     if (snap->open_turn != 0 && snap->mcp_wait_active) {
@@ -451,7 +539,7 @@ int main(int argc, char** argv) {
                         if (mgr->steer_open_turn("s1", "live user steer", true, &yield_note).is_ok()) {
                             children_shadow = 0;
                             fault_fired = true;
-                            trace.push_back(emit_state("preempt_mcp"));
+                            record(emit_state("preempt_mcp"));
                             break;
                         }
                     }
@@ -461,7 +549,7 @@ int main(int argc, char** argv) {
                 if (snap->open_turn == 0 && !snap->driver_down) {
                     if (mgr->submit_prompt("s1", "spawn-worker", nullptr, false).is_ok()) {
                         if (!settle()) return 1;
-                                                                        trace.push_back(emit_state("open"));
+                                                                        record(emit_state("open"));
                         continue;
                     }
                 }
@@ -469,7 +557,7 @@ int main(int argc, char** argv) {
                     children_shadow = 1;
                     host.enqueue_stdout_all(make_agy_invoke_subagent_json("inv-f1", "Worker 1"));
                     if (!mgr->poll_session("s1", 0, clock * 1000ULL).is_ok()) return 1;
-                    trace.push_back(emit_state("spawn_child"));
+                    record(emit_state("spawn_child"));
                     continue;
                 }
                 if (snap->open_turn != 0 && children_shadow == 1) {
@@ -477,7 +565,38 @@ int main(int argc, char** argv) {
                     if (!mgr->poll_session("s1", 0, clock * 1000ULL).is_ok()) return 1;
                     if (children_shadow > 0) --children_shadow;
                     fault_fired = true;
-                    trace.push_back(emit_state("kill_child"));
+                    record(emit_state("kill_child"));
+                    break;
+                }
+            } else if (faulty == "strandchildwake") {
+                // A child that ends with no turn open and nothing holding the account: the model opens its wake turn
+                // in that step; the faulty code only marks wake_pending, so the trace's Matches refuses it.
+                if (drain_and_switch(false, Harness::Mock)) continue;
+                if (snap->open_turn == 0 && children_shadow == 0 && !snap->driver_down && !snap->credits.out()) {
+                    if (mgr->submit_prompt("s1", "spawn-then-rest", nullptr, false).is_ok()) {
+                        record(emit_state("open"));
+                        continue;
+                    }
+                }
+                if (snap->open_turn != 0 && children_shadow == 0) {
+                    children_shadow = 1;
+                    host.enqueue_stdout_all(make_child_msg_json(cfg.harness, 1, "sub-1", true));
+                    if (!mgr->poll_session("s1", 0, clock * 1000ULL).is_ok()) return 1;
+                    record(emit_state("spawn_child"));
+                    continue;
+                }
+                if (snap->open_turn != 0) {
+                    host.enqueue_stdout_all(make_done_ok_json(cfg.harness, snap->open_turn));
+                    if (!mgr->poll_session("s1", 0, clock * 1000ULL).is_ok()) return 1;
+                    record(emit_state("complete_ok"));
+                    continue;
+                }
+                if (children_shadow == 1 && !is_held && !snap->driver_down && snap->queue.empty()) {
+                    children_shadow = 0;
+                    host.enqueue_stdout_all(make_child_msg_json(cfg.harness, 0, "sub-1", false));
+                    if (!mgr->poll_session("s1", 0, clock * 1000ULL).is_ok()) return 1;
+                    fault_fired = true;
+                    record(emit_state("finish_child"));
                     break;
                 }
             } else if (faulty == "concurrentsteer") {
@@ -485,7 +604,7 @@ int main(int argc, char** argv) {
                 if (snap->open_turn == 0 && !snap->driver_down) {
                     if (mgr->submit_prompt("s1", "p0-active", nullptr, false).is_ok()) {
                         if (!settle()) return 1;
-                                                                        trace.push_back(emit_state("open"));
+                                                                        record(emit_state("open"));
                         continue;
                     }
                 }
@@ -493,7 +612,7 @@ int main(int argc, char** argv) {
                     (void)mgr->steer_open_turn("s1", "s1-back-to-back", true, nullptr, clock * 1000ULL);
                     (void)mgr->steer_open_turn("s1", "s2-back-to-back", true, nullptr, clock * 1000ULL);
                     fault_fired = true;
-                    trace.push_back(emit_state("steer_fifo"));
+                    record(emit_state("steer_fifo"));
                     break;
                 }
             }
@@ -507,23 +626,16 @@ int main(int argc, char** argv) {
             if (!mgr->check_session_credit_reset("s1", clock * 1000ULL, reset).is_ok()) return 1;
             if (reset) {
                 if (!settle()) return 1;
-                trace.push_back(emit_state("credit_reset"));
+                record(emit_state("credit_reset"));
                 continue;
             }
         }
 
         const std::uint32_t c = next_rand() % 100u;
-        const bool is_quota_zero =
-            snap->meter.has_value() &&
-            !zero_quota_window(snap->config.harness, snap->config.account_has_fallback,
-                               snap->meter->quota, snap->config.model).empty();
-        const bool can_human_open = (!snap->credits.out() && !is_quota_zero) || has_fallback;
-        // The person's prompt to a down driver goes through admin start's gate, which refuses while credits are
-        // out, fallback or not (submit_prompt). A refused prompt records no step and moves no clock, so wanting
-        // one in that state repeated it to the step limit and the walk ended with a dozen records.
-        const bool want_person_wake = faulty.empty() && !person_woke_down && snap->driver_down &&
-                                      snap->open_turn == 0 && can_human_open && !snap->credits.out();
-
+        // The person's prompt opens whatever the credits or the quota say (AppDrivers.tla OpenHumanTurn), so wanting
+        // it on a down driver never repeats a refused step to the step limit.
+        const bool want_person_wake =
+            faulty.empty() && !person_woke_down && snap->driver_down && snap->open_turn == 0;
         // Row 3.8: a clean walk ends with one commit the store fails (MemFs fail_next_write, the knob the after-commit
         // checks use), from its last record on, at a step of the seed's own kind (seed mod 6: an open, a Done, a
         // usage-limit Error, a steer, an automated wake, a crash) if one can be taken within 20 records, else the
@@ -538,22 +650,22 @@ int main(int argc, char** argv) {
                 const std::string kind = kinds[(seed0 + k) % 6];
                 const std::uint64_t now = clock * 1000ULL;
                 Status st = Status::ok();
-                if (kind == "open" && snap->open_turn == 0 && can_human_open && snap->queue.empty() &&
-                    (!snap->driver_down || !snap->credits.out())) {
+                if (kind == "open" && snap->open_turn == 0 && snap->queue.empty() && !snap->sign_in_held) {
                     fs.fail_next_write(4);
                     st = mgr->submit_prompt("s1", "work-at-fault", nullptr, false, now);
                 } else if (kind == "done" && snap->open_turn != 0) {
                     fs.fail_next_write(4);
                     host.enqueue_stdout_all(make_done_ok_json(cfg.harness, snap->open_turn));
                     st = mgr->poll_session("s1", 0, now);
-                } else if (kind == "error" && snap->open_turn != 0 && !snap->credits.out() && !has_fallback) {
+                } else if (kind == "error" && snap->open_turn != 0 && !snap->credits.out()) {
                     fs.fail_next_write(4);
                     host.enqueue_stdout_all(make_usage_limit_json(cfg.harness, snap->open_turn, clock + 1, "limit"));
                     st = mgr->poll_session("s1", 0, now);
-                } else if (kind == "steer" && snap->open_turn != 0 && !snap->mcp_wait_active) {
+                } else if (kind == "steer" && snap->open_turn != 0 && !snap->mcp_wait_active && !is_held) {
                     fs.fail_next_write(4);
                     st = mgr->steer_open_turn("s1", "steer-at-fault", false, nullptr, now);
-                } else if (kind == "wake" && snap->wake_pending && snap->open_turn == 0) {
+                } else if (kind == "wake" && snap->wake_pending && snap->open_turn == 0 && !is_held && !snap->stopped_by_person &&
+                           !snap->sign_in_held) {
                     fs.fail_next_write(4);
                     st = mgr->send_automated_wake("s1", "wake-at-fault", now);
                 } else if (kind == "crash" && snap->durable_live) {
@@ -571,22 +683,22 @@ int main(int argc, char** argv) {
                 // A crash is the one step whose memory change stands after its failed commit (the driver is gone).
                 TraceStep stop = emit_state(kind == "crash" ? "crash" : "fail_stop");
                 stop.via = kind;
-                trace.push_back(std::move(stop));
+                record(std::move(stop));
             }
             if (!commit_fault.empty()) break;
         }
 
-        if ((c < 18 || want_person_wake) && snap->open_turn == 0 && can_human_open) {
+        if ((c < 18 || want_person_wake) && snap->open_turn == 0) {
             const bool was_down = snap->driver_down;
             if (mgr->submit_prompt("s1", "work-" + std::to_string(trace.size()), nullptr, false).is_ok()) {
                 if (!settle()) return 1;
                 if (was_down) person_woke_down = true;
-                trace.push_back(emit_state("open"));
+                record(emit_state("open"));
             }
         } else if (c < 36 && snap->open_turn != 0) {
             host.enqueue_stdout_all(make_done_ok_json(cfg.harness, snap->open_turn));
             if (!mgr->poll_session("s1", 0, clock * 1000ULL).is_ok()) return 1;
-                                    trace.push_back(emit_state("complete_ok"));
+                                    record(emit_state("complete_ok"));
         } else if (c < 42 && snap->driver_alive && snap->open_turn == 0 && children_shadow == 0 && cfg.harness == Harness::Mock && !has_fallback && !snap->credits.out()) {
             const bool cur_qz = snap->meter.has_value() &&
                                 !zero_quota_window(snap->config.harness, snap->config.account_has_fallback,
@@ -594,52 +706,79 @@ int main(int argc, char** argv) {
             const bool next_qz = !cur_qz;
             host.enqueue_stdout_all(make_meter_quota_json(next_qz));
             if (!mgr->poll_session("s1", 0, clock * 1000ULL).is_ok()) return 1;
-            trace.push_back(emit_state("meter_quota", next_qz));
-        } else if (c < 46 && snap->open_turn != 0 && !snap->credits.out() && !has_fallback) {
-            host.enqueue_stdout_all(make_usage_limit_json(cfg.harness, snap->open_turn, clock + 1, "usage limit"));
+            record(emit_state("meter_quota", next_qz));
+        } else if (c < 46 && snap->open_turn != 0 && (!has_fallback || (children_shadow == 0 && !snap->mcp_wait_active))) {
+            const bool untimed = cfg.harness == Harness::Mock && next_rand() % 3u == 0;
+            host.enqueue_stdout_all(
+                make_usage_limit_json(cfg.harness, snap->open_turn, untimed ? 0 : clock + 1, "usage limit"));
             if (!mgr->poll_session("s1", 0, clock * 1000ULL).is_ok()) return 1;
-                                    trace.push_back(emit_state("quota_limit"));
-        } else if (c < 58 && snap->wake_pending && snap->open_turn == 0 && !is_held) {
-            if (mgr->send_automated_wake("s1", "wake", clock * 1000ULL).is_ok()) {
-                if (!settle()) return 1;
-                                                trace.push_back(emit_state("wake"));
+            record(emit_state("quota_limit", untimed));
+        } else if (c < 58 && is_held && snap->wake_pending && snap->open_turn == 0 && snap->driver_alive &&
+                   cfg.harness == Harness::Mock) {
+            // A wake the harness sends while held is kept (v1 heldWake_): it goes first at the reset, through the
+            // engine's reset path below.
+            host.enqueue_stdout_all(proto::encode_driver_message(proto::Wake{"kept-wake"}));
+            if (!mgr->poll_session("s1", 0, clock * 1000ULL).is_ok()) return 1;
+            record(emit_state("driver_wake"));
+        } else if (c < 58 && snap->wake_pending && snap->open_turn == 0 && !is_held && !snap->stopped_by_person &&
+                   !snap->sign_in_held) {
+            // Out of credits, the reset is the engine's own path (engine.cpp's tick: check_session_credit_reset), which
+            // puts a kept wake first, else opens the limit's go-on. Any other owed wake, or one the reset no longer
+            // sends (its reset time woke once already), goes as an automated wake.
+            bool woke = false;
+            if (snap->credits.out()) {
+                if (!mgr->check_session_credit_reset("s1", clock * 1000ULL, woke).is_ok()) return 1;
+                if (woke) {
+                    if (mgr->session("s1")->open_turn == 0) {
+                        std::fprintf(stderr, "app_drivers_walk: the reset woke and opened no turn\n");
+                        return 1;
+                    }
+                    TraceStep st = emit_state("wake");
+                    st.via = "reset";
+                    record(std::move(st));
+                }
             }
-        } else if (c < 66 && snap->driver_down && (!snap->credits.out() || has_fallback) && !snap->credits.out()) {
+            if (!woke && mgr->send_automated_wake("s1", "wake", clock * 1000ULL).is_ok()) {
+                if (!settle()) return 1;
+                record(emit_state("wake"));
+            }
+        } else if (c < 66 && snap->driver_down && !snap->credits.out()) {
             if (mgr->admin_start("s1", true, clock * 1000ULL).is_ok()) {
                 if (!settle()) return 1;
-                trace.push_back(emit_state("admin_start"));
+                record(emit_state("admin_start"));
             }
         } else if (c < 71 && snap->driver_alive && children_shadow < 2) {
             ++children_shadow;
             host.enqueue_stdout_all(
                 make_child_msg_json(cfg.harness, children_shadow, children_shadow == 1 ? "sub-1" : "sub-2", true));
             if (!mgr->poll_session("s1", 0, clock * 1000ULL).is_ok()) return 1;
-            trace.push_back(emit_state("spawn_child"));
+            record(emit_state("spawn_child"));
         } else if (c < 76 && children_shadow > 0) {
             const std::uint32_t old_children = children_shadow;
             --children_shadow;
             host.enqueue_stdout_all(
                 make_child_msg_json(cfg.harness, children_shadow, old_children == 2 ? "sub-2" : "sub-1", false));
             if (!mgr->poll_session("s1", 0, clock * 1000ULL).is_ok()) return 1;
-            trace.push_back(emit_state("finish_child"));
+            record(emit_state(cfg.harness == Harness::Antigravity ? "finish_child_quiet" : "finish_child"));
         } else if (c < 79 && cfg.harness == Harness::Antigravity && snap->open_turn != 0 && !snap->mcp_wait_active) {
             host.enqueue_stdout_all(make_mcp_call_json("mcp-1", "nexus_bus_status"));
             if (!mgr->poll_session("s1", 0, clock * 1000ULL).is_ok()) return 1;
-            trace.push_back(emit_state("begin_mcp"));
+            record(emit_state("begin_mcp"));
         } else if (c < 81 && cfg.harness == Harness::Antigravity && snap->open_turn != 0 && snap->mcp_wait_active && faulty != "cancelonpreempt") {
             std::string yield_note;
             if (mgr->steer_open_turn("s1", "live user check", true, &yield_note, clock * 1000ULL).is_ok()) {
-                trace.push_back(emit_state("preempt_mcp"));
+                record(emit_state("preempt_mcp"));
             }
-        } else if (c < 83 && cfg.harness == Harness::Antigravity && snap->open_turn != 0 && !snap->mcp_wait_active && faulty != "concurrentsteer") {
+        } else if (c < 83 && cfg.harness == Harness::Antigravity && snap->open_turn != 0 && !snap->mcp_wait_active && snap->queue.empty() &&
+                   snap->pending_steers.empty() && faulty != "concurrentsteer") {
             if (mgr->steer_open_turn("s1", "s1-queued", true, nullptr, clock * 1000ULL).is_ok() &&
                 mgr->steer_open_turn("s1", "s2-queued", true, nullptr, clock * 1000ULL).is_ok()) {
-                trace.push_back(emit_state("steer_fifo"));
+                record(emit_state("steer_fifo"));
             }
         } else if (c < 84 && snap->durable_live && faulty.empty()) {
             if (!mgr->handle_driver_crash("s1", "simulated crash").is_ok()) return 1;
                                     children_shadow = 0;
-            trace.push_back(emit_state("crash"));
+            record(emit_state("crash"));
         } else if (c < 86 && snap->open_turn != 0 && snap->driver_alive && faulty.empty()) {
             // Row 1.15, the same model action by another path: a stdout line over the reader's limit, no newline,
             // ends the open turn and stops the driver (handle_oversized_lines); the next poll's exit path reaps it.
@@ -650,7 +789,7 @@ int main(int argc, char** argv) {
             children_shadow = 0;
             TraceStep cut = emit_state("crash");
             cut.via = "reader";
-            trace.push_back(std::move(cut));
+            record(std::move(cut));
             ++reader_cuts;
         } else if (c < 90 && snap->open_turn == 0 && children_shadow == 0 && !snap->driver_alive &&
                    !(snap->meter.has_value() && !zero_quota_window(snap->config.harness, false, snap->meter->quota, snap->config.model).empty())) {
@@ -658,7 +797,7 @@ int main(int argc, char** argv) {
             cfg.account_has_fallback = has_fallback;
             cfg.harness = has_fallback ? Harness::Antigravity : Harness::Mock;
             if (!mgr->create_or_update_session(cfg).is_ok()) return 1;
-            trace.push_back(emit_state("fallback", has_fallback));
+            record(emit_state("fallback", has_fallback));
         } else if (c < 97 && (mgr->updater().book("mock")->installed_version == "1.0.0") && snap->open_turn == 0 && faulty != "unverifiedcli") {
             const bool canary_ok = (next_rand() % 2u == 0);
             static int next_patch = 1; const std::string cand_ver = "1." + std::to_string(next_patch++) + ".0";
@@ -681,14 +820,55 @@ int main(int argc, char** argv) {
             const UpdateResult ures = mgr->updater().apply_verified_update(
                 "mock", clock * 1000ULL, cand_ver, trusted, UpdatePolicy{}, true, ports);
             if (ures.end == UpdateResult::End::Updated) {
-                                trace.push_back(emit_state("try_cli", false, true, true));
+                                record(emit_state("try_cli", false, true, true));
             } else if (ures.end == UpdateResult::End::RolledBack) {
                 // Keeps BrokenOnce refused; next_patch tries next version cleanly.
-                trace.push_back(emit_state("try_cli", false, true, false));
+                record(emit_state("try_cli", false, true, false));
             }
+        } else if (c >= 97 && faulty.empty() && cfg.harness == Harness::Mock && snap->driver_alive &&
+                   [&] {
+                       // Row 2.7: the person's stop, the harness's own wake, a sign-out and a sign-in.
+                       const std::uint32_t d = next_rand() % 5u;
+                       if (d == 0 && snap->open_turn == 0 && snap->queue.empty() && !snap->stopped_by_person) {
+                           if (!mgr->blank_slate("s1").is_ok()) return false;
+                           record(emit_state("person_stop"));
+                           return true;
+                       }
+                       if (d == 1) {
+                           host.enqueue_stdout_all(proto::encode_driver_message(proto::Wake{"walk-wake"}));
+                           if (!mgr->poll_session("s1", 0, clock * 1000ULL).is_ok()) return false;
+                           record(emit_state("driver_wake"));
+                           return true;
+                       }
+                       if (d == 2 && snap->open_turn != 0) {
+                           proto::Error e;
+                           e.cause = "signed out";
+                           e.code = proto::ErrorCode::NoCredential;
+                           e.turn = snap->open_turn;
+                           host.enqueue_stdout_all(proto::encode_driver_message(e));
+                           if (!mgr->poll_session("s1", 0, clock * 1000ULL).is_ok()) return false;
+                           record(emit_state("sign_out"));
+                           return true;
+                       }
+                       if (d == 3 && snap->sign_in_held && snap->queue.empty()) {
+                           if (!mgr->resume_after_sign_in("s1", clock * 1000ULL).is_ok()) return false;
+                           record(emit_state("sign_in"));
+                           return true;
+                       }
+                       if (d == 4 && snap->open_turn != 0) {
+                           // Another AI's message into the open turn, as the engine's bus delivery steers it: refused
+                           // while held.
+                           if (!mgr->steer_open_turn("s1", "peer-steer", false, nullptr, clock * 1000ULL).is_ok())
+                               return false;
+                           record(emit_state("peer_steer"));
+                           return true;
+                       }
+                       return false;
+                   }()) {
+            // the step is in the trace
         } else {
             ++clock;
-            trace.push_back(emit_state("tick"));
+            record(emit_state("tick"));
         }
     }
 
@@ -752,12 +932,17 @@ int main(int argc, char** argv) {
             << ", cliActive |-> " << r.cli_active
             << ", mcpWait |-> " << tbool(r.mcp_wait)
             << ", inFlightSteers |-> " << r.in_flight_steers
+            << ", signInHeld |-> " << tbool(r.sign_in_held)
+            << ", stopped |-> " << tbool(r.stopped)
+            << ", wakesQueued |-> " << r.wakes_queued
+            << ", openWake |-> " << tbool(r.open_wake)
             << ", via |-> \"" << r.via << "\""
             << ", storeOk |-> " << tbool(r.store_ok)
             << ", storedOpen |-> " << r.stored_open
             << ", storedSeq |-> " << r.stored_seq
             << ", storedOut |-> " << tbool(r.stored_out)
-            << ", wrote |-> " << r.wrote << "]";
+            << ", wrote |-> " << r.wrote
+            << ", queueLen |-> " << r.queue_len << "]";
         if (i + 1 < trace.size()) out << ",";
         out << "\n";
     }

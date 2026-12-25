@@ -31,19 +31,54 @@ if(NOT TARGET nexus_app_sync)
     add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../sync sync_build EXCLUDE_FROM_ALL)
 endif()
 
+# The transcript's moving parts that hold no window and know no Prax: the scroller, find's matches, the image menu's
+# gesture, what a copy writes. A library of its own, so that the Prax layer (app/window_prax) links it and nothing else.
+add_library(nexus_app_window_motion STATIC
+    scroll_glide.h
+    scroll_glide.cpp
+    transcript_find.h
+    transcript_find.cpp
+    clip_content.h
+    clip_content.cpp
+    image_menu.h
+    quote_text.h
+    entry_lines.h
+    entry_lines.cpp
+    transcript_items.h
+    transcript_items.cpp
+)
+# For the types of a transcript's entries alone: nothing of app/sync or the store is linked.
+target_include_directories(nexus_app_window_motion PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/../sync
+    ${CMAKE_CURRENT_SOURCE_DIR}/../store ${CMAKE_CURRENT_SOURCE_DIR}/../../core)
+target_include_directories(nexus_app_window_motion PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_options(nexus_app_window_motion PRIVATE ${app_window_warnings})
+
 add_library(nexus_app_window STATIC
     window.h
     chrome.h
+    dashboard_page.h
+    page_turns.h
     chrome.cpp
     client_lock.h
     client_lock.cpp
+    composer.h
+    disconnected.h
+    disconnected.cpp
     transcript.h
     transcript.cpp
+    transcript_control.h
     secret_dialog.h
     secret_dialog.cpp
+    sound_events.h
     terminal_audio.h
     terminal_audio.cpp
     prompt_lines.h
+    scanner_glow.h
+    scanner_strip.h
+    scanner_strip.cpp
+    session_menu.h
+    drop_menu.h
+    joined_shape.h
     widget_renderer.h
     widget_renderer.cpp
     window_shell.h

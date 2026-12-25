@@ -79,7 +79,8 @@ struct TestHandler final : public AppHandler {
     std::vector<Channel> received_channels;
     std::vector<ProcessNotice> notices;
     std::vector<FrameTick> ticks;
-    std::vector<Input> inputs;
+    std::vector<Input> inputs, pastes;
+    int images = 0;
     std::vector<std::uint64_t> beats;
 
     Status on_handover(std::uint64_t gen, const std::vector<std::uint8_t>& payload) override {
@@ -101,6 +102,11 @@ struct TestHandler final : public AppHandler {
     }
     Status on_input(const Input& input) override {
         inputs.push_back(input);
+        return Status{};
+    }
+    Status on_clipboard(const Input& input, Handle image) override {
+        pastes.push_back(input);
+        images += image.valid() ? 1 : 0;
         return Status{};
     }
     Status on_heartbeat(const nexus::core::interface::Heartbeat& beat) override {
@@ -509,6 +515,39 @@ void test_channels_processes_surfaces_and_swap_drain() {
     CHECK_OK(w_host.submit_surface(wa_conn, surf, std::move(surf_b)));
     CHECK_OK(core_w.recv(wc_conn, tmp));
     CHECK(tmp.kind == MessageKind::surface && tmp.surface.frame_number == 12 && tmp.handle.valid());
+
+    // A tick answered "unchanged" is a surface with no handle, and only a core that speaks minor 1 is sent one.
+    CHECK(w_host.agreed_minor() == 1);
+    CHECK_OK(w_host.submit_unchanged(wa_conn, 13));
+    CHECK_OK(core_w.recv(wc_conn, tmp));
+    CHECK(tmp.kind == MessageKind::surface && tmp.surface.unchanged && tmp.surface.frame_number == 13 && !tmp.handle.valid());
+    CHECK_REFUSED(s_host.submit_unchanged(sa_conn, 13), Code::invalid);
+
+    // A paste reaches the handler with its image's file.
+    Message paste;
+    paste.kind = MessageKind::input;
+    paste.input.kind = InputKind::paste;
+    paste.input.text = "words";
+    paste.input.image_bytes = 4;
+    Handle image_a, image_b;
+    CHECK_OK(local_pair(image_a, image_b));
+    paste.handle = std::move(image_a);
+    CHECK_OK(core_w.send(wc_conn, paste));
+    TestHandler pasted;
+    CHECK_OK(w_host.recv_once(wa_conn, pasted));
+    CHECK(pasted.pastes.size() == 1 && pasted.images == 1 && pasted.inputs.empty());
+
+    nexus::core::interface::Limits old_core;
+    old_core.minor = 0;
+    AppHost o_host(wcfg);
+    Session core_o(Role::core, old_core);
+    Handle oc_conn, oa_conn;
+    Hello oh;
+    CHECK_OK(connect_host(o_host, core_o, oc_conn, oa_conn, oh));
+    CHECK_OK(o_host.mark_ready(oa_conn));
+    CHECK(o_host.agreed_minor() == 0);
+    CHECK_REFUSED(o_host.submit_unchanged(oa_conn, 1), Code::invalid);
+    CHECK(o_host.phase() == AppPhase::ready);
 }
 
 void test_rescue_chord_double_guard_and_zero_sleep_deadlines() {

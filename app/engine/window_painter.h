@@ -39,6 +39,7 @@ struct WindowPaint {
 struct WindowOutput {
     bool has_caret = false;               // text is being edited, and its caret is here, logical px: an input method's place
     float caret_x = 0.0f, caret_y = 0.0f, caret_w = 0.0f, caret_h = 0.0f;
+    bool secret = false;                  // and what is typed there is a secret: the platform's secure keyboard entry
     std::uint8_t cursor = 0;              // Prax's cursor over the window (pr/app_input.h PrAppCursor), 0 the arrow
 };
 
@@ -67,6 +68,10 @@ public:
     // and that says it is for it (Element::keyboard); false when there is none, and it is the hand-drawn window's.
     virtual bool focused_input(const core::interface::Input& input, double time_s, Events& events) = 0;
 
+    // Whether the key focused_input took last types nothing: the text that follows it is dropped, whatever has the
+    // keyboard by then (Space on a button whose press puts the keyboard back in the prompt).
+    virtual bool keeps_text() const { return false; }
+
     // Whether the window holds a press (not one that began on the hand-drawn page).
     virtual bool holds_press() const = 0;
 
@@ -80,6 +85,10 @@ public:
 
     // As of the last frame or input.
     virtual WindowOutput output() const = 0;
+
+    // Whether the tree in force draws the menus that drop from the header, and has their input; otherwise the hand-drawn
+    // window does.
+    virtual bool draws_menus() const { return false; }
 
     // Whether an animation is running, so another frame is wanted though nothing changed.
     virtual bool wants_frame(double time_s) const = 0;

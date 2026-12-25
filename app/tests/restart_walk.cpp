@@ -32,7 +32,7 @@
 //
 // usage: app_engine_restart_walk SEED STEPS OUT.tla [--faulty-KIND] [--script=op:tab,op:tab,...]
 // A script replaces the seeded choice with the operations given (for one finding's shortest sequence); the
-// operations are prompt, stop, restart, mail, out, done, exit, bootok, booterr, timeout, stdinclose, queuefull and
+// operations are prompt, enter, stop, restart, mail, out, done, exit, bootok, booterr, timeout, stdinclose, queuefull and
 // queuedrain, the tabs a1, a2 and b1.
 //
 // The three --faulty-KIND switches make this build do one wrong thing a real bug would, in the walk only (the
@@ -43,8 +43,10 @@
 #include "app/drivers/hook_calls.h"
 #include "app/drivers/protocol.h"
 #include "app/drivers/sessions.h"
+#include "app/engine/claude_token.h"
 #include "app/engine/engine.h"
 #include "app/sync/prompt_outbox.h"
+#include "app/sync/session_action.h"
 
 #include <algorithm>
 #include <array>
@@ -258,6 +260,11 @@ private:
             if (line.find("\"method\":\"initialize\"") != std::string_view::npos) {
                 p.boot_kind = 1;
                 p.boot_id = json_id(line).value_or(0);
+            } else if (line.find("\"method\":\"account/read\"") != std::string_view::npos) {
+                // Between the two it reads its account (models/CodexBoot.tla has that step): signed in, and answered at
+                // once, so a bootok goes from initialize to the thread as the model has it.
+                p.out.push_back("{\"id\":" + std::to_string(json_id(line).value_or(0)) +
+                                R"(,"result":{"account":{"type":"chatgpt","email":"person@example.com","planType":"plus"},"requiresOpenaiAuth":true}})");
             } else if (line.find("\"method\":\"thread/start\"") != std::string_view::npos ||
                        line.find("\"method\":\"thread/resume\"") != std::string_view::npos) {
                 p.boot_kind = 2;
@@ -361,12 +368,13 @@ private:
 };
 
 enum class Op {
-    Prompt, Stop, Restart, Mail, Out, Done, Exit, BootOk, BootErr, Timeout, StdinClose, QueueFull, QueueDrain
+    Prompt, Enter, Stop, Restart, Mail, Out, Done, Exit, BootOk, BootErr, Timeout, StdinClose, QueueFull, QueueDrain
 };
 
 const char* op_name(Op op) {
     switch (op) {
     case Op::Prompt: return "prompt";
+    case Op::Enter: return "enter";
     case Op::Stop: return "stop";
     case Op::Restart: return "restart";
     case Op::Mail: return "mail";
@@ -400,6 +408,8 @@ struct TabState {
     std::set<int> held;      // the bus: messages for the tab it holds (MessageStage::Held)
     std::set<int> waiting;   // the bus: messages for the tab not yet taken by a driver (Queued, WakeFailed, TakenPending)
     std::set<int> written;   // of those held, waiting or queued: written to a driver of the tab at least once
+    std::uint32_t failed_starts = 0;  // SessionSnapshot::failed_starts and starts_held
+    bool starts_held = false;
     int steers = 0;          // messages of other AIs accepted as steers and not yet written
     std::set<int> live_ids() const {
         std::set<int> all = held;
@@ -438,7 +448,8 @@ std::string State::text() const {
                walk::boolean(x.stopped) + ", down |-> " + walk::boolean(x.down) + ", wr |-> " + tla_str(x.wr) +
                ", stale |-> " + std::to_string(x.stale) + ", strays |-> " + std::to_string(x.strays) +
                ", said |-> " + walk::boolean(x.said) + ", bh |-> " + tla_set(x.held) + ", bq |-> " +
-               tla_set(x.waiting) + ", w |-> " + tla_set(x.written) + ", steers |-> " + std::to_string(x.steers) +
+               tla_set(x.waiting) + ", w |-> " + tla_set(x.written) + ", fs |-> " + std::to_string(x.failed_starts) + ", sh |-> " +
+               walk::boolean(x.starts_held) + ", steers |-> " + std::to_string(x.steers) +
                "]";
     }
     out += "], busStop |-> [";
@@ -507,9 +518,10 @@ struct Walk {
         cfg.driver_process_host_override = &host;
         eng = std::make_unique<engine::UnifiedServerEngine>(cfg);
         if (!eng->open().ok()) return false;
-        // The walk's Claude has no account: it starts with no sign-in, as a manager outside the engine starts it
-        // (set_claude_token_source). A start refused for want of one is engine_claude_token_test's.
-        eng->drivers().set_claude_token_source(nullptr);
+        // A Claude starts only with a login (claude_token.h): a made-up one, for the walk's answering host.
+        eng->drivers().set_claude_token_source([](const dr::SessionConfig&, int& fd) {
+            return engine::claude_token_pipe("made-up-sign-in-not-real", fd);
+        });
         for (int a = 0; a < 2; ++a) {
             vault::PqIdentity id;
             if (!eng->vault().create_seat_identity(kAiName[a], kAiName[a], vault::Owner{"made-up-owner"}, id, true, false).ok())
@@ -542,7 +554,10 @@ struct Walk {
                 c.harness = dr::Harness::Mock;
             }
             if (!eng->drivers().create_or_update_session(c).is_ok()) return false;
-            if (!eng->drivers().start_driver(c.session_id).is_ok()) return false;
+            if (const auto started = eng->drivers().start_driver(c.session_id); !started.is_ok()) {
+                std::fprintf(stderr, "restart walk: %s did not start: %s\n", c.ai_name.c_str(), started.message().c_str());
+                return false;
+            }
         }
         settle();
         return true;
@@ -591,6 +606,8 @@ struct Walk {
             }
             x.stopped = snap->stopped_by_person;
             x.down = snap->driver_down;
+            x.failed_starts = snap->failed_starts;
+            x.starts_held = snap->starts_held;
             x.wr = !x.live ? "ok" : p->wr == Wr::Ok ? "ok" : p->wr == Wr::Closed ? "closed" : "full";
             x.stale = host.stale(t);
             x.strays = host.strays(t, p != nullptr ? p->pid : -1) + host.beside[t];
@@ -663,6 +680,19 @@ struct Walk {
         }).is_ok();
     }
 
+    // The person's empty Enter in the tab, as the window sends it.
+    bool window_enter(int t) {
+        sync::SyncCommand command;
+        command.client_id = "walk";
+        command.client_epoch = 1;
+        command.cmd_seq = ++cmd_seq;
+        command.name = sync::kCmdSessionTakeQueue;
+        std::string id;
+        return eng->store().transact([&](store::Transaction& tx) {
+            return sync::enqueue_action_in_tx(tx, command, sid[t], {}, id);
+        }).is_ok();
+    }
+
     // The answer a /restart gave the person in the tab: the last notice it added to the transcript.
     std::string restart_answer(int t, std::size_t from) {
         const dr::SessionSnapshot* snap = eng->drivers().session(sid[t]);
@@ -690,6 +720,12 @@ struct Walk {
         const bool running = x.live && p != nullptr && !p->ghost;
         switch (op) {
         case Op::Prompt: return x.queue.size() < kQueueMax;
+        case Op::Enter: {
+            const auto* snap = eng->drivers().session(sid[t]);
+            if (!snap->stopped_by_person && !snap->await_person) return false;
+            return std::none_of(snap->queue.begin(), snap->queue.end(),
+                                [](const auto& q) { return !q.is_peer && !q.is_wake; });
+        }
         case Op::Stop:
         case Op::Restart: return true;
         case Op::Mail: return x.queue.size() < kQueueMax && x.live_ids().size() < static_cast<std::size_t>(kMailMax);
@@ -739,6 +775,9 @@ struct Walk {
             (void)window_prompt(t, host.person_token);
             break;
         }
+        case Op::Enter:
+            (void)window_enter(t);
+            break;
         case Op::Stop:
             (void)window_prompt(t, "/stop");
             break;
@@ -865,6 +904,10 @@ struct Walk {
         settle();
         // The person's prompt of this step was accepted: it was written to the tab's driver, or it waits in its queue.
         bool took = host.person_written;
+        if (op == Op::Enter) {
+            const auto* snap = eng->drivers().session(sid[t]);
+            took = !snap->stopped_by_person && !snap->await_person;
+        }
         if (op == Op::Prompt && !took) {
             for (const auto& q : eng->drivers().session(sid[t])->queue) {
                 if (!q.is_peer && q.text.find(host.person_token) != std::string::npos) took = true;
@@ -895,11 +938,11 @@ struct Choice {
 
 // By weight; an operation that is not possible in the state is drawn again. Done and BootOk are the heaviest, so that
 // turns end and boots finish often enough for mail to flow between the stops and restarts.
-constexpr std::array<Choice, 13> kChoices = {{
+constexpr std::array<Choice, 14> kChoices = {{
     {Op::Prompt, 8, true},   {Op::Stop, 3, true},      {Op::Restart, 5, true},    {Op::Mail, 8, true},
     {Op::Out, 3, true},      {Op::Done, 20, true},     {Op::Exit, 2, true},       {Op::BootOk, 16, true},
     {Op::BootErr, 1, true},  {Op::Timeout, 1, false},  {Op::StdinClose, 1, true}, {Op::QueueFull, 2, true},
-    {Op::QueueDrain, 4, true},
+    {Op::QueueDrain, 4, true}, {Op::Enter, 3, true},
 }};
 
 }  // namespace

@@ -83,6 +83,9 @@ void to_interface_input(WindowEvent& src, interface::Input& dst) {
     dst.x = src.x; dst.y = src.y; dst.dx = src.dx; dst.dy = src.dy;
     dst.button = src.button; dst.scroll_phase = src.scroll_phase; dst.focused = src.focused;
     dst.width_px = src.width_px; dst.height_px = src.height_px; dst.scale = src.scale;
+    dst.clicks = src.clicks; dst.scroll_lines = src.scroll_lines;
+    dst.selection_start = src.selection_start; dst.selection_end = src.selection_end;
+    dst.files = std::move(src.files); dst.image_bytes = src.image_bytes; dst.read_failed = src.read_failed;
 }
 
 Presenter::Presenter(TraceObserver* observer) : observer_(observer) {}
@@ -130,6 +133,14 @@ void Presenter::close() {
 BackendKind Presenter::backend() const noexcept { return host_ ? host_->kind() : BackendKind::headless; }
 bool Presenter::has_native_display() const noexcept { return host_ && host_->has_native_display(); }
 bool Presenter::wants_frames() const noexcept { return host_ && host_->wants_frames(); }
+void Presenter::configure_overlay(const OverlaySettings& settings) { if (host_) host_->configure_overlay(settings); }
+void Presenter::hide_overlay(bool hand_off) { if (host_) host_->hide_overlay(hand_off); }
+void Presenter::show_overlay() { if (host_) host_->show_overlay(); }
+void Presenter::set_there(bool there) { if (host_) host_->set_there(there); }
+bool Presenter::take_reopened() { return host_ && host_->take_reopened(); }
+bool Presenter::take_quit_asked() { return host_ && host_->take_quit_asked(); }
+void Presenter::on_terminate(std::function<void()> prepare) { if (host_) host_->on_terminate(std::move(prepare)); }
+bool Presenter::take_overlay_notice(OverlayNotice& out) { return host_ && host_->take_overlay_notice(out); }
 bool Presenter::native_close_requested() const noexcept { return host_ && host_->native_close_requested(); }
 
 PresenterSnapshot Presenter::snapshot() const noexcept {
@@ -227,8 +238,9 @@ Status Presenter::set_geometry(const WindowGeometry& geom) {
 Status Presenter::write_stream_slot(OwnerStream& stream, const SurfaceDesc& desc, const std::uint8_t* rgba_pixels,
                                     platform::Handle native_handle) {
     if (!is_valid_dim(desc.width_px, desc.height_px)) return Status{Code::invalid, 0, "submit_surface: bad dimensions"};
-    const std::uint32_t stride = desc.stride != 0 ? desc.stride : desc.width_px * 4u;
-    if (stride < desc.width_px * 4u) return Status{Code::invalid, 0, "submit_surface: stride too small"};
+    const std::uint32_t row = desc.width_px * bytes_per_pixel(desc.format);
+    const std::uint32_t stride = desc.stride != 0 ? desc.stride : row;
+    if (stride < row) return Status{Code::invalid, 0, "submit_surface: stride too small"};
     if (!rgba_pixels && !native_handle.valid()) return Status{Code::invalid, 0, "submit_surface: null pixels and handle"};
 
     int chosen = -1;
@@ -427,6 +439,7 @@ Status Presenter::tick_frame(interface::FrameTick& out_tick) {
     Status pst = host_->poll_events(polled.data(), polled.size(), n_polled, pg);
     if (!pst.ok()) return pst;
     if (validate_geometry(pg).ok()) {
+        geom_.headroom = pg.headroom; geom_.potential_headroom = pg.potential_headroom; geom_.notch = pg.notch;
         const bool layout_changed = layout_geometry_changed(pg, geom_);
         const bool focus_changed = pg.focused != geom_.focused;
         if (layout_changed || focus_changed) {
@@ -477,9 +490,34 @@ Status Presenter::tick_frame(interface::FrameTick& out_tick) {
     }
 
     out_tick = {frame_counter_, geom_.width_px, geom_.height_px,
-                static_cast<float>(geom_.width_px) / geom_.scale, static_cast<float>(geom_.height_px) / geom_.scale, geom_.scale};
+                static_cast<float>(geom_.width_px) / geom_.scale, static_cast<float>(geom_.height_px) / geom_.scale, geom_.scale,
+                0, geom_.headroom, geom_.potential_headroom, geom_.notch.left, geom_.notch.top, geom_.notch.right, geom_.notch.bottom};
     emit(TraceOp::commit_frame, presented_owner_, presented_w_, presented_h_, stretched_);
     return Status{};
+}
+
+Status Presenter::frame_unchanged(OwnerId owner, std::uint64_t tick) {
+    if (!open_) return Status{Code::closed, 0, "frame_unchanged: window not open"};
+    OwnerStream* st = find_stream(owner);
+    if (!st) return Status{Code::not_found, 0, "frame_unchanged: owner has no surface"};
+    if (st->ready_idx >= 0) {
+        st->ring[st->ready_idx].desc.answers_tick = tick;  // still to be shown, and said to be then
+    } else if (st->presented_idx >= 0) {
+        SurfaceDesc& shown = st->ring[st->presented_idx].desc;
+        shown.answers_tick = tick;
+        if (presented_owner_ == owner && surface_matches_window(shown, geom_)) host_->frame_shown(tick);
+    }
+    return Status{};
+}
+
+Status Presenter::wait(const std::vector<platform::native_handle>& connections, FrameWake& out) {
+    out = FrameWake{};
+    if (!open_) return Status{Code::closed, 0, "wait: window not open"};
+    return host_->wait(connections, out);
+}
+
+void Presenter::unwatch() noexcept {
+    if (host_) host_->unwatch();
 }
 
 void Presenter::enqueue_event(WindowEvent ev) noexcept {
@@ -500,7 +538,8 @@ bool Presenter::pop_input(interface::Message& scratch_msg, OwnerId& out_target, 
         ev_head_ = (ev_head_ + 1) % kInputQueueCapacity;
         --ev_count_;
         // The rescue terminal has no bracketed-paste handling for clipboard text.
-        if (!ev.paste_text.empty() && (rescue_active_ || active_owner_ == kRescueOwner)) continue;
+        const bool clipboard = ev.kind == interface::InputKind::paste || ev.kind == interface::InputKind::drop;
+        if ((clipboard || !ev.paste_text.empty()) && (rescue_active_ || active_owner_ == kRescueOwner)) continue;
         if (is_platform_rescue_chord(ev, opts_.interface_rescue, opts_.intercept_platform_rescue)) {
             if (fault_leak_rescue_) {
                 rescue_leaked_ = true; scratch_msg.kind = interface::MessageKind::input;
@@ -548,6 +587,7 @@ bool Presenter::pop_input(interface::Message& scratch_msg, OwnerId& out_target, 
             if (ev.kind == interface::InputKind::key_down) suppress_rescue_release_ = false;
         }
         scratch_msg.kind = interface::MessageKind::input;
+        scratch_msg.handle = ev.image ? std::move(*ev.image) : platform::Handle{};
         to_interface_input(ev, scratch_msg.input);
         out_target = rescue_active_ ? kRescueOwner : active_owner_;
         emit(TraceOp::input_event, out_target, 0, 0, false);

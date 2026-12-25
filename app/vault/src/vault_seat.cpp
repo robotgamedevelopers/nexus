@@ -610,6 +610,16 @@ Status VaultStore::load_seat_payload(std::string_view caller_ai, std::string_vie
     return Status::success();
 }
 
+// Whether the seat file at `path` still holds exactly `before` (empty: there was none). A file that cannot be read is
+// not known to, so false.
+static bool seat_file_is(const std::string& path, const SecretBytes& before) {
+    SecretBytes now;
+    const Status rs = fs::secure_read_file(path, 16u * 1024u * 1024u, now, true);
+    if (rs.code == ErrorCode::missing_key) return before.empty();
+    return rs.ok() && now.size() == before.size() && !before.empty() &&
+           std::memcmp(now.data(), before.data(), before.size()) == 0;
+}
+
 Status VaultStore::upsert_seat_payload(std::string_view seat, std::string_view name, const SecretBytes& value,
                                        bool is_key_seed, const PqIdentity& identity, std::size_t symmetric_bits) {
     if (symmetric_bits != 256) {
@@ -627,17 +637,26 @@ Status VaultStore::upsert_seat_payload(std::string_view seat, std::string_view n
     Status ls = fs::SlotLock::acquire(lock_path(seat), lock);
     if (!ls.ok()) return ls;
 
-    VaultPayload payload;
-    Status load_s = load_seat_payload(rec.ai_name, seat, identity, payload, /*allow_uninitialized_empty=*/true);
-    if (!load_s.ok()) return load_s;
-
+    // A change a failure left staged is finished first, and only then is the seat read: finishing it can replace the
+    // seat's file, its recipient and its minted keys, and a write made from what was there before would undo them.
     std::error_code iec;
     if (std::filesystem::exists(intent_file_path(seat), iec)) {
         if (Status rs_int = recover_intents(); !rs_int.ok()) return rs_int;
         if (std::filesystem::exists(intent_file_path(seat), iec)) {
             return Status::fail(ErrorCode::io_error, "pending intent could not be cleared", std::string(seat));
         }
+        if (Status again = verify_seat_identity({}, seat, identity, &rec); !again.ok()) {
+            // io_error: accept_secret then holds the value for a flush with the seat's new key, never drops it.
+            return Status::fail(ErrorCode::io_error, "the seat's key changed while it was written: " + again.message,
+                                std::string(seat), again.expected_recipient, again.got_recipient,
+                                "load the seat's key again and flush");
+        }
     }
+
+    VaultPayload payload;
+    Status load_s = load_seat_payload(rec.ai_name, seat, identity, payload, /*allow_uninitialized_empty=*/true);
+    if (!load_s.ok()) return load_s;
+
     if (is_key_seed) {
         payload.key_seeds[std::string(name)] = value;
     } else {
@@ -748,6 +767,17 @@ Status VaultStore::flush_pending(const std::map<std::string, PqIdentity>& seat_k
     return Status::success();
 }
 
+void VaultStore::forget_pending(std::string_view seat, std::string_view name) {
+    for (auto& p : pending_) {
+        if (!p.is_key_seed && p.seat == seat && p.name == name) p.value.clear();
+    }
+    pending_.erase(std::remove_if(pending_.begin(), pending_.end(),
+                                  [&](const PendingSecret& p) {
+                                      return !p.is_key_seed && p.seat == seat && p.name == name;
+                                  }),
+                   pending_.end());
+}
+
 bool VaultStore::has_pending_for(std::string_view seat, std::string_view name) const noexcept {
     for (const auto& p : pending_) {
         if (p.seat == seat && p.name == name) return true;
@@ -806,16 +836,6 @@ Status VaultStore::list_secret_names(std::string_view caller_ai, std::string_vie
     }
     names_out.assign(names.begin(), names.end());
     return Status::success();
-}
-
-// Whether the seat file at `path` still holds exactly `before` (empty: there was none). A file that cannot be read is
-// not known to, so false.
-static bool seat_file_is(const std::string& path, const SecretBytes& before) {
-    SecretBytes now;
-    const Status rs = fs::secure_read_file(path, 16u * 1024u * 1024u, now, true);
-    if (rs.code == ErrorCode::missing_key) return before.empty();
-    return rs.ok() && now.size() == before.size() && !before.empty() &&
-           std::memcmp(now.data(), before.data(), before.size()) == 0;
 }
 
 Status VaultStore::rekey_seat(std::string_view seat, const PqIdentity& old_or_recovery_identity,
@@ -1043,8 +1063,16 @@ Status VaultStore::mint_identity_keys(std::string_view seat, const PqIdentity& i
     if (Status iws = fs::durable_replace(intent_file_path(seat), intent.data(), intent.size()); !iws.ok()) {
         return abort_mint(iws, false);
     }
+    SecretBytes before;
+    (void)fs::secure_read_file(seat_file_path(seat), 16u * 1024u * 1024u, before, true);
     if (Status sws = fs::durable_replace(seat_file_path(seat), blob.data(), blob.size()); !sws.ok()) {
-        return abort_mint(sws, true);
+        // As in rekey_seat: once the new file may be in place the intent stays, so that the registry gets its public
+        // keys at the next write or open. Dropped, it would go on naming keys whose seeds are gone.
+        if (seat_file_is(seat_file_path(seat), before)) return abort_mint(sws, true);
+        if (secret_observer_) {
+            for (const auto& kv : payload.key_seeds) secret_observer_(kv.first, kv.second);
+        }
+        return sws;
     }
     if (secret_observer_) {
         for (const auto& kv : payload.key_seeds) secret_observer_(kv.first, kv.second);

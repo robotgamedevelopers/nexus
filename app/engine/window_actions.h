@@ -11,6 +11,7 @@
 #include "app/window/window_shell.h"
 
 #include <cstddef>
+#include <functional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -18,6 +19,10 @@
 namespace nexus::app::engine {
 
 class UnifiedWindowEngine;
+class WindowEditsWriter;
+
+// Gives a web address to the system's browser; false when it could not.
+using OpenUrl = std::function<bool(const std::string& url)>;
 
 // What an action may act on.
 struct WindowActionContext {
@@ -25,6 +30,8 @@ struct WindowActionContext {
     double now_s = 0.0;                       // the window's clock
     sync::WindowSync* sync = nullptr;         // null: no server
     UnifiedWindowEngine* engine = nullptr;    // null in a test without one
+    const WindowEditsWriter* clips = nullptr;                    // what the elements handed over with this event
+    const OpenUrl* open_url = nullptr;        // null, or empty: this window opens none
 };
 
 struct WindowActionResult {
@@ -33,7 +40,8 @@ struct WindowActionResult {
     std::vector<std::string> refused;      // why each of the others was not
 };
 
-// Carries out the JSON list `actions_json` (null is an empty list), in order.
+// Carries out the JSON list `actions_json` (null is an empty list), in order. While the window is locked, read from the
+// shell's lock before the first, only an action marked for it is.
 WindowActionResult run_window_actions(const WindowActionContext& context, std::string_view actions_json);
 
 // Whether the table has an action of this name.

@@ -97,7 +97,7 @@ public:
         ci::Input enter;
         enter.kind = ci::InputKind::key_down;
         enter.key_sym = 13u;
-        window_.route_input(enter);
+        nexus::app::test::send_with_enter(window_, enter);
         pump_all();
         test::require(window_.shell().draft_for_session(t.session_id).text.empty(),
                       "accepted command cleared draft on window peer");
@@ -314,8 +314,9 @@ void test_two_windows_account_isolation(const char* repo_root) {
 
         host.enqueue_stdout(
             "alpha",
-            std::string(R"({"type":"rate_limit_event","rate_limit_info":{"status":"rejected","resetsAt":)") +
+            std::string(R"({"type":"rate_limit_event","rate_limit_info":{"status":"rejected","rateLimitType":"five_hour","resetsAt":)") +
                 std::to_string(kResetSec) + R"(,"message":"Usage limit reached on acct-a"}})");
+        host.enqueue_stdout("alpha", R"({"type":"result","subtype":"error_during_execution","is_error":true})");
         test::require(pump_until([&] {
                           const auto* drv = server.drivers().session(alpha_sid);
                           const auto* sa = win_a.session_status(alpha_id);

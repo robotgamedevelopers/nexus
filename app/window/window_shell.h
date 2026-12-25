@@ -1,13 +1,18 @@
 // Engine Layer A11: Window Shell & Core L7 Handover Codec (n2-app-11-window).
 // Coordinates Chrome/TabStrip, ClientLock, A10 SessionCursorEngine sync, Inline Images (#1098),
-// TerminalTabView, UiAudioEngine, and 240 Hz WidgetRenderer across Engine swaps without drops.
+// TerminalTabView, and 240 Hz WidgetRenderer across Engine swaps without drops.
 #pragma once
 
 #include "chrome.h"
 #include "client_lock.h"
+#include "disconnected.h"
 #include "codec.h"
+#include "pressed_prompts.h"
 #include "secret_dialog.h"
+#include "sound_events.h"
+#include "dashboard_page.h"
 #include "terminal_audio.h"
+#include "transcript_control.h"
 #include "transcript.h"
 #include "widget_renderer.h"
 
@@ -125,7 +130,8 @@ public:
                                               std::string ai_name,
                                               std::string account,
                                               std::string key_name,
-                                              std::string request_id);
+                                              std::string request_id,
+                                              std::string line = {});
     [[nodiscard]] Status paste_into_secret_dialog(std::string_view text);
     SecretPromptOutcome submit_secret_dialog(const SecretDialogController::SaveSecretFn& save_fn = {});
     SecretResultNotice cancel_secret_dialog(bool refused = false);
@@ -139,6 +145,26 @@ public:
     using ArchiveSubmitFn = std::function<bool(std::uint64_t, std::uint64_t)>;
     void set_session_archive_handlers(ArchiveTargetFn target, ArchiveSubmitFn submit);
     bool archive_question_open() const noexcept;
+    // The question's words and the session it names (empty for an unnamed one); empty when none is open.
+    std::string archive_question_label() const;
+    // /help's sheet, over the whole window: only a painter that draws the cards shows it, so it is open under no other.
+    void set_help(bool open) noexcept { help_ = open; }
+    bool help_open() const noexcept { return help_ && painter_cards_ && lock_.draws_content(); }
+    // The window's painter draws the cards (the secret dialog, the archive question) and has their input: the hand-drawn
+    // window draws neither. False while the painter has no window to show, when the hand-drawn ones are what the person
+    // sees (app/engine/window_host.h).
+    void set_painter_cards(bool drawn);
+    // The server is lost (disconnected.h), and its card stands over the tab in front, a dashboard's or an AI's: nothing
+    // typed, pressed or scrolled reaches that tab. Only where the painter draws the card.
+    DisconnectNotice& disconnect_notice() noexcept { return disconnect_; }
+    bool disconnected_holds() const noexcept;
+    // The server and this window do not speak one wire: why, in the one line that says which end to update; empty for
+    // none. Its card stands at once in the Disconnected card's place.
+    void set_link_refusal(std::string line) { link_refusal_ = std::move(line); }
+    const std::string& link_refusal() const noexcept { return link_refusal_; }
+    // What the held tab had going ends: its menu, a selection being dragged or standing, a composition.
+    void end_held_tab_input();
+    bool painter_cards() const noexcept { return painter_cards_; }
 
     // R248: Per-tab menus, pickers & popups suppress prompt caret/selection while open and restore on dismissal:
     [[nodiscard]] Status open_tab_menu(std::uint64_t tab_id, TabMenuKind kind);
@@ -168,7 +194,7 @@ public:
     // A native press/release pair is optional for callers that already deliver complete clicks.
     UiAction click(float px, float py, double now_sec, bool extend_selection = false,
                    bool wait_for_session_release = false);
-    void move_session_menu_pointer(float px, float py);
+    void move_session_menu_pointer(float px, float py, bool press = false);
     void release_session_menu_pointer(float px, float py, double now_sec);
     void cancel_session_menu_pointer() noexcept { pressed_menu_session_ = 0; }
     void move_prompt_selection(float px, float py, double now_sec);
@@ -179,6 +205,8 @@ public:
     bool scroll_transcript_at(float x, float y, float delta_y, double now_sec);
     // Zero means no editable composer owns keyboard focus.
     std::uint64_t focused_composer_session() const noexcept;
+    // Where the shown tab's composer begins in the last frame, px from the window's top; none while none shows.
+    std::optional<float> composer_top() const noexcept;
     bool insert_committed_text(std::string_view text, double now_sec);
     bool transfer_prompt_selection(bool cut, double now_sec, bool (*write_text)(std::string_view));
     void update_composing_text(std::string_view text, std::size_t offset, std::size_t caret);
@@ -201,6 +229,10 @@ public:
     ChromeConfig& chrome_config() noexcept { return chrome_; }
     const ChromeConfig& chrome_config() const noexcept { return chrome_; }
     TabStrip& tab_strip() noexcept { return tabs_; }
+    // The session menu as the last frame laid it out.
+    const SessionMenuOverlay& session_menu() const noexcept { return session_menu_overlay_; }
+    DashboardPageAsks& dashboard_page() noexcept { return dashboard_page_; }
+    const DashboardPageAsks& dashboard_page() const noexcept { return dashboard_page_; }
     // The tab strip as the last frame laid it out (its header band, for the window's painter).
     const StripLayout& rendered_tab_strip() const noexcept { return rendered_tab_strip_; }
     // Whether the last frame showed the header with no lock screen and no dialog or scrim that covers it (the secret
@@ -223,13 +255,35 @@ public:
     // A click on the active tab, as the hand-drawn strip takes one (click_native_tab): on the desktop, an AI tab with
     // two or more sessions opens its session menu (v1.0.80 src/view.cpp routeSessionMenu, anchored on the active tab).
     UiAction click_active_tab(double now_sec);
+    // The window's painter draws the session menu, and has its input (app/window_prax/elements/drop_menu.h): the shell
+    // only knows that one shows, for the prompt under it. False while the painter draws nothing: the hand-drawn menu.
+    void set_menus_painted(bool painted) noexcept { menus_painted_ = painted; }
+    bool menus_painted() const noexcept { return menus_painted_; }
+    // The light of a session's row (v1.0.80 src/frame_host.cpp sessionList): the look its state cursor has, grey for one
+    // that has none, out of credits too.
+    sync::CursorLook session_light(const sync::WindowSync& replica, std::uint64_t session_id) const;
+    // An archive asked for by the input being handled is of this session, the one lit in the menu its key closed, and not of
+    // the one the tab shows. The engine clears it with each input (engine.cpp route_input).
+    void archive_lit_session(std::uint64_t session_id) noexcept { archive_lit_ = session_id; }
     const TabStrip& tab_strip() const noexcept { return tabs_; }
+    // What the Prax transcript was last asked, and its find bar (transcript_control.h).
+    TranscriptControl& transcript_control() noexcept { return transcript_control_; }
+    const TranscriptControl& transcript_control() const noexcept { return transcript_control_; }
     ClientLock& client_lock() noexcept { return lock_; }
     const ClientLock& client_lock() const noexcept { return lock_; }
     ReplyImageCache& image_cache() noexcept { return images_; }
     const ReplyImageCache& image_cache() const noexcept { return images_; }
-    UiAudioEngine& audio() noexcept { return audio_; }
-    const UiAudioEngine& audio() const noexcept { return audio_; }
+    SoundEvents& sounds() noexcept { return sounds_; }
+    // This window sent the session a prompt, or the server refused it: one of its own has no sound when it shows.
+    void own_prompt_sent(std::uint64_t session_id) { ++shown_prompts_[session_id].own; }
+    void own_prompt_refused(std::uint64_t session_id) {
+        auto& own = shown_prompts_[session_id].own;
+        if (own != 0) --own;
+    }
+    // The slot of an image a reply names, as a frame that draws it asks for it: a new one is fetched on the next sync.
+    const ReplyImageSlot& want_reply_image(const std::string& blob_id, std::string path, std::string alt) {
+        return images_.want(blob_id, std::move(path), blob_id, std::move(alt), frame_counter_);
+    }
     WidgetRenderer& renderer() noexcept { return renderer_; }
     const WidgetRenderer& renderer() const noexcept { return renderer_; }
 
@@ -248,6 +302,22 @@ public:
     void clear_account_credits(std::string_view account);
 
     KnightRiderBar& cursor_for_session(std::uint64_t session_id);
+    // The prompts the person sent that the state heard does not hold yet (pressed_prompts.h): while there is one, the AI
+    // is shown at work, never stopped.
+    PressedPrompts& pressed_for_session(std::uint64_t session_id) { return pressed_[session_id]; }
+    // The person sent a prompt, as the command `id`: at work from this press on.
+    void press_prompt(std::uint64_t session_id, std::uint64_t id);
+    const KnightRiderBar* find_cursor(std::uint64_t session_id) const noexcept {
+        const auto it = cursors_.find(session_id);
+        return it == cursors_.end() ? nullptr : &it->second;
+    }
+    // The nudge: the session's strip flashes, goes dark and sweeps from the left again (scanner_strip.h). Counted, so
+    // that the window's state changes with each.
+    void nudge_scanner(std::uint64_t session_id) { ++nudges_[session_id]; }
+    std::uint64_t scanner_nudges(std::uint64_t session_id) const noexcept {
+        const auto it = nudges_.find(session_id);
+        return it == nudges_.end() ? 0 : it->second;
+    }
     TerminalTabView& terminal_for_tab(std::uint64_t tab_id, std::uint64_t held_id = 0);
     const TerminalTabView* find_terminal_for_tab(std::uint64_t tab_id) const noexcept;
     DraftState& draft_for_session(std::uint64_t session_id);
@@ -297,7 +367,15 @@ private:
     ClientLock lock_;
     std::unique_ptr<LockAuthenticator> auth_;
     ReplyImageCache images_;
-    UiAudioEngine audio_;
+    SoundEvents sounds_;
+    struct ShownPrompts {
+        std::size_t count = 0;      // the person's prompts in the session's transcript
+        std::size_t own = 0;        // this window's, sent and not yet shown
+        std::uint64_t heard = 0;    // the last sync_pass_ it was heard in, the link up
+        std::uint64_t mark = 0;     // WindowSync::catch_up_mark then
+    };
+    std::map<std::uint64_t, ShownPrompts> shown_prompts_;
+    std::uint64_t sync_pass_ = 1;
     WidgetRenderer renderer_;
     std::uint64_t rendered_tab_id_ = 0;
     std::uint64_t prompt_drag_tab_ = 0;
@@ -305,7 +383,10 @@ private:
     std::uint32_t prompt_drag_widget_ = kInvalidNode;
 
     std::map<std::uint64_t, KnightRiderBar> cursors_;
+    std::map<std::uint64_t, PressedPrompts> pressed_;
+    std::map<std::uint64_t, std::uint64_t> nudges_;
     std::map<std::uint64_t, TerminalTabView> terminals_;
+    DashboardPageAsks dashboard_page_;
     std::map<std::uint64_t, DraftState> drafts_;
     std::uint64_t composer_revision_ = 0;
     std::map<std::uint64_t, TranscriptSelection> selections_;
@@ -318,6 +399,7 @@ private:
     std::optional<TranscriptDrag> transcript_drag_;
     SessionTranscript* active_viewport_transcript() noexcept;
     std::optional<TranscriptFindBar> transcript_find_;
+    TranscriptControl transcript_control_;
     std::uint64_t transcript_find_tab_ = 0;
     std::uint64_t transcript_find_session_ = 0;
     std::map<std::uint64_t, TranscriptLayoutCache> layout_caches_;
@@ -333,20 +415,24 @@ private:
     std::map<std::uint64_t, SessionStatusSurface> session_statuses_;
     std::map<std::uint64_t, store::Bytes> last_synced_transcript_raw_;
 
-    UiAction request_session_archive(const TabState& tab, double now_sec);
-    UiAction submit_session_archive(std::uint64_t tab_id, std::uint64_t session_id,
-                                    CueSlot cue, double now_sec);
+    UiAction request_session_archive(const TabState& tab);
+    UiAction submit_session_archive(std::uint64_t tab_id, std::uint64_t session_id, const char* event);
     QuestionOverlay archive_question(const ResponsiveMetrics& metrics) const noexcept;
 
     struct PendingArchive {
         std::uint64_t tab_id = 0;
         std::uint64_t session_id = 0;
         std::string title;
+        std::string label;      // the session's own name, empty for one with none
     };
 
     ArchiveTargetFn archive_target_;
     ArchiveSubmitFn archive_submit_;
     std::optional<PendingArchive> pending_archive_;
+    bool painter_cards_ = false;
+    bool help_ = false;
+    DisconnectNotice disconnect_;
+    std::string link_refusal_;
 
 
     struct PromptQueue {
@@ -390,6 +476,8 @@ private:
     std::uint64_t session_menu_heard_ms_ago_ = 0;
     SessionMenuOverlay session_menu_overlay_;
     std::uint64_t rendered_menu_tab_ = 0;
+    bool menus_painted_ = false;
+    std::uint64_t archive_lit_ = 0;
     std::uint64_t pressed_menu_session_ = 0;
     std::map<std::uint64_t, TabMenuKind> tab_menus_;
     std::map<std::uint64_t, std::vector<std::uint64_t>> tab_sessions_;

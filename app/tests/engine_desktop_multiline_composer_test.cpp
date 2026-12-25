@@ -159,7 +159,7 @@ void test_desktop_multiline_composer(const char* repo_root) {
             ci::Input enter;
             enter.kind = ci::InputKind::key_down;
             enter.key_sym = 13;
-            desktop.window().route_input(enter);
+            nexus::app::test::send_with_enter(desktop.window(), enter);
             desktop.pump();
             require(desktop.shell().draft_for_session(alpha_id).text.empty(),
                     "submitting multi-line prompt cleared draft");

@@ -25,11 +25,18 @@ inline constexpr std::size_t kMaxLineBytes = 1u << 20;
 // The longest line read from a vendor CLI's stdout (the process readers, posix and win32): a tool result or a
 // notification carrying a whole turn's items can be many megabytes. v1 read the same, RPC_LINE_LIMIT
 // (drivers/rpc/nexus_rpc/driver.py:109, the StreamReader limit at :1835). A line that passes it is reported the
-// moment it does (LineReader::take_oversized) and is never held whole; as in v1 (driver.py:383-384) it ends the open
-// turn and stops the driver (DriverSessionManager::handle_oversized_lines).
+// moment it does (LineReader::take_oversized) and is never held whole; as in v1 (Rpc.read in driver.py) it ends the
+// open turn and stops the driver (DriverSessionManager::handle_oversized_lines).
 inline constexpr std::size_t kMaxVendorLineBytes = 64u << 20;
 // How many of an over-limit line's first bytes are kept for its log line.
 inline constexpr std::size_t kOversizedHeadBytes = 64;
+// How much of an over-limit line's start is kept for the redactor to read before the log quotes its first
+// kOversizedHeadBytes (row 2.18): a secret that starts in the quoted bytes and runs past them is matched whole, up to
+// this length, so no part of it is quoted.
+inline constexpr std::size_t kOversizedRedactBytes = 64u * 1024u;
+// The most JSON values one vendor line may hold (row 2.18): a 64 MiB line of small values would otherwise be one to two
+// GiB while parsed. A real line holds a few thousand; one past this is refused by the parser as any unparseable line.
+inline constexpr std::size_t kMaxVendorLineValues = 1u << 20;
 // Outbound prompt-line cap (driver stdin): allows multi-MB pasted images in base64 while staying bounded.
 inline constexpr std::size_t kMaxWriteLineBytes = 16u << 20;
 inline constexpr std::uint64_t kMaxInteger = (std::uint64_t{1} << 53) - 1;
@@ -226,6 +233,13 @@ struct Busy {
     bool busy = false;
 };
 
+// The harness compacts the AI's context (docs/compaction.md; v1 drivers/claude/src/protocol.ts:139): its start, then
+// its end, ok or failed.
+struct Compaction {
+    bool start = false;
+    bool ok = false;    // of an end
+};
+
 struct BusSend {
     std::uint64_t turn = 0;
     std::string nonce;
@@ -254,7 +268,7 @@ struct Goal {
 
 using DriverMessage = std::variant<Hello, Credential, Session, Text, TextEnd, Tool, Usage, Quota, ChildAgents, Done,
                                    Error, AskSecret, Queue, Settled, BusQuery, Wake, Busy, BusSend, MeterUpdate, Ready,
-                                   Goal, Unknown>;
+                                   Goal, Compaction, Unknown>;
 
 std::string encode_server_message(const ServerMessage& msg);
 std::string encode_driver_message(const DriverMessage& msg);
@@ -263,7 +277,8 @@ Status decode_driver_message(std::string_view line, DriverMessage& out);
 
 // A line that passed a LineReader's limit: how many of its bytes had been read when it passed (its whole length, a
 // carriage return before the newline counted, when its newline came in the same read) and its first
-// kOversizedHeadBytes bytes, raw. It is recorded the moment the limit is passed, newline or not.
+// kOversizedRedactBytes bytes, raw: the log quotes kOversizedHeadBytes of them only after the redactor has read them
+// all. It is recorded the moment the limit is passed, newline or not.
 struct OversizedLine {
     std::size_t bytes = 0;
     std::string head;
@@ -348,6 +363,21 @@ public:
     std::size_t buffer_capacity() const { return buf_.capacity(); }
     bool discarding() const { return discarding_oversized_; }
     std::size_t dropped_oversized_lines() const { return dropped_oversized_lines_; }
+    // At the end of the stream (the pipe closed): a last line with no newline is delivered as v1's readline gives it
+    // (row 2.18), a carriage return before the end dropped as at a newline; the rest of an over-limit line is dropped.
+    template <typename Callback>
+    Status finish(Callback&& on_line) {
+        if (discarding_oversized_) {
+            discarding_oversized_ = false;
+            return Status::ok();
+        }
+        if (buf_.empty()) return Status::ok();
+        if (buf_.back() == '\r') buf_.pop_back();
+        Status cb = buf_.empty() ? Status::ok() : on_line(std::string_view(buf_));
+        release_buffer();
+        return cb;
+    }
+
     // Moves the over-limit lines recorded since the last take into out (appended), oldest first.
     void take_oversized(std::vector<OversizedLine>& out) {
         for (auto& rec : oversized_) out.push_back(std::move(rec));
@@ -357,8 +387,8 @@ public:
 private:
     // The line's first bytes: what buf_ holds of it, then the rest from the chunk.
     std::string head_of(std::string_view rest) const {
-        std::string head = buf_.substr(0, kOversizedHeadBytes);
-        if (head.size() < kOversizedHeadBytes) head.append(rest.substr(0, kOversizedHeadBytes - head.size()));
+        std::string head = buf_.substr(0, kOversizedRedactBytes);
+        if (head.size() < kOversizedRedactBytes) head.append(rest.substr(0, kOversizedRedactBytes - head.size()));
         return head;
     }
     void note_oversized(std::size_t bytes, std::string head) {
