@@ -149,6 +149,7 @@ FrameLayout compute_layout(std::uint32_t width_px, std::uint32_t height_px, std:
 
 BannerInfo banner_from_snapshot(const nexus::core::supervisor::StatusSnapshot& snap, std::uint32_t restart_budget) noexcept {
     BannerInfo b{};
+    b.opening_s = static_cast<std::uint32_t>(snap.opening_ms / 1000);
     b.phase = snap.phase; b.crash_count = static_cast<std::uint32_t>(snap.lg_crashes_in_window);
     b.restart_budget = restart_budget; b.shun_count = static_cast<std::uint32_t>(snap.shun_count);
     b.no_good_build = snap.last_good.empty(); b.crash_loop = snap.phase == nexus::core::supervisor::Phase::rescue && !snap.last_good.empty();
@@ -163,6 +164,10 @@ void format_banner_lines(const BannerInfo& info, std::uint16_t cols, char (&l0)[
     const char* rsn = info.reason[0] ? info.reason : phase_label(info.phase), *tag = info.no_good_build ? "NO-GOOD-BUILD" : (info.crash_loop ? "CRASH-LOOP" : "MANUAL");
     std::snprintf(l0, sizeof(l0), "RESCUE [%s|%s] build:%s crashes:%u/%u shun:%u", phase_label(info.phase), tag, act, info.crash_count, info.restart_budget, info.shun_count);
     std::snprintf(l1, sizeof(l1), "reason:%s | last-good:%s | cmds: status logs rollback last-good | %s", rsn, lg, info.chord_hint[0] ? info.chord_hint : "Ctrl+Alt+Shift+Esc");
+    if (info.opening_s != 0) {
+        std::snprintf(l0, sizeof(l0), "Nexus is opening: %u s so far.", info.opening_s);
+        std::snprintf(l1, sizeof(l1), "It reads what it keeps. The first start after an update takes longest; the window comes by itself.");
+    }
     std::uint16_t lim = cols <= kMaxCols ? cols : kMaxCols;
     char* lines[2] = {l0, l1};
     for (char* b : lines) { std::size_t n = std::strlen(b); if (n < lim) std::memset(b + n, ' ', lim - n); b[lim] = '\0'; }
@@ -415,12 +420,24 @@ platform::Status DisplayRuntime::step_frame(supervisor::Supervisor& sup, interfa
     // A refusal from the supervisor's step (a save it retries) is reported after the frame, never instead of it.
     const platform::Status stepped = sup.step();
     sup.on_frame_tick(); const auto snap = sup.snapshot(); session_.sync_supervisor(snap, restart_budget_);
-    if (session_.active()) {
+    using supervisor::Phase;
+    // A store that opens for a second or more is shown as that, with no shell and no input; nothing else is there to show.
+    const bool opening = snap.opening_ms >= 1000 && !session_.active();
+    if (snap.phase == Phase::rescue) notice_ = false;
+    else if (opening || snap.phase == Phase::refused) notice_ = true;
+    if (session_.active() || opening) {
         if (Status rs = session_.render({rescue_rgba_.data(), rescue_w_, rescue_h_, rescue_w_ * 4u, scale_, RenderTarget::PixelFormat::rgba8}); !rs.ok()) return {rs.code, rs.os_error, rs.what};
         if (auto s = presenter_.submit_rescue_rgba(rescue_w_, rescue_h_, rescue_w_ * 4u, rescue_rgba_.data()); !s.ok()) return s;
     }
     if (auto s = presenter_.sync_supervisor(snap); !s.ok()) return s;
-    if (session_.active() && !presenter_.snapshot().rescue_active) { if (auto s = presenter_.enter_rescue(); !s.ok()) return s; }
+    if ((session_.active() || opening) && !presenter_.snapshot().rescue_active) { if (auto s = presenter_.enter_rescue(); !s.ok()) return s; }
+    // The application is there: the view that stood for its start goes, without the person's chord.
+    if (notice_ && snap.active_pair != 0 && (snap.phase == Phase::running || snap.phase == Phase::probation)) {
+        const platform::Status left = !presenter_.snapshot().rescue_active ? platform::Status{}
+                                      : session_.active()                  ? recover_to_app(snap.active_pair)
+                                                                           : presenter_.exit_rescue(snap.active_pair);
+        if (left.ok()) notice_ = false;     // else its first surface is not there yet: at a later frame
+    }
     const platform::Status ticked = presenter_.tick_frame(out_tick);
     return stepped.ok() ? ticked : stepped;
 }

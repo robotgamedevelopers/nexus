@@ -1,4 +1,5 @@
 #include "app/engine/engine.h"
+#include "app/engine/opening_notice.h"
 #include "app/engine/outbound_tools.h"
 #include "app/engine/bus_wake_sink.h"
 #include "app/broker/bus_timer_port.h"
@@ -7015,7 +7016,10 @@ public:
         : host_(host), conn_(conn), eng_(eng), transport_(transport) {}
 
     Status start_server(bool recovery) {
-        if (Status st = eng_.open(recovery); !st.ok()) return st;
+        {
+            const OpeningNotice opening([this] { return host_.say_opening(conn_).ok(); });
+            if (Status st = eng_.open(recovery); !st.ok()) return st;
+        }
         sync::ServerOptions sync_options;
         sync_options.expose_kind = local_window_record_kind;
         return eng_.start_sync_channel(transport_, std::move(sync_options));
@@ -7496,15 +7500,16 @@ int run_unified_l6_side(
         cfg.local_roster_window = true;
         UnifiedServerEngine server_eng(cfg);
         L6ServerHandler handler(host, borrowed.handle, server_eng, transport);
+        // The hello first, which core gives two seconds: the open can take longer, and says so.
+        if (Status s = host.handshake(borrowed.handle); !s.ok()) {
+            write_opt_error(options, s.what);
+            return static_cast<int>(s.code);
+        }
         if (!hcfg.require_handover) {
             if (Status st = handler.start_server(false); !st.ok()) {
                 write_opt_error(options, st.what);
                 return server_eng.open_refused() ? core::interface::kOpenRefusedExit : static_cast<int>(st.code);
             }
-        }
-        if (Status s = host.handshake(borrowed.handle); !s.ok()) {
-            write_opt_error(options, s.what);
-            return static_cast<int>(s.code);
         }
         while (!host.can_mark_ready()) {
             if (Status s = host.recv_once(borrowed.handle, handler); !s.ok()) {

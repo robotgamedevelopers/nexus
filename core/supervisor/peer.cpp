@@ -60,7 +60,6 @@ Status ProcessPeer::start_pair_with_window_handover(
     const std::vector<std::uint8_t>& server_handover, const std::vector<std::uint8_t>& window_handover,
     const platform::ResourceLimits& limits) {
     (void)app_dir;  // the child finds its build under the root by its id, and verifies it there
-    refused_start_.clear();
     Pair p;
     p.build_id = build_id;
     for (int r = 0; r < 2; ++r) {
@@ -125,11 +124,7 @@ Status ProcessPeer::start_side(PairId pair, Pair& p, int r, const std::string& b
     il.io_timeout_ms = kMessageTimeoutMs;
     side.session = std::make_unique<interface::Session>(interface::Role::core, il);
     interface::Hello hello{};
-    if (Status s = side.session->accept_hello(side.conn, hello); !s.ok()) {
-        // A cold start opens before it says hello: one that refused said why and ended.
-        if (std::string why; refused_open(side, kMessageTimeoutMs, why)) refused_start_ = std::move(why);
-        return s;
-    }
+    if (Status s = side.session->accept_hello(side.conn, hello); !s.ok()) return s;
     if (hello.side != side_of(r)) {
         return refuse(std::string("application ") + name_of(r) + " said hello as the other side");
     }
@@ -159,13 +154,6 @@ void ProcessPeer::push(PairId pair, int r, AppEvent::Kind kind) {
     ev.role = role_of(r);
     ev.kind = kind;
     events_.push_back(std::move(ev));
-}
-
-bool ProcessPeer::take_refused_start(std::string& why) {
-    if (refused_start_.empty()) return false;
-    why = std::move(refused_start_);
-    refused_start_.clear();
-    return true;
 }
 
 // Takes what the side said on its standard output, so that it never fills, and keeps its end. True once that holds a
@@ -263,6 +251,9 @@ void ProcessPeer::pump(PairId pair, Pair& p, std::int64_t now, bool awaiting_dra
                     push(pair, r, AppEvent::Kind::self_check_passed);
                 }
                 push(pair, r, AppEvent::Kind::ready);
+            } else if (r == 0 && !side.ready && m.kind == interface::MessageKind::channel &&
+                       m.channel.name == interface::kOpeningChannel) {
+                push(pair, r, AppEvent::Kind::opening);
             } else if (m.kind == interface::MessageKind::heartbeat) {
                 push(pair, r, AppEvent::Kind::heartbeat);
             } else if (m.kind == interface::MessageKind::handover && side.drain_pending) {

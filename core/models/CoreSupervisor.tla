@@ -46,7 +46,7 @@ CONSTANTS Apps, Mode, CrashLimit, MaxWorldCrashes, Healthy
 ASSUME Mode \in {
     "supervisor", "earlygood", "noswitchframe", "noshun",
     "badversion", "noheartbeatrollback", "norescue", "noplacesync", "killnoreap",
-    "skipring", "nosigverify", "enospcfail", "clobberunreadable", "deadwarmrollback", "exitonrescue", "nohbsend", "noshell", "activatedirect", "shuninterrupted", "exitonsavefail", "locknoretry", "markdrop", "devnullstop", "noreplacesign", "shunrefused"
+    "skipring", "nosigverify", "enospcfail", "clobberunreadable", "deadwarmrollback", "exitonrescue", "nohbsend", "noshell", "activatedirect", "shuninterrupted", "exitonsavefail", "locknoretry", "markdrop", "devnullstop", "noreplacesign", "refusals", "shunrefused", "slowopen"
 }
 ASSUME Healthy \subseteq Apps
 
@@ -119,8 +119,14 @@ stepVars == <<
 RingRange(r) == {r[i] : i \in 1..Len(r)}
 
 \* Who may fault: a build that is not healthy; and, under the old peer, a healthy one may look stalled.
-CandMayFail == cand \notin Healthy
-LgMayFail == lastGood \notin Healthy
+\* Mode "refusals" is the supervisor with an open that may be refused (CandRefused, RestartLgRefused, RetryRefused): a
+\* mode of its own, for the refused states double the model.
+Refusals == Mode \in {"refusals", "shunrefused"}
+\* A store may take any time to open. Its server says so meanwhile, and core's time for the check runs from when it said so
+\* last (waits_from_ms), so a healthy build never runs out of it. Mode "slowopen" is the old core: a healthy build that
+\* opened slowly had no hello to show in time, and had failed.
+CandMayFail == cand \notin Healthy \/ Mode = "slowopen"
+LgMayFail == lastGood \notin Healthy \/ Mode = "slowopen"
 CandMayStall == cand \notin Healthy \/ Mode = "nohbsend"
 LgMayStall == lastGood \notin Healthy \/ Mode = "nohbsend"
 
@@ -696,6 +702,7 @@ RestartLgFail ==
 \* An open refused by what a person mends (the configuration does not read, a lock is held): a third answer beside good
 \* and bad, which any build may give, a healthy one too. Mode "shunrefused" is the old core, to which it was a failure.
 CandRefused ==
+    /\ Refusals
     /\ phase = "checking"
     /\ candAlive
     /\ shun' = IF Mode = "shunrefused" THEN shun \cup {cand} ELSE shun
@@ -713,6 +720,7 @@ CandRefused ==
 
 \* last_good's own open refused: nothing counted, nothing shunned, the ring as it was; shown, and tried again.
 RestartLgRefused ==
+    /\ Refusals
     /\ phase = "restarting"
     /\ ~lgReadyToPresent
     /\ phase' = "refused"
@@ -722,6 +730,7 @@ RestartLgRefused ==
     /\ UNCHANGED <<placedMem, placedDisk, placedSigned, lastGood, goodRing, promoted, probation, shun, failed, cand, candCompat, candHello, candSelfCheck, candReady, candHasSurface, candAlive, liveCands, candHbOk, probReady, lgReadyToPresent, lgCrashes, swapFromRunning, connUp, heldAlive, diskFull, ballast, enospcBricked, skippedRing, rescueBuild, recordUnreadable, clobberedUnreadable, crashes, daemon, marked, shell, markDropped, keyReplaced, staleManifestKept>>
 
 RetryRefused ==
+    /\ Refusals
     /\ phase = "refused"
     /\ phase' = "restarting"
     /\ UNCHANGED <<placedMem, placedDisk, placedSigned, lastGood, goodRing, promoted, probation, shun, failed, active, presentedSurface, cand, candCompat, candHello, candSelfCheck, candReady, candHasSurface, candAlive, liveCands, candHbOk, probReady, lgAlive, lgReadyToPresent, lgCrashes, swapFromRunning, connUp, heldAlive, diskFull, ballast, enospcBricked, skippedRing, rescueBuild, recordUnreadable, clobberedUnreadable, crashes, daemon, marked, shell, markDropped, keyReplaced, staleManifestKept>>

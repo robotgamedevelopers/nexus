@@ -83,12 +83,6 @@ public:
     int drain_requests = 0;
     bool terminal = false;
     bool fail_next_start = false;
-    std::string refuse_next_start;  // the next start fails, the application having refused its open for this
-    std::string refused_start;
-    bool take_refused_start(std::string& why) override {
-        why = std::exchange(refused_start, {});
-        return !why.empty();
-    }
     bool terminal_handover(supervisor::PairId) const override { return terminal; }
     supervisor::PairId presented_pair = 0;
     std::uint64_t presented_surface = 0;
@@ -96,10 +90,6 @@ public:
 
     platform::Status start_pair(supervisor::PairId pair, const std::string& build_id, const std::string& app_dir,
                                 const std::vector<std::uint8_t>& handover) override {
-        if (!refuse_next_start.empty()) {
-            refused_start = std::exchange(refuse_next_start, {});
-            return platform::Status{Code::closed, 0, "the application ended before its hello"};
-        }
         if (fail_next_start) {
             fail_next_start = false;
             return platform::Status{Code::os, 0, "injected start failure"};
@@ -831,7 +821,7 @@ void test_refused_open_never_shuns() {
     CHECK(e.sup.snapshot().last_good == b1);
     const std::vector<std::string> ring = e.sup.snapshot().good_ring;
 
-    // The server ends (a reboot, say) and the edit is still there: twenty refusals, before the hello and after it.
+    // The server ends (a reboot, say) and the edit is still there: twenty refusals.
     e.peer.push(e.sup.snapshot().last_good_pair, supervisor::AppRole::server, supervisor::AppEvent::Kind::exited, {1, 0}, 0, "");
     CHECK_OK(e.sup.step());
     for (int n = 0; n < 20; ++n) {
@@ -846,16 +836,8 @@ void test_refused_open_never_shuns() {
         CHECK(snap.rescue_reason.find("ais.json does not read") != std::string::npos);
         CHECK_OK(e.sup.step());
         CHECK(e.sup.snapshot().phase == supervisor::Phase::refused);  // not at once: after its wait
-        e.peer.refuse_next_start = n % 2 == 0 ? "the store's lock is held" : "";
         e.clock.now += e.opts.refused_retry_ms;
         CHECK_OK(e.sup.step());
-        if (n % 2 == 0) {
-            CHECK_OK(e.sup.step());
-            CHECK(e.sup.snapshot().phase == supervisor::Phase::refused);
-            CHECK(e.sup.snapshot().rescue_reason.find("the store's lock is held") != std::string::npos);
-            e.clock.now += e.opts.refused_retry_ms;
-            CHECK_OK(e.sup.step());
-        }
     }
     // The person mends it: the same build runs.
     e.peer.pass_check(e.sup.snapshot().last_good_pair, 400);
@@ -863,6 +845,47 @@ void test_refused_open_never_shuns() {
     e.sup.on_frame_tick();
     CHECK(e.sup.snapshot().phase == supervisor::Phase::running && e.sup.snapshot().last_good == b1);
     CHECK(e.sup.snapshot().shun_count == 0);
+}
+
+// A server that says it opens its store has the time for the check from when it said so last: however long it opens, it is
+// neither restarted nor shunned, and the wait is told. One that falls silent has that time once, and is judged.
+void test_slow_open_is_waited_for() {
+    std::printf("-- a store that opens slowly is waited for\n");
+    using Kind = supervisor::AppEvent::Kind;
+    const auto server = supervisor::AppRole::server;
+    Env e("t_slow_open");
+    std::string b1;
+    CHECK_OK(e.sup.place(make_pkg("slow_v1"), b1));
+    CHECK_OK(e.sup.swap(b1));
+    const auto cand = [&] { return e.sup.snapshot().candidate_pair; };
+    e.peer.push(cand(), server, Kind::hello, {1, 0});
+    for (int s = 0; s < 600; ++s) {
+        e.peer.push(cand(), server, Kind::opening);
+        e.clock.now += 1000;
+        CHECK_OK(e.sup.step());
+    }
+    CHECK(e.sup.snapshot().phase == supervisor::Phase::checking && !e.sup.is_shunned(b1));
+    CHECK(e.sup.snapshot().opening_ms == 0);  // the running build is what is shown
+    e.clock.now += e.opts.check_timeout_ms;
+    CHECK_OK(e.sup.step());
+    CHECK(e.sup.snapshot().phase == supervisor::Phase::running && e.sup.is_shunned(b1));
+
+    // last_good's own start.
+    e.peer.push(e.sup.snapshot().last_good_pair, server, Kind::exited, {1, 0}, 0, "");
+    CHECK_OK(e.sup.step());
+    CHECK(e.sup.snapshot().phase == supervisor::Phase::restarting_last_good);
+    const auto lg = e.sup.snapshot().last_good_pair;
+    for (int s = 0; s < 600; ++s) {
+        e.peer.push(lg, server, Kind::opening);
+        e.clock.now += 1000;
+        CHECK_OK(e.sup.step());
+        CHECK(e.sup.snapshot().last_good_pair == lg && e.sup.snapshot().opening_ms == s * 1000);
+    }
+    CHECK(e.sup.snapshot().lg_crashes_in_window <= 1 && e.sup.snapshot().shun_count == 1);
+    e.peer.pass_check(lg, 500);
+    CHECK_OK(e.sup.step());
+    e.sup.on_frame_tick();
+    CHECK(e.sup.snapshot().phase == supervisor::Phase::running && e.sup.snapshot().opening_ms == 0);
 }
 
 void test_unreadable_record_not_clobbered() {
@@ -1256,6 +1279,7 @@ int main() {
     test_power_loss_and_rescue();
     test_persistent_store_fault_steps_back_then_rescues();
     test_refused_open_never_shuns();
+    test_slow_open_is_waited_for();
     test_unreadable_record_not_clobbered();
     test_large_handover_round_trip();
     test_headless_and_asleep_frame_fallback();

@@ -242,6 +242,42 @@ void test_hung_application() {
     CHECK(d.stop() == 0);
 }
 
+// An open that takes longer than the two seconds a hello is given: the server says that it opens, so core waits, and
+// neither restarts nor shuns it (supervisor_test.cpp has one longer than the whole time for the check). One that is refused for something a person mends is tried again
+// until it is let through, with the reason in the status.
+void test_slow_and_refused_open() {
+    std::printf("-- a slow open is waited for, a refused one tried again; nothing is shunned\n");
+    {
+        Root r("slow_open", NEXUS_APP_MODULE_BIN);
+        const std::string slow = "slow 6000";
+        CHECK_OK(platform::durable_replace(r.root + "/stub_open", slow.data(), slow.size()));
+        const auto began = std::chrono::steady_clock::now();
+        Daemon d(r);
+        CHECK(wait_for(30000, [&] { return field(r.status(), "app.phase") == "running"; }));
+        CHECK(std::chrono::steady_clock::now() - began >= std::chrono::seconds(6));
+        const std::string status = r.status();
+        CHECK(field(status, "app.shun_count") == "0" && field(status, "app.last_good") == r.app_id);
+        CHECK(status.find("timed out") == std::string::npos);
+        CHECK(d.running() && d.stop() == 0);
+    }
+    {
+        Root r("refused_open", NEXUS_APP_MODULE_BIN);
+        const std::string refuse = "refuse ais.json does not read";
+        CHECK_OK(platform::durable_replace(r.root + "/stub_open", refuse.data(), refuse.size()));
+        Daemon d(r);
+        CHECK(wait_for(20000, [&] { return r.status().find("ais.json does not read") != std::string::npos; }));
+        std::this_thread::sleep_for(std::chrono::milliseconds(12000));  // two more tries
+        const std::string status = r.status();
+        CHECK(field(status, "app.shun_count") == "0" && field(status, "app.last_good") == r.app_id);
+        CHECK(field(status, "app.phase") != "rescue");
+        std::error_code ec;
+        fs::remove(r.root + "/stub_open", ec);
+        CHECK(wait_for(20000, [&] { return field(r.status(), "app.phase") == "running"; }));
+        CHECK(field(r.status(), "app.shun_count") == "0");
+        CHECK(d.running() && d.stop() == 0);
+    }
+}
+
 std::string control_test_directory(const std::string& prefix) {
 #if defined(_WIN32)
     return fs::absolute(prefix + std::to_string(platform::current_process_id())).string();
@@ -786,6 +822,7 @@ int main(int argc, char** argv) {
     if (which == "broken") test_broken_application();
     if (which == "healthy") test_healthy_application();
     if (which == "hung") test_hung_application();
+    if (which == "opening") test_slow_and_refused_open();
     if (which == "shell") test_rescue_shell();
     if (which == "swap") {
         test_control_reconnect();

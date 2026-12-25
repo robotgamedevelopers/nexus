@@ -40,7 +40,6 @@ public:
         const std::vector<std::uint8_t>& server_handover, const std::vector<std::uint8_t>& window_handover,
         const platform::ResourceLimits& limits) override;
     Status stop_pair(PairId pair) override;
-    bool take_refused_start(std::string& why) override;
     Status request_handover(PairId pair, std::vector<std::uint8_t>& out) override;
     Status request_pair_handover(PairId pair, std::vector<std::uint8_t>& server,
                                  std::vector<std::uint8_t>& window) override;
@@ -90,7 +89,6 @@ private:
     void ended(PairId pair, Side& side, int r, const std::string& why, const platform::ExitStatus* known = nullptr);
     void push(PairId pair, int r, AppEvent::Kind kind);
     static bool refused_open(Side& side, int wait_ms, std::string& why);
-    std::string refused_start_;
     static void stop(Pair& p);
     void handle_process_request(PairId pair, Side& side, const interface::ProcessRequest& req);
     Status send_process_notice(PairId pair, Side& side, const interface::ProcessNotice& notice, platform::native_handle h = platform::invalid_handle);

@@ -77,7 +77,7 @@ void Supervisor::transition_rescue(const std::string& build_id, const std::strin
     unsaved_server_handover_.clear();
     lg_pending_surface_ = 0; lg_has_new_surface_ = false; restart_ready_to_present_ = false; presented_surface_ = 0; peer_.switch_presentation(0, 0, ++record_.next_frame_seq);
     record_.probation.clear(); record_.rescue_build = build_id; record_.rescue_reason = reason; if (persist_record) (void)save_record_durable();
-    pending_start_fail_.clear(); pending_refusal_.clear();
+    pending_start_fail_.clear();
     phase_ = Phase::rescue; }
 
 void Supervisor::advance_good_ring_or_rescue(const std::string& failing_id, const std::string& reason, std::int64_t now) { ManifestInfo failing_mf{};
@@ -124,7 +124,7 @@ Status Supervisor::start() { if (Status vs = validate_options(); !vs.ok()) retur
         return Status{s.code, s.os_error, record_.rescue_reason}; } record_ = std::move(loaded);
     if (!record_.last_good.empty() && record_.good_ring.empty()) record_.good_ring.push_back(record_.last_good);
     presented_surface_ = lg_surface_ = lg_pending_surface_ = 0; lg_has_new_surface_ = restart_ready_to_present_ = false;
-    pending_fail_id_.clear(); pending_fail_reason_.clear(); pending_start_fail_.clear(); pending_refusal_.clear(); lg_crash_times_.clear();
+    pending_fail_id_.clear(); pending_fail_reason_.clear(); pending_start_fail_.clear(); lg_crash_times_.clear();
 
     has_clock_ms_ = false;
     const std::int64_t now = monotonic_now_ms();
@@ -150,13 +150,6 @@ void Supervisor::begin_restart_last_good(const std::string& reason, std::int64_t
                                                      unsaved_server_handover_.empty() ? record_.handover : unsaved_server_handover_,
                                                      rollback_window_handover_,
                                                      options_.candidate_limits);
-    if (std::string why; !s.ok() && peer_.take_refused_start(why)) {
-        lg_pair_ = 0; active_pair_ = 0; restart_ready_to_present_ = false;
-        check_ = CheckState{}; check_.started_ms = now;
-        pending_refusal_ = why.empty() ? "it did not say why" : why;
-        phase_ = Phase::restarting_last_good;
-        return;
-    }
     if (!s.ok()) {
         // A start that fails is a failed restart, judged at the next step as one is (fail_restart_last_good): tried
         // again below the crash-loop limit, then the ring steps back. Never straight to rescue on the first failure.
@@ -242,12 +235,6 @@ Status Supervisor::swap(const std::string& build_id) { if (Status vs = validate_
     // Window drafts belong to this live transfer, outside the durable boot record.
     s = peer_.start_pair_with_window_handover(cid, build_id, app_dir(build_id), record_.handover,
                                               rollback_window_handover_, options_.candidate_limits);
-    if (std::string why; !s.ok() && peer_.take_refused_start(why)) {
-        // Not the build's fault, so it is not shunned; and not `busy`, which a queued swap would ask for again at once.
-        record_.probation.clear();
-        (void)save_record_durable();
-        return abort_swap(refuse(Code::invalid, "swap " + build_id + ": its open was refused (the build is not shunned): " + why));
-    }
     if (!s.ok()) {
         add_shun(build_id, "failed to start: " + s.what, now);
         record_.probation.clear();
@@ -389,6 +376,10 @@ bool Supervisor::handle_check_event(const AppEvent& ev, CheckState& st, bool is_
             }
             return true;
         case AppEvent::Kind::open_refused: return true;  // taken before (step)
+        case AppEvent::Kind::opening:
+            if (st.opening_since_ms == 0) st.opening_since_ms = now;
+            if (!st.server_ready) st.opening_heard_ms = now;
+            return true;
         case AppEvent::Kind::heartbeat: case AppEvent::Kind::handover:
             return update_peer_event(is_candidate, ev, now, false);
     }
@@ -454,6 +445,10 @@ Status Supervisor::step() {
         return options_.headless || elapsed_at_least(now, frame_wait_since_ms_, std::max<std::int64_t>(1, options_.max_frame_wait_ms));
     };
 
+    // Shown while nothing else is (rescue/render.cpp): last_good is being started, and its server opens a large store.
+    opening_ms_ = phase_ == Phase::restarting_last_good && active_pair_ == 0 && check_.opening_since_ms != 0 && !check_.server_ready
+                      ? now - check_.opening_since_ms
+                      : 0;
     switch (phase_) {
         case Phase::stopped: case Phase::rescue: return Status{};
         case Phase::refused:
@@ -479,7 +474,7 @@ Status Supervisor::step() {
                 if (options_.headless) perform_frame_switch(now);
                 return Status{};
             }
-            if (elapsed_at_least(now, check_.started_ms, options_.check_timeout_ms)) {
+            if (elapsed_at_least(now, check_.waits_from_ms(), options_.check_timeout_ms)) {
                 std::string missing;
                 if (!check_.server_hello || !check_.window_hello) missing += " hello";
                 if (!check_.self_check_ok) missing += " self_check";
@@ -598,10 +593,8 @@ Status Supervisor::step() {
 
         case Phase::restarting_last_good: {
             for (const AppEvent& ev : events) {
-                if (ev.kind == AppEvent::Kind::open_refused && ev.pair == lg_pair_ && lg_pair_ != 0) pending_refusal_ = ev.detail;
-            }
-            if (!pending_refusal_.empty()) {
-                refuse_last_good(std::exchange(pending_refusal_, {}), now);
+                if (ev.kind != AppEvent::Kind::open_refused || ev.pair != lg_pair_ || lg_pair_ == 0) continue;
+                refuse_last_good(ev.detail.empty() ? "it did not say why" : ev.detail, now);
                 emit(Step::lg_refused, record_.last_good, false, refused_why_);
                 return Status{};
             }
@@ -631,7 +624,7 @@ Status Supervisor::step() {
                 if (options_.headless) perform_restart_present(now);
                 return Status{};
             }
-            if (elapsed_at_least(now, check_.started_ms, options_.check_timeout_ms)) fail_restart_last_good("last_good timed out during startup check", now);
+            if (elapsed_at_least(now, check_.waits_from_ms(), options_.check_timeout_ms)) fail_restart_last_good("last_good timed out during startup check", now);
             return Status{};
         }
     }
@@ -745,6 +738,7 @@ StatusSnapshot Supervisor::snapshot() const {
         s.rescue_build = record_.last_good;
         s.rescue_reason = "refused to open, tried again every " + std::to_string(options_.refused_retry_ms / 1000) + " s: " + refused_why_;
     }
+    if (phase_ == Phase::restarting_last_good) s.opening_ms = opening_ms_;
     s.active_slot = (phase_ == Phase::probation || phase_ == Phase::rollback_pending) ? ActiveSlot::candidate
                   : ((active_pair_ != 0 && active_pair_ == lg_pair_) ? ActiveSlot::last_good : ActiveSlot::none);
     s.active_pair = active_pair_; s.last_good_pair = lg_pair_; s.candidate_pair = cand_pair_;

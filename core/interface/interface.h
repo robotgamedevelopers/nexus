@@ -202,6 +202,10 @@ const char* kind_name(MessageKind kind);
 // standard output, and the supervisor neither counts a crash nor shuns the build (core/supervisor/supervisor.h).
 inline constexpr int kOpenRefusedExit = 78;
 
+// What an application's server says between its hello and its ready while it opens its store: once a second, on a channel
+// message of this name. Core waits for the ready as long as it goes on saying so (core/supervisor/supervisor.h).
+inline constexpr char kOpeningChannel[] = "nexus.runtime.opening";
+
 const char* phase_name(Phase phase);
 bool valid_rescue_chord(const RescueChord& rescue);
 bool is_rescue_chord(const Input& input, const RescueChord& rescue = RescueChord{});

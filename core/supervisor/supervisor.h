@@ -64,7 +64,8 @@ class ManagerHeldHost final : public HeldHost { public: using PairLender = std::
     std::set<PairId> staged_; std::map<PairId, platform::Handle> channels_; PairLender lender_; PairId active_pair_ = 0; };
 
 struct AppEvent {
-    enum class Kind { hello, self_check_passed, self_check_failed, ready, surface_frame, heartbeat, handover, exited, open_refused };
+    enum class Kind { hello, self_check_passed, self_check_failed, ready, surface_frame, heartbeat, handover, exited, open_refused,
+        opening };  // its server is opening its store, and goes on saying so (interface::kOpeningChannel)
     PairId pair = 0; AppRole role = AppRole::server; Kind kind = Kind::heartbeat; SchemaVersion version{};
     std::uint64_t min_readable_state_epoch = 0, current_state_epoch = 0, surface_handle = 0, frame_number = 0;
     std::vector<std::uint8_t> bytes; platform::ExitStatus exit_status{}; std::string detail;
@@ -85,8 +86,6 @@ public: virtual ~AppPeer() = default;
         return start_pair_limited(pair, build_id, app_dir, server_handover, limits);
     }
     virtual Status stop_pair(PairId pair) = 0;
-    // After a start that failed: whether the application refused its open (AppEvent::Kind::open_refused), and why.
-    virtual bool take_refused_start(std::string& why) { (void)why; return false; }
     virtual Status request_handover(PairId pair, std::vector<std::uint8_t>& out) = 0;
     virtual Status request_pair_handover(PairId pair, std::vector<std::uint8_t>& server,
                                          std::vector<std::uint8_t>& window) {
@@ -187,6 +186,7 @@ struct StatusSnapshot {
     std::uint64_t presented_surface = 0, next_frame_seq = 1;
     bool last_good_idle = false;
     std::size_t shun_count = 0, lg_crashes_in_window = 0;
+    std::int64_t opening_ms = 0;  // nothing is shown yet, and the server has been opening its store for this long
     std::vector<std::uint8_t> handover;
 };
 
@@ -218,6 +218,9 @@ private: friend struct WalkFaultAccess;
         bool server_hello = false, window_hello = false, self_check_ok = false, server_ready = false, window_ready = false, has_surface = false;
         std::uint64_t surface_handle = 0, frame_number = 0;
         bool emitted_hello = false, emitted_self_check = false, emitted_ready = false, emitted_surface = false;
+        std::int64_t opening_since_ms = 0, opening_heard_ms = 0;  // 0: its server has not said that it opens
+        // What the time for the check runs from: a server that says it opens its store has that time from when it said so last.
+        std::int64_t waits_from_ms() const noexcept { return opening_heard_ms > started_ms ? opening_heard_ms : started_ms; }
         bool ready() const noexcept { return server_hello && window_hello && self_check_ok && server_ready && window_ready && has_surface; }
     };
 
@@ -254,8 +257,8 @@ private: friend struct WalkFaultAccess;
     bool handle_check_event(const AppEvent& ev, CheckState& st, bool is_candidate, std::int64_t now, Step& fail_step, std::string& fail_reason);
 
     std::string refused_why_;          // Phase::refused: what the application said
-    std::string pending_refusal_;      // a start refused before its hello, judged at the next step
     std::int64_t refused_at_ms_ = 0;
+    std::int64_t opening_ms_ = 0;
     std::string root_;
     RecordStore& store_;
     HeldHost& held_;

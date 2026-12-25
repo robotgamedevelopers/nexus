@@ -44,6 +44,7 @@ struct BannerInfo {
     nexus::core::supervisor::Phase phase = nexus::core::supervisor::Phase::rescue;
     std::uint32_t crash_count = 0, restart_budget = 0, shun_count = 0;
     bool no_good_build = false, crash_loop = false;
+    std::uint32_t opening_s = 0;  // the application opens its store, for so many seconds: no fault, and no rescue
     char reason[160]{}, active_build[64]{}, last_good_build[64]{}, chord_hint[48]{"Ctrl+Alt+Shift+Esc"};
 };
 
@@ -192,6 +193,7 @@ public: platform::Status open(const window::WindowOptions& opts, std::uint32_t r
     RescueSession& rescue() noexcept { return session_; } const RescueSession& rescue() const noexcept { return session_; }
 private: window::Presenter presenter_; RescueSession session_; std::vector<std::uint8_t> rescue_rgba_;
     std::uint32_t rescue_w_ = 640, rescue_h_ = 360, restart_budget_ = 3; std::uint8_t scale_ = 1; interface::RescueChord chord_{};
+    bool notice_ = false;  // the view shows a start that waits (a store that opens, an open refused): it goes by itself
 };
 
 } // namespace nexus::core::rescue

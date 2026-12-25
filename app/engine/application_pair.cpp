@@ -62,13 +62,15 @@ ci::Limits limits() {
 struct ApplicationPair::Process {
     explicit Process(ci::Side s, bool gives) : side(s), expects_handover(gives) {}
 
-    // Hello was taken, and the handover, where it waits for one, was sent: what is sent now it reads once it is ready.
-    bool can_take() const { return greeted && !expects_handover; }
+    // Hello was taken, and the handover, where it waits for one, was sent. A server is given nothing more until it is ready:
+    // it says hello before it opens its store, and reads nothing meanwhile.
+    bool can_take() const { return greeted && !expects_handover && (ready || side == ci::Side::window); }
     cp::Status send(const ci::Message& m) { return session.send(connection, m); }
 
     ci::Side side;
     bool expects_handover;
     bool greeted = false;
+    bool ready = false;
     ci::Session session{ci::Role::core, limits()};
     cp::Handle connection;
     cp::Process process;    // destroyed first: it ends the child, whatever it still does
@@ -320,9 +322,6 @@ cp::Status ApplicationPair::greet(Child child) {
         p.expects_handover = false;
         if (auto st = p.send(m); !st.ok()) return st;
     }
-    if (child == Child::server) {
-        for (auto& m : std::exchange(held_, {})) if (auto st = p.send(m); !st.ok()) return st;
-    }
     keeper_.hello(child, AwakeClock::seconds());
     return {};
 }
@@ -343,6 +342,10 @@ cp::Status ApplicationPair::read(Child child) {
     if (m.kind == ci::MessageKind::ready) {
         if (m.ready.side != p.side) return {cp::Code::invalid, 0, "ready named the other side"};
         keeper_.ready(child, AwakeClock::seconds());
+        p.ready = true;
+        if (child == Child::server) {
+            for (auto& held : std::exchange(held_, {})) if (auto st = p.send(held); !st.ok()) return st;
+        }
         return {};
     }
     if (child == Child::server) return from_server(m);
