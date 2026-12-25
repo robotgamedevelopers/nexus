@@ -168,6 +168,9 @@ public:
     // job started from the queue since the last call: its started_at_ms and deadline count from `now_ms`.
     std::size_t check_deadlines(std::uint64_t now_ms);
 
+    // Ends the loop's wait, from any thread: another source has something for it.
+    void wake() { signal_wakeup(); }
+
     // Drains non-blocking wakeup bytes and delivers all pending completions on the caller (engine loop) thread.
     std::size_t drain_completions();
 

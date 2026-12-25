@@ -171,10 +171,11 @@ bool commit_copy_from(const BrokerRunPlan& plan, const std::string& scratch_dir,
 
 // The registry read nexus_ssh makes before it plans (row 1.12 part 4; v1 fleet_rows): `nova-config machine list
 // --json`, run as nexus_registry runs nova-config (the caller its NOVA_ACTOR, the registry's address and password
-// from the engine's environment), with nova-config's default time. Nothing runs here. False: why says why.
+// from the engine's environment), with nova-config's default time. `kind` "friend" lists the AIs' rows instead.
+// Nothing runs here. False: why says why.
 bool fleet_registry_read_spec(const CallerContext& caller, const BrokerDirectory& dir,
                               const std::vector<std::string>& inherited_env, CommandSpec& spec, int& timeout_seconds,
-                              std::string& why);
+                              std::string& why, const char* kind = "machine");
 
 // What the broker does with a plan's finished run: called once, on the broker's owner thread.
 using BrokerRunDone = std::function<void(const CommandOutput&)>;

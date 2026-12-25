@@ -134,6 +134,7 @@ int main() {
     CHECK(settings[1].first == "url.ext::/bin/sh /s% p/git-connect /t/rowan%% %S .insteadOf" && settings[1].second == "git@github.com:");
     CHECK(settings[10].first == "url.ext::/bin/sh /s% p/git-connect /t/rowan%% %S @git-mas.tailbd3740.ts.net/.insteadOf");
     CHECK(git_url_settings(hosts, "aurora", "/h", "/g").size() == 10);
+    for (const auto& [key, url] : git_url_settings(hosts, "aurora", "/h", "/g", false)) CHECK(url.rfind("http", 0) != 0);
 
     std::string name, email;
     CHECK(git_identity("ada", {}, name, email, why) && name == "Ada" && email == "ada@robotgamedevelopers.ai");
@@ -142,5 +143,32 @@ int main() {
         CHECK(!git_identity("ada", {"", "", "", bad}, name, email, why));
     }
     CHECK(!git_identity("ada", {"", "", "Ada <x>", ""}, name, email, why));
+
+    // The registry's rows: one AI's own, and a row git cannot use costs that AI its name and address only.
+    std::map<std::string, GitIdentityRow> rows;
+    std::string left_out;
+    CHECK(read_git_rows(R"({"result":{"status":"ok"},"items":[
+        {"kind":"friend","fields":{"name":"ada","enabled":true,"startup":{"repository":"git@github.com:o/ada.git","github_ssh_alias":"github-ada","git_name":"Ada L"}}},
+        {"kind":"friend","fields":{"name":"bob","startup":{"github_ssh_alias":"github-bob","git_email":"nonsense"}}},
+        {"kind":"friend","fields":{"name":"cat"}},{"kind":"friend","fields":{"name":"cat"}},
+        {"kind":"machine","fields":{"name":"box"}},{"kind":"friend","fields":{"name":"eve","startup":{"git_email":"Ada@RobotGameDevelopers.ai"}}}]})",
+                        rows, left_out, why));
+    CHECK(rows.size() == 3 && rows["ada"].github_alias == "github-ada" && rows["ada"].git_name == "Ada L");
+    CHECK(rows["bob"].github_alias == "github-bob" && rows["bob"].git_email.empty() && rows.count("cat") == 0);
+    CHECK(left_out.find("bob: ") == 0 && left_out.find("cat: two registry rows") != std::string::npos);
+    CHECK(git_address_taken(rows, "eve").find("is also ada's") != std::string::npos && git_address_taken(rows, "bob").empty());
+    for (const char* bad : {"", "[]", R"({"items":[]})", R"({"result":{"status":"refused"},"items":[]})"}) {
+        CHECK(!read_git_rows(bad, rows, left_out, why) && rows.empty());
+    }
+
+    // An alias's key: never one every name has, nor the login's own for that host.
+    const SshAlias ada = read_ssh_alias("host github-ada\nidentityfile ~/.ssh/id_rsa\nidentityfile ~/.ssh/person\nidentityfile "
+                                        "~/.ssh/ada\nidentityfile /k/%r\nuserknownhostsfile ~/.ssh/known_hosts /h/two\n"
+                                        "globalknownhostsfile /etc/ssh/ssh_known_hosts\n", "/home/x");
+    CHECK(ada.keys.size() == 3 && ada.keys[2] == "/home/x/.ssh/ada" && ada.known_hosts.size() == 3 && ada.known_hosts[1] == "/h/two");
+    const SshAlias person = read_ssh_alias("identityfile ~/.ssh/person\n", "/home/x");
+    CHECK(git_alias_key(ada, person, "github-ada", "/home/x", why) == "/home/x/.ssh/ada");
+    CHECK(git_alias_key(person, person, "github-ada", "/home/x", why).empty() && why.find("no key of its own") != std::string::npos);
+    CHECK(git_alias_key(read_ssh_alias("identityfile ~/.ssh/id_ed25519\n", "/home/x"), {}, "nobody", "/home/x", why).empty());
     return check::finish("git_routes_test");
 }

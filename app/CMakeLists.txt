@@ -326,6 +326,10 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/broker_walled_run.cpp
         engine/project_shell.h
         engine/project_shell.cpp
+        engine/git_gateway.h
+        engine/git_gateway.cpp
+        engine/git_grant.h
+        engine/git_grant.cpp
         engine/protected_paths.h
         engine/protected_paths.cpp
         engine/shell_setup.h

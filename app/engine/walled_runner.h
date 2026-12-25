@@ -186,6 +186,8 @@ struct WalledPreparedSpawn {
     int key_fd = -1;
     int key_parent_fd = -1;
     std::string key_file;
+    // WalledRunRequest::broker_stdio: the program's standard input and output, still the request's; -1: none.
+    int stdio_fd = -1;
     // WalledRunRequest::own_command: one stream, in the order written, and an end that takes the whole process tree.
     bool one_stream = false;
     bool whole_tree = false;
@@ -303,6 +305,12 @@ struct WalledRunRequest {
     // Never in argv or the environment; redacted from what the program prints. Not ok: nothing is spawned, the run
     // fails with its words.
     std::function<core::platform::Status(vault::SecretBytes& out)> broker_key_secret;
+    // BrokerOwned only (refused in every other mode): a connection that is the program's standard input and output
+    // (git's own protocol, git_grant.h). What passes there is neither kept nor redacted; standard error is as ever. It
+    // is given up once a program that was started has ended, and left to the caller when none was.
+    std::shared_ptr<core::platform::Handle> broker_stdio;
+    // BrokerOwned only: the run is in the AI's own room of workers (AsyncJobSpec::own_room).
+    bool own_room = false;
 
     // An AI's own shell command (project_shell), for SeatWorkspace runs only. Its words are the AI's, in its own wall:
     // neither the secret patterns nor the wall's reading of a command line refuse them (project_shell asks v1's root

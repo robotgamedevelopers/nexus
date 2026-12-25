@@ -271,6 +271,9 @@ public:
     using WallEnvWrapper = std::function<Status(const SessionConfig&, const HarnessLaunchOptions&,
                                                 std::vector<std::string>&, std::vector<int>&,
                                                 std::map<std::string, std::string>&)>;
+    // What each start's git is given (GitSettings); not ok: the driver does not start.
+    using GitSettingsSource = std::function<Status(const SessionConfig&, bool admin, GitSettings&)>;
+    void set_git_settings_source(GitSettingsSource fn) { git_settings_source_ = std::move(fn); }
     void set_wall_wrapper(WallWrapper fn) {
         wall_wrapper_ = std::move(fn);
         wall_env_wrapper_ = nullptr;
@@ -923,6 +926,7 @@ private:
     WallWrapper wall_wrapper_;
     SeatMcpProvider seat_mcp_provider_;
     WallEnvWrapper wall_env_wrapper_;
+    GitSettingsSource git_settings_source_;
     ClaudeTokenSource claude_token_source_;
     GuardJudge guard_judge_;
     // Every launch's hook-call number, across all sessions and runtimes (a runtime replaced keeps none of its own).

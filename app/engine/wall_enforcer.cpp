@@ -1183,6 +1183,7 @@ Status PlatformWallEnforcer::check_state_dir_allowlist(const std::string& seat_n
                    is_same_or_under_raw(f_path, base_root + "/harness-binaries") ||
                    strict_child_raw(base_root + "/current/drivers") ||
                    strict_child_raw(base_root + "/drivers") ||
+                   is_same_or_under_raw(f_path, base_root + "/push-guard") ||
                    under_rel_drivers_raw(base_root + "/releases");
         };
         const bool ok = is_same_or_under_raw(f_path, f_state + "/work/" + f_seat) ||
@@ -2333,6 +2334,10 @@ Status PlatformWallEnforcer::wrap_seat_argv(const SeatWallRequest& req,
         // socket either, so no other AI's tools and no daemon that listens on one.
         pspec.net_deny = false;
         pspec.net_egress_tcp.clear();
+#if defined(__linux__)
+        // What its git runs to reach the server (nexus-wall-exec git-connect).
+        if (const std::string helper = resolve_wall_exec_bin(nullptr); !helper.empty()) pspec.helper_exec_files.push_back(helper);
+#endif
     }
     if (req.own_command) pspec.explicit_env.push_back("HOME=" + pspec.tmp_dir);
     pspec.argv = argv;
@@ -2849,6 +2854,10 @@ drivers::Status PlatformWallEnforcer::wrap_driver(const drivers::SessionConfig& 
         }
         pspec.net_egress_tcp.push_back(port);
     }
+    // Its git's way to the server (git_gateway.h), and what git's settings name. On Linux the wall knows ports, not
+    // machines, so the port is open to any; no other AI's git is reached through it, and nothing of this one's leaves.
+    pspec.extra_read_dirs.insert(pspec.extra_read_dirs.end(), lopts.wall.git.read_dirs.begin(), lopts.wall.git.read_dirs.end());
+    if (lopts.wall.git.port != 0) pspec.net_allow.push_back("127.0.0.1:" + std::to_string(lopts.wall.git.port));
     if (!lopts.mcp_config_dir.empty()) {
         pspec.mcp_config_dir = lopts.mcp_config_dir;
     }
@@ -2873,7 +2882,7 @@ drivers::Status PlatformWallEnforcer::wrap_driver(const drivers::SessionConfig& 
     if (drivers::Status ds = add_checked_dial_fd(lopts.wall.dial_fd); !ds.is_ok()) return ds;
     if (drivers::Status ds = add_checked_dial_fd(lopts.wall.child_dial_fd); !ds.is_ok()) return ds;
 #if defined(__linux__)
-    if (!pspec.dial_fds.empty()) {
+    if (!pspec.dial_fds.empty() || lopts.wall.git.port != 0) {
         const std::string helper = resolve_wall_exec_bin(nullptr);
         if (!helper.empty()) {
             pspec.helper_exec_files.push_back(helper);

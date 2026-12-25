@@ -8182,7 +8182,7 @@ void test_codex_shell_gets_no_keychain_names() {
         "shell_environment_policy.set={GIT_ASKPASS=\"/usr/bin/false\", GIT_CONFIG_COUNT=\"1\", "
         "GIT_CONFIG_KEY_0=\"credential.helper\", GIT_CONFIG_VALUE_0=\"\", GIT_TERMINAL_PROMPT=\"0\", "
         "SSH_ASKPASS=\"/usr/bin/false\"}";
-    CHECK(codex_shell_no_keychain_setting() == want);
+    CHECK(codex_shell_git_setting({}) == want);
     auto given_once = [&](const std::vector<std::string>& argv) {
         std::size_t n = 0;
         for (std::size_t i = 0; i < argv.size(); ++i) {

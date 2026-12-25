@@ -21,6 +21,7 @@
 #include "app/engine/walled_runner.h"
 #include "app/engine/driver_polling.h"
 #include "app/engine/jobs_store.h"
+#include "app/engine/git_grant.h"
 #include "app/engine/project_shell.h"
 #include "app/engine/roster_settings.h"
 #include "app/engine/window_host.h"
@@ -636,6 +637,10 @@ private:
     mutable std::mutex async_jobs_ptr_mu_;
     std::shared_ptr<AsyncJobCoordinator> async_jobs_;
     std::unique_ptr<WalledProcessRunner> walled_runner_;
+    // The registry's address and password, for a program that reads it (v1 capabilities.Registry). Loop only.
+    bool registry_environment(std::vector<std::string>& env, std::string& why);
+    void open_git_grant(const PlatformWallEnforcer* wall, const broker::BrokerDirectory& dir, const std::string& login_home);
+    std::unique_ptr<GitGrant> git_grant_;  // its runs are walled_runner_'s too
     std::unique_ptr<ProjectShell> project_shell_;  // its runs are walled_runner_'s, so it goes first
     // Row 1.16 part 2b; after walled_runner_, so it goes first. Its runs' connections: one per session, bound to it.
     std::unique_ptr<CommittedDefinitionLoader> committed_loader_;

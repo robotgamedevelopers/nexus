@@ -2161,6 +2161,7 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
                     under_os_path(cand, srv + "/harness-binaries") ||
                     strict_child_os(srv + "/current/drivers") ||
                     strict_child_os(srv + "/drivers") ||
+                    under_os_path(cand, srv + "/push-guard") ||
                     under_rel_drivers_os(srv + "/releases")) {
                     return true;
                 }

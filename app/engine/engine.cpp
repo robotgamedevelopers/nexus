@@ -2644,6 +2644,15 @@ Status UnifiedServerEngine::open_components(
         };
         walled_runner_ = std::make_unique<WalledProcessRunner>(*created_jobs, std::move(wrcfg));
     }
+#if !defined(_WIN32)
+    if (!cfg_.state_dir.empty() && drivers_ != nullptr && !cfg_.async_jobs_manual_executor) {
+        std::string home = cfg_.ssh_home_override;
+        if (const passwd* pw = home.empty() ? ::getpwuid(::geteuid()) : nullptr; pw != nullptr && pw->pw_dir != nullptr) {
+            home = pw->pw_dir;
+        }
+        open_git_grant(platform_wall_ptr, bcfg.directory, home);
+    }
+#endif
     // project_shell: the shell of the AIs whose harness has none in nexus (project_shell.h).
     {
         ProjectShell::Config scfg;
@@ -2663,6 +2672,9 @@ Status UnifiedServerEngine::open_components(
             if (snap->config.harness == drivers::Harness::Antigravity) s.antigravity_home = snap->config.account_home;
             s.message_waits = drivers_->person_waits_behind_turn(id);
             return s;
+        };
+        scfg.git = [this](const std::string& ai, bool admin, drivers::GitSettings& out) {
+            return git_grant_ != nullptr ? git_grant_->settings(ai, admin, out) : Status{};
         };
         project_shell_ = std::make_unique<ProjectShell>(*walled_runner_, *created_jobs, std::move(scfg));
         bcfg.project_shell = project_shell_.get();
@@ -2826,17 +2838,8 @@ Status UnifiedServerEngine::open_components(
                 why = "async jobs not open";
                 return false;
             }
-            // v1 (tools/capabilities/registry.go): the registry's address from the server's nova-registry.json, else
-            // the control node on this machine, and its password from the server's own secrets by the name given there.
-            broker::FleetRegistryAddress reg;
-            if (!broker::read_fleet_registry_address(cfg_.state_dir + "/nexus-config/nova-registry.json", reg, why)) {
-                return false;
-            }
-            std::vector<std::string> env{"NOVA_PG_DSN=" + reg.dsn};
-            vault::SecretBytes password;
-            if (vault_ && vault_->unwrap_secret("server", "server", reg.password_secret, server_pq_id_, password).ok()) {
-                env.push_back("NOVA_PG_PASSWORD=" + std::string(password.view_utf8()));
-            }
+            std::vector<std::string> env;
+            if (!registry_environment(env, why)) return false;
             // The read ends on the loop, after the call that asked for it: what is submitted then is still that call's,
             // on its own connection, so closing it ends the run too.
             const AsyncConnectionTag conn = active_async_conn_;
@@ -2933,6 +2936,80 @@ Status UnifiedServerEngine::open_components(
 
     open_ = true;
     return Status{};
+}
+
+// v1 (tools/capabilities/registry.go): the registry's address from the server's nova-registry.json, else the control node
+// on this machine, and its password from the server's own secrets by the name given there.
+bool UnifiedServerEngine::registry_environment(std::vector<std::string>& env, std::string& why) {
+    broker::FleetRegistryAddress reg;
+    if (!broker::read_fleet_registry_address(cfg_.state_dir + "/nexus-config/nova-registry.json", reg, why)) return false;
+    env = {"NOVA_PG_DSN=" + reg.dsn};
+    vault::SecretBytes password;
+    if (vault_ && vault_->unwrap_secret("server", "server", reg.password_secret, server_pq_id_, password).ok()) {
+        env.push_back("NOVA_PG_PASSWORD=" + std::string(password.view_utf8()));
+    }
+    return true;
+}
+
+// git for every AI (git_grant.h): what each start's git is given, and the way a walled one reaches the git hosts.
+void UnifiedServerEngine::open_git_grant(const PlatformWallEnforcer* wall, const broker::BrokerDirectory& dir,
+                                         const std::string& login_home) {
+    GitGrant::Config c;
+    c.state_dir = cfg_.state_dir;
+    c.login_home = login_home;
+#if defined(__linux__)
+    if (wall != nullptr) c.connect_program = wall->resolve_wall_exec_bin(nullptr);
+#else
+    (void)wall;
+#endif
+    c.descriptor_limit = open_file_soft_limit();
+    c.connection = [this] { return default_async_conn_; };
+    c.now_ms = [clk = bus_clock_]() -> std::uint64_t { return clk != nullptr ? clk->now_ms() : 0ULL; };
+    c.runner = std::make_shared<broker::HostProcessRunner>();
+    c.log = [](const std::string& line) { std::fprintf(stderr, "%s\n", line.c_str()); };
+    std::shared_ptr<broker::ProcessRunner> registry_runner = cfg_.fleet_registry_runner_override;
+    if (!registry_runner) registry_runner = c.runner;
+    broker::BrokerDirectory where = dir;
+    if (!cfg_.nova_bin_dir.empty()) where.nova_bin_dir = cfg_.nova_bin_dir;
+    c.registry = [this, registry_runner, where](std::string& why) -> GitRows::Read {
+        std::vector<std::string> env;
+        if (!registry_environment(env, why)) return {};
+        // The registry's password is in it: wiped when nobody holds the read any more.
+        const std::shared_ptr<broker::CommandSpec> spec(new broker::CommandSpec, [](broker::CommandSpec* s) {
+            for (std::string& kv : s->env) vault::wipe_memory(kv.data(), kv.size());
+            delete s;
+        });
+        broker::CallerContext server;
+        server.ai_name = "server";
+        int seconds = 0;
+        const bool planned = broker::fleet_registry_read_spec(server, where, env, *spec, seconds, why, "friend");
+        for (std::string& kv : env) vault::wipe_memory(kv.data(), kv.size());
+        std::error_code ec;
+        if (planned && !cfg_.fleet_registry_runner_override && !std::filesystem::exists(spec->program, ec)) {
+            why = "there is no " + spec->program;
+            return {};
+        }
+        if (!planned) return {};
+        return [spec, seconds, registry_runner](std::string& answer, std::string& rwhy) {
+            broker::CommandOutput out = registry_runner->run(*spec, seconds, {});
+            if (!out.spawn_error.empty() || out.timed_out || out.truncated || out.exit_code != 0) {
+                rwhy = !out.spawn_error.empty() ? out.spawn_error : out.timed_out ? "nova-config did not answer in time"
+                       : out.truncated          ? "nova-config's answer was too long"
+                                                : "nova-config ended with " + std::to_string(out.exit_code);
+                return false;
+            }
+            answer = std::move(out.stdout_text);
+            return true;
+        };
+    };
+    git_grant_ = std::make_unique<GitGrant>(*walled_runner_, *async_jobs_, std::move(c));
+    if (const Status st = git_grant_->open(); !st.ok()) {
+        std::fprintf(stderr, "nexus engine: no walled AI's git reaches a git host: %s\n", st.what.c_str());
+    }
+    drivers_->set_git_settings_source([this](const drivers::SessionConfig& scfg, bool admin, drivers::GitSettings& out) {
+        const Status st = git_grant_ != nullptr ? git_grant_->settings(scfg.ai_name, admin, out) : Status{};
+        return st.ok() ? drivers::Status::ok() : drivers::Status::refused(st.what);
+    });
 }
 
 std::size_t UnifiedServerEngine::deliver_pending_ended_work_notices() {
@@ -3230,6 +3307,7 @@ void UnifiedServerEngine::close() {
     committed_loader_.reset();
     committed_conns_.clear();
     project_shell_.reset();
+    git_grant_.reset();
     walled_runner_.reset();
     {
         std::lock_guard<std::mutex> lock(pending_batch_mu_);
@@ -4828,6 +4906,7 @@ std::size_t UnifiedServerEngine::check_async_deadlines() {
 std::size_t UnifiedServerEngine::drain_async_completions() {
     std::size_t count = 0;
     if (project_shell_) project_shell_->look_for_waiting_messages();
+    if (git_grant_) git_grant_->look();
     if (walled_runner_) count += walled_runner_->drain_stream_chunks();
     const auto jobs = shared_async_jobs();
     if (jobs) count += jobs->drain_completions();

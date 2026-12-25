@@ -71,6 +71,8 @@ std::string ext_word(const std::string& word) {
 
 }  // namespace
 
+bool is_git_ai_name(std::string_view a) { return is_ai(a); }
+
 bool is_git_host_name(std::string_view h) {
     return !h.empty() && h.size() <= 253 && lower_alnum(h[0]) && h.find("..") == std::string_view::npos &&
            std::all_of(h.begin(), h.end(), [](char c) { return lower_alnum(c) || c == '.' || c == '-'; });
@@ -323,10 +325,13 @@ std::string git_error_packet(std::string_view why) {
 }
 
 std::vector<std::pair<std::string, std::string>> git_url_settings(const std::vector<GitHost>& hosts, const std::string& ai,
-                                                                  const std::string& helper, const std::string& grant) {
+                                                                  const std::string& helper, const std::string& grant,
+                                                                  bool github_https) {
     const std::string base = "ext::/bin/sh " + ext_word(helper) + " " + ext_word(grant) + " %S ";
     std::vector<std::pair<std::string, std::string>> out = {{"protocol.ext.allow", "user"}};
-    for (const char* url : kGithubUrls) out.emplace_back("url." + base + ".insteadOf", url);
+    for (const std::string_view url : kGithubUrls) {
+        if (github_https || url.rfind("http", 0) != 0) out.emplace_back("url." + base + ".insteadOf", std::string(url));
+    }
     for (const GitHost& h : hosts) {
         if (alias_of(h, ai) == nullptr) continue;
         const std::string at = h.user + "@" + h.host, port = ":" + std::to_string(h.port);
@@ -378,6 +383,119 @@ bool git_identity(const std::string& ai, const GitIdentityRow& row, std::string&
         return false;
     }
     return true;
+}
+
+bool read_git_rows(std::string_view registry_answer, std::map<std::string, GitIdentityRow>& out, std::string& left_out,
+                   std::string& why) {
+    out.clear();
+    left_out.clear();
+    JsonValue doc;
+    std::string parse_why, status;
+    const JsonValue* result = nullptr;
+    const JsonValue* items = nullptr;
+    if (parse_json(registry_answer, doc, parse_why, false, 8u * 1024u * 1024u) && doc.is_object()) {
+        result = doc.find("result");
+        items = doc.find("items");
+    }
+    if (result == nullptr || !result->is_object() || !result->get_string("status", status) || status != "ok" ||
+        items == nullptr || !items->is_array()) {
+        why = "nova-config could not read the AI registry";
+        return false;
+    }
+    std::set<std::string> twice;
+    for (const JsonValue& item : items->array_val) {
+        std::string kind, name;
+        const JsonValue* fields = item.is_object() && item.get_string("kind", kind) && kind == "friend" ? item.find("fields") : nullptr;
+        if (fields == nullptr || !fields->is_object() || !fields->get_string("name", name) || name.empty()) continue;
+        GitIdentityRow row;
+        const JsonValue* startup = fields->find("startup");
+        std::string bad;
+        if (startup != nullptr && startup->is_object()) {
+            const auto text = [&](const char* key, std::string& to) {
+                const JsonValue* v = startup->find(key);
+                if (v == nullptr || v->is_null()) return;
+                if (v->is_string()) to = v->string_val;
+                else bad = std::string("startup.") + key + " is not text";
+            };
+            text("repository", row.repository);
+            text("github_ssh_alias", row.github_alias);
+            text("git_name", row.git_name);
+            text("git_email", row.git_email);
+        }
+        std::string n, e, iwhy;
+        if (bad.empty() && !git_identity(name, row, n, e, iwhy)) bad = iwhy;
+        if (!bad.empty()) {
+            left_out += (left_out.empty() ? "" : "; ") + name + ": " + bad;
+            row.git_name.clear();
+            row.git_email.clear();
+        }
+        if (!out.emplace(name, row).second) twice.insert(name);
+    }
+    // Two rows for one AI: neither is chosen.
+    for (const std::string& name : twice) {
+        out.erase(name);
+        left_out += (left_out.empty() ? "" : "; ") + name + ": two registry rows";
+    }
+    why.clear();
+    return true;
+}
+
+std::string git_address_taken(const std::map<std::string, GitIdentityRow>& rows, const std::string& ai) {
+    const auto address = [&](const std::string& who, const GitIdentityRow& row) {
+        std::string name, email, why;
+        if (!git_identity(who, row, name, email, why)) return std::string();
+        std::transform(email.begin(), email.end(), email.begin(),
+                       [](unsigned char c) { return static_cast<char>(c >= 'A' && c <= 'Z' ? c - 'A' + 'a' : c); });
+        return email;
+    };
+    const auto own = rows.find(ai);
+    const std::string mine = address(ai, own == rows.end() ? GitIdentityRow{} : own->second);
+    for (const auto& [other, row] : rows) {
+        if (other != ai && !mine.empty() && address(other, row) == mine) {
+            return ai + ": startup.git_email " + mine + " is also " + other + "'s; each AI commits under an address of its own";
+        }
+    }
+    return {};
+}
+
+SshAlias read_ssh_alias(std::string_view answer, const std::string& home) {
+    SshAlias out;
+    const auto add = [&](std::vector<std::string>& to, std::string path) {
+        if (path.size() >= 2 && path.front() == '"' && path.back() == '"') path = path.substr(1, path.size() - 2);
+        if (path.rfind("~/", 0) == 0) path = home + path.substr(1);
+        if (path.empty() || path.front() != '/' || path.find('%') != std::string::npos) return;
+        if (std::find(to.begin(), to.end(), path) == to.end()) to.push_back(std::move(path));
+    };
+    for (std::size_t at = 0; at < answer.size();) {
+        const std::size_t end = std::min(answer.find('\n', at), answer.size());
+        std::string_view line = answer.substr(at, end - at);
+        at = end + 1;
+        const std::size_t space = line.find(' ');
+        if (space == std::string_view::npos) continue;
+        const std::string_view word = line.substr(0, space);
+        std::string_view rest = line.substr(space + 1);
+        if (word == "identityfile") add(out.keys, std::string(rest));
+        if (word != "userknownhostsfile" && word != "globalknownhostsfile") continue;
+        while (!rest.empty()) {
+            const std::size_t stop = std::min(rest.find(' '), rest.size());
+            add(out.known_hosts, std::string(rest.substr(0, stop)));
+            rest.remove_prefix(std::min(stop + 1, rest.size()));
+        }
+    }
+    return out;
+}
+
+std::string git_alias_key(const SshAlias& alias, const SshAlias& logins_own, const std::string& alias_name,
+                          const std::string& home, std::string& why) {
+    for (const std::string& key : alias.keys) {
+        if (key.rfind(home + "/.ssh/id_", 0) == 0) continue;
+        if (std::find(logins_own.keys.begin(), logins_own.keys.end(), key) != logins_own.keys.end()) continue;
+        why.clear();
+        return key;
+    }
+    why = "the ssh alias " + alias_name + " has no key of its own in the server login's ssh config: only one the login "
+          "uses itself, which no AI is given";
+    return {};
 }
 
 }  // namespace nexus::app::broker

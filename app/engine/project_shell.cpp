@@ -50,19 +50,6 @@ bool overlaps(const std::string& a, const std::string& b) { return under(a, b) |
 constexpr const char* kProtected[] = {".nexus", ".ssh",  ".config", ".codex",       ".claude",
                                       ".gemini", ".grok", ".aws",    ".local/share", "Library"};
 
-// A git name and address of the AI's own (v1 policy/ai_identity.py default_git_identity; docs/accounts.md, "An AI's git
-// identity"): no AI commits as the login the server runs as.
-std::vector<std::string> git_identity(const std::string& ai) {
-    std::string name = ai, address = ai;
-    if (!name.empty() && name[0] >= 'a' && name[0] <= 'z') name[0] = static_cast<char>(name[0] - 'a' + 'A');
-    for (char& c : address) {
-        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
-    }
-    address += "@robotgamedevelopers.ai";
-    return {"GIT_AUTHOR_NAME=" + name, "GIT_AUTHOR_EMAIL=" + address, "GIT_COMMITTER_NAME=" + name,
-            "GIT_COMMITTER_EMAIL=" + address};
-}
-
 bool conversation_id(const std::string& s) {
     static constexpr std::size_t kDashes[] = {8, 13, 18, 23};
     if (s.size() != 36) return false;
@@ -119,6 +106,7 @@ std::vector<std::string> antigravity_reads(const std::string& account_home, cons
 struct ProjectShell::Run {
     broker::ProjectShellAsk ask;
     Session session;
+    drivers::GitSettings git;
     std::shared_ptr<Banner> banner;
     // The worker's alone.
     std::string tmp;
@@ -182,6 +170,11 @@ void ProjectShell::call(const broker::CallerContext& caller, const std::string& 
     if (!session.has_value()) return answer(say(false, true, "This conversation is not served project_shell."));
     if (session->message_waits && !caller.is_child) return answer(say(true, false, broker::kProjectShellInterrupted));
     run->session = std::move(*session);
+    if (shared_->config.git) {
+        if (const Status gs = shared_->config.git(caller.ai_name, caller.is_admin, run->git); !gs.ok()) {
+            return answer(say(false, true, gs.what));
+        }
+    }
     std::shared_ptr<Banner>& banner = banners_[run->session.id];
     if (!banner || banner->conversation != run->session.conversation) {
         banner = std::make_shared<Banner>();
@@ -295,8 +288,8 @@ Status ProjectShell::start(Shared& shared, Run& run, WalledRunRequest& request, 
         env["NPM_CONFIG_CACHE"] = run.tmp + "/npm";  // npm reads either case; the wall takes npm_ for a token
     }
     drivers::add_no_keychain_git_env(env);
+    drivers::add_git_settings_env(env, run.git);
     for (const auto& [name, value] : env) request.server_env.push_back(name + "=" + value);
-    for (std::string& kv : git_identity(seat.seat_name)) request.server_env.push_back(std::move(kv));
     if (seat.is_admin) return {};
 
     // What the shell reads to run what is on its PATH, and never a folder of the login's, of another AI's or of the
@@ -331,6 +324,7 @@ Status ProjectShell::start(Shared& shared, Run& run, WalledRunRequest& request, 
         (void)wall::wall_floor({d}, root, home, {}, &dropped);
         return dropped.empty();
     });
+    request.server_read_dirs.insert(request.server_read_dirs.end(), run.git.read_dirs.begin(), run.git.read_dirs.end());
     request.own_harness_reads = antigravity_reads(run.session.antigravity_home, run.session.conversation, state);
     {
         std::lock_guard<std::mutex> lock(shared.stand_ins_mu);

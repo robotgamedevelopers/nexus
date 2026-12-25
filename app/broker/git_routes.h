@@ -36,6 +36,7 @@ struct GitHost {
 bool parse_git_hosts(const JsonValue& config, std::vector<GitHost>& out, std::string& why);
 
 bool is_git_host_name(std::string_view host);
+bool is_git_ai_name(std::string_view ai);
 
 // "owner/name" from a path as git spells it (one .git and one / taken off its end); empty when it is no repository.
 std::string git_repository(std::string_view path);
@@ -74,12 +75,34 @@ std::vector<std::string> git_ssh_argv(const GitRoute& route, std::string_view se
 std::string git_error_packet(std::string_view why);
 
 // git's settings (GIT_CONFIG_* pairs, in order) that send every spelling of the reached hosts' URLs through `helper`, a
-// program run as `helper <grant> <service> <repository>`.
+// program run as `helper <grant> <service> <repository>`. Without `github_https`, github.com's https URLs are left to
+// git: an AI with no alias there still reads what is public.
 std::vector<std::pair<std::string, std::string>> git_url_settings(const std::vector<GitHost>& hosts, const std::string& ai,
-                                                                  const std::string& helper, const std::string& grant);
+                                                                  const std::string& helper, const std::string& grant,
+                                                                  bool github_https = true);
 
 // An AI's git name and address (policy/ai_identity.py git_identity): its row's, else its own name with a capital and
 // <name>@robotgamedevelopers.ai. False with what is wrong with the row's.
 bool git_identity(const std::string& ai, const GitIdentityRow& row, std::string& name, std::string& email, std::string& why);
+
+// Every AI's row, by name, from `nova-config friend list --json`. One AI's row that git cannot use is left out, and
+// `left_out` says whose and why; false when the answer is not a registry's at all.
+bool read_git_rows(std::string_view registry_answer, std::map<std::string, GitIdentityRow>& out, std::string& left_out,
+                   std::string& why);
+
+// Why `ai`'s address may not be its git address: another AI's in the registry (v1 check_git_identity). Empty: it may.
+std::string git_address_taken(const std::map<std::string, GitIdentityRow>& rows, const std::string& ai);
+
+// What `ssh -G <alias>` says of an alias: its keys and the files its hosts' keys are pinned in, in ssh's order, `~` as
+// `home`. A name with a token ssh would fill in (%) is left out.
+struct SshAlias {
+    std::vector<std::string> keys, known_hosts;
+};
+SshAlias read_ssh_alias(std::string_view answer, const std::string& home);
+
+// The key file an AI's alias stands for: the first of its own that is not one ssh takes by itself (~/.ssh/id_*, which
+// every name has, an alias nobody wrote too) nor one the login uses for `host`. Empty with why.
+std::string git_alias_key(const SshAlias& alias, const SshAlias& logins_own, const std::string& alias_name,
+                          const std::string& home, std::string& why);
 
 }  // namespace nexus::app::broker

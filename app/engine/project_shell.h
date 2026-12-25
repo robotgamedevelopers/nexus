@@ -29,6 +29,7 @@
 #include <vector>
 
 #include "app/broker/project_shell.h"
+#include "app/drivers/wall_spec.h"
 #include "app/engine/shell_setup.h"
 #include "app/engine/walled_runner.h"
 
@@ -51,6 +52,8 @@ public:
         std::string fixed_path;  // tests: the PATH to give, with no login shell run
         std::function<AsyncConnectionTag()> connection;  // the connection of the call being answered
         std::function<std::optional<Session>(const std::string& ai, const std::string& session_id)> session;
+        // What the AI's git is given (GitGrant::settings); not ok: the command is not run.
+        std::function<core::platform::Status(const std::string& ai, bool admin, drivers::GitSettings& out)> git;
     };
 
     ProjectShell(WalledProcessRunner& runner, AsyncJobCoordinator& jobs, Config config);

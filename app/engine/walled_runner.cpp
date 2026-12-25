@@ -744,12 +744,13 @@ public:
         sopts.inherit_environment = false;
         sopts.environment = spawn_env;
         sopts.directory = prepared.working_directory;
-        sopts.handles.push_back({STDIN_FILENO, null_h.get()});
+        const bool given = prepared.stdio_fd >= 0;
+        sopts.handles.push_back({STDIN_FILENO, given ? static_cast<core::platform::native_handle>(prepared.stdio_fd) : null_h.get()});
         // A broker run's key file (row 1.12 part 5): the sealed memfd, at the descriptor its argv names.
         if (prepared.key_fd >= 3 && prepared.key_parent_fd >= 0) {
             sopts.handles.push_back({prepared.key_fd, static_cast<core::platform::native_handle>(prepared.key_parent_fd)});
         }
-        sopts.handles.push_back({STDOUT_FILENO, out_write.get()});
+        sopts.handles.push_back({STDOUT_FILENO, given ? static_cast<core::platform::native_handle>(prepared.stdio_fd) : out_write.get()});
         sopts.handles.push_back({STDERR_FILENO, prepared.one_stream ? out_write.get() : err_write.get()});
         for (int pfd : prepared.preserve_fds) {
             if (pfd >= 3) sopts.handles.push_back({pfd, pfd});
@@ -1474,7 +1475,7 @@ Status WalledProcessRunner::prepare_request(const WalledRunRequest& req, const W
 
     if (req.mode != WalledRunMode::BrokerOwned &&
         (!req.broker_grant.read_dirs.empty() || !req.broker_grant.net_tcp.empty() || req.broker_before ||
-         req.broker_after || req.broker_key_secret)) {
+         req.broker_after || req.broker_key_secret || req.broker_stdio || req.own_room)) {
         return Status{Code::invalid, 0, "walled runner refused: a broker grant is for BrokerOwned runs only"};
     }
 
@@ -1609,6 +1610,10 @@ Status WalledProcessRunner::prepare_request(const WalledRunRequest& req, const W
             out_prepared.base_environment = std::move(plan_env);
             out_prepared.working_directory = scratch;
             out_prepared.scratch_dir = scratch;
+            if (req.broker_stdio) {
+                if (!req.broker_stdio->valid()) return Status{Code::closed, 0, "the run's connection is closed"};
+                out_prepared.stdio_fd = static_cast<int>(req.broker_stdio->get());
+            }
             out_prepared.preserve_fds = std::move(fd_guard.fds);
             fd_guard.fds.clear();
             scratch_guard.dir.clear();  // submit() owns it from here
@@ -1846,7 +1851,7 @@ Status WalledProcessRunner::submit(WalledRunRequest req,
     spec.ai_name = std::move(req.caller_ai);
     spec.session_id = resolved_session_id;
     spec.conn = req.conn;
-    spec.own_room = req.own_command;
+    spec.own_room = req.own_command || req.own_room;
     if (!req.tool_name.empty()) {
         spec.tool_name = std::move(req.tool_name);
     } else if (req.mode == WalledRunMode::PinnedHelper && !req.helper_name.empty()) {
@@ -2044,6 +2049,7 @@ Status WalledProcessRunner::submit(WalledRunRequest req,
                 state->prepared, state->injected_secrets, state->deadline_ms, cancel_requested, bcb, bout);
         }
         release_post_spawn();
+        if (bout.launched && state->request.broker_stdio) state->request.broker_stdio->reset();
         if (exec_st.ok() && state->request.broker_after && bout.launched && !bout.timed_out && !bout.cancelled) {
             exec_st = state->request.broker_after(state->prepared.scratch_dir, bout, cancel_requested);
         }

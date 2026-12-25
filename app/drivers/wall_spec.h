@@ -24,6 +24,16 @@ inline constexpr unsigned kMuseMostCapacity = 64; // Muse 1.4.25 hard validation
 unsigned clamp_max_subagents(unsigned n);
 unsigned muse_execution_capacity(unsigned max_subagents);
 
+// What an AI's git is given beside the no-keychain names, walled or admin (v1.0.80: the launcher's push guard and git
+// identity, policy/nexus_policy.py ai-driver, and a driver's git grant, drivers/rpc/nexus_rpc/git_grant.py). The engine
+// makes it (app/engine/git_grant.h) at each start.
+struct GitSettings {
+    std::vector<std::pair<std::string, std::string>> config;  // GIT_CONFIG_KEY_<n> and _VALUE_<n>, in order
+    std::map<std::string, std::string> environment;           // GIT_AUTHOR_NAME and the other three
+    std::vector<std::string> read_dirs;                       // what those name, for the wall
+    std::uint16_t port = 0;  // the server's on 127.0.0.1 that a walled git reaches it by; 0: none
+};
+
 struct WallOptions {
     bool admin = false;    // --no-sandbox for admin seat (main session)
     bool limited = true;   // --limit cwd for non-admin sessions
@@ -43,6 +53,7 @@ struct WallOptions {
     std::string mcp_bridge_bin;    // Optional trusted stdio dial bridge binary (e.g. nexus-wall-exec)
     std::string linux_sandbox_bin;
     std::string macos_sandbox_exec = "/usr/bin/sandbox-exec";
+    GitSettings git;
     bool use_linux_wall = false;
     bool use_macos_sandbox = false;
 };
@@ -125,6 +136,8 @@ std::map<std::string, std::string> driver_base_env(Harness harness, const Engine
 // credential.helper there is already the empty one. A GIT_CONFIG_COUNT that is not 1 to 4 digits, with the pairs it
 // claims, is dropped first (v1 refused it; nothing in v2's base env carries one).
 void add_no_keychain_git_env(std::map<std::string, std::string>& env);
+// `git`'s, after those.
+void add_git_settings_env(std::map<std::string, std::string>& env, const GitSettings& git);
 
 // Row 1.20: GROK_MAX_MCP_OUTPUT_BYTES, Grok's inline limit for one MCP tool result, which it otherwise cuts at
 // 20,000 bytes and spills where the AI cannot read it. v1 gives twice the server's tool answer limit, room for JSON's
@@ -182,7 +195,8 @@ bool grok_version_audited(std::string_view version_output);
 // (drivers/rpc/nexus_rpc/codex_account.py:302-304 and :333-344): Codex's `shell_environment_policy.set`, applied
 // after its excludes. This is that setting: add_no_keychain_git_env's names on an empty environment, each value a
 // quoted string, as v1's json.dumps writes them.
-std::string codex_shell_no_keychain_setting();
+// `git`'s are among them for the same reason.
+std::string codex_shell_git_setting(const GitSettings& git);
 
 // Renders Codex config `-c` arguments (`project_doc_max_bytes=0`, `APPROVED_TOOLS`, `TOOL_TIMEOUT_SECONDS`, etc.).
 std::vector<std::string> codex_config_overrides(const WallOptions& wall, std::string_view model,

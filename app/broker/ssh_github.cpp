@@ -989,10 +989,10 @@ BrokerRunPlan plan_ssh(const CallerContext& caller, const JsonValue& args, const
 
 bool fleet_registry_read_spec(const CallerContext& caller, const BrokerDirectory& dir,
                               const std::vector<std::string>& inherited_env, CommandSpec& spec, int& timeout_seconds,
-                              std::string& why) {
+                              std::string& why, const char* kind) {
     JsonValue args = JsonValue::make_object();
     JsonValue list = JsonValue::make_array();
-    for (const char* a : {"machine", "list", "--json"}) list.array_val.push_back(JsonValue::make_string(a));
+    for (const char* a : {kind, "list", "--json"}) list.array_val.push_back(JsonValue::make_string(a));
     args.set("args", std::move(list));
     // A read: every AI may make it, so no grant is ever looked up.
     const GrantCheck no_grants = [](const std::string&, const std::string&) { return false; };
