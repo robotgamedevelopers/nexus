@@ -992,8 +992,10 @@ void acp_stray_answer_case(bool error_form) {
                            : R"(,"result":{"stopReason":"end_turn"}})"));
     r.tick();
     CHECK_V1(r.bo_turn() != t, "the turn ends");
-    CHECK_V1(has(r.bo_snap()->last_error_message, error_form ? "no such call" : "unexpected response ID"),
-             "failed, not completed");
+    bool failed = false;  // in the conversation: the next turn's open clears the snapshot's own fields
+    for (const auto& item : r.bo_snap()->transcript)
+        failed = failed || has(item.text, error_form ? "no such call" : "unexpected response ID");
+    CHECK_V1(failed, "failed, not completed");
     // The steer nobody answered goes back, as at any turn's end, and opens the next one (v1 supervisor.cpp:2155 giveBack).
     CHECK_V1(r.host.count("MAIL-INTERJECT") == 2 && r.bo_turn() == t + 1, "ada's message, which it did not take, is the next turn's");
 }
