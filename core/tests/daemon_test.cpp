@@ -728,7 +728,17 @@ void test_the_view_of_a_start_that_waits() {
     supervisor::Daemon daemon = rig.daemon();
     daemon.start();
     const auto pair = [&] { return rig.sup.snapshot().last_good_pair; };
-    const auto comes_up = [&] {
+    const auto chord = [&] {
+        window::WindowEvent ev{};
+        ev.kind = interface::InputKind::key_down;
+        ev.key_sym = 'r';
+        ev.modifiers = interface::mod::alt | interface::mod::control | interface::mod::shift;
+        CHECK_OK(rig.runtime.presenter().inject_event(ev));
+        ev.kind = interface::InputKind::key_up;
+        CHECK_OK(rig.runtime.presenter().inject_event(ev));
+        daemon.step();
+    };
+    const auto comes_up = [&](bool view_goes = true) {
         const std::vector<std::uint8_t> px(8 * 8 * 4, 0x40);
         CHECK_OK(rig.runtime.presenter().submit_surface(
             pair(), {1, 8, 8, 1.0f, interface::SurfaceKind::shm, 32, window::PixelFormat::rgba8}, px.data()));
@@ -743,7 +753,7 @@ void test_the_view_of_a_start_that_waits() {
             daemon.step();
         }
         CHECK(rig.sup.snapshot().phase == supervisor::Phase::running);
-        CHECK(!rig.runtime.presenter().snapshot().rescue_active && !rig.runtime.rescue().active());
+        CHECK(rig.runtime.presenter().snapshot().rescue_active != view_goes && rig.runtime.rescue().active() != view_goes);
     };
     for (int s = 0; s < 40; ++s) {
         rig.peer.say(pair(), AppRole::server, Kind::opening);
@@ -766,6 +776,21 @@ void test_the_view_of_a_start_that_waits() {
     rig.clock.now += rig.options.refused_retry_ms;
     daemon.step();
     comes_up();
+
+    // The person asks for the shell while it opens: they get it, and it stays until they ask to leave.
+    rig.peer.say(pair(), AppRole::server, Kind::exited);
+    daemon.step();
+    for (int s = 0; s < 3; ++s) {
+        rig.peer.say(pair(), AppRole::server, Kind::opening);
+        rig.clock.now += 1000;
+        daemon.step();
+    }
+    CHECK(rig.runtime.presenter().snapshot().rescue_active && !rig.runtime.rescue().active());
+    chord();
+    CHECK(rig.runtime.presenter().snapshot().rescue_active && rig.runtime.rescue().active());
+    comes_up(false);
+    chord();
+    CHECK(!rig.runtime.presenter().snapshot().rescue_active && !rig.runtime.rescue().active());
 }
 
 }  // namespace

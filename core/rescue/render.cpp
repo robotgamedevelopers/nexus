@@ -445,7 +445,13 @@ platform::Status DisplayRuntime::step_frame(supervisor::Supervisor& sup, interfa
 
 platform::Status DisplayRuntime::route_next_input(bool& out_had_event, interface::Message& out_app_msg, window::OwnerId& out_target, std::vector<std::uint8_t>& out_pty_bytes) {
     out_had_event = false; out_pty_bytes.clear(); bool toggled = false;
+    const auto chords = presenter_.snapshot().rescue_intercept_count;
     const bool popped = presenter_.pop_input(out_app_msg, out_target, toggled);
+    if (!toggled && presenter_.snapshot().rescue_intercept_count != chords && presenter_.snapshot().rescue_active) {
+        // The chord, with nothing to go back to: the view stays, and one that only told of a start gets its shell.
+        session_.activate_chord();
+        notice_ = false;
+    }
     if (toggled) {
         out_had_event = true;
         if (presenter_.snapshot().rescue_active) {

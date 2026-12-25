@@ -572,9 +572,7 @@ bool Presenter::pop_input(interface::Message& scratch_msg, OwnerId& out_target, 
                     }
                 }
                 emit(TraceOp::input_event, rescue_active_ ? kRescueOwner : active_owner_, 0, 0, true);
-                // Nothing to go back to: the view stays, and is told all the same (one that shows a start gets its shell).
-                out_is_rescue_toggle = true;
-                return false;
+                continue;
             }
             if (ev.kind == interface::InputKind::key_up) suppress_rescue_release_ = false;
             continue;
