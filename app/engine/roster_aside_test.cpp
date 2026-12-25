@@ -1,5 +1,5 @@
 // A bad entry in accounts.json or ais.json is set aside. The other accounts and AIs still load.
-// Made-up names only: pat, ada. recovery, a.b, claude, Main and main are the entries under test.
+// Made-up names only: pat, ada, bee. recovery, a.b, claude, Main and main are the entries under test.
 #include "app/engine/engine.h"
 #include "app/engine/roster_aside.h"
 
@@ -369,6 +369,259 @@ void test_nonbool_admin_does_not_spread() {
     fs::remove_all(w.root);
 }
 
+std::string transcript_text(const nexus::app::engine::UnifiedServerEngine& eng, const std::string& ai,
+                          std::string* sid_out) {
+    std::string text;
+    for (const std::string& id : eng.drivers().session_ids()) {
+        const auto* snap = eng.drivers().session(id);
+        if (snap == nullptr || snap->config.ai_name != ai) continue;
+        if (sid_out != nullptr && sid_out->empty()) *sid_out = id;
+        for (const auto& item : snap->transcript) {
+            if (!text.empty()) text.push_back('\n');
+            text += item.text;
+        }
+    }
+    return text;
+}
+
+void write_text(const fs::path& path, const std::string& data) {
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    out << data;
+}
+
+// An absolute stand-in program so open provisions ada's primary driver session. Nothing is started.
+void write_launch(const fs::path& root) {
+    const fs::path binary = root / "claude-bin";
+    write_text(binary, "exit\n");
+    const std::string path = binary.string();
+    CHECK(binary.is_absolute());
+    CHECK(path.find('"') == std::string::npos);
+    CHECK(path.find('\\') == std::string::npos);
+    write_text(root / "nexus-config" / "driver-launch.json",
+               std::string("{\"version\":1,\"binaries\":{\"claude\":\"") + path + "\"}}");
+}
+
+bool no_vault_admin_except(const nexus::app::engine::UnifiedServerEngine& eng, const std::string& allowed) {
+    for (const auto& seat : eng.vault().list_seats()) {
+        if (seat.is_server || !seat.is_admin) continue;
+        if (seat.seat != allowed) return false;
+    }
+    return true;
+}
+
+// ada is admin and kept. bee is set aside for a bad memory path. The person must see that line in ada's
+// driver transcript. Mending bee seats her, not as admin, and does not rewrite ada's conversation.
+void test_person_sees_aside_and_bee_returns() {
+    const std::string accounts =
+        R"({"version":3,"owner":"pat","accounts":[{"name":"pat","provider":"claude","billing":"subscription"}]})";
+    const std::string ais =
+        R"({"version":2,"ais":[{"name":"ada","accounts":["pat"],"default":"pat","admin":true},{"name":"bee","accounts":["pat"],"admin":false,"memory":"not-a-path"}]})";
+    const std::string aside =
+        "nexus-server: ais.json: the AI \"bee\" is set aside (invalid memory path); the other AIs stay";
+    const Written w = write_roster(accounts, ais);
+    write_launch(w.root);
+    const auto d = nexus::app::engine::decide_open_roster(w.accounts, w.ais, "");
+    CHECK(d.ok);
+    CHECK(has_line(d, aside));
+
+    nexus::app::bus::ManualClock clock(1'700'000'000'000ull);
+    nexus::app::engine::EngineConfig cfg;
+    cfg.state_dir = w.root.string();
+    cfg.clock_override = &clock;
+    nexus::app::engine::UnifiedServerEngine eng(cfg);
+    const auto opened = eng.open();
+    CHECK(opened.ok());
+    if (!opened.ok()) {
+        std::fprintf(stderr, "open failed: %s\n", opened.what.c_str());
+        fs::remove_all(w.root);
+        return;
+    }
+    std::string ada_sid;
+    const std::string before = transcript_text(eng, "ada", &ada_sid);
+    if (ada_sid.empty()) {
+        std::fprintf(stderr, "roster_aside_test: open did not leave a driver session for ada\n");
+    }
+    CHECK(!ada_sid.empty());
+    CHECK(before.find(aside) != std::string::npos);
+    const auto* ada_seat = eng.vault().find_seat("ada");
+    CHECK(ada_seat != nullptr && ada_seat->is_admin);
+    CHECK(eng.seat_is_admin("ada"));
+    CHECK(eng.vault().find_seat("bee") == nullptr);
+    CHECK(!eng.seat_is_admin("bee"));
+
+    const std::string mended =
+        R"({"version":2,"ais":[{"name":"ada","accounts":["pat"],"default":"pat","admin":true},{"name":"bee","accounts":["pat"],"admin":false}]})";
+    write_text(w.root / "nexus-config" / "ais.json", mended);
+    const auto reloaded = eng.reload_configured_roster();
+    CHECK(reloaded.ok());
+    if (!reloaded.ok()) std::fprintf(stderr, "reload failed: %s\n", reloaded.what.c_str());
+    const auto* bee_seat = eng.vault().find_seat("bee");
+    CHECK(bee_seat != nullptr && !bee_seat->is_admin);
+    CHECK(!eng.seat_is_admin("bee"));
+    const auto* ada_after = eng.vault().find_seat("ada");
+    CHECK(ada_after != nullptr && ada_after->is_admin);
+    CHECK(eng.seat_is_admin("ada"));
+    CHECK(no_vault_admin_except(eng, "ada"));
+    std::string still;
+    CHECK(transcript_text(eng, "ada", &still) == before);
+    CHECK(still == ada_sid);
+    bool sid_kept = false;
+    for (const std::string& id : eng.drivers().session_ids()) {
+        if (id == ada_sid) sid_kept = true;
+    }
+    CHECK(sid_kept);
+    CHECK(read_all(w.root / "nexus-config" / "accounts.json") == accounts);
+    CHECK(read_all(w.root / "nexus-config" / "ais.json") == mended);
+    CHECK(fs::is_regular_file(w.root / "nexus-config" / "driver-launch.json"));
+    eng.close();
+    fs::remove_all(w.root);
+}
+
+// Every entry set aside, files still present: ada was admin and must not stay admin. bee's own admin true
+// is on a bad entry and must not make bee admin. Writing ada back as admin boolean true seats her again
+// and does not rewrite the conversation that was already there.
+void test_empty_kept_demotes_then_admin_returns() {
+    const std::string accounts =
+        R"({"version":3,"owner":"pat","accounts":[{"name":"pat","provider":"claude","billing":"subscription"}]})";
+    const std::string ais_admin =
+        R"({"version":2,"ais":[{"name":"ada","accounts":["pat"],"default":"pat","admin":true}]})";
+    const Written w = write_roster(accounts, ais_admin);
+    write_launch(w.root);
+
+    std::string ada_sid;
+    {
+        nexus::app::bus::ManualClock clock(1'700'000'000'000ull);
+        nexus::app::engine::EngineConfig cfg;
+        cfg.state_dir = w.root.string();
+        cfg.clock_override = &clock;
+        nexus::app::engine::UnifiedServerEngine eng(cfg);
+        const auto opened = eng.open();
+        CHECK(opened.ok());
+        if (!opened.ok()) {
+            std::fprintf(stderr, "open failed: %s\n", opened.what.c_str());
+            fs::remove_all(w.root);
+            return;
+        }
+        const auto* ada_seat = eng.vault().find_seat("ada");
+        CHECK(ada_seat != nullptr && ada_seat->is_admin);
+        CHECK(eng.seat_is_admin("ada"));
+        (void)transcript_text(eng, "ada", &ada_sid);
+        if (ada_sid.empty()) {
+            std::fprintf(stderr, "roster_aside_test: open did not leave a driver session for ada\n");
+        }
+        CHECK(!ada_sid.empty());
+        eng.close();
+    }
+
+    const std::string ais_aside =
+        R"({"version":2,"ais":[{"name":"ada","accounts":["pat"],"admin":true,"memory":"not-a-path"},{"name":"bee","accounts":["pat"],"admin":true,"memory":"not-a-path"}]})";
+    write_text(w.root / "nexus-config" / "ais.json", ais_aside);
+
+    nexus::app::bus::ManualClock clock(1'700'000'000'000ull);
+    nexus::app::engine::EngineConfig cfg;
+    cfg.state_dir = w.root.string();
+    cfg.clock_override = &clock;
+    nexus::app::engine::UnifiedServerEngine eng(cfg);
+    const auto opened = eng.open();
+    CHECK(opened.ok());
+    if (!opened.ok()) {
+        std::fprintf(stderr, "open failed: %s\n", opened.what.c_str());
+        fs::remove_all(w.root);
+        return;
+    }
+    const auto* ada_seat = eng.vault().find_seat("ada");
+    CHECK(ada_seat != nullptr && !ada_seat->is_admin);
+    CHECK(!eng.seat_is_admin("ada"));
+    const auto* bee_seat = eng.vault().find_seat("bee");
+    CHECK(bee_seat == nullptr || !bee_seat->is_admin);
+    CHECK(!eng.seat_is_admin("bee"));
+    CHECK(no_vault_admin_except(eng, ""));
+    CHECK(read_all(w.root / "nexus-config" / "accounts.json") == accounts);
+    CHECK(read_all(w.root / "nexus-config" / "ais.json") == ais_aside);
+    bool sid_kept = false;
+    for (const std::string& id : eng.drivers().session_ids()) {
+        if (id == ada_sid) sid_kept = true;
+    }
+    CHECK(sid_kept);
+    std::string ignored;
+    const std::string before = transcript_text(eng, "ada", &ignored);
+
+    const std::string ais_back =
+        R"({"version":2,"ais":[{"name":"ada","accounts":["pat"],"default":"pat","admin":true}]})";
+    write_text(w.root / "nexus-config" / "ais.json", ais_back);
+    const auto reloaded = eng.reload_configured_roster();
+    CHECK(reloaded.ok());
+    if (!reloaded.ok()) std::fprintf(stderr, "reload failed: %s\n", reloaded.what.c_str());
+    const auto* ada_back = eng.vault().find_seat("ada");
+    CHECK(ada_back != nullptr && ada_back->is_admin);
+    CHECK(eng.seat_is_admin("ada"));
+    const auto* bee_after = eng.vault().find_seat("bee");
+    CHECK(bee_after == nullptr || !bee_after->is_admin);
+    CHECK(!eng.seat_is_admin("bee"));
+    CHECK(no_vault_admin_except(eng, "ada"));
+    CHECK(transcript_text(eng, "ada", &ignored) == before);
+    sid_kept = false;
+    for (const std::string& id : eng.drivers().session_ids()) {
+        if (id == ada_sid) sid_kept = true;
+    }
+    CHECK(sid_kept);
+    CHECK(read_all(w.root / "nexus-config" / "accounts.json") == accounts);
+    CHECK(read_all(w.root / "nexus-config" / "ais.json") == ais_back);
+    eng.close();
+    fs::remove_all(w.root);
+}
+
+// Both files absent is not "every entry was set aside". The admin was created while the files were present;
+// removing both, then opening, must leave that vault admin in place.
+void test_absent_files_keep_vault_admin() {
+    const std::string accounts =
+        R"({"version":3,"owner":"pat","accounts":[{"name":"pat","provider":"claude","billing":"subscription"}]})";
+    const std::string ais =
+        R"({"version":2,"ais":[{"name":"ada","accounts":["pat"],"default":"pat","admin":true}]})";
+    const Written w = write_roster(accounts, ais);
+    {
+        nexus::app::bus::ManualClock clock(1'700'000'000'000ull);
+        nexus::app::engine::EngineConfig cfg;
+        cfg.state_dir = w.root.string();
+        cfg.clock_override = &clock;
+        nexus::app::engine::UnifiedServerEngine eng(cfg);
+        const auto opened = eng.open();
+        CHECK(opened.ok());
+        if (!opened.ok()) {
+            std::fprintf(stderr, "open failed: %s\n", opened.what.c_str());
+            fs::remove_all(w.root);
+            return;
+        }
+        const auto* ada_seat = eng.vault().find_seat("ada");
+        CHECK(ada_seat != nullptr && ada_seat->is_admin);
+        CHECK(eng.seat_is_admin("ada"));
+        eng.close();
+    }
+    fs::remove(w.root / "nexus-config" / "accounts.json");
+    fs::remove(w.root / "nexus-config" / "ais.json");
+    {
+        nexus::app::bus::ManualClock clock(1'700'000'000'000ull);
+        nexus::app::engine::EngineConfig cfg;
+        cfg.state_dir = w.root.string();
+        cfg.clock_override = &clock;
+        nexus::app::engine::UnifiedServerEngine eng(cfg);
+        const auto opened = eng.open();
+        CHECK(opened.ok());
+        if (!opened.ok()) {
+            std::fprintf(stderr, "open failed: %s\n", opened.what.c_str());
+            fs::remove_all(w.root);
+            return;
+        }
+        const auto* ada_seat = eng.vault().find_seat("ada");
+        CHECK(ada_seat != nullptr && ada_seat->is_admin);
+        CHECK(eng.seat_is_admin("ada"));
+        CHECK(!fs::exists(w.root / "nexus-config" / "accounts.json"));
+        CHECK(!fs::exists(w.root / "nexus-config" / "ais.json"));
+        eng.close();
+    }
+    fs::remove_all(w.root);
+}
+
 }  // namespace
 
 int main() {
@@ -381,6 +634,9 @@ int main() {
     test_only_harness_kept();
     test_folded_account_names();
     test_nonbool_admin_does_not_spread();
+    test_person_sees_aside_and_bee_returns();
+    test_empty_kept_demotes_then_admin_returns();
+    test_absent_files_keep_vault_admin();
     std::printf("roster_aside_test: %d checks, %d failed\n", g_checks, g_failed);
     return g_failed == 0 ? 0 : 1;
 }
