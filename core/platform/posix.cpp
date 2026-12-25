@@ -1560,15 +1560,17 @@ static Status poll_fd_ready(int fd, short events, std::chrono::steady_clock::tim
 }
 
 // How much one write may take, just after poll said that the connection can be written, and never wait.
-// macOS does not promise that send() heeds MSG_DONTWAIT (its manual has no such flag). What it does promise is that a
-// socket is writable once SO_SNDLOWAT bytes fit, so no more than that is written at a time. (Its own value is kept: poll
-// goes by the reading end's buffer too, and with a mark above that it would never say writable; measured on macOS 27.4.) O_NONBLOCK would do too, but it
-// belongs to the open socket: a thread that reads from this end, or another holder of it, would find it changed.
+// macOS does not heed MSG_DONTWAIT in send() (its manual has no such flag; core/tests/write_wait_test.cpp measures it). A
+// socket is writable there once SO_SNDLOWAT bytes fit, so no more than that is written at a time. The system's own value is
+// kept: poll goes by the reading end's buffer too, and with a mark above that it would never say writable. O_NONBLOCK would
+// do too, but it belongs to the open socket: a thread that reads from this end, or another holder of it, would find it changed.
+// What is no socket is no matter here: send() refuses it at once, and write_all_timeout has its own way for a pipe.
 static std::size_t fits_now(int fd, std::size_t most) {
 #if defined(__APPLE__)
     int low = 0;
     socklen_t size = sizeof low;
-    if (::getsockopt(fd, SOL_SOCKET, SO_SNDLOWAT, &low, &size) != 0 || low < 1) low = 1;
+    if (::getsockopt(fd, SOL_SOCKET, SO_SNDLOWAT, &low, &size) != 0) return errno == ENOTSOCK ? most : 1;
+    if (low < 1) low = 1;
     return std::min(most, static_cast<std::size_t>(low));
 #else
     (void)fd;

@@ -357,7 +357,7 @@ void run(const std::string& self, const std::string& root) {
     }, "an AI's prompt takes what is typed");
     while (nexus.draft().size() > 1) nexus.key(kBackspace);
     const auto clear = [&] {
-        for (int i = 0; i < 12; ++i) nexus.key(kBackspace);
+        for (int i = 0; i < 24; ++i) nexus.key(kBackspace);
     };
     const auto command = [&](const std::string& text) {
         clear();
@@ -433,7 +433,13 @@ void run(const std::string& self, const std::string& root) {
     require(nexus.pid(Child::server) != server && nexus.pid(Child::window) != window, "two new processes");
     const auto second = nexus.pid(Child::server);
 
-    // 5.
+    // 5. Both are new: a frame shows before the server has said which AIs there are, and until the AI's tab is there again
+    // what is typed goes nowhere.
+    nexus.until([&] {
+        nexus.type("-");
+        for (int i = 0; i < 100 && nexus.draft() == "kept words!?"; ++i) nexus.turn();
+        return nexus.draft() != "kept words!?";
+    }, "the AI's prompt takes what is typed again");
     command("/quit");
     nexus.until([&] { return nexus.life(Child::window) == Life::none && nexus.life(Child::next) == Life::none; }, "the window ends");
     require(!nexus.there(), "the native window goes with it");
