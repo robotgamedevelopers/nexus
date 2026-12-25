@@ -2603,7 +2603,7 @@ Status DriverSessionManager::keep_refused_prompt(Runtime& rt, std::string_view p
     if (!ps.is_ok()) {
         if (first) rt.snap.queue.pop_front();
         else rt.snap.queue.pop_back();
-        rt.snap.transcript.pop_back();
+        rt.snap.transcript.resize(rt.snap.transcript.size() - 1);
         rt.snap.stopped_by_person = stopped;
         rt.snap.await_person = await;
         rt.snap.last_turn_errored = errored;

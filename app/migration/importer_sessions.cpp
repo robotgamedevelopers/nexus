@@ -307,8 +307,10 @@ private:
                                    "store: it is longer than one conversation can be here.");
                 said.at_ms = cut < snap.transcript.size() ? snap.transcript[cut].at_ms : 0;
                 said.turn = cut < snap.transcript.size() ? snap.transcript[cut].turn : 0;
-                snap.transcript.erase(snap.transcript.begin(), snap.transcript.begin() + static_cast<std::ptrdiff_t>(cut));
-                snap.transcript.insert(snap.transcript.begin(), std::move(said));
+                decltype(snap.transcript) kept;
+                kept.push_back(std::move(said));
+                for (std::size_t at = cut; at < snap.transcript.size(); ++at) kept.push_back(snap.transcript[at]);
+                snap.transcript = std::move(kept);
                 read_notices_.push_back("session " + std::to_string(id) + " is too long for one record of v2: its first " +
                                         std::to_string(cut) + " entries stay in v1's store, and a notice in the tab says so");
                 record = drivers::encode_session_record(snap);

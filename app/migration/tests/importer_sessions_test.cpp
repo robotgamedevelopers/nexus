@@ -500,7 +500,9 @@ void cut_loses_no_more_than_it_must() {
         std::size_t entry = 0;
         for (const Item& it : snap.transcript) entry = std::max(entry, v2_record_bytes(it) + 1);
         const std::size_t cut = v2_entries_to_cut(snap.transcript, full - most);
-        snap.transcript.erase(snap.transcript.begin(), snap.transcript.begin() + static_cast<std::ptrdiff_t>(cut));
+        decltype(snap.transcript) kept;
+        for (std::size_t at = cut; at < snap.transcript.size(); ++at) kept.push_back(snap.transcript[at]);
+        snap.transcript = std::move(kept);
         const std::size_t left = drivers::encode_session_record(snap).size();
         // Each entry's comma is not counted, so a few more go than the least: one byte in the size of an entry.
         check(left <= most && left + entry + cut > most,
