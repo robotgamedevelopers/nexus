@@ -342,12 +342,15 @@ void second_account(const std::string& root) {
     on_one.binary = "/bin/true";
     on_one.session_id = "900";
     require(r.server->drivers().create_or_update_session(on_one).is_ok(), "a tab on the first account");
+    const fs::path file = r.state / "harness/codex/alpha/.codex/auth.json";
+    fs::create_directories(file.parent_path());
+    test::write_fixture(file, "the first account's");
     auto& hub = r.server->secrets()->hub();
     hub.report_signed_in("acct-two", false);
     require(!hub.sign_ins().live("acct-two") && hub.request_sign_in("acct-two") == signin::refusal::kNoSignIn, "no sign-in there");
     hub.report_signed_in("acct-one", false);
     require(hub.sign_ins().live("acct-one"), "the first account's own is offered as ever");
-    require(!fs::exists(r.state / "harness/codex/alpha/.codex/auth.json"), "and nothing ran");
+    require(read(file) == "the first account's", "and nothing ran");
 }
 
 void muse(const std::string& root) {

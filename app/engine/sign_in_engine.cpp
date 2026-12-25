@@ -117,16 +117,10 @@ void UnifiedServerEngine::open_sign_ins(const std::map<std::string, std::string>
             out.ai = found->ai_name;
             out.binary = found->binary;
         } else if (!claude) {
-            // No session is on it: the first AI it is given to whose home serves no other account.
+            // No session is on it: the first AI it is given to whose home holds no other account's login.
             for (const std::string& ai : secrets_->given_to(account.name)) {
                 const std::string home = home_of(ai);
-                bool taken = !login_home_taken(ai, *harness, home, account.name).empty();
-                for (const std::string& sid : drivers_->session_ids()) {
-                    const auto* s = drivers_->session(sid);
-                    taken = taken || (s != nullptr && s->config.ai_name == ai && s->config.account != account.name &&
-                                      (s->config.harness == *harness || s->config.account_home == home));
-                }
-                if (!taken) {
+                if (login_home_taken(ai, *harness, home, account.name).empty()) {
                     out.home = home;
                     out.ai = ai;
                     break;
