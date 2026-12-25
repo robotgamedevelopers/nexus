@@ -228,6 +228,11 @@ def test_the_secret_card_has_its_field():
     if view(_state({"open": "secret"}, _ASK), {"modals": {"secret": {"title": "PASTE {ask}"}}})[0]["children"][0]["text"] != "PASTE ada: to sign in":
         fail("the layer's own words")
 
+def test_the_logout_question_names_the_account():
+    card = view(_state({"open": "logout", "account": "work"}))[0]
+    if [c["kind"] for c in card["children"]] != ["label"] or card["children"][0]["text"] != "Log out of work?":
+        fail("the question alone, naming the account")
+
 def test_a_question_has_no_buttons():
     card = view(_state({"open": "archive", "session": "tidy up"}))[0]
     if [c["kind"] for c in card["children"]] != ["label"] or card["children"][0]["text"] != "Archive tidy up?":

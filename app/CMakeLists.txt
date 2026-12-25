@@ -1417,6 +1417,14 @@ if(NEXUS_UNIFIED_ENGINE)
             add_test(NAME app_engine_sign_in_test COMMAND app_engine_sign_in_test ${CMAKE_CURRENT_SOURCE_DIR}/..
                      WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_sign_in_test)
             set_tests_properties(app_engine_sign_in_test PROPERTIES LABELS functional TIMEOUT 120)
+
+            add_executable(app_engine_sign_out_test tests/engine_sign_out_test.cpp)
+            target_link_libraries(app_engine_sign_out_test PRIVATE nexus_app_engine)
+            target_compile_options(app_engine_sign_out_test PRIVATE ${app_warnings})
+            file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_sign_out_test)
+            add_test(NAME app_engine_sign_out_test COMMAND app_engine_sign_out_test ${CMAKE_CURRENT_SOURCE_DIR}/..
+                     WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_sign_out_test)
+            set_tests_properties(app_engine_sign_out_test PROPERTIES LABELS functional TIMEOUT 180)
         endif()
 
         # Build guard: forbid new synchronous spawn/wait/poll/sleep calls above pinned exact per-file counts.
