@@ -738,8 +738,10 @@ private:
             std::string model;
             std::string effort;
             std::map<std::string, Asked> asked;
+            std::optional<Asked> turn_changed;  // the model the open turn changed to
         };
         Settings settings;
+        std::uint64_t driver_number = 0;    // counts the drivers started for the session
         // First observation of stdout EOF or process exit, and polls since. Keep draining until both arrive
         // or the bounded grace expires. No outbound work while the handle is closing.
         std::optional<std::uint64_t> closing_since_ms;
@@ -919,6 +921,7 @@ private:
     // One was put back to the harness's default, which an idle driver learns only by being started again.
     static bool setting_needs_new_driver(const Runtime& rt);
     bool settings_answered(Runtime& rt, std::string_view line);
+    void model_of_turn_is_none(Runtime& rt);
     // take_queue.cpp
     bool turn_stopping(const Runtime& rt) const;
     // `entry`: what the transcript has yet to show of them (QueuedPrompt::shown). Null: the joining stops before one that

@@ -145,6 +145,33 @@ void places() {
     }
 }
 
+// The server is lost: the card over the tab, still, what it shades taking nothing, and the strip beside it working.
+void disconnected() {
+    Rig rig;
+    std::string lost = state(R"({"open":""})", "null");
+    const std::string up = R"("link":{"ready":true})";
+    lost.replace(lost.find(up), up.size(), R"("link":{"ready":false,"holds":true})");
+    if (!rig.show(lost)) return;
+    const auto card = rig.window.box("disconnected");
+    check(card && std::fabs(card->x + card->w / 2 - kW / 2) < 1.0f && std::fabs(card->y + card->h / 2 - kH / 2) < 1.0f,
+          "in the whole window's middle");
+    check(rig.window.box("header").has_value(), "the strip is there");
+    ci::Input in;
+    in.kind = ci::InputKind::pointer_down;
+    in.x = 40.0f;
+    for (const float y : {70.0f, kH - 5.0f}) {
+        in.y = y;
+        check(rig.window.offer(in) && rig.window.take_events().empty(), "a press on the shaded tab is taken, and nothing");
+    }
+    in.kind = ci::InputKind::scroll;
+    in.dy = 10.0f;
+    check(rig.window.offer(in), "nor does it scroll");
+    in.kind = ci::InputKind::pointer_down;
+    in.y = 20.0f;
+    in.x = kW - 20.0f;
+    check(!rig.window.offer(in), "a press on the strip is the strip's");
+}
+
 void help() {
     Rig rig;
     const std::string open = state(R"({"open":"help"})", "null");
@@ -254,6 +281,7 @@ void refused() {
 
 int main() {
     places();
+    disconnected();
     help();
     typing();
     locked();

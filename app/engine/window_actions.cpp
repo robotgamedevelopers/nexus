@@ -49,6 +49,11 @@ std::uint64_t id_field(const jl::JsonValue& action, const char* name) {
 // {"do": "select_tab", "id"}
 bool select_tab(const WindowActionContext& c, const jl::JsonValue& action, std::string& why) {
     const std::uint64_t id = id_field(action, "id");
+    // The dashboard that shows, chosen again, goes back to its own address (v1.0.80: src/view.cpp select).
+    const auto* shown = c.shell.tab_strip().active_tab();
+    if (id != 0 && shown != nullptr && shown->tab_id == id && shown->group == window::TabGroup::Dashboard) {
+        ++c.shell.dashboard_page().home;
+    }
     if (id == 0 || !c.shell.select_tab(id, c.now_s).is_ok()) {
         why = "there is no such tab";
         return false;
@@ -239,6 +244,27 @@ bool prompt_notice(const WindowActionContext& c, const jl::JsonValue& action, st
     return true;
 }
 
+// {"do": "hide_window"}: the overlay hides, and a browse through the prompt's history ends, its text staying the draft
+// (v1.0.80 src/view.cpp:10436). A window that is no overlay stays.
+bool hide_window(const WindowActionContext& c, const jl::JsonValue&, std::string&) {
+    c.shell.end_prompt_history();
+    if (c.engine != nullptr) c.engine->overlay().hide();
+    return true;
+}
+
+// {"do": "restart_window"} and {"do": "quit_window"}: this window alone, never the server or an AI's session (v1.0.80
+// src/client_restart.h, and src/main.cpp view.quit).
+bool ask_client(const WindowActionContext& c, client_channel::Request request) {
+    if (c.engine != nullptr) c.engine->ask_client(request);
+    return true;
+}
+bool restart_window(const WindowActionContext& c, const jl::JsonValue&, std::string&) {
+    return ask_client(c, client_channel::Request::restart);
+}
+bool quit_window(const WindowActionContext& c, const jl::JsonValue&, std::string&) {
+    return ask_client(c, client_channel::Request::quit);
+}
+
 // {"do": "sound", "cue"}: a cue of the layer's `sounds` (app/engine/window_sounds.h).
 bool sound(const WindowActionContext& c, const jl::JsonValue& action, std::string& why) {
     const auto* cue = text_field(action, "cue");
@@ -247,6 +273,58 @@ bool sound(const WindowActionContext& c, const jl::JsonValue& action, std::strin
         return false;
     }
     return c.engine == nullptr || c.engine->sounds().play(*cue, why);
+}
+
+// {"do": "reload_dashboard"}: the dashboard that shows is fetched again.
+bool reload_dashboard(const WindowActionContext& c, const jl::JsonValue&, std::string& why) {
+    const auto* shown = c.shell.tab_strip().active_tab();
+    if (shown == nullptr || shown->group != window::TabGroup::Dashboard) {
+        why = "no dashboard shows";
+        return false;
+    }
+    ++c.shell.dashboard_page().reload;
+    return true;
+}
+
+// Whether `url` is a web address, the only kind the system is ever given (v1.0.80: src/url_opener.h webLink): any other
+// scheme, and any byte an opener's command line could take for its own, is refused.
+bool web_link(std::string_view url) {
+    const auto starts = [&](std::string_view scheme) {
+        if (url.size() <= scheme.size()) return false;
+        for (std::size_t i = 0; i < scheme.size(); ++i) {
+            const char c = url[i] >= 'A' && url[i] <= 'Z' ? static_cast<char>(url[i] - 'A' + 'a') : url[i];
+            if (c != scheme[i]) return false;
+        }
+        return true;
+    };
+    if (!starts("https://") && !starts("http://")) return false;
+    return std::none_of(url.begin(), url.end(), [](char ch) {
+        const auto c = static_cast<unsigned char>(ch);
+        return c <= 0x20 || c == 0x7f || c == '"' || c == '\\' || c == '<' || c == '>';
+    });
+}
+
+// {"do": "open_link", "url"}: in the system's browser. Never while the window is locked (v1.0.80: src/window_lock.h
+// openUnlessLocked): no input reaches the game then, but a page's click may have been on its way.
+bool open_link(const WindowActionContext& c, const jl::JsonValue& action, std::string& why) {
+    const auto* url = text_field(action, "url");
+    if (url == nullptr || !web_link(*url)) {
+        why = "it is not a web address";   // not said which: it may hold anything
+        return false;
+    }
+    if (!c.shell.client_lock().draws_content()) {
+        why = "the window is locked";
+        return false;
+    }
+    if (c.open_url == nullptr || !*c.open_url) {
+        why = "this window has no browser to give it to";
+        return false;
+    }
+    if (!(*c.open_url)(*url)) {
+        why = "the system could not open it";
+        return false;
+    }
+    return true;
 }
 
 using ActionFn = bool (*)(const WindowActionContext&, const jl::JsonValue&, std::string& why);
@@ -270,7 +348,12 @@ constexpr Action kActions[] = {
     {"menu_hidden", menu_hidden},
     {"select_session", select_session},
     {"archive_lit", archive_lit},
+    {"reload_dashboard", reload_dashboard},
+    {"open_link", open_link},
     {"hide_mode", hide_mode},
+    {"hide_window", hide_window},
+    {"restart_window", restart_window},
+    {"quit_window", quit_window},
     {"none", none, true},
     {"show_help", show_help},
     {"card_accept", card_accept},
