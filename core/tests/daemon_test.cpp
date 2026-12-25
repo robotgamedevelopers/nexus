@@ -49,6 +49,17 @@ class Peer : public supervisor::AppPeer {
 public:
     int failures = 1000;
     int starts = 0;
+    std::vector<supervisor::AppEvent> inbox;  // what the application says, taken at the next step
+    void say(supervisor::PairId pair, supervisor::AppRole role, supervisor::AppEvent::Kind kind, const std::string& detail = {}) {
+        supervisor::AppEvent ev{};
+        ev.pair = pair;
+        ev.role = role;
+        ev.kind = kind;
+        ev.version = supervisor::SchemaVersion{1, 0};
+        ev.surface_handle = kind == supervisor::AppEvent::Kind::surface_frame ? 7 : 0;
+        ev.detail = detail;
+        inbox.push_back(std::move(ev));
+    }
     platform::Status start_pair(supervisor::PairId, const std::string&, const std::string&,
                                 const std::vector<std::uint8_t>&) override {
         ++starts;
@@ -66,7 +77,10 @@ public:
     void send_frame_tick(supervisor::PairId, std::uint64_t) override {}
     void switch_presentation(supervisor::PairId, std::uint64_t, std::uint64_t) override {}
     void set_idle(supervisor::PairId, bool) override {}
-    void poll_events(std::vector<supervisor::AppEvent>&) override {}
+    void poll_events(std::vector<supervisor::AppEvent>& out) override {
+        out.swap(inbox);
+        inbox.clear();
+    }
 };
 
 // A terminal that prints a prompt when started and keeps what is typed.
@@ -703,6 +717,57 @@ void test_control_channel_ignores_partial_command() {
     fs::remove_all(sock_dir);
 }
 
+// A store that opens for seconds is shown as that, with no shell; an open that is refused with its reason, and a shell to
+// mend it. Both views go by themselves once the application is there.
+void test_the_view_of_a_start_that_waits() {
+    using Kind = supervisor::AppEvent::Kind;
+    using supervisor::AppRole;
+    std::printf("-- a slow open and a refused one are shown, and the view goes by itself\n");
+    Rig rig("waiting-view");
+    rig.peer.failures = 0;
+    supervisor::Daemon daemon = rig.daemon();
+    daemon.start();
+    const auto pair = [&] { return rig.sup.snapshot().last_good_pair; };
+    const auto comes_up = [&] {
+        const std::vector<std::uint8_t> px(8 * 8 * 4, 0x40);
+        CHECK_OK(rig.runtime.presenter().submit_surface(
+            pair(), {1, 8, 8, 1.0f, interface::SurfaceKind::shm, 32, window::PixelFormat::rgba8}, px.data()));
+        for (const AppRole role : {AppRole::server, AppRole::window}) {
+            rig.peer.say(pair(), role, Kind::hello);
+            rig.peer.say(pair(), role, Kind::ready);
+        }
+        rig.peer.say(pair(), AppRole::server, Kind::self_check_passed);
+        rig.peer.say(pair(), AppRole::window, Kind::surface_frame);
+        for (int i = 0; i < 4; ++i) {
+            rig.clock.now += 16;
+            daemon.step();
+        }
+        CHECK(rig.sup.snapshot().phase == supervisor::Phase::running);
+        CHECK(!rig.runtime.presenter().snapshot().rescue_active && !rig.runtime.rescue().active());
+    };
+    for (int s = 0; s < 40; ++s) {
+        rig.peer.say(pair(), AppRole::server, Kind::opening);
+        rig.clock.now += 1000;
+        daemon.step();
+        CHECK(rig.runtime.presenter().snapshot().rescue_active == (s >= 1));
+        CHECK(!rig.runtime.rescue().active());
+        CHECK(rig.runtime.rescue().banner().opening_s == static_cast<std::uint32_t>(s));
+    }
+    comes_up();
+
+    // It ends, and its next open is refused.
+    rig.peer.say(pair(), AppRole::server, Kind::exited);
+    daemon.step();
+    rig.peer.say(pair(), AppRole::server, Kind::open_refused, "ais.json does not read");
+    daemon.step();
+    CHECK(rig.sup.snapshot().phase == supervisor::Phase::refused);
+    CHECK(rig.runtime.presenter().snapshot().rescue_active && rig.runtime.rescue().active());
+    CHECK(std::string(rig.runtime.rescue().banner().reason).find("ais.json does not read") != std::string::npos);
+    rig.clock.now += rig.options.refused_retry_ms;
+    daemon.step();
+    comes_up();
+}
+
 }  // namespace
 
 int main() {
@@ -717,5 +782,6 @@ int main() {
     test_one_failed_start_is_retried();
     test_unreadable_or_held_record();
     test_chord_without_good_build_stays();
+    test_the_view_of_a_start_that_waits();
     return check::finish("core_daemon_test");
 }
