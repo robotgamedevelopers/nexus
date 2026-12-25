@@ -12,7 +12,7 @@ int main(int argc, char** argv) {
     if (!walk::parse(argc, argv, args)) return 2;
     walk::Random rng(args.seed);
     std::vector<std::string> records;
-    constexpr std::int64_t kUnit = 2000, kEngine = 2;
+    constexpr std::int64_t kUnit = 2000, kEngine = 4;
     bool first = true, hung_seen = false, killed = false;
     while (records.size() < static_cast<std::size_t>(args.steps) + 1) {
         const std::int64_t start = 1000 + rng.below(100000);
@@ -23,7 +23,7 @@ int main(int argc, char** argv) {
         const auto record = [&](const std::string& op) {
             records.push_back("[op |-> \"" + op + "\", t |-> " + std::to_string(t) + ", core |-> \"" + core + "\", server |-> \"" +
                               server + "\", window |-> \"" + window + "\", drivers |-> \"" + drivers + "\", step |-> \"" + step +
-                              "\", hung |-> " + walk::boolean(hung) + "]");
+                              "\", hung |-> " + walk::boolean(hung) + ", next |-> " + walk::boolean(op == "next") + "]");
         };
         record(first ? "init" : "again");
         first = false;

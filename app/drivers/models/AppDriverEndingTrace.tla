@@ -11,5 +11,5 @@ TraceInit == Init /\ cursor = 1 /\ deaf = Trace[1].deaf
 TraceNext == \/ cursor < Len(Trace) /\ cursor' = cursor + 1 /\ Do(Trace[cursor'])
              \/ cursor = Len(Trace) /\ UNCHANGED allVars
 TraceSpec == TraceInit /\ [][TraceNext]_allVars
-TraceMatches == LET r == Trace[cursor] IN phase = r.phase /\ driver = r.driver /\ done = r.done
+TraceMatches == LET r == Trace[cursor] IN phase = r.phase /\ driver = r.driver /\ done = r.done /\ waited = r.waited
 =============================================================================

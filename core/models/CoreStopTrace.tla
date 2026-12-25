@@ -15,4 +15,5 @@ TraceNext == \/ cursor < Len(Trace) /\ cursor' = cursor + 1 /\ Do(Trace[cursor']
              \/ cursor = Len(Trace) /\ UNCHANGED allVars
 TraceSpec == TraceInit /\ [][TraceNext]_allVars
 Matches == LET r == Trace[cursor] IN t = r.t /\ core = r.core /\ server = r.server /\ window = r.window /\ drivers = r.drivers /\ step = r.step
+              /\ hung = r.hung /\ next = r.next
 =============================================================================

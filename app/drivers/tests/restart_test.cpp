@@ -76,6 +76,9 @@ public:
     std::set<std::int64_t> ended;
     // A driver that outlives its TERM and ends only by KILL.
     bool ignore_term = false;
+    // A driver that ends by itself once its input is closed, as a harness does; and how it was signalled.
+    bool ends_on_close = false;
+    int terms = 0, kills = 0;
     // Spawns made while an earlier driver this host started still ran.
     int beside = 0;
     std::set<std::int64_t> running;
@@ -89,10 +92,18 @@ private:
                 return Status::failed("held line refused");
             return h_->write_line(line);
         }
-        Status close_stdin() override { return h_->close_stdin(); }
+        Status close_stdin() override {
+            if (host_.ends_on_close) {
+                gone_ = true;
+                host_.ended.insert(h_->pid());
+                host_.running.erase(h_->pid());
+            }
+            return h_->close_stdin();
+        }
         Status read_lines(int t, std::vector<std::string>& l, bool& eof) override { return h_->read_lines(t, l, eof); }
-        ProcessExit poll_exit() override { return h_->poll_exit(); }
+        ProcessExit poll_exit() override { return gone_ ? ProcessExit{true, 0, std::nullopt} : h_->poll_exit(); }
         Status terminate(bool force) override {
+            ++(force ? host_.kills : host_.terms);
             if (host_.ignore_term && !force) return Status::ok();
             host_.ended.insert(h_->pid());
             host_.running.erase(h_->pid());
@@ -103,6 +114,7 @@ private:
     private:
         std::unique_ptr<ProcessHandle> h_;
         EndsRecordingHost& host_;
+        bool gone_ = false;
     };
     MockProcessHost& inner_;
 };
@@ -798,7 +810,9 @@ void test_a_claude_that_refuses_initialize_is_not_ready() {
 
 // The server stops: its drivers get v1's time, all at once, by a clock the test holds (driver_ending.h).
 void test_the_servers_stop_gives_each_driver_its_time() {
-    for (const bool deaf : {false, true}) {
+    enum class Kind { polite, slow, deaf };
+    for (const Kind kind : {Kind::polite, Kind::slow, Kind::deaf}) {
+        const bool deaf = kind == Kind::deaf;
         Rig r;
         r.add("ada", "ada");
         r.add("bob", "bob");
@@ -806,7 +820,9 @@ void test_the_servers_stop_gives_each_driver_its_time() {
         CHECK(r.mgr->submit_prompt("bob", "work", nullptr, false, 1).is_ok());
         CHECK(r.ends.running.size() == 2);
         r.ends.ignore_term = deaf;
+        r.ends.ends_on_close = kind == Kind::polite;
         r.ends.ended.clear();
+        r.ends.terms = r.ends.kills = 0;
         std::uint64_t now = 50000, ended_at = 0;
         r.mgr->end_drivers([&] { return now; }, [&](int ms) {
             now += static_cast<std::uint64_t>(ms);
@@ -815,8 +831,14 @@ void test_the_servers_stop_gives_each_driver_its_time() {
         if (ended_at == 0) ended_at = now;
         CHECK(r.ends.running.empty() && r.ends.ended.size() == 2);
         // SIGTERM after 2 s, and SIGKILL 2 s after that for one that is deaf to it; both together, not one by one.
-        CHECK(ended_at >= 50000 + (deaf ? 4000u : 2000u) && ended_at <= 50000 + (deaf ? 4050u : 2050u));
+        const std::uint64_t took = ended_at - 50000;
+        if (kind == Kind::polite) CHECK(took <= 20 && r.ends.terms == 0);      // it needed no signal
+        if (kind == Kind::slow) CHECK(took >= 2000 && took <= 2050 && r.ends.terms == 2);
+        if (deaf) CHECK(took >= 4000 && took <= 4050 && r.ends.terms == 2);
+        // Once it is over nothing is signalled any more: its process id may be another's by then.
+        const int signals = r.ends.terms + r.ends.kills;
         r.mgr->shutdown();
+        CHECK(r.ends.terms + r.ends.kills == signals);
     }
 }
 

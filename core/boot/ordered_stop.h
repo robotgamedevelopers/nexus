@@ -16,9 +16,14 @@ inline constexpr std::int64_t kWindowEndMs = 2000;
 // v1.0.80 src/server/install.h kSupervisorEndMs: what an outside supervisor gives the server from SIGTERM to SIGKILL. The
 // server's own part of it is its drivers' end, at most 4 s (app/drivers/driver_ending.h).
 inline constexpr std::int64_t kServerEndMs = 10000;
-// The launcher's wait for core. launchd kills a job 20 s after it asked (ExitTimeOut), systemd after 90 s.
-inline constexpr std::int64_t kCoreEndMs = 14000;
-static_assert(kCoreEndMs >= kServerEndMs + 2000 && kCoreEndMs < 20000, "each waits longer than the one it waits for");
+// The launcher's wait for core. It is longer by what core may be in the middle of when its lifeline closes: a pair's start
+// (5 s) and its held processes' end.
+inline constexpr std::int64_t kCoreEndMs = 20000;
+// The service manager's wait for the launcher, written in the service file (service_text): launchd's own is the system's
+// to choose, and systemd, left to itself, sends every process of the service SIGTERM at once.
+inline constexpr int kServiceEndSeconds = 30;
+static_assert(kCoreEndMs >= kServerEndMs + 5000 && kServiceEndSeconds * 1000 >= kCoreEndMs + 5000,
+              "each waits longer than the one it waits for");
 
 class OrderedStop {
 public:

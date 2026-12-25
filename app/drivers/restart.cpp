@@ -85,16 +85,18 @@ void DriverSessionManager::end_drivers() {
 
 void DriverSessionManager::end_drivers(const std::function<std::uint64_t()>& now_ms, const std::function<void(int)>& wait_ms) {
     if (closed_) return;
-    struct Ending { ProcessHandle* proc; DriverEnding ending; };
+    struct Ending { std::unique_ptr<ProcessHandle> proc; DriverEnding ending; };
     std::vector<Ending> ending;
     const std::uint64_t begun = now_ms();
-    const auto end = [&](ProcessHandle* proc) {
+    // Taken from the sessions: once one has ended its process id may be another's, and nothing signals it again.
+    const auto end = [&](std::unique_ptr<ProcessHandle>& proc) {
         if (proc == nullptr) return;
         (void)proc->close_stdin();
-        ending.push_back({proc, DriverEnding(begun)});
+        ending.push_back({std::move(proc), DriverEnding(begun)});
     };
-    for (auto& [id, rt] : sessions_) end(rt.proc.get());
-    for (auto& row : reaping_) end(row.proc.get());     // one the person stopped a moment ago
+    for (auto& [id, rt] : sessions_) end(rt.proc);
+    for (auto& row : reaping_) end(row.proc);           // one the person stopped a moment ago
+    reaping_.clear();
     while (!ending.empty()) {
         const std::uint64_t now = now_ms();
         for (auto it = ending.begin(); it != ending.end();) {
@@ -103,7 +105,7 @@ void DriverSessionManager::end_drivers(const std::function<std::uint64_t()>& now
             (void)it->proc->read_lines(0, unread, eof);     // a driver whose pipe is full could not end
             const auto act = it->ending.step(now, it->proc->poll_exit().exited);
             if (act == DriverEnding::Act::terminate) (void)it->proc->terminate(false);
-            // What a driver that is gone left running in its group ends with it.
+            // What a driver that is gone left running in its group ends with it (POSIX), signalled in the step that reaped it.
             if (act == DriverEnding::Act::kill || act == DriverEnding::Act::done) (void)it->proc->terminate(true);
             it = act == DriverEnding::Act::done ? ending.erase(it) : it + 1;
         }

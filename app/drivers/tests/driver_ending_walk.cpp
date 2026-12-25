@@ -19,20 +19,22 @@ int main(int argc, char** argv) {
         const bool deaf = rng.below(3) == 0;
         std::string phase = "closed", driver = "runs";
         bool done = false;
+        int waited = 0;
         const auto record = [&](const char* op) {
             records.push_back(std::string("[op |-> \"") + op + "\", phase |-> \"" + phase + "\", driver |-> \"" + driver +
-                              "\", deaf |-> " + walk::boolean(deaf) + ", done |-> " + walk::boolean(done) + "]");
+                              "\", deaf |-> " + walk::boolean(deaf) + ", done |-> " + walk::boolean(done) + ", waited |-> " +
+                              std::to_string(waited) + "]");
         };
         record(first ? "init" : "again");
         first = false;
         while (!done) {
             switch (ending.step(now + (args.faulty == "hasty" ? 2000 : 0), driver == "gone")) {
-                case DriverEnding::Act::terminate: phase = "termed"; record("term"); break;
-                case DriverEnding::Act::kill: phase = "killed"; driver = "gone"; killed = true; record("kill"); break;
+                case DriverEnding::Act::terminate: phase = "termed"; waited = 0; record("term"); break;
+                case DriverEnding::Act::kill: phase = "killed"; waited = 0; driver = "gone"; killed = true; record("kill"); break;
                 case DriverEnding::Act::done: done = true; record("done"); break;
                 case DriverEnding::Act::wait:
                     if (!deaf && rng.below(4) == 0) { driver = "gone"; record("exits"); }
-                    else { now += 1000; record("second"); }
+                    else { now += 1000; ++waited; record("second"); }
                     break;
             }
         }

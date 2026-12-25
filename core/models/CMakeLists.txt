@@ -322,7 +322,7 @@ core_tlc(core_tlc_toggle_motion_trace_linger CoreToggleMotionTrace CoreToggleMot
 
 # An ordinary stop, from the launcher down (CoreStop.tla: boot/ordered_stop.h).
 core_tlc(core_tlc_stop CoreStop CoreStop.cfg pass NODEADLOCK)
-core_tlc(core_tlc_stop_at_once CoreStop witnesses/WCoreStopKillAtOnce.cfg invariant PROPERTY RenewalIsWhole NODEADLOCK)
+core_tlc(core_tlc_stop_at_once CoreStop witnesses/WCoreStopKillAtOnce.cfg invariant PROPERTY StepIsWhole NODEADLOCK)
 core_tlc(core_tlc_stop_short_launcher CoreStop witnesses/WCoreStopShortLauncher.cfg invariant PROPERTY NextFindsNothing NODEADLOCK)
 foreach(seed RANGE 1 ${NEXUS_CORE_TRACE_SEEDS})
     core_tlc(core_tlc_stop_trace_${seed} CoreStopTrace CoreStopTrace.cfg pass

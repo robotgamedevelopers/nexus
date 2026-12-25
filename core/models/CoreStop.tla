@@ -7,14 +7,16 @@
 (*   server    the engine: "ending" (asked), "gone" by itself, or "killed" *)
 (*   window    the same                                                    *)
 (*   drivers   the harnesses the engine started: "run", or "gone"          *)
-(*   step      a sign-in's renewal in the engine: "none"; "spent", when    *)
-(*             the vendor has taken the old token and the new one is only  *)
-(*             in memory; or "whole", when it is on the disk               *)
+(*   step      a step of the engine's that must be whole: "none"; "spent", *)
+(*             begun and not to be undone; or "whole", when it is on the   *)
+(*             disk. A sign-in's renewal will be one: the vendor takes the *)
+(*             old token before the new one is written. v2 has only its    *)
+(*             decisions yet (app/drivers/claude_renewal.h)                *)
 (*   hung      the engine does not end by itself                           *)
 (*   next      another core was started in this one's place                *)
 (*                                                                         *)
-(* Times are in seconds, halved: the engine's own end takes at most        *)
-(* EngineEnds. Bug names one change, "none" for none.                      *)
+(* Times are in units of 2 s. The engine's own end, its drivers and the    *)
+(* rest, takes at most EngineEnds; one that takes longer is "hung". Bug names one change, "none" for none.                      *)
 (***************************************************************************)
 EXTENDS Integers, TLC
 
@@ -70,8 +72,8 @@ Next == \/ DriversEnd \/ Finishes \/ EngineEnds_ \/ WindowEnds \/ KillServer \/ 
 Spec == Init /\ [][Next]_vars /\ WF_vars(Next)
 
 -----------------------------------------------------------------------------
-\* A login is never cut between the vendor's answer and the disk, unless the engine hangs.
-RenewalIsWhole == server = "killed" /\ ~hung => FALSE
+\* Such a step is never cut, unless the engine hangs.
+StepIsWhole == server = "killed" /\ ~hung => FALSE
 \* The next core finds nothing of this one's: no engine, and no driver of an engine that ended by itself.
 NextFindsNothing == next /\ ~hung => server = "gone" /\ drivers = "gone" /\ step # "spent"
 \* Even with a hung engine core ends by itself, and the launcher never has to kill it.

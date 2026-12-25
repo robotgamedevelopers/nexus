@@ -388,9 +388,9 @@ Status service_text(Service kind, const std::string& boot, const std::string& ro
     }
     const std::string b = escaped(boot, kind), r = escaped(root, kind);
     if (kind == Service::launchd) {
-        out = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n\t<key>Label</key>\n\t<string>" + std::string(launchd_label) + "</string>\n\t<key>ProgramArguments</key>\n\t<array>\n\t\t<string>" + b + "</string>\n\t\t<string>boot</string>\n\t\t<string>" + r + "</string>\n\t</array>\n\t<key>RunAtLoad</key>\n\t<true/>\n\t<key>KeepAlive</key>\n\t<true/>\n\t<key>StandardOutPath</key>\n\t<string>" + r + "/boot.log</string>\n\t<key>StandardErrorPath</key>\n\t<string>" + r + "/boot.log</string>\n</dict>\n</plist>\n";
+        out = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n\t<key>Label</key>\n\t<string>" + std::string(launchd_label) + "</string>\n\t<key>ProgramArguments</key>\n\t<array>\n\t\t<string>" + b + "</string>\n\t\t<string>boot</string>\n\t\t<string>" + r + "</string>\n\t</array>\n\t<key>RunAtLoad</key>\n\t<true/>\n\t<key>KeepAlive</key>\n\t<true/>\n\t<key>ExitTimeOut</key>\n\t<integer>" + std::to_string(kServiceEndSeconds) + "</integer>\n\t<key>StandardOutPath</key>\n\t<string>" + r + "/boot.log</string>\n\t<key>StandardErrorPath</key>\n\t<string>" + r + "/boot.log</string>\n</dict>\n</plist>\n";
     } else {
-        out = "[Unit]\nDescription=nexus core (the launcher)\nStartLimitIntervalSec=0\n\n[Service]\nExecStart=\"" + b + "\" boot \"" + r + "\"\nRestart=always\nRestartSec=1\n\n[Install]\nWantedBy=default.target\n";
+        out = "[Unit]\nDescription=nexus core (the launcher)\nStartLimitIntervalSec=0\n\n[Service]\nExecStart=\"" + b + "\" boot \"" + r + "\"\nRestart=always\nRestartSec=1\nKillMode=mixed\nTimeoutStopSec=" + std::to_string(kServiceEndSeconds) + "\n\n[Install]\nWantedBy=default.target\n";
     }
     return Status{};
 }
