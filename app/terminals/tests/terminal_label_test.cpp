@@ -71,11 +71,11 @@ void matchesAFleetMachine() {
     CHECK(remote_label("nova@host-a.example.ts.net", kFleet) == "host-a");
     CHECK(remote_label("HOST-A.example.ts.net.", kFleet) == "host-a");
     CHECK(remote_label("100.64.0.2", kFleet) == "host-a");
-    CHECK(remote_label("glenn@space.local", kFleet) == "space");
+    CHECK(remote_label("person@space.local", kFleet) == "space");
     CHECK(remote_label("ssh://nova@space:22", kFleet) == "space");
     CHECK(remote_label("captain", kFleet) == "captain");
     // An unknown host is shown as given, without its user.
-    CHECK(remote_label("glenn@example.com", kFleet) == "example.com");
+    CHECK(remote_label("person@example.com", kFleet) == "example.com");
     CHECK(remote_label("hetzner3", kFleet) == "hetzner3");
     // Not a machine's tailnet name: two labels between, or none.
     CHECK(remote_label("host-a.a.b.ts.net", kFleet) == "host-a.a.b.ts.net");
