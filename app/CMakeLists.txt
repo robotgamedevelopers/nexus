@@ -1389,6 +1389,15 @@ if(NEXUS_UNIFIED_ENGINE)
 
         # git from inside Claude's and Codex's walls: a stand-in harness, a real sshd, the engine's gateway.
         add_executable(app_engine_git_grant_functional_test tests/engine_git_grant_functional_test.cpp)
+        if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+            # git_host_fixture.h: its sshd for a login that has no shell.
+            add_library(app_sshd_shell_shim MODULE tests/sshd_shell_shim.cpp)
+            target_link_libraries(app_sshd_shell_shim PRIVATE ${CMAKE_DL_LIBS})
+            foreach(user IN ITEMS app_engine_git_grant_functional_test app_engine_project_shell_functional_test)
+                add_dependencies(${user} app_sshd_shell_shim)
+                target_compile_definitions(${user} PRIVATE NEXUS_SSHD_SHELL_SHIM="$<TARGET_FILE:app_sshd_shell_shim>")
+            endforeach()
+        endif()
         target_link_libraries(app_engine_git_grant_functional_test PRIVATE nexus_app_engine)
         target_include_directories(app_engine_git_grant_functional_test PRIVATE
             ${CMAKE_CURRENT_SOURCE_DIR}/..

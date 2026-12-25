@@ -79,6 +79,14 @@ struct GitHostFixture {
         port = std::to_string(ntohs(at.sin_port));
         put(root / "sshd_config", "ListenAddress 127.0.0.1:" + port + "\nHostKey " + r + "/host\nPidFile " + r + "/sshd.pid\nAuthorizedKeysFile " + r +
                                       "/authorized_keys\nPasswordAuthentication no\nKbdInteractiveAuthentication no\nUsePAM no\nStrictModes no\nLogLevel ERROR\n");
+#if defined(NEXUS_SSHD_SHELL_SHIM)
+        const struct passwd* pw = ::getpwuid(::geteuid());
+        const std::string shell = pw != nullptr && pw->pw_shell != nullptr ? pw->pw_shell : "";
+        if (shell.find("nologin") != std::string::npos || shell.find("/false") != std::string::npos) {
+            put(root / "session", std::string("#!/bin/sh\nLD_PRELOAD=" NEXUS_SSHD_SHELL_SHIM " exec /usr/lib/openssh/sshd-session \"$@\"\n"), 0700);
+            std::ofstream(root / "sshd_config", std::ios::app) << "SshdSessionPath " << r << "/session\n";
+        }
+#endif
         CHECK(sh("/usr/sbin/sshd -f " + r + "/sshd_config -E " + r + "/sshd.log"));
         for (int i = 0; i < 100 && sshd <= 1; ++i) {
             sshd = std::atol(text(root / "sshd.pid").c_str());
