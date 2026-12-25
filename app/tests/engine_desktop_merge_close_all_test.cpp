@@ -5,6 +5,7 @@
 #include "desktop_test_harness.h"
 #include "app/engine/merge_record.h"
 #include "app/sync/picker_info.h"
+#include "app/sync/prompt_outbox.h"
 #include "app/sync/session_action.h"
 #include "app/sync/session_info.h"
 
@@ -29,6 +30,7 @@ struct Rig {
     Scratch state{"nexus-merge-close-all"};
     fs::path game = state.path / "game";
     bool answer = false;                // whether each prompt's turn ends at once
+    bool hold_pass = false;             // while set, the summary pass is not answered
     std::vector<std::string> prompts;   // the lines the drivers were given
     std::size_t interrupts = 0;         // stop lines written to a driver
     // By value, ahead of the server: drivers are reaped before their host goes.
@@ -40,6 +42,10 @@ struct Rig {
         if (line.find("\"role\":\"user\"") == std::string_view::npos) return {};
         prompts.emplace_back(line);
         if (answer) return {make_text_delta("ok"), kResult};
+        if (line.find("--- the merged transcript ---") != std::string_view::npos) {
+            if (hold_pass) return {make_text_delta("working ")};
+            return {make_text_delta("Standing work stands thus."), kResult};
+        }
         return {make_text_delta("working ")};
     }};
     bus::ManualClock clock;
@@ -105,6 +111,16 @@ struct Rig {
         require(desktop->pump_until([&] { return desktop->window_sync()->pending_command_count() == 0; }), "it is answered");
         desktop->pump();
     }
+    std::uint64_t pass_session() const {
+        for (const auto& sid : server->drivers().session_ids()) {
+            const auto held = server->store().get(sync::kKindSessionName, sid);
+            if (held && std::string(held->value.begin(), held->value.end()) == "merge summary") {
+                const auto* snap = server->drivers().session(sid);
+                if (snap != nullptr && !snap->closed) return std::stoull(sid);
+            }
+        }
+        return 0;
+    }
     std::uint64_t another() {
         const auto before = open_sessions();
         require(desktop->window().create_session_for_ai("alpha").is_ok(), "ask for a session");
@@ -141,6 +157,12 @@ void merge_stops_busy(const char* root) {
     Rig r(root);
     const auto first = r.shown();
     const auto second = r.another();
+    // Ranked, not templated: the merged session runs at the highest model found, and its effort falls to the
+    // harness's default (no catalog in this rig can prove "high" at or above it). The tab's own session names
+    // sonnet/high, so opus/default proves the ranking overrode the template.
+    r.act(sync::kCmdSessionSetModel, first, "opus");
+    r.act(sync::kCmdSessionSetModel, second, "sonnet");
+    r.act(sync::kCmdSessionSetEffort, second, "high");
     r.type("one");
     require(r.desktop->pump_until([&] { return r.snap(second).open_turn != 0; }), "the AI works");
     r.type("two");
@@ -156,16 +178,27 @@ void merge_stops_busy(const char* root) {
     require(r.interrupts > interrupts_before, "the busy session was stopped first");
     require(!r.snap(second).driver_alive && r.snap(second).open_turn == 0 && r.snap(second).queue.empty(),
             "its driver is ended and what waited is dropped");
-    require(r.prompts.size() == prompts_before + 1, "only the merged session's opening is sent");
-    for (const auto& line : r.prompts) require(line.find("two") == std::string::npos, "what waited was never sent");
+    require(r.prompts.size() == prompts_before + 2, "the summary prompt and the opening are sent");
+    for (const auto& line : r.prompts) {
+        if (line.find("--- the merged transcript ---") != std::string::npos) continue;
+        require(line.find("two") == std::string::npos, "what waited was never sent but in the pass");
+    }
+    require(r.snap(merged).config.model == "opus", "the ranking chose the highest model");
+    require(r.snap(merged).config.effort.empty(), "the effort fell to the harness's default");
     require(!r.server->bus().stopped("alpha"), "the merge stops no AI");
     require(sync::read_replicated_session_name(*r.desktop->window_sync(), merged) == "merged",
             "the new session is named merged");
-    const auto opening = "You have now merged into one session, from alpha." + std::to_string(first) + ", alpha." +
+    const auto opening = "You are alpha." + std::to_string(merged) +
+                         ". You have now merged into one session, from alpha." + std::to_string(first) + ", alpha." +
                          std::to_string(second) + ".";
     require(r.prompts.back().find(opening) != std::string::npos, "its AI gets the v1 opening");
-    require(r.last_entry(merged) == "Merged 2 sessions of alpha into one.", "the merge is said");
-    require(r.desktop->pump_until([&] { return r.listed().size() == 2; }), "both sources are listed archived");
+    require(r.prompts.back().find("Standing work stands thus.") != std::string::npos,
+            "the opening carries the one summary pass");
+    require(r.prompts.back().find("this session is named") != std::string::npos, "and how it is named");
+    require(r.last_entry(merged) == "Merging alpha." + std::to_string(first) + ", alpha." + std::to_string(second) + ".",
+            "the merge is marked");
+    require(r.desktop->pump_until([&] { return r.listed().size() == 3; }),
+            "both sources and the answered pass are listed archived");
 }
 
 // /close all (fixture 02): the blank slate's per-session stop, as /merge's, its queue dropped; one fresh session with
@@ -191,7 +224,8 @@ void close_all_drops_the_queue(const char* root) {
     require(r.prompts.size() == prompts_before, "what waited was never sent");
     require(!r.server->bus().stopped("alpha"), "no AI is stopped");
     require(r.snap(fresh).transcript.size() == 1 &&
-                r.last_entry(fresh) == "Closed all sessions of alpha. This is a fresh session.",
+                r.last_entry(fresh) == "Closed all: alpha." + std::to_string(first) + ", alpha." +
+                                           std::to_string(second) + ".",
             "an empty context with the Closed all notice");
     require(sync::read_replicated_session_name(*r.desktop->window_sync(), fresh).empty(),
             "with the name a new session has");
@@ -211,7 +245,7 @@ void restart_keeps_the_merge(const char* root) {
     r.reopen();
     require(r.shown() == merged && r.open_sessions().size() == 1, "the merged session is still the one");
     require(!r.is_open(first) && !r.is_open(second), "the sources stay archived over a restart");
-    require(r.desktop->pump_until([&] { return r.listed().size() == 2; }), "and still listed");
+    require(r.desktop->pump_until([&] { return r.listed().size() == 3; }), "sources and pass still listed");
     require(r.prompts.size() == prompts_before, "nothing is sent again");
     r.answer = true;
     r.type("again");
@@ -276,7 +310,65 @@ void archiving_the_pass_revives_nothing(const char* root) {
     r.reopen();
     require(!r.is_open(first) && !r.is_open(second) && !r.is_open(merged), "no source comes back");
     require(r.open_sessions().size() == 1 && r.is_open(fresh), "only the fresh session is open");
-    require(r.desktop->pump_until([&] { return r.listed().size() == 3; }), "all three stay listed");
+    require(r.desktop->pump_until([&] { return r.listed().size() == 4; }), "all four stay listed");
+}
+
+// A prompt typed while the pass runs waits for the opening and goes after it, in order (v1 docs/merge.md: held
+// prompts). The pass is held open for the wait.
+void merge_holds_prompts_for_the_opening(const char* root) {
+    Rig r(root);
+    r.hold_pass = true;
+    const auto first = r.shown();
+    const auto second = r.another();
+    r.type("one");
+    require(r.desktop->pump_until([&] { return r.snap(second).open_turn != 0; }), "the AI works");
+    r.type("/merge");
+    require(r.desktop->pump_until([&] {
+                return std::any_of(r.prompts.begin(), r.prompts.end(), [](const std::string& line) {
+                    return line.find("--- the merged transcript ---") != std::string::npos;
+                });
+            }),
+            "the pass was sent its prompt");
+    const auto pass = r.pass_session();
+    require(pass != 0 && r.snap(pass).open_turn != 0, "the pass is running");
+    r.type("later");
+    require(r.desktop->pump_until([&] {
+                return r.last_entry(r.shown()).find("waits and will go after the opening") != std::string::npos;
+            }),
+            "the prompt waits, said");
+    for (const auto& line : r.prompts) require(line.find("later") == std::string::npos, "never sent while held");
+    r.hold_pass = false;
+    require(r.desktop->pump_until([&] { return r.open_sessions().size() == 1; }), "the pass answered and archived");
+    require(r.snap(r.shown()).queue.size() == 1 && r.snap(r.shown()).queue.front().text == "later",
+            "held prompts go after the opening, in order");
+    (void)first;
+}
+
+// /clear in the merged session ends the merge with no summary; the session is cleared and goes on (v1 docs/merge.md).
+void clear_ends_the_merge(const char* root) {
+    Rig r(root);
+    r.hold_pass = true;
+    const auto first = r.shown();
+    const auto second = r.another();
+    r.type("one");
+    require(r.desktop->pump_until([&] { return r.snap(second).open_turn != 0; }), "the AI works");
+    r.type("/merge");
+    require(r.desktop->pump_until([&] {
+                return std::any_of(r.prompts.begin(), r.prompts.end(), [](const std::string& line) {
+                    return line.find("--- the merged transcript ---") != std::string::npos;
+                });
+            }),
+            "the pass was sent its prompt");
+    const auto merged = r.shown();
+    require(r.pass_session() != 0, "the pass is running");
+    r.type("/clear");
+    require(r.desktop->pump_until([&] { return r.open_sessions().size() == 1; }), "the pass is gone");
+    require(r.snap(merged).transcript.empty(), "the session is cleared and goes on");
+    require(!r.is_open(first) && !r.is_open(second), "the sources stay archived");
+    r.hold_pass = false;
+    r.reopen();
+    require(r.open_sessions().size() == 1 && r.is_open(merged), "a restart changes nothing");
+    require(!r.is_open(first) && !r.is_open(second), "nothing comes back");
 }
 
 }  // namespace
@@ -290,7 +382,9 @@ int main(int argc, char** argv) {
         restart_keeps_the_merge(argv[1]);
         unfinished_merge_gives_back_once(argv[1]);
         archiving_the_pass_revives_nothing(argv[1]);
-        std::cout << "desktop merge close all: 6/6 phases passed\n";
+        merge_holds_prompts_for_the_opening(argv[1]);
+        clear_ends_the_merge(argv[1]);
+        std::cout << "desktop merge close all: 8/8 phases passed\n";
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;
