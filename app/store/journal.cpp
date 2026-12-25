@@ -171,6 +171,17 @@ std::string damage_notice(const std::string& dir, const std::string& aside_name,
            ", and the store goes on from the batches before the damage";
 }
 
+
+// The last committed frame was saved, and it is not in use. Stronger than a torn tail, which has no sentence.
+std::string committed_tail_notice(const std::string& dir, const std::string& aside_name, std::uint64_t cut_bytes,
+                                  std::uint64_t seq) {
+    const std::string path = dir + "/" + aside_name;
+    return "nexus-server: store " + dir +
+           ": DAMAGED: the last change saved was damaged and is not in use (1 whole batch, " +
+           std::to_string(cut_bytes) + " bytes cut, seq " + std::to_string(seq) + " to seq " + std::to_string(seq) +
+           "); it is kept in " + path + ", and the store goes on from the batches before that change";
+}
+
 } // namespace
 
 Journal::Journal(Fs& fs, std::string dir, Fault fault)
@@ -446,6 +457,7 @@ Status Journal::open(std::uint16_t reader_major, bool read_only, Recovery& out) 
     bool seq_gap_error = false;
     bool mid_payload_trailing_bytes = false;
     bool torn_tail_frame = false;
+    std::size_t damaged_frame_end = 0;
     bool break_seq_known = false;
     std::uint64_t break_seq = 0;
     std::size_t scan_after_pos = 0;
@@ -481,6 +493,7 @@ Status Journal::open(std::uint16_t reader_major, bool read_only, Recovery& out) 
             break_seq_known = true;
             break_seq = bh.seq;
             const std::size_t frame_end = pos + kBatchHeaderBytes + bh.payload_bytes;
+            damaged_frame_end = frame_end;
             if (frame_end < log.size()) {
                 mid_payload_trailing_bytes = true;
                 scan_after_pos = frame_end;
@@ -512,16 +525,6 @@ Status Journal::open(std::uint16_t reader_major, bool read_only, Recovery& out) 
         // A whole batch after the break is damage inside what was written, not a torn tail at EOF.
         const bool hole = !torn_tail_frame &&
                           (whole_later > 0 || seq_gap_error || mid_payload_trailing_bytes);
-        // A floor we never reached is still a missing committed span, unless that span is the hole
-        // kept aside below (the floor is retired before the log is cut).
-        if (!verified_floor && !(hole && fault_ != Fault::IgnoreMidCorrupt)) {
-            return Status::failed("journal " + dir_ + ": mid-log corruption or missing committed batch at byte offset " +
-                                  std::to_string(cut) + " before validating committed seq " +
-                                  std::to_string(floor_seq) + " (" + break_reason + "; " +
-                                  std::to_string(whole_later) + " intact batch(es) found later up to seq " +
-                                  std::to_string(later_max) + "); restore from backup");
-        }
-
         // The floor names bytes this open will not keep. Drop it before the truncate, or the next open
         // treats the kept prefix as a missing committed span.
         auto retire_floor_past = [&](std::uint64_t keep) -> Status {
@@ -537,72 +540,103 @@ Status Journal::open(std::uint16_t reader_major, bool read_only, Recovery& out) 
             return Status::ok();
         };
 
-        // Interrupted compaction: the snapshot already holds every record, and the old log still ends on that seq.
-        const bool covered = (out.snapshot_seq > 0) && (expected_seq < out.snapshot_seq) &&
-                             log_covered_by_snapshot(log, cut, out.snapshot_seq);
-        if (covered && fault_ != Fault::IgnoreMidCorrupt) {
-            if (!read_only_) {
-                const std::string name = aside_log_name(names, 0);
-                const std::string sentence =
-                    damage_notice(dir_, name, whole_later, log.size(), break_seq_known, break_seq, out.snapshot_seq, true);
-                Status saved = keep_log_aside(name, ByteSpan(log.data(), log.size()), sentence, out);
-                if (!saved.is_ok()) return saved;
-                Status retired = retire_floor_past(0);
-                if (!retired.is_ok()) return retired;
-                Status wn = fs_.write_new(path("log.new"), {});
-                if (!wn.is_ok()) return wn;
-                Status rn = fs_.rename(path("log.new"), path("log"));
-                if (!rn.is_ok()) return rn;
-                Status sd = fs_.sync_dir(dir_);
-                if (!sd.is_ok()) return sd;
+        // The last frame the floor names is present, and its payload CRC failed. The aside file is
+        // durable before the floor or the log changes. Cutting the log first would leave it shorter than the floor.
+        const bool committed_damaged_tail =
+            !read_only_ && fault_ != Fault::IgnoreMidCorrupt && floor_bytes > 0 && !verified_floor &&
+            damaged_frame_end > cut && damaged_frame_end == floor_bytes && !mid_payload_trailing_bytes &&
+            !seq_gap_error && whole_later == 0 && break_seq_known;
+        if (committed_damaged_tail) {
+            const std::string name = aside_log_name(names, static_cast<std::uint64_t>(cut));
+            const std::uint64_t cut_bytes = static_cast<std::uint64_t>(damaged_frame_end - cut);
+            const std::string sentence = committed_tail_notice(dir_, name, cut_bytes, break_seq);
+            Status saved =
+                keep_log_aside(name, ByteSpan(log.data() + cut, static_cast<std::size_t>(cut_bytes)), sentence, out);
+            if (!saved.is_ok()) return saved;
+            Status retired = retire_floor_past(static_cast<std::uint64_t>(cut));
+            if (!retired.is_ok()) return retired;
+            if (fault_ != Fault::NoTruncate && has_name(names, "log")) {
+                Status tr = fs_.truncate_and_sync(path("log"), cut);
+                if (!tr.is_ok()) return tr;
             }
-            out.recovered_from_covered_snapshot = true;
-            parsed_batches.clear();
-            log.clear();
+            log.resize(cut);
+        } else if (!verified_floor && !(hole && fault_ != Fault::IgnoreMidCorrupt)) {
+            // A floor we never reached is still a missing committed span, unless that span is the hole
+            // kept aside below (the floor is retired before the log is cut).
+            return Status::failed("journal " + dir_ + ": mid-log corruption or missing committed batch at byte offset " +
+                                  std::to_string(cut) + " before validating committed seq " +
+                                  std::to_string(floor_seq) + " (" + break_reason + "; " +
+                                  std::to_string(whole_later) + " intact batch(es) found later up to seq " +
+                                  std::to_string(later_max) + "); restore from backup");
         } else {
-            const bool short_of_snapshot = !parsed_batches.empty() && parsed_batches.back().seq < out.snapshot_seq;
-            const bool mid_corrupt = hole || short_of_snapshot;
-            if (mid_corrupt && fault_ != Fault::IgnoreMidCorrupt) {
-                // The intact prefix ends before the snapshot and this is not the covered-compaction log.
-                // Refuse without writing: a later good open must still see these bytes.
-                if (short_of_snapshot || !hole || read_only_) {
-                    if (short_of_snapshot) {
-                        return Status::failed("journal " + dir_ + ": log ends at seq " +
-                                              std::to_string(parsed_batches.back().seq) +
-                                              " before snapshot seq " + std::to_string(out.snapshot_seq) +
-                                              "; restore store from backup");
-                    }
-                    return Status::failed("journal " + dir_ + ": mid-log corruption at byte offset " +
-                                          std::to_string(cut) + " (" + break_reason + "; " +
-                                          std::to_string(whole_later) + " intact batch(es) found later up to seq " +
-                                          std::to_string(later_max) +
-                                          "). Refusing destructive open — restore from backup or inspect log before recovery");
+
+            // Interrupted compaction: the snapshot already holds every record, and the old log still ends on that seq.
+            const bool covered = (out.snapshot_seq > 0) && (expected_seq < out.snapshot_seq) &&
+                                 log_covered_by_snapshot(log, cut, out.snapshot_seq);
+            if (covered && fault_ != Fault::IgnoreMidCorrupt) {
+                if (!read_only_) {
+                    const std::string name = aside_log_name(names, 0);
+                    const std::string sentence =
+                        damage_notice(dir_, name, whole_later, log.size(), break_seq_known, break_seq, out.snapshot_seq, true);
+                    Status saved = keep_log_aside(name, ByteSpan(log.data(), log.size()), sentence, out);
+                    if (!saved.is_ok()) return saved;
+                    Status retired = retire_floor_past(0);
+                    if (!retired.is_ok()) return retired;
+                    Status wn = fs_.write_new(path("log.new"), {});
+                    if (!wn.is_ok()) return wn;
+                    Status rn = fs_.rename(path("log.new"), path("log"));
+                    if (!rn.is_ok()) return rn;
+                    Status sd = fs_.sync_dir(dir_);
+                    if (!sd.is_ok()) return sd;
                 }
-                const std::string name = aside_log_name(names, static_cast<std::uint64_t>(cut));
-                const std::uint64_t to_seq = later_max != 0 ? later_max : break_seq;
-                const std::string sentence = damage_notice(dir_, name, whole_later, log.size() - cut, break_seq_known,
-                                                           break_seq, to_seq, false);
-                Status saved = keep_log_aside(name, ByteSpan(log.data() + cut, log.size() - cut), sentence, out);
-                if (!saved.is_ok()) return saved;
-                Status retired = retire_floor_past(static_cast<std::uint64_t>(cut));
-                if (!retired.is_ok()) return retired;
-                if (fault_ != Fault::NoTruncate && has_name(names, "log")) {
-                    Status tr = fs_.truncate_and_sync(path("log"), cut);
-                    if (!tr.is_ok()) return tr;
-                }
-                log.resize(cut);
+                out.recovered_from_covered_snapshot = true;
+                parsed_batches.clear();
+                log.clear();
             } else {
-                // Partial / torn tail at EOF (power loss during uncommitted write): truncate cleanly to `cut`.
-                out.truncated_tail_bytes = log.size() - cut;
-                if (!read_only_ && fault_ != Fault::NoTruncate) {
-                    if (has_name(names, "log")) {
+                const bool short_of_snapshot = !parsed_batches.empty() && parsed_batches.back().seq < out.snapshot_seq;
+                const bool mid_corrupt = hole || short_of_snapshot;
+                if (mid_corrupt && fault_ != Fault::IgnoreMidCorrupt) {
+                    // The intact prefix ends before the snapshot and this is not the covered-compaction log.
+                    // Refuse without writing: a later good open must still see these bytes.
+                    if (short_of_snapshot || !hole || read_only_) {
+                        if (short_of_snapshot) {
+                            return Status::failed("journal " + dir_ + ": log ends at seq " +
+                                                  std::to_string(parsed_batches.back().seq) +
+                                                  " before snapshot seq " + std::to_string(out.snapshot_seq) +
+                                                  "; restore store from backup");
+                        }
+                        return Status::failed("journal " + dir_ + ": mid-log corruption at byte offset " +
+                                              std::to_string(cut) + " (" + break_reason + "; " +
+                                              std::to_string(whole_later) + " intact batch(es) found later up to seq " +
+                                              std::to_string(later_max) +
+                                              "). Refusing destructive open — restore from backup or inspect log before recovery");
+                    }
+                    const std::string name = aside_log_name(names, static_cast<std::uint64_t>(cut));
+                    const std::uint64_t to_seq = later_max != 0 ? later_max : break_seq;
+                    const std::string sentence = damage_notice(dir_, name, whole_later, log.size() - cut, break_seq_known,
+                                                               break_seq, to_seq, false);
+                    Status saved = keep_log_aside(name, ByteSpan(log.data() + cut, log.size() - cut), sentence, out);
+                    if (!saved.is_ok()) return saved;
+                    Status retired = retire_floor_past(static_cast<std::uint64_t>(cut));
+                    if (!retired.is_ok()) return retired;
+                    if (fault_ != Fault::NoTruncate && has_name(names, "log")) {
                         Status tr = fs_.truncate_and_sync(path("log"), cut);
-                        if (!tr.is_ok()) {
-                            return tr;
+                        if (!tr.is_ok()) return tr;
+                    }
+                    log.resize(cut);
+                } else {
+                    // Partial / torn tail at EOF (power loss during uncommitted write): truncate cleanly to `cut`.
+                    out.truncated_tail_bytes = log.size() - cut;
+                    if (!read_only_ && fault_ != Fault::NoTruncate) {
+                        if (has_name(names, "log")) {
+                            Status tr = fs_.truncate_and_sync(path("log"), cut);
+                            if (!tr.is_ok()) {
+                                return tr;
+                            }
                         }
                     }
+                    log.resize(cut);
                 }
-                log.resize(cut);
             }
         }
     }
