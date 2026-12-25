@@ -100,6 +100,8 @@ add_library(nexus_app_broker STATIC
     broker/bus_duty_host.h
     broker/board_tools.h
     broker/board_tools.cpp
+    broker/git_routes.h
+    broker/git_routes.cpp
     broker/project_shell.h
     broker/project_shell.cpp
     broker/mcp_server.h
