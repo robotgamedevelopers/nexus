@@ -135,7 +135,7 @@ void DriverSessionManager::end_refused_driver(Runtime& rt) {
 Status DriverSessionManager::go_on_if_due(Runtime& rt, std::uint64_t now_ms) {
     if (!rt.go_on_owed || now_ms < rt.go_on_due_ms || held_for_sign_in(rt)) return Status::ok();
     if (rt.snap.open_turn != 0 || !rt.snap.queue.empty() || rt.snap.driver_down || rt.closing_since_ms ||
-        rt.restart || rt.start_owed || rt.snap.await_person || !stop_rule::opensByItself(rt.snap.stopped_by_person) ||
+        rt.restart || rt.start_owed || waits_to_start(rt) || rt.snap.await_person || !stop_rule::opensByItself(rt.snap.stopped_by_person) ||
         !rt.snap.credits.can_auto_send(now_ms, rt.snap.config.harness, rt.snap.config.account_has_fallback)) {
         return Status::ok();
     }

@@ -181,6 +181,8 @@ void DriverSessionManager::fail_pending_restart(const std::string& ai_name, cons
             rt.restart.reset();  // a tab closed meanwhile has no part in it
             continue;
         }
+        end_start_wait(rt);  // a tab still waiting to start is stopped with the rest,
+        rt.start_owed = false;  // and one whose old driver has not gone yet
         if (rt.restart && !rt.restart->ready_line.empty()) {
             rt.snap.transcript.push_back(SessionSnapshot::TranscriptItem{
                 SessionSnapshot::TranscriptItem::Kind::Notice, 0,
