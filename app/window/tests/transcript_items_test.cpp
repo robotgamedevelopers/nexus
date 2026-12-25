@@ -251,7 +251,7 @@ void heights_survive_a_regrouping() {
     t.entries = {person("a"), ai("one"), ai("two"), person("b")};
     for (std::size_t i = 0; i < t.entries.size(); ++i) t.entries[i].entry_seq = 10 * (i + 1);
     t.group(false);
-    t.all.laid_out(900, {{0, 80}, {1, 40}, {2, 50}}, t.size);
+    t.all.laid_out(900, {{0, 80.0f}, {1, 40.0f}, {2, 50.0f}}, t.size);
     t.all.clear_for({10, 20, 30, 40}, t.size);
     Entry between = bus("emma\nhi");
     between.entry_seq = 25;
@@ -278,7 +278,7 @@ void heights_of_many_survive_a_regrouping() {
     t.group(false);
     (void)t.all.in_sight(t.source(false), true, 0, 1e6f, 0, 1, cut);
     CHECK(t.all.size() == 6);
-    t.all.laid_out(900, {{0, 300}, {1, 500}, {2, 80}, {3, 60}, {4, 70}, {5, 80}}, t.size);
+    t.all.laid_out(900, {{0, 300.0f}, {1, 500.0f}, {2, 80.0f}, {3, 60.0f}, {4, 70.0f}, {5, 80.0f}}, t.size);
     const float before = t.all.end(t.source(false), 5);
     const auto numbers = [&] {
         std::vector<std::uint64_t> seqs;
@@ -344,7 +344,7 @@ void guesses() {
     t.all.assume_width(900);
     CHECK(t.all.width() == 700);            // a layout's stands
     // An entry that changed is laid out again: its old height is not kept for it.
-    t.all.laid_out(700, {{0, 77}, {1, 80}}, t.size);
+    t.all.laid_out(700, {{0, 77.0f}, {1, 80.0f}}, t.size);
     t.all.clear_for({0, 2}, t.size);
     t.entries[0].entry_seq = 1;
     t.entries[1].entry_seq = 2;
