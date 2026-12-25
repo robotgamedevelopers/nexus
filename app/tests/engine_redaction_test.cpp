@@ -772,6 +772,20 @@ void test_driver_env_allow_list_from_engine() {
         "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "npm_config_cache",
         // Row 1.20: git's and ssh's no-prompt names, every vendor harness.
         "GIT_ASKPASS", "GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0", "GIT_TERMINAL_PROMPT", "SSH_ASKPASS",
+        // Its own git name and address (git_grant.h).
+        "GIT_AUTHOR_EMAIL", "GIT_AUTHOR_NAME", "GIT_COMMITTER_EMAIL", "GIT_COMMITTER_NAME",
+    };
+    // git's settings after the first, however many the machine gives: the push guard's and the way to the git hosts.
+    const auto git_pairs = [](const std::map<std::string, std::string>& env, std::set<std::string>& expected) {
+        const int count = std::stoi(env.at("GIT_CONFIG_COUNT"));
+        for (int i = 1; i < count; ++i) {
+            const std::string key = "GIT_CONFIG_KEY_" + std::to_string(i), value = "GIT_CONFIG_VALUE_" + std::to_string(i);
+            const std::string what = env.count(key) == 1 ? env.at(key) : std::string();
+            CHECK(what == "core.hooksPath" || what == "protocol.ext.allow" ||
+                  (what.rfind("url.ext::/bin/sh ", 0) == 0 && what.find(".insteadOf") != std::string::npos));
+            expected.insert({key, value});
+        }
+        CHECK(env.at("GIT_AUTHOR_EMAIL") == "emma@robotgamedevelopers.ai" && env.at("GIT_COMMITTER_NAME") == "Emma");
     };
     auto start = [&](const char* id, drv::Harness h) -> const std::map<std::string, std::string>* {
         drv::SessionConfig scfg;
@@ -798,6 +812,7 @@ void test_driver_env_allow_list_from_engine() {
         std::set<std::string> expected = common;
         expected.insert({"CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS", "CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR",
                          "CLAUDE_CODE_TMPDIR", "CLAUDE_CONFIG_DIR", "LOGNAME", "SHELL", "TERM", "USER"});
+        git_pairs(*env, expected);
         CHECK(env_names(*env) == expected);
         CHECK(env->count("PATH") == 1 && env->at("PATH") == "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin");
         CHECK(env->count("USER") == 1 && env->at("USER") == "person");
@@ -808,6 +823,7 @@ void test_driver_env_allow_list_from_engine() {
     if (const auto* env = start("codex", drv::Harness::Codex)) {
         std::set<std::string> expected = common;
         expected.insert("CODEX_HOME");
+        git_pairs(*env, expected);
         CHECK(env_names(*env) == expected);
 #if !defined(_WIN32)
         CHECK(env->count("PATH") == 1 && env->at("PATH") == "/bin:/usr/bin");
