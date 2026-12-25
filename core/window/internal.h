@@ -3,6 +3,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <utility>
 #include <vector>
@@ -27,7 +28,20 @@ struct BackendHost {
     virtual Status present_surface(const SurfaceBacking* backing, const SurfaceDesc& desc,
                                    const WindowGeometry& geom, bool stretch) = 0;
     virtual void clear_surface() noexcept = 0;
+    virtual void unwatch() noexcept {}
+    virtual Status wait(const std::vector<platform::native_handle>&, FrameWake&) {
+        return Status{Code::invalid, 0, "window wait: this host has no display to wait for"};
+    }
     virtual Status poll_events(WindowEvent* out, std::size_t cap, std::size_t& out_count, WindowGeometry& in_out_geom) = 0;
+    // The overlay's settings from the application, what it asks of the overlay, and what it is told; nothing elsewhere.
+    virtual void configure_overlay(const OverlaySettings& settings) { (void)settings; }
+    virtual void hide_overlay(bool hand_off) { (void)hand_off; }
+    virtual void show_overlay() {}
+    virtual void set_there(bool there) { (void)there; }
+    virtual bool take_reopened() { return false; }
+    virtual bool take_quit_asked() { return false; }
+    virtual void on_terminate(std::function<void()> prepare) { (void)prepare; }
+    virtual bool take_overlay_notice(OverlayNotice& out) { (void)out; return false; }
     // Whether the application has anything to draw for: not while its overlay is hidden.
     virtual bool wants_frames() const noexcept { return true; }
     // For an overlay's reveal (window/overlay.h): a tick of this number begins, before its poll_events; and a frame the

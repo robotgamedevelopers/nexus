@@ -17,6 +17,8 @@ class PraxPainter final : public engine::WindowPainter {
     using Owner = engine::PressOwner::Owner;
 
 public:
+    explicit PraxPainter(const PageHost* pages) : pages_(pages) { window_->set_page_host(pages_); }
+
     bool show(const std::string& theme_json, const std::string& view_json, std::string& error) override {
         if (!window_->ready()) {
             error = "Prax gave no window";
@@ -98,10 +100,16 @@ public:
     }
 
     bool focused_input(const core::interface::Input& e, double time_s, Events& events) override {
-        if (!window_->keyboard(e)) return false;
-        window_->push(e);
+        keeps_text_ = false;
+        if (!window_->typed(e)) {
+            if (!window_->keyboard(e)) return false;
+            keeps_text_ = window_->keeps_text(e);   // asked before the key is carried out, which may take its element away
+            window_->push(e);
+        }
         return settle(time_s, events);
     }
+
+    bool keeps_text() const override { return keeps_text_; }
 
     bool holds_press() const override { return press_.held(); }
 
@@ -120,11 +128,13 @@ public:
             std::string error;
             (void)window_->refresh(time_s, error);
         }
+        window_->let_go();
         if (blur) window_->blur();
     }
 
     void forget() override {
         window_ = std::make_unique<PraxWindow>(1.0f);
+        window_->set_page_host(pages_);
         press_ = {};
     }
 
@@ -171,14 +181,16 @@ private:
     }
 
     std::unique_ptr<PraxWindow> window_ = std::make_unique<PraxWindow>(1.0f);
+    const PageHost* const pages_;
     Pixels pixels_;
     engine::PressOwner press_;
+    bool keeps_text_ = false;
 };
 
 }  // namespace
 
-std::shared_ptr<engine::WindowPainter> make_prax_painter() { return std::make_shared<PraxPainter>(); }
+std::shared_ptr<engine::WindowPainter> make_prax_painter(const PageHost* pages) { return std::make_shared<PraxPainter>(pages); }
 
-engine::WindowPainter* new_prax_painter() { return new PraxPainter(); }
+engine::WindowPainter* new_prax_painter() { return new PraxPainter(nullptr); }
 
 }  // namespace nexus::app::window_prax

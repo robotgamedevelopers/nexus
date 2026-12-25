@@ -5,10 +5,12 @@
 
 #include "chrome.h"
 #include "client_lock.h"
+#include "disconnected.h"
 #include "codec.h"
 #include "pressed_prompts.h"
 #include "secret_dialog.h"
 #include "sound_events.h"
+#include "dashboard_page.h"
 #include "terminal_audio.h"
 #include "transcript_control.h"
 #include "transcript.h"
@@ -152,6 +154,16 @@ public:
     // window draws neither. False while the painter has no window to show, when the hand-drawn ones are what the person
     // sees (app/engine/window_host.h).
     void set_painter_cards(bool drawn);
+    // The server is lost (disconnected.h), and its card stands over the tab in front, a dashboard's or an AI's: nothing
+    // typed, pressed or scrolled reaches that tab. Only where the painter draws the card.
+    DisconnectNotice& disconnect_notice() noexcept { return disconnect_; }
+    bool disconnected_holds() const noexcept;
+    // The server and this window do not speak one wire: why, in the one line that says which end to update; empty for
+    // none. Its card stands at once in the Disconnected card's place.
+    void set_link_refusal(std::string line) { link_refusal_ = std::move(line); }
+    const std::string& link_refusal() const noexcept { return link_refusal_; }
+    // What the held tab had going ends: its menu, a selection being dragged or standing, a composition.
+    void end_held_tab_input();
     bool painter_cards() const noexcept { return painter_cards_; }
 
     // R248: Per-tab menus, pickers & popups suppress prompt caret/selection while open and restore on dismissal:
@@ -219,6 +231,8 @@ public:
     TabStrip& tab_strip() noexcept { return tabs_; }
     // The session menu as the last frame laid it out.
     const SessionMenuOverlay& session_menu() const noexcept { return session_menu_overlay_; }
+    DashboardPageAsks& dashboard_page() noexcept { return dashboard_page_; }
+    const DashboardPageAsks& dashboard_page() const noexcept { return dashboard_page_; }
     // The tab strip as the last frame laid it out (its header band, for the window's painter).
     const StripLayout& rendered_tab_strip() const noexcept { return rendered_tab_strip_; }
     // Whether the last frame showed the header with no lock screen and no dialog or scrim that covers it (the secret
@@ -372,6 +386,7 @@ private:
     std::map<std::uint64_t, PressedPrompts> pressed_;
     std::map<std::uint64_t, std::uint64_t> nudges_;
     std::map<std::uint64_t, TerminalTabView> terminals_;
+    DashboardPageAsks dashboard_page_;
     std::map<std::uint64_t, DraftState> drafts_;
     std::uint64_t composer_revision_ = 0;
     std::map<std::uint64_t, TranscriptSelection> selections_;
@@ -416,6 +431,8 @@ private:
     std::optional<PendingArchive> pending_archive_;
     bool painter_cards_ = false;
     bool help_ = false;
+    DisconnectNotice disconnect_;
+    std::string link_refusal_;
 
 
     struct PromptQueue {
