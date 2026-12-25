@@ -590,8 +590,8 @@ void cut_short(const std::string& root) {
     tab.account = "acct-one";
     tab.account_home.clear();
     require(r.server->drivers().create_or_update_session(tab).is_ok(), "a tab on the first account");
-    const auto started = r.server->drivers().admin_start("901", true, r.clock.now_ms());
-    require(started.message().find("acct-two") == std::string::npos, "the home was given back: " + started.message());
+    const auto started = r.server->drivers().start_driver("901");
+    require(started.message().find("acct-two") == std::string::npos, "the home was given back");
     r.desktop = std::make_unique<Desktop>(*r.server, r.config);
     press("acct-one");
     r.until([&] { return read(file) == kCodex; }, "the login");
