@@ -185,7 +185,7 @@ void draft_takes_a_file(const char* repo_root) {
         CHECK(draft.text == "pic");
         CHECK(draft.quoted_images.size() == 1);
         if (draft.quoted_images.size() == 1) {
-            CHECK(draft.quoted_images[0].path == "pasted.png");
+            CHECK(draft.quoted_images[0].path == "pasted-image.png");
             CHECK(bytes_of(draft.quoted_images[0].original_bytes) == "made-up-png");
         }
         CHECK(::fcntl(fd, F_GETFD) < 0);

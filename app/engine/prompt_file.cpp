@@ -102,7 +102,7 @@ void UnifiedWindowEngine::take_clipboard(const core::interface::Input& input, co
         }
         break;
     case PromptFileStep::Image: {
-        const char* const kName = "pasted.png";
+        const char* const kName = "pasted-image.png";
         if (sid == 0) {
             no_prompt(kName);
             break;
