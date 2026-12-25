@@ -360,6 +360,7 @@ if(APP_DRIVERS_TESTS)
         rpc_refusal_without_network_is_unreachable
         rpc_refusal_is_believed_once_the_provider_answers
         rpc_refusal_the_network_explains_is_tried_again
+        a_restart_cut_by_the_network_ends_though_the_account_is_signed_out
         rpc_refusal_whose_stderr_names_the_network
         codex_account_read_signed_out
         codex_chatgpt_account_is_signed_in
