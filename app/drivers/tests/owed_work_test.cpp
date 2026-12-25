@@ -211,7 +211,9 @@ void a_definition_that_could_not_be_read_is_asked_again() {
     const auto land = [&](const Status& read, std::uint64_t now) {
         CHECK(wait_of() == Wait::Wanted);
         CHECK(r.mgr->take_wanted_definitions().size() == 1);
-        return r.mgr->definition_landed("s", read, def, now);
+        const Status landed = r.mgr->definition_landed("s", read, def, now);
+        if (read.is_ok() && !landed.is_ok()) std::fprintf(stderr, "not started: %s\n", landed.message().c_str());
+        return landed;
     };
     const auto notices = [&](const char* words) {
         std::size_t n = 0;
