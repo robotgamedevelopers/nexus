@@ -502,7 +502,8 @@ void never_replaced(const std::string& root) {
             return !now || now->first != flow;
         }, "its end");
         r.pages.clear();
-        r.until([&] { return r.server->async_drain_refusal().empty(); }, "and for nothing after it");
+        for (int i = 0; i < 200 && !r.server->async_drain_refusal().empty(); ++i) r.until([] { return true; }, ""), r.desktop->pump(1);
+        require(r.server->async_drain_refusal().empty(), "and for nothing after it: " + r.server->async_drain_refusal());
     };
     sign_in("acct-two");        // no login comes of it
     require(!fs::exists(file), "nothing is there");
