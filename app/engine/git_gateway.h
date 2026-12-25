@@ -4,9 +4,9 @@
 // closes what it does not know.
 //
 // The AI's side sends one line, "<token> <service> <repository>\n", then waits: git's hosts speak first. The token is
-// how the server knows who asks. It is one for each AI and run of the server, 256 random bits, and it is in a file only
-// that AI's wall reads (git_grant.h), never in an environment or an argument, which other processes may read. Nothing
-// else about the asker is taken from what it sends.
+// how the server knows who asks. It is one for each AI, reach and run of the server, 256 random bits, and it is in a file
+// only a wall of that AI's with that reach reads (git_grant.h), never in an environment or an argument, which other
+// processes may read. Nothing else about the asker is taken from what it sends.
 //
 // This class has a thread of its own and never decides anything: it hands over connections that named an AI, with what
 // they asked for. A connection that names none in time, sends more than its line, or a line that is not one, is ended.
@@ -21,6 +21,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "core/platform/platform.h"
@@ -30,6 +31,7 @@ namespace nexus::app::engine {
 // One asker: an AI, what its git asked for (not checked), and the connection to answer it on, blocking.
 struct GitAsk {
     std::string ai, service, repository;
+    bool home_only = false;  // its token's reach (git_routes.h route_git_request)
     std::shared_ptr<core::platform::Handle> connection;
 };
 
@@ -52,8 +54,8 @@ public:
     void close();
     [[nodiscard]] std::uint16_t port() const { return port_; }
 
-    // The AI's token, made the first time it is asked for. Empty when the system gives no random bytes.
-    std::string token_of(const std::string& ai);
+    // The token of an AI and a reach, made the first time it is asked for. Empty when the system gives no random bytes.
+    std::string token_of(const std::string& ai, bool home_only);
 
     std::vector<GitAsk> take();
 
@@ -66,7 +68,7 @@ private:
     void run();
     // Takes in what an unnamed connection sent; false when it is over with it, named or ended.
     bool hear(Unnamed& c);
-    std::string ai_of(const std::string& token);
+    void name(GitAsk& ask, const std::string& token);  // its AI, left empty for a token of nobody's
 
     const Limits limits_;
     std::function<void()> wake_;
@@ -74,7 +76,7 @@ private:
     std::uint16_t port_ = 0;
     std::thread thread_;
     std::mutex mu_;
-    std::map<std::string, std::string> tokens_;  // by AI
+    std::map<std::pair<std::string, bool>, std::string> tokens_;  // by AI and reach
     std::vector<GitAsk> asks_;
 };
 

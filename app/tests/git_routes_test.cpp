@@ -86,7 +86,7 @@ int main() {
             std::string asked, host, repository, refused, why;
             ask.get_string("asked", asked);
             GitRoute got;
-            const bool ok = route_git_request(given, "rowan", row, asked, got, why);
+            const bool ok = route_git_request(given, "rowan", row, false, asked, got, why);
             if (ask.get_string("refused", refused)) {
                 CHECK(!ok && !why.empty());
                 if (ok) std::fprintf(stderr, "  reached: %s\n", asked.c_str());
@@ -104,13 +104,23 @@ int main() {
     GitRoute route;
     std::string why;
     const std::string mas = "@git-mas.tailbd3740.ts.net/";
-    CHECK(route_git_request(hosts, "rowan", {}, mas + "robotgamedevelopers/nexus.git", route, why) && route.alias == "git-mas-rowan");
-    CHECK(!route_git_request(hosts, "aurora", {}, mas + "mas-bandwidth/aurora-tools", route, why) &&
+    CHECK(route_git_request(hosts, "rowan", {}, false, mas + "robotgamedevelopers/nexus.git", route, why) && route.alias == "git-mas-rowan");
+    CHECK(!route_git_request(hosts, "aurora", {}, false, mas + "mas-bandwidth/aurora-tools", route, why) &&
           why.find("aurora has no ssh alias of its own for git-mas") == 0);
-    CHECK(!route_git_request(hosts, "emma", {}, mas + "robotgamedevelopers/nexus", route, why));
-    CHECK(!route_git_request(hosts, "Rowan", {}, mas + "robotgamedevelopers/nexus", route, why));
-    CHECK(!route_git_request(hosts, "rowan", {}, "robotgamedevelopers/nexus", route, why) &&
+    CHECK(!route_git_request(hosts, "emma", {}, false, mas + "robotgamedevelopers/nexus", route, why));
+    CHECK(!route_git_request(hosts, "Rowan", {}, false, mas + "robotgamedevelopers/nexus", route, why));
+    CHECK(!route_git_request(hosts, "rowan", {}, false, "robotgamedevelopers/nexus", route, why) &&
           why.find("no ssh alias of its own for github.com") != std::string::npos);
+
+    // Claude's reach on github.com is its home, however the row spells it; a listed host is as for everybody.
+    GitIdentityRow at_github{"https://github.com/pat/ada", "github-ada", "", ""};
+    CHECK(github_home(at_github) == "pat/ada" && github_home({}).empty() && github_home({"git@git-mas.tailbd3740.ts.net:o/ada.git", "", "", ""}).empty());
+    CHECK(route_git_request(hosts, "ada", at_github, true, "pat/ada.git", route, why) && route.alias == "github-ada");
+    CHECK(!route_git_request(hosts, "ada", at_github, true, "pat/ada2", route, why) && !route_git_request(hosts, "ada", at_github, true, "pat/ada.git.git", route, why));
+    CHECK(route_git_request(hosts, "ada", at_github, false, "pat/ada2", route, why));
+    at_github.repository.clear();
+    CHECK(!route_git_request(hosts, "ada", at_github, true, "pat/ada", route, why));
+    CHECK(route_git_request(hosts, "rowan", {}, true, mas + "robotgamedevelopers/nexus", route, why));
 
     // ssh: the host, port and pinned name of the list, one of git's two services, no configuration, nothing asked.
     GitRoute at;
@@ -129,12 +139,19 @@ int main() {
     CHECK(git_ssh_argv(at, "sh", "KEY", "known").empty());
     CHECK(git_error_packet("no") == "0012ERR nexus: no\n");
 
-    const auto settings = git_url_settings(hosts, "rowan", "/s p/git-connect", "/t/rowan%");
+    const auto settings = git_url_settings(hosts, "rowan", "/s p/git-connect", "/t/rowan%", "");
     CHECK(settings[0].first == "protocol.ext.allow" && settings.size() == 1 + 9 + 8);
     CHECK(settings[1].first == "url.ext::/bin/sh /s% p/git-connect /t/rowan%% %S .insteadOf" && settings[1].second == "git@github.com:");
     CHECK(settings[10].first == "url.ext::/bin/sh /s% p/git-connect /t/rowan%% %S @git-mas.tailbd3740.ts.net/.insteadOf");
-    CHECK(git_url_settings(hosts, "aurora", "/h", "/g").size() == 10);
-    for (const auto& [key, url] : git_url_settings(hosts, "aurora", "/h", "/g", false)) CHECK(url.rfind("http", 0) != 0);
+    CHECK(git_url_settings(hosts, "aurora", "/h", "/g", "").size() == 10);
+    for (const auto& [key, url] : git_url_settings(hosts, "aurora", "/h", "/g", std::nullopt)) CHECK(url.rfind("http", 0) != 0);
+    int over_https = 0;
+    for (const auto& [key, url] : git_url_settings(hosts, "aurora", "/h", "/g", "pat/ada")) {
+        if (url.rfind("http", 0) != 0) continue;
+        CHECK((url == "https://github.com/pat/ada" || url == "http://github.com/pat/ada") && key == "url.ext::/bin/sh /h /g %S pat/ada.insteadOf");
+        ++over_https;
+    }
+    CHECK(over_https == 2);
 
     std::string name, email;
     CHECK(git_identity("ada", {}, name, email, why) && name == "Ada" && email == "ada@robotgamedevelopers.ai");

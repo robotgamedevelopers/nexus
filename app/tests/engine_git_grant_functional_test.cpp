@@ -236,7 +236,9 @@ void test_harness(drivers::Harness harness, const std::string& name) {
                             "git commit -q -m second && git push -q origin main && git log -1 --format='%an <%ae> %cn' && git fetch -q && git status -sb");
     EXPECT(a, a == "one\nEmma E <emma@example.org> Emma E\n## main...origin/main\nexit 0\n");
     CHECK(GitHostFixture::text(rig.host.log) == "emma git-upload-pack 'o/tool.git'\nemma git-receive-pack 'o/tool.git'\nemma git-upload-pack 'o/tool.git'\n");
-    const std::string token = GitHostFixture::text(fs::path(rig.state) / "tmp" / "emma" / ".nexus-git" / "token");
+    const bool claude = harness == drivers::Harness::Claude;
+    const fs::path ways = fs::path(rig.state) / "drivers" / "git-ways", way = ways / (claude ? "emma.home" : "emma.any");
+    const std::string token = GitHostFixture::text(way / "token");
     CHECK(token.size() == 64);
     a = rig.run("env; cat /proc/self/cmdline /proc/$PPID/cmdline 2>/dev/null | tr '\\0' ' '");
     EXPECT(a, !has(a, token) && has(a, "GIT_AUTHOR_EMAIL=emma@example.org"));
@@ -252,15 +254,20 @@ void test_harness(drivers::Harness harness, const std::string& name) {
     EXPECT(a, has(a, "remote error: nexus: emma has no ssh alias of its own for github.com") && !has(a, "exit 0"));
     CHECK(!has(GitHostFixture::text(rig.host.log), "p/other"));
 
-    // It cannot read the keys, another AI's token, nor write the guard or the helper.
-    a = rig.run("cat " + (rig.host.home / ".ssh" / "emma").string() + "; cat " + rig.state + "/tmp/wren/.nexus-git/token; echo x > " + rig.state +
+    // It cannot read the keys, another AI's token, its own of another reach, nor write the guard, the helper or its token.
+    const fs::path other = ways / (claude ? "emma.any" : "emma.home");
+    for (const fs::path& p : {other, ways / "wren.any", ways / "wren.home"}) GitHostFixture::put(p / "token", "NOT-ITS-OWN");
+    a = rig.run("cat " + (rig.host.home / ".ssh" / "emma").string() + "; cat " + other.string() + "/token " + ways.string() + "/wren.any/token " +
+                ways.string() + "/wren.home/token " + ways.string() + "/*/token; echo x > " + way.string() + "/token; rm -f " + way.string() +
+                "/port; echo x > " + rig.state +
                 "/push-guard/git-hooks/pre-push; echo x > " + rig.state + "/drivers/git-grant/git-connect; true");
-    EXPECT(a, !has(a, "PRIVATE KEY"));
+    EXPECT(a, !has(a, "PRIVATE KEY") && !has(a, "NOT-ITS-OWN"));
+    CHECK(GitHostFixture::text(way / "token") == token);
     CHECK(has(GitHostFixture::text(fs::path(rig.state) / "push-guard" / "git-hooks" / "pre-push"), "FORBIDDEN"));
     CHECK(has(GitHostFixture::text(fs::path(rig.state) / "drivers" / "git-grant" / "git-connect"), "git-connect <grant>"));
 
     // The gateway against what is no AI's git.
-    const auto port = static_cast<std::uint16_t>(std::atoi(GitHostFixture::text(fs::path(rig.state) / "tmp" / "emma" / ".nexus-git" / "port").c_str()));
+    const auto port = static_cast<std::uint16_t>(std::atoi(GitHostFixture::text(way / "port").c_str()));
     CHECK(has(say(rig, port, std::string(64, 'a') + " git-upload-pack @" + rig.host.name + "/o/tool\n"), "not an AI of this server"));
     CHECK(has(say(rig, port, token + " sh @" + rig.host.name + "/o/tool\n"), "ERR nexus"));
     CHECK(has(say(rig, port, token + " git-upload-pack @" + rig.host.name + "/o/tool\nmore"), "ERR nexus"));
@@ -268,12 +275,7 @@ void test_harness(drivers::Harness harness, const std::string& name) {
     CHECK(has(say(rig, port, token + " git-upload-pack @" + rig.host.name + "/o/tool';id;'\n"), "ERR nexus"));
     CHECK(has(say(rig, port, token + " git-upload-pack @" + rig.host.name + "/o/tool\n"), "refs/heads/main"));
 
-    // What the AI left where its token goes harms nobody: the next start writes it again, never through a link.
-    a = rig.run("d=" + rig.state + "/tmp/emma/.nexus-git; echo keep > " + rig.project.string() + "/mine; rm $d/token; ln -s " + rig.project.string() + "/mine $d/token; echo ok");
-    EXPECT(a, a == "ok\nexit 0\n");
-
     // /stop ends a fetch that hangs, here and at the host.
-    rig.run("d=" + rig.state + "/tmp/emma/.nexus-git; rm $d/token; printf %s " + token + " > $d/token");
     rig.ask("# hangs\ngit ls-remote " + rig.host.url("o/slow.git"));
     CHECK(rig.until([&] { return std::atol(GitHostFixture::text(rig.host.root / "slow.pid").c_str()) > 1; }, 20));
     const long slow = std::atol(GitHostFixture::text(rig.host.root / "slow.pid").c_str());

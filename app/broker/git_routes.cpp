@@ -241,7 +241,13 @@ bool read_git_remote(const std::vector<GitHost>& hosts, const std::string& remot
     return true;
 }
 
-bool route_git_request(const std::vector<GitHost>& hosts, const std::string& ai, const GitIdentityRow& row,
+std::string github_home(const GitIdentityRow& row) {
+    GitRemote home;
+    std::string ignored;
+    return read_git_remote({}, row.repository, home, ignored) ? home.repository : std::string();
+}
+
+bool route_git_request(const std::vector<GitHost>& hosts, const std::string& ai, const GitIdentityRow& row, bool home_only,
                        std::string_view asked, GitRoute& out, std::string& why) {
     out = GitRoute{};
     if (asked.empty() || asked[0] != '@') {
@@ -253,6 +259,10 @@ bool route_git_request(const std::vector<GitHost>& hosts, const std::string& ai,
         if (!is_git_host_name(row.github_alias)) {
             why = ai + " has no ssh alias of its own for github.com: give its nova-config row startup.github_ssh_alias, an "
                        "alias whose key is that AI's alone";
+            return false;
+        }
+        if (home_only && out.repository != github_home(row)) {
+            why = "Not this AI's home on github.com, the one repository there that this harness reaches.";
             return false;
         }
         out.host = out.host_key = kGithubHost;
@@ -326,11 +336,15 @@ std::string git_error_packet(std::string_view why) {
 
 std::vector<std::pair<std::string, std::string>> git_url_settings(const std::vector<GitHost>& hosts, const std::string& ai,
                                                                   const std::string& helper, const std::string& grant,
-                                                                  bool github_https) {
+                                                                  const std::optional<std::string>& github_https) {
     const std::string base = "ext::/bin/sh " + ext_word(helper) + " " + ext_word(grant) + " %S ";
     std::vector<std::pair<std::string, std::string>> out = {{"protocol.ext.allow", "user"}};
     for (const std::string_view url : kGithubUrls) {
-        if (github_https || url.rfind("http", 0) != 0) out.emplace_back("url." + base + ".insteadOf", std::string(url));
+        if (url.rfind("http", 0) != 0) {
+            out.emplace_back("url." + base + ".insteadOf", std::string(url));
+        } else if (github_https.has_value()) {
+            out.emplace_back("url." + base + *github_https + ".insteadOf", std::string(url) + *github_https);
+        }
     }
     for (const GitHost& h : hosts) {
         if (alias_of(h, ai) == nullptr) continue;

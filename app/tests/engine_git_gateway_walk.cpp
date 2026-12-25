@@ -222,9 +222,9 @@ int main(int argc, char** argv) {
         until([&] { return jobs.running_job_count() == 0; });
         for (const std::string& ai : ais) {
             nexus::app::drivers::GitSettings given;
-            if (const auto st = grant.settings(ai, false, given); !st.ok()) fail(st.what);
+            if (const auto st = grant.settings(ai, false, false, given); !st.ok()) fail(st.what);
             std::ostringstream text;
-            text << std::ifstream(base / "state" / "tmp" / ai / ".nexus-git" / "token").rdbuf();
+            text << std::ifstream(base / "state" / "drivers" / "git-ways" / (ai + ".any") / "token").rdbuf();
             tokens[ai] = text.str();
         }
         const auto busy = [&](const std::string& ai) {

@@ -6,6 +6,9 @@
 //     the server (git_gateway.h), and the server runs ssh, outside that wall and in the broker's own, on the key of
 //     that AI's own ssh alias. The admin AI has the login's ssh and needs no such way.
 //
+// The AI's side has its token and the gateway's port in <state>/drivers/git-ways/<ai>.<home|any>, which its wall reads and
+// does not write. The reach is the harness's, as in v1, so a Claude session is not given the folder of the same AI's Codex.
+//
 // What an AI's side can choose is a service and a repository, among those the server lists for it (git_routes.h). The
 // answer is looked up at each connection, off the engine's loop: the server profile's config.json, the AI's registry
 // row, and its alias in the login's ssh config, whose key is refused when it is one the login itself uses.
@@ -82,8 +85,9 @@ public:
     [[nodiscard]] core::platform::Status open();
     void close();
 
-    // Loop: what `ai`'s git is given at a start. Not ok, with why, when the push guard is one somebody else could change.
-    [[nodiscard]] core::platform::Status settings(const std::string& ai, bool admin, drivers::GitSettings& out);
+    // Loop: what `ai`'s git is given at a start. `home_only`: Claude's reach (git_routes.h). Not ok, with why, when the push guard is one somebody else could change.
+    [[nodiscard]] core::platform::Status settings(const std::string& ai, bool admin, bool home_only,
+                                                  drivers::GitSettings& out);
 
     // Loop, each time round: starts what was asked for.
     void look();
@@ -111,7 +115,7 @@ private:
     void ended(const std::string& ai);
     void refresh();
     void log_once(const std::string& what);
-    core::platform::Status write_grant(const std::string& ai, std::string& dir);
+    core::platform::Status write_grant(const std::string& ai, bool home_only, std::string& dir);
     static bool decide(const GitAsk& ask, const std::string& state_dir, const std::string& home, GitRows& rows,
                        const GitRows::Read& read, broker::ProcessRunner& runner, Decided& out, std::string& why);
 

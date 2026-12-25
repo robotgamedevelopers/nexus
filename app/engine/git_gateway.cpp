@@ -65,9 +65,9 @@ bool GitGateway::read_line(const std::string& line, std::string& token, std::str
     return token.size() == 64 && !repository.empty() && (service == "git-upload-pack" || service == "git-receive-pack");
 }
 
-std::string GitGateway::token_of(const std::string& ai) {
+std::string GitGateway::token_of(const std::string& ai, bool home_only) {
     std::lock_guard<std::mutex> lock(mu_);
-    std::string& token = tokens_[ai];
+    std::string& token = tokens_[{ai, home_only}];
     if (token.empty()) {
         unsigned char raw[32];
         if (!core::platform::random_bytes(raw, sizeof raw).ok()) return {};
@@ -80,18 +80,19 @@ std::string GitGateway::token_of(const std::string& ai) {
     return token;
 }
 
-std::string GitGateway::ai_of(const std::string& token) {
+void GitGateway::name(GitAsk& ask, const std::string& token) {
     // Every one is compared whole, so the time taken says nothing of any.
-    std::string found;
     std::lock_guard<std::mutex> lock(mu_);
-    for (const auto& [ai, theirs] : tokens_) {
+    for (const auto& [whose, theirs] : tokens_) {
         unsigned char differs = theirs.size() == token.size() && !theirs.empty() ? 0 : 1;
         for (std::size_t i = 0; i < token.size() && i < theirs.size(); ++i) {
             differs = static_cast<unsigned char>(differs | (token[i] ^ theirs[i]));
         }
-        if (differs == 0) found = ai;
+        if (differs == 0) {
+            ask.ai = whose.first;
+            ask.home_only = whose.second;
+        }
     }
-    return found;
 }
 
 std::vector<GitAsk> GitGateway::take() {
@@ -156,7 +157,7 @@ bool GitGateway::hear(Unnamed& c) {
     GitAsk ask;
     std::string token;
     const bool whole = end + 1 == c.held.size() && read_line(c.held.substr(0, end), token, ask.service, ask.repository);
-    if (whole) ask.ai = ai_of(token);
+    if (whole) name(ask, token);
     (void)set_flags(static_cast<int>(c.fd.get()), false);
     ask.connection = std::make_shared<Handle>(std::move(c.fd));
     if (ask.ai.empty()) {

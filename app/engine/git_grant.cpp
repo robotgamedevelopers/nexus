@@ -6,6 +6,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <optional>
 #include <utility>
 
 #include "app/broker/confined_io.h"
@@ -42,7 +43,7 @@ std::string quoted(const std::string& word) {
 }
 
 #if !defined(_WIN32)
-// <dir>/<name>, new and whole with a rename: whatever an AI left by that name is replaced, never written through.
+// <dir>/<name>, new and whole with a rename: whatever has that name is replaced, never written through.
 bool put_file(int dir, const char* name, const std::string& bytes, mode_t mode) {
     const std::string fresh = std::string(".") + name + ".new";
     (void)::unlinkat(dir, fresh.c_str(), 0);
@@ -256,30 +257,30 @@ void GitGrant::log_once(const std::string& what) {
     if (said_.insert(what).second && config_.log) config_.log(what);
 }
 
-Status GitGrant::write_grant(const std::string& ai, std::string& dir) {
+Status GitGrant::write_grant(const std::string& ai, bool home_only, std::string& dir) {
 #if defined(_WIN32)
     (void)ai;
+    (void)home_only;
     (void)dir;
     return refused("no git grant on this platform");
 #else
     const std::string state = real(config_.state_dir);
-    const std::string token = gateway_.token_of(ai);
+    const std::string token = gateway_.token_of(ai, home_only), name = ai + (home_only ? ".home" : ".any");
     if (state.empty() || token.empty() || !broker::is_git_ai_name(ai)) return refused("no grant can be made for " + ai);
-    // The AI writes its own tmp: each step is from the folder held open, and none follows a link it left.
     const Handle top(::open(state.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC));
-    const Handle tmps = top.valid() ? own_folder(static_cast<int>(top.get()), "tmp") : Handle{};
-    const Handle tmp = tmps.valid() ? own_folder(static_cast<int>(tmps.get()), ai.c_str()) : Handle{};
-    const Handle grant = tmp.valid() ? own_folder(static_cast<int>(tmp.get()), ".nexus-git") : Handle{};
+    const Handle drivers = top.valid() ? own_folder(static_cast<int>(top.get()), "drivers") : Handle{};
+    const Handle ways = drivers.valid() ? own_folder(static_cast<int>(drivers.get()), "git-ways") : Handle{};
+    const Handle grant = ways.valid() ? own_folder(static_cast<int>(ways.get()), name.c_str()) : Handle{};
+    dir = state + "/drivers/git-ways/" + name;
     if (!grant.valid() || !put_file(static_cast<int>(grant.get()), "token", token, 0600) ||
         !put_file(static_cast<int>(grant.get()), "port", std::to_string(gateway_.port()), 0600)) {
-        return refused("its way to the server's git could not be written in " + state + "/tmp/" + ai + "/.nexus-git");
+        return refused("its way to the server's git could not be written in " + dir);
     }
-    dir = state + "/tmp/" + ai + "/.nexus-git";
     return {};
 #endif
 }
 
-Status GitGrant::settings(const std::string& ai, bool admin, drivers::GitSettings& out) {
+Status GitGrant::settings(const std::string& ai, bool admin, bool home_only, drivers::GitSettings& out) {
     out = drivers::GitSettings{};
     if (!rows_->fresh()) refresh();
     const GitRows::Rows rows = rows_->now();
@@ -294,16 +295,20 @@ Status GitGrant::settings(const std::string& ai, bool admin, drivers::GitSetting
     out.environment = {{"GIT_AUTHOR_NAME", name}, {"GIT_AUTHOR_EMAIL", email}, {"GIT_COMMITTER_NAME", name}, {"GIT_COMMITTER_EMAIL", email}};
     if (!admin && gateway_.port() != 0) {
         std::string dir;
-        if (Status st = write_grant(ai, dir); !st.ok()) {
+        if (Status st = write_grant(ai, home_only, dir); !st.ok()) {
             log_once("git: " + ai + " has no way to a git host: " + st.what);
         } else {
             std::string hosts_why;
             const std::vector<broker::GitHost> hosts = listed_hosts(config_.state_dir, hosts_why);
             if (!hosts_why.empty()) log_once("git: no git host but github.com: " + hosts_why);
             // With no row at all, what it has is not known yet.
-            const bool https = rows.count(ai) == 0 || !row.github_alias.empty();
+            std::optional<std::string> https;
+            const std::string home = broker::github_home(row);
+            if (home_only && !home.empty() && !row.github_alias.empty()) https = home;
+            if (!home_only && (rows.count(ai) == 0 || !row.github_alias.empty())) https = "";
             out.config = broker::git_url_settings(hosts, ai, helper_, dir, https);
             out.read_dirs.push_back(fs::path(helper_).parent_path().string());
+            out.read_dirs.push_back(dir);
             out.port = gateway_.port();
         }
     }
@@ -389,7 +394,7 @@ bool GitGrant::decide(const GitAsk& ask, const std::string& state_dir, const std
         why = ask.ai + " has no row in the AI registry";
         return false;
     }
-    if (!broker::route_git_request(hosts, ask.ai, it->second, ask.repository, out.route, why)) return false;
+    if (!broker::route_git_request(hosts, ask.ai, it->second, ask.home_only, ask.repository, out.route, why)) return false;
     if (out.route.host == broker::kGithubHost) {
         for (const auto& [other, row] : all) {
             if (other != ask.ai && row.github_alias == out.route.alias) {

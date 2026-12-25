@@ -2674,7 +2674,7 @@ Status UnifiedServerEngine::open_components(
             return s;
         };
         scfg.git = [this](const std::string& ai, bool admin, drivers::GitSettings& out) {
-            return git_grant_ != nullptr ? git_grant_->settings(ai, admin, out) : Status{};
+            return git_grant_ != nullptr ? git_grant_->settings(ai, admin, false, out) : Status{};
         };
         project_shell_ = std::make_unique<ProjectShell>(*walled_runner_, *created_jobs, std::move(scfg));
         bcfg.project_shell = project_shell_.get();
@@ -3007,7 +3007,8 @@ void UnifiedServerEngine::open_git_grant(const PlatformWallEnforcer* wall, const
         std::fprintf(stderr, "nexus engine: no walled AI's git reaches a git host: %s\n", st.what.c_str());
     }
     drivers_->set_git_settings_source([this](const drivers::SessionConfig& scfg, bool admin, drivers::GitSettings& out) {
-        const Status st = git_grant_ != nullptr ? git_grant_->settings(scfg.ai_name, admin, out) : Status{};
+        const Status st = git_grant_ != nullptr ? git_grant_->settings(scfg.ai_name, admin, scfg.harness == drivers::Harness::Claude, out)
+                                                    : Status{};
         return st.ok() ? drivers::Status::ok() : drivers::Status::refused(st.what);
     });
 }

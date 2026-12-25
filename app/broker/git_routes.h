@@ -8,6 +8,8 @@
 //   - On a listed host an AI reaches its home (its registry row's repository) and what the list names for it.
 //   - It reaches a host only by an ssh alias of its own. v1 let an AI with none use the person's login on github.com;
 //     v2 does not.
+//   - Claude reaches one repository on github.com, its home (v1's --git-remote); the other harnesses every one their
+//     alias does (v1's --git-alias).
 //
 // Pure: no file, process, clock or network. app/engine/git_gateway.h does the rest.
 #pragma once
@@ -63,8 +65,12 @@ struct GitIdentityRow {
 
 // `asked` is what the AI's git named: "owner/repo" on github.com, "@host/owner/repo" elsewhere. False with the words its
 // git is told: they are the server's own, and never repeat what was asked.
-bool route_git_request(const std::vector<GitHost>& hosts, const std::string& ai, const GitIdentityRow& row,
+// `home_only`: on github.com the AI's home and no other repository.
+bool route_git_request(const std::vector<GitHost>& hosts, const std::string& ai, const GitIdentityRow& row, bool home_only,
                        std::string_view asked, GitRoute& out, std::string& why);
+
+// The AI's home when it is on github.com, "owner/name"; empty when it is elsewhere or not known.
+std::string github_home(const GitIdentityRow& row);
 
 // The ssh for one connection, less its key and known_hosts, which the run adds (git_gateway.cpp): `service` is one of
 // git's two. Empty for another.
@@ -75,11 +81,12 @@ std::vector<std::string> git_ssh_argv(const GitRoute& route, std::string_view se
 std::string git_error_packet(std::string_view why);
 
 // git's settings (GIT_CONFIG_* pairs, in order) that send every spelling of the reached hosts' URLs through `helper`, a
-// program run as `helper <grant> <service> <repository>`. Without `github_https`, github.com's https URLs are left to
-// git: an AI with no alias there still reads what is public.
+// program run as `helper <grant> <service> <repository>`. Of github.com's https URLs only those that begin with
+// `github_https` ("": all of them, "owner/name": one repository's; none given: none) are, and the rest are left to git,
+// which still reads what is public.
 std::vector<std::pair<std::string, std::string>> git_url_settings(const std::vector<GitHost>& hosts, const std::string& ai,
                                                                   const std::string& helper, const std::string& grant,
-                                                                  bool github_https = true);
+                                                                  const std::optional<std::string>& github_https);
 
 // An AI's git name and address (policy/ai_identity.py git_identity): its row's, else its own name with a capital and
 // <name>@robotgamedevelopers.ai. False with what is wrong with the row's.
