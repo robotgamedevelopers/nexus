@@ -3280,6 +3280,42 @@ def enc_bigint():
         assert!(err4.contains("64-bit"), "got {}", err4);
     }
 
+    // The least heap limit, to 16 KiB, that compiles a small module: the same whatever this thread did before. With the
+    // compile on the caller's own worker it grew with what earlier evaluations had left there.
+    #[test]
+    fn a_compile_counts_its_own_memory_whatever_its_thread_did_before() {
+        let cbs = NexusA13HostCallbacks { host_ctx: std::ptr::null_mut(), host_invoke: None, test_reset: None };
+        let mut wide = default_limits();
+        wide.max_steps = 5_000_000;
+        wide.max_duration_ms = 10_000;
+        wide.max_heap_bytes = 16 * 1024 * 1024;
+        let least = || {
+            (1..=256usize).map(|n| n * 16 * 1024).find(|&heap| {
+                let mut lim = wide;
+                lim.max_heap_bytes = heap;
+                compile_bundle_impl(&[("small.star", "def f():\n    return 1\n")], lim, cbs, None, None).is_ok()
+            })
+        };
+        // The process's first compile makes Starlark's own statics, whose leftovers it counts: not this test's.
+        compile_bundle_impl(&[("small.star", "def f():\n    return 1\n")], wide, cbs, None, None).expect("compile");
+        let first = least().expect("a small module compiles in 4 MiB");
+        let table: String = (0..4000).map(|n| format!("T{n} = [\"{n}\", {n}]\n")).collect();
+        let mut kept = Vec::new();
+        for round in 0..6 {
+            // On the thread's own worker, as evaluations are: large modules, some kept, some dropped.
+            let stack = eval_stack_size_for_heap(wide.max_heap_bytes);
+            let made = run_on_eval_stack(stack, || {
+                compile_bundle_impl_inner(&[("large.star", table.as_str())], wide, cbs, None, None)
+            })
+            .expect("worker")
+            .expect("the large module compiles");
+            if round % 2 == 0 {
+                kept.push(made);
+            }
+            assert_eq!(least(), Some(first), "round {round}");
+        }
+    }
+
     #[test]
     fn fstring_5000_plus_chain_refused_before_parser() {
         let mut expr = String::from("f\"{1");

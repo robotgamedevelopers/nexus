@@ -1,5 +1,6 @@
 // A session on another account (v1.0.80 src/sync/hub.cpp Hub::set, src/server/supervisor.cpp setAccount, retire and
-// accountSwitched, src/server/drivers.cpp summaryOf), and a session set aside when it is closed or loaded (Hub::loadSession).
+// accountSwitched, src/server/drivers.cpp summaryOf), one set aside when it is closed or loaded (Hub::loadSession), and one
+// compacted (Hub::applyMessage, src/server/supervisor.cpp resetContext).
 // The model of the account is models/AppSessionAccount.tla, bound by tests/session_account_walk.cpp.
 //
 //   - A running turn is never cut for a change of account, and what it says of its account's credits is said of the
@@ -101,7 +102,7 @@ Status DriverSessionManager::set_account(const std::string& session_id, AccountC
     } else {
         rt.snap.next_account = std::move(change.next);
     }
-    if (!change.notice.empty()) push_notice(rt, change.notice);
+    if (!change.notice.empty()) append_items_internal(rt, {account_switch_item(rt, change.notice, change.email_end)});
     if (Status ps = persist_session(rt.snap); !ps.is_ok()) {
         rt.snap.next_account = was;
         rt.snap.account_request = was_request;
@@ -201,6 +202,53 @@ Status DriverSessionManager::apply_next_account(Runtime& rt, std::uint64_t now_m
     if (!snap.config.binary.empty()) updater_.use(std::string(harness_name(snap.config.harness)), snap.config.binary);
     log_line("nexus drivers[" + snap.config.session_id + "]: account: " + snap.config.account);
     return persist_session(snap);
+}
+
+Status DriverSessionManager::compact_session(const std::string& session_id, std::uint64_t now_ms, Compacted& what) {
+    const auto it = sessions_.find(session_id);
+    if (it == sessions_.end()) return Status::not_found("unknown session: " + session_id);
+    Runtime& rt = it->second;
+    what = Compacted::AtWork;
+    if (rt.snap.open_turn != 0 || !rt.snap.queue.empty() || !rt.snap.pending_steers.empty()) return Status::ok();
+    what = Compacted::Starting;     // a /restart, whose fresh driver is still to be seen ready
+    if (rt.restart || rt.start_owed || rt.codex_boot_reaping) return Status::ok();
+
+    // Stored before the old driver is ended, as clear_session_context: a failed write leaves it all as it was.
+    SessionSnapshot next = rt.snap;
+    if (next.child_count != 0) {
+        if (next.return_owed == 0) next.return_owed = 1;
+        next.last_return_notice =
+            "RETURNED: your driver was ended with its child agents: the person compacted this conversation.";
+    }
+    next.return_carried = false;
+    next.owe_cut_instructions();
+    next.child_count = 0;
+    next.child_labels.clear();
+    next.child_models.clear();
+    next.child_efforts.clear();
+    next.driver_alive = false;
+    next.durable_live = false;
+    next.last_driver_pid = 0;
+    next.vendor_session_id.clear();
+    if (next.goal_next_ms == 0) next.goal.clear();      // held by the harness's own conversation, which ends; nexus's own goes on
+    next.goal_clear_owed = false;
+    // Compacted again before a turn, the whole conversation is still here to tell.
+    next.summary_owed = summary_of(next);
+    if (!next.summary_owed.empty())
+        next.summary_owed = "[nexus: The person compacted this conversation at " + utc_of(now_ms) + ".]\n\n" + next.summary_owed;
+    if (Status ps = persist_session(next); !ps.is_ok()) return ps;
+    if (rt.proc) {
+        (void)rt.proc->terminate(true);
+        rt.proc.reset();
+    }
+    rt.started_key.clear();
+    ++rt.driver_number;     // what is left of the old driver's output is not the next one's
+    rt.settings = {};
+    rt.snap = std::move(next);
+    reset_dead_driver(rt);
+    what = Compacted::Done;
+    log_line("nexus drivers[" + session_id + "]: compacted by the person's /compact");
+    return Status::ok();
 }
 
 Status DriverSessionManager::take_chosen_account(const std::string& session_id) {

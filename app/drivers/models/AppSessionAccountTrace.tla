@@ -20,6 +20,7 @@ Step(r) ==
       [] r.op = "agent+"  -> M!AgentStarts
       [] r.op = "agent-"  -> M!AgentEnds
       [] r.op = "restart" -> M!Restart
+      [] r.op = "compact" -> M!Compact
       [] OTHER            -> FALSE
 
 Is(r) ==

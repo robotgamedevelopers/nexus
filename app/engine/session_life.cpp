@@ -250,7 +250,18 @@ drivers::Status UnifiedServerEngine::choose_account(const std::string& sid, cons
     if (account.empty()) return drivers::Status::ok();       // the one it has
     const auto launch = account_linked(ai, account) ? account_launch(ai, account) : std::nullopt;
     if (!launch) return drivers::Status::refused("account_choice.star chose an account that is not one of " + ai + "'s");
-    return drivers_->set_account(sid, {*launch, text("notice"), text("go_on"), request, false}, now_ms);
+    const auto notice = text("notice");
+    const auto known = std::find_if(roster_account_records_.begin(), roster_account_records_.end(),
+                                    [&](const auto& a) { return a.name == account; });
+    // Where the email ends in the notice; with none, where the account's label starts: the window knows a switch by it (v1
+    // Hub::switchNotice).
+    std::size_t email_end = 0;
+    if (known != roster_account_records_.end()) {
+        const std::string& email = known->email;
+        const auto at = notice.rfind(!email.empty() ? email : known->label.empty() ? known->name : known->label);
+        if (at != std::string::npos) email_end = at + email.size();
+    }
+    return drivers_->set_account(sid, {*launch, notice, text("go_on"), request, false, email_end}, now_ms);
 }
 
 sync::Status UnifiedWindowEngine::load_session(std::uint64_t session_id) {

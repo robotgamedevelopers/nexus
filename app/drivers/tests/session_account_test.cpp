@@ -318,7 +318,35 @@ void test_a_limit_does_not_wait_for_agents() {
 
 } // namespace
 
+// A /restart with a choice waiting for the turn: the fresh driver is the chosen account's, and is not started twice.
+void test_a_restart_takes_the_choice() {
+    Rig r;
+    r.send("one");
+    r.choose("home");
+    CHECK(r.snap().config.account == "work" && r.snap().next_account);
+    const auto started = r.host->spawned_specs().size();
+    CHECK(r.mgr->restart_driver("1", ++r.now).is_ok());
+    for (int i = 0; i < 3; ++i) r.poll();
+    CHECK(r.snap().config.account == "home" && !r.snap().next_account);
+    CHECK(r.host->spawned_specs().size() == started + 1);
+}
+
+// After a /restart the AI waits for the person's prompt: a choice of account sends it nothing.
+void test_a_restarted_ai_is_not_told_to_go_on() {
+    Rig r;
+    r.send("one");
+    r.say(kResult);
+    CHECK(r.mgr->restart_driver("1", ++r.now).is_ok());
+    for (int i = 0; i < 3; ++i) r.poll();
+    r.say(R"({"type":"system","subtype":"init","session_id":"v-1"})");
+    CHECK(r.snap().await_person);
+    r.choose("home");
+    CHECK(r.snap().config.account == "home" && r.snap().queue.empty() && r.snap().open_turn == 0);
+}
+
 int main() {
+    test_a_restart_takes_the_choice();
+    test_a_restarted_ai_is_not_told_to_go_on();
     test_waits_for_the_turn();
     test_chosen_back();
     test_goes_on();

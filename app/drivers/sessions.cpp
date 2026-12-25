@@ -4563,15 +4563,13 @@ Status DriverSessionManager::seal_growing_text(const std::string& session_id) {
 Status DriverSessionManager::append_mid_turn_notice(const std::string& session_id, std::string notice_text) {
     auto it = sessions_.find(session_id);
     if (it == sessions_.end()) return Status::not_found("unknown session: " + session_id);
-    Runtime& rt = it->second;
-    append_items_internal(rt, {SessionSnapshot::TranscriptItem{
-                                  SessionSnapshot::TranscriptItem::Kind::Notice, rt.snap.open_turn, scrub_text(notice_text)}});
-    return persist_session(rt.snap);
+    push_notice(it->second, notice_text);
+    return persist_session(it->second.snap);
 }
 
 void DriverSessionManager::push_notice(Runtime& rt, std::string_view text) {
-    append_items_internal(rt, {SessionSnapshot::TranscriptItem{SessionSnapshot::TranscriptItem::Kind::Notice, rt.snap.open_turn,
-                                                               scrub_text(text)}});
+    append_items_internal(rt, {SessionSnapshot::TranscriptItem{
+                                  SessionSnapshot::TranscriptItem::Kind::Notice, rt.snap.open_turn, scrub_text(text)}});
 }
 
 void DriverSessionManager::append_items_internal(Runtime& rt, std::vector<SessionSnapshot::TranscriptItem> items) {
@@ -4599,20 +4597,25 @@ Status DriverSessionManager::append_answer(const std::string& session_id, std::s
     return persist_session(rt.snap);
 }
 
+SessionSnapshot::TranscriptItem DriverSessionManager::account_switch_item(const Runtime& rt, std::string_view text,
+                                                                          std::size_t email_end) const {
+    // Each side redacted by itself, so the mark still stands where the email ends.
+    email_end = std::min(email_end, text.size());
+    std::string shown = scrub_text(text.substr(0, email_end));
+    const auto end = static_cast<std::uint32_t>(shown.size());
+    shown += scrub_text(text.substr(email_end));
+    SessionSnapshot::TranscriptItem item{SessionSnapshot::TranscriptItem::Kind::Notice, rt.snap.open_turn, std::move(shown)};
+    item.account_email_end = end;
+    return item;
+}
+
 Status DriverSessionManager::append_account_switch(const std::string& session_id, const std::string& text,
                                                    std::size_t email_end) {
     auto it = sessions_.find(session_id);
     if (it == sessions_.end()) return Status::not_found("unknown session: " + session_id);
     if (email_end > text.size()) return Status::refused("the account email's end is past the notice's");
-    Runtime& rt = it->second;
-    // Each side redacted by itself, so the mark still stands where the email ends.
-    std::string shown = scrub_text(std::string_view(text).substr(0, email_end));
-    const auto end = static_cast<std::uint32_t>(shown.size());
-    shown += scrub_text(std::string_view(text).substr(email_end));
-    SessionSnapshot::TranscriptItem item{SessionSnapshot::TranscriptItem::Kind::Notice, rt.snap.open_turn, std::move(shown)};
-    item.account_email_end = end;
-    append_items_internal(rt, {std::move(item)});
-    return persist_session(rt.snap);
+    append_items_internal(it->second, {account_switch_item(it->second, text, email_end)});
+    return persist_session(it->second.snap);
 }
 
 void DriverSessionManager::tell_failure(Runtime& rt, std::uint64_t turn, proto::ErrorCode code,

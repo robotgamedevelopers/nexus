@@ -76,7 +76,7 @@ struct Rig {
         write_fixture(dir / "accounts.json",
                       R"({"version":3,"owner":"pat","accounts":[)"
                       R"({"name":"fixture","provider":"claude","billing":"subscription"},)"
-                      R"({"name":"home","provider":"claude","billing":"subscription","label":"Home"},)"
+                      R"({"name":"home","provider":"claude","billing":"subscription","label":"Home","email":"pat@example.com"},)"
                       R"({"name":"code","provider":"codex","billing":"subscription"},)"
                       R"({"name":"other","provider":"claude","billing":"subscription"}]})");
         store_claude_fixture_tokens(dir);
@@ -309,7 +309,8 @@ void another_account(const char* root) {
     require(r.desktop->pump_until([&] { return r.snap(sid).open_turn != 0; }), "the AI works");
     const auto spawned = r.host.spawned_specs().size();
     r.act(sync::kCmdSessionSetAccount, sid, "home");
-    require(r.last_entry(sid) == "Switched to Home", "the switch is said");
+    require(r.last_entry(sid) == "Switched to pat@example.com (Home)", "the switch is said");
+    require(r.snap(sid).transcript.back().account_email_end == std::string_view("Switched to pat@example.com").size(), "marked where the email ends");
     require(info() == "home" && r.snap(sid).config.account == "fixture", "shown at once, and the turn goes on");
     require(r.host.spawned_specs().size() == spawned && r.snap(sid).open_turn != 0, "nothing is cut");
     r.host.enqueue_stdout("alpha", kResult);
@@ -338,6 +339,10 @@ void another_account(const char* root) {
     require(r.snap(r.another()).config.account == "home", "and a new session is on it");
     r.act(sync::kCmdSessionSetAccount, sid, "+previous");
     require(r.snap(sid).config.account == "fixture", "a step back in the AI's accounts");
+    const auto& lines = r.snap(sid).transcript;
+    const auto back = std::find_if(lines.rbegin(), lines.rend(), [](const auto& l) { return l.text == "Switched to fixture"; });
+    require(back != lines.rend() && back->account_email_end == std::string_view("Switched to ").size(),
+            "with no email, marked where the label starts");
 }
 
 // Command-N: a session like the one in view, not like the AI's first, shown in its tab, its AI sent the opening the game

@@ -2,6 +2,7 @@
 // a word (session_settings.cpp): what the conversation shows and what a line's size limit leaves, beside the walk, which
 // checks the order of the prompts. Mock processes only: no real time, sockets or network.
 #include "sessions.h"
+
 #include "json.h"
 
 #include <cstdio>
@@ -93,6 +94,8 @@ struct Rig {
         const Status sent = mgr->submit_prompt("1", text, nullptr, false, ++now);
         if (!sent.is_ok()) std::fprintf(stderr, "a prompt of %zu bytes: %s\n", text.size(), sent.message().c_str());
         CHECK(sent.is_ok());
+        for (int i = 0; i < 4 && snap().config.harness != Harness::Claude && snap().open_turn == 0; ++i)
+            CHECK(mgr->poll_session("1", 0, ++now).is_ok());
     }
     void say(const std::string& line) {
         host.enqueue_stdout_all(line);

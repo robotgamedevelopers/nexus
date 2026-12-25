@@ -29,8 +29,6 @@
 
 namespace nexus::app::drivers {
 
-namespace {
-
 std::string utc_of(std::uint64_t now_ms) {
     const std::time_t secs = static_cast<std::time_t>(now_ms / 1000);
     std::tm tm{};
@@ -44,9 +42,8 @@ std::string utc_of(std::uint64_t now_ms) {
     return std::string(buf, n);
 }
 
-} // namespace
-
 bool DriverSessionManager::session_is_live(const std::string& session_id) const {
+    if (const auto it = sessions_.find(session_id); it != sessions_.end() && it->second.snap.closed) return false;
     if (!live_session_) return true;
     return live_session_(session_id);
 }
@@ -310,6 +307,12 @@ Status DriverSessionManager::restart_driver(const std::string& session_id, std::
         // blank_slate ends a driver that would not take its stop line, and says so in the session.
         if (rt.proc == nullptr) cut.clear();
         end_driver_by_person(rt, now, cut);
+        // An account chosen and waiting for the old driver is the fresh one's.
+        rt.start_owed = false;
+        if (Status as = apply_next_account(rt, now); !as.is_ok()) {
+            say_failed(sid, as.message());
+            continue;
+        }
         rt.snap.stopped_by_person = true;
         rt.snap.await_person = false;
         rt.snap.sign_in_held = false;

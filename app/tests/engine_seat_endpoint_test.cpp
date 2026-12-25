@@ -122,7 +122,8 @@ void test_all_five_harnesses_receive_per_seat_endpoints() {
     FakeBusClock clock(1000);
     std::vector<std::string> written_stdin;
     drivers::MockProcessHost host([&written_stdin](std::string_view line) -> std::vector<std::string> {
-        written_stdin.emplace_back(line);
+        // Which models a harness offers is asked beside its opening (model_catalog.cpp), and is no part of this.
+        if (line.find("\"model/list\"") == std::string_view::npos) written_stdin.emplace_back(line);
         return {};
     });
 

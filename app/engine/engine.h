@@ -380,6 +380,9 @@ public:
     AttentionFacts& attention() noexcept { return *attention_; }
     // What is known of each AI and its accounts (app/engine/ai_facts.h).
     AiFacts& ai_facts() noexcept { return *ai_facts_; }
+    // The person's /update: `ask` marks every harness due, for the next driver of each to check (v1 Hub::
+    // onHarnessUpdate). With none set, /update says that this server updates no harness.
+    void on_harness_update(std::function<store::Status()> ask) { harness_update_ = std::move(ask); }
     starlark::CapabilityHost& starlark_caps() noexcept { return *starlark_caps_; }
     starlark::StarlarkHost& starlark() noexcept { return *starlark_; }
     broker::McpServer& broker() noexcept { return *broker_; }
@@ -568,6 +571,9 @@ private:
     // /goal as typed, and the goals nexus keeps itself sent again when due (session_goal_person.cpp). `set`: a goal was set.
     drivers::Status goal_command(const std::string& sid, const std::string& text, std::uint64_t now_ms, bool& set);
     void remind_goals(std::uint64_t now_ms);
+    // The commands nexus answers itself, by the route's op (server_commands.cpp).
+    static bool answers_command(std::string_view op);
+    drivers::Status answer_command(const std::string& sid, std::string_view op, std::uint64_t now_ms);
     // A session closed and loaded, and its account (session_life.cpp).
     std::string unsent_heading();
     sync::Status may_load_session(const std::string& sid, const store::Transaction& tx) const;
@@ -683,6 +689,8 @@ private:
 
     std::unique_ptr<sync::SessionCursorEngine> cursor_;
     std::unique_ptr<AiFacts> ai_facts_;
+    std::function<store::Status()> harness_update_;
+    std::map<std::string, std::string> pronouns_;      // by AI, from its startup definition; for /info
     std::unique_ptr<AttentionFacts> attention_;
     std::unique_ptr<PickerFacts> picker_facts_;
     std::unique_ptr<sync::ServerSync> server_sync_;

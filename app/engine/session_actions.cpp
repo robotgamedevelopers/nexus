@@ -71,7 +71,7 @@ drivers::Status UnifiedServerEngine::carry_out_session_action(const sync::Prompt
     const bool model = row.action == sync::kCmdSessionSetModel;
     if (!model && row.action != sync::kCmdSessionSetEffort)
         return drivers::Status::refused("unknown act on a session: " + row.action);
-    if (const auto words = setting_refusal(sid, model, row.prompt)) return drivers_->append_mid_turn_notice(sid, *words);
+    if (const auto words = setting_refusal(sid, model, row.prompt)) return drivers_->append_answer(sid, *words);
     return drivers_->set_model_or_effort(sid, model, row.prompt);
 }
 
