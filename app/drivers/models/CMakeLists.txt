@@ -126,7 +126,8 @@ foreach(seed 1 2 3)
     app_drivers_tlc(app_drivers_tlc_login_reach_trace_${seed} AppDriversLoginReachTrace AppDriversLoginReachTrace.cfg pass
                     WALK app_drivers_login_reach_walk DATA AppDriversLoginReachTraceData SEED ${seed} STEPS 300)
 endforeach()
-app_drivers_tlc(app_drivers_tlc_login_reach_trace_faulty AppDriversLoginReachTrace AppDriversLoginReachTrace.cfg deadlock
+app_drivers_tlc(app_drivers_tlc_login_reach_trace_faulty AppDriversLoginReachTrace AppDriversLoginReachTrace.cfg invariant
+                PROPERTY Matches
                 WALK app_drivers_login_reach_walk DATA AppDriversLoginReachTraceData SEED 1 STEPS 300 FAULTY believe)
 
 # A Codex session's start (row 2.5 part 3; sessions.cpp advance_codex_boot, sign_in.cpp codex_account_answered): the
@@ -325,6 +326,7 @@ app_drivers_tlc(app_drivers_tlc_take_queue_drop AppTakeQueue witnesses/WAppTakeQ
 app_drivers_tlc(app_drivers_tlc_take_queue_single AppTakeQueue witnesses/WAppTakeQueueSingle.cfg invariant PROPERTY JoinTakesAll)
 app_drivers_tlc(app_drivers_tlc_take_queue_stop_agents AppTakeQueue witnesses/WAppTakeQueueStopAgents.cfg invariant PROPERTY KeepsAgents)
 app_drivers_tlc(app_drivers_tlc_take_queue_lose AppTakeQueue witnesses/WAppTakeQueueLose.cfg invariant PROPERTY OnceInOrder)
+app_drivers_tlc(app_drivers_tlc_take_queue_unsent AppTakeQueue witnesses/WAppTakeQueueUnsent.cfg invariant PROPERTY OnceInOrder)
 app_drivers_tlc(app_drivers_tlc_take_queue_keep_join AppTakeQueue witnesses/WAppTakeQueueKeepJoin.cfg invariant PROPERTY JoinOnlyIfAsked)
 foreach(seed 1 2 3 4)
     app_drivers_tlc(app_drivers_tlc_take_queue_trace_${seed} AppTakeQueueTrace AppTakeQueueTrace.cfg pass

@@ -39,6 +39,14 @@ add_executable(app_window_reply_images_walk reply_images_walk.cpp)
 target_link_libraries(app_window_reply_images_walk PRIVATE nexus_app_window)
 target_compile_options(app_window_reply_images_walk PRIVATE ${app_window_warnings})
 
+add_executable(app_dashboard_tabs_walk dashboard_tabs_walk.cpp)
+target_link_libraries(app_dashboard_tabs_walk PRIVATE nexus_app_window)
+target_compile_options(app_dashboard_tabs_walk PRIVATE ${app_window_warnings})
+
+add_executable(app_page_turns_walk page_turns_walk.cpp)
+target_link_libraries(app_page_turns_walk PRIVATE nexus_app_window)
+target_compile_options(app_page_turns_walk PRIVATE ${app_window_warnings})
+
 add_test(NAME build_unit_app_window_probe COMMAND app_window_probe)
 set_tests_properties(build_unit_app_window_probe PROPERTIES LABELS "unit" TIMEOUT 30)
 
@@ -130,3 +138,13 @@ set_tests_properties(app_window_drop_menu_test PROPERTIES LABELS "unit" TIMEOUT 
 add_executable(app_window_session_menu_walk session_menu_walk.cpp)
 target_link_libraries(app_window_session_menu_walk PRIVATE nexus_app_window)
 target_compile_options(app_window_session_menu_walk PRIVATE ${app_window_warnings})
+
+# The "Disconnected" card's notice (disconnected.h), and its walk for models/DisconnectedTrace.tla.
+add_executable(app_window_disconnected_test disconnected_test.cpp)
+target_link_libraries(app_window_disconnected_test PRIVATE nexus_app_window)
+target_compile_options(app_window_disconnected_test PRIVATE ${app_window_warnings})
+add_test(NAME app_window_disconnected_test COMMAND app_window_disconnected_test)
+set_tests_properties(app_window_disconnected_test PROPERTIES LABELS "unit" TIMEOUT 30)
+add_executable(app_window_disconnected_walk disconnected_walk.cpp)
+target_link_libraries(app_window_disconnected_walk PRIVATE nexus_app_window)
+target_compile_options(app_window_disconnected_walk PRIVATE ${app_window_warnings})

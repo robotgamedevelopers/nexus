@@ -277,11 +277,18 @@ public:
         // The place the column takes its anchor at (scrolled), and what the person scrolls before the next round is
         // measured from.
         read_place(f, shown_);
-        const float left = std::exchange(glide_left_, 0.0f);
+        const float left = std::exchange(glide_left_, 0.0f), moved = std::exchange(travelled_, 0.0f);
         PrLayoutScrollInfo info{};
         laid_at_.reset();
         if (scroller_ != kPrLayoutNodeNone && prLayoutNodeScrollInfo(f.tree, scroller_, &info) && info.scrollContainer) {
             laid_at_ = prLayoutUnitToPx(info.offset.y);
+            if (moved < 0) {
+                // What the person had scrolled off the end, at once: a glide would be cut short by their next movement.
+                laid_at_ = std::max(*laid_at_ + moved, prLayoutUnitToPx(info.range.top));
+                const PrLayoutVec to{info.offset.x, prLayoutUnitFromPx(*laid_at_)};
+                prUiScrollTo(f.ui, scroller_, to, PrUiScrollBehavior_Instant);
+                places_->offsets[shown_] = *laid_at_;
+            }
             if (left != 0) {
                 // The rest of the glide, from where the view was laid out: what was set may be past the end.
                 const PrLayoutVec to{info.offset.x, prLayoutUnitFromPx(*laid_at_ + left)};
@@ -374,11 +381,6 @@ private:
     // there: neither is lost.
     TranscriptPlace stand_again(Frame& f, std::uint64_t session) {
         const auto kept = places_->offsets.find(session);
-        if (kept == places_->offsets.end()) {
-            to_end(f);
-            prUiFollowEnd(f.ui, scroller_);
-            return {};
-        }
         float travelled = 0, left = 0;
         PrLayoutScrollInfo info{};
         if (laid_at_ && prLayoutNodeScrollInfo(f.tree, scroller_, &info) && info.scrollContainer) {
@@ -386,9 +388,17 @@ private:
             PrLayoutVec target{};
             prUiScrollTarget(f.ui, scroller_, &target);
             travelled = live - *laid_at_;
-            shift_ = kept->second - *laid_at_;
             left = std::clamp(prLayoutUnitToPx(target.y), prLayoutUnitToPx(info.range.top), prLayoutUnitToPx(info.range.bottom)) - live;
         }
+        if (kept == places_->offsets.end()) {
+            // Where the end is, only the layout says: what was scrolled goes on from there after it.
+            to_end(f);
+            prUiFollowEnd(f.ui, scroller_);
+            travelled_ = std::min(travelled, 0.0f);
+            glide_left_ = left < -0.5f ? left : 0.0f;
+            return {};
+        }
+        if (laid_at_) shift_ = kept->second - *laid_at_;
         kept->second = std::max(0.0f, kept->second + travelled);
         scroll_to(f, kept->second);
         glide_left_ = std::fabs(left) > 0.5f ? left : 0.0f;
@@ -399,7 +409,7 @@ private:
     // round makes, so it goes to the layout as it is: prUiScrollTo would hold it within the last layout's range.
     void set_scroll(Frame& f, PrLayoutVec offset) {
         prUiScrollTo(f.ui, scroller_, prLayoutNodeScroll(f.tree, scroller_), PrUiScrollBehavior_Instant);
-        glide_left_ = 0;
+        glide_left_ = travelled_ = 0;
         prLayoutNodeSetScroll(f.tree, scroller_, offset);
     }
     void scroll_to(Frame& f, float offset) {
@@ -728,6 +738,7 @@ private:
     std::uint64_t shown_ = 0;
     bool moved_ = false;
     float shift_ = 0;                       // px the column moved the view this round, for what came above it
+    float travelled_ = 0;                   // px scrolled off an end that only this frame's layout knows
     float glide_left_ = 0;                  // px of a wheel's glide to go on with once this frame is laid out
     std::optional<float> laid_at_;          // where the last layout left the shown session, at its end too
     bool leaving_ = false;                  // at its end, with a glide or a page key off it that has moved nothing yet

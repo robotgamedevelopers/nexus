@@ -7,6 +7,8 @@
 //   - Otherwise the next prompt of the person's to open a turn is every queued one, joined; and the open turn is stopped,
 //     once, unless a child agent runs, since a stop ends those (Glenn, 2026-11-30: "it seemed to shut down all his child
 //     agents. That's bad.").
+//   - While the open turn's own prompt is not yet written (Claude is still in a turn of its own), nothing is written and
+//     nothing is stopped: a stop would drop that prompt. The queue goes joined, as the turn after it.
 //   - With no turn open, or nothing of the person's queued, nothing changes and nothing is kept for later.
 //
 // It stops nothing by a way of its own: the stop is stop_open_turn. The join flag is in memory only, as in v1: a crash
@@ -82,6 +84,11 @@ Status DriverSessionManager::take_queue(const std::string& session_id, std::stri
     if (rt.snap.open_turn == 0 || !rt.proc || rt.closing_since_ms) return Status::ok();
     const bool any = std::any_of(rt.snap.queue.begin(), rt.snap.queue.end(), is_persons);
     if (!any) return Status::ok();
+    if (!rt.unsent_prompt.empty()) {
+        rt.take.join_next = true;
+        rt.take.join = std::string(join);
+        return Status::ok();
+    }
     // Another AI's prompt, or one the last turn gave back, goes before the rest: then nothing is written into this turn.
     const bool nothing_first =
         rt.take.returned.empty() && std::all_of(rt.snap.queue.begin(), rt.snap.queue.end(), is_persons);
@@ -166,6 +173,7 @@ void DriverSessionManager::settle_take(Runtime& rt) {
 }
 
 void DriverSessionManager::settle_ended_turn(Runtime& rt) {
+    rt.settings.turn_changed.reset();
     // What the harness did not take in is first in the queue again (give_back_steers put it there), its entry shown already. What it
     // did is done with: a later turn's failure is not this one's.
     const auto& refused = rt.adapter->refused_steers();

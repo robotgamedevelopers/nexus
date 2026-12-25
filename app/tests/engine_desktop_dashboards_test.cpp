@@ -2,6 +2,8 @@
 // tab is one of them) reach the window from the server's config, through the real UnifiedServerEngine, ServerSync
 // and WindowSync. (The window's Starlark reads them with sync_facts("dashboards"), app/sync/sync_facts.cpp.)
 #include "desktop_test_harness.h"
+#include "app/engine/dashboard_tabs.h"
+#include "app/engine/window_state.h"
 #include "app/sync/dashboards.h"
 
 #if !defined(_WIN32)
@@ -67,6 +69,18 @@ void test_dashboards_reach_the_window(const char* repo_root) {
         Desktop desktop(server, config);
         require(desktop.pump_until([&] { return window_dashboards(desktop) == two; }),
                 "the window holds the config's dashboards in order, without the one it cannot show");
+        // Their tabs stand at the head of the strip, each with its page's address and profile, and the first shows.
+        const auto titles = [&] {
+            std::string out;
+            for (const auto& tab : desktop.shell().tab_strip().tabs()) out += tab.title + " ";
+            return out;
+        };
+        require(desktop.pump_until([&] { return titles() == "Sprint Fleet alpha "; }), ("a tab for each: " + titles()).c_str());
+        const std::string shown =
+            engine::window_state_json(engine::WindowStateInput{desktop.shell(), desktop.window_sync(), 1000.0f, 700.0f});
+        require(shown.find(R"("title":"Sprint","url":"https://sprint.example.test/board","profile":"sprint")") != std::string::npos &&
+                    shown.find(R"("title":"Fleet","url":"http://fleet.example.test:8080/","profile":"Fleet")") != std::string::npos,
+                ("the game reads each one's address and profile: " + shown).c_str());
     }
 
     // 3. A config that is there but cannot be read leaves the stored list alone (v1 stopped the server).
@@ -110,6 +124,7 @@ void test_dashboards_reach_the_window(const char* repo_root) {
                 "a config with no dashboards clears the record");
         Desktop desktop(server, config);
         require(window_dashboards(desktop).empty(), "the window holds no dashboards");
+        require(desktop.shell().tab_strip().tabs().front().title == engine::kBuiltinDashboardName, "and has its own tab");
     }
 }
 
