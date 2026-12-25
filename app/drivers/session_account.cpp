@@ -119,7 +119,8 @@ Status DriverSessionManager::set_account(const std::string& session_id, AccountC
     const std::string before = cfg.account;
     if (Status as = apply_next_account(rt, now_ms); !as.is_ok()) return as;
     if (go_on && cfg.account != before && !rt.snap.driver_down) {
-        rt.snap.queue.push_back(SessionSnapshot::QueuedPrompt{std::move(change.go_on), false, true});
+        rt.snap.queue.push_back(SessionSnapshot::QueuedPrompt{
+            SessionSnapshot::BusPost{std::move(change.go_on)}, false, true});
         if (Status ps = persist_session(rt.snap); !ps.is_ok()) {
             rt.snap.queue.pop_back();
             return ps;
@@ -258,17 +259,23 @@ Status DriverSessionManager::set_aside_session(const std::string& session_id, st
     rt.started_key.clear();
     std::vector<std::string> unsent;
     std::size_t carried = 0;
-    const auto leave = [&](std::string text, bool persons) {
+    const auto hand = [&](SessionSnapshot::QueuedPrompt qp) {
+        heir->second.snap.queue.push_back(std::move(qp));
+        ++carried;
+    };
+    const auto leave = [&](SessionSnapshot::QueuedPrompt qp, bool persons) {
         if (persons || heir == sessions_.end()) {
-            unsent.push_back(std::move(text));
+            unsent.push_back(std::move(qp.post.text));
         } else {
-            heir->second.snap.queue.push_back(SessionSnapshot::QueuedPrompt{std::move(text), true, false});
-            ++carried;
+            hand(std::move(qp));
         }
     };
-    for (auto& steer : snap.pending_steers) leave(std::move(steer.text), steer.person);
+    for (auto& steer : snap.pending_steers) {
+        // Its entries were made when it was steered: nothing is shown again (BusPost::withheld).
+        leave(SessionSnapshot::QueuedPrompt{std::move(steer.post).withheld(), true, false, false}, steer.person);
+    }
     for (auto& prompt : snap.queue) {
-        if (!prompt.is_wake) leave(std::move(prompt.text), !prompt.is_peer);
+        if (!prompt.is_wake) leave(std::move(prompt), !prompt.is_peer);
     }
     snap.pending_steers.clear();
     snap.queue.clear();

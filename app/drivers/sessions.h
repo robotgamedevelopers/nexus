@@ -91,21 +91,28 @@ struct SessionSnapshot {
     std::vector<std::string> child_labels;
     std::vector<std::string> child_models;
     std::vector<std::string> child_efforts;
-    struct QueuedPrompt {
+    // One bus delivery's words, kept whole wherever a delivery moves: the prompt the AI is given (text), what
+    // the person sees of each message in it (shown, one entry per message), and what the AI was given of each
+    // message in it (envelope, parallel to shown: the envelope, whose head names the id). Every construction
+    // names all three, so no path can carry two of the three and lose the third (an heir handoff, /stop, an
+    // untaken steer).
+    struct BusPost {
         std::string text;
+        std::optional<std::vector<std::string>> shown;
+        std::optional<std::vector<std::string>> envelope;
+        // The post as a prompt that shows nothing more: its entries were made already (a steer given back, an
+        // untaken peer steer, a stop). The text rides for the driver's next turn; shown and envelope ride empty.
+        BusPost withheld() const { return BusPost{/*text=*/text, /*shown=*/std::vector<std::string>{}, /*envelope=*/std::vector<std::string>{}}; }
+    };
+    struct QueuedPrompt {
+        BusPost post;
         bool is_peer = false;
         bool is_wake = false;
         // Its transcript entry is written already (row 5.3: a prompt v1 had given its driver, or mail v1 held, which
         // the importer's gate gives this driver once v1 is stopped): its turn opens with no second entry.
         bool shown = false;
-        // What the transcript shows of it when its turn opens (submit_prompt's bus_shown). Not given: the prompt
-        // itself. Given and empty: nothing, for its entry is there already (a steer given back) or there is none.
-        std::optional<std::vector<std::string>> bus_shown{};
-        // What the AI is given of each message in it, entry for entry parallel to bus_shown (bus/traits.h
-        // WakeDeliveryRequest::bus_full): the envelope, whose head names the id. A fresh harness session after
-        // /compact is told this, not the display (v1.0.80 src/store/store.h: a bus entry's tail is the prompt the
-        // AI was given).
-        std::optional<std::vector<std::string>> bus_full{};
+        // What the transcript shows of it when its turn opens (post.shown). Not given: the prompt itself.
+        // Given and empty: nothing, for its entry is there already (a steer given back) or there is none.
     };
     std::deque<QueuedPrompt> queue;
     std::uint32_t return_owed = 0; // unconfirmed cut-turn RETURNED / ended-work notices
@@ -146,11 +153,8 @@ struct SessionSnapshot {
     bool growing_continuing = false;
     struct PendingSteer {
         std::uint64_t steer_id = 0;
-        std::string text;
+        BusPost post;
         bool person = true;
-        std::optional<std::vector<std::string>> bus_shown{};
-        // What the AI is given of each message in it, parallel to bus_shown above, told after /compact.
-        std::optional<std::vector<std::string>> bus_full{};
     };
     std::deque<PendingSteer> pending_steers;
     std::vector<PendingSteer> peer_steers_sent;  // other AIs' messages written into this turn; in memory only

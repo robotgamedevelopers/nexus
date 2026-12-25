@@ -295,8 +295,9 @@ private:
             // continuing is not sent again, for it may have run already; one still to be continued goes, told so; and an
             // AI that was working with no turn open is owed the word that it was interrupted.
             if (o.open_turn == 0 && !o.continuation.empty()) {
-                front.push_back(Queued{std::string(kV1ContinueNote) + o.continuation, v1_bus_prompt(o.continuation),
-                                       false, true});
+                front.push_back(Queued{drivers::SessionSnapshot::BusPost{
+                                                  std::string(kV1ContinueNote) + o.continuation},
+                                              v1_bus_prompt(o.continuation), false, true});
                 ++rep_.shown_prompts;
             } else if (o.open_turn == 0 && o.working != 0 &&
                        (o.waiting.empty() || (o.waiting.front() != kV1InterruptedPrompt &&
@@ -313,11 +314,13 @@ private:
                                            "carried): " + p.substr(kV1PendingGoalClear.size()));
                     continue;
                 }
-                front.push_back(Queued{p, v1_bus_prompt(p), false, true});
+                front.push_back(
+                    Queued{drivers::SessionSnapshot::BusPost{p}, v1_bus_prompt(p), false, true});
                 ++rep_.shown_prompts;
             }
             for (const std::string& p : o.queued) {
-                front.push_back(Queued{p, v1_bus_prompt(p), false, false});
+                front.push_back(
+                    Queued{drivers::SessionSnapshot::BusPost{p}, v1_bus_prompt(p), false, false});
                 ++rep_.person_prompts;
             }
         }
