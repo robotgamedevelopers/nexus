@@ -141,7 +141,10 @@ done
             dc.harness = drivers::Harness::Mock;
             dc.binary = child.string();
             dc.project_dir = base;
+            // This made-up install has no login, so what waits for alder has asked for one: the person signs in.
+            check(alder->sign_in_held && alder->failed_starts == 0, "the start for what was owed is held for a sign-in");
             check(eng.drivers().create_or_update_session(dc).is_ok(), "alder's session takes the driver program");
+            (void)eng.drivers().clear_account_sign_in_hold(dc.account, clock.now_ms());
             const auto started = eng.drivers().admin_start("1", true, clock.now_ms());
             check(started.is_ok(), "alder's driver starts: " + started.message());
             const std::uint64_t first = alder->open_turn;

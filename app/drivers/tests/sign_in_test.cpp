@@ -1150,7 +1150,9 @@ void a_restart_cut_by_the_network_ends_though_the_account_is_signed_out() {
         rpc_turn(r, h, {});
         REQUIRE(prompt_written(r, h));
         r.add("v2", "bo", "acct-a", h);
-        rpc_answers(r, h, open_answered_by(h, error_body(-32000, "Authentication required"), true));
+        Answers signed_out = open_answered_by(h, error_body(-32000, "Authentication required"), true);
+        if (h == Harness::Muse) signed_out["session/resume"] = signed_out["session/start"];
+        rpc_answers(r, h, signed_out);
         CHECK(r.mgr->restart_driver("v1", 2000).is_ok());
         for (std::uint64_t t = 2001; t < 2600; t += 100) r.poll("v1", t);
         REQUIRE(net.asked.size() == 1);
