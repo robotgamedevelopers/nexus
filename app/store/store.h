@@ -107,6 +107,8 @@ struct RecoveryReport {
     std::uint64_t replayed_batches = 0;
     std::uint64_t truncated_tail_bytes = 0;
     bool recovered_from_covered_snapshot = false;
+    // Same sentence as the stderr line when a damaged log is kept aside. Empty when nothing was.
+    std::string notice;
 };
 
 struct OpenOptions {
