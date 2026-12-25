@@ -19,7 +19,9 @@
 #include "app/engine/engine.h"
 #include "app/engine/window_record_kinds.h"
 #include "app/starlark/json_lite.h"
+#include "app/sync/ai_info.h"
 #include "app/sync/dashboards.h"
+#include "app/sync/picker_info.h"
 #include "app/sync/prompt_outbox.h"
 #include "app/sync/session_cursor.h"
 #include "app/sync/session_info.h"
@@ -107,6 +109,19 @@ bool put_facts(store::Store& st, const jl::JsonValue& facts) {
             put(sync::kKindSessionInfo, key,
                 sync::encode_session_info_record({id, ai, text(s, "harness"), text(s, "account"), text(s, "model"), text(s, "effort")}));
             if (!text(s, "name").empty()) put(sync::kKindSessionName, key, words(text(s, "name")));
+            if (!text(s, "goal").empty()) put(sync::kKindSessionGoal, key, sync::encode_session_goal_record({id, text(s, "goal")}));
+            if (flag(s, "compacting")) put(sync::kKindSessionCompacting, key, sync::encode_session_compacting_record(id));
+            sync::ModelCatalogRecord catalog;
+            catalog.harness = text(s, "harness");
+            catalog.account = text(s, "account");
+            for (const auto& name : list(at(s, "catalog"), "order")) {
+                sync::CatalogModel model;
+                model.id = *name.as_string();
+                for (const auto& effort : list(at(at(s, "catalog"), "models"), model.id.c_str())) model.efforts.push_back(*effort.as_string());
+                catalog.models.push_back(std::move(model));
+            }
+            if (!catalog.models.empty())
+                put(sync::kKindModelCatalog, sync::model_catalog_key(catalog.harness, catalog.account), sync::encode_model_catalog_record(catalog));
             sync::SessionCursorRecord cursor;
             cursor.session_id = id;
             cursor.ai = ai;
@@ -158,10 +173,25 @@ bool put_facts(store::Store& st, const jl::JsonValue& facts) {
             }
             put(sync::kKindSessionTranscript, key, sync::encode_transcript_head(head));
         }
+        std::uint32_t place = 0;
         for (const auto& ai : list(facts, "ais")) {
             // v2 makes each AI's first session as it starts, so an AI v1 has with none yet has an empty one here.
             const std::string name = text(ai, "name");
             if (primary.count(name) == 0) put("roster", "primary:" + name, words(std::to_string(++spare)));
+            sync::AiInfoRecord info;
+            info.ai = name;
+            info.order = place++;
+            info.can_auto_account = flag(ai, "can_auto_account");
+            info.readiness = static_cast<sync::AiReadiness>(std::min<std::uint64_t>(number(ai, "readiness"), 3));
+            for (const auto& a : list(ai, "accounts"))
+                info.accounts.push_back({text(a, "name"), text(a, "label"), text(a, "email"), "claude", flag(a, "needs_sign_in")});
+            // The one cause the scenes have: the account in use is signed out.
+            if (info.readiness == sync::AiReadiness::NotReady) {
+                info.cause.check = "sign_in";
+                info.cause.harness = "claude";
+                info.cause.account = info.accounts.empty() ? std::string() : info.accounts.front().name;
+            }
+            put(sync::kKindAiInfo, name, sync::encode_ai_info_record(info));
         }
         std::vector<sync::Dashboard> boards;
         for (const auto& d : list(facts, "dashboards")) boards.push_back({text(d, "name"), text(d, "url"), {}});

@@ -4,13 +4,16 @@
 // and Windows say; Linux says neither.
 #pragma once
 
+#include <optional>
+
 namespace nexus::app::engine {
 
 struct WindowComfort {
     bool reduced_motion = false;
     bool saving_power = false;
-    // Scroll bars lie over the content and show while it scrolls: so too where the system says nothing of them (v1 on Linux).
-    bool overlay_scrollbars = true;
+    // Whether scroll bars lie over the content and show while it scrolls, or stand beside it; none where the system says
+    // nothing of them, which leaves Prax's own (v1.0.80 on Linux).
+    std::optional<bool> overlay_scrollbars;
 };
 
 // Asks the system now. The window role alone gives it to its engine (engine/engine_entry.cpp).

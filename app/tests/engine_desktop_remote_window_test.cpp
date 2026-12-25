@@ -286,8 +286,13 @@ void link_life(const char* repo_root) {
     require(w.until([&] { return w.connected() && w.sent.size() == 2; }), "the next server has the prompt");
     require(w.sent[1].find("typed while away") != std::string::npos, "the one typed meanwhile");
     require(w.link->sessions_made() == 2 && w.link->connection_id() == first + 1, "over one new session");
-    require(w.until([&] { return w.window->window_terminals()->epoch() != terminals_of && w.window->window_terminals()->current(); }),
-            "its terminals are the next server's, with no key pressed");
+    const auto terminals = [&] {
+        const auto& t = *w.window->window_terminals();
+        return ": epoch " + std::to_string(t.epoch()) + ", linked " + std::to_string(t.linked()) + ", served " +
+               std::to_string(t.served()) + ", current " + std::to_string(t.current()) + ", taken " + std::to_string(t.taken());
+    };
+    const bool anew = w.until([&] { return w.window->window_terminals()->epoch() != terminals_of && w.window->window_terminals()->current(); });
+    require(anew, ("its terminals are the next server's, with no key pressed: before " + std::to_string(terminals_of) + terminals()).c_str());
     enqueue_completion(w.host, "alpha", "Back again.", "Back again.");
     require(w.until([&] { return w.shows("Back again."); }), "and its reply shows");
     for (int i = 0; i < 50; ++i) w.step();

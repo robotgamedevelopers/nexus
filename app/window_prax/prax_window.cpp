@@ -108,7 +108,7 @@ struct PraxWindow::Impl {
     bool warmed[2] = {false, false};                     // its pipelines are made, for 8 bits a channel and for half floats
 #endif
     PrAppDisplay display{};
-    PrAppUserPreferences preferences = prAppUserPreferencesDefault();
+    PrAppUserPreferences preferences{};
     PrVec2 extent{0, 0};
     double time_s = 0.0;
     bool themed = false;                                 // a theme has been set: no frame is drawn before one
@@ -392,8 +392,11 @@ void PraxWindow::set_comfort(const engine::WindowComfort& comfort, double last_i
     auto& p = impl_->preferences;
     p.reducedMotion = comfort.reduced_motion;
     // As Prax's app reports them for macOS: one setting decides both.
-    p.scrollbarsTakeSpace = !comfort.overlay_scrollbars;
-    p.scrollbarVisibility = comfort.overlay_scrollbars ? PrAppScrollbarVisibility_WhileActive : PrAppScrollbarVisibility_Always;
+    const PrAppUserPreferences own{};
+    p.scrollbarsTakeSpace = comfort.overlay_scrollbars ? !*comfort.overlay_scrollbars : own.scrollbarsTakeSpace;
+    p.scrollbarVisibility = !comfort.overlay_scrollbars  ? own.scrollbarVisibility
+                            : *comfort.overlay_scrollbars ? PrAppScrollbarVisibility_WhileActive
+                                                          : PrAppScrollbarVisibility_Always;
     impl_->frame->saving_power = comfort.saving_power;
     impl_->frame->last_input_s = last_input_s;
 }
