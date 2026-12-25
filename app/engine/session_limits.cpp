@@ -10,6 +10,8 @@
 #include "app/starlark/json_lite.h"
 
 #include <algorithm>
+#include <charconv>
+#include <cstdint>
 #include <cstdio>
 
 namespace nexus::app::engine {
@@ -20,6 +22,14 @@ namespace jl = nexus::starlark::detail;
 
 constexpr const char* kScript = "scripts/policy/after_limit.star";
 constexpr std::size_t kMaxModel = 64;  // v1 Limits::setting
+
+// 0 for one that is no number, which marks nothing.
+std::uint64_t numeric_session_id(const std::string& sid) {
+    std::uint64_t id = 0;
+    const char* end = sid.data() + sid.size();
+    const auto parsed = std::from_chars(sid.data(), end, id);
+    return parsed.ec == std::errc{} && parsed.ptr == end ? id : 0;
+}
 
 std::string list_json(const std::vector<std::string>& names) {
     std::string out = "[";
@@ -101,7 +111,12 @@ void UnifiedServerEngine::settle_limits(std::uint64_t now_ms) {
         const bool done = drivers::awaits_choice(*snap) ? settle_model_limit(sid, *snap, now_ms)
                                                         : settle_account_limit(sid, *snap, now_ms);
         if (done) continue;
-        if (const auto left = drivers_->limit_left(sid, now_ms); !left.is_ok()) {
+        std::string words;
+        if (drivers::awaits_choice(*snap)) {
+            words = ask_after_limit("left_to_person", "{}");
+            if (words.empty()) words = "This model is at its limit. Choose another with /model to go on.";
+        }
+        if (const auto left = drivers_->limit_left(sid, now_ms, words); !left.is_ok()) {
             std::fprintf(stderr, "nexus engine: session %s after its limit: %s\n", sid.c_str(), left.message().c_str());
         }
     }
@@ -164,7 +179,8 @@ void UnifiedServerEngine::say_moved(const std::string& sid, const std::string& a
 bool UnifiedServerEngine::settle_model_limit(const std::string& sid, const drivers::SessionSnapshot& snap,
                                              std::uint64_t now_ms) {
     const drivers::SessionConfig cfg = snap.config;
-    if (cfg.harness != drivers::Harness::Claude || !has_login(cfg)) return false;
+    // Once until a turn is answered: Claude may have refused the model that was chosen (session_settings.cpp).
+    if (cfg.harness != drivers::Harness::Claude || snap.model_limit.switched || !has_login(cfg)) return false;
     std::string args = "{\"ai\":" + jl::json_escape(cfg.ai_name) + ",\"account\":" + jl::json_escape(cfg.account) +
                        ",\"was\":" + jl::json_escape(cfg.model);
     const std::string asked = args + ",\"model\":" + jl::json_escape(cfg.model) + "}";
@@ -176,12 +192,11 @@ bool UnifiedServerEngine::settle_model_limit(const std::string& sid, const drive
     }
     args += ",\"model\":" + jl::json_escape(model) + "}";
     const auto [mark, line] = marked(ask_after_limit("switched_to_model", args));
-    if (!line.empty()) (void)drivers_->append_account_switch(sid, line, mark);
-    if (const auto switched = drivers_->switch_model_after_limit(sid, model, now_ms); !switched.is_ok()) {
+    if (const auto switched = drivers_->switch_model_after_limit(sid, model, line, mark, now_ms); !switched.is_ok()) {
         std::fprintf(stderr, "nexus-server: session %s after its model's limit: %s\n", sid.c_str(), switched.message().c_str());
         return false;
     }
-    if (attention_) attention_->switched(std::stoull(sid), ask_after_limit("switched_mark", args));
+    if (attention_) attention_->switched(numeric_session_id(sid), ask_after_limit("switched_mark", args));
     std::fprintf(stderr, "nexus-server: session %s: a model limit; it goes on on %s\n", sid.c_str(), model.c_str());
     return true;
 }

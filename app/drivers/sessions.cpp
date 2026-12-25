@@ -142,10 +142,19 @@ Bytes serialize_session(const SessionSnapshot& s) {
         limit["waiting"] = s.model_limit.waiting;
         limit["moving"] = s.model_limit.moving;
         limit["cut"] = s.model_limit.cut;
+        if (s.model_limit.switched) limit["switched"] = true;
+        if (s.model_limit.said) limit["said"] = true;
         limit["request"] = JsonValue(s.model_limit.request);
         limit["account"] = s.model_limit.account;
         limit["spent_accounts"] = serialize_string_list(s.model_limit.spent_accounts);
         o["model_limit"] = JsonValue(std::move(limit));
+    }
+    if (!s.request.text.empty()) {
+        JsonValue::Object request;
+        request["text"] = s.request.text;
+        request["is_peer"] = s.request.is_peer;
+        request["is_wake"] = s.request.is_wake;
+        o["request"] = JsonValue(std::move(request));
     }
     o["open_turn_is_peer"] = s.open_turn_is_peer;
     o["turn_answered"] = s.turn_answered;
@@ -306,10 +315,16 @@ Status deserialize_session(ByteSpan raw, SessionSnapshot& out) {
         out.model_limit.waiting = limit->get_bool("waiting").value_or(false);
         out.model_limit.moving = limit->get_bool("moving").value_or(false);
         out.model_limit.cut = limit->get_bool("cut").value_or(false);
+        out.model_limit.switched = limit->get_bool("switched").value_or(false);
+        out.model_limit.said = limit->get_bool("said").value_or(false);
         out.model_limit.request = limit->get_u64("request").value_or(0);
         out.model_limit.account = limit->get_str("account").value_or("");
         wall = deserialize_string_list(limit->get("spent_accounts"), "spent_accounts", out.model_limit.spent_accounts);
         if (!wall.is_ok()) return wall;
+    }
+    if (const auto* request = doc.get("request")) {
+        out.request = SessionSnapshot::QueuedPrompt{request->get_str("text").value_or(""), request->get_bool("is_peer").value_or(false),
+                                                    request->get_bool("is_wake").value_or(false), /*shown=*/true};
     }
     out.open_turn_is_peer = doc.get_bool("open_turn_is_peer").value_or(false);
     out.turn_answered = doc.get_bool("turn_answered").value_or(false);
@@ -2349,6 +2364,7 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
     const std::string prev_mcp_wait_tool = rt.snap.mcp_wait_tool;
     const bool prev_wake_pending = rt.snap.wake_pending;
     std::string prev_held_wake = rt.snap.held_wake;
+    SessionSnapshot::QueuedPrompt prev_request = rt.snap.request;
     const std::size_t prev_transcript_size = rt.snap.transcript.size();
     const std::uint64_t prev_req_id = rt.next_req_id;
     const HarnessAdapter::TurnContextSnapshot prev_adapter_ctx = rt.adapter->snapshot_turn_context();
@@ -2383,6 +2399,7 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
         rt.snap.mcp_wait_tool = prev_mcp_wait_tool;
         rt.snap.wake_pending = prev_wake_pending;
         rt.snap.held_wake = std::move(prev_held_wake);
+        rt.snap.request = std::move(prev_request);
         rt.snap.transcript.resize(prev_transcript_size);
         rt.next_req_id = prev_req_id;
         rt.adapter->restore_turn_context(prev_adapter_ctx);
@@ -2432,6 +2449,9 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
     } else if (!is_wake && !(queued != nullptr && queued->shown) && !prompt.empty() && !rt.take.entry_shown) {
         rt.snap.transcript.push_back(
             SessionSnapshot::TranscriptItem{SessionSnapshot::TranscriptItem::Kind::UserPrompt, turn, scrub_text(prompt), is_peer});
+    }
+    if (!is_wake || !goes_on(prompt)) {
+        rt.snap.request = SessionSnapshot::QueuedPrompt{scrub_text(prompt), is_peer, is_wake, /*shown=*/true};
     }
     if (is_wake) rt.snap.wake_pending = false;
     // A held wake is settled by whatever turn opens: the driver gives that turn what it held (v1 supervisor.cpp:2441-2443).
@@ -3167,6 +3187,7 @@ Status DriverSessionManager::blank_slate(const std::string& session_id, DriverBl
     const bool wake_pending = rt.snap.wake_pending;
     std::string held_wake = std::move(rt.snap.held_wake);
     auto previous_limit = std::exchange(rt.snap.model_limit, {});
+    auto previous_request = std::exchange(rt.snap.request, {});
     auto previous_queue = std::move(rt.snap.queue);
     auto previous_steers = std::move(rt.snap.pending_steers);
     // The stop first: nothing below, and nothing after, opens a turn until the person prompts. A restart still
@@ -3209,6 +3230,7 @@ Status DriverSessionManager::blank_slate(const std::string& session_id, DriverBl
         rt.snap.wake_pending = wake_pending;
         rt.snap.held_wake = std::move(held_wake);
         rt.snap.model_limit = std::move(previous_limit);
+        rt.snap.request = std::move(previous_request);
         return ps;
     }
     if (rt.adapter) rt.adapter->set_has_pending_steers(false);
@@ -3597,7 +3619,7 @@ Status DriverSessionManager::resume_after_sign_in(const std::string& session_id,
         // prompt behind the rest).
         if (!rt.snap.queue.empty()) return drain_queue_internal(rt, now_ms);
         if (rt.snap.wake_pending) {
-            return open_turn_internal(rt, "Sign-in restored; resuming pending work.", true, now_ms, nullptr);
+            return open_turn_internal(rt, std::string(kSignInRestored), true, now_ms, nullptr);
         }
         return go_on_if_due(rt, now_ms);
     }
@@ -3617,6 +3639,7 @@ std::vector<std::string> DriverSessionManager::clear_account_sign_in_hold(std::s
         Runtime& rt = sessions_.at(sid);
         const std::uint64_t before = rt.snap.next_turn;
         const bool was_held = rt.snap.sign_in_held;
+        rt.limit_left = false;  // another model may be the server's to choose now (model_limit.h)
         if (was_held) {
             (void)resume_after_sign_in(sid, now_ms);
         } else if (rt.snap.open_turn == 0) {
@@ -3633,7 +3656,7 @@ std::vector<std::string> DriverSessionManager::clear_account_sign_in_hold(std::s
             }
             (void)drain_queue_internal(rt, now_ms);
             if (rt.snap.open_turn == 0 && rt.snap.wake_pending && rt.snap.queue.empty()) {
-                (void)send_automated_wake(sid, "Sign-in restored; resuming pending work.", now_ms);
+                (void)send_automated_wake(sid, std::string(kSignInRestored), now_ms);
             }
         }
         // Released: its own hold lifted (its turn may open only once the refused driver is reaped), or a turn opened.
@@ -3930,7 +3953,10 @@ Status DriverSessionManager::apply_driver_message_unflushed(Runtime& rt, const p
             if (er->ambiguous) rt.refused_login = rt.proc != nullptr;
             (void)login_cut(rt, failed_turn, now_ms, true);
         } else if (er->code == proto::ErrorCode::UsageLimit && !stopped_turn) {
-            if (auto_moves_ && rt.snap.config.auto_account) note_account_limit(rt.snap, failed_turn != 0);
+            if (auto_moves_ && rt.snap.config.auto_account) {
+                note_account_limit(rt.snap, failed_turn != 0);
+                rt.limit_left = false;
+            }
             if (failed_turn != 0) {
                 rt.snap.last_turn_errored = true;
                 rt.snap.last_error_code = "usage-limit";
@@ -4087,6 +4113,7 @@ Status DriverSessionManager::apply_driver_message_unflushed(Runtime& rt, const p
             (void)mark_turn_answered(rt, now_ms, true, /*release_account=*/false);  // releases nothing: cannot fail
             answered = true;
             rt.snap.model_limit = {};
+            rt.snap.request = {};
             if (rt.snap.return_carried) {
                 // Confirm step of EndedWork.tla: ONLY clear RETURNED on confirmed completion!
                 rt.snap.return_owed = 0;
@@ -4668,8 +4695,7 @@ Status DriverSessionManager::check_session_credit_reset(const std::string& sessi
             rt.snap.queue.push_front(std::move(wake));
             return drain_queue_internal(rt, now_ms);
         }
-        return open_turn_internal(rt, "Credits have reset; resuming queued/pending work.",
-                                  true, now_ms, nullptr);
+        return open_turn_internal(rt, std::string(kCreditsReset), true, now_ms, nullptr);
     }
     if (Status ps = persist_session(rt.snap); !ps.is_ok()) return ps;
     // The prompts kept while the credits were out.
@@ -4785,14 +4811,21 @@ Status DriverSessionManager::append_account_switch(const std::string& session_id
     if (it == sessions_.end()) return Status::not_found("unknown session: " + session_id);
     if (email_end > text.size()) return Status::refused("the account email's end is past the notice's");
     Runtime& rt = it->second;
-    // Each side redacted by itself, so the mark still stands where the email ends.
-    std::string shown = scrub_text(std::string_view(text).substr(0, email_end));
-    const auto end = static_cast<std::uint32_t>(shown.size());
-    shown += scrub_text(std::string_view(text).substr(email_end));
-    SessionSnapshot::TranscriptItem item{SessionSnapshot::TranscriptItem::Kind::Notice, rt.snap.open_turn, std::move(shown)};
-    item.account_email_end = end;
+    SessionSnapshot::TranscriptItem item = switch_notice(text, email_end);
+    item.turn = rt.snap.open_turn;
     append_items_internal(rt, {std::move(item)});
     return persist_session(rt.snap);
+}
+
+SessionSnapshot::TranscriptItem DriverSessionManager::switch_notice(std::string_view text, std::size_t mark) const {
+    // Each side redacted by itself, so the mark still stands where the first part ends.
+    mark = std::min(mark, text.size());
+    std::string shown = scrub_text(text.substr(0, mark));
+    const auto end = static_cast<std::uint32_t>(shown.size());
+    shown += scrub_text(text.substr(mark));
+    SessionSnapshot::TranscriptItem item{SessionSnapshot::TranscriptItem::Kind::Notice, 0, std::move(shown)};
+    item.account_email_end = end;
+    return item;
 }
 
 void DriverSessionManager::tell_failure(Runtime& rt, std::uint64_t turn, proto::ErrorCode code,

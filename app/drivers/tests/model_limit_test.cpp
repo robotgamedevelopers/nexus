@@ -51,6 +51,30 @@ struct Bench {
             return Status::ok();
         });
         mgr->set_admin_authority([](const std::string&) { return true; });
+        mgr->set_auto_moves(true);
+    }
+    void automatic() {
+        auto cfg = snap().config;
+        cfg.auto_account = true;
+        CHECK(mgr->create_or_update_session(cfg).is_ok());
+    }
+    // The server's move, and the poll that opens what it owes there.
+    void move(const std::string& account, Harness harness) {
+        auto cfg = snap().config;
+        cfg.account = account;
+        cfg.harness = harness;
+        CHECK(mgr->create_or_update_session(cfg).is_ok());
+        if (harness == Harness::Mock) (void)mgr->check_reset_auto_wakes(1000);
+    }
+    // Claude's account is at its limit: the event, then the result that ends the turn.
+    void claude_limit(const std::string& words = "limit reached") {
+        raw(R"({"type":"rate_limit_event","rate_limit_info":{"status":"rejected","rateLimitType":"five_hour","resetsAt":1800000000}})");
+        raw(R"({"type":"result","subtype":"success","is_error":true,"result":")" + words + R"("})");
+    }
+    std::size_t notices(const std::string& text) const {
+        std::size_t n = 0;
+        for (const auto& item : snap().transcript) n += item.text == text ? 1u : 0u;
+        return n;
     }
     const SessionSnapshot& snap() const { return *mgr->session("7"); }
     void raw(const std::string& line) {
@@ -212,8 +236,9 @@ void test_the_automatic_choice() {
         b.mgr->set_auto_moves(true);
         CHECK(b.mgr->limits_reached() == std::vector<std::string>{"7"} && b.snap().config.auto_account);
         if (how == 2) {
-            CHECK(b.mgr->limit_left("7", 1000).is_ok() && b.mgr->limits_reached().empty());
-            CHECK(b.snap().credits.out());
+            CHECK(b.mgr->submit_prompt("7", "three").is_ok());
+            b.mem.fail_next_sync(2);
+            CHECK(!b.mgr->limit_left("7", 1000).is_ok() && limit_holds(b.snap()) && !b.snap().driver_down);
             continue;
         }
         cfg.account = "spare";
@@ -225,6 +250,141 @@ void test_the_automatic_choice() {
     }
 }
 
+// No other account, and no reset time either: what waits is kept, and nothing of it is spent on the same refusal. The
+// person's next prompt tries again, and any account may be chosen then.
+void test_none_found_keeps_the_queue() {
+    Bench b(Harness::Mock, "main");
+    b.automatic();
+    const auto one = b.prompt("one");
+    CHECK(b.mgr->submit_prompt("7", "two").is_ok() && b.mgr->submit_prompt("7", "three").is_ok());
+    b.limit(one, proto::ErrorCode::UsageLimit);
+    CHECK(b.mgr->limit_left("7", 1000).is_ok() && b.mgr->limits_reached().empty());
+    CHECK(b.snap().credits.out() && b.snap().driver_down && b.snap().model_limit.spent_accounts.empty());
+    (void)b.mgr->check_reset_auto_wakes(2000);
+    CHECK(b.mgr->poll_session("7", 0, 2000).is_ok());
+    CHECK(b.snap().open_turn == 0 && b.snap().queue.size() == 2 && at(b, 0) == "two");
+    CHECK(b.mgr->submit_prompt("7", "four").is_ok() && b.snap().open_turn != 0 && b.snap().queue.size() == 2);
+    b.limit(b.snap().open_turn, proto::ErrorCode::UsageLimit);
+    CHECK(b.mgr->limits_reached() == std::vector<std::string>{"7"} && b.snap().queue.size() == 2 && at(b, 0) == "three");
+}
+
+// On another harness the request itself goes, whoever's it was, however many hops and words to go on came between.
+void test_the_request_goes_to_another_harness() {
+    {   // Another AI's message, whose bus has counted it as given; the server ended in between.
+        Bench b(Harness::Mock, "main");
+        b.automatic();
+        std::uint64_t turn = 0;
+        CHECK(b.mgr->submit_prompt("7", "[from ada] look", &turn, true, 1000, std::vector<std::string>{"nexus/ada\nlook"}).is_ok());
+        b.limit(turn, proto::ErrorCode::UsageLimit);
+        b.open();
+        b.move("spare", Harness::Codex);
+        CHECK(b.snap().queue.size() == 1 && at(b, 0) == "[from ada] look");
+        CHECK(b.snap().queue.front().is_peer && b.snap().queue.front().shown);
+    }
+    {   // Two hops, the first by a word to go on.
+        Bench b(Harness::Mock, "main");
+        b.automatic();
+        b.limit(b.prompt("one"), proto::ErrorCode::UsageLimit);
+        b.move("second", Harness::Mock);
+        CHECK(b.snap().open_turn != 0 && b.snap().open_turn_is_wake && b.snap().request.text == "one");
+        b.limit(b.snap().open_turn, proto::ErrorCode::UsageLimit);
+        b.move("third", Harness::Codex);
+        CHECK(b.snap().queue.size() == 1 && at(b, 0) == "one" && !b.snap().queue.front().is_wake);
+    }
+    {   // Two hops, each to another harness; the person's words are shown once.
+        Bench b(Harness::Claude, "main");
+        b.automatic();
+        (void)b.prompt("one");
+        b.claude_limit();
+        b.move("second", Harness::Mock);
+        CHECK(b.snap().open_turn != 0 && !b.snap().open_turn_is_wake && b.snap().queue.empty());
+        b.limit(b.snap().open_turn, proto::ErrorCode::UsageLimit);
+        b.move("third", Harness::Codex);
+        CHECK(b.snap().queue.size() == 1 && at(b, 0) == "one");
+        std::size_t shown = 0;
+        for (const auto& item : b.snap().transcript) shown += item.text == "one" ? 1u : 0u;
+        CHECK(shown == 1);
+    }
+    for (const bool same : {true, false}) {   // The queue was taken into the turn: its request is still the first prompt.
+        Bench b(Harness::Claude, "main");
+        b.automatic();
+        (void)b.prompt("one");
+        CHECK(b.mgr->submit_prompt("7", "two").is_ok() && b.mgr->take_queue("7", "\n\n", 1000).is_ok());
+        CHECK(b.snap().queue.empty());
+        b.claude_limit();
+        CHECK(b.snap().queue.size() == 1 && at(b, 0) == "two");     // refused back
+        auto cfg = b.snap().config;
+        cfg.account = "spare";
+        if (!same) cfg.harness = Harness::Codex;
+        CHECK(b.mgr->create_or_update_session(cfg).is_ok());
+        CHECK(b.snap().queue.size() == 2 && at(b, 1) == "two");
+        CHECK(same ? b.snap().queue.front().is_wake : at(b, 0) == "one");
+    }
+    {   // An answered turn, and a stop, leave no request to give again.
+        Bench b(Harness::Mock, "main");
+        proto::Done done;
+        done.turn = b.prompt("one");
+        done.outcome = proto::Outcome::Ok;
+        b.say(done);
+        CHECK(b.snap().request.text.empty() && b.prompt("two") != 0 && b.snap().request.text == "two");
+        CHECK(b.mgr->blank_slate("7", nullptr).is_ok() && b.snap().request.text.empty());
+    }
+}
+
+// The server's own switch of model: once until a turn is answered, its line with it; then the person's, said once.
+void test_the_server_switches_once() {
+    Bench b(Harness::Mock, "main");
+    b.limit(b.prompt("one"));
+    b.mem.fail_next_sync(2);
+    CHECK(!b.mgr->switch_model_after_limit("7", "opus", "Switched to Opus", 12, 1000).is_ok());
+    CHECK(awaits_choice(b.snap()) && b.notices("Switched to Opus") == 0);
+}
+
+void test_left_to_the_person() {
+    Bench b(Harness::Mock, "main");
+    b.limit(b.prompt("one"));
+    CHECK(b.mgr->switch_model_after_limit("7", "opus", "Switched to Opus", 12, 1000).is_ok() && b.snap().open_turn != 0);
+    CHECK(b.notices("Switched to Opus") == 1);
+    b.limit(b.snap().open_turn);
+    CHECK(b.mgr->limits_reached() == std::vector<std::string>{"7"});
+    CHECK(!b.mgr->switch_model_after_limit("7", "other", "Switched to Other", 12, 1000).is_ok() && awaits_choice(b.snap()));
+    CHECK(b.mgr->limit_left("7", 1000, "yours to choose").is_ok() && b.mgr->limits_reached().empty());
+    CHECK(b.notices("yours to choose") == 1 && b.notices("Switched to Other") == 0);
+    // Its account signs in: the server is asked again, and the session says nothing a second time.
+    (void)b.mgr->clear_account_sign_in_hold("main", 1000);
+    CHECK(b.mgr->limits_reached() == std::vector<std::string>{"7"});
+    CHECK(b.mgr->limit_left("7", 1000, "yours to choose").is_ok() && b.notices("yours to choose") == 1);
+    // An answered turn, and the server may switch again.
+    CHECK(b.mgr->set_model_or_effort("7", true, "sonnet").is_ok());
+    proto::Done done;
+    done.turn = b.snap().open_turn;
+    done.outcome = proto::Outcome::Ok;
+    b.say(done);
+    b.limit(b.prompt("two"));
+    CHECK(b.mgr->switch_model_after_limit("7", "opus", "Switched to Opus", 12, 1000).is_ok() && b.notices("Switched to Opus") == 2);
+}
+
+// A closed tab's limit is asked about once, not at every pass of the loop.
+void test_a_closed_tab() {
+    Bench b(Harness::Mock, "main");
+    b.automatic();
+    b.limit(b.prompt("one"), proto::ErrorCode::UsageLimit);
+    int asked = 0;
+    b.mgr->set_live_session([&](const std::string&) { ++asked; return false; });
+    for (int i = 0; i < 5; ++i) CHECK(b.mgr->limits_reached().empty());
+    CHECK(asked == 1);
+}
+
+void test_whose_limit_the_words_name() {
+    CHECK(names_a_models_limit("You're out of usage credits. Switch to another model to continue."));
+    CHECK(names_a_models_limit("You've reached your Fable limit") && names_a_models_limit("Fable\xe2\x80\x99s weekly limit reached"));
+    CHECK(!names_a_models_limit("You've reached your weekly limit") && !names_a_models_limit("5h usage limit reached") && !names_a_models_limit(""));
+    Bench b(Harness::Claude, "main");
+    (void)b.prompt("go");
+    b.claude_limit("You're out of usage credits. Switch to another model to continue.");
+    CHECK(awaits_choice(b.snap()) && !b.snap().credits.out());
+}
+
 int main() {
     test_a_choice_waits();
     test_the_stop_ends_it_for_good();
@@ -233,6 +393,12 @@ int main() {
     test_what_is_no_model_limit();
     test_claude_says_it();
     test_the_automatic_choice();
+    test_none_found_keeps_the_queue();
+    test_the_request_goes_to_another_harness();
+    test_the_server_switches_once();
+    test_left_to_the_person();
+    test_a_closed_tab();
+    test_whose_limit_the_words_name();
     std::puts("model limit: ok");
     return 0;
 }

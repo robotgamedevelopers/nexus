@@ -25,6 +25,7 @@ void note_model_limit(SessionSnapshot& snap) {
     limit.waiting = true;
     limit.moving = false;
     limit.cut = true;
+    limit.said = false;
     note_spent(snap);
 }
 
@@ -43,6 +44,26 @@ bool awaits_choice(const SessionSnapshot& snap) {
     return snap.model_limit.waiting && snap.model_limit.account == snap.config.account;
 }
 
+bool goes_on(std::string_view prompt) {
+    using M = DriverSessionManager;
+    return prompt == M::kSignInGoOn || prompt == M::kSignInRestored || prompt == M::kCreditsReset || prompt == M::kModelChosen;
+}
+
+bool names_a_models_limit(std::string_view said) {
+    std::string words;
+    for (const char c : said.substr(0, 4096)) words += c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c;
+    for (const std::string_view own : {"'s", "\xe2\x80\x99s"}) {  // "Fable's weekly limit"
+        for (std::size_t at = 0; (at = words.find("fable" + std::string(own), at)) != std::string::npos; at += 5) words.erase(at + 5, own.size());
+    }
+    for (const std::string_view sign : {"fable limit", "fable usage limit", "fable weekly limit", "fable credit limit", "out of fable",
+                                        "limit for fable", "limit for claude fable", "limit for claude-fable", "limit reached for fable",
+                                        "limit reached for claude fable", "limit reached for claude-fable",
+                                        "switch to another model", "switch to a different model"}) {
+        if (words.find(sign) != std::string::npos) return true;
+    }
+    return false;
+}
+
 bool DriverSessionManager::take_model_choice(Runtime& rt) {
     if (!awaits_choice(rt.snap)) return false;
     auto& limit = rt.snap.model_limit;
@@ -57,54 +78,83 @@ bool DriverSessionManager::take_model_choice(Runtime& rt) {
 }
 
 void DriverSessionManager::owe_cut_work(Runtime& rt, bool fresh) {
-    auto& limit = rt.snap.model_limit;
-    if (!std::exchange(limit.cut, false) || limit.request == 0) return;
-    const auto request = std::find_if(rt.snap.transcript.rbegin(), rt.snap.transcript.rend(), [&](const auto& item) {
-        return item.kind == SessionSnapshot::TranscriptItem::Kind::UserPrompt && item.turn == limit.request - 1;
-    });
-    auto& queue = rt.snap.queue;
-    const bool known = request != rt.snap.transcript.rend();
-    // The harness never took it in, and it was given back (give_back.h): it goes as it waits.
-    if (known && !queue.empty() && queue.front().text == request->text) return;
-    if (fresh && known) {
-        queue.push_front(SessionSnapshot::QueuedPrompt{request->text, request->peer, false, /*shown=*/true});
+    if (!std::exchange(rt.snap.model_limit.cut, false)) return;
+    const auto& request = rt.snap.request;
+    if (fresh && !request.text.empty()) {
+        rt.snap.queue.push_front(request);
     } else {
-        queue.push_front(SessionSnapshot::QueuedPrompt{std::string(kSignInGoOn), false, /*is_wake=*/true});
+        rt.snap.queue.push_front(SessionSnapshot::QueuedPrompt{std::string(kSignInGoOn), false, /*is_wake=*/true});
     }
 }
 
-std::vector<std::string> DriverSessionManager::limits_reached() const {
+std::vector<std::string> DriverSessionManager::limits_reached() {
     std::vector<std::string> out;
-    for (const auto& [id, rt] : sessions_) {
-        if (limit_holds(rt.snap) && !(rt.limit_left && awaits_choice(rt.snap)) && rt.snap.open_turn == 0 && session_is_live(id)) {
-            out.push_back(id);
-        }
+    for (auto& [id, rt] : sessions_) {
+        if (!limit_holds(rt.snap) || rt.limit_left || rt.snap.open_turn != 0) continue;
+        // Asked once: a tab is closed for good (bus.h archive_session), and the question reads the whole bus.
+        if (session_is_live(id)) out.push_back(id);
+        else rt.limit_left = true;
     }
     return out;
 }
 
-Status DriverSessionManager::limit_left(const std::string& session_id, std::uint64_t now_ms) {
+Status DriverSessionManager::limit_left(const std::string& session_id, std::uint64_t now_ms, std::string_view words) {
     const auto it = sessions_.find(session_id);
     if (it == sessions_.end()) return Status::not_found("unknown session: " + session_id);
     Runtime& rt = it->second;
+    auto& limit = rt.snap.model_limit;
     if (awaits_choice(rt.snap)) {
-        rt.limit_left = true;  // the person's to choose
-        return Status::ok();
+        rt.limit_left = true;  // the person's to choose, and the session says so once
+        if (limit.said || words.empty()) return Status::ok();
+        limit.said = true;
+        const auto before = rt.snap.transcript.size();
+        rt.snap.transcript.push_back(SessionSnapshot::TranscriptItem{SessionSnapshot::TranscriptItem::Kind::Notice, 0, scrub_text(words)});
+        Status ps = persist_session(rt.snap);
+        if (!ps.is_ok()) {
+            rt.snap.transcript.resize(before);
+            limit.said = false;
+        }
+        return ps;
     }
-    if (!rt.snap.model_limit.moving) return Status::ok();
-    rt.snap.model_limit.moving = false;
-    rt.snap.model_limit.cut = false;  // the limit's own word to go on at the reset stands for it
-    if (Status ps = persist_session(rt.snap); !ps.is_ok()) return ps;
-    return drain_queue_internal(rt, now_ms);
+    if (!limit.moving) return Status::ok();
+    if (now_ms > 0) last_now_ms_ = now_ms;
+    const ModelLimit before = limit;
+    const bool was_down = rt.snap.driver_down;
+    limit.moving = false;
+    limit.cut = false;  // the limit's own word to go on at the reset stands for it
+    // The next limit may choose any account again: one that is out by then is the credits book's to say (v1
+    // clearContinuation, supervisor.cpp:513-518).
+    limit.spent_accounts.clear();
+    // With a reset time or without, nothing goes by itself to be refused in its turn: what waits goes behind the person's
+    // next prompt (v1 rotationExhausted, supervisor.cpp:541-544).
+    rt.snap.driver_down = true;
+    Status ps = persist_session(rt.snap);
+    if (!ps.is_ok()) {
+        limit = before;
+        rt.snap.driver_down = was_down;
+    }
+    return ps;
 }
 
 Status DriverSessionManager::switch_model_after_limit(const std::string& session_id, const std::string& model,
-                                                      std::uint64_t now_ms) {
+                                                      const std::string& line, std::size_t line_mark, std::uint64_t now_ms) {
     const auto it = sessions_.find(session_id);
     if (it == sessions_.end()) return Status::not_found("unknown session: " + session_id);
     if (now_ms > 0) last_now_ms_ = now_ms;
-    if (!awaits_choice(it->second.snap)) return Status::refused("no model's limit waits");
-    return set_model_or_effort(session_id, /*model=*/true, model);
+    auto& snap = it->second.snap;
+    if (!awaits_choice(snap)) return Status::refused("no model's limit waits");
+    // Once until a turn is answered: Claude may refuse the model, and the session is then on the old one again.
+    if (snap.model_limit.switched) return Status::refused("the server has switched this limit's model already");
+    // The line, the mark and the switch are one write (v1 switchModelAfterLimit, hub.cpp:5594-5598).
+    const auto before = snap.transcript.size();
+    if (!line.empty()) snap.transcript.push_back(switch_notice(line, line_mark));
+    snap.model_limit.switched = true;
+    Status ss = set_model_or_effort(session_id, /*model=*/true, model);
+    if (!ss.is_ok()) {
+        snap.transcript.resize(before);
+        snap.model_limit.switched = false;
+    }
+    return ss;
 }
 
 void DriverSessionManager::go_on_after_choice(const std::string& session_id, Runtime& rt) {
@@ -112,7 +162,7 @@ void DriverSessionManager::go_on_after_choice(const std::string& session_id, Run
     Status gone = drain_queue_internal(rt, last_now_ms_);
     if (gone.is_ok() && rt.snap.open_turn == 0 && rt.snap.wake_pending && !rt.snap.driver_down && !rt.snap.sign_in_held &&
         !rt.snap.stopped_by_person) {
-        gone = send_automated_wake(session_id, "Automated wake: another model was chosen; resuming held work.", last_now_ms_);
+        gone = send_automated_wake(session_id, std::string(kModelChosen), last_now_ms_);
     }
     if (!gone.is_ok()) log_line("nexus drivers[" + session_id + "]: what waited for the model's choice waits on: " + gone.message());
 }

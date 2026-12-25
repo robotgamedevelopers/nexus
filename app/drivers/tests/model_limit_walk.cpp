@@ -70,7 +70,7 @@ int main(int argc, char** argv) {
     };
 
     std::vector<std::string> trace;
-    std::size_t words = 0, moves = 0, moved = 0, left = 0, models = 0, held = 0, chosen = 0, stopped_waiting = 0;
+    std::size_t words = 0, moves = 0, moved = 0, kept = 0, left = 0, models = 0, held = 0, chosen = 0, stopped_waiting = 0;
     while (trace.size() < steps) {
         const auto pick = rng() % 20;
         std::string op;
@@ -117,6 +117,7 @@ int main(int argc, char** argv) {
         } else if (pick == 19 && snap().model_limit.moving) {
             op = "left";
             ++left;
+            kept += !snap().queue.empty();
             ok(mgr->limit_left("s1", 1000), "left");
         } else if (pick == 15 && snap().stopped_by_person) {
             op = "endstop";
@@ -128,9 +129,10 @@ int main(int argc, char** argv) {
         std::string q = "<<";
         for (std::size_t i = 0; i < s.queue.size(); ++i) q += std::string(i ? ", " : "") + (s.queue[i].is_wake ? "\"go\"" : s.queue[i].is_peer ? "\"peer\"" : "\"person\"");
         trace.push_back("[op |-> \"" + op + "\", open |-> " + tla(s.open_turn != 0) + ", waiting |-> \"" + (awaits_choice(s) ? "model" : limit_holds(s) ? "account" : "no") + "\"" +
-                        ", stopped |-> " + tla(s.stopped_by_person) + ", q |-> " + q + ">>]");
+                        ", stopped |-> " + tla(s.stopped_by_person) + ", down |-> " + tla(s.driver_down) + ", req |-> \"" +
+                        (s.request.text.empty() ? "no" : s.request.is_peer ? "peer" : "person") + "\"" + ", q |-> " + q + ">>]");
     }
-    if (!faulty && (held == 0 || moved == 0 || left == 0 || chosen == 0 || stopped_waiting == 0)) fail("a walk that holds, chooses or stops nothing checks too little");
+    if (!faulty && (held == 0 || moved == 0 || left == 0 || kept == 0 || chosen == 0 || stopped_waiting == 0)) fail("a walk that holds, chooses or stops nothing checks too little");
     std::ofstream out(argv[3]);
     out << "---- MODULE AppModelLimitTraceData ----\n\\* Written by app/drivers/tests/model_limit_walk.cpp.\nTrace == <<\n";
     for (std::size_t i = 0; i < trace.size(); ++i) out << "  " << trace[i] << (i + 1 < trace.size() ? ",\n" : "\n");

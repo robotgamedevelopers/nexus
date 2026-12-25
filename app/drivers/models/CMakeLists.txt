@@ -342,13 +342,15 @@ app_drivers_tlc(app_drivers_tlc_take_queue_trace_faulty_stop_agents AppTakeQueue
                 WALK app_drivers_take_queue_walk DATA AppTakeQueueTraceData SEED 1 STEPS 120 FAULTY stop-agents)
 
 # A model at its limit (app/drivers/model_limit.h): nothing opens while the person's choice waits, the stop and the
-# choice end it for good, and what was held goes on. Three reversed witnesses, a walk over the real manager, and a walk
+# choice end it for good, and what was held goes on; with no other account what waits is kept. Six reversed witnesses, a walk over the real manager, and a walk
 # whose choice never reached it.
 app_drivers_tlc(app_drivers_tlc_model_limit AppModelLimit AppModelLimit.cfg pass NODEADLOCK)
 app_drivers_tlc(app_drivers_tlc_model_limit_drain AppModelLimit witnesses/WAppModelLimitDrain.cfg invariant PROPERTY WaitingIsIdle NODEADLOCK)
 app_drivers_tlc(app_drivers_tlc_model_limit_stop_hides AppModelLimit witnesses/WAppModelLimitStopHides.cfg invariant PROPERTY EndedForGood NODEADLOCK)
 app_drivers_tlc(app_drivers_tlc_model_limit_stuck AppModelLimit witnesses/WAppModelLimitStuck.cfg invariant PROPERTY GoesOn NODEADLOCK)
 app_drivers_tlc(app_drivers_tlc_model_limit_lost AppModelLimit witnesses/WAppModelLimitLost.cfg invariant PROPERTY CutGoesOn NODEADLOCK)
+app_drivers_tlc(app_drivers_tlc_model_limit_left_drains AppModelLimit witnesses/WAppModelLimitLeftDrains.cfg invariant PROPERTY DownIsIdle NODEADLOCK)
+app_drivers_tlc(app_drivers_tlc_model_limit_go_asks AppModelLimit witnesses/WAppModelLimitGoAsks.cfg invariant PROPERTY RequestKnown NODEADLOCK)
 foreach(seed 1 2 3)
     app_drivers_tlc(app_drivers_tlc_model_limit_trace_${seed} AppModelLimitTrace AppModelLimitTrace.cfg pass
                     WALK app_drivers_model_limit_walk DATA AppModelLimitTraceData SEED ${seed} STEPS 800)

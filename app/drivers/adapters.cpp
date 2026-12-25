@@ -2,6 +2,7 @@
 #include "agent_requests.h"
 #include "grok_batch.h"
 #include "login_words.h"
+#include "model_limit.h"
 #include "tool_line.h"
 
 #include <algorithm>
@@ -3346,8 +3347,10 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
                         said += *text;
                     }
                 }
+                // Whichever window was rejected, Claude's words can say that another model goes on (v1 driver.ts:2508).
+                if (names_a_models_limit(said)) err.code = proto::ErrorCode::ModelLimit;
                 err.cause = std::move(said);
-                if (rejected->code != proto::ErrorCode::ModelLimit) err.resets_at = rejected->resets_at;
+                if (err.code != proto::ErrorCode::ModelLimit) err.resets_at = rejected->resets_at;
                 events_out.push_back(std::move(err));
             }
             done.session_cost_usd = doc.get_double("total_cost_usd");

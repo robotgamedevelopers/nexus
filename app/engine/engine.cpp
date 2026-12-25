@@ -989,6 +989,9 @@ Status provision_primary_drivers(const ConfiguredRoster& roster, const DriverBin
                 made.ai_name = ai;
                 made.harness = *harness;
                 made.account = roster.accounts[i];
+                // v1's auto_accounts (policy/rules/server/sessions.star:16-20); settle_account takes it from an AI that has
+                // no second subscription. The AI's other tabs copy this one.
+                made.auto_account = true;
                 configs.push_back(std::move(made));
             }
         }

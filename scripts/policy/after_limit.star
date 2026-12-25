@@ -26,6 +26,10 @@ def switch_model_after_limit(context):
     """Whether the server takes model_after_limit's model by itself."""
     return FALLBACK_AUTO
 
+def left_to_person(context):
+    """The line a session gets, once, when the choice of another model is the person's: nothing goes until then."""
+    return "Claude's model is at its limit on this account. Choose another with /model to go on."
+
 SWITCHED = "Switched to "
 
 def switched_to_account(context):

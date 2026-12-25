@@ -120,6 +120,10 @@ struct SessionSnapshot {
         std::optional<std::vector<std::string>> bus_shown{};
     };
     std::deque<QueuedPrompt> queue;
+    // What the open turn, or the last one if it was never answered, works on, as it is given again to a harness that has
+    // none of the conversation (model_limit.h): shown already. A turn that only says to go on keeps the one before it (v1
+    // Supervisor openPrompt_ and continuationPrompt). Empty: none.
+    QueuedPrompt request;
     std::uint32_t return_owed = 0; // unconfirmed cut-turn RETURNED / ended-work notices
     bool return_carried = false;   // RETURNED notice sent in current unconfirmed turn
     std::uint32_t return_sent_count = 0;
@@ -588,9 +592,12 @@ public:
     // (app/engine/session_limits.cpp): another account (create_or_update_session), another model, or nothing. With
     // auto moves off (no server to ask), an account's limit holds nothing for it.
     void set_auto_moves(bool on) { auto_moves_ = on; }
-    std::vector<std::string> limits_reached() const;
-    Status limit_left(const std::string& session_id, std::uint64_t now_ms);
-    Status switch_model_after_limit(const std::string& session_id, const std::string& model, std::uint64_t now_ms);
+    std::vector<std::string> limits_reached();
+    // `words`: what the session says when the choice of a model is left to the person.
+    Status limit_left(const std::string& session_id, std::uint64_t now_ms, std::string_view words = {});
+    // `line` and `line_mark` as append_account_switch's text and email_end.
+    Status switch_model_after_limit(const std::string& session_id, const std::string& model, const std::string& line,
+                                    std::size_t line_mark, std::uint64_t now_ms);
     // Scans all sessions for expired `resetAt` holds and dispatches automatic wake turns.
     std::vector<std::string> check_reset_auto_wakes(std::uint64_t now_ms);
     // v1.0.43 (NeverOutWithCredits): clears OutOfCredits + driver_down + CreditsBook across ALL sibling sessions on `account` and dispatches pending wakes.
@@ -795,7 +802,7 @@ private:
         } reach;
         std::uint64_t started_ms = 0;  // the clock as this driver started, 0 when it was not known
         std::uint64_t started_seq = 0;
-        bool limit_left = false;  // the server leaves this model's limit to the person (model_limit.h)
+        bool limit_left = false;  // the server has nothing more to choose for this limit (model_limit.h)
         // The running driver has finished a turn (v1 Supervisor::finished_): its end is no failed start.
         bool finished_since_start = false;
         // The turn an Error ended, whose Done may still come with what it used.
@@ -929,6 +936,8 @@ private:
     void say_start_refused(Runtime& rt, const Status& why);
     Status keep_refused_prompt(Runtime& rt, std::string_view prompt, bool first, const Status& why);
     // session_settings.cpp: before a turn's prompt, and for each line of the driver's (true: it was an answer to it).
+    // A line that says what the session was switched to; `mark`: where its first part ends (account_email_end).
+    [[nodiscard]] SessionSnapshot::TranscriptItem switch_notice(std::string_view text, std::size_t mark) const;
     // model_limit.h: the turn a limit cut goes first, when its work goes on (fresh: on another harness).
     void owe_cut_work(Runtime& rt, bool fresh);
     // The person chose another model. In memory, for the caller's own write: false when nothing waited.
@@ -980,6 +989,10 @@ private:
     static constexpr std::string_view kSteerLineTooLarge = "steer line exceeds harness max write line bytes";
     // v1's one prompt for a turn its harness cut, once the session may go on (supervisor.h:100, kInterruptedPrompt).
     static constexpr std::string_view kSignInGoOn = "The session was interrupted. Please continue";
+    // nexus's other words to go on (model_limit.h goes_on): none is a request of its own.
+    static constexpr std::string_view kSignInRestored = "Sign-in restored; resuming pending work.";
+    static constexpr std::string_view kCreditsReset = "Credits have reset; resuming queued/pending work.";
+    static constexpr std::string_view kModelChosen = "Automated wake: another model was chosen; resuming held work.";
     // v1's first recovery backoff (drivers.h:167, recoveryBackoff{5'000, 30'000, 120'000}).
     static constexpr std::uint64_t kSignInGoOnBackoffMs = 5000;
     static constexpr std::uint64_t kLoginRetryMs[] = {5000, 30000, 120000};

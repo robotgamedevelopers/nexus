@@ -20,10 +20,17 @@ using namespace nexus::app;
 class Host final : public drv::MockProcessHost {
 public:
     std::vector<std::string> lines;
+    bool refuses_models = false;    // Claude answers a set_model with an error
     Host() {
         set_reply_handler([this](std::string_view line) {
             lines.emplace_back(line);
-            return std::vector<std::string>{};
+            const std::string id = "\"request_id\":\"";
+            const auto at = line.find(id);
+            if (!refuses_models || line.find("set_model") == std::string_view::npos || at == std::string_view::npos)
+                return std::vector<std::string>{};
+            const auto from = at + id.size();
+            return std::vector<std::string>{R"({"type":"control_response","response":{"subtype":"error","request_id":")" +
+                                            std::string(line.substr(from, line.find('"', from) - from)) + R"(","error":"no such model"}})"};
         });
     }
     std::size_t sent(const std::string& words) const {
@@ -99,10 +106,10 @@ struct Server {
         return cfg.session_id;
     }
     // Claude's account, or its model, is at its limit: the event, then the result that ends the turn.
-    void limit(const std::string& window = "five_hour") {
+    void limit(const std::string& window = "five_hour", const std::string& resets = "1800009000") {
         host.enqueue_stdout_all(R"({"type":"system","subtype":"init","claude_code_version":"2.1.322","session_id":"v"})");
         host.enqueue_stdout_all(R"({"type":"rate_limit_event","rate_limit_info":{"status":"rejected","rateLimitType":")" + window +
-                                R"(","message":"usage limit reached","resetsAt":1800009000}})");
+                                R"(","message":"usage limit reached","resetsAt":)" + resets + "}}");
         host.enqueue_stdout_all(R"({"type":"result","subtype":"success","is_error":true,"result":"5h usage limit reached","session_id":"v"})");
     }
     void set(const std::string& id, const std::function<void(drv::SessionConfig&)>& change) {
@@ -259,6 +266,31 @@ void an_account_limit_moves_the_session() {
     }
 }
 
+// Both of the AI's accounts are out, a for hours and b for days, with nothing answered in between. Once a's hours have
+// passed, the person's prompt goes there: it does not wait for b's days.
+void an_account_back_from_its_limit_is_taken() {
+    Server s("back");
+    s.clock.set(1'800'000'000'000ULL);
+    s.start(R"(["a","b"])");
+    const std::string id = s.main_tab();
+    CHECK(s.snap(id).config.auto_account);      // two subscriptions: the automatic choice is the default, as v1's
+    CHECK(s.eng->drivers().submit_prompt(id, "first-words", nullptr, false, s.clock.now_ms()).is_ok());
+    s.limit();
+    for (int i = 0; i < 4; ++i) (void)s.eng->tick_bus();
+    CHECK(s.snap(id).config.account == "b" && s.snap(id).open_turn != 0);
+    s.limit("seven_day", "1800600000");
+    for (int i = 0; i < 4; ++i) (void)s.eng->tick_bus();
+    CHECK(s.snap(id).config.account == "b" && s.snap(id).driver_down);
+    s.clock.set(1'800'010'000'000ULL);
+    for (int i = 0; i < 4; ++i) (void)s.eng->tick_bus();
+    CHECK(s.snap(id).open_turn == 0);
+    CHECK(s.eng->drivers().submit_prompt(id, "second-words", nullptr, false, s.clock.now_ms()).is_ok());
+    s.limit("seven_day", "1800600000");
+    for (int i = 0; i < 4; ++i) (void)s.eng->tick_bus();
+    CHECK_MSG(s.snap(id).config.account == "a", s.snap(id).config.account);
+    CHECK(s.snap(id).open_turn != 0 && !s.snap(id).driver_down);
+}
+
 // The next account is another provider's: its harness has none of the conversation, so the request itself goes again.
 void an_account_limit_moves_to_another_provider() {
     Server s("auto-provider");
@@ -292,6 +324,29 @@ void a_model_limit_goes_to_opus() {
     CHECK(s.snap(id).queue.size() == 1);
 }
 
+// Claude refuses opus: the session is back on fable and at its limit again. The server switches once; then the choice is the
+// person's, and the session says so.
+void a_refused_model_is_tried_once() {
+    Server s("refused-model");
+    s.clock.set(1'800'000'000'000ULL);
+    s.start(R"(["a"])");
+    const std::string id = s.main_tab();
+    s.set(id, [](auto& c) { c.model = "fable"; });
+    s.host.refuses_models = true;
+    CHECK(s.eng->drivers().submit_prompt(id, "first-words", nullptr, false, s.clock.now_ms()).is_ok());
+    for (int round = 0; round < 4; ++round) {
+        if (s.snap(id).open_turn != 0) s.limit("seven_day_fable");
+        for (int i = 0; i < 4; ++i) (void)s.eng->tick_bus();
+    }
+    std::size_t switched = 0, left = 0;
+    for (const auto& item : s.snap(id).transcript) {
+        switched += item.text == "Switched to Opus. Out of Fable credits" ? 1u : 0u;
+        left += item.text.find("Choose another with /model") != std::string::npos ? 1u : 0u;
+    }
+    CHECK(s.snap(id).config.model == "fable" && drv::awaits_choice(s.snap(id)) && s.snap(id).open_turn == 0);
+    CHECK_MSG(switched == 1 && left == 1, std::to_string(switched) + " switched, " + std::to_string(left) + " left");
+}
+
 }  // namespace
 
 int main() {
@@ -301,6 +356,8 @@ int main() {
     what_waited_for_the_old_account_goes_on();
     an_account_limit_moves_the_session();
     an_account_limit_moves_to_another_provider();
+    an_account_back_from_its_limit_is_taken();
     a_model_limit_goes_to_opus();
+    a_refused_model_is_tried_once();
     return check::finish("engine_account_settle_test");
 }
