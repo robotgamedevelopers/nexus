@@ -683,6 +683,49 @@ Status VaultStore::upsert_seat_payload(std::string_view seat, std::string_view n
     return Status::success();
 }
 
+Status VaultStore::remove_secret(std::string_view seat, std::string_view name, const PqIdentity& identity) {
+    if (!is_valid_secret_name(name)) {
+        return Status::fail(ErrorCode::invalid_argument, "invalid secret name", std::string(seat));
+    }
+    SeatRecord rec;
+    Status vs = verify_seat_identity({}, seat, identity, &rec);
+    if (!vs.ok()) return vs;
+
+    fs::SlotLock lock;
+    Status ls = fs::SlotLock::acquire(lock_path(seat), lock);
+    if (!ls.ok()) return ls;
+
+    // As upsert_seat_payload reads: a change a failure left staged is finished first.
+    std::error_code iec;
+    if (std::filesystem::exists(intent_file_path(seat), iec)) {
+        if (Status rs_int = recover_intents(); !rs_int.ok()) return rs_int;
+        if (std::filesystem::exists(intent_file_path(seat), iec)) {
+            return Status::fail(ErrorCode::io_error, "pending intent could not be cleared", std::string(seat));
+        }
+        if (Status again = verify_seat_identity({}, seat, identity, &rec); !again.ok()) return again;
+    }
+
+    VaultPayload payload;
+    Status load_s = load_seat_payload({}, seat, identity, payload, /*allow_uninitialized_empty=*/true);
+    if (!load_s.ok()) return load_s;
+    if (payload.secrets.erase(std::string(name)) == 0) return Status::success();  // nothing there: nothing to remove
+    ++payload.generation;
+
+    std::vector<std::string> rec_strs{rec.pq_recipient};
+    if (!recovery_recipient_.empty()) rec_strs.push_back(recovery_recipient_);
+    std::vector<PqPublicKey> parsed_recs;
+    Status rvs = validate_pq_recipients(rec_strs, &parsed_recs, seat);
+    if (!rvs.ok()) return rvs;
+
+    std::vector<std::uint8_t> blob;
+    Status ss = seal_vault_v2(seat, parsed_recs, payload, blob, 256);
+    if (!ss.ok()) return ss;
+
+    Status drs = fs::durable_replace(seat_file_path(seat), blob.data(), blob.size());
+    if (!drs.ok()) return drs;
+    return Status::success();
+}
+
 Status VaultStore::accept_secret(std::string_view seat, std::string_view name, const SecretBytes& value,
                                    const PqIdentity& seat_key, std::size_t symmetric_bits) {
     if (!is_valid_secret_name(name)) {

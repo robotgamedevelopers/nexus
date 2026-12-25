@@ -118,6 +118,10 @@ public:
                          const PqIdentity& seat_key, std::size_t symmetric_bits = 256);
 
     Status flush_pending(const std::map<std::string, PqIdentity>& seat_keys, std::size_t* flushed_out = nullptr);
+    // Removes a named secret (/logout): the seat's payload without it, sealed again and replaced durably, under the
+    // seat's lock and after pending intents are finished, as upsert_seat_payload writes. A seat or name that is not
+    // there is success: a logout removes what is there, never what is not.
+    Status remove_secret(std::string_view seat, std::string_view name, const PqIdentity& identity);
     // Lets go of a held value, wiped, whose caller keeps it itself or has told its asker it was not stored.
     void forget_pending(std::string_view seat, std::string_view name);
     std::size_t pending_count() const noexcept { return pending_.size(); }
