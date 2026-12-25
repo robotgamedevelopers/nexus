@@ -1,14 +1,21 @@
-// A model's own limit (v1.0.80: Claude's Fable week used up, src/server/supervisor.cpp:147, :1357-1398): it holds that
-// model and never the account, and the person chooses another account or another model. What is kept is the limit as it
-// happened. Whether a choice still waits is read off the session as it is now (awaits_choice), so there is nothing to
-// take back: another turn, another model or account, the person's stop or a fresh conversation each end it.
+// What a session does at a limit that another account or model may lift.
+//
+// A model's own limit (v1.0.80: Claude's Fable week used up, src/server/supervisor.cpp:1357-1398): it holds that model and
+// never the account, and the person chooses another account or another model. While the choice waits no turn opens: what
+// comes is queued, whoever sent it (v1 Supervisor::advance, :2606). It ends for good with another model or account, the
+// person's stop, a fresh conversation, or an answered turn (models/AppModelLimit.tla).
+//
+// An account's limit, for a session on the automatic choice of account (SessionConfig::auto_account): the server moves it to
+// the AI's next account that may take the work (v1 Hub::rotate, src/sync/hub.cpp:5148). `moving` holds every turn until it
+// has, or finds none (limit_left): then the account is out as any is.
+//
+// Whoever chooses, the person or the server (app/engine/session_limits.cpp), the turn the limit cut goes on first: in the
+// same conversation by a word to go on, on another harness, which has none of it, by the request itself (v1
+// Supervisor's continuationPrompt, supervisor.cpp:1390-1397, 2358-2366).
 #pragma once
-
-#include "meter.h"
 
 #include <cstdint>
 #include <string>
-#include <string_view>
 #include <vector>
 
 namespace nexus::app::drivers {
@@ -16,18 +23,22 @@ namespace nexus::app::drivers {
 struct SessionSnapshot;
 
 struct ModelLimit {
-    std::uint64_t request = 0;                // 0: none. The turn that comes next, as v1's request (hub.cpp:5562)
-    std::string account;                      // whose limit it is, and the model, as the session had them then
-    std::string model;
+    bool waiting = false;
+    bool moving = false;
+    bool cut = false;                         // a turn was cut by it: request - 1
+    std::uint64_t request = 0;                // names this limit: the turn that comes next, as v1's (hub.cpp:5562)
+    std::string account;                      // whose limit it is
     std::vector<std::string> spent_accounts;  // every account at this limit since the AI last answered
 };
 
-// Whether a usage limit is Fable's alone, by the windows the harness read out: Fable's week used up, the account's week
-// read and not, and its five hours not used up. A session told another model by name hit no Fable limit.
-bool fable_only_limit(const std::vector<MeterQuota>& quota, std::string_view model);
-
 // The open turn ended at its model's limit.
 void note_model_limit(SessionSnapshot& snap);
+
+// The same at the account's limit, on the automatic choice.
+void note_account_limit(SessionSnapshot& snap, bool cut);
+
+// No turn opens: another account or model is waited for, whoever chooses it.
+bool limit_holds(const SessionSnapshot& snap);
 
 // The person's choice of another account or model is waited for.
 bool awaits_choice(const SessionSnapshot& snap);

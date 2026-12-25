@@ -58,6 +58,8 @@ struct SessionConfig {
     // The AI's instance (ais.json) the session belongs to, when it is not its default one: the engine takes its
     // directory from there at each open.
     std::string instance;
+    // The account is the server's to choose (v1 SessionInfo::autoAccount): at its limit the session moves to the AI's next.
+    bool auto_account = false;
     std::string memory_dir;
     // ais.json's "memory": false (v1's --no-memory, src/server/home.cpp addMemory): no memory directory, and the
     // harness's own memory is turned off too (Claude's autoMemoryEnabled, Codex's memories, Grok's GROK_MEMORY).
@@ -582,6 +584,14 @@ public:
     Status restart_driver(const std::string& session_id, std::uint64_t now_ms = 0,
                           std::string* answer_out = nullptr);
 
+    // model_limit.h: the sessions whose turn a limit ended, for the server to choose what they go on on
+    // (app/engine/session_limits.cpp): another account (create_or_update_session), another model, or nothing. With
+    // auto moves off (no server to ask), an account's limit holds nothing for it.
+    void set_auto_moves(bool on) { auto_moves_ = on; }
+    std::vector<std::string> limits_reached() const;
+    Status limit_left(const std::string& session_id, std::uint64_t now_ms);
+    Status switch_model_after_limit(const std::string& session_id, const std::string& model, const std::string& notice,
+                                    std::uint64_t now_ms);
     // Scans all sessions for expired `resetAt` holds and dispatches automatic wake turns.
     std::vector<std::string> check_reset_auto_wakes(std::uint64_t now_ms);
     // v1.0.43 (NeverOutWithCredits): clears OutOfCredits + driver_down + CreditsBook across ALL sibling sessions on `account` and dispatches pending wakes.
@@ -784,6 +794,7 @@ private:
         } reach;
         std::uint64_t started_ms = 0;  // the clock as this driver started, 0 when it was not known
         std::uint64_t started_seq = 0;
+        bool limit_left = false;  // the server leaves this model's limit to the person (model_limit.h)
         // The running driver has finished a turn (v1 Supervisor::finished_): its end is no failed start.
         bool finished_since_start = false;
         // The turn an Error ended, whose Done may still come with what it used.
@@ -917,6 +928,12 @@ private:
     void say_start_refused(Runtime& rt, const Status& why);
     Status keep_refused_prompt(Runtime& rt, std::string_view prompt, bool first, const Status& why);
     // session_settings.cpp: before a turn's prompt, and for each line of the driver's (true: it was an answer to it).
+    // model_limit.h: the turn a limit cut goes first, when its work goes on (fresh: on another harness).
+    void owe_cut_work(Runtime& rt, bool fresh);
+    // The person chose another model. In memory, for the caller's own write: false when nothing waited.
+    bool take_model_choice(Runtime& rt);
+    // After that write: what was held goes now, the queue, then a held wake.
+    void go_on_after_choice(const std::string& session_id, Runtime& rt);
     Status apply_settings(Runtime& rt);
     // One was put back to the harness's default, which an idle driver learns only by being started again.
     static bool setting_needs_new_driver(const Runtime& rt);
@@ -1080,6 +1097,7 @@ private:
     ClaudeTokenSource claude_token_source_;
     LoginRefused login_refused_;
     LoginChanging login_changing_;
+    bool auto_moves_ = false;
     LoginReach login_reach_;
     std::uint64_t login_check_seq_ = 0;
     GuardJudge guard_judge_;
