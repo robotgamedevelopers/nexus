@@ -1125,8 +1125,13 @@ void test_a_harness_that_asks_is_allowed_what_its_endpoint_serves() {
                     for (; answered < written.size(); ++answered) {
                         drivers::JsonValue line;
                         if (!drivers::parse_json(written[answered], line).is_ok() || !line.get("method") || !line.get("id")) continue;
-                        host.enqueue_stdout_all(R"({"jsonrpc":"2.0","id":)" + line.get("id")->dump() +
-                                                R"(,"result":{"sessionId":"s","session":{"id":"s"}}})");
+                        // The start checks the account too: a paid one, signed in.
+                        const std::string method = line.get_str("method").value_or("");
+                        const char* result = method == "_x.ai/billing" ? R"({"subscription_tier":"SuperGrok","on_demand_enabled":false})"
+                                             : method == "account/read" ? R"({"state":"accountLogin","credentialRequired":true})"
+                                             : method == "usage/refresh" ? R"({"subscriptionActive":true,"tierName":"Fixture"})"
+                                                                         : R"({"sessionId":"s","session":{"id":"s"}})";
+                        host.enqueue_stdout_all(R"({"jsonrpc":"2.0","id":)" + line.get("id")->dump() + R"(,"result":)" + result + "}");
                     }
                     CHECK(eng.drivers().poll_session(sid, 0, now += 10).is_ok());
                 }
