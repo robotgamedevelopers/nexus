@@ -140,7 +140,9 @@ SecretService::SecretService(Env env, const std::string& state_dir) : env_(std::
     if (have) {     // the engine's own read of the same files has refused a bad one, in words, before this
         for (const migration::V1Account& a : reg.accounts) {
             VaultSecretKeeper::Account row{{a.name, a.provider, a.email}, "server"};
+            // A Claude account's login is the server's alone: the import, the renewal and a sign-in here write one place.
             for (const migration::V1Ai& ai : reg.ais) {
+                if (a.provider == "claude") break;
                 if (std::find(ai.accounts.begin(), ai.accounts.end(), a.name) != ai.accounts.end()) {
                     row.seat = ai.name;
                     break;
@@ -148,17 +150,16 @@ SecretService::SecretService(Env env, const std::string& state_dir) : env_(std::
             }
             accounts_.push_back(std::move(row));
         }
-        for (const migration::V1Ai& ai : reg.ais) linked_[ai.name].insert(ai.accounts.begin(), ai.accounts.end());
+        for (const migration::V1Ai& ai : reg.ais) {
+            linked_[ai.name].insert(ai.accounts.begin(), ai.accounts.end());
+            ais_.push_back(ai.name);
+        }
     }
     if (env_.vault != nullptr) keeper_ = std::make_unique<VaultSecretKeeper>(*env_.vault, accounts_);
 
     signin::SignInHub::Env h;
     h.mint = [this](const std::string& sequence, std::string* why) { return mint(*env_.store, sequence, why); };
-    h.accounts = [this] {
-        std::vector<signin::HubAccount> out;
-        for (const auto& a : accounts_) out.push_back(a.facts);
-        return out;
-    };
+    h.accounts = [this] { return accounts(); };
     h.linked = [this](const std::string& ai, const std::string& account) {
         const auto it = linked_.find(ai);
         return it != linked_.end() && it->second.count(account) != 0;
@@ -167,6 +168,10 @@ SecretService::SecretService(Env env, const std::string& state_dir) : env_(std::
         const drivers::SessionSnapshot* s = env_.drivers ? env_.drivers->session(session_name(id)) : nullptr;
         if (s == nullptr) return std::nullopt;
         return signin::HubSession{s->config.ai_name, s->config.account, false};
+    };
+    h.home_taken_by = [this](signin::SessionId id, const signin::HubAccount& account) {
+        const drivers::SessionSnapshot* s = env_.drivers ? env_.drivers->session(session_name(id)) : nullptr;
+        return s != nullptr && env_.home_taken_by ? env_.home_taken_by(s->config, account.name, account.provider) : std::string();
     };
     h.sessions_on = [this](const std::string& account) {
         std::vector<signin::SessionId> out;
@@ -179,7 +184,9 @@ SecretService::SecretService(Env env, const std::string& state_dir) : env_(std::
         return out;
     };
     h.switch_account = [this](signin::SessionId id, const std::string& account) {
-        if (env_.switch_account) env_.switch_account(session_name(id), account);
+        if (!env_.switch_account || env_.switch_account(session_name(id), account)) return;
+        const drivers::SessionSnapshot* s = env_.drivers ? env_.drivers->session(session_name(id)) : nullptr;
+        say(id, "switch_not_made", {account, s != nullptr ? s->config.account : std::string()});
     };
     // Its provider answers it: a turn on it was answered just now, or the providers' own check says so.
     h.probe = [this](const std::string& account) {
@@ -188,14 +195,22 @@ SecretService::SecretService(Env env, const std::string& state_dir) : env_(std::
     h.pastes_sign_in = env_.login_reaches_drivers;
     h.signed_in = [this](const std::string& account) {
         // A session goes on only with a login its next driver is started with: without one it would be refused again at
-        // once.
-        if (env_.login_reaches_drivers && env_.drivers != nullptr) (void)env_.drivers->clear_account_sign_in_hold(account, env_.now_ms ? env_.now_ms() : 0);
+        // once. Claude's comes from the vault; every other provider's is in its driver's own home.
+        const auto a = std::find_if(accounts_.begin(), accounts_.end(), [&](const auto& x) { return x.facts.name == account; });
+        const bool reaches = env_.login_reaches_drivers || (a != accounts_.end() && a->facts.provider != "claude");
+        if (!reaches || env_.drivers == nullptr) return;
+        if (account != answered_) {
+            stored_ = true;
+            // A login that was stored just now. Claude's renewal learns of it first. A driver that runs on the login before
+            // it is replaced at its next turn: it may be another person's, or no longer good.
+            const bool claude = a != accounts_.end() && a->facts.provider == "claude";
+            if (env_.stored && env_.stored(account, claude)) return;
+            (void)env_.drivers->login_renewed(account, true, env_.now_ms ? env_.now_ms() : 0);
+            return;
+        }
+        (void)env_.drivers->clear_account_sign_in_hold(account, env_.now_ms ? env_.now_ms() : 0);
     };
-    h.tell = [this](signin::SessionId id, const std::string& fn, const std::vector<std::string>& args) {
-        if (!env_.words || env_.drivers == nullptr) return;
-        const std::optional<std::string> text = env_.words(fn, args_json(args));
-        if (text && !text->empty()) (void)env_.drivers->append_mid_turn_notice(session_name(id), *text);
-    };
+    h.tell = [this](signin::SessionId id, const std::string& fn, const std::vector<std::string>& args) { say(id, fn, args); };
     h.answered = [this](const signin::SecretReply& reply) {
         const auto it = waiting_.find(reply.asker.ask);
         if (reply.asker.session == 0 || it == waiting_.end()) return;
@@ -215,6 +230,26 @@ SecretService::~SecretService() {
     detach();
     waiting_.clear();   // the engine is closing: its AIs' calls end with it
     hub_->drop();
+}
+
+void SecretService::say(signin::SessionId id, const std::string& fn, const std::vector<std::string>& args) {
+    if (!env_.words || env_.drivers == nullptr) return;
+    const std::optional<std::string> text = env_.words(fn, args_json(args));
+    if (text && !text->empty()) (void)env_.drivers->append_mid_turn_notice(session_name(id), *text);
+}
+
+std::vector<signin::HubAccount> SecretService::accounts() const {
+    std::vector<signin::HubAccount> out;
+    for (const auto& a : accounts_) out.push_back(a.facts);
+    return out;
+}
+
+std::vector<std::string> SecretService::given_to(const std::string& account) const {
+    std::vector<std::string> out;
+    for (const std::string& ai : ais_) {
+        if (const auto it = linked_.find(ai); it != linked_.end() && it->second.count(account) != 0) out.push_back(ai);
+    }
+    return out;
 }
 
 std::string SecretService::session_name(signin::SessionId id) const { return std::to_string(id); }
@@ -248,6 +283,23 @@ void SecretService::prompted(const std::string& session_id) {
     if (s->sign_in_held || env_.drivers->account_signed_out(s->config.account)) ask_again(s->config.account);
 }
 
+void SecretService::sign_in_asked(const std::string& session_id) {
+    const drivers::SessionSnapshot* s = env_.drivers != nullptr ? env_.drivers->session(session_id) : nullptr;
+    const auto id = number_of(session_id);
+    if (s == nullptr || !id) return;
+    const std::string account = s->config.account;
+    if (!account.empty()) {
+        ask_again(account);
+        if (const auto flow = hub_->sign_ins().flowOf(account)) asked_for_[account] = flow->first;
+    }
+    if (!account.empty() && (hub_->sign_ins().live(account) || hub_->secrets().busy(account))) return;
+    if (const std::string holder = hub_->home_taken_by(*id, account); !account.empty() && !holder.empty()) {
+        say(*id, "sign_in_home_taken", {s->config.ai_name, std::string(drivers::harness_name(s->config.harness)), account, holder});
+        return;
+    }
+    say(*id, "sign_in_unavailable", {account});
+}
+
 void SecretService::follow_holds() {
     if (env_.drivers == nullptr) return;
     std::set<std::string> held;
@@ -258,7 +310,9 @@ void SecretService::follow_holds() {
         if (s == nullptr || s->config.account.empty()) continue;
         const std::string& account = s->config.account;
         if (s->sign_in_held) held.insert(account);
-        const Seen seen{account, s->turn_answered && !s->sign_in_held};
+        // A /restart, or a prompt, lifts the hold of a session whose last turn was answered, on an account that is signed
+        // out all the same: no answer came of it, and the offer stands.
+        const Seen seen{account, s->turn_answered && !s->sign_in_held && !env_.drivers->account_signed_out(account)};
         // An answered turn is the provider's word that the login works. A hold that merely ended is not: /restart, a
         // move to another account and a closed session end one too.
         const auto before = seen_.find(sid);
@@ -278,6 +332,12 @@ void SecretService::follow_holds() {
         hub_->start_signed_in(answered);
     } else {
         for (const std::string& a : answered) {
+            // A sign-in the person has begun, or asked for with /signin, is theirs to end: the answer came with the login
+            // there was before it, and maybe from another AI's own.
+            const auto flow = hub_->sign_ins().flowOf(a);
+            const auto asked = asked_for_.find(a);
+            const bool by_name = flow && asked != asked_for_.end() && asked->second == flow->first;
+            if (hub_->sign_ins().live(a) && flow && (by_name || flow->second != signin::SignInState::Needed)) continue;
             answered_ = a;
             hub_->report_signed_in(a, true);
             answered_.clear();
@@ -286,9 +346,14 @@ void SecretService::follow_holds() {
     for (const std::string& a : held) {
         if (before.count(a) == 0) ask_again(a);
     }
+    for (auto it = asked_for_.begin(); it != asked_for_.end();) {
+        const auto flow = hub_->sign_ins().flowOf(it->first);   // the offer that follows an ended one was not asked for
+        it = flow && flow->first == it->second ? std::next(it) : asked_for_.erase(it);
+    }
 }
 
 void SecretService::tick() {
+    if (std::exchange(stored_, false)) hub_->withdraw_stale_offers();
     follow_holds();
     if (link_) link_->tick();
     const auto at = hub_->wake_at();

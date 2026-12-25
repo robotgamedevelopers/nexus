@@ -35,6 +35,7 @@ COMMANDS = {
     "/agents": ("server", False),
     "/account": ("window", False),
     "/logout": ("window", False),
+    "/signin": ("server", False),
     "/model": ("server", False),
     "/effort": ("server", False),
     "/goal": ("server", False),

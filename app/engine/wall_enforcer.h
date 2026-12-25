@@ -124,6 +124,27 @@ public:
                                               std::vector<int>& preserve_fds,
                                               std::map<std::string, std::string>* driver_env = nullptr) const;
 
+    // A vendor's own sign-in run for an account of a seat (app/engine/sign_in_runner.h): the wall of a program that
+    // may write one directory, `stage`, made for this run in the account's own home, and nothing else: not the home's
+    // login that is there, no project, no shared temporary directory. It reads the system and its own binary, and
+    // reaches TCP 443 on any host. `argv` is the vendor's command, wrapped in place; the descriptors the wrapped one
+    // needs are added to `preserve_fds`, the caller's to close once it is started.
+    struct LoginWall {
+        std::string seat_name;
+        drivers::Harness harness = drivers::Harness::Mock;
+        std::string account;
+        std::string account_home;
+        std::string stage;
+        std::string terminal;                   // the program's own terminal, for macOS (WallPolicySpec::terminal)
+        std::vector<std::uint16_t> listen_tcp;  // WallPolicySpec::net_listen_tcp
+        std::vector<std::string> sibling_homes; // sibling_homes(seat_name), asked for on the engine's loop
+    };
+    // The other AIs' directories, which a seat's wall never grants. On the engine's loop alone: it reads its sessions.
+    [[nodiscard]] std::vector<std::string> sibling_homes(std::string_view seat_name) const;
+    // Safe on any thread: it reads the disk and what it is given.
+    [[nodiscard]] drivers::Status wrap_login(const LoginWall& login, std::vector<std::string>& argv,
+                                             std::vector<int>& preserve_fds) const;
+
     // Per-seat harness home (~/.nexus/server/harness/<driver>/<seat>), keyed by seat name (never session_id).
     [[nodiscard]] static std::string seat_harness_home(const std::string& login_home,
                                                        drivers::Harness harness,
@@ -153,6 +174,10 @@ private:
                                                              const drivers::WallOptions& wopts,
                                                              const std::vector<std::string>& listed_siblings,
                                                              wall::WallPolicySpec& out_pspec) const;
+    // Grants the harness's own binary, read only, when it lies outside the system's directories.
+    void add_binary_grant(wall::WallPolicySpec& pspec, const std::string& account,
+                          const std::vector<std::string>& argv,
+                          const std::map<std::string, std::string>* driver_env) const;
     [[nodiscard]] core::platform::Status compute_expected_write_roots(const wall::WallPolicySpec& pspec,
                                                                       std::vector<std::string>& out_writes) const;
     [[nodiscard]] core::platform::Status validate_policy_paths(const wall::WallPolicySpec& pspec,

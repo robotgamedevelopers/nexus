@@ -38,6 +38,7 @@ void test_clear_while_signed_out(const char* repo_root) {
     config.clock_override = &clock;
     config.driver_process_host_override = &host;
     config.local_roster_window = true;
+    config.login_reaches_drivers = false;   // no secret is asked for here: its dialog, over the composer, has its own tests
 
     engine::UnifiedServerEngine server(config);
     const auto opening = server.open();

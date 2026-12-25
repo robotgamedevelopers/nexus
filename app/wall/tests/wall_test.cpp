@@ -789,6 +789,66 @@ void test_egress_ports_and_deny_write_plans(const std::string& base) {
         const WallPlan closed = build_plan(spec(), mac);
         CHECK(closed.ok() && closed.darwin.profile_text.find("(remote tcp \"*:") == std::string::npos);
     }
+    // 4b) A listener of the program's own (net_listen_tcp, v1's --net-tcp ephemeral): the named port alone on both, and
+    //     for port 0 the system's range to connect to. Without it no plan binds, listens or accepts.
+    {
+        HostCapabilities ranged = lin;
+        ranged.ephemeral_low = 40000;
+        ranged.ephemeral_high = 40002;
+        WallPolicySpec s = spec();
+        s.net_egress_tcp = {443, 40001};
+        s.net_listen_tcp = {1455};
+        const WallPlan one = build_plan(s, ranged);
+        CHECK(one.ok() && one.linux_plan.bind_ports == std::vector<std::uint16_t>{1455});
+        CHECK(one.linux_plan.connect_ports == (std::vector<std::uint16_t>{443, 40001}));
+        CHECK(has_desc(one, "eperm: MSG_FASTOPEN") && !has_desc(one, "listen, accept"));
+        CHECK(one.wall_line.find("listen=tcp:1455") != std::string::npos);
+        s.net_listen_tcp = {0};
+        const WallPlan any = build_plan(s, ranged);
+        CHECK(any.ok() && any.linux_plan.bind_ports == std::vector<std::uint16_t>{0});
+        CHECK(any.linux_plan.connect_ports == (std::vector<std::uint16_t>{443, 40001, 40000, 40002}));
+        CHECK(contains_code(build_plan(s, lin).refusals, "net_unenforceable"));  // the range was not read
+        for (const WallPlan* p : {&one, &any}) {
+            std::string enc;
+            LinuxWallPlan back;
+            CHECK(serialize_linux_plan(p->linux_plan, enc) && deserialize_linux_plan(enc, back));
+            CHECK(back.bind_ports == p->linux_plan.bind_ports && back.connect_ports == p->linux_plan.connect_ports);
+            const std::string line = "L\t" + std::to_string(p->linux_plan.bind_ports[0]) + "\n";
+            std::string cut = enc;
+            cut.erase(cut.find(line), line.size());
+            CHECK(!deserialize_linux_plan(cut, back));   // a listener lost on the way is no plan
+        }
+        const WallPlan mac_any = build_plan(s, mac);
+        CHECK(mac_any.ok() && mac_any.darwin.profile_text.find(
+                                  "(allow network-bind network-inbound (local tcp \"localhost:*\"))") != std::string::npos);
+        CHECK(mac_any.darwin.profile_text.find("(allow network-outbound (remote tcp \"localhost:*\"))") != std::string::npos);
+        s.net_listen_tcp = {1455};
+        const std::string profile = build_plan(s, mac).darwin.profile_text;
+        CHECK(profile.find("(local tcp \"localhost:1455\")") != std::string::npos &&
+              profile.find("localhost:*") == std::string::npos);
+        s.net_listen_tcp.clear();
+        CHECK(has_desc(build_plan(s, ranged), "listen, accept, accept4"));
+        CHECK(build_plan(s, mac).darwin.profile_text.find("network-bind") == std::string::npos);
+        s.net_listen_tcp = {22};
+        CHECK(contains_code(build_plan(s, lin).refusals, "bad_net"));
+        s = spec();
+        s.net_listen_tcp = {0};
+        CHECK(contains_code(build_plan(s, ranged).refusals, "bad_net"));  // never without the egress it is for
+        // The terminal it runs under, macOS alone, and nothing but a terminal.
+        s = spec();
+        s.terminal = "/dev/ttys012";
+        {
+            // Closed to every seat, and the program's own given back after: Seatbelt takes the last rule that matches.
+            const std::string text = build_plan(s, mac).darwin.profile_text;
+            const std::size_t closed = text.find("(deny file-read-data (regex #\"^/dev/(ttys|pty)[0-9a-z]+$\"))");
+            const std::size_t own = text.find("(literal \"/dev/ttys012\")");
+            CHECK(closed != std::string::npos && own != std::string::npos && own > closed);
+            CHECK(closed > text.find("(subpath \"/dev\")"));
+            CHECK(build_plan(spec(), mac).darwin.profile_text.find("(deny file-read-data (regex") != std::string::npos);
+        }
+        s.terminal = "/dev/disk0";
+        CHECK(contains_code(build_plan(s, mac).refusals, "bad_terminal"));
+    }
     // 5) deny_write on Linux is refused (PR #1270, third read): the split grant it needed put entry names the AI
     //    chose into the plan. The reviewer's own repro, names "z\nEND" and "y\nP\t5432" in the grant, now fails to
     //    plan; without deny_write the planner never reads the directory, and the plan carries no such name.

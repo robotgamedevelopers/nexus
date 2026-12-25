@@ -7,19 +7,21 @@
 //
 // Where a value goes: from the sealed channel into the desk, and from the desk into the vault. It is in no record, no
 // log line, no Starlark call and no reply. Its vault name is the importer's (migration::canonical_vault_secret_name),
-// in the seat the importer would have chosen: the first AI in ais.json that lists the account, else the server's.
+// in the seat the importer would have chosen: the server's for a Claude account, whose login the server renews and hands
+// to its drivers; else the first AI in ais.json that lists the account, else the server's. A Claude account with an email
+// is ACCT_<ACCOUNT>_VERIFIED_CLAUDE_JSON there, one without is ACCT_<ACCOUNT>_OAUTH_TOKEN, and neither is ever the other.
 //
 // An account is refused, and so offered to be signed in, when a driver of a session on it says it has no login (the
 // session is held for its sign-in, drivers::SessionSnapshot::sign_in_held). The person is asked then, again when a window
 // links while it is still held, and again at each prompt sent to a held session. It is signed in again when a turn on it
 // is answered, or when its login is stored here, which lets every session on it go on
 // (DriverSessionManager::clear_account_sign_in_hold) where a stored login reaches the drivers
-// (Env::login_reaches_drivers). Where it does not (roadmap t-sp-sign-in, not built yet), nexus asks for none of itself:
+// (Env::login_reaches_drivers). Where it does not, nexus asks for none of itself:
 // the person is not asked for what would change nothing. An AI's own ask is taken and stored either way, and the hold
 // stays.
 //
-// What runs a provider's sign-in is set_runner's (the providers' half: app/signin/signin_hub.h Runner). Until it is
-// set, this server signs nobody in, and asks for a paste where a provider has one, as v1 does without its helper.
+// What runs a provider's sign-in is set_runner's (app/engine/sign_in_runner.h, set as the engine opens). Without a
+// provider's program there is none, and this server signs nobody in, and asks for a paste where a provider has one, as v1 does without its helper.
 #pragma once
 
 #include "app/signin/private_link.h"
@@ -38,6 +40,10 @@
 namespace nexus::app::store { class Store; }
 namespace nexus::app::vault { class VaultStore; }
 namespace nexus::app::drivers { class DriverSessionManager; }
+
+namespace nexus::app::drivers {
+struct SessionConfig;
+}
 
 namespace nexus::app::engine {
 
@@ -78,12 +84,19 @@ public:
         std::function<std::uint64_t()> now_ms;
         // Moves a session to another of its AI's accounts, as the person's own choice of it does. Unset: a sign-in to
         // another account leaves the session where it is.
-        std::function<void(const std::string& session_id, const std::string& account)> switch_account;
+        // False when it could not be moved: it is told so.
+        std::function<bool(const std::string& session_id, const std::string& account)> switch_account;
         // Whether the provider confirmed the account's login, as last known: asked on the engine's loop, for every account
         // at the start, so it answers from memory and never runs a program or waits. Unset: only an answered turn does.
         std::function<bool(const std::string& account)> probe;
         // A driver is started with the login the vault holds for its account.
         bool login_reaches_drivers = false;
+        // A login of `account` was stored just now: whatever else keeps a word on the account hears it. True when that let
+        // the account's sessions go on too (Claude's renewal: UnifiedServerEngine::claude_sign_in_stored).
+        std::function<bool(const std::string& account, bool claude)> stored{};
+        // Another account whose login is in the home that a sign-in of `account` from this tab would write to; empty: none.
+        std::function<std::string(const drivers::SessionConfig& tab, const std::string& account, const std::string& provider)>
+            home_taken_by{};
     };
     // Reads accounts.json and ais.json of `state_dir`; with neither there, no account is known and nothing is asked.
     SecretService(Env env, const std::string& state_dir);
@@ -96,6 +109,10 @@ public:
     void tick();
     // The person sent this session a prompt: one held for its sign-in asks for it again, as v1's next start did.
     void prompted(const std::string& session_id);
+    // /signin in this session: its account's sign-in is offered, though its login may still work (the person asks for
+    // it); the window that sent it presses it (engine.cpp apply_draft_submission_results). Said in the session when there
+    // is no way to sign it in.
+    void sign_in_asked(const std::string& session_id);
 
     // An AI's ask, on behalf of the session its connection is bound to: a secret of an account, or a named entry of the
     // AI's vault. A code when it is refused at once (signin::refusal); else empty, and `done` is called once, later,
@@ -109,6 +126,9 @@ public:
 
     signin::SignInHub& hub() { return *hub_; }
     void set_runner(signin::SignInHub::Runner runner, const std::string& host) { hub_->set_runner(std::move(runner), host); }
+    std::vector<signin::HubAccount> accounts() const;
+    // The AIs the account is given to, in the order of ais.json.
+    std::vector<std::string> given_to(const std::string& account) const;
     bool window_linked() const { return link_ && link_->linked(); }
 
 private:
@@ -117,16 +137,20 @@ private:
         bool answered = false;
     };
     void ask_again(const std::string& account);
+    void say(signin::SessionId id, const std::string& words, const std::vector<std::string>& args);
     void follow_holds();
     std::string session_name(signin::SessionId id) const;
 
     Env env_;
     std::vector<VaultSecretKeeper::Account> accounts_;
     std::map<std::string, std::set<std::string>> linked_;   // each AI's accounts
+    std::vector<std::string> ais_;
     std::unique_ptr<VaultSecretKeeper> keeper_;
     std::unique_ptr<signin::SignInHub> hub_;
     std::unique_ptr<signin::PrivateServer> link_;
     std::set<std::string> held_;                            // the accounts a session is held for, as last seen
+    bool stored_ = false;                   // a login was stored since the last tick: its home is that account's now
+    std::map<std::string, std::uint64_t> asked_for_;    // the flow /signin asked for, by account, until it ends
     std::map<std::string, Seen> seen_;                      // each session, as last seen
     bool followed_ = false;
     std::string answered_;                                  // the account whose turn was answered, while that is told

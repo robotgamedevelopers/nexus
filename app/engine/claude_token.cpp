@@ -54,7 +54,45 @@ drivers::Status no_credential(const drivers::SessionConfig& cfg) {
         "gives " + cfg.account + " to, or in the server's seat");
 }
 
+// The same for an account with an email (account.ts readAccount, verified).
+drivers::Status sign_in_needed(const drivers::SessionConfig& cfg, const std::string& cause) {
+    return drivers::Status::refused("no-credential: the account " + cfg.account + cause + ". Fix: sign in to " +
+                                    cfg.account + " in nexus with its configured email");
+}
+
 } // namespace
+
+VerifiedStart verified_start(vault::VaultStore& vault, std::string_view account, const ClaudeAccountRoster& roster,
+                             double now_ms) {
+    VerifiedStart out;
+    const std::string name = verified_claude_secret_name(account);
+    for (const std::string& seat : claude_sign_in_seats(roster.holders)) {
+        if (vault.find_seat(seat) == nullptr) continue;
+        vault::PqIdentity identity;
+        vault::SecretBytes record;
+        vault::Status us = vault.load_local_identity(seat, identity);
+        if (us.ok()) us = vault.unwrap_secret({}, seat, name, identity, record);
+        if (us.code == vault::ErrorCode::secret_not_found) continue;
+        if (!us.ok()) {
+            out.is = VerifiedStart::Is::failed;
+            out.why = std::string(vault::error_name(us.code)) + ": " + us.message;
+            return out;
+        }
+        if (!read_claude_sign_in(record, out.signed_in, out.why)) {
+            out.is = VerifiedStart::Is::failed;
+        } else if (!same_email(out.signed_in.email, roster.email)) {
+            out.is = VerifiedStart::Is::other;
+        } else {
+            switch (claude_access(out.signed_in, now_ms)) {
+                case ClaudeAccess::token: out.is = VerifiedStart::Is::token; break;
+                case ClaudeAccess::wait: out.is = VerifiedStart::Is::renewing; break;
+                case ClaudeAccess::sign_in: out.is = VerifiedStart::Is::lost; break;
+            }
+        }
+        return out;
+    }
+    return out;
+}
 
 std::string claude_token_secret_name(std::string_view account) {
     return migration::canonical_vault_secret_name(account, kClaudeTokenFile);
@@ -76,8 +114,9 @@ vault::Status find_claude_token(vault::VaultStore& vault, std::string_view ai_na
     found = false;
     const std::string name = claude_token_secret_name(account);
     std::vector<std::string> order;
-    if (!ai_name.empty()) order.emplace_back(ai_name);
-    if (ai_name != "server") order.emplace_back("server");
+    // The server's first: a sign-in here is stored there, and an older one left in an AI's seat must not hide it.
+    order.emplace_back("server");
+    if (!ai_name.empty() && ai_name != "server") order.emplace_back(ai_name);
     for (const std::string& holder : holders) {
         if (std::find(order.begin(), order.end(), holder) == order.end()) order.push_back(holder);
     }
@@ -170,9 +209,10 @@ drivers::Status claude_token_pipe(std::string_view token, int& read_fd_out) {
 
 drivers::DriverSessionManager::ClaudeTokenSource make_claude_token_source(vault::VaultStore& vault,
                                                                            ClaudeAccountRosterLookup roster,
-                                                                           ClaudeTokenRedactor redact) {
-    return [&vault, roster = std::move(roster), redact = std::move(redact)](const drivers::SessionConfig& cfg,
-                                                                            int& fd_out) -> drivers::Status {
+                                                                           ClaudeTokenRedactor redact,
+                                                                           VerifiedHooks verified) {
+    return [&vault, roster = std::move(roster), redact = std::move(redact),
+            verified = std::move(verified)](const drivers::SessionConfig& cfg, int& fd_out) -> drivers::Status {
         fd_out = -1;
         if (cfg.account.empty()) {
             return drivers::Status::refused("no-credential: the Claude session " + cfg.session_id + " of " +
@@ -189,6 +229,34 @@ drivers::DriverSessionManager::ClaudeTokenSource make_claude_token_source(vault:
                 claude_token_secret_name(cfg.account) + " with " + names + ", so its login cannot be told apart. "
                 "Fix: rename one of them in nexus-config/accounts.json and ais.json so their names differ by more "
                 "than case, '.', '-' or '_'");
+        }
+        if (!known.email.empty()) {
+            // Never the oauth-token of an account with an email, whatever the vault holds beside (v1 readAccount).
+            const VerifiedStart start =
+                verified_start(vault, cfg.account, known, verified.now_ms ? verified.now_ms() : 0.0);
+            switch (start.is) {
+                case VerifiedStart::Is::token: {
+                    const std::string name = verified_claude_secret_name(cfg.account);
+                    if (redact) {
+                        redact(name, start.signed_in.access_token.view_utf8());
+                        redact(name, start.signed_in.refresh_token.view_utf8());
+                    }
+                    if (verified.given) verified.given(cfg.account);
+                    return claude_token_pipe(start.signed_in.access_token.view_utf8(), fd_out);
+                }
+                case VerifiedStart::Is::renewing:
+                    if (verified.ended) verified.ended(cfg.account);
+                    return drivers::Status::refused("the login of the account " + cfg.account + " is being renewed");
+                case VerifiedStart::Is::none: return sign_in_needed(cfg, " is not logged in");
+                case VerifiedStart::Is::lost:
+                    return sign_in_needed(cfg, start.signed_in.phase == RenewalPhase::revoked
+                                                   ? "'s login was ended by Anthropic"
+                                                   : "'s login could not be renewed for certain");
+                case VerifiedStart::Is::other: return sign_in_needed(cfg, "'s stored login is of another email");
+                case VerifiedStart::Is::failed: break;
+            }
+            return drivers::Status::refused("Claude account " + cfg.account + ": its sign-in could not be read from "
+                                            "the vault (" + start.why + ")");
         }
         vault::SecretBytes stored;
         bool found = false;

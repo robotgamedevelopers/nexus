@@ -62,7 +62,7 @@ COMMAND_HELP = [
 ]
 
 # Commands that work when typed and are not on the sheet, and forms of one that are not.
-UNLISTED_COMMANDS = ["/secrets"]
+UNLISTED_COMMANDS = ["/secrets", "/signin"]
 UNLISTED_FORMS = ["/goal", "/restart window"]
 
 # Commands taken out, and what a person who types one is told. None is ever sent to the AI.

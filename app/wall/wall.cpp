@@ -370,12 +370,18 @@ bool serialize_linux_plan(const LinuxWallPlan& plan, std::string& out, std::stri
     oss << "scp=" << plan.scoped << "\n";
     oss << "sec=" << (plan.seccomp_required ? 1 : 0) << "\n";
     oss << "n=" << plan.rules.size() << "," << plan.connect_ports.size() << "," << plan.seccomp_program.size() << ","
-        << kept << "\n";
+        << kept;
+    // The own listener's ports, counted and listed only in a plan that has any (wall.h net_listen_tcp).
+    if (!plan.bind_ports.empty()) oss << "," << plan.bind_ports.size();
+    oss << "\n";
     for (const auto& r : plan.rules) {
         oss << "R\t" << r.access << "\t" << (r.must ? 1 : 0) << "\t" << r.path << "\n";
     }
     for (std::uint16_t p : plan.connect_ports) {
         oss << "P\t" << p << "\n";
+    }
+    for (std::uint16_t p : plan.bind_ports) {
+        oss << "L\t" << p << "\n";
     }
     for (const auto& b : plan.seccomp_program) {
         oss << "B\t" << b.code << "\t" << static_cast<unsigned>(b.jt) << "\t"
@@ -420,7 +426,7 @@ bool deserialize_linux_plan(std::string_view encoded, LinuxWallPlan& out, std::s
         seen = true;
         return true;
     };
-    std::uint64_t want_r = 0, want_p = 0, want_b = 0, want_f = 0;
+    std::uint64_t want_r = 0, want_p = 0, want_b = 0, want_f = 0, want_l = 0;
     while (std::getline(iss, line)) {
         if (line == "END") {
             saw_end = true;
@@ -439,9 +445,11 @@ bool deserialize_linux_plan(std::string_view encoded, LinuxWallPlan& out, std::s
             const std::size_t c1 = v.find(',');
             const std::size_t c2 = c1 == std::string::npos ? c1 : v.find(',', c1 + 1);
             const std::size_t c3 = c2 == std::string::npos ? c2 : v.find(',', c2 + 1);
+            const std::size_t c4 = c3 == std::string::npos ? c3 : v.find(',', c3 + 1);
             if (c3 == std::string::npos || !parse_u64(v.substr(0, c1), want_r) ||
                 !parse_u64(v.substr(c1 + 1, c2 - c1 - 1), want_p) || !parse_u64(v.substr(c2 + 1, c3 - c2 - 1), want_b) ||
-                !parse_u64(v.substr(c3 + 1), want_f)) {
+                !parse_u64(v.substr(c3 + 1, c4 == std::string::npos ? c4 : c4 - c3 - 1), want_f) ||
+                (c4 != std::string::npos && !parse_u64(v.substr(c4 + 1), want_l))) {
                 return fail("invalid section counts");
             }
             saw_counts = true;
@@ -488,6 +496,10 @@ bool deserialize_linux_plan(std::string_view encoded, LinuxWallPlan& out, std::s
             std::uint64_t p = 0;
             if (!parse_u64(line.substr(2), p) || p == 0 || p > 65535) return fail("invalid P port");
             out.connect_ports.push_back(static_cast<std::uint16_t>(p));
+        } else if (line.rfind("L\t", 0) == 0) {
+            std::uint64_t p = 0;
+            if (!parse_u64(line.substr(2), p) || p > 65535 || (p != 0 && p < 1024)) return fail("invalid L port");
+            out.bind_ports.push_back(static_cast<std::uint16_t>(p));
         } else if (line.rfind("B\t", 0) == 0) {
             const std::size_t t1 = line.find('\t', 2);
             const std::size_t t2 = (t1 != std::string::npos) ? line.find('\t', t1 + 1) : std::string::npos;
@@ -517,7 +529,7 @@ bool deserialize_linux_plan(std::string_view encoded, LinuxWallPlan& out, std::s
     if (!saw_sec) return fail("missing sec line");
     if (!saw_counts) return fail("missing section counts");
     if (out.rules.size() != want_r || out.connect_ports.size() != want_p || out.seccomp_program.size() != want_b ||
-        out.keep_fds.size() != want_f) {
+        out.keep_fds.size() != want_f || out.bind_ports.size() != want_l) {
         return fail("plan sections do not match their counts (truncated or rewritten plan)");
     }
     if (out.seccomp_required && out.seccomp_program.empty()) return fail("plan requires seccomp but carries no program");

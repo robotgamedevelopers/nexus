@@ -93,6 +93,7 @@ void test_sign_in_held_with_queued_prompt_and_reopen(const char* repo_root) {
     config.clock_override = &clock;
     config.driver_process_host_override = &host;
     config.local_roster_window = true;
+    config.login_reaches_drivers = false;   // no secret is asked for here: its dialog, over the composer, has its own tests
 
     std::uint64_t alpha_id = 0;
     std::vector<std::string> settled_texts;

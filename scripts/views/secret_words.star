@@ -64,6 +64,19 @@ def switch_not_made(account, stays):
     """A line in a session that waited to move to an account whose sign-in ended without a login."""
     return "The sign-in to " + account + " did not finish; this conversation stays on " + (stays or "no account") + "."
 
+def sign_in_unavailable(account):
+    """What /signin says where this server can neither run the account's sign-in nor take its login by a paste."""
+    if not account:
+        return "This conversation has no account to sign in."
+    return "nexus cannot sign " + account + " in here: its provider's program is not set up on the server."
+
+def sign_in_home_taken(ai, provider, account, holder):
+    """What /signin says where the login would take the place of another account's (one login for an AI and provider yet)."""
+    name = provider_name(provider)
+    return ("nexus did not sign " + account + " in: " + ai + "'s " + name + " login is the account " + holder +
+            "'s, and this one would replace it. An AI has one login for " + name + " so far: set this conversation to " + holder +
+            ", or give " + account + " to another AI.")
+
 _NOTICES = {
     "reconnect": "Reconnect to the nexus server to sign in. Your draft is kept.",
     "other-tab": "Continue this sign-in in the tab that started it.",
@@ -93,9 +106,41 @@ def notice_text(notice, device_code = ""):
         return "Waiting for the " + provider + " sign-in page from the server. If none opens, open nexus on the server machine to sign in."
     if code == "cannot-paste":
         return notice["account"] + " signs in with a code pasted into nexus, which this window cannot take. Update this nexus window, or press Sign in in an updated one."
+    if code == "code-not-finished":
+        page = "Google" if notice["provider"] == "antigravity" else provider
+        return provider + " did not complete sign-in after you submitted the code. Press Enter to open a fresh " + page + " sign-in page."
+    if code == "home-taken":
+        return (provider + "'s login here is the account " + notice["detail"] + "'s, and signing " + notice["account"] +
+                " in would replace it. An AI has one login for " + provider + " so far.")
     if code == "gate-failed":
         return notice["detail"]
     return _NOTICES.get(code, "")
+
+_PAGE = {
+    "title": "Sign in to {provider} · nexus",
+    "heading": "Sign in to {provider}",
+    "account": "nexus account {account}",
+    "code": "Verification code",
+    "link": "Open {provider} sign-in",
+    "waiting": "Waiting for {provider}…",
+    "open": "Complete sign-in with {provider}.",
+    "saving": "Finishing sign-in…",
+    "done": "Signed in. Return to nexus.",
+    "failed": "Sign-in ended. Return to nexus to try again.",
+    "refused": "{provider} refused: device code login is not enabled for its server. Sign in from nexus on the server machine.",
+    "closed": "Sign-in closed. Return to nexus.",
+}
+
+def sign_in_page(part, provider, account):
+    """The words of the private page a sign-in is finished from (app/signin/login_page.h), one part at a time."""
+    return _PAGE.get(part, "").replace("{provider}", provider_name(provider)).replace("{account}", account)
+
+def test_sign_in_page_words():
+    if sign_in_page("title", "codex", "acct-a") != "Sign in to Codex · nexus" or sign_in_page("account", "grok", "acct-a") != "nexus account acct-a":
+        fail("the page names its provider and account")
+    for part in ["title", "heading", "account", "code", "link", "waiting", "open", "saving", "done", "failed", "refused", "closed"]:
+        if sign_in_page(part, "muse", "acct-a") == "" or "{" in sign_in_page(part, "muse", "acct-a"):
+            fail("no words for " + part)
 
 def test_card_words():
     if own_words("vault-entry", "acct-a", "EXAMPLE_KEY") != "Enter value for EXAMPLE_KEY (acct-a)":
@@ -117,7 +162,7 @@ def test_every_shape_and_notice_is_worded():
             fail("no words for " + cause)
     codes = ["reconnect", "other-tab", "opening", "bad-address", "server-machine", "callback-gone", "no-browser",
              "no-code-wanted", "code-sent", "code-not-yet", "not-a-code", "session-changed", "offer-changed", "no-sign-in",
-             "other-window", "device-code", "device-wait", "cannot-paste"]
+             "other-window", "device-code", "device-wait", "cannot-paste", "code-not-finished", "home-taken"]
     for code in codes:
         if notice_text({"code": code, "account": "acct-a", "provider": "grok", "detail": ""}, "WXYZ-1234") == "":
             fail("no words for " + code)
