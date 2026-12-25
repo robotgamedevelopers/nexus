@@ -325,6 +325,8 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/dashboard_tabs.cpp
         engine/roster_settings.h
         engine/roster_settings.cpp
+        engine/roster_aside.h
+        engine/roster_aside.cpp
         engine/session_facts.h
         engine/session_facts.cpp
         engine/ai_checks.h
@@ -839,6 +841,13 @@ if(NEXUS_UNIFIED_ENGINE)
         add_test(NAME app_engine_bridge_test COMMAND app_engine_bridge_test)
         # Functional: it forks real tools and drivers and reads the real clock.
         set_tests_properties(app_engine_bridge_test PROPERTIES LABELS "functional" TIMEOUT 30)
+
+        # A bad roster entry is set aside; the other accounts and AIs still load.
+        add_executable(app_engine_roster_aside_test engine/roster_aside_test.cpp)
+        target_link_libraries(app_engine_roster_aside_test PRIVATE nexus_app_engine)
+        target_compile_options(app_engine_roster_aside_test PRIVATE ${app_warnings})
+        add_test(NAME app_engine_roster_aside_test COMMAND app_engine_roster_aside_test)
+        set_tests_properties(app_engine_roster_aside_test PROPERTIES LABELS "unit;functional" TIMEOUT 60)
         # The window's host: when the game is called, and what comes of its answer (app/engine/window_host.h).
         add_executable(app_engine_window_host_test engine/window_host_test.cpp)
         target_link_libraries(app_engine_window_host_test PRIVATE nexus_app_engine)
