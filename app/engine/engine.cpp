@@ -14,6 +14,7 @@
 #include "app/engine/muse_stuck_line.h"
 #include "app/engine/driver_holds_feed.h"
 #include "app/engine/dashboard_tabs.h"
+#include "app/engine/pair_link.h"
 #include "app/engine/roster_selection.h"
 #include "app/engine/tab_order.h"
 #include "app/sync/session_action.h"
@@ -21,6 +22,7 @@
 #include "app/engine/server_dashboards.h"
 #include "app/engine/server_pace.h"
 #include "app/engine/session_facts.h"
+#include "app/engine/ssp_sync_bridge.h"
 #include "app/engine/store_health.h"
 #include "app/engine/ui_layer_store.h"
 #include "app/engine/window_host.h"
@@ -4126,7 +4128,7 @@ std::size_t UnifiedServerEngine::tick_bus() {
 
 void UnifiedServerEngine::pump_sync() {
     if (server_sync_) {
-        (void)server_sync_->tick();
+        if (const auto st = server_sync_->tick(); !st.is_ok()) sync_error_ = st.message;
     }
     if (bus_) {
         (void)tick_bus();
@@ -5983,6 +5985,8 @@ Status UnifiedWindowEngine::open(sync::ChannelTransport* sync_transport, bool aw
         wopts.history_on_request = true;
         wopts.durable_commands = !cfg_.composer_checkpoint_path.empty();
         pending = std::make_unique<sync::WindowSync>(*sync_transport, wopts);
+        sync_transport_ = sync_transport;
+        sync_link_id_ = sync_transport->connection_id();
     }
 
     // The client's home, where the window keeps what is this installation's alone: beside its other files.
@@ -6549,10 +6553,20 @@ Status UnifiedWindowEngine::flush_composer_checkpoint() {
     return {};
 }
 
+void UnifiedWindowEngine::link_again() {
+    link_error_.reset();
+    if (win_sync_) win_sync_->on_link_reconnected();
+    if (secrets_) secrets_->link_lost();    // half a frame of the old link is never joined to the new one's
+}
+
 sync::Status UnifiedWindowEngine::tick_window_sync() {
     if (!win_sync_ || awaiting_window_handover_) return sync::Status::ok();
     if (composer_checkpoint_) {
         win_sync_->allow_checkpointed_commands(composer_checkpoint_->persisted_commands());
+    }
+    if (const auto link = sync_transport_->connection_id(); link != sync_link_id_) {
+        sync_link_id_ = link;       // a new connection: what the old one had not answered is asked again
+        link_again();
     }
     win_sync_->set_transcript_view(transcript_view(shell_));
     // Every session a tab shows is held whole, its newest entries first (v1 src/frame_host.cpp:898).
@@ -6561,6 +6575,7 @@ sync::Status UnifiedWindowEngine::tick_window_sync() {
     }
     const auto status = win_sync_->tick();
     link_status_ = status;
+    if (!status.is_ok() && !link_refused()) link_failed(status.message);     // one it cannot read stays, and is said
     if (secrets_) {
         secrets_->tick();
         show_secret_ask();
@@ -6904,11 +6919,14 @@ class L6SyncTransport final : public sync::ChannelTransport {
 public:
     L6SyncTransport(runtime::AppHost& host, const Handle& conn) : host_(host), conn_(conn) {}
 
+    static bool from_the_window(const core::interface::Channel& ch) { return ch.name.rfind("app.pair.", 0) == 0; }
     static bool handles(const core::interface::Channel& ch) {
         return ch.name == wire_name(sync::kChannelState) || ch.name == wire_name(sync::kChannelCmd) ||
                ch.name == wire_name(sync::kChannelBlob) || ch.name == wire_name(signin::kPrivateChannel);
     }
 
+    // Bytes of the sync the other child sent. An error is the other child's doing, and ends the link between the two and
+    // nothing else (app/engine/pair_link.h).
     Status accept(const core::interface::Channel& ch) {
         if (ch.op != core::interface::ChannelOp::data || ch.payload.empty()) return Status{};
         if (ch.id != wire_id(ch.name)) return Status{Code::invalid, 0, "L6 sync: wrong channel id"};
@@ -6918,6 +6936,11 @@ public:
         queue.chunks.push_back(ch.payload);
         queue.bytes += ch.payload.size();
         return Status{};
+    }
+    std::size_t bytes_waiting() const {
+        std::size_t n = 0;
+        for (const auto& [name, queue] : incoming_) n += queue.bytes;
+        return n;
     }
 
     // Forgets what came on the sync's own channels and nobody will read.
@@ -6929,6 +6952,11 @@ public:
         const auto name = wire_name(channel);
         const auto id = wire_id(name);
         if (id == 0) return sync::Status::make(sync::Code::Failed, "L6 sync: unknown channel " + channel);
+        if (!up_) return sync::Status::make(sync::Code::Busy, "L6 sync: the link is down");
+        if (!has_room()) return sync::Status::make(sync::Code::Busy, "L6 sync: the window has much to read already");
+        // A server that takes over is not ready yet, and core is there: the sync keeps its frames, and the window opens the
+        // exchange for secrets itself (app/signin/private_link.h).
+        if (host_.phase() == runtime::AppPhase::adopting) return sync::Status::make(sync::Code::Busy, "L6 sync: not ready yet");
         const auto* bytes = static_cast<const std::uint8_t*>(data);
         while (size != 0) {
             const auto n = std::min(size, kChunkBytes);
@@ -6937,6 +6965,7 @@ public:
                 // WindowSync prepares its hello during open(), before AppHost may write channels.
                 before_ready_.push_back(std::move(ch));
             } else if (const Status st = host_.send_channel(conn_, ch); !st.ok()) {
+                core_lost_ = st;
                 return sync::Status::make(sync::Code::Closed, st.what);
             }
             bytes += n;
@@ -6945,8 +6974,34 @@ public:
         return sync::Status::ok();
     }
 
-    // The window at the other end is gone: what was half read from it goes with it.
-    void forget_link() { incoming_.clear(); }
+    // The link is down: nothing is sent, what had come is forgotten, and what comes is dropped by the handler.
+    void down() {
+        up_ = false;
+        incoming_.clear();
+    }
+    void again() {
+        incoming_.clear();
+        dropped_.reset();
+        up_ = true;
+    }
+    // Says that the link ended, or that there is one again: its own words to the other child, on sync.state's channel.
+    Status say(core::interface::ChannelOp op, const std::string& why = {}) {
+        const auto name = wire_name(sync::kChannelState);
+        return host_.send_channel(conn_, core::interface::Channel{op, wire_id(name), name, why, {}});
+    }
+    static bool about_the_link(const core::interface::Channel& ch) {
+        return ch.name == wire_name(sync::kChannelState) && ch.op != core::interface::ChannelOp::data;
+    }
+    // The server's end: with this much on its way to core, which passes it on to the window, a frame is refused, and the
+    // sync keeps it, up to its own bound (ServerOptions::max_outbox_bytes); past that the window's link ends. So no write
+    // of this server's waits for a window, or for a core that does.
+    void keep_unsent_below(std::size_t bytes) { most_unsent_ = bytes; }
+    bool has_room() const { return most_unsent_ == 0 || host_.session().unsent() < most_unsent_; }
+    // The sync gave up on the link, in a step or between two.
+    void drop_link(const std::string& why) override { dropped_ = why; }
+    std::optional<std::string> take_dropped() { return std::exchange(dropped_, std::nullopt); }
+    // Core did not take what was sent: it is core that is gone, not the other child, and this one ends.
+    const Status& core_lost() const noexcept { return core_lost_; }
 
     Status flush_startup() {
         for (const auto& ch : before_ready_) {
@@ -6998,24 +7053,134 @@ private:
     const Handle& conn_;
     std::vector<core::interface::Channel> before_ready_;
     std::map<std::string, ReceiveQueue> incoming_;
+    bool up_ = true;
+    std::size_t most_unsent_ = 0;
+    std::optional<std::string> dropped_;
+    Status core_lost_;
 };
 
-Status l6_sync_status(const sync::Status& status) {
-    if (status.is_ok()) return Status{};
-    return Status{status.code == sync::Code::Closed ? Code::closed : Code::invalid, 0,
-                  "L6 sync: " + status.message};
+// Why a link ended, for the log and the other child: one short line, whatever the other end had a hand in.
+std::string link_words(const std::string& why) {
+    std::string line = why.substr(0, 200);
+    for (char& c : line) {
+        if (static_cast<unsigned char>(c) < 0x20 || static_cast<unsigned char>(c) > 0x7e) c = '?';
+    }
+    return line;
+}
+
+std::int64_t link_now_ms() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 
 class L6ServerHandler final : public runtime::AppHandler {
 public:
     L6ServerHandler(runtime::AppHost& host, const Handle& conn, UnifiedServerEngine& eng, L6SyncTransport& transport)
-        : host_(host), conn_(conn), eng_(eng), transport_(transport) {}
+        : host_(host), conn_(conn), eng_(eng), transport_(transport) {
+        transport_.keep_unsent_below(kMostUnsent);
+    }
 
     Status start_server(bool recovery) {
         if (Status st = eng_.open(recovery); !st.ok()) return st;
+        opened_ = true;
+        return start_link();
+    }
+
+    Status start_link() {
         sync::ServerOptions sync_options;
         sync_options.expose_kind = local_window_record_kind;
+        sync_options.now_ms = link_now_ms;
+        transport_.again();
+        link_.started(link_now_ms());
         return eng_.start_sync_channel(transport_, std::move(sync_options));
+    }
+
+    // One step of the window's sync. Whatever it cannot take of the window's ends the window's link: never this server,
+    // whose other windows and AIs go on. An error comes back only when the store failed or core is gone.
+    Status step_link() {
+        if (host_.phase() == runtime::AppPhase::ready && link_.due(link_now_ms())) {
+            if (Status st = start_link(); !st.ok()) return end_link(st.what);
+            if (Status st = transport_.say(core::interface::ChannelOp::open); !st.ok()) return st;
+        }
+        if (!link_.up() || !eng_.server_sync()) return Status{};
+        if (const auto why = transport_.take_dropped()) return end_link(*why);
+        heard_ = false;
+        const sync::Status synced = eng_.server_sync()->tick();
+        stepped_ms_ = link_now_ms();
+        if (Status stop = eng_.fail_stop(); !stop.ok()) return stop;
+        if (!transport_.core_lost().ok()) return transport_.core_lost();
+        return synced.is_ok() ? Status{} : end_link(synced.message);
+    }
+
+    // The window sent something no step has taken yet, or has room again for what the sync kept: the loop goes round
+    // without a wait.
+    bool step_waits() const {
+        return link_.up() && eng_.server_sync() &&
+               (heard_ || eng_.server_sync()->more_to_read() || (transport_.has_room() && eng_.server_sync()->outbox_bytes() != 0));
+    }
+
+    // The step for it, in its turn. Core's beat and the AIs' calls come behind the window's messages, so these are only
+    // taken in as they come, and a step is made when nothing else waits, when as long as a step takes has gone by since
+    // the last, or when a step's worth of bytes is in.
+    Status step_in_turn(bool idle) {
+        if (!step_waits()) return Status{};
+        if (!idle && link_now_ms() - stepped_ms_ < sync::kMsPerTick && transport_.bytes_waiting() < sync::kBytesPerTick) {
+            return Status{};
+        }
+        if (Status st = step_link(); !st.ok()) return st;
+        // The command first, then what it did: a prompt's bubble goes back in the step that took it.
+        return push_drivers();
+    }
+
+    // Before an update takes this server's state: what the window sent is taken first, and a window that sends without end
+    // loses its link for it rather than hold the update.
+    Status settle_link_for_drain() {
+        const auto until = link_now_ms() + kDrainSettlesMs;
+        while (step_waits()) {
+            if (link_now_ms() >= until) return end_link("it sent more than an update waits for");
+            if (Status st = step_link(); !st.ok()) return st;
+        }
+        return Status{};
+    }
+
+    Status end_link(const std::string& why) {
+        return link_.end(link_now_ms()) ? link_is_down(why) : Status{};
+    }
+
+    Status link_is_down(const std::string& why) {
+        const std::string words = link_words(why);
+        std::fprintf(stderr, "nexus engine: the window's link ended: %s\n", words.c_str());
+        eng_.stop_sync_channel();
+        transport_.down();
+        return transport_.say(core::interface::ChannelOp::close, words);
+    }
+
+    // Another window on this connection: its link is there from the start. The one before may have lost its own just now,
+    // and its rest is not the next one's.
+    Status next_window() {
+        transport_.again();
+        heard_ = false;
+        if (link_.up()) {
+            eng_.sync_link_ended(transport_);
+            link_.started(link_now_ms());
+            return Status{};
+        }
+        if (Status st = start_link(); !st.ok()) return end_link(st.what);
+        return Status{};
+    }
+
+    // What the window says of the link, or of its sync.
+    Status hear_window(const core::interface::Channel& ch) {
+        if (L6SyncTransport::about_the_link(ch)) {
+            if (ch.op == core::interface::ChannelOp::close) return end_link("the window ended it: " + ch.reason);
+            if (link_.open_heard(link_now_ms())) {
+                if (Status st = link_is_down("the window asked for another"); !st.ok()) return st;
+            }
+            return step_link();
+        }
+        if (!link_.up()) return Status{};       // of the link that ended
+        if (Status st = transport_.accept(ch); !st.ok()) return end_link(st.what);
+        heard_ = true;
+        return Status{};
     }
 
     Status on_handover(std::uint64_t generation, const std::vector<std::uint8_t>& payload) override {
@@ -7044,12 +7209,10 @@ public:
 
     // What the drivers have said, published and sent in this step: the publish first, then the push.
     Status push_drivers() {
-        if (!eng_.server_sync()) return Status{};
+        if (!opened_) return Status{};      // the AIs go on while the window's link is down
         (void)eng_.tick_bus();
         if (Status stop = eng_.fail_stop(); !stop.ok()) return stop;
-        const Status synced = l6_sync_status(eng_.server_sync()->tick());
-        if (Status stop = eng_.fail_stop(); !stop.ok()) return stop;
-        return synced;
+        return step_link();
     }
 
     bool has_deferred_replies() const noexcept {
@@ -7072,18 +7235,19 @@ public:
 
     Status on_channel(const core::interface::Channel& ch) override {
         if (Status stop = eng_.fail_stop(); !stop.ok()) return stop;
-        if (L6SyncTransport::handles(ch)) {
-            if (Status st = transport_.accept(ch); !st.ok()) return st;
-            // The command first, then what it did: a prompt's bubble goes back in the step that took it.
-            const Status synced = l6_sync_status(eng_.server_sync()->tick());
-            if (Status stop = eng_.fail_stop(); !stop.ok()) return stop;
-            if (!synced.ok()) return synced;
-            return push_drivers();
-        }
         if (client_channel::is_link(ch, core::interface::ChannelOp::close)) {
-            transport_.forget_link();
-            eng_.sync_link_ended(transport_);
-            return host_.send_channel(conn_, client_channel::link_open());
+            // The window is gone, and the next one comes on this connection with its hello. Core is answered first: until
+            // then it drops what is said to the window, and a link that could not be made says so.
+            if (Status st = host_.send_channel(conn_, client_channel::link_open()); !st.ok()) return st;
+            return next_window();
+        }
+        if (L6SyncTransport::from_the_window(ch) && !L6SyncTransport::handles(ch)) {
+            // Core passes on what the window calls app.pair.*. Under any other name than the sync's it means nothing here,
+            // and its number is the window's own choice: it must not close or feed a connection of an AI's.
+            return end_link("a channel that is not the sync's");
+        }
+        if (L6SyncTransport::handles(ch)) {
+            return hear_window(ch);
         }
         if (ch.op == core::interface::ChannelOp::open) {
             if (ch.name == "nexus.mcp" || ch.name == "nexus.engine.rpc") {
@@ -7136,6 +7300,7 @@ public:
             return host_.send_channel(conn_, reply);
         }
         if (ch.name == "nexus.runtime.drain") {
+            if (Status ls = settle_link_for_drain(); !ls.ok()) return ls;
             if (Status fs = flush_deferred_replies(); !fs.ok()) return fs;
             // Refuse before entering the terminal drain path. Core leaves both
             // sides running and returns Code::busy to its swap caller.
@@ -7171,6 +7336,12 @@ private:
     const Handle& conn_;
     UnifiedServerEngine& eng_;
     L6SyncTransport& transport_;
+    static constexpr std::int64_t kDrainSettlesMs = 500;
+    static constexpr std::size_t kMostUnsent = 1024u * 1024u;
+    PairServerEnd link_;
+    bool heard_ = false;            // bytes of the window's came since the last step
+    std::int64_t stepped_ms_ = 0;
+    bool opened_ = false;
     std::uint64_t last_gen_ = 0;
     std::shared_ptr<std::deque<core::interface::Channel>> deferred_replies_ =
         std::make_shared<std::deque<core::interface::Channel>>();
@@ -7196,7 +7367,41 @@ public:
         win_.refresh_overlay(/*reload=*/true);
         if (Status os = say_overlay(); !os.ok()) return os;
         if (Status st = host_.send_heartbeat(conn_, beat.round); !st.ok()) return st;
-        return tick_link();
+        (void)win_.tick_window_sync();
+        return settle_link();
+    }
+
+    // The window's sync could not take something of the server's, at whichever tick: the link ends, and this window goes
+    // on, showing what it had, until the server makes another. Were this child to exit, core would restart the server.
+    Status settle_link() {
+        if (win_.link_refused()) transport_.drop_sync_incoming();   // read no more, and must not fill
+        const auto why = win_.take_link_error();
+        if (!transport_.core_lost().ok()) return transport_.core_lost();
+        if (!why || !link_.end()) return Status{};
+        const std::string words = link_words(*why);
+        std::fprintf(stderr, "nexus window: the link to the server ended: %s\n", words.c_str());
+        transport_.down();
+        if (Status st = transport_.say(core::interface::ChannelOp::close, words); !st.ok()) return st;
+        return transport_.say(core::interface::ChannelOp::open);
+    }
+
+    Status hear_server(const core::interface::Channel& ch) {
+        if (L6SyncTransport::about_the_link(ch)) {
+            if (ch.op == core::interface::ChannelOp::close) {
+                if (!link_.close_heard()) return Status{};
+                transport_.down();
+                if (win_.link_refused()) return Status{};
+                return transport_.say(core::interface::ChannelOp::open);
+            }
+            if (!link_.open_heard()) return Status{};
+            transport_.again();
+            win_.link_again();
+        } else {
+            if (!link_.up()) return Status{};   // of the link that ended
+            if (Status st = transport_.accept(ch); !st.ok()) win_.link_failed(st.what);
+        }
+        (void)win_.tick_window_sync();
+        return settle_link();
     }
 
     Status on_frame_tick(const core::interface::FrameTick& tick) override {
@@ -7214,6 +7419,7 @@ public:
         if (Status rs = win_.render_surface_rgba(
                 surface_mod_, surface_fn_, "", tick.frame_number, w, h, frame_rgba_, scale, caret,
                 /*follow_active_tab=*/true); !rs.ok()) return rs;
+        if (Status ls = settle_link(); !ls.ok()) return ls;
 
         // Before the answer: a still picture says nothing of the overlay's settings, which may have changed.
         win_.refresh_overlay(/*reload=*/false);
@@ -7268,10 +7474,7 @@ public:
     }
 
     Status on_channel(const core::interface::Channel& ch) override {
-        if (L6SyncTransport::handles(ch)) {
-            if (Status st = transport_.accept(ch); !st.ok()) return st;
-            return tick_link();
-        }
+        if (L6SyncTransport::handles(ch)) return hear_server(ch);
         if (std::string why; client_channel::decode_restart_failed(ch, why)) {
             win_.window_restart_failed(why);
             return Status{};
@@ -7326,18 +7529,11 @@ public:
     }
 
 private:
-    // A server whose wire this window cannot read does not end the window: it stays, and says which end to update
-    // (v1.0.80 View::refusal). Any other fault of the link ends it, and core starts another.
-    Status tick_link() {
-        const auto status = win_.tick_window_sync();
-        if (status.code != sync::Code::VersionMismatch) return l6_sync_status(status);
-        transport_.drop_sync_incoming();   // the refused link is read no more, and must not fill
-        return Status{};
-    }
     runtime::AppHost& host_;
     const Handle& conn_;
     UnifiedWindowEngine& win_;
     L6SyncTransport& transport_;
+    PairWindowEnd link_;
     std::unique_ptr<application::SurfaceBridge> surface_;
 #if defined(__APPLE__)
     core::window::TextCaret last_sent_caret_{};
@@ -7513,11 +7709,17 @@ int run_unified_l6_side(
             write_opt_error(options, s.what);
             return static_cast<int>(s.code);
         }
+        bool idle = true;       // nothing of core's waited at the last look
         while (host.phase() == runtime::AppPhase::ready || host.phase() == runtime::AppPhase::draining) {
             if (Status fs = handler.flush_deferred_replies(); !fs.ok()) {
                 if (fs.code == Code::closed && host.phase() == runtime::AppPhase::closed) return 0;
                 write_opt_error(options, fs.what);
                 return static_cast<int>(fs.code);
+            }
+            if (Status ls = handler.step_in_turn(idle); !ls.ok()) {
+                if (ls.code == Code::closed && host.phase() == runtime::AppPhase::closed) return 0;
+                write_opt_error(options, ls.what);
+                return static_cast<int>(ls.code);
             }
             bool got_msg = false;
             Status s = host.poll_recv_once(borrowed.handle, handler, got_msg);
@@ -7526,16 +7728,19 @@ int run_unified_l6_side(
                 write_opt_error(options, s.what);
                 return static_cast<int>(s.code);
             }
+            idle = !got_msg;
             if (Status fs = handler.flush_deferred_replies(); !fs.ok()) {
                 if (fs.code == Code::closed && host.phase() == runtime::AppPhase::closed) return 0;
                 write_opt_error(options, fs.what);
                 return static_cast<int>(fs.code);
             }
-            if (!got_msg &&
+            if (!got_msg && !handler.step_waits() &&
                 (server_eng.has_active_async_work() || server_eng.has_open_seat_endpoints()) &&
                 !server_eng.has_pending_async_completions() &&
                 !handler.has_deferred_replies()) {
-                const int slice_ms = server_eng.has_active_async_work() ? 2 : server_wait_ms(server_eng.drivers_at_work());
+                // With something still to be sent, soon again: this wait does not see that core has read more.
+                const int slice_ms = server_eng.has_active_async_work() ? 2
+                    : server_wait_ms(server_eng.drivers_at_work() || host.session().unsent() != 0);
                 if (server_eng.wait_for_seat_or_async_wakeup(slice_ms, borrowed.handle.get())) {
                     if (Status wfs = handler.flush_deferred_replies(); !wfs.ok()) {
                         if (wfs.code == Code::closed && host.phase() == runtime::AppPhase::closed) return 0;
@@ -7547,15 +7752,17 @@ int run_unified_l6_side(
             if (!got_msg && host.phase() == runtime::AppPhase::ready) {
                 // Nothing from the parent: look at the drivers, on this loop's own pace and not the heartbeat's.
                 if (Status ps = handler.push_drivers(); !ps.ok()) {
+                    if (ps.code == Code::closed && host.phase() == runtime::AppPhase::closed) return 0;
                     write_opt_error(options, ps.what);
                     return static_cast<int>(ps.code);
                 }
                 if (!server_eng.has_active_async_work() && !server_eng.has_open_seat_endpoints() &&
-                    !handler.has_deferred_replies()) {
-                    wait_for_message(borrowed.handle, server_wait_ms(server_eng.drivers_at_work()));
+                    !handler.has_deferred_replies() && !handler.step_waits()) {
+                    // For core to say something, or to have read more of what it was sent.
+                    core::platform::wait_ready(borrowed.handle, host.session().unsent() != 0, server_wait_ms(server_eng.drivers_at_work()));
                 }
             } else if (!got_msg) {
-                wait_for_message(borrowed.handle, kDriversQuietWaitMs);
+                core::platform::wait_ready(borrowed.handle, host.session().unsent() != 0, kDriversQuietWaitMs);
             }
         }
         return 0;
@@ -7600,11 +7807,25 @@ int run_unified_l6_side(
         write_opt_error(options, st.what);
         return static_cast<int>(st.code);
     }
+    std::size_t stuck_at = 0;       // what was unsent at the last turn that waited
     while (host.phase() == runtime::AppPhase::ready || host.phase() == runtime::AppPhase::draining) {
         // The parent may have nothing to say for as long as it likes (a menu held open, the Mac asleep): only a message
         // that has begun is timed.
-        while (!wait_for_message(borrowed.handle, 1000)) {}
-        Status s = host.recv_once(borrowed.handle, handler);
+        Status s;
+        if (const auto waits = host.session().unsent(); waits != 0) {
+            // And while it has not read all that this window said, that is sent as it reads.
+            bool got = false;
+            s = host.poll_recv_once(borrowed.handle, handler, got);
+            if (s.ok() && !got) {
+                // Room for a byte may be too little for what is next (a descriptor, on macOS). So room is watched for only
+                // after a turn in which something went: never a tight loop.
+                core::platform::wait_ready(borrowed.handle, waits != stuck_at, 5);
+                stuck_at = waits;
+            }
+        } else {
+            if (!wait_for_message(borrowed.handle, 1000)) continue;
+            s = host.recv_once(borrowed.handle, handler);
+        }
         if (!s.ok()) {
             if (s.code == Code::closed && host.phase() == runtime::AppPhase::closed) return 0;
             write_opt_error(options, s.what);
@@ -7625,55 +7846,6 @@ namespace {
 static_assert(sync::kUploadChunkBytes + sync::kMaxUploadNameBytes + sync::kMaxUploadSessionBytes + 256u <=
                   core::link::kDefaultTxQueueLimit,
               "an upload chunk must fit the link's send queue");
-
-// Bridges Core Layer 4 SSP named channels to Engine Layer A10 sync::ChannelTransport.
-class SspSyncBridge final : public sync::ChannelTransport {
-public:
-    explicit SspSyncBridge(core::link::Session& session, std::uint64_t conn_id = 1)
-        : session_(session), conn_id_(conn_id) {}
-
-    std::uint64_t connection_id() const override { return conn_id_; }
-    void set_connection_id(std::uint64_t conn_id) { conn_id_ = conn_id; }
-
-    void reset() { ids_.clear(); ++conn_id_; }
-    void bind_existing_channels() {
-        for (core::link::ChannelId cid : session_.channels()) {
-            core::link::ChannelStatus st;
-            if (session_.channel_status(cid, st) && st.open && !st.name.empty()) {
-                ids_[st.name] = cid;
-            }
-        }
-    }
-
-    sync::Status send(const std::string& channel, const void* data, std::size_t size) override {
-        bind_existing_channels();
-        auto it = ids_.find(channel);
-        if (it == ids_.end()) {
-            core::link::ChannelId cid = 0;
-            const auto os = session_.open_channel(channel, cid);
-            if (!os.ok()) return sync::Status::make(sync::Code::Failed, os.what);
-            it = ids_.emplace(channel, cid).first;
-        }
-        const auto ws = session_.write_channel(it->second, data, size);
-        if (!ws.ok()) return sync::Status::make(sync::Code::Failed, ws.what);
-        return sync::Status::ok();
-    }
-
-    sync::Status receive(const std::string& channel, void* data, std::size_t capacity, std::size_t& out_got) override {
-        out_got = 0;
-        bind_existing_channels();
-        auto it = ids_.find(channel);
-        if (it == ids_.end()) return sync::Status::ok();
-        const auto rs = session_.read_channel(it->second, data, capacity, out_got);
-        if (!rs.ok()) return sync::Status::make(sync::Code::Failed, rs.what);
-        return sync::Status::ok();
-    }
-
-private:
-    core::link::Session& session_;
-    std::uint64_t conn_id_ = 1;
-    std::map<std::string, core::link::ChannelId> ids_;
-};
 
 }  // namespace
 
@@ -7845,6 +8017,9 @@ int run_ssp_server_loop(
     core::link::Session session(sopts, cipher, udp, core::link::system_clock());
     SspSyncBridge sync_bridge(session);
     bool sync_started = false;
+    PairServerEnd window_link;      // a link that ended is made again after a rest (pair_link.h)
+    bool resting = false;
+    const auto now_ms = [] { return core::link::system_clock().now_ms(); };
     std::uint64_t restarts = 0;
 
     // A channel's line so far, never more than kMaxChannelLineBytes of it (channel_lines.h, line_buffer.h).
@@ -7867,13 +8042,23 @@ int run_ssp_server_loop(
             rx_lines.clear();
             sync_bridge.reset();
         }
-        if (session.connected() && !sync_started) {
+        const auto link_ended = [&] {
+            engine.stop_sync_channel();
+            sync_started = false;
+            (void)window_link.open_heard(now_ms());
+            resting = true;
+        };
+        if (sync_bridge.relink() && sync_started) link_ended();
+        if (session.connected() && !sync_started && (!resting || window_link.due(now_ms()))) {
             // Never replicate raw driver or bus records alongside the projected view.
             sync::ServerOptions remote;
             remote.text_session = text_session;
             remote.expose_kind = remote_window_record_kind;
+            remote.now_ms = link_now_ms;
             if (engine.start_sync_channel(sync_bridge, std::move(remote)).ok()) {
                 sync_started = true;
+                window_link.started(now_ms());
+                resting = false;
             }
         } else if (!session.connected() && sync_started) {
             engine.stop_sync_channel();
@@ -7882,6 +8067,10 @@ int run_ssp_server_loop(
         }
         if (sync_started) {
             engine.pump_sync();
+            // The server gave up on the window's link, or could not take what came on it: the window loses that link and
+            // nothing else, and is taken in again on the next.
+            if (const auto why = engine.take_sync_error()) sync_bridge.drop_link(*why);
+            if (sync_bridge.take_dropped() && engine.fail_stop().ok()) link_ended();
         } else {
             (void)engine.tick_bus();
         }
@@ -7997,6 +8186,7 @@ static Status text_roundtrip(core::link::Session& session, core::link::Clock& cl
     while (clock.now_ms() - start < options.timeout_ms) {
         if (auto st = session.tick(); !st.ok()) return {Code::os, 0, st.what};
         if (session.peer_restarts()) return {Code::busy, 0, "server restarted, check --read-latest before resending"};
+        (void)bridge.relink();
         if (auto st = window.tick_window_sync(); !st.is_ok()) return {Code::os, 0, st.message};
         if (syncer.ready()) {
             std::uint64_t open = 0;
@@ -8105,14 +8295,20 @@ Status run_ssp_client(
     UnifiedWindowEngine win_eng(client_cfg);
     if (Status ws = win_eng.open(&sync_bridge); !ws.ok()) return ws;
 
+    // One turn of the window's end of the link: whichever end lets go of it, there is another.
+    const auto turn = [&] {
+        (void)session.tick();
+        (void)sync_bridge.relink();
+        (void)win_eng.tick_window_sync();
+        if (win_eng.take_link_error()) sync_bridge.let_go();
+    };
     auto rpc_roundtrip = [&](const std::string& json_line, std::string& reply_out) -> bool {
         const std::string payload = json_line + "\n";
         if (!session.write_channel(mcp_cid, payload.data(), payload.size()).ok()) return false;
         const std::int64_t dl = core::link::system_clock().now_ms() + (options.gateway_port ? 30000 : 5000);
         std::string accum;
         while (core::link::system_clock().now_ms() < dl) {
-            (void)session.tick();
-            (void)win_eng.tick_window_sync();
+            turn();
             std::string chunk;
             if (session.read_channel_string(mcp_cid, 262144, chunk).ok() && !chunk.empty()) {
                 accum.append(chunk);
@@ -8178,9 +8374,8 @@ Status run_ssp_client(
     // 4. Pump A10 WindowSync until A2 Store records replicate over SSP
     const std::int64_t sync_dl = core::link::system_clock().now_ms() + (options.gateway_port ? 30000 : 5000);
     while (core::link::system_clock().now_ms() < sync_dl) {
-        (void)session.tick();
+        turn();
         if (win_eng.window_sync()) {
-            (void)win_eng.tick_window_sync();
             if (win_eng.window_sync()->ready() &&
                 !win_eng.window_sync()->list("sprint").empty() &&
                 win_eng.window_sync()->get("fleet_machine", "vision").has_value()) {

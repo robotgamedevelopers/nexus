@@ -153,6 +153,7 @@ public:
 
 private:
     core::platform::Status refuse(core::platform::Code code, const std::string& what, bool peer_closed = false);
+    core::platform::Status refuse_send(const core::platform::Status& s);
     core::platform::Status validate_channel_outbound(const core::interface::Channel& ch) const;
     core::platform::Status send_channel_wire(const core::platform::Handle& connection,
                                              const core::interface::Channel& channel);

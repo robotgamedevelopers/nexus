@@ -7,6 +7,8 @@
 //   3. a restart whose new window does not start leaves the old one as it was;
 //   4. a window that is killed, and then a server that is killed, come back by themselves, and the rescue view goes;
 //   5. "/quit", typed: no window, the server still there; opened again, what was typed is there;
+//   0. (hurt, on its own) a window that hangs, one that sends what nobody can read, and one that floods a server that is busy: each
+//      costs the window alone. The server is the same process, and its AI's turn goes on through all of it;
 //   6. nexus quits: the window first, and the server ends by itself with its store closed.
 #include "app/engine/application_pair.h"
 #include "app/engine/composer_checkpoint.h"
@@ -15,8 +17,10 @@
 #include "core/window/internal.h"
 
 #include <csignal>
+#include <fstream>
 #include <iostream>
 #include <thread>
+#include <unistd.h>
 
 namespace {
 
@@ -33,12 +37,80 @@ void must(bool ok, const std::string& what) {
     if (!ok) throw std::runtime_error(what);
 }
 
+// The AI of a server child: a turn that says a word every 20 ms until it is told to end, and leaves each in a file, so
+// that the program can see that the same turn goes on.
+class SlowTurn final : public nexus::app::drivers::ProcessHost {
+public:
+    explicit SlowTurn(std::filesystem::path dir) : dir_(std::move(dir)) {}
+    nexus::app::drivers::Status spawn(const nexus::app::drivers::HarnessLaunchSpec&, const std::vector<int>&,
+                                      std::unique_ptr<nexus::app::drivers::ProcessHandle>& out) override {
+        out = std::make_unique<Handle>(dir_);
+        return nexus::app::drivers::Status::ok();
+    }
+    nexus::app::drivers::Status adopt(const nexus::app::drivers::HandoverProcessState&,
+                                      std::unique_ptr<nexus::app::drivers::ProcessHandle>&) override {
+        return nexus::app::drivers::Status::refused("no adoption here");
+    }
+
+private:
+    class Handle final : public nexus::app::drivers::ProcessHandle {
+    public:
+        explicit Handle(std::filesystem::path dir) : dir_(std::move(dir)) {}
+        nexus::app::drivers::Status write_line(std::string_view line) override {
+            if (line.find("\"type\":\"user\"") != std::string_view::npos) turning_ = true;
+            return nexus::app::drivers::Status::ok();
+        }
+        nexus::app::drivers::Status close_stdin() override { return nexus::app::drivers::Status::ok(); }
+        nexus::app::drivers::Status read_lines(int, std::vector<std::string>& out, bool& eof) override {
+            out.clear();
+            eof = false;
+            const auto now = std::chrono::steady_clock::now();
+            if (!turning_ || now - last_ < std::chrono::milliseconds(20)) return nexus::app::drivers::Status::ok();
+            last_ = now;
+            out.push_back(nexus::app::test::make_text_delta("word " + std::to_string(++words_) + " "));
+            std::ofstream(dir_ / "words", std::ios::trunc) << words_;
+            return nexus::app::drivers::Status::ok();
+        }
+        nexus::app::drivers::ProcessExit poll_exit() override { return {}; }
+        nexus::app::drivers::Status terminate(bool) override { return nexus::app::drivers::Status::ok(); }
+        std::int64_t pid() const override { return 7001; }
+        nexus::app::drivers::Status detach_for_handover(nexus::app::drivers::HandoverProcessState&) override {
+            return nexus::app::drivers::Status::refused("no handover here");
+        }
+
+    private:
+        std::filesystem::path dir_;
+        bool turning_ = false;
+        int words_ = 0;
+        std::chrono::steady_clock::time_point last_{};
+    };
+    std::filesystem::path dir_;
+};
+
+// A window child that goes wrong when the program leaves a file for it: "garble" writes bytes no message has into its
+// connection.
+void misbehave(const std::string& state) {
+    std::thread([dir = std::filesystem::path(state)] {
+        for (;;) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            std::error_code gone;
+            if (std::filesystem::remove(dir / "garble", gone)) {
+                const std::vector<char> junk(5000, static_cast<char>(0xA5));
+                (void)!::write(0, junk.data(), junk.size());
+            }
+        }
+    }).detach();
+}
+
 int child(ci::Side side, const std::string& state, const std::string& root, bool handover) {
     ae::EngineConfig config;
     config.state_dir = state;
     config.repo_root = root;
     config.login_home = state + "/home";
     config.day1_bridge_nova_clis = false;
+    SlowTurn ai(state);
+    if (side == ci::Side::server) config.driver_process_host_override = &ai;
+    else misbehave(state);
     NexusAppRunOptions options{};
     options.struct_size = sizeof(options);
     options.abi_version = NEXUS_APP_ABI_VERSION;
@@ -175,6 +247,98 @@ private:
 };
 
 constexpr std::uint32_t kEnter = 13, kBackspace = 8;
+
+// A window may lose itself and nothing else (Glenn, 2026-12-24: "a client may only lose its own connection").
+void hurt(const std::string& self, const std::string& root) {
+    Program nexus(self, root);
+    nexus.settled("the two come up");
+    const auto server = nexus.pid(Child::server);
+    const auto words = [&] {
+        int n = 0;
+        std::ifstream(nexus.state() / "words") >> n;
+        return n;
+    };
+    // The AI's turn, asked for in the window.
+    float x = 40;
+    nexus.until([&] {
+        nexus.click(x += 20, 16);
+        for (int i = 0; i < 50; ++i) nexus.turn();
+        nexus.type("go");
+        nexus.key(kEnter);
+        nexus.key(kEnter);      // the first may hold what was typed, and the second sends it
+        for (int i = 0; i < 150 && words() == 0; ++i) nexus.turn();
+        return words() > 0;
+    }, "the AI's turn begins");
+
+    const auto goes_on = [&](const std::string& what) {
+        nexus.settled(what + ": a window shows again");
+        must(nexus.pid(Child::server) == server, what + ": the server is the same process");
+        const int said = words();
+        nexus.until([&] { return words() > said + 5; }, what + ": the AI's turn goes on");
+    };
+
+    auto window = nexus.pid(Child::window);
+    require(::kill(static_cast<pid_t>(window), SIGSTOP) == 0, "the window hangs");
+    const int before = words();
+    // Much is said to it meanwhile, and nobody waits for it to read that.
+    const auto began = std::chrono::steady_clock::now();
+    for (int i = 0; i < 256; ++i) {
+        ci::Message piece;
+        piece.kind = ci::MessageKind::channel;
+        piece.channel = {ci::ChannelOp::data, 258, "app.pair.sync.blob", {}, std::vector<std::uint8_t>(64u * 1024u, 0)};
+        nexus.pair().from_server_for_test(std::move(piece));
+    }
+    require(std::chrono::steady_clock::now() - began < std::chrono::milliseconds(500), "what a window does not read holds nobody up");
+    nexus.until([&] { return nexus.pid(Child::window) != window; }, "a window that hangs is given up", 12);
+    require(words() > before + 20, "the AI spoke all the while");
+    must(nexus.pair().last_failure().find("window") != std::string::npos, "it is the window that failed: " + nexus.pair().last_failure());
+    goes_on("after a window that hung");
+
+    window = nexus.pid(Child::window);
+    std::ofstream(nexus.state() / "garble") << "now";
+    nexus.until([&] { return nexus.pid(Child::window) != window; }, "a window that cannot be read is given up", 12);
+    goes_on("after a window that could not be read");
+
+    // The server is busy for longer than a write may take, and its window is still sending: a paste of files, say.
+    require(::kill(static_cast<pid_t>(server), SIGSTOP) == 0, "the server is busy");
+    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(4);
+    while (std::chrono::steady_clock::now() < until) {
+        ci::Message piece;
+        piece.kind = ci::MessageKind::channel;
+        piece.channel = {ci::ChannelOp::data, 257, "app.pair.sync.cmd", {}, std::vector<std::uint8_t>(64u * 1024u, 0)};
+        nexus.pair().from_window_for_test(std::move(piece));
+        nexus.turn();
+    }
+    require(nexus.pid(Child::server) == server, "a busy server is not given up for what its window sends");
+    require(::kill(static_cast<pid_t>(server), SIGCONT) == 0, "and it goes on");
+    goes_on("after a flood beside a busy server");
+
+    // Messages that say nothing cost the program room all the same.
+    window = nexus.pid(Child::window);
+    require(::kill(static_cast<pid_t>(server), SIGSTOP) == 0, "the server is busy again");
+    int empty = 0;
+    for (; empty < 1000000 && nexus.pid(Child::window) == window; ++empty) {
+        ci::Message nothing;
+        nothing.kind = ci::MessageKind::channel;
+        nothing.channel = {ci::ChannelOp::data, 257, "app.pair.sync.cmd", {}, {0}};
+        nexus.pair().from_window_for_test(std::move(nothing));
+    }
+    require(::kill(static_cast<pid_t>(server), SIGCONT) == 0, "and goes on");
+    require(empty < 200000, "a window that sends them without end is given up in time");
+    goes_on("after a flood of nothing");
+
+    // It breaks its link and is gone at once: the next window is not made to wait for that link's rest.
+    window = nexus.pid(Child::window);
+    ci::Message junk;
+    junk.kind = ci::MessageKind::channel;
+    junk.channel = {ci::ChannelOp::data, 256, "app.pair.sync.state", {}, std::vector<std::uint8_t>(3000, 0xA5)};
+    nexus.pair().from_window_for_test(std::move(junk));
+    for (int i = 0; i < 20; ++i) nexus.turn();
+    require(nexus.pid(Child::window) == window && ::kill(static_cast<pid_t>(window), SIGKILL) == 0, "the window ends");
+    nexus.until([&] { return nexus.pid(Child::window) != window; }, "it is missed");
+    goes_on("after a window that broke its link and ended");
+    nexus.pair().quit_and_wait();
+}
 
 void run(const std::string& self, const std::string& root) {
     Program nexus(self, root);
@@ -313,7 +477,9 @@ int main(int argc, char** argv) {
         require(argc == 2, "expected the source root");
         std::string self;
         require(cp::self_path(self).ok(), "find this program");
-        run(self, std::filesystem::absolute(argv[1]).lexically_normal().string());
+        const std::string root = std::filesystem::absolute(argv[1]).lexically_normal().string();
+        run(self, root);
+        hurt(self, root);
         std::cout << "application pair passed\n";
     } catch (const std::exception& e) {
         std::cerr << e.what() << '\n';

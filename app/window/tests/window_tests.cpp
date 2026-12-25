@@ -820,6 +820,75 @@ void test_reply_images_out_of_sight_are_let_go_and_read_again() {
     CHECK(cache.find(id(8))->state == ReplyImageState::Refused && cache.find(id(8))->refusal_reason == "unreachable");
 }
 
+// The link ends with two images asked for and a third wanted while there is none: all three come on the next link, and no
+// slot is left waiting for an answer that was lost.
+void test_images_are_asked_for_again_on_a_new_link() {
+    store_ns::MemFs fs;
+    std::unique_ptr<store_ns::Store> store;
+    CHECK(store_ns::Store::open(fs, "img-again", store_ns::OpenOptions{}, store).is_ok());
+    sync_ns::MemoryChannelPair ch;
+    const auto later = [](const std::string&) {
+        sync_ns::ServerSync::BlobResolution r;
+        r.later = true;
+        return r;
+    };
+    auto srv = std::make_unique<sync_ns::ServerSync>(*store, ch.server_side());
+    srv->set_blob_resolver(later);
+    CHECK(srv->start().is_ok());
+    struct Port final : sync_ns::ChannelTransport {
+        sync_ns::ChannelTransport& inner;
+        bool down = false;
+        explicit Port(sync_ns::ChannelTransport& t) : inner(t) {}
+        sync_ns::Status send(const std::string& channel, const void* data, std::size_t size) override {
+            return down ? sync_ns::Status::make(sync_ns::Code::Busy, "the link is down") : inner.send(channel, data, size);
+        }
+        sync_ns::Status receive(const std::string& channel, void* data, std::size_t capacity, std::size_t& got) override {
+            return inner.receive(channel, data, capacity, got);
+        }
+    } port(ch.window_side());
+    sync_ns::WindowSync win(port);
+    CHECK(win.send_hello().is_ok());
+    pump(*srv, win);
+
+    ReplyImageCache cache;
+    const auto want = [&](const std::string& name) { (void)cache.want(name, "/w/" + name, "reply-image:9:/w/" + name, name, 1); };
+    const auto state = [&](const std::string& name) { return cache.find(name)->state; };
+    want("a.png");
+    want("b.png");
+    cache.sync_with_window(win);
+    pump(*srv, win);
+    CHECK(state("a.png") == ReplyImageState::Fetching && state("b.png") == ReplyImageState::Fetching);
+
+    srv->stop();
+    srv.reset();
+    for (const char* name : {sync_ns::kChannelState, sync_ns::kChannelCmd, sync_ns::kChannelBlob}) ch.drop_channel_queues(name);
+    port.down = true;
+    want("c.png");
+    cache.sync_with_window(win);
+    CHECK(state("c.png") == ReplyImageState::Wanted);
+
+    port.down = false;
+    srv = std::make_unique<sync_ns::ServerSync>(*store, ch.server_side());
+    srv->set_blob_resolver(later);
+    CHECK(srv->start().is_ok());
+    win.on_link_reconnected();
+    const auto png = make_valid_png(4, 3, 64);
+    for (int frame = 3; frame < 12; ++frame) {
+        want("a.png");
+        want("b.png");
+        want("c.png");
+        cache.sync_with_window(win);
+        pump(*srv, win);
+        for (const char* name : {"a.png", "b.png", "c.png"}) {
+            if (state(name) == ReplyImageState::Fetching) {
+                CHECK(srv->put_blob(std::string("reply-image:9:/w/") + name, store_ns::ByteSpan(png)).is_ok());
+            }
+        }
+        pump(*srv, win);
+    }
+    for (const char* name : {"a.png", "b.png", "c.png"}) CHECK(state(name) == ReplyImageState::Shown);
+}
+
 void test_issue_1098_image_quote_rich_copy_and_math() {
     const std::string md =
         "# Findings\n"
@@ -3829,6 +3898,7 @@ int main() {
     test_reply_images_out_of_sight_are_let_go_and_read_again();
     test_workspace_relative_image_fallback();
     test_reply_image_poster_viewport_geometry();
+    test_images_are_asked_for_again_on_a_new_link();
     test_inline_math_symbol_anywhere_1206();
     test_transcript_parse_blocks_desktop_port();
     test_viewport_soft_break_joins_desktop_port();

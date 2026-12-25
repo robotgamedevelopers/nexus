@@ -23,12 +23,18 @@ using Act = AppKeeper::Act;
 
 namespace {
 
-// A write a child does not take in this long has the child given up on (core's own peer, core/supervisor/peer.cpp, the
-// same). It holds the loop that long, so it is short; a child that is only slow has the socket's room before it.
-constexpr int kWriteMs = 2000;
+// For a hello, the one thing that is waited for. Nothing sent to a child is: what it does not take is kept for it.
+constexpr int kGreetingMs = 2000;
 // A window that owes a frame or a heartbeat this long has hung. The server's is longer: ending it ends every AI's turn.
 constexpr double kHeldInputSeconds = 5;
-constexpr double kWindowBudget = 5, kServerBudget = 30, kServerBeatEvery = 1;
+// What a window sends the server waits here once this much is on its way to the server unread: should the window end, what
+// is still here is dropped with it. A window sends its sync in pieces of 64 KiB (engine.cpp L6SyncTransport), so one larger
+// than kLargestPiece at once is not the window's to send.
+constexpr std::size_t kServerUnread = 64u * 1024u, kLargestPiece = 96u * 1024u, kLongestReason = 512;
+// A window that sends this much more than its server reads ends by itself, and so does a child that leaves this much unread:
+// twice the largest frame of the sync.
+constexpr std::size_t kMostHeld = 64u * 1024u * 1024u;
+constexpr double kWindowBudget = 5, kServerBudget = 30, kServerBeatEvery = 1, kReadSeconds = 0.005;
 
 std::uint64_t nanoseconds(double seconds) { return static_cast<std::uint64_t>(seconds * 1e9); }
 
@@ -36,8 +42,16 @@ const char* name_of(AppKeeper::Child child) {
     return child == AppKeeper::Child::server ? "application server" : "application window";
 }
 
+// The sync between the two children, which is passed on: by its names, and not whatever a child calls app.pair.*.
 bool pair_channel(const ci::Message& m) {
-    return m.kind == ci::MessageKind::channel && m.channel.name.rfind("app.pair.", 0) == 0;
+    if (m.kind != ci::MessageKind::channel) return false;
+    const auto& name = m.channel.name;
+    return name == "app.pair.sync.state" || name == "app.pair.sync.cmd" || name == "app.pair.sync.blob" || name == "app.pair.sync.private";
+}
+
+// What a message held here costs: all of it, for a window may send many that say nothing.
+std::size_t cost(const ci::Message& m) {
+    return sizeof m + m.channel.name.size() + m.channel.reason.size() + m.channel.payload.size();
 }
 
 bool sync_state(const ci::Message& m) {
@@ -53,7 +67,7 @@ ci::Message channel(ci::Channel said) {
 
 ci::Limits limits() {
     ci::Limits l;
-    l.io_timeout_ms = kWriteMs;
+    l.io_timeout_ms = kGreetingMs;
     return l;
 }
 
@@ -64,7 +78,12 @@ struct ApplicationPair::Process {
 
     // Hello was taken, and the handover, where it waits for one, was sent: what is sent now it reads once it is ready.
     bool can_take() const { return greeted && !expects_handover; }
-    cp::Status send(const ci::Message& m) { return session.send(connection, m); }
+    // Never waits for the child.
+    cp::Status send(ci::Message m) {
+        if (const auto st = session.post(connection, std::move(m)); !st.ok()) return st;
+        if (session.unsent() > kMostHeld) return {cp::Code::busy, 0, "it does not read what it is sent"};
+        return {};
+    }
 
     ci::Side side;
     bool expects_handover;
@@ -166,6 +185,7 @@ void ApplicationPair::carry_out() {
                     break;
                 case Act::recover:
                     held_.clear();
+                    held_bytes_ = 0;
                     link_.new_server();
                     server_synced_ = false;
                     server_beat_ = 0;
@@ -187,11 +207,16 @@ void ApplicationPair::carry_out() {
                     m.kind = ci::MessageKind::handover;
                     m.handover = {ci::Side::window, 1, std::exchange(handover_, {})};
                     window_->expects_handover = false;
-                    if (const auto st = window_->send(m); !st.ok()) lose(Child::window, st.what);
+                    if (const auto st = window_->send(std::move(m)); !st.ok()) lose(Child::window, st.what);
                     break;
                 }
                 case Act::end_link:
-                    held_.clear();
+                    // What the window that is gone still had to say is nobody's now.
+                    for (auto it = held_.begin(); it != held_.end();) {
+                        if (!pair_channel(*it)) { ++it; continue; }
+                        held_bytes_ -= cost(*it);
+                        it = held_.erase(it);
+                    }
                     window_synced_ = false;
                     if (server_ && server_->can_take()) {
                         link_.told();
@@ -288,7 +313,13 @@ void ApplicationPair::display_ticked(std::uint64_t present_at_ns) {
 
 cp::Status ApplicationPair::receive() {
     for (const Child child : {Child::server, Child::window, Child::next}) {
+        if (!at(child) || !at(child)->connection.valid()) continue;
+        if (const auto st = at(child)->session.flush(at(child)->connection); !st.ok()) lose(child, st.what);
+    }
+    for (const Child child : {Child::server, Child::window, Child::next}) {
+        const double began = AwakeClock::seconds();
         for (int i = 0; i < 32 && at(child) && at(child)->connection.valid(); ++i) {
+            if (i != 0 && AwakeClock::seconds() - began > kReadSeconds) break;     // the rest is for the next turn
             const auto* before = at(child).get();
             const auto st = read(child);
             if (st.code == cp::Code::busy) break;           // nothing more to read
@@ -301,6 +332,7 @@ cp::Status ApplicationPair::receive() {
         carry_out();
     }
     poll_exits();
+    send_to_server();
     if (keeper_.life(Child::server) == Life::up) beat_server();
     carry_out();
     return display_status_;
@@ -318,10 +350,7 @@ cp::Status ApplicationPair::greet(Child child) {
         m.kind = ci::MessageKind::handover;
         m.handover = {ci::Side::server, 1, {}};
         p.expects_handover = false;
-        if (auto st = p.send(m); !st.ok()) return st;
-    }
-    if (child == Child::server) {
-        for (auto& m : std::exchange(held_, {})) if (auto st = p.send(m); !st.ok()) return st;
+        if (auto st = p.send(std::move(m)); !st.ok()) return st;
     }
     keeper_.hello(child, AwakeClock::seconds());
     return {};
@@ -338,7 +367,10 @@ cp::Status ApplicationPair::read(Child child) {
     }
     ci::Message m;
     bool got = false;
-    if (auto st = p.session.poll_recv(p.connection, m, got); !st.ok()) return st;
+    if (auto st = p.session.poll_recv(p.connection, m, got); !st.ok()) {
+        if (st.code == cp::Code::busy) st.code = cp::Code::closed;     // a descriptor that never came: an end, with its reason
+        return st;
+    }
     if (!got) return {cp::Code::busy, 0, ""};
     if (m.kind == ci::MessageKind::ready) {
         if (m.ready.side != p.side) return {cp::Code::invalid, 0, "ready named the other side"};
@@ -357,7 +389,7 @@ cp::Status ApplicationPair::from_server(ci::Message& m) {
         // What it still says to a window that is gone is nobody's.
         if (!link_.passes() || !keeper_.linked() || !window_ || !window_->can_take()) return {};
         server_synced_ |= sync_state(m);
-        if (const auto st = window_->send(m); !st.ok()) lose(Child::window, st.what);
+        if (const auto st = window_->send(std::move(m)); !st.ok()) lose(Child::window, st.what);
     } else if (m.kind == ci::MessageKind::heartbeat && m.heartbeat.side == ci::Side::server &&
                m.heartbeat.round == server_beat_) {
         server_beat_ = 0;
@@ -365,13 +397,33 @@ cp::Status ApplicationPair::from_server(ci::Message& m) {
     return {};
 }
 
+void ApplicationPair::from_server_for_test(ci::Message m) {
+    if (const auto st = from_server(m); !st.ok()) lose(Child::server, st.what);
+    carry_out();
+}
+
+void ApplicationPair::from_window_for_test(ci::Message m) {
+    if (!window_) return;
+    if (const auto st = from_window(m); !st.ok()) lose(Child::window, st.what);
+    carry_out();
+}
+
 void ApplicationPair::to_server(ci::Message m) {
     if (!server_) return;
-    if (!server_->can_take()) {
-        held_.push_back(std::move(m));
-        return;
+    held_bytes_ += cost(m);
+    held_.push_back(std::move(m));
+    send_to_server();
+}
+
+void ApplicationPair::send_to_server() {
+    while (server_ && server_->can_take() && !held_.empty() && server_->session.unsent() <= kServerUnread) {
+        ci::Message m = std::move(held_.front());
+        held_.pop_front();
+        held_bytes_ -= cost(m);
+        // One that has no form is the window's fault and is dropped: only a connection that failed is the server's end.
+        if (const auto st = server_->send(std::move(m)); !st.ok() && st.code != cp::Code::invalid && st.code != cp::Code::too_long)
+            return lose(Child::server, st.what);
     }
-    if (const auto st = server_->send(m); !st.ok()) lose(Child::server, st.what);
 }
 
 void ApplicationPair::to_window(ci::Channel said) {
@@ -388,6 +440,8 @@ cp::Status ApplicationPair::from_window(ci::Message& m) {
         return {};
     }
     if (pair_channel(m)) {
+        if (m.channel.payload.size() > kLargestPiece || m.channel.reason.size() > kLongestReason) return {cp::Code::too_long, 0, "it sent more at once than it may"};
+        if (held_bytes_ + cost(m) > kMostHeld) return {cp::Code::too_long, 0, "it sent more than its server reads"};
         window_synced_ |= sync_state(m);
         to_server(std::move(m));
         return {};
@@ -492,7 +546,7 @@ cp::Status ApplicationPair::step(const ci::FrameTick& tick) {
             m.kind = ci::MessageKind::frame_tick;
             m.frame_tick = tick;
             if (pacer_.take(tick.frame_number, nanoseconds(now), m.frame_tick.present_at_ns)) {
-                if (const auto st = window_->send(m); !st.ok()) lose(Child::window, st.what);
+                if (const auto st = window_->send(std::move(m)); !st.ok()) lose(Child::window, st.what);
             }
         }
     }
@@ -535,7 +589,7 @@ void ApplicationPair::send_held_input() {
         held_input_.pop_front();
         if (!ci::input_for_minor(input, window_->session.agreed_minor())) continue;
         // An input larger than a frame holds was not sent, and the window goes on without it.
-        if (const auto st = window_->send(input); !st.ok() && st.code != cp::Code::too_long) return lose(Child::window, st.what);
+        if (const auto st = window_->send(std::move(input)); !st.ok() && st.code != cp::Code::too_long) return lose(Child::window, st.what);
     }
 }
 
@@ -550,7 +604,7 @@ void ApplicationPair::beat_window(std::uint64_t round) {
     ci::Message m;
     m.kind = ci::MessageKind::heartbeat;
     m.heartbeat = {ci::Side::window, round};
-    if (const auto st = window_->send(m); !st.ok()) return lose(Child::window, st.what);
+    if (const auto st = window_->send(std::move(m)); !st.ok()) return lose(Child::window, st.what);
     window_beat_ = round;
     window_beat_deadline_ = now + kWindowBudget;
 }
@@ -565,7 +619,8 @@ void ApplicationPair::beat_server() {
     ci::Message m;
     m.kind = ci::MessageKind::heartbeat;
     m.heartbeat = {ci::Side::server, ++server_round_};
-    if (const auto st = server_->send(m); !st.ok()) return lose(Child::server, st.what);
+    // Past what the window sent and still waits here: the server is not to be given up for how much that is.
+    if (const auto st = server_->send(std::move(m)); !st.ok()) return lose(Child::server, st.what);
     server_beat_ = server_round_;
     server_beat_deadline_ = now + kServerBudget;
     next_server_beat_ = now + kServerBeatEvery;
@@ -629,7 +684,7 @@ void ApplicationPair::quit_and_wait() {
         while (window_ && !held_input_.empty()) {
             auto input = std::move(held_input_.front());
             held_input_.pop_front();
-            if (ci::input_for_minor(input, window_->session.agreed_minor())) (void)window_->send(input);
+            if (ci::input_for_minor(input, window_->session.agreed_minor())) (void)window_->send(std::move(input));
         }
     }
     quit();
