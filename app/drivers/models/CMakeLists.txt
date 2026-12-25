@@ -327,11 +327,10 @@ endforeach()
 
 # Muse's connection to its nexus tools (app/drivers/tool_link.h): forfeited, asked back, or a new host.
 app_drivers_tlc(app_drivers_tlc_muse_tool_link MuseToolLink MuseToolLink.cfg pass NODEADLOCK)
-foreach(witness Deaf Stale)
-    string(TOLOWER ${witness} lower)
-    app_drivers_tlc(app_drivers_tlc_muse_tool_link_${lower} MuseToolLink witnesses/WMuseToolLink${witness}.cfg invariant
-                    PROPERTY Known NODEADLOCK)
-endforeach()
+app_drivers_tlc(app_drivers_tlc_muse_tool_link_deaf MuseToolLink witnesses/WMuseToolLinkDeaf.cfg invariant
+                PROPERTY Known NODEADLOCK)
+app_drivers_tlc(app_drivers_tlc_muse_tool_link_untold MuseToolLink witnesses/WMuseToolLinkUntold.cfg invariant
+                PROPERTY Told NODEADLOCK)
 foreach(seed 1 2 3 4)
     app_drivers_tlc(app_drivers_tlc_muse_tool_link_trace_${seed} MuseToolLinkTrace MuseToolLinkTrace.cfg pass
                     WALK app_drivers_tool_link_walk DATA MuseToolLinkTraceData SEED ${seed} STEPS 300)

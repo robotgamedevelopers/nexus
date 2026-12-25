@@ -63,14 +63,13 @@ void ToolLink::give_up(const std::string& why, std::vector<std::string>& log) {
 bool ToolLink::on_line(const JsonValue& doc, std::vector<std::string>& replies, std::vector<std::string>& log) {
     const auto method = doc.get_str("method");
     if (method && *method == "mcpServer/forfeited" && doc.get("id") == nullptr) {
-        const JsonValue none;
         const JsonValue* params = doc.get("params");
-        if (params == nullptr || !params->is_object()) params = &none;
-        const std::string reason = plain(params->get_str("reason").value_or(""));
+        const auto said = [params](std::string_view key) { return params ? params->get_str(key) : std::nullopt; };
+        const std::string reason = plain(said("reason").value_or(""));
         cause_ = "the harness ended the connection: " + std::string(reason_words(reason)) + " (" +
                  (reason.empty() ? "none given" : reason) + ")";
-        const auto session = params->get_str("sessionId");
-        const auto server = params->get_str("server");
+        const auto session = said("sessionId");
+        const auto server = said("server");
         if (!session || !server) {
             give_up("the notice named no session or server to reconnect", log);
             return true;

@@ -9,8 +9,10 @@
 (* truth, Muse's; link is nexus's view. nexus asks for a reconnect on a    *)
 (* forfeit, again after a refusal up to Limit times, and then holds the    *)
 (* link down; the next turn ends the host and starts a new one. Requests   *)
-(* are numbered, and only the answer to the latest counts. The AI is told  *)
-(* once, with the next tool result it is given.                            *)
+(* are numbered, and only the answer to the latest counts (with forfeits   *)
+(* alone, whose lines come in order, there is never an older one: it is    *)
+(* there for v1's Close and Drop, when they come). The AI is told once,    *)
+(* with the next tool result it is given.                                  *)
 (*                                                                         *)
 (* Kept out, as the code has none of it: a connection that ends with no    *)
 (* notice, and one nexus's own side ends (v1's Close, Hear and Drop); a    *)
@@ -62,8 +64,8 @@ Read ==
     /\ LET m == Head(hq) IN
        CASE m.kind = "forfeit" /\ Fault = "deaf" -> UNCHANGED <<link, tries, asked, dq, note>>
          [] m.kind = "forfeit" -> Room(dq) /\ link' = "reconnecting" /\ Ask /\ UNCHANGED <<tries, note>>
-         [] link # "reconnecting" \/ (m.n # asked /\ Fault # "stale") -> UNCHANGED <<link, tries, asked, dq, note>>
-         [] m.ok -> link' = "up" /\ tries' = 0 /\ note' = "reconnected" /\ UNCHANGED <<asked, dq>>
+         [] link # "reconnecting" \/ m.n # asked -> UNCHANGED <<link, tries, asked, dq, note>>
+         [] m.ok -> link' = "up" /\ tries' = 0 /\ note' = (IF Fault = "untold" THEN note ELSE "reconnected") /\ UNCHANGED <<asked, dq>>
          [] tries < Limit -> Room(dq) /\ tries' = tries + 1 /\ Ask /\ UNCHANGED <<link, note>>
          [] OTHER -> link' = "down" /\ UNCHANGED <<tries, asked, dq, note>>
     /\ UNCHANGED <<conn, untold, steps>>
