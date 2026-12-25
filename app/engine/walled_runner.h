@@ -309,6 +309,8 @@ struct WalledRunRequest {
     // (git's own protocol, git_grant.h). What passes there is neither kept nor redacted; standard error is as ever. It
     // is given up once a program that was started has ended, and left to the caller when none was.
     std::shared_ptr<core::platform::Handle> broker_stdio;
+    // Worker: called with that connection once a program that was started has ended, before it is given up.
+    std::function<void(core::platform::Handle& connection, const WalledBackendOutcome& outcome)> broker_stdio_end;
     // BrokerOwned only: the run is in the AI's own room of workers (AsyncJobSpec::own_room).
     bool own_room = false;
 

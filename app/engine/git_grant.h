@@ -1,7 +1,8 @@
 // git for every AI, as v1.0.80 gave it (policy/nexus_policy.py ai-driver; drivers/rpc/nexus_rpc/git_grant.py):
 //   - its commits are its own: GIT_AUTHOR_* and GIT_COMMITTER_* from its registry row, else <Name> and
 //     <name>@robotgamedevelopers.ai;
-//   - the push guard's hooks (<state>/push-guard/git-hooks, which the fleet's push-guard play puts there) are its git's;
+//   - the push guard's hooks (git-hooks in <state>/push-guard, else in v1's ~/.nexus/server/push-guard, where the fleet's
+//     push-guard play puts it) are its git's;
 //   - a walled AI's fetch and push reach github.com and the listed git hosts with no key in its wall: its git speaks to
 //     the server (git_gateway.h), and the server runs ssh, outside that wall and in the broker's own, on the key of
 //     that AI's own ssh alias. The admin AI has the login's ssh and needs no such way.
@@ -35,7 +36,7 @@
 namespace nexus::app::engine {
 
 // How many of one AI's connections run at once, by the descriptors the process may have open (0: no limit): the rest
-// of them wait, in order, and none is refused. A run takes some eight.
+// of them wait, in order (how many: GitGateway::Limits). A run takes some eight.
 std::size_t git_runs_at_once(std::uint64_t descriptor_limit) noexcept;
 
 // The registry's rows as the last read gave them, shared by the loop and the workers. The last good answer is kept in
@@ -49,18 +50,22 @@ public:
     GitRows(std::string kept_file, std::function<std::uint64_t()> now_ms);
     [[nodiscard]] Rows now() const;
     [[nodiscard]] bool fresh() const;
-    // Worker: rows no older than a minute. One read at a time; those who came meanwhile have its answer.
+    [[nodiscard]] bool due() const;  // whether a read is worth making: not fresh, and none failed just now
+    // Worker: rows no older than a minute, or the last this server read when the registry does not answer. One read at a
+    // time; those who came meanwhile have its answer, a failure too.
     bool get(const Read& read, Rows& out, std::string& why);
 
 private:
-    static constexpr std::uint64_t kFreshMs = 60'000;
+    static constexpr std::uint64_t kFreshMs = 60'000, kAgainMs = 10'000;
     const std::string kept_file_;
     const std::function<std::uint64_t()> now_ms_;
     mutable std::mutex mu_;
     std::mutex reading_;
     Rows rows_;
     std::uint64_t read_at_ms_ = 0;
-    bool read_ = false;
+    bool read_ = false, failed_ = false;
+    std::uint64_t failed_at_ms_ = 0;
+    std::string failed_why_;
 };
 
 class GitGrant {
@@ -97,8 +102,8 @@ public:
 
     // The push guard: `hooks` empty when none is installed; not ok when it is not a folder of this user's that no one
     // else can change (v1 push_guard).
-    [[nodiscard]] static core::platform::Status push_guard(const std::string& state_dir, std::string& root,
-                                                           std::string& hooks);
+    [[nodiscard]] static core::platform::Status push_guard(const std::string& state_dir, const std::string& login_home,
+                                                           std::string& root, std::string& hooks);
     // The walled side's helper, as `<helper> <grant> <service> <repository>`.
     [[nodiscard]] static std::string helper_script(const std::string& connect_program);
 
@@ -114,6 +119,7 @@ private:
     void next(const std::string& ai);
     void ended(const std::string& ai);
     void refresh();
+    void take_ports_away();
     void log_once(const std::string& what);
     core::platform::Status write_grant(const std::string& ai, bool home_only, std::string& dir);
     static bool decide(const GitAsk& ask, const std::string& state_dir, const std::string& home, GitRows& rows,

@@ -10,6 +10,7 @@
 #include "core/tests/check.h"
 
 #if defined(__linux__) || defined(__APPLE__)
+#include <atomic>
 #include <cerrno>
 #include <fcntl.h>
 #include <poll.h>
@@ -266,6 +267,17 @@ void test_harness(drivers::Harness harness, const std::string& name) {
     CHECK(has(GitHostFixture::text(fs::path(rig.state) / "push-guard" / "git-hooks" / "pre-push"), "FORBIDDEN"));
     CHECK(has(GitHostFixture::text(fs::path(rig.state) / "drivers" / "git-grant" / "git-connect"), "git-connect <grant>"));
 
+    // An ssh that ends without a word is told of: git would wait for its host's first line.
+    a = rig.run("git ls-remote " + rig.host.url("o/missing.git"));
+    EXPECT(a, has(a, "remote error: nexus: the git host's ssh ended with exit 128 before any answer") && !has(a, "exit 0"));
+
+    // A git_hosts that does not read costs its own hosts, not github.com.
+    const fs::path config = fs::path(rig.state) / "profile" / "config.json";
+    GitHostFixture::put(config, R"({"git_hosts":{"Not A Host":{}}})");
+    a = rig.run("git ls-remote " + url + "; git ls-remote git@github.com:o/tool.git");
+    EXPECT(a, has(a, "remote error: nexus: config.json: git_hosts") && has(a, "remote error: nexus: emma has no ssh alias of its own for github.com"));
+    GitHostFixture::put(config, rig.host.profile());
+
     // The gateway against what is no AI's git.
     const auto port = static_cast<std::uint16_t>(std::atoi(GitHostFixture::text(way / "port").c_str()));
     CHECK(has(say(rig, port, std::string(64, 'a') + " git-upload-pack @" + rig.host.name + "/o/tool\n"), "not an AI of this server"));
@@ -286,23 +298,117 @@ void test_harness(drivers::Harness harness, const std::string& name) {
     // The server's ssh for it; what the host still runs is the host's (this one's sleeps, and hears of nothing).
     CHECK(rig.until([&] { return GitHostFixture::sh("! pgrep -f \"git-upload-pack 'o/slo[w]\" >/dev/null"); }, 10));
     (void)::kill(static_cast<pid_t>(slow), SIGKILL);
+    // A server that ends takes its port's number away before the port: nobody who listens there next is taken for it.
+    rig.eng->close();
+    CHECK(!fs::exists(way / "port"));
+}
+
+int dial(std::uint16_t port, bool reset_on_close) {
+    const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
+    struct sockaddr_in to{};
+    to.sin_family = AF_INET;
+    to.sin_port = htons(port);
+    to.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    const struct linger now = {1, 0};
+    if (reset_on_close) (void)::setsockopt(fd, SOL_SOCKET, SO_LINGER, &now, sizeof now);
+    if (fd >= 0 && ::connect(fd, reinterpret_cast<const struct sockaddr*>(&to), sizeof(to)) == 0) return fd;
+    if (fd >= 0) ::close(fd);
+    return -1;
+}
+
+// One AI's many connections cost the others and the server nothing, nor does a flood of nameless ones.
+void test_gateway_floods() {
+    engine::GitGateway::Limits limits;
+    limits.waiting = 2;
+    limits.all_waiting = 3;
+    engine::GitGateway gateway(limits);
+    CHECK(gateway.open([] {}).ok());
+    const auto ask = [&](const std::string& ai) {
+        const int fd = dial(gateway.port(), false);
+        const std::string line = gateway.token_of(ai, false) + " git-upload-pack o/r\n";
+        CHECK(::write(fd, line.data(), line.size()) == static_cast<ssize_t>(line.size()));
+        struct pollfd p = {fd, POLLIN, 0};
+        char buf[512];
+        const ssize_t n = ::poll(&p, 1, 300) > 0 ? ::read(fd, buf, sizeof buf) : 0;
+        ::close(fd);
+        return std::string(buf, static_cast<std::size_t>(std::max<ssize_t>(n, 0)));
+    };
+    CHECK(ask("emma").empty() && ask("emma").empty());
+    CHECK(has(ask("emma"), "ERR nexus: too many git connections wait already"));
+    CHECK(ask("wren").empty());
+    CHECK(has(ask("wren"), "too many"));
+    CHECK(gateway.take().size() == 3);
+    gateway.left("emma");
+    CHECK(ask("emma").empty() && has(ask("emma"), "too many"));
+
+    std::atomic<bool> over{false};
+    std::vector<std::thread> crowd;
+    for (int i = 0; i < 6; ++i) {
+        crowd.emplace_back([&, port = gateway.port()] {
+            while (!over.load()) {
+                if (const int fd = dial(port, true); fd >= 0) ::close(fd);
+            }
+        });
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    gateway.left("emma");
+    CHECK(ask("emma").empty());
+    CHECK(gateway.take().size() == 2);
+    const auto t0 = std::chrono::steady_clock::now();
+    gateway.close();
+    CHECK(std::chrono::steady_clock::now() - t0 < std::chrono::seconds(2));
+    over.store(true);
+    for (std::thread& t : crowd) t.join();
+}
+
+// A registry that does not answer: the last rows serve, and it is not asked at every connection.
+void test_registry_outage() {
+    std::uint64_t now = 1000;
+    int asked = 0;
+    bool up = false;
+    engine::GitRows rows("", [&] { return now; });
+    const engine::GitRows::Read read = [&](std::string& answer, std::string& why) {
+        ++asked;
+        answer = R"({"result":{"status":"ok"},"items":[{"kind":"friend","fields":{"name":"ada"}}]})";
+        why = "down";
+        return up;
+    };
+    engine::GitRows::Rows got;
+    std::string why;
+    CHECK(rows.due() && !rows.get(read, got, why) && why == "down");
+    CHECK(!rows.due() && !rows.get(read, got, why) && why == "down" && asked == 1);
+    up = true;
+    now += 10'000;
+    CHECK(rows.due() && rows.get(read, got, why) && got.count("ada") == 1 && asked == 2);
+    CHECK(!rows.due() && rows.get({}, got, why));
+    up = false;
+    now += 60'000;
+    got.clear();
+    CHECK(rows.due() && rows.get(read, got, why) && got.count("ada") == 1 && why.empty() && asked == 3);
+    CHECK(!rows.due() && rows.get(read, got, why) && asked == 3);
 }
 
 // A guard somebody else could change stops the start, of every AI.
 void test_guard_refused() {
     std::string root, hooks;
     const fs::path at = fs::canonical(fs::temp_directory_path()) / ("nx_gg_guard_" + std::to_string(::getpid()));
-    CHECK(engine::GitGrant::push_guard(at.string(), root, hooks).ok() && hooks.empty());
+    CHECK(engine::GitGrant::push_guard(at.string(), (at / "home").string(), root, hooks).ok() && hooks.empty());
     std::error_code ec;
     fs::create_directories(at / "real" / "git-hooks", ec);
     fs::create_directory_symlink(at / "real", at / "push-guard", ec);
     ::chmod((at / "real").c_str(), 0755);
     ::chmod((at / "real" / "git-hooks").c_str(), 0755);
-    CHECK(engine::GitGrant::push_guard(at.string(), root, hooks).ok() && hooks == (at / "real" / "git-hooks").string());
+    CHECK(engine::GitGrant::push_guard(at.string(), (at / "home").string(), root, hooks).ok() && hooks == (at / "real" / "git-hooks").string());
     ::chmod((at / "real" / "git-hooks").c_str(), 0775);
-    CHECK(!engine::GitGrant::push_guard(at.string(), root, hooks).ok());
+    CHECK(!engine::GitGrant::push_guard(at.string(), (at / "home").string(), root, hooks).ok());
+    // v1's place serves when the server's own has none; the server's own goes first.
+    const fs::path v1 = at / "home" / ".nexus" / "server" / "push-guard";
+    fs::create_directories(v1 / "git-hooks", ec);
+    ::chmod(v1.c_str(), 0755);
+    ::chmod((v1 / "git-hooks").c_str(), 0755);
+    CHECK(engine::GitGrant::push_guard((at / "none").string(), (at / "home").string(), root, hooks).ok() && hooks == (v1 / "git-hooks").string());
     fs::remove_all(at / "real", ec);
-    CHECK(!engine::GitGrant::push_guard(at.string(), root, hooks).ok());
+    CHECK(!engine::GitGrant::push_guard(at.string(), (at / "home").string(), root, hooks).ok());
     fs::remove_all(at, ec);
 }
 
@@ -327,6 +433,8 @@ int main(int argc, char** argv) {
     }
     const std::string only = argc == 3 ? argv[2] : "";
     test_guard_refused();
+    test_gateway_floods();
+    test_registry_outage();
     if (only.empty() || only == "claude") test_harness(drivers::Harness::Claude, "claude");
     if (only.empty() || only == "codex") test_harness(drivers::Harness::Codex, "codex");
 #else

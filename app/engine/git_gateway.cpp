@@ -10,11 +10,19 @@
 #include <arpa/inet.h>
 #include <cerrno>
 #include <fcntl.h>
+#include <cstddef>
 #include <netinet/in.h>
 #include <poll.h>
+#include <sys/ioctl.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
 #include <unistd.h>
+#if defined(__linux__)
+#include <linux/sockios.h>
+#include <linux/tcp.h>
+#else
+#include <netinet/tcp.h>
+#endif
 #endif
 
 namespace nexus::app::engine {
@@ -100,6 +108,14 @@ std::vector<GitAsk> GitGateway::take() {
     return std::exchange(asks_, {});
 }
 
+void GitGateway::left(const std::string& ai) {
+    std::lock_guard<std::mutex> lock(mu_);
+    const auto it = waiting_.find(ai);
+    if (it == waiting_.end()) return;
+    --all_waiting_;
+    if (--it->second == 0) waiting_.erase(it);
+}
+
 #if defined(_WIN32)
 
 Status GitGateway::open(std::function<void()>) { return Status{Code::invalid, 0, "no git gateway on this platform"}; }
@@ -107,6 +123,7 @@ void GitGateway::close() {}
 void GitGateway::run() {}
 bool GitGateway::hear(Unnamed&) { return false; }
 void refuse_git(GitAsk& ask, const std::string&) { ask.connection.reset(); }
+void end_unanswered_git(Handle&, const std::string&) {}
 
 #else
 
@@ -144,6 +161,8 @@ void GitGateway::close() {
     stop_read_.reset();
     std::lock_guard<std::mutex> lock(mu_);
     asks_.clear();
+    waiting_.clear();
+    all_waiting_ = 0;
 }
 
 bool GitGateway::hear(Unnamed& c) {
@@ -166,7 +185,16 @@ bool GitGateway::hear(Unnamed& c) {
     }
     {
         std::lock_guard<std::mutex> lock(mu_);
-        asks_.push_back(std::move(ask));
+        std::size_t& theirs = waiting_[ask.ai];
+        if (theirs < limits_.waiting && all_waiting_ < limits_.all_waiting) {
+            ++theirs;
+            ++all_waiting_;
+            asks_.push_back(std::move(ask));
+        }
+    }
+    if (ask.connection) {
+        refuse_git(ask, "too many git connections wait already; try again when some have ended");
+        return false;
     }
     if (wake_) wake_();
     return false;
@@ -196,7 +224,8 @@ void GitGateway::run() {
         }
         unnamed.swap(kept);
         if (polled[1].revents == 0) continue;
-        while (true) {
+        // So many a round, then the poll again: however fast they come, those already here are heard and the stop is seen.
+        for (int round = 0; round < 64; ++round) {
             const int fd = ::accept(static_cast<int>(listener_.get()), nullptr, nullptr);
             if (fd < 0 && (errno == EMFILE || errno == ENFILE)) {
                 // It stays in the listener's queue and the poll returns at once: not a loop that takes a processor.
@@ -204,22 +233,50 @@ void GitGateway::run() {
             }
             if (fd < 0) break;
             Handle h(fd);
-            if (fd >= fd_most || !set_flags(fd, true)) continue;
+            if (!set_flags(fd, true)) continue;
+            if (fd >= fd_most) {
+                GitAsk none;
+                none.connection = std::make_shared<Handle>(std::move(h));
+                refuse_git(none, "the server has too many connections; try again when some have ended");
+                continue;
+            }
             int on = 1;
 #if defined(SO_NOSIGPIPE)
             (void)::setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof on);
 #endif
             // An AI's side that is gone with its machine asleep is found by the system, not kept for ever.
             (void)::setsockopt(fd, SOL_SOCKET, SO_KEEPALIVE, &on, sizeof on);
-            if (unnamed.size() >= limits_.unnamed) unnamed.pop_front();
+            if (unnamed.size() >= limits_.unnamed) {
+                (void)hear(unnamed.front());  // what it has said by now counts
+                unnamed.pop_front();
+            }
             unnamed.push_back(Unnamed{std::move(h), {}, now + std::chrono::milliseconds(limits_.name_within_ms)});
         }
     }
 }
 
-void refuse_git(GitAsk& ask, const std::string& why) {
-    if (!ask.connection || !ask.connection->valid()) return;
-    const int fd = static_cast<int>(ask.connection->get());
+namespace {
+
+// Whether anything was ever sent on it, as the system counts; true when it does not say.
+bool sent_anything(int fd) {
+#if defined(__linux__)
+    struct tcp_info i{};
+    socklen_t n = sizeof i;
+    if (::getsockopt(fd, IPPROTO_TCP, TCP_INFO, &i, &n) != 0 || n < offsetof(struct tcp_info, tcpi_bytes_sent) + sizeof i.tcpi_bytes_sent) return true;
+    int queued = 0;
+    return i.tcpi_bytes_sent != 0 || ::ioctl(fd, SIOCOUTQ, &queued) != 0 || queued != 0;
+#elif defined(__APPLE__)
+    struct tcp_connection_info i{};
+    socklen_t n = sizeof i;
+    if (::getsockopt(fd, IPPROTO_TCP, TCP_CONNECTION_INFO, &i, &n) != 0 || n < sizeof i) return true;
+    return i.tcpi_txbytes != 0 || i.tcpi_snd_sbbytes != 0;
+#else
+    (void)fd;
+    return true;
+#endif
+}
+
+void send_git_error(int fd, const std::string& why) {
     const std::string packet = broker::git_error_packet(why);
 #if defined(MSG_NOSIGNAL)
     constexpr int kFlags = MSG_NOSIGNAL | MSG_DONTWAIT;
@@ -230,7 +287,20 @@ void refuse_git(GitAsk& ask, const std::string& why) {
     const ssize_t sent = ::send(fd, packet.data(), packet.size(), kFlags);
     (void)sent;
     (void)::shutdown(fd, SHUT_WR);
+}
+
+}  // namespace
+
+void refuse_git(GitAsk& ask, const std::string& why) {
+    if (!ask.connection || !ask.connection->valid()) return;
+    send_git_error(static_cast<int>(ask.connection->get()), why);
     ask.connection->reset();
+}
+
+void end_unanswered_git(Handle& connection, const std::string& why) {
+    if (!connection.valid()) return;
+    const int fd = static_cast<int>(connection.get());
+    if (!sent_anything(fd)) send_git_error(fd, why);
 }
 
 #endif

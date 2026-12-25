@@ -1192,7 +1192,11 @@ Status PlatformWallEnforcer::check_state_dir_allowlist(const std::string& seat_n
                         is_same_or_under_raw(f_path, f_state + "/server/ais/" + f_seat + "/memory") ||
                         (!is_write && (ro_bin_or_build_raw(f_state) ||
                                        ro_bin_or_build_raw(f_state + "/server")));
-        if (!ok) {
+        // Each AI's way to the server's git (git_grant.h) is that AI's alone.
+        const std::string ways = f_state + "/drivers/git-ways";
+        const bool anothers = is_same_or_under_raw(f_path, ways) && !is_same_or_under_raw(f_path, ways + "/" + f_seat + ".home") &&
+                              !is_same_or_under_raw(f_path, ways + "/" + f_seat + ".any");
+        if (!ok || anothers) {
             return Status{Code::invalid, 0,
                           "wall refused: path inside state_dir is outside seat allow-list: " + raw_label};
         }

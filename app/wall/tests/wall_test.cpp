@@ -427,6 +427,12 @@ void test_wall_floor_and_command_preflight(const std::string& base) {
     CHECK(std::find(kept.begin(), kept.end(), login_home + "/.nexus-vault-wrap/0123.key") == kept.end());
     CHECK(dropped.size() == 14);
 
+    // The push guard's hooks, which every walled git reads (app/engine/git_grant.h).
+    for (const char* in : {"/.nexus/push-guard", "/.nexus/server/push-guard/git-hooks"}) {
+        CHECK(wall_floor({login_home + in}, ai_home, login_home, {}, nullptr).size() == 1);
+    }
+    CHECK(wall_floor({login_home + "/.nexus/push-guard2"}, ai_home, login_home, {}, nullptr).empty());
+
     // The seats' MCP endpoints, ~/.nexus/mcp/<seat>/ep-*: the floor has no seat to narrow by, so an exception for the
     // directory would open every seat's endpoints to any grant. No place in it passes, this seat's own included, nor
     // the server's copy of it, in any case.

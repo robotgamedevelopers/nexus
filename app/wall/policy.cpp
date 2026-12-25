@@ -1477,6 +1477,7 @@ std::vector<std::string> wall_floor(const std::vector<std::string>& paths, const
                            under_path_casefolded(cand, base_root + "/harness-binaries") ||
                            under_strict_child(base_root + "/current/drivers") ||
                            under_strict_child(base_root + "/drivers") ||
+                           under_path_casefolded(cand, base_root + "/push-guard") ||
                            under_releases_drivers(base_root + "/releases");
                 };
                 const bool allowed_nx =
@@ -2288,7 +2289,7 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
                 for (const std::string& lh : login_home_forms) {
                     if (lh.empty()) continue;
                     const std::string nx = lh + "/.nexus";
-                    for (const char* ro_sub : {"/builds", "/harness-binaries", "/current", "/drivers", "/releases"}) {
+                    for (const char* ro_sub : {"/builds", "/harness-binaries", "/current", "/drivers", "/releases", "/push-guard", "/server/push-guard"}) {
                         if (match_os_under(norm_clean, nx + ro_sub) || match_os_under(norm_real, nx + ro_sub)) {
                             plan.refusals.push_back({"grant_inside_deny",
                                                      "write grant " + real + " targets read-only binary/build root"});

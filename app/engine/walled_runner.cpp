@@ -2049,7 +2049,10 @@ Status WalledProcessRunner::submit(WalledRunRequest req,
                 state->prepared, state->injected_secrets, state->deadline_ms, cancel_requested, bcb, bout);
         }
         release_post_spawn();
-        if (bout.launched && state->request.broker_stdio) state->request.broker_stdio->reset();
+        if (bout.launched && state->request.broker_stdio) {
+            if (state->request.broker_stdio_end) state->request.broker_stdio_end(*state->request.broker_stdio, bout);
+            state->request.broker_stdio->reset();
+        }
         if (exec_st.ok() && state->request.broker_after && bout.launched && !bout.timed_out && !bout.cancelled) {
             exec_st = state->request.broker_after(state->prepared.scratch_dir, bout, cancel_requested);
         }

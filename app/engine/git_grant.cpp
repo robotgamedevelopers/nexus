@@ -95,8 +95,19 @@ std::vector<broker::GitHost> listed_hosts(const std::string& state_dir, std::str
 
 std::size_t git_runs_at_once(std::uint64_t descriptor_limit) noexcept {
     if (descriptor_limit == 0) return 64;
-    return static_cast<std::size_t>(std::max<std::uint64_t>(4, descriptor_limit / 64));
+    return static_cast<std::size_t>(std::max<std::uint64_t>(4, descriptor_limit / 128));
 }
+
+namespace {
+// Of a limit of 10,240: 1,280 of one AI's wait and 2,560 of all, and 80 of one AI's run.
+GitGateway::Limits gateway_limits(std::uint64_t descriptor_limit) {
+    GitGateway::Limits l;
+    if (descriptor_limit == 0) return l;
+    l.waiting = static_cast<std::size_t>(std::max<std::uint64_t>(16, descriptor_limit / 8));
+    l.all_waiting = 2 * l.waiting;
+    return l;
+}
+}  // namespace
 
 // ---- The registry's rows -------------------------------------------------------------------------------------------
 
@@ -128,22 +139,38 @@ bool GitRows::fresh() const {
     return read_ && now_ms_() < read_at_ms_ + kFreshMs;
 }
 
+bool GitRows::due() const {
+    if (fresh()) return false;
+    std::lock_guard<std::mutex> lock(mu_);
+    return !failed_ || now_ms_() >= failed_at_ms_ + kAgainMs;
+}
+
 bool GitRows::get(const Read& read, Rows& out, std::string& why) {
     std::lock_guard<std::mutex> one(reading_);
-    bool ever = false;
-    {
+    // While the registry does not answer, the last rows it gave this server serve, as v1's drivers kept theirs.
+    const auto last = [&] {
         std::lock_guard<std::mutex> lock(mu_);
-        ever = read_;
-    }
-    // With no read to make, rows that were fresh when this was asked for do.
-    if (!fresh() && (read || !ever)) {
-        std::string answer, left_out;
-        Rows rows;
-        if (!read) {
-            why = "the AI registry's address could not be read";
+        if (!read_) {
+            why = failed_why_.empty() ? "the AI registry's address could not be read" : failed_why_;
             return false;
         }
-        if (!read(answer, why) || !broker::read_git_rows(answer, rows, left_out, why)) return false;
+        why.clear();
+        out = rows_;
+        return true;
+    };
+    if (!fresh()) {
+        std::string answer, left_out;
+        Rows rows;
+        if (!read || !due()) return last();
+        if (!read(answer, why) || !broker::read_git_rows(answer, rows, left_out, why)) {
+            {
+                std::lock_guard<std::mutex> lock(mu_);
+                failed_why_ = why;
+                failed_at_ms_ = now_ms_();
+                failed_ = true;
+            }
+            return last();
+        }
         if (!kept_file_.empty()) {
             broker::JsonValue doc = broker::JsonValue::make_object();
             for (const auto& [ai, row] : rows) {
@@ -167,6 +194,7 @@ bool GitRows::get(const Read& read, Rows& out, std::string& why) {
         std::lock_guard<std::mutex> lock(mu_);
         rows_ = std::move(rows);
         read_ = true;
+        failed_ = false;
         read_at_ms_ = now_ms_();
     }
     out = now();
@@ -185,7 +213,8 @@ struct GitGrant::Decided {
 
 GitGrant::GitGrant(WalledProcessRunner& runner, AsyncJobCoordinator& jobs, Config config)
     : runner_(runner), jobs_(jobs), config_(std::move(config)),
-      rows_(std::make_shared<GitRows>(config_.state_dir + "/broker/git-rows.json", config_.now_ms)) {}
+      rows_(std::make_shared<GitRows>(config_.state_dir + "/broker/git-rows.json", config_.now_ms)),
+      gateway_(gateway_limits(config_.descriptor_limit)) {}
 
 GitGrant::~GitGrant() { close(); }
 
@@ -199,8 +228,13 @@ std::string GitGrant::helper_script(const std::string& connect_program) {
     if (!connect_program.empty()) {
         return head + "exec " + quoted(connect_program) + " git-connect \"$port\" \"$1/token\" \"$2\" \"$3\"\n";
     }
+    // It ends with nc, and holds no end of git's own by then: a shell that waited for the whole pipeline would keep a git
+    // the server left waiting.
     return head +
-           "{ /bin/cat \"$1/token\" && printf ' %s %s\\n' \"$2\" \"$3\" && exec /bin/cat; } | /usr/bin/nc 127.0.0.1 \"$port\"\n";
+           "exec 3<&0\n"
+           "{ /bin/cat \"$1/token\" && printf ' %s %s\\n' \"$2\" \"$3\" && exec /bin/cat <&3; } | /usr/bin/nc 127.0.0.1 \"$port\" &\n"
+           "exec 3<&- >&-\n"
+           "wait $!\n";
 }
 
 Status GitGrant::open() {
@@ -218,6 +252,7 @@ Status GitGrant::open() {
     if (!folder.valid() || !put_file(static_cast<int>(folder.get()), "git-connect", helper_script(config_.connect_program), 0700)) {
         return refused("the git helper could not be written in " + state + "/drivers/git-grant");
     }
+    take_ports_away();
     if (Status st = gateway_.open([this] { jobs_.wake(); }); !st.ok()) return st;
     helper_ = state + "/drivers/git-grant/git-connect";
     refresh();
@@ -225,17 +260,29 @@ Status GitGrant::open() {
 #endif
 }
 
+void GitGrant::take_ports_away() {
+    std::error_code ec;
+    for (fs::directory_iterator it(config_.state_dir + "/drivers/git-ways", ec), end; !ec && it != end; it.increment(ec)) {
+        std::error_code gone;
+        fs::remove(it->path() / "port", gone);
+    }
+}
+
 void GitGrant::close() {
+    // Before the port is free: whoever listens on it next is not taken for the server.
+    if (gateway_.port() != 0) take_ports_away();
     gateway_.close();
     lanes_.clear();
 }
 
-Status GitGrant::push_guard(const std::string& state_dir, std::string& root, std::string& hooks) {
+Status GitGrant::push_guard(const std::string& state_dir, const std::string& login_home, std::string& root, std::string& hooks) {
     root.clear();
     hooks.clear();
 #if !defined(_WIN32)
-    const std::string place = state_dir + "/push-guard";
+    std::string place = state_dir + "/push-guard";
     struct stat st{};
+    // Where v1 had it, and nova-fleet's play puts it.
+    if (::lstat(place.c_str(), &st) != 0 && errno == ENOENT) place = login_home + "/.nexus/server/push-guard";
     if (::lstat(place.c_str(), &st) != 0 && errno == ENOENT) return {};
     const std::string at = real(place);
     // A link to nothing is not "none installed": somebody put it there.
@@ -249,6 +296,7 @@ Status GitGrant::push_guard(const std::string& state_dir, std::string& root, std
     hooks = at + "/git-hooks";
 #else
     (void)state_dir;
+    (void)login_home;
 #endif
     return {};
 }
@@ -282,7 +330,7 @@ Status GitGrant::write_grant(const std::string& ai, bool home_only, std::string&
 
 Status GitGrant::settings(const std::string& ai, bool admin, bool home_only, drivers::GitSettings& out) {
     out = drivers::GitSettings{};
-    if (!rows_->fresh()) refresh();
+    if (rows_->due()) refresh();
     const GitRows::Rows rows = rows_->now();
     broker::GitIdentityRow row;
     if (const auto it = rows.find(ai); it != rows.end()) row = it->second;
@@ -304,7 +352,7 @@ Status GitGrant::settings(const std::string& ai, bool admin, bool home_only, dri
             // With no row at all, what it has is not known yet.
             std::optional<std::string> https;
             const std::string home = broker::github_home(row);
-            if (home_only && !home.empty() && !row.github_alias.empty()) https = home;
+            if (home_only && !home.empty() && !row.github_alias.empty()) https = home + ".git";
             if (!home_only && (rows.count(ai) == 0 || !row.github_alias.empty())) https = "";
             out.config = broker::git_url_settings(hosts, ai, helper_, dir, https);
             out.read_dirs.push_back(fs::path(helper_).parent_path().string());
@@ -313,9 +361,9 @@ Status GitGrant::settings(const std::string& ai, bool admin, bool home_only, dri
         }
     }
     std::string root, hooks;
-    if (Status st = push_guard(config_.state_dir, root, hooks); !st.ok()) return st;
+    if (Status st = push_guard(config_.state_dir, config_.login_home, root, hooks); !st.ok()) return st;
     if (hooks.empty()) {
-        log_once("git: no push guard is installed at " + config_.state_dir + "/push-guard (nova-fleet's push-guard play): "
+        log_once("git: no push guard is installed at " + config_.login_home + "/.nexus/server/push-guard (nova-fleet's push-guard play): "
                  "nothing here looks at what an AI pushes");
     } else {
         out.config.emplace_back("core.hooksPath", hooks);
@@ -370,6 +418,7 @@ void GitGrant::next(const std::string& ai) {
     while (!lane.waiting.empty() && lane.running < most) {
         GitAsk ask = std::move(lane.waiting.front());
         lane.waiting.pop_front();
+        gateway_.left(ai);
         ++lane.running;
         start(std::move(ask));
     }
@@ -386,7 +435,9 @@ void GitGrant::ended(const std::string& ai) {
 bool GitGrant::decide(const GitAsk& ask, const std::string& state_dir, const std::string& home, GitRows& rows,
                       const GitRows::Read& read, broker::ProcessRunner& runner, Decided& out, std::string& why) {
     const std::vector<broker::GitHost> hosts = listed_hosts(state_dir, why);
-    if (!why.empty()) return false;
+    // A list that does not read costs its own hosts; github.com still answers (docs/policy.md, "Git hosts").
+    if (!why.empty() && ask.repository.front() == '@') return false;
+    why.clear();
     GitRows::Rows all;
     if (!rows.get(read, all, why)) return false;
     const auto it = all.find(ask.ai);
@@ -444,7 +495,7 @@ void GitGrant::start(GitAsk ask) {
     job.own_room = true;
     // Its address and password are the loop's to read, and only when a read is due.
     GitRows::Read read;
-    if (!rows_->fresh()) read = config_.registry ? config_.registry(why) : GitRows::Read{};
+    if (rows_->due()) read = config_.registry ? config_.registry(why) : GitRows::Read{};
     job.work = [held, decided, read, rows = rows_, state = config_.state_dir, home = config_.login_home,
                 runner = config_.runner](const std::atomic<bool>&) {
         decided->ok = decide(*held, state, home, *rows, read, *runner, *decided, decided->why);
@@ -487,6 +538,11 @@ void GitGrant::run(GitAsk ask, std::shared_ptr<Decided> decided) {
     req.argv = std::move(ssh.argv);
     req.own_room = true;
     req.broker_stdio = held->connection;
+    req.broker_stdio_end = [](Handle& connection, const WalledBackendOutcome& o) {
+        if (o.cancelled) return;
+        end_unanswered_git(connection, std::string("the git host's ssh ended with ") + (o.signaled ? "signal " : "exit ") +
+                                           std::to_string(o.exit_code) + " before any answer");
+    };
     req.broker_grant.net_tcp = {std::to_string(decided->route.port)};
     req.broker_key_secret = [decided](vault::SecretBytes& out) {
         const fs::path key(decided->key_file);

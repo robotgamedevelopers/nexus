@@ -1334,6 +1334,36 @@ void test_walled_job_and_driver_enforcement() {
             CHECK(dwrap_st.is_ok());
             for (int fd : ada_dfds) ::close(fd);
 
+            // git's settings in production (git_grant.h): the push guard, in either place, the helper and the AI's own way to
+            // the server's git are read; no other AI's way is, nor all of them, nor is the guard ever written.
+            {
+                const fs::path ways = prod_state / "drivers" / "git-ways";
+                const auto with_git = [&](const std::vector<fs::path>& dirs) {
+                    drv::HarnessLaunchOptions lopts;
+                    for (const fs::path& d : dirs) {
+                        fs::create_directories(d);
+                        lopts.wall.git.read_dirs.push_back(d.string());
+                    }
+                    std::vector<std::string> argv = {"/bin/sh"};
+                    std::vector<int> fds;
+                    const auto st = custom_enf.wrap_driver(ada_dcfg, lopts, argv, fds);
+                    for (int fd : fds) ::close(fd);
+                    if (!st.is_ok()) std::fprintf(stderr, "  with git's folders: %s\n", st.message().c_str());
+                    return st.is_ok();
+                };
+                CHECK(with_git({prod_state / "push-guard", prod_state / "drivers" / "git-grant", ways / "ada.home"}));
+                CHECK(with_git({prod_state / "server" / "push-guard", ways / "ada.any"}));
+                CHECK(!with_git({ways / "bob.any"}));
+                CHECK(!with_git({ways / "ada.any2"}));
+                CHECK(!with_git({ways}));
+                for (const fs::path& guard : {prod_state / "push-guard", prod_state / "server" / "push-guard"}) {
+                    jobs::WallSpec writes = ada_ws;
+                    writes.rw_paths.push_back(guard.string());
+                    core::held::SpawnRequest req = ada_req;
+                    CHECK(!custom_enf.wrap(writes, req).ok());
+                }
+            }
+
             // Row 1.3: in production the seat endpoints' config lives in ~/.nexus/mcp/<seat>/<endpoint>. The driver's
             // wall reads its own seat's endpoint and nothing else there; wall_floor keeps no ~/.nexus/mcp (nor
             // ~/.nexus/server/mcp, where nothing lives) exception, so no other read grant reaches any seat's.
