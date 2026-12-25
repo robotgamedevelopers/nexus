@@ -531,6 +531,7 @@ Status WindowSync::handle_snapshot_end(store::ByteSpan body) {
     history_first_ = std::move(staging_.history_first);
     ready_ = true;
     ++snapshots_applied_;
+    ++uncounted_arrivals_;      // one for another view (hide mode) has other rows at the same sequence
     catch_up_mark_ = (catch_up_mark_ | 1u) + 1u;    // whatever it brought was there before
 
     std::vector<store::WatchEvent> events;

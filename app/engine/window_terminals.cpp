@@ -169,7 +169,10 @@ void WindowTerminals::take_up(window::WindowShell& shell, double now_s) {
         std::fprintf(stderr, "nexus window: %zu terminals of the last launch are not opened again: %zu is the most\n", left,
                      kMostRestored);
     }
-    if (restored_selected_ != 0) (void)shell.select_tab(restored_selected_, now_s);
+    if (restored_selected_ == 0) return;
+    shell.sounds().set_held(true);      // the selection the window kept, not a press
+    (void)shell.select_tab(restored_selected_, now_s);
+    shell.sounds().set_held(false);
 }
 
 void WindowTerminals::show_restored(window::WindowShell& shell, double now_s) {

@@ -1036,6 +1036,7 @@ private:
     void show_secret_ask();
     std::string shown_secret_;      // the ask the dialog holds, empty for none
     std::uint64_t sync_link_id_ = 0;                     // its connection when win_sync_ last spoke on it
+    std::uint64_t terminals_link_id_ = 0;                // and when terminal_link_ did
     std::unique_ptr<terminals::TerminalWindowLink> terminal_link_;
     std::unique_ptr<WindowTerminals> terminal_tabs_;
     std::optional<std::pair<std::uint64_t, std::uint64_t>> roster_revision_;

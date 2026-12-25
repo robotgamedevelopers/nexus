@@ -119,6 +119,8 @@ private:
     WindowLink link_;
     // What the person did while there was no window to take it, in order: the pointer's moves are one, the last.
     std::deque<core::interface::Message> held_input_;
+    bool secret_input_ = false;     // the last frame said that what is typed goes into a secret
+    bool drop_typed_ = false;       // a window was lost so: what is typed is for nobody until the next one shows
     AppKeeper::Goal leave_ = AppKeeper::Goal::run;  // what was asked, and waits for them
     double leave_by_ = 0;
     std::string restart_why_;                       // window_words.star RESTART_FAILED_WHY's name for it

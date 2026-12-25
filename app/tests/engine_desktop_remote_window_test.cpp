@@ -268,6 +268,7 @@ void link_life(const char* repo_root) {
     // The server goes: told at once, not after a silence. The transcript stays, and what is sent waits.
     const auto first = w.link->connection_id();
     require(w.link->sessions_made() == 1, "one session so far");
+    const auto terminals_of = w.window->window_terminals()->epoch();
     w.beside = {};
     own.reset();
     w.server->stop_sync_channel();
@@ -285,6 +286,8 @@ void link_life(const char* repo_root) {
     require(w.until([&] { return w.connected() && w.sent.size() == 2; }), "the next server has the prompt");
     require(w.sent[1].find("typed while away") != std::string::npos, "the one typed meanwhile");
     require(w.link->sessions_made() == 2 && w.link->connection_id() == first + 1, "over one new session");
+    require(w.until([&] { return w.window->window_terminals()->epoch() != terminals_of && w.window->window_terminals()->current(); }),
+            "its terminals are the next server's, with no key pressed");
     enqueue_completion(w.host, "alpha", "Back again.", "Back again.");
     require(w.until([&] { return w.shows("Back again."); }), "and its reply shows");
     for (int i = 0; i < 50; ++i) w.step();
@@ -292,8 +295,11 @@ void link_life(const char* repo_root) {
 
     // A silence of the network: lost after kQuietMs, and linked again by itself.
     w.clock.skip(static_cast<std::int64_t>(sync::kQuietMs) + 1);
+    const auto heard = w.window->window_terminals()->taken();
     require(!w.link->standing()->connected, "a server not heard for six seconds is lost");
     require(w.until([&] { return w.connected(); }), "and found again");
+    require(w.until([&] { return w.window->window_terminals()->taken() > heard && w.window->window_terminals()->current(); }),
+            "and its terminals with it, with no key pressed");
 
     // The window ends: its server lets it go at once.
     w.window.reset();

@@ -589,8 +589,8 @@ public:
     // Zero-allocation read view over a replicated record's raw value bytes.
     bool read_record_span(std::string_view kind, std::string_view key,
                           bool (*fn)(store::ByteSpan, void*), void* ctx) const;
-    // One more each time something arrives that applied_seq does not count: a blob or its refusal, or a page of a transcript's
-    // older entries. What draws either looks again when it changes.
+    // One more each time something arrives that applied_seq does not count: a blob or its refusal, a page of a transcript's
+    // older entries, or a snapshot. What draws any of them looks again when it changes.
     std::uint64_t uncounted_arrivals() const;
     // A replicated record's version, without its bytes; 0 for none.
     std::uint64_t record_version(std::string_view kind, std::string_view key) const;

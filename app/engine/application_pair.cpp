@@ -134,6 +134,8 @@ void ApplicationPair::lose(Child child, const std::string& why) {
         std::fprintf(stderr, "nexus: %s\n", why_.c_str());
     }
     if (child == Child::next) restart_why_ = "ended";
+    // The rest of a secret whose card went with the window is for nobody: the next one's prompt would take it.
+    if (child == Child::window && was != Life::leaving) drop_typed_ = drop_typed_ || secret_input_;
     close(child);
     at(child).reset();
     keeper_.lost(child, AwakeClock::seconds());
@@ -456,6 +458,8 @@ cp::Status ApplicationPair::frame(ci::Message& m) {
                                s.secret_input, s.text_epoch};
     if (auto st = presenter.submit_surface(owner_, desc, nullptr, std::move(m.handle)); !st.ok()) return st;
     if (!pacer_.answered(s.frame_number, Answer::surface)) return {cp::Code::invalid, 0, "it answered a frame it was not asked for"};
+    secret_input_ = s.secret_input;
+    drop_typed_ = false;
     if (recovering_) {
         // The window is back: the rescue view goes with its first frame.
         recovering_ = false;
@@ -521,7 +525,9 @@ void ApplicationPair::take_input() {
         }
         if (!received) return;
         if (target == cw::kRescueOwner || keeper_.goal() != AppKeeper::Goal::run) continue;
-        const bool moves = input.input.kind == ci::InputKind::pointer_move;
+        const auto kind = input.input.kind;
+        if (drop_typed_ && (kind == ci::InputKind::key_down || kind == ci::InputKind::text || kind == ci::InputKind::paste)) continue;
+        const bool moves = kind == ci::InputKind::pointer_move;
         if (moves && !held_input_.empty() && held_input_.back().input.kind == ci::InputKind::pointer_move) held_input_.pop_back();
         held_input_.push_back(std::move(input));
     }

@@ -87,7 +87,10 @@ bool WindowHost::refresh(const Context& c, std::string& error) {
                                         front != nullptr && front->group == window::TabGroup::Ai ? front->session_id : 0);
     if (const auto& cut = c.shell.prompt_notes().cut()) {
         const auto session = cut->session;
-        c.shell.prompt_notes().settle(c.shell.draft_for_session(session).text);
+        // Read, not opened for writing: that counts as an edit, which would be drawn and written to the drafts' file.
+        const auto& drafts = std::as_const(c.shell).composer_drafts();
+        const auto held = drafts.find(session);
+        c.shell.prompt_notes().settle(held != drafts.end() ? held->second.text : std::string());
     }
     std::string state = window_state_json(WindowStateInput{
         c.shell, c.sync, width_, height_, c.calendar, c.notch, c.elsewhere,

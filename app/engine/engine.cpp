@@ -6348,7 +6348,7 @@ Status UnifiedWindowEngine::open(sync::ChannelTransport* sync_transport, bool aw
     win_sync_ = std::move(pending);
     sync_transport_ = sync_transport;
     if (sync_transport != nullptr) open_window_secrets(*sync_transport);
-    sync_link_id_ = sync_transport != nullptr ? sync_transport->connection_id() : 0;
+    sync_link_id_ = terminals_link_id_ = sync_transport != nullptr ? sync_transport->connection_id() : 0;
     open_ = true;
     return Status{};
 }
@@ -6934,7 +6934,14 @@ void UnifiedWindowEngine::say_window_notices() {
 }
 
 sync::Status UnifiedWindowEngine::tick_window_sync() {
-    if (terminal_link_) terminal_link_->tick();
+    if (terminal_link_) {
+        // A new connection has a new end of the terminals on the server, which says nothing before this window's hello.
+        if (const auto link = sync_transport_->connection_id(); link != terminals_link_id_) {
+            terminals_link_id_ = link;
+            terminal_link_->link_up();
+        }
+        terminal_link_->tick();
+    }
     if (!win_sync_ || awaiting_window_handover_) return sync::Status::ok();
     if (terminal_tabs_) {
         const auto at = cfg_.frame_time_override ? cfg_.frame_time_override(input_frame_seq_) : AnimationClock::Clock::now();
@@ -7452,7 +7459,7 @@ private:
         if (name == "app.pair.sync.cmd") return 257;
         if (name == "app.pair.sync.blob") return 258;
         if (name == "app.pair.sync.private") return 259;
-        if (name == "app.pair.sync.term") return 259;
+        if (name == "app.pair.sync.term") return 260;
         return 0;
     }
 
