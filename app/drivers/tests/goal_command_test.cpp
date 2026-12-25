@@ -49,6 +49,8 @@ struct Rig {
             // Codex opens its thread.
             if (line.find("\"initialize\"") != std::string_view::npos && line.find("\"id\"") != std::string_view::npos)
                 return {R"({"id":)" + id_of(line) + R"(,"result":{"userAgent":"codex"}})"};
+            if (line.find("\"account/read\"") != std::string_view::npos)
+                return {R"({"id":)" + id_of(std::string(line)) + R"(,"result":{"account":{"type":"chatgpt","planType":"plus"}}})"};
             if (line.find("\"thread/start\"") != std::string_view::npos)
                 return {R"({"id":)" + id_of(line) + R"(,"result":{"thread":{"id":"th"}}})"};
             return {};
@@ -293,7 +295,7 @@ void test_a_goal_in_a_turn_that_fails() {
 void test_a_waiting_goal_and_another_harness() {
     Rig r(Harness::Grok, "goal-command-home");
     r.send("one");
-    for (int i = 0; i < 4 && r.snap().open_turn == 0; ++i) r.poll();
+    for (int i = 0; i < 8 && r.snap().open_turn == 0; ++i) r.poll();
     r.goal("win");
     CHECK(r.snap().queue.size() == 1 && r.snap().queue.front().command);
     CHECK(r.mgr->set_account("1", {{"m", Harness::Mock, "/bin/mock", "", {}, {}}, "", "", {}, false}, ++r.now).is_ok());
@@ -317,7 +319,7 @@ void test_a_stop_while_it_is_set() {
 void test_codex_is_asked_on_its_thread() {
     Rig r(Harness::Codex);
     r.goal("win");
-    for (int i = 0; i < 4 && r.count("thread/goal/set") == 0; ++i) r.poll();
+    for (int i = 0; i < 8 && r.count("thread/goal/set") == 0; ++i) r.poll();
     CHECK(r.count("thread/goal/set") == 1 && r.count("turn/start") == 0);
     CHECK(r.snap().open_turn == 0 && r.snap().queue.empty() && r.snap().goal.empty());
     CHECK(r.lines.back().find(R"("objective":"win")") != std::string::npos);
@@ -401,7 +403,7 @@ void test_a_clear_is_no_prompt() {
     r.send("one");
     r.say(kResult);
     CHECK(r.mgr->restart_driver("1", ++r.now).is_ok());
-    for (int i = 0; i < 4 && !r.snap().await_person; ++i)
+    for (int i = 0; i < 8 && !r.snap().await_person; ++i)
         r.say(R"({"type":"control_response","response":{"subtype":"success","request_id":"init-1","response":{}}})");
     CHECK(r.snap().await_person && !r.snap().stopped_by_person);
     CHECK(r.mgr->submit_prompt("1", "bob's message", nullptr, true, ++r.now).is_ok());
