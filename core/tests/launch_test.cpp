@@ -6,6 +6,7 @@
 #include <fstream>
 #include <thread>
 
+#include "boot/ordered_stop.h"
 #include "boot_core.h"
 
 #if defined(_WIN32)
