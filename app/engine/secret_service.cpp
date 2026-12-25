@@ -199,6 +199,10 @@ SecretService::SecretService(Env env, const std::string& state_dir)
         if (s == nullptr) return std::nullopt;
         return signin::HubSession{s->config.ai_name, s->config.account, false};
     };
+    h.home_taken_by = [this](signin::SessionId id, const signin::HubAccount& account) {
+        const drivers::SessionSnapshot* s = env_.drivers ? env_.drivers->session(session_name(id)) : nullptr;
+        return s != nullptr && env_.home_taken_by ? env_.home_taken_by(s->config, account.name, account.provider) : std::string();
+    };
     h.sessions_on = [this](const std::string& account) {
         std::vector<signin::SessionId> out;
         if (env_.drivers == nullptr) return out;
@@ -226,6 +230,7 @@ SecretService::SecretService(Env env, const std::string& state_dir)
         const bool reaches = env_.login_reaches_drivers || (a != accounts_.end() && a->facts.provider != "claude");
         if (!reaches || env_.drivers == nullptr) return;
         if (account != answered_) {
+            stored_ = true;
             // A login that was stored just now. Claude's renewal learns of it first. A driver that runs on the login before
             // it is replaced at its next turn: it may be another person's, or no longer good.
             const bool claude = a != accounts_.end() && a->facts.provider == "claude";
@@ -318,6 +323,10 @@ void SecretService::sign_in_asked(const std::string& session_id) {
         if (const auto flow = hub_->sign_ins().flowOf(account)) asked_for_[account] = flow->first;
     }
     if (!account.empty() && (hub_->sign_ins().live(account) || hub_->secrets().busy(account))) return;
+    if (const std::string holder = hub_->home_taken_by(*id, account); !account.empty() && !holder.empty()) {
+        say(*id, "sign_in_home_taken", {s->config.ai_name, std::string(drivers::harness_name(s->config.harness)), account, holder});
+        return;
+    }
     say(*id, "sign_in_unavailable", {account});
 }
 
@@ -453,7 +462,9 @@ void SecretService::follow_holds() {
         if (s == nullptr || s->config.account.empty()) continue;
         const std::string& account = s->config.account;
         if (s->sign_in_held) held.insert(account);
-        const Seen seen{account, s->turn_answered && !s->sign_in_held};
+        // A /restart, or a prompt, lifts the hold of a session whose last turn was answered, on an account that is signed
+        // out all the same: no answer came of it, and the offer stands.
+        const Seen seen{account, s->turn_answered && !s->sign_in_held && !env_.drivers->account_signed_out(account)};
         // An answered turn is the provider's word that the login works. A hold that merely ended is not: /restart, a
         // move to another account and a closed session end one too.
         const auto before = seen_.find(sid);
@@ -494,6 +505,7 @@ void SecretService::follow_holds() {
 }
 
 void SecretService::tick() {
+    if (std::exchange(stored_, false)) hub_->withdraw_stale_offers();
     follow_holds();
     if (link_) link_->tick();
     const auto at = hub_->wake_at();

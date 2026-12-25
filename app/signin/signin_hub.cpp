@@ -1,6 +1,7 @@
 #include "signin_hub.h"
 
 #include <algorithm>
+#include <cstdio>
 #include <iterator>
 
 namespace nexus::app::signin {
@@ -112,6 +113,7 @@ std::string SignInHub::act_claim(const std::string& window, const PrivateAction&
         // its way, before a flow is made or claimed.
         const std::optional<HubSession> s = env_.session ? env_.session(action.session) : std::nullopt;
         const auto linked = [&](const std::string& ai) { return env_.linked && env_.linked(ai, action.account); };
+        if (const std::string holder = home_taken_by(action.session, action.account); !holder.empty()) return act_refusal::kHomeTaken + holder;
         const bool out = signs_in(action.account) && signedIn_.count(action.account) == 0;
         if (!action.ai.empty()) {
             // Enrolling an account of the AI's leaves every session where it is.
@@ -329,6 +331,19 @@ void SignInHub::report_signed_in(const std::string& name, bool in) {
     // or its value held already.
     if (!env_.pastes_sign_in || keeper_ == nullptr || loginFile(a->provider).empty() || desk_.busy(name)) return;
     (void)ask_secret(SecretAsker{}, name, loginFile(a->provider), std::string());
+}
+
+std::string SignInHub::home_taken_by(SessionId session, const std::string& name) const {
+    const std::optional<HubAccount> a = account(name);
+    return a && env_.home_taken_by ? env_.home_taken_by(session, *a) : std::string();
+}
+
+void SignInHub::withdraw_stale_offers() {
+    if (!env_.accounts) return;
+    for (const HubAccount& a : env_.accounts()) {
+        const auto flow = signIns_.flowOf(a.name);
+        if (flow && flow->second == SignInState::Needed && !signs_in(a.name)) do_sign_ins(signIns_.signedIn(a.name));
+    }
 }
 
 void SignInHub::sign_in_url(const std::string& name, std::uint64_t id, const SecretValue& url) {

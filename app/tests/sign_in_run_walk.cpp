@@ -78,7 +78,7 @@ struct Walk {
         e.providers = {"grok"};
         e.accounts = [] { return std::vector<signin::HubAccount>{{"a", "grok", ""}, {"b", "grok", ""}}; };
         e.target = [](const signin::HubAccount& a) {
-            return engine::SignInRunner::Target{"/nowhere/state/harness/grok/" + a.name, "/nowhere/grok"};
+            return engine::SignInRunner::Target{"/nowhere/state/harness/grok/" + a.name, a.name, "/nowhere/grok"};
         };
         e.run = [this](const signin::LoginJob& job) {
             finished = job.home.substr(job.home.size() - 1);

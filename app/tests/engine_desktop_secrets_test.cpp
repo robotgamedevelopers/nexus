@@ -171,6 +171,10 @@ int run(const std::string& repo_root) {
         require(server.secrets()->ask(alpha_id, "fixture", "oauth-token", "", answered).empty(), "alpha asks once more");
         desktop.pump();
         require(dialog.is_open(), "shown");
+
+        // The window ends and the server stays (/quit): it knows at once that no window is there to ask.
+        server.sync_link_ended(desktop.link().server_side());
+        require(!server.secrets()->window_linked(), "a window that ended is no taker, though its connection is still held");
     }
     require(!server.secrets()->window_linked(), "the window is gone");
     {
@@ -300,6 +304,123 @@ void held(const std::string& repo_root, bool works) {
     server.close();
 }
 
+// The provider refused the login: Enter in the tab signs in, and what is typed stays. A code that was not enough is said,
+// the ready sound comes with the login, and an account beside another that is signed in is asked for by its email.
+void enter_signs_in(const std::string& repo_root, const std::string& provider, bool email) {
+    const bool claude = provider == "claude";
+    const std::string mail = email ? R"(,"email":"pat@example.com")" : "";
+    const std::string address = claude ? kUrl : "https://accounts.google.com/o/oauth2/auth?client_id=fake-client";
+    test::Scratch state("nexus-secrets-enter");
+    (void)test::write_roster_fixtures(state.path, R"({"version":2,"ais":[{"name":"alpha","accounts":["acct-alpha","acct-more"],"default":"acct-alpha","admin":true}]})");
+    test::write_fixture(state.path / "nexus-config" / "accounts.json",
+        R"({"version":3,"owner":"pat","accounts":[{"name":"acct-alpha","provider":")" + provider +
+            R"(","billing":"subscription")" + mail + R"(},{"name":"acct-more","provider":")" + provider +
+            R"(","billing":"subscription","email":"ada@example.com"}]})");
+    test::write_fixture(state.path / "nexus-config" / "driver-launch.json",
+                        R"({"version":1,"binaries":{")" + provider + R"(":"/bin/true"}})");
+    test::PerSessionMockHost host([](const std::string&, std::string_view) { return std::vector<std::string>{}; });
+    bus::ManualClock clock(1'700'000'000'000ULL);
+    engine::EngineConfig config;
+    config.state_dir = state.path.string();
+    config.game_dir = repo_root;
+    config.day1_bridge_nova_clis = false;
+    config.server_guid = "0193a6f2-4c1e-7d3b-9a52-61f0c8e2b8d8";
+    config.clock_override = &clock;
+    config.driver_process_host_override = &host;
+    config.local_roster_window = true;
+    std::vector<std::string> pages;
+    config.open_url = [&](const std::string& url) {
+        pages.push_back(url);
+        return true;
+    };
+    engine::UnifiedServerEngine server(config);
+    const auto opened = server.open();
+    if (!opened.ok()) throw std::runtime_error("server: " + opened.what);
+    require(!server.drivers().session_ids().empty(), "alpha's session");
+    const std::string sid = server.drivers().session_ids().front();
+    auto driver = server.drivers().session(sid)->config;
+    driver.harness = drivers::Harness::Mock;
+    require(server.drivers().create_or_update_session(std::move(driver)).is_ok(), "a mock driver");
+    auto& hub = server.secrets()->hub();
+    std::vector<std::uint64_t> started;
+    signin::SignInHub::Runner runner;
+    runner.start = [&](std::uint64_t id, const std::string& account, bool) {
+        started.push_back(id);
+        hub.sign_in_url(account, id, signin::SecretValue(address));
+    };
+    server.secrets()->set_runner(std::move(runner), "fixture-host");
+
+    std::vector<std::string> heard;     // outlives the window that raises into it
+    Desktop desktop(server, config);
+    const auto alpha = desktop.tab("alpha");
+    desktop.select(alpha);
+    desktop.shell().sounds().set_sink([&](const char* event) { heard.push_back(event); });
+    std::uint64_t turn = 0;
+    require(server.drivers().submit_prompt(sid, "hello", &turn, false, clock.now_ms()).is_ok() && turn != 0, "a turn");
+    drivers::proto::Error refused;
+    refused.turn = turn;
+    refused.code = drivers::proto::ErrorCode::NoCredential;
+    refused.cause = "sign in required";
+    host.enqueue_stdout("alpha", drivers::proto::encode_driver_message(refused));
+    require(desktop.pump_until([&] { return server.drivers().session(sid)->sign_in_held; }), "held for its sign-in");
+    require(desktop.pump_until([&] { return desktop.window().sign_in_takes_send(); }), "the window knows");
+    const auto turns = server.drivers().session(sid)->next_turn;
+
+    typed(desktop.window(), "carry on");
+    key(desktop.window(), 13);
+    require(desktop.pump_until([&] { return pages.size() == 1; }), "Enter opens the page");
+    if (claude && email) {
+        require(pages[0].find("?email=pat%40example.com&selectAccount=true") != std::string::npos,
+                "asked for by its email, beside the other account");
+    } else {
+        require(pages[0] == address, "the provider's own page");
+    }
+    require(desktop.shell().draft_for_session(alpha.session_id).text == "carry on", "what is typed stays");
+    require(server.drivers().session(sid)->next_turn == turns && server.drivers().session(sid)->queue.empty(), "and nothing was sent");
+    require(started.size() == 1, "one sign-in");
+
+    // It does not finish: with a code given, that is said in the tab. The next page is opened as it came.
+    auto& secrets = *desktop.window().secrets();
+    if (!claude) {
+        using AskKind = engine::WindowSecrets::AskKind;
+        hub.sign_in_code_wanted("acct-alpha", started[0]);
+        require(desktop.pump_until([&] { return secrets.ask() && secrets.ask()->kind == AskKind::Code; }), "the code is asked for");
+        require(secrets.answer(*secrets.ask(), signin::SecretValue("fakeCode-123456")), "the code is sent");
+        desktop.pump();
+    }
+    hub.sign_in_exited("acct-alpha", started[0], "it exited 1");
+    require(desktop.pump_until([&] { return secrets.facts_json().find("\"holder\":\"none\"") != std::string::npos; }), "offered anew");
+    require((secrets.facts_json().find("code-not-finished") != std::string::npos) == !claude, "a code that was not enough is said");
+    require(heard.empty() || heard.back() != window::sound_event::kAccountSignedIn, "no sound for that");
+    key(desktop.window(), 13);
+    require(desktop.pump_until([&] { return pages.size() == 2; }), "Enter opens a fresh page");
+    require(pages[1] == address, "as it came");
+    require(secrets.facts_json().find("code-not-finished") == std::string::npos, "the press ends the notice");
+
+    // Only a login that is there ends well, and only an account with no email needs no word of its provider's on whose it is.
+    if (!claude || email) {
+        server.close();
+        return;
+    }
+    // Nothing is offered any more, for an AI's ask for the login is open: not signed in, and no sound.
+    const auto nobody = [](const signin::SecretReply&) {};
+    require(server.secrets()->ask(alpha.session_id, "acct-alpha", "oauth-token", "", nobody).empty(), "alpha asks for the login");
+    hub.sign_in_exited("acct-alpha", started[1], "it exited 1");
+    require(desktop.pump_until([&] { return secrets.facts_json().find("\"sign_ins\":[]") != std::string::npos; }), "nothing is offered");
+    for (int i = 0; i < 5; ++i) desktop.pump();
+    require(std::count(heard.begin(), heard.end(), std::string(window::sound_event::kAccountSignedIn)) == 0, "no sound without a login");
+    if (desktop.shell().secret_dialog().is_open()) key(desktop.window(), 27);
+    desktop.pump();
+    hub.report_signed_in("acct-alpha", false);
+    require(desktop.pump_until([&] { return desktop.window().sign_in_takes_send(); }), "offered once more");
+    key(desktop.window(), 13);
+    require(desktop.pump_until([&] { return pages.size() == 3; }), "Enter opens the page");
+    hub.sign_in_printed("acct-alpha", signin::SecretValue(kLogin));
+    require(desktop.pump_until([&] { return !heard.empty() && heard.back() == window::sound_event::kAccountSignedIn; }), "the ready sound");
+    require(desktop.pump_until([&] { return !desktop.window().sign_in_takes_send(); }), "Enter is the prompt's again");
+    server.close();
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -307,6 +428,9 @@ int main(int argc, char** argv) {
     try {
         held(argv[1], true);
         held(argv[1], false);
+        enter_signs_in(argv[1], "claude", true);
+        enter_signs_in(argv[1], "claude", false);
+        enter_signs_in(argv[1], "antigravity", false);
         return run(argv[1]);
     } catch (const std::exception& e) {
         std::fprintf(stderr, "engine_desktop_secrets_test: %s\n", e.what());

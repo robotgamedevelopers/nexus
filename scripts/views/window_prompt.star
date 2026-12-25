@@ -8,11 +8,12 @@ The engine (app/engine/prompt_keys.cpp) calls two functions here, from its key p
                                    goes to the server. `state` is prompt_key's (commands.star, where the LOCKED table
                                    is), with "waits": whether anything of the draft or the held text would go,
                                    "uploading": files of an earlier message are still on their way, "not_loaded": the
-                                   name of an image that cannot go yet, and "too_long":
-                                   the held text and the draft together pass the limit.
+                                   name of an image that cannot go yet, "too_long":
+                                   the held text and the draft together pass the limit, and "sign_in": the account of
+                                   the conversation lost its login, and a send signs it in.
 
 The actions, all in app/engine/window_actions.cpp: sound (cue), nudge, hold, release (interrupt), send_draft (after_files:
-once the files on their way are there), take_queue, clear_prompt, prompt_notice (text). v1.0.80: src/view.cpp promptKey, src/frame_host.cpp submit and sendRefused.
+once the files on their way are there), take_queue, clear_prompt, sign_in, prompt_notice (text). v1.0.80: src/view.cpp promptKey, src/frame_host.cpp submit and sendRefused.
 """
 
 load("scripts/views/attachments.star", "attachment_not_loaded_text", "attachment_uploading_text")
@@ -68,6 +69,9 @@ def prompt_actions(state, layer = {}):
     config = client_config(layer)
     text = state["text"]
     command = slash_command(text, config)
+    if state.get("sign_in", False) and not command:
+        # The account has lost its login: the press signs it in, with no sound but the page, and what is typed stays.
+        return [{"do": "sign_in"}]
     ops = prompt_key(state, config)
     names = [op["op"] for op in ops]
     if names == ["sign_out"]:
@@ -169,6 +173,11 @@ def test_refusals_and_commands():
         ("a logout with words after it", _press("Enter", "/logout now"), ["prompt_notice"]),
         ("a path", _press("Enter", "/usr/local"), [HOLD_CUE, "hold"]),
         ("clear", _press("clear", "hi"), [CLEAR_CUE, "clear_prompt"]),
+        ("signed out, Enter", _press("Enter", "hi", sign_in = True), ["sign_in"]),
+        ("signed out, nothing typed", _press("Enter", sign_in = True), ["sign_in"]),
+        ("signed out, a full send", _press("Command+Enter", "hi", held = True, sign_in = True), ["sign_in"]),
+        ("signed out, a command", _press("Enter", "/info", sign_in = True), ["send_draft"]),
+        ("signed out, clear", _press("clear", "hi", sign_in = True), [CLEAR_CUE, "clear_prompt"]),
         ("clear of nothing", _press("clear"), ["clear_prompt"]),
     ]:
         if got != want:

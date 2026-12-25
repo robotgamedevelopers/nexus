@@ -60,7 +60,10 @@ Reachable ==
 Time == st = "cut" /\ ~due /\ due' = TRUE /\ UNCHANGED <<st, boot, open, q, held, reached, bad, said, failed>>
 Retry == /\ st = "cut" /\ due /\ open = "none" /\ Fault # "no-retry"
          /\ st' = "recheck" /\ UNCHANGED <<boot, open, q, due, held, reached, bad, said, failed>>
-Done == open # "none" /\ Next1(st, q) /\ said' = 0 /\ UNCHANGED <<due, held, reached, failed>>
+\* The turn's end on the driver that is up: the oldest that waits opens the next one there.
+Done == /\ open # "none" /\ said' = 0
+        /\ IF q = <<>> THEN open' = "none" /\ q' = q ELSE open' = Head(q) /\ q' = Tail(q)
+        /\ UNCHANGED <<st, boot, due, held, reached, bad, failed>>
 Reset == st' = "ok" /\ open' = "none" /\ q' = <<>> /\ boot' = FALSE /\ due' = FALSE /\ held' = FALSE
          /\ reached' = FALSE /\ said' = 0 /\ failed' = FALSE /\ bad' = bad   \* the login believed lost, or a new server
 

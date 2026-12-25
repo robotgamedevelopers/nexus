@@ -69,6 +69,12 @@ bus::WakeDeliveryOutcome EngineBusWakeSink::deliver(const bus::WakeDeliveryReque
             out.retry_at_ms = bus::kRetryOnNewMail;
             return out;
         }
+        if (drivers_.start_waits(sid)) {
+            // Its start waits for what it needs, or for a refused driver to be gone: it goes on by itself.
+            out.kind = bus::WakeDeliveryOutcome::Kind::BusyRetryLater;
+            out.detail = "the driver is starting: " + sid;
+            return out;
+        }
         if (drivers_.starts_before_prompt(sid)) {
             // It opens its session first: started now, and the message given once it takes a prompt.
             const auto started = drivers_.start_for_message(sid);

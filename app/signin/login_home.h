@@ -36,6 +36,9 @@ class LoginHome {
 public:
     enum class Confirmed : std::uint8_t { Yes, No, Unreachable };
     struct Env {
+        // Whose sign-in this is. What a run of another account's left is given up, never finished: a login lands for the
+        // account it was made for, or not at all.
+        std::string account;
         std::function<std::uint64_t()> now_ms;      // the time of day, for a login that says when it ends
         // Asks the vendor whether the login in this stage is good (Muse: its subscription). Unset: a new login needs no
         // asking, and one that a killed run had still to ask about counts as out of reach.
@@ -92,6 +95,7 @@ private:
         std::string stamp;      // the new login's
         std::string stage;      // the stage's name
         std::string stage_id;   // and which directory that is
+        std::string account;    // whose login it is
         bool confirming = false;
         std::string text(const std::string& provider) const;
     };

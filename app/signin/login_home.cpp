@@ -182,7 +182,7 @@ std::string random_hex(std::size_t n) {
 std::string LoginHome::Record::text(const std::string& provider) const {
     const auto or_none = [](const std::string& s) { return s.empty() ? std::string("-") : s; };
     return std::string(kHeader) + "\n" + provider + "\n" + or_none(prior) + "\n" + or_none(stamp) + "\n" + stage + "\n" +
-           stage_id + "\n" + (confirming ? "confirming" : "approved") + "\n";
+           stage_id + "\n" + (confirming ? "confirming" : "approved") + "\n" + account + "\n";
 }
 
 std::string LoginHome::beside(const std::string& home) {
@@ -323,13 +323,14 @@ std::optional<LoginHome::Record> LoginHome::read_record(bool* unread) const {
         lines.push_back(text->substr(at, end - at));
         at = end + 1;
     }
-    if (lines.size() != 7) return std::nullopt;
+    if (lines.size() != 8) return std::nullopt;
     Record r;
     r.prior = lines[2] == "-" ? std::string() : lines[2];
     r.stamp = lines[3] == "-" ? std::string() : lines[3];
     r.stage = lines[4];
     r.stage_id = lines[5];
     r.confirming = lines[6] == "confirming";
+    r.account = lines[7];
     const bool ok = (r.prior.empty() || stamp_ok(r.prior)) && stamp_ok(r.stamp) && stage_name_ok(r.stage) &&
                     stamp_ok(r.stage_id) && r.text(provider_) == *text;
     return ok ? std::optional<Record>(std::move(r)) : std::nullopt;
@@ -431,6 +432,7 @@ int LoginHome::recover(bool own_run) {
         if (!forget()) return fail("a sign-in's record was not dropped", errno);
         return login_status::kFailed;
     }
+    if (record->account != env_.account) return give_up(*record, login_status::kFailed);
     std::string current;
     std::string now;
     if (!stamp_under(home_, current)) return fail("the account's login was not read", errno);
@@ -536,7 +538,7 @@ int LoginHome::commit() {
         if (::fstatat(fd_, stage_name_.c_str(), &st, AT_SYMLINK_NOFOLLOW) != 0) return fail("the sign-in's directory", errno);
         // A record there now is another's: settle() left none, and the lock is held.
         if (journalled()) return login_status::kNotKept;
-        const Record record{prior_, stamp, stage_name_, identity_of(st), static_cast<bool>(env_.confirm)};
+        const Record record{prior_, stamp, stage_name_, identity_of(st), env_.account, static_cast<bool>(env_.confirm)};
         if (!publish(record)) return fail("the sign-in's record was not written", errno);
         published_ = stamp;
         confirmed_ = false;     // the vendor's word was on what an earlier run left, not on this login

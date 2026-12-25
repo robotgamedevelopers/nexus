@@ -1140,6 +1140,42 @@ void rpc_refusal_the_network_explains_is_tried_again() {
     }
 }
 
+// A /restart that waits for the network, while another AI's session on the account finds that the login is lost: once the
+// provider answers, the restart goes on, and it ends, up or refused. It never waits for ever.
+void a_restart_cut_by_the_network_ends_though_the_account_is_signed_out() {
+    for (Harness h : kRpcLogins) {
+        Rig r;
+        Reach net;
+        net.on(r);
+        rpc_turn(r, h, {});
+        REQUIRE(prompt_written(r, h));
+        r.add("v2", "bo", "acct-a", h);
+        Answers signed_out = open_answered_by(h, error_body(-32000, "Authentication required"), true);
+        if (h == Harness::Muse) signed_out["session/resume"] = signed_out["session/start"];
+        rpc_answers(r, h, signed_out);
+        CHECK(r.mgr->restart_driver("v1", 2000).is_ok());
+        for (std::uint64_t t = 2001; t < 2600; t += 100) r.poll("v1", t);
+        REQUIRE(net.asked.size() == 1);
+        CHECK(r.mgr->login_reach_answer("v1", net.asked[0], "no DNS answer", 2600).is_ok());
+        CHECK(r.s("v1").stopped_by_person && r.mgr->start_waits("v1"));
+        // The network is back for the other session: its host answers, so its refusal is believed.
+        CHECK(r.mgr->submit_prompt("v2", "hello", nullptr, false, 2700).is_ok());
+        for (std::uint64_t t = 2701; t < 2706; ++t) r.poll("v2", t);
+        REQUIRE(net.asked.size() == 2);
+        CHECK(r.mgr->login_reach_answer("v2", net.asked[1], "", 2710).is_ok());
+        CHECK(r.mgr->account_signed_out("acct-a"));
+        // The restart's own question again, and it is answered.
+        for (std::uint64_t t = 2800; t < 9000 && net.asked.size() < 3; t += 200) r.poll("v1", t);
+        REQUIRE(net.asked.size() == 3);
+        CHECK(r.mgr->login_reach_answer("v1", net.asked[2], "", 9000).is_ok());
+        for (std::uint64_t t = 9001; t < 9300; t += 10) r.poll("v1", t);
+        if (net.asked.size() == 4) CHECK(r.mgr->login_reach_answer("v1", net.asked[3], "", 9300).is_ok());
+        for (std::uint64_t t = 9301; t < 9600; t += 10) r.poll("v1", t);
+        CHECK(!r.mgr->start_waits("v1"));
+        CHECK(r.s("v1").stopped_by_person && r.s("v1").last_turn_errored);  // the login is lost: the restart failed, and says so
+    }
+}
+
 // reach.py Tail: what the harness wrote to stderr is read before anything is asked.
 void rpc_refusal_whose_stderr_names_the_network() {
     for (Harness h : kRpcLogins) {
@@ -1351,7 +1387,7 @@ void codex_account_kinds() {
 }
 
 // driver.py:518-529 (account/read waits its answer up to 45 s, then TimeoutError: "harness", :1888-1898). v2 bounds
-// each step of the Codex boot at 30 s (sessions.cpp kCodexBootStepTimeoutMs, as initialize and the thread): no answer
+// each step of the Codex boot at 45 s (sessions.cpp kCodexBootStepTimeoutMs, as initialize and the thread): no answer
 // fails the boot with the login kept and the prompt queued.
 void codex_account_read_never_answered() {
     Rig r;
@@ -1490,6 +1526,46 @@ void a_missing_login_is_no_failed_start() {
     (void)r.mgr->clear_account_sign_in_hold("acct-a", 5000);
     for (std::uint64_t t = 5001; t < 5006; ++t) r.poll("v1", t);
     CHECK(r.s("v1").open_turn != 0);
+}
+
+// Drivers::signedIn (drivers.cpp:1678-1688) lets every held supervisor of the account go, one held after its failed
+// starts too: what waited there opens its turn.
+void sign_in_frees_a_sibling_held_after_failed_starts() {
+    Rig r;
+    bool good = false;
+    rpc_turn(r, Harness::Muse, Answers{{"account/read", [&good](std::uint64_t id) {
+                 return rpc_result(id, good ? R"({"state":"accountLogin","credentialRequired":true})" : R"({"state":"x"})");
+             }}, {"session/start", [&good](std::uint64_t id) {
+                 return good ? rpc_result(id, R"({"sessionId":"vend-1"})") : std::string();
+             }}});
+    for (std::uint64_t t : {2000ULL, 3000ULL}) {
+        REQUIRE(r.mgr->start_for_message("v1").is_ok());
+        for (std::uint64_t k = 0; k < 3; ++k) r.poll("v1", t + k);
+    }
+    REQUIRE(r.s("v1").starts_held && r.s("v1").queue.size() == 1);
+    r.add("s1", "bo", "acct-a");
+    REQUIRE(r.person("s1", "q-first", 4000) == 1);
+    r.error("s1", proto::ErrorCode::NoCredential, 1, 4100);
+    REQUIRE(r.s("s1").sign_in_held && !r.s("v1").sign_in_held);
+    good = true;
+    (void)r.mgr->clear_account_sign_in_hold("acct-a", 5000);
+    for (std::uint64_t t = 5001; t < 5008; ++t) r.poll("v1", t);
+    CHECK(!r.s("v1").starts_held && r.s("v1").open_turn != 0 && r.s("v1").queue.empty());
+}
+
+// A refusal that names no turn leaves the open one going (supervisor.cpp:1371-1373); the person's prompt then waits
+// behind it and goes at its end, on a fresh driver.
+void a_refusal_of_no_turn_strands_no_prompt() {
+    Rig r;
+    r.add("s1", "ada", "acct-a");
+    REQUIRE(r.person("s1", "q-first", 1000) == 1);
+    r.error("s1", proto::ErrorCode::NoCredential, std::nullopt, 1100);
+    REQUIRE(r.s("s1").sign_in_held && r.s("s1").open_turn == 1);
+    const std::int64_t old = r.pid("s1");
+    CHECK(r.person("s1", "q-second", 1200) == 0);
+    CHECK(r.pid("s1") == old && r.s("s1").open_turn == 1);
+    r.done("s1", 1, proto::Outcome::Ok, 1300);
+    CHECK(r.s("s1").open_turn == 2 && r.host.wrote("q-second") == 1 && r.pid("s1") != old);
 }
 
 // driver.py:541-542 (only the answer with the request's own id is its answer; v1 fails the turn on another). v2 reads
@@ -1706,6 +1782,7 @@ const Case kCases[] = {
     {"rpc_refusal_without_network_is_unreachable", rpc_refusal_without_network_is_unreachable},
     {"rpc_refusal_is_believed_once_the_provider_answers", rpc_refusal_is_believed_once_the_provider_answers},
     {"rpc_refusal_the_network_explains_is_tried_again", rpc_refusal_the_network_explains_is_tried_again},
+    {"a_restart_cut_by_the_network_ends_though_the_account_is_signed_out", a_restart_cut_by_the_network_ends_though_the_account_is_signed_out},
     {"rpc_refusal_whose_stderr_names_the_network", rpc_refusal_whose_stderr_names_the_network},
     {"codex_account_read_signed_out", codex_account_read_signed_out},
     {"codex_chatgpt_account_is_signed_in", codex_chatgpt_account_is_signed_in},
@@ -1731,6 +1808,8 @@ const Case kCases[] = {
     {"a_siblings_refusal_holds_other_ais_mail", a_siblings_refusal_holds_other_ais_mail},
     {"a_check_failed_at_the_start_is_a_failed_start", a_check_failed_at_the_start_is_a_failed_start},
     {"a_missing_login_is_no_failed_start", a_missing_login_is_no_failed_start},
+    {"sign_in_frees_a_sibling_held_after_failed_starts", sign_in_frees_a_sibling_held_after_failed_starts},
+    {"a_refusal_of_no_turn_strands_no_prompt", a_refusal_of_no_turn_strands_no_prompt},
 };
 
 } // namespace

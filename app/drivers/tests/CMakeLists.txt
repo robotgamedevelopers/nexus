@@ -360,6 +360,7 @@ if(APP_DRIVERS_TESTS)
         rpc_refusal_without_network_is_unreachable
         rpc_refusal_is_believed_once_the_provider_answers
         rpc_refusal_the_network_explains_is_tried_again
+        a_restart_cut_by_the_network_ends_though_the_account_is_signed_out
         rpc_refusal_whose_stderr_names_the_network
         codex_account_read_signed_out
         codex_chatgpt_account_is_signed_in
@@ -384,7 +385,9 @@ if(APP_DRIVERS_TESTS)
         nothing_is_read_after_a_failed_check
         a_siblings_refusal_holds_other_ais_mail
         a_check_failed_at_the_start_is_a_failed_start
-        a_missing_login_is_no_failed_start)
+        a_missing_login_is_no_failed_start
+        sign_in_frees_a_sibling_held_after_failed_starts
+        a_refusal_of_no_turn_strands_no_prompt)
     # What v2 does not do yet, each case with why.
     set(app_drivers_sign_in_expected_fail
         # The held driver is left running: ending it waits for row 2.6 (a message starts a driver that is merely not
@@ -418,6 +421,11 @@ if(APP_DRIVERS_TESTS)
     target_compile_options(app_drivers_take_queue_test PRIVATE ${app_drivers_test_warnings})
     add_test(NAME app_drivers_take_queue COMMAND app_drivers_take_queue_test)
     set_tests_properties(app_drivers_take_queue PROPERTIES LABELS unit TIMEOUT 60)
+    # Expected to fail: Muse's adapter does not send its model and effort as v1 does (session_settings.cpp).
+    add_test(NAME app_drivers_settings_muse COMMAND app_drivers_take_queue_test --muse)
+    set_tests_properties(app_drivers_settings_muse PROPERTIES LABELS "unit;expected-fail" TIMEOUT 60
+                         PASS_REGULAR_EXPRESSION "SESSION-SETTINGS muse V1-NOT-MET"
+                         FAIL_REGULAR_EXPRESSION "Sanitizer|runtime error:")
 
     # Usage limits as in v1.0.80 (roadmap 2.8): one test per v1 case, those v2 does not meet yet marked with why.
     include(${CMAKE_CURRENT_SOURCE_DIR}/limits_credits.cmake)

@@ -6,7 +6,9 @@
 #include "app/engine/claude_token.h"
 #include "app/engine/secret_service.h"
 #include "app/engine/sign_in_runner.h"
+#include "app/engine/tab_start.h"
 #include "app/signin/signin_gate.h"
+#include "app/signin/vendor_login.h"
 #include "app/starlark/json_lite.h"
 
 #include <algorithm>
@@ -45,7 +47,22 @@ std::string login_home_path(const std::filesystem::path& harness_root, const std
     return session_home.empty() ? (harness_root / provider / ai).string() : session_home;
 }
 
+std::string shared_login_home(const std::string& state_dir, drivers::Harness harness, const std::string& ai) {
+    std::error_code ec;
+    const std::filesystem::path root = std::filesystem::absolute(state_dir, ec) / "harness";
+    return login_home_path(root, std::string(drivers::harness_name(harness)), ai, {}, {});
+}
+
 }  // namespace
+
+bool login_there(const std::string& home, drivers::Harness harness) {
+    const auto file = signin::vendor_login_file(drivers::harness_name(harness));
+    if (!file) return false;
+    std::filesystem::path path = home;
+    for (const std::string& dir : file->dirs) path /= dir;
+    std::error_code ec;     // one that cannot be looked at is there
+    return std::filesystem::symlink_status(path / file->name, ec).type() != std::filesystem::file_type::not_found;
+}
 
 void UnifiedServerEngine::open_sign_ins(const std::map<std::string, std::string>& binaries, const PlatformWallEnforcer* wall,
                                         const std::map<std::string, std::string>& driver_env) {
@@ -75,36 +92,37 @@ void UnifiedServerEngine::open_sign_ins(const std::map<std::string, std::string>
         const auto home_of = [&](const std::string& ai, const std::string& session_home = {}) {
             return login_home_path(root, account.provider, ai, account.name, session_home);
         };
+        const bool claude = *harness == drivers::Harness::Claude;
         const drivers::SessionConfig* found = nullptr;
         bool held = false;
+        // A session whose home holds another account's login is no place for this one's (login_home_taken).
+        const auto may = [&](const drivers::SessionConfig& tab) {
+            return tab.account == account.name && tab.harness == *harness &&
+                   (claude || login_home_taken(tab.ai_name, *harness, tab.account_home, account.name).empty());
+        };
         const auto* pressed = drivers_->session(std::to_string(secrets_->hub().pressed_in(account.name)));
-        if (pressed != nullptr && pressed->config.account == account.name && pressed->config.harness == *harness) {
+        if (pressed != nullptr && may(pressed->config)) {
             found = &pressed->config;
             held = true;    // the person's own choice: no other is looked for
         }
         for (const std::string& sid : drivers_->session_ids()) {
             const auto* s = drivers_->session(sid);
-            if (s == nullptr || s->config.account != account.name || s->config.harness != *harness) continue;
-            if (found != nullptr && (held || !s->sign_in_held)) continue;
+            if (s == nullptr || (found != nullptr && (held || !s->sign_in_held)) || !may(s->config)) continue;
             found = &s->config;
             held = s->sign_in_held;
         }
         SignInRunner::Target out;
         if (found != nullptr) {
             out.home = home_of(found->ai_name, found->account_home);
+            out.ai = found->ai_name;
             out.binary = found->binary;
-        } else if (*harness != drivers::Harness::Claude) {
-            // No session is on it: the first AI it is given to whose home serves no other account.
+        } else if (!claude) {
+            // No session is on it: the first AI it is given to whose home holds no other account's login.
             for (const std::string& ai : secrets_->given_to(account.name)) {
                 const std::string home = home_of(ai);
-                bool taken = false;
-                for (const std::string& sid : drivers_->session_ids()) {
-                    const auto* s = drivers_->session(sid);
-                    taken = taken || (s != nullptr && s->config.ai_name == ai && s->config.account != account.name &&
-                                      (s->config.harness == *harness || s->config.account_home == home));
-                }
-                if (!taken) {
+                if (login_home_taken(ai, *harness, home, account.name).empty()) {
                     out.home = home;
+                    out.ai = ai;
                     break;
                 }
             }
@@ -134,13 +152,89 @@ void UnifiedServerEngine::open_sign_ins(const std::map<std::string, std::string>
             return store_claude_sign_in(where, vault::SecretBytes(std::string_view(record.bytes())), pause, *why);
         };
     };
+    env.claim = [this](const signin::HubAccount& account, const SignInRunner::Target& target) {
+        const auto harness = drivers::parse_harness(account.provider);
+        return harness && (*harness == drivers::Harness::Claude || claim_login_home(account.name, *harness, target.ai, target.home));
+    };
+    env.holder = [this](const std::string& provider, const std::string& ai) {
+        const auto harness = drivers::parse_harness(provider);
+        return harness ? login_home_holder(*harness, ai) : std::string();
+    };
     env.over = [this](const std::string& account) {
+        if (sign_ins_ && !sign_ins_->running(account)) settle_login_home(account);   // not while an older run still ends
         if (drivers_) (void)drivers_->login_answered(account, bus_clock_ ? bus_clock_->now_ms() : 0);
     };
     env.now_ms = [this] { return bus_clock_ ? bus_clock_->now_ms() : std::uint64_t{0}; };
     env.run = cfg_.sign_in_run_override;
     sign_ins_ = std::make_unique<SignInRunner>(std::move(env), secrets_->hub());
     secrets_->set_runner(sign_ins_->hooks(), signin::localHostName());
+}
+
+std::string UnifiedServerEngine::login_home_holder(drivers::Harness harness, const std::string& ai) const {
+    const auto it = launch_roster_.home_account.find(home_key(harness, ai));
+    return it == launch_roster_.home_account.end() || !login_in_home(harness) ? std::string() : it->second;
+}
+
+std::string UnifiedServerEngine::login_home_taken(const std::string& ai, drivers::Harness harness, const std::string& home,
+                                                  const std::string& account) const {
+    if (!login_in_home(harness)) return {};
+    const std::string shared = shared_login_home(cfg_.state_dir, harness, ai);
+    const std::string in = home.empty() ? shared : home;
+    if (sign_ins_) {
+        if (const std::string busy = sign_ins_->running_in(in); !busy.empty() && busy != account) return busy;
+    }
+    if (!login_there(in, harness)) return {};
+    if (same_directory(in, shared)) {
+        if (const std::string holder = login_home_holder(harness, ai); !holder.empty()) return holder == account ? std::string() : holder;
+    }
+    // A home no record names: the account of a tab that uses it.
+    std::string other;
+    for (const std::string& sid : drivers_->session_ids()) {
+        const auto* s = drivers_->session(sid);
+        if (s == nullptr || s->config.harness != harness) continue;
+        const std::string& theirs = s->config.account_home;
+        if (!same_directory(theirs.empty() ? shared_login_home(cfg_.state_dir, harness, s->config.ai_name) : theirs, in)) continue;
+        if (s->config.account != account) other = s->config.account;
+    }
+    return other;
+}
+
+bool UnifiedServerEngine::claim_login_home(const std::string& account, drivers::Harness harness, const std::string& ai,
+                                           const std::string& home) {
+    if (!login_home_taken(ai, harness, home, account).empty()) return false;
+    if (!same_directory(home, shared_login_home(cfg_.state_dir, harness, ai))) return true;     // no other AI or account shares it
+    std::string was = login_home_holder(harness, ai);
+    if (was == account) return true;
+    const std::string key = home_key(harness, ai);
+    // Taken over from a claim that was never settled: whose it was before that one.
+    if (const auto before = store_->get("roster", "home-was:" + key)) was.assign(before->value.begin() + 1, before->value.end());
+    const auto kept = store_->transact([&](store::Transaction& tx) {
+        // Whose it was, for the next start of a server that ends in the middle (fill_launch_roster).
+        const std::string before = "=" + was;   // "=" alone: nobody's
+        if (auto st = tx.put("roster", "home-was:" + key, store::Bytes(before.begin(), before.end())); !st.is_ok()) return st;
+        return tx.put("roster", "home:" + key, store::Bytes(account.begin(), account.end()));
+    });
+    if (!kept.is_ok()) return false;
+    launch_roster_.home_account[key] = account;
+    claimed_login_homes_[account] = ClaimedHome{key, was, home, harness};
+    return true;
+}
+
+void UnifiedServerEngine::settle_login_home(const std::string& account) {
+    const auto it = claimed_login_homes_.find(account);
+    if (it == claimed_login_homes_.end()) return;
+    const ClaimedHome claimed = std::move(it->second);
+    claimed_login_homes_.erase(it);
+    const bool landed = login_there(claimed.home, claimed.harness);
+    if (!landed && signin::login_pending(claimed.home)) return;     // it may still land, for this account alone
+    const auto settled = store_->transact([&](store::Transaction& tx) {
+        if (auto st = tx.erase("roster", "home-was:" + claimed.key); landed || !st.is_ok()) return st;
+        return claimed.was.empty() ? tx.erase("roster", "home:" + claimed.key)
+                                   : tx.put("roster", "home:" + claimed.key, store::Bytes(claimed.was.begin(), claimed.was.end()));
+    });
+    if (!settled.is_ok() || landed) return;
+    if (claimed.was.empty()) launch_roster_.home_account.erase(claimed.key);
+    else launch_roster_.home_account[claimed.key] = claimed.was;
 }
 
 // Another of the session's AI's accounts, as its person chose or its sign-in turned out: a Claude one for a Claude one,

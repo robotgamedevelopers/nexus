@@ -738,8 +738,10 @@ private:
             std::string model;
             std::string effort;
             std::map<std::string, Asked> asked;
+            std::optional<Asked> turn_changed;  // the model the open turn changed to
         };
         Settings settings;
+        std::uint64_t driver_number = 0;    // counts the drivers started for the session
         // First observation of stdout EOF or process exit, and polls since. Keep draining until both arrive
         // or the bounded grace expires. No outbound work while the handle is closing.
         std::optional<std::uint64_t> closing_since_ms;
@@ -894,6 +896,9 @@ private:
     Status start_arrived(Runtime& rt, std::uint64_t now_ms);
     // A start that waited is refused: what waited in the queue stays, and the reason is said once.
     Status refuse_start(Runtime& rt, std::string reason);
+    // No driver could start, for there is no login to start it on: held as a refused login is, so that its landing finds the
+    // session and other AIs' messages wait for it. A missing login is no failed start: before it is counted.
+    void hold_if_no_login(Runtime& rt, const Status& why);
     // The reason, once: beside the person's prompt when one waits, else as the session's last error. Stores the session.
     Status say_refused_wait(Runtime& rt, const Status& why);
     // Its tab was closed while it waited: the wait and its part in a restart are over.
@@ -919,6 +924,7 @@ private:
     // One was put back to the harness's default, which an idle driver learns only by being started again.
     static bool setting_needs_new_driver(const Runtime& rt);
     bool settings_answered(Runtime& rt, std::string_view line);
+    void model_of_turn_is_none(Runtime& rt);
     // take_queue.cpp
     bool turn_stopping(const Runtime& rt) const;
     // `entry`: what the transcript has yet to show of them (QueuedPrompt::shown). Null: the joining stops before one that

@@ -41,6 +41,10 @@ namespace nexus::app::store { class Store; }
 namespace nexus::app::vault { class VaultStore; }
 namespace nexus::app::drivers { class DriverSessionManager; }
 
+namespace nexus::app::drivers {
+struct SessionConfig;
+}
+
 namespace nexus::app::engine {
 
 // The account's own secret, or an AI's named entry, in the engine's vault.
@@ -97,6 +101,9 @@ public:
         // The account was signed out here (/logout): starts that wait for its login end refused, until a login is
         // stored for it again.
         std::function<void(const std::string& account)> signed_out;
+        // Another account whose login is in the home that a sign-in of `account` from this tab would write to; empty: none.
+        std::function<std::string(const drivers::SessionConfig& tab, const std::string& account, const std::string& provider)>
+            home_taken_by{};
     };
     // Reads accounts.json and ais.json of `state_dir`; with neither there, no account is known and nothing is asked.
     SecretService(Env env, const std::string& state_dir);
@@ -160,6 +167,7 @@ private:
     std::unique_ptr<signin::SignInHub> hub_;
     std::unique_ptr<signin::PrivateServer> link_;
     std::set<std::string> held_;                            // the accounts a session is held for, as last seen
+    bool stored_ = false;                   // a login was stored since the last tick: its home is that account's now
     std::map<std::string, std::uint64_t> asked_for_;    // the flow /signin asked for, by account, until it ends
     std::map<std::string, Seen> seen_;                      // each session, as last seen
     bool followed_ = false;

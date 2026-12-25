@@ -94,6 +94,7 @@ struct LoginJob {
     enum class How : std::uint8_t { Vendor, ClaudeToken, ClaudeVerified } how = How::Vendor;
     enum class Step : std::uint8_t { SignIn, Confirm };
     std::string provider;
+    std::string account;        // whose sign-in it is (LoginHome::Env::account)
     bool device = false;        // the vendor's device flow (always for Grok and Muse; Codex's --device-auth)
     std::string home;           // the account's home; the run's own directory lies beside it (LoginHome::beside)
     PageWords words;
@@ -110,8 +111,11 @@ struct LoginJob {
 LoginEnd run_login(const LoginJob& job);
 // The directory a sign-in into `home` is made in, beside it.
 std::string login_directory(const std::string& home);
-// Settles what killed runs left beside the homes `homes` (a server's start): a login that had only to be moved is moved,
+// Whether a run that was killed left a login beside `home` that may still land there.
+bool login_pending(const std::string& home);
+// Settles what a killed run left beside the home `home` (a server's start): a login that had only to be moved is moved,
 // and nothing else of them stays.
-void sweep_logins(const std::vector<std::string>& homes, const std::string& provider);
+// `account`: whose home it is; what a run of another's left is given up.
+void sweep_login(const std::string& home, const std::string& provider, const std::string& account);
 
 }  // namespace nexus::app::signin

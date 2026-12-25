@@ -186,6 +186,9 @@ public:
     // Apply a complete primary AI roster keyed by stable tab IDs.
     // Existing tabs retain their selected sessions, order and undo-close state.
     [[nodiscard]] Status reconcile_roster_tabs(const std::vector<TabState>& roster);
+    // Makes the dashboards' tabs those given, by id: the others go, those that stay keep their order, and the new ones
+    // stand after them. The tab beside a selected one that went is selected, as when a tab closes.
+    void reconcile_dashboard_tabs(const std::vector<TabState>& dashboards);
     std::uint64_t roster_tab_id(std::string_view ai) const noexcept;
     [[nodiscard]] Status open_ai_named_session(std::uint64_t tab_id,
                                                std::uint64_t session_id,

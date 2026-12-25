@@ -20,12 +20,12 @@
 #import <AppKit/AppKit.h>
 
 @interface NexusWindowCloseDelegate : NSObject <NSWindowDelegate>
-@property(nonatomic, readonly) BOOL closeRequested;
+@property(nonatomic) BOOL closeRequested;
 @end
 
 @implementation NexusWindowCloseDelegate
 - (BOOL)windowShouldClose:(NSWindow*)sender {
-    _closeRequested = YES;
+    self.closeRequested = YES;
     [sender orderOut:nil];
     return NO;
 }
@@ -33,6 +33,8 @@
 #import "window/apple_overlay.h"
 #include "window/apple_pointer.h"
 #include "window/apple_clipboard.h"
+#include "window/apple_cursor.h"
+#include "window/apple_wake.h"
 #import "window/apple_text_input.h"
 #endif
 
@@ -40,11 +42,14 @@
 #include <cmath>
 
 #if !TARGET_OS_IPHONE
-@interface NexusDockReopenDelegate : NSObject <NSApplicationDelegate>
-@property(nonatomic, readonly) NSHashTable<NSWindow*>* windows;
+@interface NexusAppDelegate : NSObject <NSApplicationDelegate>
+@property(nonatomic, readonly) NSHashTable<NSWindow*>* windows;     // the ones a click on the Dock's icon brings back
+@property(nonatomic) BOOL reopened;
+@property(nonatomic) BOOL quitAsked;
+@property(nonatomic, copy) void (^prepareToQuit)(void);
 @end
 
-@implementation NexusDockReopenDelegate
+@implementation NexusAppDelegate
 
 - (instancetype)init {
     self = [super init];
@@ -53,6 +58,7 @@
 }
 
 - (BOOL)applicationShouldHandleReopen:(NSApplication*)app hasVisibleWindows:(BOOL)hasVisibleWindows {
+    self.reopened = YES;
     if (app.activationPolicy != NSApplicationActivationPolicyRegular || hasVisibleWindows) return YES;
 
     NSWindow* window = self.windows.anyObject;
@@ -62,18 +68,130 @@
     [window makeKeyAndOrderFront:nil];
     return NO;
 }
+
+// The menu's Quit, the Dock's and another program's are the loop's to carry out, in its own order. A log-out, a restart
+// and a shutdown name a reason, and an app that says no stops them: there what has to be saved is saved before the
+// answer, for the app is gone once it is given.
+- (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication*)app {
+    (void)app;
+    NSAppleEventDescriptor* event = NSAppleEventManager.sharedAppleEventManager.currentAppleEvent;
+    if (![event attributeDescriptorForKeyword:kAEQuitReason] && self.prepareToQuit) {
+        self.quitAsked = YES;
+        return NSTerminateCancel;
+    }
+    if (self.prepareToQuit) self.prepareToQuit();
+    return NSTerminateNow;
+}
 @end
+
+namespace {
+// The app's own menu, with the one item it needs. An accessory app shows none, and has its key all the same: an overlay
+// takes Command-Q first, to hide (AppleOverlay::take_quit_key).
+void give_app_menu(NSApplication* app, const std::string& label) {
+    if (label.empty() || app.mainMenu) return;
+    NSMenu* bar = [[NSMenu alloc] init];
+    NSMenuItem* place = [bar addItemWithTitle:@"" action:nil keyEquivalent:@""];
+    NSMenu* menu = [[NSMenu alloc] init];
+    [menu addItemWithTitle:[NSString stringWithUTF8String:label.c_str()] action:@selector(terminate:) keyEquivalent:@"q"];
+    place.submenu = menu;
+    app.mainMenu = bar;
+}
+}  // namespace
 #endif
+#include <chrono>
 #include <cstdio>
+#include <poll.h>
 
 #if !TARGET_OS_IPHONE
-@interface NexusSurfaceView : NexusCoreTextInputView
+// The display link's target: it says when the display ticked, and when what is drawn now is shown.
+@interface NexusDisplayTicker : NSObject
+@property(nonatomic) BOOL ticked;
+@property(nonatomic) CFTimeInterval shownAt;  // the frame's time on the display, on CACurrentMediaTime's clock
+- (void)tick:(CADisplayLink*)link API_AVAILABLE(macos(14.0));
+@end
+
+@implementation NexusDisplayTicker
+- (void)tick:(CADisplayLink*)link {
+    _shownAt = link.targetTimestamp;
+    if (!_ticked) nexus::core::window::post_wake();  // one wake is enough until the loop has seen the tick
+    _ticked = YES;
+}
+@end
+
+@interface NexusSurfaceView : NexusCoreTextInputView <NSDraggingDestination>
+- (void)queueClipboard:(const nexus::core::window::MacClipboard&)held as:(nexus::core::interface::InputKind)kind
+                   atX:(float)x y:(float)y;
 - (void)setPresentationStretch:(BOOL)stretch;
+- (void)setCursorShape:(std::uint32_t)shape;
 @end
 
 @implementation NexusSurfaceView {
     BOOL trackingResize_;
     BOOL presentationStretch_;
+    std::uint32_t cursorShape_;
+}
+
+// AppKit shows the cursor of the rectangle the pointer is in, and asks for the rectangles again when they are out of date.
+- (void)resetCursorRects {
+    [self addCursorRect:self.bounds cursor:nexus::core::window::mac_cursor(cursorShape_)];
+}
+
+- (void)setCursorShape:(std::uint32_t)shape {
+    if (shape == cursorShape_) return;
+    cursorShape_ = shape;
+    [self.window invalidateCursorRectsForView:self];
+}
+
+- (instancetype)initWithFrame:(NSRect)frame {
+    self = [super initWithFrame:frame];
+    if (self) {
+        // Moves over the window with no button held, and its leaving, for the application's hover.
+        [self addTrackingArea:[[NSTrackingArea alloc]
+            initWithRect:NSZeroRect
+                 options:NSTrackingMouseMoved | NSTrackingMouseEnteredAndExited | NSTrackingActiveInKeyWindow |
+                         NSTrackingInVisibleRect
+                   owner:self
+                userInfo:nil]];
+        [self registerForDraggedTypes:@[NSPasteboardTypeFileURL, NSPasteboardTypeString, NSPasteboardTypePNG,
+                                        NSPasteboardTypeTIFF]];
+    }
+    return self;
+}
+
+- (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)sender {
+    return (sender.draggingSourceOperationMask & NSDragOperationCopy) != 0 ? NSDragOperationCopy : NSDragOperationNone;
+}
+
+- (BOOL)performDragOperation:(id<NSDraggingInfo>)sender {
+    nexus::core::window::WindowEvent at{};
+    (void)nexus::core::window::mac_content_point(self, sender.draggingLocation, at);
+    [self queueClipboard:nexus::core::window::read_mac_pasteboard(sender.draggingPasteboard)
+                      as:nexus::core::interface::InputKind::drop atX:at.x y:at.y];
+    return YES;
+}
+
+// Goes in at once, in its place among the keys: text, files, and an image that is a PNG already, which nearly every
+// program gives. One that must be made a PNG first is made off the window's thread, so that a large one never holds up a
+// frame, and the input after it waits for it: Return straight after a paste sends the prompt with the picture in it.
+- (void)queueClipboard:(const nexus::core::window::MacClipboard&)held as:(nexus::core::interface::InputKind)kind
+                   atX:(float)x y:(float)y {
+    if (held.png.length != 0 || held.other_image.length == 0) {
+        auto event = nexus::core::window::make_clipboard_event(kind, held);
+        event.x = x; event.y = y;
+        if (nexus::core::window::clipboard_event_holds_anything(event)) [self queueInput:event];
+        return;
+    }
+    const nexus::core::window::MacClipboard kept = held;
+    const std::uint64_t place = [self holdPlace];
+    __weak NexusSurfaceView* weak = self;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        auto event = std::make_shared<nexus::core::window::WindowEvent>(
+            nexus::core::window::make_clipboard_event(kind, kept));
+        event->x = x; event->y = y;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [weak fillPlace:place with:nexus::core::window::clipboard_event_holds_anything(*event) ? event.get() : nullptr];
+        });
+    });
 }
 
 - (void)setPresentationStretch:(BOOL)stretch {
@@ -107,13 +225,14 @@
 namespace nexus::core::window { namespace {
 
 constexpr std::uint32_t kPixelBgra32 = 0x42475241u;
+[[maybe_unused]] constexpr std::uint32_t kPixelRgbaHalf = 0x52476841u;  // 'RGhA', kCVPixelFormatType_64RGBAHalf
 
-struct AppleBacking final : public SurfaceBacking { IOSurfaceRef io_surface = nullptr; std::uint64_t imported_token = 0; std::uint32_t width_px = 0, height_px = 0, stride = 0;
-    interface::SurfaceKind kind = interface::SurfaceKind::iosurface; platform::Handle handle; std::vector<std::uint8_t> shm_rgba; CGColorSpaceRef cs = nullptr;
+struct AppleBacking final : public SurfaceBacking { IOSurfaceRef io_surface = nullptr; std::string imported_from; std::uint32_t width_px = 0, height_px = 0, stride = 0;
+    interface::SurfaceKind kind = interface::SurfaceKind::iosurface; platform::Handle handle; std::uint32_t color_space = 0; std::vector<std::uint8_t> shm_rgba; CGColorSpaceRef cs = nullptr;
     CGContextRef cg_ctx = nullptr; ~AppleBacking() override { release_resources(); } void release_resources() noexcept {
         if (cg_ctx) { CGContextRelease(cg_ctx); cg_ctx = nullptr; }
         if (cs) { CGColorSpaceRelease(cs); cs = nullptr; }
-        if (io_surface) { CFRelease(io_surface); io_surface = nullptr; } imported_token = 0; }
+        if (io_surface) { CFRelease(io_surface); io_surface = nullptr; } imported_from.clear(); }
 };
 
 #if !TARGET_OS_IPHONE
@@ -132,6 +251,24 @@ IOSurfaceRef import_mach_iosurface(const AppleIoCap& c) noexcept { mach_port_t s
     if (kr == KERN_SUCCESS && (rp.hdr.msgh_bits & MACH_MSGH_BITS_COMPLEX) && rp.body.msgh_descriptor_count == 1 && rp.port.name != MACH_PORT_NULL) {
         surf = IOSurfaceLookupFromMachPort(rp.port.name); mach_port_deallocate(mach_task_self(), rp.port.name); }
     mach_port_mod_refs(mach_task_self(), rep, MACH_PORT_RIGHT_RECEIVE, -1); mach_port_deallocate(mach_task_self(), srv); return surf; }
+bool holds_format(IOSurfaceRef surface, PixelFormat format) noexcept {
+    return IOSurfaceGetPixelFormat(surface) == (format == PixelFormat::rgba16f ? kPixelRgbaHalf : kPixelBgra32) &&
+           IOSurfaceGetBytesPerElement(surface) == bytes_per_pixel(format);
+}
+// The colours a surface's numbers mean, for the window server; one that names no space keeps the display's own.
+void tag_color_space(IOSurfaceRef surface, std::uint32_t space) noexcept {
+    const CFStringRef name = space == interface::color_space::extended_srgb ? kCGColorSpaceExtendedSRGB
+                             : space == interface::color_space::srgb        ? kCGColorSpaceSRGB
+                                                                            : nullptr;
+    if (name == nullptr) return;
+    CGColorSpaceRef colors = CGColorSpaceCreateWithName(name);
+    if (colors == nullptr) return;
+    if (CFPropertyListRef list = CGColorSpaceCopyPropertyList(colors)) {
+        IOSurfaceSetValue(surface, kIOSurfaceColorSpace, list);
+        CFRelease(list);
+    }
+    CGColorSpaceRelease(colors);
+}
 bool gui_session_available() noexcept { CFDictionaryRef d = CGSessionCopyCurrentDictionary();
     if (!d) return false;
     CFRelease(d);
@@ -149,6 +286,30 @@ std::uint32_t backing_extent(CGFloat extent) noexcept {
         std::clamp(std::round(extent), CGFloat{1}, static_cast<CGFloat>(kMaxSurfaceDimension + 1)));
 }
 
+// Where the screen's camera housing lies over the window's content (v1.0.80 src/platform_mac.mm displayNotch).
+WindowGeometry::Notch window_notch(NSWindow* window) noexcept {
+    NSView* view = window.contentView;
+    NSScreen* screen = window.screen;
+    if (!view || !screen) return {};
+    if (@available(macOS 12.0, *)) {
+        const CGFloat top = screen.safeAreaInsets.top;
+        if (top <= 0) return {};
+        const NSRect left = screen.auxiliaryTopLeftArea, right = screen.auxiliaryTopRightArea;
+        // If the system gives no side areas, the whole band at the top is the housing's.
+        const CGFloat x0 = NSIsEmptyRect(left) ? NSMinX(screen.frame) : NSMaxX(left);
+        const CGFloat x1 = NSIsEmptyRect(right) ? NSMaxX(screen.frame) : NSMinX(right);
+        if (x1 <= x0) return {};
+        const NSRect global = NSMakeRect(x0, NSMaxY(screen.frame) - top, x1 - x0, top);
+        const NSRect local = [view convertRect:[window convertRectFromScreen:global] fromView:nil];
+        const NSRect clipped = NSIntersectionRect(local, view.bounds);
+        if (NSIsEmptyRect(clipped)) return {};
+        const CGFloat y0 = view.isFlipped ? NSMinY(clipped) - NSMinY(view.bounds) : NSMaxY(view.bounds) - NSMaxY(clipped);
+        return {static_cast<float>(NSMinX(clipped) - NSMinX(view.bounds)), static_cast<float>(y0),
+                static_cast<float>(NSMaxX(clipped) - NSMinX(view.bounds)), static_cast<float>(y0 + NSHeight(clipped))};
+    }
+    return {};
+}
+
 void read_window_geometry(NSWindow* window, WindowGeometry& geom) noexcept {
     NSView* view = window.contentView;
     const NSRect backing = [view convertRectToBacking:view.bounds];
@@ -157,6 +318,11 @@ void read_window_geometry(NSWindow* window, WindowGeometry& geom) noexcept {
     geom.height_px = backing_extent(backing.size.height);
     geom.scale = static_cast<float>(scale > 0.0 ? scale : 1.0);
     geom.focused = window.isKeyWindow != NO;
+    if (NSScreen* screen = window.screen) {
+        geom.headroom = static_cast<float>(screen.maximumExtendedDynamicRangeColorComponentValue);
+        geom.potential_headroom = static_cast<float>(screen.maximumPotentialExtendedDynamicRangeColorComponentValue);
+    }
+    geom.notch = window_notch(window);
     if (@available(macOS 12.0, *)) {
         const NSEdgeInsets insets = view.safeAreaInsets;
         geom.safe_area = {static_cast<float>(insets.top), static_cast<float>(insets.left),
@@ -197,6 +363,8 @@ class AppleHost final : public BackendHost { public: BackendKind kind() const no
                 const bool hotkey_overlay = opts.overlay && opts.global_overlay_hotkey;
                 window_ = hotkey_overlay ? make_overlay_panel(content)
                     : [[NSWindow alloc] initWithContentRect:content styleMask:mask backing:NSBackingStoreBuffered defer:NO];
+                // v1's window opens in the middle of the display; an overlay covers it.
+                if (!opts.overlay) [window_ center];
                 window_.releasedWhenClosed = NO; window_.title = opts.title.empty() ? @"nexus" : [NSString stringWithUTF8String:opts.title.c_str()]; if (opts.overlay && !hotkey_overlay) {
                     window_.level = NSStatusWindowLevel;
                     window_.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorFullScreenAuxiliary; }
@@ -210,15 +378,14 @@ class AppleHost final : public BackendHost { public: BackendKind kind() const no
                 view.layerContentsRedrawPolicy = NSViewLayerContentsRedrawNever;
                 window_.contentView = view;
                 [window_ makeFirstResponder:view];
-                if (!opts.overlay) {
-                    if ([app.delegate isKindOfClass:NexusDockReopenDelegate.class]) {
-                        dock_delegate_ = (NexusDockReopenDelegate*)app.delegate;
-                    } else if (!app.delegate) {
-                        dock_delegate_ = [[NexusDockReopenDelegate alloc] init];
-                        app.delegate = dock_delegate_;
-                    }
-                    [dock_delegate_.windows addObject:window_];
+                if ([app.delegate isKindOfClass:NexusAppDelegate.class]) {
+                    app_delegate_ = (NexusAppDelegate*)app.delegate;
+                } else if (!app.delegate) {
+                    app_delegate_ = [[NexusAppDelegate alloc] init];
+                    app.delegate = app_delegate_;
                 }
+                if (!opts.overlay) [app_delegate_.windows addObject:window_];
+                give_app_menu(app, opts.quit_label);
                 // The presenter pumps events directly instead of entering NSApplication.run.
                 static bool finished_launching = false;
                 if (!finished_launching) {
@@ -227,7 +394,7 @@ class AppleHost final : public BackendHost { public: BackendKind kind() const no
                 }
                 if (hotkey_overlay) {
                     overlay_ = std::make_unique<AppleOverlay>(window_, opts.overlay_settings);
-                    overlay_->start();
+                    overlay_->start(opts.overlay_settings_follow);
                 } else {
                     priority_ = [[NexusForegroundPriority alloc] initWithWindow:window_
                                                                         enabled:opts.overlay_settings.foreground_priority];
@@ -241,13 +408,16 @@ class AppleHost final : public BackendHost { public: BackendKind kind() const no
 
     void close() override { @autoreleasepool {
 #if !TARGET_OS_IPHONE
-            if (dock_delegate_) {
-                [dock_delegate_.windows removeObject:window_];
-                if (dock_delegate_.windows.count == 0 && NSApp.delegate == dock_delegate_) {
+            if (app_delegate_) {
+                [app_delegate_.windows removeObject:window_];
+                app_delegate_.prepareToQuit = nil;
+                if (app_delegate_.windows.count == 0 && NSApp.delegate == app_delegate_) {
                     NSApp.delegate = nil;
                 }
-                dock_delegate_ = nil;
+                app_delegate_ = nil;
             }
+            stop_display_link();
+            unwatch();
             overlay_.reset();
             [priority_ stop];
             priority_ = nil;
@@ -257,14 +427,15 @@ class AppleHost final : public BackendHost { public: BackendKind kind() const no
                 window_ = nil;
             }
             close_delegate_ = nil;
-            for (auto& sl : imported_) { if (sl.second) { CFRelease(sl.second); sl.second = nullptr; } sl.first = 0; }
-            left_pressed_ = false;
+            for (auto& sl : imported_) { if (sl.second) { CFRelease(sl.second); sl.second = nullptr; } sl.first.clear(); }
+            buttons_ = {};
 #endif
             layer_.contents = nil; layer_ = nil; native_display_ = false; has_presented_ = false; } }
 
     Status upload_surface(std::unique_ptr<SurfaceBacking>& backing, const SurfaceDesc& desc, const std::uint8_t* rgba_pixels, platform::Handle native_handle) override {
         std::uint32_t row_bytes = 0; std::size_t need = 0;
-        if (Status vs = validate_surface_upload(desc, rgba_pixels != nullptr, row_bytes, need); !vs.ok()) return vs;
+        if (Status vs = validate_surface_upload(desc, rgba_pixels != nullptr, row_bytes, need,
+                                                    desc.kind == interface::SurfaceKind::iosurface && !rgba_pixels); !vs.ok()) return vs;
         auto* b = static_cast<AppleBacking*>(backing.get());
         if (!b) { auto c = std::make_unique<AppleBacking>(); b = c.get(); backing = std::move(c); }
         const bool use_io = desc.kind == interface::SurfaceKind::iosurface;
@@ -275,18 +446,25 @@ class AppleHost final : public BackendHost { public: BackendKind kind() const no
                 if (!rgba_pixels && ext_fd >= 0) { AppleIoCap cap{};
                     if (::pread(ext_fd, &cap, sizeof(cap), 0) != sizeof(cap) || cap.magic != 0x4F49584Eu || cap.token == 0 || cap.name[47] != '\0')
                         return Status{Code::invalid, 0, "apple surface: invalid NXIO handle"};
-                    if (b->imported_token != cap.token || !b->io_surface || recreate) { IOSurfaceRef found = nullptr;
-                        for (const auto& sl : imported_) if (sl.first == cap.token) { found = sl.second; break; }
+                    // A token is its process's own count, and another window's process counts from the same number.
+                    const std::string from = std::string(cap.name) + ":" + std::to_string(cap.token);
+                    if (b->imported_from != from || !b->io_surface || recreate) { IOSurfaceRef found = nullptr;
+                        for (const auto& sl : imported_) if (sl.first == from) { found = sl.second; break; }
                         if (!found) { if (!(found = import_mach_iosurface(cap))) return Status{Code::os, 0, "IOSurfaceLookupFromMachPort failed"};
                             auto& dst_sl = imported_[import_cursor_++ % imported_.size()];
                             if (dst_sl.second) CFRelease(dst_sl.second);
-                            dst_sl = {cap.token, found}; } if (IOSurfaceGetWidth(found) != desc.width_px || IOSurfaceGetHeight(found) != desc.height_px)
+                            dst_sl = {from, found}; } if (IOSurfaceGetWidth(found) != desc.width_px || IOSurfaceGetHeight(found) != desc.height_px)
                             return Status{Code::invalid, 0, "apple surface: IOSurface dimension mismatch"};
-                        b->release_resources(); CFRetain(found); b->io_surface = found; b->imported_token = cap.token;
+                        if (!holds_format(found, desc.format)) return Status{Code::invalid, 0, "apple surface: the IOSurface is not of the format named"};
+                        b->release_resources(); CFRetain(found); b->io_surface = found; b->imported_from = from;
                         b->width_px = desc.width_px; b->height_px = desc.height_px;
-                        b->stride = static_cast<std::uint32_t>(IOSurfaceGetBytesPerRow(found)); b->kind = desc.kind; } b->handle = std::move(native_handle); return Status{}; }
+                        b->stride = static_cast<std::uint32_t>(IOSurfaceGetBytesPerRow(found)); b->kind = desc.kind; b->color_space = 0; }
+                    // Each time, not only for a surface new to the slot: the format is the application's word.
+                    if (!holds_format(b->io_surface, desc.format)) return Status{Code::invalid, 0, "apple surface: the IOSurface is not of the format named"};
+                    if (b->color_space != desc.color_space) { tag_color_space(b->io_surface, desc.color_space); b->color_space = desc.color_space; }
+                    b->handle = std::move(native_handle); return Status{}; }
 #endif
-                IOSurfaceRef target = (!recreate && b->io_surface && b->imported_token == 0) ? b->io_surface : nullptr; const bool fresh = (target == nullptr); if (fresh) {
+                IOSurfaceRef target = (!recreate && b->io_surface && b->imported_from.empty()) ? b->io_surface : nullptr; const bool fresh = (target == nullptr); if (fresh) {
                     NSDictionary* props = @{(__bridge NSString*)kIOSurfaceWidth : @(desc.width_px), (__bridge NSString*)kIOSurfaceHeight : @(desc.height_px),
                         (__bridge NSString*)kIOSurfaceBytesPerElement : @4, (__bridge NSString*)kIOSurfaceBytesPerRow : @(row_bytes), (__bridge NSString*)kIOSurfacePixelFormat : @(kPixelBgra32)};
                     target = IOSurfaceCreate((__bridge CFDictionaryRef)props);
@@ -332,6 +510,10 @@ class AppleHost final : public BackendHost { public: BackendKind kind() const no
             [CATransaction begin]; [CATransaction setDisableActions:YES];
             layer_.contentsScale = static_cast<CGFloat>(geom.scale);
 #if !TARGET_OS_IPHONE
+            if (@available(macOS 14.0, *)) {
+                const BOOL extended = desc.color_space == interface::color_space::extended_srgb ? YES : NO;
+                if (layer_.wantsExtendedDynamicRangeContent != extended) layer_.wantsExtendedDynamicRangeContent = extended;
+            }
             if (window_) {
                 [(NexusSurfaceView*)window_.contentView setPresentationStretch:stretch];
             } else
@@ -354,6 +536,7 @@ class AppleHost final : public BackendHost { public: BackendKind kind() const no
             }
             auto* input_view = static_cast<NexusSurfaceView*>(window_.contentView);
             [input_view setTextCaretFraction:fraction];
+            [input_view setCursorShape:desc.cursor];
 #endif
         }
         has_presented_ = true;
@@ -361,6 +544,34 @@ class AppleHost final : public BackendHost { public: BackendKind kind() const no
     }
 
 #if !TARGET_OS_IPHONE
+    void configure_overlay(const OverlaySettings& settings) override {
+        @autoreleasepool { if (overlay_) overlay_->configure(settings); }
+    }
+    void hide_overlay(bool hand_off) override { @autoreleasepool { if (overlay_) overlay_->dismiss(hand_off); } }
+    void show_overlay() override { @autoreleasepool { if (overlay_) overlay_->present(); } }
+    void set_there(bool there) override {
+        @autoreleasepool {
+            if (overlay_) return overlay_->set_there(there);
+            if (!window_) return;
+            close_delegate_.closeRequested = NO;
+            if (there) [window_ makeKeyAndOrderFront:nil];
+            else [window_ orderOut:nil];
+        }
+    }
+    bool take_reopened() override {
+        if (!app_delegate_.reopened) return false;
+        app_delegate_.reopened = NO;
+        return true;
+    }
+    bool take_quit_asked() override {
+        if (!app_delegate_.quitAsked) return false;
+        app_delegate_.quitAsked = NO;
+        return true;
+    }
+    void on_terminate(std::function<void()> prepare) override {
+        app_delegate_.prepareToQuit = ^{ if (prepare) prepare(); };
+    }
+    bool take_overlay_notice(OverlayNotice& out) override { return overlay_ && overlay_->take_notice(out); }
     bool wants_frames() const noexcept override { return !overlay_ || overlay_->wants_frames(); }
     void tick_begins(std::uint64_t tick) noexcept override { if (overlay_) overlay_->tick_begins(tick); }
     void frame_shown(std::uint64_t answers) override {
@@ -387,7 +598,7 @@ class AppleHost final : public BackendHost { public: BackendKind kind() const no
             while (out_count < cap) {
                 if (!window_.isKeyWindow) {
                     [input_view cancelComposition];
-                    left_pressed_ = false;
+                    buttons_.held = 0;
                 }
                 if ([input_view popInput:out[out_count]]) {
                     ++out_count;
@@ -395,6 +606,7 @@ class AppleHost final : public BackendHost { public: BackendKind kind() const no
                 }
                 NSEvent* ev = [NSApp nextEventMatchingMask:NSEventMaskAny untilDate:nil inMode:NSDefaultRunLoopMode dequeue:YES];
                 if (!ev) break;
+                if (is_wake(ev)) continue;
                 WindowEvent we{}; const NSEventType t = ev.type;
                 if (t == NSEventTypeKeyDown || t == NSEventTypeKeyUp) {
                     if (ev.window != window_ || !window_.isKeyWindow) {
@@ -409,40 +621,49 @@ class AppleHost final : public BackendHost { public: BackendKind kind() const no
                     if (key.length > 0) we.key_sym = [key characterAtIndex:0];
                     if (is_platform_rescue_chord(we, rescue_chord_, intercept_rescue_)) {
                         [input_view cancelComposition];
+                        // The way out waits for nothing, a picture still being made included; and what was typed behind
+                        // that picture goes with it, never on to the rescue terminal.
+                        if (input_view.holding) [input_view dropInput];
                         [input_view queueInput:we];
                     } else if (overlay_ && overlay_->take_quit_key(ev)) {
                     } else if (!input_view.hasMarkedText && is_plain_paste_shortcut(we.modifiers, we.key_sym)) {
                         if (t == NSEventTypeKeyDown && !we.repeated) {
                             [input_view cancelComposition];
-                            NSString* value = [NSPasteboard.generalPasteboard stringForType:NSPasteboardTypeString];
-                            WindowEvent paste = make_paste_event(value);
-                            if (!paste.paste_text.empty()) out[out_count++] = std::move(paste);
+                            [input_view queueClipboard:read_mac_pasteboard(NSPasteboard.generalPasteboard)
+                                                    as:interface::InputKind::paste atX:0.0f y:0.0f];
                         }
                     } else if (!input_view.hasMarkedText && clipboard_command(we.modifiers, we.key_sym) != ClipboardCommand::none) {
-                        if (t == NSEventTypeKeyDown && !we.repeated) {
-                            out[out_count++] = we;
-                        }
+                        if (t == NSEventTypeKeyDown && !we.repeated) [input_view queueInput:we];
                     } else if (t == NSEventTypeKeyDown) {
                         if ([input_view interpretNexusEvent:ev key:we]) [NSApp sendEvent:ev];
                     } else {
-                        if (!input_view.hasMarkedText) out[out_count++] = we;
+                        if (!input_view.hasMarkedText) [input_view queueInput:we];
                         [NSApp sendEvent:ev];
                     }
                     continue;
-                } else if (t == NSEventTypeLeftMouseDown || t == NSEventTypeLeftMouseUp ||
-                           t == NSEventTypeMouseMoved || t == NSEventTypeLeftMouseDragged) {
-                    if (ev.window == window_ &&
-                        translate_mac_pointer(window_.contentView, t, ev.locationInWindow, left_pressed_, we)) {
-                        if (t == NSEventTypeLeftMouseDown) [input_view cancelComposition];
+                } else if (t == NSEventTypeFlagsChanged) {
+                    if (ev.window == window_ && window_.isKeyWindow && translate_mac_command_key(ev.keyCode, ev.modifierFlags, we)) {
                         we.modifiers = map_ns_modifiers(ev.modifierFlags);
-                        we.button = static_cast<std::uint32_t>(ev.buttonNumber);
+                        we.composing = input_view.hasMarkedText != NO;
+                        [input_view queueInput:we];
+                    }
+                } else if (is_mac_pointer_event(t)) {
+                    const bool pressed_or_released = is_mac_button_event(t);
+                    const std::uint32_t button =
+                        is_mac_hover_event(t) ? 0u : static_cast<std::uint32_t>(ev.buttonNumber);
+                    if (ev.window == window_ &&
+                        translate_mac_pointer(window_.contentView, t, ev.locationInWindow, button, buttons_, we)) {
+                        if (we.kind == interface::InputKind::pointer_down) [input_view cancelComposition];
+                        we.modifiers = map_ns_modifiers(ev.modifierFlags);
+                        if (pressed_or_released) we.clicks = static_cast<std::uint32_t>(std::max<NSInteger>(1, ev.clickCount));
                         [input_view queueInput:we];
                     }
                 } else if (t == NSEventTypeScrollWheel && ev.window == window_) {
-                    if (translate_mac_scroll(window_.contentView, ev.locationInWindow, ev.scrollingDeltaX,
-                                             ev.scrollingDeltaY, ev.hasPreciseScrollingDeltas, we)) {
+                    if (translate_mac_scroll(window_.contentView, scroll_began_inside_, ev.locationInWindow, ev.scrollingDeltaX,
+                                             ev.scrollingDeltaY, ev.hasPreciseScrollingDeltas,
+                                             mac_scroll_phase(ev.phase, ev.momentumPhase), we)) {
                         we.modifiers = map_ns_modifiers(ev.modifierFlags);
-                        out[out_count++] = we;
+                        [input_view queueInput:we];
                     }
                 }
                 [NSApp sendEvent:ev];
@@ -464,7 +685,14 @@ class AppleHost final : public BackendHost { public: BackendKind kind() const no
         if (b->io_surface) {
             if (IOSurfaceLock(b->io_surface, kIOSurfaceLockReadOnly, nullptr) != KERN_SUCCESS) return Status{Code::os, 0, "IOSurfaceLock read failed"};
             const auto* src = static_cast<const std::uint8_t*>(IOSurfaceGetBaseAddress(b->io_surface));
-            if (src) swizzle_rgba_bgra(src, b->stride, out_rgba.data(), out_w * 4u, out_w, out_h);
+            if (src && desc.format == PixelFormat::rgba16f) {
+                for (std::uint32_t y = 0; y < out_h; ++y) {
+                    const auto* row = reinterpret_cast<const __fp16*>(src + static_cast<std::size_t>(y) * b->stride);
+                    std::uint8_t* to = out_rgba.data() + static_cast<std::size_t>(y) * out_w * 4u;
+                    for (std::uint32_t i = 0; i < out_w * 4u; ++i)
+                        to[i] = static_cast<std::uint8_t>(std::lround(std::clamp(static_cast<float>(row[i]), 0.0f, 1.0f) * 255.0f));
+                }
+            } else if (src) swizzle_rgba_bgra(src, b->stride, out_rgba.data(), out_w * 4u, out_w, out_h);
             IOSurfaceUnlock(b->io_surface, kIOSurfaceLockReadOnly, nullptr);
             return Status{};
         }
@@ -472,17 +700,134 @@ class AppleHost final : public BackendHost { public: BackendKind kind() const no
         return Status{Code::not_found, 0, "apple readback: uninitialized"};
     }
 
+#if !TARGET_OS_IPHONE
+    void unwatch() noexcept override {
+        for (CFFileDescriptorRef fd : watchers_) {
+            CFFileDescriptorInvalidate(fd);
+            CFRelease(fd);
+        }
+        watchers_.clear();
+        watched_.clear();
+    }
+
+    Status wait(const std::vector<platform::native_handle>& connections, FrameWake& out) override {
+        using Clock = std::chrono::steady_clock;
+        out = FrameWake{};
+        @autoreleasepool {
+            // The display's link ticks only while the display shows the window. Hidden or covered, the window is still
+            // asked for a frame now and then, so that what it does each frame goes on and a show finds it close to new;
+            // with no link at all (no window, or macOS 13) a timer stands in for the display.
+            const bool linked = start_display_link();
+            // An overlay coming or going is stepped at the display's rate, though it is still veiled or already leaving.
+            const bool moving = overlay_ && (overlay_->state().veiled() || overlay_->state().motion().moving());
+            const auto interval = linked && !moving ? std::chrono::milliseconds(kHiddenTickMs) : std::chrono::milliseconds(kTimerTickMs);
+            // A tick that came while the events were being read has had its wake read with them: no wait then.
+            const auto left = ticker_.ticked
+                ? std::chrono::duration<double>(0)
+                : std::max(std::chrono::duration<double>(last_tick_ + interval - Clock::now()), std::chrono::duration<double>(0));
+            if (!window_) {
+                std::vector<pollfd> fds;
+                for (const auto handle : connections) fds.push_back({static_cast<int>(handle), POLLIN, 0});
+                (void)::poll(fds.data(), static_cast<nfds_t>(fds.size()),
+                             static_cast<int>(std::ceil(left.count() * 1000.0)));
+            } else {
+                watch(connections);
+                // Returns as soon as an event is in the queue, the person's or a wake of ours, and leaves it there for
+                // poll_events. The run loop it turns calls the link and the connections' watchers.
+                (void)[NSApp nextEventMatchingMask:NSEventMaskAny
+                                         untilDate:[NSDate dateWithTimeIntervalSinceNow:left.count()]
+                                            inMode:NSDefaultRunLoopMode
+                                           dequeue:NO];
+            }
+            const auto now = Clock::now();
+            if (ticker_.ticked) {
+                ticker_.ticked = NO;
+                out.display_ticked = true;
+                const auto shown = now + std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(std::max(0.0, ticker_.shownAt - CACurrentMediaTime())));
+                out.present_at_ns = static_cast<std::uint64_t>(
+                    std::chrono::duration_cast<std::chrono::nanoseconds>(shown.time_since_epoch()).count());
+            } else if (now >= last_tick_ + interval) {
+                out.display_ticked = true;
+            }
+            if (out.display_ticked) last_tick_ = now;
+        }
+        return Status{};
+    }
+#endif
+
 private: bool native_display_ = false, has_presented_ = false;
     CALayer* layer_ = nil;
 #if !TARGET_OS_IPHONE
+    static constexpr int kHiddenTickMs = 100, kTimerTickMs = 16;
+
+    bool start_display_link() {
+        if (!window_) return false;
+        if (@available(macOS 14.0, *)) {
+            if (!link_) {
+                if (!ticker_) ticker_ = [[NexusDisplayTicker alloc] init];
+                // The view's own link follows the window from display to display.
+                CADisplayLink* made = [window_.contentView displayLinkWithTarget:ticker_ selector:@selector(tick:)];
+                [made addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
+                link_ = made;
+            }
+            // The fastest the window's display goes, asked for again when the window is on another.
+            const NSInteger fastest = window_.screen.maximumFramesPerSecond;
+            if (fastest > 0 && fastest != link_rate_) {
+                link_rate_ = fastest;
+                const float rate = static_cast<float>(fastest);
+                static_cast<CADisplayLink*>(link_).preferredFrameRateRange = CAFrameRateRangeMake(rate, rate, rate);
+            }
+            return link_ != nil;
+        }
+        return false;
+    }
+
+    void stop_display_link() {
+        if (@available(macOS 14.0, *)) [static_cast<CADisplayLink*>(link_) invalidate];
+        link_ = nil;
+        ticker_ = nil;
+        link_rate_ = 0;
+    }
+
+    static void connection_readable(CFFileDescriptorRef, CFOptionFlags, void*) { post_wake(); }
+
+    // Watches the connections for something to read. A watcher calls once and is then armed again here, after the loop
+    // has read what there was.
+    void watch(const std::vector<platform::native_handle>& connections) {
+        if (connections != watched_) {
+            unwatch();
+            for (const auto handle : connections) {
+                CFFileDescriptorRef fd = CFFileDescriptorCreate(kCFAllocatorDefault, static_cast<int>(handle), false,
+                                                                &AppleHost::connection_readable, nullptr);
+                if (!fd) continue;
+                CFRunLoopSourceRef source = CFFileDescriptorCreateRunLoopSource(kCFAllocatorDefault, fd, 0);
+                if (source) {
+                    CFRunLoopAddSource(CFRunLoopGetMain(), source, kCFRunLoopCommonModes);
+                    CFRelease(source);
+                }
+                watchers_.push_back(fd);
+            }
+            watched_ = connections;
+        }
+        for (CFFileDescriptorRef fd : watchers_) CFFileDescriptorEnableCallBacks(fd, kCFFileDescriptorReadCallBack);
+    }
+
+    std::vector<CFFileDescriptorRef> watchers_;
+    std::vector<platform::native_handle> watched_;
+    NexusDisplayTicker* ticker_ = nil;
+    id link_ = nil;  // a CADisplayLink, from macOS 14
+    NSInteger link_rate_ = 0;
+    std::chrono::steady_clock::time_point last_tick_{};
+
     std::unique_ptr<AppleOverlay> overlay_;
     NexusForegroundPriority* priority_ = nil;
     interface::RescueChord rescue_chord_{};
     bool intercept_rescue_ = true;
-    std::array<std::pair<std::uint64_t, IOSurfaceRef>, 6> imported_{}; std::size_t import_cursor_ = 0;
-    bool left_pressed_ = false;
+    std::array<std::pair<std::string, IOSurfaceRef>, 6> imported_{}; std::size_t import_cursor_ = 0;
+    MacButtons buttons_{};
+    bool scroll_began_inside_ = false;
     NSWindow* window_ = nil;
-    NexusDockReopenDelegate* dock_delegate_ = nil;
+    NexusAppDelegate* app_delegate_ = nil;
     NexusWindowCloseDelegate* close_delegate_ = nil;
 #endif
 };

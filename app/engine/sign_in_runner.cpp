@@ -124,7 +124,12 @@ std::optional<HubAccount> SignInRunner::account(const std::string& name) const {
 // What a server that was killed left of its sign-ins: settled at the next one's start, off the loop, so that no login
 // lies in a stage until somebody signs in there again.
 void SignInRunner::sweep() {
-    std::vector<std::pair<std::string, std::string>> homes;     // a provider, and the home the work was beside
+    struct Left {
+        std::string home;       // the work was beside it
+        std::string provider;
+        std::string account;    // whose home it is now: a login that another's run left is given up
+    };
+    std::vector<Left> homes;
     for (const char* provider : {"claude", "codex", "antigravity", "grok", "muse"}) {
         std::error_code ec;
         if (env_.harness_root.empty()) break;
@@ -132,7 +137,9 @@ void SignInRunner::sweep() {
         for (const auto& e : std::filesystem::directory_iterator(dir, ec)) {
             constexpr std::string_view kBeside = ".signin-";
             const std::string name = e.path().filename().string();
-            if (name.rfind(kBeside, 0) == 0) homes.emplace_back(provider, (dir / name.substr(kBeside.size())).string());
+            if (name.rfind(kBeside, 0) != 0) continue;
+            const std::string whose = name.substr(kBeside.size());
+            homes.push_back({(dir / whose).string(), provider, env_.holder ? env_.holder(provider, whose) : std::string()});
         }
     }
     if (homes.empty() || !env_.jobs) return;
@@ -141,7 +148,7 @@ void SignInRunner::sweep() {
     spec.conn = env_.conn;
     spec.tool_name = "sign-in cleanup";
     spec.work = [homes](const std::atomic<bool>&) {
-        for (const auto& [provider, home] : homes) signin::sweep_logins({home}, provider);
+        for (const Left& left : homes) signin::sweep_login(left.home, left.provider, left.account);
         return std::string();
     };
     spec.on_reply = [](std::string) {};
@@ -201,6 +208,14 @@ void keep_claude_login(const std::vector<ClaudeLoginTaker>& takers, const std::f
 
 }  // namespace
 
+bool same_directory(const std::string& a, const std::string& b) {
+    std::error_code ea;
+    std::error_code eb;
+    const auto ca = std::filesystem::weakly_canonical(a, ea);
+    const auto cb = std::filesystem::weakly_canonical(b, eb);
+    return ea || eb ? a == b : ca == cb;
+}
+
 void SignInRunner::start(std::uint64_t id, const std::string& name, bool device) {
     if (const auto it = runs_.find(name); it != runs_.end()) {
         it->second.inbox->stop();
@@ -227,10 +242,13 @@ void SignInRunner::start(std::uint64_t id, const std::string& name, bool device)
         return refuse("no program is set up to sign " + a->provider + " in");
     }
     if (env_.wall == nullptr || !env_.jobs || env_.harness_root.empty()) return refuse("this server starts no programs");
+    run.home = target->home;
+    if (!target->home.empty() && env_.claim && !env_.claim(*a, *target)) return refuse("its home could not be kept for it");
 
     const bool claude = *harness == drivers::Harness::Claude;
     LoginJob job;
     job.provider = a->provider;
+    job.account = a->name;
     job.device = device;
     job.how = !claude ? LoginJob::How::Vendor : a->email.empty() ? LoginJob::How::ClaudeToken : LoginJob::How::ClaudeVerified;
     job.home = claude ? env_.harness_root + "/claude/" + a->name : target->home;
@@ -315,6 +333,13 @@ void SignInRunner::start(std::uint64_t id, const std::string& name, bool device)
     if (const auto st = env_.jobs->submit(std::move(spec)); !st.ok()) return refuse(st.what);
     log(log_name(id, name) + a->provider + " sign-in started");
     runs_[name] = std::move(run);
+}
+
+std::string SignInRunner::running_in(const std::string& home) const {
+    for (const auto& [name, run] : runs_) {
+        if (!run.home.empty() && same_directory(run.home, home)) return name;
+    }
+    return {};
 }
 
 std::pair<std::uint64_t, std::uint64_t> SignInRunner::state_of(const std::string& name) const {

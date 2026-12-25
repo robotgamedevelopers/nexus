@@ -17,6 +17,7 @@
 #include "app/engine/committed_definition.h"
 #include "app/engine/seat_endpoints.h"
 #include "app/engine/attention_facts.h"
+#include "app/engine/client_channel.h"
 #include "app/engine/walled_runner.h"
 #include "app/engine/driver_polling.h"
 #include "app/engine/jobs_store.h"
@@ -24,6 +25,7 @@
 #include "app/engine/window_host.h"
 #include "app/engine/window_key_rules.h"
 #include "app/engine/tab_start.h"
+#include "app/engine/window_overlay.h"
 #include "app/engine/window_painter.h"
 #include "app/window_audio/ui_audio_output.h"
 #include "app/jobs/jobs.h"
@@ -171,6 +173,9 @@ struct EngineConfig {
     // it false to see what is asked where it is not: app/engine/secret_service.h.
     bool login_reaches_drivers = true;
     std::string roster_selection_path;
+    // Opens a web address in the system's browser, off this thread: a page's link and a sign-in's page
+    // (app/engine/window_secrets.h); false when it could not. Empty: none is opened, and the log or the card says so.
+    OpenUrl open_url;
     // The window's painter (app/engine/window_painter.h): the Prax window, given by the application module's window
     // side when the build has it (engine/engine_entry.cpp). Null: the hand-drawn window alone.
     std::shared_ptr<WindowPainter> window_painter;
@@ -181,9 +186,6 @@ struct EngineConfig {
     // none: the window plays nothing. window_sound_thread false: a test takes the voice's turns itself.
     window_audio::UiAudioOpen window_sound_output;
     bool window_sound_thread = true;
-    // Opens an address in the system's browser, for a sign-in's page (app/engine/window_secrets.h); false when it could
-    // not. Unset: no page is opened, and the person is told.
-    std::function<bool(const std::string& url)> open_url;
 #if defined(NEXUS_APP_ENGINE_TESTS)
     // Starlark functions callable over RPC besides the engine's own exported list, as (module, fn) pairs:
     // compiled only into test builds (NEXUS_APP_TESTS=ON); non-test builds have no extra-export surface.
@@ -399,6 +401,10 @@ public:
     [[nodiscard]] core::platform::Status start_sync_channel(
         sync::ChannelTransport& transport, sync::ServerOptions options = {});
     void stop_sync_channel();
+    // The window at the other end of the channel is gone and another follows on the same one: what was half said to or
+    // by it is dropped, and the next one's hello begins anew.
+    void sync_link_ended(sync::ChannelTransport& transport);
+    void clear_window_views();
     void pump_sync();
     sync::ServerSync* server_sync() noexcept { return server_sync_.get(); }
     std::size_t tick_bus();
@@ -525,6 +531,16 @@ private:
     void open_sign_ins(const std::map<std::string, std::string>& binaries, const PlatformWallEnforcer* wall,
                        const std::map<std::string, std::string>& driver_env);
     bool switch_session_account(const std::string& session_id, const std::string& account);
+    // The account whose login the AI's home for `harness` holds or is kept for (launch_roster_); empty for nobody's.
+    std::string login_home_holder(drivers::Harness harness, const std::string& ai) const;
+    // Another account whose login a sign-in of `account` into the AI's `home` (empty: the AI's own) would replace, or whose
+    // sign-in is going there now; empty: none. A home with no login in it is nobody's, whatever the record says.
+    std::string login_home_taken(const std::string& ai, drivers::Harness harness, const std::string& home,
+                                 const std::string& account) const;
+    // Makes the home `account`'s before its sign-in starts: a server that ends in the middle knows whose login may be there.
+    // False: it is another's. settle: a sign-in that left no login gives the home back.
+    bool claim_login_home(const std::string& account, drivers::Harness harness, const std::string& ai, const std::string& home);
+    void settle_login_home(const std::string& account);
     // A blob the window asks for that the server does not hold: a reply image, judged and read off the loop
     // (app/engine/reply_image_engine.cpp).
     sync::ServerSync::BlobResolution resolve_window_blob(const std::string& blob_id);
@@ -538,6 +554,8 @@ private:
     store::Status dispatch_window_prompts(std::uint64_t now_ms);
     // The person's acts on a session (session_actions.cpp).
     drivers::Status carry_out_session_action(const sync::PromptOutboxRecord& row, std::uint64_t now_ms);
+    // Why the session's harness has no such model or effort, in the game's words; nullopt when it may be tried.
+    std::optional<std::string> setting_refusal(const std::string& sid, bool model, const std::string& text);
     store::Status record_action_result(const sync::PromptOutboxRecord& row, const sync::PromptDispatchOutcome& result);
     store::Status queue_session_create(const sync::SyncCommand& cmd, store::Transaction& tx, sync::CommandResult& res);
     store::Status provision_window_sessions();
@@ -689,6 +707,13 @@ private:
     std::vector<bool> roster_is_admin_;
     std::vector<std::string> roster_accounts_;
     std::vector<std::vector<std::string>> roster_account_lists_;
+    struct ClaimedHome {
+        std::string key;
+        std::string was;        // whose it was before
+        std::string home;
+        drivers::Harness harness{};
+    };
+    std::map<std::string, ClaimedHome> claimed_login_homes_;    // by account, while its sign-in runs
     LaunchRoster launch_roster_;  // what tab_start_refusal judges each start by; filled at open
     core::platform::Status fill_launch_roster(const ConfiguredRoster& loaded, const std::map<std::string, std::string>& programs,
                                               bool cold_start);
@@ -720,6 +745,8 @@ class WindowSounds;
 [[nodiscard]] std::string goal_set_text(const std::string& text);
 // Whether `text` is the command that signs the conversation's account in (scripts/views/workspace.star's /signin).
 [[nodiscard]] bool asks_for_sign_in(starlark::StarlarkHost* host, const std::string& text);
+// Whether a login file of `harness` lies in `home` (sign_in_engine.cpp).
+[[nodiscard]] bool login_there(const std::string& home, drivers::Harness harness);
 class TabOrder;
 
 // Unified Window-Side Engine (A10 WindowSync + A13/ui_kit + S1/S3/S9 Views + A11 WindowShell).
@@ -747,6 +774,10 @@ public:
     // name for it; the rest are the actions the game answers with (app/engine/window_actions.cpp).
     bool prompt_key(const std::string& key, double now_sec);
     void nudge_shown();
+    // The account of the shown session has lost its login: a send signs it in, and what is typed stays (window_secret_card.cpp).
+    std::optional<sync::LinkedAccount> shown_account() const;
+    bool sign_in_takes_send() const;
+    void sign_in_shown();
     void hold_draft();
     void submit_active_draft(bool interrupt = false);
     void send_draft(bool after_files = false);
@@ -762,6 +793,22 @@ public:
     [[nodiscard]] std::vector<std::string> sending_bubbles(std::uint64_t session_id) const;
     // The window's sounds: the overlay's owner raises its events there (launched, overlay_shown, overlay_hidden).
     WindowSounds& sounds() noexcept { return *sounds_; }
+    // The desktop overlay this window is in, if it is in one (app/engine/window_overlay.h).
+    WindowOverlay& overlay() noexcept { return overlay_; }
+    // Core's word of the overlay: its sound plays. False for a channel that is something else.
+    bool overlay_heard(const core::interface::Channel& channel);
+    // What the window asks of the program it is a child of (/restart window, /quit), oldest first, for its host to send.
+    // A host that is not such a child sends nothing on: the command is taken, and the window stays.
+    void ask_client(client_channel::Request request) { client_requests_.push_back(request); }
+    std::vector<client_channel::Request> take_client_requests() { return std::exchange(client_requests_, {}); }
+    void window_restart_failed(const std::string& why);
+    bool take_window_command(std::uint64_t sid);
+    // The overlay's settings as the layer and the scripts have them now, once the window has the server's layer. `reload`
+    // looks for edited scripts first, as a frame does, for a window that draws none: once a second, as v1 did.
+    void refresh_overlay(bool reload);
+    // How often the scripts in force changed, and whether the last frame was drawn with them as they are.
+    std::uint64_t script_changes() const noexcept { return script_changes_; }
+    bool scripts_drawn() const noexcept { return drawn_scripts_ == script_changes_; }
     void apply_draft_submission_results();
     // A draft that carries quoted images goes as v1 sent attachments (app/engine/attachment_send.cpp): each image
     // uploaded to the server in turn, its line in the prompt made its path there, then the prompt sent. A message
@@ -783,6 +830,7 @@ public:
     WindowSecrets* secrets() noexcept { return secrets_.get(); }
 
     sync::Status tick_window_sync();
+    void follow_link(double now_sec);   // whether the server is lost, for the window's "Disconnected" card
     void route_input(const core::interface::Input& input);
 
     // Feeds replicated store records directly into Starlark view evaluation & renders RGBA frame.
@@ -823,6 +871,8 @@ private:
     };
     std::map<std::uint64_t, SentAction> session_action_commands_;   // by sequence: sent, their results not read yet
     void sync_roster_tabs();
+    void sync_dashboard_tabs();
+    std::optional<std::uint64_t> dashboards_version_;   // the list the strip's dashboard tabs were made from
     std::optional<WindowNotch> window_notch_;
     bool dispatch_view_capability(
         const std::string& cap,
@@ -835,6 +885,10 @@ private:
     window::WindowShell shell_;
     WindowKeyRules key_rules_;
     std::unique_ptr<WindowSounds> sounds_;
+    std::vector<client_channel::Request> client_requests_;
+    WindowOverlay overlay_;
+    AnimationClock::Clock::time_point next_script_look_{};
+    std::uint64_t drawn_scripts_ = 0;     // script_changes_ as of the last frame
     AnimationClock animation_clock_;
     std::unique_ptr<ComposerCheckpoint> composer_checkpoint_;
     std::uint64_t checkpoint_revision_ = 0;
@@ -890,6 +944,9 @@ private:
     std::string attachment_words(const char* fn, const std::string& args_json) const;
     std::string view_words(const char* module, const char* fn, const std::string& args_json) const;
     std::unique_ptr<sync::WindowSync> win_sync_;
+    bool link_heard_ = false;     // this window has had its server's state
+    bool link_was_lost_ = false;  // what tick_window_sync last told secrets_
+    sync::Status link_status_;    // the last tick's
     std::unique_ptr<WindowSecrets> secrets_;
     // window_secret_card.cpp: what secrets_ asks for, in the shell's own secret dialog.
     void open_window_secrets(sync::ChannelTransport& transport);
