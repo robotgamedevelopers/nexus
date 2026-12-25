@@ -1984,8 +1984,9 @@ Status DriverSessionManager::start_for_turn(Runtime& rt) {
         count_failed_start(rt);
     }
     // Down, as after a refusal that came later (start_gate.cpp refuse_start): what waits in the queue is not tried again at
-    // every poll, but at the next prompt or message.
-    if (!ss.is_ok() && !rt.proc) rt.snap.driver_down = true;
+    // every poll, but at the next prompt or message. Not after a failed commit: memory stays as stored (AppDrivers.tla
+    // FailStop).
+    if (!ss.is_ok() && !rt.proc && !store_.failed()) rt.snap.driver_down = true;
     rt.start_refused = !ss.is_ok() && !store_.failed();  // after a failed commit nothing more is kept: fail-stop
     return ss;
 }
