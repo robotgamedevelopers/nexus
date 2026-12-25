@@ -243,9 +243,9 @@ void a_program_that_ends_at_once() {
         CHECK(r.say("first words").is_ok());
         CHECK(r.host.spawned == 1 && r.s().queue.size() == 1 && r.s().open_turn == 0 && r.said("Broken pipe"));
         for (int i = 0; i < 5; ++i) {
+            // A harness that opens its session first says its failed boot to the poll that sees it, once, as Codex does.
             const Status ps = r.mgr->poll_session("1", 0, ++r.now);
-            if (!ps.is_ok()) std::fprintf(stderr, "poll %d: %s\n", i, ps.message().c_str());
-            CHECK(ps.is_ok());
+            CHECK(ps.is_ok() || (h == Harness::Muse && i == 0));
         }
         CHECK(r.host.spawned == 1 && r.s().queue.size() == 1);
         CHECK(r.say("second words").is_ok() && r.host.spawned == 2 && r.s().queue.size() == 2);  // the person tries again
