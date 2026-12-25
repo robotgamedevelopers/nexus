@@ -26,6 +26,17 @@ bool ends_turn(const proto::DriverMessage& event, std::uint64_t turn) {
     return false;
 }
 
+bool about_agent(Harness harness, const JsonValue& params) {
+    const JsonValue* item = params.get("item");
+    if (item == nullptr || !item->is_object()) return false;
+    if (harness == Harness::Codex) {
+        const auto type = item->get_str("type");
+        return type == "subAgentActivity" || type == "collabAgentToolCall";
+    }
+    const auto kind = item->get_str("kind");
+    return kind == "subagent" || kind == "reminderChild";
+}
+
 }  // namespace
 
 // The answer to a steer or a stop: true when it was one, and it is no event of any turn. Grok's own session/prompt answer
@@ -104,6 +115,9 @@ bool HarnessAdapter::take_own_turn_line(std::string_view method, const JsonValue
     if (id.empty()) return false;
     const bool started = method == "turn/started";
     const bool completed = method == "turn/completed";
+    // The agents are counted as the harness reports them, whatever turn is held or dropped: an agent's end comes on its own
+    // thread, or after that turn, and is read at once (grok_own_line likewise).
+    if (about_agent(harness_, params)) return false;
 
     if (claude_own_turn_quelled_ && id == own_turn_id_) {
         if (!completed) return true;
@@ -184,8 +198,10 @@ bool HarnessAdapter::take_codex_agent_line(std::string_view method, const JsonVa
                                            std::vector<proto::DriverMessage>& events_out) {
     if (harness_ != Harness::Codex) return false;
     const std::string turn = params.get_str("turnId").value_or("");
-    const bool stale = active_turn == 0 || (!turn.empty() && (turn == codex_last_closed_id_ ||
-                                                              (!codex_turn_id_.empty() && turn != codex_turn_id_)));
+    // A turn of Codex's own that runs is no replay, whether the manager has adopted it yet or not.
+    const bool own = !turn.empty() && turn == own_turn_id_ && own_turn_running();
+    const bool stale = !own && (active_turn == 0 || (!turn.empty() && (turn == codex_last_closed_id_ ||
+                                                     (!codex_turn_id_.empty() && turn != codex_turn_id_))));
     const CodexAgents::Change change = codex_agents_.on_notification(vendor_sid_, method, params, stale);
     bool changed = false;
     for (const auto& m : change.marks) {
@@ -258,7 +274,12 @@ void HarnessAdapter::settle_turn_end(std::uint64_t active_turn, std::vector<prot
     }
     // An answer to a call nexus never made fails the turn there and then (v1 driver.py:539-540).
     const bool at_once = end_now && std::exchange(stray_answer_, false);
-    if (held_end_.empty() || (steers_unanswered() != 0 && !at_once)) return;
+    if (at_once) {
+        // Nobody reads the steers' answers any more: each goes back as whose words it was.
+        while (!steer_texts_.empty()) give_back_refused(steer_texts_.begin()->first);
+        codex_joining_ = false;
+    }
+    if (held_end_.empty() || steers_unanswered() != 0) return;
     for (auto& e : held_end_) events_out.push_back(std::move(e));
     held_end_.clear();
     held_end_id_.clear();

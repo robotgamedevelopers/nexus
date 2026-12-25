@@ -223,7 +223,8 @@ void an_answer_to_no_call_fails_the_turn_at_once(Harness h) {
     r.takes("t1");
     r.peer_steer("MAIL-FROM-BO");
     r.out(R"({"jsonrpc":"2.0","id":987654,"error":{"code":-32603,"message":"no such call"}})");
-    CHECK(r.snap().open_turn != first && r.snap().last_turn_errored);
+    CHECK(r.snap().open_turn == first + 1 && r.snap().open_turn_is_peer && r.count("MAIL-FROM-BO") == 2);
+    CHECK(r.notices().find("no such call") != std::string::npos || r.snap().last_error_message.find("no such call") != std::string::npos);
 }
 
 // v1 backends.py codex_turn, raise_failed: a turn that failed waits as well, and what it did not take is kept.
@@ -452,6 +453,80 @@ void muses_own_turn_begins_while_a_prompt_waits_for_its_model() {
     CHECK(r.snap().open_turn == 0 && r.ai_text() == "OWN|ANSWER|");
 }
 
+// An agent begun in an own turn that is held (the account waits out a limit), and ended before that turn is shown: it is
+// counted while it runs and not after, and on Codex its result reaches the AI.
+void an_agent_of_a_held_own_turn_is_counted_and_heard(Harness h) {
+    Rig r(h);
+    hold(r);
+    r.begins("own");
+    CHECK(r.snap().open_turn == 0 && !r.snap().held_wake.empty());
+    if (h == Harness::Codex) {
+        r.agent("ada", "started", "own");
+    } else {
+        r.out(R"({"jsonrpc":"2.0","method":"item/started","params":{"sessionId":"root","item":{"itemId":"c1","kind":"subagent","status":"inProgress","controlStatus":"running","agentPath":"main/spark/1","turnId":"own"}}})");
+    }
+    CHECK(r.snap().child_count == 1);
+    if (h == Harness::Codex) r.agent_ends("ada", "RESULT-A");
+    r.says("own", "OWN-ONE");
+    r.ends("own");
+    if (h == Harness::Codex) {
+        r.agent("ada", "completed", "own");
+    } else {
+        r.out(R"({"jsonrpc":"2.0","method":"item/updated","params":{"sessionId":"root","item":{"itemId":"c1","kind":"subagent","status":"inProgress","controlStatus":"resultReady","role":"spark","result":{"summary":"FOUND-IT"},"turnId":"own"}}})");
+    }
+    CHECK(r.snap().child_count == 0 && r.snap().open_turn == 0);
+    r.person("the person's prompt");
+    CHECK(r.snap().child_count == 0 && r.ai_text().find("OWN-ONE") != std::string::npos);
+    if (h == Harness::Codex) CHECK(r.count("RESULT-A") == 1);
+}
+
+// /stop while the prompt waits for its model and Muse runs a turn of its own: that turn is interrupted, by its id, and
+// shows nothing.
+void a_stop_while_the_model_is_asked_stops_muses_own_turn(bool slate) {
+    Rig r(Harness::Muse);
+    r.person("one");
+    r.takes("t1");
+    r.ends("t1");
+    SessionConfig c = r.snap().config;
+    c.model = "model-b";
+    CHECK(r.mgr->create_or_update_session(c).is_ok());
+    const std::uint64_t turn = r.person("PROMPT-TWO");
+    r.begins("own");
+    CHECK(r.snap().open_turn == turn && r.count("turn/interrupt") == 0);
+    CHECK((slate ? r.mgr->blank_slate("s").is_ok() : r.mgr->stop_open_turn("s").is_ok()));
+    CHECK(r.count("turn/interrupt") == 1);
+    CHECK(r.last("turn/interrupt").get("params")->get_str("turnId") == "own");
+    r.answer("session/setModel", "{}");
+    CHECK(r.snap().open_turn == 0 && !r.snap().last_turn_errored && r.count("PROMPT-TWO") == 0);
+    r.says("own", "NOT-SHOWN");
+    r.ends("own", "cancelled");
+    r.person("go on");
+    r.takes("t3");
+    r.says("t3", "ANSWER");
+    r.ends("t3");
+    CHECK(r.snap().open_turn == 0 && r.ai_text() == "ANSWER|");
+}
+
+// v1 grok_idle, _acp_prompt: Grok's own turn that comes while another AI's message waits out a limit is shown in the turn
+// that opens next, never dropped.
+void groks_own_turn_is_kept_while_mail_waits() {
+    Rig r(Harness::Grok);
+    r.person("work");
+    r.ends("t1");
+    r.person("more");
+    r.refuse("session/prompt", R"({"message":"rate limit","data":{"resetsAt":9000}})");
+    CHECK(r.snap().open_turn == 0 && r.snap().credits.holds(r.now));
+    CHECK(r.mgr->submit_prompt("s", "MAIL-FROM-BO", nullptr, true, ++r.now).is_ok());
+    CHECK(r.snap().open_turn == 0 && r.snap().queue.size() == 1);
+    r.out(R"({"jsonrpc":"2.0","method":"_x.ai/queue/changed","params":{"entries":[],"runningKind":"prompt","runningPromptId":"subagent-completed-c","sessionId":"root"}})");
+    r.out(R"({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"root","update":{"content":{"text":"OWN","type":"text"},"sessionUpdate":"agent_message_chunk"}}})");
+    r.out(R"({"jsonrpc":"2.0","method":"_x.ai/session_notification","params":{"sessionId":"root","update":{"sessionUpdate":"turn_completed","prompt_id":"subagent-completed-c","stop_reason":"end_turn"}}})");
+    CHECK(r.snap().open_turn == 0 && r.count("session/cancel") == 0);
+    r.person("the person's prompt");
+    CHECK(r.snap().open_turn != 0 && r.ai_text().find("OWN") != std::string::npos);
+    CHECK(r.count("the person's prompt") == 1);
+}
+
 // Codex: turn/start joins the turn that runs, and its answer says so (backends.py:1851-1857).
 void a_prompt_joins_codexs_own_turn() {
     Rig r(Harness::Codex);
@@ -546,9 +621,12 @@ int main(int argc, char** argv) {
     for (const Harness h : {Harness::Codex, Harness::Muse}) {
         RUN(the_harnesss_own_turn_is_shown(h));
         RUN(a_stopped_ais_own_turn_is_interrupted(h));
+        RUN(an_agent_of_a_held_own_turn_is_counted_and_heard(h));
     }
     RUN(a_prompt_crosses_muses_own_turn());
     RUN(muses_own_turn_begins_while_a_prompt_waits_for_its_model());
+    for (const bool slate : {true, false}) RUN(a_stop_while_the_model_is_asked_stops_muses_own_turn(slate));
+    RUN(groks_own_turn_is_kept_while_mail_waits());
     RUN(a_prompt_joins_codexs_own_turn());
     RUN(codexs_own_turn_ends_before_the_prompt_is_taken());
     RUN(a_prompt_refused_past_codexs_own_turn_ends_its_turn());

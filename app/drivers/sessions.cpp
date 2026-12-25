@@ -2980,7 +2980,9 @@ Status DriverSessionManager::blank_slate(const std::string& session_id, DriverBl
     const bool own_turn = rt.adapter && rt.adapter->own_turn_running();
     if (rt.adapter && rt.snap.open_turn == 0) rt.adapter->quell_own_turn();
     drop_unsent_prompt(rt);
-    if (rt.muse_model_req != 0 && rt.snap.child_count == 0) {
+    // The open turn has not begun in Muse: a turn that runs there is Muse's own, dropped and stopped as on any stopped AI.
+    if (rt.muse_model_req != 0) rt.adapter->quell_own_turn();
+    if (rt.muse_model_req != 0 && rt.snap.child_count == 0 && !own_turn) {
         rep.turn_stopped = true;  // nothing runs in Muse yet (drop_unsent_prompt)
     } else if ((rt.snap.open_turn != 0 || rt.snap.child_count > 0 || own_turn) && rt.proc && rt.adapter && !rt.closing_since_ms &&
         !rt.proc->poll_exit().exited) {
@@ -3066,7 +3068,11 @@ Status DriverSessionManager::stop_open_turn(const std::string& session_id) {
     Runtime& rt = it->second;
     if (rt.snap.open_turn == 0 || !rt.proc || rt.closing_since_ms) return Status::ok();
     drop_unsent_prompt(rt);
-    if (rt.muse_model_req != 0) return Status::ok();
+    if (rt.muse_model_req != 0) {
+        const bool own_turn = rt.adapter->own_turn_running();
+        rt.adapter->quell_own_turn();
+        if (!own_turn) return Status::ok();  // nothing runs in Muse yet
+    }
     const std::string line = rt.adapter->encode_stop(rt.next_req_id++, rt.snap.open_turn, rt.snap.vendor_session_id);
     return rt.proc->write_line(line);
 }

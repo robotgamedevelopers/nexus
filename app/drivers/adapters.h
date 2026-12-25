@@ -231,9 +231,11 @@ public:
     // crosses one waits for its end, as v1's muse_prompt; but on Codex it goes at once, for turn/start joins the turn that
     // runs. For these three adopts_own_turn is true only while such a turn waits: any other wake's prompt is written.
     bool adopts_own_turn() const { return harness_ == Harness::Claude || !claude_own_turn_lines_.empty(); }
-    // Codex, Muse: what such a turn has said is kept for the next turn of nexus's when the wake itself is not taken (v1
+    // Codex, Muse, Grok: what such a turn has said is kept for the next turn of nexus's when the wake itself is not taken (v1
     // keeps turn.adopt); only a stop drops it. Claude's is dropped (v1's quelled).
-    bool keeps_own_turn_untaken() const { return harness_ == Harness::Codex || harness_ == Harness::Muse; }
+    bool keeps_own_turn_untaken() const {
+        return harness_ == Harness::Codex || harness_ == Harness::Muse || harness_ == Harness::Grok;
+    }
     std::vector<std::string> take_own_turn_lines();
     const std::vector<std::string>& held_own_turn_lines() const { return claude_own_turn_lines_; }
     void quell_own_turn();
