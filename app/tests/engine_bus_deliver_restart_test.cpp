@@ -7,8 +7,9 @@
 // (app/engine/bus_wake_sink.h) answers the bus's probe from the driver's record (app/drivers/bus_given.h).
 //
 // The record is stored before the prompt's line is written, so for a turn or a steer it cannot say whether the driver
-// had the line: the message is Unknown, and the AI is shown it with the tab's next mail, said to be one it may have had
-// (told at once is row 2.10's). A prompt in the driver's queue is the driver's.
+// had the line: the message is Unknown, and the AI is told of it as one it may have had: at once by the engine's tick
+// (row 2.10, WakeSink::tell), or with the tab's next mail where only that tab is dispatched, as here. A prompt in the
+// driver's queue is the driver's.
 //
 // What would be wrong: a message the driver may have had given again as if it were new (the probe of before, by
 // liveness: Fault::ProbeByLiveness is the negative control and must do that), one that never reached the driver told
@@ -327,14 +328,26 @@ void uncertain_give_never_written() {
     CHECK(count_in(writes, kMayHave) == 1);
 }
 
-// The driver never had m1 (it was down: FailedStart), the finish was refused, the server restarted. The driver's
+// A host whose machine starts no process while `refuse` is set.
+class RefusingHost final : public drivers::MockProcessHost {
+public:
+    using drivers::MockProcessHost::MockProcessHost;
+    bool refuse = false;
+    drivers::Status spawn(const drivers::HarnessLaunchSpec& spec, const std::vector<int>& preserve_fds,
+                          std::unique_ptr<drivers::ProcessHandle>& out) override {
+        if (refuse) return drivers::Status::failed("made-up: no process can be started");
+        return drivers::MockProcessHost::spawn(spec, preserve_fds, out);
+    }
+};
+
+// The driver never had m1 (it could not be started: FailedStart), the finish was refused, the server restarted. The driver's
 // record names an earlier attempt of the same tab (m0's), which must not count for m1.
 // Right: after the restart m1 is given once and reads DELIVERED; m0 is not given again.
 void driver_never_had_it() {
     store::MemFs fs;
     CHECK(fs.make_dir(kDir).is_ok());
     std::vector<std::string> writes;
-    drivers::MockProcessHost host{[&writes](std::string_view line) {
+    RefusingHost host{[&writes](std::string_view line) {
         writes.emplace_back(line);
         return std::vector<std::string>{};
     }};
@@ -368,6 +381,7 @@ void driver_never_had_it() {
         CHECK(m1.status.ok);
         m1_id = m1.message_id;
         s.faulty->arm = true;
+        host.refuse = true;
         const bus::DispatchReport rep = s.bus->dispatch_session(h.to);
         CHECK(s.faulty->armed == 1);
         CHECK(s.faulty->answers.size() == 1 && s.faulty->answers[0] == bus::WakeDeliveryOutcome::Kind::FailedStart);
@@ -375,6 +389,7 @@ void driver_never_had_it() {
         CHECK(s.st->failed());
         CHECK(count_in(writes, "made-up-body-m1-never") == 0);
         CHECK(s.mgr->bus_given(h.to).attempt == attempt0);  // only m0's attempt is on record
+        host.refuse = false;
     }
     fs.clean_reboot();
 

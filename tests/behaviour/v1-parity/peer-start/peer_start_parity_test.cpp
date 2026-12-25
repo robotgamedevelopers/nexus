@@ -76,48 +76,8 @@ void require(bool ok, const std::string& what, const std::string& detail = {}) {
     SETUP(ok, what + (detail.empty() ? std::string{} : "; v2: " + detail));
 }
 
-// The checks v2 fails today, each with why. v1p::finish() fails one that fails and is not listed, an entry that names
-// no check, and a listed check that passes. All of them are row 2.6's (t-sp-peer-start).
-const char* const kNotStarted =
-    "v2 starts a driver only on the person's prompt (app/drivers/sessions.cpp, open_turn_internal); the bus's wake sink "
-    "answers FailedStart for a driver that is not running (app/engine/engine.cpp, EngineBusWakeSink::deliver). Row 2.6.";
-const char* const kNoRetryTime =
-    "the bus's holds are not fed from driver state and it keeps no next-attempt time, so held mail is attempted every "
-    "tick (app/bus/bus.cpp). Row 2.6.";
-const char* const kHoldWords =
-    "compute_hold_reason (app/bus/presence.cpp) is never fed signed out or out of credits, and its words are not v1's. "
-    "Row 2.6.";
-const char* const kNoResetDown =
-    "a usage limit marks the driver down (app/drivers/sessions.cpp), so the wake sink answers FailedStart and another "
-    "AI's message does not start it. Row 2.6.";
-const char* const kNoFailedStarts =
-    "v2 keeps no failed-start count and no hold after 3 in a row (v1 supervisor.cpp:1893-1929). Row 2.6.";
-const std::map<std::string, std::string> kExpectedFail = {
-    {"never-started-starts", kNotStarted},
-    {"never-started-turn", kNotStarted},
-    {"never-started-receipt", kNotStarted},
-    {"never-started-no-wake-failed", kNotStarted},
-    {"exited-idle-starts", kNotStarted},
-    {"exited-idle-turn", kNotStarted},
-    {"exited-idle-receipt", kNotStarted},
-    {"crashed-starts", kNotStarted},
-    {"crashed-given-once", kNotStarted},
-    {"crashed-receipt", kNotStarted},
-    {"signed-out-no-start", kHoldWords},
-    {"credits-reset-no-start", kHoldWords},
-    {"signed-out-no-attempts", kNoRetryTime},
-    {"credits-reset-no-attempts", kNoRetryTime},
-    {"signed-out-receipt", kHoldWords},
-    {"credits-reset-receipt", kHoldWords},
-    {"credits-no-reset-starts", kNoResetDown},
-    {"credits-no-reset-receipt", kNoResetDown},
-    {"failed-starts-three", kNoFailedStarts},
-    {"failed-starts-held", kNoFailedStarts},
-    {"failed-starts-receipt", kNoFailedStarts},
-    {"failed-starts-next-prompt", kNoFailedStarts},
-    {"failed-starts-both-once", kNoFailedStarts},
-    {"off-duty-back", kNotStarted},
-};
+// The checks v2 fails today: none since row 2.6 landed. v1p::finish() fails a check that fails and is not listed.
+const std::map<std::string, std::string> kExpectedFail = {};
 
 bool has(const std::string& hay, const std::string& needle) { return hay.find(needle) != std::string::npos; }
 // A receipt that answers at all: non-empty and in one of v1's stages (hub.cpp:2264-2349), so no "absent" check passes

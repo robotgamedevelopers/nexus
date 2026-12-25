@@ -400,6 +400,8 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/admin_guard_jobs.cpp
         engine/bus_set_aside_notice.h
         engine/bus_set_aside_notice.cpp
+        engine/muse_stuck_line.h
+        engine/muse_stuck_line.cpp
         engine/reply_image.h
         engine/reply_image.cpp
         engine/reply_image_engine.cpp
@@ -918,6 +920,26 @@ if(NEXUS_UNIFIED_ENGINE)
         target_compile_options(app_engine_starlark_reload_test PRIVATE ${app_warnings})
         add_test(NAME app_engine_starlark_reload_test COMMAND app_engine_starlark_reload_test)
         set_tests_properties(app_engine_starlark_reload_test PROPERTIES LABELS "unit;functional" TIMEOUT 60)
+
+        # Muse's stuck line said into the open turn, its words from scripts/tools/driver_lines.star (row 2.13, part 2).
+        add_executable(app_engine_muse_stuck_line_test engine/muse_stuck_line_test.cpp)
+        target_link_libraries(app_engine_muse_stuck_line_test PRIVATE nexus_app_engine)
+        target_compile_definitions(app_engine_muse_stuck_line_test PRIVATE
+                                   NEXUS_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/..")
+        target_compile_options(app_engine_muse_stuck_line_test PRIVATE ${app_warnings})
+        add_test(NAME app_engine_muse_stuck_line COMMAND app_engine_muse_stuck_line_test)
+        set_tests_properties(app_engine_muse_stuck_line PROPERTIES LABELS unit TIMEOUT 60)
+        add_executable(app_engine_slash_scope_test tests/engine_slash_scope_test.cpp)
+        target_link_libraries(app_engine_slash_scope_test PRIVATE nexus_app_engine)
+        target_compile_definitions(app_engine_slash_scope_test PRIVATE
+            NEXUS_TEST_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/..")
+        foreach(scenario stop stop-all clear-peer clear-steer)
+            set(case_name app_engine_slash_scope_${scenario})
+            file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/${case_name})
+            add_test(NAME ${case_name} COMMAND app_engine_slash_scope_test ${scenario}
+                     WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/${case_name})
+            set_tests_properties(${case_name} PROPERTIES LABELS unit TIMEOUT 60)
+        endforeach()
         add_executable(app_engine_bus_delivery_test tests/engine_bus_delivery_test.cpp)
         target_link_libraries(app_engine_bus_delivery_test PRIVATE nexus_app_engine)
         target_compile_definitions(app_engine_bus_delivery_test PRIVATE
@@ -1033,24 +1055,16 @@ if(NEXUS_UNIFIED_ENGINE)
                                  FAIL_REGULAR_EXPRESSION "Sanitizer|runtime error:")
         endforeach()
         unset(upgrade_case)
-        # Expected to fail until row 3.10's product change. Each case passes only by printing its own line at its single
-        # expected point (engine_upgrade_keeps_test.cpp, expect_v1); any other failure prints no such line.
-        # idle: save_handover refuses while any driver process exists ("live driver still owned by server"), so a
-        # drain with only an idle driver never hands over.
-        set_tests_properties(app_engine_upgrade_keeps_idle PROPERTIES
-                             PASS_REGULAR_EXPRESSION "upgrade-keeps idle: EXPECTED-FAIL row 3\\.10")
-        # open-turn: after the turn's end both drivers are idle, and the drain still refuses because they exist.
-        set_tests_properties(app_engine_upgrade_keeps_open-turn PROPERTIES
-                             PASS_REGULAR_EXPRESSION "upgrade-keeps open-turn: EXPECTED-FAIL row 3\\.10")
-        # endless: the engine keeps no drain deadline, so it never withdraws a drain or says nothing was cut.
-        set_tests_properties(app_engine_upgrade_keeps_endless PROPERTIES
-                             PASS_REGULAR_EXPRESSION "upgrade-keeps endless: EXPECTED-FAIL row 3\\.10")
-        # queued-mail: at the quiet point after the queued turn and the mail turn, the idle drivers still refuse it.
-        set_tests_properties(app_engine_upgrade_keeps_queued-mail PROPERTIES
-                             PASS_REGULAR_EXPRESSION "upgrade-keeps queued-mail: EXPECTED-FAIL row 3\\.10")
-        # background: once the background agent ends, the idle driver still refuses the drain.
-        set_tests_properties(app_engine_upgrade_keeps_background PROPERTIES
-                             PASS_REGULAR_EXPRESSION "upgrade-keeps background: EXPECTED-FAIL row 3\\.10")
+        # Mail for an AI with no running driver starts it; mail for one that is down waits (EngineBusWakeSink).
+        add_executable(app_engine_bus_mail_starts_driver_test tests/engine_bus_mail_starts_driver_test.cpp)
+        target_link_libraries(app_engine_bus_mail_starts_driver_test PRIVATE nexus_app_engine)
+        target_compile_options(app_engine_bus_mail_starts_driver_test PRIVATE ${app_warnings})
+        file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_bus_mail_starts_driver_test)
+        add_test(NAME app_engine_bus_mail_starts_driver_test
+                 COMMAND app_engine_bus_mail_starts_driver_test "${CMAKE_CURRENT_SOURCE_DIR}/.."
+                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_bus_mail_starts_driver_test)
+        set_tests_properties(app_engine_bus_mail_starts_driver_test PROPERTIES LABELS unit TIMEOUT 60
+                             FAIL_REGULAR_EXPRESSION "Sanitizer|runtime error:")
         if(UNIX)
             find_program(NEXUS_DESKTOP_FIXTURE_PYTHON NAMES python3 REQUIRED)
             add_executable(app_engine_desktop_dual_provider_test tests/engine_desktop_dual_provider_test.cpp)

@@ -32,6 +32,11 @@ int g_checks = 0;
     } while (0)
 
 const char* const kResult = R"({"type":"result","subtype":"success","is_error":false,"result":"r"})";
+// Claude's usage limit with its reset ahead: the event says which limit, and the turn's own failing result ends the turn
+// (v1 driver.ts:2271-2283).
+const char* const kLimit =
+    R"({"type":"rate_limit_event","rate_limit_info":{"status":"rejected","rateLimitType":"five_hour","resetsAt":4000}})";
+const char* const kFailed = R"({"type":"result","subtype":"success","is_error":true,"result":"You've hit your limit"})";
 
 std::string delta(const std::string& text) {
     return R"({"type":"stream_event","parent_tool_use_id":null,"event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":")" +
@@ -167,17 +172,32 @@ void test_joined_next_turn() {
     CHECK(!g.mgr->joins_next_take("1"));
 }
 
-// A turn that fails before the harness took it in (Claude's usage limit): it waits again, and is shown once.
+// A turn that fails before the harness took it in (Claude's usage limit): it waits again, and is shown once. With a reset
+// ahead it waits for that; a limit that names none holds nothing (v1 supervisor.cpp:527-554), so it is the next turn's
+// prompt at once, sent once more and never twice.
 void test_a_failed_turn_gives_it_back() {
-    Rig r;
-    r.send("one");
-    r.send("two");
-    r.send("three");
-    CHECK(r.mgr->take_queue("1", "\n\n", ++r.now).is_ok());
-    r.say(R"({"type":"rate_limit_event","rate_limit_info":{"status":"rejected","message":"out"}})");
-    CHECK(r.snap().open_turn == 0);
-    CHECK(r.snap().queue.size() == 1 && r.snap().queue.front().text == "two\n\nthree");
-    CHECK(r.shown() == "P:one|P:two\n\nthree|");
+    for (const bool reset_ahead : {true, false}) {
+        Rig r;
+        r.send("one");
+        r.send("two");
+        r.send("three");
+        CHECK(r.mgr->take_queue("1", "\n\n", ++r.now).is_ok());
+        CHECK(r.count(R"(two\n\nthree)") == 1);
+        r.say(reset_ahead ? kLimit
+                          : R"({"type":"rate_limit_event","rate_limit_info":{"status":"rejected","rateLimitType":"five_hour"}})");
+        r.say(kFailed);
+        CHECK(r.snap().open_turn == 1);     // the harness may still take it in
+        r.say(kFailed);
+        if (reset_ahead) {
+            CHECK(r.snap().open_turn == 0);
+            CHECK(r.snap().queue.size() == 1 && r.snap().queue.front().text == "two\n\nthree");
+            CHECK(r.count(R"(two\n\nthree)") == 1);
+        } else {
+            CHECK(r.snap().open_turn == 2 && r.snap().queue.empty());
+            CHECK(r.count(R"(two\n\nthree)") == 2);
+        }
+        CHECK(r.shown() == "P:one|P:two\n\nthree|");
+    }
 }
 
 // The driver goes with the turn: what may not have been read is said, in v1's words, and not sent again.
@@ -213,7 +233,8 @@ void test_a_later_turn_leaves_it_alone() {
             r.host.exit_all(1);
             CHECK(r.mgr->poll_session("1", 0, ++r.now).is_ok());
         } else {
-            r.say(R"({"type":"rate_limit_event","rate_limit_info":{"status":"rejected","message":"out"}})");
+            r.say(kLimit);
+            r.say(kFailed);
         }
         CHECK(r.snap().open_turn == 0);
         CHECK(r.snap().queue.empty());
@@ -231,9 +252,10 @@ void test_given_back_then_failed_is_not_queued_twice() {
     r.say(kResult);
     r.say(kResult);
     CHECK(r.snap().open_turn == 2);
-    const std::string limit = R"({"type":"rate_limit_event","rate_limit_info":{"status":"rejected","message":"out"}})";
-    r.say(limit);
-    r.say(limit);       // once more, with no turn open
+    r.say(kLimit);
+    r.say(kFailed);
+    r.say(kLimit);
+    r.say(kFailed);       // once more, with no turn open
     CHECK(r.snap().queue.empty());
     CHECK(r.count("\"two\"") == 2);
     CHECK(r.shown() == "P:one|P:two|");
