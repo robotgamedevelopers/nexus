@@ -238,15 +238,20 @@ void asks() {
 // A named entry of the AI's own vault: the AI and the account are the session's, never the ask's.
 void vault() {
     Server s(false);
-    CHECK(s.hub->ask_vault_secret(SecretAsker{2, 1, "f"}, "EXAMPLE_KEY").empty());
+    CHECK(s.hub->ask_vault_secret(SecretAsker{2, 1, "f"}, "EXAMPLE_KEY", false).empty());
     const PrivateState w = s.hub->state_for(kOne);
     CHECK(w.requests.size() == 1 && w.requests[0].own == own_words::kVaultEntry && w.requests[0].askerName == "g" &&
           w.requests[0].account == "a2" && w.requests[0].what == "EXAMPLE_KEY");
     s.hub->act(kOne, act(PrivateActionKind::SecretAnswer, w.requests[0].id, kValue));
     CHECK(s.keeper.vault.size() == 1 && s.keeper.vault["g/a2/EXAMPLE_KEY"] == kValue && s.keeper.files.empty());
     CHECK(s.signed_in.empty());
-    CHECK(s.hub->ask_vault_secret(SecretAsker{2, 2, "g"}, "../UP") == refusal::kBadName);
-    CHECK(s.hub->ask_vault_secret(SecretAsker{0, 2, "g"}, "EXAMPLE_KEY") == refusal::kNoSession);
+    CHECK(s.hub->ask_vault_secret(SecretAsker{2, 2, "g"}, "../UP", false) == refusal::kBadName);
+    // A sub-agent's ask says that it is one.
+    CHECK(s.hub->ask_vault_secret(SecretAsker{2, 3, "g"}, "OTHER_KEY", /*by_child=*/true).empty());
+    const PrivateState c = s.hub->state_for(kOne);
+    CHECK(c.requests.size() == 1 && c.requests[0].own == own_words::kVaultEntryChild);
+    s.hub->act(kOne, act(PrivateActionKind::SecretAnswer, c.requests[0].id, kValue));
+    CHECK(s.hub->ask_vault_secret(SecretAsker{0, 2, "g"}, "EXAMPLE_KEY", false) == refusal::kNoSession);
     s.clean();
 }
 

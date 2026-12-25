@@ -162,6 +162,7 @@ RosterAiSettings roster_ai_settings(const migration::V1Registry& reg, std::size_
     out.memory_on = !ai.memory_dir.empty() || (ai.memory_on.has_value() ? *ai.memory_on : reg.memory_default);
     if (out.memory_on) out.memory_dir = ai.memory_dir;
 
+    out.cairns_dir = ai.cairns_dir;
     out.old_homes = ai.old_homes;
     out.keeps_out = reg.limit_keeps_out;
     out.home_root = reg.home_root;

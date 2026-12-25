@@ -16,7 +16,7 @@ Step(r) ==
       [] r.op = "flush"     -> Flush(r.c)
       [] r.op = "read"      -> Read(r.c)
       [] r.op = "dispatch"  -> Dispatch(r.c, r.a)
-      [] r.op = "complete"  -> Complete(r.c, r.a)
+      [] r.op = "complete"  -> Complete(r.c, r.a, r.j)
       [] r.op = "tick"      -> Tick(r.c)
       [] r.op = "close"     -> Close(r.c)
       [] OTHER              -> FALSE

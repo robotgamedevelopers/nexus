@@ -20,7 +20,9 @@
 //  4. Bounded Head+Tail Capture: Stdout and stderr are truncated incrementally in O(head + tail) RAM
 //     matching v1's per-tool byte limits (`project_shell` 12288+4096, `nexus_fleet`/`nexus_sandbox`/
 //     `nexus_go_cache_clean` 0+131072, default/helper tools 131072+0).
-//  5. Worker Thread Bound: `WalledProcessRunner` spawns zero threads of its own. Every job executes
+//     A helper runs only while its file has the SHA-256 it had when the server started (engine/helper_pins.h).
+//  5. Worker Thread Bound: `WalledProcessRunner` starts one short-lived thread, which takes the
+//     helpers' pins at start, and no other. Every job executes
 //     inside `AsyncJobCoordinator`'s shared worker pool of at most 1,024 threads (`kMaxAsyncWorkers`, a
 //     bound on threads, never a refusal): a run submitted while every worker is busy is queued in
 //     submission order and starts when one frees (row 3.9). A queued run holds no wall plan, no
@@ -32,6 +34,7 @@
 #pragma once
 
 #include "app/engine/async_jobs.h"
+#include "app/engine/helper_pins.h"
 #include "app/wall/wall.h"
 #include "core/platform/platform.h"
 #include "nexus/vault/redactor.h"
@@ -149,6 +152,7 @@ struct WalledSeatConfig {
     std::string seat_name;
     std::string session_id = "0";
     bool is_admin = false;
+    bool of_admin = false;  // the AI is admin, whether it asks itself or a sub-agent of it does
     std::string account_home;
     std::vector<std::string> rw_roots;
     std::vector<std::string> ro_roots;
@@ -172,6 +176,10 @@ struct WalledPreparedSpawn {
     std::vector<std::string> base_environment;
     std::string working_directory;
     std::vector<int> preserve_fds;
+    // A pinned helper's own path: checked against its pin (engine/helper_pins.h) on the worker, just before the spawn.
+    std::string pinned_helper_path;
+    std::string stdin_data;
+    std::vector<std::string> net_tcp;
     // BrokerOwned: the run's scratch directory, made by the plan and removed once the program has ended.
     std::string scratch_dir;
     // BrokerOwned with a key (WalledRunRequest::broker_key_secret, row 1.12 part 5). Linux: key_fd is the child's
@@ -246,6 +254,18 @@ struct WalledRunRequest {
     // Default false denies all outbound TCP (`net_tcp = {}`); true inherits at most the session's
     // configured `net_tcp` egress ports and never opens unrestricted network access.
     bool inherit_session_net_tcp = false;
+    // Server-derived TCP egress ports (`"5432"`, `"6379"`, `"443"`) for non-admin walled PinnedHelper runs ONLY;
+    // refused if non-empty on SeatWorkspace or AdminUnwalled.
+    std::vector<std::string> pinned_helper_net_tcp;
+
+    // Asked on the worker just before the program starts; a non-empty answer is why it does not.
+    std::function<std::string()> check_before_start;
+
+    // Names copied from the server's own environment for the admin's unwalled helper; refused for a walled run.
+    std::vector<std::string> admin_login_env;
+
+    // Optional stdin bytes fed non-blockingly to the child's stdin pipe (empty binds stdin to /dev/null).
+    std::string stdin_data;
 
     // Untrusted/caller environment (`NAME=VALUE`), scanned by `wall::EnvArgvGuard` before plan build.
     std::vector<std::string> untrusted_env;
@@ -383,6 +403,7 @@ private:
     WalledRunnerConfig cfg_;
     std::string resolved_helper_dir_;
     core::platform::Status helper_dir_status_;
+    std::shared_ptr<const HelperPins> helper_pins_;
     std::shared_ptr<WalledProcessBackend> backend_;
     std::shared_ptr<StreamHub> stream_hub_;
     std::shared_ptr<Link> link_;

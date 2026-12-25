@@ -15,6 +15,7 @@
 
 #include "app/broker/json.h"
 #include "app/broker/policy.h"
+#include "app/broker/registry_tool.h"
 #include "app/broker/traits.h"
 
 namespace nexus::app::broker {
@@ -63,6 +64,8 @@ struct BrokerInfraResult {
     std::string action;
     AccessDomain domain = AccessDomain::robotgamedevelopers;
     std::vector<std::string> key_names;
+    // What the audit record says of a call that did not succeed, in place of `text` (nexus_secrets exec: never its output).
+    std::string audit_reason = {};
 };
 
 BrokerInfraResult handle_own(const CallerContext& caller, const JsonValue& args, OwnedWorkLedger& ledger);
@@ -91,6 +94,9 @@ struct BrokerRunPlan {
     std::string tool;
     CommandSpec spec;
     std::vector<std::pair<std::string, std::string>> secret_env;
+    // nexus_secrets exec, the admin's own command: run as its driver is, in no wall of the broker's (v1 tools/secrets
+    // store_exec.go; the exec_wall.go wall is for an AI that is not the admin, and v2 gives none of those exec).
+    bool as_admin = false;
     // The process's own bound in ms: never 0 for these tools (a value past FOREVER is clamped to it).
     std::uint64_t timeout_ms = 0;
     // The seconds the call asked for, or its default: the number its timed-out words name.
@@ -209,17 +215,78 @@ BrokerInfraResult handle_github(const CallerContext& caller, const JsonValue& ar
                                 const BrokerDirectory& dir, ProcessRunner& runner,
                                 const std::vector<std::string>& inherited_env);
 
+// nexus_secrets exec (v1 tools/secrets/store_exec.go): the command, checked and planned, each name of `only` in secret_env under
+// its own name. The engine looks them up (engine.cpp broker_run): the server's seat of the vault, then the caller's own.
+// The command runs off the loop; the look-ups are made on it. Kept of what it prints: the first 1 MiB of each of its two
+// streams (v1: of both together).
+BrokerRunPlan plan_secrets_exec(const CallerContext& caller, const JsonValue& args, const PolicyEvaluator& policy,
+                                const BrokerDirectory& dir);
+BrokerInfraResult finish_secrets_exec(const BrokerRunPlan& plan, const CommandOutput& out);
+
+// Every action; exec here is the synchronous path of a server with no walled runner, given only what a test puts in `dir`.
 BrokerInfraResult handle_secrets(const CallerContext& caller, const JsonValue& args, const PolicyEvaluator& policy,
                                  const BrokerDirectory& dir, ProcessRunner& runner,
                                  const std::vector<std::string>& inherited_env,
                                  VaultPromptHost* vault_prompt = nullptr, VaultSecretStore* vault_store = nullptr,
                                  SecretRedactor* redactor = nullptr);
 
-// Day-1 Cutover Host Bridge (`HostNovaBridge`): maps nexus_sprint, nexus_bus_*, nexus_cairn, nexus_config,
-// nexus_registry, nexus_fleet, nexus_reserve, nexus_sandbox, nexus_roadmap, nexus_go_cache_clean, and nexus_tools
-// to host nova-* binaries with server-pinned `--as <caller.ai_name>`.
-// nexus_fleet takes `secrets` (v1 076cbed36): their values are put in nova-fleet's environment, read as
-// nexus_secrets exec reads them and registered with `redactor`, and its output comes back with each as <NAME>.
+enum class NovaBridgeFinishKind : std::uint8_t {
+    GenericHelper = 0,
+    RegistryConfig = 1,
+    LocalConfigSidecar = 2,
+    NovaExitPrefix = 3,
+    McpSidecarStderrOnFail = 4,
+};
+
+struct NovaBridgePreparedCall {
+    bool has_immediate = false;
+    BrokerInfraResult immediate;
+
+    NovaBridgeFinishKind finish_kind = NovaBridgeFinishKind::GenericHelper;
+    std::string helper_name;
+    std::string explicit_program_path;
+    std::string working_directory;
+    std::vector<std::string> argv_after_bin;
+    // The same helper run once before it, in the same place, its answer dropped: a cairn store is opened before a note
+    // is kept in it, as v1 opened it. Holds no secret.
+    std::vector<std::string> first_argv;
+    std::vector<std::string> clean_env;
+    std::vector<std::pair<std::string, std::string>> secret_env;
+    std::vector<std::string> net_tcp_ports;
+    std::string stdin_data;
+    // Asked on the worker just before the helper starts, never on the engine loop: "" to go on, else the refusal.
+    std::function<std::string()> check_before_start;
+    std::uint64_t timeout_seconds = 10800;
+
+    std::string capability;
+    std::string target;
+    std::string action;
+    AccessDomain domain = AccessDomain::robotgamedevelopers;
+    std::vector<std::string> key_names;
+    NovaConfigPlan registry_plan;
+};
+
+// Whether a nova-fleet verb reads the fleet's record, and so is given the registry's password.
+[[nodiscard]] bool fleet_reads_record(std::string_view verb) noexcept;
+[[nodiscard]] bool is_spoof_cli_flag(std::string_view arg) noexcept;
+
+[[nodiscard]] NovaBridgePreparedCall prepare_nova_bridge_call(
+    const CallerContext& caller,
+    std::string_view tool_name,
+    const JsonValue& args,
+    const PolicyEvaluator& policy,
+    const BrokerDirectory& dir,
+    const std::vector<std::string>& inherited_env,
+    SecretRedactor* redactor = nullptr);
+
+[[nodiscard]] BrokerInfraResult finish_nova_bridge_call(
+    const NovaBridgePreparedCall& prepared,
+    const CommandOutput& out);
+
+// Host helper bridge: validates per-tool fields, word-by-word spoof flags, and v1 grants (`admin` or `fleet.run`),
+// omits `--as` on helpers that reject it (`nova-roadmap`, `nova-cairn`, `nova-reserve`, `nova-config`), and uses a
+// 10800 s default timeout with no upper cap. nexus_fleet's `secrets` (v1 076cbed36) are put in nova-fleet's environment,
+// read as nexus_secrets exec reads them and registered with `redactor`; its output comes back with each as <NAME>.
 BrokerInfraResult handle_nova_bridge(const CallerContext& caller, std::string_view tool_name, const JsonValue& args,
                                      const PolicyEvaluator& policy, const BrokerDirectory& dir, ProcessRunner& runner,
                                      const std::vector<std::string>& inherited_env,

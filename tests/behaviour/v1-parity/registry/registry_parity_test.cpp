@@ -190,6 +190,13 @@ BrokerConfig make_config(const Workspace& w, HostProcessRunner& runner, const st
 
 void check_tools_list(const JsonValue& want_tools, const fs::path& fixture) {
     HostProcessRunner runner;
+    JsonValue differ;
+    std::string differ_why;
+    bool there = false;
+    const JsonValue* adds = nullptr;
+    if (parse_json(nexus::v1_parity::overrides_read(fixture / "overrides.json", &there), differ, differ_why)) {
+        adds = differ.find("description_adds");
+    }
     Workspace w = make_workspace(fixture, 0);
     bool seam = false;
     McpServer srv(make_config(w, runner, "NOVA_PG_CONFIG_PASSWORD", "unused", seam));
@@ -213,6 +220,13 @@ void check_tools_list(const JsonValue& want_tools, const fs::path& fixture) {
         }
         std::string want_desc, got_desc;
         kv.second.get_string("description", want_desc);
+        if (const JsonValue* more = adds != nullptr ? adds->find(kv.first) : nullptr; more != nullptr) {
+            // v1's description, then what this server does not do yet: named in overrides.json with its reason.
+            std::string text, reason;
+            SETUP(more->get_string("adds", text) && !text.empty() && more->get_string("reason", reason) && !reason.empty(),
+                  "overrides.json: description_adds needs adds and a reason");
+            want_desc += text;
+        }
         got->get_string("description", got_desc);
         verdict(name + " description", want_desc == got_desc, "got:  " + got_desc + "\n    want: " + want_desc);
         const JsonValue* want_schema = kv.second.find("inputSchema");

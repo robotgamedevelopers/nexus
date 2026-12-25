@@ -19,6 +19,8 @@
 \*   "large_cut"        an answer larger than ConnTxCap less what is unsent is replaced, however little is queued
 \*   "no_at_budget_stop" at the budget, a connection that is behind is still read and its requests still run, so the
 \*                      small answers and error lines that pass the bounds grow without limit (HeldBounded)
+\*   "call_uncounted"   an open call counts its answer's room and not its request, which the engine keeps: a seat may
+\*                      then have far more held for it than the budget (HeldBounded)
 EXTENDS Naturals, Sequences, FiniteSets
 
 CONSTANTS Conns, LineLimit, HeadBytes, StopReadTx, ConnTxCap, Budget, ReadChunk, CompactAt, StallLimit,
@@ -31,7 +33,7 @@ VARIABLES st,         \* st[c]: the connection's buffers (SeatStream), plus two 
           gone,       \* the peer closed the connection altogether (after ending its stream)
           outk,       \* answer bytes in the pipe to the peer (at most KernelCap)
           peerReads,  \* whether this peer reads its answers at all
-          calls,      \* requests of this connection whose answers come later
+          calls,      \* the lengths of this connection's requests whose answers come later, oldest first
           cancelledAtEof  \* ghost: a connection closed at the end of its stream with calls running
 
 vars == <<st, inq, written, shut, gone, outk, peerReads, calls, cancelledAtEof>>
@@ -48,8 +50,13 @@ Fresh == [rx |-> <<>>, off |-> 0, pf |-> 0, skip |-> FALSE, over |-> FALSE, head
 
 PendRx(s) == Len(s.rx) - s.off
 PendTx(s) == s.tlen - s.toff
-\* What a connection holds: unread requests, unsent answers, the kept head, and room held for each open call's answer.
-HeldRec(s, k) == IF s.open THEN PendRx(s) + PendTx(s) + Len(s.head) + k * AlwaysQueued ELSE 0
+RECURSIVE SumSeq(_)
+SumSeq(q) == IF Len(q) = 0 THEN 0 ELSE Head(q) + SumSeq(Tail(q))
+\* What the open calls q hold: their requests, and room for each one's answer. CallsCounted is what the code counts.
+CallsHeld(q) == SumSeq(q) + Len(q) * AlwaysQueued
+CallsCounted(q) == IF Fault = "call_uncounted" THEN Len(q) * AlwaysQueued ELSE CallsHeld(q)
+\* What a connection holds: unread requests, unsent answers, the kept head, and its open calls (k of it).
+HeldRec(s, k) == IF s.open THEN PendRx(s) + PendTx(s) + Len(s.head) + k ELSE 0
 \* Unsent bytes behind the answer now being sent, which ends at tfirst; tnext holds the lengths of those behind it
 \* (the code finds them at their newlines).
 Backlog(s) == IF PendTx(s) = 0 THEN 0 ELSE s.tlen - s.tfirst
@@ -57,15 +64,18 @@ MidLine(s) == s.skip \/ Len(s.rx) > s.pf
 LinesReady(s) == s.pf > s.off
 
 RECURSIVE SumHeld(_)
-SumHeld(S) == IF S = {} THEN 0 ELSE LET x == CHOOSE x \in S : TRUE IN HeldRec(st[x], calls[x]) + SumHeld(S \ {x})
+SumHeld(S) == IF S = {} THEN 0 ELSE LET x == CHOOSE x \in S : TRUE IN HeldRec(st[x], CallsCounted(calls[x])) + SumHeld(S \ {x})
 HeldAll == SumHeld(Conns)
+\* What is really kept for the peers, whatever the code counts.
+RECURSIVE SumKept(_)
+SumKept(S) == IF S = {} THEN 0 ELSE LET x == CHOOSE x \in S : TRUE IN HeldRec(st[x], CallsHeld(calls[x])) + SumKept(S \ {x})
 RECURSIVE SumUnsent(_)
 SumUnsent(S) == IF S = {} THEN 0
                 ELSE LET x == CHOOSE x \in S : TRUE IN (IF st[x].open THEN PendTx(st[x]) ELSE 0) + SumUnsent(S \ {x})
 UnsentAll == SumUnsent(Conns)
 
-\* What a connection owes beyond its unread requests: unsent answers and the room held for its open calls.
-Owed(c) == PendTx(st[c]) + calls[c] * AlwaysQueued
+\* What a connection owes beyond its unread requests: unsent answers and its open calls.
+Owed(c) == PendTx(st[c]) + CallsCounted(calls[c])
 
 FirstN(b) == IF \E i \in 1..Len(b) : b[i] = "n"
              THEN CHOOSE i \in 1..Len(b) : b[i] = "n" /\ \A j \in 1..(i - 1) : b[j] # "n"
@@ -153,7 +163,7 @@ CanFlush(c) == LET s == st[c] IN s.open /\ s.err = "no" /\ PendTx(s) > 0 /\ (gon
 Closable(c) ==
     LET s == st[c] IN
     \/ s.err # "no"
-    \/ (s.eof /\ PendTx(s) = 0 /\ ~LinesReady(s) /\ (calls[c] = 0 \/ Fault = "eof_cancels"))
+    \/ (s.eof /\ PendTx(s) = 0 /\ ~LinesReady(s) /\ (Len(calls[c]) = 0 \/ Fault = "eof_cancels"))
 
 ----------------------------------------------------------------------------------------------------------------
 Init ==
@@ -164,7 +174,7 @@ Init ==
     /\ gone = [c \in Conns |-> FALSE]
     /\ outk = [c \in Conns |-> 0]
     /\ peerReads \in [Conns -> BOOLEAN]
-    /\ calls = [c \in Conns |-> 0]
+    /\ calls = [c \in Conns |-> <<>>]
     /\ cancelledAtEof = FALSE
 
 PeerWrite(c, b) ==
@@ -233,13 +243,13 @@ Dispatch(c, a) ==
                  ELSE IF a = 0 THEN s1
                  ELSE QueueAnswer(s1, a)
        IN /\ st' = [st EXCEPT ![c] = CompactRx(s2)]
-          /\ calls' = [calls EXCEPT ![c] = IF bare > 0 /\ len <= LineLimit /\ a = 0 THEN @ + 1 ELSE @]
+          /\ calls' = [calls EXCEPT ![c] = IF bare > 0 /\ len <= LineLimit /\ a = 0 THEN Append(@, bare) ELSE @]
     /\ UNCHANGED <<inq, written, shut, outk, peerReads, cancelledAtEof, gone>>
 
-\* answer: a later answer; dropped by a connection that is to be closed.
-Complete(c, a) ==
-    /\ st[c].open /\ calls[c] > 0
-    /\ calls' = [calls EXCEPT ![c] = @ - 1]
+\* answer: a later answer, to the call at place j; dropped by a connection that is to be closed.
+Complete(c, a, j) ==
+    /\ st[c].open /\ j \in 1..Len(calls[c])
+    /\ calls' = [calls EXCEPT ![c] = SubSeq(@, 1, j - 1) \o SubSeq(@, j + 1, Len(@))]
     /\ st' = IF st[c].err = "no" THEN [st EXCEPT ![c] = QueueAnswer(st[c], a)] ELSE st
     /\ UNCHANGED <<inq, written, shut, outk, peerReads, cancelledAtEof, gone>>
 
@@ -251,7 +261,7 @@ Tick(c) ==
               THEN [s EXCEPT !.stall = s.stall + 1, !.taken = 0,
                              !.err = IF s.stall + 1 >= StallLimit /\ Fault # "no_stall_close" THEN "stalled" ELSE "no"]
               ELSE [s EXCEPT !.stall = 0, !.taken = 0]
-        waits == s.eof /\ calls[c] > 0 /\ (gone[c] \/ Fault = "half_closed_cut") /\ Fault # "no_eof_ceiling"   \* with the fault, no clock runs at all
+        waits == s.eof /\ Len(calls[c]) > 0 /\ (gone[c] \/ Fault = "half_closed_cut") /\ Fault # "no_eof_ceiling"   \* with the fault, no clock runs at all
         s2 == IF s1.err = "no" /\ waits
               THEN [s1 EXCEPT !.eofWait = s1.eofWait + 1,
                               !.err = IF s1.eofWait + 1 >= EofWaitLimit /\ Fault # "no_eof_ceiling"
@@ -267,8 +277,8 @@ Tick(c) ==
 Close(c) ==
     /\ st[c].open /\ Closable(c)
     /\ st' = [st EXCEPT ![c].open = FALSE]
-    /\ cancelledAtEof' = (cancelledAtEof \/ (st[c].err = "no" /\ calls[c] > 0))
-    /\ calls' = [calls EXCEPT ![c] = 0]
+    /\ cancelledAtEof' = (cancelledAtEof \/ (st[c].err = "no" /\ Len(calls[c]) > 0))
+    /\ calls' = [calls EXCEPT ![c] = <<>>]
     /\ UNCHANGED <<inq, written, shut, outk, peerReads, gone>>
 
 Done == /\ \A c \in Conns : ~st[c].open
@@ -279,7 +289,7 @@ Next ==
         \/ \E b \in Bytes : PeerWrite(c, b)
         \/ PeerShut(c) \/ PeerGone(c) \/ PeerRead(c) \/ Flush(c) \/ Read(c) \/ Tick(c) \/ Close(c)
         \/ \E a \in ({0} \cup AnswerSizes) : Dispatch(c, a)
-        \/ \E a \in AnswerSizes : Complete(c, a)
+        \/ \E a \in AnswerSizes, j \in 1..Len(calls[c]) : Complete(c, a, j)
     \/ Done
 
 Spec == Init /\ [][Next]_vars
@@ -328,7 +338,7 @@ HalfClosedWaits == \A c \in Conns : st[c].err = "abandoned" => gone[c]
 LargestNeed == IF AnswerSizes = {} THEN 0 ELSE 1 + CHOOSE a \in AnswerSizes : \A b \in AnswerSizes : b <= a
 Large == IF LargestNeed <= AlwaysQueued THEN 0 ELSE ConnTxCap + 2 * LargestNeed
 HeldBounded ==
-    HeldAll <= Budget + Cardinality(Conns) *
+    SumKept(Conns) <= Budget + Cardinality(Conns) *
                         (ReadChunk + HeadBytes + AtBudgetStop + Max(AlwaysQueued, OwedSize) + OwedSize + Large)
 
 \* Liveness: once every peer has gone and everything it sent has been taken in, every connection closes, whether or

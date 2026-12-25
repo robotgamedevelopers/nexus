@@ -106,7 +106,17 @@ struct BrokerDirectory {
     // read or write; the one exception is the caller's own work dir inside state_dir.
     std::vector<std::string> protected_trees;
     std::string ai_work_root_base;
+    // Optional engine hook returning the caller session's configured project directory (when a driver session has a
+    // project_dir other than <ai_work_root_base>/<ai>), keeping helper paths aligned with WalledProcessRunner.
+    std::function<std::string(const CallerContext&)> resolve_ai_project_dir;
+    // Where the caller keeps its own cairns; "" when it has no place of its own.
+    std::function<std::string(const CallerContext&)> resolve_ai_cairns_dir;
+    // A secret a call names, for the program it starts (nexus_fleet secrets); false when there is none of that name.
+    std::function<bool(const CallerContext&, std::string_view name, std::string& value)> handed_secret;
     std::string nova_bin_dir;
+    // Explicit toolkit asset directory for tests. Empty: the assets compiled into this binary.
+    // The server does not set this from the environment or from a build-tree path.
+    std::string toolkit_assets;
     // The server directory (v1: ~/.nexus/server): its tool-grants file holds "<ai> <capability>" lines
     // (nexus_registry, nexus_config writes). Empty: <HOME>/.nexus/server, v1's on the cutover host.
     std::string server_dir;
@@ -139,6 +149,14 @@ struct BrokerDirectory {
     std::map<std::string, std::string> raw_secrets_for_tests;
 };
 
+// What nexus_secrets exec may start, and where. v1 asks only that the directory is absolute and there (tools/secrets/
+// store_exec.go:149-158) and takes any program; v2 is stricter: no program that changes who runs or
+// that holds nexus's own keys, by its name, its real name or its setuid bit, and no system or credential directory. A
+// directory is taken by its real path. The caller's work and project directories (own_dirs) are taken wherever they lie,
+// and so are the volumes other checkouts lie on. Only the program itself is judged: this stops a slip, not the admin,
+// whose shell or env may start anything.
+bool validate_secrets_exec_target(const std::string& program, const std::string& cwd,
+                                  const std::vector<std::string>& own_dirs, std::string& out_cwd, std::string& why);
 bool verify_pq_tls(const PqTlsSessionInfo& info, std::string& why);
 std::string select_ssh_key_algorithms(std::string_view preferred, const std::set<std::string>& supported);
 bool verify_pq_ssh_argv(const std::vector<std::string>& argv, std::string& why);
@@ -156,7 +174,6 @@ std::string mint_broker_session_token(std::string_view secret_key, const CallerC
 bool verify_broker_session_token(std::string_view secret_key, const CallerContext& caller, std::string_view token_hex);
 bool verify_socket_peer_same_uid(core::platform::native_handle fd, std::string& why);
 
-// Workspace floor (`O_NOFOLLOW`/canonicalized `cwd`) and privilege-escalation binary rejection for secrets.exec (F9).
 // H7 hard local-path confinement floor for nexus_ssh copy_to/copy_from.
 //
 // A copy root and what a copy may do there. copy_to reads a local file (needs read); copy_from writes one (needs
@@ -215,10 +232,6 @@ struct SshCopyLocalTarget {
 bool validate_ssh_copy_local_path(const std::string& raw_path, bool is_copy_to, const std::vector<SshCopyRoot>& roots,
                                   SshCopyLocalTarget& out, std::string& why,
                                   const SshCopyFence& fence = SshCopyFence{});
-
-bool validate_secrets_exec_target(const std::string& program, const std::string& cwd,
-                                  const std::vector<std::string>& allowed_roots, std::string& out_resolved_cwd,
-                                  std::string& why);
 
 bool is_nova_bridge_tool_name(std::string_view tool_name);
 

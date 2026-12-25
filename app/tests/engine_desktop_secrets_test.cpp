@@ -53,6 +53,15 @@ bool drawn(engine::UnifiedWindowEngine& window, const std::string& text) {
     return false;
 }
 
+// The card breaks a long line in pieces: whether one of them starts so.
+bool drawn_from(engine::UnifiedWindowEngine& window, const std::string& start) {
+    const auto frame = window.shell().render_active_frame(1, window.window_sync());
+    for (std::size_t i = 0; i < frame.cmd_count; ++i) {
+        if (frame.cmds[i].kind == window::DrawCmdKind::TextRun && std::string(frame.cmds[i].text).rfind(start, 0) == 0) return true;
+    }
+    return false;
+}
+
 std::string vault_value(engine::UnifiedServerEngine& server, const std::string& seat, const std::string& name) {
     vault::PqIdentity id;
     require(server.vault().load_local_identity(seat, id).ok(), "the seat's identity");
@@ -152,7 +161,7 @@ int run(const std::string& repo_root) {
         require(!dialog.is_open() && answers.back() == "cancelled", "Escape cancels");
 
         // The vault's own entries are the AI's, in its own seat; names of the accounts' logins and of keys are refused.
-        require(server.secrets()->ask_vault(beta_id, "EXAMPLE_KEY", answered).empty(), "beta asks for an entry");
+        require(server.secrets()->ask_vault(beta_id, "EXAMPLE_KEY", answered, false).empty(), "beta asks for an entry");
         desktop.pump();
         require(dialog.is_open() && dialog.card().ai_name == "beta" &&
                     drawn(desktop.window(), "beta: Enter value for EXAMPLE_KEY (fixture)"), "beta's entry is asked for, as one");
@@ -161,9 +170,15 @@ int run(const std::string& repo_root) {
         desktop.pump();
         require(answers.back() == "stored" && vault_value(server, "beta", "EXAMPLE_KEY") == kValue &&
                     vault_value(server, "alpha", "EXAMPLE_KEY") == "(none)", "in beta's seat alone");
-        require(server.secrets()->ask_vault(beta_id, entry, answered) == signin::refusal::kNameTaken &&
-                    server.secrets()->ask_vault(beta_id, "ID_BETA", answered) == signin::refusal::kNameTaken &&
-                    server.secrets()->ask_vault(beta_id, "OAUTH_token", answered) == signin::refusal::kNameTaken,
+        require(server.secrets()->ask_vault(beta_id, "SECOND_KEY", answered, /*by_child=*/true).empty(), "beta's sub-agent asks");
+        desktop.pump();
+        require(dialog.is_open() && drawn_from(desktop.window(), "beta: a sub-agent asks: enter"),
+                "the card says that a sub-agent asks");
+        key(desktop.window(), 27);
+        desktop.pump();
+        require(server.secrets()->ask_vault(beta_id, entry, answered, false) == signin::refusal::kNameTaken &&
+                    server.secrets()->ask_vault(beta_id, "ID_BETA", answered, false) == signin::refusal::kNameTaken &&
+                    server.secrets()->ask_vault(beta_id, "OAUTH_token", answered, false) == signin::refusal::kNameTaken,
                 "an entry never takes a login's or a key's place, nor its looks");
 
         // A request left open when its window goes is shown by the next one.

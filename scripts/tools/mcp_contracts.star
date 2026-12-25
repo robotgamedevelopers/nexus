@@ -84,7 +84,7 @@ MCP_TOOL_SCHEMAS = {
             "to": {"type": "string", "min_len": 1, "max_chars": 134},
             "subject": {"type": "string", "min_len": 1, "max_chars": 4096},
             "body": {"type": "string", "max_bytes": 1048576},
-            "re": {"type": "string", "min_len": 1, "max_len": 128},
+            "reply_to": {"type": "string", "min_len": 1, "max_len": 128},
         },
     },
 }

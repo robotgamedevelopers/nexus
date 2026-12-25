@@ -30,6 +30,8 @@ namespace nexus::app::engine {
 // worker is busy is queued, in submission order, and starts when a worker frees: the only limit in nexus is 1,024
 // children, and jobs are not children, so no job is refused for capacity (row 3.9).
 inline constexpr std::size_t kMaxAsyncWorkers = 1024;
+// Jobs with few_at_once that run at the same time, over all AIs (AsyncJobSpec::few_at_once).
+inline constexpr std::size_t kFewAtOnce = 8;
 
 struct AsyncConnectionTag {
     std::uint64_t connection_id = 0;
@@ -94,6 +96,10 @@ struct AsyncJobSpec {
     // their place in the queue for a worker. As for every queued job, the deadline counts from the start: the time spent
     // waiting never cuts the work short in the middle of what it does.
     bool holds_descriptor = false;
+    // The work keeps a processor busy for as long as it runs (a search of the source): kFewAtOnce such jobs run at once,
+    // in all, and the AIs take turns for them as for the descriptors, so that no AI's searches take every worker, the
+    // machine's memory or the loop's own time. None is refused. Not with holds_descriptor.
+    bool few_at_once = false;
 
     // Invoked once, synchronously, when the job ends by cancel, timeout, worker exception, connection close, AI stop,
     // or engine shutdown: for a running job while its external resource / process group may still be alive (PR A2
@@ -225,6 +231,7 @@ private:
         bool group_alive = true;
         bool worker_active = false;
         bool holds_slot = false;  // a descriptor slot, until its worker is released or it leaves the queue unstarted
+        bool few_at_once = false; // the slot is one of few_slots_
         bool waiting = false;     // for one: in waiting_work_, not in its room's queue
         bool reserved_room = false;
         bool reply_claimed = false;
@@ -298,8 +305,11 @@ private:
     std::uint64_t next_job_id_ = 0;
     std::map<std::uint64_t, std::shared_ptr<JobRecord>> jobs_;
     std::deque<std::uint64_t> retired_order_;
-    // Queued jobs that wait for a descriptor slot before a worker, by job id. While a slot is free it is empty.
+    // Queued jobs that wait for a slot (a descriptor's, or few_at_once's) before a worker are in waiting_work_, by job id.
     DescriptorSlots descriptor_slots_{kMaxAsyncWorkers};
+    // The same for the jobs with few_at_once, which wait in waiting_work_ too.
+    DescriptorSlots few_slots_{kFewAtOnce};
+    [[nodiscard]] DescriptorSlots& slots_of(const JobRecord& rec) noexcept { return rec.few_at_once ? few_slots_ : descriptor_slots_; }
     std::map<std::uint64_t, WorkItem> waiting_work_;
     // Started jobs waiting for a thread (or, with the manual executor, for run_next_manual_work/finish_manual_worker).
     std::deque<WorkItem> ready_;

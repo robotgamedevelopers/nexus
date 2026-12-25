@@ -309,11 +309,11 @@ void test_all_five_harnesses_receive_per_seat_endpoints() {
         const auto first_child_args = agy_child_mcp->mcp_command.args;
 
         // Calls over the Antigravity child endpoint (is_child=true, as written to room/.agents/mcp_config.json)
-        // enforce child-only refusals even for admin seat rowan!
+        // are answered as rowan's own are.
         const std::string agy_subagent_cairn = eng.seat_endpoints()->send_virtual_request(
             "104", /*is_child=*/true,
             R"({"jsonrpc":"2.0","id":77,"method":"tools/call","params":{"name":"nexus_cairn","arguments":{"action":"append","args":["note"]}}})");
-        CHECK(agy_subagent_cairn.find("child subagents cannot open or append session cairns") != std::string::npos);
+        CHECK(!agy_subagent_cairn.empty() && agy_subagent_cairn.find("child subagents") == std::string::npos);
 
         // Resume path A (ACP session/load returns {"jsonrpc":"2.0","id":2,"result":{}} WITHOUT sessionId!):
         std::string agy_restart_ans;
@@ -554,28 +554,29 @@ void test_transport_caller_context_child_refusals_and_spoof_resistance() {
         CHECK(seen_callers[3].ai_name == "rowan" && seen_callers[3].session_id == "42" && seen_callers[3].is_child && seen_callers[3].is_admin);
     }
 
-    // 2. Child-only policy refusals (Audit 04 M1) NOW FIRE on is_child=true endpoints!
+    // 2. A sub-agent may do what its AI may (v1: one connection for both), and the audit marks the call.
     const std::string cairn_child = eng.seat_endpoints()->send_virtual_request(
         "41", /*is_child=*/true,
         R"({"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"nexus_cairn","arguments":{"action":"append","args":["note"]}}})");
-    CHECK(cairn_child.find("child subagents cannot open or append session cairns") != std::string::npos);
+    CHECK(!cairn_child.empty() && cairn_child.find("child subagents") == std::string::npos);
 
     const std::string sec_set_child = eng.seat_endpoints()->send_virtual_request(
         "41", /*is_child=*/true,
         R"({"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"nexus_secrets","arguments":{"action":"set","name":"FOO"}}})");
-    CHECK(sec_set_child.find("child subagents cannot open interactive vault secret prompt") != std::string::npos);
+    CHECK(!sec_set_child.empty() && sec_set_child.find("child subagents") == std::string::npos);
 
-    // Even an ADMIN AI's child subagent (rowan_child) is refused nexus_secrets exec, mutating nexus_github,
-    // direct engine ops, and nexus_game_call!
-    const std::string admin_child_exec = eng.seat_endpoints()->send_virtual_request(
+    // The admin's sub-agent is answered as the admin, and the audit says it was the sub-agent. Direct engine ops and
+    // nexus_game_call, which v1 did not have, stay the AI's own.
+    const std::string admin_child_grant = eng.seat_endpoints()->send_virtual_request(
         "42", /*is_child=*/true,
-        R"({"jsonrpc":"2.0","id":12,"method":"tools/call","params":{"name":"nexus_secrets","arguments":{"action":"exec","only":["TOK"],"command":["/bin/true"]}}})");
-    CHECK(admin_child_exec.find("non-child admin AIs") != std::string::npos);
+        R"({"jsonrpc":"2.0","id":12,"method":"tools/call","params":{"name":"nexus_secrets","arguments":{"action":"grant","seat":"emma","names":["TOK"]}}})");
+    CHECK(!admin_child_grant.empty() && admin_child_grant.find("SEC REFUSED") == std::string::npos);
+    CHECK(eng.tool_audit().back().is_child && eng.tool_audit().back().caller_ai == "rowan");
 
     const std::string admin_child_gh = eng.seat_endpoints()->send_virtual_request(
         "42", /*is_child=*/true,
         R"({"jsonrpc":"2.0","id":13,"method":"tools/call","params":{"name":"nexus_github","arguments":{"args":["pr","merge","1","--repo","robotgamedevelopers/nexus"]}}})");
-    CHECK(admin_child_gh.find("non-child admin seat") != std::string::npos);
+    CHECK(!admin_child_gh.empty() && admin_child_gh.find("SEC-02 REFUSED") == std::string::npos);
 
     // Follow-up A: Seat endpoints serve JSON-RPC 2.0 MCP ONLY (raw {"op": ...} refused for BOTH child AND parent,
     // including admin seat "42"!). Direct C++ handle_driver_rpc also retains its inner child defense-in-depth check.
@@ -972,7 +973,7 @@ void test_removed_and_demoted_ais_json_seats_across_reopen() {
         const std::string fa_exec = eng2.seat_endpoints()->send_virtual_request(
             "82", /*is_child=*/false,
             R"({"jsonrpc":"2.0","id":82,"method":"tools/call","params":{"name":"nexus_secrets","arguments":{"action":"exec","only":["TOK"],"command":["/bin/true"]}}})");
-        CHECK(fa_exec.find("non-child admin") != std::string::npos);
+        CHECK(fa_exec.find("v2-secrets-exec-scope") != std::string::npos);
 
         eng2.close();
     }
@@ -1077,7 +1078,122 @@ void test_clear_session_context_releases_parent_and_child_endpoints() {
     (void)cp::remove_tree(dir);
 }
 
+// Grok, Antigravity and Muse ask nexus before each tool call, and the driver answers for the person: allowed once for a
+// tool the session's own endpoint serves, by the list that endpoint gives, and refused for any other. Refused for all of
+// them, those AIs have no nexus tools at all, whatever the endpoint offers.
+void test_a_harness_that_asks_is_allowed_what_its_endpoint_serves() {
+    const std::string dir = "seat-ep-approvals";
+    setup_roster_dir(dir);
+    FakeBusClock clock(1000);
+    std::vector<std::string> written;
+    drivers::MockProcessHost host([&written](std::string_view line) -> std::vector<std::string> {
+        written.emplace_back(line);
+        return {};
+    });
+    engine::EngineConfig cfg;
+    cfg.state_dir = fs::absolute(fs::path(dir)).string();
+    cfg.repo_root = NEXUS_REPO_ROOT;
+    cfg.clock_override = &clock;
+    cfg.driver_process_host_override = &host;
+    cfg.async_jobs_manual_executor = true;
+    engine::UnifiedServerEngine eng(cfg);
+    CHECK(eng.open().ok());
+
+    std::uint64_t now = 2000;
+    int next_ask = 900;
+    int number = 200;
+    for (const auto harness : {drivers::Harness::Grok, drivers::Harness::Antigravity, drivers::Harness::Muse}) {
+        for (const bool project_tools : {true, false}) {
+            const std::string sid = std::to_string(++number);
+            const std::string name = std::string(drivers::harness_name(harness)) + (project_tools ? "" : " without project tools");
+            drivers::SessionConfig sc;
+            sc.session_id = sid;
+            sc.ai_name = "rowan";
+            sc.harness = harness;
+            sc.binary = "/bin/sh";
+            sc.account_home = fs::absolute(fs::path(dir) / "accounts" / sid).string();
+            sc.project_dir = fs::absolute(fs::path(dir) / "projects" / "rowan").string();
+            sc.include_project_tools = project_tools;
+            fs::create_directories(sc.account_home);
+            fs::create_directories(sc.project_dir);
+            CHECK(eng.drivers().create_or_update_session(sc).is_ok());
+            CHECK(eng.drivers().start_driver(sid).is_ok());
+            // The harness opens its session: every request of the start is answered, the session named "s".
+            std::size_t answered = 0;
+            const auto settle = [&] {
+                for (int i = 0; i < 8; ++i) {
+                    for (; answered < written.size(); ++answered) {
+                        drivers::JsonValue line;
+                        if (!drivers::parse_json(written[answered], line).is_ok() || !line.get("method") || !line.get("id")) continue;
+                        // The start checks the account too: a paid one, signed in.
+                        const std::string method = line.get_str("method").value_or("");
+                        const char* result = method == "_x.ai/billing" ? R"({"subscription_tier":"SuperGrok","on_demand_enabled":false})"
+                                             : method == "account/read" ? R"({"state":"accountLogin","credentialRequired":true})"
+                                             : method == "usage/refresh" ? R"({"subscriptionActive":true,"tierName":"Fixture"})"
+                                                                         : R"({"sessionId":"s","session":{"id":"s"}})";
+                        host.enqueue_stdout_all(R"({"jsonrpc":"2.0","id":)" + line.get("id")->dump() + R"(,"result":)" + result + "}");
+                    }
+                    CHECK(eng.drivers().poll_session(sid, 0, now += 10).is_ok());
+                }
+            };
+            written.clear();
+            CHECK(eng.drivers().restart_driver(sid, now += 10, nullptr).is_ok());
+            settle();
+
+            // What the endpoint says it serves.
+            std::vector<std::string> served;
+            if (project_tools) {
+                drivers::JsonValue list;
+                CHECK(drivers::parse_json(eng.seat_endpoints()->send_virtual_request(
+                          sid, false, R"({"jsonrpc":"2.0","id":)" + std::to_string(++next_ask) + R"(,"method":"tools/list"})"), list).is_ok());
+                const auto* tools = list.get("result") ? list.get("result")->get("tools") : nullptr;
+                CHECK(tools != nullptr && tools->as_array() != nullptr && tools->as_array()->size() > 10u);
+                if (tools != nullptr && tools->as_array() != nullptr) {
+                    for (const auto& t : *tools->as_array()) served.push_back(t.get_str("name").value_or(""));
+                }
+            }
+
+            const auto allowed = [&](const std::string& tool) {
+                const std::string id = std::to_string(++next_ask);
+                std::string ask;
+                if (harness == drivers::Harness::Grok) {
+                    ask = R"("method":"session/request_permission","params":{"sessionId":"s","options":[{"optionId":"yes","kind":"allow_once"},{"optionId":"no","kind":"reject_once"}],"toolCall":{"toolCallId":"c","rawInput":{"variant":"UseTool","tool_name":"nexus_project__)" +
+                          tool + R"(","tool_input":{}},"_meta":{"x.ai/tool":{"version":1,"name":"use_tool"}}}})";
+                } else if (harness == drivers::Harness::Antigravity) {
+                    const std::string args = R"({"Arguments":{},"ServerName":"nexus_project","ToolName":")" + tool + "\"}";
+                    ask = R"("method":"session/request_permission","params":{"sessionId":"s","options":[{"optionId":"yes","kind":"allow_once"},{"optionId":"no","kind":"reject_once"}],"toolCall":{"toolCallId":"c","name":"call_mcp_tool","args":)" +
+                          args + R"(,"rawInput":)" + args + "}}";
+                } else {
+                    ask = R"("method":"approval/request","params":{"sessionId":"s","approvalId":"ap-)" + id + R"(","toolName":"mcp__nexus__)" + tool +
+                          R"(","subject":{"kind":"tool","toolName":"mcp__nexus__)" + tool +
+                          R"("},"availableChoices":[{"choiceId":"yes","decision":"approved","scope":"once"},{"choiceId":"no","decision":"abort","scope":"once"}]})";
+                }
+                written.clear();
+                host.enqueue_stdout_all(R"({"jsonrpc":"2.0","id":)" + id + "," + ask + "}");
+                CHECK(eng.drivers().poll_session(sid, 0, now += 10).is_ok());
+                std::string said;
+                for (const auto& line : written) said += line + "\n";
+                const bool yes = said.find(harness == drivers::Harness::Muse ? R"("choiceId":"yes")" : R"("optionId":"yes")") != std::string::npos;
+                const bool no = said.find(harness == drivers::Harness::Muse ? R"("choiceId":"no")" : R"("optionId":"no")") != std::string::npos;
+                if (yes == no) std::fprintf(stderr, "%s asked for %s and was answered: %s\n", name.c_str(), tool.c_str(), said.c_str());
+                CHECK(yes != no);  // answered, one way
+                return yes;
+            };
+            for (const std::string& tool : served) {
+                if (allowed(tool)) continue;
+                std::fprintf(stderr, "%s was refused %s, which its endpoint serves\n", name.c_str(), tool.c_str());
+                CHECK(false);
+            }
+            for (const char* tool : {"nexus_no_such_tool", "nexus_game_call", "run_terminal_cmd", ""}) CHECK(!allowed(tool));
+            if (!project_tools) CHECK(!allowed("nexus_version"));
+            CHECK(eng.drivers().clear_session_context(sid).is_ok());
+        }
+    }
+    eng.close();
+}
+
 int main() {
+    test_a_harness_that_asks_is_allowed_what_its_endpoint_serves();
     test_all_five_harnesses_receive_per_seat_endpoints();
     test_transport_caller_context_child_refusals_and_spoof_resistance();
     test_slash_stop_cancels_only_target_seat_async_jobs();

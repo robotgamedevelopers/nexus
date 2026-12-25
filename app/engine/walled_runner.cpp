@@ -698,11 +698,32 @@ public:
             return Status{};
         }
 
-        int dev_null = ::open("/dev/null", O_RDONLY | O_CLOEXEC);
-        if (dev_null < 0) {
-            return Status{Code::os, errno, "open /dev/null failed"};
+        core::platform::Handle null_h;
+        core::platform::Handle in_read;
+        core::platform::Handle in_write;
+        if (prepared.stdin_data.empty()) {
+            const int dev_null = ::open("/dev/null", O_RDONLY | O_CLOEXEC);
+            if (dev_null < 0) {
+                return Status{Code::os, errno, "open /dev/null failed"};
+            }
+            null_h.reset(dev_null);
+        } else {
+            int in_fds[2] = {-1, -1};
+            if (::pipe(in_fds) != 0) {
+                return Status{Code::os, errno, "pipe(stdin) failed"};
+            }
+            for (int i = 0; i < 2; ++i) {
+                const int fl = ::fcntl(in_fds[i], F_GETFD);
+                if (fl >= 0) (void)::fcntl(in_fds[i], F_SETFD, fl | FD_CLOEXEC);
+            }
+            const int wfl = ::fcntl(in_fds[1], F_GETFL);
+            if (wfl >= 0) (void)::fcntl(in_fds[1], F_SETFL, wfl | O_NONBLOCK);
+#if defined(F_SETNOSIGPIPE)
+            (void)::fcntl(in_fds[1], F_SETNOSIGPIPE, 1);
+#endif
+            in_read.reset(in_fds[0]);
+            in_write.reset(in_fds[1]);
         }
-        core::platform::Handle null_h(dev_null);
 
         auto make_cloexec_pipe = [](int fds[2]) -> bool {
             if (::pipe(fds) != 0) return false;
@@ -740,7 +761,7 @@ public:
         sopts.inherit_environment = false;
         sopts.environment = spawn_env;
         sopts.directory = prepared.working_directory;
-        sopts.handles.push_back({STDIN_FILENO, null_h.get()});
+        sopts.handles.push_back({STDIN_FILENO, in_read.valid() ? in_read.get() : null_h.get()});
         // A broker run's key file (row 1.12 part 5): the sealed memfd, at the descriptor its argv names.
         if (prepared.key_fd >= 3 && prepared.key_parent_fd >= 0) {
             sopts.handles.push_back({prepared.key_fd, static_cast<core::platform::native_handle>(prepared.key_parent_fd)});
@@ -775,9 +796,11 @@ public:
                 }
             }
             null_h.reset();
+            in_read.reset();
             out_write.reset();
             err_write.reset();
             if (!sp.ok()) {
+                in_write.reset();
                 out.os_error = sp.what;
                 return sp;
             }
@@ -848,12 +871,48 @@ public:
             return rc == 0 && si.si_pid == static_cast<pid_t>(pid_val);
         };
 
+        std::size_t stdin_off = 0;
+        auto feed_stdin = [&]() {
+            if (!in_write.valid()) return;
+            while (stdin_off < prepared.stdin_data.size()) {
+                const std::size_t chunk = std::min<std::size_t>(prepared.stdin_data.size() - stdin_off, 16384u);
+#if !defined(F_SETNOSIGPIPE)
+                sigset_t pipe_set{}, old_set{};
+                sigemptyset(&pipe_set);
+                sigaddset(&pipe_set, SIGPIPE);
+                const bool masked = (::pthread_sigmask(SIG_BLOCK, &pipe_set, &old_set) == 0);
+#endif
+                const ssize_t n = ::write(static_cast<int>(in_write.get()),
+                                          prepared.stdin_data.data() + stdin_off, chunk);
+                const int werr = (n < 0) ? errno : 0;
+#if !defined(F_SETNOSIGPIPE)
+                if (werr == EPIPE) {
+                    struct timespec zts{0, 0};
+                    (void)::sigtimedwait(&pipe_set, nullptr, &zts);
+                }
+                if (masked) {
+                    (void)::pthread_sigmask(SIG_SETMASK, &old_set, nullptr);
+                }
+#endif
+                if (n > 0) {
+                    stdin_off += static_cast<std::size_t>(n);
+                    continue;
+                }
+                if (werr == EINTR) continue;
+                if (werr == EAGAIN || werr == EWOULDBLOCK) return;
+                in_write.reset();
+                return;
+            }
+            in_write.reset();
+        };
+
         core::platform::ExitStatus exit_st{};
         bool reaped = false;
         bool soft_term_sent = false;
         std::uint64_t soft_term_at_ms = 0;
 
         for (;;) {
+            feed_stdin();
             drain_pipe(out_read, WalledStreamKind::Stdout);
             drain_pipe(err_read, WalledStreamKind::Stderr);
 
@@ -898,8 +957,13 @@ public:
                 if (reaped) break;
             }
 
-            struct pollfd pfds[2]{};
+            struct pollfd pfds[3]{};
             nfds_t nfds = 0;
+            if (in_write.valid()) {
+                pfds[nfds].fd = static_cast<int>(in_write.get());
+                pfds[nfds].events = POLLOUT;
+                ++nfds;
+            }
             if (out_read.valid()) {
                 pfds[nfds].fd = static_cast<int>(out_read.get());
                 pfds[nfds].events = POLLIN | POLLHUP;
@@ -923,6 +987,7 @@ public:
             }
         }
 
+        in_write.reset();
         // Bounded final pipe drain (<= 50 ms) after group SIGKILL so trailing bytes arrive cleanly to EOF.
         for (int i = 0; i < 10 && (out_read.valid() || err_read.valid()); ++i) {
             drain_pipe(out_read, WalledStreamKind::Stdout);
@@ -1204,6 +1269,7 @@ WalledProcessRunner::WalledProcessRunner(AsyncJobCoordinator& coordinator, Walle
       stream_hub_(std::make_shared<StreamHub>()),
       link_(std::make_shared<Link>()) {
     helper_dir_status_ = resolve_pinned_helper_dir(cfg_.pinned_helper_dir, resolved_helper_dir_);
+    helper_pins_ = std::make_shared<HelperPins>(helper_dir_status_.ok() ? resolved_helper_dir_ : std::string());
     link_->runner = this;
 }
 
@@ -1250,6 +1316,12 @@ Status WalledProcessRunner::resolve_seat(const WalledRunRequest& req, WalledSeat
     return Status{};
 }
 
+// nexus_secrets exec, the admin's own command with the values it named: as v1's, a short value is handed over like any other,
+// and the words of its arguments are the admin's own. What it prints is still redacted.
+static bool is_admin_exec(const WalledRunRequest& req) {
+    return req.mode == WalledRunMode::AdminUnwalled && !req.secret_names.empty();
+}
+
 Status WalledProcessRunner::prepare_request(const WalledRunRequest& req, const WalledSeatConfig& seat,
                                             WalledPreparedSpawn& out_prepared) const {
     out_prepared = WalledPreparedSpawn{};
@@ -1267,6 +1339,27 @@ Status WalledProcessRunner::prepare_request(const WalledRunRequest& req, const W
     if (!req.secret_names.empty() && !req.fetch_secrets) {
         return Status{Code::invalid, 0, "walled runner refused: secrets named with no way to fetch them"};
     }
+
+    if (!req.pinned_helper_net_tcp.empty() && req.mode != WalledRunMode::PinnedHelper) {
+        return Status{Code::invalid, 0,
+                      "walled runner refused: pinned_helper_net_tcp is valid only for PinnedHelper"};
+    }
+    for (const std::string& pstr : req.pinned_helper_net_tcp) {
+        if (pstr.empty() || pstr.size() > 5) {
+            return Status{Code::invalid, 0, "walled runner refused: invalid pinned_helper_net_tcp port"};
+        }
+        unsigned pv = 0;
+        for (char c : pstr) {
+            if (c < '0' || c > '9') {
+                return Status{Code::invalid, 0, "walled runner refused: invalid pinned_helper_net_tcp port"};
+            }
+            pv = pv * 10u + static_cast<unsigned>(c - '0');
+        }
+        if (pv == 0u || pv > 65535u || pv == 22u) {
+            return Status{Code::invalid, 0, "walled runner refused: forbidden or out-of-range pinned_helper_net_tcp port"};
+        }
+    }
+    out_prepared.stdin_data = req.stdin_data;
 
     // Item 2: untrusted_env is completely refused for PinnedHelper, AdminUnwalled, and admin SeatWorkspace;
     // for walled non-admin SeatWorkspace, only the explicit positive allow-list of safe variables is permitted.
@@ -1296,7 +1389,8 @@ Status WalledProcessRunner::prepare_request(const WalledRunRequest& req, const W
 
     auto build_walled_seat_spawn = [&](std::vector<std::string> full_argv,
                                        const std::vector<std::string>& extra_ro_dirs,
-                                       const std::vector<std::string>& env_for_wall) -> Status {
+                                       const std::vector<std::string>& env_for_wall,
+                                       const std::vector<std::string>& helper_net_tcp) -> Status {
         if (cfg_.wall_builder == nullptr) {
 #if defined(_WIN32)
             return Status{Code::invalid, 0, "wall refused: no walled process runner on this platform"};
@@ -1418,7 +1512,9 @@ Status WalledProcessRunner::prepare_request(const WalledRunRequest& req, const W
         wreq.keep_out = seat.keep_out;
         wreq.deny_write = seat.deny_write;
         wreq.sibling_homes = seat.sibling_homes;
-        if (req.inherit_session_net_tcp) {
+        if (req.mode == WalledRunMode::PinnedHelper) {
+            wreq.net_tcp = helper_net_tcp;
+        } else if (req.inherit_session_net_tcp) {
             wreq.net_tcp = seat.net_tcp;
         }
 
@@ -1435,6 +1531,7 @@ Status WalledProcessRunner::prepare_request(const WalledRunRequest& req, const W
         out_prepared.argv = std::move(full_argv);
         out_prepared.base_environment = std::move(plan_env);
         out_prepared.working_directory = std::move(confined_cwd);
+        out_prepared.net_tcp = wreq.net_tcp;
         out_prepared.preserve_fds = std::move(fd_guard.fds);
         fd_guard.fds.clear();
         return Status{};
@@ -1587,6 +1684,7 @@ Status WalledProcessRunner::prepare_request(const WalledRunRequest& req, const W
             std::vector<std::string> full_argv;
             full_argv.reserve(1 + req.argv.size());
             full_argv.push_back(helper_bin);
+            out_prepared.pinned_helper_path = helper_bin;
             for (const std::string& a : req.argv) full_argv.push_back(a);
 
             std::vector<wall::SecretFinding> findings;
@@ -1608,7 +1706,17 @@ Status WalledProcessRunner::prepare_request(const WalledRunRequest& req, const W
                 out_prepared.unwalled = true;
                 out_prepared.argv = std::move(full_argv);
                 out_prepared.base_environment = build_scrubbed_unwalled_env(req.server_env);
+                for (const std::string& name : req.admin_login_env) {
+                    std::string value;
+                    if (core::platform::environment_value(name.c_str(), value) && !value.empty() && !has_nul(value)) {
+                        set_or_replace_env(out_prepared.base_environment, name, value);
+                    }
+                }
                 return Status{};
+            }
+
+            if (!req.admin_login_env.empty()) {
+                return Status{Code::invalid, 0, "pinned helper refused: the login's environment is the admin's alone"};
             }
 
             std::vector<std::string> wall_env;
@@ -1621,7 +1729,7 @@ Status WalledProcessRunner::prepare_request(const WalledRunRequest& req, const W
                     }
                 }
             }
-            return build_walled_seat_spawn(std::move(full_argv), {resolved_helper_dir_}, wall_env);
+            return build_walled_seat_spawn(std::move(full_argv), {resolved_helper_dir_}, wall_env, req.pinned_helper_net_tcp);
         }
 
         case WalledRunMode::AdminUnwalled:
@@ -1634,17 +1742,19 @@ Status WalledProcessRunner::prepare_request(const WalledRunRequest& req, const W
             }
 
             std::vector<wall::SecretFinding> findings;
-            if (!wall::EnvArgvGuard::check(req.argv, req.untrusted_env, detector, findings)) {
+            if (!is_admin_exec(req) && !wall::EnvArgvGuard::check(req.argv, req.untrusted_env, detector, findings)) {
                 const std::string detail =
                     findings.empty() ? "secret detected" : (findings[0].location + ": " + findings[0].reason);
                 return Status{Code::invalid, 0, "wall refused: EnvArgvGuard rejected " + detail};
             }
 
-            if (req.mode == WalledRunMode::AdminUnwalled && !seat.is_admin) {
+            // nexus_secrets exec is the admin AI's and its sub-agents', as in v1; nothing else runs unwalled for those.
+            const bool unwalled = seat.is_admin || (seat.of_admin && is_admin_exec(req));
+            if (req.mode == WalledRunMode::AdminUnwalled && !unwalled) {
                 return Status{Code::invalid, 0, "wall refused: non-admin caller cannot request AdminUnwalled"};
             }
 
-            if (seat.is_admin) {
+            if (unwalled) {
                 if (!fs::path(req.argv[0]).is_absolute()) {
                     return Status{Code::invalid, 0, "wall refused: admin unwalled program path must be absolute"};
                 }
@@ -1672,15 +1782,15 @@ Status WalledProcessRunner::prepare_request(const WalledRunRequest& req, const W
                     }
                 }
             }
-            return build_walled_seat_spawn(req.argv, {}, wall_env);
+            return build_walled_seat_spawn(req.argv, {}, wall_env, {});
         }
     }
     return Status{Code::invalid, 0, "wall refused: unknown WalledRunMode"};
 }
 
 // Checks the secrets `fetch_secrets` gave at the run's start: exactly the names submit checked, no NUL, and each at
-// least the redactor's minimum length (a shorter one could not be scrubbed from the output).
-static Status check_fetched_secrets(const std::vector<std::string>& names,
+// least the redactor's minimum length (a shorter one could not be scrubbed from the output) unless `short_ones`.
+static Status check_fetched_secrets(const std::vector<std::string>& names, bool short_ones,
                                     const std::vector<std::pair<std::string, vault::SecretBytes>>& secrets) {
     if (secrets.size() != names.size()) {
         return Status{Code::invalid, 0, "walled runner refused: fetched secrets do not match the names submitted"};
@@ -1693,7 +1803,7 @@ static Status check_fetched_secrets(const std::vector<std::string>& names,
             return Status{Code::invalid, 0, "walled runner refused: injected secret contains NUL byte"};
         }
         const std::size_t min_secret_len = vault::RedactorConfig{}.min_secret_len;
-        if (sec_val.size() < min_secret_len) {
+        if (sec_val.empty() || (sec_val.size() < min_secret_len && !short_ones)) {
             return Status{Code::invalid, 0,
                           "walled runner refused: injected secret shorter than redactor minimum length (" +
                               std::to_string(min_secret_len) + " bytes)"};
@@ -1752,6 +1862,8 @@ Status WalledProcessRunner::submit(WalledRunRequest req,
         std::shared_ptr<Link> link;
         // Set at the start, inside the work.
         WalledPreparedSpawn prepared;
+        std::shared_ptr<const HelperPins> helper_pins;
+        std::function<std::string()> check_before_start;
         std::shared_ptr<PreparedFdCloser> fd_owner;
         std::shared_ptr<ScratchDirOwner> scratch_owner;
         core::platform::Handle key_handle;
@@ -1786,6 +1898,8 @@ Status WalledProcessRunner::submit(WalledRunRequest req,
 
     const std::uint64_t run_seq = stream_hub_->next_run_seq.fetch_add(1, std::memory_order_relaxed) + 1;
     auto state = std::make_shared<RunState>(cap_spec, cmd_hint);
+    state->helper_pins = helper_pins_;
+    state->check_before_start = std::move(req.check_before_start);
     state->shared_redactor = effective_shared_redactor;
     state->backend = backend_;
     state->clock_ms = cfg_.clock_ms;
@@ -1873,13 +1987,17 @@ Status WalledProcessRunner::submit(WalledRunRequest req,
         }
         if (!state->request.secret_names.empty()) {
             Status fs = state->request.fetch_secrets(state->injected_secrets);
-            if (fs.ok()) fs = check_fetched_secrets(state->request.secret_names, state->injected_secrets);
+            if (fs.ok()) fs = check_fetched_secrets(state->request.secret_names, is_admin_exec(state->request),
+                                                    state->injected_secrets);
             if (!fs.ok()) return refuse_at_start(fs.what);
             vault::RedactorConfig rcfg;
             rcfg.scrub_structural_keys = false;
             auto red = std::make_shared<vault::Redactor>(rcfg);
             for (const auto& [name, val] : state->injected_secrets) {
-                if (!val.empty()) red->add_secret(name, val);
+                if (val.empty()) continue;
+                red->add_secret(name, val);
+                // One too short for the redactor's own rules, whole wherever it stands, as v1's redact does it.
+                if (is_admin_exec(state->request)) red->add_exact(name, val);
             }
             {
                 std::lock_guard<std::mutex> lk(state->out_mu);
@@ -1987,6 +2105,12 @@ Status WalledProcessRunner::submit(WalledRunRequest req,
         WalledBackendOutcome bout;
         Status exec_st;
         exec_st = key_st;
+        if (exec_st.ok() && !state->prepared.pinned_helper_path.empty()) {
+            exec_st = state->helper_pins->verify(state->prepared.pinned_helper_path);
+        }
+        if (exec_st.ok() && state->check_before_start) {
+            if (std::string why = state->check_before_start(); !why.empty()) exec_st = Status{Code::invalid, 0, std::move(why)};
+        }
         if (exec_st.ok() && state->request.broker_before) exec_st = state->request.broker_before(state->prepared.scratch_dir, cancel_requested);
         if (exec_st.ok()) {
             exec_st = state->backend->execute(

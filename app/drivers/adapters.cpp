@@ -2691,6 +2691,7 @@ void HarnessAdapter::keep_agent_answer(agent_requests::Answer& ans) {
 }
 
 bool HarnessAdapter::answer_agent_request(const JsonValue& doc, std::uint64_t now_ms) {
+    if (served_tools_lookup_) served_tools_ = served_tools_lookup_();
     const agent_requests::Context ctx = agent_request_context(now_ms);
     agent_requests::Answer ans;
     bool taken = false;

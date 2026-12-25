@@ -77,6 +77,15 @@
                else 'no AWS_ACCESS_KEY_ID in the environment') ~ '; run: nova-secrets exec --only NOVA_PG_PASSWORD,AWS_ACCESS_KEY_ID,AWS_SECRET_ACCESS_KEY -- nova-fleet health -- --check --tags housekeeping'))
           ] }}"
 
+    # The bus (cmd/nova-bus/README.md, "Delivery"): the entries hooks dropped unread in the last
+    # nova_health_bus_dropped_window, read on the control node (roles/health/tasks/bus.yml). Each one would have deafened
+    # an inbox, so one fails the run: bus_page.yml, the last task, after the summary has named it.
+    - name: the bus entries hooks dropped unread (once, on the control node)
+      ansible.builtin.include_role:
+        name: health
+        tasks_from: bus
+      tags: [housekeeping, bus]
+
     # The run's per-host summary for the fleet page, on the dash host (roles/health/tasks/summary.yml). Untagged, so a
     # run limited by --tags (housekeeping) never writes a partial one; summary.yml writes only for a run with both
     # variables set and no --limit.
@@ -84,3 +93,11 @@
       ansible.builtin.include_role:
         name: health
         tasks_from: summary
+
+    # Last, so the summary above is written first (it names the drop as a HEALTH FAIL reason of the bus's machine): a
+    # drop fails the run, and health-watch pages on its HEALTH FAIL line.
+    - name: the bus fails the run while a hook dropped an entry unread
+      ansible.builtin.include_role:
+        name: health
+        tasks_from: bus_page
+      tags: [housekeeping, bus]

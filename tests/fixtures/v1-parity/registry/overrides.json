@@ -1,5 +1,15 @@
 {
   "about": "Deliberate v2 differences from cases.json. The parity test applies each patch and reports it.",
+  "description_adds": {
+    "nexus_registry": {
+      "adds": " In v2 this is served to the admin AI alone so far: it needs a credential of the server's.",
+      "reason": "An AI plans by what it reads, and v2 refuses this to every other AI until such a helper runs outside every seat's reach. Row 1.5."
+    },
+    "nexus_config": {
+      "adds": " Not served in v2 yet: use nexus_registry.",
+      "reason": "The server configures no local config helper, so every action is refused; nexus_registry has the same records. Row 1.5."
+    }
+  },
   "overrides": [
     {
       "case": "admin runs as given: machine list --pg postgres://elsewhere/nova",

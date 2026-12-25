@@ -50,6 +50,7 @@ struct RosterAiSettings {
     std::string memory_dir;          // the AI's own "memory" directory; empty: nexus's own place for it
     std::vector<std::string> old_homes;
     std::vector<std::string> keeps_out;
+    std::string cairns_dir;          // the AI's own "cairns" store (home.cpp aiCairnsDir); empty: it names none
     std::string home_root;           // ais.json "home_root"; empty: <login home>/nexus
     std::vector<migration::V1Instance> instances;  // the AI's "instances", the first its default
 };

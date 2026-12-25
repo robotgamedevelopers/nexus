@@ -256,6 +256,60 @@ void test_pruning_dropped_completions_and_limits_and_stop() {
     live_coord.shutdown();
 }
 
+// One AI asks for many searches at once: kFewAtOnce run, the rest wait, none is refused; another AI's one goes next, not
+// after them all; and ordinary jobs and descriptors' are not held up by any of it.
+void test_few_at_once_and_in_turns() {
+    engine::AsyncJobCoordinator coord(/*manual_executor=*/true);
+    const auto conn = coord.open_connection(1);
+    const auto other = coord.open_connection(2);
+    const auto submit = [&](const char* ai, engine::AsyncConnectionTag on, bool few, bool holds) {
+        engine::AsyncJobSpec spec;
+        spec.ai_name = ai;
+        spec.conn = on;
+        spec.tool_name = "nexus_source";
+        spec.few_at_once = few;
+        spec.holds_descriptor = holds;
+        spec.work = [](const std::atomic<bool>&) { return std::string("found"); };
+        spec.on_reply = [](std::string) {};
+        std::uint64_t id = 0;
+        CHECK(coord.submit(std::move(spec), &id).ok());
+        return id;
+    };
+    const auto waiting = [&](std::uint64_t id) {
+        const auto s = coord.snapshot_job(id);
+        return s.has_value() && s->waiting;
+    };
+    std::vector<std::uint64_t> many;
+    for (std::size_t i = 0; i < 3000; ++i) many.push_back(submit("emma", conn, true, false));
+    CHECK(coord.active_worker_count() == engine::kFewAtOnce);
+    CHECK(!waiting(many[engine::kFewAtOnce - 1]) && waiting(many[engine::kFewAtOnce]));
+    const auto theirs = submit("ada", other, true, false);
+    CHECK(waiting(theirs));
+    CHECK(!waiting(submit("ada", other, false, false)) && !waiting(submit("ada", other, false, true)));
+    CHECK(coord.active_worker_count() == engine::kFewAtOnce + 2);
+    CHECK(coord.finish_manual_worker(many[0]));
+    CHECK(!waiting(theirs) && waiting(many[engine::kFewAtOnce]));
+    // The many go with their connection; once the workers that ran are done, every slot is free again: exactly
+    // kFewAtOnce of a new AI's run, though others were cancelled or their AI stopped while they waited.
+    coord.on_connection_closed(conn.connection_id);
+    CHECK(!waiting(many.back()));
+    CHECK(coord.finish_manual_worker(theirs));
+    for (std::size_t i = 1; i <= engine::kFewAtOnce; ++i) (void)coord.finish_manual_worker(many[i]);
+    std::vector<std::uint64_t> held;
+    for (std::size_t i = 0; i < engine::kFewAtOnce; ++i) held.push_back(submit("ivy", other, true, false));
+    for (const std::uint64_t id : held) CHECK(!waiting(id));
+    const auto cancelled = submit("ivy", other, true, false);
+    const auto stopped = submit("zed", other, true, false);
+    const auto last = submit("ada", other, true, false);
+    CHECK(waiting(cancelled) && waiting(stopped) && waiting(last));
+    CHECK(coord.cancel_job(cancelled));
+    coord.on_ai_stopped("zed");
+    CHECK(!waiting(cancelled) && !waiting(stopped) && waiting(last));
+    CHECK(coord.finish_manual_worker(held[0]));
+    CHECK(!waiting(last));
+    coord.shutdown();
+}
+
 // Jobs that wait for a descriptor slot. The time spent waiting never cuts the work short (a mail call stopped in the
 // middle of its send would be told as refused, and sent twice); it has no deadline while it waits; and each way out of the
 // wait but its turn (cancel, connection, AI stop, shutdown) leaves the slots right.
@@ -575,6 +629,7 @@ int main() {
     test_state_machine_and_worker_active_and_drain_refusal();
     test_throwing_worker_and_throwing_reply_and_abort_silent();
     test_pruning_dropped_completions_and_limits_and_stop();
+    test_few_at_once_and_in_turns();
     test_waiting_for_a_descriptor_slot();
     test_1025_and_2048_jobs_all_complete();
     test_queued_cancel_stop_close_and_deadline_from_start();

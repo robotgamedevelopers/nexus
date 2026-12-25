@@ -58,8 +58,8 @@ BrokerInfraResult handle_duty(const CallerContext& caller, const JsonValue& args
     if (args.find("state") == nullptr && (args.find("until") != nullptr || args.find("note") != nullptr)) {
         return duty_result(false, "", caller, kDutyNoStateRefusal);
     }
-    // Presence is the AI's own, set from its own conversation, never by a child working for it.
-    if (caller.is_child) return duty_result(false, "", caller, kDutyCallerRefusal);
+    // Presence is the AI's, and a sub-agent of it sets it as the AI does, as in v1 (one connection for both,
+    // drivers/rpc/README.md:58): others see the AI's presence, and the audit alone says a sub-agent set it.
     DutyAsk ask;
     ask.ai = caller.ai_name;
     ask.session_id = caller.session_id;

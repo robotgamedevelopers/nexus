@@ -19,6 +19,7 @@
 #include <deque>
 #include <map>
 #include <functional>
+#include <set>
 #include <memory>
 #include <optional>
 #include <set>
@@ -315,6 +316,12 @@ public:
     using AdminAuthority = std::function<bool(const std::string& ai_name)>;
     void set_admin_authority(AdminAuthority fn) { admin_authority_ = std::move(fn); }
     bool seat_is_admin(const std::string& ai_name) const { return admin_authority_ && admin_authority_(ai_name); }
+
+    // The names of the tools a session's own endpoint serves its harness (the engine: its broker's list for that AI).
+    // Grok, Antigravity and Muse ask before each tool call, and only a call to one of these is allowed (row 2.4): with
+    // none set, or for a session without project tools, none is.
+    using ServedTools = std::function<std::set<std::string>(const SessionConfig&)>;
+    void set_served_tools(ServedTools fn) { served_tools_ = std::move(fn); }
 
     // Row 1.14: where a Claude driver's PATH, USER, LOGNAME, SHELL and TERM come from (driver_base_env, wall_spec.h),
     // and the directories every walled driver's wall reads (the platform's system roots) that a walled PATH or SHELL
@@ -917,6 +924,7 @@ private:
     // Every launch's hook-call number, across all sessions and runtimes (a runtime replaced keeps none of its own).
     HookLaunchNumbers hook_launch_numbers_;
     AdminAuthority admin_authority_;
+    ServedTools served_tools_;
     EngineEnvLookup engine_env_;
     std::vector<std::string> walled_system_reach_;
     LiveSession live_session_;

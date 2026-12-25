@@ -468,10 +468,7 @@ int main() {
         cfg.nova_bin_dir = bin_dir.string();
         cfg.bridge_caps = &caps;
         cfg.bridge_deadline_ms = 10'000;
-        nexus::app::engine::UnifiedServerEngine eng(cfg);
-        CHECK(eng.open().ok());
-        const auto conn = eng.open_async_connection(3);
-
+        // Written before the server starts: a helper is pinned then, and one that comes later is not run.
         const fs::path gc_pid_file = root / "grandchild.pid";
         const fs::path fake_gc_tool = bin_dir / "nova-cairn";
         {
@@ -482,6 +479,10 @@ int main() {
                 << "exit 0\n";
         }
         ::chmod(fake_gc_tool.c_str(), 0755);
+
+        nexus::app::engine::UnifiedServerEngine eng(cfg);
+        CHECK(eng.open().ok());
+        const auto conn = eng.open_async_connection(3);
 
         const std::string gc_resp = call_bridge_async(
             eng, conn, "admin-ai", R"({"op":"nova.cli.bridge","tool":"nova-cairn","args":[]})",

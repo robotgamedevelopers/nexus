@@ -10,6 +10,7 @@ v1_parity_after_commit_jobs
 v1_parity_after_commit_store
 v1_parity_after_commit_sync
 v1_parity_answer_keys
+v1_parity_asked
 v1_parity_board
 v1_parity_boot_gate
 v1_parity_duty_test
@@ -18,6 +19,7 @@ v1_parity_peer_start_test
 v1_parity_inverse_selftest	not a card: the inverse step's self-test (inverse_step_selftest.py)
 v1_parity_registry
 v1_parity_restart
+v1_parity_rough_edge_test
 v1_parity_row02
 v1_parity_row18
 v1_parity_row35_views
@@ -26,6 +28,7 @@ v1_parity_row65_v1
 v1_parity_row_47
 v1_parity_row_53
 v1_parity_row_69
+v1_parity_source_test
 v1_parity_timers
 v1_parity_ui
 v1_parity_wakes
