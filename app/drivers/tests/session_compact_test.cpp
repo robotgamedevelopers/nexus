@@ -416,6 +416,45 @@ void test_bus_message_without_envelope_is_told_unidentified() {
     CHECK(!has(told, "nx-"));          // no id invented
 }
 
+
+// A live peer prompt from before envelopes were kept: its text IS the envelope, id line and all. It is told
+// as usual; 'unidentified' only where we truly do not know (a display that merely quotes an "(id " stays
+// unidentified).
+void test_live_peer_prompt_keeps_its_id_line() {
+    Rig r;
+    SessionSnapshot snap;
+    snap.config.session_id = "9";
+    snap.config.ai_name = "ada";
+    snap.config.harness = Harness::Claude;
+    snap.config.account = "work";
+    snap.config.binary = "/bin/claude";
+    snap.config.account_home = "/srv/harness/claude/ada";
+    snap.next_turn = 2;
+    snap.transcript.push_back(SessionSnapshot::TranscriptItem{SessionSnapshot::TranscriptItem::Kind::UserPrompt, 1,
+                                                              "Plan the gate.", false});
+    // The whole envelope, kept as the prompt before envelopes were kept apart.
+    snap.transcript.push_back(SessionSnapshot::TranscriptItem{SessionSnapshot::TranscriptItem::Kind::UserPrompt, 1,
+                                                              kFirstFull, true});
+    SessionSnapshot::TranscriptItem quoted{SessionSnapshot::TranscriptItem::Kind::UserPrompt, 1,
+                                           "nexus/cedar\nShed\n\nFix the (id 7) roof.", true};
+    quoted.at_ms = kNow;
+    snap.transcript.push_back(std::move(quoted));
+    CHECK(r.store
+              ->transact([&](st::Transaction& tx) {
+                  return tx.put(std::string(DriverSessionManager::kSessionKind), "9", encode_session_record(snap),
+                                st::SchemaVersion{1, 1, 1});
+              })
+              .is_ok());
+    r.open();   // the manager reads the record as the store has it
+    auto what = Compacted::Done;
+    CHECK(r.mgr->compact_session("9", kNow, what).is_ok() && what == Compacted::Done);
+    CHECK(r.mgr->submit_prompt("9", "Continue", nullptr, false, ++r.now).is_ok());
+    const std::string& told = r.lines.back();
+    CHECK(has(told, "Message bus: Nexus message from birch (id nx-2-abcdef0123456789abcdef0123456789)"));
+    CHECK(has(told, "Fix the (id 7) roof."));
+    CHECK(count_occurrences(told, "unidentified") == 1);   // the quoted one only
+}
+
 } // namespace
 
 int main() {
@@ -433,6 +472,7 @@ int main() {
     test_untaken_steers_show_nothing_more();
     test_combined_prompt_is_told_once();
     test_bus_message_without_envelope_is_told_unidentified();
-    std::printf("session compact: 14 cases passed\n");
+    test_live_peer_prompt_keeps_its_id_line();
+    std::printf("session compact: 15 cases passed\n");
     return 0;
 }

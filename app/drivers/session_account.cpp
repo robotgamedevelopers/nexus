@@ -70,7 +70,13 @@ std::string summary_of(const SessionSnapshot& snap) {
         // its display, with its sender and time as far as the entry has them, and one plain word that its id is
         // not known; the id is never invented.
         const bool bus = it->kind == Item::Kind::Bus || it->peer;
-        const bool told = bus && !it->bus_prompt.empty();
+        bool told = bus && !it->bus_prompt.empty();
+        if (bus && !told && it->kind == Item::Kind::UserPrompt && it->peer) {
+            // A live peer prompt from before envelopes were kept: its text IS the envelope, id line and all.
+            // Tell it as usual; 'unidentified' only where we truly do not know.
+            const std::string head = it->text.substr(0, it->text.find('\n'));
+            told = head.find("(id ") != std::string::npos;
+        }
         const std::string& telling = told ? it->bus_prompt : it->text;
         std::string who;
         if (!bus) {
