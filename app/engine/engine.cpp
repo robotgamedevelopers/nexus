@@ -3542,7 +3542,24 @@ store::Status UnifiedServerEngine::dispatch_window_prompts(std::uint64_t now_ms)
             const bool is_goal = route && !is_action && route->op == "goal" && route->args.size() == 1;
             const bool is_merge = route && !is_action && route->op == "merge" && route->args.empty();
             const bool is_close_all = route && !is_action && route->op == "close_all" && route->args.empty();
+            const bool is_clear = route && !is_action && route->op == "clear" && route->args.empty();
+            // Prompts for a session whose merge still summarizes wait for the opening; the pass takes none.
+            std::string hold_key;
+            MergeRecord hold_record;
+            const bool is_held_prompt = route && !is_action && route->op == "prompt" &&
+                                        find_mid_pass(row.session_id, hold_key, hold_record) &&
+                                        hold_record.new_id == numeric_session_id(row.session_id);
+            const bool is_pass_prompt = route && !is_action && route->op == "prompt" && !is_held_prompt &&
+                                        find_mid_pass(row.session_id, hold_key, hold_record) &&
+                                        hold_record.pass_id == numeric_session_id(row.session_id);
             bool goal_set = false;
+            // /clear in the merged session ends its merge with no summary; the clear below runs as usual.
+            if (is_clear) {
+                if (const auto cleared = end_merge_for_clear(row.session_id); !cleared.is_ok()) {
+                    std::fprintf(stderr, "nexus engine: could not end merge for /clear in session %s: %s\n",
+                                 row.session_id.c_str(), cleared.message().c_str());
+                }
+            }
             if (is_prompt && ai_facts_) {
                 if (const auto* asked = drivers_->session(row.session_id)) ai_facts_->prompted(asked->config.ai_name);
             }
@@ -3563,6 +3580,10 @@ store::Status UnifiedServerEngine::dispatch_window_prompts(std::uint64_t now_ms)
                 ? merge_sessions(row.session_id, now_ms)
                 : is_close_all
                 ? close_all_sessions(row.session_id, now_ms)
+                : is_held_prompt
+                ? hold_merge_prompt(hold_key, hold_record, row.prompt)
+                : is_pass_prompt
+                ? refuse_pass_prompt(row.session_id)
                 : refusal
                 ? drivers_->append_mid_turn_notice(row.session_id, *refusal)
                 : apply_slash_command(*drivers_, *bus_, row.session_id, route, now_ms);
@@ -3799,6 +3820,9 @@ std::size_t UnifiedServerEngine::tick_bus() {
         const std::uint64_t now_ms = bus_clock_ ? bus_clock_->now_ms() : 0ULL;
         if (cfg_.allow_window_prompt && !dispatch_window_prompts(now_ms).is_ok()) {
             std::fprintf(stderr, "nexus engine: prompt delivery needs recovery\n");
+        }
+        if (cfg_.allow_window_prompt && !serve_merges(now_ms).is_ok()) {
+            std::fprintf(stderr, "nexus engine: merge pass needs recovery\n");
         }
         const auto local_routes = window_prompt_routes();
         // How long a turn ran and when an AI is checked again are told by a clock that is never set back (v1

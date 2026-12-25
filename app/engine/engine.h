@@ -473,10 +473,25 @@ private:
     drivers::Status fail_merge_record(const StoredMerge& stored, const std::string& why);
     drivers::Status abort_merge(const StoredMerge& stored, const std::string& why);
     drivers::Status settle_merges();
+    drivers::Status serve_merges(std::uint64_t now_ms);
+    drivers::Status serve_merge_record(const StoredMerge& stored, std::uint64_t now_ms);
+    drivers::Status start_merge_pass(const std::string& key, MergeRecord& record, const std::string& fresh,
+                                     std::uint64_t now_ms);
+    drivers::Status adopt_or_start_pass(const std::string& key, MergeRecord& record);
+    drivers::Status complete_merge_pass(const StoredMerge& stored, const std::string& summary, std::uint64_t now_ms);
+    drivers::Status make_merge_fresh(const StoredMerge& stored);
+    drivers::Status end_merge_for_clear(const std::string& sid);
+    drivers::Status hold_merge_prompt(const std::string& key, const MergeRecord& record, const std::string& text);
+    drivers::Status refuse_pass_prompt(const std::string& sid);
+    bool find_mid_pass(const std::string& sid, std::string& key, MergeRecord& record);
+    std::vector<merge::Stream> merge_streams(const std::string& ai, const std::vector<std::uint64_t>& included,
+                                             const MergeRecord& record);
+    std::uint64_t merge_now_ms() const;
     std::vector<MergeWork> merge_sources(const std::string& ai);
     drivers::Status write_merge_record(const StoredMerge& stored);
-    drivers::Status make_merge_session(const std::string& ai, const std::string& typed_sid,
-                                       const std::vector<MergeWork>& sources, std::string& fresh);
+    drivers::Status open_fresh_session(const std::string& ai, const std::string& template_sid,
+                                      const std::vector<std::uint64_t>& excluded, const std::string& name,
+                                      std::string& fresh);
     drivers::Status stop_archive_sources(const std::vector<MergeWork>& sources, const std::string& heir);
     drivers::Status choose_account(const std::string& sid, const std::string& choice, const std::string& request,
                                    std::uint64_t now_ms);
