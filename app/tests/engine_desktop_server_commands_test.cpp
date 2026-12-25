@@ -20,7 +20,7 @@ using namespace nexus::app::test;
 namespace fs = std::filesystem;
 
 constexpr char kResult[] = R"({"type":"result","subtype":"success","is_error":false,"result":"done"})";
-constexpr char kOut[] = R"({"type":"rate_limit_event","rate_limit_info":{"status":"rejected","message":"out"}})";
+constexpr char kOut[] = R"({"type":"rate_limit_event","rate_limit_info":{"status":"rejected","rateLimitType":"five_hour","resetsAt":4000000000}})";
 constexpr char kModels[] =
     R"({"type":"control_response","response":{"subtype":"success","request_id":"init-1","response":{"models":[)"
     R"({"value":"opus","resolvedModel":"claude-opus-5-6","displayName":"Opus","supportedEffortLevels":["low","high"]},)"
@@ -227,7 +227,7 @@ void update(const char* root) {
     require(r.answers("/update").back() == "Could not schedule the global refresh: disk full", "a failure says why");
 }
 
-// A session whose harness had no login is held, over a restart of the server too: /info says so.
+// A session whose harness had no login is held, and /info says so; a restart of the server forgets the hold, as v1's.
 void signed_out(const char* root) {
     Rig r(root);
     // A Mock driver says it plainly.
@@ -248,8 +248,8 @@ void signed_out(const char* root) {
     require(r.snap().sign_in_held, "the session is held for its sign-in");
     require(r.answer("/info").find("ada\\_b@example.com (signed out)") != std::string::npos, "/info says signed out");
     r.reopen();
-    require(r.snap().sign_in_held, "still held");
-    require(r.answer("/info").find("(signed out)") != std::string::npos, "and says so after a restart");
+    require(!r.snap().sign_in_held, "a restart forgets the hold");
+    require(r.answer("/info").find("(signed out)") == std::string::npos, "and /info claims no refusal it has not seen");
 }
 
 // Out of credits, each is still answered by nexus.
@@ -257,7 +257,7 @@ void out_of_credits(const char* root) {
     Rig r(root);
     r.work("one");
     r.say(kOut);
-    r.say(kResult);
+    r.say(R"({"type":"result","subtype":"error_during_execution","is_error":true})");
     require(r.snap().credits.out(), "the account is out");
     require(r.answer("/info").find("**Session info**") == 0, "/info");
     expect(r.answer("/agents"), "No agents at work", "/agents");
