@@ -362,6 +362,42 @@ void another_ais_unsent_prompt_goes_back() {
     std::printf("  PASS another_ais_unsent_prompt_goes_back\n");
 }
 
+// v1 Hub::serveGoals, driver.ts:1966: a /goal while the open turn's own prompt still waits for Claude's own turn to end
+// goes once, after that prompt.
+void a_goal_before_the_prompt_is_written_goes_once() {
+    Rig r(Harness::Claude);
+    claude_with_a_held_own_turn(r);
+    CHECK(r.mgr->submit_prompt("s", "first-prompt", nullptr, false, 1500).is_ok());
+    const std::uint64_t turn = r.snap().open_turn;
+    CHECK(turn != 0 && r.count("first-prompt") == 0);
+    CHECK(r.mgr->set_goal("s", "win", 300'000, 1510).is_ok());
+    CHECK(r.snap().pending_steers.empty() && r.snap().queue.size() == 1 && r.count("/goal win") == 0);
+    r.out(kResult, 1600);  // the own turn's result
+    CHECK(r.snap().open_turn == turn && r.count("first-prompt") == 1 && r.count("/goal win") == 0);
+    r.out(kResult, 1700);  // the prompt's own
+    CHECK(r.snap().open_turn == turn + 1 && r.count("/goal win") == 1);
+    r.out(kResult, 1800);
+    CHECK(r.snap().open_turn == 0 && r.snap().queue.empty() && r.count("/goal win") == 1);
+    std::printf("  PASS a_goal_before_the_prompt_is_written_goes_once\n");
+}
+
+// A session closed hands another AI's message that was never written to Claude to the one that stays, and keeps none.
+void a_closed_session_keeps_no_unsent_mail() {
+    Rig r(Harness::Claude);
+    SessionConfig other = r.snap().config;
+    other.session_id = "t";
+    CHECK(r.mgr->create_or_update_session(other).is_ok());
+    CHECK(r.mgr->blank_slate("t").is_ok());  // stopped: what it is handed waits
+    claude_with_a_held_own_turn(r);
+    CHECK(r.mgr->submit_prompt("s", "ANOTHER-AIS-MAIL", nullptr, true, 4000 * 1000ULL).is_ok());
+    CHECK(r.snap().open_turn_is_peer && r.count("ANOTHER-AIS-MAIL") == 0);
+    CHECK(r.mgr->set_aside_session("s", "Not sent:", "t").is_ok());
+    CHECK(r.snap().queue.empty());
+    const auto& heir = *r.mgr->session("t");
+    CHECK(heir.queue.size() == 1 && heir.queue.front().is_peer && heir.queue.front().text == "ANOTHER-AIS-MAIL");
+    std::printf("  PASS a_closed_session_keeps_no_unsent_mail\n");
+}
+
 // The same empty Enter with another AI's message as the unwritten prompt: the bus counts it as given, so it is sent.
 void an_empty_enter_keeps_another_ais_unsent_prompt() {
     Rig r(Harness::Claude);
@@ -563,6 +599,8 @@ int main() {
     an_upgrade_keeps_the_limits_go_on();
     another_ais_unsent_prompt_goes_back();
     an_empty_enter_keeps_another_ais_unsent_prompt();
+    a_goal_before_the_prompt_is_written_goes_once();
+    a_closed_session_keeps_no_unsent_mail();
     an_empty_enters_stop_owes_no_limit_either();
     a_setting_never_ends_claudes_own_turn();
     an_upgrade_waits_only_for_results_no_request_took();

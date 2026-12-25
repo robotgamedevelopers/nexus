@@ -3543,13 +3543,18 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
                                [](const ClaudeSteer& cs) { return cs.taken; }),
                 claude_steers_.end());
             if (!claude_steers_.empty()) {
-                if (!claude_awaiting_steer_ack_) {
+                // Only a good result of a turn nobody is stopping has a run of the steer after it (v1 driver.ts:2476-2483);
+                // any other ends the turn, and what Claude had not taken goes back.
+                const bool good = !doc.get_bool("is_error").value_or(false) &&
+                                  doc.get_str("subtype").value_or("success") == "success" &&
+                                  claude_stopping_turn_ != active_turn;
+                if (good && !claude_awaiting_steer_ack_) {
                     // First pre-steer boundary result: suppress Done while waiting boundedly for steer ack.
                     claude_awaiting_steer_ack_ = true;
                     claude_boundary_result_ms_ = now_ms;
                     return Status::ok();
                 }
-                // Case B: a second result arrived without acking the untaken steer(s) — never suppress
+                // Case B: a failed or stopped turn, or a second result without acking the untaken steer(s) — never suppress
                 // Done a second time; mark untaken steers for requeue and close the turn cleanly.
                 for (const auto& s : claude_steers_) {
                     in_flight_steers_.erase(s.steer_id);

@@ -9,6 +9,12 @@
    taken in the step that finds neither, or finds the account out, where a
    child agent can do nothing more. The prompts that waited go on it.
 
+   An account whose limit was hit is known to be out until a turn on it
+   answers (CreditsBook, the reset time ahead): an idle session put on it
+   says so. The person's prompts go there all the same, since that is how it
+   is found to be back; nexus's own "go on" waits. The session whose turn hit
+   the limit sends nothing until it is on another account.
+
    Fault selects a broken variant for the reversed witnesses:
      "cut"    the choice is taken at once, whatever runs
      "relabel" the session's account changes at once, its running driver not
@@ -27,39 +33,47 @@ VARIABLES
     q,       \* prompts queued
     out,     \* the account said to be out of credits; 0 for none
     had,     \* the session has had a turn
+    book,    \* the accounts known to be out (CreditsBook)
+    down,    \* the session's own turn hit the limit: nothing goes (SessionSnapshot::driver_down)
+    own,     \* what is queued is nexus's "go on", not the person's
     real,    \* ghost: the account the running driver really bills
     want,    \* ghost: the person's last choice
     asked,   \* ghost: the choice standing when the open turn opened, 0 under a child agent
     hit,     \* ghost: the accounts whose limit was really hit
     cuts     \* ghost: a choice ended a turn or a child agent
 
-vars == <<acct, next, turn, kids, q, out, had, real, want, asked, hit, cuts>>
+vars == <<acct, next, turn, kids, q, out, had, book, down, own, real, want, asked, hit, cuts>>
 
-State(a, n, t, k, w, o, h, r, sk) ==
-    [acct |-> a, next |-> n, turn |-> t, kids |-> k, q |-> w, out |-> o, had |-> h, real |-> r, asked |-> sk]
+Now == [acct |-> acct, next |-> next, turn |-> turn, kids |-> kids, q |-> q, out |-> out, had |-> had, real |-> real,
+        asked |-> asked, book |-> book, down |-> down, own |-> own]
 
-\* The chosen account taken (apply_next_account): the limit and its hold were the old account's.
+Known(x, a) == IF a \in x.book THEN a ELSE 0
+
+\* The chosen account taken (apply_next_account): the limit and its hold were the old account's, and it has its own.
 Taken(x) ==
     IF x.next # 0 /\ ((~x.turn /\ (x.kids = 0 \/ x.out # 0) /\ Fault # "stuck") \/ Fault = "cut")
-    THEN [x EXCEPT !.acct = x.next, !.next = 0, !.turn = FALSE, !.kids = 0, !.out = 0, !.real = x.next]
+    THEN [x EXCEPT !.acct = x.next, !.next = 0, !.turn = FALSE, !.kids = 0,
+                        !.out = Known(x, x.next), !.down = FALSE, !.real = x.next]
     ELSE x
 
 Opened(x) == [x EXCEPT !.turn = TRUE, !.had = TRUE,
                        !.asked = IF x.kids # 0 THEN 0 ELSE IF x.next # 0 THEN x.next ELSE x.acct]
 
-\* With no turn open the choice is taken, then the oldest queued prompt opens its turn; a limit holds them.
+\* With no turn open the choice is taken, then the oldest queued prompt opens its turn, unless a limit holds it.
+Goes(x) == x.out = 0 \/ (~x.down /\ ~x.own)
+
 Settle(x) ==
     LET y == Taken(x) IN
-    IF ~y.turn /\ y.q > 0 /\ y.out = 0 THEN Opened([y EXCEPT !.q = @ - 1]) ELSE y
-
-Now == State(acct, next, turn, kids, q, out, had, real, asked)
+    IF ~y.turn /\ y.q > 0 /\ Goes(y) THEN Opened([y EXCEPT !.q = @ - 1, !.own = FALSE]) ELSE y
 
 Set(x) ==
     /\ acct' = x.acct /\ next' = x.next /\ turn' = x.turn /\ kids' = x.kids /\ q' = x.q
     /\ out' = x.out /\ had' = x.had /\ real' = x.real /\ asked' = x.asked
+    /\ book' = x.book /\ down' = x.down /\ own' = x.own
 
 Init ==
     /\ acct = 1 /\ next = 0 /\ turn = FALSE /\ kids = 0 /\ q = 0 /\ out = 0 /\ had = FALSE
+    /\ book = {} /\ down = FALSE /\ own = FALSE
     /\ real = 1 /\ want = 1 /\ asked = 0 /\ hit = {} /\ cuts = FALSE
 
 \* The person's prompt: into the queue behind a turn, else its own turn.
@@ -68,7 +82,8 @@ Send ==
     /\ Set(Settle([Now EXCEPT !.q = @ + 1]))
     /\ UNCHANGED <<want, hit, cuts>>
 
-\* The person's choice. An idle AI that has had a turn is told to go on, on the new account.
+\* The person's choice. An idle AI that has had a turn is told to go on, on the new account; on
+\* one known to be out, that waits.
 Choose(a) ==
     LET shown == IF next # 0 THEN next ELSE acct
         chosen == [Now EXCEPT !.next = IF a = acct THEN 0 ELSE a]
@@ -76,21 +91,22 @@ Choose(a) ==
         go == ~turn /\ q = 0 /\ had /\ y.acct # acct /\ ~y.turn /\ Fault # "relabel"
     IN
     /\ a # shown
-    /\ Set(IF go THEN Opened(y) ELSE y)
+    /\ Set(IF ~go THEN y ELSE IF y.out = 0 THEN Opened(y) ELSE [y EXCEPT !.q = 1, !.own = TRUE])
     /\ want' = a
     /\ cuts' = (cuts \/ (turn /\ ~y.turn) \/ (y.kids < kids /\ out = 0))
     /\ UNCHANGED hit
 
+\* A turn that answered: its account is not out.
 Done ==
     /\ turn
-    /\ Set(Settle([Now EXCEPT !.turn = FALSE]))
+    /\ Set(Settle([Now EXCEPT !.turn = FALSE, !.out = 0, !.book = @ \ {acct}]))
     /\ UNCHANGED <<want, hit, cuts>>
 
 \* The harness reports that its account's limit is reached: the turn fails and nothing more is sent on that account.
 Limit ==
     /\ turn
     /\ hit' = hit \cup {real}
-    /\ Set(Settle([Now EXCEPT !.turn = FALSE, !.out = acct]))
+    /\ Set(Settle([Now EXCEPT !.turn = FALSE, !.out = acct, !.down = TRUE, !.book = @ \cup {acct}]))
     /\ UNCHANGED <<want, cuts>>
 
 AgentStarts ==
@@ -128,6 +144,7 @@ TypeOK ==
     /\ turn \in BOOLEAN /\ had \in BOOLEAN /\ cuts \in BOOLEAN
     /\ kids \in 0..MaxKids /\ q \in 0..MaxQueue
     /\ out \in Accounts \cup {0} /\ hit \subseteq Accounts
+    /\ book \subseteq Accounts /\ down \in BOOLEAN /\ own \in BOOLEAN
 
 \* Only the person's own stop ends their work: a choice of account never does.
 NothingCut == ~cuts
@@ -139,7 +156,10 @@ ChoiceKept == want = (IF next # 0 THEN next ELSE acct)
 NextTurnOnChoice == turn /\ asked # 0 => real = asked
 
 \* An account is said to be out only when its own limit was hit.
-LimitIsItsAccounts == out # 0 => out \in hit
+LimitIsItsAccounts == (out # 0 => out \in hit) /\ book \subseteq hit
+
+\* On an account known to be out the session says so, whichever way it came there.
+SaysItIsOut == acct \in book => out = acct
 
 \* The session's account is the one its driver bills.
 BillsWhatItSays == real = acct

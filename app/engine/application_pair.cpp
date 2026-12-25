@@ -8,6 +8,7 @@
 
 #include <chrono>
 #include <cstdio>
+#include <deque>
 #include <thread>
 #include <utility>
 
@@ -55,6 +56,10 @@ ci::Limits limits() {
     ci::Limits l;
     l.io_timeout_ms = kWriteMs;
     return l;
+}
+
+bool is_typed(ci::InputKind kind) {
+    return kind == ci::InputKind::key_down || kind == ci::InputKind::text || kind == ci::InputKind::paste;
 }
 
 }  // namespace
@@ -135,7 +140,11 @@ void ApplicationPair::lose(Child child, const std::string& why) {
     }
     if (child == Child::next) restart_why_ = "ended";
     // The rest of a secret whose card went with the window is for nobody: the next one's prompt would take it.
-    if (child == Child::window && was != Life::leaving) drop_typed_ = drop_typed_ || secret_input_;
+    // So is what was taken for it and not sent.
+    if (child == Child::window && was != Life::leaving && secret_input_) {
+        drop_typed_ = true;
+        std::erase_if(held_input_, [](const ci::Message& m) { return is_typed(m.input.kind); });
+    }
     close(child);
     at(child).reset();
     keeper_.lost(child, AwakeClock::seconds());
@@ -526,7 +535,7 @@ void ApplicationPair::take_input() {
         if (!received) return;
         if (target == cw::kRescueOwner || keeper_.goal() != AppKeeper::Goal::run) continue;
         const auto kind = input.input.kind;
-        if (drop_typed_ && (kind == ci::InputKind::key_down || kind == ci::InputKind::text || kind == ci::InputKind::paste)) continue;
+        if (drop_typed_ && is_typed(kind)) continue;
         const bool moves = kind == ci::InputKind::pointer_move;
         if (moves && !held_input_.empty() && held_input_.back().input.kind == ci::InputKind::pointer_move) held_input_.pop_back();
         held_input_.push_back(std::move(input));

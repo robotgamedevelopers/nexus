@@ -6,7 +6,7 @@
    with, read from its launch, not from the manager. *)
 EXTENDS Naturals, Sequences, AppSessionAccountTraceData
 
-VARIABLES acct, next, turn, kids, q, out, had, real, want, asked, hit, cuts, i
+VARIABLES acct, next, turn, kids, q, out, had, book, down, own, real, want, asked, hit, cuts, i
 
 M == INSTANCE AppSessionAccount WITH Accounts <- {1, 2, 3}, MaxQueue <- 3, MaxKids <- 2, Fault <- "none"
 
@@ -31,7 +31,7 @@ Becomes(r) ==
     /\ acct' = r.acct /\ next' = r.next /\ turn' = r.turn /\ kids' = r.kids /\ q' = r.q /\ out' = r.out
     /\ (turn' => real' = r.real)
 
-traceVars == <<acct, next, turn, kids, q, out, had, real, want, asked, hit, cuts, i>>
+traceVars == <<acct, next, turn, kids, q, out, had, book, down, own, real, want, asked, hit, cuts, i>>
 TraceInit == M!Init /\ i = 1
 TraceNext == i <= Len(Trace) /\ Step(Trace[i]) /\ Becomes(Trace[i]) /\ i' = i + 1
 End == i = Len(Trace) + 1 /\ UNCHANGED traceVars
@@ -43,4 +43,5 @@ TraceNothingCut == M!NothingCut
 TraceChoiceKept == M!ChoiceKept
 TraceNextTurnOnChoice == M!NextTurnOnChoice
 TraceTakenWhenIdle == M!TakenWhenIdle
+TraceSaysItIsOut == M!SaysItIsOut
 =============================================================================

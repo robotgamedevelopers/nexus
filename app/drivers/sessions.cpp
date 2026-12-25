@@ -2426,7 +2426,12 @@ Status DriverSessionManager::drain_queue_internal(Runtime& rt, std::uint64_t now
     while (true) {
         settle_take(rt);
         // What waits goes first; then a held wake, when nothing holds it any more (v1 Supervisor::tick).
-        if (rt.snap.queue.empty()) return send_held_wake(rt, effective_now);
+        // With nothing waiting the account they chose is taken here too: a message another AI sends in this same tick asks
+        // the holds of the account it goes to.
+        if (rt.snap.queue.empty()) {
+            if (Status as = apply_next_account(rt, effective_now); !as.is_ok()) return as;
+            if (rt.snap.queue.empty()) return send_held_wake(rt, effective_now);
+        }
         if (rt.closing_since_ms || rt.snap.open_turn != 0 || rt.snap.driver_down || rt.snap.sign_in_held ||
             rt.snap.starts_held || !stop_rule::opensByItself(rt.snap.stopped_by_person)) {
             return Status::ok();
@@ -3063,6 +3068,7 @@ Status DriverSessionManager::blank_slate(const std::string& session_id, DriverBl
         auto turn = rt.snap.open_turn;
         if (turn == 0 && rt.snap.config.harness == Harness::Mock && rt.snap.next_turn > 1)
             turn = rt.snap.next_turn - 1;
+        rt.adapter->note_stop(rt.snap.open_turn);
         const std::string line = rt.adapter->encode_stop(rt.next_req_id++, turn, rt.snap.vendor_session_id);
         rep.turn_stopped = true;
         if (!rt.proc->write_line(line).is_ok()) {
@@ -3147,6 +3153,7 @@ Status DriverSessionManager::stop_open_turn(const std::string& session_id) {
     Runtime& rt = it->second;
     if (rt.snap.open_turn == 0 || !rt.proc || rt.closing_since_ms) return Status::ok();
     drop_unsent_prompt(rt);
+    rt.adapter->note_stop(rt.snap.open_turn);
     const std::string line = rt.adapter->encode_stop(rt.next_req_id++, rt.snap.open_turn, rt.snap.vendor_session_id);
     return rt.proc->write_line(line);
 }
@@ -3938,10 +3945,11 @@ Status DriverSessionManager::apply_driver_message_unflushed(Runtime& rt, const p
 
         // A driver started after the refusal answered a turn: the account's login works again (sign_in.cpp).
         const bool login_proved = dn->outcome == proto::Outcome::Ok && !turn_errored && login_proved_by(rt, *dn);
-        if (login_proved) signed_out_.erase(rt.snap.config.account);
+        const std::string proved = login_proved ? rt.snap.config.account : std::string();   // the drain may change it
+        if (login_proved) signed_out_.erase(proved);
         // Drain next queued prompt (including any steer requeued on timeout or second unacked result).
         Status drained = drain_queue_internal(rt, now_ms);
-        if (login_proved) (void)clear_account_sign_in_hold(std::string(rt.snap.config.account), now_ms);
+        if (login_proved) (void)clear_account_sign_in_hold(proved, now_ms);
         return drained;
     }
     return Status::ok();

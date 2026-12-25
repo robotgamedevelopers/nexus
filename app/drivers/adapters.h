@@ -143,6 +143,8 @@ public:
     std::string encode_steer(std::uint64_t req_id, std::uint64_t turn, std::uint64_t steer_id,
                              std::string_view vendor_sid, std::string_view text);
     std::string encode_stop(std::uint64_t req_id, std::uint64_t turn, std::string_view vendor_sid) const;
+    // The open turn is being stopped: Claude's next result ends it, whatever was written into it.
+    void note_stop(std::uint64_t turn) { claude_stopping_turn_ = turn; }
     // Codex and Muse: asks the models they offer, from `cursor` on (empty: the first page); empty for the others, which
     // name them in another answer.
     std::string encode_model_list(std::uint64_t req_id, const std::string& cursor) const;
@@ -518,6 +520,7 @@ private:
     };
     std::vector<ClaudeSteer> claude_steers_;
     bool claude_awaiting_steer_ack_ = false;
+    std::uint64_t claude_stopping_turn_ = 0;
     std::uint64_t claude_boundary_result_ms_ = 0;
     std::vector<ClaudeSteer> claude_untaken_steers_;
     std::set<std::uint64_t> in_flight_steers_;

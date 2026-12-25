@@ -278,8 +278,7 @@ void test_a_goal_in_a_turn_that_fails() {
     r.goal("win");
     r.say(R"({"type":"rate_limit_event","rate_limit_info":{"status":"rejected","rateLimitType":"five_hour","resetsAt":1900000000}})");
     r.say(R"({"type":"result","subtype":"error_during_execution","is_error":true})");
-    r.say(R"({"type":"result","subtype":"error_during_execution","is_error":true})");      // the first may be the turn before the steer: two end it
-    CHECK(r.snap().open_turn == 0);
+    CHECK(r.snap().open_turn == 0 && r.snap().credits.out());      // its one failed result ends it, and says the limit
     CHECK(r.snap().queue.size() == 1);
     CHECK(r.snap().queue.front().command && r.snap().queue.front().text == "/goal win");
     CHECK(r.shown() == "one|/goal win|");

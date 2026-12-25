@@ -335,6 +335,26 @@ void test_a_restart_takes_the_choice() {
     CHECK(r.host->spawned_specs().size() == started + 1);
 }
 
+// Chosen during a turn, an account that is out holds another AI's message that comes as the turn ends; the person's goes.
+void test_mail_at_the_turns_end_asks_the_new_account() {
+    Rig r;
+    r.choose("home");
+    r.send("one");
+    r.say(kOut);
+    r.say(kFailed);
+    CHECK(r.snap().credits.out());
+    r.choose("work");
+    CHECK(r.snap().open_turn != 0 && !r.snap().credits.out());      // told to go on there
+    r.choose("home");
+    CHECK(r.snap().next_account && r.snap().config.account == "work");
+    r.say(kResult);
+    CHECK(r.snap().config.account == "home" && !r.snap().next_account && r.snap().credits.out());
+    CHECK(r.mgr->submit_prompt("1", "mail", nullptr, true, ++r.now).is_ok());
+    CHECK(r.snap().open_turn == 0 && r.snap().queue.size() == 1);
+    r.send("mine");
+    CHECK(r.snap().open_turn != 0 && r.lines.back().find("mine") != std::string::npos);
+}
+
 // After a /restart the AI waits for the person's prompt: a choice of account sends it nothing.
 void test_a_restarted_ai_is_not_told_to_go_on() {
     Rig r;
@@ -349,6 +369,7 @@ void test_a_restarted_ai_is_not_told_to_go_on() {
 }
 
 int main() {
+    test_mail_at_the_turns_end_asks_the_new_account();
     test_a_restart_takes_the_choice();
     test_a_restarted_ai_is_not_told_to_go_on();
     test_waits_for_the_turn();

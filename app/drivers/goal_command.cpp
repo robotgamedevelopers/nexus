@@ -50,7 +50,9 @@ Status DriverSessionManager::set_goal(const std::string& session_id, std::string
             }
             return write_codex_goal(rt, command, clear);
         }
-        if (in_turn && snap.config.harness == Harness::Claude) {
+        // Not while the open turn's own prompt waits for a turn of Claude's own: it goes after that prompt, once, as what
+        // is queued does (take_queue).
+        if (in_turn && snap.config.harness == Harness::Claude && rt.unsent_prompt.empty()) {
             bool written = false;
             Status ss = Status::ok();
             if (snap.goal_clear_owed && !clear && !(rt.settings.goal_turn == snap.open_turn && rt.settings.goal_clears)) {

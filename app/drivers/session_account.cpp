@@ -290,6 +290,8 @@ Status DriverSessionManager::set_aside_session(const std::string& session_id, st
     };
     const bool person_said = std::any_of(snap.transcript.begin(), snap.transcript.end(),
                                          [](const Item& i) { return i.kind == Item::Kind::UserPrompt; });
+    // Another AI's message whose turn is open and was never written to the harness goes first, as it came.
+    if (!rt.unsent_peer_text.empty()) leave(std::exchange(rt.unsent_peer_text, {}), false, std::nullopt);
     for (auto& steer : snap.pending_steers) leave(std::move(steer.text), steer.person, std::move(steer.bus_shown));
     for (auto& prompt : snap.queue) {
         // nexus's own words are nobody's to send again: a goal's clear, and what a new session opens with, which has no
@@ -305,6 +307,7 @@ Status DriverSessionManager::set_aside_session(const std::string& session_id, st
     rt.restart.reset();
     rt.start_owed = false;
     rt.start_owed_since_ms.reset();
+    rt.go_on_owed = false;      // a login that lands sends a closed session nothing, loaded again or not
     snap.closed = true;
     snap.await_person = false;
     snap.wake_pending = false;

@@ -231,6 +231,11 @@ struct Window {
         config.local_roster_window = true;
         config.scale = scale;
         config.window_painter = window_prax::make_prax_painter();
+        config.window_comfort = [] {
+            engine::WindowComfort said;
+            said.offscreen = true;      // as the host v1.0.80's pictures were taken with
+            return said;
+        };
         config.frame_time_override = [](std::uint64_t) {
             return engine::AnimationClock::Clock::time_point{} +
                    std::chrono::duration_cast<engine::AnimationClock::Clock::duration>(std::chrono::duration<double>(g_time));
