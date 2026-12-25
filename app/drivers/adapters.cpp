@@ -3437,9 +3437,9 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
         // The answer to a request that checks the login (v1 driver.py:540-582).
         if (const auto id = doc.get_u64("id")) {
             if (auto it = login_requests_.find(*id); it != login_requests_.end()) {
-                const std::string method = it->second;
+                const std::string asked = it->second;
                 login_requests_.erase(it);
-                if (auto login = rpc_login_refusal(method, *error_obj,
+                if (auto login = rpc_login_refusal(asked, *error_obj,
                                                    active_turn > 0 ? std::optional<std::uint64_t>(active_turn)
                                                                    : std::nullopt)) {
                     events_out.push_back(std::move(*login));
