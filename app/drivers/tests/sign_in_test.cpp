@@ -1431,6 +1431,73 @@ void a_refusal_of_no_turn_strands_no_prompt() {
     CHECK(r.s("s1").open_turn == 2 && r.host.wrote("q-second") == 1 && r.pid("s1") != old);
 }
 
+// supervisor.cpp:1841-1860: what a driver's end cut is told with the next prompt, a child agent as much as a turn. The
+// driver whose login was refused ends at the next turn, and its child agents with it.
+void child_agents_of_a_refused_driver_are_told_of() {
+    for (const bool agents : {true, false}) {
+        Rig r;
+        r.add("s1", "ada", "acct-a");
+        REQUIRE(r.person("s1", "q-first", 1000) == 1);
+        if (agents) {
+            proto::ChildAgents kids;
+            kids.count = 1;
+            kids.labels = {"audit"};
+            r.say("s1", kids, 1050);
+            REQUIRE(r.s("s1").child_count == 1);
+        }
+        REQUIRE(r.person("s1", "q-second", 1060) == 0);
+        r.error("s1", proto::ErrorCode::NoCredential, 1, 1100);
+        REQUIRE(r.s("s1").sign_in_held);
+        const std::int64_t old = r.pid("s1");
+        (void)r.mgr->clear_account_sign_in_hold("acct-a", 2000);
+        for (std::uint64_t t = 2001; t < 2004; ++t) r.poll("s1", t);
+        CHECK(r.pid("s1") != old && r.s("s1").child_count == 0);
+        CHECK(r.host.wrote("q-second") == 1);
+        CHECK(r.host.wrote("RETURNED") == (agents ? 1u : 0u));
+        r.done("s1", 2, proto::Outcome::Ok, 2100);
+        CHECK(r.s("s1").return_owed == 0);
+    }
+}
+
+// backends.py:1736-1745: Codex's account is read before its thread. A stop then drops what waited, and the answer that
+// comes after opens the thread and no turn.
+void a_stop_while_codex_reads_its_account() {
+    Rig r;
+    std::uint64_t asked = 0;
+    rpc_turn(r, Harness::Codex, Answers{{"account/read", [&asked](std::uint64_t id) {
+                 asked = id;
+                 return std::string();
+             }}});
+    REQUIRE(asked != 0 && r.mgr->codex_boot_state("v1") == "account" && r.s("v1").queue.size() == 1);
+    CHECK(r.mgr->blank_slate("v1").is_ok());
+    CHECK(r.s("v1").queue.empty() && r.s("v1").stopped_by_person);
+    if (r.pid("v1") > 0)
+        r.host.say(r.pid("v1"), rpc_result(asked, R"({"account":{"type":"chatgpt","planType":"plus"}})"));
+    for (std::uint64_t t = 1100; t < 1105; ++t) r.poll("v1", t);
+    CHECK(r.s("v1").open_turn == 0 && r.host.wrote("\"turn/start\"") == 0 && !r.s("v1").sign_in_held);
+}
+
+// /restart then: the driver whose account was not yet read goes, a fresh one reads it again, and nothing that waited
+// opens a turn. An answer to the old one's question is nobody's.
+void a_restart_while_codex_reads_its_account() {
+    Rig r;
+    std::uint64_t asked = 0;
+    bool answers = false;
+    rpc_turn(r, Harness::Codex, Answers{{"account/read", [&](std::uint64_t id) {
+                 asked = id;
+                 return answers ? rpc_result(id, R"({"account":{"type":"chatgpt","planType":"plus"}})") : std::string();
+             }}});
+    REQUIRE(asked != 0 && r.mgr->codex_boot_state("v1") == "account");
+    const std::int64_t old = r.pid("v1");
+    answers = true;
+    CHECK(r.mgr->restart_driver("v1", 1100).is_ok());
+    r.host.say(old, rpc_result(asked, R"({"account":null})"));
+    for (std::uint64_t t = 1101; t < 1108; ++t) r.poll("v1", t);
+    CHECK(r.pid("v1") > 0 && r.pid("v1") != old);
+    CHECK(r.host.wrote("\"account/read\"") == 2 && r.mgr->codex_boot_state("v1") == "ready");
+    CHECK(!r.s("v1").sign_in_held && r.s("v1").queue.empty() && r.host.wrote("\"turn/start\"") == 0);
+}
+
 // driver.py:541-542 (only the answer with the request's own id is its answer; v1 fails the turn on another). v2 reads
 // a Codex boot answer by its id alone (advance_codex_boot), so a signed-out answer under another id is not taken for
 // the account's, and the account's own answer then lets the turn go.
@@ -1669,6 +1736,9 @@ const Case kCases[] = {
     {"a_missing_login_is_no_failed_start", a_missing_login_is_no_failed_start},
     {"sign_in_frees_a_sibling_held_after_failed_starts", sign_in_frees_a_sibling_held_after_failed_starts},
     {"a_refusal_of_no_turn_strands_no_prompt", a_refusal_of_no_turn_strands_no_prompt},
+    {"child_agents_of_a_refused_driver_are_told_of", child_agents_of_a_refused_driver_are_told_of},
+    {"a_stop_while_codex_reads_its_account", a_stop_while_codex_reads_its_account},
+    {"a_restart_while_codex_reads_its_account", a_restart_while_codex_reads_its_account},
 };
 
 } // namespace
