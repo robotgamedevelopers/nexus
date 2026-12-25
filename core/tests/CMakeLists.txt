@@ -89,11 +89,7 @@ foreach(drain_case IN ITEMS withdrawn refused-wait)
     set(dir ${CMAKE_CURRENT_BINARY_DIR}/run/core_daemon_drain_${drain_case})
     file(MAKE_DIRECTORY ${dir})
     add_test(NAME core_daemon_drain_${drain_case} COMMAND core_daemon_drain_test ${drain_case} WORKING_DIRECTORY ${dir})
-    # Expected to fail until row 3.10's product change: the daemon asks a busy server again every second without end
-    # (supervisor/daemon.cpp take_queued_swap), so the queued swap is never given up. The case passes only by printing
-    # its own line at its single expected point; any other failure prints no such line.
     set_tests_properties(core_daemon_drain_${drain_case} PROPERTIES LABELS unit TIMEOUT 60
-                         PASS_REGULAR_EXPRESSION "core-daemon-drain ${drain_case}: EXPECTED-FAIL row 3\\.10"
                          FAIL_REGULAR_EXPRESSION "Sanitizer|runtime error:")
 endforeach()
 unset(drain_case)

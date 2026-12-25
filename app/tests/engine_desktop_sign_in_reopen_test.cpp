@@ -14,7 +14,7 @@ constexpr char kTurn1Prompt[] = "Turn 1: hits NoCredential while Turn 2 is queue
 constexpr char kTurn1Partial[] = "Turn 1 partial before auth error ";
 constexpr char kNoCredCause[] = "Account token expired before server shutdown.";
 
-constexpr char kTurn2Prompt[] = "Turn 2: queued behind Turn 1 and must survive sign_in_held + server reopen.";
+constexpr char kTurn2Prompt[] = "Turn 2: queued behind Turn 1 and must survive the hold and a server reopen.";
 constexpr char kTurn2Partial[] = "Queued Turn 2 drained after reopen sign-in ";
 constexpr char kTurn2Suffix[] = "cleanly.";
 constexpr char kTurn2Full[] = "Queued Turn 2 drained after reopen sign-in cleanly.";
@@ -157,8 +157,12 @@ void test_sign_in_held_queued_prompt_survives_reopen(const char* repo_root) {
         }
     }
 
-    // Phase 2 & 3: Reopen server #2 + desktop with fresh reopened_host -> prove zero auto-spawn/drain,
-    // verify persisted sign_in_held + banner + queue.size()==1, then clear_account_sign_in_hold -> drain Turn 2 + Turn 3.
+    // Phase 2 & 3: Reopen server #2 + desktop with fresh reopened_host. v1 keeps a refused login for the run only
+    // (Hub::refused_, "never read from disk", hub.h:1415; an account whose state is unknown after a restart counts
+    // as signed in, hub.h:1005-1010; v1 test signin_unit_hub_restart_no_card), so the reopened server has no hold.
+    // Nothing replays and nothing starts by itself; queued Turn 2 is kept. The person's next prompt (Turn 3) starts a
+    // driver, and queued Turn 2 goes first, then Turn 3: the oldest waiting prompt, one per turn (writeNext,
+    // supervisor.cpp:2378-2379).
     {
         unsigned turn1_replays = 0;
         unsigned turn2_sends = 0;
@@ -197,42 +201,35 @@ void test_sign_in_held_queued_prompt_survives_reopen(const char* repo_root) {
         require(alpha.session_id == alpha_id, "reopen #1 kept alpha session identity");
         desktop.select(alpha);
 
-        // Pump several rounds on sign_in_held reopen -> MUST NOT auto-spawn or auto-drain!
         for (unsigned i = 0; i < 6; ++i) {
             (void)server.tick_bus();
             desktop.pump(2);
         }
-        const auto* held_drv = server.drivers().session(alpha_sid);
-        const auto* held_status = desktop.shell().session_status_for(alpha_id);
-        const auto held_banner = desktop.shell().session_status_banner_for(alpha_id);
+        const auto* reopened_drv = server.drivers().session(alpha_sid);
+        const auto* reopened_status = desktop.shell().session_status_for(alpha_id);
         require(reopened_host.spawned_specs().empty() &&
                     turn1_replays == 0u && turn2_sends == 0u && turn3_sends == 0u &&
-                    held_drv && held_drv->open_turn == 0 && held_drv->sign_in_held && held_drv->driver_down &&
-                    held_drv->queue.size() == 1u &&
-                    held_status && held_status->sign_in_held && held_status->driver_down &&
-                    held_status->has_terminal_error && held_status->error_code == "no_credential" &&
-                    held_banner.has_value() && held_banner->active && !held_banner->summary.empty() &&
+                    reopened_drv && reopened_drv->open_turn == 0 && !reopened_drv->sign_in_held &&
+                    reopened_drv->queue.size() == 1u &&
+                    reopened_status && !reopened_status->sign_in_held &&
                     count_pending_outbox_rows(server.store()) == 0u,
-                "reopen on sign_in_held did not auto-spawn/drain and preserved held banner + queued Turn 2");
+                "reopen forgot the sign-in hold (v1 hub.h:1415), replayed nothing, started nothing and kept queued Turn 2");
         desktop.verify_render_clean();
 
-        // Phase 3: clear_account_sign_in_hold("acct-alpha") -> spawns fresh driver on reopened_host,
-        // clears sign_in_held/driver_down, and drains queued Turn 2 cleanly in FIFO order!
-        const auto resumed = server.drivers().clear_account_sign_in_hold("acct-alpha", clock.now_ms());
-        require(resumed.size() == 1u && resumed[0] == alpha_sid,
-                "clear_account_sign_in_hold(acct-alpha) resumed alpha on reopened server");
+        // Phase 3: the person's Turn 3 starts a driver; queued Turn 2 goes first.
+        desktop.type_and_submit(alpha, kTurn3Prompt);
         require(desktop.pump_until([&] {
                     (void)server.tick_bus();
                     const auto* drv = server.drivers().session(alpha_sid);
                     const auto* status = desktop.shell().session_status_for(alpha_id);
                     const auto* view = desktop.transcript(alpha_id);
-                    return reopened_host.spawned_specs().size() == 1u && turn2_sends == 1u &&
-                           turn1_replays == 0u && drv && drv->open_turn == 2 && drv->queue.empty() &&
+                    return reopened_host.spawned_specs().size() == 1u && turn2_sends == 1u && turn3_sends == 0u &&
+                           turn1_replays == 0u && drv && drv->open_turn == 2 && drv->queue.size() == 1u &&
                            !drv->sign_in_held && !drv->driver_down &&
-                           status && !status->sign_in_held && !status->driver_down && !status->has_terminal_error &&
+                           status && !status->sign_in_held && !status->driver_down &&
                            view && is_visible_stream_prefix(view->streaming_text(), kTurn2Partial);
                 }, 64),
-                "reopened sign-in resume spawned fresh driver and drained queued Turn 2 cleanly");
+                "the person's prompt started a fresh driver and queued Turn 2 went first");
         desktop.verify_render_clean();
 
         enqueue_completion(reopened_host, "alpha", kTurn2Suffix, kTurn2Full);
@@ -240,19 +237,11 @@ void test_sign_in_held_queued_prompt_survives_reopen(const char* repo_root) {
                     (void)server.tick_bus();
                     const auto* drv = server.drivers().session(alpha_sid);
                     const auto* view = desktop.transcript(alpha_id);
-                    return drv && drv->open_turn == 0 && drv->next_turn == 3 &&
-                           desktop.shell().cursor_for_session(alpha_id).state().look == sync::CursorLook::Grey &&
-                           view && view->streaming_text().empty();
-                }),
-                "resumed queued Turn 2 settled cleanly on reopened server");
-        desktop.verify_render_clean();
-
-        // Submit explicit Turn 3 via composer -> streams & settles cleanly.
-        desktop.type_and_submit(alpha, kTurn3Prompt);
-        const auto* t3_stream = wait_for_stream(desktop, alpha_id);
-        require(turn3_sends == 1u && t3_stream &&
-                    is_visible_stream_prefix(t3_stream->streaming_text(), kTurn3Partial),
-                "explicit Turn 3 streamed cleanly after sign-in resume");
+                    return turn2_sends == 1u && turn3_sends == 1u && drv && drv->open_turn == 3 &&
+                           drv->queue.empty() && view &&
+                           is_visible_stream_prefix(view->streaming_text(), kTurn3Partial);
+                }, 64),
+                "Turn 2 settled and Turn 3 streamed next");
         desktop.verify_render_clean();
 
         enqueue_completion(reopened_host, "alpha", kTurn3Suffix, kTurn3Full);
@@ -267,7 +256,7 @@ void test_sign_in_held_queued_prompt_survives_reopen(const char* repo_root) {
                            desktop.shell().cursor_for_session(alpha_id).state().look == sync::CursorLook::Grey &&
                            view && view->streaming_text().empty();
                 }),
-                "explicit Turn 3 settled cleanly");
+                "Turn 3 settled cleanly");
 
         const auto* view = desktop.transcript(alpha_id);
         require(view != nullptr, "settled transcript present");

@@ -1,5 +1,6 @@
 #![deny(warnings)]
 
+mod eval_clock;
 mod game_builtins;
 mod ui_arena;
 mod value;
@@ -13,7 +14,6 @@ use std::slice;
 use std::str;
 use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, OnceLock};
-use std::time::{Duration, Instant};
 
 use anyhow::Context;
 use serde::{Deserialize, Serialize};
@@ -28,6 +28,7 @@ use starlark::values::none::NoneType;
 use starlark::values::Value;
 use starlark::ErrorKind;
 
+use crate::eval_clock::{NexusA13EvalClock, Stopwatch};
 use crate::value::{
     json_to_starlark, register_secret_ref_type, starlark_to_host_json, starlark_to_plain_json,
     SecretRef,
@@ -83,6 +84,7 @@ pub struct NexusA13HostCallbacks {
     pub host_ctx: *mut c_void,
     pub host_invoke: Option<NexusA13HostInvokeFn>,
     pub test_reset: Option<NexusA13TestResetFn>,
+    pub clock: NexusA13EvalClock,
 }
 
 #[repr(C)]
@@ -169,6 +171,9 @@ pub struct NexusA13Bundle {
     test_count: usize,
     schemas_json: String,
     pins_json: String,
+    // The most memory the heap limit counted for one module's load.
+    #[cfg(test)]
+    counted_bytes: usize,
 }
 
 // Compile-time assertion that compiled frozen bundles are Sync + Send across reader threads.
@@ -238,7 +243,6 @@ unsafe fn opt_cstr_to_str<'a>(ptr: *const c_char, name: &str) -> anyhow::Result<
 struct ResolvedLimits {
     max_steps: u64,
     max_ticks: u64,
-    max_duration: Duration,
     max_duration_ms: u64,
     max_heap_bytes: usize,
     max_callstack_depth: usize,
@@ -274,7 +278,6 @@ impl ResolvedLimits {
         Self {
             max_steps,
             max_ticks,
-            max_duration: Duration::from_millis(max_duration_ms),
             max_duration_ms,
             max_heap_bytes,
             max_callstack_depth,
@@ -286,51 +289,95 @@ const ABORT_NONE: u8 = 0;
 const ABORT_STEP_BUDGET: u8 = 1;
 const ABORT_DEADLINE: u8 = 2;
 
+/// max_duration_ms is a limit on the evaluation's own CPU time. A script that waits still holds its caller (the
+/// engine's one loop): for a CPU, which is the machine's doing and is not refused, or in host calls such as store
+/// commits on a slow disk, which it goes on asking for. No limit can break into a host call, so past this many times
+/// max_duration_ms on the wall clock no further one is started: 2 s for the default 500 ms. Core takes an application
+/// for dead 5 s after the last heartbeat it answered; that one may be 1 s old when the script starts, and the last
+/// host call still runs to its end.
+const WALL_FACTOR: u64 = 4;
+
 struct EvalLimiter {
-    started: Instant,
+    watch: Stopwatch,
     limits: ResolvedLimits,
     steps: AtomicU64,
     abort_kind: AtomicU8,
+    // Which clock ran out, with both readings, as they were when it did.
+    deadline_error: OnceLock<String>,
 }
 
 impl EvalLimiter {
-    fn new(limits: ResolvedLimits) -> Self {
+    fn new(limits: ResolvedLimits, clock: NexusA13EvalClock) -> Self {
         Self {
-            started: Instant::now(),
+            watch: Stopwatch::start(clock),
             limits,
             steps: AtomicU64::new(0),
             abort_kind: AtomicU8::new(ABORT_NONE),
+            deadline_error: OnceLock::new(),
         }
     }
 
     fn on_step(&self) -> anyhow::Result<()> {
         let next = self.steps.fetch_add(1, Ordering::Relaxed) + 1;
         if next > self.limits.max_steps {
-            let _ = self.abort_kind.compare_exchange(
-                ABORT_NONE,
-                ABORT_STEP_BUDGET,
-                Ordering::Relaxed,
-                Ordering::Relaxed,
-            );
+            self.abort(ABORT_STEP_BUDGET);
             anyhow::bail!(
                 "step budget exceeded ({} > {})",
                 next,
                 self.limits.max_steps
             );
         }
-        if (next & 63) == 1 && self.started.elapsed() > self.limits.max_duration {
-            let _ = self.abort_kind.compare_exchange(
-                ABORT_NONE,
-                ABORT_DEADLINE,
-                Ordering::Relaxed,
-                Ordering::Relaxed,
-            );
-            anyhow::bail!(
-                "wall-clock deadline exceeded ({} ms)",
-                self.limits.max_duration_ms
-            );
+        if (next & 63) == 1 && self.cpu_ran_out() {
+            anyhow::bail!("{}", self.deadline_text());
         }
         Ok(())
+    }
+
+    fn abort(&self, kind: u8) {
+        let _ = self.abort_kind.compare_exchange(ABORT_NONE, kind, Ordering::Relaxed, Ordering::Relaxed);
+    }
+
+    fn cpu_ran_out(&self) -> bool {
+        // A thread's CPU time never passes the wall clock, which is much the cheaper of the two to read.
+        let limit_us = self.limits.max_duration_ms.saturating_mul(1000);
+        let wall_us = self.watch.wall_us();
+        if wall_us <= limit_us {
+            return false;
+        }
+        let cpu_us = self.watch.cpu_us();
+        if cpu_us <= limit_us {
+            return false;
+        }
+        let _ = self.deadline_error.set(format!(
+            "CPU deadline exceeded: the script used {} ms of CPU time, limit {} ms ({} ms on the wall clock)",
+            cpu_us / 1000,
+            self.limits.max_duration_ms,
+            wall_us / 1000
+        ));
+        self.abort(ABORT_DEADLINE);
+        true
+    }
+
+    fn wall_ran_out(&self) -> bool {
+        let limit_ms = self.limits.max_duration_ms.saturating_mul(WALL_FACTOR);
+        let wall_us = self.watch.wall_us();
+        if wall_us <= limit_ms.saturating_mul(1000) {
+            return false;
+        }
+        let _ = self.deadline_error.set(format!(
+            "wall-clock deadline exceeded: {} ms on the wall clock, limit {} ms, before another host call \
+             (the script used {} ms of CPU time, limit {} ms)",
+            wall_us / 1000,
+            limit_ms,
+            self.watch.cpu_us() / 1000,
+            self.limits.max_duration_ms
+        ));
+        self.abort(ABORT_DEADLINE);
+        true
+    }
+
+    fn deadline_text(&self) -> &str {
+        self.deadline_error.get().map_or("deadline exceeded", String::as_str)
     }
 
     fn is_cancelled_or_expired(&self) -> bool {
@@ -340,31 +387,22 @@ impl EvalLimiter {
             // overwrite it with `Evaluation cancelled`.
             ABORT_STEP_BUDGET => false,
             ABORT_DEADLINE => true,
-            _ => {
-                if self.started.elapsed() > self.limits.max_duration {
-                    let _ = self.abort_kind.compare_exchange(
-                        ABORT_NONE,
-                        ABORT_DEADLINE,
-                        Ordering::Relaxed,
-                        Ordering::Relaxed,
-                    );
-                    true
-                } else {
-                    false
-                }
-            }
+            _ => self.cpu_ran_out(),
         }
     }
 
-    // Game M10: the deadline also bounds host calls. A call is not started once the deadline has passed, and a
-    // call that returns after it fails the evaluation instead of handing its answer on. A script that waits on
-    // the host otherwise ran past its deadline until its next 64th step, or to its end.
-    fn check_deadline(&self) -> anyhow::Result<()> {
+    // Game M10: the deadline also bounds host calls. None is started once either clock has run out. One that returns
+    // is judged by CPU time alone: how long it waited is no fault of the script, and its answer may be a commit done.
+    fn before_host_call(&self) -> anyhow::Result<()> {
+        if self.is_cancelled_or_expired() || self.wall_ran_out() {
+            anyhow::bail!("{}", self.deadline_text());
+        }
+        Ok(())
+    }
+
+    fn after_host_call(&self) -> anyhow::Result<()> {
         if self.is_cancelled_or_expired() {
-            anyhow::bail!(
-                "wall-clock deadline exceeded ({} ms)",
-                self.limits.max_duration_ms
-            );
+            anyhow::bail!("{}", self.deadline_text());
         }
         Ok(())
     }
@@ -378,10 +416,7 @@ impl EvalLimiter {
         if self.abort_kind.load(Ordering::Relaxed) == ABORT_DEADLINE
             && formatted.contains("Evaluation cancelled")
         {
-            return formatted.replace(
-                "Evaluation cancelled",
-                &format!("wall-clock deadline exceeded ({} ms)", self.limits.max_duration_ms),
-            );
+            return formatted.replace("Evaluation cancelled", self.deadline_text());
         }
         formatted
     }
@@ -391,7 +426,7 @@ impl EvalLimiter {
     }
 
     fn elapsed_us(&self) -> u64 {
-        self.started.elapsed().as_micros() as u64
+        self.watch.wall_us()
     }
 }
 
@@ -455,7 +490,7 @@ impl EvalContext {
         let Some(invoke) = self.callbacks.host_invoke else {
             return Ok(None);
         };
-        self.limiter.check_deadline()?;
+        self.limiter.before_host_call()?;
         let args_str = serde_json::to_string(args)?;
         let mut resp = NexusA13RespBuf { ok: false, data: Vec::new() };
         unsafe {
@@ -468,7 +503,7 @@ impl EvalContext {
                 &mut resp as *mut NexusA13RespBuf,
             );
         }
-        self.limiter.check_deadline()?;
+        self.limiter.after_host_call()?;
         let text = String::from_utf8(resp.data).context("host capability response is not valid UTF-8")?;
         if !resp.ok {
             anyhow::bail!("{}", text);
@@ -492,7 +527,7 @@ impl EvalContext {
             .callbacks
             .host_invoke
             .ok_or_else(|| anyhow::anyhow!("host capability '{}' is not wired", cap))?;
-        self.limiter.check_deadline()?;
+        self.limiter.before_host_call()?;
         let args_str = serde_json::to_string(args)?;
         let mut resp = NexusA13RespBuf {
             ok: false,
@@ -508,7 +543,7 @@ impl EvalContext {
                 &mut resp as *mut NexusA13RespBuf,
             );
         }
-        self.limiter.check_deadline()?;
+        self.limiter.after_host_call()?;
         let text =
             String::from_utf8(resp.data).context("host capability response is not valid UTF-8")?;
         if !resp.ok {
@@ -1969,9 +2004,19 @@ impl EvalWorker {
             Err(payload) => std::panic::resume_unwind(payload),
         }
     }
+
+    /// Ends the worker and waits until its thread is gone: for one made for a single task in an ordinary call. Its
+    /// stack is given back, and none of its code runs if this module is unloaded next.
+    fn join(mut self) {
+        let handle = self.handle.take();
+        drop(self);
+        if let Some(h) = handle {
+            let _ = h.join();
+        }
+    }
 }
 
-/// Tells the worker to stop and detaches it; never joins. The worker lives in a thread_local, so this runs
+/// Tells the worker to stop and detaches it; never joins. The lasting worker lives in a thread_local, so this runs
 /// during the caller's TLS teardown, and on Windows the main thread's TLS teardown runs inside ExitProcess,
 /// after the OS has already killed every other thread without unwinding. Joining a worker killed that way
 /// makes std's JoinHandle::join panic ("threads should not terminate unexpectedly": its result packet was
@@ -2031,12 +2076,16 @@ fn compile_bundle_impl(
     prev_pins_raw: Option<&str>,
 ) -> Result<(NexusA13Bundle, usize, String, String), String> {
     let stack_size = eval_stack_size_for_heap(ResolvedLimits::from_ffi(&limits_raw).max_heap_bytes);
-    match run_on_eval_stack(stack_size, || {
-        compile_bundle_impl_inner(modules_in, limits_raw, callbacks, prev_schemas_raw, prev_pins_raw)
-    }) {
-        Ok(r) => r,
-        Err(e) => Err(e.to_string()),
-    }
+    // On a thread of its own, which ends with the load, as v1.0.80 compiles its policy (policy/native/src/lib.rs,
+    // compile_alone). Starlark keeps the unused tails of each thread's frozen-heap chunks for the next frozen heap made
+    // on that thread, and a heap counts every chunk it takes whole: on the caller's lasting worker, a load of 4.6 KB
+    // was counted as up to 495 KB, by what had been loaded before it, and a load near its limit was refused now and
+    // then for memory it did not use.
+    let worker = EvalWorker::spawn(stack_size).map_err(|_| EVAL_WORKER_UNAVAILABLE_ERR.to_string())?;
+    let loaded =
+        worker.execute(|| compile_bundle_impl_inner(modules_in, limits_raw, callbacks, prev_schemas_raw, prev_pins_raw));
+    worker.join();
+    loaded
 }
 
 fn compile_bundle_impl_inner(
@@ -2071,6 +2120,8 @@ fn compile_bundle_impl_inner(
     let load_order = topo_sort_modules(&names, &parsed)?;
 
     let mut frozen_modules: HashMap<String, FrozenModule> = HashMap::new();
+    #[cfg(test)]
+    let mut counted_bytes = 0usize;
     let mut all_schemas: BTreeMap<String, SchemaSpec> = BTreeMap::new();
     let mut schema_locs: HashMap<String, (String, FileSpan)> = HashMap::new();
     let mut all_pins: BTreeMap<String, PinSpec> = BTreeMap::new();
@@ -2089,7 +2140,7 @@ fn compile_bundle_impl_inner(
             modules: &frozen_modules,
         };
         let frozen = Module::with_temp_heap(|module| -> Result<FrozenModule, String> {
-            let limiter = Arc::new(EvalLimiter::new(resolved_limits));
+            let limiter = Arc::new(EvalLimiter::new(resolved_limits, callbacks.clock));
             let mut ctx = EvalContext {
                 callbacks,
                 in_toplevel_load: true,
@@ -2105,6 +2156,12 @@ fn compile_bundle_impl_inner(
                     .map_err(|e| limiter.format_err(&e, mod_name))?;
                 eval.eval_module(ast, shared_globals())
                     .map_err(|e| limiter.format_err(&e, mod_name))?;
+                #[cfg(test)]
+                {
+                    // As Evaluator::check_heap_size_limit counts it.
+                    counted_bytes = counted_bytes
+                        .max(eval.heap().peak_allocated_bytes() + eval.frozen_heap().allocated_bytes());
+                }
             }
             module.freeze().map_err(|e| {
                 format_located_error(None, mod_name, format!("freeze failed: {:?}", e))
@@ -2197,7 +2254,7 @@ fn compile_bundle_impl_inner(
             Module::with_temp_heap(|eval_mod| -> Result<(), String> {
                 // SAFETY: `eval_mod.frozen_heap()` holds a reference to `owned.owner()`, and `owned` outlives `eval_mod`.
                 let func = unsafe { owned.owned_frozen_value(eval_mod.frozen_heap()).to_value() };
-                let limiter = Arc::new(EvalLimiter::new(resolved_limits));
+                let limiter = Arc::new(EvalLimiter::new(resolved_limits, callbacks.clock));
                 let mut ctx = EvalContext {
                     callbacks,
                     in_toplevel_load: false,
@@ -2233,6 +2290,8 @@ fn compile_bundle_impl_inner(
             test_count,
             schemas_json: schemas_json.clone(),
             pins_json: pins_json.clone(),
+            #[cfg(test)]
+            counted_bytes,
         },
         test_count,
         schemas_json,
@@ -2287,7 +2346,7 @@ fn bundle_call_impl_inner(
     require_exported: bool,
 ) -> (Result<String, String>, NexusA13EvalStats) {
     let resolved_limits = ResolvedLimits::from_ffi(&limits_raw);
-    let limiter = Arc::new(EvalLimiter::new(resolved_limits));
+    let limiter = Arc::new(EvalLimiter::new(resolved_limits, callbacks.clock));
 
     let res = (|| -> Result<String, String> {
         let frozen = bundle
@@ -2414,7 +2473,7 @@ fn bundle_eval_ui_impl_inner(
     sink_ctx: *mut c_void,
 ) -> (Result<(), (String, String, u32, u32)>, NexusA13EvalStats) {
     let resolved_limits = ResolvedLimits::from_ffi(&limits_raw);
-    let limiter = Arc::new(EvalLimiter::new(resolved_limits));
+    let limiter = Arc::new(EvalLimiter::new(resolved_limits, callbacks.clock));
 
     let res = (|| -> Result<(), (String, String, u32, u32)> {
         let frozen = bundle
@@ -3068,6 +3127,7 @@ mod tests {
             host_ctx: (&host as *const MockHost) as *mut c_void,
             host_invoke: Some(mock_invoke),
             test_reset: Some(mock_reset),
+            clock: NexusA13EvalClock::MACHINE,
         };
 
         let src = r#"
@@ -3127,6 +3187,7 @@ def test_expect_fail_works():
             host_ctx: (&host as *const MockHost) as *mut c_void,
             host_invoke: Some(mock_invoke),
             test_reset: Some(mock_reset),
+            clock: NexusA13EvalClock::MACHINE,
         };
         let src = r#"
 def surface(ctx):
@@ -3204,7 +3265,7 @@ def enc_ns():
 def enc_bigint():
     return json.encode(1 << 100)
 "#;
-        let cbs = NexusA13HostCallbacks { host_ctx: std::ptr::null_mut(), host_invoke: None, test_reset: None };
+        let cbs = NexusA13HostCallbacks { host_ctx: std::ptr::null_mut(), host_invoke: None, test_reset: None, clock: NexusA13EvalClock::MACHINE };
         let (bundle, _, _, _) = compile_bundle_impl(&[("m.star", src)], default_limits(), cbs, None, None).expect("bundle should build");
         let (r1, _) = bundle_call_impl(&bundle, "m.star", "enc_enum", Some("[]"), default_limits(), cbs);
         assert_eq!(r1.expect("enum encode"), r#""\"red\"""#);
@@ -3251,7 +3312,7 @@ def deep_repr():
         x = [x]
     return repr(x)
 "#;
-                let cbs = NexusA13HostCallbacks { host_ctx: std::ptr::null_mut(), host_invoke: None, test_reset: None };
+                let cbs = NexusA13HostCallbacks { host_ctx: std::ptr::null_mut(), host_invoke: None, test_reset: None, clock: NexusA13EvalClock::MACHINE };
                 let (bundle, _, _, _) = compile_bundle_impl(&[("deep.star", src)], default_limits(), cbs, None, None).expect("bundle");
                 let mut lim = default_limits();
                 lim.max_steps = 5_000_000;
@@ -3337,5 +3398,32 @@ def deep_repr():
         }
         // Before the fix this drop joined the dead worker and panicked.
         drop(worker);
+    }
+
+    // A load is counted for its own memory, whatever the calling thread's worker loaded before (compile_bundle_impl).
+    #[test]
+    fn a_load_counts_its_own_memory_whatever_was_loaded_before() {
+        let limits = NexusA13EvalLimits { max_steps: 0, max_ticks: 0, max_duration_ms: 0, max_heap_bytes: 0, max_callstack_depth: 0 };
+        let cbs = NexusA13HostCallbacks { host_ctx: std::ptr::null_mut(), host_invoke: None, test_reset: None, clock: NexusA13EvalClock::MACHINE };
+        let load = |src: &str| {
+            compile_bundle_impl(&[("m.star", src)], limits, cbs, None, None).expect("loads").0
+        };
+        let small = "def f(n):\n    return [n, n + 1]\nX = f(1)\n";
+        // The process's first load makes Starlark's own statics.
+        load(small);
+        let first = load(small).counted_bytes;
+        let mut kept = Vec::new();
+        let mut counted = Vec::new();
+        for round in 0..40usize {
+            let other = format!("Y = [str(i) + 'x' * {} for i in range({})]\n", round * 7, 20 + round * 40);
+            let b = load(&other);
+            if round % 2 == 0 {
+                kept.push(b);
+            }
+            counted.push(load(small).counted_bytes);
+        }
+        eprintln!("a small load counts {first} bytes; after others: {counted:?}");
+        assert!(first > 0);
+        assert!(counted.iter().all(|&c| c == first), "first {first}, then {counted:?}");
     }
 }
