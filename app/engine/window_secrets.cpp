@@ -390,7 +390,10 @@ void WindowSecrets::settle_answers() {
         }
         const std::string account = it->first;
         it = pending_claims_.erase(it);
-        if (!said->empty() && *said != signin::kLinkLost) say_for(account, false, *said);
+        if (said->empty() || *said == signin::kLinkLost) continue;
+        // A code, and with some a name after it.
+        const std::size_t colon = said->find(':');
+        say_for(account, false, said->substr(0, colon), colon == std::string::npos ? std::string() : said->substr(colon + 1));
     }
     for (auto it = codes_sent_.begin(); it != codes_sent_.end();) {
         const auto said = it->second.action != 0 ? link_.take_answer(it->second.action) : std::nullopt;

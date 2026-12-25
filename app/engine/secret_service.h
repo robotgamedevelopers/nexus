@@ -94,8 +94,9 @@ public:
         // A login of `account` was stored just now: whatever else keeps a word on the account hears it. True when that let
         // the account's sessions go on too (Claude's renewal: UnifiedServerEngine::claude_sign_in_stored).
         std::function<bool(const std::string& account, bool claude)> stored{};
-        // Another account whose login is in the home a sign-in from this tab would write to; empty: none.
-        std::function<std::string(const drivers::SessionConfig& tab)> home_taken_by{};
+        // Another account whose login is in the home that a sign-in of `account` from this tab would write to; empty: none.
+        std::function<std::string(const drivers::SessionConfig& tab, const std::string& account, const std::string& provider)>
+            home_taken_by{};
     };
     // Reads accounts.json and ais.json of `state_dir`; with neither there, no account is known and nothing is asked.
     SecretService(Env env, const std::string& state_dir);

@@ -293,6 +293,7 @@ public:
         LoginHome::Env env;
         env.now_ms = day_ms;
         env.accept = job_.accept;
+        env.account = job_.account;
         if (job_.provider == "muse") {
             env.confirm = [this](const std::string& stage) { return muse_confirms(job_, stage); };
         }
@@ -924,13 +925,12 @@ LoginEnd run_login(const LoginJob& job) {
 
 std::string login_directory(const std::string& home) { return LoginHome::beside(home); }
 
-void sweep_logins(const std::vector<std::string>& homes, const std::string& provider) {
-    for (const std::string& home : homes) {
-        std::string why;
-        LoginHome::Env env;
-        env.now_ms = day_ms;
-        if (const auto held = LoginHome::open(home, provider, std::move(env), &why)) (void)held->settle();
-    }
+void sweep_login(const std::string& home, const std::string& provider, const std::string& account) {
+    std::string why;
+    LoginHome::Env env;
+    env.account = account;
+    env.now_ms = day_ms;
+    if (const auto held = LoginHome::open(home, provider, std::move(env), &why)) (void)held->settle();
 }
 
 }  // namespace nexus::app::signin

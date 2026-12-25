@@ -70,6 +70,7 @@ constexpr const char* kVaultEntry = "vault-entry";      // a named entry of the 
 namespace act_refusal {
 constexpr const char* kSessionChanged = "session-changed";  // the session or its account is not what the person saw
 constexpr const char* kOfferChanged = "offer-changed";      // the sign-in the person chose is no longer the one there
+constexpr const char* kHomeTaken = "home-taken:";          // and whose login the sign-in would replace
 constexpr const char* kCannotPaste = "cannot-paste";        // the flow ends in a code this window cannot take
 // And SignInDesk::code's own (signin.h code_refusal).
 }  // namespace act_refusal
@@ -84,6 +85,8 @@ public:
         std::function<bool(const std::string& ai, const std::string& account)> linked;
         std::function<std::optional<HubSession>(SessionId session)> session;
         std::function<std::vector<SessionId>(const std::string& account)> sessions_on;
+        // Another account whose login a sign-in of `account` pressed in this session would replace; empty or unset: none.
+        std::function<std::string(SessionId session, const HubAccount& account)> home_taken_by;
         // Moves a session to another of its AI's accounts, as the person's own choice of it does.
         std::function<void(SessionId session, const std::string& account)> switch_account;
         // Whether the provider holds a login for the account now (v1's probe): asked before an enrolment is believed.
@@ -151,6 +154,7 @@ public:
     void report_signed_in(const std::string& account, bool signed_in);
     // An offer nobody has pressed goes when its account cannot be signed in here any more (its home took another's login).
     void withdraw_stale_offers();
+    std::string home_taken_by(SessionId session, const std::string& account) const;
     void sign_in_url(const std::string& account, std::uint64_t id, const SecretValue& url);
     void sign_in_code_wanted(const std::string& account, std::uint64_t id);
     void sign_in_paste_page(const std::string& account, std::uint64_t id, const SecretValue& url);

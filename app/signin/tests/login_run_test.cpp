@@ -238,7 +238,7 @@ void codex_refusals() {
         r.job.device = true;
         r.job.accept = [](std::string_view) { return 11; };
         CHECK(r.finish().kind == Kind::Ended && r.end.why == "it exited 11" && !fs::exists(r.home / ".codex/auth.json"));
-        sweep_logins({r.home.string()}, "codex");       // and no later start, which knows of no such rule, takes it up
+        sweep_login(r.home.string(), "codex", "");       // and no later start, which knows of no such rule, takes it up
         CHECK(!fs::exists(r.home / ".codex/auth.json"));
     }
     {   // Its login is a link to somewhere else: never followed.
@@ -290,6 +290,41 @@ void confirmed_once_each() {
     CHECK(run->commit() == login_status::kFailed);
     CHECK(asked.size() == 2 && asked[1] == login("third"));
     CHECK(read(home / ".config/muse/auth.json") == login("renewed"));
+    clear(base);
+}
+
+// A login lands for the account it was made for, or not at all: one that a run of ada's left, still to be asked about, is
+// given up by pat's sign-in into the same home and by a start of the server that has the home as pat's.
+void never_anothers() {
+    const fs::path base = fs::canonical(fs::current_path()) / "login-run-anothers";
+    const std::string made = R"({"providers":{"meta":{"mechanism":"oauth","access_token":"made-up"}}})";
+    for (const bool sweeps : {false, true}) {
+        clear(base);
+        const fs::path home = base / "home";
+        fs::create_directories(home);
+        fs::permissions(home, fs::perms::owner_all);
+        std::string why;
+        const auto open = [&](const std::string& account, LoginHome::Confirmed says) {
+            LoginHome::Env env;
+            env.account = account;
+            env.confirm = [says](const std::string&) { return says; };
+            return LoginHome::open(home.string(), "muse", std::move(env), &why);
+        };
+        {
+            const auto run = open("ada", LoginHome::Confirmed::Unreachable);
+            const fs::path file = fs::path(run->make_stage(&why)) / ".config/muse/auth.json";
+            fs::create_directories(file.parent_path());
+            fs::permissions(file.parent_path().parent_path(), fs::perms::owner_all);
+            fs::permissions(file.parent_path(), fs::perms::owner_all);
+            std::ofstream(file) << made;
+            fs::permissions(file, fs::perms::owner_read | fs::perms::owner_write);
+            CHECK(run->commit() == login_status::kUnconfirmed && run->journalled());
+        }
+        if (sweeps) sweep_login(home.string(), "muse", "pat");
+        const auto run = open("pat", LoginHome::Confirmed::Yes);
+        CHECK(run != nullptr && run->journalled() != sweeps && run->settle() == login_status::kFailed);
+        CHECK(!run->journalled() && !fs::exists(home / ".config/muse/auth.json"));
+    }
     clear(base);
 }
 
@@ -523,7 +558,7 @@ void endings() {
         fs::create_directories(r.base / ".signin-home/stage-0123456789abcdef/.claude");
         fs::permissions(r.base / ".signin-home", fs::perms::owner_all);
         std::ofstream(r.base / ".signin-home/stage-0123456789abcdef/.claude/.credentials.json") << kSecret;
-        sweep_logins({r.home.string()}, "claude");
+        sweep_login(r.home.string(), "claude", "");
         CHECK(!fs::exists(r.base / ".signin-home/stage-0123456789abcdef"));
         CHECK(r.finish().why == "it exited 1");
     }
@@ -545,6 +580,7 @@ int main() {
     codex_refusals();
     obstructed();
     confirmed_once_each();
+    never_anothers();
     antigravity();
     muse();
     claude();

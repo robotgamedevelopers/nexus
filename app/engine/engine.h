@@ -533,8 +533,12 @@ private:
     bool switch_session_account(const std::string& session_id, const std::string& account);
     // The account whose login the AI's home for `harness` holds or is kept for (launch_roster_); empty for nobody's.
     std::string login_home_holder(drivers::Harness harness, const std::string& ai) const;
-    // Keeps that home for `account` from the start of its sign-in, so that no other account's login ever takes the place
-    // of its own unsaid; and gives it up when the sign-in ended and left no login there.
+    // Another account whose login a sign-in of `account` into the AI's `home` (empty: the AI's own) would replace, or whose
+    // sign-in is going there now; empty: none. A home with no login in it is nobody's, whatever the record says.
+    std::string login_home_taken(const std::string& ai, drivers::Harness harness, const std::string& home,
+                                 const std::string& account) const;
+    // Makes the home `account`'s before its sign-in starts: a server that ends in the middle knows whose login may be there.
+    // False: it is another's. settle: a sign-in that left no login gives the home back.
     bool claim_login_home(const std::string& account, drivers::Harness harness, const std::string& ai, const std::string& home);
     void settle_login_home(const std::string& account);
     // A blob the window asks for that the server does not hold: a reply image, judged and read off the loop
@@ -705,7 +709,9 @@ private:
     std::vector<std::vector<std::string>> roster_account_lists_;
     struct ClaimedHome {
         std::string key;
-        std::string file;       // the login's, in the home
+        std::string was;        // whose it was before
+        std::string home;
+        drivers::Harness harness{};
     };
     std::map<std::string, ClaimedHome> claimed_login_homes_;    // by account, while its sign-in runs
     LaunchRoster launch_roster_;  // what tab_start_refusal judges each start by; filled at open
@@ -736,6 +742,8 @@ class WindowSounds;
 [[nodiscard]] std::string goal_set_text(const std::string& text);
 // Whether `text` is the command that signs the conversation's account in (scripts/views/workspace.star's /signin).
 [[nodiscard]] bool asks_for_sign_in(starlark::StarlarkHost* host, const std::string& text);
+// Whether a login file of `harness` lies in `home` (sign_in_engine.cpp).
+[[nodiscard]] bool login_there(const std::string& home, drivers::Harness harness);
 class TabOrder;
 
 // Unified Window-Side Engine (A10 WindowSync + A13/ui_kit + S1/S3/S9 Views + A11 WindowShell).
@@ -931,7 +939,7 @@ private:
     std::string view_words(const char* module, const char* fn, const std::string& args_json) const;
     std::unique_ptr<sync::WindowSync> win_sync_;
     bool link_heard_ = false;     // this window has had its server's state
-    bool link_was_lost_ = false;  // what follow_link last told secrets_
+    bool link_was_lost_ = false;  // what tick_window_sync last told secrets_
     sync::Status link_status_;    // the last tick's
     std::unique_ptr<WindowSecrets> secrets_;
     // window_secret_card.cpp: what secrets_ asks for, in the shell's own secret dialog.

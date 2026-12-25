@@ -48,6 +48,9 @@ std::optional<VendorLogin> vendor_login(drivers::Harness harness, signin::LoginJ
                                         bool device, const std::string& binary, const std::string& stage,
                                         const std::string& email, const std::map<std::string, std::string>& user);
 
+// Whether two paths are one directory, however they are spelled.
+bool same_directory(const std::string& a, const std::string& b);
+
 class SignInRunner {
 public:
     struct Target {
@@ -69,6 +72,8 @@ public:
         std::function<std::optional<Target>(const signin::HubAccount& account)> target;
         // Keeps the target's home for the account, before its program starts (not Claude's, which has none). False: no start.
         std::function<bool(const signin::HubAccount& account, const Target& target)> claim;
+        // Whose home an AI's for a provider is now, for what a killed run left beside it (sweep).
+        std::function<std::string(const std::string& provider, const std::string& ai)> holder;
         std::function<std::string(const std::string& part, const std::string& provider, const std::string& account)> words;
         // What puts a verified Claude login (v1's verified-claude.json) in the vault for `account`. Asked on the loop; what
         // it answers is called on the run's own thread, as it waits for a renewal of the account to end. False, with
@@ -95,6 +100,9 @@ public:
     // The provider's word on an account, while it is being told to the hub (SecretService::Env::probe).
     bool confirms(const std::string& account) const { return !confirming_.empty() && confirming_ == account; }
     // For the walk: the flow an account's run is for and the one waiting to start, 0 for none.
+    // The account whose run goes into `home` now, its end included; empty for none.
+    std::string running_in(const std::string& home) const;
+    bool running(const std::string& account) const { return runs_.count(account) != 0; }
     std::pair<std::uint64_t, std::uint64_t> state_of(const std::string& account) const;
 
     static constexpr const char* kSeat = "nexus/sign-in";      // no AI's name holds a '/'
@@ -110,6 +118,7 @@ private:
     struct Run {
         std::uint64_t id = 0;
         std::string provider;
+        std::string home;
         std::shared_ptr<signin::LoginInbox> inbox;
         std::shared_ptr<Heard> heard;
     };

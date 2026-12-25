@@ -525,9 +525,10 @@ void never_replaced(const std::string& root) {
         tab.account_home.clear();
         require(r.server->drivers().create_or_update_session(tab).is_ok(), "a tab on the second account");
         require(!hub().sign_ins().live("acct-two") && hub().request_sign_in("acct-two") == signin::refusal::kNoSignIn, when);
+        const std::size_t before = r.server->drivers().session("901")->transcript.size();
         r.server->secrets()->sign_in_asked("901");
         const auto& said = r.server->drivers().session("901")->transcript;
-        require(!said.empty() && said.back().text.find("alpha's Codex login is the account acct-one's") != std::string::npos, "and says whose it is");
+        require(said.size() == before + 1 && said.back().text.find("alpha's Codex login is the account acct-one's") != std::string::npos, "and says whose it is");
         require(read(file) == kCodex, "the first account's login stays");
     };
     refused("no session of the first account is open");
@@ -536,8 +537,52 @@ void never_replaced(const std::string& root) {
     r.server = std::make_unique<engine::UnifiedServerEngine>(r.config);
     require(r.server->open().ok(), "the next server");
     refused("after a restart");
+    // The same home, spelled another way, is the same home; and a tab of another AI, whose own is free, is not held up.
+    drivers::SessionConfig tab = r.server->drivers().session("901")->config;
+    tab.account_home = (r.state / "harness/codex/../codex/alpha").string();
+    require(r.server->drivers().create_or_update_session(tab).is_ok(), "the home by another name");
+    require(hub().request_sign_in("acct-two") == signin::refusal::kNoSignIn, "it is the first account's still");
+    tab.session_id = "902";
+    tab.ai_name = "beta";
+    tab.account_home.clear();
+    require(r.server->drivers().create_or_update_session(tab).is_ok(), "a tab of beta's on the second account");
+    require(hub().request_sign_in("acct-two").empty() && hub().sign_ins().live("acct-two"), "beta's home is free");
+    signin::PrivateAction press;
+    press.kind = signin::PrivateActionKind::SignInClaim;
+    press.session = 901;
+    press.account = "acct-two";
+    require(hub().act("window", press) == "home-taken:acct-one", "a press in alpha's tab hears whose login is there");
     hub().report_signed_in("acct-one", false);
     require(hub().sign_ins().live("acct-one"), "its own account may sign in again");
+}
+
+// The server ends in the middle of an account's first sign-in. The home it was kept for has no login, so it is nobody's: the
+// AI's own account signs in there next, and then the other cannot.
+void cut_short(const std::string& root) {
+    Rig r("engine-sign-in-cut", "codex", "if [ -e \"${0%/*}/ready\" ]; then printf '%s' '" + kCodex +
+          "' > \"$CODEX_HOME/auth.json\"; exit 0; fi\nsleep 60", root);
+    const fs::path file = r.state / "harness/codex/alpha/.codex/auth.json";
+    const auto press = [&](const std::string& account) {
+        r.server->secrets()->hub().report_signed_in(account, false);
+        r.until([&] { return r.server->secrets()->hub().sign_ins().live(account) && r.offered(); }, "the offer");
+        const auto tab = r.desktop->tab("alpha");
+        r.desktop->select(tab);
+        r.desktop->window().secrets()->sign_in(tab.session_id, account, "codex");
+        r.until([&] { return !r.pages.empty(); }, "the page");
+        (void)fetch(r.pages.back());
+        r.pages.clear();
+    };
+    press("acct-two");      // the AI's default, acct-one, has no login there: nothing is replaced
+    r.desktop.reset();
+    r.server->close();
+    require(!fs::exists(file), "it was cut short");
+    test::write_fixture(r.base / "bin/ready", "x");
+    r.server = std::make_unique<engine::UnifiedServerEngine>(r.config);
+    require(r.server->open().ok(), "the next server");
+    r.desktop = std::make_unique<Desktop>(*r.server, r.config);
+    press("acct-one");
+    r.until([&] { return read(file) == kCodex; }, "the login");
+    r.until([&] { return r.server->secrets()->hub().request_sign_in("acct-two") == signin::refusal::kNoSignIn; }, "the other is kept out");
 }
 
 // Every way a sign-in ends without a login for the account lets a start that waits for one ask again. The wait has no
@@ -680,6 +725,7 @@ int main(int argc, char** argv) {
     run("claude, another account's", [&] { claude_verified(root, "ada@example.com"); });
     run("a start that waits", [&] { waiting_start(root); });
     run("never replaced", [&] { never_replaced(root); });
+    run("cut short", [&] { cut_short(root); });
     run("every end is heard", [&] { every_end_is_heard(root); });
     run("claude, a second account", [&] { claude_second(root); });
     run("claude, nobody's", [&] { claude_verified(root, "eve@example.com"); });

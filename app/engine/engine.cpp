@@ -68,6 +68,7 @@
 #include <limits>
 #include <random>
 #include <thread>
+#include <utility>
 #include <tuple>
 
 #if !defined(_WIN32)
@@ -2477,9 +2478,11 @@ Status UnifiedServerEngine::open_components(
                                claude_sign_in_stored(account);
                                return true;
                            },
-                           [this](const drivers::SessionConfig& tab) {
-                               const std::string holder = login_home_holder(tab.harness, tab.ai_name);
-                               return holder == tab.account ? std::string() : holder;
+                           [this](const drivers::SessionConfig& tab, const std::string& account, const std::string& provider) {
+                               const auto harness = drivers::parse_harness(provider);
+                               const bool own = harness && *harness == tab.harness && account == tab.account;
+                               return harness ? login_home_taken(tab.ai_name, *harness, own ? tab.account_home : std::string(), account)
+                                              : std::string();
                            }},
         cfg_.state_dir);
 
@@ -3130,7 +3133,9 @@ Status UnifiedServerEngine::fill_launch_roster(const ConfiguredRoster& loaded, c
             };
             const std::string key = home_key(harness, ai);
             const auto kept = store_->get("roster", "home:" + key);
-            const std::string was = kept ? std::string(kept->value.begin(), kept->value.end()) : std::string();
+            std::string was = kept ? std::string(kept->value.begin(), kept->value.end()) : std::string();
+            // A home with no login in it is nobody's yet, whoever it was kept for (a sign-in the server's end cut short).
+            if (is_own(was) && !login_there((std::filesystem::path(cfg_.state_dir) / "harness" / name / ai).string(), harness)) was.clear();
             if (!was.empty() && (is_own(was) || own.empty())) {
                 next.home_account[key] = was;
                 continue;
@@ -6891,6 +6896,9 @@ sync::Status UnifiedWindowEngine::tick_window_sync() {
     const auto status = win_sync_->tick();
     link_status_ = status;
     if (secrets_) {
+        // A link that drops ends what the window was doing over it, and one that is back begins its sealed exchange anew.
+        const bool lost = link_heard_ && (!status.is_ok() || !win_sync_->ready());
+        if (lost != std::exchange(link_was_lost_, lost)) secrets_->link_lost();
         secrets_->tick();
         show_secret_ask();
     }
@@ -6926,9 +6934,6 @@ void UnifiedWindowEngine::follow_link(double now_sec) {
     // src/frame_host.cpp, View::refusal).
     shell_.set_link_refusal(link_status_.code == sync::Code::VersionMismatch ? link_status_.message : std::string());
     link_heard_ = link_heard_ || !lost;
-    // A link that drops ends what the window was doing over it, and one that is back begins its sealed exchange anew.
-    if (secrets_ && link_heard_ && lost != link_was_lost_) secrets_->link_lost();
-    link_was_lost_ = link_heard_ && lost;
     shell_.disconnect_notice().observe(link_heard_ && lost, static_cast<std::uint64_t>(std::max(0.0, now_sec) * 1000.0));
     if (shell_.disconnected_holds()) shell_.end_held_tab_input();
 }

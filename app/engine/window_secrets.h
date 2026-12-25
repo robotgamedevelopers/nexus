@@ -48,7 +48,7 @@ public:
         // The account a session is on now; the sign-in of another says nothing in its tab. Unset: not asked.
         std::function<std::string(std::uint64_t session)> account_of;
         // Whether the server says that `account` needs a sign-in; and whether this window holds the server's state. A link that
-        // drops is not told here yet (link_lost).
+        // drops is told by link_lost.
         std::function<bool(const std::string& account)> needs;
         std::function<bool()> connected;
         // A sign-in this window was in ended, and the server says the account is signed in.
@@ -62,8 +62,8 @@ public:
     WindowSecrets& operator=(const WindowSecrets&) = delete;
 
     void tick();
-    // The link to the server ended, for whoever makes a window go on over a new one (sync::WindowSync::
-    // on_link_reconnected's moment, which nothing calls yet). A new server under the same link says so itself.
+    // The link to the server ended, or is back after it did (UnifiedWindowEngine::tick_window_sync, before tick): nothing said
+    // over it stands. A new server under the same link says so itself.
     void link_lost();
     void lock();
     void unlock() { locked_ = false; }

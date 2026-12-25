@@ -113,6 +113,7 @@ std::string SignInHub::act_claim(const std::string& window, const PrivateAction&
         // its way, before a flow is made or claimed.
         const std::optional<HubSession> s = env_.session ? env_.session(action.session) : std::nullopt;
         const auto linked = [&](const std::string& ai) { return env_.linked && env_.linked(ai, action.account); };
+        if (const std::string holder = home_taken_by(action.session, action.account); !holder.empty()) return act_refusal::kHomeTaken + holder;
         const bool out = signs_in(action.account) && signedIn_.count(action.account) == 0;
         if (!action.ai.empty()) {
             // Enrolling an account of the AI's leaves every session where it is.
@@ -330,6 +331,11 @@ void SignInHub::report_signed_in(const std::string& name, bool in) {
     // or its value held already.
     if (!env_.pastes_sign_in || keeper_ == nullptr || loginFile(a->provider).empty() || desk_.busy(name)) return;
     (void)ask_secret(SecretAsker{}, name, loginFile(a->provider), std::string());
+}
+
+std::string SignInHub::home_taken_by(SessionId session, const std::string& name) const {
+    const std::optional<HubAccount> a = account(name);
+    return a && env_.home_taken_by ? env_.home_taken_by(session, *a) : std::string();
 }
 
 void SignInHub::withdraw_stale_offers() {

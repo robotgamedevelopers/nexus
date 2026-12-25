@@ -169,6 +169,10 @@ SecretService::SecretService(Env env, const std::string& state_dir) : env_(std::
         if (s == nullptr) return std::nullopt;
         return signin::HubSession{s->config.ai_name, s->config.account, false};
     };
+    h.home_taken_by = [this](signin::SessionId id, const signin::HubAccount& account) {
+        const drivers::SessionSnapshot* s = env_.drivers ? env_.drivers->session(session_name(id)) : nullptr;
+        return s != nullptr && env_.home_taken_by ? env_.home_taken_by(s->config, account.name, account.provider) : std::string();
+    };
     h.sessions_on = [this](const std::string& account) {
         std::vector<signin::SessionId> out;
         if (env_.drivers == nullptr) return out;
@@ -289,7 +293,7 @@ void SecretService::sign_in_asked(const std::string& session_id) {
         if (const auto flow = hub_->sign_ins().flowOf(account)) asked_for_[account] = flow->first;
     }
     if (!account.empty() && (hub_->sign_ins().live(account) || hub_->secrets().busy(account))) return;
-    if (const std::string holder = env_.home_taken_by ? env_.home_taken_by(s->config) : std::string(); !account.empty() && !holder.empty()) {
+    if (const std::string holder = hub_->home_taken_by(*id, account); !account.empty() && !holder.empty()) {
         say(*id, "sign_in_home_taken", {s->config.ai_name, std::string(drivers::harness_name(s->config.harness)), account, holder});
         return;
     }
