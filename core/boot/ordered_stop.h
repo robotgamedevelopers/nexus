@@ -16,8 +16,8 @@ inline constexpr std::int64_t kWindowEndMs = 2000;
 // v1.0.80 src/server/install.h kSupervisorEndMs: what an outside supervisor gives the server from SIGTERM to SIGKILL. The
 // server's own part of it is its drivers' end, at most 4 s (app/drivers/driver_ending.h).
 inline constexpr std::int64_t kServerEndMs = 10000;
-// The launcher's wait for core. It is longer by what core may be in the middle of when its lifeline closes: a pair's start
-// (5 s) and its held processes' end.
+// The launcher's wait for core. It is longer by what core is likely to be in the middle of when its lifeline closes, one side's
+// slow start (5 s), and by its held processes' end; both sides nearly timing out in the same start would take more.
 inline constexpr std::int64_t kCoreEndMs = 20000;
 // The service manager's wait for the launcher, written in the service file (service_text): launchd's own is the system's
 // to choose, and systemd, left to itself, sends every process of the service SIGTERM at once.

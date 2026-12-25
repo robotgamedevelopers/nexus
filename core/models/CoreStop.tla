@@ -16,7 +16,8 @@
 (*   next      another core was started in this one's place                *)
 (*                                                                         *)
 (* Times are in units of 2 s. The engine's own end, its drivers and the    *)
-(* rest, takes at most EngineEnds; one that takes longer is "hung". Bug names one change, "none" for none.                      *)
+(* rest, takes at most EngineEnds; one that takes longer is "hung".        *)
+(* Bug names one change, "none" for none.                                  *)
 (***************************************************************************)
 EXTENDS Integers, TLC
 

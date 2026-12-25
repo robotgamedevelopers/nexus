@@ -7503,7 +7503,8 @@ int run_unified_l6_side(
         cfg.local_roster_window = true;
         UnifiedServerEngine server_eng(cfg);
         // Core asks this side to end by closing its connection (core/boot/ordered_stop.h): its drivers get their time, and
-        // then the store closes. A side that failed, its store among it, ends at once, to be started again.
+        // then the store closes. A side that failed, its store among it, ends at once, to be started again; but for a window
+        // that stopped reading, whose dropped link reads as a closed one here.
         const auto asked_to_end = [&server_eng](const Status& why) {
             if (why.code == Code::closed) server_eng.stop();
         };
@@ -7515,16 +7516,19 @@ int run_unified_l6_side(
             }
         }
         if (Status s = host.handshake(borrowed.handle); !s.ok()) {
+            asked_to_end(s);
             write_opt_error(options, s.what);
             return static_cast<int>(s.code);
         }
         while (!host.can_mark_ready()) {
             if (Status s = host.recv_once(borrowed.handle, handler); !s.ok()) {
+                asked_to_end(s);
                 write_opt_error(options, s.what);
                 return static_cast<int>(s.code);
             }
         }
         if (Status s = host.mark_ready(borrowed.handle, "nexus-engine-server-ready"); !s.ok()) {
+            asked_to_end(s);
             write_opt_error(options, s.what);
             return static_cast<int>(s.code);
         }
