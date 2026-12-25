@@ -514,10 +514,9 @@ void groks_own_turn_is_kept_while_mail_waits() {
     r.person("work");
     r.ends("t1");
     r.person("more");
-    r.refuse("session/prompt", R"({"message":"rate limit","data":{"resetsAt":9000}})");
-    CHECK(r.snap().open_turn == 0 && r.snap().credits.holds(r.now));
     CHECK(r.mgr->submit_prompt("s", "MAIL-FROM-BO", nullptr, true, ++r.now).is_ok());
-    CHECK(r.snap().open_turn == 0 && r.snap().queue.size() == 1);
+    r.refuse("session/prompt", R"({"message":"rate limit","data":{"resetsAt":9000}})");
+    CHECK(r.snap().open_turn == 0 && r.snap().credits.holds(r.now) && r.snap().queue.size() == 1);
     r.out(R"({"jsonrpc":"2.0","method":"_x.ai/queue/changed","params":{"entries":[],"runningKind":"prompt","runningPromptId":"subagent-completed-c","sessionId":"root"}})");
     r.out(R"({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"root","update":{"content":{"text":"OWN","type":"text"},"sessionUpdate":"agent_message_chunk"}}})");
     r.out(R"({"jsonrpc":"2.0","method":"_x.ai/session_notification","params":{"sessionId":"root","update":{"sessionUpdate":"turn_completed","prompt_id":"subagent-completed-c","stop_reason":"end_turn"}}})");
