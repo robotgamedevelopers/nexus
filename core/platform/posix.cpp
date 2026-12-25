@@ -1409,10 +1409,6 @@ Status local_pair(Handle& a, Handle& b) {
     // through in each turn of its loop. The system may give less.
     const int room = 1024 * 1024;
     for (const int fd : fds) (void)::setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &room, sizeof room);
-#if defined(__APPLE__)
-    const int piece = 16 * 1024;    // what one write may take (fits_now)
-    for (const int fd : fds) (void)::setsockopt(fd, SOL_SOCKET, SO_SNDLOWAT, &piece, sizeof piece);
-#endif
     a = std::move(first);
     b = std::move(second);
     return Status{};
@@ -1562,7 +1558,8 @@ static Status poll_fd_ready(int fd, short events, std::chrono::steady_clock::tim
 
 // How much one write may take, just after poll said that the connection can be written, and never wait.
 // macOS does not promise that send() heeds MSG_DONTWAIT (its manual has no such flag). What it does promise is that a
-// socket is writable once SO_SNDLOWAT bytes fit, so no more than that is written at a time. O_NONBLOCK would do too, but it
+// socket is writable once SO_SNDLOWAT bytes fit, so no more than that is written at a time. (Its own value is kept: with a
+// larger one set on a local pair, poll never says writable, measured on macOS 27.4.) O_NONBLOCK would do too, but it
 // belongs to the open socket: a thread that reads from this end, or another holder of it, would find it changed.
 static std::size_t fits_now(int fd, std::size_t most) {
 #if defined(__APPLE__)
