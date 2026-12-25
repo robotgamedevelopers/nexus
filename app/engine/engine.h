@@ -24,6 +24,7 @@
 #include "app/engine/roster_settings.h"
 #include "app/engine/window_host.h"
 #include "app/engine/window_key_rules.h"
+#include "app/engine/tab_start.h"
 #include "app/engine/window_overlay.h"
 #include "app/engine/window_painter.h"
 #include "app/window_audio/ui_audio_output.h"
@@ -138,6 +139,10 @@ struct EngineConfig {
     std::uint32_t viewport_h = 720;
     // Optional deterministic clock for tests; nullptr uses real wall-clock bus::SystemClock.
     bus::Clock* clock_override = nullptr;
+    // Claude's token endpoint for tests; null: Anthropic's, over post-quantum TLS (claude_renewer.h).
+    std::shared_ptr<class TokenEndpoint> claude_token_endpoint_override;
+    // Whether a provider's sign-in host answers, for tests: empty, or the network's cause (app/outbound/reach.h).
+    std::function<std::string(const std::string& host)> login_reach_override;
     // Deterministic frame time for pixel comparisons across independent renderers.
     AnimationClock::Clock::time_point (*frame_time_override)(std::uint64_t) = nullptr;
     // The date the window's clock shows; with the frames' time held and no date given, the window has no clock.
@@ -196,12 +201,14 @@ struct EngineConfig {
     bool seat_endpoints_synthetic_dial_fd = false;
     std::shared_ptr<WalledProcessBackend> walled_process_backend_override;
     const SeatWallBuilder* seat_wall_builder_override = nullptr;
-    // Row 1.16 part 2b: each AI's startup definition (v1's registry row: its startup home, prefix and files, and its
-    // name, harness, model, pronouns and note; policy/ai_identity.py resolve), by AI name. At open every session of an
-    // AI it names has its committed definition read, with git inside that AI's wall (committed_definition.h), and the
-    // text becomes the base of the session's startup text. Unset, or none for an AI: none is read for it.
+    // Row 1.16: an AI's startup definition, asked at each of its driver's starts. In production it is nova-config's row,
+    // through <state_dir>/nexus-config/identities.json as v1's profile has it (committed_definition.h
+    // load_from_registry). This stands in for the registry in tests: the definition by AI name, or none for an AI
+    // that starts without one.
     std::function<std::optional<drivers::CommittedInstructionsRequest>(const std::string& ai)>
         committed_definition_source;
+    // Tests' stand-in for running the registry command; nullptr runs it.
+    broker::ProcessRunner* registry_runner = nullptr;
     // git's absolute path for those reads; empty: found at open (find_git_program).
     std::string git_program;
     // Stands in for the program run that reads the fleet's registry for nexus_ssh (tests).
@@ -237,8 +244,13 @@ struct ConfiguredRoster {
     // names: the Claude token search asks the seats of the AIs assigned an account, and refuses names that collide.
     std::vector<std::vector<std::string>> account_lists;
     std::vector<std::string> account_names;
+    // The configured email of each account that has one: a Claude account with an email signs in with the renewed
+    // login (claude_token.h), one without with its long-lived token.
+    std::map<std::string, std::string> account_emails;
     // The two files as parsed, for the AIs' facts (app/engine/ai_facts.h).
     migration::V1Registry registry;
+    std::map<std::string, std::string> provider_of;  // each account's provider
+    std::vector<std::string> subscriptions;  // those of account_names that are not API-billed (roster_limited)
 };
 
 [[nodiscard]] core::platform::Status load_configured_roster(const std::string& state_dir, ConfiguredRoster& out);
@@ -373,6 +385,9 @@ public:
     // and on every bus tick; what it cannot tell yet (no session, no words) waits, durably (bus.aside_owed), across
     // restarts. Returns the sessions told.
     std::size_t announce_bus_set_aside();
+    // A Claude sign-in was stored for `account` (claude_renewer.h store_claude_sign_in, or its oauth-token): its tokens
+    // join the redactor and every session on it goes on, on a fresh driver. On the engine's loop.
+    void claude_sign_in_stored(const std::string& account);
     drivers::DriverSessionManager& drivers() noexcept { return *drivers_; }
     drivers::ProcessHost& driver_proc_host() noexcept { return *driver_proc_host_; }
 
@@ -636,7 +651,10 @@ private:
     // Row 1.16 part 2b; after walled_runner_, so it goes first. Its runs' connections: one per session, bound to it.
     std::unique_ptr<CommittedDefinitionLoader> committed_loader_;
     std::map<std::string, AsyncConnectionTag> committed_conns_;
-    void load_committed_definitions();
+    void read_wanted_definitions();
+    void make_committed_loader();
+    core::platform::Status ask_registry(const std::string& session_id, const std::string& ai, RegistryLanded landed);
+    AsyncConnectionTag committed_conn(const std::string& session_id, const std::string& ai);
     AsyncConnectionTag default_async_conn_;
     AsyncConnectionTag active_async_conn_;
     AsyncMcpToolPlanner async_mcp_planner_;
@@ -669,7 +687,20 @@ private:
     std::vector<bool> roster_is_admin_;
     std::vector<std::string> roster_accounts_;
     std::vector<std::vector<std::string>> roster_account_lists_;
+    LaunchRoster launch_roster_;  // what tab_start_refusal judges each start by; filled at open
+    core::platform::Status fill_launch_roster(const ConfiguredRoster& loaded, const std::map<std::string, std::string>& programs,
+                                              bool cold_start);
     std::vector<std::string> roster_account_names_;
+    std::map<std::string, std::string> roster_account_emails_;
+    // Claude's renewed sign-ins (claude_renewals_engine.cpp).
+    std::shared_ptr<struct ClaudeRenewalDesk> claude_desk_;
+    [[nodiscard]] struct ClaudeAccountRoster claude_account_roster(std::string_view account) const;
+    void open_claude_renewals();
+    void open_login_reach();
+    void tick_claude_renewals(std::uint64_t now_ms);
+    void tell_claude_account(const std::string& account, const std::string& what, bool only_waiting = false);
+    void finish_claude_renewal(const std::string& account, struct RenewalResult& result);
+    void hide_claude_sign_in(std::string_view account, std::string_view access, std::string_view refresh);
     [[nodiscard]] bool is_sprint_verb_export(const std::string& mod, const std::string& fn) const;
     [[nodiscard]] bool authorize_starlark_rpc(const std::string& caller_ai, const std::string& mod,
                                               const std::string& fn, std::string& args_json,

@@ -101,11 +101,35 @@ std::optional<proto::Error> rpc_login_refusal(std::string_view method, const Jso
     std::string seen = message;
     if (const JsonValue* data = error.get("data")) seen += " " + data->dump();
     if (const auto why = login_network_sign(seen)) {
-        return login_error(proto::ErrorCode::Unreachable,
-                           said + " (" + std::string(*why) + "), so the login could not be checked. It is kept.",
-                           turn);
+        proto::Error unreachable = login_error(
+            proto::ErrorCode::Unreachable,
+            said + " (" + std::string(*why) + "), so the login could not be checked. It is kept.", turn);
+        unreachable.ambiguous = true;
+        return unreachable;
     }
-    return login_error(proto::ErrorCode::NoCredential, said, turn);
+    proto::Error refused_login = login_error(proto::ErrorCode::NoCredential, said, turn);
+    refused_login.ambiguous = true;
+    return refused_login;
+}
+
+std::optional<LoginHost> login_host(Harness harness) {
+    switch (harness) {
+        case Harness::Antigravity: return LoginHost{"Google", "oauth2.googleapis.com", ".gemini/antigravity-cli/log"};
+        case Harness::Codex: return LoginHost{"OpenAI", "auth.openai.com", ""};
+        case Harness::Grok: return LoginHost{"xAI", "auth.x.ai", ""};
+        case Harness::Muse: return LoginHost{"Meta", "api.meta.ai", ""};
+        case Harness::Claude:
+        case Harness::Mock: break;
+    }
+    return std::nullopt;
+}
+
+std::string login_unreachable_text(Harness harness, std::string_view why) {
+    const auto host = login_host(harness);
+    if (!host) return std::string(why);
+    const std::string provider(host->provider);
+    return "Can't reach " + provider + " (" + std::string(host->host) + ": " + std::string(why) +
+           "), so the login could not be checked. It is kept, and nexus tries again once " + provider + " answers.";
 }
 
 namespace {

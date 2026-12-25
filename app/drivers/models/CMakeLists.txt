@@ -114,6 +114,22 @@ app_drivers_tlc(app_drivers_tlc_sign_in_trace_faulty_output AppDriversSignInTrac
                 PROPERTY Matches NODEADLOCK
                 WALK app_drivers_sign_in_walk DATA AppDriversSignInTraceData SEED 1 STEPS 200 FAULTY outputlifts)
 
+# A login refused in words that may be the network's (sign_in.cpp ask_login_reach), and its trace walk.
+app_drivers_tlc(app_drivers_tlc_login_reach AppDriversLoginReach AppDriversLoginReach.cfg pass NODEADLOCK)
+app_drivers_tlc(app_drivers_tlc_login_reach_believe AppDriversLoginReach witnesses/WAppDriversLoginReachBelieve.cfg
+                invariant PROPERTY BelievedOnlyWhenReached NODEADLOCK)
+app_drivers_tlc(app_drivers_tlc_login_reach_mail AppDriversLoginReach witnesses/WAppDriversLoginReachMailWhileCut.cfg
+                invariant PROPERTY NothingOpensWhileCut NODEADLOCK)
+app_drivers_tlc(app_drivers_tlc_login_reach_no_retry AppDriversLoginReach witnesses/WAppDriversLoginReachNoRetry.cfg
+                temporal NODEADLOCK)
+foreach(seed 1 2 3)
+    app_drivers_tlc(app_drivers_tlc_login_reach_trace_${seed} AppDriversLoginReachTrace AppDriversLoginReachTrace.cfg pass
+                    WALK app_drivers_login_reach_walk DATA AppDriversLoginReachTraceData SEED ${seed} STEPS 300)
+endforeach()
+app_drivers_tlc(app_drivers_tlc_login_reach_trace_faulty AppDriversLoginReachTrace AppDriversLoginReachTrace.cfg invariant
+                PROPERTY Matches
+                WALK app_drivers_login_reach_walk DATA AppDriversLoginReachTraceData SEED 1 STEPS 300 FAULTY believe)
+
 # A Codex session's start (row 2.5 part 3; sessions.cpp advance_codex_boot, sign_in.cpp codex_account_answered): the
 # model at four prompts, a reversed witness per invariant, and the seeded walk over the real manager checked against
 # it, with a faulty walk (the hold lifted by something other than the login) the model must refuse.
