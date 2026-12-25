@@ -278,7 +278,8 @@ void test_harness(drivers::Harness harness, const std::string& name) {
     rig.ask("# hangs\ngit ls-remote " + rig.host.url("o/slow.git"));
     CHECK(rig.until([&] { return std::atol(GitHostFixture::text(rig.host.root / "slow.pid").c_str()) > 1; }, 20));
     const long slow = std::atol(GitHostFixture::text(rig.host.root / "slow.pid").c_str());
-    CHECK(slow > 1 && ::kill(static_cast<pid_t>(slow), 0) == 0 && rig.eng->running_async_job_count() == 1);
+    if (slow <= 1) return;
+    CHECK(::kill(static_cast<pid_t>(slow), 0) == 0 && rig.eng->running_async_job_count() == 1);
     rig.eng->stop_ai_async_jobs("emma");
     CHECK(rig.until([&] { return rig.eng->running_async_job_count() == 0; }, 10));
     if (!rig.until([&] { return ::kill(static_cast<pid_t>(slow), 0) != 0; }, 10)) {

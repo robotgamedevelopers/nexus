@@ -87,7 +87,9 @@ struct GitHostFixture {
         CHECK(sshd > 1);
         const std::string host_key = text(root / "host.pub");
         put(home / ".ssh" / "known_hosts", "git-test " + host_key);
-        put(home / ".ssh" / "config", "Host git-emma\n  IdentityFile ~/.ssh/emma\nHost git-wren\n  IdentityFile ~/.ssh/wren\n");
+        put(home / ".ssh" / "config", "Host git-emma\n  IdentityFile ~/.ssh/emma\nHost git-wren\n  IdentityFile ~/.ssh/wren\n"
+            // ssh itself takes ~ from the password file, not from the home this test gives.
+            "Host *\n  UserKnownHostsFile " + ssh + "/known_hosts\n");
     }
     ~GitHostFixture() {
         if (sshd > 1) (void)::kill(static_cast<pid_t>(sshd), SIGTERM);
