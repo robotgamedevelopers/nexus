@@ -4,7 +4,8 @@
 #   MODELS    core/models (its *.tla and *.cfg, and witnesses/*.cfg, are copied)
 #   MODULE    the module TLC checks
 #   CFG       the configuration, relative to MODELS
-#   EXPECT    pass | invariant | deadlock: pass needs TLC's "No error has been found"; invariant needs PROPERTY named
+#   EXPECT    pass | invariant | deadlock | temporal: pass needs TLC's "No error has been found"; temporal its "Temporal
+#             properties were violated"; invariant needs PROPERTY named
 #             as the invariant TLC found violated; deadlock needs TLC's "Deadlock reached"
 #   PROPERTY  with invariant: the invariant whose violation is expected
 #   WALK      optional: a walk program, run first as `WALK SEED STEPS WORK/DATA.tla [--faulty-FAULTY]`; it writes the
@@ -91,7 +92,11 @@ elseif(EXPECT STREQUAL "deadlock")
     if(NOT out MATCHES "Deadlock reached")
         message(FATAL_ERROR "tlc.cmake: ${MODULE} ${CFG}: expected a deadlock (a step the spec does not allow); none")
     endif()
+elseif(EXPECT STREQUAL "temporal")
+    if(NOT out MATCHES "Temporal properties were violated")
+        message(FATAL_ERROR "tlc.cmake: ${MODULE} ${CFG}: expected a temporal property violated; none was")
+    endif()
 else()
-    message(FATAL_ERROR "tlc.cmake: EXPECT is ${EXPECT}, not pass, invariant or deadlock")
+    message(FATAL_ERROR "tlc.cmake: EXPECT is ${EXPECT}, not pass, invariant, deadlock or temporal")
 endif()
 message("tlc.cmake: ${MODULE} ${CFG}: ${EXPECT}${PROPERTY} as expected")

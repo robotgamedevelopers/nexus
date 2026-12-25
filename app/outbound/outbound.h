@@ -13,7 +13,8 @@
 //   - The credential is leased from the vault at the moment of use, written into one wiped buffer with the request,
 //     and wiped when the call ends, whatever its outcome. No copy of it is left in freed memory (the test
 //     outbound_secret_scan_test scans every freed block for it).
-//   - The credential is scrubbed from every error and from the answer's body.
+//   - The credential is scrubbed from every error and from the answer's body (but one that is itself a credential,
+//     HttpsCall::answer_is_credential).
 //
 // The call blocks the thread it runs on. It never runs on the engine's loop: make_https_job hands it to the async job
 // coordinator (app/engine/async_jobs.h), whose worker runs it and whose loop delivers the answer.
@@ -183,6 +184,9 @@ struct HttpsCall {
     std::optional<Credential> credential;
     std::uint64_t timeout_ms = kDefaultTimeoutMs;
     std::size_t max_response_bytes = kDefaultMaxResponseBytes;
+    // The answer's body is itself a credential (a token endpoint's), which may be the one that was sent: it is handed
+    // over as it came, and the caller wipes it. Errors and headers are scrubbed all the same.
+    bool answer_is_credential = false;
 };
 
 enum class Outcome : std::uint8_t { ok, refused, failed, timed_out, cancelled, too_large };
