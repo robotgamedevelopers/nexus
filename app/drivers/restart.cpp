@@ -154,10 +154,18 @@ Status DriverSessionManager::start_owed_work(Runtime& rt, const std::string& ses
     }
     // Down because the server went, not because this driver failed: a start that fails is counted, and tried again by the
     // next poll until kMaxFailedStarts.
-    rt.snap.driver_down = false;
+    const bool was_down = std::exchange(rt.snap.driver_down, false);
     if (faults_.owed_starts_stopped) rt.snap.stopped_by_person = false;
     const Status ds = drain_queue_internal(rt, now_ms);
+    if (store_.failed()) rt.snap.driver_down = was_down;  // memory stays as stored
     if (ds.is_ok() || rt.proc || store_.failed()) return ds;
+    if (ds.code() == Status::Code::Refused) {
+        // Something the start needs is missing: that is no failure to try three times. It is said, and waits for the next
+        // prompt, or until the login lands (start_gate.cpp).
+        rt.work_owed = false;
+        rt.snap.driver_down = true;
+        return Status::ok();
+    }
     // No driver: the session is down, not at work, and the last failed start says that no more is tried.
     if (faults_.starts_never_held) rt.snap.starts_held = false;
     rt.snap.driver_down = true;

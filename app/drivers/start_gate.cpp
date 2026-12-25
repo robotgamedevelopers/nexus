@@ -69,6 +69,7 @@ Status DriverSessionManager::refuse_start(Runtime& rt, std::string reason) {
     if (closed_meanwhile(rt)) return Status::ok();
     end_start_wait(rt);
     rt.snap.driver_down = true;
+    rt.work_owed = false;  // not tried again by the polls (restart.cpp start_owed_work)
     if (rt.restart) {
         fail_pending_restart(rt.snap.config.ai_name, reason);
         return Status::refused(std::move(reason));
@@ -84,11 +85,7 @@ Status DriverSessionManager::refuse_start(Runtime& rt, std::string reason) {
 
 Status DriverSessionManager::say_refused_wait(Runtime& rt, const Status& why) {
     if (std::any_of(rt.snap.queue.begin(), rt.snap.queue.end(), [](const auto& q) { return !q.is_peer && !q.is_wake; })) {
-        // Once for a refusal, however often a poll tries it (restart.cpp start_owed_work).
-        const std::size_t before = rt.snap.transcript.size();
-        const std::string last = before == 0 ? std::string() : rt.snap.transcript[before - 1].text;
         say_start_refused(rt, why);
-        if (before != 0 && rt.snap.transcript[before].text == last) rt.snap.transcript.resize(before);
     } else if (rt.snap.last_error_message != scrub_text(why.message())) {  // else the start recorded itself (Codex's boot)
         rt.snap.last_turn_errored = true;
         rt.snap.last_error_code = "driver_start";
