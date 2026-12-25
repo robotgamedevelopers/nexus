@@ -348,6 +348,7 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/picker_facts.cpp
         engine/session_actions.cpp
         engine/prompt_keys.cpp
+        engine/prompt_file.cpp
         engine/secret_service.h
         engine/secret_service.cpp
         engine/session_life.cpp

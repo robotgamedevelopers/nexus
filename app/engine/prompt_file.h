@@ -1,8 +1,6 @@
-// What a paste or a drop is taken as. v1.0.80 src/paste_read.h PasteJoin, once both of its answers are in:
-// a failed read, else the files, else an image, else the text. A paste of files does not also insert the text.
-// No clock and no files: the caller reads, attaches, and says so.
-//
-// The prompt still takes only the text (route_input's paste). This reports that, so the order can be tested red.
+// What a paste or a drop is taken as. v1.0.80 src/paste_read.h PasteJoin, once both of its
+// answers are already in one input: a failed read, else the files, else an image, else the text.
+// A paste of files does not also insert the text. No clock and no bytes: the caller reads, attaches, and says so.
 #pragma once
 
 #include <cstdint>
@@ -17,10 +15,11 @@ enum class PromptFileStep : std::uint8_t {
     Nothing,
 };
 
-inline PromptFileStep prompt_file_step(bool read_failed, bool has_files, bool has_image, bool has_text) noexcept {
-    (void)read_failed;
-    (void)has_files;
-    (void)has_image;
+inline PromptFileStep prompt_file_step(bool read_failed, bool has_files, bool has_image,
+                                       bool has_text) noexcept {
+    if (read_failed) return PromptFileStep::Failed;
+    if (has_files) return PromptFileStep::Files;
+    if (has_image) return PromptFileStep::Image;
     if (has_text) return PromptFileStep::Text;
     return PromptFileStep::Nothing;
 }

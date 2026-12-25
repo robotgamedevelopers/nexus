@@ -1,4 +1,5 @@
 #include "app/engine/engine.h"
+#include "app/engine/prompt_file.h"
 #include "app/engine/outbound_tools.h"
 #include "app/broker/bus_timer_port.h"
 #include "app/broker/bus_duty_host.h"
@@ -7025,6 +7026,17 @@ void UnifiedWindowEngine::route_input(const core::interface::Input& input) {
         checkpoint_composers();
         return;
     }
+    // Files or a picture, before the painter: it would also insert the text. Text stays on this path.
+    if (input.kind == InputKind::paste || input.kind == InputKind::drop) {
+        const auto step = prompt_file_step(input.read_failed, !input.files.empty(), input.image_bytes > 0,
+                                           !input.text.empty());
+        if (step == PromptFileStep::Failed || step == PromptFileStep::Files || step == PromptFileStep::Image) {
+            take_clipboard(input, core::platform::Handle{});
+            checkpoint_roster_selection();
+            checkpoint_composers();
+            return;
+        }
+    }
     if (window_host_ && starlark_ && window_host_->input(window_host_context(input_frame_seq_), input)) {
         checkpoint_composers();
         checkpoint_roster_selection();
@@ -7078,7 +7090,8 @@ void UnifiedWindowEngine::route_input(const core::interface::Input& input) {
         break;
     }
     case InputKind::paste:
-        if (!input.text.empty()) (void)shell_.insert_committed_text(input.text, now_sec);
+    case InputKind::drop:
+        take_clipboard(input, core::platform::Handle{});
         break;
     case InputKind::text:
         if (input.composing) shell_.update_composing_text(input.text, input.key_code, input.key_sym);
@@ -7091,7 +7104,6 @@ void UnifiedWindowEngine::route_input(const core::interface::Input& input) {
         shell_.cancel_transcript_drag();
         break;
     case InputKind::key_up:
-    case InputKind::drop:   // the composer takes a drop (row 4.4)
         break;
     }
     checkpoint_roster_selection();
@@ -7665,6 +7677,15 @@ public:
 
     Status on_input(const core::interface::Input& input) override {
         win_.route_input(input);
+        return say_overlay();
+    }
+
+    Status on_clipboard(const core::interface::Input& input, Handle image) override {
+        const auto step = prompt_file_step(input.read_failed, !input.files.empty(), input.image_bytes > 0,
+                                           !input.text.empty());
+        // Text stays on the input path, so the painter can still quote it or file a long paste.
+        if (step == PromptFileStep::Text || step == PromptFileStep::Nothing) return on_input(input);
+        win_.take_clipboard(input, std::move(image));
         return say_overlay();
     }
 

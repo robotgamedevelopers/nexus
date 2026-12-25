@@ -856,6 +856,8 @@ public:
     sync::Status tick_window_sync();
     void follow_link(double now_sec);   // whether the server is lost, for the window's "Disconnected" card
     void route_input(const core::interface::Input& input);
+    // A paste or a drop, files then an image then text (prompt_file.h). `image` is the picture, closed here.
+    void take_clipboard(const core::interface::Input& input, core::platform::Handle image);
 
     // Where the next frames of render_surface_rgba go, when not only into its pixels (window_host.h Target); null: only
     // there. The caller's, and read and written by each frame until set again.
