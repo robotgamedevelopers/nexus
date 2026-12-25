@@ -149,7 +149,8 @@ private:
                 return record("done");
             case 5:
                 if (!open || below(3) != 0) return;
-                say(R"({"type":"rate_limit_event","rate_limit_info":{"status":"rejected","message":"out"}})");
+                say(R"({"type":"rate_limit_event","rate_limit_info":{"status":"rejected","rateLimitType":"five_hour","resetsAt":1900000000}})");
+                say(R"({"type":"result","subtype":"error_during_execution","is_error":true})");
                 if (snap().child_count == 0) agents_.clear();
                 return record("limit");
             case 6:
