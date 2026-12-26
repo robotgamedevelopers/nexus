@@ -163,7 +163,9 @@ RosterAiSettings roster_ai_settings(const migration::V1Registry& reg, std::size_
     if (out.memory_on) out.memory_dir = ai.memory_dir;
 
     out.old_homes = ai.old_homes;
-    out.keeps_out = reg.limit_keeps_out;
+    // For a limited AI only, as v1 (driver.ts: --keep-out comes with --limit cwd); the others read nothing there either,
+    // as the wall reads only what it names.
+    if (out.limited) out.keeps_out = reg.limit_keeps_out;
     out.home_root = reg.home_root;
     out.instances = ai.instances;
     return out;

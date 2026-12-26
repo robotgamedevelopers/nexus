@@ -8204,6 +8204,14 @@ void test_codex_shell_gets_no_keychain_names() {
     plain.limited = false;
     CHECK(given_once(codex_config_overrides(plain, "", "", false)));
 
+    // Codex's own sandbox is off for every one of them, a limited AI too: the wall is round the whole process, and macOS
+    // refuses a sandbox inside it, so with workspace-write no command of a limited AI ran.
+    for (const WallOptions& w : {admin, walled, plain}) {
+        const auto argv = codex_config_overrides(w, "", "", false);
+        CHECK(std::count(argv.begin(), argv.end(), "sandbox_mode=\"danger-full-access\"") == 1);
+        for (const auto& a : argv) CHECK(a.find("workspace") == std::string::npos);
+    }
+
     HarnessLaunchOptions opts;
     opts.harness = Harness::Codex;
     opts.binary = "/usr/bin/codex";

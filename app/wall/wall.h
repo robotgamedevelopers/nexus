@@ -134,6 +134,12 @@ struct WallPolicySpec {
     std::vector<std::uint16_t> net_egress_tcp;
     // Directories that stay readable but are never writable, even inside a write grant (v1's --deny-write).
     std::vector<std::string> deny_write;
+    // Places kept out that lie inside a grant (macOS only; the Linux wall refuses them, deny_inside, as it cannot hold a
+    // hole in a grant). The directories between the grant and each cannot be moved or removed, or a rename would take
+    // the place out from under its path.
+    std::vector<std::string> inner_deny_dirs;
+    // Paths that cannot be moved or removed, though what is in them can be written (macOS only).
+    std::vector<std::string> keep_in_place;
     bool no_ssh = true;
     bool strip_agent_env = true;
     bool no_unix_sockets_in_writes = true;

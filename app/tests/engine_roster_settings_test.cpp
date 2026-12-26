@@ -339,7 +339,9 @@ void every_setting_every_harness() {
             // What provisioning set, from the roster.
             CHECK(snap->config.limited == seat.memory_on);
             CHECK(snap->config.max_subagents == (seat.memory_on ? 7u : 11u));
-            CHECK(snap->config.keep_out == std::vector<std::string>{s.kept.string()});
+            // For a limited AI only, as v1.
+            CHECK(snap->config.keep_out == (seat.memory_on ? std::vector<std::string>{s.kept.string()}
+                                                           : std::vector<std::string>{}));
             CHECK(snap->config.read_dirs == std::vector<std::string>{old_home(s, seat.name)});
             CHECK(snap->config.memory_off == !seat.memory_on);
             CHECK(snap->config.memory_dir == (seat.memory_on ? memory : std::string()));
@@ -379,12 +381,10 @@ void every_setting_every_harness() {
                 CHECK(has_arg(argv, "model=\"model-" + name + "\""));
                 CHECK(has_arg(argv, "model_reasoning_effort=\"high\""));
                 CHECK(has_arg(argv, "agents.max_concurrent_threads_per_session=" + max));
-                CHECK(has_arg(argv, seat.memory_on ? "sandbox_mode=\"workspace-write\""
-                                                   : "sandbox_mode=\"danger-full-access\""));
+                CHECK(has_arg(argv, "sandbox_mode=\"danger-full-access\""));  // limited or not: the wall is round it
                 CHECK(has_arg(argv, "features.memories=false") == !seat.memory_on);
                 CHECK(has_arg(argv, "memories.generate_memories=false") == !seat.memory_on);
                 CHECK(has_arg(argv, "memories.use_memories=false") == !seat.memory_on);
-                if (seat.memory_on) CHECK(any_arg_contains(argv, "writable_roots=") && any_arg_contains(argv, memory));
             } else if (provider == "grok") {
                 CHECK(env_of(l.spec, "GROK_MAX_CONCURRENT_SUBAGENTS") == max);
                 CHECK(env_of(l.spec, "GROK_MEMORY") == (seat.memory_on ? "<unset>" : "0"));
@@ -413,7 +413,7 @@ void every_setting_every_harness() {
 #elif defined(__APPLE__)
             CHECK(any_arg_contains(argv, old_home(s, seat.name)));
             CHECK(!any_arg_contains(argv, done_home(s, seat.name)));
-            CHECK(any_arg_contains(argv, s.kept.string()));
+            CHECK(any_arg_contains(argv, s.kept.string()) == seat.memory_on);  // a limited AI's only
             if (seat.memory_on) CHECK(any_arg_contains(argv, memory));
 #endif
         }

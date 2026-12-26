@@ -148,3 +148,21 @@ process (`account_runtime.process_env`), the project shell (`project_tools.guard
 shell, whose policy names every pair again since it drops `GIT_CONFIG_KEY_n` (`git_grant.no_keychain_env`). Every
 harness is a row of `tests/driver/no_keychain_cases.json`, which the launcher's, the RPC driver's and the Claude
 driver's tests answer; `tests/driver/no_keychain_check.py`, run by hand, proves it on a real git against local servers.
+
+## v2: what a walled AI's wall does not keep
+
+nexus v2 puts one wall round an AI's whole harness (`sandbox-exec` on macOS, Landlock and seccomp on Linux). Codex's own
+sandbox, which would be a second one round each command, is off: macOS refuses a sandbox inside a sandbox. Known limits:
+
+- **An AI's shell can read its own harness login.** Codex, Grok, Antigravity and Muse keep theirs in a file in the AI's own
+  account home, which the harness must read, and the AI's commands run inside the same wall. v1 ran each Codex command
+  in Codex's own sandbox, which hid that file from it. No other AI's login can be read. Claude's token is handed over on
+  a descriptor, not as a file.
+- **What git runs is kept from a limited AI in one place only: the repository at the top of its work directory, on macOS.**
+  There it cannot write `.git/hooks`, `.git/config` or `.git/commondir`, nor a `.git` that is a file, nor move `.git`
+  away. Its own commits, branches and tags work. Not covered: a repository the AI makes there itself, until its next
+  start; a repository elsewhere in the work directory that a `.git` file or link names; any repository in a directory
+  below, which git also enters from the top when it is a submodule; and everything on Linux, whose wall cannot hold a read-only place inside a writable one. So using git as yourself in an AI's directory
+  can run what the AI wrote: look first, or work on a clone.
+- **`limit_keeps_out` inside an AI's own directory** is held on macOS and refused on Linux, for the same reason: the AI does
+  not start, and says why.

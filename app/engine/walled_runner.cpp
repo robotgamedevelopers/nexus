@@ -1309,11 +1309,22 @@ Status WalledProcessRunner::prepare_request(const WalledRunRequest& req, const W
         }
 
         const std::vector<std::string> login_homes = detect_login_homes(seat.account_home);
+        // A kept-out place that holds the seat's own directories does not keep it from them (as for its harness:
+        // wall_enforcer.cpp place_keep_out). The wall reads only what it names, so the rest of the place stays closed; a
+        // read root that is in it, or holds it, is refused.
+        std::vector<std::string> own_roots;
+        for (const std::string& rw : seat.rw_roots) own_roots.push_back(canonical_or_weak(rw));
+        if (!seat.account_home.empty()) own_roots.push_back(canonical_or_weak(seat.account_home));
         std::vector<std::string> keep_out_clean;
-        keep_out_clean.reserve(seat.keep_out.size());
+        std::vector<std::string> keep_out_around;
+        std::vector<std::string> keep_out_kept;  // as configured, for the wall
         for (const std::string& ko : seat.keep_out) {
             const std::string c = canonical_or_weak(ko);
-            if (!c.empty()) keep_out_clean.push_back(c);
+            if (c.empty()) continue;
+            const bool around = std::any_of(own_roots.begin(), own_roots.end(),
+                                            [&](const std::string& o) { return !o.empty() && is_same_or_under(o, c); });
+            (around ? keep_out_around : keep_out_clean).push_back(c);
+            if (!around) keep_out_kept.push_back(ko);
         }
         std::vector<std::string> deny_write_clean;
         deny_write_clean.reserve(seat.deny_write.size());
@@ -1353,6 +1364,14 @@ Status WalledProcessRunner::prepare_request(const WalledRunRequest& req, const W
                     canon_ro, /*is_write=*/false, state_clean, seat.seat_name, login_homes, keep_out_clean);
                 !st.ok()) {
                 return st;
+            }
+            const bool in_own = std::any_of(own_roots.begin(), own_roots.end(), [&](const std::string& o) {
+                return !o.empty() && is_same_or_under(canon_ro, o);
+            });
+            for (const std::string& ko : keep_out_around) {
+                if (!in_own && (is_same_or_under(canon_ro, ko) || is_same_or_under(ko, canon_ro))) {
+                    return Status{Code::invalid, 0, "wall refused: path lies inside seat keep_out floor"};
+                }
             }
             rw_and_ro_verified.push_back(VerifiedRoot{fs::path(raw_ro).lexically_normal(), canon_ro});
             effective_ro.push_back(canon_ro);
@@ -1415,7 +1434,7 @@ Status WalledProcessRunner::prepare_request(const WalledRunRequest& req, const W
         wreq.working_directory = confined_cwd;
         wreq.rw_paths = std::move(effective_rw);
         wreq.ro_paths = std::move(effective_ro);
-        wreq.keep_out = seat.keep_out;
+        wreq.keep_out = keep_out_kept;
         wreq.deny_write = seat.deny_write;
         wreq.sibling_homes = seat.sibling_homes;
         if (req.inherit_session_net_tcp) {
