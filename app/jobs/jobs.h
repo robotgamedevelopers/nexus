@@ -556,6 +556,11 @@ public:
     [[nodiscard]] Status declare(const std::string& owner, const std::string& what, const std::string& until_spec,
                    const std::string& how_to_stop, OwnedEntry& out, const std::string& origin = {});
     [[nodiscard]] Status release(const std::string& owner, const std::string& id);
+    // Whether declare (without an until) or a release would be refused now. Nothing is written: for a caller that must
+    // commit work of its own first.
+    [[nodiscard]] Status check_declare(const std::string& owner, const std::string& what,
+                                       const std::string& how_to_stop) const;
+    [[nodiscard]] Status check_release() const;
     std::vector<OwnedEntry> list(const std::string& owner) const;
     // Automatic hooks for nexus_ssh in-flight jobs (docs/coming-back.md "Jobs on other machines").
     Status note_ssh_job_started(const std::string& owner, const std::string& host, const std::string& job_id,
