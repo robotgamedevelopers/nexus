@@ -11,6 +11,7 @@
 //   --order runs just the two cross-queue order checks.
 //   An odd seed walks Antigravity, which is written no steer while it answers, so that the session holds it; an even one
 //   the Mock harness, which is written it at once.
+//   --faulty-heldorder inverts two parked bodies in the decoded observation (seed 3323).
 #include "app/bus/bus.h"
 #include "app/drivers/json.h"
 #include "app/drivers/child_process.h"
@@ -287,9 +288,11 @@ int main(int argc, char** argv) {
     w.antigravity = seed % 2 == 1;
     bool reverse_order = false;
     bool stale_claim = false;
+    bool held_order = false;
     if (argc >= 5) {
         if (std::strcmp(argv[4], "--faulty-dropped") == 0) w.faults.forget_turn_gives = true;
         else if (std::strcmp(argv[4], "--faulty-forgetssteers") == 0) w.faults.forget_steer_gives = true;
+        else if (std::strcmp(argv[4], "--faulty-heldorder") == 0) held_order = true;
         else if (std::strcmp(argv[4], "--faulty-stale") == 0) stale_claim = true;
         else if (std::strcmp(argv[4], "--faulty-order") == 0) reverse_order = true;
         else if (std::strcmp(argv[4], "--faulty-twoplaces") == 0) w.faults.stop_keeps_gives = true;
@@ -329,7 +332,7 @@ int main(int argc, char** argv) {
             std::fprintf(stderr, "cut_mail_walk: cannot read persisted ownership\n");
             std::exit(1);
         }
-        std::string claims, local, batch;
+        std::string claims, local, held_queue, batch;
         const auto add = [](std::string& list, std::size_t id) {
             if (!list.empty()) list += ", ";
             list += std::to_string(id);
@@ -354,23 +357,48 @@ int main(int argc, char** argv) {
             injected = true;
         }
         std::array<bool, kMsgs> claimed{};
-        const auto project = [&](std::uint64_t attempt, bool queued) {
-            auto& list = queued ? local : claims;
+        const auto project = [&](std::uint64_t attempt) {
             const auto found = attempts.find(attempt);
             if (found == attempts.end()) {
-                add(list, 0);  // invalid reference, outside the model's message numbers
+                add(claims, 0);  // invalid reference, outside the model's message numbers
                 return;
             }
             for (const auto id : found->second) {
-                if (current[id - 1] != attempt || (!queued && claimed[id - 1])) add(list, 0);
-                if (!queued) claimed[id - 1] = true;
-                add(list, id);
+                if (current[id - 1] != attempt || claimed[id - 1]) add(claims, 0);
+                claimed[id - 1] = true;
+                add(claims, id);
             }
         };
         for (const auto* gives : {&saved.turn_gives, &saved.unwritten_turn_gives, &saved.cut_gives, &saved.unwritten_cut_gives})
-            for (auto attempt : *gives) project(attempt, false);
-        for (const auto& q : saved.queue)
-            if (q.give != 0) project(q.give, true);
+            for (auto attempt : *gives) project(attempt);
+        // Seed 3323 parks a two-message steer at its second stop. Invert only
+        // the bodies in the decoded copy, preserving the shared delivery ID.
+        if (held_order && trace.size() == 4 && op == "stop" && saved.queue.size() == 1) {
+            auto& text = saved.queue.front().text;
+            const auto a = text.find(body(0));
+            const auto b = text.find(body(1));
+            if (a < b && b != std::string::npos && current[0] != 0 && current[0] == current[1]) {
+                text.replace(b, body(1).size(), body(0));
+                text.replace(a, body(0).size(), body(1));
+                injected = true;
+            }
+        }
+        // A delivery ID identifies the bundle, but only its bytes give the order.
+        const auto read_bundle = [&](const auto& prompt, std::string& list) {
+            const auto& text = prompt.text;
+            std::size_t seen = 0;
+            for (auto pos = text.find("MAIL-"); pos != std::string::npos; pos = text.find("MAIL-", pos + 5)) {
+                for (std::size_t i = 0; i < kMsgs; ++i) {
+                    if (text.compare(pos, body(i).size(), body(i)) != 0) continue;
+                    add(list, prompt.give != 0 && current[i] == prompt.give ? i + 1 : 0);
+                    ++seen;
+                    break;
+                }
+            }
+            if (prompt.give != 0 && seen == 0) add(list, 0);
+        };
+        for (const auto& q : saved.queue) read_bundle(q, local);
+        for (const auto& p : s->pending_steers) read_bundle(p, held_queue);
         // Scan by byte offset, including repeated tokens in the same write.
         for (; observed < w.prompts.size(); ++observed) {
             const auto& line = w.prompts[observed];
@@ -427,7 +455,8 @@ int main(int argc, char** argv) {
         }
         trace.push_back("[op |-> \"" + op + "\", m |-> " + std::to_string(m) + ", stage |-> <<" + stages +
                         ">>, writes |-> <<" + writes + ">>, marked |-> <<" + marked + ">>, batch |-> <<" + batch +
-                        ">>, claims |-> {" + claims + "}, local |-> <<" + local + ">>, open |-> " +
+                        ">>, claims |-> {" + claims + "}, local |-> <<" + local + ">>, heldQ |-> <<" +
+                        held_queue + ">>, open |-> " +
                         tb(s->open_turn != 0) + ", nonPeer |-> " + tb(s->open_turn != 0 && !s->open_turn_is_peer) +
                         ", stopped |-> " + tb(s->stopped_by_person) + "]");
         ++kinds[op];
@@ -502,6 +531,10 @@ int main(int argc, char** argv) {
                 return 1;
             }
         }
+    }
+    if (held_order && !injected) {
+        std::fprintf(stderr, "cut_mail_walk: no parked pair for held order witness\n");
+        return 1;
     }
     if (stale_claim && !injected) {
         std::fprintf(stderr, "cut_mail_walk: no replayed opener for stale claim witness\n");

@@ -28,7 +28,7 @@ TraceMatches ==
     /\ TraceOrder = M!RecoveryQueue(TraceHolds, <<1>>, <<2>>)
     /\ i > 1 => LET r == Trace[i - 1] IN
              /\ stage = r.stage /\ writes = r.writes /\ marked = r.marked
-             /\ claims = r.claims /\ local = r.local /\ batch = r.batch
+             /\ claims = r.claims /\ local = r.local /\ heldQ = r.heldQ /\ batch = r.batch
              /\ open = r.open /\ nonPeer = r.nonPeer /\ stopped = r.stopped
 
 traceVars == <<stage, steered, again, writes, marked, open, nonPeer, stopped, restarts, claims, local, heldQ, priority, waiting, sent, batch, woken, cuts, i>>
