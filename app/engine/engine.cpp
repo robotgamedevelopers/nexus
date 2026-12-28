@@ -4154,6 +4154,7 @@ void UnifiedServerEngine::announce_store_log_damage() {
 // Every commit is on the disk when it is made, so a job that does not hear its cancel, and is still joined by close() when
 // core's time is up, loses nothing of the store's.
 void UnifiedServerEngine::stop() {
+    stop_claude_renewals();     // first: one not committed yet must not begin while the drivers end
     if (open_) {
         if (const auto jobs = shared_async_jobs()) jobs->shutdown(/*join=*/false);
         if (drivers_) drivers_->end_drivers();
