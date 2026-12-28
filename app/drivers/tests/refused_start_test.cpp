@@ -242,6 +242,21 @@ void the_end_of_a_stop_is_no_failure() {
     CHECK(!r.s().stopped_by_person && r.s().queue.size() == 1);
 }
 
+// Ending a stop in another tab cannot lift a launch refusal when there is nothing here to try.
+void the_end_of_an_empty_stop_keeps_the_refusal() {
+    Rig r;
+    r.add();
+    r.login_refuses = "no-credential: none";
+    CHECK(r.say("stopped words").is_ok());
+    CHECK(r.mgr->start_is_refused("1") && r.s().driver_down && r.s().queue.size() == 1);
+    CHECK(r.mgr->blank_slate("1").is_ok() && r.s().queue.empty());
+    CHECK(r.mgr->end_stop_by_person("1", ++r.now).is_ok());
+    CHECK(!r.s().stopped_by_person && r.s().queue.empty());
+    CHECK(r.mgr->start_is_refused("1") && r.s().driver_down && r.host.spawned == 0);
+    r.login_refuses.clear();
+    CHECK(r.say("new words").is_ok() && r.host.spawned == 1);
+}
+
 // A start whose process does not come up, or ends before its first line, has failed: nothing it needs is missing. The
 // prompt is kept, the polls try it again, and after three in a row it is held and said once (v1 supervisor.cpp:1893-1929);
 // the next prompt tries from a count of 0.
@@ -330,6 +345,7 @@ int main() {
     a_sign_in_hold_is_tried_again();
     stored_through_the_start();
     the_end_of_a_stop_is_no_failure();
+    the_end_of_an_empty_stop_keeps_the_refusal();
     a_failed_start_is_tried_three_times();
     a_refused_start_is_not_tried_by_itself();
     the_words_are_the_engines();

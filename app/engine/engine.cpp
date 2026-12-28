@@ -1,4 +1,5 @@
 #include "app/engine/engine.h"
+#include "app/engine/opening_notice.h"
 #include "app/engine/outbound_tools.h"
 #include "app/engine/bus_wake_sink.h"
 #include "app/broker/bus_timer_port.h"
@@ -1767,6 +1768,7 @@ Status UnifiedServerEngine::open(
     owned_driver_proc_host_.reset();
     store_.reset();
     fs_.reset();
+    open_refused_ = false;
     const Status status = open_components(is_restart_recovery, live_drivers);
     if (!status.ok()) close();
     return status;
@@ -1791,14 +1793,19 @@ Status UnifiedServerEngine::open_components(
     if (cfg_.state_dir.empty()) {
         return Status{Code::invalid, 0, "UnifiedServerEngine: empty state_dir"};
     }
+    // Refused by what a person mends, or by who holds a lock: no other build would open it either (open_refused).
+    const auto refuse = [this](Status why) {
+        open_refused_ = true;
+        return why;
+    };
     // An import that did not finish (app/migration/importer.h) is never opened: it is not a whole state directory.
     if (const migration::Status gate = migration::check_state_dir_openable(cfg_.state_dir); !gate.ok()) {
-        return Status{Code::invalid, 0, gate.message + (gate.fix.empty() ? "" : "; " + gate.fix)};
+        return refuse(Status{Code::invalid, 0, gate.message + (gate.fix.empty() ? "" : "; " + gate.fix)});
     }
     ConfiguredRoster loaded;
-    if (Status rs = load_configured_roster(cfg_.state_dir, loaded); !rs.ok()) return rs;
+    if (Status rs = load_configured_roster(cfg_.state_dir, loaded); !rs.ok()) return refuse(rs);
     DriverBinaries binaries;
-    if (Status parsed = load_driver_binaries(cfg_.state_dir, binaries); !parsed.ok()) return parsed;
+    if (Status parsed = load_driver_binaries(cfg_.state_dir, binaries); !parsed.ok()) return refuse(parsed);
     roster_owner_ = std::move(loaded.owner);
     roster_org_ = std::move(loaded.workspace_org);
     roster_mas_owner_ = std::move(loaded.mas_owner);
@@ -1827,9 +1834,10 @@ Status UnifiedServerEngine::open_components(
     store_opts.create_if_missing = true;
     const store::Status st_open = store::Store::open(*store_fs, cfg_.state_dir + "/store", store_opts, store_);
     if (!st_open.is_ok()) {
-        return Status{Code::os, 0, "A2 Store::open failed: " + st_open.message()};
+        const Status why{Code::os, 0, "A2 Store::open failed: " + st_open.message()};
+        return st_open.code() == store::Status::Code::Busy ? refuse(why) : why;
     }
-    if (const auto gs = resolve_server_guid(*store_, cfg_, server_guid_); !gs.ok()) return gs;
+    if (const auto gs = resolve_server_guid(*store_, cfg_, server_guid_); !gs.ok()) return refuse(gs);
     for (const auto& [actor, grant] : cfg_.initial_grants) {
         if (Status gs = seed_initial_grant(actor, grant); !gs.ok()) return gs;
     }
@@ -1861,17 +1869,18 @@ Status UnifiedServerEngine::open_components(
     // A3: Post-Quantum Vault
     vault_ = std::make_unique<vault::VaultStore>(cfg_.state_dir + "/vault", cfg_.vault_wrap_store, roster_mas_owner_);
     if (const auto vs = vault_->load(); !vs.ok()) {
-        return Status{Code::os, 0, "A3 VaultStore::load failed: " + vs.message};
+        // Its key's store is locked, say, or its files do not read: the vault is the installation's, not the build's.
+        return refuse(Status{Code::os, 0, "A3 VaultStore::load failed: " + vs.message});
     }
     if (vault_->find_seat("server") == nullptr) {
         if (const auto cs = vault_->create_seat_identity(
                 "server", "server", vault::parse_owner(roster_owner_), server_pq_id_, false, true);
             !cs.ok()) {
-            return Status{Code::os, 0, "A3 create_seat_identity failed: " + cs.message};
+            return refuse(Status{Code::os, 0, "A3 create_seat_identity failed: " + cs.message});
         }
     } else {
         if (const auto ls = vault_->load_local_identity("server", server_pq_id_); !ls.ok()) {
-            return Status{Code::os, 0, "A3 load_local_identity failed: " + ls.message};
+            return refuse(Status{Code::os, 0, "A3 load_local_identity failed: " + ls.message});
         }
     }
     for (std::size_t i = 0; i < roster_ais_.size(); ++i) {
@@ -1880,7 +1889,7 @@ Status UnifiedServerEngine::open_components(
         if (const auto* existing = vault_->find_seat(ai_name); existing != nullptr) {
             if (existing->is_admin != is_admin) {
                 if (const auto sa = vault_->set_seat_admin(ai_name, is_admin); !sa.ok()) {
-                    return Status{Code::os, 0, "A3 set_seat_admin failed: " + sa.message};
+                    return refuse(Status{Code::os, 0, "A3 set_seat_admin failed: " + sa.message});
                 }
             }
             continue;
@@ -1889,7 +1898,7 @@ Status UnifiedServerEngine::open_components(
         if (const auto cs = vault_->create_seat_identity(
                 ai_name, ai_name, vault::parse_owner(roster_owner_), ai_id, is_admin, false);
             !cs.ok()) {
-            return Status{Code::os, 0, "A3 create_seat_identity failed: " + cs.message};
+            return refuse(Status{Code::os, 0, "A3 create_seat_identity failed: " + cs.message});
         }
     }
     if (!roster_ais_.empty()) {
@@ -1899,7 +1908,7 @@ Status UnifiedServerEngine::open_components(
             const bool in_roster = std::find(roster_ais_.begin(), roster_ais_.end(), seat_rec.seat) != roster_ais_.end();
             if (!in_roster) {
                 if (const auto sa = vault_->set_seat_admin(seat_rec.seat, false); !sa.ok()) {
-                    return Status{Code::os, 0, "A3 demote removed seat failed: " + sa.message};
+                    return refuse(Status{Code::os, 0, "A3 demote removed seat failed: " + sa.message});
                 }
             }
         }
@@ -2340,7 +2349,7 @@ Status UnifiedServerEngine::open_components(
         return there.type() != std::filesystem::file_type::not_found;
     });
     if (loaded.files_present) {
-        if (Status rs = fill_launch_roster(loaded, binaries, live_drivers == nullptr); !rs.ok()) return rs;
+        if (Status rs = fill_launch_roster(loaded, binaries, live_drivers == nullptr); !rs.ok()) return refuse(rs);
         drivers_->set_start_refusal([this](const drivers::SessionConfig& tab) { return tab_start_refusal(launch_roster_, tab); });
         Status provisioned;
         const auto stored = drivers_->in_one_commit([&] {
@@ -7439,7 +7448,10 @@ public:
         : host_(host), conn_(conn), eng_(eng), transport_(transport) {}
 
     Status start_server(bool recovery) {
-        if (Status st = eng_.open(recovery); !st.ok()) return st;
+        {
+            const OpeningNotice opening([this] { return host_.say_opening(conn_).ok(); });
+            if (Status st = eng_.open(recovery); !st.ok()) return st;
+        }
         sync::ServerOptions sync_options;
         sync_options.expose_kind = local_window_record_kind;
         return eng_.start_sync_channel(transport_, std::move(sync_options));
@@ -7903,16 +7915,22 @@ int run_unified_l6_side(
     L6SyncTransport transport(host, borrowed.handle);
 
     if (side == core::interface::Side::server) {
+        // The hello first, which core gives two seconds: what follows can take longer, and says so, or is
+        // refused, which core takes as that only from an application it has met.
+        if (Status s = host.handshake(borrowed.handle); !s.ok()) {
+            write_opt_error(options, s.what);
+            return static_cast<int>(s.code);
+        }
         if (Status rs = resolve_state_dir(cfg.state_dir, std::getenv("NEXUS_ENGINE_STATE_DIR"),
                                           std::getenv("NEXUS_APP_ROOT"), cfg.state_dir);
             !rs.ok()) {
             write_opt_error(options, "nexus_app_run_server: " + rs.what);
-            return static_cast<int>(rs.code);
+            return core::interface::kOpenRefusedExit;
         }
         {
             if (const vault::Status ws = give_server_wrap_store(cfg); !ws.ok()) {
                 write_opt_error(options, "nexus_app_run_server: " + ws.format());
-                return static_cast<int>(Code::invalid);
+                return core::interface::kOpenRefusedExit;
             }
         }
         // The L6 application host provides a local IPC connection. SSP constructs
@@ -7922,26 +7940,22 @@ int run_unified_l6_side(
         // Core asks this side to end by closing its connection (core/boot/ordered_stop.h): its drivers get their time, and
         // then the store closes. A side that failed, its store among it, ends at once, to be started again; but for a window
         // that stopped reading, whose dropped link reads as a closed one here.
-        const auto asked_to_end = [&server_eng](const Status& why) {
-            if (why.code == Code::closed) server_eng.stop();
+        const auto asked_to_end = [&server_eng, &host](const Status& why) {
+            if (why.code == Code::closed || host.link_closed()) server_eng.stop();
         };
         L6ServerHandler handler(host, borrowed.handle, server_eng, transport);
         if (!hcfg.require_handover) {
             if (Status st = handler.start_server(false); !st.ok()) {
+                asked_to_end(st);
                 write_opt_error(options, st.what);
-                return static_cast<int>(st.code);
+                return server_eng.open_refused() ? core::interface::kOpenRefusedExit : static_cast<int>(st.code);
             }
-        }
-        if (Status s = host.handshake(borrowed.handle); !s.ok()) {
-            asked_to_end(s);
-            write_opt_error(options, s.what);
-            return static_cast<int>(s.code);
         }
         while (!host.can_mark_ready()) {
             if (Status s = host.recv_once(borrowed.handle, handler); !s.ok()) {
                 asked_to_end(s);
                 write_opt_error(options, s.what);
-                return static_cast<int>(s.code);
+                return server_eng.open_refused() ? core::interface::kOpenRefusedExit : static_cast<int>(s.code);
             }
         }
         if (Status s = host.mark_ready(borrowed.handle, "nexus-engine-server-ready"); !s.ok()) {
@@ -7999,6 +8013,8 @@ int run_unified_l6_side(
                 wait_for_message(borrowed.handle, kDriversQuietWaitMs);
             }
         }
+        // Sync can queue a failed send for retry and return success. The host already saw the close.
+        asked_to_end(Status{});
         return 0;
     }
 

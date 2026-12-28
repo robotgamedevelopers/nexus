@@ -9277,6 +9277,48 @@ static void test_claude_own_turn_is_the_wake() {
     std::printf("  PASS test_claude_own_turn_is_the_wake\n");
 }
 
+static void test_claude_own_turn_leaves_deferred_return_owed() {
+    pr1280::Rig r("/claude-deferred-return", Harness::Claude);
+    CHECK(r.mgr->submit_prompt("s", "first").is_ok());
+    const std::string near_cap(max_write_line_bytes(Harness::Claude) - 1024u, 'A');
+    CHECK(r.mgr->submit_prompt("s", near_cap).is_ok());
+    CHECK(r.mgr->handle_driver_crash("s", std::string(2048u, 'r')).is_ok());
+    CHECK(r.mgr->admin_start("s", true, 2000).is_ok());
+    CHECK(r.snap().open_turn != 0 && r.snap().queue.empty());
+    CHECK(r.host.last != nullptr && !r.host.last->written.empty());
+    if (r.host.last == nullptr || r.host.last->written.empty()) return;
+    CHECK(r.host.last->written.back().find(near_cap) != std::string::npos);
+    CHECK(r.host.last->written.back().find("RETURNED:") == std::string::npos);
+    CHECK(r.snap().return_owed == 1 && !r.snap().return_carried && r.snap().return_sent_count == 0);
+
+    CHECK(r.feed(
+        R"({"type":"system","subtype":"task_started","task_id":"bg1","run_id":"r1","task_type":"local_agent","is_backgrounded":true,"description":"audit"})"
+        "\n", 2100).is_ok());
+    CHECK(r.feed(pr1280::kClaudeResult, 2200).is_ok());
+    CHECK(r.snap().open_turn == 0 && r.snap().child_count == 1);
+    CHECK(r.feed(
+        R"({"type":"system","subtype":"task_notification","task_id":"bg1","run_id":"r1","status":"completed","summary":"found two"})"
+        "\n", 2300).is_ok());
+    const int writes = r.host.write_attempts;
+    CHECK(r.feed(
+        R"({"type":"assistant","message":{"id":"m9","content":[{"type":"text","text":"The audit found two."}]}})"
+        "\n", 2400).is_ok());
+    CHECK(r.snap().open_turn != 0 && r.snap().open_turn_is_wake);
+    CHECK(r.host.write_attempts == writes);
+    CHECK(r.snap().return_owed == 1 && !r.snap().return_carried && r.snap().return_sent_count == 0);
+    CHECK(r.feed(pr1280::kClaudeResult, 2500).is_ok());
+    CHECK(r.snap().open_turn == 0 && r.host.write_attempts == writes);
+    CHECK(r.snap().return_owed == 1 && !r.snap().return_carried && r.snap().return_sent_count == 0);
+
+    CHECK(r.mgr->submit_prompt("s", "next prompt", nullptr, false, 2600).is_ok());
+    CHECK(r.host.write_attempts == writes + 1);
+    CHECK(r.host.last->written.back().find("RETURNED:") != std::string::npos);
+    CHECK(r.host.last->written.back().find("possibly repeated") == std::string::npos);
+    CHECK(r.snap().return_owed == 1 && r.snap().return_carried && r.snap().return_sent_count == 1);
+    CHECK(r.feed(pr1280::kClaudeResult, 2700).is_ok());
+    CHECK(r.snap().return_owed == 0);
+}
+
 static void test_h5_claude_background_agents_shells_and_monitors() {
     std::printf("  [unit] H5: Claude background agents, shells, Monitors, and task lifecycle\n");
     HarnessAdapter claude(Harness::Claude);
@@ -10137,6 +10179,7 @@ int main(int argc, char** argv) {
         }
         test_h5_claude_background_agents_shells_and_monitors();
         test_claude_own_turn_is_the_wake();
+        test_claude_own_turn_leaves_deferred_return_owed();
         test_claude_uncounted_bash_does_not_keep_a_tool_task();
         test_claude_nested_agent_is_not_a_child_of_the_main_ai();
         test_no_credential_sign_in_hold_clears_and_resumes();

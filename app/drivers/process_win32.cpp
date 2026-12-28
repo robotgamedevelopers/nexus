@@ -252,8 +252,9 @@ public:
         /* Windows ends the root process only. force is ignored: TerminateProcess has no TERM-then-KILL
            grace, and this path does not create a job object, so a child the root already spawned is not signaled. */
         (void)force;
-        if (proc_ != INVALID_HANDLE_VALUE && !reaped_) {
-            (void)::TerminateProcess(proc_, 1);
+        if (proc_ != INVALID_HANDLE_VALUE && !reaped_ && !::TerminateProcess(proc_, 1)) {
+            const DWORD error = ::GetLastError();
+            return Status::failed("terminating Windows driver failed: error " + std::to_string(error));
         }
         return Status::ok();
     }

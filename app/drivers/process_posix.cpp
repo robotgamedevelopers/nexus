@@ -344,7 +344,10 @@ public:
         }
         // Collected: its group was killed just before (poll_exit), and the number may be another program's by now.
         if (reaped_) return Status::ok();
-        signal_group(force ? SIGKILL : SIGTERM);
+        if (signal_group(force ? SIGKILL : SIGTERM) != 0) {
+            const int err = errno;
+            return Status::failed("signalling POSIX driver failed: errno " + std::to_string(err));
+        }
         return Status::ok();
     }
 
@@ -439,8 +442,10 @@ private:
         }
     }
 
-    void signal_group(int sig) const {
-        if (send_signal(-pid_, sig) != 0 && errno == ESRCH) (void)send_signal(pid_, sig);
+    int signal_group(int sig) const {
+        const int result = send_signal(-pid_, sig);
+        if (result != 0 && errno == ESRCH) return send_signal(pid_, sig);
+        return result;
     }
 
     Status flush_stdin() {

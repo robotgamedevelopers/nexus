@@ -63,6 +63,8 @@ public:
 private:
     struct Side {
         platform::Handle conn;
+        platform::Handle said;      // its standard output: IFACE, then REFUSED <why> when its open was refused
+        std::string said_text;      // the end of what it said there
         platform::Process proc;
         std::unique_ptr<interface::Session> session;
         bool ready = false;
@@ -77,6 +79,7 @@ private:
         bool drain_pending = false;
         bool handed_over = false;
         Status drain_result;
+        std::vector<interface::Message> for_sibling;  // said to the other side before that one was ready, in order
     };
     struct Pair {
         std::string build_id;
@@ -90,6 +93,7 @@ private:
     void pump(PairId pair, Pair& p, std::int64_t now, bool awaiting_drain = false);
     void ended(PairId pair, Side& side, int r, const std::string& why, const platform::ExitStatus* known = nullptr);
     void push(PairId pair, int r, AppEvent::Kind kind);
+    static bool refused_open(Side& side, int wait_ms, std::string& why);
     static void stop(Pair& p);
     void handle_process_request(PairId pair, Side& side, const interface::ProcessRequest& req);
     Status send_process_notice(PairId pair, Side& side, const interface::ProcessNotice& notice, platform::native_handle h = platform::invalid_handle);

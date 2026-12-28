@@ -14,7 +14,8 @@ namespace nexus::core::boot {
 // The window only saves what was typed.
 inline constexpr std::int64_t kWindowEndMs = 2000;
 // v1.0.80 src/server/install.h kSupervisorEndMs: what an outside supervisor gives the server from SIGTERM to SIGKILL. The
-// server's own part of it is its drivers' end, at most 4 s (app/drivers/driver_ending.h).
+// server allows about 6.1 s for driver grace periods and the last background job sweep, plus polling and I/O
+// (app/drivers/restart.cpp and app/drivers/ended_work.h).
 inline constexpr std::int64_t kServerEndMs = 10000;
 // The launcher's wait for core. It is longer by what core is likely to be in the middle of when its lifeline closes, one side's
 // slow start (5 s), and by its held processes' end; both sides nearly timing out in the same start would take more.

@@ -39,8 +39,6 @@ struct Walk {
     std::int64_t next_pid = 900'000;
     std::map<std::string, std::int64_t> pid;  // the process each slot now stands for
     bool up = true;
-    bool open = false;
-    std::uint64_t turn = 0;
     std::string fault;
     bool fault_done = false;
     std::vector<std::string> records;
@@ -152,7 +150,35 @@ struct Walk {
             if (r.ppid == p) r.ppid = 1;
         }
     }
+    std::uint64_t open_turn() const { return mgr->session("1")->open_turn; }
     void poll() { must(mgr->poll_session("1", 0, now), "poll"); }
+    void start_driver() {
+        must(mgr->start_driver("1"), "start");
+        if (root() <= 0) die("start did not create a driver");
+        add_root();
+        record("driver");
+    }
+    void record_send() {
+        if (open_turn() == 0) die("send did not open a turn");
+        record("send");
+    }
+    void send_prompt() {
+        must(mgr->submit_prompt("1", "go on", nullptr, false, now), "send");
+        record_send();
+    }
+    void resume_restored_turn() {
+        if (mgr->session("1")->queue.empty()) return;
+        // Record the restart continuation as its own turn before choosing another walk action.
+        start_driver();
+        must(mgr->admin_start("1", true, now), "start restored continuation");
+        record_send();
+    }
+    void resume_cut_turn(bool was_open) {
+        if (!was_open) return;
+        // Model the person's explicit retry before the live recovery clock can start one on its own.
+        start_driver();
+        send_prompt();
+    }
 };
 
 }  // namespace
@@ -207,16 +233,14 @@ int main(int argc, char** argv) {
             }
             w.open_manager();
             w.up = true;
-            w.open = false;
             w.poll();  // the first look: nothing runs under this manager yet
             w.record("restore");
+            w.resume_restored_turn();
             continue;
         }
         if (pick < 4) {
             if (drv) continue;
-            w.must(w.mgr->start_driver("1"), "start");
-            w.add_root();
-            w.record("driver");
+            w.start_driver();
         } else if (pick < 9) {
             if (!drv) continue;
             const std::string slot = kSlots[w.below(3)];
@@ -257,18 +281,17 @@ int main(int argc, char** argv) {
             w.poll();
             w.record("tick");
         } else if (pick < 17) {
-            if (!drv || w.open) continue;
-            w.must(w.mgr->submit_prompt("1", "go on", &w.turn, false, w.now), "send");
-            w.open = true;
-            w.record("send");
+            if (!drv || w.open_turn() != 0) continue;
+            w.send_prompt();
         } else if (pick < 19) {
-            if (!drv || !w.open) continue;
+            const std::uint64_t turn = w.open_turn();
+            if (!drv || turn == 0) continue;
             proto::Done done;
-            done.turn = w.turn;
+            done.turn = turn;
             done.outcome = w.below(2) == 0 ? proto::Outcome::Ok : proto::Outcome::Stopped;
             w.host.enqueue_stdout_all(proto::encode_driver_message(done));
             w.poll();
-            w.open = false;
+            if (w.open_turn() != 0) w.die("confirmation left a turn open");
             w.record("confirm");
         } else if (pick == 19) {
             const auto& notice = w.mgr->session("1")->ended;
@@ -281,19 +304,23 @@ int main(int argc, char** argv) {
             w.record("release");
         } else if (pick == 20) {
             if (!drv) continue;
+            const bool was_open = w.open_turn() != 0;
             const std::int64_t root = w.root();
             w.must(w.mgr->handle_driver_crash("1", "ended by the walk"), "end");
             w.drop(root);
-            w.open = false;
             w.record("end");
+            w.resume_cut_turn(was_open);
         } else if (pick == 21) {
             if (!drv) continue;
-            w.drop(w.root());
+            const bool was_open = w.open_turn() != 0;
+            const std::int64_t root = w.root();
+            w.drop(root);
             w.host.exit_all(1);
-            for (int i = 0; i < 4 && w.root() > 0; ++i) w.poll();
-            if (w.root() > 0) w.die("a driver that exited is still held");
-            w.open = false;
+            for (int i = 0; i < 4 && w.root() == root; ++i) w.poll();
+            if (w.root() == root) w.die("a driver that exited is still held");
+            if (w.root() > 0) w.die("a replacement started before the exit could be recorded");
             w.record("dies");
+            w.resume_cut_turn(was_open);
         } else if (pick == 22) {
             const std::int64_t root = w.root();
             w.was_running = drv;

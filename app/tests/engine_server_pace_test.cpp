@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
 #include <deque>
@@ -54,6 +55,22 @@ public:
         std::lock_guard<std::mutex> g(mu_);
         return written_;
     }
+    void hold_next_read(std::string line) {
+        std::lock_guard<std::mutex> g(mu_);
+        lines_.push_back(std::move(line));
+        hold_read_ = true;
+    }
+    bool wait_for_held_read() {
+        std::unique_lock<std::mutex> lock(mu_);
+        return read_state_.wait_for(lock, std::chrono::seconds(5), [this] { return held_read_; });
+    }
+    void release_read() {
+        {
+            std::lock_guard<std::mutex> g(mu_);
+            hold_read_ = false;
+        }
+        read_state_.notify_all();
+    }
 
     // Read only after joining the server thread.
     bool closed_input = false;
@@ -73,7 +90,12 @@ private:
             return drivers::Status::ok();
         }
         drivers::Status read_lines(int, std::vector<std::string>& out, bool& eof) override {
-            std::lock_guard<std::mutex> g(host_.mu_);
+            std::unique_lock<std::mutex> lock(host_.mu_);
+            if (host_.hold_read_) {
+                host_.held_read_ = true;
+                host_.read_state_.notify_all();
+                host_.read_state_.wait(lock, [this] { return !host_.hold_read_; });
+            }
             out.assign(host_.lines_.begin(), host_.lines_.end());
             host_.lines_.clear();
             eof = false;
@@ -95,8 +117,11 @@ private:
         SharedHost& host_;
     };
     std::mutex mu_;
+    std::condition_variable read_state_;
     std::deque<std::string> lines_;
     bool written_ = false;
+    bool hold_read_ = false;
+    bool held_read_ = false;
 };
 
 // The window's end of the pair: the same channels the parent relays.
@@ -145,7 +170,7 @@ bool write_file(const fs::path& path, const std::string& text) {
     return static_cast<bool>(out);
 }
 
-const char* run(const fs::path& state, const char* repo_root) {
+const char* run(const fs::path& state, const char* repo_root, bool close_during_push) {
     fs::create_directories(state / "nexus-config");
     if (!write_file(state / "nexus-config/accounts.json",
                     R"({"version":3,"owner":"pat","accounts":[{"name":"fixture","provider":"claude","billing":"subscription"}]})") ||
@@ -230,10 +255,20 @@ const char* run(const fs::path& state, const char* repo_root) {
             return "a chunk came with no message from the parent";
     }
     if (link.sends != sends) return "the window sent something, so the check proves nothing";
-    // The real server loop must translate a closed parent link into an ordered stop. The harness
-    // exits on EOF, so an immediate close instead would signal a driver that needed no signal.
+    if (!close_during_push) {
+        join.finish();
+        if (!host.closed_input || host.signalled) return "the parent closed the link, but the driver did not get a clean EOF";
+        return nullptr;
+    }
+    // Pause inside the driver's read, after the server has polled core and before it publishes this delta.
+    // With core gone, the outbound write discovers the close instead of the next receive.
+    host.hold_next_read(R"({"type":"stream_event","parent_tool_use_id":null,"event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"last words from the harness before core closes its link. "}}})");
+    const bool held = host.wait_for_held_read();
+    core_end.reset();
+    host.release_read();    // Release the server on both success and timeout, before joining it.
     join.finish();
-    if (!host.closed_input || host.signalled) return "the parent closed the link, but the driver did not get a clean EOF";
+    if (!held) return "the server did not reach the driver's read";
+    if (!host.closed_input || host.signalled) return "core closed during a driver push, but the driver did not get a clean EOF";
     return nullptr;
 }
 
@@ -243,7 +278,8 @@ int main(int argc, char** argv) {
     if (argc != 2) return 2;
     std::string dir = (fs::temp_directory_path() / "nexus-server-pace-XXXXXX").string();
     if (::mkdtemp(dir.data()) == nullptr) return 2;
-    const char* failed = run(fs::path(dir), argv[1]);
+    const char* failed = run(fs::path(dir) / "receive", argv[1], false);
+    if (!failed) failed = run(fs::path(dir) / "send", argv[1], true);
     std::error_code ec;
     fs::remove_all(dir, ec);
     if (failed) {

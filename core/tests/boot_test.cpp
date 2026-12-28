@@ -170,8 +170,9 @@ void service_files() {
 
     CHECK_OK(boot::service_text(boot::Service::systemd, "/home/a b/boot", "/home/a b/core", out));
     CHECK(out.find("ExecStart=\"/home/a b/boot\" boot \"/home/a b/core\"\n") != std::string::npos);
-    // The launcher alone is asked, and asks the rest in order; the whole group is swept up at the end.
-    CHECK(out.find("KillMode=process\n") != std::string::npos && out.find("TimeoutStopSec=30\n") != std::string::npos);
+    // systemd signals the launcher alone. Nexus closes its child connections and handles their stop deadlines.
+    CHECK(out.find("KillMode=process\n") != std::string::npos);
+    CHECK(out.find("TimeoutStopSec=30\n") != std::string::npos);
     CHECK(out.find("Restart=always\n") != std::string::npos && out.find("StartLimitIntervalSec=0\n") != std::string::npos);
     CHECK_OK(boot::service_text(boot::Service::systemd, "/x/%h$HOME\\\"", "/r", out));
     CHECK(out.find("ExecStart=\"/x/%%h$$HOME\\\\\\\"\" boot \"/r\"") != std::string::npos);
