@@ -302,7 +302,7 @@ void gate() {
         check(drivers::decode_session_record(store::ByteSpan(b), birch_imported).is_ok(),
               "the imported record decodes");
     }
-    check(birch.open_turn == 0 && birch.next_turn >= 3 && birch.return_owed == 1 && birch.driver_down &&
+    check(birch.open_turn == 0 && birch.next_turn >= 3 && birch.return_owed == 1 && !birch.driver_down &&
               birch.last_return_notice.find("RETURNED: nexus-server restarted") == 0,
           "birch's open turn is cut, and the word of it owed, as v2's own restart does");
     check(birch.transcript.size() == birch_imported.transcript.size(), "birch's transcript is as imported");

@@ -126,7 +126,7 @@ void stopped() {
     }
     check(!r.has("fleet-config/runs") && !r.has("reserve") && !r.has("cairn/1/entries/nexus-1/beans.json.0a1b.tmp"),
           "no finished run, no lease, no write cut short");
-    check(r.count("cairns") == 3 && r.count("credential_names") == 1 && r.count("reserve") == 1 &&
+    check(r.count("cairns") == 3 && r.count("credential_names") == 2 && r.count("reserve") == 1 &&
               r.count("tool_grants") == 2 && r.count("fleet_config") == 5 && r.count("services") == 1,
           "the counts are v1's");
     check(slurp(r.to + "/nexus-config/driver-launch.json") ==

@@ -488,7 +488,7 @@ public:
     using LoginGate = std::function<StartAnswer(const SessionConfig& cfg, std::string& why)>;
     void set_login_gate(LoginGate fn) { login_gate_ = std::move(fn); }
     // No driver starts, whoever asks: an imported server before the person's word (app/engine/import_hold.h).
-    void hold_all_starts(bool held) { all_starts_held_ = held; }
+    void hold_all_starts(bool held);
     // Whether a start of this session would get its wall: as start_driver builds it, and nothing is started or written. Ok for
     // the admin, who has none.
     [[nodiscard]] Status check_wall(const std::string& session_id) const;

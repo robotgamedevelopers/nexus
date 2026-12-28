@@ -1760,6 +1760,24 @@ Status DriverSessionManager::apply_committed_instructions(const std::string& ses
 
 bool DriverSessionManager::mock_harness_allowed_in_build() noexcept { return NEXUS_DRIVERS_MOCK_HARNESS != 0; }
 
+void DriverSessionManager::hold_all_starts(bool held) {
+    const bool ends = all_starts_held_ && !held;
+    all_starts_held_ = held;
+    if (!ends) return;
+    // A start somebody asked for meanwhile was refused by the hold and by nothing of the session's: what waits goes now, as
+    // if it had not been asked for.
+    for (auto& [id, rt] : sessions_) {
+        if (rt.proc) continue;
+        if (rt.start_refused) {
+            rt.start_refused = false;
+            rt.snap.driver_down = false;
+            rt.snap.starts_held = false;
+            rt.snap.failed_starts = 0;
+        }
+        rt.work_owed = !rt.snap.queue.empty() && !faults_.owed_never_starts;
+    }
+}
+
 HarnessLaunchOptions DriverSessionManager::launch_options(const SessionConfig& config, const std::string& resume, bool admin) const {
     HarnessLaunchOptions lopts;
     lopts.harness = config.harness;

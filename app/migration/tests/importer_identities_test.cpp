@@ -247,7 +247,7 @@ void some() {
     fixture_put(r.v1 + "/drivers", line + "driver codex /made/up/python -m nexus_rpc.driver codex\nai birch codex\n");
     const Status st = r.import();
     const auto said = r.said();
-    check(st.ok() && r.count() == 1 && said.size() == 3 && starts(said[0], "NO DEFINITION in v1 for birch on codex: ") &&
+    check(st.ok() && r.count() == 1 && said.size() == 4 && starts(said[0], "NO DEFINITION in v1 for birch on codex: ") &&
               said[1].find("birch (codex in v1, claude in v2)") != std::string::npos &&
               said[2].find("alder (claude), birch (claude)") != std::string::npos,
           "the one without is named, and that v2 runs her on another harness: " + (said.empty() ? st.message : said[0]));
@@ -261,7 +261,7 @@ void no_account() {
     fixture_put(r.v1 + "/nexus-config/ais.json", ais);
     const Status st = r.import();
     const auto said = r.said();
-    check(st.ok() && said.size() == 2 && starts(said[0], "NO DEFINITION in v1 for cedar with no account: ") &&
+    check(st.ok() && said.size() == 3 && starts(said[0], "NO DEFINITION in v1 for cedar with no account: ") &&
               said[1].find("cedar (no account)") != std::string::npos &&
               slurp(r.to + "/" + kImportReceiptName).find("note\tno_definition\tcedar\n") != std::string::npos,
           "it is named as what it is: " + (said.empty() ? st.message : said[0]));
@@ -284,7 +284,7 @@ void two_harnesses() {
         std::ofstream(r.v1 + "/drivers", std::ios::app) << bare;
         const Status st = r.import();
         const auto said = r.said();
-        check(st.ok() && r.count() == 1 && said.size() == 2 && starts(said[0], "NO DEFINITION in v1 for birch on codex: "),
+        check(st.ok() && r.count() == 1 && said.size() == 3 && starts(said[0], "NO DEFINITION in v1 for birch on codex: "),
               "her other harness, which names none, is named: " + (said.empty() ? st.message : said[0]));
     }
     {
@@ -293,7 +293,7 @@ void two_harnesses() {
         fixture_put(r.v1 + "/drivers", "driver claude /made/up/node /made/up/main.js\n" + fixture_ai_driver("codex", r.profile));
         const Status st = r.import();
         const auto said = r.said();
-        check(st.ok() && r.count() == 1 && r.file() == kFixtureIdentities && said.size() == 2 &&
+        check(st.ok() && r.count() == 1 && r.file() == kFixtureIdentities && said.size() == 3 &&
                   starts(said[0], "NO DEFINITION in v1 for alder on claude, birch on claude: "),
               "a profile only her other harness names is carried: " + (said.empty() ? st.message : said[0]));
     }

@@ -249,24 +249,32 @@ public:
         }
         std::map<std::string, std::string> found;  // each file: the profile it is taken from
         for (Beside& b : beside_) {
+            std::map<std::string, vault::SecretBytes> had;  // by profile
             for (const auto& [dir, text] : of_profile) {
                 vault::SecretBytes one;
                 bool exists = false;
                 if (const Status st = v1.read_profile_secret(dir, b.name, kMostBytes, one, exists); !st.ok()) return st;
-                const bool named = !v1.profile().empty() && same_dir(dir, v1.profile());
-                std::string& from_dir = found[b.name];
-                if (!from_dir.empty() && one.view_utf8() != b.bytes.view_utf8()) {
-                    const std::string how = "v1's " + from_dir + "/" + b.name + " and " + dir + "/" + b.name + " differ (" +
-                                            (exists ? by_name(b.bytes.view_utf8(), one.view_utf8()) : std::string("the second has none")) + ")";
-                    if (v1.profile().empty()) {
-                        return Status::Refused("import: identities: " + how + ", and v2 has one for the server", kNameOne);
-                    }
-                    differences.push_back(how);
+                if (exists) had[dir] = std::move(one);
+            }
+            // The one named, else the first that has it. Another that has none of it differs only from one that is named.
+            auto taken = had.begin();
+            if (!v1.profile().empty()) {
+                taken = std::find_if(had.begin(), had.end(), [&](const auto& h) { return same_dir(h.first, v1.profile()); });
+            }
+            for (const auto& [dir, bytes] : had) {
+                if (taken != had.end() && (dir == taken->first || bytes.view_utf8() == taken->second.view_utf8())) continue;
+                const std::string mine = taken == had.end() ? v1.profile() : taken->first;
+                const std::string how = "v1's " + mine + "/" + b.name + " and " + dir + "/" + b.name + " differ (" +
+                                        (taken == had.end() ? std::string("the first has none")
+                                                            : by_name(taken->second.view_utf8(), bytes.view_utf8())) + ")";
+                if (v1.profile().empty()) {
+                    return Status::Refused("import: identities: " + how + ", and v2 has one for the server", kNameOne);
                 }
-                if ((from_dir.empty() && exists && v1.profile().empty()) || named) {
-                    from_dir = exists ? dir : std::string();
-                    b.bytes = std::move(one);
-                }
+                differences.push_back(how);
+            }
+            if (taken != had.end()) {
+                found[b.name] = taken->first;
+                b.bytes = std::move(taken->second);
             }
         }
         if (!v1.profile().empty() &&
@@ -279,8 +287,11 @@ public:
         }
         for (const Beside& b : beside_) {
             const std::string& from_dir = found[b.name];
-            notices_.push_back(from_dir.empty() ? std::string(b.missing) + v1.to() + "/profile/" + b.name
-                                                : "the profile's " + std::string(b.name) + " (" + b.what + ") is carried from " + from_dir);
+            if (!from_dir.empty()) {
+                notices_.push_back("the profile's " + std::string(b.name) + " (" + b.what + ") is carried from " + from_dir);
+            } else if (b.missing != nullptr && !of_profile.empty()) {  // with no profile at all, that is said above
+                notices_.push_back(std::string(b.missing) + v1.to() + "/profile/" + b.name);
+            }
         }
         return Status::Ok();
     }
@@ -310,7 +321,7 @@ private:
     struct Beside {
         const char* name;
         const char* what;
-        const char* missing;
+        const char* missing;  // what to say of none; null: nothing is amiss
         vault::SecretBytes bytes{};
     };
     std::array<Beside, 2> beside_{{
@@ -318,7 +329,7 @@ private:
          "NO SERVER CONFIG: v1's profile has no config.json, which names the git servers and the deploy logins: no walled AI "
          "reaches a git server, and nexus_ssh login has none; put one at "},
         {"work-routes.json", "an AI's second repository, GitHub login or bench",
-         "v1's profile has no work-routes.json: no AI has a GitHub login of its own by it; if one is to, put it at "},
+         nullptr},
     }};
     std::vector<std::string> notices_, notes_;
     KindTally tally_;
