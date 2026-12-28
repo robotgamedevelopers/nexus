@@ -468,9 +468,11 @@ void cold_open_distinguishes_held_output_from_a_persons_answer() {
             CHECK(r.mgr->stop_open_turn("s").is_ok());
         } else {
             if (cut == Cut::Buffered) {
-                // The mock returns both lines in one read, before the prompt can be written.
+                // The mock returns all three lines in one read, before the prompt can be written.
                 r.host.enqueue_stdout_all(kResult);
-                r.out(says("next-own", "ALREADY-BUFFERED"), 1600);
+                r.host.enqueue_stdout_all(says("next-own", "ALREADY-BUFFERED"));
+                r.out(kResult, 1600);
+                CHECK(r.snap().open_turn == turn);
                 CHECK(r.ai_text().find("ALREADY-BUFFERED") != std::string::npos);
             } else {
                 r.out(kResult, 1600);
