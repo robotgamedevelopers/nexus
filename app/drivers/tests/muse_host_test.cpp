@@ -37,6 +37,7 @@ class WriteEvidenceHost : public MockProcessHost {
 public:
     bool use_evidence_handle = false;
     std::string reject_prompt;
+    std::string reject_model;
     bool definitely_unwritten = false;
     unsigned refusals = 0;
 
@@ -51,7 +52,21 @@ private:
     class Handle : public ProcessHandle {
     public:
         Handle(WriteEvidenceHost& host, std::unique_ptr<ProcessHandle> child) : host_(host), child_(std::move(child)) {}
-        Status write_line(std::string_view line) override { return child_->write_line(line); }
+        Status write_line(std::string_view line) override {
+            if (!host_.reject_model.empty()) {
+                JsonValue request;
+                CHECK(parse_json(line, request).is_ok());
+                if (request.get_str("method") == "session/setModel") {
+                    const auto* params = request.get("params");
+                    const auto* model = params ? params->get("model") : nullptr;
+                    if (model && model->get_str("modelId") == host_.reject_model) {
+                        host_.reject_model.clear();
+                        return Status::failed("driver stdin closed");
+                    }
+                }
+            }
+            return child_->write_line(line);
+        }
         ProcessWriteResult write_line_with_evidence(std::string_view line) override {
             JsonValue request;
             CHECK(parse_json(line, request).is_ok());
@@ -720,6 +735,45 @@ void a_peers_message_that_waits_for_the_model_is_kept() {
     }
 }
 
+void a_second_model_write_failure_returns_mail_without_a_go_on() {
+    Rig r("model-a", false, true);
+    idle_with_a_new_model(r);
+    const std::string mail = "mail waiting while the model changes twice";
+    const BusGive give{19, 73, true};
+    const auto pid = r.mgr->driver_pid("s");
+    CHECK(r.mgr->submit_bus_prompt("s", mail, give).is_ok());
+    CHECK(r.snap().open_turn == 2 && r.count("turn/start") == 1);
+    CHECK(r.snap().unwritten_turn_gives == std::vector<std::uint64_t>{give.attempt});
+    const auto& model_b = r.last("session/setModel");
+    CHECK(model_b.get("params")->get("model")->get_str("modelId") == "model-b");
+    const auto first_reply = muse_answers::result(model_b.get("id")->dump(), "{}");
+
+    CHECK(r.mgr->set_model_or_effort("s", true, "model-c").is_ok());
+    r.host.reject_model = "model-c";
+    r.host.enqueue_stdout_all(first_reply);
+    CHECK(r.mgr->poll_session("s", 0, r.now += 10).is_ok());
+    CHECK(r.host.reject_model.empty() && r.count("turn/start") == 1);
+    // A returned error may retire the process on the following poll.
+    if (r.snap().open_turn != 0) CHECK(r.mgr->poll_session("s", 0, r.now += 10).is_ok());
+
+    const auto record = r.store->get(DriverSessionManager::kSessionKind, "s");
+    SessionSnapshot stored;
+    CHECK(record && decode_session_record(st::ByteSpan(record->value), stored).is_ok());
+    CHECK(stored.open_turn == 0 && stored.queue.size() == 1);
+    const auto& pending = stored.queue.front();
+    CHECK(pending.text == mail && pending.is_peer && pending.shown && !pending.is_wake);
+    CHECK(pending.give == give.attempt && r.mgr->has_queued_bus_attempt(give.attempt));
+    CHECK(r.mgr->bus_given(give.bus_session).attempt == give.attempt);
+    CHECK(!stored.go_on_owed);
+
+    complete_resumed_turns(r);
+    CHECK(r.mgr->driver_pid("s") != pid && r.count("turn/start") == 2);
+    const auto sent = r.last("turn/start").get("params")->get_str("displayText").value_or("");
+    const std::string suffix = "\n\n" + mail;
+    CHECK(sent == mail || (sent.size() >= suffix.size() &&
+                           sent.compare(sent.size() - suffix.size(), suffix.size(), suffix) == 0));
+}
+
 // The first prompt carries the standing instructions. Refused its model, it never went: the next one has them.
 void instructions_a_refused_model_kept_back_go_with_the_next_prompt() {
     Rig r("model-a");
@@ -841,6 +895,7 @@ int main() {
     RUN(a_rejected_first_write_keeps_only_proven_unwritten_person_input());
     RUN(a_rejected_first_write_keeps_only_a_proven_unwritten_timer());
     RUN(a_peers_message_that_waits_for_the_model_is_kept());
+    RUN(a_second_model_write_failure_returns_mail_without_a_go_on());
     RUN(instructions_a_refused_model_kept_back_go_with_the_next_prompt());
     RUN(a_choice_put_back_during_a_start_gets_a_new_host());
     RUN(an_approvals_answer_during_the_start_is_read());
