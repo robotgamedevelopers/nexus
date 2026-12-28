@@ -18,7 +18,7 @@ A session already starting when you request an update cannot consume that reques
 keeps the last good list and the next session can retry. Grok and Antigravity also accept changed offerings
 advertised when the session opens.
 
-The daily binary updater continues to run independently. Version pins, idle-time installation and rollback still
+The daily binary updater continues to run independently. Version pins, safe-moment installation and rollback still
 apply. Grok and Antigravity run their binary updaters at a safe moment. Muse reports its installed version and
 requires a manual install.
 
@@ -28,9 +28,15 @@ requires a manual install.
   `--version`. Once a day it asks the vendor for the newest version (one small request). It
   can also check on the first start after `/update`, or when an AI's start is refused for a version too old (the Claude driver's
   floor), but only once for each version installed. A check installs nothing.
-- **An install only at a safe moment.** A newer version is installed only when no AI on that harness has a turn open or
-  background work running. While the install runs, every start of that harness's driver runs the version that was
-  installed before (the drivers line's program is pinned to its real file), never the version being tried. A harness
+- **An install only at a safe moment.** For Claude Code, Codex and Grok any moment is safe: their install puts the new
+  version in a file of its own and switches a link to it, so a turn running keeps the file it started from, which the
+  install never writes, and is never cut (`harness::besideInstall`). Until 2026-12-22 they too waited for a moment with
+  no AI on the harness working, which a busy fleet never has: Claude Code 2.1.355 waited all day while Opus 5.6 needed
+  2.1.354. Antigravity's `agy update` replaces its file, and a program that is its own file under a vendor's updater
+  could be rewritten, so those are installed only when no AI on that harness has a turn open or background work
+  running. While the install runs, every start of that harness's driver runs the version that was installed before
+  (the drivers line's program is pinned to its real file; where the program is that file itself, to a hard link to it
+  beside it, `.nexus-held-<name>`, removed when the step ends), never the version being tried. A harness
   whose drivers line does not name its program cannot be held that way, and its update waits (the server log says so
   once). The Claude driver's line names it from PR #596 on; a drivers file written before that has Claude lines that
   name none, and they are held all the same: while a Claude update runs, each start of such a line is given
@@ -58,6 +64,14 @@ requires a manual install.
   walk (tests/server/harness_update_walk.cpp), the script shipped with the server's drivers, and a rule for 77. Until
   then, run it by hand after a Grok update (`ctest -L grok_real` in a build configured with `-DNEXUS_GROK_REAL=ON`).
 - **A ceiling.** Nothing newer than a version a driver declares it works with is installed (none is declared today).
+- **A Codex in nexus's own folder.** A Codex whose program is in the server directory's `harness-binaries` is updated the
+  way nexus placed it, not by `codex update` (which finds no install method of its own there and exits 1: "Could not
+  detect the Codex installation method", every day from 2026-12-18): the drivers' Python runs `nexus_rpc.harness_fetch
+  codex <dir>/harness-binaries <version>`, which fetches the version the check found from Codex's GitHub release for
+  this machine, holds it to the SHA-256 the release names, and places it beside the one before
+  (`harness-binaries/codex-<version>-<os>-<arch>/codex`); the program's link is switched to it (a program that was the
+  file itself becomes a link). The AIs are checked before and after as for any update, and going back switches the
+  link back (or puts the copy kept back over the name).
 - **A stop in the middle.** The server keeps its book (`harness-updates` in its directory). Read back in the middle of an
   update (a stop, a crash), the next safe moment sends the harness back to the version before: the version tried was
   never judged.
@@ -100,7 +114,7 @@ without running anything that contacts a vendor. No updater has been run by nexu
 | Harness | Install it reads | Update command | Checks without installing | Goes back by | Not determined |
 |---|---|---|---|---|---|
 | Claude Code (`claude`) | native: `~/.local/bin/claude` links to `~/.local/share/claude/versions/<version>`, earlier versions kept | `claude install <version>` (a named version; `claude update` installs the newest) | yes: the release server's `latest` (`https://downloads.claude.ai/claude-code-releases/latest`, the text `claude update` reads) | the link flipped back | whether `latest` is the channel `claude update` follows for every install (`stable` is the other) |
-| Codex (`codex`) | standalone: `~/.local/bin/codex` through `~/.codex/packages/standalone/current`, which links to `releases/<version>-<target>` | `codex update` (the newest; it runs the vendor's install script) | yes: the tag of the latest GitHub release (`api.github.com/repos/openai/codex/releases/latest`, which Codex's own update notice reads) | the `current` link flipped back, the release directory put back from the copy kept if the updater removed it | whether the install script keeps earlier releases; a named version |
+| Codex (`codex`) | standalone: `~/.local/bin/codex` through `~/.codex/packages/standalone/current`, which links to `releases/<version>-<target>`; or nexus's own copy in `harness-binaries` | `codex update` (the newest; it runs the vendor's install script); nexus's own copy: `nexus_rpc.harness_fetch codex` (a named version), its link switched | yes: the tag of the latest GitHub release (`api.github.com/repos/openai/codex/releases/latest`, which Codex's own update notice reads) | the `current` link flipped back, the release directory put back from the copy kept if the updater removed it | whether the install script keeps earlier releases; a named version |
 | Grok (`grok`) | `~/.grok/bin/grok` links to `~/.grok/downloads/grok-<version>-<target>`, earlier ones kept | `grok update` (the newest, its README) | no: its updater is its check, run only at a safe moment | the link flipped back | its own `update --check` and `--version` (in its strings, not in its help: not used); it also checks on launch (`[cli] auto_update`) |
 | Antigravity (`agy`) | one file, replaced in place | `agy update` (its changelog) | no | the copy nexus kept put back over the file | a check or a named version; its own background updater (it can change the version between nexus's checks) |
 | Muse (`muse`) | one file | none known | no | none | any update mechanism: it reports its version; update it the way it was installed |
@@ -109,10 +123,12 @@ A harness updated by hand, or by its own updater, is seen at the next check (`ne
 
 ## The model
 
-`models/HarnessUpdate.tla` holds the rules: an update never begins with a turn open (`NeverCut`), a version that stops
+`models/HarnessUpdate.tla` holds the rules: an update that is not beside never begins with a turn open (`NeverCut`), one
+that is (`BeginBeside`) never writes the file a running turn runs (`TurnBinaryUnchanged`), a version that stops
 an AI that was ready is never left installed (`NoBreakerKept`), no turn runs on a version under trial (`TurnsOnGood`), a
 refused version is never installed again (`BrokenOnce`), no check runs before it is due (`NotEarly`), nothing past a
 ceiling is installed (`UnderCeiling`), and a pinned harness is never updated (`PinHolds`); each has a reversed witness
 in `models/witnesses/WHarnessUpdate*.cfg`. `tests/server/harness_update_walk.cpp` walks the real code and
-`HarnessUpdateTrace.tla` checks every walk is a behaviour of the spec, with four planted bugs rejected (an update during
-a turn, a broken version kept, a start on the version under trial, checks far more often than the interval).
+`HarnessUpdateTrace.tla` checks every walk is a behaviour of the spec, with five planted bugs rejected (an update during
+a turn of a harness that is not beside, a broken version kept, a start on the version under trial, checks far more
+often than the interval, an install that rewrites the file a running turn uses).

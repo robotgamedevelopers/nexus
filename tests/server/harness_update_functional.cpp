@@ -2,8 +2,9 @@
 // (harness_update.h update, recover) on real files: fake harnesses that are small scripts written under this test's
 // working directory, each answering --version and updating itself the way its kind of install does (a link flipped to a
 // new versions/ file, as Claude Code's native install; a versions/ file deleted as it updates; one file replaced in
-// place, as Antigravity's). The canary is a fake (the AI on the version 2.0.0 is not ready). Nothing outside
-// ./harness_update_work is read or written, no vendor is asked, and no real harness or updater runs.
+// place, as Antigravity's; a copy in nexus's own folder fetched beside by a fake fetcher, its file held by a hard
+// link while the program's name is switched). The canary is a fake (the AI on the version 2.0.0 is not ready). Nothing
+// outside ./harness_update_work is read or written, no vendor is asked, and no real harness or updater runs.
 
 #include <sys/stat.h>
 
@@ -160,6 +161,54 @@ void testPlain(const fs::path& work) {
     CHECK(installedVersion(program, p, &why) == "1.5.0");
 }
 
+// nexus's own copy whose drivers name its file (no link): the server holds starts on a hard link to that file
+// (holdFile); the fetcher places the new version beside it and prints its path, and the program's name becomes a link
+// to it. The held file, which a turn running it keeps too, still runs the version before (TurnBinaryUnchanged); the
+// next update switches the link; a version refused puts the copy kept back over the name.
+void testOwnCopy(const fs::path& work) {
+    const fs::path root = fresh(work, "own");
+    const fs::path hb = root / "harness-binaries";
+    const fs::path template_ = root / "template";
+    writeScript(template_, plainVersion("0.0.0", "0.0.0"));
+    const fs::path fetcher = root / "fetch";
+    writeScript(fetcher, "#!/bin/sh\nd=\"" + hb.string() + "/codex-$1-test\"\nmkdir -p \"$d\" && "
+                         "sed \"s/^V=.*/V=$1/\" \"" + template_.string() + "\" > \"$d/codex\" && chmod 700 \"$d/codex\" && "
+                         "echo \"$d/codex\"\n");
+    Updater own{"codex", "codex", {}, "", {fetcher.string(), "{version}"}, "", "by hand"};
+    own.places = true;
+    own.beside = true;
+    const std::string keep = (root / "keep").string();
+    std::string why;
+    const fs::path before = hb / "codex-1.0.0" / "codex";
+    writeScript(before, plainVersion("1.0.0", "1.0.0"));
+    const std::string program = before.string();
+    Ports p = withCanary(program);
+    CHECK(besideInstall(own, p.chain(program)));
+    const std::string hold = holdFile(program, &why);
+    CHECK(!hold.empty() && fs::equivalent(hold, before));
+    Result r = update(own, program, "1.5.0", keep, {}, p);
+    CHECK(r.end == Result::End::Kept && r.from == "1.0.0" && r.to == "1.5.0");
+    CHECK(fs::is_symlink(before) && fs::read_symlink(before) == hb / "codex-1.5.0-test" / "codex");
+    CHECK(installedVersion(program, p, &why) == "1.5.0");
+    CHECK(installedVersion(hold, p, &why) == "1.0.0");   // what starts ran during the update: the version before
+    releaseHold(hold);
+    CHECK(!fs::exists(hold) && !fs::exists(hb / "codex-1.0.0" / ".nexus-held-codex"));
+    // Now a link: a version on which the AI is not ready, and the link goes back to 1.5.0's file.
+    r = update(own, program, "2.0.0", keep, {}, p);
+    CHECK(r.end == Result::End::RolledBack && !r.backFailed);
+    CHECK(fs::read_symlink(before) == hb / "codex-1.5.0-test" / "codex");
+    CHECK(installedVersion(program, p, &why) == "1.5.0");
+    // A file refused on its first update: the copy kept goes back over the name, a file again.
+    const fs::path other = hb / "codex-1.0.1" / "codex";
+    writeScript(other, plainVersion("1.0.1", "1.0.1"));
+    Ports q = withCanary(other.string());
+    r = update(own, other.string(), "2.0.0", (root / "keep-other").string(), {}, q);
+    CHECK(r.end == Result::End::RolledBack && !r.backFailed);
+    CHECK(!fs::is_symlink(other) && installedVersion(other.string(), q, &why) == "1.0.1");
+    // No file to hold: said, nothing made.
+    CHECK(holdFile((root / "none").string(), &why).empty() && contains(why, "cannot hold"));
+}
+
 } // namespace
 
 int main() {
@@ -168,6 +217,7 @@ int main() {
     testLinked(work);
     testWiped(work);
     testPlain(work);
+    testOwnCopy(work);
     if (failures == 0) fs::remove_all(work);
     else std::fprintf(stderr, "harness_update_functional: %d failures (files kept in %s)\n", failures,
                       work.string().c_str());
