@@ -73,6 +73,8 @@ public:
     Stream(Script& script, const std::string& response, Sent& sent, int& reads, std::string host = {})
         : script_(script), response_(response), sent_(sent), reads_(reads), host_(std::move(host)) {}
 
+    void extend(std::uint64_t) override {}  // it keeps no clock
+
     PqTlsSessionInfo negotiated() const override {
         PqTlsSessionInfo t = script_.tls;
         if (t.verified_name == "=") t.verified_name = t.peer_verified ? host_ : std::string();

@@ -466,18 +466,21 @@ std::shared_ptr<OutboundTools> make_outbound_tools(const std::string& state_dir,
                     .count());
         };
         env.unique_token = message_token;
+        tools->room = std::make_unique<outbound::AnswerRoom>();
+        env.room = tools->room.get();
         const outbound::ClockMsFn clock = [] {
             return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
                                                   std::chrono::steady_clock::now().time_since_epoch())
                                                   .count());
         };
         tools->mail = std::make_shared<const outbound::MailClient>(*tools->backend, tools->secrets.get(), clock, env);
-        tools->discord = std::make_shared<const outbound::DiscordClient>(*tools->backend, tools->secrets.get(), clock);
+        tools->discord = std::make_shared<const outbound::DiscordClient>(*tools->backend, tools->secrets.get(), clock,
+                                                                          tools->room.get());
         tools->bsky = std::make_shared<const outbound::BskyClient>(*tools->backend, tools->secrets.get(), clock, [] {
             return static_cast<std::int64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
                                                  std::chrono::system_clock::now().time_since_epoch())
                                                  .count());
-        });
+        }, tools->room.get());
     }
     return tools;
 }
@@ -506,8 +509,10 @@ std::optional<AsyncMcpToolPlan> plan_discord(const std::shared_ptr<OutboundTools
     AsyncMcpToolPlan plan;
     plan.timeout_ms = outbound::kDiscordTimeoutMs + kDeadlineSlackMs;
     plan.holds_descriptor = true;
-    plan.work = [tools, account, req, caller](const std::atomic<bool>& cancel) {
-        const outbound::DiscordAnswer a = tools->discord->run(account, req, cancel);
+    const auto pause = std::make_shared<JobPause>();  // its waits for memory, which neither deadline counts
+    plan.pause = pause;
+    plan.work = [tools, account, req, caller, pause](const std::atomic<bool>& cancel) {
+        const outbound::DiscordAnswer a = tools->discord->run(account, req, cancel, pause.get());
         const bool ok = a.outcome == outbound::Outcome::ok;
         broker::BrokerInfraResult r = result(ok, a.outcome == outbound::Outcome::refused, ok ? a.text : a.error,
                                              req.action, req.channel_id, caller, "discord");
@@ -540,8 +545,10 @@ std::optional<AsyncMcpToolPlan> plan_bsky(const std::shared_ptr<OutboundTools>& 
     AsyncMcpToolPlan plan;
     plan.timeout_ms = outbound::kBskyTimeoutMs + kDeadlineSlackMs;
     plan.holds_descriptor = true;
-    plan.work = [tools, account, req, caller](const std::atomic<bool>& cancel) {
-        const outbound::BskyAnswer a = tools->bsky->run(account, req, cancel);
+    const auto pause = std::make_shared<JobPause>();  // its waits for memory, which neither deadline counts
+    plan.pause = pause;
+    plan.work = [tools, account, req, caller, pause](const std::atomic<bool>& cancel) {
+        const outbound::BskyAnswer a = tools->bsky->run(account, req, cancel, pause.get());
         const bool ok = a.outcome == outbound::Outcome::ok;
         broker::BrokerInfraResult r = result(ok, a.outcome == outbound::Outcome::refused, ok ? a.text : a.error,
                                              req.action, account.handle, caller, "bsky");
@@ -580,8 +587,10 @@ std::optional<AsyncMcpToolPlan> plan_outbound_tool(const std::shared_ptr<Outboun
     AsyncMcpToolPlan plan;
     plan.timeout_ms = tools->mail->timeout_ms() + kDeadlineSlackMs;
     plan.holds_descriptor = true;
-    plan.work = [tools, ai = caller.ai_name, account, req, caller](const std::atomic<bool>& cancel) {
-        const outbound::MailAnswer a = tools->mail->run(ai, account, req, cancel);
+    const auto pause = std::make_shared<JobPause>();  // its waits for memory, which neither deadline counts
+    plan.pause = pause;
+    plan.work = [tools, ai = caller.ai_name, account, req, caller, pause](const std::atomic<bool>& cancel) {
+        const outbound::MailAnswer a = tools->mail->run(ai, account, req, cancel, pause.get());
         const bool ok = a.outcome == outbound::Outcome::ok;
         broker::BrokerInfraResult r = result(ok, a.outcome == outbound::Outcome::refused, ok ? a.text : a.error,
                                              req.action, account.address, caller);

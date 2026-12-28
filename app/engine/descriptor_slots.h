@@ -1,7 +1,10 @@
 // Which of the jobs whose workers each hold a descriptor of their own (an outbound call's socket) run now, and which
 // wait (row 1.11 with row 3.8). The server may have only so many descriptors open, and the store needs one for every
 // commit: when a call finds every slot taken it is not refused, it waits here until another ends. The AIs take turns,
-// the one with the fewest running first, so one AI's many calls do not hold up another's; within an AI, in order.
+// the one with the fewest running first, so one AI's many calls do not hold up another's; within an AI, in order. The
+// last free slot is kept for an AI that has none running: one AI's long calls alone never take every slot, so another
+// AI's first call starts at once; a third AI's, when that one slot is taken too, is the next to start. A call that was
+// cut off counts as running until its worker is done.
 // Pure: no thread, no clock, no descriptor. AsyncJobCoordinator calls it under its own lock. The model is
 // models/DescriptorSlots.tla; descriptor_slots_walk binds it to the coordinator.
 #pragma once
@@ -23,11 +26,15 @@ public:
     std::size_t slots() const noexcept { return slots_; }
     std::size_t running() const noexcept { return running_total_; }
     std::size_t waiting() const noexcept { return waiting_.size(); }
-    bool has_room() const noexcept { return running_total_ < slots_; }
+    // Whether a job of `ai` would run now.
+    bool may_start(const std::string& ai) const {
+        if (running_total_ >= slots_) return false;
+        return slots_ == 1 || running_total_ + 1 < slots_ || running_.find(ai) == running_.end();
+    }
 
     // True: `job` runs now, and finish() gives its slot back. False: it waits, until finish() names it or drop().
     bool admit(std::uint64_t job, const std::string& ai) {
-        if (has_room()) {
+        if (may_start(ai)) {
             start(ai);
             return true;
         }
@@ -35,7 +42,8 @@ public:
         return false;
     }
 
-    // A running job of `ai` ended: its slot goes to the job named, which runs now, or stays free when none waits.
+    // A running job of `ai` ended: its slot goes to the job named, which runs now, or stays free when none waits that may
+    // have it.
     std::optional<std::uint64_t> finish(const std::string& ai) {
         const auto it = running_.find(ai);
         if (it == running_.end()) return std::nullopt;
@@ -52,7 +60,7 @@ public:
             }
             if (best_running == 0) break;
         }
-        if (best == waiting_.end()) return std::nullopt;
+        if (best == waiting_.end() || !may_start(best->second)) return std::nullopt;
         const std::uint64_t next = best->first;
         start(best->second);
         waiting_.erase(best);

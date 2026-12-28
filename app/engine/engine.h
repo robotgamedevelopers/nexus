@@ -89,6 +89,7 @@ struct AsyncMcpToolPlan {
     std::function<broker::BrokerInfraResult()> finish;
     // The answer when the work was refused, cancelled or cut short, in place of the coordinator's words.
     std::function<broker::BrokerInfraResult(const std::string& why)> not_run;
+    std::shared_ptr<const JobPause> pause;  // AsyncJobSpec::pause
 };
 using AsyncMcpToolPlanner = std::function<std::optional<AsyncMcpToolPlan>(
     const broker::CallerContext& caller, const std::string& tool_name, const broker::JsonValue& arguments)>;

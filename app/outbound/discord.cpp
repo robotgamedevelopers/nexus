@@ -99,8 +99,9 @@ std::string channel_kind(const JsonValue& channel) {
 class Session {
 public:
     Session(TlsBackend& backend, SecretSource* secrets, const ClockMsFn& clock, const DiscordAccount& account,
-            const std::atomic<bool>& cancel)
+            const std::atomic<bool>& cancel, AnswerRoom* room, engine::JobPause* pause)
         : client_(backend, secrets, clock), clock_(clock), account_(account), cancel_(cancel),
+          room_(room, account.seat, clock_, cancel, pause),
           end_(now() + kDiscordTimeoutMs) {
         while (!account_.api.empty() && account_.api.back() == '/') account_.api.pop_back();
     }
@@ -108,6 +109,7 @@ public:
     // The answer's JSON (null for none), or why not.
     std::optional<DiscordAnswer> call(const char* method, const std::string& path, const JsonValue* body, JsonValue& out) {
         out = JsonValue::make_null();
+        hold_.give_back();
         const std::uint64_t at = now();
         if (at >= end_) return timed_out();
         HttpsCall c;
@@ -135,6 +137,11 @@ public:
             case Outcome::failed: return fail("Discord API request failed: " + one_line(a.error, 300));
         }
         std::string why;
+        // The request is done, and may have sent something: waiting to read its answer ends only with the call's cancel.
+        const std::uint64_t before = room_.waited_ms();
+        const bool taken = room_.take(hold_, a.body.size(), kJsonCostPerByte);
+        end_ += room_.waited_ms() - before;
+        if (!taken) return DiscordAnswer{Outcome::cancelled, {}, "cancelled"};
         if (a.status >= 200 && a.status < 300) {
             if (a.status == 204 || a.body.empty()) return std::nullopt;
             if (broker::parse_json(a.body, out, why, false, kDiscordMaxResponseBytes, kServiceJsonDepth)) return std::nullopt;
@@ -170,6 +177,8 @@ private:
     const ClockMsFn& clock_;
     DiscordAccount account_;
     const std::atomic<bool>& cancel_;
+    RoomWait room_;
+    AnswerRoom::Hold hold_;  // for the last answer, parsed
     std::uint64_t end_;
 };
 
@@ -220,7 +229,7 @@ bool validate_discord_request(const DiscordRequest& r, std::string& why) {
 }
 
 DiscordAnswer DiscordClient::run(const DiscordAccount& account, const DiscordRequest& req,
-                                 const std::atomic<bool>& cancel) const {
+                                 const std::atomic<bool>& cancel, engine::JobPause* pause) const {
     DiscordAnswer refused;
     refused.outcome = Outcome::refused;
     if (!validate_discord_request(req, refused.error)) return refused;
@@ -228,7 +237,7 @@ DiscordAnswer DiscordClient::run(const DiscordAccount& account, const DiscordReq
         refused.error = "Refused: Discord bot credential must come from ais.<ai>.discord with a DISCORD_ secret.";
         return refused;
     }
-    Session s(backend_, secrets_, clock_, account, cancel);
+    Session s(backend_, secrets_, clock_, account, cancel, room_, pause);
 
     JsonValue me;
     if (auto stop = s.call("GET", "/users/@me", nullptr, me)) return *stop;
@@ -236,6 +245,7 @@ DiscordAnswer DiscordClient::run(const DiscordAccount& account, const DiscordReq
         refused.error = "Refused: Discord credential is not marked as a bot account.";
         return refused;
     }
+    me = JsonValue::make_null();
 
     JsonValue rows;
     if (req.action == "guilds") {

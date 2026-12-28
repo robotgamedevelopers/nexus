@@ -115,6 +115,8 @@ public:
     // Reads at most `capacity` bytes into `out` (ok with bytes > 0), or closed at the peer's close_notify.
     virtual IoResult read(std::uint8_t* out, std::size_t capacity, std::uint64_t deadline_ms,
                           const std::atomic<bool>& cancel) = 0;
+    // The call's deadline is `ms` later: for a stream with a clock of its own (TlsDial::budget_ms), which knows no other.
+    virtual void extend(std::uint64_t ms) = 0;
 };
 
 // A TLS library: connects, runs `dial.before_tls` on the plain connection if there is one, completes the handshake

@@ -30,7 +30,7 @@ int main(int argc, char** argv) {
     bool fault_done = false;
     std::vector<std::string> before(kMaxJobs + 1, "unused");
     std::vector<std::string> records;
-    int promoted = 0, waited = 0, dropped = 0, kept_slot = 0;
+    int promoted = 0, waited = 0, dropped = 0, kept_slot = 0, left_free = 0, took_last = 0, given_to_none = 0;
 
     const auto state = [&](std::uint64_t j) -> std::string {
         if (j > jobs) return "unused";
@@ -85,6 +85,7 @@ int main(int argc, char** argv) {
                 return 1;
             }
             jobs = id;
+            if (started.size() == 2) ++(state(id) == "waiting" ? left_free : took_last);  // one slot free: whose?
             record("submit", ai, id);
         } else if (!waiting.empty() && pick < 7) {
             const std::uint64_t j = waiting[rnd.below(static_cast<unsigned>(waiting.size()))];
@@ -105,14 +106,17 @@ int main(int argc, char** argv) {
                 }
             }
             if (!coord.finish_manual_worker(j)) return 1;
+            // The slot that came back is the kept one, and only AIs with one running wait: it stays free.
+            if (started.size() == 3 && !waiting.empty() && in("started").size() == 2) ++given_to_none;
             record("finish", "ada", j);
         } else {
             break;
         }
     }
-    if (promoted == 0 || waited == 0 || dropped == 0 || kept_slot == 0) {
-        std::fprintf(stderr, "walk: a case was never met: promoted %d, waited %d, dropped %d, kept its slot %d\n", promoted,
-                     waited, dropped, kept_slot);
+    if (promoted == 0 || waited == 0 || dropped == 0 || kept_slot == 0 || left_free == 0 || took_last == 0 || given_to_none == 0) {
+        std::fprintf(stderr, "walk: a case was never met: promoted %d, waited %d, dropped %d, kept its slot %d, "
+                     "the last slot left %d, taken %d, given back to none %d\n",
+                     promoted, waited, dropped, kept_slot, left_free, took_last, given_to_none);
         return 1;
     }
     if (!args.faulty.empty() && !fault_done) return 1;

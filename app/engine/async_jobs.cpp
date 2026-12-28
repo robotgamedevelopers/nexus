@@ -437,7 +437,7 @@ Status AsyncJobCoordinator::submit(AsyncJobSpec spec, std::uint64_t* out_job_id)
     const bool holds = with_work && spec.holds_descriptor;
     Room& room = room_of(key, spec.reserved_room);
     const bool has_worker = with_work && room.queue.empty() && room.busy_workers < max_workers_;
-    const bool start_now = has_worker && !(holds && !descriptor_slots_.has_room());
+    const bool start_now = has_worker && !(holds && !descriptor_slots_.may_start(key));
     if (start_now) {
         if (Status ws = ensure_thread_for_start_locked(); !ws.ok()) return ws;
     }
@@ -462,6 +462,7 @@ Status AsyncJobCoordinator::submit(AsyncJobSpec spec, std::uint64_t* out_job_id)
             spec.deadline_ms > spec.started_at_ms ? spec.deadline_ms - spec.started_at_ms : 0;
         rec->deadline_ms = 0;
     }
+    rec->pause = std::move(spec.pause);
     rec->on_cancel = std::move(spec.on_cancel);
     rec->on_reply = std::move(spec.on_reply);
     rec->make_timeout_reply = std::move(spec.make_timeout_reply);
@@ -808,7 +809,8 @@ std::size_t AsyncJobCoordinator::check_deadlines(std::uint64_t now_ms) {
                     if (rec->deadline_ms == 0) rec->deadline_ms = 1;
                 }
             }
-            if (rec->state == AsyncJobState::running && rec->deadline_ms > 0 && now_ms >= rec->deadline_ms) {
+            if (rec->state == AsyncJobState::running && rec->deadline_ms > 0 &&
+                (rec->pause ? rec->pause->passed(rec->deadline_ms, now_ms) : now_ms >= rec->deadline_ms)) {
                 rec->state = AsyncJobState::timed_out;
                 rec->cancel_requested.store(true, std::memory_order_release);
                 rec->group_alive = false;
