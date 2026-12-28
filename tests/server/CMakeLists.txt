@@ -405,6 +405,15 @@ if(NEXUS_LINK)
             $<TARGET_FILE:nexus_fake_driver> $<TARGET_FILE:merge_probe> ${NEXUS_SOCKET_TEMP})
         set_tests_properties(session_settings_functional PROPERTIES LABELS functional TIMEOUT 90
             NEXUS_NEEDS nexus-server)
+        # /usage in an idle session whose Claude login's access token has ended (the server's own
+        # helper, no network), and a Codex one's card in the window as its lookup ends.
+        foreach(case refused renewed drawn)
+            add_test(NAME usage_idle_functional_${case} COMMAND ${Python3_EXECUTABLE}
+                ${CMAKE_CURRENT_SOURCE_DIR}/usage_idle_functional.py $<TARGET_FILE:nexus-server-seams>
+                $<TARGET_FILE:nexus_fake_driver> $<TARGET_FILE:merge_probe> ${NEXUS_SOCKET_TEMP} ${case})
+            set_tests_properties(usage_idle_functional_${case} PROPERTIES LABELS functional TIMEOUT 60
+                NEXUS_NEEDS nexus-server)
+        endforeach()
     endif()
 endif()
 

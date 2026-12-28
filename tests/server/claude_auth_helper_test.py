@@ -172,6 +172,18 @@ class Helper(unittest.TestCase):
         self.assertEqual(windows({"seven_day": {"utilization": 100}}), (100, -1, -1))
         self.assertEqual(windows({"limits": [dict(scoped, percent=101)]}), (-1, -1, -1))
 
+    def test_usage_of_an_ended_token_is_said_apart(self):
+        # Glenn, 2026-12-28, of /usage in an idle session: the stored access token had ended, and the lookup's exit 13
+        # said a failed request. It is 14, as `access` says it, with nothing asked of the provider and nothing renewed.
+        self.assertEqual(self.call("enroll").returncode, 0)
+        store = json.loads(self.path.read_bytes())
+        store["credential"]["expiresAt"] = 1
+        self.path.write_text(json.dumps(store))
+        before = self.path.read_bytes()
+        out = self.call("usage")
+        self.assertEqual((out.returncode, out.stdout, out.stderr), (14, b"", b""))
+        self.assertEqual(self.path.read_bytes(), before)
+
     def test_usage_reading_is_five_numbers(self):
         # What a usage lookup prints for the credits check at a switch of account (Glenn, 2026-12-01): the three
         # percentages, whether extra usage is on, and the reset time of a used-up window as a number, and nothing else

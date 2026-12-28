@@ -5,8 +5,11 @@
 #include <cstdio>
 #include <string>
 #include <tuple>
+#include <vector>
 
 #include "server/usage_lookup.h"
+#include "sync/actions.h"
+#include "sync/hub.h"
 
 namespace {
 
@@ -132,6 +135,156 @@ void redaction() {
     CHECK(cut.size() == 163 && cut.ends_with("..."));
 }
 
+// An ended access token is said as such, apart from a request that failed.
+void an_ended_token_is_said() {
+    const auto r = exited(kLoginTokenEnded);
+    CHECK(usageLookupLogLine("a", usageLookupOutcome(r), &r) ==
+          "account a: usage lookup failed: exited with code 14 (the login's access token has ended)");
+}
+
+// Which lookups wait for a renewal: Claude's whose token ended, once; each answer of the renewer moves on one waiting.
+void only_an_ended_claude_token_waits() {
+    using Next = UsageRenewals::Next;
+    UsageRenewals u;
+    CHECK(!u.waits("a", "claude", exited(13)) && !u.waits("a", "claude", exited(0, "1 2 3")));
+    CHECK(!u.waits("a", "codex", exited(14)) && !u.waits("a", "claude", ended(CommandResult::End::Signaled, 14)));
+    CHECK(u.next("a") == Next::None && !u.wanted("a"));
+    u.renewed("a", "renewed");      // the renewer's own work, for no lookup
+    CHECK(u.next("a") == Next::None);
+    CHECK(u.waits("a", "claude", exited(14)) && u.wanted("a") && !u.wanted("b"));
+    u.renewed("b", "renewed");
+    CHECK(u.next("a") == Next::Wait);
+    u.renewed("a", "not-due");
+    CHECK(u.next("a") == Next::Again && !u.wanted("a"));
+    CHECK(!u.waits("a", "claude", exited(14)) && u.next("a") == Next::None);    // the second: its end stands
+    for (const char* outcome : {"deferred", "interrupted", "revoked", "refused: x", "cut: x", ""}) {
+        CHECK(u.waits("a", "claude", exited(14)));
+        u.renewed("a", outcome);
+        CHECK(u.next("a") == Next::Failed && !u.wanted("a"));
+        u.renewed("a", "renewed");  // later, for a driver: this lookup has failed
+        CHECK(u.next("a") == Next::Failed);
+        u.over("a");
+        CHECK(u.next("a") == Next::None);
+    }
+}
+
+// An idle session on a Claude account whose stored token has ended, and the server's loop over the real hub and
+// UsageRenewals with a made-up helper: `renewal` is what its renewer answers, and `live` whether that leaves a token.
+struct Idle {
+    sync::MemoryStore store;
+    sync::Hub hub{store};
+    std::uint64_t now = 1'796'000'000'000;
+    UsageRenewals renewals;
+    bool live = false;
+    int lookups = 0, renewed = 0;
+    std::vector<std::string> log, quiet;
+
+    Idle() {
+        hub.goalsWith([this] { return now; });
+        hub.quietLogWith([this](const std::string& line) { quiet.push_back(line); });
+        hub.probeSignInWith([](const accounts::Account&) { return true; });
+        sync::Action ensure;
+        ensure.kind = sync::ActionKind::Ensure;
+        ensure.aiName = "ada";
+        CHECK(hub.apply(ensure));
+        accounts::Registry registry;
+        for (const char* name : {"acct", "other"}) {
+            accounts::Account a;
+            a.name = name;
+            a.provider = "claude";
+            a.email = std::string(name) + "@example.test";
+            a.billing = accounts::Billing::Subscription;
+            registry.accounts.push_back(a);
+        }
+        registry.ais = {accounts::AI{"ada", {"acct", "other"}, "acct"}};
+        hub.useAccounts(registry, nullptr);
+        hub.adoptDefaults();
+        hub.takeUsageAsked();
+    }
+    void usage() {
+        sync::Action a;
+        a.kind = sync::ActionKind::Send;
+        a.session = 1;
+        a.text = "/usage";
+        CHECK(hub.apply(a));
+    }
+    // Server::refreshSubscriptionUsage and Server::renewLogins, a pass at a time, until nothing is in flight.
+    void serve(const std::string& renewal, bool leavesLive, const std::string& reading = "7 3 12 0 0\n") {
+        for (const std::string& name : hub.takeUsageAsked()) {
+            for (int pass = 0;; ++pass) {
+                CHECK(pass < 5);
+                if (pass == 5) return;
+                ++lookups;
+                now += 200;
+                const CommandResult r = live ? exited(0, reading) : exited(14);
+                if (renewals.waits(name, "claude", r)) {
+                    CHECK(hub.creditChecks().flying().contains(name));      // in flight still, for the hub
+                    CHECK(renewals.wanted(name));
+                    ++renewed;
+                    now += 900;
+                    live = leavesLive;
+                    renewals.renewed(name, renewal);
+                    if (renewals.next(name) == UsageRenewals::Next::Again) continue;
+                    renewals.over(name);
+                }
+                const auto o = usageLookupOutcome(r);
+                log.push_back(usageLookupLogLine(name, o, &r));
+                hub.usageLooked(name, o.reading, o.end);
+                break;
+            }
+        }
+    }
+    std::size_t entries() { return store.find(1)->transcript.size(); }
+    std::string last() { return store.find(1)->transcript.back()->text; }
+};
+
+// /usage in the idle session: one renewal, one lookup after it, and the card in the session that waits.
+void an_ended_token_is_renewed_once_and_the_card_comes() {
+    Idle w;
+    const auto before = w.entries();
+    w.usage();
+    CHECK(w.entries() == before);
+    w.serve("renewed", true);
+    CHECK(w.renewed == 1 && w.lookups == 2);
+    CHECK(w.entries() == before + 1 && w.last() == "**Usage**\nWeekly 7% used\nFable 3% used");
+    CHECK(w.store.find(1)->transcript.back()->answer);      // drawn in hide mode
+    CHECK(w.log == std::vector<std::string>{"account acct: usage lookup read: weekly 7% used, Fable 3%, short window 12%"});
+    CHECK(w.quiet.empty() && w.hub.usageWaiting().empty());
+}
+
+// A renewal that leaves no live token: one line, no card, and no second renewal, whoever asks again within the rule.
+void a_renewal_that_fails_ends_the_lookup() {
+    for (const char* outcome : {"deferred", "interrupted", "revoked", "refused: x"}) {
+        Idle w;
+        const auto before = w.entries();
+        w.usage();
+        w.serve(outcome, false);
+        w.usage();
+        w.serve(outcome, false);
+        CHECK(w.renewed == 1 && w.lookups == 1 && w.entries() == before && w.log.size() == 1);
+        CHECK(has(w.log[0], "exited with code 14") && w.hub.usageWaiting().empty());
+    }
+    // Said renewed, and the token ended all the same: no loop.
+    Idle w;
+    w.usage();
+    w.serve("renewed", false);
+    CHECK(w.renewed == 1 && w.lookups == 2 && w.log.size() == 1);
+}
+
+// A person's switch to an account is the same lookup: its ended token is renewed, and its credits are shown.
+void a_switch_to_an_ended_login_is_looked_up() {
+    Idle w;
+    sync::Action set;
+    set.kind = sync::ActionKind::SetAccount;
+    set.session = 1;
+    set.text = "other";
+    CHECK(w.hub.apply(set));
+    CHECK(w.hub.creditChecks().flying().contains("other"));
+    w.serve("renewed", true, "100 3 12 0 1796093600\n");
+    CHECK(w.renewed == 1 && w.lookups == 2);
+    CHECK(w.hub.creditChecks().shownRaw(1).has_value());
+}
+
 struct Case {
     const char* name;
     void (*fn)();
@@ -146,6 +299,11 @@ const Case kCases[] = {
     {"unreadable_output_is_said_without_its_text", unreadable_output_is_said_without_its_text},
     {"no_lookup_says_why", no_lookup_says_why},
     {"redaction", redaction},
+    {"an_ended_token_is_said", an_ended_token_is_said},
+    {"only_an_ended_claude_token_waits", only_an_ended_claude_token_waits},
+    {"an_ended_token_is_renewed_once_and_the_card_comes", an_ended_token_is_renewed_once_and_the_card_comes},
+    {"a_renewal_that_fails_ends_the_lookup", a_renewal_that_fails_ends_the_lookup},
+    {"a_switch_to_an_ended_login_is_looked_up", a_switch_to_an_ended_login_is_looked_up},
 };
 
 } // namespace

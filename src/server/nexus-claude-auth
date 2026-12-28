@@ -12,7 +12,8 @@ Operations (docs/secrets.md, "Verified Claude sign-in"; models/Renewal.tla):
            revoked. --busy: a turn is open (renewed only at the
            token's end); --now: renewed though not due (a driver's token was refused while the store holds a login).
 Every operation waits a bounded time for the account's lock, then exits 15 (busy: ask again).
-  usage    the subscription's usage windows, read with the stored access token as it is (never renewed).
+  usage    the subscription's usage windows, read with the stored access token as it is (never renewed here: a token
+           past its end is exit 14, nothing asked of the provider, and the server's renewer renews it first).
   settings the renewal's OAuth settings read from the installed CLI (--claude) alone, and nothing else: no account, no
            credential, no network. Exit 0, or 17 when renew could not run on this CLI. The driver's --check runs it for
            a verified account, so a harness update to a CLI nexus cannot renew against is sent back.
@@ -956,7 +957,7 @@ def main():
         else:
             grant = validate(read_store(account, args.email).get("credential"))
             if grant["expiresAt"] <= clock():
-                raise Refusal(13)
+                raise Refusal(14)       # ended, as `access` says it: never the 13 of a failed request
     give(args.operation, grant)
 
 

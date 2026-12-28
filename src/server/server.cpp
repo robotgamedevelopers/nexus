@@ -520,6 +520,9 @@ private:
         std::string provider;
     };
     std::map<std::string, UsageLookup> usageLookups_;
+    std::future<CommandResult> usageRun(const nexus::Command& command);
+    // Of those, the ones whose login's token had ended: `result` is none while the renewer renews it.
+    UsageRenewals usageRenewals_;
     bool usageChanged_ = false;     // a lookup's end changed what a window gets: the pass says so (apply)
     // Keeping each harness up to date (server/harness_update.h, docs/harness-updates.md): the book, kept in
     // harness-updates in the server's directory, and the one step that runs at a time, on a thread of its own.
@@ -558,6 +561,7 @@ private:
     // run in flight is one.
     RenewAsked renewAsked_;
     bool renewingNow_ = false;
+    bool renewingForUsage_ = false;     // the run in flight is for a usage lookup alone: no driver uses the account
     std::map<std::string, int> renewDeferred_;
     // The stored login's digest when the run in flight started: an interrupted or revoked answer about a login a
     // sign-in has since replaced is of no login now.
@@ -2634,22 +2638,58 @@ void Server::serveUpdates(Millis now) {
 // exists for it, it could not start, it failed, it timed out, or its account changed meanwhile), which claims nothing
 // either way. Never silently (Glenn, 2026-12-05): each end is one line in the server log (server/usage_lookup.h) and
 // is what the next /usage says when there is no reading to show.
+//
+// A Claude login whose access token has ended (no driver used the account since) is renewed first, by renewLogins, and
+// looked up once more; the lookup stays in flight meanwhile, so the /usage waiting on it is answered at its end
+// (UsageRenewals).
+std::future<CommandResult> Server::usageRun(const nexus::Command& command) {
+    return std::async(std::launch::async, [command] { return runCommand(command, sync::kUsageLookupSeconds); });
+}
+
 void Server::refreshSubscriptionUsage(bool startNew) {
     const auto* registry = hub_->accounts();
     const auto told = [](const std::string& line) { std::fprintf(stderr, "nexus-server: %s\n", line.c_str()); };
     for (auto it = usageLookups_.begin(); it != usageLookups_.end();) {
-        if (it->second.result.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
-            ++it;
-            continue;
-        }
-        const auto result = it->second.result.get();
-        auto outcome = usageLookupOutcome(result);
         const auto* slot = registry ? registry->account(it->first) : nullptr;
-        if (!slot || slot->provider != it->second.provider || slot->email != it->second.email ||
-                !hub_->signedIn().contains(slot->name)) {
-            outcome = {std::nullopt, {sync::LookupEnd::NoLookup, 0, "account_changed"}};
+        const bool changed = !slot || slot->provider != it->second.provider || slot->email != it->second.email ||
+            !hub_->signedIn().contains(slot->name);
+        UsageLookupOutcome outcome;
+        std::optional<CommandResult> result;
+        if (!it->second.result.valid()) {
+            // Waiting for its login's renewal: ended by one that failed, by a change of the account, or by a server that
+            // starts nothing new; a renewal that runs is waited for, as the server waits for it anyway.
+            const auto next = usageRenewals_.next(it->first);
+            const bool running = pendingRenew_.valid() && renewing_ == it->first;
+            std::string why = changed ? "account_changed" : !startNew ? "server_stopping" : std::string();
+            if (next == UsageRenewals::Next::Failed) {
+                outcome.end = {sync::LookupEnd::Failed, kLoginTokenEnded, {}};
+            } else {
+                if (next == UsageRenewals::Next::Wait && (running || why.empty())) {
+                    ++it;
+                    continue;
+                }
+                if (why.empty()) {
+                    if (const auto command = usageCommand(*slot, &why)) {
+                        it->second.result = usageRun(*command);
+                        ++it;
+                        continue;
+                    }
+                }
+                outcome.end = {sync::LookupEnd::NoLookup, 0, why};
+            }
+            usageRenewals_.over(it->first);
+        } else {
+            if (it->second.result.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
+                ++it;
+                continue;
+            }
+            result = it->second.result.get();
+            // Taken, the future is none: a lookup that waits is looked at again at once, as one that waits (above).
+            if (usageRenewals_.waits(it->first, it->second.provider, *result)) continue;
+            outcome = usageLookupOutcome(*result);
+            if (changed) outcome = {std::nullopt, {sync::LookupEnd::NoLookup, 0, "account_changed"}};
         }
-        told(usageLookupLogLine(it->first, outcome, &result));
+        told(usageLookupLogLine(it->first, outcome, result ? &*result : nullptr));
         if (hub_->usageLooked(it->first, outcome.reading, outcome.end)) usageChanged_ = true;
         if (hub_->creditChecks().known(it->first).verdict == sync::CreditVerdict::Available && drivers_) {
             bool cleared = false;
@@ -2671,10 +2711,7 @@ void Server::refreshSubscriptionUsage(bool startNew) {
             if (hub_->usageLooked(name, std::nullopt, outcome.end)) usageChanged_ = true;
             continue;
         }
-        usageLookups_[name] = UsageLookup{
-            std::async(std::launch::async,
-                       [run = *command] { return runCommand(run, sync::kUsageLookupSeconds); }),
-            slot->email, slot->provider};
+        usageLookups_[name] = UsageLookup{usageRun(*command), slot->email, slot->provider};
     }
 }
 
@@ -2754,8 +2791,10 @@ void Server::renewLogins(Millis now, bool startNew) {
         if (result.end == CommandResult::End::Exited && result.code == 15) outcome = "deferred";
         const bool askedNow = renewingNow_;
         renewingNow_ = false;
+        const bool forUsage = std::exchange(renewingForUsage_, false);
         outcome = renewOutcome(outcome, renewingStore_, verifiedStoreDigest(paths_.accounts + "/" + account));
         if (outcome != "deferred") renewDeferred_.erase(account);
+        usageRenewals_.renewed(account, outcome);
         if (renewAsked_.ended(account, askedNow, outcome, nowMs())) {
             // Drivers held for a refused token start again, on the stored token (renewed, or live already); an account
             // the hub took for signed out is signed in again (its login works).
@@ -2770,13 +2809,14 @@ void Server::renewLogins(Millis now, bool startNew) {
         } else if (outcome == "deferred") {
             // The server log only (AGENTS.md "The server writes nothing of its own into a conversation"): the login is
             // kept and nexus keeps trying.
-            if (++renewDeferred_[account] == kRenewDeferredTell) {
+            if (!forUsage && ++renewDeferred_[account] == kRenewDeferredTell) {
                 std::fprintf(stderr, "nexus-server: %s: the login's renewal has not reached Anthropic for %d minutes; "
                              "nexus keeps trying, and the login is kept: check this machine's network\n",
                              account.c_str(), static_cast<int>(kRenewDeferredTell));
             }
             std::fprintf(stderr, "nexus-server: %s: login renewal deferred: the endpoint could not be reached, refused "
-                         "for now, or the account was busy; tried again in a minute\n", account.c_str());
+                         "for now, or the account was busy; tried again %s\n", account.c_str(),
+                         forUsage ? "when the account is next used" : "in a minute");
         } else if (outcome == "interrupted" || outcome == "revoked") {
             // Told once; the sign-in is asked each time (the hub keeps one request open), so a sign-out between is
             // never left without one.
@@ -2788,6 +2828,9 @@ void Server::renewLogins(Millis now, bool startNew) {
             if (renewTold_[account] != outcome) std::fprintf(stderr, "nexus-server: %s: %s\n", account.c_str(), text.c_str());
             renewTold_[account] = outcome;
             hub_->needsSignIn(account, text);
+        } else if (forUsage) {
+            // Asked by a usage lookup alone: a failure is the log's, never the transcript's (AGENTS.md "The usage card").
+            std::fprintf(stderr, "nexus-server: %s: login renewal %s\n", account.c_str(), outcome.c_str());
         } else if (renewTold_[account] != outcome) {
             renewTold_[account] = outcome;
             {
@@ -2802,15 +2845,18 @@ void Server::renewLogins(Millis now, bool startNew) {
         if (!slot.requiresVerifiedEmail()) continue;
         const bool askedNow = renewAsked_.asked(slot.name);
         const Drivers::AccountUse use = drivers_->accountUse(slot.name);
-        // An account no one uses is renewed when next used, never on a timer; one whose driver's token was refused,
-        // now (owed: at the renewer's pace). Whether it is signed in is not asked: the store is what is renewed (a
+        // An account no one uses is renewed when next used, never on a timer: by a driver, or by a usage lookup a person
+        // asked for that found its token ended (now, once: UsageRenewals); one whose driver's token was refused, now
+        // (owed: at the renewer's pace). Whether it is signed in is not asked: the store is what is renewed (a
         // sign-out removes it).
-        if (!use.inUse && !askedNow) continue;
+        const bool forUsage = usageRenewals_.wanted(slot.name);
+        if (!use.inUse && !askedNow && !forUsage) continue;
         auto& due = nextRenew_[slot.name];
-        if (due > now && !renewAsked_.urgent(slot.name)) continue;
+        if (due > now && !renewAsked_.urgent(slot.name) && !forUsage) continue;
         due = now + kRenewCheckMs;
         if (!hasVerifiedClaude(paths_.accounts + "/" + slot.name, slot.email)) {
             renewAsked_.take(slot.name);
+            usageRenewals_.renewed(slot.name, "no login");
             continue;
         }
         std::vector<std::string> args = {"renew", "--account-dir", paths_.accounts + "/" + slot.name, "--email",
@@ -2823,6 +2869,7 @@ void Server::renewLogins(Millis now, bool startNew) {
         const nexus::Command command{verifiedHelper_, args, "Claude login renewal"};
         renewing_ = slot.name;
         renewingNow_ = askedNow;
+        renewingForUsage_ = !use.inUse && !askedNow;
         renewingStore_ = verifiedStoreDigest(paths_.accounts + "/" + slot.name);
         // The helper bounds its own connect and exchange (40 s); the limit is above them, never their cut.
         pendingRenew_ = std::async(std::launch::async, [command] { return runCommand(command, 120); });
@@ -2947,6 +2994,8 @@ PassOrder::Outcome Server::wait(std::string* why) {
     int waitMs = std::min(kMaxWaitMs, drivers_->waitMs(nowMs()));
     // A usage lookup in flight is looked at again soon, so its answer reaches the window when it lands.
     if (!usageLookups_.empty() || pendingRenew_.valid()) waitMs = std::min(waitMs, kUsagePollMs);
+    // One that ended above has an answer the windows get at this pass's end: no sleep before it.
+    if (usageChanged_) waitMs = 0;
     if (updateRun_) waitMs = std::min(waitMs, kUsagePollMs);   // a harness step ending is seen soon
     // A swap target's read-back ending is seen soon, so the swap point it held back comes at once.
     if (swapCheck_.state() == SwapCheck::State::Running) waitMs = std::min(waitMs, kUsagePollMs);
