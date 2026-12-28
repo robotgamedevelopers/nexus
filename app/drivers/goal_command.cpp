@@ -191,16 +191,15 @@ Status DriverSessionManager::write_codex_goal(Runtime& rt, const std::string& co
         rt.snap.transcript.push_back(
             SessionSnapshot::TranscriptItem{SessionSnapshot::TranscriptItem::Kind::UserPrompt, 0, command, false});
     }
-    // Stored first, as gone from the queue: a goal set twice by a crash in between would start Codex on it twice.
-    if (const Status ps = persist_session(rt.snap); !ps.is_ok()) {
-        rt.snap.transcript.resize(entries);
-        return ps;
-    }
+    // Written first, stored as gone from the queue after: a server that dies in between gives it again to a fresh Codex,
+    // whose thread holds one goal, the last one set. The other way round it would be lost.
     if (const Status ws = rt.proc->write_line(line); !ws.is_ok()) {
         rt.snap.transcript.resize(entries);
         return ws;
     }
-    return Status::ok();
+    const Status ps = persist_session(rt.snap);
+    if (!ps.is_ok()) rt.snap.transcript.resize(entries);
+    return ps;
 }
 
 } // namespace nexus::app::drivers
