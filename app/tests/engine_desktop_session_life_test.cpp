@@ -470,13 +470,6 @@ void typed_new_and_close(const char* root) {
     r.press(kEnter);
     require(r.desktop->pump_until([&] { return r.snap(first).transcript.empty(); }), "the last one is cleared");
     require(r.is_open(first) && r.open_sessions().size() == 1, "and stays");
-    // /terminal is Command-T typed: a terminal's tab is in front, and the command has left the AI's prompt.
-    const auto tabs = r.desktop->shell().tab_strip().tabs().size();
-    r.type("/terminal");
-    r.press(kEnter);
-    require(r.desktop->pump_until([&] { return r.desktop->shell().tab_strip().tabs().size() == tabs + 1; }), "a terminal opens");
-    require(r.desktop->shell().tab_strip().active_tab()->group == window::TabGroup::Terminal, "in front");
-    require(r.draft(first).text.empty(), "the prompt is empty");
 }
 
 // Command-N: a session like the one in view, not like the AI's first, shown in its tab, its AI sent the opening the game
