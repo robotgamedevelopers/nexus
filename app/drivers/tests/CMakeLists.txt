@@ -137,6 +137,15 @@ if(APP_DRIVERS_TESTS)
     add_test(NAME muse_reply_unit COMMAND muse_reply_test)
     set_tests_properties(muse_reply_unit PROPERTIES LABELS unit TIMEOUT 60)
 
+    # Muse's host-command admission: a call Muse refuses for full command slots waits and is sent again (muse_admission).
+    add_executable(app_drivers_muse_admission_test muse_admission_test.cpp)
+    target_link_libraries(app_drivers_muse_admission_test PRIVATE nexus_app_drivers)
+    target_compile_options(app_drivers_muse_admission_test PRIVATE ${app_drivers_test_warnings})
+    file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_drivers_muse_admission)
+    add_test(NAME app_drivers_muse_admission COMMAND app_drivers_muse_admission_test
+             WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_drivers_muse_admission)
+    set_tests_properties(app_drivers_muse_admission PROPERTIES LABELS unit TIMEOUT 120)
+
     add_executable(fake_vendor_cli fake_vendor_cli.cpp)
     target_link_libraries(fake_vendor_cli PRIVATE nexus_app_drivers)
     target_compile_options(fake_vendor_cli PRIVATE ${app_drivers_test_warnings})

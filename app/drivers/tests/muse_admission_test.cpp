@@ -1,0 +1,407 @@
+// Muse's host-command admission in v2 (this task): when Muse's sub-agents fill
+// her command slots, Muse refuses the next call with her retryable `overloaded`
+// (-32001) / `backpressured` (-32031) error, or in words "host command admission
+// capacity N is exhausted". v1 waits and sends the call again (commit 6f134f9c4:
+// drivers/rpc/nexus_rpc/driver.py: ADMISSION_WAITS (0.25, 0.5, 1.0, 2.0, 5.0,
+// the last repeated, pacing only, no count of tries), harness_busy,
+// admission_wait, _Busy/busy_words, sweep_due/ADMISSION_REDECIDE_SECONDS,
+// Turn.steer_busy; tests in drivers/rpc/test_muse_admission.py). v2 has nothing
+// for it: the refusal fails the turn (or is held as refused), and on 2026-12-20
+// that cost sub-agents' work.
+//
+// These tests pin v1's behavior through the existing v2 APIs only, so they
+// compile against the base and fail on it (red by construction): a refused
+// turn/start is sent again until admitted, never an error; a refused steer is
+// offered again, never held as refused; a refused decide is decided again
+// within 2 s; a refused session/setModel is sent again. The fix keeps its logic
+// in app/drivers/muse_admission.h and touches the adapters at the thinnest
+// seam. Mock processes only: no real time, sockets or network.
+#include "adapters.h"
+#include "agent_requests.h"
+#include "muse_answers.h"
+#include "sessions.h"
+
+#include "store/fs.h"
+#include "store/store.h"
+
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <memory>
+#include <set>
+#include <string>
+#include <vector>
+
+namespace {
+
+using namespace nexus::app::drivers;
+namespace ar = nexus::app::drivers::agent_requests;
+namespace st = nexus::app::store;
+namespace fs = std::filesystem;
+
+#define CHECK(x)                                                               \
+    do {                                                                       \
+        if (!(x)) {                                                            \
+            std::fprintf(stderr, "CHECK FAILED at line %d: %s\n", __LINE__, #x); \
+            std::exit(1);                                                      \
+        }                                                                      \
+    } while (0)
+
+// v1 test_muse_admission.py's FULL, FULL_WORDS and BACKPRESSURED.
+std::string busy_full() {
+    return R"("code":-32001,"message":"host command admission capacity 4 is exhausted",)"
+           R"("data":{"kind":"overloaded"})";
+}
+std::string busy_words_only() {
+    return R"("code":-32000,"message":"host command admission capacity 4 is exhausted")";
+}
+std::string busy_backpressure() {
+    return R"("code":-32031,"message":"backpressured","data":{"kind":"backpressured"})";
+}
+std::string busy_error(const std::string& id_dump, const std::string& body) {
+    return R"({"jsonrpc":"2.0","id":)" + id_dump + R"(,"error":{)" + body + "}}";
+}
+
+struct Rig {
+    st::MemFs mem;
+    std::unique_ptr<st::Store> store;
+    std::vector<JsonValue> written;
+    MockProcessHost host;
+    std::unique_ptr<DriverSessionManager> mgr;
+    std::uint64_t now = 1765000000000ULL;
+
+    explicit Rig(const std::string& tag, const std::string& model = "") {
+        host.set_reply_handler([this](std::string_view line) {
+            JsonValue v;
+            CHECK(parse_json(line, v).is_ok());
+            written.push_back(v);
+            // The boot answers; a call of the turn is answered by hand, so a
+            // refusal can be replayed however many times the test needs.
+            return muse_answers::at_start(line, "root", "model-a");
+        });
+        CHECK(st::Store::open(mem, "muse-admission", st::OpenOptions{}, store).is_ok());
+        CHECK(DriverSessionManager::open(*store, host, "srv1", "/srv", mgr).is_ok());
+        mgr->set_admin_authority([](const std::string&) { return true; });
+        SessionConfig cfg;
+        cfg.session_id = "s";
+        cfg.ai_name = "ada-" + tag;
+        cfg.harness = Harness::Muse;
+        cfg.binary = "/bin/driver";
+        static int made = 0;
+        const fs::path home = fs::current_path() / "muse-admission-homes" / (tag + std::to_string(++made));
+        fs::create_directories(home);
+        cfg.account_home = home.string();
+        cfg.project_dir = home.string();
+        cfg.model = model;
+        CHECK(mgr->create_or_update_session(cfg).is_ok());
+    }
+    const SessionSnapshot& snap() const { return *mgr->session("s"); }
+    void polls(int n = muse_answers::kStartPolls) {
+        for (int i = 0; i < n; ++i) (void)mgr->poll_session("s", 0, now += 10);
+    }
+    void prompt(const char* text) { CHECK(mgr->submit_prompt("s", text, nullptr, false, now += 10).is_ok()); }
+    void say(const std::string& line) {
+        host.enqueue_stdout_all(line);
+        polls(1);
+    }
+    const JsonValue& last(const std::string& method) const {
+        for (auto it = written.rbegin(); it != written.rend(); ++it) {
+            if (it->get_str("method") == method) return *it;
+        }
+        std::fprintf(stderr, "%s was never written\n", method.c_str());
+        std::exit(1);
+    }
+    std::size_t count(const std::string& method) const {
+        std::size_t n = 0;
+        for (const auto& w : written) n += w.get_str("method") == method ? 1 : 0;
+        return n;
+    }
+    std::string last_id(const std::string& method) const { return last(method).get("id")->dump(); }
+    std::set<std::string> command_ids(const std::string& method) const {
+        std::set<std::string> out;
+        for (const auto& w : written) {
+            if (w.get_str("method") != method) continue;
+            out.insert(w.get("params")->get_str("commandId").value_or(""));
+        }
+        return out;
+    }
+};
+
+void open_turn(Rig& r, const char* turn_id = "t1") {
+    r.prompt("hello");
+    r.polls();
+    CHECK(r.count("turn/start") == 1);
+    r.say(muse_answers::result(r.last_id("turn/start"), std::string(R"({"turnId":")") + turn_id + "\"}"));
+    CHECK(r.snap().open_turn != 0);
+}
+
+// The 2026-12-20 refusal: turn/start refused while sub-agents hold Muse's
+// slots waits and is sent again, with a new commandId, until admitted; the
+// turn opens once, never as an error.
+void turn_start_runs_once_when_a_slot_frees() {
+    Rig r("start");
+    r.prompt("hello");
+    r.polls();
+    CHECK(r.count("turn/start") == 1);
+    for (int i = 0; i < 3; ++i) {
+        r.say(busy_error(r.last_id("turn/start"), busy_full()));
+        r.now += 1000;
+        r.polls(1);
+    }
+    CHECK(r.count("turn/start") == 4);
+    CHECK(r.command_ids("turn/start").size() == 4);
+    r.say(muse_answers::result(r.last_id("turn/start"), R"({"turnId":"t1"})"));
+    CHECK(r.snap().open_turn != 0 && !r.snap().last_turn_errored);
+    CHECK(r.count("turn/start") == 4);
+}
+
+// v1 test_words_alone_and_backpressure_wait_too: the words with no typed
+// detail, and Muse's other retryable admission kind, wait the same way.
+void turn_start_words_alone_and_backpressure_wait_too() {
+    const std::string bodies[] = {busy_words_only(), busy_backpressure()};
+    for (const auto& body : bodies) {
+        Rig r("words");
+        r.prompt("hello");
+        r.polls();
+        for (int i = 0; i < 2; ++i) {
+            r.say(busy_error(r.last_id("turn/start"), body));
+            r.now += 1000;
+            r.polls(1);
+        }
+        CHECK(r.count("turn/start") == 3);
+        r.say(muse_answers::result(r.last_id("turn/start"), R"({"turnId":"t1"})"));
+        CHECK(r.snap().open_turn != 0 && !r.snap().last_turn_errored);
+    }
+}
+
+// v1 test_no_count_of_refusals_ends_the_call: however many refusals, the call
+// waits them out; the turn never fails and nothing is silent (the waits are
+// said, the first and then every sixtieth, in v1's words on the driver log).
+void turn_start_wait_never_fails_the_turn() {
+    Rig r("many");
+    r.prompt("hello");
+    r.polls();
+    for (int i = 0; i < 70; ++i) {
+        r.say(busy_error(r.last_id("turn/start"), busy_full()));
+        r.now += 6000;
+        r.polls(1);
+    }
+    CHECK(r.count("turn/start") == 71);
+    CHECK(r.command_ids("turn/start").size() == 71);
+    CHECK(r.snap().open_turn != 0 && !r.snap().last_turn_errored);
+}
+
+// v1's steer path (Turn.steer_busy): a turn/steer Muse could not admit stays
+// first in line and is offered again soon, never held back as refused.
+void steer_is_offered_again_not_held_refused() {
+    Rig r("steer");
+    open_turn(r);
+    CHECK(r.mgr->steer_open_turn("s", "and this", true, nullptr, r.now += 10).is_ok());
+    r.polls(1);
+    CHECK(r.count("turn/steer") == 1);
+    r.say(busy_error(r.last_id("turn/steer"), busy_full()));
+    r.now += 1000;
+    r.polls(2);
+    CHECK(r.count("turn/steer") == 2);
+    CHECK(r.command_ids("turn/steer").size() == 2);
+    CHECK(r.mgr->adapter("s")->refused_steers().empty());
+    const std::string id = r.last_id("turn/steer");
+    r.say(muse_answers::result(id, "{}"));
+    r.polls(2);
+    CHECK(r.count("turn/steer") == 2);
+}
+
+// v1's every-other-call path (Rpc._call): a session/setModel Muse could not
+// admit waits and is sent again, and the prompt goes at its answer.
+void setmodel_waits_then_sends_again() {
+    Rig r("model", "model-a");
+    r.prompt("one");
+    r.polls();
+    r.say(muse_answers::result(r.last_id("turn/start"), R"({"turnId":"t1"})"));
+    r.say(R"({"jsonrpc":"2.0","method":"turn/completed","params":{"sessionId":"root","turnId":"t1","terminal":"completed"}})");
+    SessionConfig c = r.snap().config;
+    c.model = "model-b";
+    CHECK(r.mgr->create_or_update_session(c).is_ok());
+    r.host.set_reply_handler([&](std::string_view line) {
+        JsonValue v;
+        CHECK(parse_json(line, v).is_ok());
+        r.written.push_back(v);
+        return std::vector<std::string>{};
+    });
+    r.prompt("two");
+    CHECK(r.last("session/setModel").get_str("method") == "session/setModel");
+    CHECK(r.snap().open_turn != 0 && r.count("turn/start") == 1);
+    r.say(busy_error(r.last_id("session/setModel"), busy_full()));
+    r.now += 1000;
+    r.polls(2);
+    CHECK(r.count("session/setModel") == 2);
+    r.say(muse_answers::result(r.last_id("session/setModel"), "{}"));
+    r.polls(2);
+    CHECK(r.last("turn/start").get("params")->get_str("displayText") == "two");
+    r.say(muse_answers::result(r.last_id("turn/start"), R"({"turnId":"t2"})"));
+    CHECK(r.snap().open_turn != 0 && !r.snap().last_turn_errored);
+}
+
+const char* const kRoot = "0190a000-0000-7000-8000-00000000r00t";
+const std::set<std::string> kServed = {"project_shell", "nexus_bus_send"};
+
+std::string approval_row(const std::string& approval, int stage = 0) {
+    return R"({"sessionId":")" + std::string(kRoot) + R"(","approvalId":")" + approval +
+           R"(","toolName":"mcp__nexus__nexus_bus_send","rawArgs":"{}",)"
+           R"("subject":{"kind":"tool","toolName":"mcp__nexus__nexus_bus_send"},)"
+           R"("availableChoices":[{"choiceId":"allow_once","decision":"approved","scope":"once"},)"
+           R"({"choiceId":"abort","decision":"abort","scope":"once"}],)"
+           R"("currentRequirementId":{"approvalId":")" + approval + R"(","sourceIndex":)" +
+           std::to_string(stage) + "}}";
+}
+
+// A Muse adapter on the root session with served tools, drained of replies and log.
+struct Muse {
+    HarnessAdapter a{Harness::Muse};
+    std::vector<JsonValue> sent;
+    std::vector<std::string> log;
+
+    Muse() {
+        a.set_served_tools(kServed);
+        std::vector<proto::DriverMessage> ev;
+        CHECK(a.feed_vendor_line(R"({"jsonrpc":"2.0","id":1,"result":{"session":{"id":")" + std::string(kRoot) +
+                                     R"("}}})",
+                                 0, ev, 0).is_ok());
+    }
+    void drain() {
+        for (const auto& reply : a.take_agent_replies()) {
+            JsonValue v;
+            CHECK(parse_json(reply, v).is_ok());
+            sent.push_back(std::move(v));
+        }
+        for (auto& l : a.take_agent_request_log()) log.push_back(std::move(l));
+    }
+    void line(const std::string& l, std::uint64_t now) {
+        std::vector<proto::DriverMessage> ev;
+        CHECK(a.feed_vendor_line(l, 0, ev, now).is_ok());
+        drain();
+    }
+    void tick(std::uint64_t now) {
+        a.tick_agent_requests(now);
+        drain();
+    }
+    bool said(std::string_view words) const {
+        for (const auto& l : log) {
+            if (l.find(words) != std::string::npos) return true;
+        }
+        return false;
+    }
+    const JsonValue& last(const std::string& method) const {
+        for (auto it = sent.rbegin(); it != sent.rend(); ++it) {
+            if (it->get_str("method") == method) return *it;
+        }
+        std::fprintf(stderr, "%s was never sent\n", method.c_str());
+        std::exit(1);
+    }
+    std::size_t count(const std::string& method) const {
+        std::size_t n = 0;
+        for (const auto& m : sent) n += m.get_str("method") == method ? 1 : 0;
+        return n;
+    }
+};
+
+// v1's decide path: a decide Muse could not admit is decided again by a sweep
+// soon (2 s), not at the next quiet sweep, with a new commandId.
+void decide_is_decided_again_soon() {
+    Muse m;
+    m.line(R"({"jsonrpc":"2.0","id":900,"method":"approval/request","params":)" + approval_row("ap-1") + "}", 0);
+    CHECK(m.count("approval/decide") == 1);
+    const std::string id = m.last("approval/decide").get("id")->dump();
+    const std::string first_command = m.last("approval/decide").get("params")->get_str("commandId").value_or("");
+    m.line(busy_error(id, busy_full()), 0);
+    m.tick(500);
+    CHECK(m.count("approval/listPending") == 0);
+    m.tick(2000);
+    CHECK(m.count("approval/listPending") == 1);
+    const std::string sweep = m.last("approval/listPending").get("id")->dump();
+    // The sweep's quotes are strings ("nexus-pending-N"): re-quote for the answer.
+    m.line(R"({"jsonrpc":"2.0","id":)" + sweep + R"(,"result":{"sessionId":")" + std::string(kRoot) +
+               R"(","approvals":[)" + approval_row("ap-1") + "]}}",
+           2000);
+    CHECK(m.count("approval/decide") == 2);
+    const std::string second_command =
+        m.sent.back().get("params")->get_str("commandId").value_or("");
+    CHECK(!first_command.empty() && !second_command.empty() && first_command != second_command);
+    CHECK(m.said("waits for Muse's admission"));
+    CHECK(m.said("decided again in 2 s"));
+    CHECK(!m.said("refused approval/decide"));
+}
+
+// The turn's own prompt refused: never an error of the turn, said in v1's
+// words on the driver log instead.
+void start_refusal_is_no_error_of_the_turn() {
+    HarnessAdapter a{Harness::Muse};
+    a.begin_turn_context(7, "hello", false, false, 0);
+    std::vector<proto::DriverMessage> ev;
+    CHECK(a.feed_vendor_line(busy_error("7", busy_full()), 1, ev, 0).is_ok());
+    CHECK(ev.empty());
+    bool said = false;
+    for (auto& l : a.take_agent_request_log()) {
+        said = said || l.find("turn/start waits for the harness's admission") != std::string::npos;
+        said = said || l.find("sent again until admitted") != std::string::npos;
+    }
+    CHECK(said);
+}
+
+// A slot that never frees: the waits keep being said (the first and every
+// sixtieth), in v1's words, not in silence.
+void start_refusal_kept_being_said() {
+    HarnessAdapter a{Harness::Muse};
+    a.begin_turn_context(7, "hello", false, false, 0);
+    std::uint64_t now = 0;
+    for (int i = 0; i < 61; ++i) {
+        std::vector<proto::DriverMessage> ev;
+        CHECK(a.feed_vendor_line(busy_error("7", busy_full()), 1, ev, now).is_ok());
+        CHECK(ev.empty());
+        now += 1000;
+    }
+    bool still = false;
+    for (auto& l : a.take_agent_request_log()) {
+        still = still || l.find("still waits for the harness's admission after 60 tries") != std::string::npos;
+    }
+    CHECK(still);
+}
+
+// A steer refused: no error, held back nowhere, said in v1's words.
+void steer_refusal_is_offered_again() {
+    HarnessAdapter a{Harness::Muse};
+    a.begin_turn_context(9, "hello", false, false, 0);
+    const std::string line = a.encode_steer(11, 1, 3, "root", "and this");
+    CHECK(!line.empty());
+    std::vector<proto::DriverMessage> ev;
+    CHECK(a.feed_vendor_line(busy_error("11", busy_full()), 1, ev, 0).is_ok());
+    CHECK(ev.empty());
+    CHECK(a.refused_steers().empty());
+    bool said = false;
+    for (auto& l : a.take_agent_request_log()) {
+        said = said || l.find("a steer waits for Muse's admission") != std::string::npos;
+    }
+    CHECK(said);
+}
+
+}  // namespace
+
+int main() {
+#define RUN(call)                       \
+    do {                                \
+        std::printf("RUN %s\n", #call); \
+        std::fflush(stdout);            \
+        call;                           \
+    } while (0)
+    RUN(turn_start_runs_once_when_a_slot_frees());
+    RUN(turn_start_words_alone_and_backpressure_wait_too());
+    RUN(turn_start_wait_never_fails_the_turn());
+    RUN(steer_is_offered_again_not_held_refused());
+    RUN(setmodel_waits_then_sends_again());
+    RUN(decide_is_decided_again_soon());
+    RUN(start_refusal_is_no_error_of_the_turn());
+    RUN(start_refusal_kept_being_said());
+    RUN(steer_refusal_is_offered_again());
+    std::printf("PASS muse_admission_test\n");
+    return 0;
+}
