@@ -74,10 +74,10 @@ public:
                     return std::vector<std::string>{};
                 }
                 if (method == "turn/start") {
-                    return std::vector<std::string>{
-                        dr::muse_answers::result(std::to_string(*id), R"({"turnId":"fixture-turn"})")};
+                    return std::vector<std::string>{dr::muse_answers::result(
+                        std::to_string(*id), R"({"turnId":"fixture-mail-turn"})")};
                 }
-                return dr::muse_answers::at_start(line, "timer-muse-fixture");
+                return dr::muse_answers::at_start(line, "cut-mail-muse", "model-a");
             }
             const std::string reply = R"({"jsonrpc":"2.0","id":)" + std::to_string(*id) + R"(,"result":)";
             if (method == "session/new" || method == "session/load")
@@ -101,10 +101,8 @@ public:
     void finish_antigravity_prompts() {
         finish_antigravity_ = true;
     }
-    void speak_muse() {
-        muse_ = true;
-        hold_muse_model_ = true;
-    }
+    void speak_muse() { muse_ = true; }
+    void hold_muse_model(bool hold) { hold_muse_model_ = hold; }
     bool answer_muse_model() {
         if (!muse_model_request_) return false;
         hold_muse_model_ = false;
@@ -175,6 +173,11 @@ struct Box {
         c.ai_name = ai;
         c.harness = harness;
         c.binary = "/bin/mock";
+        if (harness == dr::Harness::Muse) {
+            c.include_project_tools = false;
+            c.account_home = project;
+            c.model = "model-a";
+        }
         c.project_dir = project;
         std::error_code ec;
         std::filesystem::create_directories(c.project_dir, ec);
@@ -509,6 +512,107 @@ void test_cut_mail_distinguishes_a_held_steer() {
     CHECK(status(held).find("DELIVERED") != std::string::npos);
 }
 
+// The bus has handed the mail to the session when Muse's model request expires. The replacement host
+// takes it from that session's queue on the original receipt, with no warning that it was read before.
+void test_muse_model_failure_keeps_accepted_mail() {
+    constexpr auto body = "MAIL-WAITING-FOR-MUSE-MODEL";
+    for (const bool timeout : {true, false}) {
+        Box box(timeout ? "muse-model-timeout" : "muse-model-refusal", false);
+        box.host.speak_muse();
+        if (!box.open_engine()) { CHECK(false); return; }
+        CHECK(box.add_ai("wren"));
+        CHECK(box.add_ai("ivy"));
+        const auto sid = box.open_session("wren", "main", (box.dir / "wren").string(), dr::Harness::Muse);
+        CHECK(!sid.empty());
+        if (sid.empty()) return;
+        CHECK(!box.open_session("ivy", "main", (box.dir / "ivy").string()).empty());
+        CHECK(box.eng->bus().set_duty("wren", bus::Duty::On).ok);
+        box.settle();
+        CHECK(!box.eng->drivers().driver_not_ready(sid));
+        CHECK(box.eng->drivers().set_model_or_effort(sid, true, "model-b").is_ok());
+
+        box.host.hold_muse_model(true);
+        const auto before_send = box.host.writes().size();
+        const auto id = mid_of(box.eng->handle_rpc(
+            "ivy", std::string(R"({"op":"bus.send","to":"wren","subject":"model","body":")") + body + R"("})"));
+        CHECK(!id.empty());
+        box.settle();
+
+        const auto receipt = [&] {
+            const auto state = box.eng->bus().snapshot();
+            const auto it = std::find_if(state.messages.begin(), state.messages.end(),
+                                         [&](const auto& message) { return message.id == id; });
+            CHECK(it != state.messages.end());
+            return it == state.messages.end() ? bus::BusMessage{} : *it;
+        };
+        const auto accepted = receipt();
+        CHECK(accepted.stage == bus::MessageStage::Delivered && accepted.attempt != 0 && !accepted.given_again);
+        CHECK(box.eng->bus().delivery_status("ivy", id).find("DELIVERED") != std::string::npos);
+        const auto waiting_turn = box.eng->drivers().session(sid)->open_turn;
+        CHECK(waiting_turn != 0 && box.eng->drivers().session(sid)->open_turn_is_peer);
+        CHECK(box.eng->drivers().session(sid)->unwritten_turn_gives ==
+              std::vector<std::uint64_t>{accepted.attempt});
+        CHECK(box.count_from(before_send, "\"method\":\"session/setModel\"") == 1);
+        CHECK(box.count_from(before_send, body) == 0);
+
+        if (timeout) {
+            box.clock.advance(44'999);
+            box.settle();
+            CHECK(box.eng->drivers().session(sid)->open_turn == waiting_turn);
+            CHECK(box.count_from(before_send, body) == 0);
+            box.clock.advance(1);
+        } else {
+            if (box.host.writes().size() == before_send) { CHECK(false); return; }
+            dr::JsonValue request;
+            CHECK(dr::parse_json(box.host.writes().back(), request).is_ok());
+            CHECK(request.get_str("method") == "session/setModel" && request.get("id"));
+            if (!request.get("id")) return;
+            box.host.inner().enqueue_stdout_all(
+                R"({"jsonrpc":"2.0","id":)" + request.get("id")->dump() +
+                R"(,"error":{"code":-32602,"message":"fixture refused model"}})");
+        }
+        box.settle();
+        const auto* failed = box.eng->drivers().session(sid);
+        CHECK(failed->last_error_message.find(timeout ? "no answer to session/setModel within 45 s"
+                                                      : "fixture refused model") != std::string::npos);
+        CHECK(failed->open_turn == 0 && failed->unwritten_turn_gives.empty() && failed->turn_gives.empty());
+        CHECK(failed->queue.size() == 1);
+        if (!failed->queue.empty()) {
+            const auto& queued = failed->queue.front();
+            CHECK(queued.is_peer && !queued.is_wake && queued.give == accepted.attempt);
+            CHECK(queued.text.find(body) != std::string::npos && queued.text.find(kAgain) == std::string::npos);
+        }
+        CHECK(receipt() == accepted);
+
+        box.host.hold_muse_model(false);
+        if (!timeout) {
+            box.clock.advance(45'000);
+            box.settle();
+            CHECK(box.count_from(before_send, body) == 0);
+            CHECK(box.count_from(before_send, "\"method\":\"session/setModel\"") == 1);
+            CHECK(box.eng->drivers().set_model_or_effort(sid, true, "model-a").is_ok());
+        }
+        for (int i = 0; i < 12; ++i) {
+            box.clock.advance(1'000);
+            box.settle();
+        }
+        const auto* retried = box.eng->drivers().session(sid);
+        CHECK(retried->open_turn != 0 && retried->open_turn != waiting_turn && retried->open_turn_is_peer);
+        CHECK(retried->queue.empty() && retried->turn_gives == std::vector<std::uint64_t>{accepted.attempt});
+        CHECK(box.count_from(before_send, body) == 1);
+        CHECK(box.count_from(before_send, "\"method\":\"turn/start\"") == 1);
+        CHECK(!saw_marked_replay(box, before_send, body));
+        if (timeout) CHECK(box.count_from(before_send, "\"method\":\"initialize\"") == 1);
+        CHECK(receipt() == accepted);
+
+        box.host.inner().enqueue_stdout_all(
+            R"({"method":"turn/completed","params":{"sessionId":"cut-mail-muse","turnId":"fixture-mail-turn","terminal":"completed"}})");
+        box.settle();
+        CHECK(box.eng->drivers().session(sid)->open_turn == 0);
+        CHECK(box.count_from(before_send, body) == 1 && receipt() == accepted);
+    }
+}
+
 // v1's turnMail names mail alone: a wake an AI set for itself opens a turn, and a restart that cuts it gives it no
 // second time.
 void test_a_cut_turns_wake_is_not_given_again() {
@@ -540,6 +644,7 @@ void test_muse_timer_waiting_for_model_does_not_become_peer_mail() {
     constexpr auto resume_body = "MUSE-PERSON-RESUMES";
     Box box("muse-timer", false);
     box.host.speak_muse();
+    box.host.hold_muse_model(true);
     if (!box.open_engine() || !box.add_ai("wren")) { CHECK(false); return; }
 
     std::uint64_t bus_sid = 0;
@@ -554,6 +659,7 @@ void test_muse_timer_waiting_for_model_does_not_become_peer_mail() {
     cfg.account_home = (box.dir / "muse-account").string();
     cfg.include_project_tools = false;
     std::filesystem::create_directories(cfg.project_dir);
+    std::filesystem::create_directories(cfg.account_home);
     if (!box.eng->drivers().create_or_update_session(cfg).is_ok() ||
         !box.eng->drivers().start_driver(sid).is_ok()) { CHECK(false); return; }
     box.sessions.push_back(sid);
@@ -592,7 +698,7 @@ void test_muse_timer_waiting_for_model_does_not_become_peer_mail() {
     box.settle();
     CHECK(box.count_from(0, resume_body) == 1);
     box.host.inner().enqueue_stdout_all(
-        R"({"method":"turn/completed","params":{"sessionId":"timer-muse-fixture","turnId":"fixture-turn","terminal":"completed"}})");
+        R"({"method":"turn/completed","params":{"sessionId":"cut-mail-muse","turnId":"fixture-mail-turn","terminal":"completed"}})");
     box.settle();
     CHECK(box.eng->drivers().session(sid)->queue.empty());
     CHECK(box.count_from(0, "turn/start") == 1);
@@ -771,6 +877,7 @@ int main() {
     test_stop_all_stops_every_tab();
     test_a_cut_turns_mail_is_given_again();
     test_cut_mail_distinguishes_a_held_steer();
+    test_muse_model_failure_keeps_accepted_mail();
     test_a_cut_turns_wake_is_not_given_again();
     test_muse_timer_waiting_for_model_does_not_become_peer_mail();
     test_a_stopped_ais_cut_mail_waits();
