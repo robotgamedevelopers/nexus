@@ -1774,6 +1774,8 @@ Status UnifiedServerEngine::open(
     return status;
 }
 
+static std::uint64_t numeric_session_id(std::string_view sid);
+
 Status UnifiedServerEngine::open_components(
     bool is_restart_recovery, const std::map<std::string, drivers::HandoverProcessState>* live_drivers) {
 #if !defined(_WIN32)
@@ -2308,11 +2310,42 @@ Status UnifiedServerEngine::open_components(
     // resolve_server_guid has already persisted the id, so a meta record always exists
     // by here and this fresh-home branch is unreachable; kept so a future resolver
     // change cannot leave a fresh home without a stored id.
-    if (!existing_bus.has_meta && !existing_bus.has_legacy) {
+    const bool had_bus = existing_bus.has_meta || existing_bus.has_legacy;
+    if (!had_bus) {
         if (const auto bs = bus_->init_home(server_guid_); !bs.ok) {
             return Status{Code::os, 0, "A9 BusEngine::init_home failed: " + bs.message};
         }
-    } else if (is_restart_recovery) {
+    }
+    // Driver recovery knows which attempts a cut turn held. Use that evidence before
+    // a generic reconciliation can mark a pending delivery unknown. The driver and
+    // bus session can differ, so finish every exact replay first.
+    std::vector<std::string> cut_sessions;
+    for (const auto& sid : drivers_->session_ids()) {
+        const auto maybe_read = drivers_->cut_gives(sid);
+        const auto unwritten = drivers_->unwritten_cut_gives(sid);
+        if (maybe_read.empty() && unwritten.empty()) continue;
+        if (const auto replayed = bus_->give_cut_turn_again(unwritten, maybe_read); !replayed.ok) {
+            return Status{Code::os, 0, "A9 BusEngine::give_cut_turn_again failed: " + replayed.message};
+        }
+        cut_sessions.push_back(sid);
+    }
+    for (const auto& sid : cut_sessions) {
+        // Settle unrelated pending attempts on a cold open, too. A live driver
+        // adopted during a swap keeps its delivery state.
+        const auto bus_sid = numeric_session_id(sid);
+        const auto* session = drivers_->session(sid);
+        if (bus_sid != 0 && session != nullptr && !session->driver_alive) {
+            if (const auto settled = bus_->on_driver_exit(bus_sid); !settled.ok) {
+                return Status{Code::os, 0, "A9 BusEngine::on_driver_exit failed: " + settled.message};
+            }
+        }
+        // A refused driver write leaves the list owed. Repeating the committed
+        // bus operation on the next open is safe.
+        if (const auto acknowledged = drivers_->cut_gives_requeued(sid); !acknowledged.is_ok()) {
+            return Status{Code::os, 0, "DriverSessionManager::cut_gives_requeued failed: " + acknowledged.message()};
+        }
+    }
+    if (had_bus && is_restart_recovery) {
         if (const auto recovery = bus_->simulate_restart_recovery(); !recovery.ok) {
             return Status{Code::os, 0, "A9 BusEngine::simulate_restart_recovery failed: " + recovery.message};
         }
