@@ -993,7 +993,7 @@ Status provision_primary_drivers(const ConfiguredRoster& roster, const DriverBin
         if (i < settings.size()) {
             const std::string memory = roster_memory_dir(settings[i], roster.ais[i], login_home);
             if (!memory.empty()) roster_ctx.writers.push_back(memory);
-            for (const auto& in : roster.settings[i].instances) {
+            for (const auto& in : settings[i].instances) {
                 if (same_machine(in.machine, roster_ctx.machine, roster_ctx.host_name)) roster_ctx.writers.push_back(in.dir);
             }
         }
@@ -1046,8 +1046,8 @@ Status provision_primary_drivers(const ConfiguredRoster& roster, const DriverBin
             const std::vector<std::string>* linked = i < roster.account_lists.size() ? &roster.account_lists[i] : nullptr;
             const bool account_unlinked = !config.account.empty() && linked != nullptr &&
                 std::find(linked->begin(), linked->end(), config.account) == linked->end();
-            const migration::V1Instance* instance = i < roster.settings.size()
-                ? instance_of(roster.settings[i], config.instance) : nullptr;
+            const migration::V1Instance* instance = i < settings.size()
+                ? instance_of(settings[i], config.instance) : nullptr;
             const bool instance_unlisted = !config.instance.empty() &&
                 (instance == nullptr || instance->name != config.instance);
             // Keep the complete launch settings until the old account or instance is confirmed gone.
