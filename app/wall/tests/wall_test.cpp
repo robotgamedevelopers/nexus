@@ -863,7 +863,11 @@ void test_darwin_metal_toolchain_cryptex_reads(const std::string& base) {
     const std::string mnt = "/private/var/run/com.apple.security.cryptexd/mnt";
     const auto& roots = darwin_system_roots();
     CHECK(std::find(roots.begin(), roots.end(), mnt) != roots.end());
-    CHECK(t.find("(allow file-read* (subpath \"" + mnt + "\"))") != std::string::npos);
+    const std::string grant = "(allow file-read* process-exec* (subpath \"" + mnt + "\"))";
+    const auto granted = t.find(grant);
+    CHECK(granted != std::string::npos);
+    // The mount is named once, by that grant: no rule lets it be written.
+    CHECK(t.find(mnt) == t.find(mnt, granted) && t.find(mnt, granted + grant.size()) == std::string::npos);
     CHECK(t.find("(literal \"/private/var/run\")") != std::string::npos);
     CHECK(t.find("(literal \"/private/var/run/com.apple.security.cryptexd\")") != std::string::npos);
     CHECK(t.find("(subpath \"/private/var/run\")") == std::string::npos);
@@ -1046,7 +1050,7 @@ void test_live_kernel_wall_probes(const std::string& base) {
 
 #if defined(__APPLE__)
     // 3d) The Metal Toolchain's own metal runs walled where cryptexd has mounted one (v1 891ecba74,
-    //     TestFunctionalMetalToolchainCryptexReads); its mount takes no write, and /private/var/run is not listed.
+    //     TestFunctionalMetalToolchainCryptexReads); /private/var/run is not listed.
     {
         const std::string mnt = "/private/var/run/com.apple.security.cryptexd/mnt";
         std::string metal;
@@ -1059,7 +1063,7 @@ void test_live_kernel_wall_probes(const std::string& base) {
         }
         WallPolicySpec s = base_spec();
         if (metal.empty()) {
-            std::printf("   no Metal Toolchain cryptex is mounted here: its metal was not run\n");
+            std::printf("   no Metal Toolchain cryptex is found here: its metal was not run\n");
         } else {
             s.argv = {metal, "--version"};
             const RunResult r = run_walled(s);
@@ -1068,10 +1072,8 @@ void test_live_kernel_wall_probes(const std::string& base) {
                          r.stdout_text + r.stderr_text);
             std::printf("   the Metal Toolchain's metal ran walled\n");
         }
-        s.argv = {self_exe, "--probe", "try-write", mnt + "/nexus-wall-test"};
-        s.preflight_command = false;
-        CHECK(run_walled(s).exit_code == 11);
         s.argv = {"/bin/ls", "/private/var/run"};
+        s.preflight_command = false;
         const RunResult listed = run_walled(s);
         CHECK_DETAIL(listed.launched && listed.exit_code != 0 &&
                          listed.stderr_text.find("Operation not permitted") != std::string::npos,

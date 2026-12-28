@@ -1683,8 +1683,8 @@ const std::vector<std::string>& darwin_system_roots() {
         "/private/var/select",
         "/private/var/db/timezone",
         "/dev",
-        // xcrun metal: the Metal Toolchain is a cryptex cryptexd mounts here (com.apple.MobileAsset.MetalToolchain-*);
-        // v1 891ecba74. The rest of /private/var/run stays unlisted: only its metadata is read on the way down.
+        // Read and run, never written, as every root here. xcrun metal: the Metal Toolchain is a cryptex cryptexd mounts
+        // here (com.apple.MobileAsset.MetalToolchain-*), beside Apple's other sealed images; v1 891ecba74. The rest of /private/var/run stays unlisted: only its metadata is read on the way down.
         "/private/var/run/com.apple.security.cryptexd/mnt",
     };
     return roots;
