@@ -193,7 +193,9 @@ Status DriverSessionManager::tell_acp_effort(Runtime& rt) {
     const std::string whose = cfg.model.empty() ? "this model" : cfg.model;
     // v1 names the session, not the harness, for Grok.
     const std::string whose_offers = cfg.harness == Harness::Grok ? "This ACP session" : name;
-    cfg.effort = used.effort;
+    // The effort in use is the same unlisted one (or none was ever told): both go, never "back" to it.
+    used.effort.clear();
+    cfg.effort.clear();
     if (rt.adapter) rt.adapter->set_parent_model_effort(cfg.model, cfg.effort);
     std::string levels;
     if (opt) {
@@ -273,8 +275,9 @@ Status DriverSessionManager::settings_answered(Runtime& rt, std::string_view lin
             }
         }
         // The model is told first and the effort judged by its answer; v1 sends the effort again after every
-        // model change.
-        if (was.model && rt.snap.config.effort != rt.settings.effort && !acp_model_waiting(rt)) {
+        // model change, even the effort already in use: a new model may not offer it. An effort put back to the
+        // default is never told (finding C): the empty effort must not go through tell_acp_effort.
+        if (was.model && !rt.snap.config.effort.empty() && !acp_model_waiting(rt)) {
             if (Status es = tell_acp_effort(rt); !es.is_ok()) return es;
         }
         if (asked.empty()) {
@@ -318,6 +321,11 @@ Status DriverSessionManager::settings_answered(Runtime& rt, std::string_view lin
 }
 
 Status DriverSessionManager::end_unbegun_acp_turn(Runtime& rt, std::string why, std::uint64_t now_ms) {
+    // TODO(acp-settings): a prompt never written is not lost: on driver death, server restart, failed handover or
+    // the 45 s limit it returns to the FRONT of the queue with its owner, shown already, no "go on" owed. Use
+    // Stella's shape (stella/v2-stop-second 9126a500e, end_unbegun_muse_turn's unwritten restore), not a second one;
+    // it cannot be used before it is in v2 (deferred prompts, QueuedPrompt::give/replay_order and the unwritten
+    // apply_driver_message are not in v2 at this head).
     rt.settings.asked.clear();
     rt.settings.since_ms.reset();
     const bool stopped = rt.unsent_prompt.empty();
@@ -349,6 +357,7 @@ Status DriverSessionManager::check_settings_deadline(Runtime& rt, std::uint64_t 
     const auto pending = rt.settings.asked;
     rt.settings.asked.clear();
     for (const auto& kv : pending) refuse_acp_setting(rt, kv.second, "no answer within 45 s");
+    rt.refused_login = true;  // end_refused_driver: no turn opens on this driver any more (muse_host.cpp:185)
     return end_unbegun_acp_turn(
         rt, "The harness failed to start or returned an invalid or late RPC response (no answer to the session's "
             "model or effort setting within 45 s).",
