@@ -1,6 +1,8 @@
+#include "app/drivers/json.h"
 #include "desktop_test_harness.h"
 
 #include <iostream>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -22,6 +24,10 @@ constexpr char kProtoCause[] = "Malformed vendor frame on alpha.";
 constexpr char kOtherCause[] = "Transient unexpected driver error on alpha.";
 constexpr char kHarnessCause[] = "Harness backend failed turn on beta.";
 
+bool ends_with(std::string_view text, std::string_view suffix) {
+    return text.size() >= suffix.size() && text.substr(text.size() - suffix.size()) == suffix;
+}
+
 std::string make_proto_error(std::uint64_t turn, drivers::proto::ErrorCode code, std::string cause) {
     drivers::proto::Error er;
     er.turn = turn;
@@ -38,21 +44,36 @@ void test_error_code_matrix_isolation_and_reopen(const char* repo_root) {
 
     unsigned alpha_sends = 0;
     unsigned beta_sends = 0;
+    unsigned alpha_claude_sends = 0;
+    std::vector<std::string> beta_claude_prompts;
     PerSessionMockHost host([&](const std::string& seat, std::string_view line) -> std::vector<std::string> {
+        drivers::JsonValue frame;
+        require(drivers::parse_json(line, frame).is_ok(), "decode the outgoing driver frame");
+        if (frame.get_str("type") == "user") {
+            const auto* message = frame.get("message");
+            const auto content = message ? message->get_str("content") : std::nullopt;
+            require(content.has_value(), "decode the outgoing Claude prompt");
+            if (seat == "alpha") ++alpha_claude_sends;
+            if (seat == "beta") beta_claude_prompts.push_back(*content);
+            return {};
+        }
+        if (frame.get_str("kind") != "send") return {};
+        const auto prompt = frame.get_str("prompt");
+        require(prompt.has_value(), "decode the outgoing Mock prompt");
         if (seat == "alpha") {
-            if (line.find(kAlphaProtoPrompt) != std::string_view::npos) {
+            if (ends_with(*prompt, kAlphaProtoPrompt)) {
                 ++alpha_sends;
                 return {make_proto_error(1, drivers::proto::ErrorCode::Protocol, kProtoCause)};
             }
-            if (line.find(kAlphaRatePrompt) != std::string_view::npos) {
+            if (ends_with(*prompt, kAlphaRatePrompt)) {
                 ++alpha_sends;
                 return {make_proto_error(2, drivers::proto::ErrorCode::RateLimit, "Rate limit hit")};
             }
-            if (line.find(kAlphaOtherPrompt) != std::string_view::npos) {
+            if (ends_with(*prompt, kAlphaOtherPrompt)) {
                 ++alpha_sends;
                 return {make_proto_error(3, drivers::proto::ErrorCode::Other, kOtherCause)};
             }
-            if (line.find(kAlphaRecoverPrompt) != std::string_view::npos) {
+            if (ends_with(*prompt, kAlphaRecoverPrompt)) {
                 ++alpha_sends;
                 drivers::proto::Text txt;
                 txt.turn = 4;
@@ -66,7 +87,7 @@ void test_error_code_matrix_isolation_and_reopen(const char* repo_root) {
                 };
             }
         }
-        if (seat == "beta" && line.find(kBetaHarnessPrompt) != std::string_view::npos) {
+        if (seat == "beta" && ends_with(*prompt, kBetaHarnessPrompt)) {
             ++beta_sends;
             return {make_proto_error(1, drivers::proto::ErrorCode::Harness, kHarnessCause)};
         }
@@ -218,14 +239,25 @@ void test_error_code_matrix_isolation_and_reopen(const char* repo_root) {
                     (void)server.tick_bus();
                     const auto* b_drv = server.drivers().session(beta_sid);
                     const auto* b_st = desktop.shell().session_status_for(beta_id);
-                    return b_drv && b_drv->open_turn != 0 && b_drv->open_turn_is_wake && !b_drv->last_turn_errored &&
+                    return b_drv && b_drv->open_turn == 2 && b_drv->open_turn_is_wake && !b_drv->last_turn_errored &&
                            b_st && !b_st->has_terminal_error;
                 }),
                 "reopened beta was told to go on and its Harness error is cleared");
         desktop.verify_render_clean();
 
         require(alpha_sends == 4u && beta_sends == 1u,
-                "reopen did not replay any alpha or beta prompts");
+                "each original Mock prompt was sent once");
+        require(alpha_claude_sends == 0 && beta_claude_prompts.size() == 1,
+                "reopen sent only one Claude prompt, to beta");
+        std::string_view recovery_prompt = beta_claude_prompts.front();
+        // A fresh harness may receive the old transcript as context ahead of the current recovery prompt.
+        constexpr std::string_view kSummaryEnd = "[nexus: the person's prompt follows.]\n\n";
+        if (const auto summary_end = recovery_prompt.find(kSummaryEnd); summary_end != std::string_view::npos) {
+            recovery_prompt.remove_prefix(summary_end + kSummaryEnd.size());
+        }
+        require(ends_with(recovery_prompt, "The session was interrupted. Please continue") &&
+                    recovery_prompt.find(kBetaHarnessPrompt) == std::string_view::npos,
+                "beta received the recovery wake without replaying its old prompt");
     }
 }
 
