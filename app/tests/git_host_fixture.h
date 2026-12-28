@@ -57,9 +57,10 @@ struct GitHostFixture {
         const std::string r = root.string(), ssh = (home / ".ssh").string();
         std::string allowed;
         CHECK(sh("ssh-keygen -q -t ed25519 -N '' -f " + r + "/host"));
-        for (const char* key : {"emma", "wren", "id_ed25519"}) {
+        std::filesystem::create_directories(home / ".ssh" / "nexus-127", ec);
+        for (const char* key : {"nexus-127/emma", "nexus-127/wren", "id_ed25519"}) {
             CHECK(sh("ssh-keygen -q -t ed25519 -N '' -f " + ssh + "/" + key));
-            allowed += "restrict,command=\"/bin/sh " + r + "/serve.sh " + key + "\" " + text(home / ".ssh" / (std::string(key) + ".pub"));
+            allowed += "restrict,command=\"/bin/sh " + r + "/serve.sh " + std::filesystem::path(key).filename().string() + "\" " + text(home / ".ssh" / (std::string(key) + ".pub"));
         }
         put(root / "authorized_keys", allowed);
         // o/slow answers nothing for ever; the rest is git's own shell, which runs git's services and nothing else.
@@ -95,9 +96,8 @@ struct GitHostFixture {
         CHECK(sshd > 1);
         const std::string host_key = text(root / "host.pub");
         put(home / ".ssh" / "known_hosts", "git-test " + host_key);
-        put(home / ".ssh" / "config", "Host git-emma\n  IdentityFile ~/.ssh/emma\nHost git-wren\n  IdentityFile ~/.ssh/wren\n"
-            // ssh itself takes ~ from the password file, not from the home this test gives.
-            "Host *\n  UserKnownHostsFile " + ssh + "/known_hosts\n");
+        // The person's ssh config: whoever reads it is seen, and would be sent to the login's own key.
+        put(home / ".ssh" / "config", "Match exec \"touch " + r + "/config-was-read\"\nHost *\n  IdentityFile " + ssh + "/id_ed25519\n");
     }
     ~GitHostFixture() {
         if (sshd > 1) (void)::kill(static_cast<pid_t>(sshd), SIGTERM);

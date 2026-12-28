@@ -3376,10 +3376,9 @@ void UnifiedServerEngine::open_git_grant(const PlatformWallEnforcer* wall, const
     c.descriptor_limit = open_file_soft_limit();
     c.connection = [this] { return default_async_conn_; };
     c.now_ms = [clk = bus_clock_]() -> std::uint64_t { return clk != nullptr ? clk->now_ms() : 0ULL; };
-    c.runner = std::make_shared<broker::HostProcessRunner>();
     c.log = [](const std::string& line) { std::fprintf(stderr, "%s\n", line.c_str()); };
     std::shared_ptr<broker::ProcessRunner> registry_runner = cfg_.fleet_registry_runner_override;
-    if (!registry_runner) registry_runner = c.runner;
+    if (!registry_runner) registry_runner = std::make_shared<broker::HostProcessRunner>();
     broker::BrokerDirectory where = dir;
     if (!cfg_.nova_bin_dir.empty()) where.nova_bin_dir = cfg_.nova_bin_dir;
     c.registry = [this, registry_runner, where](std::string& why) -> GitRows::Read {

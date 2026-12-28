@@ -284,7 +284,7 @@ void test_harness(drivers::Harness harness, const std::string& name) {
     // It cannot read the keys, another AI's token, its own of another reach, nor write the guard, the helper or its token.
     const fs::path other = ways / (claude ? "emma.any" : "emma.home");
     for (const fs::path& p : {other, ways / "wren.any", ways / "wren.home"}) GitHostFixture::put(p / "token", "NOT-ITS-OWN");
-    a = rig.run("cat " + (rig.host.home / ".ssh" / "emma").string() + "; cat " + other.string() + "/token " + ways.string() + "/wren.any/token " +
+    a = rig.run("cat " + (rig.host.home / ".ssh" / "nexus-127" / "emma").string() + "; cat " + other.string() + "/token " + ways.string() + "/wren.any/token " +
                 ways.string() + "/wren.home/token " + ways.string() + "/*/token; echo x > " + way.string() + "/token; rm -f " + way.string() +
                 "/port; echo x > " + rig.state +
                 "/push-guard/git-hooks/pre-push; echo x > " + rig.state + "/drivers/git-grant/git-connect; true");
@@ -303,6 +303,14 @@ void test_harness(drivers::Harness harness, const std::string& name) {
     a = rig.run("git ls-remote " + url + "; git ls-remote git@github.com:o/tool.git");
     EXPECT(a, has(a, "remote error: nexus: config.json: git_hosts") && has(a, "remote error: nexus: emma has no ssh alias of its own for github.com"));
     GitHostFixture::put(config, rig.host.profile());
+
+    // A key others can read, or none, is said and not used; the person's ssh config is never read.
+    const fs::path key = rig.host.home / ".ssh" / "nexus-127" / "emma";
+    ::chmod(key.c_str(), 0644);
+    a = rig.run("git ls-remote " + url);
+    ::chmod(key.c_str(), 0600);
+    EXPECT(a, has(a, "remote error: nexus: emma has no key of its own for 127.0.0.1") && !has(a, "exit 0"));
+    CHECK(!fs::exists(rig.host.root / "config-was-read"));
 
     // The gateway against what is no AI's git.
     const auto port = static_cast<std::uint16_t>(std::atoi(GitHostFixture::text(way / "port").c_str()));

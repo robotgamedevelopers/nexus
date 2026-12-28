@@ -286,7 +286,7 @@ bool route_git_request(const std::vector<GitHost>& hosts, const std::string& ai,
     const std::string* alias = alias_of(*h, ai);
     if (alias == nullptr) {
         why = ai + " has no ssh alias of its own for " + h->host + ": add one to git_hosts." + h->host +
-              ".aliases in the server profile's config.json (an alias whose key is that AI's alone)";
+              ".aliases in the server profile's config.json (its key: ~/.ssh/nexus-<the host's first label>/" + ai + ")";
         return false;
     }
     GitRemote home;
@@ -494,44 +494,18 @@ bool is_guarded_person(std::string_view rules, std::string_view email) {
     return false;
 }
 
-SshAlias read_ssh_alias(std::string_view answer, const std::string& home) {
-    SshAlias out;
-    const auto add = [&](std::vector<std::string>& to, std::string path) {
-        if (path.size() >= 2 && path.front() == '"' && path.back() == '"') path = path.substr(1, path.size() - 2);
-        if (path.rfind("~/", 0) == 0) path = home + path.substr(1);
-        if (path.empty() || path.front() != '/' || path.find('%') != std::string::npos) return;
-        if (std::find(to.begin(), to.end(), path) == to.end()) to.push_back(std::move(path));
-    };
-    for (std::size_t at = 0; at < answer.size();) {
-        const std::size_t end = std::min(answer.find('\n', at), answer.size());
-        std::string_view line = answer.substr(at, end - at);
-        at = end + 1;
-        const std::size_t space = line.find(' ');
-        if (space == std::string_view::npos) continue;
-        const std::string_view word = line.substr(0, space);
-        std::string_view rest = line.substr(space + 1);
-        if (word == "identityfile") add(out.keys, std::string(rest));
-        if (word != "userknownhostsfile" && word != "globalknownhostsfile") continue;
-        while (!rest.empty()) {
-            const std::size_t stop = std::min(rest.find(' '), rest.size());
-            add(out.known_hosts, std::string(rest.substr(0, stop)));
-            rest.remove_prefix(std::min(stop + 1, rest.size()));
-        }
+std::string git_key_file(const std::vector<GitHost>& hosts, const std::string& home, const std::string& host,
+                         const std::string& ai, std::string& why) {
+    const auto label = [](const std::string& h) { return h.substr(0, h.find('.')); };
+    const std::string mine = label(host);
+    bool shared = host != kGithubHost && mine == label(kGithubHost);
+    for (const GitHost& h : hosts) shared = shared || (h.host != host && label(h.host) == mine);
+    if (shared || !is_git_ai_name(ai) || !is_git_host_name(host) || home.empty()) {
+        why = "the key for " + host + " would be another git host's too: their names begin alike";
+        return {};
     }
-    return out;
-}
-
-std::string git_alias_key(const SshAlias& alias, const SshAlias& logins_own, const std::string& alias_name,
-                          const std::string& home, std::string& why) {
-    for (const std::string& key : alias.keys) {
-        if (key.rfind(home + "/.ssh/id_", 0) == 0) continue;
-        if (std::find(logins_own.keys.begin(), logins_own.keys.end(), key) != logins_own.keys.end()) continue;
-        why.clear();
-        return key;
-    }
-    why = "the ssh alias " + alias_name + " has no key of its own in the server login's ssh config: only one the login "
-          "uses itself, which no AI is given";
-    return {};
+    why.clear();
+    return home + "/.ssh/nexus-" + mine + "/" + ai;
 }
 
 }  // namespace nexus::app::broker

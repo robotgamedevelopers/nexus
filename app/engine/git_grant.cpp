@@ -389,7 +389,9 @@ Status GitGrant::settings(const std::string& ai, bool admin, bool home_only, dri
         } else {
             std::string hosts_why;
             const std::vector<broker::GitHost> hosts = listed_hosts(config_.state_dir, hosts_why);
-            if (!hosts_why.empty()) log_once("git: no git host but github.com: " + hosts_why);
+            if (!hosts_why.empty() || hosts.empty()) {
+                log_once("git: no git host but github.com: " + (hosts_why.empty() ? "none is listed in git_hosts of " + config_.state_dir + "/profile/config.json" : hosts_why));
+            }
             // With no row at all, what it has is not known yet.
             std::optional<std::string> https;
             const std::string home = broker::github_home(row);
@@ -473,7 +475,7 @@ void GitGrant::ended(const std::string& ai) {
 }
 
 bool GitGrant::decide(const GitAsk& ask, const std::string& state_dir, const std::string& home, GitRows& rows,
-                      const GitRows::Read& read, broker::ProcessRunner& runner, Decided& out, std::string& why) {
+                      const GitRows::Read& read, Decided& out, std::string& why) {
     const std::vector<broker::GitHost> hosts = listed_hosts(state_dir, why);
     // A list that does not read costs its own hosts; github.com still answers (docs/policy.md, "Git hosts").
     if (!why.empty() && ask.repository.front() == '@') return false;
@@ -494,28 +496,14 @@ bool GitGrant::decide(const GitAsk& ask, const std::string& state_dir, const std
             }
         }
     }
-    const auto resolve = [&](const std::string& name, broker::SshAlias& to) {
-        broker::CommandSpec spec;
-        spec.program = "/usr/bin/ssh";
-        spec.argv = {spec.program, "-G", "-F", home + "/.ssh/config", "--", name};
-        spec.env = {"HOME=" + home, "PATH=/usr/bin:/bin", "LANG=C"};
-        const broker::CommandOutput o = runner.run(spec, 10, {});
-        if (!o.spawn_error.empty() || o.timed_out || o.exit_code != 0) {
-            why = "the server login's ssh config could not be read for " + name;
-            return false;
-        }
-        to = broker::read_ssh_alias(o.stdout_text, home);
-        return true;
-    };
-    broker::SshAlias alias, own;
-    if (!resolve(out.route.alias, alias) || !resolve(out.route.host, own)) return false;
-    out.key_file = broker::git_alias_key(alias, own, out.route.alias, home, why);
-    out.known_hosts = alias.known_hosts;
+    out.key_file = broker::git_key_file(hosts, home, out.route.host, ask.ai, why);
     if (out.key_file.empty()) return false;
+    out.known_hosts = {home + "/.ssh/known_hosts", "/etc/ssh/ssh_known_hosts"};
 #if !defined(_WIN32)
     struct stat st{};
     if (::lstat(out.key_file.c_str(), &st) != 0 || !S_ISREG(st.st_mode) || st.st_uid != ::geteuid() || (st.st_mode & 077) != 0) {
-        why = "the key of the ssh alias " + out.route.alias + " must be a file of the server login's that no one else can read";
+        why = ask.ai + " has no key of its own for " + out.route.host + ": the server looks for it in ~/.ssh/nexus-" +
+              out.route.host.substr(0, out.route.host.find('.')) + "/" + ask.ai + ", a file of its login's that no one else can read";
         return false;
     }
 #endif
@@ -536,9 +524,8 @@ void GitGrant::start(GitAsk ask) {
     // Its address and password are the loop's to read, and only when a read is due.
     GitRows::Read read;
     if (rows_->due()) read = config_.registry ? config_.registry(why) : GitRows::Read{};
-    job.work = [held, decided, read, rows = rows_, state = config_.state_dir, home = config_.login_home,
-                runner = config_.runner](const std::atomic<bool>&) {
-        decided->ok = decide(*held, state, home, *rows, read, *runner, *decided, decided->why);
+    job.work = [held, decided, read, rows = rows_, state = config_.state_dir, home = config_.login_home](const std::atomic<bool>&) {
+        decided->ok = decide(*held, state, home, *rows, read, *decided, decided->why);
         return std::string("ok");
     };
     job.on_reply = [this, held, decided, ai](std::string kind) {
@@ -589,7 +576,8 @@ void GitGrant::run(GitAsk ask, std::shared_ptr<Decided> decided) {
         std::string bytes, why;
         bool too_large = false;
         if (!broker::confined_read_bytes(key.parent_path().string(), key.filename().string(), 64u << 10, bytes, too_large, why)) {
-            return refused("the key of the ssh alias " + decided->route.alias + " could not be read: " + why);
+            vault::wipe_memory(bytes.data(), bytes.size());
+            return refused("the key for " + decided->route.host + " could not be read: " + why);
         }
         out = vault::SecretBytes(bytes);
         vault::wipe_memory(bytes.data(), bytes.size());
@@ -601,6 +589,7 @@ void GitGrant::run(GitAsk ask, std::shared_ptr<Decided> decided) {
             std::string text;
             if (core::platform::read_file(file, kMostKnownHosts, text).ok()) pinned += text + "\n";
         }
+        if (pinned.empty()) return refused("the server's login has no known_hosts, so no git host's key is known");
         bool exists = false;
         std::string why;
         return broker::confined_create_new(scratch, kKnownHosts, pinned, exists, why)

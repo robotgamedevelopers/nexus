@@ -5,14 +5,14 @@
 //     push-guard play puts it) are its git's;
 //   - a walled AI's fetch and push reach github.com and the listed git hosts with no key in its wall: its git speaks to
 //     the server (git_gateway.h), and the server runs ssh, outside that wall and in the broker's own, on the key of
-//     that AI's own ssh alias. The admin AI has the login's ssh and needs no such way.
+//     that AI's own key. The admin AI has the login's ssh and needs no such way.
 //
 // The AI's side has its token and the gateway's port in <state>/drivers/git-ways/<ai>.<home|any>, which its wall reads and
 // does not write. The reach is the harness's, as in v1, so a Claude session is not given the folder of the same AI's Codex.
 //
 // What an AI's side can choose is a service and a repository, among those the server lists for it (git_routes.h). The
 // answer is looked up at each connection, off the engine's loop: the server profile's config.json, the AI's registry
-// row, and its alias in the login's ssh config, whose key is refused when it is one the login itself uses.
+// row. The key is that AI's own by its place (git_routes.h git_key_file); the login's ssh config is not read.
 // app/engine/models/EngineGitGateway.tla; tests/engine_git_gateway_walk.cpp.
 #pragma once
 
@@ -75,14 +75,13 @@ class GitGrant {
 public:
     struct Config {
         std::string state_dir;
-        std::string login_home;        // the server login's: its ssh config and keys
+        std::string login_home;        // the server login's: where its AIs' keys and its known_hosts are
         std::string connect_program;   // Linux: nexus-wall-exec, whose git-connect a walled git runs; empty: no way
         std::uint64_t descriptor_limit = 0;
         std::function<AsyncConnectionTag()> connection;  // the engine's own, on which the runs are
         std::function<std::uint64_t()> now_ms;
         // Loop: a registry read for a worker to make; empty with why when the registry's address cannot be read.
         std::function<GitRows::Read(std::string& why)> registry;
-        std::shared_ptr<broker::ProcessRunner> runner;   // ssh -G
         std::function<void(const std::string&)> log;
     };
 
@@ -132,7 +131,7 @@ private:
     std::string guarded(const std::string& ai, const std::string& email) const;
     core::platform::Status write_grant(const std::string& ai, bool home_only, std::string& dir);
     static bool decide(const GitAsk& ask, const std::string& state_dir, const std::string& home, GitRows& rows,
-                       const GitRows::Read& read, broker::ProcessRunner& runner, Decided& out, std::string& why);
+                       const GitRows::Read& read, Decided& out, std::string& why);
 
     WalledProcessRunner& runner_;
     AsyncJobCoordinator& jobs_;

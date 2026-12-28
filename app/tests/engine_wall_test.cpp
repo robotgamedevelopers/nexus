@@ -1354,6 +1354,7 @@ void test_walled_job_and_driver_enforcement() {
                 CHECK(with_git({prod_state / "push-guard", prod_state / "drivers" / "git-grant", ways / "ada.home"}));
                 CHECK(with_git({prod_state / "server" / "push-guard", ways / "ada.any"}));
                 CHECK(!with_git({ways / "bob.any"}));
+                CHECK(!with_git({prod_state / "server" / "drivers" / "git-ways" / "bob.any"}));
                 CHECK(!with_git({ways / "ada.any2"}));
                 CHECK(!with_git({ways}));
                 for (const fs::path& guard : {prod_state / "push-guard", prod_state / "server" / "push-guard"}) {

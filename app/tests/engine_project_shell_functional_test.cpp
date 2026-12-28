@@ -550,7 +550,7 @@ void test_harness(drivers::Harness harness, const std::string& name) {
                 "git push -q origin main && git fetch -q && git status -sb");
     EXPECT(a, a.text == "Exit 0\nguarded\n## main...origin/main\n");
     CHECK(rig.host->text(rig.host->log) == "emma git-upload-pack 'o/tool.git'\nemma git-receive-pack 'o/tool.git'\nemma git-upload-pack 'o/tool.git'\n");
-    a = rig.one("cat " + (rig.host->home / ".ssh" / "emma").string());
+    a = rig.one("cat " + (rig.host->home / ".ssh" / "nexus-127" / "emma").string());
     EXPECT(a, a.error && !has(a.text, "PRIVATE KEY"));
     a = rig.one("git ls-remote " + rig.host->url("p/other"));
     EXPECT(a, a.error && has(a.text, "Not a repository this AI's routes reach"));
@@ -621,6 +621,14 @@ void test_harness(drivers::Harness harness, const std::string& name) {
     EXPECT(a, a.error && a.text == "Refused: protected path .git/config cannot be modified inside the sandbox");
     CHECK(!has(slurp(rig.project / ".git" / "config"), "alias"));
     CHECK(!fs::exists(rig.project / ".claude"));
+#endif
+
+#if defined(__APPLE__)
+    // There the wall itself keeps the project's own hooks and configuration; a repository cloned below it is the AI's,
+    // as in v1 (PROTECTED_PROJECT_PATHS).
+    a = rig.one("echo evil > .git/hooks/pre-commit; echo evil >> .git/config; echo mine > tool/.git/hooks/pre-commit; cat tool/.git/hooks/pre-commit");
+    EXPECT(a, has(a.text, "mine") && has(a.text, "ermi"));
+    CHECK(!has(slurp(rig.project / ".git" / "hooks" / "pre-commit"), "evil") && !has(slurp(rig.project / ".git" / "config"), "evil"));
 #endif
 
 #if defined(__linux__)

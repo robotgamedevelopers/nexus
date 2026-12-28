@@ -185,14 +185,12 @@ int main() {
     CHECK(!is_guarded_person(rules, "ada@example.org") && !is_guarded_person(rules, "x@y.org") && !is_guarded_person(rules, "") &&
           !is_guarded_person("", "pat@example.org"));
 
-    // An alias's key: never one every name has, nor the login's own for that host.
-    const SshAlias ada = read_ssh_alias("host github-ada\nidentityfile ~/.ssh/id_rsa\nidentityfile ~/.ssh/person\nidentityfile "
-                                        "~/.ssh/ada\nidentityfile /k/%r\nuserknownhostsfile ~/.ssh/known_hosts /h/two\n"
-                                        "globalknownhostsfile /etc/ssh/ssh_known_hosts\n", "/home/x");
-    CHECK(ada.keys.size() == 3 && ada.keys[2] == "/home/x/.ssh/ada" && ada.known_hosts.size() == 3 && ada.known_hosts[1] == "/h/two");
-    const SshAlias person = read_ssh_alias("identityfile ~/.ssh/person\n", "/home/x");
-    CHECK(git_alias_key(ada, person, "github-ada", "/home/x", why) == "/home/x/.ssh/ada");
-    CHECK(git_alias_key(person, person, "github-ada", "/home/x", why).empty() && why.find("no key of its own") != std::string::npos);
-    CHECK(git_alias_key(read_ssh_alias("identityfile ~/.ssh/id_ed25519\n", "/home/x"), {}, "nobody", "/home/x", why).empty());
+    // A key's place: the AI's own for that host, never one two hosts would share.
+    const std::vector<GitHost> two = {{"git-mas.example.net", "git", "git-mas.example.net", 22, {}, {}}, {"git-robot.example.net", "git", "k", 22, {}, {}}};
+    CHECK(git_key_file(two, "/h", "git-mas.example.net", "ada", why) == "/h/.ssh/nexus-git-mas/ada");
+    CHECK(git_key_file(two, "/h", "git-robot.example.net", "ada", why) == "/h/.ssh/nexus-git-robot/ada");
+    CHECK(git_key_file(two, "/h", "github.com", "ada", why) == "/h/.ssh/nexus-github/ada");
+    CHECK(git_key_file({two[0], {"git-mas.other.net", "git", "k", 22, {}, {}}}, "/h", "git-mas.example.net", "ada", why).empty() && !why.empty());
+    CHECK(git_key_file(two, "/h", "github.example.net", "ada", why).empty() && git_key_file(two, "/h", "github.com", "../ada", why).empty());
     return check::finish("git_routes_test");
 }

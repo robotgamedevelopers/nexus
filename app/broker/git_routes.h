@@ -104,16 +104,10 @@ std::string git_address_taken(const std::map<std::string, GitIdentityRow>& rows,
 // Whether `rules`, a file of the commit guard's (v1 guarded_people), names `email` as a person's: no AI commits under it.
 bool is_guarded_person(std::string_view rules, std::string_view email);
 
-// What `ssh -G <alias>` says of an alias: its keys and the files its hosts' keys are pinned in, in ssh's order, `~` as
-// `home`. A name with a token ssh would fill in (%) is left out.
-struct SshAlias {
-    std::vector<std::string> keys, known_hosts;
-};
-SshAlias read_ssh_alias(std::string_view answer, const std::string& home);
-
-// The key file an AI's alias stands for: the first of its own that is not one ssh takes by itself (~/.ssh/id_*, which
-// every name has, an alias nobody wrote too) nor one the login uses for `host`. Empty with why.
-std::string git_alias_key(const SshAlias& alias, const SshAlias& logins_own, const std::string& alias_name,
-                          const std::string& home, std::string& why);
+// The file of `ai`'s own key for `host`, by its place and never by the login's ssh configuration, which nothing here reads:
+// <home>/.ssh/nexus-<the host's first label>/<ai>, as v1 derived its deploy logins' (login_files): nexus-git-mas/<ai>,
+// nexus-git-robot/<ai>, and for github.com nexus-github/<ai>. Empty with why when two hosts of the list would share it.
+std::string git_key_file(const std::vector<GitHost>& hosts, const std::string& home, const std::string& host,
+                         const std::string& ai, std::string& why);
 
 }  // namespace nexus::app::broker
