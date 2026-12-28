@@ -193,7 +193,9 @@ void test_queued_bus_message_is_shown_when_its_turn_opens() {
         std::unique_ptr<DriverSessionManager> again;    // what a restarted server reads
         CHECK(DriverSessionManager::open(*b.store, b.host, "guid", "/srv", again).is_ok());
         const auto& queue = again->session("7")->queue;
-        CHECK(queue.size() == 1 && queue[0].bus_shown == std::vector<std::string>{"nexus/rowan\nhello\n\nhi"});
+        // Behind the "go on" that the turn cut by the restart is owed (v1 supervisor.cpp:171-192).
+        CHECK(queue.size() == 2 && queue[0].is_wake);
+        CHECK(queue[1].bus_shown == std::vector<std::string>{"nexus/rowan\nhello\n\nhi"});
     }
     b.say(proto::Done{turn, proto::Outcome::Ok, {}, {}});
     CHECK(b.items().size() == 2 && b.items()[1].kind == Kind::Bus && b.items()[1].text == "nexus/rowan\nhello\n\nhi");

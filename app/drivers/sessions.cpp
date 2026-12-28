@@ -42,6 +42,8 @@ std::string open_method(Harness h, bool loading) {
     }
     return "initialize";
 }
+// v1's words to an AI whose work the server's end cut (supervisor.h:100).
+constexpr std::string_view kInterruptedPrompt = "The session was interrupted. Please continue";
 // The wake's prompt when the driver says its children ended with no summary of them: v1's words for that wake
 // (drivers/rpc/nexus_rpc/wake.json "empty"), what the harness's turn is given, never shown to the person.
 constexpr std::string_view kChildrenFinishedWake = "Sub-agents finished.";
@@ -81,7 +83,38 @@ std::int64_t handover_pid(const HandoverProcessState& state) {
     return state.pid;
 }
 
-Bytes serialize_session(const SessionSnapshot& s) {
+JsonValue::Object transcript_item_json(const SessionSnapshot::TranscriptItem& ti) {
+    JsonValue::Object to;
+    const char* ks = "notice";
+    switch (ti.kind) {
+        case SessionSnapshot::TranscriptItem::Kind::UserPrompt: ks = "user"; break;
+        case SessionSnapshot::TranscriptItem::Kind::AiText: ks = "ai"; break;
+        case SessionSnapshot::TranscriptItem::Kind::Notice: ks = "notice"; break;
+        case SessionSnapshot::TranscriptItem::Kind::Tool: ks = "tool"; break;
+        case SessionSnapshot::TranscriptItem::Kind::Bus: ks = "bus"; break;
+    }
+    to["kind"] = ks;
+    to["turn"] = JsonValue(ti.turn);
+    to["text"] = ti.text;
+    if (ti.peer) to["peer"] = true;
+    if (ti.at_ms != 0) to["at_ms"] = JsonValue(ti.at_ms);
+    if (ti.continues) to["continues"] = true;
+    if (ti.answer) to["answer"] = true;
+    if (ti.compaction) to["compaction"] = true;
+    if (ti.detail_start != 0) to["detail_start"] = JsonValue(static_cast<std::uint64_t>(ti.detail_start));
+    if (ti.account_email_end != 0)
+        to["account_email_end"] = JsonValue(static_cast<std::uint64_t>(ti.account_email_end));
+    return to;
+}
+
+Bytes json_bytes(JsonValue::Object o) {
+    const std::string dump = JsonValue(std::move(o)).dump();
+    return Bytes(reinterpret_cast<const std::uint8_t*>(dump.data()),
+                 reinterpret_cast<const std::uint8_t*>(dump.data()) + dump.size());
+}
+
+// Without its transcript, as the store keeps it (session_record.h), the word itself left out.
+Bytes serialize_session(const SessionSnapshot& s, bool with_transcript) {
     JsonValue::Object o;
     o["global_id"] = s.global_id;
     o["session_id"] = s.config.session_id;
@@ -111,6 +144,8 @@ Bytes serialize_session(const SessionSnapshot& s) {
     o["vendor_session_id"] = s.vendor_session_id;
     o["durable_live"] = s.durable_live;
     o["driver_down"] = s.driver_down;
+    // That background work runs, for the server after this one: it tells the AI to go on (v1 DriverState::working).
+    if (s.child_count > 0) o["child_count"] = JsonValue(static_cast<std::uint64_t>(s.child_count));
     if (s.last_driver_pid > 1) o["last_driver_pid"] = JsonValue(static_cast<std::uint64_t>(s.last_driver_pid));
     if (s.last_turn_errored) {
         o["last_turn_errored"] = true;
@@ -144,31 +179,11 @@ Bytes serialize_session(const SessionSnapshot& s) {
     o["mcp_preempt_count"] = JsonValue(static_cast<std::uint64_t>(s.mcp_preempt_count));
     o["last_mcp_yield_notice"] = s.last_mcp_yield_notice;
     o["growing_text"] = s.growing_text;
-    JsonValue::Array ta;
-    for (const auto& ti : s.transcript) {
-        JsonValue::Object to;
-        const char* ks = "notice";
-        switch (ti.kind) {
-            case SessionSnapshot::TranscriptItem::Kind::UserPrompt: ks = "user"; break;
-            case SessionSnapshot::TranscriptItem::Kind::AiText: ks = "ai"; break;
-            case SessionSnapshot::TranscriptItem::Kind::Notice: ks = "notice"; break;
-            case SessionSnapshot::TranscriptItem::Kind::Tool: ks = "tool"; break;
-            case SessionSnapshot::TranscriptItem::Kind::Bus: ks = "bus"; break;
-        }
-        to["kind"] = ks;
-        to["turn"] = JsonValue(ti.turn);
-        to["text"] = ti.text;
-        if (ti.peer) to["peer"] = true;
-        if (ti.at_ms != 0) to["at_ms"] = JsonValue(ti.at_ms);
-        if (ti.continues) to["continues"] = true;
-        if (ti.answer) to["answer"] = true;
-        if (ti.compaction) to["compaction"] = true;
-        if (ti.detail_start != 0) to["detail_start"] = JsonValue(static_cast<std::uint64_t>(ti.detail_start));
-        if (ti.account_email_end != 0)
-            to["account_email_end"] = JsonValue(static_cast<std::uint64_t>(ti.account_email_end));
-        ta.emplace_back(std::move(to));
+    if (with_transcript) {
+        JsonValue::Array ta;
+        for (const auto& ti : s.transcript) ta.emplace_back(transcript_item_json(ti));
+        o["transcript"] = JsonValue(std::move(ta));
     }
-    o["transcript"] = JsonValue(std::move(ta));
     JsonValue::Array qa;
     for (const auto& q : s.queue) {
         JsonValue::Object qo;
@@ -180,12 +195,35 @@ Bytes serialize_session(const SessionSnapshot& s) {
         qa.emplace_back(std::move(qo));
     }
     o["queue"] = JsonValue(std::move(qa));
-    const std::string dump = JsonValue(std::move(o)).dump();
-    return Bytes(reinterpret_cast<const std::uint8_t*>(dump.data()),
-                 reinterpret_cast<const std::uint8_t*>(dump.data()) + dump.size());
+    return json_bytes(std::move(o));
 }
 
-Status deserialize_session(ByteSpan raw, SessionSnapshot& out) {
+SessionSnapshot::TranscriptItem transcript_item_of(const JsonValue& item) {
+    const auto ks = item.get_str("kind").value_or("notice");
+    SessionSnapshot::TranscriptItem ti;
+    if (ks == "user") ti.kind = SessionSnapshot::TranscriptItem::Kind::UserPrompt;
+    else if (ks == "ai") ti.kind = SessionSnapshot::TranscriptItem::Kind::AiText;
+    else if (ks == "tool") ti.kind = SessionSnapshot::TranscriptItem::Kind::Tool;
+    else if (ks == "bus") ti.kind = SessionSnapshot::TranscriptItem::Kind::Bus;
+    else ti.kind = SessionSnapshot::TranscriptItem::Kind::Notice;
+    ti.turn = item.get_u64("turn").value_or(0);
+    ti.text = item.get_str("text").value_or("");
+    ti.peer = item.get_bool("peer").value_or(false);
+    ti.at_ms = item.get_u64("at_ms").value_or(0);
+    ti.continues = item.get_bool("continues").value_or(false);
+    ti.answer = item.get_bool("answer").value_or(false);
+    ti.compaction = item.get_bool("compaction").value_or(false);
+    // A mark past the text's end marks nothing (v1 src/server/durable.cpp).
+    const auto mark = [&](const char* name) -> std::uint32_t {
+        const auto at = item.get_u64(name).value_or(0);
+        return at <= ti.text.size() ? static_cast<std::uint32_t>(at) : 0u;
+    };
+    ti.detail_start = mark("detail_start");
+    ti.account_email_end = mark("account_email_end");
+    return ti;
+}
+
+Status deserialize_session(ByteSpan raw, SessionSnapshot& out, bool* has_transcript = nullptr) {
     const std::string txt(reinterpret_cast<const char*>(raw.data()), raw.size());
     JsonValue doc;
     Status ps = parse_json(txt, doc);
@@ -257,6 +295,8 @@ Status deserialize_session(ByteSpan raw, SessionSnapshot& out) {
     out.vendor_session_id = doc.get_str("vendor_session_id").value_or("");
     out.durable_live = doc.get_bool("durable_live").value_or(false);
     out.driver_down = doc.get_bool("driver_down").value_or(false);
+    out.child_count = static_cast<std::uint32_t>(
+        std::min<std::uint64_t>(doc.get_u64("child_count").value_or(0), std::numeric_limits<std::uint32_t>::max()));
     if (const auto lp = doc.get_u64("last_driver_pid")) out.last_driver_pid = static_cast<std::int64_t>(*lp);
     out.last_turn_errored = doc.get_bool("last_turn_errored").value_or(false);
     if (out.last_turn_errored) {
@@ -299,30 +339,8 @@ Status deserialize_session(ByteSpan raw, SessionSnapshot& out) {
     out.last_mcp_yield_notice = doc.get_str("last_mcp_yield_notice").value_or("");
     out.growing_text = doc.get_str("growing_text").value_or("");
     if (const JsonValue* ta = doc.get("transcript"); ta && ta->as_array()) {
-        for (const auto& item : *ta->as_array()) {
-            const auto ks = item.get_str("kind").value_or("notice");
-            SessionSnapshot::TranscriptItem ti;
-            if (ks == "user") ti.kind = SessionSnapshot::TranscriptItem::Kind::UserPrompt;
-            else if (ks == "ai") ti.kind = SessionSnapshot::TranscriptItem::Kind::AiText;
-            else if (ks == "tool") ti.kind = SessionSnapshot::TranscriptItem::Kind::Tool;
-            else if (ks == "bus") ti.kind = SessionSnapshot::TranscriptItem::Kind::Bus;
-            else ti.kind = SessionSnapshot::TranscriptItem::Kind::Notice;
-            ti.turn = item.get_u64("turn").value_or(0);
-            ti.text = item.get_str("text").value_or("");
-            ti.peer = item.get_bool("peer").value_or(false);
-            ti.at_ms = item.get_u64("at_ms").value_or(0);
-            ti.continues = item.get_bool("continues").value_or(false);
-            ti.answer = item.get_bool("answer").value_or(false);
-            ti.compaction = item.get_bool("compaction").value_or(false);
-            // A mark past the text's end marks nothing (v1 src/server/durable.cpp).
-            const auto mark = [&](const char* name) -> std::uint32_t {
-                const auto at = item.get_u64(name).value_or(0);
-                return at <= ti.text.size() ? static_cast<std::uint32_t>(at) : 0u;
-            };
-            ti.detail_start = mark("detail_start");
-            ti.account_email_end = mark("account_email_end");
-            out.transcript.push_back(std::move(ti));
-        }
+        if (has_transcript) *has_transcript = true;
+        for (const auto& item : *ta->as_array()) out.transcript.push_back(transcript_item_of(item));
     }
     if (const JsonValue* qa = doc.get("queue"); qa && qa->as_array()) {
         for (const auto& item : *qa->as_array()) {
@@ -526,9 +544,25 @@ void write_agent_replies(const std::string& session_id, HarnessAdapter& adapter,
 
 } // namespace
 
-Bytes encode_session_record(const SessionSnapshot& s) { return serialize_session(s); }
+Bytes encode_session_record(const SessionSnapshot& s) { return serialize_session(s, true); }
 
-Status decode_session_record(ByteSpan raw, SessionSnapshot& out) { return deserialize_session(raw, out); }
+Status decode_session_record(ByteSpan raw, SessionSnapshot& out, bool* has_transcript) {
+    if (has_transcript) *has_transcript = false;
+    return deserialize_session(raw, out, has_transcript);
+}
+
+Bytes encode_session_head(const SessionSnapshot& s) { return serialize_session(s, false); }
+
+Bytes encode_transcript_item(const SessionSnapshot::TranscriptItem& item) { return json_bytes(transcript_item_json(item)); }
+
+Status decode_transcript_item(ByteSpan raw, SessionSnapshot::TranscriptItem& out) {
+    JsonValue doc;
+    const Status ps = parse_json(std::string(reinterpret_cast<const char*>(raw.data()), raw.size()), doc);
+    if (!ps.is_ok()) return ps;
+    if (!doc.is_object()) return Status::failed("a transcript entry is not a JSON object");
+    out = transcript_item_of(doc);
+    return Status::ok();
+}
 
 // Live protocol state travels with the process. Keep adapter buffers and
 // unresolved redaction cuts out of the durable session record.
@@ -630,8 +664,8 @@ bool DriverSessionManager::driver_not_ready(const std::string& session_id) const
     const auto it = sessions_.find(session_id);
     if (it == sessions_.end()) return false;
     if (!it->second.proc || waits_to_start(it->second)) return waits_to_start(it->second);
-    return it->second.codex_boot != Runtime::CodexBoot::Ready || it->second.closing_since_ms.has_value() ||
-           login_changes(it->second) || turn_waits_for_network(it->second);
+    return it->second.codex_boot != Runtime::CodexBoot::Ready || it->second.muse_model_req != 0 ||
+           it->second.closing_since_ms.has_value() || login_changes(it->second) || turn_waits_for_network(it->second);
 }
 
 bool DriverSessionManager::boots_before_prompt(Harness h) {
@@ -663,6 +697,7 @@ void DriverSessionManager::shutdown() {
     set_login_gate(nullptr);
     set_turn_redactor_factory(nullptr);
     live_session_ = nullptr;
+    ai_stopped_ = nullptr;
     sessions_.clear();
     // Handles SIGKILL and remember. This drain is the close path; poll_exit is not running.
     host_.reap_at_close();
@@ -913,7 +948,7 @@ void DriverSessionManager::append_redacted_text(Runtime& rt, std::string_view te
         cut.tail.append(text.substr(offset, boundary - offset));
         // The notice is already durable. Complete the reply on its earlier side.
         if (cut.has_reply) {
-            transcript[cut.notice_index - 1].text += cut.tail;
+            transcript.append_text(cut.notice_index - 1, cut.tail);
         } else if (cut.tail.find_first_not_of(" \t\r\n") != std::string::npos) {
             auto notice = transcript.begin() + cut.notice_index;
             const auto turn = notice == transcript.end() ? rt.snap.open_turn : notice->turn;
@@ -935,6 +970,7 @@ void DriverSessionManager::append_redacted_text(Runtime& rt, std::string_view te
 DriverSessionManager::DriverSessionManager(store::Store& store, ProcessHost& host, std::string server_guid,
                                            std::string server_home, DriverFaultToggles faults)
     : store_(store),
+      records_(store),
       host_(host),
       server_guid_(std::move(server_guid)),
       server_home_(std::move(server_home)),
@@ -982,68 +1018,56 @@ Status DriverSessionManager::open_for_swap(store::Store& store, ProcessHost& hos
 
 Status DriverSessionManager::persist_session(const SessionSnapshot& snap) {
     ++snap.revision;
-    return persist_record(snap.config.session_id, serialize_session(snap));
+    if (one_commit_ != nullptr) {
+        one_commit_->insert(snap.config.session_id);
+        return Status::ok();
+    }
+    return records_.commit(snap);
 }
 
-Status DriverSessionManager::commit_records(std::map<std::string, Bytes> records) {
-    if (records.empty()) return Status::ok();
-    const auto put = [](store::Transaction& tx, const std::string& id, const Bytes& record) {
-        return tx.put(std::string(kSessionKind), id, record, store::SchemaVersion{1, 1, 1});
-    };
-    Status all = store_.transact([&](store::Transaction& tx) {
-        for (const auto& [id, record] : records) {
-            if (Status ps = put(tx, id, record); !ps.is_ok()) return ps;
-        }
-        return Status::ok();
-    });
+Status DriverSessionManager::commit_sessions(const std::set<std::string>& ids) {
+    std::vector<const SessionSnapshot*> snaps;
+    for (const auto& id : ids) {
+        if (const auto it = sessions_.find(id); it != sessions_.end()) snaps.push_back(&it->second.snap);
+    }
+    if (snaps.empty()) return Status::ok();
+    Status all = records_.commit(snaps);
     if (all.is_ok() || store_.failed()) return all;
-    // One of them is refused (too large): the others are stored all the same, each by itself.
-    for (const auto& one : records) {
-        const std::string& id = one.first;
-        const Status ps = store_.transact([&](store::Transaction& tx) { return put(tx, id, one.second); });
+    // One of them is refused (too large), or all of them are too much for one commit: each is stored by itself, and what
+    // is not stored then is the failure. A refused commit has changed nothing of what SessionRecords knows to be stored.
+    all = Status::ok();
+    for (const SessionSnapshot* snap : snaps) {
+        const Status ps = records_.commit(*snap);
         if (store_.failed()) return ps;
-        if (!ps.is_ok()) log_line("nexus drivers[" + one.first + "]: its record was not stored: " + ps.message());
+        if (!ps.is_ok() && all.is_ok()) all = ps;
+        if (!ps.is_ok()) log_line("nexus drivers[" + snap->config.session_id + "]: its record was not stored: " + ps.message());
     }
     return all;
 }
 
 Status DriverSessionManager::in_one_commit(const std::function<Status()>& work) {
     if (one_commit_ != nullptr) return work();
-    std::map<std::string, Bytes> records;
+    std::set<std::string> changed;
     Status done;
     one_commit_error_ = Status::ok();
     {
         struct End {
-            std::map<std::string, Bytes>*& slot;
+            std::set<std::string>*& slot;
             ~End() { slot = nullptr; }
         } end{one_commit_};
-        one_commit_ = &records;
+        one_commit_ = &changed;
         done = work();
     }
     // What was changed before a failure is stored, as it was when each change had a commit of its own.
-    const Status stored = commit_records(std::move(records));
+    const Status stored = commit_sessions(changed);
     if (!done.is_ok()) return done;
     return one_commit_error_.is_ok() ? stored : one_commit_error_;
 }
 
-Status DriverSessionManager::persist_record(const std::string& session_id, Bytes record) {
-    if (one_commit_ != nullptr) {
-        (*one_commit_)[session_id] = std::move(record);
-        return Status::ok();
-    }
-    return store_.transact([&](store::Transaction& tx) {
-        return tx.put(std::string(kSessionKind), session_id, std::move(record), store::SchemaVersion{1, 1, 1});
-    });
-}
-
-Status DriverSessionManager::persist_given(const std::string& session_id, Bytes record, BusGivenAs as) {
-    if (!bus_give_ || bus_give_session_ != session_id) return persist_record(session_id, std::move(record));
+Status DriverSessionManager::persist_session_given(const SessionSnapshot& snap, BusGivenAs as) {
+    if (!bus_give_ || bus_give_session_ != snap.config.session_id) return persist_session(snap);
     const BusGive give = *bus_give_;
-    Status st = store_.transact([&](store::Transaction& tx) {
-        Status put = tx.put(std::string(kSessionKind), session_id, std::move(record), store::SchemaVersion{1, 1, 1});
-        if (!put.is_ok()) return put;
-        return put_bus_given(tx, give, as);
-    });
+    Status st = records_.commit(snap, [&](store::Transaction& tx) { return put_bus_given(tx, give, as); });
     if (st.is_ok()) bus_give_.reset();
     return st;
 }
@@ -1053,18 +1077,9 @@ std::optional<BusGive> DriverSessionManager::unspent_give(const std::string& ses
     return bus_give_;
 }
 
-Status DriverSessionManager::take_back_given(const std::string& session_id, Bytes record,
-                                             const std::optional<BusGive>& give) {
-    if (!give) return persist_record(session_id, std::move(record));
-    return store_.transact([&](store::Transaction& tx) {
-        Status put = tx.put(std::string(kSessionKind), session_id, std::move(record), store::SchemaVersion{1, 1, 1});
-        if (!put.is_ok()) return put;
-        return erase_bus_given(tx, *give);
-    });
-}
-
-Status DriverSessionManager::persist_session_given(const SessionSnapshot& snap, BusGivenAs as) {
-    return persist_given(snap.config.session_id, serialize_session(snap), as);
+Status DriverSessionManager::take_back_given(const SessionSnapshot& snap, const std::optional<BusGive>& give) {
+    if (!give) return persist_session(snap);
+    return records_.commit(snap, [&](store::Transaction& tx) { return erase_bus_given(tx, *give); });
 }
 
 namespace {
@@ -1154,11 +1169,13 @@ Status DriverSessionManager::recover_from_store(
         for (auto& [id, proc] : rejected) restore_handover(id, proc);
         return status;
     };
+    if (Status ss = records_.set_strays_aside(); !ss.is_ok()) return recover_failure(ss);
     std::uint64_t qseq = 1;
-    std::map<std::string, Bytes> recovered;  // what recovery changes, in one commit
+    std::set<std::string> recovered;  // what recovery changes, in one commit
     for (const auto& r : store_.list(std::string(kSessionKind))) {
         SessionSnapshot s;
-        Status ds = deserialize_session(ByteSpan(r.value), s);
+        bool move_over = false;
+        Status ds = records_.load(r, s, move_over);
         if (ds.is_ok() && s.config.session_id != r.key) {
             ds = Status::failed("session_id does not match its store key");
         }
@@ -1177,6 +1194,7 @@ Status DriverSessionManager::recover_from_store(
                     qkey = r.key + "@" + std::to_string(now_ms) + "#" + std::to_string(suffix++);
                 } while (tx.get(std::string(kQuarantinedSessionKind), qkey).has_value());
                 qseq = suffix;
+                if (Status as = records_.set_aside(tx, r.key, qkey); !as.is_ok()) return as;
                 return tx.put(std::string(kQuarantinedSessionKind), qkey, qpayload, store::SchemaVersion{1, 0, 1});
             });
             if (!qst.is_ok()) return recover_failure(qst);
@@ -1185,8 +1203,8 @@ Status DriverSessionManager::recover_from_store(
         }
 
         // Legacy writers omitted this field or wrote an empty string.
-        bool mutated = s.global_id.empty();
-        if (mutated) s.global_id = expected_id;
+        bool mutated = move_over || s.global_id.empty();     // move_over: a record of an older build (session_record.h)
+        if (s.global_id.empty()) s.global_id = expected_id;
         std::unique_ptr<ProcessHandle> adopted_proc;
         if (live_handovers != nullptr) {
             auto hit = live_handovers->find(s.config.session_id);
@@ -1220,6 +1238,18 @@ Status DriverSessionManager::recover_from_store(
         s.queue.erase(empty_prompts, s.queue.end());
         // EndedWork / cut-turn recovery: an un-adopted driver started before crash with no observed exit MUST emit
         // an explicit RETURNED notice and never silently drop unconfirmed notices!
+        // Cut at work, in a turn or with background work: the AI is told to go on, ahead of what waits, unless the person
+        // had stopped it or such a word waits already (v1 Supervisor's constructor, supervisor.cpp:171-192).
+        if (!adopted_proc) {
+            const bool cut = s.open_turn != 0 || (s.child_count != 0 && !faults_.forget_children);
+            const bool told = !s.queue.empty() && s.queue.front().is_wake;
+            if ((told ? faults_.go_on_twice : cut) && !s.await_person && stop_rule::opensByItself(s.stopped_by_person)) {
+                s.queue.push_front(SessionSnapshot::QueuedPrompt{std::string(kInterruptedPrompt), false, true});
+                mutated = true;
+            }
+            mutated = mutated || s.child_count != 0;
+            s.child_count = 0;
+        }
         if (!adopted_proc && (s.durable_live || s.open_turn != 0)) {
             s.durable_live = false;
             const bool was_open = (s.open_turn != 0);
@@ -1252,7 +1282,7 @@ Status DriverSessionManager::recover_from_store(
         }
         if (adopted_proc || mutated) {
             ++s.revision;
-            recovered[s.config.session_id] = serialize_session(s);
+            recovered.insert(s.config.session_id);
         }
         if (!s.config.binary.empty()) {
             updater_.use(std::string(harness_name(s.config.harness)), s.config.binary);
@@ -1262,6 +1292,7 @@ Status DriverSessionManager::recover_from_store(
         rt.snap = std::move(s);
         if (adopted_proc) rt.settings = {rt.snap.config.model, rt.snap.config.effort, {}, {}};
         rt.proc = std::move(adopted_proc);
+        rt.work_owed = !rt.proc && !rt.snap.queue.empty() && !faults_.owed_never_starts;
         rt.stopped_for_oversized_line = false;  // a new driver: its lines are read
         rt.adapter = std::make_unique<HarnessAdapter>(rt.snap.config.harness);
         configure_adapter_context(rt);
@@ -1273,7 +1304,7 @@ Status DriverSessionManager::recover_from_store(
         if (rt.proc) rt.adapter->set_claude_permission_bypass(rt.snap.config.harness == Harness::Claude);
         sessions_.emplace(rt.snap.config.session_id, std::move(rt));
     }
-    if (Status ps = commit_records(std::move(recovered)); !ps.is_ok()) return recover_failure(ps);
+    if (Status ps = commit_sessions(recovered); !ps.is_ok()) return recover_failure(ps);
     if (live_handovers) {
         for (auto& [id, rt] : sessions_) {
             if (!rt.proc) continue;
@@ -1310,6 +1341,10 @@ Status DriverSessionManager::recover_from_store(
     }
     (void)usage_book_.keep_sessions(kept_sessions);
     (void)usage_book_.flush();
+    // The entries of a transcript whose writing or erasing was cut. Not worth a refusal: they are never read.
+    if (Status ss = records_.sweep(); !ss.is_ok()) {
+        log_line("nexus drivers: what a cut write left was not erased: " + ss.message());
+    }
     // No drain here. poll_exit sweeps a child this swap SIGKILLed; close is what drains.
     return Status::ok();
 }
@@ -1321,6 +1356,7 @@ Status DriverSessionManager::detach_session_for_handover(const std::string& sess
     if (!rt.proc || !rt.snap.driver_alive) return Status::refused("session driver is not running");
     if (rt.codex_boot != Runtime::CodexBoot::Ready)
         return Status::refused("Codex driver is starting; retry handover after its thread is ready");
+    if (rt.muse_model_req != 0) return Status::refused("the driver changes its model; retry handover after its answer");
     if (rt.restart || rt.start_owed || rt.closing_since_ms.has_value())
         return Status::refused("cannot detach while the driver is closing or restarting");
     // Custom streams can depend on the predecessor's lifetime. Never flush a
@@ -1621,13 +1657,13 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
     if (it == sessions_.end()) return Status::not_found("unknown session: " + session_id);
     // What a start stores is stored before the process is there, so not with the rest of in_one_commit.
     struct CommitNow {
-        std::map<std::string, Bytes>*& slot;
-        std::map<std::string, Bytes>* const was;
-        explicit CommitNow(std::map<std::string, Bytes>*& s) : slot(s), was(std::exchange(s, nullptr)) {}
+        std::set<std::string>*& slot;
+        std::set<std::string>* const was;
+        explicit CommitNow(std::set<std::string>*& s) : slot(s), was(std::exchange(s, nullptr)) {}
         ~CommitNow() { slot = was; }
     } commit_now(one_commit_);
     if (commit_now.was != nullptr) {
-        if (Status cs = commit_records(std::exchange(*commit_now.was, {})); !cs.is_ok()) {
+        if (Status cs = commit_sessions(std::exchange(*commit_now.was, {})); !cs.is_ok()) {
             if (one_commit_error_.is_ok()) one_commit_error_ = cs;
             if (store_.failed()) return cs;
         }
@@ -1926,6 +1962,7 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
         if (!ws.is_ok()) return fail_codex_boot(rt, "Could not send Codex initialize. Restart the driver to retry.");
         return Status::ok();
     }
+    if (rt.snap.config.harness == Harness::Muse) return start_muse_boot(rt);  // muse_host.cpp
     if (rt.snap.config.harness != Harness::Mock) {
         const std::string init_msg = rt.adapter->encode_initialize(rt.next_req_id++, rt.startup_context);
         if (!init_msg.empty()) {
@@ -1996,7 +2033,8 @@ Status DriverSessionManager::start_for_turn(Runtime& rt) {
         count_failed_start(rt);
     }
     // Down, as after a refusal that came later (start_gate.cpp refuse_start): what waits in the queue is not tried again at
-    // every poll, but at the next prompt or message. Not after a failed commit: the session stays as the store has it.
+    // every poll, but at the next prompt or message. Not after a failed commit: memory stays as stored (AppDrivers.tla
+    // FailStop).
     if (!ss.is_ok() && !rt.proc && !store_.failed()) rt.snap.driver_down = true;
     rt.start_refused = !ss.is_ok() && !store_.failed();  // after a failed commit nothing more is kept: fail-stop
     return ss;
@@ -2071,6 +2109,7 @@ Status DriverSessionManager::reopen_lost_session(Runtime& rt, std::uint64_t now_
     rt.codex_boot = Runtime::CodexBoot::OpenThread;
     rt.codex_boot_started_ms = now_ms;
     rt.codex_boot_req_id = rt.next_req_id++;
+    rt.adapter->set_command_clock(now_ms);
     const grok_batch::McpCommand* mcp_cmd = rt.seat_mcp.has_value() ? &rt.seat_mcp->mcp_command : nullptr;
     const std::string line = with_session_open_instructions(
         rt.snap.config.harness,
@@ -2098,7 +2137,13 @@ Status DriverSessionManager::advance_codex_boot(Runtime& rt, std::string_view li
         }
         const std::string asked = doc.get_str("method").value_or("");
         const bool loading = !rt.snap.vendor_session_id.empty();
-        if (!asked.empty() && !doc.get("id") && (loading || rt.snap.config.harness != Harness::Muse) &&
+        if (rt.snap.config.harness == Harness::Muse && rt.codex_boot != Runtime::CodexBoot::OpenThread &&
+            asked.empty() && doc.get_u64("id") == rt.codex_boot_req_id) {
+            return advance_muse_boot(rt, doc, now_ms);  // muse_host.cpp: what comes before its open and after it
+        }
+        const bool replays = rt.snap.config.harness != Harness::Muse ||
+                             (loading && rt.codex_boot == Runtime::CodexBoot::OpenThread);
+        if (!asked.empty() && !doc.get("id") && replays &&
             !(rt.snap.config.harness == Harness::Grok && asked == "_x.ai/models/update")) {
             return Status::ok();
         }
@@ -2114,8 +2159,7 @@ Status DriverSessionManager::advance_codex_boot(Runtime& rt, std::string_view li
             if (const auto login = err ? rpc_login_refusal(method, *err, std::nullopt) : std::nullopt) {
                 return boot_login_refused(rt, *login, now_ms);
             }
-            return fail_codex_boot(rt, words.empty() ? "The harness refused " + method + "."
-                                                     : "The harness refused " + method + ": " + words);
+            return fail_codex_boot(rt, refused_words(method, err));
         }
         std::vector<proto::DriverMessage> evs;
         const Status fed = rt.adapter->feed_vendor_line(line, 0, evs, now_ms);
@@ -2130,12 +2174,14 @@ Status DriverSessionManager::advance_codex_boot(Runtime& rt, std::string_view li
         if (!rt.proc || rt.codex_boot_reaping) return Status::ok();
         if (!open_answer) {
             // An earlier call's answer: the open's own time starts now, as each of v1's calls has its own.
-            if (asked.empty()) rt.codex_boot_started_ms = now_ms;
+            // (Muse's calls have none ahead of them; an answer to an approval of nexus's says nothing of the step.)
+            if (asked.empty() && rt.snap.config.harness != Harness::Muse) rt.codex_boot_started_ms = now_ms;
             return Status::ok();
         }
         if (rt.adapter->vendor_session_id().empty() || rt.snap.vendor_session_id.empty()) {
             return fail_codex_boot(rt, "The harness answered " + method + " with no session id.");
         }
+        if (rt.snap.config.harness == Harness::Muse) return settle_muse_boot(rt, *result, now_ms);
         rt.codex_boot = Runtime::CodexBoot::Ready;
         // Antigravity's room names the nexus tools again as soon as its session is open: a load may rewrite the file.
         if (rt.snap.config.harness == Harness::Antigravity && rt.snap.config.include_project_tools &&
@@ -2420,21 +2466,18 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
 
     // The session record this open will store, built before the write: a record over the store's limit could
     // never be stored, so the open is refused before a byte reaches the driver (never sent, then rolled back).
-    Bytes record = serialize_session(rt.snap);
-    if (record.size() > store::kMaxValueBytes) {
+    if (encode_session_head(rt.snap).size() > store::kMaxValueBytes) {
         restore_in_memory();
         return Status::refused(std::string(kSessionRecordTooLarge));
     }
 
     // Store the open turn BEFORE its line is written to the driver (row 3.8, DRV-1): a prompt reaches the harness
     // only once the store has recorded it, so a failed commit leaves nothing sent, the driver running and the caller
-    // told (the bus sends it again later, once). The record the store held before is kept to put back if the write
-    // then fails, so a turn that never reached the driver is not left open in the store (zero phantom open turn on
+    // told (the bus sends it again later, once). If the write then fails the session is stored again as it was before,
+    // so a turn that never reached the driver is not left open in the store (zero phantom open turn on
     // restart, unless that second commit fails too: then recovery's open-turn path owes the RETURNED for it).
-    Bytes stored_before;
-    const bool had_stored = store_.try_get_bytes(kSessionKind, rt.snap.config.session_id, stored_before);
     const std::optional<BusGive> give = unspent_give(rt.snap.config.session_id);
-    Status ps = persist_given(rt.snap.config.session_id, std::move(record), BusGivenAs::Sending);
+    Status ps = persist_session_given(rt.snap, BusGivenAs::Sending);
     if (!ps.is_ok()) {
         restore_in_memory();
         return ps;
@@ -2454,6 +2497,9 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
         if (rt.adapter->prompt_waits() && !adopt) {
             rt.unsent_prompt = line;
             if (is_peer) rt.unsent_peer_text = scrub_text(prompt);
+        } else if (muse_model_changed(rt) && !adopt) {
+            ws = send_muse_model(rt, line);  // muse_host.cpp: the prompt goes at its answer
+            if (ws.is_ok() && is_peer) rt.unsent_peer_text = scrub_text(prompt);
         } else if (!adopt) ws = rt.proc->write_line(line);
     } catch (const std::exception& error) {
         uncertain_write = std::string("The driver threw while submitting this turn: ") + error.what();
@@ -2479,15 +2525,13 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
     if (!ws.is_ok()) {
         // Never sent: the store goes back to the record it held, and memory with it.
         restore_in_memory();
-        if (had_stored) {
-            if (Status rs = take_back_given(rt.snap.config.session_id, std::move(stored_before), give); !rs.is_ok()) {
-                return Status::failed(ws.message() + "; the open turn it stored could not be taken back: " +
-                                      rs.message());
-            }
+        if (Status rs = take_back_given(rt.snap, give); !rs.is_ok()) {
+            return Status::failed(ws.message() + "; the open turn it stored could not be taken back: " + rs.message());
         }
         return ws;
     }
 
+    rt.work_owed = false;
     if (turn_out) *turn_out = turn;
     rt.reach.cut = false;   // it finds out for itself; `tries` stays until a turn is answered (sign_in.cpp)
     rt.go_on_owed = false;  // any turn that opens settles the "go on" a refused login owed (sign_in.cpp)
@@ -2612,7 +2656,7 @@ Status DriverSessionManager::keep_refused_prompt(Runtime& rt, std::string_view p
     if (!ps.is_ok()) {
         if (first) rt.snap.queue.pop_front();
         else rt.snap.queue.pop_back();
-        rt.snap.transcript.pop_back();
+        rt.snap.transcript.resize(rt.snap.transcript.size() - 1);
         rt.snap.stopped_by_person = stopped;
         rt.snap.await_person = await;
         rt.snap.last_turn_errored = errored;
@@ -2843,11 +2887,15 @@ void DriverSessionManager::sync_steer_tracking(Runtime& rt) {
 
 Status DriverSessionManager::push_pending_steers(Runtime& rt, std::uint64_t now_ms) {
     if (rt.snap.open_turn == 0 || !rt.proc || rt.closing_since_ms) return Status::ok();
+    if (rt.muse_model_req != 0) return Status::ok();  // the turn has not begun in Muse (muse_host.cpp)
     if (!rt.unsent_prompt.empty()) {
         // The turn's own prompt first, once Claude's own turn has ended.
         if (rt.adapter->prompt_waits()) return Status::ok();
+        const bool model_first = muse_model_changed(rt);
         const std::string prompt = std::exchange(rt.unsent_prompt, {});
-        if (!rt.proc->write_line(prompt).is_ok()) {
+        const Status written = model_first ? send_muse_model(rt, prompt) : rt.proc->write_line(prompt);
+        if (written.is_ok() && model_first) return Status::ok();  // the prompt waits again
+        if (!written.is_ok()) {
             // Recorded as open and never sent: a driver that takes no line is ended, and the exit path cuts the turn
             // with it, told to the AI as any cut turn is.
             (void)rt.proc->terminate(true);
@@ -3068,7 +3116,7 @@ Status DriverSessionManager::steer_open_turn(const std::string& session_id, std:
         const bool never_sent = drop_this_steer();
         if (give && never_sent) {
             // The bus gives it again, so the store must not go on saying the driver has it (bus_given.h).
-            if (Status rs = take_back_given(session_id, serialize_session(rt.snap), give); !rs.is_ok()) {
+            if (Status rs = take_back_given(rt.snap, give); !rs.is_ok()) {
                 return Status::failed(ds.message() + "; the steer it stored could not be taken back: " + rs.message());
             }
         }
@@ -3076,7 +3124,7 @@ Status DriverSessionManager::steer_open_turn(const std::string& session_id, std:
     }
     if (rt.adapter->refused_steers().count(sid) != 0) {
         // Its line was over the cap when written (a pasted image grew since the check above): never sent.
-        if (Status ps = take_back_given(session_id, serialize_session(rt.snap), give); !ps.is_ok()) return ps;
+        if (Status ps = take_back_given(rt.snap, give); !ps.is_ok()) return ps;
         return Status::refused(std::string(kSteerLineTooLarge));
     }
     // The steer is in the driver (or waits behind the one in flight, as before). Its dispatch changes the record only
@@ -3186,7 +3234,9 @@ Status DriverSessionManager::blank_slate(const std::string& session_id, DriverBl
     const bool own_turn = rt.adapter && rt.adapter->own_turn_running();
     if (rt.adapter && rt.snap.open_turn == 0) rt.adapter->quell_own_turn();
     drop_unsent_prompt(rt);
-    if ((rt.snap.open_turn != 0 || rt.snap.child_count > 0 || own_turn) && rt.proc && rt.adapter && !rt.closing_since_ms &&
+    if (rt.muse_model_req != 0 && rt.snap.child_count == 0) {
+        rep.turn_stopped = true;  // nothing runs in Muse yet (drop_unsent_prompt)
+    } else if ((rt.snap.open_turn != 0 || rt.snap.child_count > 0 || own_turn) && rt.proc && rt.adapter && !rt.closing_since_ms &&
         !rt.proc->poll_exit().exited) {
         // Background children can outlive the turn. The Mock protocol requires a positive turn ID.
         auto turn = rt.snap.open_turn;
@@ -3279,6 +3329,7 @@ Status DriverSessionManager::stop_open_turn(const std::string& session_id) {
     Runtime& rt = it->second;
     if (rt.snap.open_turn == 0 || !rt.proc || rt.closing_since_ms) return Status::ok();
     drop_unsent_prompt(rt);
+    if (rt.muse_model_req != 0) return Status::ok();
     const std::string line = rt.adapter->encode_stop(rt.next_req_id++, rt.snap.open_turn, rt.snap.vendor_session_id);
     return rt.proc->write_line(line);
 }
@@ -3412,6 +3463,7 @@ void DriverSessionManager::drop_unsent_prompt(Runtime& rt) {
     rt.unsent_peer_text.clear();
     if (rt.unsent_prompt.empty()) return;
     rt.unsent_prompt.clear();
+    if (rt.muse_model_req != 0) return;  // no turn of Muse's runs: the answer it waits for ends the open one
     if (rt.adapter) rt.adapter->own_turn_ends_open_turn();
 }
 
@@ -3495,16 +3547,10 @@ std::vector<std::string> DriverSessionManager::clear_account_credits(std::string
         h.rt->snap.credits.answered();
         if (!h.rt->snap.sign_in_held) h.rt->snap.driver_down = false;
     }
-    Status cs = store_.transact([&](store::Transaction& tx) {
-        if (booked) {
-            if (Status bs = CreditsBook::stage_back(tx, book_key); !bs.is_ok()) return bs;
-        }
-        for (const Held& h : held) {
-            Status ps = tx.put(std::string(kSessionKind), h.rt->snap.config.session_id, serialize_session(h.rt->snap),
-                               store::SchemaVersion{1, 1, 1});
-            if (!ps.is_ok()) return ps;
-        }
-        return Status::ok();
+    std::vector<const SessionSnapshot*> changed;
+    for (const Held& h : held) changed.push_back(&h.rt->snap);
+    Status cs = records_.commit(changed, [&](store::Transaction& tx) {
+        return booked ? CreditsBook::stage_back(tx, book_key) : Status::ok();
     });
     if (!cs.is_ok()) {
         for (const Held& h : held) {
@@ -3773,6 +3819,9 @@ Status DriverSessionManager::apply_driver_message_unflushed(Runtime& rt, const p
         rt.snap.child_labels = ca->labels;
         rt.snap.child_models = ca->models;
         rt.snap.child_efforts = ca->efforts;
+        if ((prev_count == 0) != (ca->count == 0)) {
+            if (Status ps = persist_session(rt.snap); !ps.is_ok()) return ps;
+        }
         if (rt.snap.open_turn != 0 && ca->count > 0 && !rt.snap.turn_errored) {
             if (Status ms = mark_turn_answered(rt, now_ms); !ms.is_ok()) return ms;
         }
@@ -3971,12 +4020,8 @@ Status DriverSessionManager::apply_driver_message_unflushed(Runtime& rt, const p
             const std::string cause = report_text(scrub_text(er->cause));
             tell_failure(rt, 0, er->code, cause, report_text(scrub_text(er->fix)), cause);
         }
-        Status ps = store_.transact([&](store::Transaction& tx) {
-            if (book_out) {
-                if (Status bs = CreditsBook::stage_out(tx, rt.snap.config.account, *book_out); !bs.is_ok()) return bs;
-            }
-            return tx.put(std::string(kSessionKind), rt.snap.config.session_id, serialize_session(rt.snap),
-                          store::SchemaVersion{1, 1, 1});
+        Status ps = records_.commit(rt.snap, [&](store::Transaction& tx) {
+            return book_out ? CreditsBook::stage_out(tx, rt.snap.config.account, *book_out) : Status::ok();
         });
         if (!ps.is_ok()) {
             undo.restore(rt.snap, *rt.adapter);
@@ -4102,7 +4147,9 @@ Status DriverSessionManager::poll_session(const std::string& session_id, int tim
     if (!rt.proc) {
         // The fresh driver of a restart was ended by something else, and none took its place.
         if (rt.restart) fail_pending_restart(rt.snap.config.ai_name, "the fresh driver did not start");
-        // Prompts queued for a start that waited when the server before this one ended.
+        if (rt.work_owed) return start_owed_work(rt, session_id, now_ms);
+        // What waits with no driver and nothing that says why: a rate limit's wait, say, that has passed since the driver
+        // went. The drain asks every hold. A start refused before leaves the session down, so it is not tried here.
         if (!rt.snap.queue.empty() && !rt.snap.driver_down && starts_before_prompt(session_id) && session_is_live(session_id)) {
             return drain_queue_internal(rt, now_ms);
         }
@@ -4148,9 +4195,14 @@ Status DriverSessionManager::poll_session(const std::string& session_id, int tim
             if (rt.driver_number != reading) return Status::ok();
             continue;
         }
+        if (rt.muse_model_req != 0) {
+            bool taken = false;
+            if (Status ms = take_muse_model_answer(rt, ln, now_ms, taken); !ms.is_ok()) return ms;
+            if (taken) continue;
+        }
         if (settings_answered(rt, ln)) continue;
         std::vector<proto::DriverMessage> evs;
-        Status fs = rt.adapter->feed_vendor_line(ln, rt.snap.open_turn, evs, now_ms);
+        Status fs = rt.adapter->feed_vendor_line(ln, begun_turn(rt), evs, now_ms);
         dispatch_hook_calls(session_id, rt);
         write_agent_replies(session_id, *rt.adapter, same_process());
         if (!fs.is_ok() && rt.adapter->last_line_fault() != VendorLineFault::None) {
@@ -4193,8 +4245,7 @@ Status DriverSessionManager::poll_session(const std::string& session_id, int tim
         if (rt.snap.config.harness != Harness::Codex) {
             // v1's words for a call not answered in time (driver.py:1893-1897).
             return fail_codex_boot(rt, "The harness failed to start or returned an invalid or late RPC response (no "
-                                       "answer to " + open_method(rt.snap.config.harness,
-                                                                  !rt.snap.vendor_session_id.empty()) +
+                                       "answer to " + boot_method(rt) +
                                        " within 45 s).");
         }
         return fail_codex_boot(rt, rt.codex_boot == Runtime::CodexBoot::Initialize
@@ -4212,6 +4263,10 @@ Status DriverSessionManager::poll_session(const std::string& session_id, int tim
         if (!rt.proc) return Status::ok();
     }
     if (observe_pending_restart(rt, session_id, now_ms, says_up, ex)) return Status::ok();
+    if (!rt.closing_since_ms) {
+        if (Status ds = check_muse_model_deadline(rt, now_ms); !ds.is_ok()) return ds;
+        if (!rt.proc) return Status::ok();
+    }
     if (rt.snap.open_turn != 0 && !rt.closing_since_ms) {
         rt.adapter->advance_clock(now_ms);
         std::vector<proto::DriverMessage> timeout_evs;
@@ -4522,6 +4577,8 @@ void DriverSessionManager::reset_dead_driver(Runtime& rt) {
     rt.snap.child_models.clear();
     rt.snap.child_efforts.clear();
     rt.unsent_prompt.clear();
+    rt.muse_model_req = 0;
+    rt.muse_model.clear();
     give_back_unsent_peer(std::exchange(rt.unsent_peer_text, {}), rt.snap.queue);
     // A harness's own turn held for a wake ended with the driver that held it: nothing is left to adopt. The "go on" a
     // usage limit owes at its reset stays owed (v1 supervisor.cpp:1860-1876 forgets heldWake_, never limitWake_).
@@ -4915,8 +4972,16 @@ Status DriverSessionManager::feed_raw_chunk(const std::string& session_id, proto
             return bs;
         }
         if (ended_by_unreadable) return Status::ok();
+        if (rt.muse_model_req != 0) {
+            bool taken = false;
+            if (Status ms = take_muse_model_answer(rt, line, now_ms, taken); !ms.is_ok()) {
+                cb_err = ms;
+                return ms;
+            }
+            if (taken) return Status::ok();
+        }
         evs.clear();
-        Status fs = rt.adapter->feed_vendor_line(line, rt.snap.open_turn, evs, now_ms);
+        Status fs = rt.adapter->feed_vendor_line(line, begun_turn(rt), evs, now_ms);
         dispatch_hook_calls(session_id, rt);
         write_agent_replies(session_id, *rt.adapter, same_process());
         if (!fs.is_ok() && rt.adapter->last_line_fault() != VendorLineFault::None) {

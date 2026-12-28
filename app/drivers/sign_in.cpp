@@ -43,10 +43,10 @@
 //     codex_account_answered below. Signed out, the driver is ended and the session held, its queued prompts kept:
 //     the login landing starts a new driver, which reads the account again. The boot is models/CodexBoot.tla, bound to
 //     this code by tests/codex_boot_walk.cpp.
-//   - Muse's account/read and usage/refresh (muse_account.py:444-457) and Grok's _x.ai/billing (backends.py:2252-2253)
-//     are the adapter's (adapters.cpp, account checks), made as each driver starts. Until row 2.3 (the boot gate) holds a
-//     first prompt back for these two, it is written before the check is answered, so the check runs beside that one
-//     turn. A check that fails, or is not answered in v1's 45 s, fails the turn and ends its driver there and then:
+//   - Muse's account/read and usage/refresh (muse_account.py:444-457) are steps of its start in the same way
+//     (muse_host.cpp), read by codex_account_answered.
+//   - Grok's _x.ai/billing (backends.py:2252-2253) is the adapter's (adapters.cpp, account checks), made as its session
+//     opens: the first prompt is written once the session is open, so the check runs beside that one turn. A check that fails, or is not answered in v1's 45 s, fails the turn and ends its driver there and then:
 //     no second prompt ever goes to an account that did not pass, and the next one starts a driver that is checked.
 #include "sessions.h"
 
@@ -126,7 +126,7 @@ void DriverSessionManager::login_lost(const std::string& account, std::uint64_t 
         rt.snap.sign_in_held = true;
         rt.snap.driver_down = true;
         if (rt.login_wait) {
-            (void)refuse_start(rt, "the account " + account + " is signed out: sign in to it again");
+            (void)refuse_start(rt, Status::refused("the account " + account + " is signed out: sign in to it again"));
         } else {
             (void)persist_session(rt.snap);
         }
@@ -200,14 +200,23 @@ void DriverSessionManager::end_refused_driver(Runtime& rt, bool adopt) {
     // The driver is replaced at the next turn.
     if (rt.snap.open_turn != 0) return;
     // adopt: Claude began a turn of its own, which goes on where it runs, on a token that has not been refused.
-    if (!login_wants_new_driver(rt) && (adopt || !login_changes(rt))) return;
+    // Muse still owes the answer to a session/setModel: a turn that opened on this host would be ended by it (muse_host.cpp).
+    const bool unusable = login_wants_new_driver(rt) || (rt.proc && rt.muse_model_req != 0);
+    if (!unusable && (adopt || !login_changes(rt))) return;
     rt.refused_login = false;
     if (rt.proc) {
         (void)rt.proc->terminate(true);
         rt.proc.reset();
     }
     rt.started_key.clear();
+    // Its child agents end with it, and the AI is told with its next prompt, as when any other driver's end cuts work
+    // (v1 supervisor.cpp:1841-1860).
+    const bool had_children = rt.snap.child_count > 0;
     if (rt.snap.driver_alive) reset_dead_driver(rt);
+    if (!had_children || faults_.drop_turn_return_on_crash) return;
+    if (rt.snap.return_owed == 0) ++rt.snap.return_owed;
+    // Its login was refused, or Muse did not answer a change of its model (muse_host.cpp): the words fit both.
+    rt.snap.last_return_notice = "RETURNED: your driver was replaced before this turn, and your child agents ended with it.";
 }
 
 // The same refusal, or, where the harness wrote the network's cause to its stderr, what that says (reach.py cut).
@@ -375,7 +384,7 @@ Status DriverSessionManager::login_reach_answer(const std::string& session_id, s
         const bool restarts = rt.restart.has_value();
         const bool told = restarts || std::any_of(rt.snap.queue.begin(), rt.snap.queue.end(),
                                                   [](const auto& q) { return !q.is_peer && !q.is_wake; });
-        (void)refuse_start(rt, rt.reach.refusal);
+        (void)refuse_start(rt, Status::refused(rt.reach.refusal));
         if (told) {
             if (!restarts) rt.snap.last_error_code = "no_credential";
             return persist_session(rt.snap);
@@ -450,10 +459,12 @@ bool DriverSessionManager::account_check_overdue(Runtime& rt, std::uint64_t now_
 }
 
 Status DriverSessionManager::codex_account_answered(Runtime& rt, const JsonValue& reply, std::uint64_t now_ms) {
-    const auto refused = codex_account_answer(reply, std::nullopt);
-    if (!refused) return Status::ok();  // a paid ChatGPT account: the boot opens the thread
+    const bool muse = rt.snap.config.harness == Harness::Muse;
+    const auto refused = muse ? muse_account_answer(rt.muse_check, reply, std::nullopt)
+                              : codex_account_answer(reply, std::nullopt);
+    if (!refused) return Status::ok();  // a paid ChatGPT account, or Muse's check passed: the boot goes on
     if (refused->code != proto::ErrorCode::NoCredential) {
-        return fail_codex_boot(rt, refused->cause + " Restart the driver to retry.");
+        return fail_codex_boot(rt, muse ? refused->cause : refused->cause + " Restart the driver to retry.");
     }
     // The login cannot be used: no thread, no prompt (v1 raises before thread/start). The driver ends as a failed
     // boot does (its queued prompts stay), and the session and its account are held until the login lands.
@@ -474,6 +485,7 @@ std::string_view DriverSessionManager::codex_boot_state(const std::string& sessi
         case Runtime::CodexBoot::Initialize: return "initialize";
         case Runtime::CodexBoot::ReadAccount: return "account";
         case Runtime::CodexBoot::OpenThread: return "thread";
+        case Runtime::CodexBoot::Settle: return "settle";
         case Runtime::CodexBoot::Ready: break;
     }
     return "ready";

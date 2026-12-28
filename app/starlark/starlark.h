@@ -81,6 +81,8 @@ struct JobSubmission {
 struct StarlarkCallContext {
     std::string caller_ai;
     bool in_sprint_verb = false;
+    // The dispatcher's own state for this one call, handed back to it untouched.
+    void* dispatcher_state = nullptr;
 };
 
 class CapabilityHost {

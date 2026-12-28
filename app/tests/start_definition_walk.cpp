@@ -202,7 +202,8 @@ int main(int argc, char** argv) {
                 emit("restart");
                 break;
             case 16:
-                if (!open() || !mgr->poll_session("s1", 0, now).is_ok()) return 1;
+                // The first poll only says that the old driver is gone; the next starts what waited (restart.cpp).
+                if (!open() || !mgr->poll_session("s1", 0, now).is_ok() || !mgr->poll_session("s1", 0, now).is_ok()) return 1;
                 emit("reopen");
                 break;
             case 17:

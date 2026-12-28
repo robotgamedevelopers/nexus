@@ -137,11 +137,10 @@ int main() {
             const auto* alder = eng.drivers().session("1");
             check(alder != nullptr && alder->queue.empty(), "v1's queued prompt is not in the v2 driver's queue");
 
-            nexus::app::store::Record rec;
-            check(eng.store().get_into(std::string(nexus::app::drivers::DriverSessionManager::kSessionKind), "1", rec),
-                  "the session's record is in the store");
+            const auto rec = nexus::app::drivers::whole_session_record(eng.store(), "1");
+            check(rec.has_value(), "the session's record is in the store");
             nexus::app::drivers::SessionSnapshot stored;
-            check(nexus::app::drivers::decode_session_record(nexus::app::store::ByteSpan(rec.value), stored).is_ok() &&
+            check(rec && nexus::app::drivers::decode_session_record(nexus::app::store::ByteSpan(rec->value), stored).is_ok() &&
                       stored.transcript.size() >= 6 && stored.transcript[3].at_ms == mig::testing::kT0 + 3000,
                   "the record the engine keeps still holds the entries' times");
         }

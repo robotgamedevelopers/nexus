@@ -66,7 +66,7 @@ Status parse_registry_definition(std::string_view answer, const std::string& ai,
     }
     if (result == nullptr || !result->is_object() || result->get_str("status") != std::string("ok") || items == nullptr ||
         items->as_array() == nullptr) {
-        return Status::refused("nova-config could not read the AI registry");
+        return Status::failed("nova-config could not read the AI registry");
     }
     const auto& rows = *items->as_array();
     // nova-config's row kind is "friend"; the word stays only at this boundary.

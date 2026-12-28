@@ -334,6 +334,11 @@ void from_the_registry() {
     r.pending(false, "it exited 1");
     CHECK(r.done.size() == 2 && !r.done[1].status.is_ok() &&
           r.done[1].status.message() == "nova-config could not read nova's definition: it exited 1");
+    // It may pass by itself, so it is a failure; an AI that is not there or is disabled is a refusal.
+    CHECK(r.done.size() == 2 && r.done[1].status.code() == drv::Status::Code::Failed);
+    (void)r.loader->load_from_registry("7", "nova", "codex");
+    r.pending(true, R"({"result":{"status":"ok"},"items":[{"kind":"friend","fields":{"name":"nova","enabled":false}}]})");
+    CHECK(r.done.size() == 3 && r.done[2].status.code() == drv::Status::Code::Refused);
 }
 
 // v1 takes up to 32 files, and with the registry's own run that is the most a load makes.

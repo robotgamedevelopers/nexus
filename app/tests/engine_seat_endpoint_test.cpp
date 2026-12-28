@@ -13,6 +13,7 @@
 //      while Seat B's async jobs continue and deliver their replies untouched.
 // Zero real time, zero real threads, zero real network/Unix sockets, and zero OS child processes.
 #include "app/drivers/json.h"
+#include "app/drivers/tests/muse_answers.h"
 #include "app/drivers/wall_spec.h"
 #include "app/engine/engine.h"
 #include "app/tests/claude_token_fixture.h"
@@ -396,13 +397,26 @@ void test_all_five_harnesses_receive_per_seat_endpoints() {
 
         CHECK(eng.drivers().create_or_update_session(sc).is_ok());
         CHECK(eng.drivers().start_driver("105").is_ok());
+        // Its start asks one thing after another (muse_host.cpp): answered up to the open.
+        const auto up_to_open = [&](std::uint64_t now) {
+            for (int i = 0; i < drivers::muse_answers::kStartPolls; ++i) {
+                drivers::JsonValue asked;
+                CHECK(drivers::parse_json(written_stdin.back(), asked).is_ok());
+                const std::string method = asked.get_str("method").value_or("");
+                if (method == "session/start" || method == "session/resume") return;
+                for (const auto& l : drivers::muse_answers::at_start(written_stdin.back(), "")) host.enqueue_stdout_all(l);
+                CHECK(eng.drivers().poll_session("105", 0, now).is_ok());
+            }
+        };
+        const std::size_t before = written_stdin.size() - 1;
+        up_to_open(1450);
 
         const auto* muse_mcp = eng.drivers().active_seat_mcp("105");
         CHECK(muse_mcp != nullptr);
         const auto lines = written_stdin;
         CHECK(lines.size() >= 2);
         drivers::JsonValue init_doc, start_doc;
-        CHECK(drivers::parse_json(lines[lines.size() - 2], init_doc).is_ok());
+        CHECK(drivers::parse_json(lines[before], init_doc).is_ok());
         CHECK(drivers::parse_json(lines[lines.size() - 1], start_doc).is_ok());
 
         const auto* req_caps = init_doc.get("params")->get("capabilities")->get("requestedCapabilities")->as_array();
@@ -420,7 +434,7 @@ void test_all_five_harnesses_receive_per_seat_endpoints() {
         CHECK(msrv->get_str("command").value_or("") == muse_mcp->mcp_command.command);
 
         // Bind Muse sessionId, restart driver, and verify session/resume carries config.mcpServers.nexus too!
-        host.enqueue_stdout_all(R"({"jsonrpc":"2.0","id":2,"result":{"session":{"sessionId":"muse-sid-99"}}})");
+        for (const auto& l : drivers::muse_answers::at_start(lines.back(), "muse-sid-99")) host.enqueue_stdout_all(l);
         CHECK(eng.drivers().poll_session("105", 0, 1500).is_ok());
         CHECK(eng.drivers().session("105")->vendor_session_id == "muse-sid-99");
 
@@ -432,6 +446,7 @@ void test_all_five_harnesses_receive_per_seat_endpoints() {
         CHECK(eng.handle_driver_rpc(old_cred, R"({"jsonrpc":"2.0","id":1,"method":"tools/list"})")
                   .find("REFUSED: unknown driver credential") != std::string::npos);
 
+        up_to_open(1610);
         const auto lines_after = written_stdin;
         drivers::JsonValue resume_doc;
         CHECK(drivers::parse_json(lines_after.back(), resume_doc).is_ok());

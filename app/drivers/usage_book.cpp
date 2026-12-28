@@ -638,17 +638,17 @@ void feed_usage(UsageBook& book, Harness harness, const std::string& session, co
             case Harness::Mock: (void)book.session_totals(session, account, *u, std::nullopt); break;
         }
     } else if (const auto* mu = std::get_if<proto::MeterUpdate>(&msg)) {
-        proto::Usage u = mu->usage.value_or(proto::Usage{});
-        if (mu->context_used) u.context_used = mu->context_used;
-        if (mu->context_window) u.context_window = mu->context_window;
+        proto::Usage meter = mu->usage.value_or(proto::Usage{});
+        if (mu->context_used) meter.context_used = mu->context_used;
+        if (mu->context_window) meter.context_window = mu->context_window;
         if (mu->usage || mu->context_used || mu->context_window || mu->cost_usd) {
             if (acp_or_muse) {
-                (void)book.session_context(session, account, u, mu->cost_usd);
+                (void)book.session_context(session, account, meter, mu->cost_usd);
             } else {
-                (void)book.session_totals(session, account, u, mu->cost_usd);
+                (void)book.session_totals(session, account, meter, mu->cost_usd);
             }
         }
-        for (const auto& q : mu->quota) quota(q);
+        for (const auto& limit : mu->quota) quota(limit);
     } else if (const auto* dn = std::get_if<proto::Done>(&msg)) {
         (void)book.turn_done(session, account, dn->usage, dn->session_cost_usd);
     }

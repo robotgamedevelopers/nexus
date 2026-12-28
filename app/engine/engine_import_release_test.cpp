@@ -7,7 +7,8 @@
 // - birch's open v1 turn is cut by the engine's restart recovery (RETURNED owed) and its owed prompts are queued
 // - with alder's driver started (a made-up driver program that answers each turn), the person's queued prompt opens its
 //   turn with its one entry; then the bus gives the held mail, which is Delivered and has exactly one entry
-// - nothing in v2 starts a driver for owed work yet, after a release as after a restart (gate 3's rows): the test does
+// - owed work starts by itself after a release as after a restart (app_drivers_owed_work); alder's first start is the
+//   test's own, once its session has the made-up driver program
 // - the released timer does not fire before its time and fires at it (tick_bus), to alder's session 1
 //
 // The driver program is a shell script run as alder's (the admin seat's) driver: a functional test.
@@ -121,7 +122,8 @@ done
         const auto* birch = eng.drivers().session("2");
         check(birch != nullptr && birch->open_turn == 0 && birch->return_owed >= 1,
               "birch's open v1 turn is cut by the restart recovery, RETURNED owed");
-        check(birch != nullptr && birch->queue.size() == 4, "birch's owed prompts are queued");
+        check(birch != nullptr && birch->queue.size() == 5 && birch->queue.front().is_wake,
+              "birch is told to go on with the cut turn, ahead of its four owed prompts");
 
         const auto* alder = eng.drivers().session("1");
         check(alder != nullptr && alder->queue.size() == 1 && alder->queue[0].text == "And the gate?",

@@ -226,6 +226,29 @@ void an_empty_enter_before_the_prompt_is_written_loses_nothing() {
     std::printf("  PASS an_empty_enter_before_the_prompt_is_written_loses_nothing\n");
 }
 
+// Another AI's message given back at a rate limit's end, and a driver that then exits idle: when the provider's stated
+// wait has passed, a poll starts a driver for it. The bus counts it as given and gives it no second time.
+void what_a_rate_limit_left_goes_after_its_wait() {
+    Rig r(Harness::Claude);
+    r.mgr->set_login_gate([](const SessionConfig&, std::string&) { return DriverSessionManager::StartAnswer::Ready; });
+    CHECK(r.mgr->submit_prompt("s", "work", nullptr, false, 1000).is_ok());
+    CHECK(r.mgr->steer_open_turn("s", "OTHER-AIS-WORDS", false, nullptr, 1100).is_ok());
+    r.out(R"({"type":"rate_limit_event","rate_limit_info":{"status":"rejected","rateLimitType":"overage_window","resetsAt":4000}})",
+          1200);
+    const std::string failed = R"({"type":"result","subtype":"error_during_execution","is_error":true,"result":"rate limited"})";
+    r.out(failed, 1210);
+    r.out(failed, 1220);
+    CHECK(r.snap().open_turn == 0 && r.snap().queue.size() == 1 && r.snap().queue[0].is_peer);
+    r.host.exit_all(0);
+    for (std::uint64_t t = 1300; t < 1305; ++t) (void)r.mgr->poll_session("s", 0, t);
+    const int spawns = r.faulty.spawn_tries;
+    const std::size_t given = r.count("OTHER-AIS-WORDS");
+    for (std::uint64_t t = 0; t < 5; ++t) (void)r.mgr->poll_session("s", 0, 4000 * 1000ULL + t);
+    CHECK(r.faulty.spawn_tries == spawns + 1 && r.snap().open_turn != 0 && r.snap().queue.empty());
+    CHECK(r.count("OTHER-AIS-WORDS") == given + 1);
+    std::printf("  PASS what_a_rate_limit_left_goes_after_its_wait\n");
+}
+
 // v1 driver.ts:2462 (t.stopping): a stop before the prompt was written: it is never sent, and the own turn's result
 // ends the open turn.
 void a_stop_before_the_prompt_is_written_ends_the_turn() {
@@ -556,6 +579,7 @@ void starts_that_fail_before_a_process_are_counted() {
 int main() {
     a_prompt_that_crosses_claudes_own_turn_keeps_its_turn();
     a_prompt_that_crosses_a_held_own_turn_shows_it_first();
+    what_a_rate_limit_left_goes_after_its_wait();
     an_empty_enter_before_the_prompt_is_written_loses_nothing();
     a_stop_before_the_prompt_is_written_ends_the_turn();
     two_held_own_turns_end_no_other_turn();
