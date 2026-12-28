@@ -58,6 +58,14 @@ public:
             if (notice.empty()) continue;
             store::AdditiveRecordBuilder rec;
             rec.add_str(notice);
+            // The same in v2's own form (drivers::EndedWorkNotice), which nexus_own lists and releases.
+            std::vector<std::string> lines = s.driver.ended_work;
+            if (s.driver.ended_work_turn != 0) supersede(lines, s.driver.ended_work_later);
+            if (s.driver.driver_live) lines.emplace_back(kDriverUnseen);
+            rec.add_u64(s.driver.ended_work_id != 0 ? s.driver.ended_work_id : s.driver.next_turn);
+            rec.add_u64(s.driver.ended_work_turn != 0 ? 1 : s.driver.ended_work_repeat);
+            rec.add_u64(lines.size());
+            for (const std::string& line : lines) rec.add_str(line);
             const store::Bytes b = rec.finish();
             owed_.push_back(V2Put{kV1GatedEndedWorkKind, std::to_string(id), std::string(b.begin(), b.end()), {}});
         }

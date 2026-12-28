@@ -384,7 +384,15 @@ public:
             if (!store::AdditiveRecordView::parse(store::ByteSpan(rec.value), v, view).is_ok() || !view.str(0)) {
                 return Status::Corrupt("release: the notice of ended work of session " + rec.key + " does not parse");
             }
-            ended_[rec.key] = *view.str(0);
+            drivers::EndedWorkNotice notice;
+            notice.id = view.u64(1).value_or(0);
+            notice.repeat = static_cast<std::uint8_t>(view.u64(2).value_or(0));
+            for (std::size_t i = 0, n = view.u64(3).value_or(0); i < n; ++i) {
+                const auto line = view.str(4 + i);
+                if (!line) return Status::Corrupt("release: the notice of ended work of session " + rec.key + " is cut short");
+                notice.lines.push_back(*line);
+            }
+            ended_[rec.key] = std::move(notice);
         }
         std::vector<std::string> sessions;
         for (const auto& [id, o] : owed_) sessions.push_back(id);
@@ -546,8 +554,10 @@ private:
             // Told ahead of the session's next prompt, whoever's, and until a turn that carried it is answered, with the word
             // of a turn the stop cut behind it. A driver v2 had started on the import and never saw end is cut with it.
             if (snap.open_turn != 0 || snap.durable_live) snap.cut_by_restart();
-            snap.last_return_notice = it->second + (snap.return_owed == 0 ? "" : "]\n\n[" + snap.last_return_notice);
-            if (snap.return_owed == 0) snap.return_owed = 1;
+            // In front of what v2 noted since the import, which is newer.
+            std::vector<std::string> newer = std::move(snap.ended.lines);
+            snap.ended = it->second;
+            if (!newer.empty()) snap.ended.note(std::move(newer), snap.next_turn);
             snap.return_carried = false;
         }
         // v1's owed work is older than anything v2 queued for the session since the import: it goes first.
@@ -564,7 +574,7 @@ private:
     std::set<std::string> archived_;
     std::map<std::string, std::vector<bus::BusMessage>> held_;
     std::map<std::string, Owed> owed_;
-    std::map<std::string, std::string> ended_;  // session: the notice
+    std::map<std::string, drivers::EndedWorkNotice> ended_;  // session: the notice
     std::vector<std::pair<std::uint64_t, drivers::SessionSnapshot>> sessions_;   // each with the version it was read at
 };
 
