@@ -171,6 +171,9 @@ done
                 (void)eng.bus().dispatch_all();
                 if (!eng.drivers().poll_session("1", 50, clock.now_ms()).is_ok()) break;
             }
+            for (const auto& m : eng.bus().snapshot().messages)
+                if (m.id == mig::testing::kHeldMessageId) std::printf("DBG stage=%d to=%s sess=%d\n", int(m.stage), m.to_ai.c_str(), int(m.to_session));
+            std::printf("DBG alder down=%d stop=%d await=%d held=%d alive=%d signed=%d q=%d\n", alder->driver_down, alder->stopped_by_person, alder->await_person, alder->sign_in_held, alder->driver_alive, eng.drivers().account_signed_out(alder->config.account), int(alder->queue.size()));
             check(held_stage() == nexus::app::bus::MessageStage::Delivered, "the held mail is Delivered once given");
             check(items_with(*alder, "reply " + std::to_string(first + 1)) == 1, "the held mail's turn was answered");
             const auto entries = std::count_if(alder->transcript.begin(), alder->transcript.end(), [&](const auto& it) {
