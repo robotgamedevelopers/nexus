@@ -401,6 +401,28 @@ void no_reset_limit_holds_the_queue() {
     std::printf("  PASS no_reset_limit_holds_the_queue\n");
 }
 
+// The same wait with nothing queued: a person's prompt that arrives with no driver, while out with no reset
+// ahead, is the check. It is queued while the fresh driver starts and sent once it is up, with no second prompt
+// needed to get it through.
+void no_reset_empty_queue_new_prompt_opens() {
+    Rig r(Harness::Antigravity);
+    CHECK(r.ok && r.submit("work"));
+    CHECK(r.say(text(kSid, "\xe2\x9a\xa0 Your AI credits balance is too low to continue.")));
+    if (r.snap().open_turn != 0) CHECK(r.answer(kEnd));
+    CHECK(r.snap().last_error_code == "usage-limit" && r.snap().credits.out());
+    CHECK(!r.snap().credits.reset_at() && !r.snap().wake_pending && !r.snap().driver_down);
+    CHECK(r.snap().queue.empty());
+    // The process nexus ended for the spent host exits: nothing is owed, and nothing waits.
+    r.host.exit_all(1);
+    for (int i = 0; i < 6; ++i) CHECK(r.poll());
+    CHECK(r.snap().open_turn == 0 && r.snap().queue.empty() && !r.snap().driver_down);
+    CHECK(r.snap().last_error_code == "usage-limit");
+    // The person's next prompt is the check: it opens on the fresh driver without a second prompt.
+    CHECK(r.submit("the person tries"));
+    CHECK(r.snap().open_turn != 0 && r.wrote("the person tries") == 1);
+    std::printf("  PASS no_reset_empty_queue_new_prompt_opens\n");
+}
+
 // An account Google wants verified is shown once and never retried, even past the exit of the process nexus
 // ended for the spent host: the exit owes no recovery, records no driver_exit, keeps the shown error, and starts
 // nothing (no go-on ever restarts the driver or shows the link again).
@@ -607,6 +629,7 @@ int main(int argc, char** argv) {
         {"grok_internal", groks_internal_error_is_out_of_credits_when_the_billing_says_so},
         {"waits", a_refusal_that_waits_ends_its_turn_once},
         {"no_reset_hold", no_reset_limit_holds_the_queue},
+        {"no_reset_empty", no_reset_empty_queue_new_prompt_opens},
         {"verification_exit", verification_exit_owes_no_recovery},
         {"unexpected_death", unexpected_death_owes_recovery},
         {"agy_rpc_give_back", agy_rpc_refusal_gives_steers_back_and_ends_the_process},
