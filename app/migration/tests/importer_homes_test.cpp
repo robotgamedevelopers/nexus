@@ -12,10 +12,13 @@
 //   login        an AI whose session is on the second of its accounts gets that account's login, not the first's
 //   renamed      a home reached through a link: Claude's and Grok's folder is named for the directory it is
 //   memory       the one in v1's directory comes with the mark the engine moves it by; one ais.json names stays
+//   added_after  a setting, a skill, a part of a conversation or a page of memory written after the import, or one taken
+//                away, is not in v2 (or is, and is gone): the release refuses and names where; as it was, it releases
 //   running      with v1 running nothing of them is carried, each kind says so, and every session owes its summary
 //
 // Made-up data only (importer_homes_fixture.h), under the test's own working directory.
 #include "../importer.h"
+#include "../importer_gate.h"
 #include "importer_homes_fixture.h"
 
 #include "../../drivers/sessions.h"
@@ -367,6 +370,57 @@ void memory() {
     check(fs::exists(r.v1 + "/ais/ash/memory/MEMORY.md"), "v1's stays");
 }
 
+void added_after() {
+    Rig r;
+    const HomeSeat& ash = kHomeSeats[0];  // Claude's
+    fixture_put(r.home_v1(ash) + "skills/dig/SKILL.md", "Dig.\n");
+    put_v1_store(r.v1, r.st);
+    ImportOptions o;
+    o.from = r.v1;
+    o.to = r.to;
+    o.home_dir = r.t.path + "/home";
+    o.client_dir = r.t.path + "/window";
+    fs::create_directories(o.home_dir);
+    fs::create_directories(o.client_dir);
+    const Status s = run_import(o, r.rep);
+    check(s.ok(), "the import: " + s.message);
+    if (!s.ok()) return;
+    GateOptions g;
+    g.from = r.v1;
+    g.to = r.to;
+    const std::string account = "harness/claude/" + home_account(ash) + "/";
+    const std::string conversation = home_conversation(ash, home_of(r.homes, ash));
+    const std::string folder = account + conversation.substr(0, conversation.rfind('/'));
+    const struct { std::string file, named; } added[] = {
+        {account + "settings.local.json", account + "settings.local.json"},  // none there at the import
+        {account + "agents/new.md", account + "agents"},                     // nor its directory
+        {account + "skills/dig/notes.md", account + "skills/dig/"},          // beside one that was carried
+        {account + "skills/plant/SKILL.md", account + "skills/"},
+        {folder + "/" + std::string(ash.id) + "/tool-results/a.txt", folder + "/"},
+        {"ais/ash/memory/new.md", "ais/ash/memory/"},
+        {"ais/ash/memory/more/peas.md", "ais/ash/memory/more/"},
+        {"ais/birch/memory/MEMORY.md", "ais/birch/memory/"},                 // an AI that had none
+    };
+    for (const auto& [file, named] : added) {
+        fixture_put(r.v1 + "/" + file, "written since\n");
+        GateReport rep;
+        const Status st = release_v1_gate(g, rep);
+        check(st.code == StatusCode::Refused && st.message.find(named) != std::string::npos,
+              file + ", written since the import, refuses the release: " + st.message);
+        fs::path at = r.v1 + "/" + file;
+        fs::remove(at);
+        for (at = at.parent_path(); fs::is_empty(at); at = at.parent_path()) fs::remove(at);
+    }
+    const std::string page = r.v1 + "/ais/ash/memory/more/beans.md";
+    fs::rename(page, r.t.path + "/kept");
+    GateReport rep;
+    check(release_v1_gate(g, rep).code == StatusCode::Refused, "a page taken away since does too");
+    fs::rename(r.t.path + "/kept", page);
+    fixture_put(r.home_v1(ash) + ".cache/more", "a cache");  // what no kind looks at
+    const Status st = release_v1_gate(g, rep);
+    check(st.ok(), "with all as it was, it releases: " + st.message);
+}
+
 void running() {
     Rig r;
     put_v1_store(r.v1, r.st);
@@ -392,6 +446,7 @@ int main() {
     login();
     renamed();
     memory();
+    added_after();
     running();
     if (failures == 0) std::printf("importer_homes_test: all passed\n");
     return failures == 0 ? 0 : 1;
