@@ -4,6 +4,7 @@
 #include "json.h"
 #include "process_group.h"
 #include "sessions.h"
+#include "upgrade_drain.h"
 
 #include <algorithm>
 #include <cerrno>
@@ -347,6 +348,36 @@ void test_stop_waits_for_jobs(bool ordered) {
     CHECK(has(r.snap().ended.lines, "zsh (pid 5001): ended: nexus asked it to stop at "));
     CHECK(!has(r.snap().ended.lines, "nexus did not see that driver end"));
     CHECK(r.snap().return_owed == 1);
+}
+
+void test_upgrade_waits_for_job_cleanup() {
+    Rig r;
+    const std::int64_t root = r.start();
+    r.done(r.prompt("hello"));
+    r.host.table.push_back(row(5001, root, 5001, "zsh"));
+    r.poll(kJobRefreshMs);
+    const std::vector<JobRow> unrelated = {row(6001, 1, 6001, "unrelated")};
+    r.host.on_signal = [&](const MockProcessHost::JobSignal& signal) {
+        CHECK(signal.group && signal.id == 5001);
+        if (signal.force) r.host.table = unrelated;
+    };
+
+    UpgradeDrain drain;
+    CHECK(drain.ask(*r.mgr, r.now).verdict == UpgradeDrain::Verdict::wait);
+    r.host.exit_all(0);
+    r.host.table = {unrelated.front(), row(5001, 1, 5001, "zsh")};
+    r.poll(1);
+    CHECK(r.mgr->driver_pid("a") <= 0);
+    CHECK(r.host.job_signals.size() == 1 && !r.host.job_signals.back().force);
+
+    const std::uint64_t kill_at = r.now + kJobTermGraceMs;
+    const auto before_kill = drain.ask(*r.mgr, kill_at - 1);
+    CHECK(before_kill.verdict == UpgradeDrain::Verdict::wait && !before_kill.work && !before_kill.stop_failed);
+    CHECK(r.host.job_signals.size() == 1);
+    CHECK(drain.ask(*r.mgr, kill_at).verdict == UpgradeDrain::Verdict::wait);
+    CHECK(r.host.job_signals.size() == 2 && r.host.job_signals.back().force);
+    CHECK(drain.ask(*r.mgr, kill_at + kKillLookMs).verdict == UpgradeDrain::Verdict::hand_over);
+    CHECK(has(r.snap().ended.lines, "zsh (pid 5001): ended:"));
 }
 
 // A server that dies stores no end: the next start owes one "unknown", in v1's words. A notice in flight at that moment
@@ -708,6 +739,7 @@ int main(int argc, char** argv) {
     test_ordinary_stop_owes_nothing(true);
     test_stop_waits_for_jobs(false);
     test_stop_waits_for_jobs(true);
+    test_upgrade_waits_for_job_cleanup();
     test_crash_is_unknown_and_repeats();
     test_list_and_release();
     test_swap_carries_the_jobs();

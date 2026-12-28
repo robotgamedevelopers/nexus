@@ -676,6 +676,8 @@ public:
     static inline constexpr std::uint64_t kUpgradeEndGraceMs = 2'000;  // v1.0.80 src/server/supervisor.h:81 endGrace
     std::string upgrade_work(const std::string& session_id) const;
     Status stop_idle_for_upgrade(const std::string& session_id, std::uint64_t now_ms);
+    // Advance cleanup without blocking. True while a parked driver or job sweep still needs a later poll.
+    bool poll_upgrade_cleanup(std::uint64_t now_ms);
 
     HarnessUpdaterEngine& updater() { return updater_; }
     const HarnessUpdaterEngine& updater() const { return updater_; }

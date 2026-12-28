@@ -55,6 +55,13 @@ Status DriverSessionManager::stop_idle_for_upgrade(const std::string& session_id
     return Status::ok();
 }
 
+bool DriverSessionManager::poll_upgrade_cleanup(std::uint64_t now_ms) {
+    if (now_ms > 0) last_now_ms_ = now_ms;
+    poll_reaps(last_now_ms_);
+    sweep_jobs(last_now_ms_);
+    return !reaping_.empty() || !job_sweeps_.empty();
+}
+
 UpgradeDrain::Answer UpgradeDrain::ask(DriverSessionManager& drivers, std::uint64_t now_ms) {
     Answer a;
     // A drain past its deadline that nobody has asked about for a whole drain is over (v1 withdraws it at its deadline
@@ -105,10 +112,10 @@ UpgradeDrain::Answer UpgradeDrain::ask(DriverSessionManager& drivers, std::uint6
         a.verdict = Verdict::wait;
         return a;
     }
-    // The quiet point: every idle driver is ended; the build hands over once none is left running. A driver on its
-    // way out is not work, so the deadline does not withdraw this drain (v1 exits at its quiet point).
+    // At the quiet point every idle driver is ended. Finish reaping and job sweeps before handing over so the
+    // terminal close can reply within core's deadline. A retry advances cleanup even with no session to poll.
     close_idle();
-    if (ending || a.stop_failed) {
+    if (ending || a.stop_failed || drivers.poll_upgrade_cleanup(now_ms)) {
         a.verdict = Verdict::wait;
         return a;
     }
