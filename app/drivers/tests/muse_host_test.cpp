@@ -261,23 +261,48 @@ void a_model_and_an_effort_chosen_since_reach_muse() {
     CHECK(r.count("session/setModel") == 1);
 }
 
-// Muse refuses the model: the turn fails with its words, and the next prompt asks again.
-void a_refused_model_fails_the_turn() {
-    Rig r("model-a");
-    r.prompt("one");
-    r.polls();
-    r.say(muse_answers::result(r.last("turn/start").get("id")->dump(), R"({"turnId":"t1"})"));
-    r.say(R"({"jsonrpc":"2.0","method":"turn/completed","params":{"sessionId":"root","turnId":"t1","terminal":"completed"}})");
-    r.choose("model-b");
-    r.refuse = "session/setModel";
-    r.prompt("two");
-    r.polls(2);
-    CHECK(r.snap().open_turn == 0 && r.snap().last_turn_errored && r.count("turn/start") == 1);
-    CHECK(r.snap().last_error_message == "The harness refused session/setModel: not this");
-    r.refuse.clear();
-    r.prompt("three");
-    r.polls(2);
-    CHECK(r.count("session/setModel") == 2 && r.last("turn/start").get("params")->get_str("displayText") == "three");
+// A matched setModel error did not deliver the prompt. Keep it without retrying the rejected model on every poll.
+void a_refused_model_keeps_the_prompt() {
+    for (const bool peer : {false, true}) {
+        Rig r("model-a");
+        r.prompt("one");
+        r.polls();
+        r.say(muse_answers::result(r.last("turn/start").get("id")->dump(), R"({"turnId":"t1"})"));
+        r.say(R"({"method":"turn/completed","params":{"sessionId":"root","turnId":"t1","terminal":"completed"}})");
+        r.choose("model-b");
+        r.refuse = "session/setModel";
+        CHECK(r.mgr->submit_prompt("s", "two", nullptr, peer, r.now += 10).is_ok());
+        CHECK(r.written.back().get_str("method") == "session/setModel" && r.count("turn/start") == 1);
+        r.polls(2);
+        CHECK(r.snap().open_turn == 0 && r.snap().last_turn_errored);
+        CHECK(r.snap().last_error_message == "The harness refused session/setModel: not this");
+        CHECK(r.snap().queue.size() == 1 && r.snap().queue.front().text == "two");
+        CHECK(r.snap().queue.front().is_peer == peer);
+        r.now += 300'000;
+        r.polls(8);
+        CHECK(r.count("session/setModel") == 1 && r.count("turn/start") == 1);
+
+        r.choose("model-a");
+        r.refuse.clear();
+        r.prompt("three");
+        r.polls(16);
+        const JsonValue two = r.last("turn/start");
+        CHECK(r.count("turn/start") == 2);
+        const auto display = two.get("params")->get_str("displayText").value_or("");
+        CHECK(display == "two" || display.ends_with("\n\ntwo"));
+        r.say(muse_answers::result(two.get("id")->dump(), R"({"turnId":"t2"})"));
+        r.say(R"({"method":"turn/completed","params":{"sessionId":"root","turnId":"t2","terminal":"completed"}})");
+        CHECK(r.count("turn/start") == 3 && r.last("turn/start").get("params")->get_str("displayText") == "three");
+
+        std::size_t shown = 0;
+        for (const auto& item : r.snap().transcript) {
+            if (item.kind == SessionSnapshot::TranscriptItem::Kind::UserPrompt && item.text == "two") {
+                CHECK(item.peer == peer);
+                ++shown;
+            }
+        }
+        CHECK(shown == 1);
+    }
 }
 
 // The person stops the turn while it waits for the model: its prompt never goes, and the turn ends at the answer.
@@ -541,7 +566,7 @@ int main() {
     RUN(nothing_is_asked_ahead());
     RUN(a_resumed_conversation_is_settled());
     RUN(a_model_and_an_effort_chosen_since_reach_muse());
-    RUN(a_refused_model_fails_the_turn());
+    RUN(a_refused_model_keeps_the_prompt());
     RUN(a_stop_before_the_prompt_goes_ends_the_turn());
     RUN(ordered_stop_keeps_the_prompt_waiting_for_the_model());
     RUN(a_model_never_answered_fails_the_turn());
