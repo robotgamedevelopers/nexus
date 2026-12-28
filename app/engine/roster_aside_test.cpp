@@ -478,10 +478,9 @@ void test_person_sees_aside_and_bee_returns() {
     fs::remove_all(w.root);
 }
 
-// Every entry set aside, files still present: ada was admin and must not stay admin. bee's own admin true
-// is on a bad entry and must not make bee admin. Writing ada back as admin boolean true seats her again
-// and does not rewrite the conversation that was already there.
-void test_empty_kept_demotes_then_admin_returns() {
+// An incomplete roster preserves the persisted admin bit while denying runtime authority. Repair restores
+// authority and keeps the existing conversation. A complete roster can confirm a removal and clear the bit.
+void test_incomplete_roster_preserves_vault_admin_until_confirmed_removal() {
     const std::string accounts =
         R"({"version":3,"owner":"pat","accounts":[{"name":"pat","provider":"claude","billing":"subscription"}]})";
     const std::string ais_admin =
@@ -506,6 +505,7 @@ void test_empty_kept_demotes_then_admin_returns() {
         const auto* ada_seat = eng.vault().find_seat("ada");
         CHECK(ada_seat != nullptr && ada_seat->is_admin);
         CHECK(eng.seat_is_admin("ada"));
+        CHECK(eng.drivers().seat_is_admin("ada"));
         (void)transcript_text(eng, "ada", &ada_sid);
         if (ada_sid.empty()) {
             std::fprintf(stderr, "roster_aside_test: open did not leave a driver session for ada\n");
@@ -531,12 +531,13 @@ void test_empty_kept_demotes_then_admin_returns() {
         return;
     }
     const auto* ada_seat = eng.vault().find_seat("ada");
-    CHECK(ada_seat != nullptr && !ada_seat->is_admin);
+    CHECK(ada_seat != nullptr && ada_seat->is_admin);
     CHECK(!eng.seat_is_admin("ada"));
+    CHECK(!eng.drivers().seat_is_admin("ada"));
     const auto* bee_seat = eng.vault().find_seat("bee");
     CHECK(bee_seat == nullptr || !bee_seat->is_admin);
     CHECK(!eng.seat_is_admin("bee"));
-    CHECK(no_vault_admin_except(eng, ""));
+    CHECK(no_vault_admin_except(eng, "ada"));
     CHECK(read_all(w.root / "nexus-config" / "accounts.json") == accounts);
     CHECK(read_all(w.root / "nexus-config" / "ais.json") == ais_aside);
     bool sid_kept = false;
@@ -556,6 +557,7 @@ void test_empty_kept_demotes_then_admin_returns() {
     const auto* ada_back = eng.vault().find_seat("ada");
     CHECK(ada_back != nullptr && ada_back->is_admin);
     CHECK(eng.seat_is_admin("ada"));
+    CHECK(eng.drivers().seat_is_admin("ada"));
     const auto* bee_after = eng.vault().find_seat("bee");
     CHECK(bee_after == nullptr || !bee_after->is_admin);
     CHECK(!eng.seat_is_admin("bee"));
@@ -568,6 +570,20 @@ void test_empty_kept_demotes_then_admin_returns() {
     CHECK(sid_kept);
     CHECK(read_all(w.root / "nexus-config" / "accounts.json") == accounts);
     CHECK(read_all(w.root / "nexus-config" / "ais.json") == ais_back);
+
+    write_text(w.root / "nexus-config" / "ais.json", ais_aside);
+    CHECK(eng.reload_configured_roster().ok());
+    const auto* ada_aside = eng.vault().find_seat("ada");
+    CHECK(ada_aside != nullptr && ada_aside->is_admin);
+    CHECK(!eng.seat_is_admin("ada"));
+    CHECK(!eng.drivers().seat_is_admin("ada"));
+
+    write_text(w.root / "nexus-config" / "ais.json", R"({"version":2,"ais":[]})");
+    CHECK(eng.reload_configured_roster().ok());
+    const auto* ada_removed = eng.vault().find_seat("ada");
+    CHECK(ada_removed != nullptr && !ada_removed->is_admin);
+    CHECK(!eng.seat_is_admin("ada"));
+    CHECK(!eng.drivers().seat_is_admin("ada"));
     eng.close();
     fs::remove_all(w.root);
 }
@@ -818,7 +834,7 @@ int main() {
     test_folded_account_names();
     test_nonbool_admin_does_not_spread();
     test_person_sees_aside_and_bee_returns();
-    test_empty_kept_demotes_then_admin_returns();
+    test_incomplete_roster_preserves_vault_admin_until_confirmed_removal();
     test_absent_files_keep_vault_admin();
     std::printf("roster_aside_test: %d checks, %d failed\n", g_checks, g_failed);
     return g_failed == 0 ? 0 : 1;
