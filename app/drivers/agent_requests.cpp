@@ -1,4 +1,5 @@
 #include "agent_requests.h"
+#include "muse_admission.h"
 
 #include "adapters.h"
 
@@ -400,11 +401,20 @@ void MuseApprovals::sweep(const Context& ctx, Answer& out) {
     if (!ctx.max_reply_bytes || line.size() <= ctx.max_reply_bytes) open_sweeps_.insert(sweeps_);
     while (open_sweeps_.size() > kMaxDecided) open_sweeps_.erase(open_sweeps_.begin());
     last_sweep_ms_ = ctx.now_ms;
+    sweep_due_ms_.reset();
     push_line(ctx, out, std::move(line), {}, "the approval/listPending read");
 }
 
 void MuseApprovals::tick(const Context& ctx, Answer& out) {
     if (!sweeping(ctx)) return;
+    // A decide Muse could not admit is decided again by a sweep soon
+    // (muse_admission.h, v1 ADMISSION_REDECIDE_SECONDS), not at the next
+    // quiet sweep. A cancel ends the waiting (cancel_admission).
+    if (sweep_due_ms_ && ctx.now_ms >= *sweep_due_ms_) {
+        sweep_due_ms_.reset();
+        sweep(ctx, out);
+        return;
+    }
     // v1 Rpc.readline: the first read starts the clock; then the sweep is due after kQuietMs with no line since the
     // later of the last line and the last sweep, and after kSweepMs since the last sweep however busy Muse is.
     if (!last_sweep_ms_) {
@@ -437,9 +447,18 @@ bool MuseApprovals::on_line(const JsonValue& doc, const Context& ctx, Answer& ou
         }
         if (const JsonValue* err = doc.get("error")) {
             if (known && !faults_.no_forget) forget(approval);
-            out.log.push_back("muse: the harness refused approval/decide for approval " +
-                              proto::sanitize_child_label(approval) + " (" + proto::sanitize_child_label(tool) +
-                              "): " + refused("approval/decide", *err));
+            if (muse_admission::is_muse_host_busy(*err)) {
+                // Not a refusal: Muse could not admit it yet. Decided again
+                // by a sweep soon (muse_admission.h), in v1's words.
+                ++admission_waits_;
+                sweep_due_ms_ = ctx.now_ms + muse_admission::kAdmissionRedecideMs;
+                out.log.push_back(
+                    muse_admission::decide_waits_log(approval, tool, muse_admission::busy_words(*err)));
+            } else {
+                out.log.push_back("muse: the harness refused approval/decide for approval " +
+                                  proto::sanitize_child_label(approval) + " (" + proto::sanitize_child_label(tool) +
+                                  "): " + refused("approval/decide", *err));
+            }
         }
         return true;
     }

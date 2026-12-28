@@ -8,6 +8,7 @@
 #include "protocol.h"
 #include "codex_images.h"
 #include "hook_calls.h"
+#include "muse_admission.h"
 #include "muse_spawns.h"
 #include "status.h"
 
@@ -306,6 +307,41 @@ public:
     // The steer just encoded and written carried the line: Muse's answer to it says whether the turn took it
     // (feed_vendor_line). A refusal is no failure of any turn.
     void muse_stuck_sent();
+    // Muse's host-command admission (muse_admission.h): a call she refuses for
+    // full command slots waits and is sent again, never an error (v1
+    // 6f134f9c4). The manager drains these after each line and resends when
+    // due; a /stop, a clear, or the driver's death cancels them.
+    struct MuseStartBusy {
+        std::string words;
+        std::uint64_t tries = 0;
+        std::uint64_t due_ms = 0;
+        std::uint64_t req = 0;
+    };
+    struct MuseSteerBusy {
+        std::uint64_t steer_id = 0;
+        std::string text;
+        bool person = true;
+        std::string words;
+    };
+    // Takes a refused turn/start the adapter holds for the manager, if any.
+    bool take_muse_start_busy(MuseStartBusy& out) {
+        if (!muse_start_busy_) return false;
+        out = *muse_start_busy_;
+        muse_start_busy_.reset();
+        return true;
+    }
+    // Takes every refused turn/steer the adapter holds for the manager.
+    std::vector<MuseSteerBusy> take_muse_steer_busy() { return std::exchange(muse_steer_busy_, {}); }
+    // The open turn's start was admitted, moved on, or cancelled: nothing of
+    // it is still waiting (the manager also drops what it recorded).
+    bool muse_start_still_waiting(std::uint64_t req_id) const {
+        return turn_active_ && p0_req_id_ == req_id && muse_reply_turn_id_.empty();
+    }
+    void retarget_muse_start(std::uint64_t req_id) { p0_req_id_ = req_id; }
+    void note_muse_admission_wait() { ++muse_admission_waits_; }
+    std::uint64_t muse_admission_waits() const { return muse_admission_waits_; }
+    void say_muse_admission(std::string line) { agent_request_log_.push_back(std::move(line)); }
+    void cancel_muse_admission();
 
 private:
     VendorLineFault last_line_fault_ = VendorLineFault::None;
@@ -453,6 +489,15 @@ private:
     std::optional<std::uint64_t> muse_retry_status_;
     std::set<std::string> muse_open_items_;
     MuseSpawns muse_spawns_;
+    // Muse's host-command admission (muse_admission.h), per session: a
+    // refused turn/start held for the manager, refused steers held for it, the
+    // start's count of waits (for the sixtieth-wait words), and every wait so
+    // far, for the log and the tests. In memory only: a new driver, a new
+    // turn, or a cancel ends the waiting.
+    std::optional<MuseStartBusy> muse_start_busy_;
+    std::vector<MuseSteerBusy> muse_steer_busy_;
+    std::uint64_t muse_start_tries_ = 0;
+    std::uint64_t muse_admission_waits_ = 0;
     std::optional<proto::Error> codex_error_notice_;
     // The latest reset time of the windows used up in Codex's last rate-limit snapshot (v1 drivers/rpc/nexus_rpc/
     // backends.py:698-711 codex_quota): what a usage limit then says of when the credits come back.

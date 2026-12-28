@@ -2,6 +2,7 @@
 #include <cstdio>
 #include "sessions.h"
 #include "login_words.h"
+#include "muse_boot.h"
 #include "startup_text.h"
 #include "muse_resume_read.h"
 #include "peer_start.h"
@@ -2354,6 +2355,7 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
         rt.snap.last_exit_status = prev_last_exit_status;
         rt.snap.turn_answered = prev_turn_answered;
         rt.snap.growing_continuing = prev_growing_continuing;
+        rt.muse_start_line_.clear();
         rt.snap.concurrent_steer_sent = prev_concurrent_steer_sent;
         rt.snap.mcp_wait_active = prev_mcp_wait_active;
         rt.snap.mcp_wait_nonce = prev_mcp_wait_nonce;
@@ -2482,6 +2484,11 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
             return Status::failed(ws.message() + "; the open turn it stored could not be taken back: " + rs.message());
         }
         return ws;
+    }
+    if (rt.snap.config.harness == Harness::Muse && !adopt && !rt.adapter->prompt_waits() &&
+        !muse_model_changed(rt)) {
+        // The turn's own prompt went: a refusal for admission sends this line again (muse_admission.h).
+        rt.muse_start_line_ = line;
     }
 
     rt.work_owed = false;
@@ -2828,9 +2835,120 @@ void DriverSessionManager::sync_steer_tracking(Runtime& rt) {
     rt.snap.concurrent_steer_sent = rt.adapter->concurrent_steer_sent();
 }
 
+// A /stop, a clear, the turn's end, or the driver's death ends the waiting:
+// what Muse had refused for admission is never sent into another turn.
+void DriverSessionManager::cancel_muse_admission(Runtime& rt) {
+    if (rt.adapter) rt.adapter->cancel_muse_admission();
+    rt.muse_start_line_.clear();
+    rt.muse_start_wait_.reset();
+    rt.muse_steer_waits_.clear();
+    rt.muse_model_wait_.reset();
+}
+
+Status DriverSessionManager::absorb_muse_admission(Runtime& rt, std::uint64_t now_ms) {
+    if (rt.snap.config.harness != Harness::Muse || !rt.adapter) return Status::ok();
+    HarnessAdapter::MuseStartBusy busy;
+    if (rt.adapter->take_muse_start_busy(busy)) {
+        if (!rt.muse_start_line_.empty() && rt.snap.open_turn != 0) {
+            rt.muse_start_wait_ = muse_admission::PendingStart{rt.muse_start_line_, rt.snap.open_turn, busy.req,
+                                                               busy.tries, busy.due_ms, rt.driver_number, busy.words};
+        } else if (rt.snap.open_turn != 0) {
+            // The line is gone (never recorded): end the turn in v1's
+            // refusal words, as the refusal did before this change.
+            proto::Error err;
+            err.turn = rt.snap.open_turn;
+            err.code = proto::ErrorCode::Harness;
+            err.cause = "The harness refused turn/start: " + busy.words;
+            return apply_driver_message(rt, err, now_ms);
+        }
+        // Else the turn is gone with the call it waited for: drop the event.
+    }
+    const std::vector<HarnessAdapter::MuseSteerBusy> steers = rt.adapter->take_muse_steer_busy();
+    for (auto it = steers.rbegin(); it != steers.rend(); ++it) {
+        if (it->text.empty()) continue;
+        // Still first in line: back to the front of the queue, and offered
+        // again after its wait (v1 Turn.steer_busy), never held as refused.
+        auto& wait = rt.muse_steer_waits_[it->steer_id];
+        wait.due_ms = now_ms + muse_admission::admission_wait_ms(wait.tries);
+        ++wait.tries;
+        wait.words = it->words;
+        rt.snap.pending_steers.push_front(
+            SessionSnapshot::PendingSteer{it->steer_id, it->text, it->person, std::nullopt});
+    }
+    if (rt.muse_start_wait_ && !rt.adapter->muse_start_still_waiting(rt.muse_start_wait_->req)) {
+        // Admitted, moved on, or cancelled meanwhile: nothing waits any more.
+        rt.muse_start_wait_.reset();
+    }
+    return Status::ok();
+}
+
+Status DriverSessionManager::resend_muse_admission(Runtime& rt, std::uint64_t now_ms) {
+    if (rt.snap.config.harness != Harness::Muse || !rt.adapter) return Status::ok();
+    if (Status as = absorb_muse_admission(rt, now_ms); !as.is_ok()) return as;
+    if (!rt.proc || rt.closing_since_ms) return Status::ok();
+    if (const auto& wait = rt.muse_start_wait_;
+        wait && now_ms >= wait->due_ms && rt.snap.open_turn != 0 && rt.snap.open_turn == wait->turn &&
+        rt.muse_model_req == 0 && rt.driver_number == wait->driver &&
+        rt.adapter->muse_start_still_waiting(wait->req)) {
+        // Sent again, once, with a new commandId: the refused tries were never admitted (muse_admission.h).
+        const std::uint64_t req_id = rt.next_req_id++;
+        JsonValue doc;
+        bool patched = false;
+        if (parse_json(wait->line, doc).is_ok() && doc.is_object()) {
+            if (auto* obj = doc.as_object_mut()) {
+                const auto pit = obj->find("params");
+                if (pit != obj->end()) {
+                    if (auto* params = pit->second.as_object_mut()) {
+                        (*obj)["id"] = JsonValue(req_id);
+                        (*params)["commandId"] = JsonValue(new_muse_command_id(now_ms));
+                        patched = true;
+                    }
+                }
+            }
+        }
+        const std::string words = wait->words;
+        rt.muse_start_wait_.reset();
+        if (!patched) {
+            proto::Error err;
+            err.turn = rt.snap.open_turn;
+            err.code = proto::ErrorCode::Harness;
+            err.cause = "The harness refused turn/start: " + words;
+            return apply_driver_message(rt, err, now_ms);
+        }
+        if (Status ws = rt.proc->write_line(doc.dump()); !ws.is_ok()) return ws;
+        rt.adapter->retarget_muse_start(req_id);
+    }
+    if (const auto& wait = rt.muse_model_wait_;
+        wait && now_ms >= wait->due_ms && rt.muse_model_req != 0 && rt.snap.open_turn != 0 &&
+        rt.driver_number == wait->driver) {
+        if (rt.unsent_prompt.empty()) {
+            // The turn's prompt is gone (stopped): its answer ends the turn.
+            rt.muse_model_wait_.reset();
+            return Status::ok();
+        }
+        // Sent again with a new commandId; each try has its own 45 s answer
+        // budget (check_muse_model_deadline), as v1's waits never time out.
+        rt.muse_model_wait_.reset();
+        std::string prompt = std::exchange(rt.unsent_prompt, {});
+        return send_muse_model(rt, std::move(prompt));
+    }
+    for (const auto& [id, wait] : rt.muse_steer_waits_) {
+        (void)id;
+        if (now_ms >= wait.due_ms) {
+            // A refused steer is offered again once its wait is due, even
+            // when the harness's stream has said nothing since (v1's wait,
+            // then offered again); the push re-checks the turn and the wait.
+            return push_pending_steers(rt, now_ms);
+        }
+    }
+    return Status::ok();
+}
+
 Status DriverSessionManager::push_pending_steers(Runtime& rt, std::uint64_t now_ms) {
     if (rt.snap.open_turn == 0 || !rt.proc || rt.closing_since_ms) return Status::ok();
     if (rt.muse_model_req != 0) return Status::ok();  // the turn has not begun in Muse (muse_host.cpp)
+    if (Status as = absorb_muse_admission(rt, now_ms); !as.is_ok()) return as;
+    if (rt.snap.open_turn == 0 || !rt.proc || rt.closing_since_ms) return Status::ok();
     if (!rt.unsent_prompt.empty()) {
         // The turn's own prompt first, once Claude's own turn has ended.
         if (rt.adapter->prompt_waits()) return Status::ok();
@@ -2838,6 +2956,10 @@ Status DriverSessionManager::push_pending_steers(Runtime& rt, std::uint64_t now_
         const std::string prompt = std::exchange(rt.unsent_prompt, {});
         const Status written = model_first ? send_muse_model(rt, prompt) : rt.proc->write_line(prompt);
         if (written.is_ok() && model_first) return Status::ok();  // the prompt waits again
+        if (written.is_ok() && !model_first && rt.snap.config.harness == Harness::Muse) {
+            // The turn's own prompt went at last: a refusal for admission sends this line again (muse_admission.h).
+            rt.muse_start_line_ = prompt;
+        }
         if (!written.is_ok()) {
             // Recorded as open and never sent: a driver that takes no line is ended, and the exit path cuts the turn
             // with it, told to the AI as any cut turn is.
@@ -2855,6 +2977,17 @@ Status DriverSessionManager::push_pending_steers(Runtime& rt, std::uint64_t now_
     bool refused_any = false;
     while (!rt.snap.pending_steers.empty() && rt.adapter->can_dispatch_queued_steer(now_ms)) {
         const SessionSnapshot::PendingSteer& ps = rt.snap.pending_steers.front();
+        if (rt.snap.config.harness == Harness::Muse) {
+            const auto held = rt.muse_steer_waits_.find(ps.steer_id);
+            if (held != rt.muse_steer_waits_.end() && now_ms < held->second.due_ms) {
+                // Muse could not admit it yet: it stays first in line and is
+                // offered again after its wait (muse_admission.h). The wait
+                // stands past its due, so the next refusal paces further out.
+                rt.adapter->set_has_pending_steers(true);
+                sync_steer_tracking(rt);
+                return Status::ok();
+            }
+        }
         const std::uint64_t steer_req_id = rt.next_req_id;
         std::string line;
         if (rt.snap.config.harness == Harness::Mock) {
@@ -3119,6 +3252,8 @@ Status DriverSessionManager::blank_slate(const std::string& session_id, DriverBl
     auto it = sessions_.find(session_id);
     if (it == sessions_.end()) return Status::not_found("unknown session: " + session_id);
     Runtime& rt = it->second;
+    // Muse's host-command admission (muse_admission.h): a clear ends the waiting.
+    cancel_muse_admission(rt);
     DriverBlankSlate rep;
     const bool was_stopped = rt.snap.stopped_by_person;
     const bool was_await = rt.snap.await_person;
@@ -3268,6 +3403,8 @@ Status DriverSessionManager::stop_open_turn(const std::string& session_id) {
     auto it = sessions_.find(session_id);
     if (it == sessions_.end()) return Status::not_found("unknown session: " + session_id);
     Runtime& rt = it->second;
+    // Muse's host-command admission (muse_admission.h): a /stop ends the waiting.
+    cancel_muse_admission(rt);
     if (rt.snap.open_turn == 0 || !rt.proc || rt.closing_since_ms) return Status::ok();
     drop_unsent_prompt(rt);
     if (rt.muse_model_req != 0) return Status::ok();
@@ -3911,6 +4048,7 @@ Status DriverSessionManager::apply_driver_message_unflushed(Runtime& rt, const p
         }
         seal_growing_internal(rt, false);
         rt.adapter->set_turn_active(false);
+        cancel_muse_admission(rt);
         clear_compaction(rt, "its turn ended");
         rt.snap.open_turn = 0;
         rt.last_errored_turn = failed_turn;
@@ -4005,6 +4143,7 @@ Status DriverSessionManager::apply_driver_message_unflushed(Runtime& rt, const p
         seal_growing_internal(rt, false);
         sync_steer_tracking(rt);
         rt.adapter->set_turn_active(false);
+        cancel_muse_admission(rt);
         rt.snap.instructions_carried = false;
         clear_compaction(rt, "its turn ended");
         rt.snap.open_turn = 0;
@@ -4169,6 +4308,10 @@ Status DriverSessionManager::poll_session(const std::string& session_id, int tim
     if (!rt.closing_since_ms && same_process()) {
         rt.adapter->tick_agent_requests(now_ms);
         write_agent_replies(session_id, *rt.adapter, same_process());
+        // Muse's host-command admission (muse_admission.h): a refused call
+        // waits, then is sent again, all on the injected clock. Per session
+        // and per call: other sessions never wait behind it.
+        if (Status rs = resend_muse_admission(rt, now_ms); !rs.is_ok()) return rs;
     }
     if (!rt.closing_since_ms && rt.codex_boot != Runtime::CodexBoot::Ready &&
         rt.codex_boot_started_ms && now_ms >= *rt.codex_boot_started_ms &&
@@ -4484,6 +4627,8 @@ void DriverSessionManager::reset_dead_driver(Runtime& rt) {
     rt.account_check = 0;   // the next driver's checks count their own time, by the same ids
     rt.account_check_since_ms = 0;
     rt.refused_login = false;
+    // Muse's host-command admission (muse_admission.h): the driver's death ends the waiting.
+    cancel_muse_admission(rt);
     seal_growing_internal(rt, false);
     clear_compaction(rt, "its driver ended");
     say_cut_with_turn(rt);

@@ -142,6 +142,11 @@ public:
     std::optional<std::uint64_t> last_sweep_ms() const { return last_sweep_ms_; }
     std::optional<std::uint64_t> last_line_ms() const { return last_line_ms_; }
     std::size_t capacity() const { return capacity_; }
+    // How often Muse refused a decide for admission (muse_admission.h), for the log and the tests.
+    std::uint64_t admission_waits() const { return admission_waits_; }
+    // A /stop, a clear, or the driver's death ends the waiting: the refused
+    // decide is not decided ahead of the next sweep.
+    void cancel_admission() { sweep_due_ms_.reset(); }
 
 private:
     void sweep(const Context& ctx, Answer& out);
@@ -161,6 +166,10 @@ private:
     std::uint64_t sweeps_ = 0;
     std::optional<std::uint64_t> last_sweep_ms_;
     std::optional<std::uint64_t> last_line_ms_;
+    // A decide Muse could not admit is decided again by a sweep this soon
+    // (v1 ADMISSION_REDECIDE_SECONDS), not at the next quiet sweep.
+    std::optional<std::uint64_t> sweep_due_ms_;
+    std::uint64_t admission_waits_ = 0;
 };
 
 // A Claude stream-json control_request (the CLI asks and waits for a control_response with its request_id): answered

@@ -8,6 +8,7 @@
 #include "harness_update.h"
 #include "memory_loader.h"
 #include "meter.h"
+#include "muse_admission.h"
 #include "muse_boot.h"
 #include "usage_book.h"
 #include "child_process.h"
@@ -704,6 +705,14 @@ private:
         std::uint64_t next_req_id = 1;
         std::uint64_t next_steer_id = 1;
         std::uint64_t discard_steers_for_turn = 0;
+        // Muse's host-command admission (muse_admission.h): the open turn's
+        // line while its answer may still refuse it for full slots, and the
+        // waits before a refused call is sent again. In memory only: a /stop,
+        // a clear, the turn's end, or the driver's death ends the waiting.
+        std::string muse_start_line_;
+        std::optional<muse_admission::PendingStart> muse_start_wait_;
+        std::map<std::uint64_t, muse_admission::SteerWait> muse_steer_waits_;
+        std::optional<muse_admission::ModelWait> muse_model_wait_;
         // The open turn's prompt line, not written yet: Claude is in a turn of its own (HarnessAdapter::prompt_waits).
         std::string unsent_prompt;
         // That prompt's own words when another AI's: they go back to the queue if the line is never written.
@@ -925,6 +934,16 @@ private:
     Status apply_driver_message(Runtime& rt, const proto::DriverMessage& msg, std::uint64_t now_ms);
     Status apply_driver_message_unflushed(Runtime& rt, const proto::DriverMessage& msg, std::uint64_t now_ms);
     Status push_pending_steers(Runtime& rt, std::uint64_t now_ms);
+    // Muse's host-command admission (muse_admission.h): takes what the
+    // adapter holds (a refused turn/start, refused steers) into the waits
+    // above, dropping what the turn no longer owes.
+    Status absorb_muse_admission(Runtime& rt, std::uint64_t now_ms);
+    // Sends a refused call again once its wait is due (turn/start, then
+    // session/setModel): once, with a new commandId, while its turn is open
+    // on the same driver. A /stop, a clear, or the driver's death cancels it
+    // (cancel_muse_admission) instead.
+    Status resend_muse_admission(Runtime& rt, std::uint64_t now_ms);
+    void cancel_muse_admission(Runtime& rt);
     std::string turn_prompt(const Runtime& rt, std::string_view prompt) const;
     std::string turn_line(const Runtime& rt, const std::string& full_prompt, std::uint64_t turn,
                           std::uint64_t p0_req_id, bool is_wake, bool is_peer) const;

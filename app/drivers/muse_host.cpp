@@ -145,12 +145,33 @@ Status DriverSessionManager::take_muse_model_answer(Runtime& rt, std::string_vie
     }
     taken = true;
     const JsonValue* error = doc.get("error");
+    if (error && !error->is_null() && muse_admission::is_muse_host_busy(*error)) {
+        // Muse's host-command admission (muse_admission.h): she could not
+        // admit the model change now, and a later try can. Never a failure:
+        // it waits and is sent again, in v1's words.
+        const std::string words = muse_admission::busy_words(*error);
+        if (!rt.muse_model_wait_) rt.muse_model_wait_.emplace();
+        auto& wait = *rt.muse_model_wait_;
+        if (wait.tries == 0) {
+            rt.adapter->say_muse_admission(muse_admission::waits_log("muse", "session/setModel", words));
+        }
+        wait.due_ms = now_ms + muse_admission::admission_wait_ms(wait.tries);
+        wait.driver = rt.driver_number;
+        wait.words = words;
+        ++wait.tries;
+        if (wait.tries % 60 == 0) {
+            rt.adapter->say_muse_admission(muse_admission::still_waits_log("muse", "session/setModel", wait.tries));
+        }
+        rt.adapter->note_muse_admission_wait();
+        return Status::ok();
+    }
     if (error && !error->is_null()) {
         rt.muse_model.clear();  // whatever it runs, not the one chosen: the next prompt asks again
         return end_unbegun_muse_turn(rt, refused_words("session/setModel", error), now_ms);
     }
     if (rt.unsent_prompt.empty()) return end_unbegun_muse_turn(rt, {}, now_ms);
     rt.muse_model_req = 0;
+    rt.muse_model_wait_.reset();  // admitted at last: nothing waits any more
     return push_pending_steers(rt, now_ms);
 }
 

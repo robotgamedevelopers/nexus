@@ -1969,6 +1969,8 @@ void HarnessAdapter::set_turn_active(bool v) {
         claude_quelled_ends_turn_ = false;
         // Background work that finished inside the turn and no request took: Claude begins a turn of its own for it.
         if (claude_hand_over_ms_) claude_hand_over_ms_ = claude_fed_ms_;
+        // The turn ended however it did: nothing of Muse's admission waits for another one.
+        cancel_muse_admission();
     }
 }
 
@@ -2727,6 +2729,16 @@ void HarnessAdapter::muse_stuck_sent() {
     muse_spawns_.stuck_sent();
     muse_stuck_req_ = muse_last_steer_req_;
     muse_stuck_tried_ = true;
+}
+
+// A /stop, a clear, or the driver's death ends the waiting: what Muse had
+// refused for admission is not sent into another turn, and the expedited
+// decide is not swept for. The count of waits stands, for the log and tests.
+void HarnessAdapter::cancel_muse_admission() {
+    muse_start_busy_.reset();
+    muse_steer_busy_.clear();
+    muse_start_tries_ = 0;
+    muse_approvals_.cancel_admission();
 }
 
 bool HarnessAdapter::muse_stuck_answer(const JsonValue& doc) {
@@ -3518,6 +3530,40 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
         const auto answered = doc.get_u64("id");
         const auto steer_call = answered ? steer_calls_.find(*answered) : steer_calls_.end();
         const bool other_call = p0_req_id_ != 0 && steer_call != steer_calls_.end() && *answered != p0_req_id_;
+        if (harness_ == Harness::Muse && error_obj->is_object() &&
+            muse_admission::is_muse_host_busy(*error_obj)) {
+            // Muse's host-command admission (muse_admission.h): she could not
+            // admit the call now, and a later try can. Never a failure: the
+            // turn's own prompt waits and is sent again, a steer stays first
+            // in line and is offered again soon, each with a new commandId.
+            const std::string words = muse_admission::busy_words(*error_obj);
+            if (!other_call && answered && *answered == p0_req_id_ && p0_req_id_ != 0 && active_turn != 0) {
+                const std::uint64_t wait_ms = muse_admission::admission_wait_ms(muse_start_tries_);
+                muse_start_busy_ = MuseStartBusy{words, muse_start_tries_, now_ms + wait_ms, p0_req_id_};
+                if (muse_start_tries_ == 0) {
+                    agent_request_log_.push_back(muse_admission::waits_log("muse", "turn/start", words));
+                }
+                ++muse_start_tries_;
+                if (muse_start_tries_ % 60 == 0) {
+                    agent_request_log_.push_back(
+                        muse_admission::still_waits_log("muse", "turn/start", muse_start_tries_));
+                }
+                ++muse_admission_waits_;
+                return Status::ok();
+            }
+            if (other_call && turn_active_) {
+                const std::uint64_t sid = steer_call->second;
+                const auto text = steer_texts_.find(sid);
+                if (text != steer_texts_.end()) {
+                    muse_steer_busy_.push_back(
+                        MuseSteerBusy{sid, text->second.text, person_steers_.count(sid) != 0, words});
+                    steer_calls_.erase(steer_call);
+                    agent_request_log_.push_back(muse_admission::steer_waits_log(words));
+                    ++muse_admission_waits_;
+                    return Status::ok();
+                }
+            }
+        }
         if (other_call) {
             give_back_refused(steer_call->second);
             steer_calls_.erase(steer_call);
@@ -3554,6 +3600,9 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
         }
         if (harness_ == Harness::Muse && active_turn && p0_req_id_ &&
             doc.get_u64("id") == p0_req_id_) {
+            // Admitted at last: the refused tries were never admitted, and nothing waits any more.
+            muse_start_busy_.reset();
+            muse_start_tries_ = 0;
             if (const auto id = result->get_str("turnId"); id && *id != muse_closed_turn_id_) {
                 muse_turn_id_ = *id;
                 muse_reply_turn_id_ = *id;
