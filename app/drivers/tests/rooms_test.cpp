@@ -806,6 +806,20 @@ void test_a_missing_memory_directory_refuses_the_start() {
 
 int main() {
     ::umask(022);
+    // Imported conversation folders and live launches must use the same working directory.
+    const auto cwd = [](Harness h, bool tools) {
+        return driver_working_dir(h, "/acct", "/project", "42", tools);
+    };
+    for (const bool tools : {false, true}) {
+        CHECK(cwd(Harness::Claude, tools) == "/project");
+        CHECK(cwd(Harness::Codex, tools) == "/project");
+        CHECK(cwd(Harness::Grok, tools) == "/acct/room");
+        CHECK(cwd(Harness::Muse, tools) == "/acct/room");
+    }
+    CHECK(cwd(Harness::Antigravity, false) == "/acct/room");
+    CHECK(cwd(Harness::Antigravity, true) == "/acct/room/tab-42");
+    CHECK(driver_working_dir(Harness::Antigravity, "/acct", "/project", "../invalid", true).empty());
+    CHECK(driver_working_dir(Harness::Grok, "", "/project") == "/project");
     test_grok_profiles_are_v1s();
     test_grok_worker_types_are_v1s();
     test_antigravity_room_files_are_v1s();
