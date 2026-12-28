@@ -1,5 +1,4 @@
-// Audit r1 (redaction): "Bearer" followed by several blanks or a tab must be redacted in one shot and in a stream
-// whose read ends after the token (the holdback used to recognise exactly one space).
+// "Bearer" followed by several blanks or a tab is redacted in one shot and when the read ends after the token.
 #include "check.h"
 #include "nexus/vault/redactor.h"
 

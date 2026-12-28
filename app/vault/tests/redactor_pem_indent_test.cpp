@@ -1,5 +1,4 @@
-// Audit r1 (redaction): an indented or quoted private key (YAML block scalar, kubeconfig, tab-indented code,
-// '> ' quoted mail/Markdown, trailing blanks) must be redacted whole, not just its header line.
+// An indented or quoted private key, trailing blanks included, is redacted whole.
 #include "check.h"
 #include "nexus/vault/redactor.h"
 

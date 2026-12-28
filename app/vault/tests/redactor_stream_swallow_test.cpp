@@ -1,5 +1,4 @@
-// Audit r1 (redaction): after a redaction anywhere in an emitted slice, StreamRedactor must not delete the held-back
-// bytes that guard what follows ("-----BEGIN" of a private key, "Bearer" of an auth header).
+// After a redaction in an emitted slice, the following bytes stay to be read, including a private key and an auth header.
 #include "check.h"
 #include "nexus/vault/redactor.h"
 

@@ -293,15 +293,62 @@ std::string StreamRedactor::feed(std::string_view chunk) {
     const std::size_t tail_scan_len = std::min<std::size_t>(buffer_.size(), window);
     const std::string_view tail_view(buffer_.data() + (buffer_.size() - tail_scan_len), tail_scan_len);
     std::size_t emit_len = buffer_.size() - redactor_.max_holdback_len_with(*tbl, tail_view);
+    // A cut that lands inside a registered needle stays on the earlier side of it.
+    auto pull_back = [&](std::size_t cut) {
+        bool moved = true;
+        while (moved && cut > 0) {
+            moved = false;
+            const std::string_view buf(buffer_);
+            for (const auto& rule : tbl->rules) {
+                const std::string& needle = rule.needle;
+                if (needle.size() < 2 || needle.size() > buf.size()) continue;
+                const std::size_t lo = cut > needle.size() ? cut - needle.size() + 1 : 0;
+                std::size_t pos = lo;
+                while (pos < cut) {
+                    const std::size_t hit = buf.find(needle, pos);
+                    if (hit == std::string_view::npos || hit >= cut) break;
+                    if (hit + needle.size() > cut) {
+                        cut = hit;
+                        moved = true;
+                        break;
+                    }
+                    pos = hit + 1;
+                }
+                if (moved) break;
+            }
+        }
+        return cut;
+    };
+    // Longest proper prefix of a needle that is a suffix of the buffer, when that prefix is long enough to matter.
+    auto proper_prefix = [&]() {
+        std::size_t best = 0;
+        const std::string_view buf(buffer_);
+        for (const auto& rule : tbl->rules) {
+            const std::string& needle = rule.needle;
+            if (needle.size() < 2) continue;
+            const std::size_t maxk = std::min(needle.size() - 1, buf.size());
+            for (std::size_t k = maxk; k > best && k >= 6; --k) {
+                if (buf.substr(buf.size() - k) == std::string_view(needle).substr(0, k)) {
+                    best = k;
+                    break;
+                }
+            }
+        }
+        return best;
+    };
+    emit_len = pull_back(emit_len);
     bool forced = false;
     if (emit_len == 0) {
         if (buffer_.size() < window) return {};
-        emit_len = buffer_.size();
         forced = true;
     } else if (buffer_.size() >= window && (buffer_.size() - emit_len) == 16384 &&
                is_token_char(static_cast<unsigned char>(buffer_[emit_len - 1]))) {
-        emit_len = buffer_.size();
         forced = true;
+    }
+    if (forced) {
+        const std::size_t pref = proper_prefix();
+        const std::size_t cut = pull_back(buffer_.size() - pref);
+        emit_len = cut > 0 ? cut : buffer_.size();
     }
     const std::string_view slice(buffer_.data(), emit_len);
     const std::size_t pb = slice.rfind("-----BEGIN ");
@@ -324,7 +371,7 @@ std::string StreamRedactor::feed(std::string_view chunk) {
             out.append("[REDACTED:TOKEN]");
             swallowing_secret_token_ = true;
         }
-    } else if (emit_len > 0 && token_hit_at_end &&
+    } else if (emit_len > 0 && (token_hit_at_end || forced) &&
                is_token_char(static_cast<unsigned char>(buffer_[emit_len - 1]))) {
         while (emit_len < buffer_.size() && is_token_char(static_cast<unsigned char>(buffer_[emit_len]))) ++emit_len;
         swallowing_secret_token_ = (emit_len == buffer_.size());

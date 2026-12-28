@@ -20,6 +20,7 @@ vault_test(redactor_pem_indent_test redactor_pem_indent_test.cpp unit)
 vault_test(redactor_bearer_whitespace_test redactor_bearer_whitespace_test.cpp unit)
 vault_test(redactor_stream_cuts_test redactor_stream_cuts_test.cpp unit)
 vault_test(redactor_encoded_forms_test redactor_encoded_forms_test.cpp unit)
+vault_test(redactor_stream_forms_test redactor_stream_forms_test.cpp unit)
 vault_test(vault_wrap_test vault_wrap_test.cpp unit)
 target_link_libraries(vault_wrap_test PRIVATE nexus_app_vault_platform)
 # Reaches the real login keychain (a test service of its own, removed after): functional, never a unit test, and
