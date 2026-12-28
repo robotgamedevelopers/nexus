@@ -1952,11 +1952,11 @@ Status UnifiedServerEngine::open_components(
         owned_driver_proc_host_ = drivers::make_os_process_host();
         driver_proc_host_ = owned_driver_proc_host_.get();
     }
-    // Adoption and new launches use the current vault seat, never a session's stored admin flag.
-    // The server seat is not an AI and cannot authorize a driver as admin.
-    const auto admin_authority = [v = vault_.get()](const std::string& ai_name) {
-        if (ai_name == "server") return false;
-        const vault::SeatRecord* rec = v->find_seat(ai_name);
+    // Adoption and new launches require both the effective roster and the durable vault seat.
+    // An incomplete roster preserves an omitted seat's vault record without giving its drivers admin authority.
+    const auto admin_authority = [this](const std::string& ai_name) {
+        if (ai_name == "server" || !seat_is_admin(ai_name)) return false;
+        const vault::SeatRecord* rec = vault_->find_seat(ai_name);
         return rec != nullptr && rec->ai_name == ai_name && rec->is_admin;
     };
     // Row 1.16: the drivers' server home is the person's login home (v1's HOME: where each AI's memory lives and
