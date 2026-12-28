@@ -191,6 +191,7 @@ const char* outcome_name(Outcome outcome) noexcept;
 struct HttpsAnswer {
     Outcome outcome = Outcome::failed;
     int status = 0;
+    std::string reason;  // the status line's words ("Too Many Requests"); may be empty
     std::vector<std::pair<std::string, std::string>> headers;  // names lowercased
     std::string body;
     PqTlsSessionInfo tls;

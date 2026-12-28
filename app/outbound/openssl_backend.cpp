@@ -8,8 +8,9 @@
 // the peer for, and Connection checks both. Sockets are non-blocking; every wait is a poll bounded by the call's
 // deadline and broken into short slices to see the cancel flag. This runs on a job's worker, never the engine's loop.
 //
-// macOS and Windows roots (SecTrust, CertGetCertificateChain from the verify callback) are not built yet: on those
-// platforms this backend verifies against OpenSSL's default paths only, and the build says so (CMake).
+// On macOS the chain is verified against the system's own roots instead (platform_verify.h: SecTrust), from OpenSSL's
+// certificate-verify callback; the name reported is then the host SecTrust verified the chain for. Windows is not built
+// (nor is the engine there): app/outbound/CMakeLists.txt links no backend, and every call fails by name.
 #include "app/outbound/outbound.h"
 
 #if defined(NEXUS_OUTBOUND_OPENSSL)
@@ -18,8 +19,10 @@
 #include <cerrno>
 #include <chrono>
 #include <cstring>
+#include <memory>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include <arpa/inet.h>
 #include <fcntl.h>
@@ -29,6 +32,10 @@
 #include <poll.h>
 #include <sys/socket.h>
 #include <unistd.h>
+
+#if defined(__APPLE__)
+#include "app/outbound/platform_verify.h"
+#endif
 
 #include <openssl/err.h>
 #include <openssl/pem.h>
@@ -93,6 +100,30 @@ bool wait_fd(int fd, short events, const Budget& b, Io& io, std::string& why) {
     }
 }
 
+// Apple has neither SOCK_CLOEXEC nor MSG_NOSIGNAL: the socket is marked after it is made, and SO_NOSIGPIPE keeps a write
+// to a connection the peer closed (OpenSSL's own writes too) an error, never a signal.
+#if defined(MSG_NOSIGNAL)
+constexpr int kSendFlags = MSG_NOSIGNAL;
+#else
+constexpr int kSendFlags = 0;
+#endif
+
+int open_socket(const addrinfo& a) {
+#if defined(SOCK_CLOEXEC)
+    const int fd = ::socket(a.ai_family, a.ai_socktype | SOCK_CLOEXEC, a.ai_protocol);
+#else
+    const int fd = ::socket(a.ai_family, a.ai_socktype, a.ai_protocol);
+    if (fd >= 0) ::fcntl(fd, F_SETFD, FD_CLOEXEC);
+#endif
+    if (fd < 0) return -1;
+#if defined(SO_NOSIGPIPE)
+    const int one = 1;
+    ::setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one);
+#endif
+    ::fcntl(fd, F_SETFL, ::fcntl(fd, F_GETFL) | O_NONBLOCK);
+    return fd;
+}
+
 int dial_tcp(const TlsDial& dial, const Budget& b, std::string& why, Io& io) {
     addrinfo hints{};
     hints.ai_socktype = SOCK_STREAM;
@@ -107,9 +138,8 @@ int dial_tcp(const TlsDial& dial, const Budget& b, std::string& why, Io& io) {
     }
     int fd = -1;
     for (addrinfo* a = res; a != nullptr && fd < 0; a = a->ai_next) {
-        fd = ::socket(a->ai_family, a->ai_socktype | SOCK_CLOEXEC, a->ai_protocol);
+        fd = open_socket(*a);
         if (fd < 0) continue;
-        ::fcntl(fd, F_SETFL, ::fcntl(fd, F_GETFL) | O_NONBLOCK);
         if (::connect(fd, a->ai_addr, a->ai_addrlen) == 0) break;
         if (errno == EINPROGRESS && wait_fd(fd, POLLOUT, b, io, why)) {
             int err = 0;
@@ -141,7 +171,7 @@ public:
     IoResult write(const std::uint8_t* data, std::size_t size, std::uint64_t, const std::atomic<bool>& cancel) override {
         const Budget b{end_, &cancel};
         for (;;) {
-            const ssize_t n = ::send(fd_, data, size, MSG_NOSIGNAL);
+            const ssize_t n = ::send(fd_, data, size, kSendFlags);
             if (n > 0) return IoResult{Io::ok, static_cast<std::size_t>(n), {}};
             if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) {
                 IoResult r;
@@ -190,10 +220,62 @@ private:
     PlainSocket sock_;
 };
 
+#if defined(__APPLE__)
+// What SecTrust said of one connection: whether it verified the chain for `host`, or why it refused. Held by the
+// connection, found by the verify callback through the SSL's ex_data.
+struct VerifyNote {
+    std::string host;
+    const std::vector<Der>* extra_roots = nullptr;
+    bool ok = false;
+    std::string why;
+};
+
+int verify_note_index() {
+    static const int index = SSL_get_ex_new_index(0, nullptr, nullptr, nullptr, nullptr);
+    return index;
+}
+
+Der der_of(X509* x) {
+    Der out;
+    const int n = i2d_X509(x, nullptr);
+    if (n <= 0) return out;
+    out.resize(static_cast<std::size_t>(n));
+    unsigned char* p = out.data();
+    i2d_X509(x, &p);
+    return out;
+}
+
+// OpenSSL's certificate-verify callback, in place of its own chain building: the leaf and what the server sent besides
+// it go to SecTrust, for the host this connection dialled.
+int platform_verify_callback(X509_STORE_CTX* store, void*) {
+    SSL* ssl = static_cast<SSL*>(X509_STORE_CTX_get_ex_data(store, SSL_get_ex_data_X509_STORE_CTX_idx()));
+    auto* note = ssl != nullptr ? static_cast<VerifyNote*>(SSL_get_ex_data(ssl, verify_note_index())) : nullptr;
+    X509* leaf = X509_STORE_CTX_get0_cert(store);
+    if (note == nullptr || leaf == nullptr) {
+        X509_STORE_CTX_set_error(store, X509_V_ERR_UNSPECIFIED);
+        return 0;
+    }
+    std::vector<Der> chain{der_of(leaf)};
+    if (STACK_OF(X509)* sent = X509_STORE_CTX_get0_untrusted(store)) {
+        for (int i = 0; i < sk_X509_num(sent); ++i) {
+            X509* x = sk_X509_value(sent, i);
+            if (X509_cmp(x, leaf) != 0) chain.push_back(der_of(x));
+        }
+    }
+    static const std::vector<Der> none;
+    note->ok = platform_verify_chain(chain, note->host, note->extra_roots != nullptr ? *note->extra_roots : none,
+                                     note->why);
+    X509_STORE_CTX_set_error(store, note->ok ? X509_V_OK : X509_V_ERR_CERT_UNTRUSTED);
+    return note->ok ? 1 : 0;
+}
+#else
+struct VerifyNote {};  // OpenSSL verifies the chain and the name itself
+#endif
+
 class OpensslStream final : public TlsStream {
 public:
-    OpensslStream(int fd, SSL* ssl, std::uint64_t end, std::string host)
-        : fd_(fd), ssl_(ssl), end_(end), host_(std::move(host)) {}
+    OpensslStream(int fd, SSL* ssl, std::uint64_t end, std::string host, std::unique_ptr<VerifyNote> note)
+        : fd_(fd), ssl_(ssl), end_(end), host_(std::move(host)), note_(std::move(note)) {}
     ~OpensslStream() override {
         SSL_shutdown(ssl_);  // our close_notify, without waiting for the peer's
         SSL_free(ssl_);
@@ -210,8 +292,12 @@ public:
         X509* peer = SSL_get1_peer_certificate(ssl_);
         info.peer_verified = peer != nullptr && SSL_get_verify_result(ssl_) == X509_V_OK;
         if (peer != nullptr) X509_free(peer);
-        // The verification above includes the name (SSL_set1_host), so what it verified the peer for is the host dialled.
-        // Not SSL_get0_peername: that is the certificate's own entry, a wildcard, or none for an IP address.
+#if defined(__APPLE__)
+        info.peer_verified = info.peer_verified && note_ != nullptr && note_->ok;
+#endif
+        // The verification above includes the name (SSL_set1_host; on macOS, SecTrust's policy for the host), so what it
+        // verified the peer for is the host dialled. Not SSL_get0_peername: that is the certificate's own entry, a
+        // wildcard, or none for an IP address.
         info.verified_name = info.peer_verified ? host_ : "";
         return info;
     }
@@ -255,6 +341,7 @@ private:
     SSL* ssl_;
     std::uint64_t end_;
     std::string host_;
+    std::unique_ptr<VerifyNote> note_;
 };
 
 class OpensslBackend final : public TlsBackend {
@@ -277,11 +364,16 @@ public:
         if (SSL_CTX_set_min_proto_version(ctx_, TLS1_3_VERSION) != 1 ||
             SSL_CTX_set_max_proto_version(ctx_, TLS1_3_VERSION) != 1 ||
             SSL_CTX_set1_groups_list(ctx_, groups.c_str()) != 1 ||
-            SSL_CTX_set_ciphersuites(ctx_, suites.c_str()) != 1 || SSL_CTX_set_default_verify_paths(ctx_) != 1) {
+            SSL_CTX_set_ciphersuites(ctx_, suites.c_str()) != 1) {
             why = "OpenSSL cannot be held to hybrid post-quantum TLS 1.3: " + last_ssl_error();
             return false;
         }
+        if (!load_system_roots(why)) return false;
         SSL_CTX_set_verify(ctx_, SSL_VERIFY_PEER, nullptr);
+#if defined(__APPLE__)
+        // macOS keeps its roots in the system, not in files OpenSSL reads: SecTrust judges the chain.
+        SSL_CTX_set_cert_verify_callback(ctx_, platform_verify_callback, nullptr);
+#endif
         // One read handles one record: with OpenSSL's default it would go on through a stream of records that hold no
         // data (session tickets) inside one call, where neither the deadline nor a cancel is seen.
         SSL_CTX_clear_mode(ctx_, SSL_MODE_AUTO_RETRY);
@@ -296,6 +388,9 @@ public:
         X509* cert = bio != nullptr ? PEM_read_bio_X509(bio, nullptr, nullptr, nullptr) : nullptr;
         const bool ok = cert != nullptr && X509_STORE_add_cert(SSL_CTX_get_cert_store(ctx_), cert) == 1;
         if (!ok) why = last_ssl_error();
+#if defined(__APPLE__)
+        if (ok) extra_roots_.push_back(der_of(cert));
+#endif
         if (cert != nullptr) X509_free(cert);
         if (bio != nullptr) BIO_free(bio);
         return ok;
@@ -317,13 +412,21 @@ public:
                 return nullptr;
             }
         }
+        auto note = std::make_unique<VerifyNote>();
         SSL* ssl = SSL_new(ctx_);
+#if defined(__APPLE__)
+        note->host = dial.host;
+        note->extra_roots = &extra_roots_;
+        const bool noted = ssl != nullptr && SSL_set_ex_data(ssl, verify_note_index(), note.get()) == 1;
+#else
+        const bool noted = ssl != nullptr;
+#endif
         // SSL_set1_host takes an IP address as one, matched with the certificate's IP entries; SNI names no address
         // (RFC 6066 3).
         in6_addr address;
         const bool is_ip = ::inet_pton(AF_INET, dial.host.c_str(), &address) == 1 ||
                            ::inet_pton(AF_INET6, dial.host.c_str(), &address) == 1;
-        if (ssl == nullptr || SSL_set_fd(ssl, fd) != 1 || SSL_set1_host(ssl, dial.host.c_str()) != 1 ||
+        if (!noted || SSL_set_fd(ssl, fd) != 1 || SSL_set1_host(ssl, dial.host.c_str()) != 1 ||
             (!is_ip && SSL_set_tlsext_host_name(ssl, dial.host.c_str()) != 1)) {
             why = last_ssl_error();
             if (ssl != nullptr) SSL_free(ssl);
@@ -338,15 +441,18 @@ public:
             if (ev == 0 || !wait_fd(fd, ev, b, io, why)) {
                 if (ev == 0) {
                     const long v = SSL_get_verify_result(ssl);
-                    why = v != X509_V_OK ? std::string("certificate: ") + X509_verify_cert_error_string(v)
-                                         : "handshake: " + last_ssl_error();
+                    const char* refused = X509_verify_cert_error_string(v);
+#if defined(__APPLE__)
+                    if (!note->why.empty()) refused = note->why.c_str();
+#endif
+                    why = v != X509_V_OK ? std::string("certificate: ") + refused : "handshake: " + last_ssl_error();
                 }
                 SSL_free(ssl);
                 ::close(fd);
                 return nullptr;
             }
         }
-        return std::make_unique<OpensslStream>(fd, ssl, b.end_ms, dial.host);
+        return std::make_unique<OpensslStream>(fd, ssl, b.end_ms, dial.host, std::move(note));
     }
 
     std::unique_ptr<TlsStream> connect_plain(const TlsDial& dial, std::string& why) override {
@@ -362,7 +468,32 @@ private:
     // way to read the client's clock here, the budget is the client's whole timeout, which Connection also enforces.
     static std::uint64_t budget_end(const TlsDial& dial) { return steady_ms() + dial.budget_ms; }
 
+    // The roots Linux trusts. The system's own library knows where they are; the pinned one was built knowing no
+    // directory of this machine, so it takes the distribution's bundle from where each family keeps it.
+    bool load_system_roots(std::string& why) {
+#if defined(__APPLE__)
+        (void)why;  // SecTrust judges the chain (init)
+        return true;
+#elif defined(NEXUS_OUTBOUND_PINNED)
+        for (const char* bundle : {"/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt",
+                                   "/etc/ssl/ca-bundle.pem", "/etc/ssl/cert.pem"}) {
+            if (SSL_CTX_load_verify_file(ctx_, bundle) == 1) return true;
+        }
+        ERR_clear_error();
+        why = "no bundle of trusted roots on this machine (looked for /etc/ssl/certs/ca-certificates.crt, "
+              "/etc/pki/tls/certs/ca-bundle.crt, /etc/ssl/ca-bundle.pem and /etc/ssl/cert.pem)";
+        return false;
+#else
+        if (SSL_CTX_set_default_verify_paths(ctx_) == 1) return true;
+        why = "OpenSSL cannot read the system's trusted roots: " + last_ssl_error();
+        return false;
+#endif
+    }
+
     SSL_CTX* ctx_ = nullptr;
+#if defined(__APPLE__)
+    std::vector<Der> extra_roots_;  // the test's own roots, for SecTrust (empty in production)
+#endif
 };
 
 }  // namespace
