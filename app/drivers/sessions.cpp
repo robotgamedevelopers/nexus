@@ -153,6 +153,7 @@ Bytes serialize_session(const SessionSnapshot& s, bool with_transcript,
     o["max_subagents"] = JsonValue(static_cast<std::uint64_t>(clamp_max_subagents(s.config.max_subagents)));
     o["next_turn"] = JsonValue(s.next_turn);
     o["open_turn"] = JsonValue(s.open_turn);
+    if (s.open_turn != 0 && s.opening_give != 0) o["opening_give"] = JsonValue(s.opening_give);
     o["vendor_session_id"] = s.vendor_session_id;
     o["durable_live"] = s.durable_live;
     o["driver_down"] = s.driver_down;
@@ -331,6 +332,7 @@ Status deserialize_session(ByteSpan raw, SessionSnapshot& out, bool* has_transcr
         static_cast<unsigned>(doc.get_u64("max_subagents").value_or(kDefaultMaxSubagents)));
     out.next_turn = next_turn_val;
     out.open_turn = doc.get_u64("open_turn").value_or(0);
+    if (out.open_turn != 0) out.opening_give = doc.get_u64("opening_give").value_or(0);
     out.vendor_session_id = doc.get_str("vendor_session_id").value_or("");
     out.durable_live = doc.get_bool("durable_live").value_or(false);
     out.driver_down = doc.get_bool("driver_down").value_or(false);
@@ -798,6 +800,7 @@ Status DriverSessionManager::persist_shutdown_session(Runtime& rt) {
     // The parked driver cannot take any more lines. The prompt awaiting its first write goes before its steers.
     const auto previous_queue = rt.snap.queue;
     const auto previous_turn = rt.snap.open_turn;
+    const auto previous_opening_give = rt.snap.opening_give;
     const auto previous_gives = rt.snap.turn_gives;
     const auto previous_unwritten = rt.snap.unwritten_turn_gives;
     const bool previous_instructions_owed = rt.snap.instructions_owed;
@@ -806,6 +809,7 @@ Status DriverSessionManager::persist_shutdown_session(Runtime& rt) {
     const auto restore = [&] {
         rt.snap.queue = previous_queue;
         rt.snap.open_turn = previous_turn;
+        rt.snap.opening_give = previous_opening_give;
         rt.snap.turn_gives = previous_gives;
         rt.snap.unwritten_turn_gives = previous_unwritten;
         rt.snap.instructions_owed = previous_instructions_owed;
@@ -829,6 +833,7 @@ Status DriverSessionManager::persist_shutdown_session(Runtime& rt) {
         if (prompt_staged && rt.snap.turn_gives.empty() && rt.snap.unwritten_turn_gives.empty() &&
             rt.snap.child_count == 0 && !rt.adapter->own_turn_running()) {
             rt.snap.open_turn = 0;
+            rt.snap.opening_give = 0;
         }
     };
     auto pending = rt.snap.pending_steers;
@@ -1513,10 +1518,16 @@ Status DriverSessionManager::recover_from_store(
         // Cut at work, in a turn or with background work: the AI is told to go on, ahead of what waits, unless the person
         // had stopped it or such a word waits already (v1 Supervisor's constructor, supervisor.cpp:171-192).
         if (!adopted_proc) {
-            const bool has_recoverable_mail = !s.turn_gives.empty() || !s.unwritten_turn_gives.empty() ||
-                std::any_of(s.queue.begin(), s.queue.end(), [](const auto& prompt) { return prompt.give != 0; });
-            // Re-given mail already opens a fresh turn and carries the recovery notice.
-            const bool cut_prompt = s.open_turn != 0 && !(s.open_turn_is_peer && has_recoverable_mail);
+            const auto has_opener = [opening = s.opening_give](const auto& gives) {
+                return std::find(gives.begin(), gives.end(), opening) != gives.end();
+            };
+            // Replaying the opening mail continues the interrupted turn. Mail that arrived later does not.
+            const bool replays_opener = s.open_turn_is_peer && s.opening_give != 0 &&
+                (has_opener(s.turn_gives) || has_opener(s.unwritten_turn_gives) ||
+                 std::any_of(s.queue.begin(), s.queue.end(), [&](const auto& prompt) {
+                     return prompt.give == s.opening_give;
+                 }));
+            const bool cut_prompt = s.open_turn != 0 && !replays_opener;
             const bool cut = cut_prompt || (s.child_count != 0 && !faults_.forget_children) ||
                              (s.go_on_owed && !faults_.forget_go_on);
             const bool told = !s.queue.empty() && s.queue.front().is_wake;
@@ -1540,6 +1551,7 @@ Status DriverSessionManager::recover_from_store(
             s.turn_gives.clear();
             s.unwritten_turn_gives.clear();
             s.open_turn = 0;
+            s.opening_give = 0;
             s.open_turn_is_peer = false;
             s.mcp_wait_active = false;
             s.mcp_wait_nonce.clear();
@@ -2711,6 +2723,7 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
     const std::uint64_t prev_ended_turn = rt.snap.ended.turn;
     const std::uint64_t prev_next_turn = rt.snap.next_turn;
     const std::uint64_t prev_open_turn = rt.snap.open_turn;
+    const auto prev_opening_give = rt.snap.opening_give;
     const bool prev_open_turn_is_peer = rt.snap.open_turn_is_peer;
     const bool prev_open_turn_is_wake = rt.snap.open_turn_is_wake;
     const bool prev_turn_errored = rt.snap.turn_errored;
@@ -2747,6 +2760,7 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
         rt.snap.ended.turn = prev_ended_turn;
         rt.snap.next_turn = prev_next_turn;
         rt.snap.open_turn = prev_open_turn;
+        rt.snap.opening_give = prev_opening_give;
         rt.snap.open_turn_is_peer = prev_open_turn_is_peer;
         rt.snap.open_turn_is_wake = prev_open_turn_is_wake;
         rt.snap.turn_errored = prev_turn_errored;
@@ -2828,7 +2842,9 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
     const bool model_waits = !adopt && muse_model_changed(rt);
     rt.snap.turn_gives.clear();
     rt.snap.unwritten_turn_gives.clear();
+    rt.snap.opening_give = 0;
     if (attempt != 0 && !faults_.forget_turn_gives) {
+        rt.snap.opening_give = attempt;
         auto& gives = prompt_waits || model_waits ? rt.snap.unwritten_turn_gives : rt.snap.turn_gives;
         gives.push_back(attempt);
     }
@@ -4485,6 +4501,7 @@ Status DriverSessionManager::apply_driver_message_unflushed(Runtime& rt, const p
         rt.adapter->set_turn_active(false);
         clear_compaction(rt, "its turn ended");
         rt.snap.open_turn = 0;
+        rt.snap.opening_give = 0;
         rt.last_errored_turn = failed_turn;
         rt.snap.open_turn_is_peer = false;
         rt.snap.open_turn_is_wake = false;
@@ -4591,6 +4608,7 @@ Status DriverSessionManager::apply_driver_message_unflushed(Runtime& rt, const p
         rt.snap.instructions_carried = false;
         clear_compaction(rt, "its turn ended");
         rt.snap.open_turn = 0;
+        rt.snap.opening_give = 0;
         rt.snap.open_turn_is_peer = false;
         rt.snap.open_turn_is_wake = false;
         rt.snap.turn_errored = false;
@@ -5123,6 +5141,7 @@ void DriverSessionManager::reset_dead_driver(Runtime& rt) {
     rt.deferred_person_prompt.reset();
     rt.deferred_timer_prompt.reset();
     rt.snap.open_turn = 0;
+    rt.snap.opening_give = 0;
     rt.snap.turn_gives.clear();
     rt.snap.unwritten_turn_gives.clear();
     rt.snap.open_turn_is_peer = false;

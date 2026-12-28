@@ -149,6 +149,7 @@ struct SessionSnapshot {
     };
     std::deque<QueuedPrompt> queue;
     // An attempt belongs to either this turn or its durable queue. Only the former is replayed by the bus.
+    std::uint64_t opening_give = 0; // which of the turn's attempts opened it, if any
     std::vector<std::uint64_t> turn_gives;
     std::vector<std::uint64_t> unwritten_turn_gives;
     std::vector<std::uint64_t> cut_gives;
