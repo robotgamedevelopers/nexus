@@ -81,6 +81,37 @@ std::string summary_of(const SessionSnapshot& snap) {
     return text + "[nexus: the prompt follows.]\n\n";
 }
 
+// The one place that says a summary is owed, before the harness's next prompt. The import's record has it as true or false
+// and makes the text as the prompt goes (#2489): where that is in, this sets it.
+void owe_summary(SessionSnapshot& snap, const std::string& heading = {}) {
+    snap.summary_owed = summary_of(snap);
+    if (!snap.summary_owed.empty()) snap.summary_owed = heading + snap.summary_owed;
+}
+
+// The one place that puts a session on another account: what held it on the old one, a sign-in, a limit, a driver that was
+// down or would not start, was that account's and goes with it.
+void account_is_now(SessionSnapshot& snap, const SessionSnapshot::NextAccount& next) {
+    const bool was_out = snap.credits.out();
+    snap.config.account = next.account;
+    snap.config.account_has_fallback = false;
+    snap.config.harness = next.harness;
+    snap.config.binary = next.binary;
+    snap.config.account_home = next.account_home;
+    snap.config.limited = next.limited;
+    snap.config.api_billed = next.api_billed;
+    snap.credits.account_changed();
+    snap.sign_in_held = false;
+    snap.driver_down = false;
+    if (!was_out) return;
+    snap.turn_errored = false;
+    snap.last_turn_errored = false;
+    snap.last_error_code.clear();
+    snap.last_error_message.clear();
+    snap.wake_pending = false;
+    snap.starts_held = false;       // v1 Supervisor::setAccount: held_ and failed_
+    snap.failed_starts = 0;
+}
+
 } // namespace
 
 Status DriverSessionManager::set_account(const std::string& session_id, AccountChange change, std::uint64_t now_ms) {
@@ -148,10 +179,9 @@ Status DriverSessionManager::apply_next_account(Runtime& rt, std::uint64_t now_m
     auto& snap = rt.snap;
     const SessionSnapshot::NextAccount next = std::move(*snap.next_account);
     snap.next_account.reset();
-    const bool was_out = snap.credits.out();
     if (snap.config.harness != next.harness) {
         // One switched again before its first turn has said nothing there: the summary owed is still the whole of it.
-        if (snap.summary_owed.empty()) snap.summary_owed = summary_of(snap);
+        if (snap.summary_owed.empty()) owe_summary(snap);
         snap.vendor_session_id.clear();
         snap.config.model = next.model;
         snap.config.effort = next.effort;
@@ -179,25 +209,7 @@ Status DriverSessionManager::apply_next_account(Runtime& rt, std::uint64_t now_m
             snap.queue = std::move(kept);
         }
     }
-    snap.config.account = next.account;
-    snap.config.account_has_fallback = false;
-    snap.config.harness = next.harness;
-    snap.config.binary = next.binary;
-    snap.config.account_home = next.account_home;
-    snap.config.limited = next.limited;
-    snap.config.api_billed = next.api_billed;
-    snap.credits.account_changed();
-    snap.sign_in_held = false;
-    snap.driver_down = false;
-    if (was_out) {
-        snap.turn_errored = false;
-        snap.last_turn_errored = false;
-        snap.last_error_code.clear();
-        snap.last_error_message.clear();
-        snap.wake_pending = false;
-        snap.starts_held = false;       // v1 Supervisor::setAccount: held_ and failed_
-        snap.failed_starts = 0;
-    }
+    account_is_now(snap, next);
     (void)apply_credits_book_if_idle(snap, now_ms);
     rt.settings = {};
     rt.adapter = std::make_unique<HarnessAdapter>(snap.config.harness);
@@ -236,9 +248,7 @@ Status DriverSessionManager::compact_session(const std::string& session_id, std:
     if (next.goal_next_ms == 0) next.goal.clear();      // held by the harness's own conversation, which ends; nexus's own goes on
     next.goal_clear_owed = false;
     // Compacted again before a turn, the whole conversation is still here to tell.
-    next.summary_owed = summary_of(next);
-    if (!next.summary_owed.empty())
-        next.summary_owed = "[nexus: The person compacted this conversation at " + utc_of(now_ms) + ".]\n\n" + next.summary_owed;
+    owe_summary(next, "[nexus: The person compacted this conversation at " + utc_of(now_ms) + ".]\n\n");
     if (Status ps = persist_session(next); !ps.is_ok()) return ps;
     if (rt.proc) {
         (void)rt.proc->terminate(true);

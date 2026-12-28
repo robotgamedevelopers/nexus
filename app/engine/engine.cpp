@@ -7457,7 +7457,8 @@ void UnifiedWindowEngine::route_input(const core::interface::Input& input) {
     const double now_sec = std::chrono::duration<double>(input_at.time_since_epoch()).count();
     shell_.archive_lit_session(0);
     // The window's own sentence goes at the person's next key in its conversation, a modifier alone being none.
-    if ((input.kind == InputKind::key_down && !modifier_alone(input)) || input.kind == InputKind::paste) {
+    if ((input.kind == InputKind::key_down && !modifier_alone(input)) || input.kind == InputKind::paste ||
+        (input.kind == InputKind::text && !input.composing)) {
         const auto* shown = shell_.tab_strip().active_tab();
         if (shown != nullptr && shown->group == window::TabGroup::Ai) shell_.problem_lines().person_acted(shown->session_id);
     }

@@ -147,7 +147,7 @@ bool UnifiedWindowEngine::prompt_key(const std::string& key, double now_sec) {
         std::fprintf(stderr, "nexus window: the prompt's rules failed: %s\n", said.error.c_str());
         return false;
     }
-    const auto ran = run_window_actions(WindowActionContext{shell_, now_sec, win_sync_.get(), this}, said.result_json);
+    const auto ran = run_window_actions(WindowActionContext{shell_, now_sec, win_sync_.get(), this, nullptr, nullptr, terminal_tabs_.get()}, said.result_json);
     for (const auto& why : ran.refused) std::fprintf(stderr, "nexus window: %s\n", why.c_str());
     checkpoint_composers();
     return true;

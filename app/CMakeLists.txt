@@ -1250,6 +1250,13 @@ if(NEXUS_UNIFIED_ENGINE)
             add_test(NAME app_engine_desktop_prax_terminal_test COMMAND app_engine_desktop_prax_terminal_test
                      "${CMAKE_CURRENT_SOURCE_DIR}/..")
             set_tests_properties(app_engine_desktop_prax_terminal_test PROPERTIES LABELS "e2e;functional" TIMEOUT 90)
+            # 30 MB of one conversation in the real window: its figures, by night or by hand (they are worth nothing on a busy machine).
+            add_executable(app_engine_desktop_long_session_bench tests/engine_desktop_long_session_bench.cpp)
+            target_link_libraries(app_engine_desktop_long_session_bench PRIVATE nexus_app_engine nexus_app_window_prax)
+            target_compile_options(app_engine_desktop_long_session_bench PRIVATE ${app_warnings})
+            add_test(NAME app_engine_desktop_long_session_bench COMMAND app_engine_desktop_long_session_bench
+                     "${CMAKE_CURRENT_SOURCE_DIR}/..")
+            set_tests_properties(app_engine_desktop_long_session_bench PROPERTIES LABELS "bench;nightly" TIMEOUT 600)
         endif()
         # Swap row 3.10 (t-sp-upgrade-keeps): an upgrade waits only for work, then stops every idle driver, which starts
         # again on its next prompt, as v1.0.80's drain (src/server/drain.h). One test a case, each in its own state

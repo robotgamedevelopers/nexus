@@ -346,17 +346,16 @@ void checks(Desktop& desktop, engine::UnifiedServerEngine& server, const engine:
         require(desktop.pump_until([&] { return desktop.window().sending_bubbles(alpha).empty(); }), "which goes then");
     }
 
-    // A form of /stop the server does not carry out stops nothing: it waits, and the message goes.
+    // /stop with anything after it is a stop: it waits for no file, and ends them.
     {
-        with_image("still sent");
+        with_image("not sent");
         type("/stop all");
         press_enter(desktop);
-        require(desktop.window().draft_upload_pending(alpha) && desktop.window().sending_bubbles(alpha).size() == 1,
-                "the message is still on its way");
-        desktop.window().take_queue();
+        require(!desktop.window().draft_upload_pending(alpha) && desktop.window().sending_bubbles(alpha).empty(),
+                "the message is off its way on the press");
         run_placement(desktop, server);
-        require(desktop.pump_until([&] { return given("still sent") >= 0 && desktop.window().sending_bubbles(alpha).empty(); }),
-                "and goes");
+        desktop.pump();
+        require(given("not sent") < 0, "and is not sent when its file lands");
     }
 
     // 5. A stop ends the files too, and what waited for them: nothing is sent when they land.

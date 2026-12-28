@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <iterator>
 #include <thread>
 #include <utility>
 
@@ -44,6 +45,50 @@ bool WindowFactsReader::read_tail(const sync::TranscriptHead& head, Decoded& hel
     return true;
 }
 
+// The sealed entries that came or were sealed since the last read alone: a page of older ones, which v1 too asks for until it
+// has them all, costs that page, and a new entry costs itself, however long the conversation is. False, and nothing changed,
+// where one that was read is another now.
+bool WindowFactsReader::read_changed(const sync::TranscriptHead& head, std::uint64_t first, Decoded& held) const {
+    const auto& was = *held.head;
+    if (was.view != head.view || first > held.first || head.sealed_count < was.sealed_count) return false;
+    const auto session = head.session_id;
+    if (!same_sealed(was, head)) {
+        std::size_t i = 0;
+        for (std::uint64_t seq = held.first; seq <= was.sealed_count; ++seq) {
+            const auto version = sync_->record_version(sync::kKindSessionTranscriptEntry, sync::transcript_entry_key(session, seq));
+            const bool read = i < held.sealed && held.entries[i].entry_seq == seq;
+            if (version != (read ? held.versions[i] : 0)) return false;
+            if (read) ++i;
+        }
+        if (i != held.sealed) return false;
+    }
+    std::vector<sync::SyncedTranscriptEntry> older, newer;
+    std::vector<std::uint64_t> older_versions, newer_versions;
+    const auto read = [&](std::uint64_t from, std::uint64_t to, auto& entries, auto& versions) {
+        for (std::uint64_t seq = from; seq < to; ++seq) {
+            const auto record = sync_->get(sync::kKindSessionTranscriptEntry, sync::transcript_entry_key(session, seq));
+            if (!record) continue;      // left out by the view (hide mode)
+            sync::SyncedTranscriptEntry entry;
+            std::uint64_t of = 0;
+            if (!sync::decode_transcript_entry(store::ByteSpan(record->value.data(), record->value.size()), of, entry) ||
+                of != session || entry.entry_seq != seq) return false;
+            entries.push_back(std::move(entry));
+            versions.push_back(record->version);
+            ++entries_decoded_;
+        }
+        return true;
+    };
+    if (!read(first, held.first, older, older_versions) || !read(was.sealed_count + 1, head.sealed_count + 1, newer, newer_versions)) return false;
+    held.entries.resize(held.sealed);
+    held.entries.insert(held.entries.end(), std::make_move_iterator(newer.begin()), std::make_move_iterator(newer.end()));
+    held.entries.insert(held.entries.begin(), std::make_move_iterator(older.begin()), std::make_move_iterator(older.end()));
+    held.versions.insert(held.versions.end(), newer_versions.begin(), newer_versions.end());
+    held.versions.insert(held.versions.begin(), older_versions.begin(), older_versions.end());
+    held.sealed = held.versions.size();
+    held.sealed_revision = ++whole_reads_;
+    return read_tail(head, held);
+}
+
 std::uint64_t WindowFactsReader::version(std::string_view kind, std::string_view key) const {
     return sync_ != nullptr ? sync_->record_version(kind, key) : 0;
 }
@@ -75,10 +120,11 @@ std::optional<TranscriptFacts> WindowFactsReader::transcript(std::uint64_t sessi
         const auto record = sync_->get(sync::kKindSessionTranscript, key);
         if (!record) return std::nullopt;
         sync::TranscriptHead head;
-        const bool kept = held != transcripts_.end() && held->second.head && held->second.first == first &&
-                          held->second.snapshots == snapshots &&
+        const bool kept = held != transcripts_.end() && held->second.head && held->second.snapshots == snapshots &&
                           sync::decode_transcript_head(store::ByteSpan(record->value.data(), record->value.size()), head) &&
-                          same_sealed(*held->second.head, head) && read_tail(head, held->second);
+                          (held->second.first == first && same_sealed(*held->second.head, head)
+                               ? read_tail(head, held->second)
+                               : held->second.versions.size() == held->second.sealed && read_changed(head, first, held->second));
         if (!kept) {
             Decoded next;
             next.sealed_revision = ++whole_reads_;
@@ -89,6 +135,11 @@ std::optional<TranscriptFacts> WindowFactsReader::transcript(std::uint64_t sessi
                 next.entries.size() >= head.tail.size()) {
                 next.sealed = next.entries.size() - head.tail.size();
                 next.head = head;
+                entries_decoded_ += next.sealed;
+                for (std::size_t i = 0; i < next.sealed; ++i) {
+                    next.versions.push_back(sync_->record_version(
+                        sync::kKindSessionTranscriptEntry, sync::transcript_entry_key(session_id, next.entries[i].entry_seq)));
+                }
             }
             held = transcripts_.insert_or_assign(session_id, std::move(next)).first;
         }

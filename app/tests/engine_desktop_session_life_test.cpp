@@ -364,11 +364,11 @@ void another_account(const char* root) {
 void an_account_billed_by_use(const char* root) {
     Rig r(root);
     const auto sid = r.desktop->tab("beta").session_id;
-    require(!r.snap(sid).config.limited, "a subscription's: not limited");
+    require(r.snap(sid).config.limited && !r.snap(sid).config.api_billed, "an AI the files do not say otherwise of is limited");
     r.act(sync::kCmdSessionSetAccount, sid, "paid");
-    require(r.snap(sid).config.account == "paid" && r.snap(sid).config.limited && r.snap(sid).config.api_billed, "limited at once");
+    require(r.snap(sid).config.account == "paid" && r.snap(sid).config.limited && r.snap(sid).config.api_billed, "billed by use at once");
     r.act(sync::kCmdSessionSetAccount, sid, "fixture");
-    require(!r.snap(sid).config.limited && !r.snap(sid).config.api_billed, "and not once it is back");
+    require(r.snap(sid).config.limited && !r.snap(sid).config.api_billed, "and not once it is back");
 }
 
 // What is pressed after Command-N is meant for the new session, however long the server takes to make it: nothing of it
@@ -442,6 +442,13 @@ void typed_new_and_close(const char* root) {
     r.press(kEnter);
     require(r.desktop->pump_until([&] { return r.snap(first).transcript.empty(); }), "the last one is cleared");
     require(r.is_open(first) && r.open_sessions().size() == 1, "and stays");
+    // /terminal is Command-T typed: a terminal's tab is in front, and the command has left the AI's prompt.
+    const auto tabs = r.desktop->shell().tab_strip().tabs().size();
+    r.type("/terminal");
+    r.press(kEnter);
+    require(r.desktop->pump_until([&] { return r.desktop->shell().tab_strip().tabs().size() == tabs + 1; }), "a terminal opens");
+    require(r.desktop->shell().tab_strip().active_tab()->group == window::TabGroup::Terminal, "in front");
+    require(r.draft(first).text.empty(), "the prompt is empty");
 }
 
 // Command-N: a session like the one in view, not like the AI's first, shown in its tab, its AI sent the opening the game
