@@ -298,6 +298,8 @@ set(importer_sources
     ${CMAKE_CURRENT_SOURCE_DIR}/../importer_memory.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../importer_registry.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../importer_left_behind.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/../importer_domain.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/../importer_domain.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../importer_secrets.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../importer_identities.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../importer_gate.h

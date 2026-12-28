@@ -329,7 +329,9 @@ void carried() {
               alder.at("SHED_KEY") == fx::shed_key() && alder.at("PEA_TOKEN") == fx::kPeaToken &&
               alder.at("BEAN_TOKEN") == fx::kOtherBeanToken,
           "the admin's seat has both seats of the login's store, whose value goes before its own vault's");
-    check(noticed(rep, "BEAN_TOKEN for alder has another value in vault/alder/acct-north"), "which is a notice");
+    check(noticed(rep, "BEAN_TOKEN for alder has two values: the one of the login's store's seat nexus-server is carried, the one "
+                       "of vault/alder/acct-north is not"),
+          "which is a notice too");
     check(server.size() == 8 && server[canonical_vault_secret_name("acct-north", "oauth-token")] == kOauth &&
               server[canonical_vault_secret_name("acct-south", "verified-claude.json")] == kVerified,
           "the server's has them too, and the Claude sign-ins, each without its newline, in no AI's seat");
@@ -342,7 +344,9 @@ void carried() {
     check(noticed(rep, "wrapping key is in " + to + "-vault-wrap"), "and where the wrapping key is");
     check(birch.size() == 3 && birch.at("MOX_BIRCH") == fx::kMailboxPassword && birch.at("BEAN_TOKEN") == fx::kBeanToken && birch.at("PEA_TOKEN") == fx::kPeaToken,
           "birch's seat has its mailbox's secret and its two vaults, the first account's value of the name both have");
-    check(noticed(rep, "BEAN_TOKEN for birch has another value in vault/birch/acct-south"), "which is a notice");
+    check(noticed(rep, "BEAN_TOKEN for birch has two values: the one of vault/birch/codex-main is carried, the one of "
+                       "vault/birch/acct-south is not"),
+          "which a notice says: the AI, the name, both accounts and which was kept");
     check(noticed(rep, "vault/gone is no vault of an AI in the roster"), "as is a vault of no AI");
 
     const std::string login = to + "/harness/codex/birch/.codex/auth.json";

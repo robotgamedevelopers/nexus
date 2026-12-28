@@ -31,6 +31,7 @@
 // wrapped under a key in <to>-vault-wrap (nexus/vault/wrap.h): the one thing a run writes outside --to, beside it, because
 // the wrapping key must never be inside. Names are not secret: v1 lists them to the AI.
 #include "importer.h"
+#include "importer_domain.h"
 #include "importer_v1_state.h"
 
 #include "v1_json.h"
@@ -139,6 +140,7 @@ public:
         machine_.clear();
         server_.clear();
         has_server_key_ = false;
+        kept_from_.clear();
         notices_.clear();
         if (!v1.stopped()) {
             notices_.push_back("v1 is running (or cannot be confirmed stopped), so no secret and no sign-in is carried: they "
@@ -223,19 +225,12 @@ private:
         return Status::IoError("import: secrets: " + what + ": " + st.message);
     }
 
-    // The roster's owner, whom the engine gives every seat (engine.cpp fill_roster_from_config).
+    // The server's owner, whom the engine gives every seat, and who holds the mas domain: as the roster kind has them.
     Status read_owner(V1Source& v1) {
-        for (const char* rel : {"nexus-config/accounts.json", "nexus-config/ais.json"}) {
-            std::string text;
-            bool exists = false;
-            if (const Status st = v1.read_file(rel, text, exists); !st.ok()) return st;
-            JsonValue doc;
-            if (!exists || !parse_json(text, doc).ok()) continue;
-            for (const auto& [key, out] : {std::pair<const char*, std::string*>{"owner", &owner_}, {"mas_owner", &mas_owner_}}) {
-                const JsonValue* o = doc.find(key);
-                if (out->empty() && o != nullptr && o->is_string()) *out = o->s;
-            }
-        }
+        V2Domain domain;
+        if (const Status st = read_v2_domain(v1, domain); !st.ok()) return st;
+        owner_ = domain.owner;
+        mas_owner_ = domain.mas_owner;
         return Status::Ok();
     }
 
@@ -279,8 +274,12 @@ private:
             const auto [at, added] = seat.emplace(name, vlt::SecretBytes());
             if (added) {
                 at->second = value;
+                kept_from_[{who, name}] = from;
             } else if (!same(at->second, value)) {
-                notices_.push_back(name + " for " + who + " has another value in " + from + ": not carried from there");
+                const auto kept = kept_from_.find({who, name});
+                notices_.push_back(name + " for " + who + " has two values: the one of " +
+                                   (kept == kept_from_.end() ? std::string("its Claude sign-in") : kept->second) +
+                                   " is carried, the one of " + from + " is not; set it again on v2 if that was the right one");
             }
         }
     }
@@ -488,6 +487,7 @@ private:
     std::string owner_, mas_owner_;
     Values machine_, server_;  // the login's store, while read() runs
     bool has_server_key_ = false;
+    std::map<std::pair<std::string, std::string>, std::string> kept_from_;  // (seat, name) -> where its value is from
     std::map<std::string, Values> seats_;
     std::vector<std::string> notices_;
     KindTally tally_;

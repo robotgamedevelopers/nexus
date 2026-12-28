@@ -205,6 +205,8 @@ add_library(nexus_app_importer STATIC
     importer_memory.cpp
     importer_registry.cpp
     importer_left_behind.cpp
+    importer_domain.h
+    importer_domain.cpp
     importer_secrets.cpp
     importer_identities.cpp
     importer_gate.h

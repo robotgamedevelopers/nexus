@@ -5,6 +5,7 @@
 #include "importer_homes.h"
 #include "importer_v1_state.h"
 
+#include "importer_domain.h"
 #include "v1_json.h"
 #include "v1_parsers.h"
 
@@ -68,6 +69,7 @@ public:
         seeded_logins_.clear();
         notes_.clear();
         notices_.clear();
+        added_.clear();
         logins_wait_ = false;
         bool has_accounts = false;
         bool has_ais = false;
@@ -111,6 +113,10 @@ public:
             return Status::Refused("import: roster: " + st.message, st.fix);
         }
         ais_count_ = reg.ais.size();
+        V2Domain domain;
+        if (const Status st = read_v2_domain(v1, domain); !st.ok()) return st;
+        added_ = domain.added;
+        notices_ = domain.notices;
 
         std::vector<std::string> roster_ai_names;
         std::vector<std::string> roster_primary_accounts;
@@ -215,8 +221,14 @@ public:
         nexus::core::crypto::Sha256Stream summed;
         if (present_) {
             if (const Status st = v2.make_dirs("nexus-config"); !st.ok()) return st;
+            // v1's bytes, and in accounts.json, before its first key, the two v1 had not (importer_domain.h).
+            std::string accounts = accounts_;
+            if (!added_.empty()) {
+                accounts.insert(accounts.find('{') + 1, added_);
+                notes_.push_back("roster_added\t" + added_);
+            }
             for (const auto& [rel, bytes] :
-                 {std::pair{kAccountsRel, &accounts_}, std::pair{kAisRel, &ais_}}) {
+                 {std::pair{kAccountsRel, &accounts}, std::pair{kAisRel, &ais_}}) {
                 if (const Status st = v2.write_file(rel, *bytes); !st.ok()) return st;
                 summed.update(std::string(rel) + "\n" + std::to_string(bytes->size()) + "\n");
                 summed.update(*bytes);
@@ -258,10 +270,13 @@ public:
     std::vector<std::string> notes() const override { return notes_; }
     std::vector<std::string> notices() const override {
         if (!logins_wait_) return notices_;
-        return {"v1 is running (or cannot be confirmed stopped), so no vendor sign-in is copied: they move at the switch"};
+        std::vector<std::string> all = notices_;
+        all.push_back("v1 is running (or cannot be confirmed stopped), so no vendor sign-in is copied: they move at the switch");
+        return all;
     }
 
 private:
+    std::string added_;  // what goes into accounts.json that v1's has not
     bool present_ = false;
     std::string accounts_;
     std::string ais_;

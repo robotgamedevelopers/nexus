@@ -185,6 +185,14 @@ public:
     // renew, a grant, a service) carries nothing when it is false, and says so in a notice.
     bool stopped() const noexcept { return stopped_; }
 
+    // The run's --mas-owner and --workspace-org (ImportOptions), empty when not given.
+    const std::string& mas_owner() const noexcept { return mas_owner_; }
+    const std::string& workspace_org() const noexcept { return workspace_org_; }
+    void set_domain(std::string mas_owner, std::string workspace_org) {
+        mas_owner_ = std::move(mas_owner);
+        workspace_org_ = std::move(workspace_org);
+    }
+
     // The canonical path of the run's --to, which a kind may have to judge in read() (importer_secrets.cpp: where the
     // vault's wrapping key would go). It may not exist yet. Empty outside a run.
     const std::string& to() const noexcept { return to_; }
@@ -316,6 +324,7 @@ private:
     std::multimap<std::string, std::size_t, std::less<>> file_at_;  // files_seen_ by path, in the order read
     void saw(FileSeen seen);
     std::vector<DirSeen> dirs_seen_;
+    std::string mas_owner_, workspace_org_;
     bool sealed_ = false;
     bool stopped_ = false;
     std::string to_;
@@ -424,7 +433,8 @@ public:
 };
 
 // The roster: <v1>/nexus-config/accounts.json and ais.json, checked with the parser the v2 engine reads them with,
-// and written to <to>/nexus-config/ byte for byte (v2 reads v1's format). Both absent: count 0, nothing written. One
+// and written to <to>/nexus-config/ byte for byte (v2 reads v1's format), but for "workspace_org" and "mas_owner", which v1 had
+// not: in accounts.json, and in a `note roster_added` line of the receipt. Both absent: count 0, nothing written. One
 // without the other, or either unparsable: refused. Count: the AIs.
 std::unique_ptr<ImportKind> make_roster_kind();
 
@@ -569,6 +579,9 @@ inline constexpr int kImportSnapshotAttempts = 3;
 struct ImportOptions {
     std::string from;  // the v1 server directory
     std::string to;    // the new v2 state directory: absent (its parent must exist) or an empty directory
+    // Who holds the mas-bandwidth domain on v2, and the workspace's organisation: v2's rule for its repositories and machines
+    // (app/broker/policy.cpp holds_mas_domain), which v1 had not. Empty: read off v1 (importer_domain.h).
+    std::string mas_owner, workspace_org;
     std::string client_dir;  // v1's window directory (~/.nexus/client); empty: not given
     std::string home_dir;    // the home of the login v1 runs as; --to may be inside it; empty: not given
     // Test seam: called once --to is pinned, with the pinned file system; returns a file system that wraps it (a
