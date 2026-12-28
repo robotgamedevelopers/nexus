@@ -210,6 +210,11 @@ void an_unwritten_person_prompt_survives_ordered_shutdown() {
             CHECK(r.snap().stopped_by_person && r.snap().open_turn == 0 && r.snap().queue.empty());
             CHECK(r.count(kFirstWaitingPrompt) == 0 && r.count(kLaterQueuedPrompt) == 0);
         } else {
+            // The separate own turn can still owe a wake. Finishing it must release the original prompt first.
+            if (r.snap().open_turn_is_wake) {
+                CHECK(r.count(kFirstWaitingPrompt) == 0 && r.count(kLaterQueuedPrompt) == 0);
+                r.out(kResult, clock + 21);
+            }
             CHECK(r.snap().open_turn != 0 && r.count(kFirstWaitingPrompt) == 1 && r.count(kLaterQueuedPrompt) == 0);
             JsonValue frame;
             CHECK(parse_json(r.written.back(), frame).is_ok());
@@ -239,6 +244,10 @@ void an_unwritten_person_prompt_survives_driver_exit() {
     CHECK(r.mgr->poll_session("s", 0, 6600).is_ok());
     CHECK(r.mgr->poll_session("s", 0, 6601).is_ok());
     CHECK(r.host.spawned_specs().size() == 2);
+    if (r.snap().open_turn_is_wake) {
+        CHECK(r.count(kFirstWaitingPrompt) == 0 && r.count(kLaterQueuedPrompt) == 0);
+        r.out(kResult, 6602);
+    }
     CHECK(r.snap().open_turn != 0 && r.count(kFirstWaitingPrompt) == 1 && r.count(kLaterQueuedPrompt) == 0);
 
     r.out(kResult, 6700);
