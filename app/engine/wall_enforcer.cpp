@@ -689,7 +689,12 @@ bool is_trusted_helper(const std::string& path, std::string* reason) {
 }
 
 int make_plan_memfd(const std::string& encoded) {
-    const int mfd = ::memfd_create("nxwall-plan", MFD_CLOEXEC);
+    int mfd = ::memfd_create("nxwall-plan", MFD_CLOEXEC);
+    if (mfd >= 0 && mfd < 3) {  // never a standard one: the child's own would be put over it
+        const int up = ::fcntl(mfd, F_DUPFD_CLOEXEC, 3);
+        ::close(mfd);
+        mfd = up;
+    }
     if (mfd < 0) return -1;
     std::size_t off = 0;
     while (off < encoded.size()) {

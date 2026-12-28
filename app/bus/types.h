@@ -133,7 +133,8 @@ struct DriverHolds {
     std::string account = {};
     bool out_of_credits = false;  // until a reset time, or a provider's stated wait, still ahead
     std::uint64_t until_s = 0;    // when that ends, in seconds (0: not known)
-    // Sessions nexus has stopped starting after their failed starts (peer_start.h). It holds no message; a change of it
+    // Sessions nexus has stopped starting after their failed starts (peer_start.h), and tabs that are signed out or out of
+    // credits while another tab of the AI is not (driver_holds_feed.h). It holds no message; a change of it
     // is a change of what the bus waits for, so what waits is tried again (BusEngine::set_driver_holds).
     std::uint32_t starts_held = 0;
     bool operator==(const DriverHolds& o) const {

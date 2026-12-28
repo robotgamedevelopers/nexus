@@ -14,6 +14,8 @@
 #include <vector>
 
 #if !defined(_WIN32)
+#include "spawn_posix.h"
+
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -633,78 +635,69 @@ public:
         for (auto& s : argv_strs) argv.push_back(s.data());
         argv.push_back(nullptr);
 
-        int in_pipe[2]{-1, -1};
-        int out_pipe[2]{-1, -1};
-        // The vendor's stderr, a pipe of its own that the handle drains (row 2.12), never the server's.
-        int err_pipe[2]{-1, -1};
-        if (::pipe(in_pipe) != 0) return Status::failed("stdin pipe failed");
-        if (::pipe(out_pipe) != 0) {
-            ::close(in_pipe[0]); ::close(in_pipe[1]);
-            return Status::failed("stdout pipe failed");
+        std::vector<int> kept;
+        for (int fd : preserve_fds) {
+            if (fd < 3) continue;
+            if (fd == INT_MAX || ::fcntl(fd, F_GETFD) < 0)
+                return Status::refused("driver's preserved descriptor is not open: " + std::to_string(fd));
+            kept.push_back(fd);
         }
-        if (::pipe(err_pipe) != 0) {
-            ::close(in_pipe[0]); ::close(in_pipe[1]);
-            ::close(out_pipe[0]); ::close(out_pipe[1]);
-            return Status::failed("stderr pipe failed");
-        }
-        Status nonblocking = set_nonblocking(in_pipe[1]);
-        if (nonblocking.is_ok()) nonblocking = set_nonblocking(out_pipe[0]);
-        if (nonblocking.is_ok()) nonblocking = set_nonblocking(err_pipe[0]);
-        if (!nonblocking.is_ok()) {
-            ::close(in_pipe[0]); ::close(in_pipe[1]);
-            ::close(out_pipe[0]); ::close(out_pipe[1]);
-            ::close(err_pipe[0]); ::close(err_pipe[1]);
-            return nonblocking;
-        }
+        std::sort(kept.begin(), kept.end());
+        kept.erase(std::unique(kept.begin(), kept.end()), kept.end());
+
+        using core::platform::Handle;
+        Handle child_in, parent_in, parent_out, child_out, parent_err, child_err;
+        if (!posix_spawn_detail::make_pipe(child_in, parent_in)) return Status::failed("stdin pipe failed");
+        if (!posix_spawn_detail::make_pipe(parent_out, child_out)) return Status::failed("stdout pipe failed");
+        if (!posix_spawn_detail::make_pipe(parent_err, child_err)) return Status::failed("stderr pipe failed");
+        for (const Handle* end : {&parent_in, &parent_out, &parent_err})
+            if (Status nonblocking = set_nonblocking(static_cast<int>(end->get())); !nonblocking.is_ok()) return nonblocking;
+
+        const int sources[] = {static_cast<int>(child_in.get()), static_cast<int>(child_out.get()),
+                               static_cast<int>(child_err.get())};
+        const int* const preserved = kept.data();
+        const std::size_t preserved_count = kept.size();
+        const int descriptor_limit = posix_spawn_detail::open_fd_limit();
+        const char* cwd = spec.cwd.empty() ? nullptr : spec.cwd.c_str();
+        char* const* const child_argv = argv.data();
+        char* const* const child_env = envp.data();
         const pid_t pid = ::fork();
-        if (pid < 0) {
-            ::close(in_pipe[0]); ::close(in_pipe[1]);
-            ::close(out_pipe[0]); ::close(out_pipe[1]);
-            ::close(err_pipe[0]); ::close(err_pipe[1]);
-            return Status::failed("fork failed");
-        }
+        if (pid < 0) return Status::failed("fork failed");
         if (pid == 0) {
             // Either side's setpgid is enough; process_group.h says which answers mean it is done.
             if (establish_child_group(::getpid(), ::setpgid, own_group) != 0) ::_exit(126);
             (void)::signal(SIGPIPE, SIG_DFL);
-            ::dup2(in_pipe[0], STDIN_FILENO);
-            ::dup2(out_pipe[1], STDOUT_FILENO);
-            ::dup2(err_pipe[1], STDERR_FILENO);
-            ::close(in_pipe[0]); ::close(in_pipe[1]);
-            ::close(out_pipe[0]); ::close(out_pipe[1]);
-            ::close(err_pipe[0]); ::close(err_pipe[1]);
-            if (!spec.cwd.empty()) {
-                if (::chdir(spec.cwd.c_str()) != 0) ::_exit(126);
+            for (int target = STDIN_FILENO; target <= STDERR_FILENO; ++target) {
+                while (::dup2(sources[target], target) < 0)
+                    if (errno != EINTR) ::_exit(126);
             }
-            for (int pfd : preserve_fds) {
-                if (pfd >= 3) {
-                    const int flags = ::fcntl(pfd, F_GETFD);
-                    if (flags >= 0) (void)::fcntl(pfd, F_SETFD, flags & ~FD_CLOEXEC);
-                }
+            posix_spawn_detail::close_unlisted(preserved, preserved_count, descriptor_limit);
+            for (std::size_t i = 0; i < preserved_count; ++i) {
+                const int flags = ::fcntl(preserved[i], F_GETFD);
+                if (flags < 0 || ::fcntl(preserved[i], F_SETFD, flags & ~FD_CLOEXEC) < 0) ::_exit(126);
             }
+            if (cwd != nullptr && ::chdir(cwd) != 0) ::_exit(126);
             // Strictly execve with the explicit scrubbed environment; never fall back to execvp/PATH.
-            ::execve(argv[0], argv.data(), envp.data());
+            ::execve(child_argv[0], child_argv, child_env);
             ::_exit(127);
         }
+        child_in.reset();
+        child_out.reset();
+        child_err.reset();
         // No ready pipe and no deadline. A child that already exec'd or exited set its own group
         // first; poll_exit reports the exit, so do not abandon it. process_group.h says which
         // answers mean the child leads its own group, macOS's passing EPERM among them.
         const int group_errno = establish_child_group(pid, ::setpgid, ::getpgid, yield_to_child);
-        ::close(in_pipe[0]);
-        ::close(out_pipe[1]);
-        ::close(err_pipe[1]);
         if (group_errno != 0) {
-            ::close(in_pipe[1]);
-            ::close(out_pipe[0]);
-            ::close(err_pipe[0]);
             abandon_child(pid);
             return Status::failed("POSIX driver did not establish its process group: errno " +
                                   std::to_string(group_errno));
         }
-        (void)::fcntl(in_pipe[1], F_SETFD, FD_CLOEXEC);
-        (void)::fcntl(out_pipe[0], F_SETFD, FD_CLOEXEC);
-        (void)::fcntl(err_pipe[0], F_SETFD, FD_CLOEXEC);
-        out = std::make_unique<PosixHandle>(pid, in_pipe[1], out_pipe[0], err_pipe[0]);
+        out = std::make_unique<PosixHandle>(pid, static_cast<int>(parent_in.get()), static_cast<int>(parent_out.get()),
+                                            static_cast<int>(parent_err.get()));
+        (void)parent_in.release();
+        (void)parent_out.release();
+        (void)parent_err.release();
         return Status::ok();
     }
 

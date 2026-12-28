@@ -719,7 +719,8 @@ void a_stop_tells_the_parent_only_after_commit() {
         bool stopped = false;
         r.wire->on_answered = [&] {
             r.eng->stop(saving);
-            CHECK(notices.size() == 1 && notices.front() == engine::kRenewalWorstMs);
+            // Counted from the request, a moment ago.
+            CHECK(notices.size() == 1 && notices.front() > engine::kRenewalWorstMs / 2 && notices.front() <= engine::kRenewalWorstMs);
             stopped = true;
         };
         while (jobs->run_next_manual_work()) {}

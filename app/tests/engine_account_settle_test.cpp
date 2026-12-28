@@ -3,6 +3,7 @@
 // Supervisor::setAccount, supervisor.cpp:648-691): the AI's own account may be another provider's, an account may change
 // provider, a session may come from the retired shared home, and the old account may have been out of credits. Made-up
 // names and tokens, a stand-in process host, everything under the test's own directory.
+#include "app/engine/driver_holds_feed.h"
 #include "app/engine/engine.h"
 #include "app/outbound/tests/check.h"
 #include "claude_token_fixture.h"
@@ -226,9 +227,74 @@ void what_waited_for_the_old_account_goes_on() {
     CHECK(t.snap(one).queue.size() == 1 && t.snap(one).driver_down);
 }
 
+// Another account of the same harness: the conversation stays with the account that held it, and a fresh one starts. A server
+// that opens again on the same account goes on with it.
+void another_account_starts_its_own_conversation() {
+    Server s("conversation");
+    s.start(R"(["a","b"])");
+    const std::string id = s.main_tab();
+    const auto talk = [&](const char* words, const char* conversation) {
+        CHECK(s.eng->drivers().submit_prompt(id, words, nullptr, false, s.clock.now_ms()).is_ok());
+        s.host.enqueue_stdout_all(std::string(R"({"type":"system","subtype":"init","claude_code_version":"2.1.322","session_id":")") + conversation + "\"}");
+        s.host.enqueue_stdout_all(std::string(R"({"type":"result","subtype":"success","is_error":false,"result":"x","session_id":")") + conversation + "\"}");
+        CHECK(s.eng->drivers().poll_session(id, 0, s.clock.now_ms()).is_ok());
+        CHECK(s.snap(id).vendor_session_id == conversation && s.snap(id).open_turn == 0);
+    };
+    const auto resumes = [&] {
+        const auto& argv = s.host.spawned_specs().back().argv;
+        const auto at = std::find(argv.begin(), argv.end(), "--resume");
+        return at == argv.end() || at + 1 == argv.end() ? std::string() : *(at + 1);
+    };
+    talk("first-words", "of-a");
+    s.start(R"(["a","b"])");
+    CHECK(s.snap(id).config.account == "a" && s.snap(id).vendor_session_id == "of-a");
+    talk("second-words", "of-a");
+    CHECK(resumes() == "of-a");
+    const auto said = s.snap(id).transcript.size();
+    s.start(R"(["b"])");
+    CHECK(s.snap(id).config.account == "b" && s.snap(id).vendor_session_id.empty());
+    CHECK(s.snap(id).transcript.size() == said);  // the person sees their conversation as it was, and no word of this
+    talk("third-words", "of-b");
+    CHECK(resumes().empty());
+}
+
+// One tab of bo's is signed out: bo is not, and another AI's message for the good tab is not held. A closed tab holds nothing.
+void one_tabs_hold_is_not_the_ais() {
+    Server s("holds");
+    s.start(R"(["a","b"])");
+    const std::string good = s.main_tab();
+    const std::string bad = s.tab("b");
+    const auto holds = [&] {
+        (void)s.eng->tick_bus();
+        const auto closed = [&](const std::string& id) { return s.eng->drivers().tab_is_open(id); };
+        return engine::driver_holds_of(s.eng->drivers(), s.clock.now_ms(), closed).at("bo");
+    };
+    CHECK(holds() == bus::DriverHolds{});
+    CHECK(s.eng->drivers().submit_prompt(bad, "words", nullptr, false, s.clock.now_ms()).is_ok());
+    s.host.enqueue_stdout_all(R"({"type":"assistant","error":"authentication_failed","message":{"role":"assistant","content":[{"type":"text","text":"Please run /login"}]},"session_id":"v"})");
+    s.host.enqueue_stdout_all(R"({"type":"result","subtype":"success","is_error":true,"result":"Please run /login","session_id":"v"})");
+    CHECK(s.eng->drivers().poll_session(bad, 0, s.clock.now_ms()).is_ok());
+    CHECK(s.snap(bad).sign_in_held && !s.snap(good).sign_in_held);
+    const auto one = holds();
+    CHECK(!one.signed_out && one.starts_held == 1);  // counted, so that its sign-in tries the mail again
+    bus::SendRequest mail;
+    mail.from_ai = "bo";
+    mail.to = "bo";
+    mail.subject = "s";
+    mail.body = "mail-for-the-good-tab";
+    CHECK(s.eng->bus().send(mail).status.ok);
+    for (int i = 0; i < 4; ++i) (void)s.eng->tick_bus();
+    CHECK(s.host.sent("mail-for-the-good-tab") == 1);
+    // With the good tab closed bo is signed out; with the bad one closed instead, it is not.
+    CHECK(s.eng->bus().archive_session(std::stoull(bad)).ok);
+    CHECK(holds() == bus::DriverHolds{});
+}
+
 }  // namespace
 
 int main() {
+    another_account_starts_its_own_conversation();
+    one_tabs_hold_is_not_the_ais();
     to_another_provider();
     nothing_to_run_on();
     from_the_retired_shared_home();

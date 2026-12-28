@@ -2578,8 +2578,12 @@ done
                             if (!cst.is_ok()) std::fprintf(stderr, "keep-out /tmp: %s\n", cst.message().c_str());
                             CHECK(cst.is_ok());
                             for (int fd : cfds) ::close(fd);
-                            // Its mode changed by the AI is put back at the next start.
-                            CHECK(::chmod(cenv.at("CLAUDE_CODE_TMPDIR").c_str(), 0755) == 0);
+                            // Private at every start: the first pass leaves it 0755, as an AI could, and the second
+                            // start puts it back.
+                            const char* own_tmp = cenv.at("CLAUDE_CODE_TMPDIR").c_str();
+                            struct stat tmp_st{};
+                            CHECK(::stat(own_tmp, &tmp_st) == 0 && (tmp_st.st_mode & 07777) == 0700);
+                            if (turn == 0) CHECK(::chmod(own_tmp, 0755) == 0);
                         }
                     }
 #if defined(__APPLE__)

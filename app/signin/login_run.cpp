@@ -4,6 +4,8 @@
 #include "login_home.h"
 #include "vendor_login.h"
 
+#include "../drivers/spawn_posix.h"
+
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -79,10 +81,16 @@ pid_t start(const LoginCommand& command, const std::string& cwd, int in, int out
         errno = EINVAL;
         return -1;
     }
-    const long most = ::sysconf(_SC_OPEN_MAX);
-    const int limit = most <= 0 || most > 65536 ? 65536 : static_cast<int>(most);
-    const int* const keep = command.keep.data();
-    const std::size_t kept = command.keep.size();
+    const int limit = drivers::posix_spawn_detail::open_fd_limit();
+    std::vector<int> sorted(command.keep);
+    std::sort(sorted.begin(), sorted.end());
+    sorted.erase(std::unique(sorted.begin(), sorted.end()), sorted.end());
+    if (!sorted.empty() && sorted.front() < 3) {
+        errno = EBADF;
+        return -1;
+    }
+    const int* const keep = sorted.data();
+    const std::size_t kept = sorted.size();
     const pid_t pid = ::fork();
     if (pid != 0) return pid;
     // Only calls that are safe between fork and exec from here on.
@@ -90,11 +98,9 @@ pid_t start(const LoginCommand& command, const std::string& cwd, int in, int out
     if (terminal) (void)::ioctl(in, TIOCSCTTY, 0);
     // `in`, `out` and `err` are above 2 (above_two), so none of these lands on another.
     if (::dup2(in, 0) < 0 || ::dup2(out, 1) < 0 || ::dup2(err, 2) < 0 || ::chdir(cwd.c_str()) != 0) ::_exit(126);
-    for (int fd = 3; fd < limit; ++fd) {
-        bool wanted = false;
-        for (std::size_t i = 0; i < kept; ++i) wanted = wanted || keep[i] == fd;
-        if (wanted) (void)::fcntl(fd, F_SETFD, 0);
-        else ::close(fd);
+    drivers::posix_spawn_detail::close_unlisted(keep, kept, limit);
+    for (std::size_t i = 0; i < kept; ++i) {
+        if (::fcntl(keep[i], F_SETFD, 0) != 0) ::_exit(126);
     }
     for (int s = 1; s < NSIG; ++s) (void)::signal(s, SIG_DFL);
     sigset_t none;

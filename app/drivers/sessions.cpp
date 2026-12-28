@@ -1191,6 +1191,14 @@ void DriverSessionManager::configure_adapter_context(Runtime& rt) {
     rt.adapter->set_agent_parent_context(std::move(ctx));
 }
 
+void SessionSnapshot::disown_conversation() {
+    if (vendor_session_id.empty()) return;
+    vendor_session_id.clear();
+    // What the conversation held: the harness's goal, and the standing instructions a new one is given again.
+    goal = {};
+    instructions_carried = false;
+}
+
 bool DriverSessionManager::apply_credits_book_if_idle(SessionSnapshot& s, std::uint64_t now_ms) {
     if (s.config.account.empty() || s.credits.out()) return false;
     if (s.open_turn != 0 || s.child_count != 0) return false;
@@ -1674,15 +1682,18 @@ Status DriverSessionManager::create_or_update_session(const SessionConfig& cfg) 
         }
     }
     if (it->second.snap.config.harness != cfg.harness || !it->second.adapter) {
-        // Another harness knows nothing of the conversation the old one kept: its first start makes a new one.
-        // The goal was that conversation's.
-        if (it->second.snap.config.harness != cfg.harness) {
-            it->second.snap.vendor_session_id.clear();
-            it->second.snap.goal = {};
-        }
         it->second.adapter = std::make_unique<HarnessAdapter>(cfg.harness);
     }
     const bool other_account = it->second.snap.config.account != cfg.account;
+    // The harness's conversation belongs to the account that held it: another is not asked to resume it, and starts afresh
+    // (v1 supervisor.cpp:2183-2212). A login of the same account, renewed or new, changes nothing here.
+    if (other_account || it->second.snap.config.harness != cfg.harness) {
+        if (!it->second.snap.vendor_session_id.empty()) {
+            log_line("nexus drivers[" + cfg.session_id + "]: another account's conversation is not resumed: a fresh one starts");
+            it->second.adapter = std::make_unique<HarnessAdapter>(cfg.harness);
+        }
+        it->second.snap.disown_conversation();
+    }
     it->second.snap.config = cfg;
     if (other_account) {
         // Whether an account may run past its limit is the account's, and the new one has said nothing yet. What the

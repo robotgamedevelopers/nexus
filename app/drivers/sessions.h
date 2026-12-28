@@ -163,6 +163,8 @@ struct SessionSnapshot {
         if (instructions_carried) instructions_owed = true;
         instructions_carried = false;
     }
+    // The session goes to another account or harness: its harness conversation stays with the old one.
+    void disown_conversation();
     bool loaded_from_dirty_tree = false;
     bool open_turn_is_peer = false;
     bool open_turn_is_wake = false;
