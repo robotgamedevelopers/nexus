@@ -16,6 +16,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -54,6 +55,10 @@ public:
         return written_;
     }
 
+    // Read only after joining the server thread.
+    bool closed_input = false;
+    bool signalled = false;
+
 private:
     class Handle final : public drivers::ProcessHandle {
     public:
@@ -63,7 +68,10 @@ private:
             if (line.find("go on") != std::string_view::npos) host_.written_ = true;
             return drivers::Status::ok();
         }
-        drivers::Status close_stdin() override { return drivers::Status::ok(); }
+        drivers::Status close_stdin() override {
+            host_.closed_input = true;
+            return drivers::Status::ok();
+        }
         drivers::Status read_lines(int, std::vector<std::string>& out, bool& eof) override {
             std::lock_guard<std::mutex> g(host_.mu_);
             out.assign(host_.lines_.begin(), host_.lines_.end());
@@ -71,8 +79,13 @@ private:
             eof = false;
             return drivers::Status::ok();
         }
-        drivers::ProcessExit poll_exit() override { return {}; }
-        drivers::Status terminate(bool) override { return drivers::Status::ok(); }
+        drivers::ProcessExit poll_exit() override {
+            return drivers::ProcessExit{host_.closed_input || host_.signalled, 0, std::nullopt};
+        }
+        drivers::Status terminate(bool) override {
+            host_.signalled = true;
+            return drivers::Status::ok();
+        }
         std::int64_t pid() const override { return 6001; }
         drivers::Status detach_for_handover(drivers::HandoverProcessState&) override {
             return drivers::Status::refused("handover unused in fixture");
@@ -163,10 +176,11 @@ const char* run(const fs::path& state, const char* repo_root) {
     struct Join {
         cp::Handle& end;
         std::thread& t;
-        ~Join() {
+        void finish() {
             end.reset();
-            t.join();
+            if (t.joinable()) t.join();
         }
+        ~Join() { finish(); }
     } join{core_end, child};
 
     ci::Session session{ci::Role::core};
@@ -216,6 +230,10 @@ const char* run(const fs::path& state, const char* repo_root) {
             return "a chunk came with no message from the parent";
     }
     if (link.sends != sends) return "the window sent something, so the check proves nothing";
+    // The real server loop must translate a closed parent link into an ordered stop. The harness
+    // exits on EOF, so an immediate close instead would signal a driver that needed no signal.
+    join.finish();
+    if (!host.closed_input || host.signalled) return "the parent closed the link, but the driver did not get a clean EOF";
     return nullptr;
 }
 
