@@ -1203,7 +1203,7 @@ void test_resume_prompt_precedes_cut_mail_while_antigravity_loads() {
     CHECK(submit_window_prompt(*box.eng, box.seq, sid, person));
     CHECK(!box.eng->bus().stopped("wren"));
     box.settle();
-    (void)box.eng->bus().dispatch_session(std::stoull(sid));
+    CHECK(box.eng->bus().dispatch_cut_replays() == 1);
     CHECK(box.count_from(replay, "\"method\":\"session/load\"") == 1);
     CHECK(box.eng->drivers().driver_not_ready(sid));
     CHECK(box.count_from(replay, mail) == 0 && box.count_from(replay, person) == 0);
@@ -1213,8 +1213,11 @@ void test_resume_prompt_precedes_cut_mail_while_antigravity_loads() {
     dr::SessionSnapshot saved;
     bool move_over = false;
     if (!records.load(*record, saved, move_over).is_ok()) { CHECK(false); return; }
-    CHECK(saved.open_turn == 0 && !saved.queue.empty());
-    CHECK(!saved.queue.empty() && saved.queue.front().text == person && !saved.queue.front().is_peer);
+    CHECK(saved.open_turn == 0 && saved.queue.size() == 2);
+    if (saved.queue.size() == 2) {
+        CHECK(saved.queue.front().text == person && saved.queue.front().resumes_stopped_session);
+        CHECK(saved.queue.back().text.find(mail) != std::string::npos && saved.queue.back().replay_order != 0);
+    }
 
     if (!box.host.answer_antigravity_load()) { CHECK(false); return; }
     for (int i = 0; i < 12; ++i) {
