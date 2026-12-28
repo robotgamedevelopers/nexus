@@ -466,6 +466,58 @@ void test_crash_is_unknown_and_repeats() {
     CHECK(r.snap().ended.block().find("possibly repeated (nexus restarted before") != std::string::npos);
 }
 
+void test_crash_seals_saved_reply_once() {
+    Rig r;
+    r.start();
+    std::uint64_t cut_turn = 0;
+    CHECK(r.mgr->submit_prompt("a", "peer prompt", &cut_turn, true, r.now).is_ok());
+    CHECK(cut_turn != 0 && r.snap().open_turn_is_peer);
+    const std::string partial = "Partial reply before the crash.\n";
+    r.host.enqueue_stdout_all(proto::encode_driver_message(proto::Text{cut_turn, partial}));
+    r.poll(0);
+    // Storing a queued prompt also checkpoints the unsealed reply without ending its turn.
+    CHECK(r.prompt("next prompt") == 0);
+    st::Bytes raw;
+    SessionSnapshot stored;
+    CHECK(r.store->try_get_bytes(DriverSessionManager::kSessionKind, "a", raw));
+    CHECK(decode_session_record(st::ByteSpan(raw), stored).is_ok());
+    CHECK(stored.open_turn == cut_turn && stored.open_turn_is_peer && stored.growing_text == partial);
+
+    const std::string fresh = "A separate reply on the next turn.\n";
+    const auto check_replies = [&](std::uint64_t next_turn) {
+        CHECK(r.snap().growing_text.empty());
+        std::size_t replies = 0;
+        for (const auto& item : r.snap().transcript) {
+            if (item.kind != SessionSnapshot::TranscriptItem::Kind::AiText) continue;
+            if (replies++ == 0) {
+                CHECK(item.turn == cut_turn && item.peer && item.text == partial);
+            } else {
+                CHECK(item.turn == next_turn && !item.peer && !item.continues && item.text == fresh);
+            }
+        }
+        CHECK(replies == (next_turn == 0 ? 1u : 2u));
+    };
+    for (int i = 0; i < 2; ++i) {
+        // Lose the server without a stop checkpoint, then reopen the same store.
+        r.mgr.reset();
+        r.store.reset();
+        r.open();
+        CHECK(r.snap().open_turn == 0);
+        check_replies(0);
+    }
+
+    r.poll(1);
+    r.poll(1);
+    CHECK(r.snap().open_turn > cut_turn && r.snap().open_turn_is_wake);
+    r.done(r.snap().open_turn);
+    const std::uint64_t next_turn = r.snap().open_turn;
+    CHECK(next_turn > cut_turn && !r.snap().open_turn_is_wake && !r.snap().open_turn_is_peer);
+    CHECK(r.written.back().find("next prompt") != std::string::npos);
+    r.host.enqueue_stdout_all(proto::encode_driver_message(proto::Text{next_turn, fresh}));
+    r.done(next_turn);
+    check_replies(next_turn);
+}
+
 // nexus_own: the list names each notice and its conversation, and the release takes it off by that id, for that AI only,
 // its lines in the answer; across a restart it stays off.
 void test_list_and_release() {
@@ -577,6 +629,29 @@ void test_job_started_in_the_grace() {
     CHECK(r.host.job_signals.size() == 2);
     r.poll(kJobTermGraceMs);
     CHECK(r.host.job_signals.size() == 4 && r.host.job_signals[2].force && r.host.job_signals[3].force);
+}
+
+void test_server_stop_sweeps_job_of_preparked_driver() {
+    Rig r;
+    const std::int64_t root = r.start();
+    r.host.ignore_term = true;
+    CHECK(r.mgr->restart_driver("a", r.now).is_ok());
+    CHECK(r.host.job_signals.empty());
+
+    r.host.table.push_back(row(5001, root, 5001, "make"));
+    r.host.on_signal = [&](const MockProcessHost::JobSignal& signal) {
+        CHECK(signal.group && signal.id == 5001);
+        if (signal.force) r.host.table = {row(root, 1, root, "harness", 5)};
+    };
+    r.mgr->end_drivers([&] { return r.now; }, [&](int ms) { r.now += ms; });
+    CHECK(r.host.job_signals.size() == 2);
+    CHECK(!r.host.job_signals.front().force && r.host.job_signals.back().force);
+
+    st::Bytes raw;
+    SessionSnapshot stored;
+    CHECK(r.store->try_get_bytes(DriverSessionManager::kSessionKind, "a", raw));
+    CHECK(decode_session_record(st::ByteSpan(raw), stored).is_ok());
+    CHECK(has(stored.ended.lines, "make (pid 5001): ended: nexus asked it to stop at "));
 }
 
 // /clear: what became of the old driver's jobs is said in the fresh context, and a notice already owed is not lost.
@@ -806,12 +881,14 @@ int main(int argc, char** argv) {
     test_stop_waits_for_jobs(true);
     test_upgrade_waits_for_job_cleanup();
     test_crash_is_unknown_and_repeats();
+    test_crash_seals_saved_reply_once();
     test_list_and_release();
     test_swap_carries_the_jobs();
     test_reused_root_pid_is_not_the_driver();
     test_a_look_collects_no_exit();
     test_old_finished_jobs_are_not_news();
     test_job_started_in_the_grace();
+    test_server_stop_sweeps_job_of_preparked_driver();
     test_clear_keeps_the_notice();
     test_cause_is_nexus_when_it_killed_it();
     std::printf("ended work: passed\n");

@@ -146,8 +146,7 @@ Status DriverSessionManager::take_muse_model_answer(Runtime& rt, std::string_vie
     taken = true;
     const JsonValue* error = doc.get("error");
     if (error && !error->is_null()) {
-        rt.muse_model.clear();  // whatever it runs, not the one chosen: the next prompt asks again
-        return end_unbegun_muse_turn(rt, refused_words("session/setModel", error), now_ms);
+        return end_unbegun_muse_turn(rt, refused_words("session/setModel", error), now_ms, true);
     }
     if (rt.unsent_prompt.empty()) return end_unbegun_muse_turn(rt, {}, now_ms);
     rt.muse_model_req = 0;
@@ -155,12 +154,26 @@ Status DriverSessionManager::take_muse_model_answer(Runtime& rt, std::string_vie
 }
 
 // The open turn ends and Muse has had nothing of it: it failed (why), or the person stopped it before its prompt went.
-Status DriverSessionManager::end_unbegun_muse_turn(Runtime& rt, std::string why, std::uint64_t now_ms) {
+Status DriverSessionManager::end_unbegun_muse_turn(Runtime& rt, std::string why, std::uint64_t now_ms,
+                                                   bool model_refused) {
     rt.muse_model_req = 0;
     const bool stopped = rt.unsent_prompt.empty();
+    const std::uint64_t turn = rt.snap.open_turn;
+    std::optional<SessionSnapshot::QueuedPrompt> unwritten;
+    if (model_refused) {
+        const std::string refused_model = std::exchange(rt.muse_model, {});
+        if (!stopped && turn != 0) {
+            unwritten = rt.deferred_person_prompt;
+            if (!rt.unsent_peer_text.empty()) {
+                unwritten = SessionSnapshot::QueuedPrompt{rt.unsent_peer_text, true, false, true, {}, rt.unsent_peer_give};
+            }
+            if (unwritten) rt.muse_refused_model = refused_model;
+        }
+    }
     rt.unsent_prompt.clear();
     rt.unsent_peer_text.clear();
-    const std::uint64_t turn = rt.snap.open_turn;
+    rt.unsent_peer_give = 0;
+    rt.deferred_person_prompt.reset();
     if (turn == 0) return Status::ok();
     // The instructions the prompt carried go with the next one, and the notice of ended work.
     take_back_ended_notice(rt);
@@ -175,7 +188,7 @@ Status DriverSessionManager::end_unbegun_muse_turn(Runtime& rt, std::string why,
     failed.turn = turn;
     failed.code = proto::ErrorCode::Harness;
     failed.cause = std::move(why);
-    return apply_driver_message(rt, failed, now_ms);
+    return apply_driver_message(rt, failed, now_ms, unwritten ? &*unwritten : nullptr);
 }
 
 // v1's 45 s for a call (driver.py Rpc._call): the turn fails, and a host that answers nothing is not asked again: the next

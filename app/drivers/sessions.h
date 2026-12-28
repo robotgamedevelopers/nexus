@@ -738,6 +738,7 @@ private:
         MuseBoot muse_settle;
         std::string muse_model;
         std::uint64_t muse_model_req = 0;
+        std::string muse_refused_model;
         std::uint64_t muse_model_since_ms = 0;
         // A /restart whose fresh drivers are not all seen alive yet (restart.cpp; AppRestart.tla pending, seen).
         // Not persisted: a server that ends meanwhile keeps the stop.
@@ -767,6 +768,8 @@ private:
         std::uint64_t discard_steers_for_turn = 0;
         // The open turn's prompt line, not written yet: Claude is in a turn of its own (HarnessAdapter::prompt_waits).
         std::string unsent_prompt;
+        // The person's original prompt, already shown, while Claude or Muse has yet to take its first write.
+        std::optional<SessionSnapshot::QueuedPrompt> deferred_person_prompt;
         // That prompt's own words when another AI's: they go back to the queue if the line is never written.
         std::string unsent_peer_text;
         std::uint64_t unsent_peer_give = 0;
@@ -899,6 +902,7 @@ private:
     Status adopt_own_turn(Runtime& rt, std::string prompt, std::uint64_t now_ms);
     // The person stopped the open turn: a prompt not yet written is never sent, and Claude's own turn ends the turn.
     void drop_unsent_prompt(Runtime& rt);
+    bool requeue_deferred_person_prompt(Runtime& rt);
     // Another AI's prompt that never reached the harness is the queue's first again.
     static void give_back_unsent_peer(std::string text, std::uint64_t give,
                                       std::deque<SessionSnapshot::QueuedPrompt>& queue);
@@ -992,15 +996,18 @@ private:
     static std::uint64_t begun_turn(const Runtime& rt) { return rt.muse_model_req != 0 ? 0 : rt.snap.open_turn; }
     Status send_muse_model(Runtime& rt, std::string prompt_line);
     Status take_muse_model_answer(Runtime& rt, std::string_view line, std::uint64_t now_ms, bool& taken);
-    Status end_unbegun_muse_turn(Runtime& rt, std::string why, std::uint64_t now_ms);
+    Status end_unbegun_muse_turn(Runtime& rt, std::string why, std::uint64_t now_ms, bool model_refused = false);
     Status check_muse_model_deadline(Runtime& rt, std::uint64_t now_ms);
-    Status apply_driver_message(Runtime& rt, const proto::DriverMessage& msg, std::uint64_t now_ms);
-    Status apply_driver_message_unflushed(Runtime& rt, const proto::DriverMessage& msg, std::uint64_t now_ms);
+    Status apply_driver_message(Runtime& rt, const proto::DriverMessage& msg, std::uint64_t now_ms,
+                                const SessionSnapshot::QueuedPrompt* retry_prompt = nullptr);
+    Status apply_driver_message_unflushed(Runtime& rt, const proto::DriverMessage& msg, std::uint64_t now_ms,
+                                          const SessionSnapshot::QueuedPrompt* retry_prompt = nullptr);
     Status push_pending_steers(Runtime& rt, std::uint64_t now_ms);
     std::string turn_prompt(const Runtime& rt, std::string_view prompt, bool with_ended_work, bool with_return) const;
     std::string turn_line(const Runtime& rt, const std::string& full_prompt, std::uint64_t turn,
                           std::uint64_t p0_req_id, bool is_wake, bool is_peer) const;
     bool queued_prompt_fits(const Runtime& rt, std::string_view prompt, bool is_peer) const;
+    bool unwritten_work_fits(const Runtime& rt) const;
     static constexpr std::string_view kPromptLineTooLarge = "prompt line exceeds harness max write line bytes";
     static constexpr std::string_view kSessionRecordTooLarge =
         "session record with this turn would exceed the store's max value bytes";
@@ -1100,7 +1107,7 @@ private:
     void park_at_shutdown(Runtime& rt, bool graceful);
     Status persist_shutdown_session(Runtime& rt);
     void store_driver_end(Runtime& rt);
-    void poll_reaps(std::uint64_t now_ms);
+    void poll_reaps(std::uint64_t now_ms, bool ending_server = false);
     bool old_driver_ending(const std::string& session_id) const;
     // A start that cannot wait for the old driver's grace: it is KILLed now, so two never run on one conversation.
     void kill_old_drivers(const std::string& session_id);
