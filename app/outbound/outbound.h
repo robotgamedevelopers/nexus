@@ -97,8 +97,13 @@ struct TlsDial {
     std::uint16_t port = 443;
     std::vector<std::string> groups;
     std::vector<std::string> ciphers;
-    std::uint64_t deadline_ms = 0;  // on the client's clock
-    std::uint64_t budget_ms = 0;    // the same deadline as a budget from the dial, for a backend with its own clock
+    // The clock every deadline of this connection is counted on. The backend keeps a copy for the stream it returns.
+    // Empty: the backend's own, and budget_ms then bounds the whole connection.
+    ClockMsFn clock;
+    std::uint64_t deadline_ms = 0;  // on `clock`
+    // How long connecting may take, `before_tls` and the handshake included. Never more than connecting: each write and
+    // read after it has the deadline it is given.
+    std::uint64_t budget_ms = 0;
     const std::atomic<bool>* cancel = nullptr;
     BeforeTls before_tls;  // empty: TLS from the first byte
 };
