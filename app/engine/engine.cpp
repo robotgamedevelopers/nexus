@@ -6646,6 +6646,7 @@ Status UnifiedWindowEngine::render_surface_rgba(
     float frame_scale,
     core::window::TextCaret* text_caret,
     bool follow_active_tab) {
+    apply_prompt_file_inbox();
     const float scale = frame_scale > 0.0f ? frame_scale : cfg_.scale;
     const float width_points = static_cast<float>(width_px) / scale;
     const float height_points = static_cast<float>(height_px) / scale;
@@ -7008,6 +7009,7 @@ void UnifiedWindowEngine::follow_link(double now_sec) {
 
 void UnifiedWindowEngine::route_input(const core::interface::Input& input) {
     using core::interface::InputKind;
+    apply_prompt_file_inbox();
     // Input is stamped with the clock frames are drawn on: the test's held time where one is injected
     // (frame_time_override), so a desktop test holds one time for paint and input alike.
     const auto input_at = cfg_.frame_time_override ? cfg_.frame_time_override(input_frame_seq_)

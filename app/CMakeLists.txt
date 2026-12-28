@@ -349,6 +349,7 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/session_actions.cpp
         engine/prompt_keys.cpp
         engine/prompt_file.cpp
+        engine/prompt_shot.cpp
         engine/secret_service.h
         engine/secret_service.cpp
         engine/session_life.cpp

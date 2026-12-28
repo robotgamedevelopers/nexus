@@ -8,6 +8,7 @@
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -58,8 +59,6 @@ std::string file_bytes(const fs::path& path) {
     std::ifstream in(path, std::ios::binary);
     return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
 }
-
-bool has(const std::string& text, std::string_view part) { return text.find(part) != std::string::npos; }
 
 bool has_line(const std::string& text, std::string_view sentence) {
     std::size_t at = 0;
@@ -225,12 +224,12 @@ void draft_takes_a_file(const char* repo_root) {
     nowhere.text = "NOT-INSERTED";
     engine.take_clipboard(nowhere, cp::Handle{});
     CHECK(shell.focused_composer_session() == 0);
-    CHECK(shell.draft_for_session(101).quoted_images.empty());
+    CHECK(engine.shown_session() == 101);
+    // Listed at once, still empty: the missing file is read when finish_prompt_files runs.
+    const auto* unfocused_chip = find_chip(shell.draft_for_session(101).quoted_images, "missing-notes.txt");
+    CHECK(unfocused_chip != nullptr && unfocused_chip->original_bytes.empty());
     CHECK(shell.draft_for_session(101).text.empty());
-    const std::string unfocused = shell.problem_lines().of(101);
-    CHECK(has(unfocused, "nexus-window:"));
-    CHECK(has(unfocused, "drop"));
-    CHECK(has(unfocused, "missing-notes.txt"));
+    CHECK(shell.problem_lines().of(101).empty());
 
     std::vector<std::uint8_t> rgba;
     nexus::core::window::TextCaret caret{};
@@ -309,9 +308,44 @@ void draft_takes_a_file(const char* repo_root) {
         CHECK(draft.quoted_images.size() == 1);
         if (draft.quoted_images.size() == 1) {
             CHECK(draft.quoted_images[0].path == "pasted-image.png");
-            CHECK(bytes_of(draft.quoted_images[0].original_bytes) == "made-up-png");
+            CHECK(draft.quoted_images[0].original_bytes.empty());
         }
+        // The handle stays open until the read, off this call, finishes.
+        CHECK(::fcntl(fd, F_GETFD) >= 0);
+        engine.finish_prompt_files(file_read_at);
+        CHECK(draft.quoted_images.size() == 1);
+        if (draft.quoted_images.size() == 1) {
+            CHECK(draft.quoted_images[0].path == "pasted-image.png");
+            CHECK(draft.quoted_images[0].original_bytes.empty());
+        }
+        CHECK(has_line(shell.problem_lines().of(101),
+                       "The clipboard image could not be read within the 32 MiB limit."));
         CHECK(::fcntl(fd, F_GETFD) < 0);
+
+        std::string png_pattern = (dir / "nexus-png-XXXXXX").string();
+        const int png_fd = ::mkstemp(png_pattern.data());
+        CHECK(png_fd >= 0);
+        if (png_fd >= 0) {
+            const unsigned char png[] = {0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 'o', 'k'};
+            CHECK(::write(png_fd, png, sizeof png) == static_cast<ssize_t>(sizeof png));
+            CHECK(::lseek(png_fd, 0, SEEK_SET) == 0);
+            CHECK(::unlink(png_pattern.c_str()) == 0);
+            draft.quoted_images.clear();
+            ci::Input png_in{};
+            png_in.kind = ci::InputKind::paste;
+            png_in.image_bytes = sizeof png;
+            engine.take_clipboard(png_in, cp::Handle(static_cast<cp::native_handle>(png_fd)));
+            CHECK(draft.quoted_images.size() == 1);
+            if (!draft.quoted_images.empty()) CHECK(draft.quoted_images[0].original_bytes.empty());
+            engine.finish_prompt_files(file_read_at);
+            CHECK(draft.quoted_images.size() == 1);
+            if (!draft.quoted_images.empty()) {
+                CHECK(draft.quoted_images[0].path == "pasted-image.png");
+                CHECK(draft.quoted_images[0].original_bytes.size() == sizeof png);
+                CHECK(std::memcmp(draft.quoted_images[0].original_bytes.data(), png, sizeof png) == 0);
+            }
+            CHECK(::fcntl(png_fd, F_GETFD) < 0);
+        }
     }
 #endif
 
@@ -326,10 +360,7 @@ void draft_takes_a_file(const char* repo_root) {
     engine.route_input(failed);
     CHECK(draft.text == "stay");
     CHECK(draft.quoted_images.empty());
-    const std::string refused = shell.problem_lines().of(101);
-    CHECK(has(refused, "nexus-window:"));
-    CHECK(has(refused, "paste"));
-    CHECK(has(refused, "could not be read"));
+    CHECK(shell.problem_lines().of(101) == "Could not read the clipboard.");
     CHECK(fs::exists(good));
 
     fs::remove_all(dir, ec);

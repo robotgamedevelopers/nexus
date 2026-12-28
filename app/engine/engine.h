@@ -11,6 +11,7 @@
 #include "app/drivers/sessions.h"
 #include "app/edges/edges.h"
 #include "app/engine/tab_layout.h"
+#include "app/engine/prompt_file.h"
 #include "app/engine/ai_facts.h"
 #include "app/engine/session_facts.h"
 #include "app/engine/animation_clock.h"
@@ -856,8 +857,12 @@ public:
     sync::Status tick_window_sync();
     void follow_link(double now_sec);   // whether the server is lost, for the window's "Disconnected" card
     void route_input(const core::interface::Input& input);
-    // A paste or a drop, files then an image then text (prompt_file.h). `image` is the picture, closed here.
-    void take_clipboard(const core::interface::Input& input, core::platform::Handle image);
+    // A paste or a drop, files then an image then text (prompt_file.h). `image` is closed when its read ends.
+    // `source` is kept until that drop's reads end.
+    void take_clipboard(const core::interface::Input& input, core::platform::Handle image,
+                        PromptDropSource source = {});
+    // Runs reads a test queued. `now` is the test's clock. The frame path only applies an inbox.
+    void finish_prompt_files(AnimationClock::Clock::time_point now);
 
     // Where the next frames of render_surface_rgba go, when not only into its pixels (window_host.h Target); null: only
     // there. The caller's, and read and written by each frame until set again.
@@ -1002,6 +1007,14 @@ private:
         std::uint64_t upload_id = 0;
     };
     std::map<std::uint64_t, DraftUpload> draft_uploads_;
+    // Clipboard and drop files, read off the frame (prompt_file.cpp). A load's reservation ends when the read does.
+    PromptFileSlot& prompt_file_slot();
+    bool prompt_files_loading() const;
+    void apply_prompt_file_inbox();
+    void prompt_file_note(std::uint64_t session, const std::string& text);
+    std::uint64_t staged_attachment_bytes() const;
+    void queue_prompt_file(PromptFileJob job);
+    std::unique_ptr<PromptFileSlot> prompt_files_;
     // A command pressed while an earlier message's files are on their way: sent after it, in the order pressed.
     struct AfterUpload {
         std::string text;
