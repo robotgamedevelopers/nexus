@@ -109,6 +109,7 @@ Waits(t) == AiOf[t] \in Needs
 \* A driver started for the tab may not take a prompt at once: it boots, or its start may wait (starts_before_prompt).
 Pre(t) == Codex(t) \/ Waits(t)
 Is(d) == d \in Defects
+TrackTimedRecovery == FALSE
 
 VARIABLES
     tab,       \* per tab, what the driver session manager and the bus hold of it (TabState below)
@@ -165,7 +166,8 @@ TabState == [proc : {"live", "none"}, need : {"none", "def", "login"}, boot : {"
              pending : BOOLEAN, seen : BOOLEAN, wait : BOOLEAN, down : BOOLEAN,
              wr : {"ok", "closed", "full"}, closing : BOOLEAN, stale : 0..1, said : BOOLEAN,
              bh : SUBSET Ids, bq : SUBSET Ids, w : SUBSET Ids,
-             fs : 0..3, sh : BOOLEAN, fin : BOOLEAN, tr : SUBSET Ids]
+             fs : 0..3, sh : BOOLEAN, fin : BOOLEAN, tr : SUBSET Ids, refused : BOOLEAN, retryHeld : BOOLEAN,
+             rec : [kind : {"none", "quiet", "work"}, left : 0..120000, runs : 0..3, window : 0..600000]]
 
 Answers == {"none", "ready", "starting", "failed", "waiting", "started"}
 
@@ -217,12 +219,13 @@ Write(C, t, S) ==
 \* start_driver: a fresh process; a Codex one starts its boot.
 Spawn(C, t) ==
     [C EXCEPT !.s[t].proc = "live", !.s[t].boot = IF Codex(t) THEN "init" ELSE "ready",
-              !.s[t].wr = "ok", !.s[t].said = FALSE, !.s[t].down = FALSE, !.s[t].fin = FALSE,
+              !.s[t].wr = "ok", !.s[t].said = FALSE, !.s[t].down = FALSE, !.s[t].fin = FALSE, !.s[t].refused = FALSE,
               !.o.spawned[t] = @ + 1]
 
 \* start_driver with no driver running (pass_start_gate): a start with needs waits for the first; asked again while it
 \* waits, it goes on waiting.
-Start(C, t) == IF ~Waits(t) THEN Spawn(C, t) ELSE IF C.s[t].need # "none" THEN C ELSE [C EXCEPT !.s[t].need = "def"]
+Start(C, t) == IF ~Waits(t) THEN Spawn(C, t) ELSE IF C.s[t].need # "none" THEN C
+               ELSE [C EXCEPT !.s[t].need = "def"]
 
 \* The process ends and the session is reset (the handle's end, then reset_dead_driver).
 Kill(C, t) ==
@@ -239,7 +242,8 @@ OpenTurn(C, t, S) ==
          IF C1.s[t].boot # "ready" \/ C1.s[t].need # "none"
            THEN [c |-> [C1 EXCEPT !.s[t].q = Append(@, S)], r |-> "queued"]
          ELSE IF C1.s[t].wr # "ok" THEN [c |-> C1, r |-> "fail"]
-         ELSE [c |-> Write([C1 EXCEPT !.s[t].turn = IF S = {} THEN "person" ELSE "peer"], t, S),
+         ELSE [c |-> Write([C1 EXCEPT !.s[t].turn = IF S = {} THEN "person" ELSE "peer",
+                                     !.s[t].rec.kind = "none", !.s[t].rec.left = 0], t, S),
                r |-> "open"]
 
 \* drain_queue_internal: the queue's oldest prompt opens a turn, unless the session is stopped, down, in a turn,
@@ -256,7 +260,8 @@ Drain(C, t) ==
                  ELSE [c |-> [R.c EXCEPT !.s[t].q = <<S>> \o @], ok |-> FALSE]
 
 \* Any prompt, the person's or another AI's, tries a held start again from a count of 0 (submit_prompt).
-Retry(C, t) == IF C.s[t].sh THEN [C EXCEPT !.s[t].sh = FALSE, !.s[t].fs = 0] ELSE C
+Retry(C, t) == [C EXCEPT !.s[t].refused = FALSE, !.s[t].sh = FALSE,
+                         !.s[t].fs = IF C.s[t].sh THEN 0 ELSE @]
 
 \* submit_prompt, the person's: it ends the stop and goes first, ahead of everything that waited. wrote: the
 \* prompt was written to the driver (else it waits in the queue, or was not accepted).
@@ -301,6 +306,7 @@ BlankSlate(C, t) ==
     LET x == C.s[t]
         sent == x.proc = "live" /\ x.wr = "ok"
     IN [C EXCEPT !.s[t].stopped = TRUE, !.s[t].awaitP = FALSE, !.s[t].q = PeersOf(@),
+                 !.s[t].rec.kind = IF @ = "work" THEN "quiet" ELSE @,
                  !.s[t].need = IF Fault = "StopKeepsWait" THEN @ ELSE "none",
                  !.s[t].intr = IF x.turn = "none" THEN @ ELSE IF sent \/ @ = "sent" THEN "sent" ELSE "unsent"]
 
@@ -346,13 +352,41 @@ Seen(C, t) ==
 \* (count_failed_start).
 FailedStarts(x) == IF x.fin THEN x.fs ELSE IF x.fs < 3 THEN x.fs + 1 ELSE 3
 
+\* AppOwedWork checks the recovery clock and retry budget. The integration trace takes that clock at the
+\* beginning of each operation and checks what the due work does through the start gate and bus.
+OweRecovery(C, t, kind) ==
+    LET r == C.s[t].rec IN
+    IF ~TrackTimedRecovery \/ r.runs = 3 THEN C
+    ELSE [C EXCEPT !.s[t].rec.kind = IF @ = "work" THEN @ ELSE kind,
+                    !.s[t].rec.left = IF r.kind # "none" THEN @ ELSE <<5000, 30000, 120000>>[r.runs + 1]]
+
+\* A failure can leave already accepted work. It starts on the next poll, independently of a timed continuation.
+DrainOwed(C, t) ==
+    LET x == C.s[t] IN
+    IF x.q = <<>> \/ x.stopped \/ x.awaitP \/ x.sh \/ x.refused \/ C.busStop[AiOf[t]] THEN C
+    ELSE Drain([C EXCEPT !.s[t].down = FALSE], t).c
+
+RecoverDue(C, t) ==
+    LET x == C.s[t]
+        r == x.rec
+    IN IF ~TrackTimedRecovery \/ r.kind = "none" \/ r.left # 0 \/ x.stopped \/ x.awaitP \/ x.pending \/ x.wait \/ x.refused \/ x.sh \/
+          x.need # "none" \/ x.turn # "none" \/ x.boot # "ready" \/ x.closing \/ C.busStop[AiOf[t]]
+       THEN C
+       ELSE LET D == IF r.kind = "work" THEN Kill(C, t) ELSE C
+                R == [D EXCEPT !.s[t].down = FALSE, !.s[t].rec.kind = "none", !.s[t].rec.left = 0,
+                               !.s[t].rec.runs = @ + 1, !.s[t].rec.window = IF r.runs = 0 THEN 600000 ELSE @,
+                               !.s[t].q = IF r.kind = "work" THEN <<{}>> \o @ ELSE @]
+            IN DrainOwed(R, t)
+
 \* fail_codex_boot (an error reply, a timeout, a boot write that fails, an exit before the thread is ready), and
 \* by the rule the same for any fresh driver not seen alive in time. By the rule a restart that waits on this
 \* driver has failed (LatchOverrides: #2144 returns before observe_pending_restart, so the flag stays).
 BootFail(C, t) ==
     LET K == [Kill(C, t) EXCEPT !.s[t].down = TRUE, !.s[t].fs = FailedStarts(C.s[t]),
-                                !.s[t].sh = @ \/ FailedStarts(C.s[t]) = 3] IN
-    IF C.s[t].pending /\ ~Is("LatchOverrides") THEN FailGroup(K, AiOf[t]) ELSE K
+                                !.s[t].sh = @ \/ FailedStarts(C.s[t]) = 3]
+        R == OweRecovery(K, t, "quiet") IN
+    IF C.s[t].pending /\ ~Is("LatchOverrides") THEN FailGroup(R, AiOf[t])
+    ELSE IF TrackTimedRecovery /\ R.s[t].rec.kind = "none" THEN DrainOwed(R, t) ELSE R
 
 -----------------------------------------------------------------------------
 (* The bus and the cursor (app/bus/bus.cpp, app/sync/session_cursor.h), and   *)
@@ -392,13 +426,15 @@ BusDispatch(C, t, k) ==
                    ELSE IF k = 1 \/ D.s[t].turn # "none" THEN D ELSE [D EXCEPT !.s[t].q = Append(@, S)]
     IN
     IF C.busStop[a] \/ C.busAwait[a] THEN [C EXCEPT !.s[t] = HoldTab(x)]
+    ELSE IF x.retryHeld \/ x.need # "none" \/ (~Is("QueuedIsBusy") /\ (x.closing \/ x.boot # "ready"))
+         THEN [C EXCEPT !.s[t].bh = {}, !.s[t].bq = S]
     ELSE LET C1 == [C EXCEPT !.s[t].bh = {}, !.s[t].bq = S, !.s[t].tr = @ \cup S]
          IN IF S = {} THEN C1
             ELSE IF x.stopped \/ x.awaitP \/ (x.turn = "none" /\ x.q # <<>> /\ Head(x.q) = {}) THEN C1
             \* A driver that is not running is started for it (peer start), unless nexus stopped starting it and none
             \* of S is new.
             ELSE IF (x.proc # "live" /\ ~x.closing) \/ x.down THEN
-                 IF x.sh /\ S \subseteq x.tr THEN C1
+                 IF (x.sh \/ x.refused) /\ S \subseteq x.tr THEN C1
                  \* One that boots is started, and the message stays the bus's until it takes a prompt.
                  ELSE IF Pre(t) /\ ~Is("QueuedIsBusy") THEN Start([Retry(C1, t) EXCEPT !.s[t].down = FALSE], t)
                  ELSE LET C2 == [Retry(C1, t) EXCEPT !.s[t].down = FALSE] IN
@@ -433,15 +469,18 @@ BusDispatch(C, t, k) ==
 ExitReset(C, t) ==
     LET x == C.s[t]
         n == FailedStarts(x)
-    IN Drain([Kill(C, t) EXCEPT !.s[t].down = x.down \/ x.turn # "none", !.s[t].fs = n,
-                                !.s[t].sh = @ \/ n = 3], t).c
+        K == [Kill(C, t) EXCEPT !.s[t].down = x.down \/ x.turn # "none", !.s[t].fs = n,
+                                !.s[t].sh = @ \/ n = 3]
+        R == IF K.s[t].down THEN OweRecovery(K, t, IF x.turn # "none" /\ x.intr = "no" THEN "work" ELSE "quiet") ELSE K
+    IN DrainOwed(R, t)
 
 \* poll_session with nothing to read: a Codex restart's fresh driver whose boot is done is seen alive (#2144); a
 \* restart that waited for its stopped turn ends the old driver once the turn is over (v2 restart_step); a waiting
 \* queue is tried again. A session a #2144 restart still waits on is left alone.
 PollTab(C, t) ==
-    LET C1 == IF Codex(t) /\ C.s[t].pending /\ C.s[t].proc = "live" /\ C.s[t].boot = "ready"
-                THEN Seen(C, t) ELSE C
+    LET R == RecoverDue(C, t)
+        C1 == IF Codex(t) /\ R.s[t].pending /\ R.s[t].proc = "live" /\ R.s[t].boot = "ready"
+                THEN Seen(R, t) ELSE R
         x == C1.s[t]
     IN IF x.pending THEN C1
        ELSE IF x.wait THEN (IF x.turn = "none" THEN EndStart(C1, t) ELSE C1)
@@ -551,7 +590,7 @@ DoMail(C, t) ==
         C1 == IF C.busStop[a] \/ C.busAwait[a] \/ C.s[t].bh # {}
                 THEN [C EXCEPT !.s[t].bh = @ \cup {i}]
                 ELSE [C EXCEPT !.s[t].bq = @ \cup {i}]
-    IN Round(BusDispatch(C1, t, 1))
+    IN Round(BusDispatch([C1 EXCEPT !.s[t].retryHeld = FALSE], t, 1))
 
 -----------------------------------------------------------------------------
 (* The outside world: the driver, and time.                                   *)
@@ -593,7 +632,11 @@ DoExit(C, t) ==
 Unseen(C, t) == C.s[t].proc = "live" /\ (C.s[t].boot # "ready" \/ (C.s[t].pending /\ ~C.s[t].seen))
 \* (Which tabs is asked of the state before: the one polled first fails the restart, and every other silent one ends too.)
 DoTimeout(C) ==
-    LET Tab(D, t) == IF D.s[t].wait THEN EndStart(D, t) ELSE IF Unseen(C, t) THEN BootFail(D, t) ELSE D
+    LET Tab(D, t) ==
+            LET R == RecoverDue(D, t) IN
+            IF R.s[t].wait THEN EndStart(R, t) ELSE IF Unseen(C, t) THEN BootFail(R, t)
+            ELSE IF R.s[t].proc = "live" /\ R.s[t].turn # "none" /\ R.s[t].intr = "sent"
+                 THEN DrainOwed(Kill(R, t), t) ELSE R
     IN OverAll(Tab, C)
 
 \* What the tab's start waits for is there (definition_landed, login_answered; start_arrived): it goes on to its next
@@ -602,14 +645,16 @@ DoArrive(C, t) ==
     IF C.s[t].need = "def" /\ Fault # "NoLogin" THEN [C EXCEPT !.s[t].need = "login"]
     ELSE Drain(Spawn([C EXCEPT !.s[t].need = "none"], t), t).c
 
-\* It is refused (refuse_start): down, and the restart it belongs to has failed; one of no restart counts as a driver
-\* that ended before it finished a turn. What waits in the queue stays.
+\* It is refused (refuse_start): down, and the restart it belongs to has failed. A refusal outside a restart
+\* holds the accepted queue, still shown to the person, without counting a failed start or retrying by itself.
 DoRefuse(C, t) ==
     LET n == FailedStarts([C.s[t] EXCEPT !.fin = FALSE])
         D == [C EXCEPT !.s[t].need = "none", !.s[t].down = TRUE,
                        !.s[t].q = IF Fault = "PromptDropped" THEN PeersOf(@) ELSE @]
     IN IF C.s[t].pending THEN FailGroup(D, AiOf[t])
-       ELSE [D EXCEPT !.s[t].fin = FALSE, !.s[t].fs = n, !.s[t].sh = @ \/ n = 3]
+       ELSE IF Fault = "RefusalCounts" THEN [D EXCEPT !.s[t].refused = TRUE, !.s[t].fin = FALSE,
+                                                      !.s[t].fs = n, !.s[t].sh = @ \/ n = 3]
+       ELSE [D EXCEPT !.s[t].refused = TRUE]
 
 DoWr(C, t, w) == [C EXCEPT !.s[t].wr = w]
 
@@ -690,11 +735,13 @@ After(C, op, t) ==
 (*   dropped   the answer to a start that waited lost a prompt of the person's. *)
 Ghost == [owed : [AIs -> BOOLEAN], stopOwed : [AIs -> BOOLEAN],
           rs : [AIs -> Answers], fresh : [AIs -> BOOLEAN],
-          early : BOOLEAN, lost : BOOLEAN, woke : BOOLEAN, touched : BOOLEAN, dropped : BOOLEAN, ungated : BOOLEAN]
+          early : BOOLEAN, lost : BOOLEAN, woke : BOOLEAN, touched : BOOLEAN, dropped : BOOLEAN, ungated : BOOLEAN,
+          refusalChanged : BOOLEAN]
 
 Ghost0 == [owed |-> [a |-> FALSE, b |-> FALSE], stopOwed |-> [a |-> FALSE, b |-> FALSE],
            rs |-> [a |-> "none", b |-> "none"], fresh |-> [a |-> FALSE, b |-> FALSE],
-           early |-> FALSE, lost |-> FALSE, woke |-> FALSE, touched |-> FALSE, dropped |-> FALSE, ungated |-> FALSE]
+           early |-> FALSE, lost |-> FALSE, woke |-> FALSE, touched |-> FALSE, dropped |-> FALSE, ungated |-> FALSE,
+           refusalChanged |-> FALSE]
 
 GaveAi(N, a) == IF a = "a" THEN N.o.gave["a1"] + N.o.gave["a2"] ELSE N.o.gave["b1"]
 OutstandingAi(C, a) == IF a = "a" THEN Outstanding(C.s["a1"]) + Outstanding(C.s["a2"]) ELSE Outstanding(C.s["b1"])
@@ -748,6 +795,12 @@ GhostNext(g, op, t, C, N) ==
             /\ op \in {"arrive", "refuse"}
             /\ \E u \in Tabs : PersonsIn(N.s[u].q) + (IF N.s[u].turn = "person" /\ C.s[u].turn # "person" THEN 1 ELSE 0)
                                < PersonsIn(C.s[u].q)
+        RefusalChanged ==
+            /\ op = "refuse" /\ ~C.s[t].pending
+            /\ LET D == DoRefuse(C, t) IN
+               \/ D.s[t].q # C.s[t].q
+               \/ D.s[t].fs # C.s[t].fs \/ D.s[t].sh # C.s[t].sh
+               \/ D.o.spawned[t] # C.o.spawned[t]
         Fresh(a) == Rs(a) = "ready" /\ (g.rs[a] = "starting" \/ (op = "restart" /\ a = me))
     IN [owed |-> [a |-> Owed("a"), b |-> Owed("b")], stopOwed |-> [a |-> StopOwed("a"), b |-> StopOwed("b")],
         rs |-> [a |-> Rs("a"), b |-> Rs("b")], fresh |-> [a |-> Fresh("a"), b |-> Fresh("b")],
@@ -756,6 +809,7 @@ GhostNext(g, op, t, C, N) ==
         woke |-> g.woke \/ \E a \in AIs : Woke(a),
         touched |-> g.touched \/ \E a \in AIs : Touched(a),
         dropped |-> g.dropped \/ Dropped,
+        refusalChanged |-> g.refusalChanged \/ RefusalChanged,
         ungated |-> g.ungated \/ \E u \in Tabs : /\ Waits(u) /\ N.o.spawned[u] > 0
                                                /\ ~(op = "arrive" /\ u = t /\ C.s[u].need = "login")]
 
@@ -765,7 +819,8 @@ Tab0(t) == [proc |-> IF Waits(t) THEN "none" ELSE "live", need |-> IF Waits(t) T
             boot |-> IF Codex(t) /\ ~Waits(t) THEN "init" ELSE "ready", turn |-> "none",
             intr |-> "no", q |-> <<>>, stopped |-> FALSE, awaitP |-> FALSE, pending |-> FALSE,
             seen |-> FALSE, wait |-> FALSE, down |-> FALSE, wr |-> "ok", closing |-> FALSE, stale |-> 0,
-            said |-> FALSE, bh |-> {}, bq |-> {}, w |-> {}, fs |-> 0, sh |-> FALSE, fin |-> FALSE, tr |-> {}]
+            said |-> FALSE, bh |-> {}, bq |-> {}, w |-> {}, fs |-> 0, sh |-> FALSE, fin |-> FALSE, tr |-> {},
+            refused |-> FALSE, retryHeld |-> FALSE, rec |-> [kind |-> "none", left |-> 0, runs |-> 0, window |-> 0]]
 
 Init ==
     /\ tab = [a1 |-> Tab0("a1"), a2 |-> Tab0("a2"), b1 |-> Tab0("b1")]
@@ -900,6 +955,7 @@ NothingStartsStopped == NothingStartsStoppedOf(Cur, ghost, last)
 WaitIsReal == WaitIsRealOf(Cur, ghost, last)
 OnlyThroughGate == OnlyThroughGateOf(Cur, ghost, last)
 PromptKept == PromptKeptOf(Cur, ghost, last)
+RefusalKeepsWork == ~ghost.refusalChanged
 
 \* R1, liveness: a restart that is starting ends, ready or failed (under FairSpec: the boot budget passes).
 RestartEnds == \A a \in AIs : (ghost.rs[a] = "starting") ~> (ghost.rs[a] # "starting")
