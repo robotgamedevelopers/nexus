@@ -122,7 +122,9 @@ std::string start_once(const std::string& home, const std::string& root, const s
     SD_CHECK(sess.accept_hello(core_conn, hello).ok());
     SD_CHECK(hello.side == ci::Side::server);
     ci::Message ready{};
-    SD_CHECK(sess.recv(core_conn, ready).ok());
+    do {    // it says that it opens its store, before it is ready
+        SD_CHECK(sess.recv(core_conn, ready).ok());
+    } while (ready.kind == ci::MessageKind::channel && ready.channel.name == ci::kOpeningChannel);
     SD_CHECK(ready.kind == ci::MessageKind::ready);
     const std::string reply = rpc(sess, core_conn, req);
     core_conn.reset();

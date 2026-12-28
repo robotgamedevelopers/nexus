@@ -138,7 +138,9 @@ SpawnedEnginePeer spawn_supervised_engine(
     }
 
     ci::Message rmsg{};
-    E2E_CHECK(peer.core_sess.recv(peer.core_conn, rmsg).ok());
+    do {    // it says that it opens its store, before it is ready
+        E2E_CHECK(peer.core_sess.recv(peer.core_conn, rmsg).ok());
+    } while (rmsg.kind == ci::MessageKind::channel && rmsg.channel.name == ci::kOpeningChannel);
     E2E_CHECK(rmsg.kind == ci::MessageKind::ready);
     E2E_CHECK(rmsg.ready.side == ci::Side::server);
     return peer;
