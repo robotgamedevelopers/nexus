@@ -720,7 +720,7 @@ int pick_free_target_fd(const std::vector<core::held::ChannelSpec>& channels) {
 }
 #endif
 
-// A whole decimal TCP port, 1-65535: no sign, no spaces, no names ("ephemeral" has no v2 wall form yet).
+// A whole decimal TCP port, 1-65535: no sign, no spaces, no names (v1's "ephemeral" is net_listen_tcp's 0).
 bool parse_tcp_port(const std::string& tok, std::uint16_t& out) {
     if (tok.empty() || tok.size() > 5) return false;
     unsigned v = 0;
@@ -3049,6 +3049,9 @@ drivers::Status PlatformWallEnforcer::wrap_driver(const drivers::SessionConfig& 
         }
         pspec.net_egress_tcp.push_back(port);
     }
+    // agy's own language server listens on a port the system gives it, on the loopback, and agy connects to it (v1
+    // antigravity_account.py:180-181, 315-321). It alone: no other harness's driver may listen.
+    if (scfg.harness == drivers::Harness::Antigravity) pspec.net_listen_tcp = {0};
     if (!lopts.mcp_config_dir.empty()) {
         pspec.mcp_config_dir = lopts.mcp_config_dir;
     }
