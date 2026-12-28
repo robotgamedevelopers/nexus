@@ -1718,34 +1718,7 @@ Status DriverSessionManager::create_or_update_session(const SessionConfig& cfg) 
     if (it->second.snap.config.account != cfg.account ||
         it->second.snap.config.account_home != cfg.account_home) {
         if (it->second.snap.config.account != cfg.account) {
-            // A switch of account takes the out away: the credits that ran out were the old account's. A start held for
-            // them lifts (not a sign-in hold), and the limit's own "go on" goes no more: nothing is sent from here (v1
-            // Supervisor::setAccount, supervisor.cpp:660-676).
-            if (it->second.snap.credits.out()) {
-                if (!it->second.snap.sign_in_held) it->second.snap.driver_down = false;
-                it->second.snap.wake_pending = false;
-            }
-            const std::string& error = it->second.snap.last_error_code;
-            const bool no_start = error == "driver_start" || error == "no_credential";
-            if (error == "usage-limit" || no_start) {  // the old account's, and over with it
-                // A start refused on the old account is tried on the new one, for what waits.
-                if (no_start && !it->second.snap.sign_in_held && !it->second.proc) {
-                    it->second.snap.driver_down = false;
-                    it->second.snap.starts_held = false;
-                    it->second.snap.failed_starts = 0;
-                }
-                it->second.snap.last_turn_errored = false;
-                it->second.snap.last_error_code.clear();
-                it->second.snap.last_error_message.clear();
-            }
-            it->second.snap.credits.account_changed();
-            // What waited for the old account's login asks for the new one's, at the next poll.
-            it->second.reach = {};
-            it->second.go_on_owed = false;
-            if (std::exchange(it->second.login_wait, false)) {
-                it->second.start_owed = true;
-                it->second.start_owed_since_ms.reset();
-            }
+            leave_account(it->second);
         }
         if (it->second.snap.sign_in_held) {
             it->second.snap.sign_in_held = false;
@@ -1785,16 +1758,7 @@ Status DriverSessionManager::create_or_update_session(const SessionConfig& cfg) 
     }
     it->second.snap.config = cfg;
     if (other_account) {
-        // Whether an account may run past its limit is the account's, and the new one has said nothing yet. What the
-        // credits book knows of it holds at once.
-        it->second.snap.config.account_has_fallback = false;
-        if (it->second.snap.meter) it->second.snap.meter->quota.clear();
-        if (last_now_ms_ > 0) {
-            (void)apply_credits_book_if_idle(it->second.snap, last_now_ms_);
-            // Out until a time ahead: what waits goes at that reset, or behind the person's next prompt (v1
-            // supervisor.cpp:205-220).
-            if (it->second.snap.credits.held_out(last_now_ms_) && !it->second.proc) it->second.snap.driver_down = true;
-        }
+        arrive_at_account(it->second);
     }
     configure_adapter_context(it->second);
     if (!cfg.binary.empty()) {

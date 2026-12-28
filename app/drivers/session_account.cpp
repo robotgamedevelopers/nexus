@@ -156,6 +156,52 @@ Status DriverSessionManager::set_account(const std::string& session_id, AccountC
     return change.at_open ? Status::ok() : drain_queue_internal(rt, now_ms);
 }
 
+// What a session on another account leaves behind, and what it finds: both ways to change the account go through these two,
+// the person's (apply_next_account) and the settings' (create_or_update_session). Before config.account changes, and after.
+void DriverSessionManager::leave_account(Runtime& rt) {
+    // A switch of account takes the out away: the credits that ran out were the old account's. A start held for
+    // them lifts (not a sign-in hold), and the limit's own "go on" goes no more: nothing is sent from here (v1
+    // Supervisor::setAccount, supervisor.cpp:660-676).
+    if (rt.snap.credits.out()) {
+        if (!rt.snap.sign_in_held) rt.snap.driver_down = false;
+        rt.snap.wake_pending = false;
+    }
+    const std::string& error = rt.snap.last_error_code;
+    const bool no_start = error == "driver_start" || error == "no_credential" || error == "start_failed";
+    if (error == "usage-limit" || no_start) {  // the old account's, and over with it
+        // A start refused on the old account is tried on the new one, for what waits.
+        if (no_start && !rt.snap.sign_in_held && !rt.proc) {
+            rt.snap.driver_down = false;
+            rt.snap.starts_held = false;
+            rt.snap.failed_starts = 0;
+        }
+        rt.snap.last_turn_errored = false;
+        rt.snap.last_error_code.clear();
+        rt.snap.last_error_message.clear();
+    }
+    rt.snap.credits.account_changed();
+    // What waited for the old account's login asks for the new one's, at the next poll.
+    rt.reach = {};
+    rt.go_on_owed = false;
+    if (std::exchange(rt.login_wait, false)) {
+        rt.start_owed = true;
+        rt.start_owed_since_ms.reset();
+    }
+}
+
+void DriverSessionManager::arrive_at_account(Runtime& rt) {
+    // Whether an account may run past its limit is the account's, and the new one has said nothing yet. What the
+    // credits book knows of it holds at once.
+    rt.snap.config.account_has_fallback = false;
+    if (rt.snap.meter) rt.snap.meter->quota.clear();
+    if (last_now_ms_ > 0) {
+        (void)apply_credits_book_if_idle(rt.snap, last_now_ms_);
+        // Out until a time ahead: what waits goes at that reset, or behind the person's next prompt (v1
+        // supervisor.cpp:205-220).
+        if (rt.snap.credits.held_out(last_now_ms_) && !rt.proc) rt.snap.driver_down = true;
+    }
+}
+
 Status DriverSessionManager::apply_next_account(Runtime& rt, std::uint64_t now_ms) {
     if (!rt.snap.next_account || rt.snap.open_turn != 0 || rt.closing_since_ms || rt.restart || rt.start_owed ||
         rt.codex_boot_reaping) {
@@ -209,8 +255,11 @@ Status DriverSessionManager::apply_next_account(Runtime& rt, std::uint64_t now_m
             snap.queue = std::move(kept);
         }
     }
-    account_is_now(snap, next);
-    (void)apply_credits_book_if_idle(snap, now_ms);
+    account_is_now(snap, next);     // first: it asks whether the old account was out
+    leave_account(rt);
+    rt.start_owed = false;          // the caller drains the queue on the new account
+    last_now_ms_ = std::max(last_now_ms_, now_ms);
+    arrive_at_account(rt);
     rt.settings = {};
     rt.adapter = std::make_unique<HarnessAdapter>(snap.config.harness);
     configure_adapter_context(rt);
