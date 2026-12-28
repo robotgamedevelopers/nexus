@@ -78,7 +78,28 @@ add_executable(app_drivers_usage_book_walk usage_book_walk.cpp)
 target_link_libraries(app_drivers_usage_book_walk PRIVATE nexus_app_drivers)
 target_compile_options(app_drivers_usage_book_walk PRIVATE ${app_drivers_test_warnings})
 
+# The walk over a prompt Grok refuses (ported without models/GrokRefusalTrace.tla).
+add_executable(app_drivers_grok_refusal_walk grok_refusal_walk.cpp)
+target_link_libraries(app_drivers_grok_refusal_walk PRIVATE nexus_app_drivers)
+target_compile_options(app_drivers_grok_refusal_walk PRIVATE ${app_drivers_test_warnings})
+
+
 if(APP_DRIVERS_TESTS)
+    # What Grok and Antigravity say when an account is out, throttled or not verified, and what is only a failed turn.
+    # Ported without groks_own_turn_can_be_refused_too (needs Grok's own turns, rowan/v2-tools-whole).
+    add_executable(app_drivers_acp_refusals_test acp_refusals_test.cpp)
+    target_link_libraries(app_drivers_acp_refusals_test PRIVATE nexus_app_drivers)
+    target_compile_definitions(app_drivers_acp_refusals_test PRIVATE
+                               NEXUS_RPC_FIXTURES="${PROJECT_SOURCE_DIR}/../../drivers/rpc/fixtures")
+    target_compile_options(app_drivers_acp_refusals_test PRIVATE ${app_drivers_test_warnings})
+    add_test(NAME app_drivers_acp_refusals COMMAND app_drivers_acp_refusals_test)
+    set_tests_properties(app_drivers_acp_refusals PROPERTIES LABELS unit TIMEOUT 60)
+    # v1's read of the verification link from Cloud Code, not in v2 yet: expected to fail at that check alone.
+    add_test(NAME app_drivers_acp_refusals_cloud_code_link COMMAND app_drivers_acp_refusals_test cloud_code_link)
+    set_tests_properties(app_drivers_acp_refusals_cloud_code_link PROPERTIES LABELS unit TIMEOUT 60
+                         PASS_REGULAR_EXPRESSION "ACP_REFUSALS cloud_code_link V1-NOT-MET"
+                         FAIL_REGULAR_EXPRESSION "Sanitizer|runtime error:")
+
     # Muse's spawn calls (muse_spawns.h): a failed spawn's child, tied calls, the stuck line, through the adapter.
     add_executable(app_drivers_muse_spawns_test muse_spawns_test.cpp)
     target_link_libraries(app_drivers_muse_spawns_test PRIVATE nexus_app_drivers)
