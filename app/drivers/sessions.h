@@ -44,6 +44,9 @@ struct DriverFaultToggles {
     bool unbounded_queue_steers = false;
     // Reversed witness (AppDriversTrace, faulty walk strandchildwake): the children's wake only marks wake_pending.
     bool strand_child_wake = false;
+    bool forget_turn_gives = false;
+    bool forget_steer_gives = false;
+    bool stop_keeps_gives = false;
     bool peer_steer_while_held = false;   // the walk's fault: another AI's steer goes into a held turn
     // owed_work_walk.cpp's faults (AppOwedWork.tla): what a restart left owed waits for a prompt; the AI is told to go on
     // again at every restart that word waits through; background work a restart cut leaves no mark.
@@ -140,8 +143,14 @@ struct SessionSnapshot {
         // What the transcript shows of it when its turn opens (submit_prompt's bus_shown). Not given: the prompt
         // itself. Given and empty: nothing, for its entry is there already (a steer given back) or there is none.
         std::optional<std::vector<std::string>> bus_shown{};
+        std::uint64_t give = 0;
     };
     std::deque<QueuedPrompt> queue;
+    // An attempt belongs to either this turn or its durable queue. Only the former is replayed by the bus.
+    std::vector<std::uint64_t> turn_gives;
+    std::vector<std::uint64_t> unwritten_turn_gives;
+    std::vector<std::uint64_t> cut_gives;
+    std::vector<std::uint64_t> unwritten_cut_gives;
     std::uint32_t return_owed = 0; // unconfirmed cut-turn RETURNED / ended-work notices
     bool return_carried = false;   // RETURNED notice sent in current unconfirmed turn
     std::uint32_t return_sent_count = 0;
@@ -186,6 +195,7 @@ struct SessionSnapshot {
         std::string text;
         bool person = true;
         std::optional<std::vector<std::string>> bus_shown{};
+        std::uint64_t give = 0;
     };
     std::deque<PendingSteer> pending_steers;
     std::vector<PendingSteer> peer_steers_sent;  // other AIs' messages written into this turn; in memory only
@@ -516,6 +526,10 @@ public:
     Status steer_bus_turn(const std::string& session_id, std::string text, const BusGive& give,
                           std::optional<std::vector<std::string>> bus_shown = std::nullopt);
     BusGiven bus_given(std::uint64_t bus_session) const;
+    bool has_queued_bus_attempt(std::uint64_t attempt) const;
+    std::vector<std::uint64_t> cut_gives(const std::string& session_id) const;
+    std::vector<std::uint64_t> unwritten_cut_gives(const std::string& session_id) const;
+    Status cut_gives_requeued(const std::string& session_id);
     // A Muse session's stuck line (muse_spawns.h, muse_stuck_line.cpp): when its host owes the line and a turn is open,
     // steers `text` into that turn as no person's; Muse's answer marks it said on this host. Returns whether it was written; a line
     // owed with no turn open, or one the turn refused, stays owed for the next turn on the same host.
@@ -755,6 +769,7 @@ private:
         std::string unsent_prompt;
         // That prompt's own words when another AI's: they go back to the queue if the line is never written.
         std::string unsent_peer_text;
+        std::uint64_t unsent_peer_give = 0;
         // The person's empty Enter (take_queue.cpp). In memory only: a crash leaves the prompts queued, one a turn.
         struct TakeQueue {
             struct Steered {
@@ -885,7 +900,9 @@ private:
     // The person stopped the open turn: a prompt not yet written is never sent, and Claude's own turn ends the turn.
     void drop_unsent_prompt(Runtime& rt);
     // Another AI's prompt that never reached the harness is the queue's first again.
-    static void give_back_unsent_peer(std::string text, std::deque<SessionSnapshot::QueuedPrompt>& queue);
+    static void give_back_unsent_peer(std::string text, std::uint64_t give,
+                                      std::deque<SessionSnapshot::QueuedPrompt>& queue);
+    Status record_peer_write(Runtime& rt, std::uint64_t give);
     // Gives the open turn the lines a turn the harness began itself has said.
     Status replay_own_lines(Runtime& rt, const std::vector<std::string>& lines, std::uint64_t now_ms);
     Status drain_queue_internal(Runtime& rt, std::uint64_t now_ms, std::uint64_t* turn_out = nullptr);

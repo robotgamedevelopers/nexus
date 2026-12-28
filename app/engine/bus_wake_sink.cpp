@@ -169,6 +169,9 @@ bus::WakeSink::ReconcileProbe EngineBusWakeSink::probe_attempt(std::uint64_t ses
         }
         return ReconcileProbe::StillPending;
     }
+    // The stop checkpoint can give an unwritten steer back to the durable session queue.
+    // Its queue entry is the acceptance evidence even if the earlier single receipt named Sending.
+    if (drivers_.has_queued_bus_attempt(attempt_id)) return ReconcileProbe::ConfirmedAccepted;
     const drivers::BusGiven given = drivers_.bus_given(session_id);
     if (attempt_id != 0 && given.attempt == attempt_id) {
         return given.as == drivers::BusGivenAs::Queued ? ReconcileProbe::ConfirmedAccepted

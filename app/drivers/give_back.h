@@ -35,17 +35,21 @@ inline std::size_t give_back_steers(SessionSnapshot& snap, bool stopped_turn,
     for (auto& u : untaken) {
         if (stopped_turn && !stop_rule::keptByStop(!u.person)) continue;
         std::optional<std::vector<std::string>> shown;
+        std::uint64_t give = 0;
         if (!u.person) {
             const auto sent = std::find_if(snap.peer_steers_sent.begin(), snap.peer_steers_sent.end(),
-                                           [&](const auto& s) { return s.text == u.text; });
-            if (sent != snap.peer_steers_sent.end()) shown = shown_already(*sent);
+                                           [&](const auto& s) { return s.steer_id == u.steer_id; });
+            if (sent != snap.peer_steers_sent.end()) {
+                shown = shown_already(*sent);
+                give = sent->give;
+            }
         }
-        back.push_back(SessionSnapshot::QueuedPrompt{std::move(u.text), !u.person, false, false, std::move(shown)});
+        back.push_back(SessionSnapshot::QueuedPrompt{std::move(u.text), !u.person, false, false, std::move(shown), give});
     }
     for (auto& p : unwritten) {
         if (stopped_turn && !stop_rule::keptByStop(!p.person)) continue;
         auto shown = shown_already(p);
-        back.push_back(SessionSnapshot::QueuedPrompt{std::move(p.text), !p.person, false, false, std::move(shown)});
+        back.push_back(SessionSnapshot::QueuedPrompt{std::move(p.text), !p.person, false, false, std::move(shown), p.give});
     }
     // The person who prompted after the stop, before the stopped turn closed, still goes first.
     auto at = snap.queue.begin();
