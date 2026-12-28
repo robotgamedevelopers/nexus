@@ -216,6 +216,7 @@ Bytes serialize_session(const SessionSnapshot& s, bool with_transcript,
         if (q.shown) qo["shown"] = true;
         if (q.bus_shown) qo["bus_shown"] = serialize_string_list(*q.bus_shown);
         if (q.give != 0) qo["give"] = JsonValue(q.give);
+        if (q.timer_only) qo["timer_only"] = true;
         qa.emplace_back(std::move(qo));
     };
     for (const auto& q : s.queue) append_queued(q);
@@ -398,6 +399,7 @@ Status deserialize_session(ByteSpan raw, SessionSnapshot& out, bool* has_transcr
                 qp.is_wake = item.get_bool("is_wake").value_or(false);
                 qp.shown = item.get_bool("shown").value_or(false);
                 qp.give = item.get_u64("give").value_or(0);
+                qp.timer_only = item.get_bool("timer_only").value_or(false);
                 if (item.get("bus_shown") != nullptr) {
                     Status shown = deserialize_string_list(item.get("bus_shown"), "bus_shown", qp.bus_shown.emplace());
                     if (!shown.is_ok()) return shown;
@@ -2620,6 +2622,7 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
     }
 
     const auto give = unspent_give(rt.snap.config.session_id);
+    const bool timer_only = give ? !give->contains_mail : queued && queued->timer_only;
     const std::uint64_t attempt = give ? (give->contains_mail ? give->attempt : 0) : (queued ? queued->give : 0);
     if (rt.codex_boot != Runtime::CodexBoot::Ready || waits_to_start(rt)) {
         std::string scrubbed = scrub_text(prompt);
@@ -2631,6 +2634,7 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
             waits.bus_shown = queued->bus_shown;
         }
         waits.give = attempt;
+        waits.timer_only = timer_only;
         if (is_wake) rt.snap.queue.push_front(std::move(waits));
         else rt.snap.queue.push_back(std::move(waits));
         if (turn_out) *turn_out = 0;
@@ -2834,7 +2838,8 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
         } else if (model_waits) {
             ws = send_muse_model(rt, line);  // muse_host.cpp: the prompt goes at its answer
         } else if (!adopt) ws = rt.proc->write_line(line);
-        if (ws.is_ok() && !rt.unsent_prompt.empty()) {
+        // A timer-only batch uses the peer route for dispatch, but it must not become a saved peer prompt.
+        if (ws.is_ok() && !rt.unsent_prompt.empty() && !timer_only) {
             if (is_peer || attempt != 0) {
                 rt.unsent_peer_text = scrub_text(prompt);
                 rt.unsent_peer_give = attempt;
@@ -3050,6 +3055,7 @@ Status DriverSessionManager::submit_prompt_internal(const std::string& session_i
     }
 
     const auto give = unspent_give(session_id);
+    const bool timer_only = give && !give->contains_mail;
     const auto attempt = give && give->contains_mail ? give->attempt : 0;
 
     // Stopped by the person (stop_rule.h): another AI's prompt waits in the queue, held, until the person prompts;
@@ -3059,7 +3065,8 @@ Status DriverSessionManager::submit_prompt_internal(const std::string& session_i
         if (is_peer) {
             std::string scrubbed = scrub_text(prompt);
             if (!queued_prompt_fits(rt, scrubbed, is_peer)) return Status::refused(std::string(kPromptLineTooLarge));
-            rt.snap.queue.push_back(SessionSnapshot::QueuedPrompt{std::move(scrubbed), is_peer, false, false, bus_shown, attempt});
+            rt.snap.queue.push_back(SessionSnapshot::QueuedPrompt{
+                std::move(scrubbed), is_peer, false, false, bus_shown, attempt, timer_only});
             if (turn_out) *turn_out = 0;
             Status ps = unwritten_work_fits(rt) ? persist_session_given(rt.snap, BusGivenAs::Queued)
                                                : Status::refused(std::string(kSessionRecordTooLarge));
@@ -3095,7 +3102,8 @@ Status DriverSessionManager::submit_prompt_internal(const std::string& session_i
     if (rt.closing_since_ms || (rt.snap.open_turn != 0 && !faults_.allow_overlapping_turns)) {
         std::string scrubbed = scrub_text(prompt);
         if (!queued_prompt_fits(rt, scrubbed, is_peer)) return Status::refused(std::string(kPromptLineTooLarge));
-        rt.snap.queue.push_back(SessionSnapshot::QueuedPrompt{std::move(scrubbed), is_peer, false, false, bus_shown, attempt});
+        rt.snap.queue.push_back(SessionSnapshot::QueuedPrompt{
+            std::move(scrubbed), is_peer, false, false, bus_shown, attempt, timer_only});
         if (turn_out) *turn_out = 0;
         Status ps = unwritten_work_fits(rt) ? persist_session_given(rt.snap, BusGivenAs::Queued)
                                            : Status::refused(std::string(kSessionRecordTooLarge));
@@ -3137,7 +3145,8 @@ Status DriverSessionManager::submit_prompt_internal(const std::string& session_i
             if (cleared_down) rt.snap.driver_down = true;
             return Status::refused(std::string(kPromptLineTooLarge));
         }
-        SessionSnapshot::QueuedPrompt queued{std::move(scrubbed), is_peer, false, false, bus_shown, attempt};
+        SessionSnapshot::QueuedPrompt queued{
+            std::move(scrubbed), is_peer, false, false, bus_shown, attempt, timer_only};
         const bool was_stopped = rt.snap.stopped_by_person;
         const bool was_await = rt.snap.await_person;
         if (person_first) {
@@ -3593,7 +3602,7 @@ Status DriverSessionManager::blank_slate(const std::string& session_id, DriverBl
     std::deque<SessionSnapshot::QueuedPrompt> kept;
     give_back_unsent_peer(rt.unsent_peer_text, rt.unsent_peer_give, kept);
     for (const auto& q : previous_queue) {
-        if (stop_rule::keptByStop(q.is_peer && !q.is_wake)) {
+        if (stop_rule::keptByStop(q.is_peer && !q.is_wake && !q.timer_only)) {
             kept.push_back(q);
         } else {
             ++rep.prompts_dropped;

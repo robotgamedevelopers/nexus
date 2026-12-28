@@ -2071,6 +2071,7 @@ DispatchReport BusEngine::dispatch_session(std::uint64_t session_id, DispatchScr
     scratch.req.expected_attempt = 0;
     scratch.req.new_mail = false;
     scratch.req.peer_mail = false;
+    scratch.req.includes_unknown_peer = false;
     std::uint64_t attempt_id = 0;
     // MSVC allocates a sentinel even for an empty set. Keep idle dispatch allocation-free.
     std::optional<std::set<std::uint64_t>> included_unknown;
@@ -2202,6 +2203,7 @@ DispatchReport BusEngine::dispatch_session(std::uint64_t session_id, DispatchScr
             scratch.req.message_ids.clear();
             scratch.req.new_mail = false;
             scratch.req.peer_mail = false;
+            scratch.req.includes_unknown_peer = false;
             if (st.read_only) return Status::Refused("read_only", "read-only store refuses dispatch", "open writable store");
             release_held_if_ready_locked(st, now_ms);
             const auto* sess = find_session(st, session_id);
@@ -2323,6 +2325,7 @@ DispatchReport BusEngine::dispatch_session(std::uint64_t session_id, DispatchScr
                     scratch.combined += um.from_ai;
                     scratch.combined += " has unknown status and may have been accepted before driver exit]\n";
                     append_delivery_prompt(scratch.combined, um, now_ms);
+                    if (!um.from_timer) scratch.req.includes_unknown_peer = true;
                     scratch.combined += "\n\n";
                 }
             }

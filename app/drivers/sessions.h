@@ -144,6 +144,8 @@ struct SessionSnapshot {
         // itself. Given and empty: nothing, for its entry is there already (a steer given back) or there is none.
         std::optional<std::vector<std::string>> bus_shown{};
         std::uint64_t give = 0;
+        // A bus delivery that carries only timed notes follows timer settlement, even when it uses the peer route.
+        bool timer_only = false;
     };
     std::deque<QueuedPrompt> queue;
     // An attempt belongs to either this turn or its durable queue. Only the former is replayed by the bus.
