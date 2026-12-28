@@ -80,17 +80,53 @@ void Redactor::add_secret_view(std::string_view name, std::string_view value) {
     add_cand(std::string(value));
     for (const auto& [hc, na, up] : std::array<std::tuple<bool, bool, bool>, 4>{
              {{false, false, false}, {true, false, false}, {false, true, false}, {false, true, true}}}) {
-        add_cand(common::json_escape_needle(value, hc, na, up));
+        std::string esc = common::json_escape_needle(value, hc, na, up);
+        if (esc.find('/') != std::string::npos) {
+            std::string slash;
+            slash.reserve(esc.size() * 2);
+            for (char ch : esc) {
+                if (ch == '/') slash.push_back('\\');
+                slash.push_back(ch);
+            }
+            add_cand(std::move(slash));
+        }
+        add_cand(std::move(esc));
     }
+    auto to_url_alphabet = [](std::string s) {
+        for (char& ch : s) ch = (ch == '+') ? '-' : (ch == '/' ? '_' : ch);
+        return s;
+    };
     if (cfg_.expand_base64) {
         add_cand(crypto::base64_encode(value.data(), value.size(), true));
         std::string b64_raw = crypto::base64_encode(value.data(), value.size(), false);
-        std::string b64u = b64_raw;
-        for (char& ch : b64u) ch = (ch == '+') ? '-' : (ch == '/' ? '_' : ch);
+        std::string b64u = to_url_alphabet(b64_raw);
         add_cand(std::move(b64_raw));
         add_cand(std::move(b64u));
+        for (std::size_t lead = 0; lead < 3; ++lead) {
+            std::string shifted;
+            shifted.reserve(lead + value.size());
+            shifted.append(lead, '\0');
+            shifted.append(value.data(), value.size());
+            std::string enc = crypto::base64_encode(shifted.data(), shifted.size(), false);
+            const std::size_t first = lead == 0 ? 0 : 4;
+            const std::size_t last = (shifted.size() / 3) * 4;
+            if (last > first) {
+                std::string core = enc.substr(first, last - first);
+                std::string core_url = to_url_alphabet(core);
+                add_cand(std::move(core));
+                add_cand(std::move(core_url));
+            }
+            wipe_str(shifted);
+            wipe_str(enc);
+        }
     }
-    if (cfg_.expand_hex) add_cand(crypto::hex_encode(value.data(), value.size()));
+    if (cfg_.expand_hex) {
+        std::string hex = crypto::hex_encode(value.data(), value.size());
+        std::string upper = hex;
+        for (char& ch : upper) ch = (ch >= 'a' && ch <= 'f') ? static_cast<char>(ch - 'a' + 'A') : ch;
+        add_cand(std::move(hex));
+        add_cand(std::move(upper));
+    }
     if (cfg_.expand_url_encoded) {
         add_cand(url_encode(value, true));
         add_cand(url_encode(value, false));
@@ -124,7 +160,9 @@ RedactScratch::~RedactScratch() { wipe_str(work); wipe_str(tmp); wipe_str(repl);
 void Redactor::clear() { std::lock_guard<std::mutex> lk(mu_); table_ = std::make_shared<NeedleTable>(); }
 
 void Redactor::scrub_into_with(const NeedleTable& tbl, std::string_view input, RedactScratch& scratch,
-                               std::string& out, std::vector<std::size_t>* cuts) const {
+                               std::string& out, std::vector<std::size_t>* cuts,
+                               bool* token_hit_at_end) const {
+    if (token_hit_at_end) *token_hit_at_end = false;
     std::string_view cur = input;
     // Pass 1: registered exact secrets and their encoded representations, longest first (lazy copy on hit).
     for (const auto& rule : tbl.rules) {
@@ -153,6 +191,7 @@ void Redactor::scrub_into_with(const NeedleTable& tbl, std::string_view input, R
             out.append(cur.data() + copied, i - copied);
             map.replace(i, hit_len, out.size(), scratch.repl.size());
             out.append(scratch.repl);
+            if (token_hit_at_end && cur[i] != '-' && i + hit_len == cur.size()) *token_hit_at_end = true;
             i += hit_len;
             copied = i;
             continue;
@@ -189,7 +228,11 @@ std::size_t Redactor::max_holdback_len_with(const NeedleTable& tbl, std::string_
     if (begin_pos != std::string_view::npos) {
         bool closed = false;
         const std::size_t span = pem_scan::scan_pem_span(tail, begin_pos, closed);
-        if (!closed && (span == 0 || begin_pos + span == tail.size())) {
+        std::size_t blen = 0;
+        const std::string_view rest = (span == 0) ? std::string_view{} : tail.substr(begin_pos + span);
+        if (!closed && (span == 0 || begin_pos + span == tail.size() ||
+                        (pem_scan::next_line_break(rest, 0, blen) == std::string_view::npos &&
+                         pem_scan::could_continue_body(rest, true)))) {
             hold = std::max(hold, tail.size() - begin_pos);
         }
     }
@@ -198,11 +241,13 @@ std::size_t Redactor::max_holdback_len_with(const NeedleTable& tbl, std::string_
     // Hold back trailing active structural token characters so split tokens/JWTs/Discord/Bearer aren't sliced
     std::size_t tok_tail = tail.size();
     while (tok_tail > 0 && is_token_char(static_cast<unsigned char>(tail[tok_tail - 1]))) --tok_tail;
-    // Include preceding "Bearer " / "Basic " even when chunk splits right after the space
-    if (tok_tail > 0 && tail[tok_tail - 1] == ' ') {
+    // Include preceding Bearer or Basic and every blank after it, a run of spaces or tabs.
+    std::size_t blank = tok_tail;
+    while (blank > 0 && (tail[blank - 1] == ' ' || tail[blank - 1] == '\t')) --blank;
+    if (blank < tok_tail) {
         for (std::string_view scheme : {"bearer", "basic"}) {
-            if (tok_tail >= scheme.size() + 1 && ci_match(tail, tok_tail - 1 - scheme.size(), scheme)) {
-                tok_tail -= (scheme.size() + 1);
+            if (blank >= scheme.size() && ci_match(tail, blank - scheme.size(), scheme)) {
+                tok_tail = blank - scheme.size();
                 break;
             }
         }
@@ -266,7 +311,8 @@ std::string StreamRedactor::feed(std::string_view chunk) {
     RedactScratch scratch;
     std::string out;
     auto mapped = cuts_.prefix(emit_len);
-    redactor_.scrub_into_with(*tbl, slice, scratch, out, mapped.empty() ? nullptr : &mapped);
+    bool token_hit_at_end = false;
+    redactor_.scrub_into_with(*tbl, slice, scratch, out, mapped.empty() ? nullptr : &mapped, &token_hit_at_end);
     if (opens_pem) {
         pem_.enter();
     } else if (forced && out == slice) {
@@ -278,7 +324,8 @@ std::string StreamRedactor::feed(std::string_view chunk) {
             out.append("[REDACTED:TOKEN]");
             swallowing_secret_token_ = true;
         }
-    } else if (emit_len > 0 && is_token_char(static_cast<unsigned char>(buffer_[emit_len - 1])) && out != slice) {
+    } else if (emit_len > 0 && token_hit_at_end &&
+               is_token_char(static_cast<unsigned char>(buffer_[emit_len - 1]))) {
         while (emit_len < buffer_.size() && is_token_char(static_cast<unsigned char>(buffer_[emit_len]))) ++emit_len;
         swallowing_secret_token_ = (emit_len == buffer_.size());
     }

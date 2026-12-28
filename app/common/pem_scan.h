@@ -95,6 +95,33 @@ inline bool is_base64_line(std::string_view line) noexcept {
     return true;
 }
 
+
+// Leading blanks and quote marks and trailing blanks are layout, stripped before the body checks.
+inline std::string_view lead_view(std::string_view line) noexcept {
+    std::size_t b = 0;
+    while (b < line.size() && (line[b] == ' ' || line[b] == '\t' || line[b] == '>')) ++b;
+    return line.substr(b);
+}
+
+inline std::string_view body_view(std::string_view line) noexcept {
+    std::string_view v = lead_view(line);
+    while (!v.empty() && (v.back() == ' ' || v.back() == '\t')) v.remove_suffix(1);
+    return v;
+}
+
+// An unbroken line that is only layout, base64 so far, or the start of an armor header may still grow.
+// allow_trailing_blanks is for holdback: a finished span does not take a line whose trailing blanks are still open.
+inline bool could_continue_body(std::string_view partial, bool allow_trailing_blanks = false) noexcept {
+    const std::string_view rest = lead_view(partial);
+    if (rest.empty() || is_base64_line(allow_trailing_blanks ? body_view(partial) : rest) || is_armor_header(rest)) {
+        return true;
+    }
+    for (std::string_view pfx : {"proc-type:", "dek-info:", "version:", "comment:", "charset:", "messageid:", "hash:"}) {
+        if (rest.size() < pfx.size() && ci_starts_with(rest, pfx.substr(0, rest.size()))) return true;
+    }
+    return false;
+}
+
 // Scans a PEM/PGP private key span starting at `pos` in `s`. Sets `closed_out = true` iff an END marker closed it.
 inline std::size_t scan_pem_span(std::string_view s, std::size_t pos, bool& closed_out) noexcept {
     closed_out = false;
@@ -114,13 +141,17 @@ inline std::size_t scan_pem_span(std::string_view s, std::size_t pos, bool& clos
             closed_out = true;
             return (p + eend) - pos;
         }
-        if (is_armor_header(line)) {
+        // An unbroken line keeps its trailing blanks so they are not read as base64 yet.
+        const std::string_view body = (brk == std::string_view::npos) ? lead_view(line) : body_view(line);
+        if (is_armor_header(body)) {
             saw_armor = true;
             used_blank = false;
-        } else if (line.empty() && saw_armor && !used_blank) {
+        } else if (body.empty() && saw_armor && !used_blank) {
             used_blank = true;
-        } else if (is_base64_line(line)) {
+        } else if (is_base64_line(body)) {
             saw_armor = false;
+        } else if (brk == std::string_view::npos && could_continue_body(line)) {
+            return s.size() - pos;
         } else {
             return p - pos;
         }
@@ -177,14 +208,15 @@ struct PemStreamState {
                 line_oversized = false;
                 continue;
             }
-            if (is_armor_header(line)) {
+            const std::string_view body = body_view(line);
+            if (is_armor_header(body)) {
                 saw_armor = true;
                 used_blank = false;
                 drop_bytes = brk + blen;
-            } else if (line.empty() && saw_armor && !used_blank) {
+            } else if (body.empty() && saw_armor && !used_blank) {
                 used_blank = true;
                 drop_bytes = brk + blen;
-            } else if (is_base64_line(line)) {
+            } else if (is_base64_line(body)) {
                 saw_armor = false;
                 drop_bytes = brk + blen;
             } else {
@@ -207,7 +239,8 @@ struct PemStreamState {
             drop_bytes = eend;
             return false;
         }
-        if (was_oversized || is_armor_header(buf) || is_base64_line(buf)) {
+        const std::string_view body = body_view(buf);
+        if (was_oversized || is_armor_header(body) || is_base64_line(body)) {
             drop_bytes = buf.size();
             return true;
         }
