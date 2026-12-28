@@ -54,6 +54,8 @@ public:
     // `values` become the only secrets under `name`, in one step: what else it had is dropped and wiped. For a secret
     // that changes again and again, so that the table does not grow without end.
     void set_secret_views(std::string_view name, const std::vector<std::string_view>& values);
+    // The value itself and none of its other forms, however short it is.
+    void add_exact(std::string_view name, const SecretBytes& value);
     void clear();
 
     std::string scrub(std::string_view input) const;
@@ -75,6 +77,7 @@ private:
     // Puts `added` into the table; what is shown as `instead_of` and is not among them goes (empty: nothing goes).
     void put(std::vector<Candidate> added, const std::string& instead_of);
     std::shared_ptr<const NeedleTable> snapshot() const;
+    void add_rules(std::vector<Candidate> added);
     void scrub_into_with(const NeedleTable& tbl, std::string_view input, RedactScratch& scratch,
                          std::string& out, std::vector<std::size_t>* cuts = nullptr) const;
     std::size_t max_holdback_len_with(const NeedleTable& tbl, std::string_view tail) const;

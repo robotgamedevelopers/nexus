@@ -83,6 +83,12 @@ add_library(nexus_app_drivers_base STATIC
     child_rows.cpp
     adapters.h
     adapters.cpp
+    harness_own_turn.cpp
+    grok_own_turn.cpp
+    harness_wake.h
+    harness_wake.cpp
+    codex_agents.h
+    codex_agents.cpp
     hook_calls.h
     hook_calls.cpp
     ended_work.h
@@ -107,6 +113,8 @@ add_library(nexus_app_drivers_base STATIC
     muse_spawns.cpp
     muse_boot.h
     muse_boot.cpp
+    tool_link.h
+    tool_link.cpp
     muse_resume_read.h
     muse_resume_read.cpp
     child_process.h

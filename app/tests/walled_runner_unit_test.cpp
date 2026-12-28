@@ -602,6 +602,72 @@ void test_pinned_helper_trust() {
         CHECK_TRUE(!runner.submit(std::move(req), [](WalledRunResult) {}).ok());
     }
 
+    // 3b. A helper that is not in the pinned directory is taken from the login's own, read anew at each run (an update there
+    //     needs no restart); nova-fleet from there first, unless the directory was named. One in neither is said by name.
+    {
+        const fs::path login = tmp.path / "login" / ".local" / "bin";
+        fs::create_directories(login, ec);
+        write_regular_file(login / "nova-roadmap", "#!/bin/sh\nexit 0\n", 0755);
+        write_regular_file(login / "nova-cairn", "#!/bin/sh\nexit 1\n", 0755);
+        WalledRunnerConfig two = cfg;
+        two.login_helper_dir = login.string();
+        WalledProcessRunner both(coord, two);
+        const auto runs = [&](const char* helper) {
+            WalledRunRequest req;
+            req.caller_ai = "rowan";
+            req.conn = conn;
+            req.mode = WalledRunMode::PinnedHelper;
+            req.helper_name = helper;
+            std::optional<WalledRunResult> got;
+            const auto st = both.submit(std::move(req), [&](WalledRunResult r) { got = std::move(r); });
+            if (!st.ok()) return st.what;
+            CHECK_TRUE(coord.run_next_manual_work());
+            CHECK_TRUE(coord.drain_completions() == 1);
+            CHECK_TRUE(got.has_value());
+            return got->ok ? backend->last_prepared.argv[0] : got->error;
+        };
+        CHECK_TRUE(both.helper_dir_of("nova-cairn") == both.pinned_helper_dir());
+        CHECK_TRUE(fs::path(runs("nova-roadmap")).parent_path().filename() == "bin");
+        write_regular_file(login / "nova-roadmap", "#!/bin/sh\nexit 0 # newer\n", 0755);
+        CHECK_TRUE(fs::path(runs("nova-roadmap")).filename() == "nova-roadmap");
+        const std::string none = runs("nova-nowhere");
+        CHECK_TRUE(none.find("no nova-nowhere on this machine") != std::string::npos && none.find(login.string()) != std::string::npos);
+
+        // The server's own run is outside the seat's wall, and only a pinned helper's, in a directory it names.
+        const int walls = wall_builder.calls;
+        for (const bool named : {true, false}) {
+            WalledRunRequest own;
+            own.caller_ai = "emma";
+            own.conn = conn;
+            own.mode = WalledRunMode::PinnedHelper;
+            own.helper_name = "nova-cairn";
+            own.server_helper = true;
+            if (named) own.working_directory = tmp.path.string();
+            CHECK_TRUE(both.submit(std::move(own), [](WalledRunResult) {}).ok() == named);
+        }
+        CHECK_TRUE(coord.run_next_manual_work());
+        (void)coord.drain_completions();
+        CHECK_TRUE(backend->last_prepared.unwalled && wall_builder.calls == walls);
+        WalledRunRequest shell;
+        shell.caller_ai = "emma";
+        shell.conn = conn;
+        shell.mode = WalledRunMode::SeatWorkspace;
+        shell.argv = {"/bin/sh"};
+        shell.server_helper = true;
+        CHECK_TRUE(!both.submit(std::move(shell), [](WalledRunResult) {}).ok());
+
+        // An app bundle: the first directory that holds a helper, never an empty one before it.
+        const fs::path contents = tmp.path / "Nexus.app" / "Contents";
+        for (const char* d : {"MacOS", "Resources/bin", "bin"}) fs::create_directories(contents / d, ec);
+        const std::string program = (contents / "MacOS" / "Nexus").string();
+        std::string dir;
+        CHECK_TRUE(helper_dir_beside(program, dir).ok() && fs::path(dir).filename() == "MacOS");
+        write_regular_file(contents / "bin" / "nova-cairn", "#!/bin/sh\nexit 0\n", 0755);
+        CHECK_TRUE(helper_dir_beside(program, dir).ok() && fs::path(dir).parent_path().filename() == "Contents");
+        write_regular_file(contents / "Resources" / "bin" / "nova-cairn", "#!/bin/sh\nexit 0\n", 0755);
+        CHECK_TRUE(helper_dir_beside(program, dir).ok() && fs::path(dir).parent_path().filename() == "Resources");
+    }
+
     // 4. Group-writable (0775) pinned_helper_dir is REFUSED.
     const fs::path bad_dir = tmp.path / "bad_group_dir";
     fs::create_directories(bad_dir, ec);
@@ -814,7 +880,7 @@ void test_secrets_env_guard_and_split_chunk_redaction() {
 void test_timeouts_cancel_conn_close_stop_and_1024_cap() {
     ScopedTempDir tmp;
     const fs::path bin_dir = tmp.path / "bin";
-    write_regular_file(bin_dir / "helper", "#!/bin/sh\n", 0755);
+    write_regular_file(bin_dir / "nova-helper", "#!/bin/sh\n", 0755);
 #if !defined(_WIN32)
     CHECK_TRUE(::chmod(bin_dir.c_str(), 0755) == 0);
 #endif
@@ -854,7 +920,7 @@ void test_timeouts_cancel_conn_close_stop_and_1024_cap() {
         req.caller_ai = "emma";
         req.conn = c1;
         req.mode = WalledRunMode::PinnedHelper;
-        req.helper_name = "helper";
+        req.helper_name = "nova-helper";
         req.timeout_ms = 0;
 
         std::uint64_t jid = 0;
@@ -877,7 +943,7 @@ void test_timeouts_cancel_conn_close_stop_and_1024_cap() {
         req.caller_ai = "emma";
         req.conn = c_ovf;
         req.mode = WalledRunMode::PinnedHelper;
-        req.helper_name = "helper";
+        req.helper_name = "nova-helper";
         req.timeout_ms = std::numeric_limits<std::uint64_t>::max() - 5ULL;
 
         std::uint64_t jid = 0;
@@ -898,7 +964,7 @@ void test_timeouts_cancel_conn_close_stop_and_1024_cap() {
         req.caller_ai = "emma";
         req.conn = c2;
         req.mode = WalledRunMode::PinnedHelper;
-        req.helper_name = "helper";
+        req.helper_name = "nova-helper";
         req.timeout_ms = 7000;
 
         std::optional<WalledRunResult> got;
@@ -925,7 +991,7 @@ void test_timeouts_cancel_conn_close_stop_and_1024_cap() {
         req.caller_ai = "emma";
         req.conn = old_conn;
         req.mode = WalledRunMode::PinnedHelper;
-        req.helper_name = "helper";
+        req.helper_name = "nova-helper";
         req.on_output = [&](WalledStreamKind, std::string_view) { ++stream_callbacks; };
 
         CHECK_TRUE(runner.submit(std::move(req), [&](WalledRunResult) { ++final_callbacks; }).ok());
@@ -946,7 +1012,7 @@ void test_timeouts_cancel_conn_close_stop_and_1024_cap() {
         req.caller_ai = "emma";
         req.conn = c3;
         req.mode = WalledRunMode::PinnedHelper;
-        req.helper_name = "helper";
+        req.helper_name = "nova-helper";
 
         std::optional<WalledRunResult> got;
         CHECK_TRUE(runner.submit(std::move(req), [&](WalledRunResult r) { got = std::move(r); }).ok());
@@ -958,7 +1024,7 @@ void test_timeouts_cancel_conn_close_stop_and_1024_cap() {
         blocked.caller_ai = "emma";
         blocked.conn = c3;
         blocked.mode = WalledRunMode::PinnedHelper;
-        blocked.helper_name = "helper";
+        blocked.helper_name = "nova-helper";
         CHECK_TRUE(!runner.submit(std::move(blocked), [](WalledRunResult) {}).ok());
 
         coord.on_ai_resumed("emma");
@@ -975,7 +1041,7 @@ void test_timeouts_cancel_conn_close_stop_and_1024_cap() {
             req.caller_ai = "emma";
             req.conn = c4;
             req.mode = WalledRunMode::PinnedHelper;
-            req.helper_name = "helper";
+            req.helper_name = "nova-helper";
             CHECK_TRUE(runner.submit(std::move(req), [](WalledRunResult) {}).ok());
         }
         CHECK_TRUE(coord.running_job_count() == 1024);
@@ -986,7 +1052,7 @@ void test_timeouts_cancel_conn_close_stop_and_1024_cap() {
         over.caller_ai = "emma";
         over.conn = c4;
         over.mode = WalledRunMode::PinnedHelper;
-        over.helper_name = "helper";
+        over.helper_name = "nova-helper";
         name_secrets(over, {{"GH_TOKEN", "ghp_QueuedRunTokenValue123456"}}, &over_fetches);
         std::uint64_t over_id = 0;
         CHECK_TRUE(runner.submit(std::move(over), [](WalledRunResult) {}, &over_id).ok());
@@ -1011,7 +1077,7 @@ void test_timeouts_cancel_conn_close_stop_and_1024_cap() {
 void test_queued_run_takes_deadline_plan_and_secrets_at_start() {
     ScopedTempDir tmp;
     const fs::path bin_dir = tmp.path / "bin";
-    write_regular_file(bin_dir / "helper", "#!/bin/sh\n", 0755);
+    write_regular_file(bin_dir / "nova-helper", "#!/bin/sh\n", 0755);
 #if !defined(_WIN32)
     CHECK_TRUE(::chmod(bin_dir.c_str(), 0755) == 0);
 #endif
@@ -1053,7 +1119,7 @@ void test_queued_run_takes_deadline_plan_and_secrets_at_start() {
         a.caller_ai = "emma";
         a.conn = conn;
         a.mode = WalledRunMode::PinnedHelper;
-        a.helper_name = "helper";
+        a.helper_name = "nova-helper";
         std::optional<WalledRunResult> got_a;
         CHECK_TRUE(runner.submit(std::move(a), [&](WalledRunResult r) { got_a = std::move(r); }).ok());
 
@@ -1068,7 +1134,7 @@ void test_queued_run_takes_deadline_plan_and_secrets_at_start() {
         b.caller_ai = "emma";
         b.conn = conn;
         b.mode = WalledRunMode::PinnedHelper;
-        b.helper_name = "helper";
+        b.helper_name = "nova-helper";
         b.timeout_ms = 2000;
         name_secrets(b, {{"GH_TOKEN", tok}}, &fetches);
         std::uint64_t b_id = 0;
@@ -1126,7 +1192,7 @@ void test_queued_run_takes_deadline_plan_and_secrets_at_start() {
         c.caller_ai = "emma";
         c.conn = conn;
         c.mode = WalledRunMode::PinnedHelper;
-        c.helper_name = "helper";
+        c.helper_name = "nova-helper";
         WalledRunRequest d = c;
         CHECK_TRUE(runner.submit(std::move(c), [&](WalledRunResult r) { got_c = std::move(r); }).ok());
         CHECK_TRUE(runner.submit(std::move(d), [&](WalledRunResult r) { got_d = std::move(r); }).ok());
@@ -1141,6 +1207,73 @@ void test_queued_run_takes_deadline_plan_and_secrets_at_start() {
     CHECK_TRUE(got_c.has_value() && !got_c->ok && got_c->error == "walled runner closed before the run started");
     CHECK_TRUE(got_d.has_value() && !got_d->ok && got_d->error == "walled runner closed before the run started");
     coord.shutdown();
+}
+
+// nexus_secrets exec (WalledRunMode::AdminUnwalled with secrets named): the admin's words go to the program as they are, a
+// token-shaped one, a branch name that looks like a key and the very value it was handed included, and what comes back is
+// redacted. The guard over arguments stands for every other run: one with no secret named, and a walled seat's with one.
+void test_admin_exec_arguments_are_not_guarded_and_no_other_run_is_let_through() {
+    ScopedTempDir tmp;
+    const fs::path state = tmp.path / "state";
+    std::error_code ec;
+    for (const char* ai : {"rowan", "emma"}) fs::create_directories(state / "work" / ai, ec);
+    AsyncJobCoordinator coord(/*manual_executor=*/true);
+    const AsyncConnectionTag conn = coord.open_connection(31);
+    auto backend = std::make_shared<FakeProcessBackend>();
+    FakeSeatWallBuilder wall_builder;
+    WalledRunnerConfig cfg;
+    cfg.state_dir = state.string();
+    cfg.wall_builder = &wall_builder;
+    cfg.backend = backend;
+    cfg.seat_lookup = [&](std::string_view caller, AsyncConnectionTag) -> std::optional<WalledSeatConfig> {
+        WalledSeatConfig sc;
+        sc.seat_name = std::string(caller);
+        sc.is_admin = caller == "rowan";
+        sc.rw_roots = {(state / "work" / std::string(caller)).string()};
+        return sc;
+    };
+    WalledProcessRunner runner(coord, cfg);
+
+    const std::string token = "ghp_1234567890abcdefghijklmnopqrstuvwxyzABCD";  // made up, and of a real one's shape
+    const std::string handed = "made-up-handed-value-01";
+    const std::vector<std::string> argv = {"/bin/sh", "-c", "gh pr view disk-nova-space-timer-fix", token, handed};
+    const auto request = [&](const char* ai, WalledRunMode mode) {
+        WalledRunRequest req;
+        req.caller_ai = ai;
+        req.conn = conn;
+        req.tool_name = "nexus_secrets";
+        req.mode = mode;
+        req.argv = argv;
+        return req;
+    };
+
+    WalledRunRequest exec = request("rowan", WalledRunMode::AdminUnwalled);
+    name_secrets(exec, {{"HANDED", handed}, {"SHORT_PIN", "7Q"}});
+    backend->next_script = {};
+    backend->next_script.chunks = {{WalledStreamKind::Stdout, "got " + handed + " and 7Q\n"}};
+    std::optional<WalledRunResult> got;
+    const Status st = runner.submit(std::move(exec), [&](WalledRunResult r) { got = std::move(r); });
+    if (!st.ok()) std::fprintf(stderr, "admin exec refused: %s\n", st.what.c_str());
+    CHECK_TRUE(st.ok());
+    CHECK_TRUE(coord.run_next_manual_work());
+    CHECK_TRUE(coord.drain_completions() == 1 && got.has_value() && got->ok);
+    CHECK_TRUE(backend->execute_calls == 1 && backend->last_prepared.argv == argv);
+    CHECK_TRUE(got->stdout_text == "got <HANDED> and <SHORT_PIN>\n");
+
+    // The guard refuses each of these, says so, and does not repeat the token; nothing runs.
+    const auto refused = [&](WalledRunRequest req) {
+        const Status s = runner.submit(std::move(req), [](WalledRunResult) {});
+        CHECK_TRUE(!s.ok() && s.what.find("EnvArgvGuard") != std::string::npos && s.what.find(token) == std::string::npos);
+    };
+    refused(request("rowan", WalledRunMode::AdminUnwalled));
+    WalledRunRequest admin_seat = request("rowan", WalledRunMode::SeatWorkspace);
+    name_secrets(admin_seat, {{"HANDED", handed}});
+    refused(std::move(admin_seat));
+    WalledRunRequest walled = request("emma", WalledRunMode::SeatWorkspace);
+    walled.working_directory = (state / "work" / "emma").string();
+    name_secrets(walled, {{"HANDED", handed}});
+    refused(std::move(walled));
+    CHECK_TRUE(backend->execute_calls == 1);
 }
 
 void test_default_home_server_memory_layout_and_short_secrets() {
@@ -1291,6 +1424,7 @@ int main() {
     test_secrets_env_guard_and_split_chunk_redaction();
     test_timeouts_cancel_conn_close_stop_and_1024_cap();
     test_queued_run_takes_deadline_plan_and_secrets_at_start();
+    test_admin_exec_arguments_are_not_guarded_and_no_other_run_is_let_through();
     test_default_home_server_memory_layout_and_short_secrets();
     std::printf("app_walled_runner_unit_test: ALL PASSED\n");
     return 0;

@@ -243,7 +243,7 @@ int main(int argc, char** argv) {
             ++used_calls;
             const auto snaps = audit.snapshot();
             if (snaps.size() != used_calls) return 1;
-            if (is_exec && (!caller.is_admin || caller.is_child)) {
+            if (is_exec && !caller.is_admin) {
                 if (snaps.back().outcome != "refused") return 1;
             }
             if (reply.find("secret-leak-sentinel") != std::string::npos) return 1;

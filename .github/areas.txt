@@ -297,6 +297,8 @@ use root-includes
 core/**
 app/**
 tests/driver/**
+tests/fixtures/v1-parity/ws-tools/**
+tools/toolkit/assets/**
 
 area app-bus
 use github

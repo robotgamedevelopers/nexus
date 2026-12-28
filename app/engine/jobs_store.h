@@ -1,5 +1,6 @@
 #pragma once
 
+#include "app/broker/ssh_github.h"
 #include "app/jobs/jobs.h"
 #include "app/store/store.h"
 
@@ -52,6 +53,21 @@ public:
 
 private:
     store::Store& store_;
+};
+
+// nexus_own on the server's stored ledger, which the importer fills with what the AIs had declared in v1. On the engine's
+// loop, as every broker call. A sprint claim (OwnedEntry::origin) is listed, and only the sprint takes it back.
+class StoredOwnedWork final : public broker::OwnedWorkHost {
+public:
+    StoredOwnedWork(jobs::OwnedLedger& ledger, jobs::Clock& clock) noexcept : ledger_(ledger), clock_(clock) {}
+    bool declare(const std::string& ai_name, const std::string& what, const std::string& until, const std::string& how_to_stop,
+                 std::string& out_id, std::string& why) override;
+    bool release(const std::string& ai_name, const std::string& id, std::string& why) override;
+    std::vector<broker::OwnedWorkItem> list(const std::string& ai_name) override;
+
+private:
+    jobs::OwnedLedger& ledger_;
+    jobs::Clock& clock_;
 };
 
 class A2ReserveStore final : public jobs::ReserveStore {

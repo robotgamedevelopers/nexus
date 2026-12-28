@@ -40,9 +40,9 @@ public:
 };
 
 std::string call(broker::McpServer& srv, const broker::CallerContext& caller, int id, const std::string& args,
-                 bool& is_err) {
+                 bool& is_err, const std::string& tool = "nexus_duty") {
     const std::string rpc = "{\"jsonrpc\":\"2.0\",\"id\":" + std::to_string(id) +
-                            ",\"method\":\"tools/call\",\"params\":{\"name\":\"nexus_duty\",\"arguments\":" + args + "}}";
+                            ",\"method\":\"tools/call\",\"params\":{\"name\":\"" + tool + "\",\"arguments\":" + args + "}}";
     broker::JsonValue doc;
     std::string why;
     is_err = true;
@@ -74,6 +74,8 @@ void test_duty_through_broker_into_bus() {
     broker::BrokerConfig cfg;
     cfg.directory.owner = "glenn";
     cfg.duty_host = &host;
+    cfg.peer_bus_host = &host;
+    cfg.directory.enable_host_nova_bridge = false;
     cfg.clock_ms = [&] { return clock.now_ms(); };
     broker::McpServer srv(std::move(cfg));
     broker::CallerContext rowan{"rowan", "glenn", "robotgamedevelopers", false, std::to_string(r1), false, {}, {}, ""};
@@ -161,6 +163,24 @@ void test_duty_through_broker_into_bus() {
     text = call(srv, rowan, id++, R"({"state":"available","note":"heads down"})", is_err);
     CHECK(!is_err && text == "You are available (\"heads down\"). Messages still come and wake you when idle, but "
                              "never into a turn you are in.");
+
+    // A sub-agent uses the bus and the presence of its AI, as in v1, where the two share one connection; the admin's too.
+    for (const bool admin : {true, false}) {
+        broker::CallerContext worker = rowan;
+        worker.is_child = true;
+        worker.is_admin = admin;
+        text = call(srv, worker, id++, R"({"state":"available"})", is_err);
+        CHECK(!is_err && engine.presence("rowan").duty == bus::Duty::Available);
+        text = call(srv, worker, id++, R"({"state":"on"})", is_err);
+        CHECK(!is_err);
+        text = call(srv, worker, id++, R"({"to":"emma","subject":"from a worker","body":"done"})", is_err, "nexus_bus_send");
+        CHECK(!is_err && has(text, "nx-"));
+        CHECK(engine.snapshot().messages.back().from_ai == "rowan");
+        text = call(srv, worker, id++, R"({"action":"who"})", is_err, "nexus_bus_status");
+        CHECK(!is_err && has(text, "emma"));
+        const std::string own = call(srv, rowan, id++, R"({"action":"list"})", is_err, "nexus_own");
+        CHECK(!is_err && call(srv, worker, id++, R"({"action":"list"})", is_err, "nexus_own") == own && !is_err);
+    }
 
     // An AI the bus does not know is refused, never a silent success.
     broker::CallerContext ghost = rowan;

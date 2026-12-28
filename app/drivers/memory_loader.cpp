@@ -580,7 +580,7 @@ Status open_memory_dir(const std::string& memory_dir, const std::string& server_
 
 std::string compose_startup_context(Harness harness, std::string_view committed_prompt,
                                     std::string_view memory_markdown, std::string_view project_dir,
-                                    bool include_project_tools, bool native_bus_sender) {
+                                    bool include_project_tools, bool native_bus_sender, bool child_batches) {
     std::string out(committed_prompt);
     if (native_bus_sender) {
         out += "\nUse nexus_bus_send to send or reply as yourself. Keep routine sends and their receipts out of the "
@@ -602,13 +602,17 @@ std::string compose_startup_context(Harness harness, std::string_view committed_
         } else if (harness == Harness::Grok) {
             out += "\nFind nexus_project tools with search_tool. Only use_tool with listed names. Board actions use "
                    "nexus_project__nexus_bus_status. A refused call can cancel all children. Tell workers too. Direct "
-                   "children need subagent_type nexus-worker (depth 1). For parallel independent work call "
-                   "nexus_project__nexus_child_batch once with action submit, tasks and the requested limit. Batches "
-                   "refill automatically. Background children can outlive your reply.\n";
+                   "children need subagent_type nexus-worker (depth 1).";
+            if (child_batches) {
+                out += " For parallel independent work call nexus_project__nexus_child_batch once with action submit, "
+                       "tasks and the requested limit. Batches refill automatically.";
+            }
+            out += " Background children can outlive your reply.\n";
             out += kChildChoice;
             // v1 also offers nexus-worker-<effort> here. Those types come from the account's catalog, which no Grok
             // start is given yet (rooms.cpp write_start_room), so an AI is not told of types that are not there.
-            out += " nexus-worker runs at medium; a nexus_child_batch task takes an effort.";
+            out += " nexus-worker runs at medium";
+            out += child_batches ? "; a nexus_child_batch task takes an effort." : ".";
         } else {
             out += "\nYou can start sub-agents with invoke_subagent, TypeName nexus-worker: each has your nexus tools "
                    "and no others.";

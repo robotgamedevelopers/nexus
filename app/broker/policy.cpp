@@ -1,5 +1,6 @@
 // nexus application, layer A7: access domains, PQ-crypto verification, owner key isolation, GitHub floor, auth, redactor.
 #include "app/broker/policy.h"
+#include "app/broker/github_api_rule.h"
 
 #include "app/broker/board_tools.h"
 #include "app/broker/ssh_fleet.h"
@@ -11,13 +12,13 @@
 #include <array>
 #include <cctype>
 #include <cstring>
+#include <filesystem>
 
 #if defined(_WIN32)
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
 #include <windows.h>
-#include <filesystem>
 #else
 #include <errno.h>
 #include <fcntl.h>
@@ -216,9 +217,9 @@ bool is_forbidden_cwd_tree(std::string_view canon) {
     for (const char* comp : {".ssh", ".gnupg", ".aws", ".kube", ".nexus"}) {
         if (has_path_component(canon, comp)) return true;
     }
-    static constexpr std::array<const char*, 13> kBlockedTrees = {
+    static constexpr std::array<const char*, 12> kBlockedTrees = {
         "/etc", "/private/etc", "/usr", "/bin", "/sbin", "/System", "/Library",
-        "/Volumes", "/root", "/proc", "/sys", "/dev", "/boot",
+        "/root", "/proc", "/sys", "/dev", "/boot",
     };
     for (const char* t : kBlockedTrees) if (under_dir_prefix(canon, t)) return true;
     if (canon == "/Users" || canon == "/home" || canon == "/var" || canon == "/private" || canon == "/private/var") {
@@ -750,14 +751,12 @@ bool validate_ssh_copy_local_path(const std::string& raw_path, bool is_copy_to, 
 }
 
 bool validate_secrets_exec_target(const std::string& program, const std::string& cwd,
-                                  const std::vector<std::string>& allowed_roots, std::string& out_resolved_cwd,
-                                  std::string& why) {
+                                  const std::vector<std::string>& own_dirs, std::string& out_cwd, std::string& why) {
+    namespace fs = std::filesystem;
     why.clear();
-    out_resolved_cwd.clear();
-    if (program.empty() || program.find('\0') != std::string::npos) {
-        why = "SEC REFUSED: invalid program path for nexus_secrets exec";
-        return false;
-    }
+    out_cwd.clear();
+    std::error_code ec;
+    if (program.empty()) { why = "SEC REFUSED: invalid program path for nexus_secrets exec"; return false; }
     for (const unsigned char c : program) {
         if (c < 0x20u || c == 0x7Fu) { why = "SEC REFUSED: control character in program path"; return false; }
     }
@@ -765,122 +764,42 @@ bool validate_secrets_exec_target(const std::string& program, const std::string&
         why = "SEC REFUSED: path traversal '..' forbidden in nexus_secrets exec program";
         return false;
     }
-    if (is_forbidden_exec_basename(base_program_name(program))) {
+    const fs::path real_program = fs::canonical(program, ec);
+    if (is_forbidden_exec_basename(base_program_name(program)) ||
+        (!ec && is_forbidden_exec_basename(base_program_name(real_program.generic_string())))) {
         why = "SEC REFUSED: executing privilege-escalation or broker binary '" + program + "' is forbidden";
         return false;
     }
-#if !defined(_WIN32)
-    struct stat pst {};
-    if (::stat(program.c_str(), &pst) == 0) {
-        if ((pst.st_mode & (S_ISUID | S_ISGID)) != 0) {
-            why = "SEC REFUSED: setuid/setgid executable '" + program + "' is forbidden in nexus_secrets exec";
-            return false;
-        }
-        char real_prog[PATH_MAX];
-        if (::realpath(program.c_str(), real_prog) != nullptr &&
-            is_forbidden_exec_basename(base_program_name(real_prog))) {
-            why = "SEC REFUSED: symlinked privilege-escalation or broker binary '" + program + "' is forbidden";
-            return false;
-        }
+    const fs::file_status mode = fs::status(program, ec);
+    if (!ec && (mode.permissions() & (fs::perms::set_uid | fs::perms::set_gid)) != fs::perms::none) {
+        why = "SEC REFUSED: setuid/setgid executable '" + program + "' is forbidden in nexus_secrets exec";
+        return false;
     }
-#endif
 
-    const std::string target_cwd = !cwd.empty() ? cwd : (!allowed_roots.empty() ? allowed_roots.front() : std::string());
-    if (target_cwd.empty()) return true;
-    if (target_cwd.find('\0') != std::string::npos || has_path_component(target_cwd, "..")) {
-        why = "SEC REFUSED: invalid or traversal cwd '" + target_cwd + "'";
+    if (cwd.empty()) return true;
+    if (cwd.find('\0') != std::string::npos || !fs::path(cwd).is_absolute() || !fs::is_directory(cwd, ec)) {
+        why = "SECRETS EXEC REFUSED reason=other: the working directory \"" + cwd + "\" is not an absolute directory";
         return false;
     }
-#if !defined(_WIN32)
-    if (target_cwd.front() != '/') {
-        why = "SEC REFUSED: nexus_secrets exec cwd must be an absolute path";
+    const std::string real_cwd = has_path_component(cwd, "..") ? std::string() : fs::canonical(cwd, ec).generic_string();
+    if (ec || real_cwd.empty()) {
+        why = "SEC REFUSED: invalid or traversal cwd '" + cwd + "'";
         return false;
     }
-    const int dir_fd = ::open(target_cwd.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
-    if (dir_fd < 0) {
-        why = (errno == ELOOP || errno == ENOTDIR)
-                  ? "SEC REFUSED: nexus_secrets exec cwd cannot be a symlink or non-directory"
-                  : ("SEC REFUSED: nexus_secrets exec cwd inaccessible: " + target_cwd);
+    bool own = false;
+    for (const std::string& dir : own_dirs) {
+        if (dir.empty()) continue;
+        const std::string real_dir = fs::canonical(dir, ec).generic_string();
+        if (ec || real_dir == "/" || !under_dir_prefix(real_cwd, real_dir)) continue;
+        // Where it lies is no matter; a credential directory inside it still is (it may be the login's home).
+        own = own || !is_forbidden_cwd_tree("/own" + real_cwd.substr(real_dir.size()));
+    }
+    if (!own && is_forbidden_cwd_tree(real_cwd)) {
+        why = "SEC REFUSED: nexus_secrets exec cwd '" + real_cwd + "' is a system or credential directory";
         return false;
     }
-    struct stat fd_st {};
-    const bool fstat_ok = (::fstat(dir_fd, &fd_st) == 0);
-    ::close(dir_fd);
-    char real_buf[PATH_MAX];
-    if (!fstat_ok || ::realpath(target_cwd.c_str(), real_buf) == nullptr) {
-        why = "SEC REFUSED: failed to canonicalize nexus_secrets exec cwd";
-        return false;
-    }
-    struct stat real_st {};
-    if (::stat(real_buf, &real_st) != 0 || real_st.st_dev != fd_st.st_dev || real_st.st_ino != fd_st.st_ino) {
-        why = "SEC REFUSED: nexus_secrets exec cwd contains symlink traversal or changed during check";
-        return false;
-    }
-    const std::string canon_cwd(real_buf);
-    // Also refuse intermediate symlinks inside any configured allowed_root.
-    if (is_forbidden_cwd_tree(canon_cwd)) {
-        why = "SEC REFUSED: nexus_secrets exec cwd '" + canon_cwd + "' violates workspace confinement floor";
-        return false;
-    }
-    if (!allowed_roots.empty()) {
-        bool in_allowed = false;
-        for (const std::string& r : allowed_roots) {
-            if (r.empty()) continue;
-            char root_buf[PATH_MAX];
-            const std::string canon_root = (::realpath(r.c_str(), root_buf) != nullptr) ? std::string(root_buf) : r;
-            if (under_dir_prefix(canon_cwd, canon_root)) {
-                // Verify no intermediate component between canon_root and target_cwd was a symlink if prefixed by r.
-                if (under_dir_prefix(target_cwd, r) && target_cwd.size() > r.size()) {
-                    std::size_t pos = r.size();
-                    if (target_cwd[pos] == '/') ++pos;
-                    bool bad_link = false;
-                    while (pos < target_cwd.size()) {
-                        const std::size_t sl = target_cwd.find('/', pos);
-                        const std::string sub = target_cwd.substr(0, sl);
-                        struct stat lst {};
-                        if (::lstat(sub.c_str(), &lst) != 0 || S_ISLNK(lst.st_mode)) { bad_link = true; break; }
-                        if (sl == std::string::npos) break;
-                        pos = sl + 1;
-                    }
-                    if (bad_link) {
-                        why = "SEC REFUSED: symlink component inside workspace cwd is forbidden";
-                        return false;
-                    }
-                }
-                in_allowed = true;
-                break;
-            }
-        }
-        if (!in_allowed) {
-            why = "SEC REFUSED: nexus_secrets exec cwd '" + canon_cwd + "' is outside allowed workspace floor";
-            return false;
-        }
-    }
-    out_resolved_cwd = canon_cwd;
+    out_cwd = real_cwd;
     return true;
-#else
-    std::error_code ec;
-    const auto p = std::filesystem::path(target_cwd);
-    if (!p.is_absolute() || std::filesystem::is_symlink(p, ec) || !std::filesystem::is_directory(p, ec)) {
-        why = "SEC REFUSED: nexus_secrets exec cwd must be an absolute non-symlink directory";
-        return false;
-    }
-    const std::string canon_cwd = std::filesystem::canonical(p, ec).generic_string();
-    if (ec || is_forbidden_cwd_tree(canon_cwd)) {
-        why = "SEC REFUSED: nexus_secrets exec cwd violates workspace confinement floor";
-        return false;
-    }
-    if (!allowed_roots.empty()) {
-        bool ok = false;
-        for (const std::string& r : allowed_roots) {
-            const std::string cr = std::filesystem::weakly_canonical(std::filesystem::path(r), ec).generic_string();
-            if (!ec && under_dir_prefix(canon_cwd, cr)) { ok = true; break; }
-        }
-        if (!ok) { why = "SEC REFUSED: nexus_secrets exec cwd outside allowed workspace floor"; return false; }
-    }
-    out_resolved_cwd = canon_cwd;
-    return true;
-#endif
 }
 
 bool verify_pq_tls(const PqTlsSessionInfo& info, std::string& why) {
@@ -1076,11 +995,167 @@ bool record_repo_target(const std::string& norm, std::string& out_repo, std::str
         out_repo = norm;
         return true;
     }
+    // A repository of the owner the call already names whole: the wider one stands.
+    const std::string owner = to_lower(norm.substr(0, norm.find('/') + 1));
+    if (to_lower(out_repo) == owner + "*") return true;
     if (to_lower(out_repo) != to_lower(norm)) {
         err_out = "SEC-02 REFUSED: conflicting repository targets ('" + out_repo + "' vs '" + norm + "')";
         return false;
     }
     return true;
+}
+
+// A whole owner's repositories (gh search --owner, repo list, `user:` and `org:` in a search): "<owner>/*". Beside a named
+// repository it may only be that repository's owner, which is what every rule on a read is about.
+bool record_owner_target(const std::string& owner, std::string& out_repo, std::string& err_out) {
+    if (!is_valid_gh_slug(owner)) {
+        err_out = "SEC-02 REFUSED: invalid owner '" + owner + "' (one owner's name)";
+        return false;
+    }
+    if (out_repo.empty()) {
+        out_repo = owner + "/*";
+        return true;
+    }
+    if (to_lower(out_repo.substr(0, out_repo.find('/'))) != to_lower(owner)) {
+        err_out = "SEC-02 REFUSED: conflicting repository targets ('" + out_repo + "' vs '" + owner + "/*')";
+        return false;
+    }
+    return true;
+}
+
+// Text that goes into a GitHub search query. Its own words widen what it reaches: GitHub joins every repo:, user: and org:
+// as "any of", and an OR or a group takes words out of their filter. A plain qualifier is a target of the call, its scope;
+// one that is negated or stands in quotes may be nothing to GitHub, so it is no scope, and its owner is still one the
+// caller must be allowed (`also`).
+bool record_search_targets(const std::string& text, std::string& out_repo, std::vector<std::string>& also,
+                           std::string& err_out) {
+    const std::string low = to_lower(text);
+    // Bytes past ASCII are boundaries: GitHub may split at a space this code does not know.
+    const auto word_char = [&low](std::size_t i) {
+        const unsigned char c = static_cast<unsigned char>(low[i]);
+        return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_';
+    };
+    const auto space = [](char c) { return std::isspace(static_cast<unsigned char>(c)) != 0; };
+    // What gh or this broker adds after the words stands on its own: no open quote, and nothing that would take it in.
+    if (std::count(low.begin(), low.end(), '"') % 2 != 0) {
+        err_out = "SEC-02 REFUSED: a gh search's quotes must close in the same argument";
+        return false;
+    }
+    if (low.find('\\') != std::string::npos) {
+        err_out = "SEC-02 REFUSED: a gh search takes no backslash";
+        return false;
+    }
+    std::size_t last = low.size();
+    while (last > 0 && space(low[last - 1])) --last;
+    if (last > 0 && (low[last - 1] == ':' || low[last - 1] == '-')) {
+        err_out = "SEC-02 REFUSED: a gh search does not end in '-' or ':'";
+        return false;
+    }
+    std::set<std::string> others;
+    bool quoted = false;
+    std::string before;  // the word before
+    for (std::size_t i = 0; i < low.size(); ++i) {
+        if (low[i] == '"') quoted = !quoted;
+        if (low[i] == '(' || low[i] == ')') {
+            err_out = "SEC-02 REFUSED: a gh search takes no parentheses";
+            return false;
+        }
+        if (!word_char(i) || (i > 0 && word_char(i - 1))) continue;
+        std::size_t end = i;
+        while (end < low.size() && word_char(end)) ++end;
+        const std::string word = low.substr(i, end - i);
+        const std::string prior = std::exchange(before, word);
+        if (word == "or") {
+            err_out = "SEC-02 REFUSED: a gh search takes no OR; make a call for each";
+            return false;
+        }
+        std::size_t colon = end;
+        while (colon < low.size() && space(low[colon])) ++colon;
+        if (colon >= low.size() || low[colon] != ':') continue;
+        const bool repo = word == "repo" || word == "repository";
+        const bool owner = word == "user" || word == "org" || word == "owner" || word == "organization";
+        if (word == "enterprise") {
+            err_out = "SEC-02 REFUSED: a gh search takes no enterprise:";
+            return false;
+        }
+        if (!repo && !owner) continue;
+        std::size_t at = colon + 1;
+        while (at < text.size() && (space(text[at]) || text[at] == '"' || text[at] == '\'')) ++at;
+        std::size_t stop = at;
+        while (stop < text.size() && !space(text[stop]) && text[stop] != '"' && text[stop] != '\'' &&
+               static_cast<unsigned char>(text[stop]) < 0x80) {
+            ++stop;
+        }
+        const std::string value = text.substr(at, stop - at);
+        const bool plain = (word == "repo" || word == "user" || word == "org") && colon == end && at == colon + 1 &&
+                           (i == 0 || space(low[i - 1])) && prior != "not" && !quoted;
+        std::string norm = value + "/*";
+        if (owner ? !is_valid_gh_slug(value) : !parse_strict_repo_flag(value, norm)) {
+            err_out = "SEC-02 REFUSED: invalid " + word + ": '" + value + "' in a gh search (must be " +
+                      (owner ? "<owner>)" : "<owner>/<repo>)");
+            return false;
+        }
+        if (!plain) {
+            others.insert(to_lower(norm));
+        } else if (!(owner ? record_owner_target(value, out_repo, err_out) : record_repo_target(norm, out_repo, err_out))) {
+            return false;
+        }
+    }
+    if (before == "not") {
+        err_out = "SEC-02 REFUSED: a gh search does not end in NOT";
+        return false;
+    }
+    also.insert(also.end(), others.begin(), others.end());
+    return true;
+}
+
+// A field's name as gh reads one: a word, then any number of [word] or []. Of another gh makes what it can (`q[` is q).
+bool plain_field_name(const std::string& key) {
+    std::size_t i = 0;
+    const auto word = [&key, &i] {
+        const std::size_t from = i;
+        while (i < key.size() && (std::isalnum(static_cast<unsigned char>(key[i])) != 0 || key[i] == '_')) ++i;
+        return i > from;
+    };
+    if (!word()) return false;
+    while (i < key.size()) {
+        if (key[i++] != '[') return false;
+        (void)word();
+        if (i >= key.size() || key[i++] != ']') return false;
+    }
+    return true;
+}
+
+std::string percent_decoded(const std::string& s) {
+    std::string out;
+    const auto hex = [](char c) -> int {
+        if (c >= '0' && c <= '9') return c - '0';
+        const char l = static_cast<char>(c | 0x20);
+        return l >= 'a' && l <= 'f' ? l - 'a' + 10 : -1;
+    };
+    for (std::size_t i = 0; i < s.size(); ++i) {
+        if (s[i] == '%' && i + 2 < s.size() && hex(s[i + 1]) >= 0 && hex(s[i + 2]) >= 0) {
+            out.push_back(static_cast<char>(hex(s[i + 1]) * 16 + hex(s[i + 2])));
+            i += 2;
+        } else {
+            out.push_back(s[i] == '+' ? ' ' : s[i]);
+        }
+    }
+    return out;
+}
+
+// v1 jq_reads_the_environment: $ENV, or env as a word of its own (not `.environment`, `$envelope` or `.env`).
+bool reads_environment(const std::string& expression) {
+    const auto word = [](char c) { return std::isalnum(static_cast<unsigned char>(c)) != 0 || c == '_'; };
+    for (const std::string_view name : {std::string_view("$ENV"), std::string_view("env")}) {
+        for (std::size_t at = expression.find(name); at != std::string::npos; at = expression.find(name, at + 1)) {
+            const std::size_t end = at + name.size();
+            if (end < expression.size() && word(expression[end])) continue;
+            if (name == "env" && at > 0 && (word(expression[at - 1]) || expression[at - 1] == '.' || expression[at - 1] == '$')) continue;
+            return true;
+        }
+    }
+    return false;
 }
 
 struct GhFlagSpec {
@@ -1213,9 +1288,103 @@ bool find_gh_flag(std::string_view cmd0, std::string_view sub, std::string_view 
     return false;
 }
 
+// Which flags take the next word, by command and subcommand (v1.0.80 broker_tools.py GH_VALUE_LONG, GH_VALUE_SHORT_ALWAYS,
+// GH_VALUE_SHORT_CONTEXT, GH_BOOL_SHORT_EXCEPTIONS): the reading must be gh's own, or a --repo that gh takes is a value
+// here (`pr merge -m --repo x/y`: -m is a switch there, and the milestone of `pr list -m`).
+bool gh_long_takes_value(std::string_view flag, std::string_view cmd, std::string_view sub) {
+    static const std::set<std::string_view> all = {
+        "--repo", "--jq", "--template", "--body", "--notes", "--raw-field", "--method", "--title", "--base", "--head",
+        "--label", "--milestone", "--project", "--reviewer", "--assignee", "--author", "--author-email", "--subject",
+        "--match-head-commit", "--reason", "--app", "--limit", "--search", "--state", "--color", "--interval",
+        "--add-assignee", "--add-label", "--add-project", "--add-reviewer", "--remove-assignee", "--remove-label",
+        "--remove-project", "--remove-reviewer", "--mention", "--branch", "--commit", "--created", "--event", "--status",
+        "--user", "--workflow", "--job", "--attempt", "--ref", "--discussion-category", "--notes-start-tag", "--target",
+        "--tag", "--order", "--extension", "--filename", "--language", "--match", "--owner", "--size", "--sort", "--topic",
+        "--updated", "--visibility", "--author-date", "--author-name", "--committer", "--committer-date",
+        "--committer-email", "--committer-name", "--hash", "--parent", "--tree", "--closed", "--commenter",
+        "--interactions", "--involves", "--mentions", "--reactions", "--team-mentions", "--checks", "--merged-at",
+        "--review", "--review-requested", "--reviewed-by", "--followers", "--forks", "--good-first-issues",
+        "--help-wanted-issues", "--include-forks", "--license", "--number-topics", "--stars", "--description", "--name",
+        "--key", "--exclude", "--org"};
+    if (flag == "--json") return !(cmd == "workflow" && sub == "run");
+    if (flag == "--comment") return (cmd == "pr" || cmd == "issue") && (sub == "close" || sub == "reopen");
+    if (flag == "--comments") return cmd == "search" && (sub == "issues" || sub == "prs");
+    return all.count(flag) != 0;
+}
+
+bool gh_short_takes_value(char c, std::string_view cmd, std::string_view sub) {
+    const auto at = [cmd, sub](std::string_view want_cmd, std::initializer_list<std::string_view> subs) {
+        return cmd == want_cmd && std::find(subs.begin(), subs.end(), sub) != subs.end();
+    };
+    if (std::string_view("AbBFHjklLnoOqRStTuX").find(c) != std::string_view::npos) return true;
+    switch (c) {
+        case 'a': return at("pr", {"create", "edit", "list"}) || at("issue", {"create", "edit", "list"}) || at("run", {"view"});
+        case 'c':
+            return at("pr", {"close", "reopen"}) || at("issue", {"close", "reopen"}) || at("run", {"list"}) ||
+                   at("label", {"create", "edit"});
+        case 'd': return at("label", {"create", "edit"});
+        case 'f': return cmd == "api" || at("workflow", {"run"});
+        case 'i': return at("pr", {"checks"}) || at("run", {"watch"});
+        case 'm':
+        case 's': return !at("pr", {"merge"});
+        case 'p': return cmd != "release";
+        case 'r': return !at("pr", {"merge", "review"});
+        default: return false;
+    }
+}
+
+// The switches an AI's work needs that the tables above do not name.
+bool gh_more_switch(std::string_view flag, std::string_view cmd) {
+    static const std::set<std::string_view> all = {"--yes", "--compact", "--all", "--force", "--disable-auto", "--draft",
+                                                   "--no-maintainer-edit", "--include-prs", "--locked", "--no-assignee",
+                                                   "--no-label", "--no-milestone", "--no-project", "--edit-last",
+                                                   "--remove-milestone"};
+    static const std::set<std::string_view> release = {"--prerelease", "--generate-notes", "--verify-tag", "--notes-from-tag",
+                                                       "--fail-on-no-commits", "--latest", "--clobber"};
+    return all.count(flag) != 0 || (cmd == "release" && release.count(flag) != 0);
+}
+
+// One flag as gh reads it after `cmd sub`. False: not offered (a file's contents, a browser or editor, another host, or
+// not known here).
+bool read_gh_flag(std::string_view cmd, std::string_view sub, const std::string& flag, char letter, GhFlagSpec& out) {
+    if (cmd == "api") {
+        if (flag == "--header" || letter == 'H') {
+            out = {"--header", 'H', true};
+            return true;
+        }
+        if (flag == "--cache" || flag == "--preview" || letter == 'p') {
+            out = {letter == 'p' ? "--preview" : nullptr, letter, true};
+            return true;
+        }
+        return find_gh_flag(cmd, sub, flag, letter, out);
+    }
+    if (letter != 0) {
+        const bool pr_create = cmd == "pr" && sub == "create";
+        if (letter == 'w' || letter == 'e' || letter == 'F' || (letter == 'T' && pr_create)) return false;
+        const bool takes = gh_short_takes_value(letter, cmd, sub);
+        const char* name = letter == 'R' ? "--repo" : letter == 'S' ? "--search" : letter == 'q' ? "--jq"
+                         : letter == 'H' && cmd == "pr" ? "--head"
+                         : letter == 't' && cmd != "release" && sub != "create" && sub != "edit" && sub != "merge" && sub != "revert" ? "--template"
+                         : letter == 'o' && cmd == "status" ? "--org" : letter == 'f' ? "--raw-field" : nullptr;
+        const bool known = find_gh_flag(cmd, sub, {}, letter, out) ||
+                           (cmd == "release" && ((sub == "create" && (letter == 'd' || letter == 'p')) || letter == 'y')) ||
+                           (letter == 'a' && ((cmd == "run" && sub == "list") || (cmd == "cache" && sub == "delete")));
+        if (!known && !takes) return false;
+        out = {takes ? name : nullptr, letter, takes};
+        return true;
+    }
+    static const std::set<std::string_view> refused = {"--input", "--body-file", "--field", "--notes-file", "--recover",
+                                                       "--attach", "--web", "--editor", "--hostname", "--method"};
+    if (refused.count(flag) != 0 || (flag == "--template" && cmd == "pr" && sub == "create")) return false;
+    const bool takes = gh_long_takes_value(flag, cmd, sub);
+    if (!takes && !find_gh_flag(cmd, sub, flag, 0, out) && !gh_more_switch(flag, cmd)) return false;
+    out = {nullptr, 0, takes};
+    return true;
+}
+
 bool is_allowed_top_cmd(std::string_view cmd0) {
-    static constexpr std::array<const char*, 9> kAllowedTop = {
-        "pr", "issue", "run", "workflow", "release", "repo", "label", "search", "api",
+    static constexpr std::array<const char*, 11> kAllowedTop = {
+        "pr", "issue", "run", "workflow", "release", "repo", "label", "search", "api", "cache", "status",
     };
     for (const char* c : kAllowedTop) {
         if (cmd0 == c) return true;
@@ -1239,6 +1408,13 @@ bool lookup_allowed_subcmd(std::string_view cmd0, std::string_view cmd1, bool& o
         {"release", "list", false}, {"release", "view", false},
         {"repo", "list", false}, {"repo", "view", false},
         {"label", "list", false}, {"label", "create", true}, {"label", "edit", true},
+        {"pr", "lock", true}, {"pr", "unlock", true},
+        {"issue", "delete", true}, {"issue", "lock", true}, {"issue", "unlock", true}, {"issue", "pin", true},
+        {"issue", "unpin", true}, {"issue", "transfer", true},
+        {"run", "delete", true}, {"label", "delete", true}, {"label", "clone", true},
+        {"release", "create", true}, {"release", "edit", true}, {"release", "delete-asset", true},
+        {"release", "verify", false}, {"repo", "gitignore", false}, {"repo", "license", false},
+        {"cache", "list", false}, {"cache", "delete", true},
         {"search", "issues", false}, {"search", "prs", false}, {"search", "repos", false},
         {"search", "commits", false}, {"search", "code", false},
     };
@@ -1253,7 +1429,11 @@ bool lookup_allowed_subcmd(std::string_view cmd0, std::string_view cmd1, bool& o
 
 }  // namespace
 
-std::string github_security_floor(const std::vector<std::string>& args, std::string& out_repo, bool& out_writes) {
+std::string github_security_floor(const std::vector<std::string>& args, std::string& out_repo, bool& out_writes,
+                                  std::vector<std::string>* out_also) {
+    std::vector<std::string> dropped;
+    std::vector<std::string>& also = out_also != nullptr ? *out_also : dropped;
+    also.clear();
     out_repo.clear();
     out_writes = false;
     if (args.empty()) return "SEC-02 REFUSED: provide gh subcommand arguments";
@@ -1266,8 +1446,6 @@ std::string github_security_floor(const std::vector<std::string>& args, std::str
         return "SEC-02 REFUSED: gh " + args[0] + " is not in the broker allowlist";
     }
 
-    bool saw_explicit_read_method = false;
-    bool saw_raw_field = false;
     bool after_double_dash = false;
     std::vector<std::string> positionals;
     positionals.push_back(args[0]);
@@ -1277,13 +1455,15 @@ std::string github_security_floor(const std::vector<std::string>& args, std::str
     const auto subcommand = [&]() { return positionals.size() > 1 ? to_lower(positionals[1]) : std::string(); };
     // Before the subcommand is known, whether a flag takes the next word is not, and a word taken for the subcommand here
     // may be a flag's value to gh (`issue -c view close 5` closes an issue): only --repo, one thing everywhere, may come
-    // first. `api` has no subcommand.
-    const bool has_subcommand = cmd0 != "api";
+    // first. `api` and `status` have no subcommand.
+    const bool has_subcommand = cmd0 != "api" && cmd0 != "status";
+    std::string api_method;
+    std::map<std::string, std::string> api_fields;
     const auto early_flag = [&cmd0](const std::string& flag) {
         return "SEC-02 REFUSED: give the gh " + cmd0 + " subcommand before " + flag;
     };
-    auto handle_flag_value = [&](const GhFlagSpec& spec, const std::string& val) -> std::string {
-        const std::string lname = spec.long_name != nullptr ? std::string(spec.long_name) : std::string();
+    auto handle_flag_value = [&](const GhFlagSpec& spec, const std::string& flag, const std::string& val) -> std::string {
+        const std::string lname = !flag.empty() ? flag : spec.long_name != nullptr ? std::string(spec.long_name) : std::string();
         if (lname == "--repo") {
             std::string norm;
             if (!parse_strict_repo_flag(val, norm)) {
@@ -1294,22 +1474,51 @@ std::string github_security_floor(const std::vector<std::string>& args, std::str
         }
         if (lname == "--method") {
             const std::string m = to_lower(val);
-            if (m == "get" || m == "head") {
-                saw_explicit_read_method = true;
-                return {};
-            }
-            if (m == "post" || m == "put" || m == "patch" || m == "delete") {
-                out_writes = true;
+            if (m == "get" || m == "head" || m == "post" || m == "put" || m == "patch" || m == "delete") {
+                api_method = val;
+                for (char& c : api_method) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
                 return {};
             }
             return "SEC-02 REFUSED: unsupported HTTP method '" + val + "' for gh api";
         }
         if (lname == "--raw-field") {
-            saw_raw_field = true;
+            const std::size_t eq = val.find('=');
+            if (cmd0 == "api") {
+                const std::string key = val.substr(0, eq);
+                if (!plain_field_name(key)) return "SEC-02 REFUSED: gh api: '" + key + "' is no field's name";
+                if (api_fields.count(key) != 0 && key.back() == ']') return {};  // one more of a list
+                if (api_fields.count(key) != 0) return "SEC-02 REFUSED: gh api: give " + key + " once";
+                api_fields[key] = eq == std::string::npos ? std::string() : val.substr(eq + 1);
+            }
+            return {};
+        }
+        if (lname == "--header") {
+            // A header may name another method, or another caller.
+            if (to_lower(val).rfind("accept:", 0) == 0) return {};
+            return "SEC-02 REFUSED: gh api: the header offered is Accept";
+        }
+        if (cmd0 == "status" && lname == "--org") {
+            if (!record_owner_target(val, out_repo, repo_err)) return repo_err;
+            return {};
+        }
+        if (cmd0 == "search" && lname == "--owner") {
+            if (!record_owner_target(val, out_repo, repo_err)) return repo_err;
+            return {};
+        }
+        if (lname == "--head" && cmd0 == "pr" && val.find(':') != std::string::npos) {
+            const std::string of = val.substr(0, val.find(':'));  // <owner>:<branch>, a fork's
+            if (!is_valid_gh_slug(of)) return "SEC-02 REFUSED: invalid --head '" + val + "'";
+            also.push_back(of + "/*");
+            if (subcommand() != "list") return {};
+        }
+        // `gh search` and a filtered `pr list` or `issue list` build one search query of their flags' values.
+        if (lname != "--json" && lname != "--jq" && lname != "--template" &&
+            (cmd0 == "search" || ((cmd0 == "pr" || cmd0 == "issue" || cmd0 == "label") && subcommand() == "list"))) {
+            if (!record_search_targets(val, out_repo, also, repo_err)) return repo_err;
             return {};
         }
         if (lname == "--jq" || lname == "--template") {
-            if (to_lower(val).find("env") != std::string::npos) {
+            if (reads_environment(val)) {
                 return "SEC-02 REFUSED: " + lname + " expression cannot inspect env";
             }
             return {};
@@ -1332,11 +1541,12 @@ std::string github_security_floor(const std::vector<std::string>& args, std::str
             const bool has_eq = (eq != std::string::npos);
             GhFlagSpec spec{};
             if (has_subcommand && positionals.size() < 2 && flag != "--repo") return early_flag(flag);
-            if (!find_gh_flag(cmd0, subcommand(), flag, 0, spec)) {
+            if (flag == "--latest" && has_eq && cmd0 == "release") continue;
+            if (!read_gh_flag(cmd0, subcommand(), flag, 0, spec)) {
                 return "SEC-02 REFUSED: flag " + flag + " is not allowed for gh " + cmd0;
             }
             if (!spec.takes_value) {
-                if (has_eq) {
+                if (has_eq && low.substr(eq + 1) != "true" && low.substr(eq + 1) != "false") {
                     return "SEC-02 REFUSED: boolean flag " + flag + " does not accept a value";
                 }
                 continue;
@@ -1350,7 +1560,7 @@ std::string github_security_floor(const std::vector<std::string>& args, std::str
                 }
                 val = args[++i];
             }
-            if (const std::string err = handle_flag_value(spec, val); !err.empty()) return err;
+            if (const std::string err = handle_flag_value(spec, flag, val); !err.empty()) return err;
             continue;
         }
 
@@ -1359,20 +1569,21 @@ std::string github_security_floor(const std::vector<std::string>& args, std::str
                 const char ch = a[j];
                 GhFlagSpec spec{};
                 if (has_subcommand && positionals.size() < 2 && ch != 'R') return early_flag("-" + std::string(1, ch));
-                if (!find_gh_flag(cmd0, subcommand(), {}, ch, spec)) {
+                if (!read_gh_flag(cmd0, subcommand(), {}, ch, spec)) {
                     return "SEC-02 REFUSED: short flag -" + std::string(1, ch) + " is not allowed for gh " + cmd0;
                 }
                 if (!spec.takes_value) continue;
                 std::string val;
                 if (j + 1 < a.size()) {
                     val = a.substr(j + 1);
+                    if (val.front() == '=') val.erase(0, 1);  // as gh's flags read -f=x
                 } else {
                     if (i + 1 >= args.size()) {
                         return "SEC-02 REFUSED: short flag -" + std::string(1, ch) + " requires a value";
                     }
                     val = args[++i];
                 }
-                if (const std::string err = handle_flag_value(spec, val); !err.empty()) return err;
+                if (const std::string err = handle_flag_value(spec, {}, val); !err.empty()) return err;
                 break;
             }
             continue;
@@ -1385,48 +1596,97 @@ std::string github_security_floor(const std::vector<std::string>& args, std::str
         if (positionals.size() != 2) {
             return "SEC-02 REFUSED: gh api requires exactly one relative endpoint argument";
         }
-        std::string ep = positionals[1];
-        if (ep.find("://") != std::string::npos || ep.rfind("//", 0) == 0) {
-            return "SEC-02 REFUSED: gh api absolute URLs are not allowed (use relative repos/... or orgs/...)";
+        if (after_double_dash) return "SEC-02 REFUSED: gh api: give the endpoint before any '--'";
+        std::vector<std::string> parts;
+        // A fragment never leaves gh: what stands after it would be read here and by nobody else.
+        if (positionals[1].find('#') != std::string::npos || !github_api_parts(positionals[1], parts)) {
+            return "SEC-02 REFUSED: gh api: name the endpoint as a path on GitHub's API, such as repos/OWNER/REPO/pulls";
         }
-        while (!ep.empty() && ep.front() == '/') ep.erase(0, 1);
-        const std::size_t q = ep.find_first_of("?#");
-        const std::string ep_path = (q == std::string::npos) ? ep : ep.substr(0, q);
-        if (ep_path.empty() || ep_path == ".." || ep_path.rfind("../", 0) == 0 ||
-            ep_path.find("/../") != std::string::npos ||
-            (ep_path.size() >= 3 && ep_path.compare(ep_path.size() - 3, 3, "/..") == 0)) {
-            return "SEC-02 REFUSED: invalid gh api endpoint path";
-        }
-        const std::string ep_low = to_lower(ep_path);
-        if (ep_low == "graphql" || ep_low.rfind("graphql/", 0) == 0) {
-            return "SEC-02 REFUSED: gh api graphql is disallowed in central broker mode";
-        }
-        if (ep_low.rfind("repos/", 0) == 0) {
-            const std::string_view rest(ep_path.data() + 6, ep_path.size() - 6);
-            const std::size_t s1 = rest.find('/');
-            if (s1 == std::string_view::npos) {
-                return "SEC-02 REFUSED: gh api repos/ endpoint must specify <owner>/<repo>";
+        if (parts.size() == 1 && parts[0] == "graphql") {
+            // Only of this very word does gh make a GraphQL call, the other fields its variables; another spelling posts
+            // them as they stand, and `a[b]` names a value inside another.
+            if (positionals[1] != "graphql") return "SEC-02 REFUSED: gh api: write the endpoint as graphql";
+            for (const auto& [key, value] : api_fields) {
+                if (key.empty() || key.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_") !=
+                                       std::string::npos) {
+                    return "SEC-02 REFUSED: gh api graphql: a variable is named by a plain word, not '" + key + "'";
+                }
             }
-            const std::size_t s2 = rest.find('/', s1 + 1);
-            const std::string owner(rest.substr(0, s1));
-            const std::string repo(s2 == std::string_view::npos ? rest.substr(s1 + 1)
-                                                                : rest.substr(s1 + 1, s2 - s1 - 1));
-            if (!is_valid_gh_slug(owner) || !is_valid_gh_slug(repo)) {
-                return "SEC-02 REFUSED: invalid owner/repo in gh api endpoint";
+            if (!api_method.empty() && api_method != "POST") return "SEC-02 REFUSED: gh api graphql is a POST";
+            const auto query = api_fields.find("query");
+            if (query == api_fields.end()) return "SEC-02 REFUSED: gh api graphql: give the query once, as -f query=...";
+            GraphqlReach reach;
+            // gh sends these two beside the variables, not among them.
+            std::map<std::string, std::string> variables = api_fields;
+            variables.erase("query");
+            variables.erase("operationName");
+            if (const std::string why = github_graphql_offered(query->second, variables, reach); !why.empty()) return why;
+            out_writes = reach.writes;
+            if (reach.writes) also.emplace_back(kGithubById);
+            for (const std::string& repo : reach.repositories) {
+                if (!record_repo_target(repo, out_repo, repo_err)) return repo_err;
             }
-            if (!record_repo_target(owner + "/" + repo, out_repo, repo_err)) return repo_err;
-        } else if (ep_low.rfind("orgs/", 0) == 0) {
-            const std::string_view rest(ep_path.data() + 5, ep_path.size() - 5);
-            const std::size_t s1 = rest.find('/');
-            const std::string org(s1 == std::string_view::npos ? rest : rest.substr(0, s1));
-            if (!is_valid_gh_slug(org)) {
-                return "SEC-02 REFUSED: invalid org in gh api endpoint";
-            }
-            if (!record_repo_target(org + "/*", out_repo, repo_err)) return repo_err;
-        } else {
-            return "SEC-02 REFUSED: gh api endpoint must target repos/<owner>/<repo> or orgs/<org>";
+            return {};
         }
-        if (saw_raw_field && !saw_explicit_read_method) out_writes = true;
+        const std::string method = !api_method.empty() ? api_method : api_fields.empty() ? "GET" : "POST";
+        if (parts[0] == "repos") {
+            if (parts.size() < 3 || !is_valid_gh_slug(parts[1]) || !is_valid_gh_slug(parts[2])) {
+                return "SEC-02 REFUSED: gh api: name the repository in the endpoint, as repos/OWNER/REPO/...";
+            }
+            if (!record_repo_target(parts[1] + "/" + parts[2], out_repo, repo_err)) return repo_err;
+        } else if ((parts[0] == "orgs" || parts[0] == "users") && parts.size() > 1) {
+            if (!record_owner_target(parts[1], out_repo, repo_err)) return repo_err;
+        }
+        if (const std::string why = github_api_offered(method, parts); !why.empty()) return why;
+        out_writes = method != "GET" && method != "HEAD";
+        // Another owner's branch: the far side of a comparison (<owner>:<branch>, <owner>:<repo>:<branch>), a pull request's
+        // head.
+        std::vector<std::string> sides;
+        if (parts.size() > 4 && parts[0] == "repos" && parts[3] == "compare") {
+            std::string range;
+            for (std::size_t k = 4; k < parts.size(); ++k) range += (k > 4 ? "/" : "") + parts[k];
+            const std::size_t dots = range.find("...");
+            if (dots == std::string::npos || range.substr(0, dots).find("..") != std::string::npos ||
+                range.find("..", dots + 3) != std::string::npos || range.compare(dots + 3, 1, ".") == 0) {
+                return "SEC-02 REFUSED: gh api: name the comparison as BASE...HEAD";
+            }
+            sides = {range.substr(0, dots), dots == std::string::npos ? std::string() : range.substr(dots + 3)};
+        }
+        for (const char* key : {"head", "head_repo", "base"}) {
+            if (const auto f = api_fields.find(key); f != api_fields.end()) sides.push_back(f->second);
+        }
+        for (const std::string& side : sides) {
+            const std::size_t colon = side.find(':');
+            const std::string of = side.substr(0, colon == std::string::npos ? side.find('/') : colon);
+            if (colon == std::string::npos && side.find('/') == std::string::npos) continue;
+            if (is_valid_gh_slug(of)) also.push_back(of + "/*");
+            else if (colon != std::string::npos) return "SEC-02 REFUSED: gh api: invalid owner in '" + side + "'";
+        }
+        if (parts[0] == "search") {
+            // Only q is the query; it says what it looks in, as gh search does.
+            std::vector<std::string> queries;
+            const std::size_t mark = positionals[1].find('?');
+            for (std::size_t at = mark == std::string::npos ? positionals[1].size() : mark + 1; at < positionals[1].size();) {
+                const std::size_t amp = std::min(positionals[1].find('&', at), positionals[1].size());
+                const std::string one = positionals[1].substr(at, amp - at);
+                at = amp + 1;
+                const std::size_t eq = one.find('=');
+                const std::string key = percent_decoded(one.substr(0, eq));
+                if (!plain_field_name(key)) return "SEC-02 REFUSED: gh api search: '" + key + "' is no parameter's name";
+                if (key != "q") continue;
+                queries.push_back(eq == std::string::npos ? std::string() : percent_decoded(one.substr(eq + 1)));
+            }
+            if (const auto q = api_fields.find("q"); q != api_fields.end()) queries.push_back(q->second);
+            if (queries.size() != 1) return "SEC-02 REFUSED: gh api search: give the query q once";
+            if (!record_search_targets(queries[0], out_repo, also, repo_err)) return repo_err;
+            if (out_repo.empty()) {
+                return "SEC-02 REFUSED: gh api search: name what it looks in with repo:, user: or org:, or use gh search";
+            }
+        }
+        return {};
+    }
+    if (cmd0 == "status") {
+        if (out_repo.empty()) return "SEC-02 REFUSED: gh status: name the organisation, --org <owner>";
         return {};
     }
 
@@ -1440,12 +1700,48 @@ std::string github_security_floor(const std::vector<std::string>& args, std::str
     }
     out_writes = out_writes || sub_writes;
 
+    if (cmd0 == "search") {
+        for (std::size_t i = 2; i < positionals.size(); ++i) {
+            if (!record_search_targets(positionals[i], out_repo, also, repo_err)) return repo_err;
+        }
+        return {};  // none named: everywhere the caller may look (plan_github leaves the rest out of the query)
+    }
+    if (cmd0 == "repo") {
+        if (cmd1 == "gitignore" || cmd1 == "license") return {};  // GitHub's own templates
+        // The repository, or the owner, is the argument: gh repo has no --repo.
+        if (positionals.size() != 3) {
+            return "SEC-02 REFUSED: gh repo " + cmd1 + " takes one " + (cmd1 == "list" ? "<owner>" : "<owner>/<repo>");
+        }
+        if (cmd1 == "list") {
+            if (!record_owner_target(positionals[2], out_repo, repo_err)) return repo_err;
+            return {};
+        }
+        std::string norm;
+        if (!parse_strict_repo_flag(positionals[2], norm)) {
+            return "SEC-02 REFUSED: invalid repository '" + positionals[2] + "' (must be <owner>/<repo>)";
+        }
+        if (!record_repo_target(norm, out_repo, repo_err)) return repo_err;
+        return {};
+    }
+
     for (std::size_t i = 2; i < positionals.size(); ++i) {
         std::string url_repo;
         if (!extract_github_url_repo(positionals[i], url_repo, repo_err)) return repo_err;
         if (!url_repo.empty()) {
             if (!record_repo_target(url_repo, out_repo, repo_err)) return repo_err;
         }
+    }
+    if (cmd0 == "release" && cmd1 == "create" && positionals.size() > 3) {
+        return "SEC-02 REFUSED: gh release create: files are not offered here yet; give the tag alone";
+    }
+    if ((cmd0 == "issue" && cmd1 == "transfer") || (cmd0 == "label" && cmd1 == "clone")) {
+        // Two repositories: the other is a further target.
+        std::string norm;
+        const std::size_t at = cmd0 == "issue" ? 3 : 2;
+        if (positionals.size() != at + 1 || !parse_strict_repo_flag(positionals[at], norm)) {
+            return "SEC-02 REFUSED: gh " + cmd0 + " " + cmd1 + ": give the other repository, <owner>/<repo>";
+        }
+        also.push_back(norm);
     }
     if (out_repo.empty()) {
         return "SEC-02 REFUSED: -R/--repo (<owner>/<repo>) is required for gh " + cmd0 + " " + cmd1;
@@ -1455,13 +1751,13 @@ std::string github_security_floor(const std::vector<std::string>& args, std::str
 
 static const char* secrets_exec_scope_refusal() noexcept {
     return "SEC REFUSED (v2-secrets-exec-scope): nexus_secrets exec is allowed only for "
-           "non-child admin AIs; use brokered tools (nexus_ssh, nexus_github, nexus_bsky, "
+           "the admin AI and its children; use brokered tools (nexus_ssh, nexus_github, nexus_bsky, "
            "nexus_mail, nexus_discord) instead.";
 }
 
 bool is_nova_bridge_tool_name(std::string_view tool_name) {
-    static constexpr std::array<const char*, 12> kBridgeTools = {
-        "nexus_tools", "nexus_bus_send", "nexus_bus_status", "nexus_cairn",
+    static constexpr std::array<const char*, 11> kBridgeTools = {
+        "nexus_bus_send", "nexus_bus_status", "nexus_cairn",
         "nexus_config", "nexus_registry", "nexus_sprint", "nexus_fleet",
         "nexus_reserve", "nexus_sandbox", "nexus_roadmap", "nexus_go_cache_clean",
     };
@@ -1488,7 +1784,10 @@ PolicyDecision DefaultPolicyEvaluator::evaluate(const PolicyQuery& query) const 
     } else if (query.tool == "nexus_secrets") {
         dec.capability = "secrets." + query.action;
         if (query.action == "exec") {
-            if (!query.caller.is_admin || query.caller.is_child) {
+            // The seat's admin mark decides, for its children too, as in v1 (tools/secrets/mcp.go:242-251, by the AI and
+            // its account alone): there an AI's children share its one connection to these tools (drivers/rpc/README.md:58).
+            // The audit record says which it was.
+            if (!query.caller.is_admin) {
                 dec.allowed = false;
                 dec.reason = secrets_exec_scope_refusal();
                 return dec;
@@ -1500,31 +1799,16 @@ PolicyDecision DefaultPolicyEvaluator::evaluate(const PolicyQuery& query) const 
                     dec.reason = "SEC REFUSED: nexus_secrets exec requires non-empty only array of secret names";
                     return dec;
                 }
-                const JsonValue* cv = query.arguments.find("command");
-                if (cv != nullptr && cv->is_array() && !cv->array_val.empty() && cv->array_val[0].is_string()) {
-                    std::string cwd, resolved, why;
-                    query.arguments.get_string("cwd", cwd);
-                    if (!validate_secrets_exec_target(cv->array_val[0].string_val, cwd, dir_.allowed_workspace_roots,
-                                                      resolved, why)) {
-                        dec.allowed = false;
-                        dec.reason = why;
-                        return dec;
-                    }
-                }
             }
             dec.allowed = true;
         } else if (query.action == "set") {
-            if (query.caller.is_child) {
-                dec.allowed = false;
-                dec.reason = "refused: child subagents cannot open interactive vault secret prompt";
-                return dec;
-            }
             dec.allowed = true;
         } else if (query.action == "grant" || query.action == "seat add" || query.action == "seat remove" ||
                    query.action == "init") {
-            if (!query.caller.is_admin || query.caller.is_child) {
+            // A child as its AI: v1 asks the AI's own grant (mcp.go:219-220 and 281-282). v2 asks more: the admin mark.
+            if (!query.caller.is_admin) {
                 dec.allowed = false;
-                dec.reason = "SEC REFUSED: nexus_secrets " + query.action + " requires non-child admin AI";
+                dec.reason = "SEC REFUSED: nexus_secrets " + query.action + " requires the admin AI";
                 return dec;
             }
             dec.allowed = true;
@@ -1572,13 +1856,14 @@ PolicyDecision DefaultPolicyEvaluator::evaluate(const PolicyQuery& query) const 
             return dec;
         }
         if (query.writes) {
-            const bool admin_ok = query.caller.is_admin && !query.caller.is_child;
-            const bool ai_grant = !query.caller.is_child && (dir_.github_write_ais.count(query.caller.ai_name) > 0);
-            const bool repo_grant = !query.caller.is_child &&
-                                    has_github_repo_write_grant(dir_, query.caller.ai_name, query.target);
+            // A child as its AI: v1 serves nexus_github over the one connection and its policy knows no child
+            // (policy/rules/server/github.star); its worker sessions lack nexus_child_batch alone (driver.py:1761).
+            const bool admin_ok = query.caller.is_admin || dir_.github_every_ai_writes;
+            const bool ai_grant = dir_.github_write_ais.count(query.caller.ai_name) > 0;
+            const bool repo_grant = has_github_repo_write_grant(dir_, query.caller.ai_name, query.target);
             if (!admin_ok && !ai_grant && !repo_grant) {
                 dec.allowed = false;
-                dec.reason = "SEC-02 REFUSED: mutating nexus_github command requires non-child admin seat, "
+                dec.reason = "SEC-02 REFUSED: mutating nexus_github command requires the admin seat, "
                              "github.write grant, or allowed owner/repo write rule";
                 return dec;
             }
@@ -1624,29 +1909,37 @@ PolicyDecision DefaultPolicyEvaluator::evaluate(const PolicyQuery& query) const 
     } else if (query.tool == "nexus_bus_status" && is_board_action(query.action)) {
         dec.capability = "board." + query.action;
         dec.allowed = true;
-    } else if (!dir_.enable_host_nova_bridge &&
-               ((query.tool == "nexus_bus_send" && query.action == "send") ||
-                (query.tool == "nexus_bus_status" && (query.action == "who" || query.action == "delivery")))) {
+    } else if ((query.tool == "nexus_bus_send" && query.action == "send") ||
+               (query.tool == "nexus_bus_status" && (query.action == "who" || query.action == "delivery"))) {
         dec.capability = "bus.peer." + query.action;
-        dec.allowed = !query.caller.is_child;
-        if (!dec.allowed) dec.reason = "Ask from a configured nexus AI's conversation.";
+        dec.allowed = true;
+    } else if (query.tool == "nexus_bus_status" &&
+               (query.action == "pending" || query.action == "show agents" ||
+                query.action == "show codex-agents" || query.action == "show codex-wake" ||
+                query.action == "status" || query.action == "notify" ||
+                query.action == "start" || query.action == "restart" ||
+                query.action == "name" || query.action == "show sessions")) {
+        dec.capability = "bus.native." + query.action;
+        dec.allowed = true;
+    } else if (query.tool == "nexus_asked" || query.tool == "nexus_rough_edge" || query.tool == "nexus_source") {
+        dec.capability = query.tool.substr(6) + (query.action.empty() ? "" : "." + query.action);
+        dec.allowed = true;
+    } else if (query.tool == "nexus_tools") {
+        // Catalog and manuals from assets compiled into this binary. Not a host-bridge success line.
+        // plan, check and probe are refused: this build does not run a program.
+        dec.capability = "tools." + (query.action.empty() ? "call" : query.action);
+        dec.allowed = true;
     } else if (dir_.enable_host_nova_bridge && is_nova_bridge_tool_name(query.tool)) {
         dec.capability = "bridge." + query.tool + (query.action.empty() ? "" : "." + query.action);
         if (query.tool == "nexus_fleet") {
             const JsonValue* secrets = query.arguments.is_object() ? query.arguments.find("secrets") : nullptr;
             // A non-empty secrets list is nexus_secrets exec (tools.json: "as nexus_secrets exec only").
             const bool hands_secrets = secrets != nullptr && !(secrets->is_array() && secrets->array_val.empty());
-            if (hands_secrets && (!query.caller.is_admin || query.caller.is_child)) {
+            if (hands_secrets && !query.caller.is_admin) {
                 dec.allowed = false;
                 dec.reason = secrets_exec_scope_refusal();
                 return dec;
             }
-        }
-        if (query.tool == "nexus_cairn" && query.caller.is_child &&
-            (query.action == "open" || query.action == "append")) {
-            dec.allowed = false;
-            dec.reason = "SEC REFUSED: child subagents cannot open or append session cairns";
-            return dec;
         }
         dec.allowed = true;
     } else {
