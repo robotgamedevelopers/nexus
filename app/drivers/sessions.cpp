@@ -2597,10 +2597,14 @@ bool DriverSessionManager::unwritten_work_fits(const Runtime& rt) const {
 
     std::vector<SessionSnapshot::QueuedPrompt> unwritten;
     const auto append = [&](const SessionSnapshot::PendingSteer& steer) {
-        unwritten.push_back({scrub_text(steer.text), !steer.person, false, false, shown_already(steer), steer.give});
+        unwritten.push_back({scrub_text(steer.text), !steer.person, false, false, shown_already(steer)});
+        unwritten.back().give = steer.give;
     };
     if (rt.deferred_person_prompt) unwritten.push_back(*rt.deferred_person_prompt);
-    if (!rt.unsent_peer_text.empty()) unwritten.push_back({rt.unsent_peer_text, true, false, true, {}, rt.unsent_peer_give});
+    if (!rt.unsent_peer_text.empty()) {
+        unwritten.push_back({rt.unsent_peer_text, true, false, true});
+        unwritten.back().give = rt.unsent_peer_give;
+    }
     for (const auto& steer : rt.snap.pending_steers) append(steer);
     return serialize_session(rt.snap, false, unwritten).size() <= store::kMaxValueBytes;
 }
