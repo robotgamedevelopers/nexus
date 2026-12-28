@@ -592,7 +592,8 @@ void hub_usage_still_asks() {
     w.now += kFive;
     CHECK(w.hub.apply(act(ActionKind::Send, 1, "/usage")) && w.hub.takeUsageAsked() == Names{"one"});
     // A lookup that says the account a session is on is out does not paint a session nobody switched there.
-    CHECK(!w.hub.usageLooked("one", UsageReading{100, -1, 10, false, kReset}) && w.credits(1) == Credits{});
+    CHECK(w.hub.usageLooked("one", UsageReading{100, -1, 10, false, kReset}) && w.credits(1) == Credits{});
+    CHECK(w.last(1) == "**Usage**\nWeekly 100% used");     // the answer it waited for, and nothing of the credits
 }
 
 // /usage never answers with a wait (Glenn, 2026-12-07, of "Looking up usage now (up to 15 s); ask /usage again in a
@@ -664,14 +665,11 @@ void hub_usage_says_why() {
     w.now += 3000;
     w.hub.usageLooked("one", UsageReading{40, -1, 12, false, 0}, {LookupEnd::Read, 0, {}});
     CHECK(entries() == before + 1 && w.last(1) == "**Usage**\nWeekly 40% used");
-    // With a reading, /usage answers at once and waits for nothing, while the five-minute rule starts a fresh lookup;
-    // that lookup's end answers no one.
-    w.now += kFive;
+    // Within five minutes of it, no lookup runs: the reading answers at once.
+    w.now += 60 * 1000;
     before = entries();
     CHECK(usage() == "**Usage**\nWeekly 40% used" && entries() == before + 1);
-    CHECK(w.hub.takeUsageAsked() == Names{"one"});
-    w.hub.usageLooked("one", UsageReading{50, -1, 12, false, 0}, {LookupEnd::Read, 0, {}});
-    CHECK(entries() == before + 1);
+    CHECK(w.hub.takeUsageAsked().empty());
     // A lookup that never says it ended: past its time limit and a margin, the waiting /usage is answered with nothing.
     CHECK(w.to(1, "two") && w.hub.takeUsageAsked() == Names{"two"});
     before = entries();
@@ -707,6 +705,62 @@ void hub_usage_says_why() {
     CHECK(w.to(1, "grok"));
     before = entries();
     CHECK(w.hub.apply(act(ActionKind::Send, 1, "/usage")) && entries() == before && loggedNothingShown());
+}
+
+// /usage never answers from an old reading while a lookup of the account runs (Glenn, 2026-12-28, of a first card that
+// read 0% and 0% and a second, moments later, 19% and 14%: "first one was 0% (stale) and i had to do it again to get the
+// real values.", "would be better to wait"): it waits for the lookup's end, one card with what it read, in every
+// session that asked. A lookup that ends with no reading, or never says it ended, answers with the reading there was,
+// once. Plant: let Hub::usageState wait only with no reading to show, and this goes red.
+void hub_usage_waits_past_an_old_reading() {
+    const std::string old = "**Usage**\nWeekly 0% used\nFable 0% used";
+    // The account's old reading, more than five minutes old, and each session in `ids` asking: nothing is drawn yet.
+    const auto asked = [&](World& w, const std::vector<SessionId>& ids) {
+        CHECK(w.hub.apply(act(ActionKind::Send, 1, "/usage")) && w.hub.takeUsageAsked() == Names{"one"});
+        w.hub.usageLooked("one", UsageReading{0, 0, 0, false, 0}, {LookupEnd::Read, 0, {}});
+        CHECK(w.last(1) == old);
+        w.now += 3 * 60 * 60 * 1000;
+        std::vector<std::size_t> before;
+        for (const SessionId id : ids) {
+            before.push_back(w.store.find(id)->transcript.size());
+            CHECK(w.hub.apply(act(ActionKind::Send, id, "/usage")));
+            CHECK(w.store.find(id)->transcript.size() == before.back());
+        }
+        CHECK(w.hub.takeUsageAsked() == Names{"one"} && w.hub.usageWaiting() == Names{"one"});
+        w.now += 1500;
+        return before;
+    };
+    const auto oneCard = [&](World& w, SessionId id, std::size_t before, const std::string& card) {
+        const auto& t = w.store.find(id)->transcript;
+        CHECK(t.size() == before + 1 && t.back()->text == card && t.back()->answer);
+    };
+    {
+        World w;    // his first card: exactly one, with the true figures, in both sessions on the account
+        const auto before = asked(w, {1, 2});
+        w.hub.usageLooked("one", UsageReading{19, 14, 3, false, 0}, {LookupEnd::Read, 0, {}});
+        oneCard(w, 1, before[0], "**Usage**\nWeekly 19% used\nFable 14% used");
+        oneCard(w, 2, before[1], "**Usage**\nWeekly 19% used\nFable 14% used");
+        CHECK(w.hub.usageWaiting().empty());
+    }
+    for (const UsageLookupEnd& end : {UsageLookupEnd{LookupEnd::Failed, 13, {}}, UsageLookupEnd{LookupEnd::TimedOut, 0, {}},
+                                      UsageLookupEnd{LookupEnd::NoLookup, 0, "server_stopping"}}) {
+        World w;    // no new reading: the one there was, and no word of the lookup
+        const auto before = asked(w, {1});
+        w.hub.usageLooked("one", std::nullopt, end);
+        oneCard(w, 1, before[0], old);
+    }
+    {
+        World w;    // past the limit with no end: answered once, and the late end adds nothing
+        const auto before = asked(w, {1});
+        w.now += 18499;
+        w.hub.creditsTick();
+        CHECK(w.store.find(1)->transcript.size() == before[0]);
+        w.now += 1;
+        w.hub.creditsTick();
+        oneCard(w, 1, before[0], old);
+        w.hub.usageLooked("one", UsageReading{19, 14, 3, false, 0}, {LookupEnd::Read, 0, {}});
+        oneCard(w, 1, before[0], old);
+    }
 }
 
 // How long until the five-minute rule lets a lookup through (what /usage says).
@@ -767,6 +821,7 @@ struct Case {
 
 const Case kCases[] = {
     {"hub_usage_says_why", hub_usage_says_why},
+    {"hub_usage_waits_past_an_old_reading", hub_usage_waits_past_an_old_reading},
     {"wait_before_lookup", wait_before_lookup},
     {"switch_to_an_account_with_credits_is_ready", switch_to_an_account_with_credits_is_ready},
     {"switch_to_an_account_that_is_out_shows_it", switch_to_an_account_that_is_out_shows_it},

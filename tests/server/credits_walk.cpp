@@ -24,7 +24,8 @@
 //   credits_walk <seed> <steps> <out.tla> [--faulty-stack | --faulty-said | --faulty-stays | --faulty-sent |
 //                                          --faulty-lost | --faulty-switch | --faulty-red | --faulty-stale |
 //                                          --faulty-blind | --faulty-reset | --faulty-modelout |
-//                                          --faulty-modelkept | --faulty-waitsent | --faulty-forget]
+//                                          --faulty-modelkept | --faulty-waitsent | --faulty-forget |
+//                                          --faulty-oldanswer]
 //
 // A restart carries an account out of credits with a reset time ahead over to the next server's supervisor, as the
 // credits book does (server/credits_book.h, Config::outAtStart); --faulty-forget plants the server before it, which
@@ -148,7 +149,7 @@ struct Layer : sync::Responder {
 int main(int argc, char** argv) {
     bool stack = false, said = false, stays = false, sentFault = false, lost = false, switchFault = false, red = false;
     bool staleFault = false, blind = false, resetFault = false, modelOutFault = false, modelKeptFault = false,
-         waitSentFault = false, forgetFault = false, tryingFault = false;
+         waitSentFault = false, forgetFault = false, tryingFault = false, oldAnswerFault = false;
     std::vector<const char*> args;
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--faulty-stack") == 0) stack = true;
@@ -166,12 +167,14 @@ int main(int argc, char** argv) {
         else if (std::strcmp(argv[i], "--faulty-waitsent") == 0) waitSentFault = true;
         else if (std::strcmp(argv[i], "--faulty-forget") == 0) forgetFault = true;
         else if (std::strcmp(argv[i], "--faulty-trying") == 0) tryingFault = true;
+        else if (std::strcmp(argv[i], "--faulty-oldanswer") == 0) oldAnswerFault = true;
         else args.push_back(argv[i]);
     }
     if (args.size() != 3) {
         std::fprintf(stderr, "usage: credits_walk <seed> <steps> <out.tla> [--faulty-stack | --faulty-said | "
             "--faulty-stays | --faulty-sent | --faulty-lost | --faulty-switch | --faulty-red | --faulty-stale | "
-            "--faulty-blind | --faulty-reset | --faulty-modelout | --faulty-modelkept | --faulty-waitsent]\n");
+            "--faulty-blind | --faulty-reset | --faulty-modelout | --faulty-modelkept | --faulty-waitsent | "
+            "--faulty-oldanswer]\n");
         return 2;
     }
     const std::uint64_t seed = std::strtoull(args[0], nullptr, 10);
@@ -232,6 +235,10 @@ int main(int argc, char** argv) {
     sup.emplace(config(account, automatic, model), sync::DriverState{}, now, &o);
     // The lookups the walk, as the server, has in flight.
     std::set<std::string> inFlight;
+    // The accounts the hub keeps an earlier lookup's reading of, and, for --faulty-oldanswer, the ones whose /usage the
+    // hub before 2026-12-28 answered at once from it though a lookup ran.
+    std::set<std::string> read, answeredOld;
+    int waitedPastOld = 0;
     int asks = 0, refusedStarts = 0, reused = 0, resultsOut = 0, resultsHave = 0, resultsNone = 0, lateResults = 0,
         painted = 0, knownResets = 0, aged = 0, rotations = 0, rotationsRefused = 0, personSwitches = 0, usages = 0,
         keptPastReuse = 0;
@@ -369,7 +376,8 @@ int main(int argc, char** argv) {
           << ", watch |-> \"" << (watch.empty() ? "none" : watch) << "\", shownOn |-> \""
           << (shown ? shown->account : "none") << "\", shownReset |-> \"" << (shown ? resetName(shown->resetAt) : "none")
           << "\", flying |-> " << setOf([&](const char* name) { return c.flying().contains(name); })
-          << ", asking |-> " << setOf([&](const char* name) { return hub->usageWaiting().contains(name); });
+          << ", asking |-> " << setOf([&](const char* name) { return hub->usageWaiting().contains(name) &&
+                 !answeredOld.contains(name); });
         return r.str();
     };
     // A bus message Drivers refused while held: it stays in its inbox and is tried again (OutOfCredits' due, with a
@@ -440,7 +448,8 @@ int main(int argc, char** argv) {
         switchesOut = 0, blocked = 0, throttles = 0, waitTries = 0, keptTicks = 0, wakesDelivered = 0, wakesKept = 0,
         busDelivered = 0, midTurnCleared = 0, midTurnRelimited = 0, calledCleared = 0;
     const bool anyFaultEarly = stack || said || stays || sentFault || lost || switchFault || red || staleFault ||
-        blind || resetFault || modelOutFault || modelKeptFault || waitSentFault || forgetFault || tryingFault;
+        blind || resetFault || modelOutFault || modelKeptFault || waitSentFault || forgetFault || tryingFault ||
+        oldAnswerFault;
     for (long k = 0; k < steps; ++k) {
         ++now;
         const std::uint64_t open = sup->state().openTurn;
@@ -650,6 +659,8 @@ int main(int argc, char** argv) {
                     else if (kind == 6) reading = sync::UsageReading{100, -1, 3, true, gWall / 1000 + 500};
                     const bool wasShown = hub->creditChecks().shownRaw(sid).has_value();
                     hub->usageLooked(name, reading);
+                    answeredOld.erase(name);
+                    if (reading && reading->weekly >= 0) read.insert(name);
                     if (!blind && hub->creditChecks().known(name).verdict == sync::CreditVerdict::Available) {
                         const bool keptWake = sup->wakeHeld();
                         take(sup->creditsAvailable(name, now), wasOut);
@@ -678,7 +689,12 @@ int main(int argc, char** argv) {
                     ask.session = sid;
                     ask.text = "/usage";
                     std::string why;
+                    const bool waited = hub->usageWaiting().contains(account);
                     if (!hub->apply(ask, &why)) fail("/usage: " + why);
+                    if (!waited && read.contains(account) && hub->usageWaiting().contains(account)) {
+                        ++waitedPastOld;
+                        if (oldAnswerFault) answeredOld.insert(account);
+                    }
                     ++usages;
                 }
                 break;
@@ -831,6 +847,8 @@ int main(int argc, char** argv) {
                     forgotHold = forgotHold || (forgetFault && sup->creditsHeld() && sup->credits().out);
                     sup.reset();
                     makeHub();
+                    read.clear();
+                    answeredOld.clear();
                     inFlight.clear();
                     sup.emplace(next, durable, now, &o);
                     settle();
@@ -863,7 +881,8 @@ int main(int argc, char** argv) {
         << (switchFault ? ", faulty-switch" : "") << (staleFault ? ", faulty-stale" : "")
         << (blind ? ", faulty-blind" : "") << (resetFault ? ", faulty-reset" : "")
         << (modelOutFault ? ", faulty-modelout" : "") << (modelKeptFault ? ", faulty-modelkept" : "")
-        << (waitSentFault ? ", faulty-waitsent" : "") << (tryingFault ? ", faulty-trying" : "") << ".\n";
+        << (waitSentFault ? ", faulty-waitsent" : "") << (tryingFault ? ", faulty-trying" : "")
+        << (oldAnswerFault ? ", faulty-oldanswer" : "") << ".\n";
     out << "EXTENDS TLC\nTrace == <<\n";
     for (std::size_t i = 0; i < trace.size(); ++i) out << "  " << trace[i] << (i + 1 < trace.size() ? ",\n" : "\n");
     out << ">>\n====\n";
@@ -873,16 +892,17 @@ int main(int argc, char** argv) {
         blocked);
     std::printf("credits_walk: the check at a switch: %d person's switches (%d drawing the bubble at once from a fresh "
         "answer), %d rotations (%d refused), %d lookups asked for (%d that could not start), results: %d out, %d "
-        "available, %d claiming nothing; %d for an account the session had left; %d drew the bubble; %d /usage; %d "
+        "available, %d claiming nothing; %d for an account the session had left; %d drew the bubble; %d /usage (%d waiting for a lookup past an old reading); %d "
         "known reset times arrived, %d times the reuse time passed; %d switches to an account with no lookup drew "
         "its bubble past the reuse time\n", personSwitches, reused, rotations,
         rotationsRefused, asks, refusedStarts, resultsOut, resultsHave, resultsNone, lateResults, painted, usages,
-        knownResets, aged, keptPastReuse);
+        waitedPastOld, knownResets, aged, keptPastReuse);
     std::printf("credits_walk: the model limit: %d Fable limits (%d by the driver's own reading), %d switched to Opus "
         "by the server, %d by the person's /model, %d efforts that kept the hold, %d restarts and %d stops while held\n",
         modelLimits, fableReadings, autoSwitches, modelChoices, effortsHeld, heldRestarts, heldStops);
     const bool anyFault = stack || said || stays || sentFault || lost || switchFault || red || staleFault || blind ||
-        resetFault || modelOutFault || modelKeptFault || waitSentFault || forgetFault || tryingFault;
+        resetFault || modelOutFault || modelKeptFault || waitSentFault || forgetFault || tryingFault ||
+        oldAnswerFault;
     std::printf("credits_walk: the stated wait: %d throttles, %d server turns tried while a stated wait was ahead, %d "
         "wakes kept, %d sent after it by the server's pass (%d passes with one kept), %d bus messages sent after it\n",
         throttles, waitTries, wakesKept, wakesDelivered, keptTicks, busDelivered);
@@ -897,9 +917,9 @@ int main(int argc, char** argv) {
         return 1;
     }
     if (!(stack || said || stays || sentFault || lost || switchFault || red || staleFault || blind || resetFault ||
-          modelOutFault || modelKeptFault || waitSentFault || forgetFault || tryingFault) &&
+          modelOutFault || modelKeptFault || waitSentFault || forgetFault || tryingFault || oldAnswerFault) &&
             steps >= 500 && (reused == 0 || rotations == 0 || rotationsRefused == 0 || asks == 0 || refusedStarts == 0 ||
-            resultsOut == 0 || resultsHave == 0 || resultsNone == 0 || lateResults == 0 || painted == 0 || usages == 0 ||
+            resultsOut == 0 || resultsHave == 0 || resultsNone == 0 || lateResults == 0 || painted == 0 || usages == 0 || waitedPastOld == 0 ||
             knownResets == 0 || aged == 0 || keptPastReuse == 0)) {
         std::fprintf(stderr, "credits_walk: the walk reached too little of the check at a switch\n");
         return 1;
