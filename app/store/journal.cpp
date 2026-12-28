@@ -527,6 +527,9 @@ Status Journal::open(std::uint16_t reader_major, bool read_only, Recovery& out) 
     const std::uint64_t first_kept = parsed_batches.empty() ? 0 : parsed_batches.front().seq;
     // The prefix does not reach the snapshot, or begins after what follows it: it is no continuation of the snapshot.
     const bool apart = first_kept != 0 && (kept_seq < out.snapshot_seq || first_kept > out.snapshot_seq + 1);
+    // All that was acknowledged is in the whole prefix, though the floor counts its bytes otherwise: a log put back by hand.
+    const bool floor_elsewhere = !verified_floor && floor_seq <= kept_seq;
+    if (floor_elsewhere) verified_floor = true;
     const bool damaged = !verified_floor || floor_unreadable || hole || apart;
     if (damaged && fault_ != Fault::IgnoreMidCorrupt) {
         if (read_only_) {
@@ -625,7 +628,7 @@ Status Journal::open(std::uint16_t reader_major, bool read_only, Recovery& out) 
         if (!noted.is_ok()) return noted;
     }
     needs_floor_ = !read_only_ && fault_ == Fault::None && !out.batches.empty() &&
-                   last_seq_ > floor_seq;
+                   (last_seq_ > floor_seq || floor_elsewhere);
     open_ = true;
     return Status::ok();
 }

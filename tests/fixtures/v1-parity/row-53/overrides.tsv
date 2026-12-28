@@ -1,0 +1,4 @@
+case	expect	files_after	retry	reason
+short-journal-refused	seq=1	noted	-	v2's store is the whole server, and one lost change must not keep it from opening: what is lost is named in a note a person reads, and the rest goes on (a write to an open store is still refused)
+missing-journal-after-snapshot-refused	seq=2	noted	-	the same
+short-journal-after-snapshot-refused	seq=2	noted	-	the same
