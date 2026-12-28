@@ -633,6 +633,61 @@ void test_a_cut_turns_mail_is_given_again() {
     CHECK(box.count_from(third, "MAIL-") == 0);
 }
 
+// v1 Hub::putBack gives mail from an interrupted turn before prompts queued behind it.
+void test_cut_mail_precedes_the_person_prompt_queued_behind_it() {
+    constexpr auto mail = "MAIL-BEFORE-QUEUED-PERSON";
+    constexpr auto person = "PERSON-QUEUED-BEHIND-CUT-MAIL";
+    Box box("cut-before-queue", false);
+    if (!box.open_engine() || !box.add_ai("wren") || !box.add_ai("ivy")) { CHECK(false); return; }
+    const auto sid = box.open_session("wren", "main", (box.dir / "wren").string());
+    if (sid.empty() || box.open_session("ivy", "main", (box.dir / "ivy").string()).empty()) { CHECK(false); return; }
+    const auto id = mid_of(box.eng->handle_rpc(
+        "ivy", std::string(R"({"op":"bus.send","to":"wren","subject":"hello","body":")") + mail + R"("})"));
+    CHECK(!id.empty());
+    box.settle();
+    CHECK(box.eng->bus().delivery_status("ivy", id).find("DELIVERED") != std::string::npos);
+    const auto* before = box.eng->drivers().session(sid);
+    CHECK(before && before->open_turn != 0 && before->open_turn_is_peer);
+    if (!before || before->open_turn == 0) return;
+    const auto cut_turn = before->open_turn;
+    CHECK(submit_window_prompt(*box.eng, box.seq, sid, person));
+    box.settle();
+    before = box.eng->drivers().session(sid);
+    CHECK(before && before->open_turn == cut_turn && before->queue.size() == 1 && before->queue.front().text == person);
+    CHECK(box.count_from(0, mail) == 1 && box.count_from(0, person) == 0);
+
+    box.eng->stop();
+    CHECK(box.count_from(0, person) == 0);
+    const auto from = box.host.writes().size();
+    if (!box.restart_server()) { CHECK(false); return; }
+    const auto waiting = box.eng->bus().delivery_status("ivy", id);
+    CHECK(waiting.find("QUEUED") != std::string::npos && waiting.find("nexus gives it again") != std::string::npos);
+    box.settle();
+    // A recovery wake may run before the mail. Finish up to two turns to let
+    // both the replay and the later person prompt reach the driver.
+    for (int i = 0; i < 2 && (box.count_from(from, mail) == 0 || box.count_from(from, person) == 0); ++i) {
+        const auto* snap = box.eng->drivers().session(sid);
+        if (!snap || snap->open_turn == 0) break;
+        box.done(snap->open_turn);
+        box.settle();
+    }
+    CHECK(box.count_from(from, mail) == 1 && box.count_from(from, person) == 1);
+    const auto& writes = box.host.writes();
+    const auto first = writes.begin() + static_cast<std::ptrdiff_t>(from);
+    const auto replay = std::find_if(first, writes.end(), [&](const std::string& line) {
+        return line.find(mail) != std::string::npos;
+    });
+    const auto prompted = std::find_if(first, writes.end(), [&](const std::string& line) {
+        return line.find(person) != std::string::npos;
+    });
+    CHECK(replay != writes.end() && prompted != writes.end());
+    if (replay != writes.end() && prompted != writes.end()) {
+        CHECK(replay < prompted || (replay == prompted && replay->find(mail) < replay->find(person)));
+        CHECK(replay->find(id) != std::string::npos && marked_replay(*replay, mail));
+    }
+    CHECK(box.eng->bus().delivery_status("ivy", id).find("DELIVERED") != std::string::npos);
+}
+
 // An orderly close checkpoints an unwritten steer in the driver queue; written mail goes back to the bus.
 void test_cut_mail_distinguishes_a_held_steer() {
     constexpr auto written_body = "MAIL-WRITTEN-STEER";
@@ -1212,6 +1267,7 @@ int main() {
     test_restart_delivers_held_mail_once();
     test_stop_all_stops_every_tab();
     test_a_cut_turns_mail_is_given_again();
+    test_cut_mail_precedes_the_person_prompt_queued_behind_it();
     test_cut_mail_distinguishes_a_held_steer();
     test_muse_model_failure_keeps_accepted_mail();
     test_muse_deferred_peer_write_recovers_only_when_unwritten();
