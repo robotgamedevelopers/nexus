@@ -51,7 +51,7 @@ vars == <<phase, left, told, seen, runs, asked, chosen, used, turn, queue, promp
 Init ==
     /\ phase = "none" /\ left = <<>> /\ told = FALSE /\ seen = FALSE /\ runs = 0 /\ asked = 0
     /\ chosen \in Models \cup {0} /\ used = 0 /\ turn = "none" /\ queue = 0 /\ prompts = 0 /\ spent = FALSE
-    /\ ~closing /\ lost = FALSE /\ wrong = FALSE
+    /\ closing = FALSE /\ lost = FALSE /\ wrong = FALSE
 
 \* A prompt's line is written to the host now, which runs model r.
 Write(r) == wrong' = (wrong \/ phase' # "ready" \/ ~told' \/ ~seen' \/ (chosen # 0 /\ r # chosen))
@@ -162,7 +162,7 @@ Stray ==
 
 \* The host exits. An idle host can be replaced for waiting work in the same poll.
 Exits(restarts) ==
-    /\ phase # "none" /\ asked' = 0 /\ turn' = "none" /\ ~closing'
+    /\ phase # "none" /\ asked' = 0 /\ turn' = "none" /\ closing' = FALSE
     /\ UNCHANGED <<chosen, queue, prompts, lost, wrong>>
     /\ IF restarts
        THEN /\ phase = "ready" /\ turn = "none" /\ queue > 0 /\ Begin
@@ -172,7 +172,7 @@ Exits(restarts) ==
 \* A due recovery can queue GoOn on a live idle host and wait for its exit.
 QueueRecovery(q) ==
     /\ phase = "ready" /\ turn = "none" /\ ~closing /\ ~spent /\ q > 0 /\ queue' = q
-    /\ closing'
+    /\ closing' = TRUE
     /\ UNCHANGED <<phase, left, told, seen, runs, asked, chosen, used, turn, prompts, spent, lost, wrong>>
 
 \* A later poll can start the replacement once the old host is gone and its work may run.
