@@ -1353,11 +1353,13 @@ void test_walled_job_and_driver_enforcement() {
                 };
                 CHECK(with_git({prod_state / "push-guard", prod_state / "drivers" / "git-grant", ways / "ada.home"}));
                 CHECK(with_git({prod_state / "server" / "push-guard", ways / "ada.any"}));
+                CHECK(with_git({prod_state / "studio-recovery" / "push-guard"}));  // where a link to a guard may lead
+                CHECK(!with_git({prod_state / "studio-recovery" / "other"}));
                 CHECK(!with_git({ways / "bob.any"}));
                 CHECK(!with_git({prod_state / "server" / "drivers" / "git-ways" / "bob.any"}));
                 CHECK(!with_git({ways / "ada.any2"}));
                 CHECK(!with_git({ways}));
-                for (const fs::path& guard : {prod_state / "push-guard", prod_state / "server" / "push-guard"}) {
+                for (const fs::path& guard : {prod_state / "push-guard", prod_state / "server" / "push-guard", prod_state / "studio-recovery" / "push-guard"}) {
                     jobs::WallSpec writes = ada_ws;
                     writes.rw_paths.push_back(guard.string());
                     core::held::SpawnRequest req;
