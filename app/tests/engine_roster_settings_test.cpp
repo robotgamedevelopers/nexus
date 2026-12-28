@@ -7,6 +7,7 @@
 // Modes (argv[1]):
 //   (none)      every setting for every harness, over the mock host; and a reopen that keeps the session's model and
 //               effort while taking the roster's new settings
+//   api-billed  accounts.json's "billing" is what each session is told at every open
 //   acp-model   the part of the row still open, pinned exactly: Grok and Antigravity are not given the session's
 //               model (v1 sets it on the harness's session, session/set_model and session/set_config_option;
 //               drivers/rpc/nexus_rpc/backends.py:2084, 2342-2365, which needs the session id these harnesses do not
@@ -344,7 +345,9 @@ void every_setting_every_harness() {
             // What provisioning set, from the roster.
             CHECK(snap->config.limited == seat.memory_on);
             CHECK(snap->config.max_subagents == (seat.memory_on ? 7u : 11u));
-            CHECK(snap->config.keep_out == std::vector<std::string>{s.kept.string()});
+            // For a limited AI only, as v1.
+            CHECK(snap->config.keep_out == (seat.memory_on ? std::vector<std::string>{s.kept.string()}
+                                                           : std::vector<std::string>{}));
             CHECK(snap->config.read_dirs == std::vector<std::string>{old_home(s, seat.name)});
             CHECK(snap->config.memory_off == !seat.memory_on);
             CHECK(snap->config.memory_dir == (seat.memory_on ? memory : std::string()));
@@ -384,12 +387,10 @@ void every_setting_every_harness() {
                 CHECK(has_arg(argv, "model=\"model-" + name + "\""));
                 CHECK(has_arg(argv, "model_reasoning_effort=\"high\""));
                 CHECK(has_arg(argv, "agents.max_concurrent_threads_per_session=" + max));
-                CHECK(has_arg(argv, seat.memory_on ? "sandbox_mode=\"workspace-write\""
-                                                   : "sandbox_mode=\"danger-full-access\""));
+                CHECK(has_arg(argv, "sandbox_mode=\"danger-full-access\""));  // limited or not: the wall is round it
                 CHECK(has_arg(argv, "features.memories=false") == !seat.memory_on);
                 CHECK(has_arg(argv, "memories.generate_memories=false") == !seat.memory_on);
                 CHECK(has_arg(argv, "memories.use_memories=false") == !seat.memory_on);
-                if (seat.memory_on) CHECK(any_arg_contains(argv, "writable_roots=") && any_arg_contains(argv, memory));
             } else if (provider == "grok") {
                 CHECK(env_of(l.spec, "GROK_MAX_CONCURRENT_SUBAGENTS") == max);
                 CHECK(env_of(l.spec, "GROK_MEMORY") == (seat.memory_on ? "<unset>" : "0"));
@@ -418,7 +419,7 @@ void every_setting_every_harness() {
 #elif defined(__APPLE__)
             CHECK(any_arg_contains(argv, old_home(s, seat.name)));
             CHECK(!any_arg_contains(argv, done_home(s, seat.name)));
-            CHECK(any_arg_contains(argv, s.kept.string()));
+            CHECK(any_arg_contains(argv, s.kept.string()) == seat.memory_on);  // a limited AI's only
             if (seat.memory_on) CHECK(any_arg_contains(argv, memory));
 #endif
         }
@@ -472,6 +473,55 @@ void every_setting_every_harness() {
         CHECK(!mu1.empty() && eng.drivers().session(mu1)->config.memory_dir == (s.root / "notes-mu1").string());
     }
     eng.close();
+}
+
+// accounts.json's "billing" reaches the session's settings at every open: "api" for an account paid by what it uses, and
+// not for a subscription. At the second open the two accounts have changed places.
+void api_billed_at_every_open() {
+    Scratch s;
+    write_roster(s, true_binary(), 7);
+    // An account paid by use may only be linked by a limited AI: here every one is.
+    const fs::path ais_file = s.state / "nexus-config/ais.json";
+    std::string ais = read_file(ais_file);
+    const std::string unlimited = R"(,"limit":false)";
+    for (auto at = ais.find(unlimited); at != std::string::npos; at = ais.find(unlimited)) ais.erase(at, unlimited.size());
+    write_file(ais_file, ais);
+    const fs::path file = s.state / "nexus-config/accounts.json";
+    const std::string subscriptions = read_file(file);
+    const auto with_api = [&](const std::string& account, const std::string& provider) {
+        const std::string head = R"({"name":")" + account + R"(","provider":")" + provider + R"(","billing":")";
+        std::string text = subscriptions;
+        const auto at = text.find(head + "subscription\"");
+        CHECK(at != std::string::npos);
+        if (at != std::string::npos) text.replace(at + head.size(), std::strlen("subscription"), "api");
+        write_file(file, text);
+    };
+    RecordingHost host;
+    bus::ManualClock clock;
+    const auto config = config_for(s, clock, &host, fake_wall_exec(s));
+    for (const bool codex_api : {true, false}) {
+        with_api(codex_api ? "codex-sub" : "grok-sub", codex_api ? "codex" : "grok");
+        engine::UnifiedServerEngine eng(config);
+        const auto opened = eng.open();
+        CHECK(opened.ok());
+        if (!opened.ok()) {
+            std::fprintf(stderr, "open: %s\n", opened.what.c_str());
+            return;
+        }
+        for (const Seat& seat : kSeats) {
+            const auto* snap = eng.drivers().session(session_of(eng, seat.name));
+            CHECK(snap != nullptr);
+            if (snap == nullptr) continue;
+            const std::string api = codex_api ? "codex-sub" : "grok-sub";
+            if (snap->config.api_billed != (snap->config.account == api)) {
+                std::fprintf(stderr, "%s on %s: api_billed %d\n", seat.name, snap->config.account.c_str(),
+                             snap->config.api_billed ? 1 : 0);
+            }
+            CHECK(snap->config.api_billed == (snap->config.account == api));
+        }
+        CHECK(eng.drivers().session(session_of(eng, "cx1"))->config.api_billed == codex_api);
+        eng.close();
+    }
 }
 
 // Every open tab of an AI is settled at the server's start, not only its main one (v1.0.80 src/server/drivers.cpp:687-812
@@ -1294,6 +1344,8 @@ int main(int argc, char** argv) {
 #endif
     if (mode == "acp-model") {
         acp_model();
+    } else if (mode == "api-billed") {
+        api_billed_at_every_open();
     } else if (mode == "every-tab") {
         every_tab_is_settled();
     } else if (mode == "startup-text") {
