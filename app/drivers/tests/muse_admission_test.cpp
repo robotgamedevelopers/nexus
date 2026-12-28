@@ -214,6 +214,44 @@ void steer_is_offered_again_not_held_refused() {
     CHECK(r.count("turn/steer") == 2);
 }
 
+// Another AI's words are never lost, nor shown twice: a refused,
+// never-admitted peer prompt goes back to the queue on a stop (a clear and
+// the driver's death give it back the same way), and a refused peer steer
+// is requeued with what it shows copied over.
+void refused_peer_prompt_goes_back_on_stop() {
+    Rig r("peer-stop");
+    CHECK(r.mgr->submit_prompt("s", "peer says hi", nullptr, true, r.now += 10).is_ok());
+    r.polls();
+    CHECK(r.count("turn/start") == 1);
+    r.say(busy_error(r.last_id("turn/start"), busy_full()));
+    CHECK(r.mgr->stop_open_turn("s").is_ok());
+    CHECK(r.snap().open_turn == 0 && !r.snap().last_turn_errored);
+    CHECK(!r.snap().queue.empty());
+    CHECK(r.snap().queue.front().is_peer && r.snap().queue.front().text == "peer says hi");
+    r.now += 5000;
+    r.polls(3);
+    CHECK(r.count("turn/start") == 1);
+    CHECK(r.snap().queue.front().is_peer && r.snap().queue.front().text == "peer says hi");
+}
+
+// The addressed review point, pinned at the data: the requeued peer steer
+// carries bus_shown, so when it later becomes a prompt it is shown once.
+void refused_peer_steer_keeps_its_shown() {
+    Rig r("peer-steer");
+    open_turn(r);
+    CHECK(r.mgr
+              ->steer_open_turn("s", "peer nudge", false, nullptr, r.now += 10,
+                                std::optional<std::vector<std::string>>{std::vector<std::string>{"shown line"}})
+              .is_ok());
+    r.polls(1);
+    CHECK(r.count("turn/steer") == 1);
+    r.say(busy_error(r.last_id("turn/steer"), busy_full()));
+    CHECK(!r.snap().pending_steers.empty());
+    const auto& front = r.snap().pending_steers.front();
+    CHECK(!front.person && front.text == "peer nudge");
+    CHECK(front.bus_shown && *front.bus_shown == std::vector<std::string>{"shown line"});
+}
+
 // Two steers refused together never swap: v1 offered only the oldest
 // steer, so the next waits for this one's answer, and a refused one is
 // requeued by steer_id. The refused oldest goes again before the second,
@@ -835,6 +873,8 @@ int main() {
     RUN(turn_start_wait_never_fails_the_turn());
     RUN(steer_is_offered_again_not_held_refused());
     RUN(steers_refused_together_keep_order());
+    RUN(refused_peer_prompt_goes_back_on_stop());
+    RUN(refused_peer_steer_keeps_its_shown());
     RUN(setmodel_waits_then_sends_again());
     RUN(setmodel_repeated_refusals_back_off());
     RUN(decide_is_decided_again_soon());

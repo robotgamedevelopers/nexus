@@ -2649,7 +2649,13 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
         } else if (muse_model_changed(rt) && !adopt) {
             ws = send_muse_model(rt, line);  // muse_host.cpp: the prompt goes at its answer
             if (ws.is_ok() && is_peer) rt.unsent_peer_text = scrub_text(prompt);
-        } else if (!adopt) ws = rt.proc->write_line(line);
+        } else if (!adopt) {
+            ws = rt.proc->write_line(line);
+            // A peer prompt refused for admission is never admitted: its words stay owed until the turn is
+            // admitted (absorb clears them once begun), so a stop, a clear, or the driver's death gives them back.
+            if (ws.is_ok() && is_peer && rt.snap.config.harness == Harness::Muse)
+                rt.unsent_peer_text = scrub_text(prompt);
+        }
     } catch (const std::exception& error) {
         uncertain_write = std::string("The driver threw while submitting this turn: ") + error.what();
     } catch (...) {
@@ -3050,6 +3056,9 @@ void DriverSessionManager::cancel_muse_admission(Runtime& rt) {
 }
 
 void DriverSessionManager::cancel_muse_turn_admission(Runtime& rt) {
+    // The turn wrote its prompt and ended: no words of anybody's are owed back (absorb clears on admission; this
+    // covers an end on the same poll, before the next absorb runs).
+    rt.unsent_peer_text.clear();
     if (rt.adapter) rt.adapter->cancel_muse_call_admission();
     rt.muse_start_line_.clear();
     rt.muse_start_wait_.reset();
@@ -3086,7 +3095,16 @@ Status DriverSessionManager::absorb_muse_admission(Runtime& rt, std::uint64_t no
         wait.due_ms = now_ms + muse_admission::admission_wait_ms(wait.tries);
         ++wait.tries;
         wait.words = it->words;
-        SessionSnapshot::PendingSteer back{it->steer_id, it->text, it->person, std::nullopt};
+        // Another AI's steer keeps what it shows: the requeued entry copies bus_shown from what was sent,
+        // so it is shown once when it later becomes a prompt, never twice and never dropped.
+        std::optional<std::vector<std::string>> shown;
+        for (const auto& sent : rt.snap.peer_steers_sent) {
+            if (sent.steer_id == it->steer_id) {
+                shown = sent.bus_shown;
+                break;
+            }
+        }
+        SessionSnapshot::PendingSteer back{it->steer_id, it->text, it->person, std::move(shown)};
         auto& queue = rt.snap.pending_steers;
         auto at = queue.begin();
         while (at != queue.end() && at->steer_id < back.steer_id) ++at;
@@ -3096,6 +3114,9 @@ Status DriverSessionManager::absorb_muse_admission(Runtime& rt, std::uint64_t no
         // Admitted, moved on, or cancelled meanwhile: nothing waits any more.
         rt.muse_start_wait_.reset();
     }
+    // The written peer prompt is Muse's now: admitted, so its words are owed to nobody.
+    if (rt.unsent_prompt.empty() && !rt.muse_start_wait_ && rt.adapter->muse_turn_begun())
+        rt.unsent_peer_text.clear();
     return Status::ok();
 }
 
@@ -3190,7 +3211,9 @@ Status DriverSessionManager::push_pending_steers(Runtime& rt, std::uint64_t now_
             kill_and_reap(rt);
             return Status::ok();
         }
-        rt.unsent_peer_text.clear();
+        // Another AI's words stay owed until the turn is admitted: a refused, never-admitted peer prompt goes back
+        // to the queue on a stop, a clear, or the driver's death. Cleared in absorb once the turn has begun.
+        if (rt.snap.config.harness != Harness::Muse) rt.unsent_peer_text.clear();
     }
     const bool mcp_busy = rt.snap.mcp_wait_active || rt.adapter->has_active_mcp_call();
     if (rt.adapter->queues_steers() && !faults_.unbounded_queue_steers && mcp_busy) {
@@ -3525,7 +3548,7 @@ Status DriverSessionManager::blank_slate(const std::string& session_id, DriverBl
     // are dropped (stop_rule.h keptByStop). Steers not yet written into the stopped turn: the person's are dropped,
     // another AI's are kept as its prompts, behind the queue.
     std::deque<SessionSnapshot::QueuedPrompt> kept;
-    give_back_unsent_peer(rt.unsent_peer_text, kept);
+    give_back_unsent_peer(std::exchange(rt.unsent_peer_text, {}), kept);
     for (const auto& q : previous_queue) {
         if (stop_rule::keptByStop(q.is_peer && !q.is_wake)) {
             kept.push_back(q);
@@ -3830,7 +3853,9 @@ void DriverSessionManager::give_back_unsent_peer(std::string text, std::deque<Se
 }
 
 void DriverSessionManager::drop_unsent_prompt(Runtime& rt) {
-    rt.unsent_peer_text.clear();
+    // A stop or a clear ends the turn (what never began ends above; a late answer is ignored once its request is
+    // reset), so what was held is never sent: it goes back to the queue, never twice.
+    give_back_unsent_peer(std::exchange(rt.unsent_peer_text, {}), rt.snap.queue);
     if (rt.unsent_prompt.empty()) return;
     rt.unsent_prompt.clear();
     take_back_ended_notice(rt);
