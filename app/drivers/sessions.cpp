@@ -30,13 +30,12 @@ namespace nexus::app::drivers {
 
 namespace {
 
-std::string antigravity_tab_room(const SessionConfig& cfg) {
-    if (cfg.harness != Harness::Antigravity || !cfg.include_project_tools) return {};
-    return "tab-" + cfg.session_id;
+std::string session_working_dir(const SessionConfig& cfg) {
+    return driver_working_dir(cfg.harness, cfg.account_home, cfg.project_dir, cfg.session_id, cfg.include_project_tools);
 }
 
-std::string session_working_dir(const SessionConfig& cfg) {
-    return driver_working_dir(cfg.harness, cfg.account_home, cfg.project_dir, antigravity_tab_room(cfg));
+std::string antigravity_tab_room(const SessionConfig& cfg) {
+    return driver_tab_room(cfg.harness, cfg.session_id, cfg.include_project_tools);
 }
 
 // The request a harness's session open is (v1's names, for the boot's failure sentence).
@@ -1683,13 +1682,10 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
     lopts.walled_by_engine = must_wall;
     lopts.wall.limited = rt.snap.config.limited;
     const std::string tab_room = antigravity_tab_room(rt.snap.config);
-    if (!tab_room.empty() && (tab_room.size() > 240 || !std::all_of(tab_room.begin(), tab_room.end(), [](char c) {
-            return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
-                   c == '-' || c == '_';
-        }))) {
+    lopts.wall.cwd = session_working_dir(rt.snap.config);
+    if (rt.snap.config.harness == Harness::Antigravity && rt.snap.config.include_project_tools && tab_room.empty()) {
         return Status::refused("Antigravity tab ID cannot name a private room");
     }
-    lopts.wall.cwd = session_working_dir(rt.snap.config);
     lopts.wall.memory_dir = rt.snap.config.memory_dir;
     lopts.wall.read_dirs = rt.snap.config.read_dirs;
     lopts.wall.keep_out = rt.snap.config.keep_out;

@@ -515,14 +515,27 @@ Status write_start_room(Harness harness, std::string_view account_home, std::str
     return Status::ok();
 }
 
+std::string driver_tab_room(Harness harness, std::string_view session_id, bool project_tools) {
+    if (harness != Harness::Antigravity || !project_tools) return {};
+    constexpr std::string_view allowed = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_";
+    if (session_id.empty() || session_id.size() > 236 || session_id.find_first_not_of(allowed) != std::string_view::npos) {
+        return {};
+    }
+    return "tab-" + std::string(session_id);
+}
+
 std::string driver_working_dir(Harness harness, std::string_view account_home, std::string_view project_dir,
-                               std::string_view tab_room) {
+                               std::string_view session_id, bool project_tools) {
     if (account_home.empty() ||
         (harness != Harness::Antigravity && harness != Harness::Grok && harness != Harness::Muse)) {
         return std::string(project_dir);
     }
     std::filesystem::path room = std::filesystem::path(account_home) / "room";
-    if (!tab_room.empty()) room /= tab_room;
+    if (harness == Harness::Antigravity && project_tools) {
+        const auto tab = driver_tab_room(harness, session_id, project_tools);
+        if (tab.empty()) return {};
+        room /= tab;
+    }
     return room.string();
 }
 

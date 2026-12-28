@@ -78,7 +78,12 @@ Status write_antigravity_start_room(const AntigravityStartRoom& room);
 Status write_start_room(Harness harness, std::string_view account_home, std::string_view project_dir,
                         bool project_tools, std::string_view standing_instructions, std::string_view tab_room = {});
 
+// Empty unless the driver uses a private tab room and the session ID is a safe component.
+std::string driver_tab_room(Harness harness, std::string_view session_id, bool project_tools);
+
+// Shared by the launcher and conversation import. Supply the destination session ID.
+// An invalid private-tab component returns an empty path and must refuse the launch or import.
 std::string driver_working_dir(Harness harness, std::string_view account_home, std::string_view project_dir,
-                               std::string_view tab_room = {});
+                               std::string_view session_id = {}, bool project_tools = false);
 
 } // namespace nexus::app::drivers
