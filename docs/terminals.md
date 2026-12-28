@@ -36,14 +36,18 @@ of input; a window sends more as several, in order.
 
 When a program enables mouse tracking, the window sends clicks and wheel events over the terminal grid. Mode 1002
 adds drags, and 1003 adds motion without a button held. Prax encodes the reports in cells, using SGR when mode 1006
-is set. They travel as ordinary `TerminalInput`. No new wire field is needed.
+is set. The last tracking mode set wins, even inside one escape sequence. Resetting a previous mode leaves the
+active one in place. The reports travel as ordinary `TerminalInput`. No new wire field is needed.
 
 Hold Shift while pressing to select text locally. A drag sent to the program stays with that terminal through release,
 even outside the grid. A cancelled drag or a switch to another tab releases the button at its last position. Only
-one pointer owns a drag at a time. With tracking off the view keeps its normal selection and scrolling.
+one pointer owns a drag at a time. A disconnect queues the release after the press on the existing link. A
+restarted server refuses the old terminal id. With tracking off the view keeps its normal selection and scrolling.
 
 `terminal_frames_unit` checks the frame host through a fake link. The `tlc_terminals_pointer_` tests check
 `models/TerminalPointer.tla` against the capture code, including an unmatched release and a missing Shift override.
+The `tlc_terminals_modes_` tests check the server parser against `models/TerminalMouseModes.tla` using split
+escape sequences and reject a caller that sorts the requested modes.
 
 ## Lifecycle
 

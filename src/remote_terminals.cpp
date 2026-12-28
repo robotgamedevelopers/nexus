@@ -98,11 +98,14 @@ bool RemoteTerminals::open(std::size_t id) {
 }
 
 void RemoteTerminals::received(const sync::Sessions& state, bool connected, Model& model) {
-    connected_ = connected;
     if (!connected) {
+        // Pair an outstanding press with a release on the same numbered input stream, before closing the
+        // input gate. ClientLink holds both through a reconnect. A new server rejects the old terminal id.
         for (auto& entry : tabs_) cancelPointer(entry.second);
+        connected_ = false;
         return;     // the tabs keep what they show until the server is heard again
     }
+    connected_ = true;
     served_ = state.terminalsServed();
     epoch_ = state.terminalEpoch();
     const auto& terminals = state.terminals();
