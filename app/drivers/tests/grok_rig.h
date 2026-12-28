@@ -2,6 +2,8 @@
 // grok 1.0.88 says around it (drivers/rpc/fixtures/grok-1.0.88-subagent-after-turn.json). No process, socket or time.
 #pragma once
 
+#include <filesystem>
+
 #include "json.h"
 #include "sessions.h"
 
@@ -95,7 +97,9 @@ struct Rig {
         cfg.harness = harness;
         cfg.account = "acct";
         cfg.binary = "/bin/driver";
-        cfg.account_home = "/srv/fixture-account";
+        // The start writes the harness's room into the account home (rooms.h): one of the test's own,
+        // made on demand. Rowan's rig names /srv/fixture-account; this branch cannot make that path.
+        cfg.account_home = std::filesystem::absolute("grok-rig-home").string();
         cfg.include_project_tools = false;
         ok = mgr->create_or_update_session(cfg).is_ok();
     }

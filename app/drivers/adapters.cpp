@@ -1,4 +1,5 @@
 #include "adapters.h"
+#include "provider_refusal.h"
 #include "muse_boot.h"
 #include "agent_requests.h"
 #include "grok_batch.h"
@@ -1905,6 +1906,10 @@ void HarnessAdapter::begin_turn_context(std::uint64_t p0_req_id, std::string_vie
                                         bool is_wake, bool is_peer, std::uint64_t now_ms) {
     turn_active_ = true;
     p0_req_id_ = p0_req_id;
+    grok_stop_said_ = false;
+    agy_reply_.turn_opened();
+    grok_refusal_.reset();
+    grok_completion_refusal_.reset();
     if (harness_ == Harness::Claude) {
         // Each finished task's result goes once: the turn that opens takes it (v1 driver.ts:1677-1678).
         claude_had_turn_ = true;
@@ -2279,6 +2284,12 @@ bool HarnessAdapter::account_check_answered(const JsonValue& doc, std::uint64_t 
     if (auto failed = grok_billing_answer(doc, turn)) {
         account_check_failed_ = true;
         events_out.push_back(std::move(*failed));
+    } else if (harness_ == Harness::Grok && step == "_x.ai/billing") {
+        // The check's answer also reads the plan's included usage for the meter (grok_billing.cpp): a later
+        // refusal consults it before asking the billing again.
+        if (const JsonValue* result = doc.get("result"); result && result->is_object()) {
+            grok_used_up_ = read_grok_billing(*result, events_out);
+        }
     }
     return true;
 }
@@ -2577,6 +2588,7 @@ std::string HarnessAdapter::encode_stop(std::uint64_t req_id, std::uint64_t turn
         }
         case Harness::Antigravity:
         case Harness::Grok: {
+            if (harness_ == Harness::Grok && turn != 0) grok_stop_said_ = true;
             JsonValue::Object p;
             p["sessionId"] = std::string(vendor_sid);
             return build_jsonrpc_req(req_id, "session/cancel", JsonValue(std::move(p)));
@@ -2742,6 +2754,44 @@ bool HarnessAdapter::muse_stuck_answer(const JsonValue& doc) {
         muse_spawns_.stuck_said();
     }
     return true;
+}
+
+std::optional<std::uint64_t> utc_seconds(std::string_view s) { return parse_iso8601_utc_seconds(s); }
+
+bool HarnessAdapter::take_agy_said(AgyReply::Said said, std::uint64_t active_turn,
+                                   std::vector<proto::DriverMessage>& events_out) {
+    if (active_turn == 0) return false;
+    if (!said.text.empty()) {
+        in_text_block_ = true;
+        events_out.push_back(proto::Text{active_turn, std::move(said.text)});
+    }
+    if (!said.error) return false;
+    (void)seal_text_block(active_turn, events_out);
+    if (!said.notice.empty()) {
+        events_out.push_back(proto::Text{active_turn, std::move(said.notice)});
+        events_out.push_back(proto::TextEnd{active_turn});
+    }
+    clear_antigravity_turn_children(&events_out);
+    active_mcp_calls_.clear();
+    // The process ends with what it was given and has not begun: those messages go back to the queue. The first of
+    // them runs once the prompt before it is answered (v1 driver.py running(), 1065-1076): the AI has that one.
+    std::vector<std::uint64_t> unread(in_flight_steers_.begin(), in_flight_steers_.end());
+    if (!ahead_ && !unread.empty()) unread.erase(unread.begin());
+    for (const std::uint64_t id : unread) give_back_refused(id);
+    host_spent_ = true;
+    events_out.push_back(std::move(*said.error));
+    return true;
+}
+
+bool HarnessAdapter::end_agy_step(std::uint64_t active_turn, std::uint64_t now_ms,
+                                  std::vector<proto::DriverMessage>& events_out) {
+    if (active_turn != 0 && agy_reply_.keeps_back() &&
+        take_agy_said(agy_reply_.release(active_turn, now_ms), active_turn, events_out)) {
+        return true;
+    }
+    agy_reply_.step_ended();
+    (void)seal_text_block(active_turn, events_out);
+    return false;
 }
 
 void HarnessAdapter::tick_agent_requests(std::uint64_t now_ms) {
@@ -3421,6 +3471,12 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
     // The account checks (v1 backends.py:2252-2253, muse_account.py:444-457).
     if (account_check_answered(doc, active_turn, events_out)) return Status::ok();
 
+    if (harness_ == Harness::Grok && method.empty() && grok_billing_answered(doc, events_out)) return Status::ok();
+    if (harness_ == Harness::Grok && active_turn != 0 && method == "_x.ai/session/prompt_complete" && params &&
+        params->is_object() && params->get_str("sessionId") == vendor_sid_) {
+        grok_completion_refusal_ = grok_completion_refusal(*params, active_turn);
+    }
+
     if (error_obj && error_obj->is_object()) {
         const auto cause = error_obj->get_str("message").value_or("harness JSON-RPC error");
         if (cause.rfind("The driver failed the turn: ", 0) == 0) {
@@ -3485,6 +3541,8 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
 
             if (is_silent_turn_error_obj(*error_obj) &&
                 (tools_used_ || (turn_is_wake_or_peer_ && !had_person_steer_))) {
+                // What a step kept back is told first: words, or the notice that explains it (v1 update.release()).
+                if (end_agy_step(active_turn, now_ms, events_out)) return Status::ok();
                 ahead_ = false;
                 proto::Usage u;
                 const bool got_u = extract_error_usage(*error_obj, u);
@@ -3510,8 +3568,21 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
             }
         }
 
-        proto::Error err;
-        err.cause = cause;
+        if (harness_ == Harness::Antigravity && active_turn != 0) {
+            if (auto wants = agy_verification_error(*error_obj, active_turn)) {
+                (void)take_agy_said(std::move(*wants), active_turn, events_out);
+                return Status::ok();
+            }
+        }
+        proto::Error err = provider_refusal(harness_, *error_obj, 0, now_ms);
+        if (harness_ == Harness::Antigravity && active_turn != 0 && doc.get_u64("id") == p0_req_id_) {
+            if (err.code == proto::ErrorCode::Harness) {
+                // What a step kept back can say more than this answer does: a notice, or its own words.
+                if (end_agy_step(active_turn, now_ms, events_out)) return Status::ok();
+            } else if (auto said = agy_reply_.release(active_turn, now_ms); !said.error) {
+                (void)take_agy_said(std::move(said), active_turn, events_out);
+            }
+        }
         // Row 2.10, as v1's rpc driver matches every answer to its call (drivers/rpc/nexus_rpc/backends.py:2706): an
         // error that answers a call other than the turn's own prompt is that call's, not the turn's; it names no turn.
         // An error with an id no call used is a stray, and fails the turn as v1 does (driver.py:539-540).
@@ -3523,17 +3594,14 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
             steer_calls_.erase(steer_call);
         }
         if (active_turn > 0 && !other_call) err.turn = active_turn;
-        const auto code_num = error_obj->get_i64("code").value_or(0);
-        if (const JsonValue* data = error_obj->get("data")) {
+        if (error_obj->get_i64("code") == -32029) err.code = proto::ErrorCode::UsageLimit;
+        if (const JsonValue* data = error_obj->get("data"); data && !err.resets_at) {
             err.resets_at = data->get_u64("resetsAt");
         }
-        if (err.cause.find("quota") != std::string::npos || err.cause.find("credits") != std::string::npos ||
-            code_num == -32029) {
-            err.code = proto::ErrorCode::UsageLimit;
-        } else if (err.cause.find("rate limit") != std::string::npos) {
-            err.code = proto::ErrorCode::RateLimit;
-        } else {
-            err.code = proto::ErrorCode::Harness;
+        if (harness_ == Harness::Grok && err.turn && answered == p0_req_id_) {
+            // A limit its completion told already is the reason, whatever this answer says (v1 raises it there).
+            if (grok_completion_refusal_) err = *std::exchange(grok_completion_refusal_, std::nullopt);
+            if (hold_grok_refusal(err, error_obj, now_ms)) return Status::ok();
         }
         events_out.push_back(std::move(err));
         return Status::ok();
@@ -3680,6 +3748,26 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
                     return Status::ok();
                 }
             }
+            if (harness_ == Harness::Grok && active_turn != 0) {
+                // A prompt refused in its completion, whatever its stopReason (v1 grok_completion_limit).
+                auto refused = std::exchange(grok_completion_refusal_, std::nullopt);
+                if (const JsonValue* meta = result->get("_meta"); !refused && meta) {
+                    refused = grok_completion_refusal(*meta, active_turn);
+                }
+                if (refused) {
+                    refused->turn = active_turn;
+                    (void)seal_text_block(active_turn, events_out);
+                    if (has_usage) {
+                        proto::MeterUpdate used;
+                        used.usage = parsed_usage;
+                        events_out.push_back(std::move(used));
+                    }
+                    if (!hold_grok_refusal(*refused, nullptr, now_ms)) events_out.push_back(std::move(*refused));
+                    return Status::ok();
+                }
+            }
+            if (harness_ == Harness::Grok) grok_used_up_.reset();  // answered: the credits are back
+            if (harness_ == Harness::Antigravity && end_agy_step(active_turn, now_ms, events_out)) return Status::ok();
             if (harness_ == Harness::Antigravity) {
                 const auto steer_id = extract_steer_id_from_doc(doc);
                 const auto num_id = doc.get_u64("id");
@@ -4156,14 +4244,19 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
             if (active_turn == 0) return Status::ok();
             if (const JsonValue* c = upd->get("content")) {
                 if (auto txt = c->get_str("text"); txt && !txt->empty()) {
-                    in_text_block_ = true;
                     if (harness_ == Harness::Antigravity && !handoff_pending()) {
                         prompt_generating_ = true;
                         parent_tools_.clear();
                         saw_prompt_reply_ = true;
                         last_reply_ms_ = now_ms;
                     }
-                    events_out.push_back(proto::Text{active_turn, *txt});
+                    if (harness_ == Harness::Antigravity) {
+                        if (take_agy_said(agy_reply_.chunk(*txt, active_turn, now_ms), active_turn, events_out))
+                            return Status::ok();
+                    } else {
+                        in_text_block_ = true;
+                        events_out.push_back(proto::Text{active_turn, *txt});
+                    }
                 }
             }
         } else if (kind == "tool_call") {
@@ -4171,7 +4264,11 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
             const auto tid = upd->get_str("toolCallId").value_or("");
             const bool subagent_tool = (harness_ == Harness::Antigravity && !tid.empty() &&
                                         tid.find(':') != std::string::npos);
-            if (!subagent_tool) (void)seal_text_block(active_turn, events_out);
+            if (!subagent_tool && harness_ == Harness::Antigravity) {
+                if (end_agy_step(active_turn, now_ms, events_out)) return Status::ok();
+            } else if (!subagent_tool) {
+                (void)seal_text_block(active_turn, events_out);
+            }
             const auto call_kind = upd->get_str("kind").value_or("");
             const auto title = upd->get_str("title").value_or(call_kind.empty() ? std::string("tool") : call_kind);
             events_out.push_back(proto::Tool{active_turn, title, ""});
@@ -4188,7 +4285,11 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
             const auto tid = upd->get_str("toolCallId").value_or("");
             const bool subagent_tool = (harness_ == Harness::Antigravity && !tid.empty() &&
                                         tid.find(':') != std::string::npos);
-            if (!subagent_tool) (void)seal_text_block(active_turn, events_out);
+            if (!subagent_tool && harness_ == Harness::Antigravity) {
+                if (end_agy_step(active_turn, now_ms, events_out)) return Status::ok();
+            } else if (!subagent_tool) {
+                (void)seal_text_block(active_turn, events_out);
+            }
             const auto st = upd->get_str("status").value_or("");
             if ((st == "completed" || st == "failed") && !tid.empty()) {
                 active_mcp_calls_.erase(tid);
@@ -4200,7 +4301,11 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
                 }
             }
         } else if (kind == "agent_thought_chunk" || kind == "plan" || kind == "user_message_chunk") {
-            (void)seal_text_block(active_turn, events_out);
+            if (harness_ == Harness::Antigravity) {
+                if (end_agy_step(active_turn, now_ms, events_out)) return Status::ok();
+            } else {
+                (void)seal_text_block(active_turn, events_out);
+            }
         } else if (kind == "usage_update") {
             proto::MeterUpdate mu;
             mu.context_used = upd->get_u64("used");

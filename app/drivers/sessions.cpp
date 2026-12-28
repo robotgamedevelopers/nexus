@@ -507,6 +507,7 @@ const char* terminal_error_code(proto::ErrorCode code) {
         case proto::ErrorCode::ModelLimit: return "model_limit";
         case proto::ErrorCode::RateLimit: return "rate-limit";
         case proto::ErrorCode::Unreachable: return "unreachable";
+        case proto::ErrorCode::AccountVerification: return "account-verification";
         case proto::ErrorCode::Other: return "other";
     }
     return "other";
@@ -524,10 +525,18 @@ std::string report_text(std::string s) {
 
 // The harness's own requests, answered by its adapter as it read them (swap row 2.4): written at once, so no turn
 // waits on an answer that never comes. A failed write is said; the driver's end is found as it always is.
-void write_agent_replies(const std::string& session_id, HarnessAdapter& adapter, ProcessHandle* proc) {
+void write_agent_replies(const std::string& session_id, HarnessAdapter& adapter, ProcessHandle* proc,
+                         const std::function<std::string(std::string_view)>& redacted) {
     if (!adapter.has_agent_replies()) return;
     for (const auto& said : adapter.take_agent_request_log()) {
-        std::fprintf(stderr, "nexus drivers[%s]: %s\n", session_id.c_str(), said.c_str());
+        std::string line = redacted(said);
+        constexpr std::size_t kMost = 2000;
+        if (line.size() > kMost) {
+            std::size_t end = kMost;
+            while (end > 0 && (static_cast<unsigned char>(line[end]) & 0xC0) == 0x80) --end;
+            line.resize(end);
+        }
+        std::fprintf(stderr, "nexus drivers[%s]: %s\n", session_id.c_str(), line.c_str());
     }
     for (const auto& reply : adapter.take_agent_replies()) {
         if (!proc) return;
@@ -2116,7 +2125,8 @@ Status DriverSessionManager::advance_codex_boot(Runtime& rt, std::string_view li
         }
         std::vector<proto::DriverMessage> evs;
         const Status fed = rt.adapter->feed_vendor_line(line, 0, evs, now_ms);
-        write_agent_replies(rt.snap.config.session_id, *rt.adapter, rt.proc.get());
+        write_agent_replies(rt.snap.config.session_id, *rt.adapter, rt.proc.get(),
+                            [this](std::string_view said) { return scrub_text(said); });
         if (fed.is_ok()) {
             for (const auto& ev : evs) {
                 Status as = apply_driver_message(rt, ev, now_ms);
@@ -2846,6 +2856,8 @@ Status DriverSessionManager::push_pending_steers(Runtime& rt, std::uint64_t now_
         }
         rt.unsent_peer_text.clear();
     }
+    // The prompt is refused and only the reason is awaited: nothing more goes into it. The turn's end gives it back.
+    if (rt.adapter->grok_refusal_waits()) return Status::ok();
     const bool mcp_busy = rt.snap.mcp_wait_active || rt.adapter->has_active_mcp_call();
     if (rt.adapter->queues_steers() && !faults_.unbounded_queue_steers && mcp_busy) {
         rt.adapter->set_has_pending_steers(!rt.snap.pending_steers.empty());
@@ -3963,6 +3975,13 @@ Status DriverSessionManager::apply_driver_message_unflushed(Runtime& rt, const p
             return ps;
         }
         if (rt.adapter->take_account_check_failed()) return end_unchecked_driver(rt, *er, failed_turn != 0);
+        if (rt.adapter->take_host_spent() && rt.proc && !rt.closing_since_ms) {
+            // The harness still runs something for the failed turn: it is ended, as v1 ends its host after a failed
+            // turn, and what waits goes to a fresh one (or to none, while the account is out).
+            (void)rt.proc->terminate(true);
+            rt.closing_since_ms = now_ms;
+            rt.stopped_for_oversized_line = true;
+        }
         if (er->code != proto::ErrorCode::NoCredential && (er->code != proto::ErrorCode::RateLimit || stopped_turn)) {
             return drain_queue_internal(rt, now_ms);
         }
@@ -4135,7 +4154,8 @@ Status DriverSessionManager::poll_session(const std::string& session_id, int tim
         std::vector<proto::DriverMessage> evs;
         Status fs = rt.adapter->feed_vendor_line(ln, begun_turn(rt), evs, now_ms);
         dispatch_hook_calls(session_id, rt);
-        write_agent_replies(session_id, *rt.adapter, same_process());
+        write_agent_replies(session_id, *rt.adapter, same_process(),
+                            [this](std::string_view said) { return scrub_text(said); });
         if (!fs.is_ok() && rt.adapter->last_line_fault() != VendorLineFault::None) {
             // Row 2.18: a vendor line that could not be read takes the over-limit line's rule, as v1's Rpc.read
             // fails the turn on it (handle_oversized_lines).
@@ -4168,7 +4188,8 @@ Status DriverSessionManager::poll_session(const std::string& session_id, int tim
     // Each poll is a tick of the injected clock for the harness's requests: Muse's approval sweep (row 2.4).
     if (!rt.closing_since_ms && same_process()) {
         rt.adapter->tick_agent_requests(now_ms);
-        write_agent_replies(session_id, *rt.adapter, same_process());
+        write_agent_replies(session_id, *rt.adapter, same_process(),
+                            [this](std::string_view said) { return scrub_text(said); });
     }
     if (!rt.closing_since_ms && rt.codex_boot != Runtime::CodexBoot::Ready &&
         rt.codex_boot_started_ms && now_ms >= *rt.codex_boot_started_ms &&
@@ -4202,6 +4223,9 @@ Status DriverSessionManager::poll_session(const std::string& session_id, int tim
         rt.adapter->advance_clock(now_ms);
         std::vector<proto::DriverMessage> timeout_evs;
         rt.adapter->check_claude_steer_timeout(rt.snap.open_turn, now_ms, timeout_evs);
+        rt.adapter->check_grok_refusal(rt.snap.open_turn, now_ms, /*last=*/false, timeout_evs);
+        write_agent_replies(session_id, *rt.adapter, rt.proc.get(),
+                            [this](std::string_view said) { return scrub_text(said); });
         for (const auto& ev : timeout_evs) {
             Status as = apply_driver_message(rt, ev, now_ms);
             if (!as.is_ok()) return as;
@@ -4249,6 +4273,15 @@ Status DriverSessionManager::poll_session(const std::string& session_id, int tim
             }
             return fail_codex_boot(rt, "Codex exited before its thread was ready" + said +
                                            ". Restart the driver to retry.");
+        }
+        if (rt.snap.open_turn != 0 && rt.adapter->grok_refusal_waits()) {
+            // All it wrote is read and the billing's answer was not there: the turn fails as it was refused, no crash.
+            std::vector<proto::DriverMessage> refused;
+            rt.adapter->check_grok_refusal(rt.snap.open_turn, now_ms, /*last=*/true, refused);
+            for (const auto& ev : refused) {
+                Status as = apply_driver_message(rt, ev, now_ms);
+                if (!as.is_ok()) return as;
+            }
         }
         const bool had_open = (rt.snap.open_turn != 0);
         const bool had_children = (rt.snap.child_count > 0);
@@ -4914,7 +4947,8 @@ Status DriverSessionManager::feed_raw_chunk(const std::string& session_id, proto
         evs.clear();
         Status fs = rt.adapter->feed_vendor_line(line, begun_turn(rt), evs, now_ms);
         dispatch_hook_calls(session_id, rt);
-        write_agent_replies(session_id, *rt.adapter, same_process());
+        write_agent_replies(session_id, *rt.adapter, same_process(),
+                            [this](std::string_view said) { return scrub_text(said); });
         if (!fs.is_ok() && rt.adapter->last_line_fault() != VendorLineFault::None) {
             // As poll_session does (row 2.18): the over-limit line's rule. Nothing after it is applied only when it
             // ended the turn (the driver stopped, or with no process the turn failed as a crash).

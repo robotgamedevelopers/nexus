@@ -360,7 +360,9 @@ void what_agy_kept_back_is_not_lost() {
 }
 
 void a_periods_end_with_an_offset() {
-    Rig r(Harness::Grok, R"({"on_demand_enabled":false,"config":{"creditUsagePercent":100,"currentPeriod":)"
+    // A real billing answer also names the tier, which the account check kept by this port reads.
+    Rig r(Harness::Grok, R"({"on_demand_enabled":false,"subscription_tier":"SuperGrok",)"
+                         R"("config":{"creditUsagePercent":100,"currentPeriod":)"
                          R"({"start":"2026-12-01T00:00:00-08:00","end":"2026-12-08T00:00:00-08:00"}}})");
     CHECK(r.ok && r.submit("work") && r.refuse(kInternalError) && r.poll());
     CHECK(r.snap().credits.reset_at() == kPeriodEnd + 8 * 3600);

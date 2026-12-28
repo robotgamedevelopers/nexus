@@ -101,6 +101,7 @@ add_library(nexus_app_drivers_base STATIC
     claude_renewal.cpp
     grok_batch.h
     grok_batch.cpp
+    grok_billing.cpp
     agy_reply.h
     agy_reply.cpp
     provider_refusal.h
