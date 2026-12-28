@@ -193,9 +193,15 @@ Status DriverSessionManager::tell_acp_effort(Runtime& rt) {
     const std::string whose = cfg.model.empty() ? "this model" : cfg.model;
     // v1 names the session, not the harness, for Grok.
     const std::string whose_offers = cfg.harness == Harness::Grok ? "This ACP session" : name;
-    // The effort in use is the same unlisted one (or none was ever told): both go, never "back" to it.
-    used.effort.clear();
-    cfg.effort.clear();
+    // Back to the effort in use when the session still offers it; both go only when it does not (the effort in
+    // use is the same unlisted one, or none was ever told: never "back" to it).
+    if (!used.effort.empty() && opt &&
+        std::find(opt->offered.begin(), opt->offered.end(), used.effort) != opt->offered.end()) {
+        cfg.effort = used.effort;
+    } else {
+        used.effort.clear();
+        cfg.effort.clear();
+    }
     if (rt.adapter) rt.adapter->set_parent_model_effort(cfg.model, cfg.effort);
     std::string levels;
     if (opt) {
