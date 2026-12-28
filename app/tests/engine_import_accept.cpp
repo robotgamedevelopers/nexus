@@ -306,11 +306,13 @@ int counts(const std::string& dir) {
 
     lines.clear();
     std::size_t repeating = 0;
-    for (const auto& r : st->list(mig::kV1GatedWakeKind)) {
-        bus::ScheduledWake w;
-        if (!bus::decode_wake(text_of(r.value), w).ok) return fail("a wake does not decode");
-        if (w.every_ms != 0) ++repeating;
-        lines.push_back(w.id + " " + std::to_string(w.due_at_ms) + " " + std::to_string(w.every_ms) + "\n");
+    for (const char* kind : {mig::kV1GatedWakeKind, "bus.wake"}) {  // held back, or the bus's once released
+        for (const auto& r : st->list(kind)) {
+            bus::ScheduledWake w;
+            if (!bus::decode_wake(text_of(r.value), w).ok) return fail("a wake does not decode");
+            if (w.every_ms != 0) ++repeating;
+            lines.push_back(w.id + " " + std::to_string(w.due_at_ms) + " " + std::to_string(w.every_ms) + "\n");
+        }
     }
     std::printf("wakes %zu repeating %zu sha256 %s\n", lines.size(), repeating, sorted_sha(lines).c_str());
 
