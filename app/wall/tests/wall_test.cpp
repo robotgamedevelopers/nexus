@@ -844,6 +844,24 @@ void test_egress_ports_and_deny_write_plans(const std::string& base) {
         return false;
     };
 
+    // Linux cannot carve a deny out of an implicit system read grant. Use the planner only.
+    {
+        WallPolicySpec s = spec();
+        for (const char* denied : {"/usr", "/usr/nexus-wall-plan-fixture", "/run/systemd/resolve/nexus-wall-plan-fixture"}) {
+            s.deny_dirs = {denied};
+            const WallPlan p = build_plan(s, lin);
+            CHECK(!p.ok());
+            CHECK(contains_code(p.refusals, "deny_inside"));
+        }
+        s.deny_dirs = {"/usr-nexus-wall-plan-fixture"};
+        const WallPlan sibling = build_plan(s, lin);
+        CHECK(sibling.ok());
+        CHECK(rule_for(sibling, "/usr") != nullptr);
+
+        s.deny_dirs = {"/usr/nexus-wall-plan-fixture"};
+        CHECK(build_plan(s, mac).ok());
+    }
+
     // 1) Linux: port 443 to any host, Landlock connect rule, seccomp admits TCP streams and UDP datagrams (DNS).
     {
         WallPolicySpec s = spec();
