@@ -989,6 +989,7 @@ private:
     std::string turn_line(const Runtime& rt, const std::string& full_prompt, std::uint64_t turn,
                           std::uint64_t p0_req_id, bool is_wake, bool is_peer) const;
     bool queued_prompt_fits(const Runtime& rt, std::string_view prompt, bool is_peer) const;
+    bool unwritten_work_fits(const Runtime& rt) const;
     static constexpr std::string_view kPromptLineTooLarge = "prompt line exceeds harness max write line bytes";
     static constexpr std::string_view kSessionRecordTooLarge =
         "session record with this turn would exceed the store's max value bytes";

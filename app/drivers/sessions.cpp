@@ -125,7 +125,8 @@ Bytes json_bytes(JsonValue::Object o) {
 }
 
 // Without its transcript, as the store keeps it (session_record.h), the word itself left out.
-Bytes serialize_session(const SessionSnapshot& s, bool with_transcript) {
+Bytes serialize_session(const SessionSnapshot& s, bool with_transcript,
+                        const std::vector<SessionSnapshot::QueuedPrompt>& additional_queue = {}) {
     JsonValue::Object o;
     o["global_id"] = s.global_id;
     o["session_id"] = s.config.session_id;
@@ -207,7 +208,7 @@ Bytes serialize_session(const SessionSnapshot& s, bool with_transcript) {
         o["transcript"] = JsonValue(std::move(ta));
     }
     JsonValue::Array qa;
-    for (const auto& q : s.queue) {
+    const auto append_queued = [&](const SessionSnapshot::QueuedPrompt& q) {
         JsonValue::Object qo;
         qo["text"] = q.text;
         qo["is_peer"] = q.is_peer;
@@ -215,7 +216,9 @@ Bytes serialize_session(const SessionSnapshot& s, bool with_transcript) {
         if (q.shown) qo["shown"] = true;
         if (q.bus_shown) qo["bus_shown"] = serialize_string_list(*q.bus_shown);
         qa.emplace_back(std::move(qo));
-    }
+    };
+    for (const auto& q : s.queue) append_queued(q);
+    for (const auto& q : additional_queue) append_queued(q);
     o["queue"] = JsonValue(std::move(qa));
     return json_bytes(std::move(o));
 }
@@ -2470,6 +2473,19 @@ bool DriverSessionManager::queued_prompt_fits(const Runtime& rt, std::string_vie
     return line.size() <= max_write_line_bytes(rt.snap.config.harness);
 }
 
+bool DriverSessionManager::unwritten_work_fits(const Runtime& rt) const {
+    if (rt.snap.pending_steers.empty() && !rt.deferred_person_prompt && rt.unsent_peer_text.empty()) return true;
+
+    std::vector<SessionSnapshot::QueuedPrompt> unwritten;
+    const auto append = [&](const SessionSnapshot::PendingSteer& steer) {
+        unwritten.push_back({scrub_text(steer.text), !steer.person, false, false, shown_already(steer)});
+    };
+    if (rt.deferred_person_prompt) unwritten.push_back(*rt.deferred_person_prompt);
+    if (!rt.unsent_peer_text.empty()) unwritten.push_back({rt.unsent_peer_text, true, false, true});
+    for (const auto& steer : rt.snap.pending_steers) append(steer);
+    return serialize_session(rt.snap, false, unwritten).size() <= store::kMaxValueBytes;
+}
+
 Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt, bool is_wake,
                                                 std::uint64_t now_ms, std::uint64_t* turn_out,
                                                 bool is_peer, const SessionSnapshot::QueuedPrompt* queued, bool adopt) {
@@ -2924,7 +2940,8 @@ Status DriverSessionManager::submit_prompt_internal(const std::string& session_i
             if (!queued_prompt_fits(rt, scrubbed, is_peer)) return Status::refused(std::string(kPromptLineTooLarge));
             rt.snap.queue.push_back(SessionSnapshot::QueuedPrompt{std::move(scrubbed), is_peer, false, false, bus_shown});
             if (turn_out) *turn_out = 0;
-            Status ps = persist_session_given(rt.snap, BusGivenAs::Queued);
+            Status ps = unwritten_work_fits(rt) ? persist_session_given(rt.snap, BusGivenAs::Queued)
+                                               : Status::refused(std::string(kSessionRecordTooLarge));
             if (!ps.is_ok()) rt.snap.queue.pop_back();
             return ps;
         }
@@ -2941,7 +2958,8 @@ Status DriverSessionManager::submit_prompt_internal(const std::string& session_i
             rt.snap.await_person = false;
             rt.snap.queue.push_front(SessionSnapshot::QueuedPrompt{std::move(scrubbed), false, false});
             if (turn_out) *turn_out = 0;
-            Status ps = persist_session(rt.snap);
+            Status ps = unwritten_work_fits(rt) ? persist_session(rt.snap)
+                                               : Status::refused(std::string(kSessionRecordTooLarge));
             if (!ps.is_ok()) {
                 rt.snap.queue.pop_front();
                 rt.snap.stopped_by_person = was_stopped;
@@ -2958,7 +2976,8 @@ Status DriverSessionManager::submit_prompt_internal(const std::string& session_i
         if (!queued_prompt_fits(rt, scrubbed, is_peer)) return Status::refused(std::string(kPromptLineTooLarge));
         rt.snap.queue.push_back(SessionSnapshot::QueuedPrompt{std::move(scrubbed), is_peer, false, false, bus_shown});
         if (turn_out) *turn_out = 0;
-        Status ps = persist_session_given(rt.snap, BusGivenAs::Queued);
+        Status ps = unwritten_work_fits(rt) ? persist_session_given(rt.snap, BusGivenAs::Queued)
+                                           : Status::refused(std::string(kSessionRecordTooLarge));
         if (!ps.is_ok()) rt.snap.queue.pop_back();
         return ps;
     }
@@ -3234,9 +3253,16 @@ Status DriverSessionManager::steer_open_turn(const std::string& session_id, std:
     if (bus_shown) {
         for (auto& shown : *bus_shown) shown = scrub_text(shown);
     }
-    rt.snap.last_steer_sent_cancel = false;
     const bool mcp_busy = rt.snap.mcp_wait_active || rt.adapter->has_active_mcp_call();
     const bool preempt = person && harness_queues(rt.snap.config.harness) && mcp_busy;
+    const bool waits = !rt.snap.pending_steers.empty() || !rt.unsent_prompt.empty() || rt.muse_model_req != 0 ||
+                       (rt.adapter->queues_steers() && !faults_.unbounded_queue_steers && mcp_busy && !preempt) ||
+                       !rt.adapter->can_dispatch_queued_steer(now_ms > 0 ? now_ms : last_now_ms_);
+    if (waits && !queued_prompt_fits(rt, scrub_text(text), !person)) {
+        return Status::refused(std::string(kSteerLineTooLarge));
+    }
+
+    rt.snap.last_steer_sent_cancel = false;
     // Row 3.8, DRV-2: everything this steer changes in the session's record is staged in memory and committed
     // BEFORE any line of it (the MCP yield, the stop, the steer) is written to the driver. A failed commit puts
     // memory back, writes nothing and tells the caller, so a refused steer never reached the harness (the bus sends
@@ -3285,6 +3311,10 @@ Status DriverSessionManager::steer_open_turn(const std::string& session_id, std:
         rt.snap.mcp_preempt_count = prev_mcp_preempt_count;
         rt.snap.last_mcp_yield_notice = prev_last_mcp_yield_notice;
     };
+    if (waits && !unwritten_work_fits(rt)) {
+        unstage();
+        return Status::refused(std::string(kSessionRecordTooLarge));
+    }
     const std::optional<BusGive> give = unspent_give(session_id);
     if (Status cs = persist_session_given(rt.snap, BusGivenAs::Sending); !cs.is_ok()) {
         unstage();
