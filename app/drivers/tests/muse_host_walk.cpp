@@ -46,7 +46,9 @@ int main(int argc, char** argv) {
     const bool early_exit = option == "--closing-exit";
     const bool closing_fixture = seed == 0;
     constexpr std::string_view fault_prefix = "--faulty-";
-    const auto faulty = option.starts_with(fault_prefix) ? option.substr(fault_prefix.size()) : std::string_view{};
+    const auto faulty = option.substr(0, fault_prefix.size()) == fault_prefix
+                            ? option.substr(fault_prefix.size())
+                            : std::string_view{};
     if (!option.empty()) {
         if (closing_fixture && !early_exit && faulty != "earlyclose") return 2;
         if (!closing_fixture && faulty != "unasked" && faulty != "oldmodel") return 2;
