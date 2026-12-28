@@ -22,6 +22,8 @@ struct MeterQuota {
     unsigned minutes = 0;
     double used_percent = 0.0;
     std::string model;
+    // Which of the session's reports in this run said so (SessionSnapshot::quota_reports); 0: one stored by a former run.
+    std::uint64_t report = 0;
 };
 
 // Telemetry snapshot powering nexus_health's 4th line (Meter:) and zero-quota checks.

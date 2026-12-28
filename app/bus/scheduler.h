@@ -40,7 +40,8 @@ std::size_t retract_undelivered_occurrences(BusState& state, std::string_view wa
 // A one-time wake that fired and whose occurrence is no longer waiting: its turn took it (or it was refused).
 bool wake_spent(const BusState& state, const ScheduledWake& w);
 // An occurrence of a repeating timer: one per turn, never batched (v1: "Timers never batch"; RepeatWakes.tla Deliver).
-ScheduledWake* repeating_timer_for(BusState& state, const BusMessage& m);
+// Its place in state.wakes, for edit().
+std::optional<std::size_t> repeating_timer_for(const BusState& state, const BusMessage& m);
 
 // A driver can still acknowledge a pending take after cancellation. Persist the reason for
 // returning it on a negative answer, since that answer may only arrive after a restart.
@@ -60,7 +61,7 @@ std::string overdue_prompt(const std::vector<std::pair<const ScheduledWake*, std
 // serveWakes), an entry for each message and one for the overdue timed messages together: the sender on the first line,
 // "nexus/<name>" for an AI of this nexus and the bare name for one outside it, then the text. `overdue` are the first
 // of `batch`. An outside AI's own broadcast come back to it is not shown (v1 visibleBus).
-std::vector<std::string> shown_messages(const BusState& state, const std::vector<BusMessage*>& batch,
+std::vector<std::string> shown_messages(const BusState& state, const std::vector<std::size_t>& batch,
                                         const std::vector<const ScheduledWake*>& overdue, std::uint64_t now_ms);
 
 // Board operations (put on, take off; atomic single-winner CAS via BusEngine).

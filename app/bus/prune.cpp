@@ -51,15 +51,11 @@ bool prunable(const SessionSets& sessions, const BusMessage& m) {
 bool message_prunable(const BusState& state, const BusMessage& m) { return prunable(SessionSets(state), m); }
 
 std::size_t prune_finished_messages(BusState& state, bool take_live) {
-    const auto before = state.messages.size();
     const SessionSets sessions(state);
-    state.messages.erase(std::remove_if(state.messages.begin(), state.messages.end(),
-                                        [&](const BusMessage& m) {
-                                            if (take_live && sessions.archived.count(m.to_session) != 0) return true;
-                                            return prunable(sessions, m);
-                                        }),
-                         state.messages.end());
-    return before - state.messages.size();
+    return state.messages.erase_if([&](const BusMessage& m) {
+        if (take_live && sessions.archived.count(m.to_session) != 0) return true;
+        return prunable(sessions, m);
+    });
 }
 
 std::size_t prune_spent_occurrences(BusState& state, bool take_current, bool take_aside) {

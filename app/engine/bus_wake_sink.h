@@ -17,6 +17,7 @@
 #include "app/drivers/sessions.h"
 
 #include <cstdint>
+#include <optional>
 #include <string>
 
 namespace nexus::app::engine {
@@ -31,6 +32,9 @@ public:
     EngineBusWakeSink(drivers::DriverSessionManager& drivers, bus::Clock& clock, Fault fault = Fault::None)
         : drivers_(drivers), clock_(clock), fault_(fault) {}
 
+    // Everything that keeps a delivery from being tried: asked before the bus takes the mail, and again by deliver().
+    std::optional<bus::WakeDeliveryOutcome> refuses_now(std::uint64_t session_id, const std::string& recipient_ai,
+                                                        bool steer) override;
     bus::WakeDeliveryOutcome deliver(const bus::WakeDeliveryRequest& req) override;
     ReconcileProbe probe_attempt(std::uint64_t session_id, std::uint64_t attempt_id,
                                  const std::string& message_id) override;
@@ -41,6 +45,10 @@ public:
 
 private:
     std::string resolve_session_id(std::uint64_t session_id, const std::string& recipient_ai) const;
+    // What keeps a message from a driver that runs, or can be started for it with no wait: the credits, an open turn it
+    // does not steer into, a boot or an end under way. Nothing: it can be given.
+    std::optional<bus::WakeDeliveryOutcome> busy_now(const drivers::SessionSnapshot& snap, const std::string& sid,
+                                                     bool steer) const;
 
     drivers::DriverSessionManager& drivers_;
     bus::Clock& clock_;

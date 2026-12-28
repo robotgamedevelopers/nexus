@@ -46,6 +46,7 @@ add_library(nexus_app_bus STATIC
     scheduler.cpp
     prune.cpp
     bus.cpp
+    friends.cpp
     bridge.cpp
     nova_bus.cpp
 )

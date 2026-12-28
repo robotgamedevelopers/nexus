@@ -256,7 +256,10 @@ public:
     }
 
     const RecordingRunner& runner() const { return runner_; }
-    std::vector<bus::ScheduledWake> pending() const { return bus_.snapshot().wakes; }
+    std::vector<bus::ScheduledWake> pending() const {
+        const auto wakes = bus_.snapshot().wakes;
+        return {wakes.begin(), wakes.end()};
+    }
 
 private:
     BrokerConfig make_config(bool bridge) {

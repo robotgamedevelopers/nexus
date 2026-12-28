@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <charconv>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <mutex>
 #include <optional>
@@ -40,7 +41,11 @@ inline bool v1_one_line(std::string_view text, std::size_t bytes) {
 
 class BusDutyHost final : public DutyHost, public PeerBusHost {
 public:
-    BusDutyHost(bus::BusEngine& bus, const bus::Clock& clock) : bus_(bus), clock_(clock) {}
+    // who: nexus_bus_status who as the engine answers it (UnifiedServerEngine::who), from its reading of every driver;
+    // asked is "", "live", "offline" or an AI's name. Without one, what the bus alone knows.
+    using WhoFn = std::function<std::string(const std::string& caller, const std::string& asked)>;
+    BusDutyHost(bus::BusEngine& bus, const bus::Clock& clock, WhoFn who = {})
+        : bus_(bus), clock_(clock), who_(std::move(who)) {}
 
     DutyAnswer duty(const DutyAsk& ask) override {
         std::lock_guard<std::mutex> lock(mu_);
@@ -101,33 +106,8 @@ public:
             if (status.empty()) return {false, "No message you sent has id '" + id + "'."};
             return {status.rfind("ERROR [", 0) != 0, status};
         }
-        const std::string roster = bus_.who();
-        if (roster.rfind("ERROR [", 0) == 0) return {false, roster};
-        // The native roster always has a presence field on its AI rows. The v1 MCP roster
-        // omits default presence while still giving a status field on every AI row.
-        std::string text;
-        std::size_t start = 0;
-        while (start < roster.size()) {
-            const std::size_t end = roster.find('\n', start);
-            const std::string_view row = std::string_view(roster).substr(start, end - start);
-            const std::size_t tab = row.find('\t');
-            if (tab != std::string_view::npos) {
-                const auto field = row.substr(tab + 1);
-                if (field == "on duty" || field.rfind("on duty\t", 0) == 0) {
-                    text += row.substr(0, tab + 1);
-                    text += "configured";
-                    text += field.substr(std::string_view("on duty").size());
-                } else {
-                    text += row;
-                }
-            } else {
-                text += row;
-            }
-            if (end == std::string::npos) break;
-            text += '\n';
-            start = end + 1;
-        }
-        return {true, std::move(text)};
+        const std::string roster = who_ ? who_(caller.ai_name, {}) : bus_.who_for(caller.ai_name, {}, {});
+        return {roster.rfind("ERROR [", 0) != 0, roster};
     }
 
     DutyAnswer peer_ledger(const CallerContext& caller) override {
@@ -248,6 +228,7 @@ private:
     std::mutex mu_;
     bus::BusEngine& bus_;
     const bus::Clock& clock_;
+    WhoFn who_;
 };
 
 }  // namespace nexus::app::broker

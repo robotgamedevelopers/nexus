@@ -267,7 +267,7 @@ void header() {
         }
     }
     check(outside_found, "the message from outside is carried");
-    check(v2.meta().seen_upstream_ids.count("1700000000-42") == 1, "its bus id is marked seen");
+    check(v2.st->get("bus.seen", "1700000000-42").has_value(), "its bus id is marked seen");
 }
 
 void board() {
