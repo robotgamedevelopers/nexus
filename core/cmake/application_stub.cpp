@@ -166,6 +166,11 @@ int run(interface::Side side, RunOptions* options) {
         }
     }
     (void)conn.release();
+#if defined(NEXUS_STUB_SLOW_END_MS)
+    // Built only for core's tests: what an engine still has to do once core asked it to end, written down when it is done.
+    std::this_thread::sleep_for(std::chrono::milliseconds(NEXUS_STUB_SLOW_END_MS));
+    if (side == interface::Side::server && !app_root.empty()) std::ofstream(app_root + "/ended-in-order") << "yes\n";
+#endif
     // Core closing the connection is the stub's normal end.
     return s.code == platform::Code::closed ? 0 : fail(options, s);
 }

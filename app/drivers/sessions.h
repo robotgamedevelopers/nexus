@@ -1,5 +1,6 @@
 #pragma once
 
+#include "driver_ending.h"
 #include "recovery.h"
 #include "../store/store.h"
 #include "adapters.h"
@@ -398,6 +399,10 @@ public:
     void set_ai_stopped(AiStopped fn) { ai_stopped_ = std::move(fn); }
 
     ~DriverSessionManager();
+    // The server stops: every driver ends as v1's do (driver_ending.h), all at once, at most 4 s, and is waited for.
+    // Nothing is read from them after this but to keep them from blocking. shutdown() follows.
+    void end_drivers();
+    void end_drivers(const std::function<std::uint64_t()>& now_ms, const std::function<void(int)>& wait_ms);
     // Release owned processes while the redactor and host are still valid.
     // Late starts must remain refusals until the engine constructs a new manager.
     void shutdown();
@@ -1071,7 +1076,8 @@ private:
     void sweep_jobs(std::uint64_t now_ms, bool all = false);
     void settle_jobs_at_close();
     bool session_is_live(const std::string& session_id) const;
-    void park_stopped_driver(Runtime& rt, std::uint64_t now_ms);
+    void park_stopped_driver(Runtime& rt, std::uint64_t now_ms, bool graceful = false);
+    void park_at_shutdown(Runtime& rt, bool graceful);
     void poll_reaps(std::uint64_t now_ms);
     bool old_driver_ending(const std::string& session_id) const;
     // A start that cannot wait for the old driver's grace: it is KILLed now, so two never run on one conversation.
@@ -1114,6 +1120,7 @@ private:
         DriverJobs jobs;        // what it started, looked at until it is gone
         Tracked known;          // those its end already dealt with
         std::uint64_t looked_ms = 0;
+        std::optional<DriverEnding> ending;  // ordinary server stop only; a restart keeps its shorter grace
     };
 
     struct JobSweep {

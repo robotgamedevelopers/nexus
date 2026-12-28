@@ -288,11 +288,12 @@ void test_driver_exit_ends_jobs() {
 
 // An ordinary stop and start with an idle AI: it is not shown down, and is told nothing. Catches v2 before this row,
 // whose stop stored no end, so that every idle AI came back down and was told to verify work it never had.
-void test_ordinary_stop_owes_nothing() {
+void test_ordinary_stop_owes_nothing(bool ordered) {
     Rig r;
     r.start();
     const std::uint64_t turn = r.prompt("hello");
     r.done(turn);
+    if (ordered) r.mgr->end_drivers([&] { return r.now; }, [&](int ms) { r.now += ms; });
     r.stop_and_start();
     CHECK(!r.snap().driver_down && !r.snap().durable_live && !r.snap().driver_alive);
     CHECK(r.snap().return_owed == 0 && r.snap().ended.empty());
@@ -304,7 +305,7 @@ void test_ordinary_stop_owes_nothing() {
 
 // The same stop with a job running: the server waits out its grace, so the notice of the next start says it is gone;
 // a turn the stop cut is still returned.
-void test_stop_waits_for_jobs() {
+void test_stop_waits_for_jobs(bool ordered) {
     Rig r;
     const std::int64_t root = r.start();
     r.host.table.push_back(row(5001, root, 5001, "zsh"));
@@ -312,6 +313,7 @@ void test_stop_waits_for_jobs() {
         if (s.force) r.host.table = {row(root, 1, root, "harness", 5)};
     };
     r.prompt("cut by the stop");
+    if (ordered) r.mgr->end_drivers([&] { return r.now; }, [&](int ms) { r.now += ms; });
     r.stop_and_start();
     CHECK(r.host.job_signals.size() == 2);
     CHECK(has(r.snap().ended.lines, "zsh (pid 5001): ended: nexus asked it to stop at "));
@@ -673,8 +675,10 @@ int main(int argc, char** argv) {
     test_kill_checks_the_start_time();
     test_no_table_no_signal();
     test_driver_exit_ends_jobs();
-    test_ordinary_stop_owes_nothing();
-    test_stop_waits_for_jobs();
+    test_ordinary_stop_owes_nothing(false);
+    test_ordinary_stop_owes_nothing(true);
+    test_stop_waits_for_jobs(false);
+    test_stop_waits_for_jobs(true);
     test_crash_is_unknown_and_repeats();
     test_list_and_release();
     test_swap_carries_the_jobs();

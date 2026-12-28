@@ -701,22 +701,25 @@ DriverSessionManager::~DriverSessionManager() {
     sweep_jobs(last_now_ms_, true);
 }
 
+void DriverSessionManager::park_at_shutdown(Runtime& rt, bool graceful) {
+    if (!rt.proc) return;
+    park_stopped_driver(rt, last_now_ms_, graceful);
+    // An ordinary stop sees each driver end, and stores it (v1 Supervisor::exited): the next start owes the AI
+    // no "unknown" and does not show it down. A turn it cut stays open in the record, for that start to return.
+    rt.snap.driver_alive = false;
+    rt.snap.durable_live = false;
+    rt.snap.last_driver_pid = 0;
+    if (Status ps = persist_session(rt.snap); !ps.is_ok()) {
+        log_line("session " + rt.snap.config.session_id + ": its driver's end at the stop was not stored: " + ps.message());
+    }
+}
+
 void DriverSessionManager::shutdown() {
     if (closed_) return;
     closed_ = true;
     for (auto& kv : sessions_) {
         Runtime& rt = kv.second;
-        if (rt.proc) {
-            park_stopped_driver(rt, last_now_ms_);
-            // An ordinary stop sees each driver end, and stores it (v1 Supervisor::exited): the next start owes the AI
-            // no "unknown" and does not show it down. A turn it cut stays open in the record, for that start to return.
-            rt.snap.driver_alive = false;
-            rt.snap.durable_live = false;
-            rt.snap.last_driver_pid = 0;
-            if (Status ps = persist_session(rt.snap); !ps.is_ok()) {
-                log_line("session " + kv.first + ": its driver's end at the stop was not stored: " + ps.message());
-            }
-        }
+        park_at_shutdown(rt, false);
         release_runtime_seat_mcp(rt);
     }
     set_seat_mcp_provider({});

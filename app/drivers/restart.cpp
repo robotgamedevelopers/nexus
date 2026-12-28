@@ -19,10 +19,14 @@
 // There is no admin restart verb yet.
 #include "sessions.h"
 
+#include "driver_ending.h"
 #include "json.h"
 
 #include <algorithm>
+#include <chrono>
+#include <functional>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -33,7 +37,7 @@ bool DriverSessionManager::session_is_live(const std::string& session_id) const 
     return live_session_(session_id);
 }
 
-void DriverSessionManager::park_stopped_driver(Runtime& rt, std::uint64_t now_ms) {
+void DriverSessionManager::park_stopped_driver(Runtime& rt, std::uint64_t now_ms, bool graceful) {
     if (!rt.proc) return;
     driver_ends(rt, now_ms, rt.proc->holds_pid());  // one whose exit was collected already ended by itself
     DriverJobs jobs = std::exchange(rt.jobs, DriverJobs{});
@@ -41,9 +45,11 @@ void DriverSessionManager::park_stopped_driver(Runtime& rt, std::uint64_t now_ms
     std::vector<std::string> discard;
     bool eof = false;
     (void)rt.proc->read_lines(0, discard, eof);
-    (void)rt.proc->terminate(false);
+    if (graceful) (void)rt.proc->close_stdin();
+    else (void)rt.proc->terminate(false);
     reaping_.push_back(ReapingDriver{rt.snap.config.session_id, std::move(rt.proc), now_ms, std::move(jobs),
-                                      std::move(known), now_ms});
+                                      std::move(known), now_ms, std::nullopt});
+    if (graceful) reaping_.back().ending.emplace(now_ms);
 }
 
 bool DriverSessionManager::old_driver_ending(const std::string& session_id) const {
@@ -59,6 +65,27 @@ void DriverSessionManager::kill_old_drivers(const std::string& session_id) {
     }
 }
 
+void DriverSessionManager::end_drivers() {
+    end_drivers([] { return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                         std::chrono::steady_clock::now().time_since_epoch()).count()); },
+                [](int ms) { std::this_thread::sleep_for(std::chrono::milliseconds(ms)); });
+}
+
+void DriverSessionManager::end_drivers(const std::function<std::uint64_t()>& now_ms, const std::function<void(int)>& wait_ms) {
+    if (closed_) return;
+    // Keep each handle with the jobs the driver started. The same shutdown record is needed whether the
+    // driver accepts EOF, needs a signal or was already stopping when the server was asked to end.
+    for (auto& kv : sessions_) park_at_shutdown(kv.second, true);
+    const std::uint64_t begun = now_ms(), origin = last_now_ms_;
+    // Job notices use the session clock. Advance it by elapsed time, never by the steady clock's epoch.
+    while (std::any_of(reaping_.begin(), reaping_.end(), [](const auto& row) { return row.ending.has_value(); })) {
+        last_now_ms_ = origin + (now_ms() - begun);
+        poll_reaps(last_now_ms_);
+        sweep_jobs(last_now_ms_);
+        if (!reaping_.empty()) wait_ms(10);
+    }
+}
+
 void DriverSessionManager::poll_reaps(std::uint64_t now_ms) {
     std::vector<ReapingDriver> keep;
     keep.reserve(reaping_.size());
@@ -71,11 +98,21 @@ void DriverSessionManager::poll_reaps(std::uint64_t now_ms) {
     for (auto& row : reaping_) {
         if (row.looked_ms != now_ms) end_late_jobs(row, table, now_ms);
         row.looked_ms = now_ms;
-        const bool exited = row.proc->poll_exit().exited;
+        if (row.ending) {
+            std::vector<std::string> unread;
+            bool eof = false;
+            (void)row.proc->read_lines(0, unread, eof);  // a full pipe can keep a driver from ending
+            const auto act = row.ending->step(now_ms, row.proc->poll_exit().exited);
+            if (act == DriverEnding::Act::terminate) (void)row.proc->terminate(false);
+            if (act == DriverEnding::Act::kill) (void)row.proc->terminate(true);
+            if (act != DriverEnding::Act::done) keep.push_back(std::move(row));
+            continue;
+        }
+        // POSIX poll_exit ends the group before reaping its leader. Never signal a collected number.
+        if (row.proc->poll_exit().exited) continue;
         row.term_ms = std::min(row.term_ms, now_ms);  // a clock that stepped back keeps no driver alive longer
-        // The root has gone, or its time is up: the group is KILLed, so a child that ignored the TERM ends too.
-        if (exited || now_ms - row.term_ms >= kTermGraceMs) (void)row.proc->terminate(true);
-        if (!exited && !row.proc->poll_exit().exited) keep.push_back(std::move(row));
+        if (now_ms - row.term_ms >= kTermGraceMs) (void)row.proc->terminate(true);
+        if (!row.proc->poll_exit().exited) keep.push_back(std::move(row));
     }
     reaping_ = std::move(keep);
 }
