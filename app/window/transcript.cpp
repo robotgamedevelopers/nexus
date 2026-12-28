@@ -2060,17 +2060,18 @@ float SessionTranscript::anchor_scroll_for_hide_toggle(const TranscriptModeLayou
     return std::clamp(y, 0.0f, next_max);
 }
 
-TranscriptHandoverState SessionTranscript::export_handover() const {
+TranscriptHandoverState SessionTranscript::export_handover(bool with_entries) const {
     TranscriptHandoverState st;
+    st.scroll_y = scroll_y_;
+    st.following_latest = following_latest_;
+    st.unread_tail = unread_tail_;
+    if (!with_entries) return st;
     st.next_id = next_id_;
     st.open_turn_id = open_turn_id_;
     st.streaming_entry_id = streaming_entry_id_;
     st.next_chunk_continues = next_chunk_continues_;
     st.streaming_text = streaming_text_;
-    st.scroll_y = scroll_y_;
     st.entries = entries_;
-    st.following_latest = following_latest_;
-    st.unread_tail = unread_tail_;
     return st;
 }
 

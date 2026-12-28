@@ -2137,7 +2137,11 @@ store::Bytes WindowShell::save_handover() const {
         st.terminals.push_back(kv.second.export_handover(kv.first));
     }
     for (const auto& kv : transcripts_) {
-        st.session_transcripts[kv.first] = kv.second.export_handover();
+        // What the server gives the next window again stays out: a handover is one message of 16 MB at the most, and a
+        // conversation can be longer. Where the person stood in it goes.
+        const auto synced = synced_transcripts_.find(kv.first);
+        const bool given_again = synced != synced_transcripts_.end() && synced->second.held;
+        st.session_transcripts[kv.first] = kv.second.export_handover(!given_again);
     }
     st.session_credits = session_credits_;
     st.text_steps = text_steps_;

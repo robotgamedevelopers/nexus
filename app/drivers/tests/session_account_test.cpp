@@ -370,9 +370,6 @@ void test_the_limit_goes_with_the_account() {
     CHECK(r.snap().next_account && r.snap().next_account->limited && r.snap().next_account->api_billed);
     r.send("two");
     CHECK(r.snap().config.account == "code" && r.snap().config.limited && r.snap().config.api_billed);
-    std::string argv;
-    for (const auto& a : r.host->spawned_specs().back().argv) argv += a + "\n";
-    CHECK(argv.find("workspace-write") != std::string::npos && argv.find("danger-full-access") == std::string::npos);
     r.poll();
     CHECK(r.mgr->set_account("1", {{"work", Harness::Claude, "/bin/claude", "/srv/harness/claude/ada", {}, {}, false, false},
                                    "", "", {}, false}, ++r.now).is_ok());

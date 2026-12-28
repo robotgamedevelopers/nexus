@@ -11,8 +11,6 @@
 
 namespace nexus::app::drivers {
 
-namespace {
-
 std::string utc_of(std::uint64_t now_ms) {
     const std::time_t secs = static_cast<std::time_t>(now_ms / 1000);
     std::tm tm{};
@@ -25,8 +23,6 @@ std::string utc_of(std::uint64_t now_ms) {
     const std::size_t n = std::strftime(buf, sizeof buf, "%Y-%m-%dT%H:%M:%SZ", &tm);
     return std::string(buf, n);
 }
-
-}  // namespace
 
 void DriverSessionManager::look_at_jobs(Runtime& rt) {
     if (!rt.proc || rt.proc->pid() <= 1) return;

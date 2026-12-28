@@ -417,6 +417,29 @@ void pressed_before_it_is_made(const char* root) {
     require(r.snap(r.open_sessions().front()).queue.empty(), "and not sent");
 }
 
+// A conversation longer than one message may be is no hindrance to a new window: the server gives it again.
+void a_long_one_is_handed_over(const char* root) {
+    Rig r(root);
+    const auto sid = r.shown();
+    for (int i = 0; i < 40; ++i)
+        require(r.server->drivers().append_answer(std::to_string(sid), std::to_string(i) + std::string(500'000, 'x')).is_ok(), "a long answer");
+    auto& own = r.desktop->shell().transcript_for_session(sid);
+    require(r.desktop->pump_until([&] { return own.committed_entries().size() == 40; }, 400), "20 MB are in the window");
+    own.scroll_to(120.0f, 100'000.0f);
+    std::vector<std::uint8_t> bytes;
+    const auto kept = r.desktop->window().save_handover(bytes);
+    require(kept.ok(), "it is handed over");
+    require(bytes.size() < 1u << 20, "without the conversation");
+    window::WindowShell next;
+    // The shell's own part comes after a word and its length (UnifiedWindowEngine::save_handover).
+    store::Reader read(bytes);
+    (void)read.u32();
+    const auto shell = read.bytes();
+    require(next.restore_handover(store::ByteSpan(shell.data(), shell.size())).is_ok(), "the next window takes it");
+    require(next.transcript_for_session(sid).scroll_y() == 120.0f && next.transcript_for_session(sid).committed_entries().empty(),
+            "and stands where the person stood");
+}
+
 // /new, with a name after it, and /close, which asks nothing; on the AI's last session it is /clear.
 void typed_new_and_close(const char* root) {
     Rig r(root);
@@ -540,7 +563,8 @@ int main(int argc, char** argv) {
         an_account_billed_by_use(argv[1]);
         pressed_before_it_is_made(argv[1]);
         typed_new_and_close(argv[1]);
-        std::cout << "desktop session life: 10/10 phases passed\n";
+        a_long_one_is_handed_over(argv[1]);
+        std::cout << "desktop session life: 11/11 phases passed\n";
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;

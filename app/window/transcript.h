@@ -476,7 +476,7 @@ public:
                                                float viewport_h,
                                                bool pinned_to_bottom) noexcept;
 
-    TranscriptHandoverState export_handover() const;
+    TranscriptHandoverState export_handover(bool with_entries = true) const;     // else its scroll alone
     void restore_handover(const TranscriptHandoverState& st);
 
 private:

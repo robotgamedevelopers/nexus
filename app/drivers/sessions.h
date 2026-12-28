@@ -308,7 +308,7 @@ struct CorruptSessionRecord {
     std::uint64_t quarantined_at_ms = 0;
 };
 
-// "2026-12-24T16:00:00Z", as nexus tells an AI a time (restart.cpp).
+// "2026-12-24T16:00:00Z", as nexus tells an AI a time (driver_jobs.cpp).
 std::string utc_of(std::uint64_t now_ms);
 
 class DriverSessionManager {
