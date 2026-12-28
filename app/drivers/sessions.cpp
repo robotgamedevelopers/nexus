@@ -2615,11 +2615,11 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
     }
 
     // Whether the transcript has the prompt's entry already, so that a summary leaves it out.
-    const bool shown = queued != nullptr && (queued->shown || (queued->bus_shown && queued->bus_shown->empty()));
+    const bool entered = queued != nullptr && (queued->shown || (queued->bus_shown && queued->bus_shown->empty()));
     bool with_ended_work = rt.snap.ended.owed() && !adopt && !command;  // an own turn of the harness is written nothing
     bool with_return = rt.snap.return_owed > 0 && !adopt && !command;
     bool with_summary = rt.snap.summary_owed && !adopt && !command;
-    std::string full_prompt = command ? prompt : turn_prompt(rt, prompt, with_ended_work, with_return, is_peer, shown, with_summary);
+    std::string full_prompt = command ? prompt : turn_prompt(rt, prompt, with_ended_work, with_return, is_peer, entered, with_summary);
     // A command is read as one only when it is the whole of the prompt: the instructions wait for the next.
     const bool instructions_wait = command && std::exchange(rt.snap.instructions_owed, false);
     const std::uint64_t turn = rt.snap.next_turn;
@@ -2633,17 +2633,17 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
     std::string line = adopt ? std::string() : turn_line(rt, full_prompt, turn, p0_req_id, is_wake, is_peer);
     if (with_summary && line.size() > max_write_line_bytes(rt.snap.config.harness)) {
         with_summary = false;  // still owed: the prompt goes, the summary waits for a smaller one
-        full_prompt = turn_prompt(rt, prompt, with_ended_work, with_return, is_peer, shown, false);
+        full_prompt = turn_prompt(rt, prompt, with_ended_work, with_return, is_peer, entered, false);
         line = turn_line(rt, full_prompt, turn, p0_req_id, is_wake, is_peer);
     }
     if (with_ended_work && line.size() > max_write_line_bytes(rt.snap.config.harness)) {
         with_ended_work = false;  // still owed: the prompt goes, the notice waits for a smaller one
-        full_prompt = turn_prompt(rt, prompt, false, with_return, is_peer, shown, false);
+        full_prompt = turn_prompt(rt, prompt, false, with_return, is_peer, entered, false);
         line = turn_line(rt, full_prompt, turn, p0_req_id, is_wake, is_peer);
     }
     if (with_return && line.size() > max_write_line_bytes(rt.snap.config.harness)) {
         with_return = false;
-        full_prompt = turn_prompt(rt, prompt, false, false, is_peer, shown, false);
+        full_prompt = turn_prompt(rt, prompt, false, false, is_peer, entered, false);
         line = turn_line(rt, full_prompt, turn, p0_req_id, is_wake, is_peer);
     }
     if (line.size() > max_write_line_bytes(rt.snap.config.harness)) {
