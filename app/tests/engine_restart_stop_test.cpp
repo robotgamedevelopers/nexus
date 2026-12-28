@@ -65,21 +65,21 @@ public:
             if (!antigravity_ && !muse_) return std::vector<std::string>{};
             dr::JsonValue request;
             if (!dr::parse_json(line, request).is_ok()) return std::vector<std::string>{};
-            const auto id = request.get_u64("id");
+            const auto* id = request.get("id");
             const auto method = request.get_str("method");
             if (!id) return std::vector<std::string>{};
             if (muse_) {
                 if (hold_muse_model_ && method == "session/setModel") {
-                    muse_model_request_ = id;
+                    muse_model_request_ = id->dump();
                     return std::vector<std::string>{};
                 }
                 if (method == "turn/start") {
                     return std::vector<std::string>{dr::muse_answers::result(
-                        std::to_string(*id), R"({"turnId":"fixture-mail-turn"})")};
+                        id->dump(), R"({"turnId":"fixture-mail-turn"})")};
                 }
                 return dr::muse_answers::at_start(line, "cut-mail-muse", "model-a");
             }
-            const std::string reply = R"({"jsonrpc":"2.0","id":)" + std::to_string(*id) + R"(,"result":)";
+            const std::string reply = R"({"jsonrpc":"2.0","id":)" + id->dump() + R"(,"result":)";
             if (method == "session/new" || method == "session/load")
                 return std::vector<std::string>{reply + R"({"sessionId":"cut-mail-fixture"}})"};
             if (finish_antigravity_ && method == "session/prompt")
@@ -106,7 +106,7 @@ public:
     bool answer_muse_model() {
         if (!muse_model_request_) return false;
         hold_muse_model_ = false;
-        inner_.enqueue_stdout_all(dr::muse_answers::result(std::to_string(*muse_model_request_), "{}"));
+        inner_.enqueue_stdout_all(dr::muse_answers::result(*muse_model_request_, "{}"));
         muse_model_request_.reset();
         return true;
     }
@@ -120,7 +120,7 @@ private:
     bool finish_antigravity_ = false;
     bool muse_ = false;
     bool hold_muse_model_ = false;
-    std::optional<std::uint64_t> muse_model_request_;
+    std::optional<std::string> muse_model_request_;
     int b_spawns_ = 0;
 };
 
