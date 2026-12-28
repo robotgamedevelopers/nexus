@@ -2120,7 +2120,6 @@ void DriverSessionManager::start_did_fail(Runtime& rt, const Status& why) {
     count_failed_start(rt, why.message());
     owe_recovery(rt, false, last_now_ms_);  // what it leaves shown is cleared (v1 abandon)
     retry_failed_start(rt);
-    if (!rt.snap.starts_held) return;
     // There was no process whose end says what failed.
     rt.snap.last_turn_errored = true;
     rt.snap.last_error_code = "start_failed";
