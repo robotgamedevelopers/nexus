@@ -466,6 +466,7 @@ void GitGrant::refresh() {
     job.ai_name = "server";
     job.conn = config_.connection();
     job.tool_name = "git";
+    job.holds_no_drain = true;
     job.started_at_ms = config_.now_ms();
     auto said = std::make_shared<std::string>();
     job.work = [rows = rows_, read, said](const std::atomic<bool>&) {

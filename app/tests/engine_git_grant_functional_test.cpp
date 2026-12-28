@@ -345,7 +345,8 @@ void test_harness(drivers::Harness harness, const std::string& name) {
 // What each AI's git is given beside its way out: its name, never a person's address; the guard, the admin's git too.
 void test_names_and_guard() {
     std::fprintf(stderr, "== names and guard\n");
-    const std::string who = "git var GIT_AUTHOR_IDENT | sed 's/ [0-9]* [-+0-9]*$//'; git var GIT_COMMITTER_IDENT | sed 's/ [0-9]* [-+0-9]*$//'; "
+    // (Its error stream aside: on a Mac /usr/bin/git's first run says what Xcode thinks of the wall.)
+    const std::string who = "exec 2>/dev/null; git var GIT_AUTHOR_IDENT | sed 's/ [0-9]* [-+0-9]*$//'; git var GIT_COMMITTER_IDENT | sed 's/ [0-9]* [-+0-9]*$//'; "
                             "echo hooks=$(git config core.hooksPath); echo ways=$(git config --get-regexp 'url.*insteadof' | grep -c git-connect)";
     const auto said = [](const std::string& ident, const std::string& hooks, bool walled, const std::string& a) {
         return a.rfind(ident + "\n" + ident + "\nhooks=" + hooks + "\n", 0) == 0 && has(a, "ways=0") != walled;
@@ -360,7 +361,7 @@ void test_names_and_guard() {
         const std::string a = rig.run(who);
         EXPECT(a, said("Rowan <rowan@robotgamedevelopers.ai>", rig.state + "/push-guard/git-hooks", false, a));
         // Its own gh, not the person's, and its alias for the one repository.
-        const std::string b = rig.run("echo $GH_CONFIG_DIR; git ls-remote --get-url git@github.com:o/second.git; git ls-remote --get-url git@github.com:o/other.git");
+        const std::string b = rig.run("exec 2>/dev/null; echo $GH_CONFIG_DIR; git ls-remote --get-url git@github.com:o/second.git; git ls-remote --get-url git@github.com:o/other.git");
         EXPECT(b, b == "/made/up/gh-rowan\ngit@github-rowan:o/second.git\ngit@github.com:o/other.git\nexit 0\n");
     }
     {

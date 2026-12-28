@@ -99,6 +99,9 @@ struct AsyncJobSpec {
     // in all, and the AIs take turns for them as for the descriptors, so that no AI's searches take every worker, the
     // machine's memory or the loop's own time. None is refused. Not with holds_descriptor.
     bool few_at_once = false;
+    // The server's own look at something, which nobody waits for: it refuses no drain (format_drain_refusal), and the
+    // server's end joins it, so it must end by itself within a few seconds.
+    bool holds_no_drain = false;
 
     // Invoked once, synchronously, when the job ends by cancel, timeout, worker exception, connection close, AI stop,
     // or engine shutdown: for a running job while its external resource / process group may still be alive (PR A2
@@ -243,6 +246,7 @@ private:
         bool worker_active = false;
         bool holds_slot = false;  // a descriptor slot, until its worker is released or it leaves the queue unstarted
         bool few_at_once = false; // the slot is one of few_slots_
+        bool holds_no_drain = false;
         bool waiting = false;     // for one: in waiting_work_, not in its room's queue
         std::string room;  // rooms_
         bool reply_claimed = false;

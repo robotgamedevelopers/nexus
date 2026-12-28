@@ -425,6 +425,7 @@ Status AsyncJobCoordinator::submit(AsyncJobSpec spec, std::uint64_t* out_job_id)
     rec->job_id = ++next_job_id_;
     rec->room = room_name;
     rec->few_at_once = spec.few_at_once;
+    rec->holds_no_drain = spec.holds_no_drain;
     rec->ai_key = key;
     rec->ai_name = std::move(spec.ai_name);
     rec->session_id = std::move(spec.session_id);
@@ -931,7 +932,7 @@ std::string AsyncJobCoordinator::format_drain_refusal(std::uint64_t now_ms) cons
     bool first = true;
     for (const auto& [jid, rec] : jobs_) {
         (void)jid;
-        if (!is_live(rec->state) && !rec->worker_active) continue;
+        if ((!is_live(rec->state) && !rec->worker_active) || rec->holds_no_drain) continue;
         if (first) {
             out = "async jobs in flight: ";
             first = false;
@@ -946,9 +947,11 @@ std::string AsyncJobCoordinator::format_drain_refusal(std::uint64_t now_ms) cons
             out += " (stopping)";
         }
     }
-    if (!completions_.empty()) {
+    const auto pending = std::count_if(completions_.begin(), completions_.end(),
+                                       [](const PendingCompletion& c) { return !c.rec->holds_no_drain; });
+    if (pending != 0) {
         if (!out.empty()) out += "; ";
-        out += "async completions pending flush: " + std::to_string(completions_.size());
+        out += "async completions pending flush: " + std::to_string(pending);
     }
     return out;
 }
