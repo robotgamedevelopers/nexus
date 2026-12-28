@@ -1567,8 +1567,8 @@ std::vector<std::string> settle_muse_session_subagents(std::string_view account_
 #if !defined(_WIN32)
     auto open_owned_sub = [](int parent_fd, const char* name) -> int {
         const int fd = (parent_fd < 0)
-                           ? ::open(name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
-                           : ::openat(parent_fd, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+                           ? ::open(name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+                           : ::openat(parent_fd, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
         if (fd < 0) return -1;
         struct stat st{};
         if (::fstat(fd, &st) != 0 || !S_ISDIR(st.st_mode) || st.st_uid != ::getuid()) {
@@ -1589,7 +1589,7 @@ std::vector<std::string> settle_muse_session_subagents(std::string_view account_
 
     auto list_matching = [&](int dfd, std::size_t digits) -> std::vector<std::string> {
         std::vector<std::string> out;
-        const int dup_fd = ::dup(dfd);
+        const int dup_fd = ::fcntl(dfd, F_DUPFD_CLOEXEC, 0);
         if (dup_fd < 0) return out;
         DIR* dp = ::fdopendir(dup_fd);
         if (!dp) { ::close(dup_fd); return out; }
@@ -1630,7 +1630,7 @@ std::vector<std::string> settle_muse_session_subagents(std::string_view account_
     if (session_fd < 0) return closed_ids;
     if (stop()) { ::close(session_fd); return closed_ids; }
 
-    const int lock_fd = ::openat(session_fd, ".session.lock", O_RDWR | O_CREAT | O_NOFOLLOW, 0600);
+    const int lock_fd = ::openat(session_fd, ".session.lock", O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0600);
     if (lock_fd < 0) { ::close(session_fd); return closed_ids; }
     struct stat lkst{};
     if (::fstat(lock_fd, &lkst) != 0 || !S_ISREG(lkst.st_mode) || lkst.st_uid != ::getuid() ||
@@ -1638,7 +1638,7 @@ std::vector<std::string> settle_muse_session_subagents(std::string_view account_
         ::close(lock_fd); ::close(session_fd); return closed_ids;
     }
 
-    const int log_fd = ::openat(session_fd, "session.jsonl", O_RDWR | O_NOFOLLOW);
+    const int log_fd = ::openat(session_fd, "session.jsonl", O_RDWR | O_NOFOLLOW | O_CLOEXEC);
     if (log_fd < 0) {
         (void)::flock(lock_fd, LOCK_UN); ::close(lock_fd); ::close(session_fd); return closed_ids;
     }
