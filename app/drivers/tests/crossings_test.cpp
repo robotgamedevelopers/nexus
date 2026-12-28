@@ -159,23 +159,40 @@ void a_prompt_that_crosses_claudes_own_turn_keeps_its_turn() {
     std::printf("  PASS a_prompt_that_crosses_claudes_own_turn_keeps_its_turn\n");
 }
 
+constexpr auto kFirstWaitingPrompt = "first prompt waiting for Claude";
+constexpr auto kLaterQueuedPrompt = "later prompt in the queue";
+
+std::uint64_t submit_prompt_behind_claudes_own_turn(Rig& r) {
+    claude_at_rest_with_a_result(r);
+    CHECK(r.mgr->blank_slate("s").is_ok());
+    r.out(kBgEnd, 1300);
+    r.out(says("own", "Claude's own turn"), 1400);
+    CHECK(r.snap().open_turn == 0);
+
+    std::uint64_t original_turn = 0;
+    CHECK(r.mgr->submit_prompt("s", kFirstWaitingPrompt, &original_turn, false, 1500).is_ok());
+    CHECK(original_turn != 0 && r.snap().open_turn == original_turn && r.count(kFirstWaitingPrompt) == 0);
+    CHECK(r.mgr->submit_prompt("s", kLaterQueuedPrompt, nullptr, false, 1510).is_ok());
+    CHECK(r.snap().queue.size() == 1 && r.snap().queue.front().text == kLaterQueuedPrompt);
+    return original_turn;
+}
+
+void check_first_prompt_appears_once(const Rig& r, std::uint64_t original_turn) {
+    std::size_t entries = 0;
+    for (const auto& entry : r.snap().transcript) {
+        if (entry.kind == SessionSnapshot::TranscriptItem::Kind::UserPrompt && entry.text == kFirstWaitingPrompt) {
+            CHECK(entry.turn == original_turn);
+            ++entries;
+        }
+    }
+    CHECK(entries == 1);
+}
+
 // A prompt accepted behind Claude's own turn is still owed if shutdown cuts the wait.
 void an_unwritten_person_prompt_survives_ordered_shutdown() {
-    constexpr auto first = "first prompt waiting for Claude";
-    constexpr auto later = "later prompt in the queue";
     for (const bool stopped : {true, false}) {
         Rig r(Harness::Claude);
-        claude_at_rest_with_a_result(r);
-        CHECK(r.mgr->blank_slate("s").is_ok());
-        r.out(kBgEnd, 1300);
-        r.out(says("own", "Claude's own turn"), 1400);
-        CHECK(r.snap().open_turn == 0);
-
-        std::uint64_t original_turn = 0;
-        CHECK(r.mgr->submit_prompt("s", first, &original_turn, false, 1500).is_ok());
-        CHECK(original_turn != 0 && r.snap().open_turn == original_turn && r.count(first) == 0);
-        CHECK(r.mgr->submit_prompt("s", later, nullptr, false, 1510).is_ok());
-        CHECK(r.snap().queue.size() == 1 && r.snap().queue.front().text == later);
+        const auto original_turn = submit_prompt_behind_claudes_own_turn(r);
         if (stopped) CHECK(r.mgr->blank_slate("s").is_ok());
 
         std::uint64_t clock = 2000;
@@ -191,29 +208,45 @@ void an_unwritten_person_prompt_survives_ordered_shutdown() {
 
         if (stopped) {
             CHECK(r.snap().stopped_by_person && r.snap().open_turn == 0 && r.snap().queue.empty());
-            CHECK(r.count(first) == 0 && r.count(later) == 0);
+            CHECK(r.count(kFirstWaitingPrompt) == 0 && r.count(kLaterQueuedPrompt) == 0);
         } else {
-            CHECK(r.snap().open_turn != 0 && r.count(first) == 1 && r.count(later) == 0);
+            CHECK(r.snap().open_turn != 0 && r.count(kFirstWaitingPrompt) == 1 && r.count(kLaterQueuedPrompt) == 0);
             JsonValue frame;
             CHECK(parse_json(r.written.back(), frame).is_ok());
             const auto* message = frame.get("message");
-            CHECK(message != nullptr && message->get_str("content").value_or("").ends_with(first));
+            CHECK(message != nullptr);
+            const auto content = message->get_str("content").value_or("");
+            const std::string_view first = kFirstWaitingPrompt;
+            CHECK(content.size() >= first.size() && content.compare(content.size() - first.size(), first.size(), first) == 0);
             r.out(kResult, clock + 30);
-            CHECK(r.count(first) == 1 && r.count(later) == 1);
+            CHECK(r.count(kFirstWaitingPrompt) == 1 && r.count(kLaterQueuedPrompt) == 1);
             r.out(kResult, clock + 40);
             CHECK(r.snap().open_turn == 0 && r.snap().queue.empty());
         }
 
-        std::size_t entries = 0;
-        for (const auto& entry : r.snap().transcript) {
-            if (entry.kind == SessionSnapshot::TranscriptItem::Kind::UserPrompt && entry.text == first) {
-                CHECK(entry.turn == original_turn);
-                ++entries;
-            }
-        }
-        CHECK(entries == 1);
+        check_first_prompt_appears_once(r, original_turn);
     }
     std::printf("  PASS an_unwritten_person_prompt_survives_ordered_shutdown\n");
+}
+
+void an_unwritten_person_prompt_survives_driver_exit() {
+    Rig r(Harness::Claude);
+    const auto original_turn = submit_prompt_behind_claudes_own_turn(r);
+
+    r.host.exit_all(1);
+    CHECK(r.mgr->poll_session("s", 0, 1600).is_ok());
+    // Allow the first driver-recovery backoff to expire (recovery.h).
+    CHECK(r.mgr->poll_session("s", 0, 6600).is_ok());
+    CHECK(r.mgr->poll_session("s", 0, 6601).is_ok());
+    CHECK(r.host.spawned_specs().size() == 2);
+    CHECK(r.snap().open_turn != 0 && r.count(kFirstWaitingPrompt) == 1 && r.count(kLaterQueuedPrompt) == 0);
+
+    r.out(kResult, 6700);
+    CHECK(r.count(kFirstWaitingPrompt) == 1 && r.count(kLaterQueuedPrompt) == 1);
+    r.out(kResult, 6800);
+    CHECK(r.snap().open_turn == 0 && r.snap().queue.empty());
+    check_first_prompt_appears_once(r, original_turn);
+    std::printf("  PASS an_unwritten_person_prompt_survives_driver_exit\n");
 }
 
 // A Claude whose own turn has begun while a credits hold keeps its wake.
@@ -636,6 +669,7 @@ void starts_that_fail_before_a_process_are_counted() {
 int main() {
     a_prompt_that_crosses_claudes_own_turn_keeps_its_turn();
     an_unwritten_person_prompt_survives_ordered_shutdown();
+    an_unwritten_person_prompt_survives_driver_exit();
     a_prompt_that_crosses_a_held_own_turn_shows_it_first();
     what_a_rate_limit_left_goes_after_its_wait();
     an_empty_enter_before_the_prompt_is_written_loses_nothing();
