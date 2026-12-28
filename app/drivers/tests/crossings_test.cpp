@@ -221,6 +221,12 @@ void a_deferred_person_prompt_survives_power_loss() {
         CHECK(DriverSessionManager::open(*r.store, r.faulty, "srv1", "/srv", r.mgr).is_ok());
         r.mgr->set_admin_authority([](const std::string&) { return true; });
         CHECK(r.mgr->session("s") != nullptr);
+        std::size_t warnings = 0;
+        for (const auto& item : r.snap().transcript) {
+            if (item.turn == original_turn && item.kind == SessionSnapshot::TranscriptItem::Kind::Notice &&
+                item.text.find("could not confirm delivery") != std::string::npos) ++warnings;
+        }
+        CHECK(warnings == (written ? 1u : 0u));
         std::size_t retries = 0;
         for (const auto& q : r.snap().queue) {
             if (q.text != kFirstWaitingPrompt) continue;
@@ -243,6 +249,29 @@ void a_deferred_person_prompt_survives_power_loss() {
         check_first_prompt_appears_once(r, original_turn);
     }
     std::printf("  PASS a_deferred_person_prompt_survives_power_loss\n");
+}
+
+void a_refused_write_checkpoint_sends_nothing() {
+    for (const bool stop : {false, true}) {
+        Rig r(Harness::Claude);
+        const auto original = submit_prompt_behind_claudes_own_turn(r);
+        r.store->set_max_payload_for_test(16);
+        r.host.enqueue_stdout_all(kResult);
+        CHECK(!r.mgr->poll_session("s", 0, 1600).is_ok());
+        CHECK(!r.store->failed() && r.count(kFirstWaitingPrompt) == 0);
+        r.store->set_max_payload_for_test(0x7FFFFFFFu);
+        if (stop) CHECK(r.mgr->blank_slate("s").is_ok());
+        r.mem.kill();
+        r.mgr.reset();
+        r.store.reset();
+        r.mem.clean_reboot();
+        CHECK(st::Store::open(r.mem, "crossings", st::OpenOptions{}, r.store).is_ok());
+        CHECK(DriverSessionManager::open(*r.store, r.faulty, "srv1", "/srv", r.mgr).is_ok());
+        CHECK(r.snap().stopped_by_person == stop);
+        CHECK(r.snap().queue.size() == (stop ? 0u : 2u));
+        if (!stop && !r.snap().queue.empty()) CHECK(r.snap().queue.front().text == kFirstWaitingPrompt);
+        check_first_prompt_appears_once(r, original);
+    }
 }
 
 // A prompt accepted behind Claude's own turn is still owed if shutdown cuts the wait.
@@ -807,6 +836,7 @@ void starts_that_fail_before_a_process_are_counted() {
 
 int main() {
     a_deferred_person_prompt_survives_power_loss();
+    a_refused_write_checkpoint_sends_nothing();
     a_prompt_that_crosses_claudes_own_turn_keeps_its_turn();
     an_unwritten_person_prompt_survives_ordered_shutdown();
     an_unwritten_person_prompt_survives_driver_exit();
