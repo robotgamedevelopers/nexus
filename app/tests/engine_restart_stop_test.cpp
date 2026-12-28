@@ -1223,6 +1223,86 @@ void test_muse_timer_waiting_for_model_does_not_become_peer_mail(bool driver_die
     CHECK(box.count_from(0, timer_body) == 0);
 }
 
+void test_stop_keeps_an_external_wake_waiting_for_muse(bool driver_dies) {
+    constexpr auto timer_body = "EXTERNAL-WAKE-WAITING-FOR-MUSE";
+    constexpr auto resume_body = "PERSON-RESUMES-BEFORE-EXTERNAL-WAKE";
+    Box box("external-muse-wake", false);
+    box.host.speak_muse();
+    box.host.hold_muse_model(true);
+    if (!box.open_engine() || !box.add_ai("wren") || !box.add_ai("ivy")) { CHECK(false); return; }
+    const auto sid = box.open_session("wren", "main", (box.dir / "work/wren").string(), dr::Harness::Muse);
+    std::uint64_t sender = 0;
+    if (sid.empty() || !box.eng->bus().open_session("ivy", sender, "main", "local", true).ok) {
+        CHECK(false);
+        return;
+    }
+    for (int i = 0; i < dr::muse_answers::kStartPolls; ++i) box.settle();
+    CHECK(box.eng->drivers().session(sid)->driver_alive);
+    CHECK(box.eng->drivers().session(sid)->open_turn == 0);
+    CHECK(!box.eng->drivers().driver_not_ready(sid));
+    CHECK(box.eng->drivers().set_model_or_effort(sid, true, "muse-wonder-1.0").is_ok());
+
+    bus::ScheduleRequest timer;
+    timer.from_session = sender;
+    timer.to = "wren";
+    timer.subject = "External one-shot wake";
+    timer.body = timer_body;
+    timer.in = "5m";
+    const auto scheduled = box.eng->bus().schedule(timer);
+    if (!scheduled.status.ok || scheduled.id.empty()) { CHECK(false); return; }
+    CHECK(scheduled.every_ms == 0);
+    const auto occurrence_id = scheduled.id + "@" + std::to_string(scheduled.due_at_ms);
+    box.clock.advance(6 * 60 * 1000);
+    box.settle();
+    const auto before = box.eng->bus().snapshot();
+    const auto occurrence = std::find_if(before.messages.begin(), before.messages.end(), [&](const auto& message) {
+        return message.id == occurrence_id;
+    });
+    CHECK(occurrence != before.messages.end() && occurrence->from_timer && occurrence->from_session == sender &&
+          occurrence->from_ai == "ivy" && occurrence->to_ai == "wren");
+    CHECK(box.eng->drivers().session(sid)->open_turn != 0);
+    CHECK(box.count_from(0, "session/setModel") == 1);
+    CHECK(box.count_from(0, "turn/start") == 0);
+
+    if (driver_dies) {
+        box.host.inner().exit_all(1);
+        CHECK(box.eng->drivers().poll_session(sid, 0, box.clock.now_ms()).is_ok());
+        CHECK(!box.eng->drivers().session(sid)->driver_alive);
+        CHECK(box.eng->drivers().session(sid)->open_turn == 0);
+    }
+    CHECK(submit_window_prompt(*box.eng, box.seq, sid, "/stop"));
+    CHECK(box.eng->bus().stopped("wren"));
+    CHECK(box.eng->drivers().session(sid)->stopped_by_person);
+    if (!driver_dies) {
+        CHECK(box.host.answer_muse_model());
+        box.settle();
+    }
+    CHECK(box.count_from(0, timer_body) == 0);
+    box.host.hold_muse_model(false);
+    if (!box.restart_server()) { CHECK(false); return; }
+    box.settle();
+    CHECK(box.eng->bus().stopped("wren"));
+    CHECK(box.eng->drivers().session(sid)->stopped_by_person);
+    CHECK(box.count_from(0, timer_body) == 0);
+
+    CHECK(submit_window_prompt(*box.eng, box.seq, sid, resume_body));
+    box.settle();
+    CHECK(box.count_from(0, resume_body) == 1);
+    CHECK(box.count_from(0, timer_body) == 0);
+    box.host.inner().enqueue_stdout_all(
+        R"({"method":"turn/completed","params":{"sessionId":"cut-mail-muse","turnId":"fixture-mail-turn","terminal":"completed"}})");
+    box.settle();
+    CHECK(box.count_from(0, timer_body) == 1);
+    const auto after = box.eng->bus().snapshot();
+    CHECK(std::count_if(after.messages.begin(), after.messages.end(), [&](const auto& message) {
+        return message.from_session == sender && message.from_timer && message.body == timer_body;
+    }) == 1);
+    const auto final_occurrence = std::find_if(after.messages.begin(), after.messages.end(), [&](const auto& message) {
+        return message.id == occurrence_id;
+    });
+    CHECK(final_occurrence != after.messages.end() && final_occurrence->stage == bus::MessageStage::Delivered);
+}
+
 // The person has replaced an interrupted turn, but its driver has not answered /stop yet.
 void test_reopening_after_stop_does_not_resume_the_cancelled_turn() {
     constexpr auto replacement = "PERSON-REPLACES-CANCELLED-TURN";
@@ -1508,6 +1588,8 @@ int main() {
     test_a_cut_turns_wake_is_not_given_again();
     test_muse_timer_waiting_for_model_does_not_become_peer_mail(false);
     test_muse_timer_waiting_for_model_does_not_become_peer_mail(true);
+    test_stop_keeps_an_external_wake_waiting_for_muse(false);
+    test_stop_keeps_an_external_wake_waiting_for_muse(true);
     test_reopening_after_stop_does_not_resume_the_cancelled_turn();
     test_a_stopped_ais_cut_mail_waits();
     test_resume_prompt_precedes_cut_mail_while_antigravity_loads();
