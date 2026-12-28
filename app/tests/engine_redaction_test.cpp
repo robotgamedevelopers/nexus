@@ -712,8 +712,8 @@ void test_driver_turn_stream_redaction() {
 }
 
 
-// Row 1.14, the engine's half. A Claude driver's environment takes PATH, USER, LOGNAME, SHELL and TERM from the
-// engine's own, by name, and nothing else; a Codex driver takes none of them, only v1's fixed PATH. The engine's
+// Row 1.14, the engine's half. Admin Claude gets the common names and the login's HOME and XDG by name.
+// Codex uses the fixed PATH and account directories. The engine's
 // environment here (EngineConfig::driver_env_override) also holds a planted token, an API key, an ssh agent and a
 // setting of the engine's own; none reaches either child. The names each child gets are pinned, so a new one cannot
 // slip in unnoticed. The walled reach the engine hands the driver manager is the platform wall's system roots.
@@ -752,6 +752,8 @@ void test_driver_env_allow_list_from_engine() {
         {"SSH_AUTH_SOCK", "/private/tmp/planted-agent.sock"},
         {"NEXUS_ENGINE_STATE_DIR", "/planted/engine/state"},
         {"HOME", "/Users/person"},
+        {"XDG_CONFIG_HOME", "/fixture/config"},
+        {"CLAUDE_CONFIG_DIR", "/fixture/foreign-claude"},
     };
 
     engine::EngineConfig cfg;
@@ -798,6 +800,7 @@ void test_driver_env_allow_list_from_engine() {
     };
     if (const auto* env = start("claude", drv::Harness::Claude)) {
         std::set<std::string> expected = common;
+        for (const char* name : {"XDG_CACHE_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME"}) expected.erase(name);
         expected.insert({"CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS", "CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR",
                          "CLAUDE_CODE_TMPDIR", "CLAUDE_CONFIG_DIR", "LOGNAME", "SHELL", "TERM", "USER"});
         CHECK(env_names(*env) == expected);
@@ -806,11 +809,15 @@ void test_driver_env_allow_list_from_engine() {
         CHECK(env->count("LOGNAME") == 1 && env->at("LOGNAME") == "person");
         CHECK(env->count("SHELL") == 1 && env->at("SHELL") == "/bin/zsh");
         CHECK(env->count("TERM") == 1 && env->at("TERM") == "xterm-256color");
+        CHECK(env->count("HOME") == 1 && env->at("HOME") == "/Users/person");
+        CHECK(env->count("XDG_CONFIG_HOME") == 1 && env->at("XDG_CONFIG_HOME") == "/fixture/config");
+        CHECK(env->count("CLAUDE_CONFIG_DIR") == 1 && env->at("CLAUDE_CONFIG_DIR") == acct + "/claude/.claude");
     }
     if (const auto* env = start("codex", drv::Harness::Codex)) {
         std::set<std::string> expected = common;
         expected.insert("CODEX_HOME");
         CHECK(env_names(*env) == expected);
+        CHECK(env->count("HOME") == 1 && env->at("HOME") == acct + "/codex");
 #if !defined(_WIN32)
         CHECK(env->count("PATH") == 1 && env->at("PATH") == "/bin:/usr/bin");
 #endif

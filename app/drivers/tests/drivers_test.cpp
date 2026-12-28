@@ -1028,6 +1028,14 @@ void test_all_five_harness_wall_and_launch_specs() {
     CHECK(non_admin_env.at("CLAUDE_CONFIG_DIR") == "/srv/acct/.claude");
     CHECK(non_admin_env.at("CLAUDE_CODE_TMPDIR") == "/srv/acct/tmp");
     {
+        const auto admin_claude = build_process_env(Harness::Claude, "/srv/acct", {{"HOME", "/fixture/login"}}, true);
+        CHECK(admin_claude.at("HOME") == "/fixture/login");
+        CHECK(admin_claude.at("CLAUDE_CONFIG_DIR") == "/srv/acct/.claude");
+        for (const char* name : {"XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME"}) {
+            CHECK(admin_claude.count(name) == 0);
+        }
+    }
+    {
         const auto empty_home_claude =
             build_process_env(Harness::Claude, "", {{"CLAUDE_CODE_TMPDIR", "/tmp/planted"}}, false, std::nullopt, "/wall/tmp/ada");
         CHECK(empty_home_claude.at("CLAUDE_CODE_TMPDIR") == "/wall/tmp/ada");
@@ -8027,6 +8035,11 @@ void test_driver_env_allow_list_per_harness_and_seat() {
         {"SSH_AUTH_SOCK", "/private/tmp/planted-agent.sock"},
         {"NEXUS_ENGINE_STATE_DIR", "/planted/engine/state"},
         {"HOME", "/Users/person"},
+        {"XDG_CONFIG_HOME", "/fixture/config"},
+        {"XDG_DATA_HOME", "/fixture/data"},
+        {"XDG_CACHE_HOME", "/fixture/cache"},
+        {"XDG_STATE_HOME", "/fixture/state"},
+        {"CLAUDE_CONFIG_DIR", "/fixture/foreign-claude"},
         {"TMPDIR", "/var/folders/planted/T"},
     };
     std::vector<std::string> asked;
@@ -8046,8 +8059,7 @@ void test_driver_env_allow_list_per_harness_and_seat() {
         },
         {"/usr", "/bin", "/sbin", "/opt/homebrew"});
 
-    // What every driver with an account home gets, whatever its harness: PATH, then HOME and XDG under the account
-    // home, LANG, BROWSER, the temporary and cache directories, and git's and ssh's no-prompt names (row 1.20).
+    // The fixture supplies HOME and XDG for admin Claude. The other launches derive both from the account home.
     const std::set<std::string> common = {
         "BROWSER", "CARGO_HOME", "GOCACHE", "GOENV", "GOMODCACHE", "GOPATH", "HOME", "LANG", "PATH",
         "PIP_CACHE_DIR", "PYTHONPYCACHEPREFIX", "TMPDIR", "TMPPREFIX",
@@ -8112,9 +8124,11 @@ void test_driver_env_allow_list_per_harness_and_seat() {
             CHECK(names == expected);
             const std::set<std::string> asked_set(asked.begin(), asked.end());
             if (c.harness == Harness::Claude) {
-                // The engine was asked for these five names, one time each, and no other.
-                CHECK((asked_set == std::set<std::string>{"LOGNAME", "PATH", "SHELL", "TERM", "USER"}));
-                CHECK(asked.size() == 5);
+                std::set<std::string> allowed{"LOGNAME", "PATH", "SHELL", "TERM", "USER"};
+                if (admin) {
+                    allowed.insert({"HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME"});
+                }
+                CHECK(asked_set == allowed && asked.size() == allowed.size());
                 // The admin seat gets the engine's PATH as it is; a walled seat only the entries its wall reads (the
                 // system roots it was given and its own project directory).
                 CHECK(env.at("PATH") ==
@@ -8125,6 +8139,7 @@ void test_driver_env_allow_list_per_harness_and_seat() {
                 CHECK(env.at("SHELL") == "/bin/zsh");
                 CHECK(env.at("TERM") == "xterm-256color");
                 CHECK(env.at("CLAUDE_CODE_TMPDIR") == account_home + "/tmp");
+                CHECK(env.at("CLAUDE_CONFIG_DIR") == account_home + "/.claude");
             } else {
                 // v1's rpc harnesses: a fixed PATH, and the engine not asked at all.
                 CHECK(asked.empty());
@@ -8141,8 +8156,12 @@ void test_driver_env_allow_list_per_harness_and_seat() {
                 CHECK(env.at("GROK_MAX_MCP_OUTPUT_BYTES") == "131072");
                 CHECK(env.at("GROK_AGENT") == "nexus-conversation");
             }
-            // HOME and TMPDIR stay the account's, never the engine's.
-            CHECK(env.at("HOME") == account_home);
+            const bool uses_login_home = c.harness == Harness::Claude && admin;
+            CHECK(env.at("HOME") == (uses_login_home ? engine.at("HOME") : account_home));
+            CHECK(env.at("XDG_CONFIG_HOME") == (uses_login_home ? engine.at("XDG_CONFIG_HOME") : account_home + "/.config"));
+            CHECK(env.at("XDG_DATA_HOME") == (uses_login_home ? engine.at("XDG_DATA_HOME") : account_home + "/.local/share"));
+            CHECK(env.at("XDG_CACHE_HOME") == (uses_login_home ? engine.at("XDG_CACHE_HOME") : account_home + "/.cache"));
+            CHECK(env.at("XDG_STATE_HOME") == (uses_login_home ? engine.at("XDG_STATE_HOME") : account_home + "/.local/state"));
             CHECK(env.at("TMPDIR").rfind(account_home + "/", 0) == 0);
         }
     }
