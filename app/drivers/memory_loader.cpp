@@ -10,11 +10,14 @@
 #include <cstring>
 
 #if !defined(_WIN32)
+#include "spawn_posix.h"
+
 #include <errno.h>
 #include <fcntl.h>
+#include <filesystem>
+#include <poll.h>
 #include <sys/stat.h>
 #include <sys/types.h>
-#include <sys/wait.h>
 #include <unistd.h>
 #else
 #ifndef WIN32_LEAN_AND_MEAN
@@ -192,63 +195,92 @@ Status posix_realpath(const std::string& path, std::string& real_out) {
 
 Status run_git_direct(const std::string& repo_dir, const std::vector<std::string>& git_args, GitExecResult& out) {
 #if !defined(_WIN32)
-    int out_pipe[2]{-1, -1};
-    int err_pipe[2]{-1, -1};
-    if (::pipe(out_pipe) != 0) return Status::failed("pipe failed");
-    if (::pipe(err_pipe) != 0) {
-        ::close(out_pipe[0]); ::close(out_pipe[1]);
-        return Status::failed("pipe failed");
+    namespace platform = nexus::core::platform;
+    out = GitExecResult{};
+    platform::Handle stdout_read, stdout_write, stderr_read, stderr_write;
+    if (!posix_spawn_detail::make_pipe(stdout_read, stdout_write) ||
+        !posix_spawn_detail::make_pipe(stderr_read, stderr_write)) {
+        return Status::failed("pipe failed for git");
     }
-    const pid_t pid = ::fork();
-    if (pid < 0) {
-        ::close(out_pipe[0]); ::close(out_pipe[1]);
-        ::close(err_pipe[0]); ::close(err_pipe[1]);
-        return Status::failed("fork failed for git");
-    }
-    if (pid == 0) {
-        ::dup2(out_pipe[1], STDOUT_FILENO);
-        ::dup2(err_pipe[1], STDERR_FILENO);
-        ::close(out_pipe[0]); ::close(out_pipe[1]);
-        ::close(err_pipe[0]); ::close(err_pipe[1]);
-        const int devnull = ::open("/dev/null", O_RDONLY);
-        if (devnull >= 0) { ::dup2(devnull, STDIN_FILENO); ::close(devnull); }
+    platform::Handle null_input(::open("/dev/null", O_RDONLY | O_CLOEXEC));
+    if (!null_input.valid() || !posix_spawn_detail::move_above_stdio(null_input))
+        return Status::failed("prepare /dev/null failed for git");
 
-        std::vector<char*> argv;
-        std::vector<std::string> storage;
-        storage.push_back("git");
-        storage.push_back("-C");
-        storage.push_back(repo_dir);
-        for (const auto& a : git_args) storage.push_back(a);
-        for (auto& s : storage) argv.push_back(s.data());
-        argv.push_back(nullptr);
-        ::execvp("git", argv.data());
-        ::_exit(127);
-    }
-    ::close(out_pipe[1]);
-    ::close(err_pipe[1]);
+    platform::SpawnOptions options;
+    options.argv = {"", "-C", repo_dir};
+    options.argv.insert(options.argv.end(), git_args.begin(), git_args.end());
+    options.handles = {{STDIN_FILENO, null_input.get()}, {STDOUT_FILENO, stdout_write.get()},
+                       {STDERR_FILENO, stderr_write.get()}};
 
-    auto read_all = [](int fd, std::string& dst) {
-        char buf[4096];
-        for (;;) {
-            const ssize_t n = ::read(fd, buf, sizeof(buf));
-            if (n < 0) {
-                if (errno == EINTR) continue;
+    std::string path;
+    if (!platform::environment_value("PATH", path)) {
+        std::vector<char> default_path(::confstr(_CS_PATH, nullptr, 0));
+        path = !default_path.empty() && ::confstr(_CS_PATH, default_path.data(), default_path.size()) != 0
+                   ? default_path.data() : "/bin:/usr/bin";
+    }
+
+    // Resolve each PATH entry before spawn. A relative or empty entry is relative to this process,
+    // since git changes directories through its -C argument only after exec.
+    std::error_code cwd_error;
+    const auto cwd = std::filesystem::current_path(cwd_error);
+    platform::Process child;
+    std::size_t start = 0;
+    for (;;) {
+        const auto end = path.find(':', start);
+        const auto directory = std::filesystem::path(path.substr(start, end - start));
+        if (directory.is_absolute() || !cwd_error) {
+            options.argv[0] = ((directory.is_absolute() ? directory : cwd / directory) / "git").string();
+            const auto spawned = platform::Process::spawn(options, child);
+            if (spawned.ok()) break;
+            if (spawned.os_error == ENOEXEC) {
+                // Match execvp's treatment of an executable text file without an interpreter line.
+                options.argv.insert(options.argv.begin(), "/bin/sh");
+                const auto shell = platform::Process::spawn(options, child);
+                if (!shell.ok() && shell.os_error != ENOENT && shell.os_error != EACCES)
+                    return Status::failed(shell.what);
                 break;
             }
-            if (n == 0) break;
-            if (dst.size() < kMaxStartupContextBytes * 2) {
-                dst.append(buf, static_cast<std::size_t>(n));
-            }
+            if (spawned.os_error != ENOENT && spawned.os_error != ENOTDIR && spawned.os_error != EACCES)
+                return Status::failed(spawned.what);
         }
-        ::close(fd);
-    };
-    out = GitExecResult{};
-    read_all(out_pipe[0], out.stdout_bytes);
-    read_all(err_pipe[0], out.stderr_bytes);
+        if (end == std::string::npos) break;
+        start = end + 1;
+    }
+    if (!child.running()) {
+        out.exit_status = 127;
+        return Status::ok();
+    }
 
-    int status = 0;
-    while (::waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
-    out.exit_status = WIFEXITED(status) ? WEXITSTATUS(status) : 128;
+    stdout_write.reset();
+    stderr_write.reset();
+    null_input.reset();
+    pollfd outputs[] = {{static_cast<int>(stdout_read.get()), POLLIN, 0},
+                        {static_cast<int>(stderr_read.get()), POLLIN, 0}};
+    std::string* captures[] = {&out.stdout_bytes, &out.stderr_bytes};
+    constexpr std::size_t capture_limit = kMaxStartupContextBytes * 2;
+    while (outputs[0].fd >= 0 || outputs[1].fd >= 0) {
+        const int ready = ::poll(outputs, 2, -1);
+        if (ready < 0 && errno == EINTR) continue;
+        if (ready < 0) return Status::failed("poll failed for git output");
+        for (std::size_t i = 0; i < 2; ++i) {
+            if (outputs[i].revents == 0) continue;
+            char buf[4096];
+            const ssize_t n = ::read(outputs[i].fd, buf, sizeof(buf));
+            if (n < 0 && errno == EINTR) continue;
+            if (n < 0) return Status::failed("read failed for git output");
+            if (n == 0) {
+                outputs[i].fd = -1;
+                continue;
+            }
+            auto& capture = *captures[i];
+            const std::size_t room = capture_limit - capture.size();
+            capture.append(buf, std::min<std::size_t>(static_cast<std::size_t>(n), room));
+        }
+    }
+
+    platform::ExitStatus exit;
+    if (const auto waited = child.wait(exit); !waited.ok()) return Status::failed(waited.what);
+    out.exit_status = exit.signaled ? 128 : exit.code;
     return Status::ok();
 #else
     out = GitExecResult{};
