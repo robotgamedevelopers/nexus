@@ -4176,10 +4176,12 @@ Status DriverSessionManager::apply_driver_message_unflushed(Runtime& rt, const p
             tell_failure(rt, 0, er->code, cause, report_text(scrub_text(er->fix)), cause);
         }
         // An error of the harness's is owed a recovery (v1 supervisor.cpp:1385-1390, 2148-2154): no limit, which has its
-        // own path, no rate limit, which the harness has retried already, and no missing login. A turn the person
+        // own path, no rate limit, which the harness has retried already, no missing login, and no account Google
+        // wants verified (v1 supervisor.cpp:1387-1388: shown once, never retried). A turn the person
         // stopped is not told to go on.
         const bool recovers = failed_turn != 0 && er->code != proto::ErrorCode::UsageLimit &&
                               er->code != proto::ErrorCode::ModelLimit && er->code != proto::ErrorCode::RateLimit &&
+                              er->code != proto::ErrorCode::AccountVerification &&
                               er->code != proto::ErrorCode::NoCredential && mark_go_on(rt, !stopped_turn);
         Status ps = records_.commit(rt.snap, [&](store::Transaction& tx) {
             return book_out ? CreditsBook::stage_out(tx, rt.snap.config.account, *book_out) : Status::ok();
