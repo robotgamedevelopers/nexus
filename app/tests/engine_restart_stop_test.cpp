@@ -889,13 +889,15 @@ void test_muse_deferred_peer_write_recovers_only_when_unwritten() {
     }
 }
 
-// v1's turnMail names mail alone: a wake an AI set for itself opens a turn, and a restart that cuts it gives it no
-// second time.
+// A self-wake opens the turn. Later peer mail can be replayed, but cannot stand in for that interrupted opening.
 void test_a_cut_turns_wake_is_not_given_again() {
-    Box box("cutwake", false);
+    store::MemFs mem;
+    Box box("cutwake", false, &mem);
     if (!box.open_engine()) { CHECK(false); return; }
     CHECK(box.add_ai("wren"));
+    CHECK(box.add_ai("ivy"));
     const std::string a = box.open_session("wren", "main", (box.dir / "wren").string());
+    CHECK(!box.open_session("ivy", "main", (box.dir / "ivy").string()).empty());
     CHECK(!a.empty());
     if (a.empty()) return;
     bus::ScheduleRequest wake;
@@ -907,11 +909,35 @@ void test_a_cut_turns_wake_is_not_given_again() {
     CHECK(box.eng->bus().schedule(wake).status.ok);
     box.clock.advance(6 * 60 * 1000);
     box.settle();
-    CHECK(box.count_from(0, "OWN-WAKE") == 1 && box.eng->drivers().session(a)->open_turn != 0);
-    if (!box.restart_server()) { CHECK(false); return; }
+    const auto turn = box.eng->drivers().session(a)->open_turn;
+    CHECK(box.count_from(0, "OWN-WAKE") == 1 && turn != 0);
+    CHECK(box.eng->drivers().session(a)->turn_gives.empty());
+
+    const auto mail = mid_of(box.eng->handle_rpc("ivy",
+        R"({"op":"bus.send","to":"wren","subject":"hello","body":"MAIL-INTO-THE-WAKE"})"));
+    CHECK(!mail.empty());
+    box.settle();
+    CHECK(box.eng->drivers().session(a)->open_turn == turn);
+    CHECK(box.eng->drivers().session(a)->turn_gives.size() == 1);
+    CHECK(box.count_from(0, "MAIL-INTO-THE-WAKE") == 1);
+
+    mem.kill();
+    box.eng.reset();
+    mem.clean_reboot();
+    box.eng = std::make_unique<engine::UnifiedServerEngine>(box.cfg);
+    if (!box.eng->open(true, nullptr).ok()) { CHECK(false); return; }
+    const auto& queue = box.eng->drivers().session(a)->queue;
+    CHECK(!queue.empty() && queue.front().is_wake);
+    CHECK(box.eng->bus().delivery_status("ivy", mail).find("nexus gives it again") != std::string::npos);
     const auto from = box.host.writes().size();
     box.settle();
+    const auto recovery = box.eng->drivers().session(a)->open_turn;
+    if (recovery != 0) box.done(recovery);
+    box.settle();
+    CHECK(box.count_from(from, "The session was interrupted. Please continue") == 1);
     CHECK(box.count_from(from, "OWN-WAKE") == 0);
+    CHECK(box.count_from(from, "MAIL-INTO-THE-WAKE") == 1);
+    CHECK(saw_marked_replay(box, from, "MAIL-INTO-THE-WAKE"));
 }
 
 // A timer-only delivery waiting for Muse's first prompt write remains a timer after exit or /stop.
