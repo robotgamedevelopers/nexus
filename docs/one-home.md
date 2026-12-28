@@ -93,7 +93,10 @@ Nothing is copied in bulk, and nothing of the AI's is moved or deleted.
 `nexus-server home make <ai> [--repo <url>] [--old <dir>]...` does five things:
 
 1. Makes `<home_root>/<ai>` (cloning `--repo` into it with your own git when given) and its `working-memory/`,
-   `cairns/` and `work/` folders, owner only. `working-memory/` is left out when the AI's memory is off.
+   `cairns/` and `work/` folders, owner only. `working-memory/` is left out when the AI's memory is off. In a home
+   that is a checkout it adds `/work/` to `.git/info/exclude`. The AI can write its own `.git`, so a link at the home,
+   `.git`, `.git/info` or the exclude file, or an exclude file with a second hard link, is refused, never followed or
+   read: make says so and goes on.
 2. Points the AI's instance on this machine at the home, and its `memory` and `cairns` into it.
 3. Adds its old work directory, its old memory and each `--old` to `old_homes`.
 4. Writes ais.json's working file.

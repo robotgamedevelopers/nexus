@@ -4,7 +4,9 @@
 //   functional:  `nexus-server home make` on a real disk in a directory of the test's own: a home cloned from a local
 //                repository, its folders made, work/ kept out of the AI's repository, ais.json's working file
 //                pointing at it, the old home untouched byte for byte; `home moved`; a dry run that changes nothing.
-//                Runs git (a local clone only: no network).
+//                Runs git (a local clone only: no network). The exclude line make adds goes only into the home's
+//                own .git/info/exclude: a link planted at the home, .git, .git/info or the exclude itself, or a hard
+//                link at the exclude, is refused, never followed or read, and what it points at is untouched.
 
 #include <sys/stat.h>
 #include <unistd.h>
@@ -333,6 +335,75 @@ void make() {
     std::filesystem::remove_all(root);
 }
 
+// `home make` over an existing checkout (no --repo), with what's planted in its .git: the exclude line is added to the
+// real .git/info/exclude, and a link at any step of that path is refused, never followed; make still finishes.
+// plant runs in the home's .git, with OUT a directory outside the repository, and makes a link there (or not).
+// Returns whether the line went into the home's own exclude.
+bool makeOverCheckout(const std::string& plant, std::string* outsideAfter, std::string* outsideBefore) {
+    char tmpl[] = "one-home-excl-XXXXXX";
+    const char* made = ::mkdtemp(tmpl);
+    CHECK(made != nullptr);
+    if (made == nullptr) return false;
+    const std::string root = std::filesystem::absolute(made).string();
+    const std::string home = std::filesystem::canonical(root).string();
+    Paths p;
+    p.home = home;
+    p.dir = home + "/.nexus/server";
+    std::filesystem::create_directories(p.dir);
+    const std::string own = home + "/nexus/emma", outside = home + "/outside";
+    std::filesystem::create_directories(outside + "/info");
+    spit(outside + "/precious", "the person's own file\n");
+    spit(outside + "/info/exclude", "outside exclude\n");
+    CHECK(sh("git init -q '" + own + "' && cd '" + own + "/.git' && OUT='" + outside + "' && " + plant) == 0);
+    *outsideBefore = "";
+    for (const auto& [path, bytes] : tree(outside)) *outsideBefore += path + "=" + bytes + ";";
+    ConfigRepo repo(p.dir + "/nexus-config");
+    std::string why;
+    CHECK(repo.open(&why));
+    accounts::Registry r = emmaToday();
+    r.ais[0].instances[0].dir = home + "/NexusWorkspaces/emma";
+    std::filesystem::create_directories(home + "/NexusWorkspaces/emma");
+    CHECK(repo.keep(r, "test: emma", &why));
+    CHECK(homeCommand(p, {"make", "emma"}, "studio") == 0);
+    *outsideAfter = "";
+    for (const auto& [path, bytes] : tree(outside)) *outsideAfter += path + "=" + bytes + ";";
+    struct stat st {};
+    const std::string exclude = own + "/.git/info/exclude";
+    const bool real = ::lstat(exclude.c_str(), &st) == 0 && S_ISREG(st.st_mode) &&
+                      ::lstat((own + "/.git/info").c_str(), &st) == 0 && S_ISDIR(st.st_mode) &&
+                      ::lstat((own + "/.git").c_str(), &st) == 0 && S_ISDIR(st.st_mode);
+    const bool added = real && slurp(exclude).find("\n/work/\n") != std::string::npos;
+    std::filesystem::remove_all(root);
+    return added;
+}
+
+void excludeNoFollow() {
+    std::string after, before;
+    // The normal case: the line goes into the checkout's own exclude.
+    CHECK(makeOverCheckout("true", &after, &before));
+    CHECK(after == before);
+    // .git/info/exclude a link to a file outside: refused, the file untouched.
+    CHECK(!makeOverCheckout("rm -f info/exclude && ln -s \"$OUT/precious\" info/exclude", &after, &before));
+    CHECK(after == before);
+    // A dangling link, which a create through it would make outside: refused, nothing made.
+    CHECK(!makeOverCheckout("rm -f info/exclude && ln -s \"$OUT/made\" info/exclude", &after, &before));
+    CHECK(after == before);
+    // .git/info a link to a directory outside: refused, that directory's exclude untouched and nothing added there.
+    CHECK(!makeOverCheckout("rm -rf info && ln -s \"$OUT/info\" info", &after, &before));
+    CHECK(after == before);
+    // .git itself a link to a directory outside: refused.
+    CHECK(!makeOverCheckout("cd .. && mv .git \"$OUT/gitdir\" && ln -s \"$OUT/gitdir\" .git", &after, &before));
+    CHECK(after == before);
+    // .git/info/exclude a hard link to a file of the person's (0600, one the AI could not read): refused, not read,
+    // so its bytes are never copied into an exclude file of the AI's; the file untouched.
+    CHECK(!makeOverCheckout("chmod 600 \"$OUT/precious\" && rm -f info/exclude && ln \"$OUT/precious\" info/exclude",
+                            &after, &before));
+    CHECK(after == before);
+    // The home itself a link to a checkout outside: refused, that checkout's exclude not written. (make still makes
+    // the home's folders through the link, so only the exclude is looked at here.)
+    CHECK(!makeOverCheckout("cd ../.. && mv emma \"$OUT/emmahome\" && ln -s \"$OUT/emmahome\" emma", &after, &before));
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -346,6 +417,7 @@ int main(int argc, char** argv) {
     }
     if (group.empty() || group == "functional") {
         make();
+        excludeNoFollow();
     }
     if (failures != 0) {
         std::fprintf(stderr, "one_home_test: %d check(s) failed\n", failures);
