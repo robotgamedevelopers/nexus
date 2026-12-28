@@ -2065,18 +2065,18 @@ DispatchReport BusEngine::dispatch_session(std::uint64_t session_id) {
 }
 
 DispatchReport BusEngine::dispatch_session(std::uint64_t session_id, DispatchScratch& scratch, bool replay_only) {
-    bool split = false;
-    auto report = dispatch_batch(session_id, scratch, replay_only, 0, split);
-    if (!split) return report;
+    ReplayRetry fallback;
+    auto report = dispatch_batch(session_id, scratch, replay_only, fallback);
+    if (!fallback.order) return report;
     // v1 Supervisor::batchBus: the driver rejected the combined line before
     // taking it. Retry the oldest alone, with a fresh attempt and all gates.
-    auto retry = dispatch_batch(session_id, scratch, replay_only, scratch.req.replay_order, split);
+    auto retry = dispatch_batch(session_id, scratch, replay_only, fallback);
     retry.attempted_messages += report.attempted_messages;
     return retry;
 }
 
 DispatchReport BusEngine::dispatch_batch(std::uint64_t session_id, DispatchScratch& scratch, bool replay_only,
-                                         std::uint64_t oldest_only, bool& split) {
+                                         ReplayRetry& retry) {
     DispatchReport rep;
     const std::uint64_t now_ms = clock_.now_ms();
     scratch.req.session_id = 0;
@@ -2278,7 +2278,7 @@ DispatchReport BusEngine::dispatch_batch(std::uint64_t session_id, DispatchScrat
             bool timer_in_batch = false;
             for (BusMessage* candidate : candidates) {
                 auto& m = *candidate;
-                if (oldest_only && (!batch.empty() || m.replay_order != oldest_only)) break;
+                if (retry.order && (!batch.empty() || m.replay_order != retry.order)) break;
                 // One durable priority per handoff. A lower rank must not ride a higher rank past the driver queue.
                 if (!batch.empty() && batch.front()->replay_order != m.replay_order) break;
                 if (fault_ != BusFault::DeliverWhileOff) {
@@ -2331,10 +2331,12 @@ DispatchReport BusEngine::dispatch_batch(std::uint64_t session_id, DispatchScrat
 
             scratch.combined.clear();
             if (!drv.turn_open) {
-                const std::string rs = build_return_summary(st, session_id, friend_notes_.last(),
-                                                            avail_, drivers_, relies, woke_off, now_ms);
-                if (!rs.empty()) {
-                    scratch.combined += rs;
+                if (!retry.order) {
+                    retry.summary = build_return_summary(st, session_id, friend_notes_.last(),
+                                                         avail_, drivers_, relies, woke_off, now_ms);
+                }
+                if (!retry.summary.empty()) {
+                    scratch.combined += retry.summary;
                     scratch.combined += "\n\n";
                 }
                 st.interrupted_turns.erase(session_id);
@@ -2401,14 +2403,19 @@ DispatchReport BusEngine::dispatch_batch(std::uint64_t session_id, DispatchScrat
                 scratch.req.bus_shown = shown_messages(st, batch, late, now_ms);
             }
 
-            if (!drv.turn_open) {
+            if (retry.order) {
+                scratch.combined += retry.friend_notes;
+            } else if (!drv.turn_open) {
                 const auto fnotes = friend_notes_.ready(sess->ai_name, now_ms);
                 if (!fnotes.empty()) {
+                    const auto start = scratch.combined.size();
                     scratch.combined += "\n\nnexus friend status (from nexus itself; no reply is needed):";
                     for (const auto& line : fnotes) {
                         scratch.combined += "\n";
                         scratch.combined += line;
                     }
+                    if (scratch.req.replay_order && batch.size() > 1)
+                        retry.friend_notes = scratch.combined.substr(start);
                     friend_notes_.given(sess->ai_name, now_ms);
                 }
             }
@@ -2463,8 +2470,8 @@ DispatchReport BusEngine::dispatch_batch(std::uint64_t session_id, DispatchScrat
         if (fault_ != BusFault::FinishForget) unrecorded_finishes_[session_id] = std::move(fin);
         return rep;
     }
-    split = fin.outcome.kind == WakeDeliveryOutcome::Kind::BusyRetryLater && fin.outcome.replay_too_large &&
-            scratch.req.replay_order != 0 && rep.attempted_messages > 1;
+    if (fin.outcome.kind == WakeDeliveryOutcome::Kind::BusyRetryLater && fin.outcome.replay_too_large &&
+        rep.attempted_messages > 1) retry.order = scratch.req.replay_order;
     if (fin.outcome.kind == WakeDeliveryOutcome::Kind::FailedStart) {
         rep.failure_detail = fin.outcome.detail;
         rep.status = Status::Refused("wake_failed", fin.outcome.detail.empty() ? "wake sink failed to start" : fin.outcome.detail,

@@ -202,8 +202,14 @@ public:
 
 private:
     friend struct BusRetryWalkProbe;
+    // One call only: a rejected merged take already consumed these notices.
+    struct ReplayRetry {
+        std::uint64_t order = 0;
+        std::string summary;
+        std::string friend_notes;
+    };
     DispatchReport dispatch_batch(std::uint64_t session_id, DispatchScratch& scratch, bool replay_only,
-                                  std::uint64_t oldest_only, bool& split);
+                                  ReplayRetry& retry);
     using KeyedCommit = std::function<Status(std::uint64_t, const KeyedDelta&)>;
     // send, with shown_reply_to in the prompt's "In reply to:" line when the request has no v2 reply_to of its own.
     SendReceipt send_shown(const SendRequest& req, std::string_view shown_reply_to, SendRequest* check_only = nullptr);
