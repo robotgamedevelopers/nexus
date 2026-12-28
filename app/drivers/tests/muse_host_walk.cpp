@@ -106,7 +106,8 @@ int main(int argc, char** argv) {
         trace.push_back(std::move(r));
     };
 
-    for (std::size_t tries = 0; trace.size() < steps && tries < steps * 60; ++tries) {
+    std::size_t selected = 0;
+    for (std::size_t tries = 0; selected < steps && tries < steps * 60; ++tries) {
         Record r;
         const std::string state(mgr->codex_boot_state("s"));
         const SessionSnapshot& s = *mgr->session("s");
@@ -212,8 +213,11 @@ int main(int argc, char** argv) {
                 if (state == "none" || roll(12) != 0) continue;
                 ask.clear();
                 host.exit_all(1);
-                for (int i = 0; i < 3; ++i) (void)mgr->poll_session("s", 0, now += 1000);
-                r.op = "exits";
+                for (int i = 0; i < 3; ++i) {
+                    (void)mgr->poll_session("s", 0, now += 1000);
+                    r.op = i == 0 ? "exits" : "exitpoll";
+                    if (i < 2) record(r);
+                }
                 break;
         }
         if (two_asked) {
@@ -221,6 +225,7 @@ int main(int argc, char** argv) {
             return 1;
         }
         record(std::move(r));
+        ++selected;
     }
 
     std::ofstream f(argv[3]);
@@ -242,7 +247,7 @@ int main(int argc, char** argv) {
     for (const auto& [k, v] : kinds) std::printf("%s %d\n", k.c_str(), v);
     std::printf("records %zu\n", trace.size());
     // Nearly every kind of step was met, or the walk says little.
-    if (trace.size() < steps || kinds.size() < 9) {
+    if (selected < steps || kinds.size() < 9) {
         std::fprintf(stderr, "a poor walk\n");
         return 1;
     }
