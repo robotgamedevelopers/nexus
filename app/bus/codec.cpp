@@ -454,8 +454,8 @@ void write_meta_records(Writer& w, const BusState& s) {
     for (const auto& ai : s.await_person) { w.rec("AWAIT"); w.s(ai); }
 }
 
-// Replay has no provider turn until it is given again. Keep the old record shape and use its otherwise empty
-// vendor turn slot for the mark. Older builds read this string without putting it in prompts or status.
+// Keep the old record shape. A marked delivery prefixes its vendor turn with a reserved value; older builds
+// read the string without putting it in prompts or status.
 constexpr std::string_view kGivenAgainMarker("\0nexus-cut-mail", sizeof("\0nexus-cut-mail") - 1);
 
 void write_msg_record(Writer& w, const BusMessage& m) {
@@ -464,7 +464,9 @@ void write_msg_record(Writer& w, const BusMessage& m) {
     w.s(m.from_server); w.s(m.from_ai); w.s(m.from_address); w.u(m.from_session);
     w.s(m.to_address); w.s(m.to_ai); w.u(m.to_session); w.u(m.origin_session); w.u(m.moved_to);
     w.s(m.reply_to); w.s(m.subject); w.s(m.body); w.s(m.prompt);
-    w.u(m.attempt); w.u(m.turn); w.s(m.given_again ? kGivenAgainMarker : std::string_view(m.vendor_turn));
+    w.u(m.attempt); w.u(m.turn);
+    if (m.given_again) w.s(std::string(kGivenAgainMarker) + m.vendor_turn);
+    else w.s(m.vendor_turn);
     w.u(static_cast<std::uint64_t>(m.stage));
     w.s(m.hold_reason); w.s(m.wake_error);
     w.b(m.from_timer); w.b(m.own_moved); w.b(m.stuck_told); w.b(m.unknown_told_to_ai);
@@ -528,8 +530,8 @@ bool read_msg_fields(Reader& r, BusMessage& m) {
         return false;
     }
     m.stage = static_cast<MessageStage>(stg);
-    m.given_again = m.vendor_turn == kGivenAgainMarker;
-    if (m.given_again) m.vendor_turn.clear();
+    m.given_again = std::string_view(m.vendor_turn).substr(0, kGivenAgainMarker.size()) == kGivenAgainMarker;
+    if (m.given_again) m.vendor_turn.erase(0, kGivenAgainMarker.size());
     return true;
 }
 

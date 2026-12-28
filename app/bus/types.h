@@ -226,7 +226,8 @@ struct BusMessage {
     bool own_moved = false;
     bool stuck_told = false;
     bool unknown_told_to_ai = false;
-    // The recipient may already have read this mail before a cut turn. Set while it waits for replay.
+    // An earlier cut turn may have reached the recipient. Keep this even after acceptance because the new
+    // turn can hold the replay unwritten until another restart.
     bool given_again = false;
     bool operator==(const BusMessage& o) const {
         return seq == o.seq && id == o.id && stage == o.stage && to_session == o.to_session &&
