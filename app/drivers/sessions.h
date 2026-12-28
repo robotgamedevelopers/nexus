@@ -160,6 +160,9 @@ struct SessionSnapshot {
     // of it. recover_from_store does it at a start; the import's gate for a turn v1 had open, so that v2's first start has
     // nothing of it left to write.
     void cut_by_restart();
+    // The session goes to another account or harness: its harness conversation stays with the old one, and a summary of it is
+    // owed when anything was said.
+    void disown_conversation();
     bool loaded_from_dirty_tree = false;
     bool open_turn_is_peer = false;
     bool open_turn_is_wake = false;

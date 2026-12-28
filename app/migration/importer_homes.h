@@ -22,6 +22,10 @@ namespace nexus::app::migration {
 
 // The home of an AI's harness under v2's state directory. The one place that names it.
 [[nodiscard]] std::string v2_harness_home(std::string_view provider, std::string_view ai);
+// The directory v2 starts a session's harness in, by which Claude and Grok file its conversation: the one place here that
+// says it.
+[[nodiscard]] std::string v2_start_dir(std::string_view provider, std::string_view ai, const std::string& to_root,
+                                       const std::string& project_dir);
 
 // Whether a file of that name is a sign-in, or may be one: never copied, wherever it is. More names say so among the
 // settings (`setting`) than among a conversation's own files, where one left out would be missed.

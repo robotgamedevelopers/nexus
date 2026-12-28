@@ -123,9 +123,10 @@ void carried() {
           "and reads nothing else of the profile");
     const auto said = r.said();
     check(said.size() == 3 && said[0].find("/made/up/nova-config answers") != std::string::npos &&
-              said[0].find("alder (claude), birch (claude)") != std::string::npos && said[1].find("work-routes.json") != std::string::npos,
-          "what is to be checked is said, and the routes v2 has not");
-    check(said.back().rfind("NO SERVER CONFIG", 0) == 0 && !fs::exists(r.to + "/profile"), "a profile with no config.json is said");
+              said[0].find("alder (claude), birch (claude)") != std::string::npos && said[2].find("work-routes.json") != std::string::npos,
+          "what is to be checked is said, and that the routes come");
+    check(slurp(r.to + "/profile/work-routes.json") == slurp(r.profile + "/work-routes.json"), "byte for byte");
+    check(said[1].rfind("NO SERVER CONFIG", 0) == 0 && !fs::exists(r.to + "/profile/config.json"), "a profile with no config.json is said");
     check(receipt.find("no_definition") == std::string::npos, "no AI is left without one");
     std::vector<std::string> again;
     const Status rs = r.release(again);

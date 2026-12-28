@@ -16,8 +16,8 @@
 // (drivers::parse_identities_config). The first notice names the AIs left without a definition; the release says it again
 // (importer_gate.cpp). What a definition says is private: none is read here, and none could be.
 //
-// The profile's config.json goes with it, to <to>/profile/config.json, where v2 reads the git servers and the deploy logins
-// (git_hosts, ssh_logins). It is taken for a secret: nothing of it is said, or summed, anywhere.
+// The profile's config.json and work-routes.json go with it, to <to>/profile/, where v2 reads the git servers, the deploy
+// logins (git_hosts, ssh_logins) and which GitHub login an AI's own gh has. They are taken for secrets: nothing of them is said, or summed, anywhere.
 #include "importer.h"
 #include "importer_v1_state.h"
 
@@ -27,6 +27,7 @@
 #include "nexus/vault/types.h"
 
 #include <algorithm>
+#include <array>
 #include <map>
 #include <set>
 
@@ -37,8 +38,6 @@ namespace {
 constexpr std::string_view kKind = "identities";
 constexpr const char* kFile = "identities.json";
 constexpr const char* kV2File = "nexus-config/identities.json";
-constexpr const char* kConfig = "config.json";
-constexpr const char* kV2Config = "profile/config.json";
 constexpr const char* kNameOne = "name the one v2 takes with --profile <dir>, or make the two the same; then import again";
 constexpr std::size_t kMostBytes = 64u * 1024u;  // policy/nexus_policy.py MAX_SOURCE
 
@@ -138,7 +137,7 @@ public:
         text_.clear();
         notices_.clear();
         notes_.clear();
-        config_ = vault::SecretBytes{};
+        for (Beside& b : beside_) b.bytes = vault::SecretBytes{};
         V1Registry roster;
         bool has_roster = false;
         if (const Status st = read_v1_roster(v1, kKind, roster, has_roster); !st.ok()) return st;
@@ -248,29 +247,26 @@ public:
                                "v2's login and in its environment, that " + program_ + " answers `friend show <AI> --json` with a "
                                "startup object and this harness for each of: " + joined(asked));
         }
-        for (const auto& [dir, text] : of_profile) {
-            if (v1.profile_has(dir, "work-routes.json")) {
-                notices_.push_back("v1's " + dir + "/work-routes.json (an AI's second repository, GitHub login or bench) is not "
-                                   "carried: v2 has no work routes, so the AIs it names lose them");
-            }
-        }
-        std::string config_from;
-        for (const auto& [dir, text] : of_profile) {
-            vault::SecretBytes one;
-            bool exists = false;
-            if (const Status st = v1.read_profile_secret(dir, kConfig, kMostBytes, one, exists); !st.ok()) return st;
-            if (!exists || one.view_utf8().empty()) continue;
-            if (!config_from.empty() && one.view_utf8() != config_.view_utf8()) {
-                const std::string how = "v1's " + config_from + "/" + kConfig + " and " + dir + "/" + kConfig + " differ (" +
-                                        by_name(config_.view_utf8(), one.view_utf8()) + ")";
-                if (v1.profile().empty()) {
-                    return Status::Refused("import: identities: " + how + ", and v2 has one for the server", kNameOne);
+        std::map<std::string, std::string> found;  // each file: the profile it is taken from
+        for (Beside& b : beside_) {
+            for (const auto& [dir, text] : of_profile) {
+                vault::SecretBytes one;
+                bool exists = false;
+                if (const Status st = v1.read_profile_secret(dir, b.name, kMostBytes, one, exists); !st.ok()) return st;
+                const bool named = !v1.profile().empty() && same_dir(dir, v1.profile());
+                std::string& from_dir = found[b.name];
+                if (!from_dir.empty() && one.view_utf8() != b.bytes.view_utf8()) {
+                    const std::string how = "v1's " + from_dir + "/" + b.name + " and " + dir + "/" + b.name + " differ (" +
+                                            (exists ? by_name(b.bytes.view_utf8(), one.view_utf8()) : std::string("the second has none")) + ")";
+                    if (v1.profile().empty()) {
+                        return Status::Refused("import: identities: " + how + ", and v2 has one for the server", kNameOne);
+                    }
+                    differences.push_back(how);
                 }
-                differences.push_back(how);
-            }
-            if (config_from.empty() || (!v1.profile().empty() && same_dir(dir, v1.profile()))) {
-                config_from = dir;
-                config_ = std::move(one);
+                if ((from_dir.empty() && exists && v1.profile().empty()) || named) {
+                    from_dir = exists ? dir : std::string();
+                    b.bytes = std::move(one);
+                }
             }
         }
         if (!v1.profile().empty() &&
@@ -281,12 +277,10 @@ public:
         for (const std::string& how : differences) {
             notices_.push_back("TWO PROFILES: " + how + "; v2 takes " + v1.profile() + "'s for every AI, as --profile says");
         }
-        if (config_from.empty()) {
-            notices_.push_back("NO SERVER CONFIG: v1's profile has no " + std::string(kConfig) + ", which names the git servers and the "
-                               "deploy logins: no walled AI reaches a git server, and nexus_ssh login has none; put one at " + v1.to() +
-                               "/" + kV2Config);
-        } else {
-            notices_.push_back("the profile's " + std::string(kConfig) + " (git servers, deploy logins) is carried from " + config_from);
+        for (const Beside& b : beside_) {
+            const std::string& from_dir = found[b.name];
+            notices_.push_back(from_dir.empty() ? std::string(b.missing) + v1.to() + "/profile/" + b.name
+                                                : "the profile's " + std::string(b.name) + " (" + b.what + ") is carried from " + from_dir);
         }
         return Status::Ok();
     }
@@ -297,9 +291,10 @@ public:
             if (const Status st = v2.make_dirs("nexus-config"); !st.ok()) return st;
             if (const Status st = v2.write_file(kV2File, text_); !st.ok()) return st;
         }
-        if (!config_.view_utf8().empty()) {
+        for (const Beside& b : beside_) {
+            if (b.bytes.view_utf8().empty()) continue;
             if (const Status st = v2.make_dirs("profile"); !st.ok()) return st;
-            if (const Status st = v2.write_file(kV2Config, config_.view_utf8()); !st.ok()) return st;
+            if (const Status st = v2.write_file("profile/" + std::string(b.name), b.bytes.view_utf8()); !st.ok()) return st;
         }
         tally_ = KindTally{text_.empty() ? 0u : 1u, sha256_hex_str(text_)};
         return Status::Ok();
@@ -311,7 +306,20 @@ public:
 
 private:
     std::string text_, program_;
-    vault::SecretBytes config_;
+    // What goes with it from the same profile, to the same name under <to>/profile/. Taken for secrets.
+    struct Beside {
+        const char* name;
+        const char* what;
+        const char* missing;
+        vault::SecretBytes bytes{};
+    };
+    std::array<Beside, 2> beside_{{
+        {"config.json", "git servers, deploy logins",
+         "NO SERVER CONFIG: v1's profile has no config.json, which names the git servers and the deploy logins: no walled AI "
+         "reaches a git server, and nexus_ssh login has none; put one at "},
+        {"work-routes.json", "an AI's second repository, GitHub login or bench",
+         "v1's profile has no work-routes.json: no AI has a GitHub login of its own by it; if one is to, put it at "},
+    }};
     std::vector<std::string> notices_, notes_;
     KindTally tally_;
 };

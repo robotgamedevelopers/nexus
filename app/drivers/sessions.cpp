@@ -1158,6 +1158,13 @@ bool DriverSessionManager::apply_credits_book_if_idle(SessionSnapshot& s, std::u
     return true;
 }
 
+void SessionSnapshot::disown_conversation() {
+    if (vendor_session_id.empty()) return;
+    vendor_session_id.clear();
+    vendor_session_dir.clear();
+    summary_owed = summary_owed || (next_turn > 1 && !transcript.empty());
+}
+
 void SessionSnapshot::cut_by_restart() {
     const bool was_open = open_turn != 0;
     durable_live = false;
@@ -1565,6 +1572,11 @@ Status DriverSessionManager::create_or_update_session(const SessionConfig& cfg) 
     if (!was.empty() && was != cfg.project_dir && !it->second.snap.vendor_session_id.empty() &&
         it->second.snap.vendor_session_dir.empty()) {
         it->second.snap.vendor_session_dir = was;
+    }
+    // The harness's conversation belongs to the account that held it: another is not asked to resume it. It starts afresh,
+    // given a summary with its first prompt when anything was said (v1 supervisor.cpp:2183-2212).
+    if (it->second.snap.config.harness != cfg.harness || it->second.snap.config.account != cfg.account) {
+        it->second.snap.disown_conversation();
     }
     it->second.snap.config = cfg;
     configure_adapter_context(it->second);

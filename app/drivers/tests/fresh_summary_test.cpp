@@ -171,6 +171,57 @@ void too_long_with_it() {
     CHECK(count("fresh harness session") == 1 && count("And the peas.") == 1 && !mgr->session("7")->summary_owed);
 }
 
+// Two accounts of one harness: a conversation held on the first, then the person moves the session to the second.
+void another_account() {
+    st::MemFs mem;
+    std::unique_ptr<st::Store> store;
+    CHECK(st::Store::open(mem, "moved", st::OpenOptions{}, store).is_ok());
+    SessionSnapshot s = owing();
+    s.config.harness = Harness::Codex;
+    s.config.account = "first";
+    s.vendor_session_id = "the-first-ones";
+    s.vendor_session_dir = "/srv/ada";
+    s.summary_owed = false;
+    CHECK(store->transact([&](st::Transaction& tx) {
+        return tx.put(std::string(DriverSessionManager::kSessionKind), "7", encode_session_record(s), st::SchemaVersion{1, 1, 1});
+    }).is_ok());
+    std::vector<std::string> writes;
+    MockProcessHost host([&](std::string_view line) -> std::vector<std::string> {
+        writes.emplace_back(line);
+        JsonValue doc;
+        CHECK(parse_json(line, doc).is_ok());
+        const std::string id = "{\"id\":" + std::to_string(doc.get_u64("id").value_or(0));
+        const std::string method = doc.get_str("method").value_or("");
+        if (method == "initialize") return {id + ",\"result\":{}}"};
+        if (method == "account/read") {
+            return {id + ",\"result\":{\"account\":{\"type\":\"chatgpt\",\"email\":\"made@up.test\",\"planType\":\"plus\"}}}"};
+        }
+        if (method == "thread/resume" || method == "thread/start") return {id + ",\"result\":{\"thread\":{\"id\":\"new-one\"}}}"};
+        return {};
+    });
+    std::unique_ptr<DriverSessionManager> mgr;
+    CHECK(DriverSessionManager::open(*store, host, "guid-m", "/srv", mgr, {}, 1000).is_ok());
+    mgr->set_admin_authority([](const std::string& ai) { return ai == "ada"; });
+    SessionConfig same = mgr->session("7")->config;
+    CHECK(mgr->create_or_update_session(same).is_ok());
+    CHECK(mgr->session("7")->vendor_session_id == "the-first-ones" && !mgr->session("7")->summary_owed);
+    same.account = "second";
+    CHECK(mgr->create_or_update_session(same).is_ok());
+    CHECK(mgr->session("7")->vendor_session_id.empty() && mgr->session("7")->summary_owed);
+    std::uint64_t now = 2000;
+    CHECK(mgr->submit_prompt("7", "Water them.", nullptr, false, now).is_ok());
+    for (int i = 0; i < 20; ++i) (void)mgr->poll_session("7", 0, now += 10);
+    std::size_t old_id = 0, started = 0, summed = 0;
+    for (const std::string& w : writes) {
+        old_id += w.find("the-first-ones") != std::string::npos;
+        started += w.find("thread/start") != std::string::npos;
+        summed += w.find("fresh harness session") != std::string::npos && w.find("Beans by the wall.") != std::string::npos &&
+                  w.find("Water them.") != std::string::npos;
+    }
+    CHECK(old_id == 0 && started == 1 && summed == 1);
+    CHECK(!mgr->session("7")->summary_owed && mgr->session("7")->vendor_session_id == "new-one");
+}
+
 void lost(Harness harness, bool is_peer) {
     st::MemFs mem;
     std::unique_ptr<st::Store> store;
@@ -328,6 +379,7 @@ int main() {
     bound();
     carried();
     too_long_with_it();
+    another_account();
     for (const bool is_peer : {false, true}) {
         for (const Harness h : {Harness::Codex, Harness::Grok, Harness::Antigravity, Harness::Muse}) lost(h, is_peer);
     }

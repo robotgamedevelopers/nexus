@@ -454,9 +454,19 @@ bool sign_in_file(std::string_view name, bool setting) {
            ends(".key") || ends(".p12");
 }
 
+std::string v2_start_dir(std::string_view provider, std::string_view ai, const std::string& to_root, const std::string& project_dir) {
+    // DriverSessionManager::start_driver gives every harness the session's project_dir (sessions.cpp, lopts.wall.cwd). Once
+    // app/drivers/rooms.h has driver_working_dir, this is a call of it, with to_root + "/" + v2_harness_home(provider, ai).
+    (void)provider;
+    (void)ai;
+    (void)to_root;
+    return project_dir;
+}
+
 std::string HomeFile::to(const std::string& to_root) const {
     if (folder == Folder::None) return head + "/" + tail;
-    const std::string named = dir.empty() ? to_root + "/work/" + ai : dir;
+    const std::string named = v2_start_dir(folder == Folder::Claude ? "claude" : "grok", ai, to_root,
+                                           dir.empty() ? to_root + "/work/" + ai : dir);
     return head + "/" + (folder == Folder::Claude ? claude_folder(named) : grok_folder(named)) + "/" + tail;
 }
 
