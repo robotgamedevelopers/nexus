@@ -111,6 +111,9 @@ public:
     core::platform::Status mark_ready(const core::platform::Handle& connection,
                                       const std::string& detail = std::string(),
                                       std::uint64_t now_ms = 0);
+    // Between the hello and the ready: the server says that it is opening its store, which core waits for as long as it
+    // goes on saying so.
+    core::platform::Status say_opening(const core::platform::Handle& connection);
     core::platform::Status check_deadline(std::uint64_t now_ms);
 
     core::platform::Status send_heartbeat(const core::platform::Handle& connection, std::uint64_t round,

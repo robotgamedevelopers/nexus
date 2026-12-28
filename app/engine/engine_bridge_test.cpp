@@ -61,6 +61,7 @@ struct L6Server {
     NexusAppRunOptions options{};
     std::thread worker;
     int result = -1;
+    int opening = 0;  // how often it said that it opens its store
 
     ~L6Server() { finish(); }
 
@@ -90,6 +91,10 @@ struct L6Server {
             if (!session.poll_recv(core_end, message, got).ok()) return false;
             // The server's greeting on the channel for secrets and sign-ins comes when it will (app/signin/private_link.h).
             if (got && message.kind == ci::MessageKind::channel && message.channel.name == "app.pair.sync.private") continue;
+            if (got && message.kind == ci::MessageKind::channel && message.channel.name == ci::kOpeningChannel) {
+                ++opening;
+                continue;
+            }
             if (got && message.kind != kind) {
                 std::fprintf(stderr, "engine_bridge_test.cpp: message kind %d (channel '%s') came, not %d\n",
                              static_cast<int>(message.kind), message.channel.name.c_str(), static_cast<int>(kind));
@@ -122,6 +127,28 @@ bool check_l6_handover(const fs::path& state) {
     ae::UnifiedServerEngine probe(cfg);
     const auto blocked = probe.open();
     if (blocked.ok() || blocked.what.find("locked by another writer") == std::string::npos) return l6_step_failed(__LINE__);
+    if (original.opening == 0) return l6_step_failed(__LINE__);
+    {
+        // A cold start says hello first, whatever its open does; a store another holds is a refusal, not the build's fault.
+        L6Server second;
+        if (!second.start(cfg, false) || second.receive(ci::MessageKind::ready, reply) || second.opening == 0)
+            return l6_step_failed(__LINE__);
+        second.finish();
+        if (second.result != ci::kOpenRefusedExit) return l6_step_failed(__LINE__);
+        // So are a state directory that is none, and a roster that does not read: said after the hello, never a failed start.
+        ae::EngineConfig nowhere = cfg;
+        nowhere.state_dir = "not/absolute";
+        ae::EngineConfig typo = cfg;
+        typo.state_dir = state.string() + "-typo";
+        fs::create_directories(typo.state_dir + "/nexus-config");
+        std::ofstream(typo.state_dir + "/nexus-config/ais.json") << "{\"version\":2,\"ais\":[";
+        for (const ae::EngineConfig& bad : {nowhere, typo}) {
+            L6Server third;
+            if (!third.start(bad, false) || third.receive(ci::MessageKind::ready, reply)) return l6_step_failed(__LINE__);
+            third.finish();
+            if (third.result != ci::kOpenRefusedExit || third.options.error_buf[0] == '\0') return l6_step_failed(__LINE__);
+        }
+    }
 
     ci::Message drain{};
     drain.kind = ci::MessageKind::channel;

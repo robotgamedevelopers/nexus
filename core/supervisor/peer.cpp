@@ -3,6 +3,7 @@
 
 #include "boot/ordered_stop.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <utility>
 #include <vector>
@@ -20,6 +21,8 @@ constexpr std::int64_t kHandoverWaitMs = 1000;
 constexpr char kDrainChannel[] = "nexus.runtime.drain";
 // Frame ticks unanswered before core stops ticking a window (an application answers each with a heartbeat).
 constexpr int kMaxUnanswered = 8;
+// What one side may say to the other before that one is ready: a greeting and what was typed.
+constexpr std::size_t kMaxKeptForSibling = 4096;
 
 AppRole role_of(int r) {
     return r == 0 ? AppRole::server : AppRole::window;
@@ -121,11 +124,11 @@ Status ProcessPeer::start_side(PairId pair, Pair& p, int r, const std::string& b
     if (Status s = platform::self_path(self_exe); !s.ok()) {
         return s;
     }
-    platform::Handle app_conn, said, says;
+    platform::Handle app_conn, says;
     if (Status s = platform::local_pair(side.conn, app_conn); !s.ok()) {
         return s;
     }
-    if (Status s = platform::local_pair(said, says); !s.ok()) {
+    if (Status s = platform::local_pair(side.said, says); !s.ok()) {
         return s;
     }
     platform::SpawnOptions sp{};
@@ -150,19 +153,18 @@ Status ProcessPeer::start_side(PairId pair, Pair& p, int r, const std::string& b
     // The child says IFACE once it has loaded the application, just before the application speaks.
     char buf[64] = {};
     std::size_t got = 0;
-    const Status rs = platform::read_some_timeout(said, buf, sizeof buf - 1, kStartupHandshakeMs, got);
+    const Status rs = platform::read_some_timeout(side.said, buf, sizeof buf - 1, kStartupHandshakeMs, got);
     const std::string line(buf, got);
     if (!rs.ok() || line.find("IFACE") == std::string::npos) {
         const std::string why = rs.ok() ? "it ended before it spoke" : rs.what;
         return refuse(std::string("application ") + name_of(r) + " failed its startup handshake: " + why);
     }
+    if (const std::size_t eol = line.find('\n'); eol != std::string::npos) side.said_text = line.substr(eol + 1);
     interface::Limits il;
     il.io_timeout_ms = kMessageTimeoutMs;
     side.session = std::make_unique<interface::Session>(interface::Role::core, il);
     interface::Hello hello{};
-    if (Status s = side.session->accept_hello(side.conn, hello); !s.ok()) {
-        return s;
-    }
+    if (Status s = side.session->accept_hello(side.conn, hello); !s.ok()) return s;
     if (hello.side != side_of(r)) {
         return refuse(std::string("application ") + name_of(r) + " said hello as the other side");
     }
@@ -179,9 +181,8 @@ Status ProcessPeer::start_side(PairId pair, Pair& p, int r, const std::string& b
         interface::Message hm{};
         hm.kind = interface::MessageKind::handover;
         hm.handover = {side_of(r), 1, handover};
-        if (Status s = side.session->send(side.conn, hm); !s.ok()) {
-            return s;
-        }
+        // It may have refused its open and ended without reading this: judged by what it said, as at any other time.
+        if (Status s = side.session->send(side.conn, hm); !s.ok()) ended(pair, side, r, s.what);
     }
     return Status{};
 }
@@ -192,6 +193,30 @@ void ProcessPeer::push(PairId pair, int r, AppEvent::Kind kind) {
     ev.role = role_of(r);
     ev.kind = kind;
     events_.push_back(std::move(ev));
+}
+
+// Takes what the side said on its standard output, so that it never fills, and keeps its end. True once that holds a
+// whole REFUSED line.
+bool ProcessPeer::refused_open(Side& side, int wait_ms, std::string& why) {
+    constexpr std::size_t kKept = 4096;
+    for (int n = 0; n < 64 && side.said.valid(); ++n) {
+        char buf[1024];
+        std::size_t got = 0;
+        const Status rs = platform::read_some_timeout(side.said, buf, sizeof buf, wait_ms, got);
+        if (got == 0) {
+            if (!rs.ok() && rs.code != Code::busy) side.said.reset();
+            break;
+        }
+        side.said_text.append(buf, got);
+        if (side.said_text.size() > kKept) side.said_text.erase(0, side.said_text.size() - kKept);
+        if (side.said_text.find("REFUSED ") != std::string::npos && side.said_text.back() == '\n') break;
+    }
+    const std::size_t at = side.said_text.rfind("REFUSED ");
+    if (at == std::string::npos || (at != 0 && side.said_text[at - 1] != '\n')) return false;
+    const std::size_t end = side.said_text.find('\n', at);
+    if (end == std::string::npos) return false;
+    why = side.said_text.substr(at + 8, end - at - 8);
+    return true;
 }
 
 void ProcessPeer::ended(PairId pair, Side& side, int r, const std::string& why, const platform::ExitStatus* known) {
@@ -212,6 +237,11 @@ void ProcessPeer::ended(PairId pair, Side& side, int r, const std::string& why, 
     if (known == nullptr && side.proc.running() && side.proc.poll(done, status).ok() && done) {
         ev.exit_status = status;
     }
+    // Its connection closes a moment before its last line comes, when it refused its open.
+    if (std::string refused; !side.ready && refused_open(side, 500, refused)) {
+        ev.kind = AppEvent::Kind::open_refused;
+        ev.detail = std::move(refused);
+    }
     events_.push_back(std::move(ev));
 }
 
@@ -224,6 +254,7 @@ void ProcessPeer::pump(PairId pair, Pair& p, std::int64_t now, bool awaiting_dra
         if (side.ended || side.handed_over) {
             continue;
         }
+        if (std::string unused; side.said.valid()) (void)refused_open(side, 0, unused);
         bool done = false;
         platform::ExitStatus status{};
         // A draining application can exit immediately after writing its reply.
@@ -233,10 +264,19 @@ void ProcessPeer::pump(PairId pair, Pair& p, std::int64_t now, bool awaiting_dra
             continue;
         }
         Side& sibling = p.sides[1 - r];
+        // A side may speak to its sibling as soon as it is ready, and the sibling (a server that opens a large store) may
+        // be minutes from it. What it says is kept, in order; the rest is read as ever, or its connection fills with its
+        // answers to core's beats, and it gives core up. It is given on at the pace of any other step: the sibling may be
+        // sending its own first words.
+        if (sibling.ready && sibling.session && !sibling.ended && !sibling.handed_over && !side.for_sibling.empty()) {
+            const std::size_t some = std::min<std::size_t>(side.for_sibling.size(), 32);
+            for (std::size_t i = 0; i < some && !sibling.ended; ++i) {
+                if (Status s = sibling.session->send(sibling.conn, side.for_sibling[i]); !s.ok()) ended(pair, sibling, 1 - r, s.what);
+            }
+            side.for_sibling.erase(side.for_sibling.begin(), side.for_sibling.begin() + static_cast<std::ptrdiff_t>(some));
+        }
         for (int n = 0; n < 32 && side.session; ++n) {
-            // A side may send its first channel frame immediately after ready. Leave
-            // it in the socket until its sibling can receive it, preserving wire order.
-            if (side.ready && !sibling.ready && !sibling.ended) break;
+            if (side.for_sibling.size() >= kMaxKeptForSibling) break;  // it waits in the connection, as it would for any reader
             interface::Message m{};
             bool got = false;
             const Status ps = side.session->poll_recv(side.conn, m, got);
@@ -259,6 +299,9 @@ void ProcessPeer::pump(PairId pair, Pair& p, std::int64_t now, bool awaiting_dra
                     push(pair, r, AppEvent::Kind::self_check_passed);
                 }
                 push(pair, r, AppEvent::Kind::ready);
+            } else if (r == 0 && !side.ready && m.kind == interface::MessageKind::channel &&
+                       m.channel.name == interface::kOpeningChannel) {
+                push(pair, r, AppEvent::Kind::opening);
             } else if (m.kind == interface::MessageKind::heartbeat) {
                 push(pair, r, AppEvent::Kind::heartbeat);
             } else if (m.kind == interface::MessageKind::handover && side.drain_pending) {
@@ -299,6 +342,10 @@ void ProcessPeer::pump(PairId pair, Pair& p, std::int64_t now, bool awaiting_dra
                 } else {
                     side.must_draw = true;  // it takes the frame for shown: the next tick asks for one, not "unchanged"
                 }
+            } else if (m.kind == interface::MessageKind::channel && m.channel.name.rfind("app.pair.", 0) == 0 &&
+                       side.ready && !sibling.ended && !sibling.handed_over &&
+                       (!sibling.ready || !side.for_sibling.empty())) {
+                side.for_sibling.push_back(std::move(m));
             } else if (m.kind == interface::MessageKind::channel &&
                        m.channel.name.rfind("app.pair.", 0) == 0 && side.ready &&
                        sibling.ready && sibling.session && !sibling.handed_over) {
@@ -331,6 +378,7 @@ void ProcessPeer::stop(Pair& p) {
     for (Side& side : p.sides) {
         side.session.reset();
         side.conn.reset();
+        side.said.reset();
         if (side.proc.running()) {
             platform::ExitStatus ex{};
             (void)side.proc.kill_group();
