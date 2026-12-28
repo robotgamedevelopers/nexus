@@ -1009,7 +1009,9 @@ void test_a_queue_refused_after_an_exit_says_so() {
     for (std::uint64_t now = 1001; now < 1012; ++now) (void)r.mgr->poll_session("w1", 0, now);
     std::size_t said = 0;
     for (const auto& t : r.mgr->session("w1")->transcript) said += t.text.find("made up") != std::string::npos ? 1 : 0;
-    CHECK(said == 1 && r.mgr->session("w1")->failed_starts == 1 && r.mgr->session("w1")->driver_down);
+    // A login refusal after a clean turn parks the queue without spending a failed-start attempt.
+    CHECK(said == 1 && r.mgr->session("w1")->driver_down);
+    CHECK(r.mgr->session("w1")->failed_starts == 0 && !r.mgr->session("w1")->starts_held);
     CHECK(r.mgr->session("w1")->queue.size() == 1);
     r.mgr->set_start_refusal(nullptr);
     (void)r.mgr->clear_account_sign_in_hold("account-w1", 1020);
