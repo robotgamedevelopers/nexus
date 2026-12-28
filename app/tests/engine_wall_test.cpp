@@ -2354,6 +2354,23 @@ done
                                          std::string(drv::harness_name(h)).c_str(), wst.message().c_str());
                             return;
                         }
+#if defined(__APPLE__)
+                        if (h == drv::Harness::Claude || h == drv::Harness::Codex) {
+                            // These launch fixtures name no MCP socket. Their provider route must not open
+                            // localhost listeners or a path to the server's Unix control sockets.
+                            CHECK(spec.argv.size() > 2 && spec.argv[0] == "/usr/bin/sandbox-exec" && spec.argv[1] == "-p");
+                            if (spec.argv.size() > 2) {
+                                const auto& profile = spec.argv[2];
+                                CHECK(profile.find("(allow network-outbound (remote tcp \"*:443\"))") != std::string::npos);
+                                CHECK(profile.find("(allow network-outbound (remote ip)") == std::string::npos);
+                                CHECK(profile.find("localhost:*") == std::string::npos);
+                                CHECK(profile.find("(allow network-bind") == std::string::npos);
+                                CHECK(profile.find("(allow network-inbound") == std::string::npos);
+                                CHECK(profile.find("(allow network-outbound (subpath") == std::string::npos);
+                                CHECK(profile.find("network-outbound (literal (param \"SOCK") == std::string::npos);
+                            }
+                        }
+#endif
                         if (!empty_home) {
                             struct stat tst{};
                             const std::string want_tmp = spec.env.at("TMPDIR");
