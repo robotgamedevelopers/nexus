@@ -123,7 +123,15 @@ bus::WakeDeliveryOutcome EngineBusWakeSink::deliver(const bus::WakeDeliveryReque
         return out;
     }
     std::uint64_t turn_id = 0;
-    const auto st = drivers_.submit_bus_prompt(sid, req.prompt, give, &turn_id, /*is_peer=*/req.peer_talk, req.bus_shown);
+    bool delivery_uncertain = false;
+    const auto st = drivers_.submit_bus_prompt(sid, req.prompt, give, &turn_id, /*is_peer=*/req.peer_talk, req.bus_shown,
+                                               &delivery_uncertain);
+    if (delivery_uncertain) {
+        // The stopped driver left durable Sending evidence. Reconciliation records the uncertainty.
+        out.kind = bus::WakeDeliveryOutcome::Kind::DispatchedPendingConfirm;
+        out.detail = "delivery could not be confirmed for driver session " + sid;
+        return out;
+    }
     if (st.is_ok()) {
         // Turn 0: it joined the session's queue (an earlier prompt still waiting), which is stored and which the driver
         // sends itself. The driver has it, so the bus must not give it again (AppRestart.tla QueuedIsBusy).

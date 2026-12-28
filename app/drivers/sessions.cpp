@@ -1340,9 +1340,10 @@ struct BusGiveScope {
 
 Status DriverSessionManager::submit_bus_prompt(const std::string& session_id, std::string prompt, const BusGive& give,
                                                std::uint64_t* turn_out, bool is_peer,
-                                               std::optional<std::vector<std::string>> bus_shown) {
+                                               std::optional<std::vector<std::string>> bus_shown,
+                                               bool* delivery_uncertain) {
     BusGiveScope scope(bus_give_, bus_give_session_, give, session_id);
-    return submit_prompt(session_id, std::move(prompt), turn_out, is_peer, 0, std::move(bus_shown));
+    return submit_prompt(session_id, std::move(prompt), turn_out, is_peer, 0, std::move(bus_shown), delivery_uncertain);
 }
 
 Status DriverSessionManager::steer_bus_turn(const std::string& session_id, std::string text, const BusGive& give,
@@ -2649,7 +2650,7 @@ bool DriverSessionManager::unwritten_work_fits(const Runtime& rt) const {
 Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt, bool is_wake,
                                                 std::uint64_t now_ms, std::uint64_t* turn_out,
                                                 bool is_peer, const SessionSnapshot::QueuedPrompt* queued,
-                                                bool adopt, bool* queue_restored) {
+                                                bool adopt, bool* queue_restored, bool* delivery_uncertain) {
     (void)now_ms;
     if (rt.snap.open_turn != 0 && !faults_.allow_overlapping_turns) {
         return Status::conflict("OneTurn invariant: session already has open turn " +
@@ -2902,7 +2903,13 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
             rt.unsent_prompt = line;
         } else if (model_waits) {
             ws = send_muse_model(rt, line);  // muse_host.cpp: the prompt goes at its answer
-        } else if (!adopt) ws = rt.proc->write_line(line);
+        } else if (!adopt) {
+            const auto written = rt.proc->write_line_with_evidence(line);
+            ws = written.status;
+            if (!ws.is_ok() && !written.definitely_unwritten) {
+                uncertain_write = "The driver reported a write failure: " + ws.message();
+            }
+        }
         if (ws.is_ok() && !rt.unsent_prompt.empty()) {
             if (timer_only) {
                 SessionSnapshot::QueuedPrompt timer{scrub_text(prompt), is_peer, is_wake, true};
@@ -2936,6 +2943,7 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
         error.turn = turn;
         error.cause = "Delivery could not be confirmed. Check the transcript before retrying. " + uncertain_write;
         if (turn_out) *turn_out = turn;
+        if (delivery_uncertain) *delivery_uncertain = true;
         // Its Error closes the turn and commits; a failed commit is returned as it is (fail-stop), never retried.
         return apply_driver_message(rt, error, now_ms);
     }
@@ -3025,8 +3033,8 @@ Status DriverSessionManager::drain_queue_internal(Runtime& rt, std::uint64_t now
                                        &next_p, /*adopt=*/false, &queue_restored);
         after_queued_open(rt, os.is_ok());
         if (os.is_ok() && persons) settle_held_wakes(rt, effective_now);
-        // A throw consumes the turn even if its error cannot be stored. A rejected
-        // write has already put the prompt back as part of its rollback.
+        // An uncertain write consumes the turn even if its error cannot be stored. A
+        // proven zero-byte write has already restored the prompt as part of its rollback.
         if (os.is_ok() || rt.snap.next_turn != next_turn || queue_restored) return os;
         if (os.message() == kPromptLineTooLarge || os.message() == kSessionRecordTooLarge) {
             const std::string why =
@@ -3099,8 +3107,11 @@ Status DriverSessionManager::keep_refused_prompt(Runtime& rt, std::string_view p
 
 Status DriverSessionManager::submit_prompt(const std::string& session_id, std::string prompt,
                                            std::uint64_t* turn_out, bool is_peer, std::uint64_t now_ms,
-                                           std::optional<std::vector<std::string>> bus_shown) {
-    Status st = submit_prompt_internal(session_id, std::move(prompt), turn_out, is_peer, now_ms, std::move(bus_shown));
+                                           std::optional<std::vector<std::string>> bus_shown,
+                                           bool* delivery_uncertain) {
+    if (delivery_uncertain) *delivery_uncertain = false;
+    Status st = submit_prompt_internal(session_id, std::move(prompt), turn_out, is_peer, now_ms,
+                                       std::move(bus_shown), delivery_uncertain);
     // The person's prompt is the end of a restart that was still starting (AppRestart.tla DoPrompt).
     if (st.is_ok() && !is_peer) clear_pending_restart(sessions_.find(session_id)->second.snap.config.ai_name);
     return st;
@@ -3108,7 +3119,8 @@ Status DriverSessionManager::submit_prompt(const std::string& session_id, std::s
 
 Status DriverSessionManager::submit_prompt_internal(const std::string& session_id, std::string prompt,
                                                     std::uint64_t* turn_out, bool is_peer, std::uint64_t now_ms,
-                                                    std::optional<std::vector<std::string>> bus_shown) {
+                                                    std::optional<std::vector<std::string>> bus_shown,
+                                                    bool* delivery_uncertain) {
     if (!is_peer && prompt.empty()) return Status::refused("prompt is empty");
     if (now_ms > 0) last_now_ms_ = now_ms;
     const std::uint64_t effective_now = (now_ms > 0) ? now_ms : last_now_ms_;
@@ -3293,7 +3305,8 @@ Status DriverSessionManager::submit_prompt_internal(const std::string& session_i
     const std::string kept = is_peer ? std::string() : prompt;
     SessionSnapshot::QueuedPrompt shown{{}, is_peer, false, false, std::move(bus_shown)};
     shown.resumes_stopped_session = person_first;
-    Status os = open_turn_internal(rt, std::move(prompt), false, effective_now, turn_out, is_peer, &shown);
+    Status os = open_turn_internal(rt, std::move(prompt), false, effective_now, turn_out, is_peer, &shown,
+                                   /*adopt=*/false, /*queue_restored=*/nullptr, delivery_uncertain);
     if (os.is_ok() && !is_peer) settle_held_wakes(rt, effective_now);
     if (!os.is_ok() && !is_peer && (rt.start_refused || rt.start_failed) && rt.snap.open_turn == 0 && rt.snap.next_turn == previous_turn) {
         // No driver would start, for whatever reason: what the person wrote is taken all the same. It waits at the front

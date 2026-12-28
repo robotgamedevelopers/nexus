@@ -5581,13 +5581,17 @@ void test_h3_large_prompt_and_write_failure_rollback() {
     }
 #endif
 
-    // 2b. Failing write_line (broken pipe / OS error) MUST roll back open_turn to 0 and not wedge!
+    // 2b. A write rejected before any bytes are accepted rolls back open_turn to 0.
     {
         class FailingWriteHandle final : public ProcessHandle {
         public:
             bool fail_write = true;
-            Status write_line(std::string_view) override {
-                return fail_write ? Status::failed("simulated EPIPE") : Status::ok();
+            Status write_line(std::string_view line) override {
+                return write_line_with_evidence(line).status;
+            }
+            ProcessWriteResult write_line_with_evidence(std::string_view) override {
+                if (fail_write) return {Status::failed("simulated EPIPE"), true};
+                return {Status::ok()};
             }
             Status close_stdin() override { return Status::ok(); }
             Status read_lines(int, std::vector<std::string>& lines_out, bool& eof_out) override {
@@ -5742,11 +5746,14 @@ void test_h3_large_prompt_and_write_failure_rollback() {
             std::vector<std::string> written;
             std::vector<std::string> stdout_lines;  // what the harness says next (the session open's answer)
             Status write_line(std::string_view line) override {
+                return write_line_with_evidence(line).status;
+            }
+            ProcessWriteResult write_line_with_evidence(std::string_view line) override {
                 if (fail_turn && line.find("session/prompt") != std::string_view::npos) {
-                    return Status::failed("simulated turn EPIPE");
+                    return {Status::failed("simulated turn EPIPE"), true};
                 }
                 written.emplace_back(line);
-                return Status::ok();
+                return {Status::ok()};
             }
             Status close_stdin() override { return Status::ok(); }
             Status read_lines(int, std::vector<std::string>& lines_out, bool& eof_out) override {
@@ -5852,11 +5859,14 @@ void test_h3_large_prompt_and_write_failure_rollback() {
         class FailAfterOpenHandle final : public ProcessHandle {
         public:
             st::MemFs* mem_fs = nullptr;
-            Status write_line(std::string_view) override {
+            Status write_line(std::string_view line) override {
+                return write_line_with_evidence(line).status;
+            }
+            ProcessWriteResult write_line_with_evidence(std::string_view) override {
                 // Arms MemFs write failures as write_line fails: the open's own commit has already landed, and the
                 // put-back of the record before it is the write these armed failures refuse.
                 if (mem_fs) mem_fs->fail_next_write(4);
-                return Status::failed("simulated EPIPE");
+                return {Status::failed("simulated EPIPE"), true};
             }
             Status close_stdin() override { return Status::ok(); }
             Status read_lines(int, std::vector<std::string>& lines_out, bool& eof_out) override {
@@ -5963,12 +5973,16 @@ namespace pr1280 {
 
 class ScriptedHandle final : public ProcessHandle {
 public:
-    ScriptedHandle(const bool* fail, int* attempts) : fail_(fail), attempts_(attempts) {}
+    ScriptedHandle(const bool* fail, int* attempts, const bool* definitely_unwritten)
+        : fail_(fail), attempts_(attempts), definitely_unwritten_(definitely_unwritten) {}
     Status write_line(std::string_view line) override {
+        return write_line_with_evidence(line).status;
+    }
+    ProcessWriteResult write_line_with_evidence(std::string_view line) override {
         ++*attempts_;
-        if (*fail_) return Status::failed("simulated EPIPE");
+        if (*fail_) return {Status::failed("simulated EPIPE"), *definitely_unwritten_};
         written.emplace_back(line);
-        return Status::ok();
+        return {Status::ok()};
     }
     Status close_stdin() override { return Status::ok(); }
     Status read_lines(int, std::vector<std::string>& lines_out, bool& eof_out) override {
@@ -5984,15 +5998,17 @@ public:
 private:
     const bool* fail_;
     int* attempts_;
+    const bool* definitely_unwritten_;
 };
 
 class ScriptedHost final : public ProcessHost {
 public:
     bool fail_writes = false;
+    bool writes_definitely_unwritten = true;
     int write_attempts = 0;  // every write_line, failed or not: one try per event, never a hot loop
     ScriptedHandle* last = nullptr;
     Status spawn(const HarnessLaunchSpec&, const std::vector<int>&, std::unique_ptr<ProcessHandle>& out) override {
-        auto h = std::make_unique<ScriptedHandle>(&fail_writes, &write_attempts);
+        auto h = std::make_unique<ScriptedHandle>(&fail_writes, &write_attempts, &writes_definitely_unwritten);
         last = h.get();
         out = std::move(h);
         return Status::ok();
@@ -6411,6 +6427,62 @@ void test_pr1280_failed_open_keeps_queue_steers_and_no_phantom() {
     }
 
     std::printf("  PASS test_pr1280_failed_open_keeps_queue_steers_and_no_phantom\n");
+}
+
+void test_direct_queued_write_requires_evidence_to_retry() {
+    constexpr const char* first = "first waiting prompt";
+    constexpr const char* later = "second waiting prompt";
+    for (const bool definitely_unwritten : {true, false}) {
+        pr1280::Rig r("/direct-queued-write", Harness::Mock);
+        CHECK(r.mgr->submit_prompt("s", "open a turn").is_ok());
+        CHECK(r.mgr->submit_prompt("s", first).is_ok());
+        CHECK(r.mgr->submit_prompt("s", later).is_ok());
+        CHECK(r.snap().open_turn == 1 && r.snap().queue.size() == 2);
+        const auto pid = r.mgr->driver_pid("s");
+        CHECK(pid > 0);
+        const int attempts = r.host.write_attempts;
+
+        r.host.fail_writes = true;
+        r.host.writes_definitely_unwritten = definitely_unwritten;
+        const Status result = r.feed(pr1280::mock_done(1), 2000);
+        CHECK(r.host.write_attempts == attempts + 1);
+        CHECK(r.snap().open_turn == 0);
+        const auto check_queue = [&](const SessionSnapshot& snap) {
+            CHECK(snap.queue.size() == (definitely_unwritten ? 2u : 1u));
+            CHECK(!snap.queue.empty() && snap.queue.front().text == (definitely_unwritten ? first : later));
+            CHECK(!snap.queue.empty() && snap.queue.back().text == later);
+        };
+        check_queue(r.snap());
+        st::Bytes raw;
+        SessionSnapshot saved;
+        CHECK(r.store->try_get_bytes(DriverSessionManager::kSessionKind, "s", raw));
+        CHECK(decode_session_record(st::ByteSpan(raw), saved).is_ok());
+        CHECK(saved.open_turn == 0);
+        check_queue(saved);
+
+        constexpr const char* uncertain = "Delivery could not be confirmed.";
+        if (definitely_unwritten) {
+            CHECK(!result.is_ok());
+            CHECK(r.mgr->driver_pid("s") == pid && r.snap().driver_alive);
+            CHECK(r.snap().last_error_message.find(uncertain) == std::string::npos);
+        } else {
+            CHECK(r.mgr->driver_pid("s") == -1 && !r.snap().driver_alive);
+            CHECK(r.snap().last_error_message.find(uncertain) != std::string::npos);
+            CHECK(saved.last_error_message.find(uncertain) != std::string::npos);
+        }
+
+        r.host.fail_writes = false;
+        CHECK(r.mgr->admin_start("s", true, 2100).is_ok());
+        CHECK(r.snap().open_turn != 0 && r.host.write_attempts == attempts + 2);
+        CHECK(r.host.last->written.back().find(definitely_unwritten ? first : later) != std::string::npos);
+        CHECK(r.host.last->written.back().find(definitely_unwritten ? later : first) == std::string::npos);
+        if (definitely_unwritten) {
+            CHECK(r.feed(pr1280::mock_done(r.snap().open_turn), 2200).is_ok());
+            CHECK(r.host.write_attempts == attempts + 3);
+            CHECK(r.host.last->written.back().find(later) != std::string::npos);
+        }
+        CHECK(r.snap().queue.empty());
+    }
 }
 
 void test_muse_waiting_steer_requires_a_recoverable_prompt_frame() {
@@ -10140,6 +10212,7 @@ int main(int argc, char** argv) {
         test_h20_corrupt_session_quarantined_without_bricking_open();
         test_driver_terminal_outcomes_project_matching_turn();
         test_pr1280_failed_open_keeps_queue_steers_and_no_phantom();
+        test_direct_queued_write_requires_evidence_to_retry();
         test_muse_waiting_steer_requires_a_recoverable_prompt_frame();
         test_pr1280_record_cap_steer_escape_and_wake();
         test_terminal_projection_persists_until_next_turn();

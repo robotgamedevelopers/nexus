@@ -513,7 +513,8 @@ public:
     // sender, a newline, the text), an entry each when the turn opens; empty shows none, and left out shows the prompt.
     Status submit_prompt(const std::string& session_id, std::string prompt, std::uint64_t* turn_out = nullptr,
                          bool is_peer = false, std::uint64_t now_ms = 0,
-                         std::optional<std::vector<std::string>> bus_shown = std::nullopt);
+                         std::optional<std::vector<std::string>> bus_shown = std::nullopt,
+                         bool* delivery_uncertain = nullptr);
 
     // Tracks blocked MCP tool waits for live person-steer preemption on prompt-queuing harnesses (Antigravity).
     Status begin_mcp_wait(const std::string& session_id, std::string call_id, std::string tool_name = "mcp");
@@ -530,7 +531,8 @@ public:
     // is stored in one transaction with the bus attempt (bus_given.h); bus_given reads it back by bus session.
     Status submit_bus_prompt(const std::string& session_id, std::string prompt, const BusGive& give,
                              std::uint64_t* turn_out = nullptr, bool is_peer = true,
-                             std::optional<std::vector<std::string>> bus_shown = std::nullopt);
+                             std::optional<std::vector<std::string>> bus_shown = std::nullopt,
+                             bool* delivery_uncertain = nullptr);
     Status steer_bus_turn(const std::string& session_id, std::string text, const BusGive& give,
                           std::optional<std::vector<std::string>> bus_shown = std::nullopt);
     BusGiven bus_given(std::uint64_t bus_session) const;
@@ -916,7 +918,7 @@ private:
     Status open_turn_internal(Runtime& rt, std::string prompt, bool is_wake, std::uint64_t now_ms,
                               std::uint64_t* turn_out, bool is_peer = false,
                               const SessionSnapshot::QueuedPrompt* queued = nullptr, bool adopt = false,
-                              bool* queue_restored = nullptr);
+                              bool* queue_restored = nullptr, bool* delivery_uncertain = nullptr);
     // Opens the harness's own turn as the wake's and gives it the lines the adapter held.
     Status adopt_own_turn(Runtime& rt, std::string prompt, std::uint64_t now_ms);
     // The person stopped the open turn: a prompt not yet written is never sent, and Claude's own turn ends the turn.
@@ -1160,7 +1162,8 @@ private:
                                  const ProcessExit& ex);
     Status submit_prompt_internal(const std::string& session_id, std::string prompt, std::uint64_t* turn_out,
                                   bool is_peer, std::uint64_t now_ms,
-                                  std::optional<std::vector<std::string>> bus_shown = std::nullopt);
+                                  std::optional<std::vector<std::string>> bus_shown,
+                                  bool* delivery_uncertain);
 
     struct ReapingDriver {
         std::string session_id;
