@@ -178,6 +178,23 @@ if(TARGET nexus_app_starlark)
     add_test(NAME app_window_rules_test COMMAND app_window_rules_test ${PROJECT_SOURCE_DIR}/..)
     set_tests_properties(app_window_rules_test PROPERTIES LABELS unit TIMEOUT 60)
 endif()
+
+# Which repositories a nexus_github call can reach: the table, and nightly the real gh against a stand-in for GitHub.
+add_executable(app_github_reach_test github_reach_test.cpp)
+target_compile_definitions(app_github_reach_test PRIVATE ${test_definitions})
+target_link_libraries(app_github_reach_test PRIVATE nexus_app_broker)
+target_include_directories(app_github_reach_test PRIVATE ${PROJECT_SOURCE_DIR}/../core)
+target_compile_options(app_github_reach_test PRIVATE ${test_warnings})
+add_test(NAME app_github_reach_test COMMAND app_github_reach_test)
+set_tests_properties(app_github_reach_test PROPERTIES LABELS unit TIMEOUT 30)
+# Real time: a call as long as a line may be is not read in a time that grows with its square.
+add_test(NAME app_github_reach_long_calls_test COMMAND app_github_reach_test long)
+set_tests_properties(app_github_reach_long_calls_test PROPERTIES LABELS functional TIMEOUT 60)
+if(NOT WIN32)
+    add_test(NAME app_github_reach_nightly_test COMMAND app_github_reach_test stub)
+    set_tests_properties(app_github_reach_nightly_test PROPERTIES LABELS "functional;nightly" TIMEOUT 300)
+endif()
+
 add_executable(app_registry_tool_test registry_tool_test.cpp)
 target_compile_definitions(app_registry_tool_test PRIVATE ${test_definitions})
 target_link_libraries(app_registry_tool_test PRIVATE nexus_app_broker)

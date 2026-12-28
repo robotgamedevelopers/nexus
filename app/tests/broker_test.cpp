@@ -2417,9 +2417,11 @@ void test_github_floor_h10_all_six_bypasses() {
     // 9. Disallowed commands / missing write verbs / local file upload MUST be refused by allowlist!
     const std::vector<std::string> disallowed_cmds = {
         R"({"args":["release","upload","v1.0","/etc/passwd","-R","robotgamedevelopers/nexus"]})",
-        R"({"args":["issue","transfer","1","robotgamedevelopers/other","-R","robotgamedevelopers/nexus"]})",
-        R"({"args":["issue","pin","1","-R","robotgamedevelopers/nexus"]})",
-        R"({"args":["label","clone","robotgamedevelopers/other","-R","robotgamedevelopers/nexus"]})",
+        // (issue transfer and pin, and label clone, are v1's to offer, within one owner: github_reach_test.cpp.)
+        R"({"args":["issue","transfer","1","mas-bandwidth/other","-R","robotgamedevelopers/nexus"]})",
+        R"({"args":["label","clone","mas-bandwidth/other","-R","robotgamedevelopers/nexus"]})",
+        R"({"args":["repo","delete","robotgamedevelopers/nexus"]})",
+        R"({"args":["ssh-key","list"]})",
         R"({"args":["repo","unarchive","robotgamedevelopers/nexus"]})",
         R"({"args":["project","list","--owner","robotgamedevelopers"]})",
         R"({"args":["alias","set","pv","pr view"]})",
@@ -2876,7 +2878,7 @@ void test_h9_no_tmp_defaults_for_github_and_ssh() {
         CHECK(r_good.specs[0].cwd == good_dir);
         bool saw_cfg = false, saw_nonexistent_home = false, saw_no_git_disc = false;
         for (const auto& e : r_good.specs[0].env) {
-            if (e == "GH_CONFIG_DIR=" + good_dir) saw_cfg = true;
+            if (e == "GH_CONFIG_DIR=.") saw_cfg = true;  // its working directory: good_dir here, checked above
             if (e == "HOME=/nonexistent") saw_nonexistent_home = true;
             if (e == "GIT_DISCOVERY_ACROSS_FILESYSTEM=0") saw_no_git_disc = true;
             CHECK(e != "HOME=/tmp");

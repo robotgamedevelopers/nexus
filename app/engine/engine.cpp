@@ -2505,6 +2505,11 @@ Status UnifiedServerEngine::open_components(
     broker_redactor_ = std::make_unique<VaultBrokerRedactorAdapter>(*shared_redactor_);
     broker::BrokerConfig bcfg;
     bcfg.directory.owner = roster_owner_;
+    bcfg.directory.github_every_ai_writes = true;
+    bcfg.directory.github_secret_now = [path = cfg_.state_dir + "/nexus-config/credentials.json"](
+                                           const std::string& ai, std::string& name, std::string& why) {
+        return broker::read_github_secret_name(path, ai, name, why);
+    };
     bcfg.directory.mas_owner = roster_mas_owner_;
     bcfg.directory.server_dir = cfg_.state_dir;
     for (const char* env_key : {"PATH", "LANG", "NOVA_SPRINT_ADDR", "NOVA_CONFIG_DB",
@@ -2568,6 +2573,7 @@ Status UnifiedServerEngine::open_components(
             // Scratch directories a server that died left behind (copies of AIs' files): no run of this one exists yet.
             std::error_code swept;
             std::filesystem::remove_all(broker_dir + "/runs", swept);
+            std::filesystem::remove_all(broker_dir + "/registry", swept);
         }
         std::error_code ec;
         std::filesystem::create_directories(gh_empty, ec);
@@ -3041,9 +3047,11 @@ Status UnifiedServerEngine::open_components(
                 return false;
             }
             std::vector<std::string> env{"NOVA_PG_DSN=" + reg.dsn};
-            vault::SecretBytes password;
-            if (vault_ && vault_->unwrap_secret("server", "server", reg.password_secret, server_pq_id_, password).ok()) {
-                env.push_back("NOVA_PG_PASSWORD=" + std::string(password.view_utf8()));
+            BrokerFleetRead read = with;
+            auto password = std::make_shared<vault::SecretBytes>();
+            if (vault_ && vault_->unwrap_secret("server", "server", reg.password_secret, server_pq_id_, *password).ok()) {
+                read.password = std::move(password);
+                read.private_dir = cfg_.state_dir + "/broker/registry";
             }
             // The read ends on the loop, after the call that asked for it: what is submitted then is still that call's,
             // on its own connection, so closing it ends the run too.
@@ -3057,7 +3065,7 @@ Status UnifiedServerEngine::open_components(
                 active_async_conn_ = conn;
                 done(std::move(snap));
             };
-            const bool sent = submit_fleet_read(*jobs, conn, caller, host, dir, env, with, std::move(on_its_connection), why);
+            const bool sent = submit_fleet_read(*jobs, conn, caller, host, dir, env, read, std::move(on_its_connection), why);
             for (std::string& kv : env) vault::wipe_memory(kv.data(), kv.size());
             return sent;
         };

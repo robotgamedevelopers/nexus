@@ -36,6 +36,13 @@ struct OwnedWorkItem {
     std::string how_to_stop;
 };
 
+// The vault secret that holds `ai`'s GitHub token, as v1.0.80's nexus-config/credentials.json names it (docs/policy.md): the
+// login of the AI's own entry ("ais".<ai>."github"), else of the default's ("default"."github"), and that login's
+// "secret". With no such file, or one that names no login, it stays `name` as given. The file holds names, never a value;
+// its other parts (ssh identities, repository grants) are not read here, as v1's nexus_github read none of it.
+// False: `why` (not the server's own file, not JSON, or a login that is not defined).
+bool read_github_secret_name(const std::string& path, const std::string& ai, std::string& name, std::string& why);
+
 class OwnedWorkLedger {
 public:
     bool declare(const std::string& ai_name, const std::string& what, const std::string& until,
@@ -97,6 +104,13 @@ struct BrokerRunPlan {
     // nexus_secrets exec, the admin's own command: run as its driver is, in no wall of the broker's (v1 tools/secrets
     // store_exec.go; the exec_wall.go wall is for an AI that is not the admin, and v2 gives none of those exec).
     bool as_admin = false;
+    // Files the program reads a secret from, in the run's scratch directory for the run alone (the engine's
+    // WalledRunRequest::BrokerSecretFile): the value of the vault's `vault_name` between `before` and `after`, `name` in what
+    // is redacted. No vault name: a file of `before` alone.
+    struct SecretFile {
+        std::string file, name, vault_name, before, after;
+    };
+    std::vector<SecretFile> secret_files;
     // The process's own bound in ms: never 0 for these tools (a value past FOREVER is clamped to it).
     std::uint64_t timeout_ms = 0;
     // The seconds the call asked for, or its default: the number its timed-out words name.

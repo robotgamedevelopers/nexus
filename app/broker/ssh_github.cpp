@@ -1168,6 +1168,62 @@ BrokerInfraResult handle_ssh(const CallerContext& caller, const JsonValue& args,
     return finish_ssh(caller, plan, out, ledger);
 }
 
+// `gh api search/...`: the one owner most callers may not reach is left out in the query itself, before its words, which
+// stands once: in the endpoint (`search/...?...q=`), or in a field.
+static bool is_api_search(const std::vector<std::string>& args) {
+    return std::any_of(args.begin() + 1, args.end(), [](const std::string& a) {
+        const std::size_t at = a.find_first_not_of('/');
+        return at != std::string::npos && a.compare(at, 7, "search/") == 0;
+    });
+}
+static bool leave_out_of_api_search(std::string& arg) {
+    static const std::string out_of_it = "-user:mas-bandwidth";
+    std::string_view path = arg;
+    while (!path.empty() && path.front() == '/') path.remove_prefix(1);
+    if (path.rfind("search/", 0) == 0) {
+        for (std::size_t at = arg.find('?'); at != std::string::npos; at = arg.find('&', at + 1)) {
+            if (arg.compare(at + 1, 2, "q=") != 0) continue;
+            arg.insert(at + 3, out_of_it + "+");
+            return true;
+        }
+        return false;
+    }
+    for (const std::string_view field : {"q=", "-fq=", "-f=q=", "--raw-field=q="}) {
+        if (arg.rfind(field, 0) == 0) {
+            arg.insert(field.size(), out_of_it + " ");
+            return true;
+        }
+    }
+    return false;
+}
+
+bool read_github_secret_name(const std::string& path, const std::string& ai, std::string& name, std::string& why) {
+    std::string text;
+    bool present = false;
+    if (!read_own_config_file(path, "nexus-config/credentials.json", 64u << 10, text, present, why)) return false;
+    if (!present) return true;
+    const auto refuse = [&why](const std::string& what) {
+        why = "CREDENTIALS REFUSED: nexus-config/credentials.json " + what;
+        return false;
+    };
+    JsonValue doc;
+    std::string perr;
+    if (!parse_json(text, doc, perr) || !doc.is_object()) return refuse("is not a JSON object");
+    const auto under = [](const JsonValue* at, const std::string& key) {
+        return at != nullptr && at->is_object() ? at->find(key) : nullptr;
+    };
+    const JsonValue* login = under(under(under(&doc, "ais"), ai), "github");
+    if (login == nullptr) login = under(under(&doc, "default"), "github");
+    if (login == nullptr) return true;
+    if (!login->is_string()) return refuse("names a \"github\" login that is not text");
+    const JsonValue* secret = under(under(under(&doc, "logins"), login->string_val), "secret");
+    if (secret == nullptr || !secret->is_string() || secret->string_val.empty()) {
+        return refuse("gives \"" + login->string_val + "\" as a GitHub login, and \"logins\" has no \"secret\" for it");
+    }
+    name = secret->string_val;
+    return true;
+}
+
 BrokerRunPlan plan_github(const CallerContext& caller, const JsonValue& args, const PolicyEvaluator& policy,
                           const BrokerDirectory& dir, const std::vector<std::string>& inherited_env) {
     static const std::set<std::string_view> allowed = {"args", "timeoutSeconds"};
@@ -1180,8 +1236,8 @@ BrokerRunPlan plan_github(const CallerContext& caller, const JsonValue& args, co
     }
     std::vector<std::string> gh_args;
     for (const auto& item : arr->array_val) {
-        if (!item.is_string() || item.string_val.empty() || has_nul(item.string_val)) {
-            return refused_plan(make_refusal("", "", "github", caller.access_domain(), {}, "nexus_github: every arg must be a non-empty string"));
+        if (!item.is_string() || (gh_args.empty() && item.string_val.empty()) || has_nul(item.string_val)) {
+            return refused_plan(make_refusal("", "", "github", caller.access_domain(), {}, "nexus_github: every arg must be a string, the first a gh command"));
         }
         gh_args.push_back(item.string_val);
     }
@@ -1192,10 +1248,43 @@ BrokerRunPlan plan_github(const CallerContext& caller, const JsonValue& args, co
 
     std::string repo;
     bool writes = false;
-    if (const std::string floor_err = github_security_floor(gh_args, repo, writes); !floor_err.empty()) {
+    std::vector<std::string> also;
+    if (const std::string floor_err = github_security_floor(gh_args, repo, writes, &also); !floor_err.empty()) {
         return refused_plan(make_refusal(gh_args[0], repo, "github." + gh_args[0], caller.access_domain(), {}, floor_err));
     }
 
+    // The one owner most callers may not reach (policy.cpp).
+    const auto may = [&](const std::string& target, bool writing) {
+        return policy.evaluate(PolicyQuery{caller, "nexus_github", gh_args[0], target, writing, args});
+    };
+    if (!may("mas-bandwidth/*", false).allowed) {
+        if (gh_args[0] == "search") {
+            // Whatever it names as its scope, GitHub leaves that owner out.
+            if (std::find(gh_args.begin(), gh_args.end(), "--") == gh_args.end()) gh_args.emplace_back("--");
+            gh_args.emplace_back("-user:mas-bandwidth");
+        }
+        if (gh_args[0] == "api" && is_api_search(gh_args)) {
+            bool left_out = false;
+            for (std::size_t i = 1; i < gh_args.size() && !left_out; ++i) left_out = leave_out_of_api_search(gh_args[i]);
+            if (!left_out) {
+                return refused_plan(make_refusal(gh_args[0], repo, "github", caller.access_domain(), {},
+                    "SEC-02 REFUSED: gh api search: give the query as q=, in the endpoint or with -f"));
+            }
+        }
+        if (std::find(also.begin(), also.end(), kGithubById) != also.end()) {
+            return refused_plan(make_refusal(gh_args[0], repo, "github.write", caller.access_domain(), {},
+                "SEC-02 REFUSED: a GraphQL mutation names its object by an id, which does not say whose it is. Use gh pr, gh "
+                "issue, or gh api repos/<owner>/<repo>/..., which do."));
+        }
+    }
+    std::set<std::string> owners;
+    for (const std::string& other : also) {
+        if (other == kGithubById || !owners.insert(other).second) continue;
+        // A transfer writes there too. (No arguments: there may be many of these, and none of them is the call's own.)
+        const PolicyDecision dec = policy.evaluate(PolicyQuery{caller, "nexus_github", gh_args[0], other,
+                                                               writes && gh_args[0] == "issue", JsonValue::make_object()});
+        if (!dec.allowed) return refused_plan(make_refusal(gh_args[0], other, dec.capability, dec.domain, dec.key_names, dec.reason));
+    }
     PolicyQuery pq{caller, "nexus_github", gh_args[0], repo, writes, args};
     const PolicyDecision dec = policy.evaluate(pq);
     if (!dec.allowed) return refused_plan(make_refusal(gh_args[0], repo, dec.capability, dec.domain, dec.key_names, dec.reason));
@@ -1217,9 +1306,21 @@ BrokerRunPlan plan_github(const CallerContext& caller, const JsonValue& args, co
     plan.spec.argv.push_back(plan.spec.program);
     plan.spec.argv.insert(plan.spec.argv.end(), gh_args.begin(), gh_args.end());
     plan.spec.env = clean_gh_env(inherited_env, dir.github_config_dir);
-    // The token gh reads (GH_TOKEN), from the vault secret dir.github_secret_name: put in gh's environment by the
-    // runner after its plan, never in argv or in this plan, and redacted from what gh prints.
-    if (!dir.github_secret_name.empty()) plan.secret_env.emplace_back("GH_TOKEN", dir.github_secret_name);
+    // The token gh reads, from the vault secret `secret`: written by the runner after its plan, never in argv, the
+    // environment or this plan, and redacted from what gh prints.
+    std::string secret = dir.github_secret_name, unnamed;
+    if (dir.github_secret_now && !dir.github_secret_now(caller.ai_name, secret, unnamed)) {
+        return refused_plan(make_refusal(gh_args[0], repo, dec.capability, dec.domain, {}, unnamed));
+    }
+    if (!secret.empty()) {
+        // gh's own files, in the run's scratch directory (its working directory): never GH_TOKEN, which any program of this
+        // login can read on macOS while gh runs. "version" keeps gh from rewriting them.
+        plan.secret_files.push_back({"config.yml", "", "", "version: \"1\"\ngit_protocol: https\nprompt: disabled\n", ""});
+        plan.secret_files.push_back({"hosts.yml", "GH_TOKEN", secret, "github.com:\n    oauth_token: \"", "\"\n"});
+        for (std::string& kv : plan.spec.env) {
+            if (kv.rfind("GH_CONFIG_DIR=", 0) == 0) kv = "GH_CONFIG_DIR=.";
+        }
+    }
     // The broker's wall: gh's own config directory read-only, HTTPS out.
     plan.grant_read_dirs = {dir.github_config_dir};
     plan.grant_net_tcp = {"443"};
@@ -1233,6 +1334,9 @@ BrokerRunPlan plan_github(const CallerContext& caller, const JsonValue& args, co
     if (gh_args.size() > 1 && !gh_args[1].empty() && gh_args[1].front() != '-') plan.what += " " + gh_args[1];
     plan.domain = dec.domain;
     plan.key_names = dec.key_names;
+    for (std::string& key : plan.key_names) {
+        if (key == dir.github_secret_name) key = secret;  // the name that was used
+    }
     return plan;
 }
 

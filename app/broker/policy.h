@@ -92,9 +92,15 @@ struct BrokerDirectory {
     std::function<std::string()> ssh_job_id;
     std::string github_config_dir;
     std::string github_secret_name = "GH_TOKEN";
+    // Set (the engine: read_github_secret_name on the server's own file, so an edit holds from the next call): the vault
+    // secret whose value is `ai`'s GitHub token. False: `why`.
+    std::function<bool(const std::string& ai, std::string& name, std::string& why)> github_secret_now;
     // The gh nexus_github runs; empty: resolve_github_program's fixed list (ssh_github.h).
     std::string github_program;
     std::vector<std::string> known_secret_names;
+    // v1: every AI does the work of pull requests, issues, reviews and runs, on the closed lists (github_security_floor,
+    // github_api_rule.h). The engine sets it; unset, a write needs the admin or one of the grants below.
+    bool github_every_ai_writes = false;
     std::set<std::string> github_write_ais;
     std::map<std::string, std::set<std::string>> github_write_repos;
     std::vector<std::string> allowed_workspace_roots;
@@ -167,7 +173,14 @@ bool resolve_ssh_keys(const CallerContext& caller, std::string_view mas_owner, s
                       std::string& why);
 
 // SEC-02 hard GitHub safety floor: never bypassed by Starlark policy.
-std::string github_security_floor(const std::vector<std::string>& args, std::string& out_repo, bool& out_writes);
+// In `also`: the call names its object by an id (a GraphQL mutation), which says no repository.
+inline constexpr const char* kGithubById = "<by id>";
+
+// What a nexus_github call may be, for every caller: "" and what it reaches (out_repo: <owner>/<repo>, <owner>/* for an
+// owner's whole, "" for no repository or, for `gh search`, no one owner) and whether it writes; else the refusal. `also`:
+// what else it names (<owner>/<repo> or <owner>/*), each of which the caller must be allowed as well.
+std::string github_security_floor(const std::vector<std::string>& args, std::string& out_repo, bool& out_writes,
+                                  std::vector<std::string>* also = nullptr);
 
 // Server-minted HMAC-SHA256 session capability binding CallerContext + Unix socket peer UID verification (F8).
 std::string mint_broker_session_token(std::string_view secret_key, const CallerContext& caller);
