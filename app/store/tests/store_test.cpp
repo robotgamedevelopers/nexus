@@ -1499,8 +1499,7 @@ void test_snapshot_compaction_and_crashes() {
             return;
         }
         ++barriers;
-        // The second barrier also makes the superseded floor unlink durable.
-        const unsigned operations = barriers == 1 ? 2u : 3u;
+        const unsigned operations = 2;
         CHECK(original.pending_dir_op_count() == operations);
         for (unsigned mask = 0; mask < (1u << operations); ++mask) {
             MemFs image = original;

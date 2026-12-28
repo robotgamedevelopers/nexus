@@ -135,19 +135,21 @@ bool check_l6_handover(const fs::path& state) {
             return l6_step_failed(__LINE__);
         second.finish();
         if (second.result != ci::kOpenRefusedExit) return l6_step_failed(__LINE__);
-        // So are a state directory that is none, and a roster that does not read: said after the hello, never a failed start.
+        // So is a state directory that is none: said after the hello, never a failed start. A roster that does not read is no
+        // refusal at all.
         ae::EngineConfig nowhere = cfg;
         nowhere.state_dir = "not/absolute";
         ae::EngineConfig typo = cfg;
         typo.state_dir = state.string() + "-typo";
         fs::create_directories(typo.state_dir + "/nexus-config");
         std::ofstream(typo.state_dir + "/nexus-config/ais.json") << "{\"version\":2,\"ais\":[";
-        for (const ae::EngineConfig& bad : {nowhere, typo}) {
-            L6Server third;
-            if (!third.start(bad, false) || third.receive(ci::MessageKind::ready, reply)) return l6_step_failed(__LINE__);
-            third.finish();
-            if (third.result != ci::kOpenRefusedExit || third.options.error_buf[0] == '\0') return l6_step_failed(__LINE__);
-        }
+        L6Server third, fourth;
+        if (!third.start(nowhere, false) || third.receive(ci::MessageKind::ready, reply)) return l6_step_failed(__LINE__);
+        third.finish();
+        if (third.result != ci::kOpenRefusedExit || third.options.error_buf[0] == '\0') return l6_step_failed(__LINE__);
+        if (!fourth.start(typo, false) || !fourth.receive(ci::MessageKind::ready, reply)) return l6_step_failed(__LINE__);
+        fourth.finish();
+        if (fourth.result != 0) return l6_step_failed(__LINE__);
     }
 
     ci::Message drain{};

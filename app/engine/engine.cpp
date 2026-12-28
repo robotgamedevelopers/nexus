@@ -1040,12 +1040,25 @@ void keep_last_roster(const std::string& state_dir, const ConfiguredRoster& rost
     bool there = false;
     std::string was;
     if (read_roster_file(path, there, was).ok() && there && was == text) return;
-    if (const Status kept = core::platform::durable_replace(path, text.data(), text.size()); !kept.ok()) {
-        std::error_code ec;
-        std::filesystem::remove(path, ec);
-        std::fprintf(stderr, "nexus-server: %s was not written, so a mistake in ais.json has nothing to go back to: %s\n",
-                     path.c_str(), kept.what.c_str());
+    const Status kept = core::platform::durable_replace(path, text.data(), text.size());    // the old one stays until this is whole
+    if (kept.ok()) return;
+    // A full disk, say. The old one is still worth going back to, unless it would give back what these files take away.
+    bool gives_back = false;
+    if (const auto old = there ? decode_last_roster(was) : std::nullopt) {
+        const OpenRosterDecision before = decide_open_roster(old->accounts, old->ais, roster.owner);
+        for (const auto& ai : before.registry.ais) {
+            const auto now = std::find_if(roster.registry.ais.begin(), roster.registry.ais.end(),
+                                          [&](const auto& other) { return other.name == ai.name; });
+            gives_back = gives_back || now == roster.registry.ais.end() || (ai.admin && !now->admin) || (!ai.limit && now->limit) ||
+                         std::any_of(ai.accounts.begin(), ai.accounts.end(), [&](const std::string& account) {
+                             return std::find(now->accounts.begin(), now->accounts.end(), account) == now->accounts.end();
+                         });
+        }
     }
+    std::error_code ec;
+    if (gives_back) std::filesystem::remove(path, ec);
+    std::fprintf(stderr, "nexus-server: %s was not written, so a mistake in ais.json goes back to %s: %s\n", path.c_str(),
+                 there && !gives_back ? "the files before these" : "no earlier ones", kept.what.c_str());
 }
 
 Status fill_roster_from_config(const std::string& state_dir, ConfiguredRoster& out) {
@@ -9124,6 +9137,10 @@ core::platform::Status give_handover_owner(migration::HandoverOptions& opts) {
     if (!opts.owner.empty() && !opts.mas_owner.empty()) return core::platform::Status{};
     ConfiguredRoster roster;
     if (core::platform::Status rs = load_configured_roster(opts.v1.v1_server_dir, roster); !rs.ok()) return rs;
+    // An install is moved from files that are right; what is wrong in them is mended first.
+    if (roster.incomplete && !roster.notices.empty()) {
+        return core::platform::Status{core::platform::Code::invalid, 0, roster.notices.front()};
+    }
     if (opts.owner.empty()) opts.owner = std::move(roster.owner);
     if (opts.mas_owner.empty()) opts.mas_owner = std::move(roster.mas_owner);
     return core::platform::Status{};

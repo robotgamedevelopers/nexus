@@ -438,7 +438,8 @@ void run(const std::string& self, const std::string& root) {
         nexus.until([&] {
             return store::Store::open(*files, (nexus.state() / "store").string(), store::OpenOptions{}, held).is_ok();
         }, "the store is taken before the next server has it");
-        nexus.until([&] { return nexus.pair().last_failure().find("The server cannot open: A2 Store::open") == 0; },
+        nexus.until([&] { return nexus.pair().last_failure().find("The server cannot open: ") == 0 &&
+                                       nexus.pair().last_failure().find("locked by another writer") != std::string::npos; },
                     "the person is told why there is no server");
         require(nexus.presenter().snapshot().rescue_active, "in the rescue view");
         require(held->close().is_ok(), "the store is let go");

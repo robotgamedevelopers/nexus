@@ -110,7 +110,7 @@ Damaged == \/ Later
            \/ Bug # "nofloor" /\ (floor = -1 \/ floor > Last(log))
 Find ==
     /\ pc = "down"
-    /\ (Bug = "refuse" => Len(log) = 0 \/ floor <= log[Len(log)].seq)
+    /\ (Bug = "refuse" => floor <= (IF Len(log) = 0 THEN 0 ELSE log[Len(log)].seq))
     /\ IF Damaged
        THEN /\ pc' = IF Bug = "notelast" THEN "noted" ELSE "found"
             /\ lost' = {c \in acked : c.seq > Last(log) /\ c.seq <= Known}

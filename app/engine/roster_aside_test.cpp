@@ -156,7 +156,10 @@ void test_ais_not_json() {
     CHECK(d.ok);
     CHECK(d.registry.ais.empty());
     CHECK(has_account(d, "pat"));
-    CHECK(has_line(d, "nexus-server: ais.json: the file is not a JSON object and is set aside; no AIs are loaded from it"));
+    CHECK(std::any_of(d.notices.begin(), d.notices.end(), [](const std::string& line) {
+        return line.find("nexus-server: ais.json: the file is not a JSON object (line 1: ") == 0 &&
+               line.find(") and is set aside; no AIs are loaded from it") != std::string::npos;
+    }));
     CHECK(has_line(d, kNoAdmin));
     check_bytes(w);
 
@@ -622,6 +625,7 @@ void test_incomplete_roster_preserves_vault_admin_until_confirmed_removal() {
     CHECK(read_all(w.root / "nexus-config" / "ais.json") == ais_back);
 
     write_text(w.root / "nexus-config" / "ais.json", ais_aside);
+    fs::remove(w.root / "nexus-config" / "roster.last");    // no last files: the entry is set aside
     CHECK(eng.reload_configured_roster().ok());
     const auto* ada_aside = eng.vault().find_seat("ada");
     CHECK(ada_aside != nullptr && ada_aside->is_admin);
@@ -884,6 +888,7 @@ void test_incomplete_roster_keeps_stored_ai_and_tab() {
     }).is_ok());
 
     write_text(ais_path, incomplete);
+    fs::remove(w.root / "nexus-config" / "roster.last");    // no last files: the entry is set aside
     CHECK(eng.reload_configured_roster().ok());
     check_row("ai:ada", "admin");
     check_bee_rows();

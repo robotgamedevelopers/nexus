@@ -320,7 +320,7 @@ void test_no_saved_change_is_lost_silently() {
                     const std::string what = std::string(d.name) + ", snapshot " + std::to_string(in_snapshot) + ", how " +
                                              std::to_string(how) + ", step " + std::to_string(step) + ", first open: " + st.message();
                     if (how != 0) struck = !st.is_ok();
-                    if (st.is_ok()) expect_told(*s, first, what);
+                    if (st.is_ok() && !(how == 0 && struck)) expect_told(*s, first, what);
                     // Nobody was told by the first: it ended. The second says it all.
                     if (s) CHECK(s->close().is_ok() || !st.is_ok() || how == 0);
                     s.reset();

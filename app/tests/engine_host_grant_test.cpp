@@ -185,8 +185,9 @@ int main() {
         CHECK(load_with("\"owner\":\"glenn\",", old_name).ok());
         CHECK(old_name.owner == "glenn" && old_name.mas_owner.empty());
         engine::ConfiguredRoster bad;
-        CHECK(!load_with("\"owner\":\"orla\",\"mas_owner\":\"../ives\",", bad).ok());
-        CHECK(!load_with("\"owner\":\"orla\",\"mas_owner\":7,", bad).ok());
+        // Set aside, and nobody has it: the server opens.
+        CHECK(load_with("\"owner\":\"orla\",\"mas_owner\":\"../ives\",", bad).ok() && bad.mas_owner.empty() && bad.incomplete);
+        CHECK(load_with("\"owner\":\"orla\",\"mas_owner\":7,", bad).ok() && bad.mas_owner.empty() && bad.incomplete);
 
         // The cutover records the same owner on the seats it migrates; one already given stays, a bad config refuses.
         nexus::app::migration::HandoverOptions handover;
