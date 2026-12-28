@@ -1872,7 +1872,22 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
         }
         push_unique(plan.deny_dirs, clean);
         const std::string real = real_if_exists(clean);
-        if (!real.empty() && bad_path_chars(host.os, real).empty()) push_unique(plan.deny_dirs, real);
+        const bool valid_real = !real.empty() && bad_path_chars(host.os, real).empty();
+        if (valid_real) push_unique(plan.deny_dirs, real);
+        if (!plan.unwalled && host.os == TargetOS::linux_os &&
+            (std::find(spec.deny_dirs.begin(), spec.deny_dirs.end(), d) != spec.deny_dirs.end() ||
+             std::find(spec.inner_deny_dirs.begin(), spec.inner_deny_dirs.end(), d) != spec.inner_deny_dirs.end())) {
+            // Linux grants these roots implicitly. As in v1, refuse a configured deny the grant cannot honor.
+            const auto& roots = linux_system_roots();
+            const auto root = std::find_if(roots.begin(), roots.end(), [&](const std::string& system_root) {
+                return under_path(clean, system_root) || (valid_real && under_path(real, system_root));
+            });
+            if (root != roots.end()) {
+                plan.refusals.push_back(
+                    {"deny_inside", "deny path " + clean + " lies inside system root " + *root +
+                                        "; Linux cannot exclude it from the system read grant"});
+            }
+        }
     }
 
     for (const std::string& dw : spec.deny_write) {
