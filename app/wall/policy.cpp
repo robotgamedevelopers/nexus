@@ -2888,7 +2888,7 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
             }
         }
         sb << "(allow file-write* (literal \"/dev/null\") (literal \"/dev/tty\"))\n";
-        sb << "(allow file-ioctl (literal \"/dev/null\") (literal \"/dev/tty\"))\n";
+        sb << "(allow file-ioctl (literal \"/dev/null\"))\n";
         if (!plan.net_deny) {
             sb << "(allow network-outbound (remote ip) (literal \"/private/var/run/mDNSResponder\"))\n";
         }

@@ -543,7 +543,7 @@ void test_wall_floor_and_command_preflight(const std::string& base) {
     }
 }
 
-void test_darwin_ioctl_is_limited_to_two_devices(const std::string& base) {
+void test_darwin_ioctl_is_limited_to_null(const std::string& base) {
     const std::string login_home = base + "/ioctl-home";
     const std::string ai_home = login_home + "/seat";
     const std::string tmp_dir = base + "/ioctl-tmp";
@@ -568,7 +568,7 @@ void test_darwin_ioctl_is_limited_to_two_devices(const std::string& base) {
     const WallPlan plan = build_plan(spec, mac);
     CHECK(plan.ok());
     const std::string& profile = plan.darwin.profile_text;
-    const std::string grant = "(allow file-ioctl (literal \"/dev/null\") (literal \"/dev/tty\"))\n";
+    const std::string grant = "(allow file-ioctl (literal \"/dev/null\"))\n";
     const auto at = profile.find(grant);
     CHECK(at != std::string::npos);
     if (at != std::string::npos) {
@@ -1485,7 +1485,7 @@ int main(int argc, char** argv) {
     fs::create_directories(base);
 
     test_wall_floor_and_command_preflight(base);
-    test_darwin_ioctl_is_limited_to_two_devices(base);
+    test_darwin_ioctl_is_limited_to_null(base);
     test_secret_guard_and_policy_refusals(base);
     test_egress_ports_and_deny_write_plans(base);
     const std::string live_base = "/tmp/nexus-wall-live-" + std::to_string(
