@@ -7973,8 +7973,8 @@ int run_unified_l6_side(
         // Core asks this side to end by closing its connection (core/boot/ordered_stop.h): its drivers get their time, and
         // then the store closes. A side that failed, its store among it, ends at once, to be started again; but for a window
         // that stopped reading, whose dropped link reads as a closed one here.
-        const auto asked_to_end = [&server_eng](const Status& why) {
-            if (why.code == Code::closed) server_eng.stop();
+        const auto asked_to_end = [&server_eng, &host](const Status& why) {
+            if (why.code == Code::closed || host.link_closed()) server_eng.stop();
         };
         L6ServerHandler handler(host, borrowed.handle, server_eng, transport);
         if (!hcfg.require_handover) {
@@ -8046,6 +8046,8 @@ int run_unified_l6_side(
                 wait_for_message(borrowed.handle, kDriversQuietWaitMs);
             }
         }
+        // Sync can queue a failed send for retry and return success. The host already saw the close.
+        asked_to_end(Status{});
         return 0;
     }
 

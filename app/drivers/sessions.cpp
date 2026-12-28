@@ -2236,7 +2236,6 @@ void DriverSessionManager::start_did_fail(Runtime& rt, const Status& why) {
     count_failed_start(rt, why.message());
     owe_recovery(rt, false, last_now_ms_);  // what it leaves shown is cleared (v1 abandon)
     retry_failed_start(rt);
-    if (!rt.snap.starts_held) return;
     // There was no process whose end says what failed.
     rt.snap.last_turn_errored = true;
     rt.snap.last_error_code = "start_failed";
@@ -3564,7 +3563,7 @@ Status DriverSessionManager::end_stop_by_person(const std::string& session_id, s
     // It is the end of a restart that was still starting, as the person's prompt is (AppRestart.tla DoEnter).
     clear_pending_restart(rt.snap.config.ai_name);
     // What was held goes now, in order: the queue, then a held wake.
-    rt.start_refused = false;
+    if (!rt.snap.queue.empty()) rt.start_refused = false;
     // With no driver up the polls start it.
     if (!rt.proc) start_what_waits(rt);
     Status ds = drain_queue_internal(rt, now_ms);

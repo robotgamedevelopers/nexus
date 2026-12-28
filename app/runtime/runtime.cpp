@@ -49,6 +49,7 @@ AppHost::AppHost(HostConfig config)
       last_peer_beat_ms_(config_.initial_now_ms) {}
 
 Status AppHost::refuse(Code code, const std::string& what, bool peer_closed) {
+    if (code == Code::closed) link_closed_ = true;
     phase_ = peer_closed ? AppPhase::closed : AppPhase::refused;
     return err_status(code, what);
 }
@@ -133,7 +134,9 @@ Status AppHost::say_opening(const Handle& connection) {
     Message msg;
     msg.kind = MessageKind::channel;
     msg.channel = {core::interface::ChannelOp::data, 1, core::interface::kOpeningChannel, {}, {}};
-    return session_.send(connection, msg);
+    const Status sent = session_.send(connection, msg);
+    if (sent.code == Code::closed) link_closed_ = true;
+    return sent;
 }
 
 Status AppHost::send_heartbeat(const Handle& connection, std::uint64_t round, std::uint64_t now_ms) {
