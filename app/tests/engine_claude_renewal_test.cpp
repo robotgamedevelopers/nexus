@@ -4,6 +4,7 @@
 // thread, no real time. POSIX only (the token's descriptor).
 #include "app/engine/async_jobs.h"
 #include "app/engine/claude_token.h"
+#include "app/engine/claude_usage.h"
 #include "app/engine/engine.h"
 #include "app/outbound/tests/check.h"
 #include "claude_renewal_rig.h"
@@ -68,6 +69,9 @@ struct Rig {
     Clock clock;
     Host host;
     std::shared_ptr<Wire> wire = std::make_shared<Wire>();
+    fake::Backend usage;       // the provider's usage endpoint, and what each request to it bore
+    std::vector<std::string> looked;
+    int prompts = 0;
     std::unique_ptr<engine::UnifiedServerEngine> eng;
     std::string home;
 
@@ -76,8 +80,9 @@ struct Rig {
         base = fs::temp_directory_path() / ("nexus-claude-renewal-" + std::to_string(std::random_device{}()));
         fs::create_directories(base / "nexus-config");
         put("nexus-config/accounts.json", "{\"version\":3,\"owner\":\"pat\",\"accounts\":[{\"name\":\"work\",\"provider\":"
-            "\"claude\",\"billing\":\"subscription\"" + (with_email ? ",\"email\":\"" + email + "\"" : std::string()) + "}]}");
-        put("nexus-config/ais.json", "{\"version\":2,\"ais\":[{\"name\":\"emma\",\"accounts\":[\"work\"],\"admin\":true}]}");
+            "\"claude\",\"billing\":\"subscription\"" + (with_email ? ",\"email\":\"" + email + "\"" : std::string()) +
+            "},{\"name\":\"spare\",\"provider\":\"claude\",\"billing\":\"subscription\",\"email\":\"spare@example.test\"}]}");
+        put("nexus-config/ais.json", "{\"version\":2,\"ais\":[{\"name\":\"emma\",\"accounts\":[\"work\",\"spare\"],\"admin\":true}]}");
         fs::create_directories(base / "bin");
         put("bin/claude", std::string("#!/bin/sh\nexit 0\n# ") + kCli + "\n");
         put("bin/nexus-wall-exec", "#!/bin/sh\nexit 0\n");
@@ -92,8 +97,19 @@ struct Rig {
         };
         if (!record.empty()) keep("ACCT_WORK_VERIFIED_CLAUDE_JSON", record);
         keep("ACCT_WORK_OAUTH_TOKEN", kLongLived);
+        usage.script.on_op = [this](const char* op) {
+            if (std::string(op) == "connect") usage.sent.wipe();
+            if (std::string(op) == "read" && !usage.sent.str().empty()) {
+                looked.push_back(usage.sent.str());
+                usage.sent.wipe();
+            }
+        };
+        usage_says(kUsed);
         open();
     }
+    static constexpr const char* kUsed =
+        R"({"five_hour":{"utilization":12.0},"seven_day":{"utilization":37.2,"resets_at":"2027-01-20T00:00:00Z"},"seven_day_fable":{"utilization":5}})";
+    void usage_says(const std::string& body) { usage.script.response = fake::ok_response(body); }
     ~Rig() {
         if (eng) eng->close();
         std::error_code ec;
@@ -111,6 +127,9 @@ struct Rig {
         cfg.wall_exec_bin = (base / "bin/nexus-wall-exec").string();
         cfg.claude_token_endpoint_override =
             std::make_shared<engine::HttpsTokenEndpoint>(wire->backend, [] { return std::uint64_t{0}; });
+        cfg.claude_usage_endpoint_override =
+            std::make_shared<engine::HttpsUsageEndpoint>(usage, [] { return std::uint64_t{0}; });
+        cfg.allow_window_prompt = [](const std::string&, const std::string&) { return true; };
         eng = std::make_unique<engine::UnifiedServerEngine>(cfg);
         const auto st = eng->open();
         CHECK_MSG(st.ok(), st.what);
@@ -127,6 +146,30 @@ struct Rig {
         fs::create_directories(scfg.project_dir);
         const auto cs = eng->drivers().create_or_update_session(scfg);
         CHECK_MSG(cs.is_ok(), cs.message());
+    }
+    // The person's /usage, as their window sends it: carried out at the next look of the loop.
+    void ask_usage() {
+        sync::SyncCommand cmd;
+        cmd.name = sync::kCmdSessionSubmitPrompt;
+        cmd.client_id = "window";
+        cmd.epoch = 1;
+        cmd.seq = static_cast<std::uint64_t>(++prompts);
+        std::string id;
+        CHECK(eng->store()->transact([&](store::Transaction& tx) {
+            return sync::enqueue_prompt_in_tx(tx, cmd, {"7", "/usage"}, id);
+        }).is_ok());
+    }
+    void move_to(const std::string& account) {
+        auto moved = snap().config;
+        moved.account = account;
+        const auto ms = eng->drivers().create_or_update_session(moved);
+        CHECK_MSG(ms.is_ok(), ms.message());
+    }
+    // What the conversation shows but the prompts and answers.
+    std::vector<std::string> shown() {
+        std::vector<std::string> out;
+        for (const auto& item : snap().transcript) out.push_back(item.text);
+        return out;
     }
     const drv::SessionSnapshot& snap() { return *eng->drivers().session("7"); }
     drv::Status person(const std::string& words) { return eng->drivers().submit_prompt("7", words, nullptr, false, clock.now); }
@@ -409,9 +452,180 @@ void a_server_that_ended_mid_renewal() {
     CHECK(r.wire->provider.requests == 2);
 }
 
+const std::string kCard = "**Usage**\nWeekly 38% used\nFable 5% used";
+
+// Nobody has used the account for a day, so its access token has ended. /usage in an idle session renews it once, by the
+// one renewer, with no driver started, and shows the number the provider gives to the new token.
+void usage_of_an_idle_account_is_renewed_and_shown() {
+    Rig r(true, record_of(1, kStart));
+    CHECK(r.look(24 * kHour) == 0);  // nobody asks: nothing is renewed or looked up
+    r.ask_usage();
+    CHECK(r.look() >= 1);
+    (void)r.jobs();
+    CHECK(r.wire->provider.requests == 1 && r.grant() == 2);
+    CHECK(r.looked.size() == 1);
+    CHECK(r.looked[0].find("GET /api/oauth/usage ") == 0);
+    CHECK(r.looked[0].find("Bearer " + access_of(2)) != std::string::npos);
+    CHECK(r.looked[0].find("refresh-token") == std::string::npos);
+    CHECK((r.shown() == std::vector<std::string>{kCard}));
+    CHECK(r.host.tokens.empty() && !r.snap().driver_alive && !r.snap().sign_in_held);
+
+    // Asked again: the number at once, and nobody is asked for it within five minutes.
+    r.clock.now += 60000;
+    r.ask_usage();
+    CHECK(r.look() == 0);
+    CHECK((r.shown() == std::vector<std::string>{kCard, kCard}));
+    // After five, the number known at once and a new one for the next time: on the token there is, nothing renewed.
+    r.usage_says(R"({"seven_day":{"utilization":40}})");
+    r.clock.now += 5 * 60000;
+    r.ask_usage();
+    CHECK(r.look() == 1);
+    CHECK((r.shown() == std::vector<std::string>{kCard, kCard, kCard}));
+    r.ask_usage();
+    CHECK(r.look() == 0);
+    CHECK(r.shown().size() == 4 && r.shown().back() == "**Usage**\nWeekly 40% used");
+    CHECK(r.looked.size() == 2 && r.wire->provider.requests == 1);
+    // And the login still works for a start.
+    CHECK(r.person("hello").is_ok());
+    CHECK((r.host.tokens == std::vector<std::string>{access_of(2)}));
+}
+
+// The person's switch to such an account asks as /usage does, and shows nothing by itself.
+void a_switch_to_an_idle_account_renews_it() {
+    Rig r(true, record_of(1, kStart));
+    r.move_to("spare");
+    r.clock.now += 24 * kHour;
+    r.move_to("work");
+    CHECK(r.look() == 0);  // the server's own move asks nothing
+    r.eng->account_chosen("7");
+    CHECK(r.look() >= 1);
+    (void)r.jobs();
+    CHECK(r.wire->provider.requests == 1 && r.grant() == 2 && r.looked.size() == 1);
+    CHECK(r.shown().empty());
+    r.ask_usage();
+    CHECK(r.look() == 0);
+    CHECK((r.shown() == std::vector<std::string>{kCard}));
+    CHECK(r.looked.size() == 1);
+}
+
+// Two looks and a prompt while the renewal is out: one renewal, one lookup, each /usage answered, and the prompt goes.
+void looks_and_a_prompt_share_one_renewal() {
+    Rig r(true, record_of(1, kStart));
+    r.clock.now += 24 * kHour;
+    r.ask_usage();
+    r.ask_usage();
+    bool during = false;
+    r.wire->on_answered = [&] {
+        during = true;
+        CHECK(r.person("hello").is_ok());
+        CHECK(r.host.tokens.empty());
+    };
+    CHECK(r.look() >= 1);
+    (void)r.jobs();
+    CHECK(during && r.wire->provider.requests == 1 && r.looked.size() == 1);
+    CHECK((r.host.tokens == std::vector<std::string>{access_of(2)}));
+    CHECK(r.host.sent("hello") == 1);
+    int cards = 0;
+    for (const auto& text : r.shown()) cards += text == kCard ? 1 : 0;
+    CHECK(cards == 2);
+}
+
+// Whatever goes wrong, nothing is drawn, nobody is asked for a sign-in that is not needed, and nothing is tried again by
+// itself. A request whose answer was lost is sent again once at the most, whoever asks (ClaudeRenewal.tla).
+void a_look_that_fails_draws_nothing() {
+    {   // The provider cannot be reached.
+        Rig r(true, record_of(1, kStart));
+        r.clock.now += 24 * kHour;
+        r.wire->backend.script.connect_ok = false;
+        r.ask_usage();
+        CHECK(r.look() == 1);
+        for (int i = 0; i < 5; ++i) CHECK(r.look(60000) == 0);
+        CHECK(r.shown().empty() && r.looked.empty() && !r.snap().sign_in_held);
+        r.wire->backend.script.connect_ok = true;
+        r.ask_usage();
+        CHECK(r.look() >= 1);
+        (void)r.jobs();
+        CHECK((r.shown() == std::vector<std::string>{kCard}));
+        CHECK(r.wire->provider.requests == 1);
+    }
+    {   // The renewal's answer is lost: the token may be spent.
+        Rig r(true, record_of(1, kStart));
+        r.clock.now += 24 * kHour;
+        r.wire->provider.mood = Mood::lost;
+        r.ask_usage();
+        CHECK(r.look() == 1);
+        for (int i = 0; i < 5; ++i) CHECK(r.look(60000) == 0);
+        CHECK(r.wire->provider.requests == 1 && r.shown().empty());
+        for (int i = 0; i < 4; ++i) {
+            r.ask_usage();
+            (void)r.look(60000);
+        }
+        CHECK(r.wire->provider.requests == 2);  // the one resend, never a third
+        CHECK(r.shown().empty() && r.looked.empty() && r.snap().sign_in_held);
+    }
+    for (const std::string& answer : {fake::ok_response("{}", "401 Unauthorized"), fake::ok_response("not json"),
+                                      fake::ok_response("{}")}) {
+        Rig r(true, record_of(1, kStart));
+        r.usage.script.response = answer;
+        r.ask_usage();
+        CHECK(r.look() == 1);
+        CHECK(r.looked.size() == 1 && r.shown().empty() && !r.snap().sign_in_held && r.wire->provider.requests == 0);
+    }
+    {   // The lookup outlasts the wait: it is answered with nothing, and its number is there for the next one.
+        Rig r(true, record_of(1, kStart));
+        r.ask_usage();
+        (void)r.eng->tick_bus();
+        r.clock.now += 20000;
+        (void)r.eng->tick_bus();
+        CHECK(r.jobs() == 1);
+        CHECK(r.shown().empty() && r.looked.size() == 1);
+        r.ask_usage();
+        CHECK(r.look() == 0);
+        CHECK((r.shown() == std::vector<std::string>{kCard}));
+    }
+}
+
+// The answer as v1's helper read it (tests/server/test_verified_claude.py): percentages rounded up, the limits list over
+// the windows, and the latest reset of the account's own windows that are used up.
+void the_usage_answer_is_read_as_v1_did() {
+    const auto read = [](const char* body) { return engine::read_claude_usage(body); };
+    auto got = read(R"({"seven_day":{"utilization":99.1,"resets_at":"2027-01-20T00:00:00Z"},"five_hour":{"utilization":100,"resets_at":"2027-01-15T08:00:00.25+00:00"},
+        "limits":[{"kind":"weekly_all","percent":41},{"kind":"weekly_scoped","percent":100,"resets_at":"2028-01-01T00:00:00Z","scope":{"model":{"display_name":"FABLE"}}},
+                  {"kind":"weekly_scoped","percent":3,"scope":{"model":{"display_name":"Opus"}}},{"kind":"weekly_all","percent":"x"},7]})");
+    CHECK(got && got->weekly == 41 && got->fable == 100 && got->short_window == 100 && got->reset_s == 1800000001ULL);
+    got = read(R"({"seven_day":null,"five_hour":{"utilization":101},"limits":null})");
+    CHECK(got && !got->any() && got->reset_s == 0);
+    CHECK(!read("[]") && !read("") && !read("{"));
+    CHECK(engine::claude_reset_instant("1970-01-02T01:00:00+01:00") == 86400);
+    CHECK(engine::claude_reset_instant("2027-01-15T08:00:00") == 1800000000ULL);
+    for (const char* bad : {"", "2027-02-30T00:00:00Z", "2027-01-15T24:00:00Z", "2027-01-15", "2027-01-15T08:00:00Zx", "1960-01-01T00:00:00Z"})
+        CHECK(engine::claude_reset_instant(bad) == 0);
+}
+
+// One lookup in five minutes, and one more once the account's reset time has come.
+void one_look_in_five_minutes_but_for_a_reset() {
+    engine::ClaudeUsageAsks asks;
+    const std::uint64_t t = 1'800'000'000'000ULL;
+    CHECK(asks.ask("a", t));
+    asks.sent("a", t);
+    CHECK(!asks.ask("a", t + 1) && asks.ask("b", t + 1));
+    asks.waits("a", "7", t + 1);
+    CHECK((asks.over("a", (t + 60000) / 1000) == std::vector<std::string>{"7"}));
+    CHECK(!asks.ask("a", t + 59999) && asks.ask("a", t + 60000));
+    asks.sent("a", t + 60000);
+    CHECK(asks.over("a", std::nullopt).empty());
+    CHECK(!asks.ask("a", t + 60001) && !asks.ask("a", t + 359999) && asks.ask("a", t + 360000));
+}
+
 }  // namespace
 
 int main() {
+    the_usage_answer_is_read_as_v1_did();
+    one_look_in_five_minutes_but_for_a_reset();
+    usage_of_an_idle_account_is_renewed_and_shown();
+    a_switch_to_an_idle_account_renews_it();
+    looks_and_a_prompt_share_one_renewal();
+    a_look_that_fails_draws_nothing();
     from_the_imported_record_to_a_turn();
     an_account_with_an_email_never_falls_back();
     a_start_on_an_ended_token_waits_for_the_renewal();
