@@ -667,12 +667,18 @@ void test_walled_job_and_driver_enforcement() {
         CHECK(meng.drivers().create_or_update_session(ssh_home_cfg).is_ok());
         CHECK(!meng.drivers().start_driver("drv-ssh-home").is_ok());
 
-        // Refusal: project_dir under state_dir/vault (Item 4)
+        // Codex uses project_dir as its writable workspace. The vault cannot be that workspace (Item 4).
         drv::SessionConfig vault_cfg = scfg;
         vault_cfg.session_id = "drv-vault-write";
+        vault_cfg.harness = drv::Harness::Codex;
+        vault_cfg.account_home = (state2 / "harness" / "codex" / "emma").string();
         vault_cfg.project_dir = (state2 / "vault").string();
         CHECK(meng.drivers().create_or_update_session(vault_cfg).is_ok());
-        CHECK(!meng.drivers().start_driver("drv-vault-write").is_ok());
+        const std::size_t spawned_before_vault = mock_host.spawned_specs().size();
+        const auto vault_start = meng.drivers().start_driver(vault_cfg.session_id);
+        CHECK(!vault_start.is_ok());
+        CHECK(vault_start.message().find("outside seat allow-list") != std::string::npos);
+        CHECK(mock_host.spawned_specs().size() == spawned_before_vault);
 
         // [Item 1 RED-FIRST] Refusal: seat_name / ai_name traversal escape ("../../tmp/escape" or "foo/bar")!
         for (const char* bad_seat : {"../../tmp/escape", "foo/bar", "..", "."}) {
