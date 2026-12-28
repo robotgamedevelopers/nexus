@@ -1698,11 +1698,12 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
     lopts.wall.keep_out = rt.snap.config.keep_out;
     lopts.wall.deny_write = rt.snap.config.deny_write;
     if (rt.snap.config.net_tcp.has_value()) lopts.wall.net_tcp = *rt.snap.config.net_tcp;
-    // The base environment, by harness (row 1.14): a Claude driver's names are read from the engine's environment by
-    // name, never the engine's whole environment, and a walled one's PATH and SHELL name only directories its wall
-    // reads; the rpc harnesses get v1's fixed PATH.
+    // Take only the named environment values the harness uses. A walled PATH and SHELL name directories its wall reads.
     {
         std::vector<std::string> reach = walled_system_reach_;
+        if (lopts.harness == Harness::Codex) {
+            reach.insert(reach.end(), walled_codex_sdk_reach_.begin(), walled_codex_sdk_reach_.end());
+        }
         if (!rt.snap.config.project_dir.empty()) reach.push_back(rt.snap.config.project_dir);
         if (!rt.snap.config.account_home.empty()) reach.push_back(rt.snap.config.account_home);
         reach.insert(reach.end(), rt.snap.config.read_dirs.begin(), rt.snap.config.read_dirs.end());

@@ -441,13 +441,15 @@ std::map<std::string, std::string> driver_base_env(Harness harness, const Engine
 #endif
     std::map<std::string, std::string> env;
     switch (harness) {
-        case Harness::Codex:
         case Harness::Grok:
         case Harness::Antigravity:
         case Harness::Muse:
             // v1's process_env: a fixed PATH, none of the engine's names, the same for every seat.
             if constexpr (kPosixPaths) env["PATH"] = std::string(kRpcHarnessPath);
             return env;
+        case Harness::Codex:
+            if constexpr (!kPosixPaths) return env;
+            break;
         case Harness::Claude:
         case Harness::Mock:
             break;
@@ -484,8 +486,9 @@ std::map<std::string, std::string> driver_base_env(Harness harness, const Engine
         }
     }
     if constexpr (kPosixPaths) {
-        if (env.find("PATH") == env.end()) env["PATH"] = std::string(kDriverFallbackPath);
+        env.try_emplace("PATH", harness == Harness::Codex ? kRpcHarnessPath : kDriverFallbackPath);
     }
+    if (harness == Harness::Codex) return env;
 
     for (const std::string_view name : {std::string_view("USER"), std::string_view("LOGNAME")}) {
         if (std::optional<std::string> v = engine_value(name); v.has_value() && plain_user_name(*v)) {
@@ -1157,9 +1160,10 @@ std::vector<std::string> claude_effort_args(std::string_view effort) {
     return {"--effort=" + std::string(effort)};
 }
 
-std::string codex_shell_no_keychain_setting() {
+std::string codex_shell_no_keychain_setting(std::string_view path) {
     std::map<std::string, std::string> env;
     add_no_keychain_git_env(env);
+    if (!path.empty()) env.emplace("PATH", path);
     std::string out = "shell_environment_policy.set={";
     bool first = true;
     for (const auto& [name, value] : env) {
@@ -1173,7 +1177,7 @@ std::string codex_shell_no_keychain_setting() {
 
 std::vector<std::string> codex_config_overrides(const WallOptions& wall, std::string_view model,
                                                 std::string_view effort, bool with_project_tools,
-                                                unsigned max_subagents) {
+                                                unsigned max_subagents, std::string_view path) {
     std::vector<std::string> out = {
         "-c", "forced_login_method=\"chatgpt\"",
         "-c", "cli_auth_credentials_store=\"file\"",
@@ -1189,9 +1193,9 @@ std::vector<std::string> codex_config_overrides(const WallOptions& wall, std::st
     out.push_back("sandbox_mode=\"danger-full-access\"");
     out.push_back("-c");
     out.push_back("approval_policy=\"never\"");
-    // Walled and admin alike, as v1: the no-keychain names again for Codex's shell (codex_shell_no_keychain_setting).
+    // Give the shell the same PATH as the harness in the existing environment override.
     out.push_back("-c");
-    out.push_back(codex_shell_no_keychain_setting());
+    out.push_back(codex_shell_no_keychain_setting(path));
     if (with_project_tools) {
         out.push_back("-c");
         out.push_back("features.multi_agent=true");
@@ -1879,8 +1883,12 @@ Status build_launch_spec(const HarnessLaunchOptions& opts, HarnessLaunchSpec& ou
                 return Status::ok();
             }
             inner = {opts.binary, "app-server", "--stdio"};
+            std::string_view shell_path;
+#if !defined(_WIN32)
+            if (const auto path = out.env.find("PATH"); path != out.env.end()) shell_path = path->second;
+#endif
             const auto ov = codex_config_overrides(opts.wall, opts.model, opts.effort, opts.include_project_tools,
-                                                   opts.max_subagents);
+                                                   opts.max_subagents, shell_path);
             inner.insert(inner.end(), ov.begin(), ov.end());
             if (opts.memory_off) {
                 for (const std::string_view o : kCodexMemoryOff) {

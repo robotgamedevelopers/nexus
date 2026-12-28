@@ -8029,6 +8029,7 @@ void test_driver_env_allow_list_per_harness_and_seat() {
     const std::string planted_token = "ghp_plantedDriverToken0123456789abcdef";
     const std::string developer = "/Applications/Fixture.app/Contents/Developer";
     const std::string sdk = (td.path / "sdk").string();
+    fs::create_directories(sdk);
     const std::string standard_path = "/opt/homebrew/bin:/usr/local/bin:" + proj + "/node_modules/.bin:/usr/bin:/bin";
     const std::string engine_path = developer + "/usr/bin:" + sdk + "/bin:/Users/person/.cargo/bin:relative/bin:" +
                                     standard_path;
@@ -8068,7 +8069,7 @@ void test_driver_env_allow_list_per_harness_and_seat() {
             if (it == engine.end()) return std::nullopt;
             return it->second;
         },
-        {"/usr", "/bin", "/sbin", "/opt/homebrew", developer});
+        {"/usr", "/bin", "/sbin", "/opt/homebrew"}, {developer});
 
     // The fixture supplies HOME and XDG for admin Claude. The other launches derive both from the account home.
     const std::set<std::string> common = {
@@ -8143,7 +8144,7 @@ void test_driver_env_allow_list_per_harness_and_seat() {
                 CHECK(asked_set == allowed && asked.size() == allowed.size());
                 // The admin seat gets the engine's PATH as it is; a walled seat only the entries its wall reads (the
                 // system roots it was given and its own project directory).
-                CHECK(env.at("PATH") == (admin ? engine_path : developer + "/usr/bin:" + standard_path));
+                CHECK(env.at("PATH") == (admin ? engine_path : standard_path));
                 CHECK(env.at("USER") == "person");
                 CHECK(env.at("LOGNAME") == "person");
                 CHECK(env.at("SHELL") == "/bin/zsh");

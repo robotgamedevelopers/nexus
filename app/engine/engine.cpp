@@ -2210,7 +2210,7 @@ Status UnifiedServerEngine::open_components(
             if (it == env.end()) return std::nullopt;
             return it->second;
         },
-        walled_driver_system_reach());
+        walled_driver_system_reach(), host_caps.darwin_opt_roots);
     drivers_->set_failure_words([this](const drivers::DriverSessionManager::FailureFacts& f) -> std::string {
         if (!starlark_) return {};
         namespace jl = starlark::detail;
