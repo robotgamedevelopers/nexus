@@ -110,6 +110,8 @@ void test_desktop_credits_auto_reset(const char* repo_root) {
 
         // 1. Submit Turn 1 and inject UsageLimit with resetsAt = T0/1000 + 300.
         desktop.type_and_submit(alpha, kTurn1Prompt);
+        for (const auto& i : server.drivers().session(alpha_sid)->transcript) std::fprintf(stderr, "PROBE item %s\n", i.text.c_str());
+        std::fprintf(stderr, "PROBE err %s down %d queue %zu spawned %zu sends %zu\n", server.drivers().session(alpha_sid)->last_error_message.c_str(), server.drivers().session(alpha_sid)->driver_down, server.drivers().session(alpha_sid)->queue.size(), host.spawned_specs().size(), static_cast<std::size_t>(turn1_sends));
         require(turn1_sends == 1u && host.spawned_specs().size() == 1u,
                 "turn 1 launched alpha once");
         const auto* st1 = wait_for_stream(desktop, alpha_id);

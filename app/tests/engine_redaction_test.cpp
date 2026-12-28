@@ -786,7 +786,7 @@ void test_driver_env_allow_list_from_engine() {
         fs::create_directories(scfg.account_home, ec);
         CHECK(eng.drivers().create_or_update_session(scfg).is_ok());
         const std::size_t before = mock_host.spawned_specs().size();
-        CHECK(eng.drivers().start_driver(id).is_ok());
+        { const auto probe = eng.drivers().start_driver(id); std::fprintf(stderr, "PROBE %s: %s\n", id, probe.message().c_str()); CHECK(probe.is_ok()); }
         CHECK(mock_host.spawned_specs().size() == before + 1);
         if (mock_host.spawned_specs().size() != before + 1) return nullptr;
         const auto& env = mock_host.spawned_specs().back().env;
@@ -869,7 +869,7 @@ void test_driver_env_from_real_process_env() {
         fs::create_directories(scfg.account_home, ec);
         CHECK(eng.drivers().create_or_update_session(scfg).is_ok());
         const std::size_t before = mock_host.spawned_specs().size();
-        CHECK(eng.drivers().start_driver("claude-real").is_ok());
+        { const auto probe = eng.drivers().start_driver("claude-real"); std::fprintf(stderr, "PROBE real: %s\n", probe.message().c_str()); CHECK(probe.is_ok()); }
         CHECK(mock_host.spawned_specs().size() == before + 1);
         if (mock_host.spawned_specs().size() == before + 1) {
             const auto& env = mock_host.spawned_specs().back().env;
