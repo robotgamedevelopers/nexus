@@ -15,6 +15,14 @@
 
 namespace nexus::app::drivers::posix_spawn_detail {
 
+inline bool move_above_stdio(core::platform::Handle& source) {
+    if (source.get() > STDERR_FILENO) return true;
+    const int copy = ::fcntl(static_cast<int>(source.get()), F_DUPFD_CLOEXEC, STDERR_FILENO + 1);
+    if (copy < 0) return false;
+    source.reset(copy);
+    return true;
+}
+
 inline bool make_pipe(core::platform::Handle& read_end, core::platform::Handle& write_end) {
     int ends[2];
 #if defined(__linux__)
@@ -27,15 +35,7 @@ inline bool make_pipe(core::platform::Handle& read_end, core::platform::Handle& 
 #if !defined(__linux__)
     if (::fcntl(ends[0], F_SETFD, FD_CLOEXEC) < 0 || ::fcntl(ends[1], F_SETFD, FD_CLOEXEC) < 0) return false;
 #endif
-    return true;
-}
-
-inline bool move_above_stdio(core::platform::Handle& source) {
-    if (source.get() > STDERR_FILENO) return true;
-    const int copy = ::fcntl(static_cast<int>(source.get()), F_DUPFD_CLOEXEC, STDERR_FILENO + 1);
-    if (copy < 0) return false;
-    source.reset(copy);
-    return true;
+    return move_above_stdio(read_end) && move_above_stdio(write_end);
 }
 
 inline int open_fd_limit() {
@@ -61,7 +61,7 @@ inline void close_span(int first, int last, int limit) {
 inline void close_unlisted(const int* kept, std::size_t count, int limit) {
 #if defined(F_MAXFD)
     const int highest = ::fcntl(STDIN_FILENO, F_MAXFD);
-    if (highest >= limit && highest < INT_MAX) limit = highest + 1;
+    if (highest >= STDERR_FILENO && highest < INT_MAX) limit = highest + 1;
 #endif
     int first = STDERR_FILENO + 1;
     for (std::size_t i = 0; i < count; ++i) {

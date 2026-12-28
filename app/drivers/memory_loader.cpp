@@ -204,7 +204,8 @@ Status run_git_direct(const std::string& repo_dir, const std::vector<std::string
         return Status::failed("pipe failed for git");
     }
     platform::Handle null_input(::open("/dev/null", O_RDONLY | O_CLOEXEC));
-    if (!null_input.valid()) return Status::failed("open /dev/null failed for git");
+    if (!null_input.valid() || !posix_spawn_detail::move_above_stdio(null_input))
+        return Status::failed("prepare /dev/null failed for git");
 
     platform::SpawnOptions options;
     options.argv = {"", "-C", repo_dir};

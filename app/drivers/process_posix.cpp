@@ -543,11 +543,6 @@ public:
         if (!posix_spawn_detail::make_pipe(child_in, parent_in)) return Status::failed("stdin pipe failed");
         if (!posix_spawn_detail::make_pipe(parent_out, child_out)) return Status::failed("stdout pipe failed");
         if (!posix_spawn_detail::make_pipe(parent_err, child_err)) return Status::failed("stderr pipe failed");
-        // A service launched with a closed standard descriptor can get that number back from pipe().
-        // Move the child sources clear of all three targets before any dup2 changes them.
-        for (Handle* source : {&child_in, &child_out, &child_err}) {
-            if (!posix_spawn_detail::move_above_stdio(*source)) return Status::failed("duplicate driver stdio failed");
-        }
         for (const Handle* end : {&parent_in, &parent_out, &parent_err})
             if (Status nonblocking = set_nonblocking(static_cast<int>(end->get())); !nonblocking.is_ok()) return nonblocking;
 
