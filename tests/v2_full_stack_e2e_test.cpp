@@ -249,14 +249,14 @@ void run_cutover_guard(const std::string& base_dir, const std::string& repo_root
     ucfg.handover.v1.v1_client_dir = cli_d;
     ucfg.handover.v2_root_dir = cut_dir + "/v2-root";
 
-    // 0. A roster the v2 server would refuse (no AI marked admin) is refused by the dry run, before anything moves:
+    // 0. No AI is marked admin. The dry run still succeeds and writes nothing; nobody is made admin.
     const std::string ais_path = srv_d + "/nexus-config/ais.json";
     const std::string ais_good = R"({"version":2,"ais":[{"name":"emma","admin":true,"accounts":["emma-agy"],"default":"emma-agy"}]})";
     wr0600(ais_path, R"({"version":2,"ais":[{"name":"emma","limit":true,"accounts":["emma-agy"],"default":"emma-agy"}]})");
     ucfg.dry_run = true;
     mig::HandoverReport no_admin_rep;
-    E2E_CHECK(!ae::run_unified_cutover(ucfg, no_admin_rep).ok());
-    E2E_CHECK(no_admin_rep.status.code == mig::StatusCode::Refused && !fs::exists(ucfg.handover.v2_root_dir));
+    E2E_CHECK(ae::run_unified_cutover(ucfg, no_admin_rep).ok());
+    E2E_CHECK(no_admin_rep.dry_run && !fs::exists(ucfg.handover.v2_root_dir));
     wr0600(ais_path, ais_good);
 
     // 1. Dry-run succeeds with zero on-disk changes:

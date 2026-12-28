@@ -17,6 +17,7 @@
 #include "app/engine/dashboard_tabs.h"
 #include "app/engine/pair_link.h"
 #include "app/engine/roster_selection.h"
+#include "app/engine/roster_aside.h"
 #include "app/engine/tab_order.h"
 #include "app/sync/session_action.h"
 #include "app/engine/secret_service.h"
@@ -709,25 +710,6 @@ Status read_roster_file(const std::string& path, bool& present, std::string& tex
 #endif
 }
 
-Status optional_top_string(std::string_view json, std::string_view key, bool& found, std::string& value) {
-    found = false;
-    value.clear();
-    migration::JsonValue doc;
-    const migration::Status st = migration::parse_json(json, doc, false);
-    if (!st.ok() || !doc.is_object()) {
-        return Status{Code::invalid, 0, "roster: config JSON is not an object"};
-    }
-    const migration::JsonValue* v = doc.find(key);
-    if (v == nullptr) return Status{};
-    if (!v->is_string()) {
-        return Status{Code::invalid, 0, "roster: \"" + std::string(key) + "\" must be a string"};
-    }
-    found = true;
-    value = v->s;
-    return Status{};
-}
-
-
 std::string directory_owner_name(const std::string& path) {
 #if defined(_WIN32)
     (void)path;
@@ -1058,110 +1040,27 @@ Status fill_roster_from_config(const std::string& state_dir, ConfiguredRoster& o
                       "roster: accounts.json and ais.json must both be present or both be absent"};
     }
 
-    migration::V1Registry reg;
-    const migration::Status accounts_st = migration::parse_v1_accounts_json(accounts_text, reg);
-    if (!accounts_st.ok()) return Status{Code::invalid, 0, "roster: " + accounts_st.message};
-    const migration::Status ais_st = migration::parse_v1_ais_json(ais_text, reg);
-    if (!ais_st.ok()) return Status{Code::invalid, 0, "roster: " + ais_st.message};
-    const migration::Status valid_st = migration::validate_v1_registry(reg, "");
-    if (!valid_st.ok()) return Status{Code::invalid, 0, "roster: " + valid_st.message};
-
-    bool owner_found = false;
-    std::string owner;
-    if (Status rs = optional_top_string(accounts_text, "owner", owner_found, owner); !rs.ok()) return rs;
-    if (!owner_found) {
-        if (Status rs = optional_top_string(ais_text, "owner", owner_found, owner); !rs.ok()) return rs;
-    }
-    if (!owner_found || owner.empty()) {
-        owner = directory_owner_name(state_dir);
-        if (owner.empty()) {
-            return Status{Code::invalid, 0,
-                          "roster: owner is not in config and the state directory has no OS owner"};
-        }
-    }
-    if (roster_name_unsafe(owner)) {
-        return Status{Code::invalid, 0, "roster: refused owner \"" + owner + "\""};
-    }
-    bool org_found = false;
-    std::string org;
-    if (Status rs = optional_top_string(accounts_text, "workspace_org", org_found, org); !rs.ok()) return rs;
-    if (!org_found) {
-        if (Status rs = optional_top_string(ais_text, "workspace_org", org_found, org); !rs.ok()) return rs;
-    }
-    bool mas_owner_found = false;
-    std::string mas_owner;
-    if (Status rs = optional_top_string(accounts_text, "mas_owner", mas_owner_found, mas_owner); !rs.ok()) return rs;
-    if (!mas_owner_found) {
-        if (Status rs = optional_top_string(ais_text, "mas_owner", mas_owner_found, mas_owner); !rs.ok()) return rs;
-    }
-    if (mas_owner_found && !mas_owner.empty() && roster_name_unsafe(mas_owner)) {
-        return Status{Code::invalid, 0, "roster: refused mas_owner \"" + mas_owner + "\""};
-    }
-
-    migration::JsonValue ais_doc;
-    const migration::Status ais_json = migration::parse_json(ais_text, ais_doc, true);
-    if (!ais_json.ok() || !ais_doc.is_object()) {
-        return Status{Code::invalid, 0, "roster: ais.json is not an object"};
-    }
-    const migration::JsonValue* list = ais_doc.find("ais");
-    if (list == nullptr) list = ais_doc.find("friends");
-    if (list == nullptr || !list->is_array() || list->arr.size() != reg.ais.size()) {
-        return Status{Code::invalid, 0, "roster: ais.json admin flags do not match the parsed AI list"};
-    }
-    auto is_harness_name = [](std::string_view low) {
-        return low == "claude" || low == "codex" || low == "gemini" || low == "antigravity" || low == "opencode";
-    };
-    const std::string owner_low = users::fold_seat_name(owner);
-    std::map<std::string, std::string> seen_ai_names;
-    std::vector<int> explicit_admin(reg.ais.size(), -1);
-    bool any_admin = false;
-    bool has_harness_ai = false;
-    bool has_named_ai = false;
-    for (std::size_t i = 0; i < list->arr.size(); ++i) {
-        const migration::JsonValue& item = list->arr[i];
-        if (!item.is_object()) {
-            return Status{Code::invalid, 0, "roster: AI entry must be an object"};
-        }
-        const std::string& ai = reg.ais[i].name;
-        std::string why;
-        if (roster_name_unsafe(ai) || !bus::valid_ai_name(ai, &why)) {
-            return Status{Code::invalid, 0, "roster: refused AI name \"" + ai + "\"" +
-                                              (why.empty() ? "" : ": " + why)};
-        }
-        const std::string ai_low = bus::ascii_lower(ai);
-        if (ai_low == owner_low) {
-            return Status{Code::invalid, 0,
-                          "roster: AI name \"" + ai + "\" collides with owner \"" + owner + "\""};
-        }
-        if (ai_low == "server") {
-            return Status{Code::invalid, 0, "roster: AI name \"server\" is reserved"};
-        }
-        // The live roster provisions durable identities by name. Selecting a winner here could
-        // reuse a different seat's existing bus endpoint or filesystem paths.
-        const auto [prior, inserted] = seen_ai_names.emplace(ai_low, ai);
-        if (!inserted) {
-            return Status{Code::invalid, 0, "roster: AI names \"" + prior->second + "\" and \"" + ai +
-                                              "\" collide without case; rename one seat"};
-        }
-        if (is_harness_name(ai_low)) has_harness_ai = true;
-        else has_named_ai = true;
-        const migration::JsonValue* adm = item.find("admin");
-        if (adm == nullptr) continue;
-        if (!adm->is_bool()) {
-            return Status{Code::invalid, 0, "roster: \"admin\" must be a boolean"};
-        }
-        explicit_admin[i] = adm->b ? 1 : 0;
-        if (adm->b) any_admin = true;
-    }
-    if (has_harness_ai && has_named_ai) {
+    OpenRosterDecision decision = decide_open_roster(accounts_text, ais_text, directory_owner_name(state_dir));
+    if (decision.refused) return Status{Code::invalid, 0, decision.refused_why};
+    if (decision.owner.empty()) {
         return Status{Code::invalid, 0,
-                      "roster: mixed named and harness-named AIs are refused (harness name collision)"};
+                      "roster: owner is not in config and the state directory has no OS owner"};
+    }
+    if (roster_name_unsafe(decision.owner)) {
+        return Status{Code::invalid, 0, "roster: refused owner \"" + decision.owner + "\""};
+    }
+    if (decision.mas_owner_found && !decision.mas_owner.empty() && roster_name_unsafe(decision.mas_owner)) {
+        return Status{Code::invalid, 0, "roster: refused mas_owner \"" + decision.mas_owner + "\""};
     }
 
     out.files_present = true;
-    out.owner = std::move(owner);
-    if (org_found && !org.empty()) out.workspace_org = std::move(org);
-    if (mas_owner_found) out.mas_owner = std::move(mas_owner);
+    out.owner = std::move(decision.owner);
+    if (decision.workspace_org_found && !decision.workspace_org.empty()) {
+        out.workspace_org = std::move(decision.workspace_org);
+    }
+    if (decision.mas_owner_found) out.mas_owner = std::move(decision.mas_owner);
+
+    const migration::V1Registry& reg = decision.registry;
     out.ais.reserve(reg.ais.size());
     out.is_admin.reserve(reg.ais.size());
     out.accounts.reserve(reg.ais.size());
@@ -1172,7 +1071,7 @@ Status fill_roster_from_config(const std::string& state_dir, ConfiguredRoster& o
         out.registry_logins.push_back(drivers::UsageBook::login_key(account.provider, account.email));
     }
     for (std::size_t i = 0; i < reg.ais.size(); ++i) {
-        const bool admin = explicit_admin[i] == 1;
+        const bool admin = reg.ais[i].admin;
         out.ais.push_back(reg.ais[i].name);
         out.is_admin.push_back(admin);
         std::string acc = reg.ais[i].preferred;
@@ -1192,13 +1091,8 @@ Status fill_roster_from_config(const std::string& state_dir, ConfiguredRoster& o
         out.provider_of[entry.name] = entry.provider;
         if (entry.billing != migration::V1Billing::Api) out.subscriptions.push_back(entry.name);
     }
-    if (out.ais.empty()) {
-        return Status{Code::invalid, 0, "roster: empty roster"};
-    }
-    if (!any_admin || out.admin_name.empty()) {
-        return Status{Code::invalid, 0, "roster: no seat is marked admin"};
-    }
-    out.registry = std::move(reg);
+    out.registry = std::move(decision.registry);
+    out.notices = std::move(decision.notices);
     return Status{};
 }
 
@@ -1806,6 +1700,9 @@ Status UnifiedServerEngine::open_components(
     if (const migration::Status gate = migration::check_state_dir_openable(cfg_.state_dir); !gate.ok()) {
         return refuse(Status{Code::invalid, 0, gate.message + (gate.fix.empty() ? "" : "; " + gate.fix)});
     }
+    roster_files_present_ = false;
+    roster_aside_pending_.clear();
+    roster_aside_shown_.clear();
     ConfiguredRoster loaded;
     if (Status rs = load_configured_roster(cfg_.state_dir, loaded); !rs.ok()) return refuse(rs);
     DriverBinaries binaries;
@@ -1819,6 +1716,7 @@ Status UnifiedServerEngine::open_components(
     roster_accounts_ = loaded.accounts;
     roster_account_lists_ = loaded.account_lists;
     roster_account_names_ = std::move(loaded.account_names);
+    roster_files_present_ = loaded.files_present;
     std::error_code ec;
     std::filesystem::create_directories(cfg_.state_dir + "/store", ec);
     std::filesystem::create_directories(cfg_.state_dir + "/vault", ec);
@@ -1909,7 +1807,8 @@ Status UnifiedServerEngine::open_components(
             return refuse(Status{Code::os, 0, "A3 create_seat_identity failed: " + cs.message});
         }
     }
-    if (!roster_ais_.empty()) {
+    // Both files absent is not an empty kept roster, so this stays skipped and the vault bit remains.
+    if (roster_files_present_) {
         // Demote any non-server vault seat removed from the roster so it can never remain unwalled.
         for (const auto& seat_rec : vault_->list_seats()) {
             if (seat_rec.is_server || !seat_rec.is_admin) continue;
@@ -3035,6 +2934,8 @@ Status UnifiedServerEngine::open_components(
 
     broker_ = std::make_unique<broker::McpServer>(std::move(bcfg));
 
+    note_roster_aside(loaded.notices);
+    announce_roster_aside();
     open_ = true;
     return Status{};
 }
@@ -3412,6 +3313,141 @@ std::size_t UnifiedServerEngine::announce_failed_login_seeds() {
     return told;
 }
 
+
+namespace {
+
+// A line the person is told: it names accounts.json or ais.json and one entry. A whole file, a top-level
+// field, or "no AI is marked admin" stays on stderr only.
+bool aside_line_names_entry(std::string_view line) {
+    const bool file = line.find("accounts.json:") != std::string_view::npos ||
+                      line.find("ais.json:") != std::string_view::npos;
+    if (!file) return false;
+    return line.find("the account \"") != std::string_view::npos ||
+           line.find("the AI \"") != std::string_view::npos ||
+           line.find("limit_keeps_out \"") != std::string_view::npos;
+}
+
+}  // namespace
+
+void UnifiedServerEngine::note_roster_aside(const std::vector<std::string>& notices) {
+    // A line already shown this open is not shown again. A reload that finds the same damage
+    // adds nothing, and a tab that opens later is not a new occasion.
+    std::vector<std::string> fresh;
+    fresh.reserve(notices.size());
+    for (const std::string& line : notices) {
+        if (!aside_line_names_entry(line)) continue;
+        if (std::find(roster_aside_shown_.begin(), roster_aside_shown_.end(), line) != roster_aside_shown_.end()) {
+            continue;
+        }
+        if (std::find(fresh.begin(), fresh.end(), line) != fresh.end()) continue;
+        fresh.push_back(line);
+    }
+    roster_aside_pending_ = std::move(fresh);
+}
+
+std::string UnifiedServerEngine::roster_aside_target() const {
+    if (!drivers_) return {};
+    const auto kept = [&](const std::string& ai) {
+        return std::find(roster_ais_.begin(), roster_ais_.end(), ai) != roster_ais_.end();
+    };
+    const auto session_of = [&](const std::string& sid, const std::string& ai) {
+        const auto* snap = drivers_->session(sid);
+        return snap != nullptr && snap->config.ai_name == ai;
+    };
+    const auto primary_sid = [&](const std::string& ai) -> std::string {
+        if (!store_) return {};
+        const auto rec = store_->get("roster", "primary:" + ai);
+        if (!rec) return {};
+        const std::string sid = bytes_to_str(rec->value);
+        return session_of(sid, ai) ? sid : std::string{};
+    };
+
+    // The window restores l6-roster-selection.bin onto the tab it shows. Dashboard
+    // (no AI) is not a conversation. A session that is gone still leaves that AI's
+    // tab on its primary session.
+    std::string sel_path = cfg_.roster_selection_path;
+    if (sel_path.empty() && !cfg_.state_dir.empty()) sel_path = cfg_.state_dir + "/l6-roster-selection.bin";
+    if (!sel_path.empty()) {
+        RosterSelection sel(sel_path);
+        if (sel.load().ok() && !sel.shown_ai().empty() && kept(sel.shown_ai())) {
+            const std::string sid = std::to_string(sel.shown_session());
+            if (session_of(sid, sel.shown_ai())) return sid;
+            if (const std::string primary = primary_sid(sel.shown_ai()); !primary.empty()) return primary;
+        }
+    }
+
+    // No saved conversation: the primary session of the first AI tab. The strip is the
+    // primary: records, in the order tab-order.txt keeps, otherwise the store's order.
+    if (store_) {
+        std::vector<std::string> names;
+        for (const auto& rec : store_->list("roster", "primary:")) {
+            constexpr std::string_view prefix = "primary:";
+            if (rec.key.size() <= prefix.size() || rec.key.compare(0, prefix.size(), prefix) != 0) continue;
+            const std::string ai = rec.key.substr(prefix.size());
+            if (kept(ai)) names.push_back(ai);
+        }
+        if (!names.empty()) {
+            std::string order_path;
+            if (!cfg_.roster_selection_path.empty()) {
+                order_path = (std::filesystem::path(cfg_.roster_selection_path).parent_path() / "tab-order.txt").string();
+            } else if (!cfg_.state_dir.empty()) {
+                order_path = cfg_.state_dir + "/tab-order.txt";
+            }
+            if (!order_path.empty()) {
+                TabOrder order(order_path);
+                (void)order.load();
+                std::vector<window::TabState> tabs;
+                tabs.reserve(names.size());
+                for (const auto& name : names) {
+                    window::TabState tab;
+                    tab.title = name;
+                    tabs.push_back(std::move(tab));
+                }
+                order.arrange(tabs);
+                names.clear();
+                for (const auto& tab : tabs) names.push_back(tab.title);
+            }
+            for (const auto& ai : names) {
+                if (const std::string sid = primary_sid(ai); !sid.empty()) return sid;
+            }
+        }
+    }
+
+    // Nothing published for the window yet: an admin's session, or else the first kept AI's.
+    bool any_admin = false;
+    for (std::size_t i = 0; i < roster_ais_.size(); ++i) {
+        if (i < roster_is_admin_.size() && roster_is_admin_[i]) any_admin = true;
+    }
+    const std::string first = roster_ais_.empty() ? std::string() : roster_ais_.front();
+    for (const std::string& sid : drivers_->session_ids()) {
+        const auto* snap = drivers_->session(sid);
+        if (snap == nullptr) continue;
+        const std::string& ai = snap->config.ai_name;
+        if (any_admin) {
+            if (seat_is_admin(ai)) return sid;
+        } else if (!first.empty() && ai == first) {
+            return sid;
+        }
+    }
+    return {};
+}
+
+void UnifiedServerEngine::announce_roster_aside() {
+    if (!drivers_ || roster_aside_pending_.empty()) return;
+    const std::string sid = roster_aside_target();
+    if (sid.empty()) return;
+    while (!roster_aside_pending_.empty()) {
+        const std::string line = roster_aside_pending_.front();
+        if (std::find(roster_aside_shown_.begin(), roster_aside_shown_.end(), line) != roster_aside_shown_.end()) {
+            roster_aside_pending_.erase(roster_aside_pending_.begin());
+            continue;
+        }
+        if (!drivers_->append_mid_turn_notice(sid, line).is_ok()) return;
+        roster_aside_shown_.push_back(line);
+        roster_aside_pending_.erase(roster_aside_pending_.begin());
+    }
+}
+
 std::size_t UnifiedServerEngine::announce_bus_set_aside() {
     // No conversation yet: nothing to tell into, and no store read on this tick.
     if (!bus_ || !starlark_ || !drivers_ || drivers_->session_ids().empty()) return 0;
@@ -3469,6 +3505,9 @@ void UnifiedServerEngine::announce_store_log_damage() {
 }
 
 void UnifiedServerEngine::close() {
+    roster_files_present_ = false;
+    roster_aside_pending_.clear();
+    roster_aside_shown_.clear();
     server_guid_.clear();
     open_ = false;
     if (seat_endpoints_) seat_endpoints_->shutdown();
@@ -3878,6 +3917,7 @@ store::Status UnifiedServerEngine::provision_window_sessions() {
         if (!finished.is_ok()) return finished;
     }
     retry_failed_login_seed_notice();
+    announce_roster_aside();
     return store::Status::ok();
 }
 
@@ -4458,6 +4498,7 @@ Status UnifiedServerEngine::reload_configured_roster() {
     if (!loaded.files_present) {
         return Status{Code::invalid, 0, "reload_configured_roster: accounts.json and ais.json not present"};
     }
+    roster_files_present_ = true;
     roster_owner_ = std::move(loaded.owner);
     roster_org_ = std::move(loaded.workspace_org);
     roster_admin_ = std::move(loaded.admin_name);
@@ -4531,6 +4572,8 @@ Status UnifiedServerEngine::reload_configured_roster() {
             }
         }
     }
+    note_roster_aside(loaded.notices);
+    announce_roster_aside();
     return Status{};
 }
 
@@ -4542,6 +4585,8 @@ bool UnifiedServerEngine::seat_is_admin(const std::string& ai_name) const {
         }
         return false;
     }
+    // Files present and nobody kept: do not trust a vault admin bit left from an earlier roster.
+    if (roster_files_present_) return false;
     if (vault_) {
         const auto* rec = vault_->find_seat(ai_name);
         if (rec != nullptr && !rec->is_server) return rec->is_admin;

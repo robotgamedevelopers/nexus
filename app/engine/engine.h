@@ -222,8 +222,9 @@ struct EngineConfig {
 
 // AI roster and owner loaded from <state_dir>/nexus-config/{accounts,ais}.json.
 // Both files absent: files_present is false and the roster is empty.
-// One file missing, corrupt JSON, or a registry the v1 validators refuse: load fails closed.
-// A present roster with no seat marked "admin": true fails closed. The first seat is not admin.
+// One file missing, or an owner or mas_owner that is empty or unsafe, still fails closed.
+// A file that is not a JSON object, and each bad account or AI, is set aside. The other entries load.
+// No kept AI has admin true: the roster still loads, admin_name stays empty, and nobody is made admin.
 // workspace_org stays empty unless accounts.json or ais.json names one. No org is hard-coded.
 struct ConfiguredRoster {
     bool files_present = false;
@@ -250,6 +251,8 @@ struct ConfiguredRoster {
     migration::V1Registry registry;
     std::map<std::string, std::string> provider_of;  // each account's provider
     std::vector<std::string> subscriptions;  // those of account_names that are not API-billed (roster_limited)
+    // Every notice decide_open_roster wrote to stderr. Delivery keeps only lines that name an entry.
+    std::vector<std::string> notices;
 };
 
 [[nodiscard]] core::platform::Status load_configured_roster(const std::string& state_dir, ConfiguredRoster& out);
@@ -540,6 +543,13 @@ private:
     store::Status record_action_result(const sync::PromptOutboxRecord& row, const sync::PromptDispatchOutcome& result);
     store::Status queue_session_create(const sync::SyncCommand& cmd, store::Transaction& tx, sync::CommandResult& res);
     store::Status provision_window_sessions();
+    // Aside lines that name the file and the entry, told once into an admin session (or the first kept AI).
+    void note_roster_aside(const std::vector<std::string>& notices);
+    void announce_roster_aside();
+    // One session: the one the window shows first. A saved selection names it when that
+    // session still belongs to a kept AI. Otherwise it is the primary session of the first
+    // AI tab. Empty when none exists yet.
+    [[nodiscard]] std::string roster_aside_target() const;
     store::Status publish_roster_sessions();
     const drivers::SessionConfig* roster_session_template(const std::string& ai, const std::string& sid) const;
     store::Status finish_session_create(const store::Record& request, std::uint64_t sid,
@@ -715,6 +725,11 @@ private:
     core::platform::Status fill_launch_roster(const ConfiguredRoster& loaded, const std::map<std::string, std::string>& programs,
                                               bool cold_start);
     std::vector<std::string> roster_account_names_;
+    // Both roster files were present. False when both are absent: that is not an empty kept roster.
+    bool roster_files_present_ = false;
+    std::vector<std::string> roster_aside_pending_;
+    // Lines already put in one session this open. A reload of the same damage, and a later tab, do not add them.
+    std::vector<std::string> roster_aside_shown_;
     [[nodiscard]] bool is_sprint_verb_export(const std::string& mod, const std::string& fn) const;
     [[nodiscard]] bool authorize_starlark_rpc(const std::string& caller_ai, const std::string& mod,
                                               const std::string& fn, std::string& args_json,
