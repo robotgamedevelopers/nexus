@@ -49,6 +49,7 @@ AppHost::AppHost(HostConfig config)
       last_peer_beat_ms_(config_.initial_now_ms) {}
 
 Status AppHost::refuse(Code code, const std::string& what, bool peer_closed) {
+    if (code == Code::closed) link_closed_ = true;
     phase_ = peer_closed ? AppPhase::closed : AppPhase::refused;
     return err_status(code, what);
 }
@@ -124,6 +125,18 @@ Status AppHost::check_deadline(std::uint64_t now_ms) {
                                         std::to_string(config_.heartbeat_timeout_ms) + "ms)");
     }
     return Status{};
+}
+
+Status AppHost::say_opening(const Handle& connection) {
+    if (phase_ != AppPhase::adopting) {
+        return err_status(Code::invalid, std::string("app say_opening: invalid phase ") + app_phase_name(phase_));
+    }
+    Message msg;
+    msg.kind = MessageKind::channel;
+    msg.channel = {core::interface::ChannelOp::data, 1, core::interface::kOpeningChannel, {}, {}};
+    const Status sent = session_.send(connection, msg);
+    if (sent.code == Code::closed) link_closed_ = true;
+    return sent;
 }
 
 Status AppHost::send_heartbeat(const Handle& connection, std::uint64_t round, std::uint64_t now_ms) {

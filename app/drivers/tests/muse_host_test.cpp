@@ -355,7 +355,7 @@ void a_peers_message_that_waits_for_the_model_is_kept() {
         } else {
             r.host.exit_all(1);
             r.polls(3);
-            CHECK(!r.snap().driver_alive);
+            CHECK(r.count("initialize") == 2);  // a fresh host starts for it (recovery.cpp)
         }
         CHECK(r.snap().queue.size() == 1 && r.snap().queue.front().text == "MAIL-FROM-BO" && r.snap().queue.front().is_peer);
     }
