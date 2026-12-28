@@ -25,10 +25,10 @@ struct Record {
     std::string op, ask;
     bool ready = false, alive = false, open = false, told = false, mode = false, same = false;
     std::size_t queue = 0, wakes = 0;
-    bool wake_head = false;
+    bool wake_head = false, recovery_closing = false;
     DriverRecoveryWalkProbe::Facts exit_poll{};
     std::uint64_t poll_now = 0;
-    bool exiting = false;
+    bool exiting = false, exit_ready = false, idle = false;
     int m = 0, c = 0, model = 0;
 };
 
@@ -108,6 +108,7 @@ int main(int argc, char** argv) {
         r.wakes = static_cast<std::size_t>(std::count_if(s.queue.begin(), s.queue.end(),
                                                        [](const auto& prompt) { return prompt.is_wake; }));
         r.wake_head = !s.queue.empty() && s.queue.front().is_wake;
+        r.recovery_closing = DriverRecoveryWalkProbe::recovery_closing(*mgr, "s");
         r.told = r.alive && told;
         r.ask = r.alive ? ask : "";
         r.model = ask_model;
@@ -227,6 +228,9 @@ int main(int argc, char** argv) {
                     r.exit_poll = DriverRecoveryWalkProbe::read(*mgr, "s");
                     r.poll_now = now;
                     r.exiting = r.exit_poll.pid == old_pid;
+                    // exit_all affects only the old mock, whose reads drain through EOF after exit.
+                    r.exit_ready = r.exiting;
+                    r.idle = mgr->session("s")->child_count == 0;
                     (void)mgr->poll_session("s", 0, now);
                     r.op = i == 0 ? "exits" : "exitpoll";
                     if (i < 2) record(r);
@@ -247,7 +251,8 @@ int main(int argc, char** argv) {
     f << "------------------------- MODULE MuseHostTraceData -------------------------\n"
          "\\* Written by app/drivers/tests/muse_host_walk.cpp, for MuseHostTrace.tla.\n"
          "EXTENDS TLC\n"
-      << "TraceMaxPrompts == " << prompts << "\nTrace == <<\n";
+      << "TraceMaxPrompts == " << prompts
+      << "\nTraceCloseGrace == " << DriverSessionManager::kUpgradeEndGraceMs << "\nTrace == <<\n";
     std::map<std::string, int> kinds;
     for (std::size_t i = 0; i < trace.size(); ++i) {
         const Record& t = trace[i];
@@ -255,8 +260,10 @@ int main(int argc, char** argv) {
           << b(t.alive) << ", open |-> " << b(t.open) << ", told |-> " << b(t.told) << ", queue |-> " << t.queue
           << ", mode |-> " << b(t.mode) << ", same |-> " << b(t.same) << ", m |-> " << t.m << ", c |-> " << t.c
           << ", model |-> " << t.model << ", wakes |-> " << t.wakes << ", wakeHead |-> " << b(t.wake_head)
+          << ", recoveryClosing |-> " << b(t.recovery_closing)
           << ", poll |-> [now |-> " << t.poll_now << ", recoveryAt |-> " << t.exit_poll.recovery.at_ms
-          << ", exiting |-> " << b(t.exiting) << ", recoveryOwed |-> " << b(t.exit_poll.recovery.owed)
+          << ", exiting |-> " << b(t.exiting) << ", exitReady |-> " << b(t.exit_ready) << ", idle |-> " << b(t.idle)
+          << ", recoveryOwed |-> " << b(t.exit_poll.recovery.owed)
           << ", recoveryWork |-> " << b(t.exit_poll.recovery.work) << ", workOwed |-> " << b(t.exit_poll.work_owed)
           << ", polled |-> " << b(t.exit_poll.polled) << ", down |-> " << b(t.exit_poll.down)
           << ", held |-> " << b(t.exit_poll.held) << ", reaping |-> " << b(t.exit_poll.reaping)

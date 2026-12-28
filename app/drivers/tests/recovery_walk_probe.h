@@ -20,6 +20,11 @@ struct DriverRecoveryWalkProbe {
         bool failed_start_limit;
     };
 
+    static bool recovery_closing(const DriverSessionManager& mgr, const std::string& session) {
+        const auto& rt = mgr.sessions_.at(session);
+        return rt.upgrade_ending && rt.closing_since_ms.has_value();
+    }
+
     static Facts read(const DriverSessionManager& mgr, const std::string& session) {
         const auto& rt = mgr.sessions_.at(session);
         const auto& snap = rt.snap;
