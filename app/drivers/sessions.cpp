@@ -195,6 +195,7 @@ Bytes serialize_session(const SessionSnapshot& s, bool with_transcript) {
     if (s.instructions_owed) o["instructions_owed"] = true;
     if (!s.vendor_session_dir.empty()) o["vendor_session_dir"] = s.vendor_session_dir;
     if (s.summary_owed) o["summary_owed"] = true;
+    if (s.summary_carried) o["summary_carried"] = true;
     if (!s.former_dirs.empty()) o["former_dirs"] = serialize_string_list(s.former_dirs);
     if (s.instructions_carried) o["instructions_carried"] = true;
     o["credits_out"] = s.credits.out();
@@ -381,6 +382,7 @@ Status deserialize_session(ByteSpan raw, SessionSnapshot& out, bool* has_transcr
     out.instructions_owed = doc.get_bool("instructions_owed").value_or(false);
     out.vendor_session_dir = doc.get_str("vendor_session_dir").value_or("");
     out.summary_owed = doc.get_bool("summary_owed").value_or(false);
+    out.summary_carried = doc.get_bool("summary_carried").value_or(false);
     if (Status fs = deserialize_string_list(doc.get("former_dirs"), "former_dirs", out.former_dirs); !fs.is_ok()) return fs;
     out.instructions_carried = doc.get_bool("instructions_carried").value_or(false);
     out.credits.restore(doc.get_bool("credits_out").value_or(false),
@@ -2690,6 +2692,7 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
     auto restore_in_memory = [&]() {
         rt.snap.instructions_owed = prev_instructions_owed;
         rt.snap.summary_owed = prev_summary_owed;
+        rt.snap.summary_carried = false;
         rt.snap.instructions_carried = prev_instructions_carried;
         rt.snap.return_carried = prev_return_carried;
         rt.snap.return_sent_count = prev_return_sent_count;
@@ -2724,6 +2727,7 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
     rt.snap.return_carried = with_return;
     if (with_return) ++rt.snap.return_sent_count;
     if (with_ended_work) rt.snap.ended.turn = turn;  // kept until the driver speaks of this turn
+    rt.snap.summary_carried = with_summary;
     if (with_summary) rt.snap.summary_owed = false;
     rt.snap.instructions_carried = rt.snap.instructions_owed;  // they ride this prompt, and its record says so
     rt.snap.instructions_owed = instructions_wait;
@@ -3872,6 +3876,7 @@ void DriverSessionManager::drop_unsent_prompt(Runtime& rt) {
     if (rt.unsent_prompt.empty()) return;
     rt.unsent_prompt.clear();
     take_back_ended_notice(rt);
+    if (std::exchange(rt.snap.summary_carried, false)) rt.snap.summary_owed = true;
     if (rt.muse_model_req != 0) return;  // no turn of Muse's runs: the answer it waits for ends the open one
     if (rt.adapter) rt.adapter->own_turn_ends_open_turn();
 }
@@ -4427,6 +4432,7 @@ Status DriverSessionManager::apply_driver_message_unflushed(Runtime& rt, const p
         // A harness that answered with an error had the prompt; one that is gone may not have.
         if (!rt.snap.driver_alive) rt.snap.owe_cut_instructions();
         rt.snap.instructions_carried = false;
+        rt.snap.summary_carried = false;
         if (failed_turn != 0 && !renewing && er->code != proto::ErrorCode::UsageLimit &&
             er->code != proto::ErrorCode::RateLimit) {
             rt.snap.last_turn_errored = true;
@@ -4509,6 +4515,7 @@ Status DriverSessionManager::apply_driver_message_unflushed(Runtime& rt, const p
         sync_steer_tracking(rt);
         rt.adapter->set_turn_active(false);
         rt.snap.instructions_carried = false;
+        rt.snap.summary_carried = false;
         clear_compaction(rt, "its turn ended");
         rt.snap.open_turn = 0;
         rt.snap.open_turn_is_peer = false;

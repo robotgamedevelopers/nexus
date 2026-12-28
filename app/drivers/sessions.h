@@ -174,6 +174,7 @@ struct SessionSnapshot {
     // carries a summary of the conversation so far, its harness session having been dropped (fresh_summary.h).
     std::string vendor_session_dir;
     bool summary_owed = false;
+    bool summary_carried = false;   // it rode the open turn's prompt: owed again if the harness never had that
     // The directories the session worked in before config.project_dir: a link the AI left in one is still of its making.
     std::vector<std::string> former_dirs;
     // They rode the open turn's prompt. The record is stored before the prompt is written (row 3.8), so a turn cut
@@ -183,6 +184,8 @@ struct SessionSnapshot {
     void owe_cut_instructions() {
         if (instructions_carried) instructions_owed = true;
         instructions_carried = false;
+        if (summary_carried) summary_owed = true;     // of the same prompt
+        summary_carried = false;
     }
     // A driver nobody saw end, and the turn it had open if any: ended by a restart of the server, and the AI owed the word
     // of it. recover_from_store does it at a start; the import's gate for a turn v1 had open, so that v2's first start has
