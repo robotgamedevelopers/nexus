@@ -644,6 +644,27 @@ void test_acp_effort_the_session_does_not_offer_goes_back() {
     CHECK(r.shown().find("offers low, medium, high effort for this model, not ultra") != std::string::npos);
 }
 
+// An effort the session does not offer, while the one in use is one it still offers: the choice goes back to
+// the effort in use, in v1's words, and nothing is told.
+void test_acp_unlisted_effort_goes_back_to_the_effort_in_use() {
+    Rig r(Harness::Antigravity);
+    CHECK(r.mgr->set_model_or_effort("1", false, "medium").is_ok());
+    open_acp_turn(r, "one");
+    end_acp_turn(r);
+    CHECK(r.snap().config.effort == "medium");
+    CHECK(r.mgr->set_model_or_effort("1", false, "ultra").is_ok());
+    const auto mark = r.lines.size();
+    open_acp_turn(r, "two");
+    CHECK(r.snap().config.effort == "medium");  // back to the effort in use, which is still offered
+    bool told_ultra = false;
+    for (std::size_t i = mark; i < r.lines.size(); ++i) {
+        if (r.lines[i].find("ultra") != std::string::npos) told_ultra = true;
+    }
+    CHECK(!told_ultra);
+    CHECK(r.shown().find("offers low, medium, high effort for this model, not ultra") != std::string::npos);
+    end_acp_turn(r);
+}
+
 // A choice made between turns is told on the live session before the next prompt: the fresh driver of the
 // first turn ran the default, and the choice is still un-told when the turn opens.
 void test_acp_change_between_turns_is_told() {
@@ -771,8 +792,39 @@ void test_acp_unanswered_setting_gives_up() {
     CHECK(r.snap().open_turn == 0);
     CHECK(r.count("\"session/prompt\"") == 0);  // never written
     CHECK(r.snap().config.model.empty());         // nothing unconfirmed is left shown
-    CHECK(r.shown().find("no answer within 45 s") != std::string::npos);
-    CHECK(r.shown().find("within 45 s") != std::string::npos);
+    CHECK(r.shown().find("Grok did not take the model grok-4.7-build-fast: no answer within 45 s") !=
+          std::string::npos);
+}
+
+// A setting's answer arriving after the 45 s limit is too late: the wait is already cleared, so it matches
+// nothing, and the choice stays back; the next turn still opens and runs.
+void test_acp_late_answer_after_give_up_is_ignored() {
+    Rig r(Harness::Grok);
+    r.never_answer_settings = true;
+    CHECK(r.mgr->set_model_or_effort("1", true, "grok-4.7-build-fast").is_ok());
+    r.send("one");
+    for (int i = 0; i < 12 && r.snap().open_turn == 0; ++i) CHECK(r.mgr->poll_session("1", 0, ++r.now).is_ok());
+    CHECK(r.snap().open_turn == 1);
+    std::uint64_t set_id = 0;
+    for (const auto& l : r.lines) {
+        JsonValue d;
+        if (!parse_json(l, d).is_ok()) continue;
+        if (d.get_str("method").value_or("") == "session/set_config_option" && d.get_u64("id"))
+            set_id = *d.get_u64("id");
+    }
+    CHECK(set_id != 0);
+    r.now += 46'000;
+    CHECK(r.mgr->poll_session("1", 0, ++r.now).is_ok());
+    CHECK(r.snap().open_turn == 0);
+    CHECK(r.snap().config.model.empty());
+    r.never_answer_settings = false;
+    r.say(R"({"jsonrpc":"2.0","id":)" + std::to_string(set_id) + R"(,"result":{"configOptions":)" +
+          acp_config_options(Harness::Grok, "grok-4.7-build-fast", r.acp_effort) + R"(}})");
+    CHECK(r.snap().config.model.empty());  // the choice stays back: the late answer matches nothing
+    CHECK(r.snap().open_turn == 0);
+    open_acp_turn(r, "two");
+    CHECK(r.shown().find("P:two|") != std::string::npos);
+    end_acp_turn(r);
 }
 
 // Changed twice, the last wins: one set carries the last choice, judged once, ahead of the prompt.
@@ -829,6 +881,12 @@ void test_acp_clear_during_the_wait_drops_everything() {
     CHECK(r.snap().queue.empty());
     CHECK(r.count("\"session/prompt\"") == 0);  // never written
     CHECK(r.snap().config.model == "grok-4.7-build-fast");  // the choice stays; the wait does not
+    r.now += 46'000;
+    for (int i = 0; i < 12; ++i) CHECK(r.mgr->poll_session("1", 0, ++r.now).is_ok());
+    CHECK(r.snap().open_turn == 0);
+    CHECK(r.snap().queue.empty());
+    CHECK(r.count("\"session/prompt\"") == 0);  // still never written, past the 45 s limit
+    CHECK(r.snap().config.model == "grok-4.7-build-fast");  // the choice stays still
 }
 
 // The driver dies during the wait: another AI's message waits again, its entry shown already. (The person's
@@ -1013,12 +1071,14 @@ int main(int argc, char** argv) {
     test_grok_model_reaches_the_session_as_v1_selects_it();
     test_antigravity_model_and_effort_reach_the_session_as_v1_selects_them();
     test_acp_effort_the_session_does_not_offer_goes_back();
+    test_acp_unlisted_effort_goes_back_to_the_effort_in_use();
     test_acp_refused_model_goes_back();
     test_acp_back_to_the_default_is_a_fresh_driver();
     test_acp_change_between_turns_is_told();
     test_acp_resumed_session_is_told();
     test_acp_change_during_load_waits_for_options();
     test_acp_unanswered_setting_gives_up();
+    test_acp_late_answer_after_give_up_is_ignored();
     test_acp_two_changes_last_wins();
     test_acp_stop_during_the_wait_drops_the_prompt();
     test_acp_clear_during_the_wait_drops_everything();
