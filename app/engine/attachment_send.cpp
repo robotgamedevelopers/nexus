@@ -76,8 +76,13 @@ std::vector<std::uint8_t> UnifiedWindowEngine::image_bytes(const window::QuotedI
 
 // The name of the first of the draft's images that cannot go yet, or empty.
 std::string UnifiedWindowEngine::image_not_loaded(const window::DraftState& draft) const {
-    for (const auto& image : draft.quoted_images)
+    for (const auto& image : draft.quoted_images) {
+        // A failed chip stays and does not block a later send. A loading one is the uploading sentence.
+        if (image.file_state == window::QuotedFileState::Failed ||
+            image.file_state == window::QuotedFileState::Loading)
+            continue;
         if (const auto bytes = image_bytes(image); bytes.empty()) return image_file_name(image, bytes);
+    }
     return {};
 }
 
@@ -87,16 +92,17 @@ bool UnifiedWindowEngine::draft_upload_pending(std::uint64_t session_id) const {
 
 // Takes the message out of the prompt and starts its first file. `interrupt`: the AI is woken to read it once it is sent.
 bool UnifiedWindowEngine::begin_draft_send_with_images(std::uint64_t sid, bool interrupt) {
+    // One message's files at a time, whichever conversation it is in, as v1. A chip still loading is the same wait.
+    if (!draft_uploads_.empty() || prompt_files_loading()) {
+        shell_.problem_lines().say(sid, attachment_words("attachment_uploading_text", "[]"));
+        return false;
+    }
     if (auto* page = new_page(sid)) {   // its session is on its way: this waits for it (session_life.cpp)
         NewSession::Entered one;
         one.files = std::exchange(shell_.draft_for_session(sid), {});
         one.interrupt = interrupt;
         page->entered.push_back(std::move(one));
         return true;
-    }
-    if (!draft_uploads_.empty()) {   // one message's files at a time, whichever conversation it is in, as v1
-        shell_.problem_lines().say(sid, attachment_words("attachment_uploading_text", "[]"));
-        return false;
     }
     auto upload = take_draft_with_images(sid);
     if (!upload) return false;
@@ -105,20 +111,59 @@ bool UnifiedWindowEngine::begin_draft_send_with_images(std::uint64_t sid, bool i
 }
 
 // The message with images, out of the prompt, its files read. Nothing, and why said, for one that is not loaded.
+// Ready images go with it. Loading and failed stay, in order (v1 PromptAttachments::take).
 std::optional<UnifiedWindowEngine::DraftUpload> UnifiedWindowEngine::take_draft_with_images(std::uint64_t sid) {
     if (!win_sync_) return std::nullopt;
     auto& draft = shell_.draft_for_session(sid);
 
-    DraftUpload upload;
-    std::string markers;
     for (const auto& image : draft.quoted_images) {
-        auto bytes = image_bytes(image);
-        const std::string name = image_file_name(image, bytes);
+        if (image.file_state == window::QuotedFileState::Failed ||
+            image.file_state == window::QuotedFileState::Loading)
+            continue;
+        const auto bytes = image_bytes(image);
         if (bytes.empty()) {
+            const std::string name = image_file_name(image, bytes);
             shell_.problem_lines().say(
                 sid, attachment_words("attachment_not_loaded_text", "[" + jl::json_escape(name) + "]"));
             return std::nullopt;
         }
+    }
+
+    std::vector<window::QuotedImageRef> staying;
+    std::vector<window::QuotedImageRef> going;
+    std::size_t seen = 0;
+    auto consider = [&](window::QuotedImageRef& image) {
+        const bool ready = image.file_state != window::QuotedFileState::Failed &&
+                           image.file_state != window::QuotedFileState::Loading && !image_bytes(image).empty();
+        if (ready) going.push_back(std::move(image));
+        else staying.push_back(std::move(image));
+        return ready;
+    };
+    for (auto& message : draft.returned) {
+        std::uint64_t kept = 0;
+        const auto owned = message.images;
+        for (std::uint64_t n = 0; n < owned && seen < draft.quoted_images.size(); ++n, ++seen) {
+            if (!consider(draft.quoted_images[seen])) ++kept;
+        }
+        message.images = kept;
+    }
+    for (; seen < draft.quoted_images.size(); ++seen) (void)consider(draft.quoted_images[seen]);
+    draft.quoted_images = std::move(staying);
+
+    DraftUpload upload;
+    if (going.empty()) {
+        if (window::composer::blank(window::composer::body(draft)) && draft.held_text.empty()) return std::nullopt;
+        upload.typed = window::composer::take(draft);
+        upload.text = upload.typed;
+        upload.shown = upload.text;
+        upload.order = pressed_now();
+        return upload;
+    }
+
+    std::string markers;
+    for (const auto& image : going) {
+        auto bytes = image_bytes(image);
+        const std::string name = image_file_name(image, bytes);
         DraftUploadFile file;
         file.name = name;
         file.marker = "[" + (name == window::kPastedName ? std::string("Pasted") : name) + " (" + std::to_string(bytes.size()) + " bytes) #" +
@@ -139,13 +184,19 @@ std::optional<UnifiedWindowEngine::DraftUpload> UnifiedWindowEngine::take_draft_
     upload.text = upload.typed.empty() ? markers.substr(0, markers.size() - 1) : markers + upload.typed;
     if (!goal.empty()) upload.text = "/goal " + markers + goal;
     upload.shown = upload.text;
-    upload.images = window::composer::take_images(draft);
+    upload.images = std::move(going);
     upload.order = pressed_now();
     return upload;
 }
-
 bool UnifiedWindowEngine::start_upload(std::uint64_t sid, DraftUpload upload) {
     upload.order = pressed_now();   // one that waited for another message comes after it
+    if (upload.files.empty()) {
+        if (window::composer::blank(upload.text)) return false;
+        const bool interrupt = upload.take_after;
+        const bool sent = send_prompt(sid, std::move(upload.text), std::nullopt);
+        if (sent && interrupt) take_queue();
+        return sent;
+    }
     const auto& first = upload.files.front();
     if (!win_sync_->send_upload(std::to_string(sid), first.name, first.bytes, &upload.upload_id).is_ok()) {
         const std::string name = first.name;

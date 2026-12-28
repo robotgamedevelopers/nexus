@@ -118,12 +118,18 @@ private:
     std::uint64_t versions_ = 0;
 };
 
+enum class QuotedFileState : std::uint8_t { Ready = 0, Loading = 1, Failed = 2 };
+
 struct QuotedImageRef {
     std::string path;
     std::string blob_id;
     std::string alt;
     std::vector<std::uint8_t> original_bytes;
     ImageHeader header;
+    // A clipboard or drop file. Defaults leave an existing aggregate a ready image.
+    QuotedFileState file_state = QuotedFileState::Ready;
+    std::string file_error{};
+    std::uint64_t file_load = 0;
 };
 
 // A message that was sent and came back to the prompt: how much of what is held there is its.

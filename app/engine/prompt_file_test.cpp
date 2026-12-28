@@ -1,0 +1,624 @@
+// PasteJoin's order for one paste or drop (v1.0.80 src/paste_read.h): files, then an image, then text.
+// A failed read attaches nothing. The draft checks use made-up bytes only.
+// A file stays a loading chip until finish_prompt_files(at), and that time is the test's argument.
+#include "app/engine/prompt_file.h"
+#include "app/engine/engine.h"
+#include "core/window/window.h"
+
+#include <chrono>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#if !defined(_WIN32)
+#include <fcntl.h>
+#include <unistd.h>
+#endif
+
+namespace {
+
+int failures = 0;
+
+#define CHECK(cond)                                                                                 \
+    do {                                                                                            \
+        if (!(cond)) {                                                                              \
+            std::fprintf(stderr, "%s:%d: CHECK failed: %s\n", __FILE__, __LINE__, #cond);         \
+            ++failures;                                                                             \
+        }                                                                                           \
+    } while (0)
+
+using nexus::app::engine::PromptFileStep;
+using nexus::app::engine::prompt_file_step;
+namespace ci = nexus::core::interface;
+namespace cp = nexus::core::platform;
+namespace ae = nexus::app::engine;
+namespace fs = std::filesystem;
+
+void files_then_image_then_text() {
+    CHECK(prompt_file_step(false, true, true, true) == PromptFileStep::Files);
+    CHECK(prompt_file_step(false, true, false, true) == PromptFileStep::Files);
+    CHECK(prompt_file_step(false, false, true, true) == PromptFileStep::Image);
+    CHECK(prompt_file_step(false, false, true, false) == PromptFileStep::Image);
+    CHECK(prompt_file_step(false, false, false, true) == PromptFileStep::Text);
+    CHECK(prompt_file_step(true, true, true, true) == PromptFileStep::Failed);
+    CHECK(prompt_file_step(true, false, false, false) == PromptFileStep::Failed);
+    CHECK(prompt_file_step(false, false, false, false) == PromptFileStep::Nothing);
+}
+
+std::string bytes_of(const std::vector<std::uint8_t>& bytes) {
+    return std::string(bytes.begin(), bytes.end());
+}
+
+std::string file_bytes(const fs::path& path) {
+    std::ifstream in(path, std::ios::binary);
+    return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+}
+
+bool has_line(const std::string& text, std::string_view sentence) {
+    std::size_t at = 0;
+    while (at <= text.size()) {
+        const auto cut = text.find('\n', at);
+        const auto n = cut == std::string::npos ? text.size() - at : cut - at;
+        if (std::string_view(text).substr(at, n) == sentence) return true;
+        if (cut == std::string::npos) return false;
+        at = cut + 1;
+    }
+    return false;
+}
+
+// v1.0.80 ui_text clipboard_size, for a directory and for a file over 32 MiB.
+constexpr const char kSizeSentence[] = "Paste individual files up to 32 MiB each.";
+// v1.0.80 src/frame_host.cpp, a send while a chip is still loading.
+constexpr const char kUploadingSentence[] = "An attachment is uploading. Send this bubble when it finishes.";
+constexpr std::uintmax_t kOverAttachmentCap = 32ull * 1024ull * 1024ull + 1ull;
+
+// v1.0.80 clipboard_file_failed plus the readPath suffix. {file} is the file's name.
+std::string could_not_read(std::string_view name) {
+    return "Could not read " + std::string(name) +
+           " from the clipboard. Check that it is still there and readable, and paste it again.";
+}
+
+const nexus::app::window::QuotedImageRef* find_chip(
+    const std::vector<nexus::app::window::QuotedImageRef>& chips, std::string_view name) {
+    for (const auto& chip : chips)
+        if (chip.path == name) return &chip;
+    return nullptr;
+}
+
+bool write_file(const fs::path& path, std::string_view bytes) {
+    std::ofstream out(path, std::ios::binary);
+    out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+    return static_cast<bool>(out);
+}
+
+bool make_too_large(const fs::path& path) {
+    if (!write_file(path, "x")) return false;
+    std::error_code ec;
+    fs::resize_file(path, kOverAttachmentCap, ec);
+    return !ec && fs::file_size(path, ec) == kOverAttachmentCap && !ec;
+}
+
+// The frame clock the new tests hold. Not Clock::now.
+ae::AnimationClock::Clock::time_point g_at{};
+
+ae::AnimationClock::Clock::time_point held_frame_time(std::uint64_t) { return g_at; }
+
+double seconds_of(ae::AnimationClock::Clock::time_point at) {
+    return std::chrono::duration<double>(at.time_since_epoch()).count();
+}
+
+void arm(ae::EngineConfig& config, const char* repo_root, ae::AnimationClock::Clock::time_point at) {
+    g_at = at;
+    config.repo_root = repo_root;
+    config.frame_time_override = held_frame_time;
+    config.window_sound_thread = false;
+}
+
+struct TempDir {
+    fs::path path;
+    explicit TempDir(const char* leaf) : path(fs::temp_directory_path() / leaf) {
+        std::error_code ec;
+        fs::remove_all(path, ec);
+        fs::create_directories(path, ec);
+        if (ec) path.clear();
+    }
+    TempDir(const TempDir&) = delete;
+    TempDir& operator=(const TempDir&) = delete;
+    ~TempDir() {
+        if (path.empty()) return;
+        std::error_code ec;
+        fs::remove_all(path, ec);
+    }
+};
+
+bool open_prompt(ae::UnifiedWindowEngine& engine) {
+    if (!engine.open().ok()) {
+        std::fprintf(stderr, "prompt file: engine did not open\n");
+        ++failures;
+        return false;
+    }
+    auto& shell = engine.shell();
+    nexus::app::window::TabState tab;
+    tab.tab_id = 2;
+    tab.session_id = 101;
+    tab.title = "Fixture AI";
+    if (!shell.open_tab(tab).is_ok() || !shell.select_tab(2, seconds_of(g_at)).is_ok()) {
+        std::fprintf(stderr, "prompt file: AI tab did not open\n");
+        ++failures;
+        return false;
+    }
+    std::vector<std::uint8_t> rgba;
+    nexus::core::window::TextCaret caret{};
+    const auto painted = engine.render_surface_rgba("scripts/sprint/dashboard.star", "build_sprint_dashboard", "",
+                                                     1, 640, 400, rgba, 1.0f, &caret, true);
+    if (!painted.ok()) {
+        std::fprintf(stderr, "prompt file: render: %s\n", painted.what.c_str());
+        ++failures;
+        return false;
+    }
+    if (shell.focused_composer_session() != 101) {
+        std::fprintf(stderr, "prompt file: focused %llu\n",
+                     static_cast<unsigned long long>(shell.focused_composer_session()));
+        ++failures;
+        return false;
+    }
+    return true;
+}
+
+ci::Input file_drop(std::vector<std::string> files) {
+    ci::Input input{};
+    input.kind = ci::InputKind::drop;
+    input.files = std::move(files);
+    input.text = "NOT-INSERTED";
+    return input;
+}
+
+
+void draft_takes_a_file(const char* repo_root) {
+    const auto file_read_at = ae::AnimationClock::Clock::time_point{} + std::chrono::seconds(1);
+    ae::EngineConfig config;
+    arm(config, repo_root, file_read_at);
+    ae::UnifiedWindowEngine engine(config);
+    if (!engine.open().ok()) {
+        std::fprintf(stderr, "prompt file: engine did not open\n");
+        ++failures;
+        return;
+    }
+    auto& shell = engine.shell();
+    nexus::app::window::TabState tab;
+    tab.tab_id = 2;
+    tab.session_id = 101;
+    tab.title = "Fixture AI";
+    if (!shell.open_tab(tab).is_ok() || !shell.select_tab(2, 0.0).is_ok()) {
+        std::fprintf(stderr, "prompt file: AI tab did not open\n");
+        ++failures;
+        return;
+    }
+    CHECK(shell.focused_composer_session() == 0);
+    CHECK(engine.shown_session() == 101);
+
+    const fs::path dir = fs::temp_directory_path() / "nexus-prompt-file";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir, ec);
+    const fs::path good = dir / "nexus-pf-good.txt";
+    const fs::path missing = dir / "nexus-pf-missing.txt";
+    const fs::path absent = dir / "missing-notes.txt";
+    {
+        std::ofstream out(good, std::ios::binary);
+        out << "tiny-file";
+        CHECK(out.good());
+    }
+    fs::remove(missing, ec);
+    fs::remove(absent, ec);
+
+    ci::Input nowhere{};
+    nowhere.kind = ci::InputKind::drop;
+    nowhere.files = {absent.string()};
+    nowhere.text = "NOT-INSERTED";
+    engine.take_clipboard(nowhere, cp::Handle{});
+    CHECK(shell.focused_composer_session() == 0);
+    CHECK(engine.shown_session() == 101);
+    // Listed at once, still empty: the missing file is read when finish_prompt_files runs.
+    const auto* unfocused_chip = find_chip(shell.draft_for_session(101).quoted_images, "missing-notes.txt");
+    CHECK(unfocused_chip != nullptr && unfocused_chip->original_bytes.empty());
+    CHECK(shell.draft_for_session(101).text.empty());
+    CHECK(shell.problem_lines().of(101).empty());
+
+    std::vector<std::uint8_t> rgba;
+    nexus::core::window::TextCaret caret{};
+    const auto painted = engine.render_surface_rgba("scripts/sprint/dashboard.star", "build_sprint_dashboard", "",
+                                                     1, 640, 400, rgba, 1.0f, &caret, true);
+    if (!painted.ok()) {
+        std::fprintf(stderr, "prompt file: render: %s\n", painted.what.c_str());
+        ++failures;
+        fs::remove_all(dir, ec);
+        return;
+    }
+    if (shell.focused_composer_session() != 101) {
+        std::fprintf(stderr, "prompt file: focused %llu\n",
+                     static_cast<unsigned long long>(shell.focused_composer_session()));
+        ++failures;
+        fs::remove_all(dir, ec);
+        return;
+    }
+
+    auto& draft = shell.draft_for_session(101);
+    draft.text = "keep";
+    draft.caret = draft.selection_anchor = draft.text.size();
+    draft.quoted_images.clear();
+    ci::Input dropped{};
+    dropped.kind = ci::InputKind::drop;
+    dropped.files = {good.string(), missing.string()};
+    dropped.text = "NOT-INSERTED";
+    engine.route_input(dropped);
+    // The good file attaches when the off-loop read is finished, not before.
+    engine.finish_prompt_files(file_read_at);
+    CHECK(draft.text == "keep");
+    const auto* dropped_good = find_chip(draft.quoted_images, "nexus-pf-good.txt");
+    CHECK(dropped_good != nullptr && bytes_of(dropped_good->original_bytes) == "tiny-file");
+    const auto* dropped_missing = find_chip(draft.quoted_images, "nexus-pf-missing.txt");
+    CHECK(dropped_missing != nullptr && dropped_missing->original_bytes.empty());
+    CHECK(fs::exists(good));
+    CHECK(file_bytes(good) == "tiny-file");
+    CHECK(has_line(shell.problem_lines().of(101), could_not_read("nexus-pf-missing.txt")));
+
+    draft.text = "stay";
+    draft.caret = draft.selection_anchor = draft.text.size();
+    draft.quoted_images.clear();
+    ci::Input pasted{};
+    pasted.kind = ci::InputKind::paste;
+    pasted.files = {good.string()};
+    pasted.text = "ALSO-TEXT";
+    engine.route_input(pasted);
+    engine.finish_prompt_files(file_read_at);
+    CHECK(draft.text == "stay");
+    CHECK(draft.quoted_images.size() == 1);
+    if (draft.quoted_images.size() == 1) {
+        CHECK(draft.quoted_images[0].path == "nexus-pf-good.txt");
+        CHECK(bytes_of(draft.quoted_images[0].original_bytes) == "tiny-file");
+    }
+    CHECK(fs::exists(good));
+    CHECK(file_bytes(good) == "tiny-file");
+
+#if !defined(_WIN32)
+    std::string pattern = (dir / "nexus-paste-XXXXXX").string();
+    const int fd = ::mkstemp(pattern.data());
+    CHECK(fd >= 0);
+    if (fd >= 0) {
+        const char raw[] = "made-up-png";
+        CHECK(::write(fd, raw, sizeof raw - 1) == static_cast<ssize_t>(sizeof raw - 1));
+        CHECK(::lseek(fd, 0, SEEK_SET) == 0);
+        CHECK(::unlink(pattern.c_str()) == 0);
+        draft.text = "pic";
+        draft.caret = draft.selection_anchor = draft.text.size();
+        draft.quoted_images.clear();
+        ci::Input image{};
+        image.kind = ci::InputKind::paste;
+        image.image_bytes = sizeof raw - 1;
+        image.text = "ALSO-TEXT";
+        engine.take_clipboard(image, cp::Handle(static_cast<cp::native_handle>(fd)));
+        CHECK(draft.text == "pic");
+        CHECK(draft.quoted_images.size() == 1);
+        if (draft.quoted_images.size() == 1) {
+            CHECK(draft.quoted_images[0].path == "pasted-image.png");
+            CHECK(draft.quoted_images[0].original_bytes.empty());
+        }
+        // The handle stays open until the read, off this call, finishes.
+        CHECK(::fcntl(fd, F_GETFD) >= 0);
+        engine.finish_prompt_files(file_read_at);
+        CHECK(draft.quoted_images.size() == 1);
+        if (draft.quoted_images.size() == 1) {
+            CHECK(draft.quoted_images[0].path == "pasted-image.png");
+            CHECK(draft.quoted_images[0].original_bytes.empty());
+        }
+        CHECK(has_line(shell.problem_lines().of(101),
+                       "The clipboard image could not be read within the 32 MiB limit."));
+        CHECK(::fcntl(fd, F_GETFD) < 0);
+
+        std::string png_pattern = (dir / "nexus-png-XXXXXX").string();
+        const int png_fd = ::mkstemp(png_pattern.data());
+        CHECK(png_fd >= 0);
+        if (png_fd >= 0) {
+            const unsigned char png[] = {0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 'o', 'k'};
+            CHECK(::write(png_fd, png, sizeof png) == static_cast<ssize_t>(sizeof png));
+            CHECK(::lseek(png_fd, 0, SEEK_SET) == 0);
+            CHECK(::unlink(png_pattern.c_str()) == 0);
+            draft.quoted_images.clear();
+            ci::Input png_in{};
+            png_in.kind = ci::InputKind::paste;
+            png_in.image_bytes = sizeof png;
+            engine.take_clipboard(png_in, cp::Handle(static_cast<cp::native_handle>(png_fd)));
+            CHECK(draft.quoted_images.size() == 1);
+            if (!draft.quoted_images.empty()) CHECK(draft.quoted_images[0].original_bytes.empty());
+            engine.finish_prompt_files(file_read_at);
+            CHECK(draft.quoted_images.size() == 1);
+            if (!draft.quoted_images.empty()) {
+                CHECK(draft.quoted_images[0].path == "pasted-image.png");
+                CHECK(draft.quoted_images[0].original_bytes.size() == sizeof png);
+                CHECK(std::memcmp(draft.quoted_images[0].original_bytes.data(), png, sizeof png) == 0);
+            }
+            CHECK(::fcntl(png_fd, F_GETFD) < 0);
+        }
+    }
+#endif
+
+    draft.text = "stay";
+    draft.caret = draft.selection_anchor = draft.text.size();
+    draft.quoted_images.clear();
+    ci::Input failed{};
+    failed.kind = ci::InputKind::paste;
+    failed.read_failed = true;
+    failed.files = {good.string()};
+    failed.text = "ALSO-TEXT";
+    engine.route_input(failed);
+    CHECK(draft.text == "stay");
+    CHECK(draft.quoted_images.empty());
+    CHECK(shell.problem_lines().of(101) == "Could not read the clipboard.");
+    CHECK(fs::exists(good));
+
+    fs::remove_all(dir, ec);
+}
+
+// Two files, both still loading (empty) until finish_prompt_files(at).
+void two_files_attach_at_finish(const char* repo_root, ae::AnimationClock::Clock::time_point at) {
+    TempDir tmp("nexus-pf-two");
+    CHECK(!tmp.path.empty());
+    if (tmp.path.empty()) return;
+    const fs::path one = tmp.path / "nexus-pf-one.txt";
+    const fs::path two = tmp.path / "nexus-pf-two.txt";
+    CHECK(write_file(one, "alpha"));
+    CHECK(write_file(two, "beta"));
+
+    ae::EngineConfig config;
+    arm(config, repo_root, at);
+    ae::UnifiedWindowEngine engine(config);
+    if (!open_prompt(engine)) return;
+    auto& shell = engine.shell();
+    auto& draft = shell.draft_for_session(101);
+    draft.text = "keep";
+    draft.caret = draft.selection_anchor = draft.text.size();
+
+    engine.route_input(file_drop({one.string(), two.string()}));
+    CHECK(draft.text == "keep");
+    const auto* first = find_chip(draft.quoted_images, "nexus-pf-one.txt");
+    const auto* second = find_chip(draft.quoted_images, "nexus-pf-two.txt");
+    CHECK(first != nullptr && first->original_bytes.empty());
+    CHECK(second != nullptr && second->original_bytes.empty());
+    CHECK(shell.problem_lines().of(101).empty());
+
+    engine.finish_prompt_files(at);
+    first = find_chip(draft.quoted_images, "nexus-pf-one.txt");
+    second = find_chip(draft.quoted_images, "nexus-pf-two.txt");
+    CHECK(first != nullptr && bytes_of(first->original_bytes) == "alpha");
+    CHECK(second != nullptr && bytes_of(second->original_bytes) == "beta");
+    CHECK(draft.quoted_images.size() == 2);
+    CHECK(draft.text == "keep");
+    CHECK(shell.problem_lines().of(101).empty());
+    CHECK(fs::exists(one) && file_bytes(one) == "alpha");
+    CHECK(fs::exists(two) && file_bytes(two) == "beta");
+}
+
+// One gone, one over 32 MiB, one good. The good one attaches. The others stay, with v1's sentences.
+void gone_too_large_and_one_good(const char* repo_root, ae::AnimationClock::Clock::time_point at) {
+    TempDir tmp("nexus-pf-mix");
+    CHECK(!tmp.path.empty());
+    if (tmp.path.empty()) return;
+    const fs::path gone = tmp.path / "nexus-pf-gone.txt";
+    const fs::path big = tmp.path / "nexus-pf-big.bin";
+    const fs::path good = tmp.path / "nexus-pf-good.txt";
+    std::error_code ec;
+    fs::remove(gone, ec);
+    CHECK(make_too_large(big));
+    CHECK(write_file(good, "good-bytes"));
+
+    ae::EngineConfig config;
+    arm(config, repo_root, at);
+    ae::UnifiedWindowEngine engine(config);
+    if (!open_prompt(engine)) return;
+    auto& shell = engine.shell();
+    auto& draft = shell.draft_for_session(101);
+    draft.text = "keep";
+    draft.caret = draft.selection_anchor = draft.text.size();
+
+    engine.route_input(file_drop({gone.string(), big.string(), good.string()}));
+    CHECK(draft.text == "keep");
+    CHECK(find_chip(draft.quoted_images, "nexus-pf-good.txt") != nullptr &&
+          find_chip(draft.quoted_images, "nexus-pf-good.txt")->original_bytes.empty());
+    CHECK(find_chip(draft.quoted_images, "nexus-pf-big.bin") != nullptr &&
+          find_chip(draft.quoted_images, "nexus-pf-big.bin")->original_bytes.empty());
+    CHECK(find_chip(draft.quoted_images, "nexus-pf-gone.txt") != nullptr &&
+          find_chip(draft.quoted_images, "nexus-pf-gone.txt")->original_bytes.empty());
+    CHECK(shell.problem_lines().of(101).empty());
+
+    engine.finish_prompt_files(at);
+    const auto* good_chip = find_chip(draft.quoted_images, "nexus-pf-good.txt");
+    const auto* big_chip = find_chip(draft.quoted_images, "nexus-pf-big.bin");
+    const auto* gone_chip = find_chip(draft.quoted_images, "nexus-pf-gone.txt");
+    CHECK(good_chip != nullptr && bytes_of(good_chip->original_bytes) == "good-bytes");
+    CHECK(big_chip != nullptr && big_chip->original_bytes.empty());
+    CHECK(gone_chip != nullptr && gone_chip->original_bytes.empty());
+    const std::string said = shell.problem_lines().of(101);
+    CHECK(has_line(said, kSizeSentence));
+    CHECK(has_line(said, could_not_read("nexus-pf-gone.txt")));
+    CHECK(draft.text == "keep");
+    CHECK(fs::exists(good) && file_bytes(good) == "good-bytes");
+    CHECK(!fs::exists(gone));
+}
+
+void directory_is_refused(const char* repo_root, ae::AnimationClock::Clock::time_point at) {
+    TempDir tmp("nexus-pf-directory");
+    CHECK(!tmp.path.empty());
+    if (tmp.path.empty()) return;
+    const fs::path dir = tmp.path / "nexus-pf-dir";
+    std::error_code ec;
+    fs::create_directory(dir, ec);
+    CHECK(!ec && fs::is_directory(dir));
+
+    ae::EngineConfig config;
+    arm(config, repo_root, at);
+    ae::UnifiedWindowEngine engine(config);
+    if (!open_prompt(engine)) return;
+    auto& shell = engine.shell();
+    auto& draft = shell.draft_for_session(101);
+    draft.text = "keep";
+    draft.caret = draft.selection_anchor = draft.text.size();
+
+    engine.route_input(file_drop({dir.string()}));
+    const auto* chip = find_chip(draft.quoted_images, "nexus-pf-dir");
+    CHECK(chip != nullptr && chip->original_bytes.empty());
+    CHECK(shell.problem_lines().of(101).empty());
+    CHECK(draft.text == "keep");
+
+    engine.finish_prompt_files(at);
+    chip = find_chip(draft.quoted_images, "nexus-pf-dir");
+    CHECK(chip != nullptr && chip->original_bytes.empty());
+    CHECK(shell.problem_lines().of(101) == kSizeSentence);
+    CHECK(draft.quoted_images.size() == 1);
+    CHECK(fs::is_directory(dir));
+}
+
+// take_clipboard keeps the PromptDropSource. Ending it and removing the path does not drop the read.
+void drop_source_ends_before_finish(const char* repo_root, ae::AnimationClock::Clock::time_point at) {
+    TempDir tmp("nexus-pf-kept");
+    CHECK(!tmp.path.empty());
+    if (tmp.path.empty()) return;
+    const fs::path kept = tmp.path / "nexus-pf-kept.txt";
+    CHECK(write_file(kept, "kept-bytes"));
+
+    ae::EngineConfig config;
+    arm(config, repo_root, at);
+    ae::UnifiedWindowEngine engine(config);
+    if (!open_prompt(engine)) return;
+    auto& draft = engine.shell().draft_for_session(101);
+    draft.text = "keep";
+    draft.caret = draft.selection_anchor = draft.text.size();
+
+    ae::PromptDropSource source(kept.string());
+    engine.take_clipboard(file_drop({kept.string()}), cp::Handle{}, source);
+    CHECK(find_chip(draft.quoted_images, "nexus-pf-kept.txt") != nullptr &&
+          find_chip(draft.quoted_images, "nexus-pf-kept.txt")->original_bytes.empty());
+
+    source.end();
+    std::error_code ec;
+    fs::remove(kept, ec);
+    CHECK(!fs::exists(kept));
+    // Still loading, and still empty, before the finish call.
+    CHECK(find_chip(draft.quoted_images, "nexus-pf-kept.txt") != nullptr &&
+          find_chip(draft.quoted_images, "nexus-pf-kept.txt")->original_bytes.empty());
+
+    engine.finish_prompt_files(at);
+    const auto* chip = find_chip(draft.quoted_images, "nexus-pf-kept.txt");
+    CHECK(chip != nullptr && bytes_of(chip->original_bytes) == "kept-bytes");
+    CHECK(draft.text == "keep");
+    CHECK(engine.shell().problem_lines().of(101).empty());
+}
+
+// Command-Enter sends (Enter would only hold). The loading chip and the failed chip both stay.
+void send_while_loading_is_refused(const char* repo_root, ae::AnimationClock::Clock::time_point at) {
+    TempDir tmp("nexus-pf-send");
+    CHECK(!tmp.path.empty());
+    if (tmp.path.empty()) return;
+    const fs::path loading = tmp.path / "nexus-pf-loading.txt";
+    const fs::path dir = tmp.path / "nexus-pf-dir";
+    CHECK(write_file(loading, "loading-bytes"));
+    std::error_code ec;
+    fs::create_directory(dir, ec);
+    CHECK(!ec);
+
+    ae::EngineConfig config;
+    arm(config, repo_root, at);
+    ae::UnifiedWindowEngine engine(config);
+    if (!open_prompt(engine)) return;
+    auto& shell = engine.shell();
+    auto& draft = shell.draft_for_session(101);
+    draft.text = "keep";
+    draft.caret = draft.selection_anchor = draft.text.size();
+
+    engine.route_input(file_drop({loading.string(), dir.string()}));
+    CHECK(draft.text == "keep");
+    CHECK(find_chip(draft.quoted_images, "nexus-pf-loading.txt") != nullptr &&
+          find_chip(draft.quoted_images, "nexus-pf-loading.txt")->original_bytes.empty());
+    CHECK(find_chip(draft.quoted_images, "nexus-pf-dir") != nullptr &&
+          find_chip(draft.quoted_images, "nexus-pf-dir")->original_bytes.empty());
+    CHECK(shell.problem_lines().of(101).empty());
+
+    (void)engine.prompt_key("Command+Enter", seconds_of(at));
+    CHECK(shell.problem_lines().of(101) == kUploadingSentence);
+    CHECK(draft.text == "keep");
+    CHECK(draft.quoted_images.size() == 2);
+    CHECK(find_chip(draft.quoted_images, "nexus-pf-loading.txt") != nullptr &&
+          find_chip(draft.quoted_images, "nexus-pf-loading.txt")->original_bytes.empty());
+    CHECK(find_chip(draft.quoted_images, "nexus-pf-dir") != nullptr &&
+          find_chip(draft.quoted_images, "nexus-pf-dir")->original_bytes.empty());
+}
+
+
+// While locked, a paste and a drop attach nothing (v1.0.80 src/frame_host.cpp route). Time is the argument.
+void refuse_while_locked(const char* repo_root, ae::AnimationClock::Clock::time_point at, ci::InputKind kind) {
+    ae::EngineConfig config;
+    arm(config, repo_root, at);
+    ae::UnifiedWindowEngine engine(config);
+    if (!open_prompt(engine)) return;
+    auto& shell = engine.shell();
+    shell.client_lock() = nexus::app::window::ClientLock(60.0, true);
+    CHECK(!shell.client_lock().draws_content());
+
+    const TempDir tmp(kind == ci::InputKind::paste ? "nexus-pf-lock-paste" : "nexus-pf-lock-drop");
+    if (tmp.path.empty()) {
+        ++failures;
+        return;
+    }
+    const fs::path good = tmp.path / "nexus-pf-lock.txt";
+    CHECK(write_file(good, "locked-bytes"));
+    auto& draft = shell.draft_for_session(101);
+    draft.text = "keep";
+
+    ci::Input input{};
+    input.kind = kind;
+    input.files = {good.string()};
+    input.text = "NOT-INSERTED";
+    engine.route_input(input);
+    CHECK(draft.text == "keep");
+    CHECK(draft.quoted_images.empty());
+    CHECK(fs::exists(good));
+}
+
+void locked_paste_attaches_nothing(const char* repo_root, ae::AnimationClock::Clock::time_point at) {
+    refuse_while_locked(repo_root, at, ci::InputKind::paste);
+}
+
+void locked_drop_attaches_nothing(const char* repo_root, ae::AnimationClock::Clock::time_point at) {
+    refuse_while_locked(repo_root, at, ci::InputKind::drop);
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    files_then_image_then_text();
+    if (argc != 2) {
+        std::fprintf(stderr, "usage: app_engine_prompt_file_test <repo root>\n");
+        return failures == 0 ? 2 : 1;
+    }
+    draft_takes_a_file(argv[1]);
+    const auto t0 = nexus::app::engine::AnimationClock::Clock::time_point{};
+    two_files_attach_at_finish(argv[1], t0 + std::chrono::seconds(10));
+    gone_too_large_and_one_good(argv[1], t0 + std::chrono::seconds(20));
+    directory_is_refused(argv[1], t0 + std::chrono::seconds(30));
+    drop_source_ends_before_finish(argv[1], t0 + std::chrono::seconds(40));
+    send_while_loading_is_refused(argv[1], t0 + std::chrono::seconds(50));
+    locked_paste_attaches_nothing(argv[1], t0 + std::chrono::seconds(60));
+    locked_drop_attaches_nothing(argv[1], t0 + std::chrono::seconds(70));
+    if (failures == 0) {
+        std::printf("app_engine_prompt_file_test: all passed\n");
+        return 0;
+    }
+    std::fprintf(stderr, "app_engine_prompt_file_test: %d failed\n", failures);
+    return 1;
+}
