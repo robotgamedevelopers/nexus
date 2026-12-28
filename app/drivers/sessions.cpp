@@ -2435,7 +2435,7 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
     }
 
     bool with_ended_work = rt.snap.ended.owed() && !adopt;  // an own turn of the harness is written nothing
-    bool with_return = rt.snap.return_owed > 0;
+    bool with_return = rt.snap.return_owed > 0 && !adopt;
     std::string full_prompt = turn_prompt(rt, prompt, with_ended_work, with_return);
     const std::uint64_t turn = rt.snap.next_turn;
     const std::uint64_t p0_req_id = (rt.snap.config.harness == Harness::Mock) ? 0ULL : rt.next_req_id;
