@@ -4077,7 +4077,7 @@ Status DriverSessionManager::apply_driver_message_unflushed(Runtime& rt, const p
         done.compaction = true;
         rt.snap.transcript.push_back(std::move(done));
         rt.output_checkpoint_before = rt.snap.transcript.stored_as();
-        return persist_session(rt.snap);
+        return Status::ok();
     }
     if (const auto* bq = std::get_if<proto::BusQuery>(&msg)) {
         rt.adapter->set_tools_used(true);
