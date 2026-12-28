@@ -2169,13 +2169,18 @@ namespace {
 // a kept-out place inside its directory is denied). The wall reads only what it names, so a place that holds the AI's own
 // directories is not denied whole, which would refuse them: nothing else in it is granted, and a directory of the AI's
 // roster entry that is, is refused here by name.
-// `more`: another directory of its own.
+// `more`: another directory of its own. The seat runner's selected write roots may also sit inside a kept-out
+// ancestor. They do not exempt configured reads or override a keep-out that names a write root itself.
 Status place_keep_out(const std::vector<std::string>& kept_out, wall::WallPolicySpec& pspec,
-                      const drivers::SessionConfig& scfg, const std::string& more = {}) {
+                      const drivers::SessionConfig& scfg, const std::string& more = {},
+                      const std::vector<std::string>& seat_writes = {}) {
     std::vector<std::string> own;
     if (!more.empty()) own.push_back(more);
     for (const std::string& d : {pspec.ai_home, scfg.project_dir, scfg.account_home, scfg.memory_dir})
         if (!d.empty()) own.push_back(canonical_clean(d));
+    std::vector<std::string> resolved_writes;
+    for (const std::string& d : seat_writes)
+        if (!d.empty()) resolved_writes.push_back(canonical_clean(d));
     const auto under = [](std::string p, std::string dir) {
 #if defined(__APPLE__)
         for (std::string* s : {&p, &dir})
@@ -2190,7 +2195,9 @@ Status place_keep_out(const std::vector<std::string>& kept_out, wall::WallPolicy
         if (raw.empty()) continue;
         const std::string place = canonical_clean(raw);
         const auto holds = [&](const std::string& d) { return under(d, place); };
-        if (std::any_of(own.begin(), own.end(), holds)) {
+        const auto holds_write = [&](const std::string& d) { return holds(d) && !under(place, d); };
+        if (std::any_of(own.begin(), own.end(), holds) ||
+            std::any_of(resolved_writes.begin(), resolved_writes.end(), holds_write)) {
             for (const std::string& d : pspec.extra_read_dirs) {
                 const std::string named = canonical_clean(d);
                 if ((holds(named) || under(place, named)) && std::none_of(own.begin(), own.end(), [&](const std::string& o) { return under(named, o); })) {
@@ -2315,7 +2322,11 @@ Status PlatformWallEnforcer::build_driver_policy(const drivers::SessionConfig& s
     };
     std::vector<std::string> kept_out = scfg.keep_out;
     kept_out.insert(kept_out.end(), wopts.keep_out.begin(), wopts.keep_out.end());
-    if (Status ks = place_keep_out(kept_out, pspec, scfg); !ks.ok()) return ks;
+    if (!kept_out.empty()) {
+        auto seat_writes = pspec.extra_write_dirs;
+        seat_writes.push_back(pspec.tmp_dir);
+        if (Status ks = place_keep_out(kept_out, pspec, scfg, {}, seat_writes); !ks.ok()) return ks;
+    }
 
     auto add_home_cred_and_core_denies = [&](const std::string& raw_home) {
         if (raw_home.empty()) return;
