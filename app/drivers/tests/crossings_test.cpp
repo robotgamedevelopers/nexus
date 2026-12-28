@@ -329,6 +329,40 @@ void an_unwritten_person_prompt_survives_ordered_shutdown() {
     std::printf("  PASS an_unwritten_person_prompt_survives_ordered_shutdown\n");
 }
 
+// shutdown can be the first call to park this driver. No ordered end_drivers
+// checkpoint has moved the deferred prompt or its pending steer into the queue.
+void an_unwritten_person_prompt_survives_immediate_shutdown() {
+    Rig r(Harness::Claude);
+    const auto original_turn = submit_prompt_behind_claudes_own_turn(r);
+    constexpr auto steer = "a steer waiting behind the first prompt";
+    CHECK(r.mgr->steer_open_turn("s", steer, true, nullptr, 1520).is_ok());
+    CHECK(r.snap().pending_steers.size() == 1 && r.snap().pending_steers.front().text == steer);
+    CHECK(r.count(kFirstWaitingPrompt) == 0 && r.count(steer) == 0 && r.count(kLaterQueuedPrompt) == 0);
+
+    r.mgr->shutdown();
+    r.mgr.reset();
+    r.store.reset();
+    CHECK(st::Store::open(r.mem, "crossings", st::OpenOptions{}, r.store).is_ok());
+    CHECK(DriverSessionManager::open(*r.store, r.faulty, "srv1", "/srv", r.mgr).is_ok());
+    r.mgr->set_admin_authority([](const std::string&) { return true; });
+    CHECK(r.mgr->poll_session("s", 0, 2010).is_ok());
+    CHECK(r.mgr->poll_session("s", 0, 2020).is_ok());
+    if (r.snap().open_turn_is_wake) {
+        CHECK(r.count(kFirstWaitingPrompt) == 0 && r.count(steer) == 0 && r.count(kLaterQueuedPrompt) == 0);
+        r.out(kResult, 2030);
+    }
+    CHECK(r.count(kFirstWaitingPrompt) == 1 && r.count(steer) == 0 && r.count(kLaterQueuedPrompt) == 0);
+    r.out(kResult, 2040);
+    CHECK(r.count(steer) == 1 && r.count(kLaterQueuedPrompt) == 0);
+    r.out(kResult, 2050);
+    CHECK(r.count(kLaterQueuedPrompt) == 1);
+    r.out(kResult, 2060);
+    CHECK(r.snap().open_turn == 0 && r.snap().queue.empty());
+    CHECK(r.count(kFirstWaitingPrompt) == 1 && r.count(steer) == 1 && r.count(kLaterQueuedPrompt) == 1);
+    check_first_prompt_appears_once(r, original_turn);
+    std::printf("  PASS an_unwritten_person_prompt_survives_immediate_shutdown\n");
+}
+
 void an_unwritten_person_prompt_survives_driver_exit() {
     Rig r(Harness::Claude);
     const auto original_turn = submit_prompt_behind_claudes_own_turn(r);
@@ -942,6 +976,7 @@ int main() {
     a_refused_write_checkpoint_sends_nothing();
     a_prompt_that_crosses_claudes_own_turn_keeps_its_turn();
     an_unwritten_person_prompt_survives_ordered_shutdown();
+    an_unwritten_person_prompt_survives_immediate_shutdown();
     an_unwritten_person_prompt_survives_driver_exit();
     cold_open_distinguishes_held_output_from_a_persons_answer();
     a_prompt_that_crosses_a_held_own_turn_shows_it_first();
