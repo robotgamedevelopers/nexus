@@ -1768,7 +1768,7 @@ Status UnifiedServerEngine::open_components(
     roster_is_admin_ = std::move(loaded.is_admin);
     roster_accounts_ = loaded.accounts;
     roster_account_lists_ = loaded.account_lists;
-    roster_account_names_ = std::move(loaded.account_names);
+    roster_account_names_ = loaded.account_names;  // provision_primary_drivers reads it below, as the three above it
     roster_files_present_ = loaded.files_present;
     roster_incomplete_ = loaded.incomplete;
     std::error_code ec;

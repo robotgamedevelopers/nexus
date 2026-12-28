@@ -616,6 +616,7 @@ ProbeResult HttpsClient::probe(const std::string& host, std::uint16_t port, std:
     dial.port = target.port;
     dial.groups = offered_groups();
     dial.ciphers = offered_ciphers();
+    dial.clock = clock_;
     dial.deadline_ms = start + timeout_ms;
     dial.budget_ms = timeout_ms;
     dial.cancel = &cancel;
