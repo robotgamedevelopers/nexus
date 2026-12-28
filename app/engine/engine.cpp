@@ -8054,6 +8054,9 @@ void UnifiedWindowEngine::link_again() {
     link_error_.reset();
     if (win_sync_) win_sync_->on_link_reconnected();
     if (secrets_) secrets_->link_lost();    // half a frame of the old link is never joined to the new one's
+    if (terminal_link_) terminal_link_->link_up();
+}
+
 // A command goes once the file has it, so that the next window knows its number and whether it was answered. Where the
 // file cannot be written, or there is none, a command does not wait for it (v1.0.80 sends whatever its store says,
 // src/frame_host.cpp:101): from then on commands are in no file, under a lineage of their own, until a write succeeds.
@@ -8123,13 +8126,6 @@ sync::Status UnifiedWindowEngine::tick_window_sync() {
     }
     gate_commands();
     say_window_notices();
-    if (const auto link = sync_transport_->connection_id(); link != sync_link_id_) {
-        // The link came back as a new connection: what the old one had not answered is asked again.
-        sync_link_id_ = link;
-        win_sync_->on_link_reconnected();
-        // Half a frame of the old link is never joined to the new one's, here as there.
-        if (secrets_) secrets_->link_lost();
-    }
     if (const auto link = sync_transport_->connection_id(); link != sync_link_id_) {
         sync_link_id_ = link;       // a new connection: what the old one had not answered is asked again
         link_again();
