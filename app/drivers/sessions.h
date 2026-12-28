@@ -399,8 +399,9 @@ public:
     void set_ai_stopped(AiStopped fn) { ai_stopped_ = std::move(fn); }
 
     ~DriverSessionManager();
-    // The server stops: every driver ends as v1's do (driver_ending.h), all at once, at most 4 s, and is waited for.
-    // Nothing is read from them after this but to keep them from blocking. shutdown() follows.
+    // End the drivers in parallel with their v1 grace periods (driver_ending.h), then finish all job sweeps.
+    // A job found at the end of a driver's grace can take the total to about 6.1 s, plus polling and I/O.
+    // Driver output is drained to keep them from blocking. shutdown() follows.
     void end_drivers();
     void end_drivers(const std::function<std::uint64_t()>& now_ms, const std::function<void(int)>& wait_ms);
     // Release owned processes while the redactor and host are still valid.
