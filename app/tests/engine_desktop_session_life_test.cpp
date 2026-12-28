@@ -133,6 +133,14 @@ struct Rig {
         desktop->window().route_input(key);
         require(desktop->window().flush_composer_checkpoint_for_test().ok(), "composer checkpoint written");
     }
+    void type(const std::string& text) {
+        ci::Input in;
+        in.kind = ci::InputKind::text;
+        in.text = text;
+        desktop->window().route_input(in);
+        require(desktop->window().flush_composer_checkpoint_for_test().ok(), "composer checkpoint written");
+    }
+    const window::DraftState& draft(std::uint64_t sid) const { return desktop->shell().draft_for_session(sid); }
     void act(const char* command, std::uint64_t sid, const std::string& text = {}) {
         require(desktop->window().send_session_action(command, sid, text).is_ok(), "send the act");
         require(desktop->window().flush_composer_checkpoint_for_test().ok(), "composer checkpoint written");
@@ -357,6 +365,45 @@ void an_account_billed_by_use(const char* root) {
     require(!r.snap(sid).config.limited && !r.snap(sid).config.api_billed, "and not once it is back");
 }
 
+// What is pressed after Command-N is meant for the new session, however long the server takes to make it: nothing of it
+// reaches the one that was in view (v1.0.80 src/sync/mirror.h awaitNewShown, closeNewPage; src/frame_host.cpp sendAfterCreate).
+void pressed_before_it_is_made(const char* root) {
+    Rig r(root);
+    const auto old = r.shown();
+    r.type("kept here");
+    r.press('n', kCommand);
+    // No server has heard of it yet.
+    require(r.shown() != old, "its page is in view at once");
+    require(r.draft(r.shown()).text.empty(), "with an empty prompt");
+    r.type("for the new one");
+    r.press(kEnter);
+    r.type("still typed");
+    require(r.draft(old).text == "kept here" && r.draft(old).held_text.empty(), "the old session's prompt is as it was");
+    require(r.desktop->pump_until([&] { return r.open_sessions().size() == 2 && r.shown() == r.open_sessions().front(); }), "it is made");
+    const auto made = r.shown();
+    require(r.desktop->pump_until([&] { return r.snap(made).queue.size() == 1; }), "what was sent went to it");
+    require(r.snap(made).queue.front().text == "for the new one", "as it was typed");
+    require(r.prompts.size() == 1 && r.prompts[0].find("Let's begin") != std::string::npos, "after its opening");
+    require(r.draft(made).text == "still typed", "and what was not sent is in its prompt");
+    require(r.snap(old).transcript.empty() && r.snap(old).queue.empty() && r.snap(old).open_turn == 0 &&
+                r.draft(old).text == "kept here", "nothing reached the old one");
+
+    // Command-W on the page: closed at the press, nothing asked, and the session is archived when it comes.
+    r.press('n', kCommand);
+    require(r.shown() != made && r.shown() != old, "another page");
+    r.type("never sent");
+    r.press(kEnter);
+    r.press('w', kCommand);
+    require(!r.desktop->shell().archive_question_open() && r.shown() == made, "the page is gone, the session before it in view");
+    require(r.draft(made).held_text == "never sent" && r.draft(made).text == "still typed", "what was entered there is held");
+    require(r.desktop->pump_until([&] {
+                return sync::read_replicated_archived_sessions(*r.desktop->window_sync(), "alpha").size() == 1;
+            }), "the one that came is archived");
+    r.desktop->pump();
+    require(r.open_sessions().size() == 2 && r.is_open(old) && r.is_open(made) && r.shown() == made, "and no other is closed");
+    require(r.snap(made).queue.size() == 1 && r.snap(old).queue.empty(), "and nothing more was sent");
+}
+
 // Command-N: a session like the one in view, not like the AI's first, shown in its tab, its AI sent the opening the game
 // has for it, which nothing shows; asked for once though its answer was lost.
 void a_new_session(const char* root) {
@@ -444,7 +491,8 @@ int main(int argc, char** argv) {
         a_goal(argv[1]);
         a_new_session(argv[1]);
         an_account_billed_by_use(argv[1]);
-        std::cout << "desktop session life: 8/8 phases passed\n";
+        pressed_before_it_is_made(argv[1]);
+        std::cout << "desktop session life: 9/9 phases passed\n";
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;
