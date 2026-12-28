@@ -376,9 +376,27 @@ void test_grok_start_writes_its_profiles() {
         write_text(d.path / "beside.txt", "untouched");
         const auto before = tree_outside(d.path, home);
 
+        const fs::path room = home / "room";
+        std::vector<std::string> session_cwds;
         Rig rig(d.path);
+        rig.host.set_reply_handler([&](std::string_view line) -> std::vector<std::string> {
+            JsonValue request;
+            if (!parse_json(line, request).is_ok() || request.get_str("method").value_or("") != "session/new") {
+                return {};
+            }
+            const auto* params = request.get("params");
+            CHECK(params != nullptr);
+            session_cwds.push_back(params->get_str("cwd").value_or(""));
+            return {};
+        });
         CHECK(rig.start(Harness::Grok, home, project, tools).is_ok());
         CHECK(rig.host.spawned_specs().size() == 1);
+        const auto& launch = rig.host.spawned_specs().front();
+        CHECK(fs::path(launch.cwd) == room);
+        CHECK(launch.env.count("HOME") == 1 && fs::path(launch.env.at("HOME")) == home);
+        CHECK(launch.env.count("GROK_HOME") == 1 && fs::path(launch.env.at("GROK_HOME")) == home / ".grok");
+        CHECK(launch.env.count("TMPDIR") == 1 && fs::path(launch.env.at("TMPDIR")) == home / ".grok/tmp");
+        CHECK(session_cwds.size() == 1 && fs::path(session_cwds.front()) == room);
 
         const std::string profile = tools ? "nexus-bus-agent.md" : "nexus-agent.md";
         CHECK(read_text(home / "room" / profile) == (tools ? kV1GrokBus : kV1GrokAgent));
@@ -391,7 +409,7 @@ void test_grok_start_writes_its_profiles() {
         }
         // The profile the launch names is the one written.
         bool named = false;
-        for (const auto& a : rig.host.spawned_specs().front().argv) named = named || a == (home / "room" / profile).string();
+        for (const auto& a : launch.argv) named = named || a == (room / profile).string();
         CHECK(named);
         // The account holds vendor state and the private room.
         std::set<std::string> top;
