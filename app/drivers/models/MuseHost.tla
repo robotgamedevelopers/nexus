@@ -41,16 +41,17 @@ VARIABLES
     turn,     \* "none"; "waits": for session/setModel; "dropped": stopped while it waited; "runs"
     queue,    \* prompts that wait
     prompts,  \* history: prompts given
+    closing,  \* an idle old host being ended for recovery; no new turn can open
     spent,    \* the host let a session/setModel's 45 s pass: the next turn starts another
     lost,     \* history: a turn that waited was closed with no word, by an end that was not its own
     wrong     \* history: a prompt was written too early, or on another model than the one chosen
 
-vars == <<phase, left, told, seen, runs, asked, chosen, used, turn, queue, prompts, spent, lost, wrong>>
+vars == <<phase, left, told, seen, runs, asked, chosen, used, turn, queue, prompts, closing, spent, lost, wrong>>
 
 Init ==
     /\ phase = "none" /\ left = <<>> /\ told = FALSE /\ seen = FALSE /\ runs = 0 /\ asked = 0
     /\ chosen \in Models \cup {0} /\ used = 0 /\ turn = "none" /\ queue = 0 /\ prompts = 0 /\ spent = FALSE
-    /\ lost = FALSE /\ wrong = FALSE
+    /\ ~closing /\ lost = FALSE /\ wrong = FALSE
 
 \* A prompt's line is written to the host now, which runs model r.
 Write(r) == wrong' = (wrong \/ phase' # "ready" \/ ~told' \/ ~seen' \/ (chosen # 0 /\ r # chosen))
@@ -84,7 +85,7 @@ Submit ==
     /\ UNCHANGED <<chosen, lost>>
     /\ IF phase = "none" \/ (spent /\ turn = "none")
        THEN Begin /\ queue' = queue + 1 /\ UNCHANGED <<asked, turn, wrong>>
-       ELSE IF phase = "ready" /\ turn = "none" THEN Next1(1, runs)
+       ELSE IF phase = "ready" /\ turn = "none" /\ ~closing THEN Next1(1, runs)
        ELSE /\ queue' = queue + 1 /\ UNCHANGED <<asked, turn, wrong>>
             /\ IF phase = "ready" THEN UNCHANGED <<phase, left, told, seen, runs, used, spent>>
                ELSE Starts(phase, left, told, seen, runs)
@@ -161,7 +162,7 @@ Stray ==
 
 \* The host exits. An idle host can be replaced for waiting work in the same poll.
 Exits(restarts) ==
-    /\ phase # "none" /\ asked' = 0 /\ turn' = "none"
+    /\ phase # "none" /\ asked' = 0 /\ turn' = "none" /\ ~closing'
     /\ UNCHANGED <<chosen, queue, prompts, lost, wrong>>
     /\ IF restarts
        THEN /\ phase = "ready" /\ turn = "none" /\ queue > 0 /\ Begin
@@ -170,7 +171,8 @@ Exits(restarts) ==
 
 \* A due recovery can queue GoOn on a live idle host and wait for its exit.
 QueueRecovery(q) ==
-    /\ phase = "ready" /\ turn = "none" /\ queue' = q
+    /\ phase = "ready" /\ turn = "none" /\ ~closing /\ ~spent /\ q > 0 /\ queue' = q
+    /\ closing'
     /\ UNCHANGED <<phase, left, told, seen, runs, asked, chosen, used, turn, prompts, spent, lost, wrong>>
 
 \* A later poll can start the replacement once the old host is gone and its work may run.
@@ -179,19 +181,33 @@ ExitPoll(restarts, q) ==
     /\ IF restarts THEN q > 0 /\ Begin ELSE UNCHANGED <<phase, left, told, seen, runs, used, spent>>
     /\ UNCHANGED <<asked, chosen, turn, prompts, lost, wrong>>
 
-Next == \/ Submit \/ Takes \/ Refuses \/ ModelTaken \/ ModelRefused \/ ModelLate \/ Stop \/ TurnEnds
-        \/ Stray
-        \/ \E restarts \in BOOLEAN : Exits(restarts)
-        \/ ExitPoll(TRUE, queue)
-        \/ \E m \in Models \cup {0} : Choose(m)
-        \/ \E a, b \in BOOLEAN : Opens(a, b)
-        \/ \E c \in 0..MaxChildren : Settles(c)
+\* Closing has a bounded grace in the implementation. Fair reaping represents that bound here.
+FinishClose(restarts) == closing /\ Fault # "stuckclose" /\ Exits(restarts)
 
-Spec == Init /\ [][Next]_vars
+Ordinary ==
+    /\ UNCHANGED closing
+    /\ \/ Submit
+       \/ \E m \in Models \cup {0} : Choose(m)
+       \/ /\ ~closing
+          /\ \/ Takes \/ Refuses \/ ModelTaken \/ ModelRefused \/ ModelLate \/ Stop \/ TurnEnds
+             \/ Stray \/ ExitPoll(TRUE, queue)
+             \/ \E a, b \in BOOLEAN : Opens(a, b)
+             \/ \E c \in 0..MaxChildren : Settles(c)
+
+Next ==
+    \/ Ordinary
+    \/ ~closing /\ (\E restarts \in BOOLEAN : Exits(restarts))
+    \/ queue < MaxPrompts /\ QueueRecovery(queue + 1)
+    \/ FinishClose(TRUE)
+
+Spec == Init /\ [][Next]_vars /\ WF_vars(FinishClose(TRUE))
+
+ClosingProgress == closing ~> ~closing
 
 TypeOK ==
     /\ phase \in {"none", "initialize", "account", "usage", "open", "settle", "ready"}
     /\ turn \in {"none", "waits", "dropped", "runs"} /\ queue \in 0..MaxPrompts
+    /\ closing \in BOOLEAN
 
 \* A prompt goes only to a host that is ready, told, read, and on the model chosen for the session.
 PromptInPlace == ~wrong
@@ -200,7 +216,8 @@ WaitingTurnKept == ~lost
 \* The host is ready only when nothing is left to ask.
 ReadyIsSettled == phase = "ready" => left = <<>> /\ told /\ seen
 \* A prompt that waits has a host on its way or a turn ahead of it.
-NothingStuck == queue > 0 => phase # "ready" \/ turn # "none"
+NothingStuck == queue > 0 => phase # "ready" \/ turn # "none" \/ closing
+CloseHasWork == closing => phase = "ready" /\ turn = "none" /\ asked = 0 /\ queue > 0
 \* A host that did not answer has no turn.
 SpentHasNoTurn == spent => turn = "none" /\ queue = 0
 WaitsForAnAnswer == turn \in {"waits", "dropped"} <=> asked # 0
