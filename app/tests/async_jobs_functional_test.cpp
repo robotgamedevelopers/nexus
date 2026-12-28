@@ -3,6 +3,7 @@
 #include "app/engine/async_jobs.h"
 #include "tests/check.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -233,9 +234,46 @@ void test_each_room_counts_its_own_workers() {
     }
 }
 
+/** An AI's own room (own_room): one that leaves its commands running keeps no worker from another AI, nor from its own
+ *  other tools. */
+void test_an_ai_fills_only_its_own_room() {
+    engine::AsyncJobCoordinator coord(/*manual_executor=*/false);
+    CHECK(coord.open_wakeup().ok());
+    coord.set_max_workers_for_test(1);
+    const auto conn = coord.open_connection(4);
+    std::vector<std::string> got;
+    auto submit = [&](const char* ai, bool own, bool hangs, const std::string& says) {
+        engine::AsyncJobSpec job;
+        job.ai_name = ai;
+        job.conn = conn;
+        job.tool_name = says;
+        job.own_room = own;
+        job.work = [hangs, says](const std::atomic<bool>& cancel) {
+            while (hangs && !cancel.load()) std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            return says;
+        };
+        job.on_reply = [&got](std::string p) { got.push_back(std::move(p)); };
+        CHECK(coord.submit(std::move(job)).ok());
+    };
+    submit("emma", true, true, "hangs");
+    submit("emma", true, false, "waits");
+    submit("wren", true, false, "another's");
+    submit("emma", false, false, "another tool");
+    for (int tries = 0; tries < 3000 && got.size() < 2; ++tries) {
+        coord.wait_for_wakeup(10);
+        (void)coord.drain_completions();
+    }
+    std::sort(got.begin(), got.end());
+    CHECK(got == (std::vector<std::string>{"another tool", "another's"}));
+    CHECK(coord.queued_job_count() == 1);
+    coord.shutdown();
+    CHECK(coord.active_worker_count() == 0);
+}
+
 }  // namespace
 
 int main() {
+    test_an_ai_fills_only_its_own_room();
     test_nonblocking_wakeup_drain_5000_without_wait_for_wakeup();
     test_real_worker_throw_and_shutdown_join_active_worker();
     test_real_threads_queue_past_busy_workers();
