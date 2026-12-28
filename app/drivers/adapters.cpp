@@ -42,8 +42,9 @@ std::string safe_label_trunc(std::string_view s) {
 }
 
 // v1 backends.py muse_usage: a session/tokenUsage is one model call's counts. promptTokens holds the cache reads and
-// writes (counted out of the input); the context is totalTokens (else prompt plus output); the session's cost is
-// Muse's own cumulative estimate, said only when no leg of it lacked a price.
+// writes (counted out of the input); the context is totalTokens (else prompt plus output). The Usage it pushes is
+// added once to the session's total by the book (session_add); the session's context and cost go on the one
+// MeterUpdate the meter report (muse_meter.h) pushes beside it, never twice per report.
 void emit_muse_usage(const JsonValue& params, std::vector<proto::DriverMessage>& events_out) {
     const JsonValue* usage = params.get("usage");
     proto::Usage u;
@@ -68,16 +69,7 @@ void emit_muse_usage(const JsonValue& params, std::vector<proto::DriverMessage>&
         if (pt && out) u.context_used = *pt + *out;
     }
     if (u.input || u.output || u.cache_read || u.cache_write || u.context_used) events_out.push_back(u);
-    if (const JsonValue* cum = params.get("cumulative"); cum && cum->is_object()) {
-        if (const JsonValue* cost = cum->get("cost"); cost && cost->is_object() &&
-            cost->get_bool("partial") == std::optional<bool>(false)) {
-            if (auto usd = cost->get_double("usd")) {
-                proto::MeterUpdate mu;
-                mu.cost_usd = usd;
-                events_out.push_back(std::move(mu));
-            }
-        }
-    }
+    // The cost goes on the meter report alone (muse_meter.h): one MeterUpdate per report, never two.
 }
 
 // v1 grok_account.worker_effort: the effort a Grok worker type runs at (nexus-worker: medium, nexus-worker-<effort>:
@@ -3875,6 +3867,10 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
             if (method == "session/tokenUsage" && id == muse_turn_id_) {
                 muse_retry_status_.reset();
                 emit_muse_usage(*params, events_out);
+                // The session's meter, in v1's words (muse_meter.h): at most
+                // one MeterUpdate beside the Usage, never both it and a
+                // cost-only one (the double-send of rowan/drivers-gaps).
+                if (auto mu = muse_meter_.report(*params)) events_out.push_back(std::move(*mu));
             } else if (method == "item/started" || method == "item/completed") {
                 const auto* item = params->get("item");
                 if (item && item->get_str("turnId") == muse_turn_id_) {

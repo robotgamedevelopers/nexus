@@ -9,6 +9,7 @@
 #include "codex_images.h"
 #include "hook_calls.h"
 #include "muse_admission.h"
+#include "muse_meter.h"
 #include "muse_spawns.h"
 #include "status.h"
 
@@ -494,6 +495,7 @@ private:
     // start's count of waits (for the sixtieth-wait words), and every wait so
     // far, for the log and the tests. In memory only: a new driver, a new
     // turn, or a cancel ends the waiting.
+    MuseMeter muse_meter_;  // Muse's token counts so far, for what the session meter shows (muse_meter.h).
     std::optional<MuseStartBusy> muse_start_busy_;
     std::vector<MuseSteerBusy> muse_steer_busy_;
     std::uint64_t muse_start_tries_ = 0;

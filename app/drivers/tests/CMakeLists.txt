@@ -146,6 +146,15 @@ if(APP_DRIVERS_TESTS)
              WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_drivers_muse_admission)
     set_tests_properties(app_drivers_muse_admission PROPERTIES LABELS unit TIMEOUT 120)
 
+    # Muse's token reports reach the session's meter, one Usage and at most one MeterUpdate per report (muse_meter).
+    add_executable(app_drivers_muse_meter_test muse_meter_test.cpp)
+    target_link_libraries(app_drivers_muse_meter_test PRIVATE nexus_app_drivers)
+    target_compile_options(app_drivers_muse_meter_test PRIVATE ${app_drivers_test_warnings})
+    file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_drivers_muse_meter)
+    add_test(NAME app_drivers_muse_meter COMMAND app_drivers_muse_meter_test
+             WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_drivers_muse_meter)
+    set_tests_properties(app_drivers_muse_meter PROPERTIES LABELS unit TIMEOUT 60)
+
     add_executable(fake_vendor_cli fake_vendor_cli.cpp)
     target_link_libraries(fake_vendor_cli PRIVATE nexus_app_drivers)
     target_compile_options(fake_vendor_cli PRIVATE ${app_drivers_test_warnings})
