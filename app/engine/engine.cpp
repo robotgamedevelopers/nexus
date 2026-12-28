@@ -3954,7 +3954,8 @@ store::Status UnifiedServerEngine::record_prompt_result(const sync::PromptOutbox
     // before pump_sync returns. A later poll writes another version only when
     // the snapshot changed. The projection is the live driver, not the dispatch
     // result: a queued prompt's returned turn id is zero.
-    if (window_session_allowed(row.session_id, window_prompt_routes())) {
+    if (window_session_allowed(row.session_id, window_prompt_routes()) &&
+        !drivers_->output_checkpoint_pending(row.session_id)) {
         const auto* snap = drivers_->session(row.session_id);
         if (snap == nullptr) return store::Status::failed("session missing after prompt dispatch");
         auto input = driver_projection(*snap, numeric_session_id(row.session_id));
@@ -4177,6 +4178,8 @@ static std::string projection_stamp(const drivers::SessionSnapshot& snap) {
 }
 
 store::Status UnifiedServerEngine::project_driver(const drivers::SessionSnapshot& snap, std::uint64_t sid) {
+    // A failed driver checkpoint must not publish a sealed reply the next server cannot recover.
+    if (drivers_->output_checkpoint_pending(snap.config.session_id)) return store::Status::ok();
     // This runs for every session many times a second: a transcript that did not change is not copied and compared.
     std::string stamp = projection_stamp(snap);
     const auto last = published_stamp_.find(sid);
