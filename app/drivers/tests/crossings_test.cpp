@@ -202,6 +202,49 @@ void check_first_prompt_appears_once(const Rig& r, std::uint64_t original_turn) 
     CHECK(entries == 1);
 }
 
+// Cut power on either side of the deferred write. The later prompt also proves that
+// recovery drains the queue in order and never repeats the already written opener.
+void a_deferred_person_prompt_survives_power_loss() {
+    for (const bool written : {false, true}) {
+        Rig r(Harness::Claude);
+        const auto original_turn = submit_prompt_behind_claudes_own_turn(r);
+        if (written) r.out(kResult, 1600);  // only Claude's own turn ended
+        CHECK(r.snap().open_turn == original_turn);
+        CHECK(r.count(kFirstWaitingPrompt) == (written ? 1u : 0u));
+        check_first_prompt_appears_once(r, original_turn);
+
+        r.mem.kill();  // no orderly shutdown checkpoint
+        r.mgr.reset();
+        r.store.reset();
+        r.mem.clean_reboot();
+        CHECK(st::Store::open(r.mem, "crossings", st::OpenOptions{}, r.store).is_ok());
+        CHECK(DriverSessionManager::open(*r.store, r.faulty, "srv1", "/srv", r.mgr).is_ok());
+        r.mgr->set_admin_authority([](const std::string&) { return true; });
+        CHECK(r.mgr->session("s") != nullptr);
+        std::size_t retries = 0;
+        for (const auto& q : r.snap().queue) {
+            if (q.text != kFirstWaitingPrompt) continue;
+            CHECK(q.shown && !q.is_peer && !q.is_wake && q.give == 0);
+            ++retries;
+        }
+        CHECK(retries == (written ? 0u : 1u));
+        CHECK(r.mgr->poll_session("s", 0, 2000).is_ok());
+        CHECK(r.mgr->poll_session("s", 0, 2010).is_ok());
+        if (r.snap().open_turn_is_wake) r.out(kResult, 2020);
+        if (!written) {
+            CHECK(r.snap().open_turn != 0 && !r.snap().open_turn_is_peer && !r.snap().open_turn_is_wake);
+            CHECK(r.count(kFirstWaitingPrompt) == 1 && r.count(kLaterQueuedPrompt) == 0);
+            r.out(kResult, 2030);
+        }
+        CHECK(r.snap().open_turn != 0 && r.count(kLaterQueuedPrompt) == 1);
+        r.out(kResult, 2040);
+        CHECK(r.snap().open_turn == 0 && r.snap().queue.empty());
+        CHECK(r.count(kFirstWaitingPrompt) == 1 && r.count(kLaterQueuedPrompt) == 1);
+        check_first_prompt_appears_once(r, original_turn);
+    }
+    std::printf("  PASS a_deferred_person_prompt_survives_power_loss\n");
+}
+
 // A prompt accepted behind Claude's own turn is still owed if shutdown cuts the wait.
 void an_unwritten_person_prompt_survives_ordered_shutdown() {
     for (const bool stopped : {true, false}) {
@@ -763,6 +806,7 @@ void starts_that_fail_before_a_process_are_counted() {
 }  // namespace
 
 int main() {
+    a_deferred_person_prompt_survives_power_loss();
     a_prompt_that_crosses_claudes_own_turn_keeps_its_turn();
     an_unwritten_person_prompt_survives_ordered_shutdown();
     an_unwritten_person_prompt_survives_driver_exit();
