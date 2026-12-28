@@ -2752,7 +2752,8 @@ Status UnifiedServerEngine::open_components(
                 std::vector<const drivers::SessionConfig*> ai_sessions;
                 for (const std::string& sid : drivers_->session_ids()) {
                     const auto* snap = drivers_->session(sid);
-                    if (snap != nullptr && snap->config.ai_name == caller_ai) {
+                    // An open tab: one that was closed is no choice between two.
+                    if (snap != nullptr && snap->config.ai_name == caller_ai && drivers_->tab_is_open(sid)) {
                         ai_sessions.push_back(&snap->config);
                     }
                 }

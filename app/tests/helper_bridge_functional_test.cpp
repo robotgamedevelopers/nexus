@@ -351,6 +351,10 @@ void run_helper_bridge_functional_suite() {
         CHECK_HF(::symlink(vault_secret.c_str(), (emma_work / "to_vault.md").c_str()) == 0);
         CHECK_HF(::symlink((rowan_work / "brief.md").c_str(), (emma_work / "to_rowans.md").c_str()) == 0);
         CHECK_HF(::symlink(rowan_work.c_str(), (emma_work / "rowans_dir").c_str()) == 0);
+        const fs::path not_there = base / "not_there_yet";
+        CHECK_HF(::symlink(not_there.c_str(), (emma_work / "escape").c_str()) == 0);
+        fs::create_directories(emma_work / "deep", ec);
+        CHECK_HF(::symlink(not_there.c_str(), (emma_work / "deep" / "escape").c_str()) == 0);
         write_text_file(emma_work / "mine.md", "EMMAS_OWN_BRIEF\n", 0600);
         int brief_id = 210;  // a call id comes once on a connection
         const auto with_brief = [&](const std::string& flag, const std::string& file) {
@@ -371,7 +375,8 @@ void run_helper_bridge_functional_suite() {
             for (const std::string& file :
                  {vault_secret.string(), (rowan_work / "brief.md").string(), std::string("../rowan/brief.md"),
                   (emma_work / ".." / "rowan" / "brief.md").string(), std::string("to_vault.md"), std::string("to_rowans.md"),
-                  std::string("rowans_dir/brief.md"), std::string("rowans_dir/new.md")}) {
+                  std::string("rowans_dir/brief.md"), std::string("rowans_dir/new.md"), std::string("escape"),
+                  std::string("escape/file"), std::string("escape/a/b"), std::string("deep/escape/file")}) {
                 const McpReply no = with_brief(flag, file);
                 if (no.text.find("is outside your directory") == std::string::npos) {
                     std::fprintf(stderr, "%s %s: %s\n", flag, file.c_str(), no.raw.c_str());

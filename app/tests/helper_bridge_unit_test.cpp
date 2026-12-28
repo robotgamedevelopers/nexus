@@ -480,6 +480,14 @@ void test_v1_schemas_typed_fields_grants_and_ports(const fs::path& base) {
             fs::create_symlink(base / "not_there_yet", own / "dangling", link_ec);
             HB_CHECK(!link_ec && sprint_call(R"("--out","dangling")").has_immediate, "a link to nowhere is refused");
 #endif
+            const auto one = sprint_call(R"("--brief-file=mine.md","card-1")");
+            HB_CHECK(!one.has_immediate && vec_has(one.argv_after_bin, "card-1"), "the card after --brief-file=<file> is a card");
+            const auto two = sprint_call(R"("--brief-file","a.md","b.md")");
+            HB_CHECK(!two.has_immediate && vec_has(two.argv_after_bin, (fs::canonical(own) / "b.md").string()), "--brief-file a b names two files");
+            HB_CHECK(sprint_call(R"("--brief-file=mine.md","../other/brief.md")").has_immediate &&
+                         sprint_call(R"("--brief-file=mine.md","/etc/hosts")").has_immediate &&
+                         sprint_call(R"("--brief-file=mine.md","x/../../other/brief.md")").has_immediate,
+                     "a path after it is still a path");
             HB_CHECK(sprint_call(R"("--repo",".")").has_immediate && sprint_call(R"("--repo=/tmp/x")").has_immediate, "no directory for --repo");
             HB_CHECK(!sprint_call(R"("--repo","robotgamedevelopers/nexus")").has_immediate, "a repository by its name");
         }

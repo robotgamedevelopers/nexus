@@ -1967,10 +1967,14 @@ bool own_sprint_file(const std::string& project, std::string& path, std::string&
     // Links followed as far as there is something there; a file still to be written keeps its name.
     const fs::path real = fs::weakly_canonical(fs::path(project) / path, ec);
     const std::string in = root.generic_string() + "/", at = real.generic_string();
-    // What is no file yet but a link to nowhere would be made where the link says.
-    std::error_code not_there;  // a file still to be written is no fault
-    const bool dangling = !ec && fs::is_symlink(fs::symlink_status(real, not_there));
-    if (ec || dangling || at.rfind(in, 0) != 0) {
+    bool link = false;  // a link left in it leads nowhere yet: what is written would be made where it says
+    fs::path so_far;
+    for (const fs::path& part : real) {
+        so_far /= part;
+        std::error_code not_there;  // a file still to be written is no fault
+        link = link || fs::is_symlink(fs::symlink_status(so_far, not_there));
+    }
+    if (ec || link || at.rfind(in, 0) != 0) {
         why = path + " is outside your directory, " + project + ": nova-sprint reads and writes only files of yours";
         return false;
     }
@@ -2009,7 +2013,7 @@ std::string confine_sprint_files(const std::string& project, const std::string& 
             continue;
         }
         if (flag && (kPathFlags.count(canon) != 0u || canon == "repo")) {
-            in_path = canon != "repo";
+            in_path = canon != "repo" && eq == std::string::npos;  // --brief-file=a names one file, --brief-file a b two
             repo_next = canon == "repo" && eq == std::string::npos;
             if (eq == std::string::npos) continue;
             std::string value = a.substr(eq + 1);
@@ -2030,7 +2034,10 @@ std::string confine_sprint_files(const std::string& project, const std::string& 
             if (local(a)) return "--repo names a repository, <org>/<repo> or its URL, never a directory";
             continue;
         }
-        const bool is_path = in_path || (!board && (path_verb ? (verb != "policy check" || !version(a)) : (local(a) && a.front() != '.')));
+        const bool reads_as_path = a.rfind('/', 0) == 0 || a.rfind('~', 0) == 0 || a.rfind("file:", 0) == 0 || a == ".." ||
+                                   a.rfind("./", 0) == 0 || a.rfind("../", 0) == 0 || a.find("/../") != std::string::npos;
+        const bool named_file = path_verb && (verb != "policy check" || !version(a));
+        const bool is_path = in_path || (!board && (named_file || reads_as_path));
         if (is_path && !own_sprint_file(project, a, why)) return why;
     }
     return {};
