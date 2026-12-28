@@ -971,7 +971,9 @@ void test_egress_ports_and_deny_write_plans(const std::string& base) {
     // Executable mappings follow the workspace grant and its explicit exclusion.
     {
         WallPolicySpec s = spec();
-        s.inner_deny_dirs = {ai_home + "/keep"};
+        const auto kept_out_path = real_if_exists_for_test(ai_home + "/keep");
+        s.inner_deny_dirs = {kept_out_path};
+        s.allow_unix_sockets = {ai + "/fixture.sock"};
         const WallPlan p = build_plan(s, mac);
         CHECK(p.ok());
         const auto param_for = [&](const char* prefix, const std::string& path) {
@@ -985,7 +987,7 @@ void test_egress_ports_and_deny_write_plans(const std::string& base) {
         };
         const auto project = param_for("WRITE", ai);
         const auto read = param_for("READ", ai);
-        const auto kept_out = param_for("DENY", real_if_exists_for_test(ai_home + "/keep"));
+        const auto kept_out = param_for("DENY", kept_out_path);
         const auto& text = p.darwin.profile_text;
         const auto allow = text.find("(allow file-map-executable (subpath (param \"" + project + "\")))");
         const auto allow_read = text.find("(allow file-map-executable (subpath (param \"" + read + "\")))");
@@ -1000,6 +1002,8 @@ void test_egress_ports_and_deny_write_plans(const std::string& base) {
             CHECK(text.find(std::string("(allow file-map-executable (subpath \"") + path + "\"))") == std::string::npos);
         }
         CHECK(text.find("(deny file-map-executable (regex #\"/ID_[^/.]*$\"))") != std::string::npos);
+        CHECK(text.find("(allow process-exec file-read* (literal \"/usr/bin/nc\"))") != std::string::npos);
+        CHECK(text.find("(allow file-map-executable (literal \"/usr/bin/nc\"))") == std::string::npos);
     }
 }
 

@@ -3027,8 +3027,7 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
             }
         }
         if (!plan.allow_unix_sockets.empty()) {
-            sb << "(allow process-exec file-read* (literal \"/usr/bin/nc\"))\n"
-               << "(allow file-map-executable (literal \"/usr/bin/nc\"))\n";
+            sb << "(allow process-exec file-read* (literal \"/usr/bin/nc\"))\n";
             for (std::size_t i = 0; i < plan.allow_unix_sockets.size(); ++i) {
                 if (sbpl_path_ok(plan.allow_unix_sockets[i], "allow unix socket")) {
                     sb << "(allow file-read-metadata network-outbound (literal (param \"SOCK" << i << "\")))\n";
