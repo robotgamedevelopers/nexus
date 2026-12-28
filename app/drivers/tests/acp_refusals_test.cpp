@@ -305,9 +305,9 @@ void a_refusal_that_waits_ends_its_turn_once() {
         r.host.exit_all(1);
         for (int i = 0; i < 4; ++i) CHECK(r.poll());
         CHECK(r.snap().last_error_code == (typed ? "usage-limit" : "driver_turn_failed"));
-        // A limit with no reset holds the queue the same as one with a reset (driver_down); only a usage limit
-        // marks the account out.
-        CHECK(r.snap().return_owed == 0 && r.snap().driver_down == typed && r.snap().credits.out() == typed);
+        // A limit with no reset holds the queue for a new prompt without marking the driver down; only a usage
+        // limit marks the account out.
+        CHECK(r.snap().return_owed == 0 && !r.snap().driver_down && r.snap().credits.out() == typed);
     }
     {
         Rig r;  // the person stops: that is how the turn ended
@@ -326,8 +326,19 @@ void a_refusal_that_waits_ends_its_turn_once() {
 }
 
 // A limit with no reset time still holds the queue: nothing waiting is spent as its own check, neither by
-// the refusal's own drain nor by later polls. The person's next prompt opens directly and is the check; a change
-// of account lifts the hold (limits_credits_test.cpp account_switch_lifts_hold).
+// the refusal's own drain, nor by later polls past the recovery backoff, nor by the process ending, nor by a
+// server restart. The person's next prompt is the check and opens directly; a change of account lifts the hold
+// (limits_credits_test.cpp account_switch_lifts_hold).
+// A server restart over the same store: the manager is gone, the record is kept, and a new manager reads it.
+void restart_rig(Rig& r) {
+    r.store->abandon_lock_for_test();
+    r.mgr.reset();
+    r.store.reset();
+    r.mem.clean_reboot();
+    CHECK(store::Store::open(r.mem, "grok-rig", store::OpenOptions{}, r.store).is_ok());
+    CHECK(DriverSessionManager::open(*r.store, r.host, "srv1", "/srv", r.mgr).is_ok());
+}
+
 void no_reset_limit_holds_the_queue() {
     constexpr const char* kBareInternal = R"({"code":-32603,"message":"Internal error"})";
     {
@@ -337,9 +348,25 @@ void no_reset_limit_holds_the_queue() {
         CHECK(r.say(text(kSid, "\xe2\x9a\xa0 Your AI credits balance is too low to continue.")));
         if (r.snap().open_turn != 0) CHECK(r.answer(kEnd));
         CHECK(r.snap().last_error_code == "usage-limit" && r.snap().credits.out());
-        CHECK(!r.snap().credits.reset_at() && !r.snap().wake_pending && r.snap().driver_down);
+        CHECK(!r.snap().credits.reset_at() && !r.snap().wake_pending && !r.snap().driver_down);
         for (int i = 0; i < 3; ++i) CHECK(r.poll());
         CHECK(r.snap().open_turn == 0 && r.snap().queue.size() == 1 && r.wrote("and this after") == 0);
+        // Past the first recovery backoff the queue still waits: no recovery runs, and the shown error stands.
+        for (int i = 0; i < 600; ++i) CHECK(r.poll());
+        CHECK(r.snap().open_turn == 0 && r.snap().queue.size() == 1 && r.wrote("and this after") == 0);
+        CHECK(r.snap().last_error_code == "usage-limit" && !r.snap().driver_down);
+        // The process nexus ended for the spent host owes nothing at its exit: no down, no driver_exit, no
+        // recovery, and the error stands.
+        r.host.exit_all(1);
+        for (int i = 0; i < 6; ++i) CHECK(r.poll());
+        CHECK(r.snap().open_turn == 0 && r.snap().queue.size() == 1 && r.wrote("and this after") == 0);
+        CHECK(r.snap().last_error_code == "usage-limit" && !r.snap().driver_down);
+        // A server restart opens the same hole: what waited still waits for a new prompt.
+        restart_rig(r);
+        for (int i = 0; i < 10; ++i) CHECK(r.poll());
+        CHECK(r.snap().open_turn == 0 && r.snap().queue.size() == 1 && r.wrote("and this after") == 0);
+        CHECK(r.snap().credits.out() && !r.snap().credits.reset_at() && !r.snap().driver_down);
+        CHECK(r.snap().last_error_code == "usage-limit");
         // The person's next prompt is the check: what waited goes first on the fresh driver.
         CHECK(r.submit("the person tries"));
         CHECK(r.snap().open_turn != 0 && r.wrote("and this after") == 1);
@@ -355,12 +382,71 @@ void no_reset_limit_holds_the_queue() {
         r.now += HarnessAdapter::kGrokBillingWaitMs;
         CHECK(r.poll() && r.poll());
         CHECK(r.snap().open_turn == 0 && r.snap().last_error_code == "usage-limit" && r.snap().credits.out());
-        CHECK(!r.snap().credits.reset_at() && !r.snap().wake_pending && r.snap().driver_down);
+        CHECK(!r.snap().credits.reset_at() && !r.snap().wake_pending && !r.snap().driver_down);
         CHECK(r.snap().queue.size() == 1 && r.wrote("queued behind") == 0);
         for (int i = 0; i < 3; ++i) CHECK(r.poll());
         CHECK(r.snap().open_turn == 0 && r.snap().queue.size() == 1 && r.wrote("queued behind") == 0);
+        // Past the first recovery backoff, and past a server restart, the queue still waits for a new prompt.
+        for (int i = 0; i < 600; ++i) CHECK(r.poll());
+        CHECK(r.snap().open_turn == 0 && r.snap().queue.size() == 1 && r.wrote("queued behind") == 0);
+        CHECK(r.snap().last_error_code == "usage-limit" && !r.snap().driver_down);
+        restart_rig(r);
+        for (int i = 0; i < 10; ++i) CHECK(r.poll());
+        CHECK(r.snap().open_turn == 0 && r.snap().queue.size() == 1 && r.wrote("queued behind") == 0);
+        CHECK(r.snap().credits.out() && !r.snap().credits.reset_at() && !r.snap().driver_down);
+        CHECK(r.submit("the person tries"));
+        CHECK(r.snap().open_turn != 0 && r.wrote("queued behind") == 1);
     }
     std::printf("  PASS no_reset_limit_holds_the_queue\n");
+}
+
+// An account Google wants verified is shown once and never retried, even past the exit of the process nexus
+// ended for the spent host: the exit owes no recovery, records no driver_exit, keeps the shown error, and starts
+// nothing (no go-on ever restarts the driver or shows the link again).
+void verification_exit_owes_no_recovery() {
+    const JsonValue f = fixture("antigravity-validation-required.json");
+    Rig r(Harness::Antigravity);
+    CHECK(r.ok && r.submit("work"));
+    for (const auto& c : *f.get("acp_reply_chunks")->as_array()) CHECK(r.say(text(kSid, *c.as_string())));
+    CHECK(r.answer(f.get("acp_prompt_result")->dump()));
+    CHECK(r.snap().open_turn == 0 && r.snap().last_error_code == "account-verification");
+    CHECK(!r.snap().credits.out() && !r.snap().driver_down && r.snap().queue.empty());
+    const std::string shown = r.ai_text();
+    constexpr const char* kLink = "[Verify your account](https://accounts.google.com";
+    std::size_t links = 0;
+    for (std::size_t at = shown.find(kLink); at != std::string::npos; at = shown.find(kLink, at + 1)) ++links;
+    CHECK(links == 1);
+    const std::size_t started = r.wrote("session/new");
+    CHECK(started == 1);
+    // Past the first recovery backoff the link is shown no second time and no driver starts again.
+    for (int i = 0; i < 600; ++i) CHECK(r.poll());
+    CHECK(r.snap().open_turn == 0 && r.snap().queue.empty());
+    CHECK(r.snap().last_error_code == "account-verification" && !r.snap().driver_down);
+    // The process nexus ended for the spent host exits: still nothing is owed, shown, or started.
+    r.host.exit_all(1);
+    for (int i = 0; i < 6; ++i) CHECK(r.poll());
+    for (int i = 0; i < 600; ++i) CHECK(r.poll());
+    CHECK(r.snap().open_turn == 0 && r.snap().queue.empty());
+    CHECK(r.snap().last_error_code == "account-verification" && !r.snap().driver_down);
+    CHECK(r.wrote("session/new") == started);
+    CHECK(r.ai_text() == shown);
+    std::printf("  PASS verification_exit_owes_no_recovery\n");
+}
+
+// A driver that dies with its turn open, nexus having ended nothing, is a failure of its own: driver_exit is
+// recorded, the driver is marked down, and the cut turn's recovery is owed and runs.
+void unexpected_death_owes_recovery() {
+    Rig r(Harness::Antigravity);
+    CHECK(r.ok && r.submit("work"));
+    CHECK(r.snap().open_turn != 0);
+    r.host.inject_crash_all(9);
+    for (int i = 0; i < 6; ++i) CHECK(r.poll());
+    CHECK(r.snap().open_turn == 0 && r.snap().last_error_code == "driver_exit");
+    CHECK(r.snap().last_error_message.find("signal 9") != std::string::npos);
+    CHECK(r.snap().driver_down && r.snap().return_owed == 1);
+    for (int i = 0; i < 600; ++i) CHECK(r.poll());
+    CHECK(r.snap().open_turn != 0);  // the owed go-on opened on a fresh driver
+    std::printf("  PASS unexpected_death_owes_recovery\n");
 }
 
 // Finding 2: a message steered into an Antigravity turn is given back when the prompt is refused by an RPC error,
@@ -491,20 +577,22 @@ void a_refusal_is_logged_redacted() {
 
 // Not met yet: with no link in agy's own words, v1 asks Cloud Code for it (tell_verification, backends.py 355-370). v2
 // makes no such request, so the person is told how to find it, without the link. Expected to fail at that one check.
-void the_link_cloud_code_gives() {
+// Returns whether the link is the one Cloud Code gives: the Rig must be destroyed normally, so a V1-NOT-MET
+// is returned, never exited (std::exit would skip the Rig and tear statics down while the manager still lives).
+bool the_link_cloud_code_gives() {
     Rig r(Harness::Antigravity);
     CHECK(r.ok && r.submit("work") && r.say(text(kSid, "\xe2\x9a\xa0 Verification Required")) && r.answer(kEnd));
     CHECK(r.snap().last_error_code == "account-verification");
     if (r.ai_text().find("[Verify your account](https://accounts.google.com") == std::string::npos) {
         std::printf("ACP_REFUSALS cloud_code_link V1-NOT-MET\n");
-        std::exit(1);
+        return false;
     }
+    return true;
 }
 
 int main(int argc, char** argv) {
     if (argc > 1 && std::string(argv[1]) == "cloud_code_link") {
-        the_link_cloud_code_gives();
-        return 0;
+        return the_link_cloud_code_gives() ? 0 : 1;
     }
     // Every case, or the one named.
     const std::pair<const char*, void (*)()> cases[] = {
@@ -518,6 +606,8 @@ int main(int argc, char** argv) {
         {"grok_internal", groks_internal_error_is_out_of_credits_when_the_billing_says_so},
         {"waits", a_refusal_that_waits_ends_its_turn_once},
         {"no_reset_hold", no_reset_limit_holds_the_queue},
+        {"verification_exit", verification_exit_owes_no_recovery},
+        {"unexpected_death", unexpected_death_owes_recovery},
         {"agy_rpc_give_back", agy_rpc_refusal_gives_steers_back_and_ends_the_process},
         {"quoted_notice", a_quoted_notice_in_mid_reply_marks_no_account_out},
         {"kept_back", what_agy_kept_back_is_not_lost},
