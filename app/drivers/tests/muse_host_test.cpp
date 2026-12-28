@@ -15,6 +15,7 @@
 #include <set>
 #include <sstream>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -31,6 +32,53 @@ namespace fs = std::filesystem;
         }                                                                      \
     } while (0)
 
+// The test host rejects the selected frame before the mock accepts any bytes. The error text is the same in both cases.
+class WriteEvidenceHost : public MockProcessHost {
+public:
+    bool use_evidence_handle = false;
+    std::string reject_prompt;
+    bool definitely_unwritten = false;
+    unsigned refusals = 0;
+
+    Status spawn(const HarnessLaunchSpec& spec, const std::vector<int>& fds,
+                 std::unique_ptr<ProcessHandle>& out) override {
+        const Status started = MockProcessHost::spawn(spec, fds, out);
+        if (started.is_ok() && use_evidence_handle) out = std::make_unique<Handle>(*this, std::move(out));
+        return started;
+    }
+
+private:
+    class Handle : public ProcessHandle {
+    public:
+        Handle(WriteEvidenceHost& host, std::unique_ptr<ProcessHandle> child) : host_(host), child_(std::move(child)) {}
+        Status write_line(std::string_view line) override { return child_->write_line(line); }
+        ProcessWriteResult write_line_with_evidence(std::string_view line) override {
+            JsonValue request;
+            CHECK(parse_json(line, request).is_ok());
+            if (request.get_str("method") == "turn/start" && !host_.reject_prompt.empty()) {
+                const auto* params = request.get("params");
+                CHECK(params && params->get_str("displayText") == host_.reject_prompt);
+                host_.reject_prompt.clear();
+                ++host_.refusals;
+                return {Status::failed("synthetic write refusal"), host_.definitely_unwritten};
+            }
+            return child_->write_line_with_evidence(line);
+        }
+        Status close_stdin() override { return child_->close_stdin(); }
+        Status read_lines(int timeout, std::vector<std::string>& lines, bool& eof) override {
+            return child_->read_lines(timeout, lines, eof);
+        }
+        ProcessExit poll_exit() override { return child_->poll_exit(); }
+        Status terminate(bool force) override { return child_->terminate(force); }
+        bool holds_pid() const override { return child_->holds_pid(); }
+        std::int64_t pid() const override { return child_->pid(); }
+
+    private:
+        WriteEvidenceHost& host_;
+        std::unique_ptr<ProcessHandle> child_;
+    };
+};
+
 struct Rig {
     st::MemFs mem;
     std::unique_ptr<st::Store> store;
@@ -39,11 +87,12 @@ struct Rig {
     bool answers = true;
     std::string open_answer;  // instead of muse_answers' session
     std::string roster;       // instead of an empty one
-    MockProcessHost host;
+    WriteEvidenceHost host;
     std::unique_ptr<DriverSessionManager> mgr;
     std::uint64_t now = 1765000000000ULL;
 
-    explicit Rig(const std::string& model = "", bool tools = false) {
+    explicit Rig(const std::string& model = "", bool tools = false, bool write_evidence = false) {
+        host.use_evidence_handle = write_evidence;
         host.set_reply_handler([this](std::string_view line) {
             JsonValue v;
             CHECK(parse_json(line, v).is_ok());
@@ -407,6 +456,102 @@ void ordered_stop_keeps_the_prompt_waiting_for_the_model() {
     }
 }
 
+enum class RejectionRecovery { live_driver, cold_server, ambiguous_write };
+
+void check_person_queue(const SessionSnapshot& snap, const std::string& first, const std::string& later) {
+    CHECK(snap.queue.size() == 2);
+    const auto& recovered = snap.queue.front();
+    CHECK(recovered.text == first && !recovered.is_peer && !recovered.is_wake && recovered.shown && recovered.give == 0);
+    CHECK(snap.queue.back().text == later);
+}
+
+void complete_resumed_turns(Rig& r) {
+    r.answers = true;
+    r.now += 120'000;
+    r.polls(24);
+    for (int i = 0; i < 4 && r.snap().open_turn != 0; ++i) {
+        const auto& ask = r.last("turn/start");
+        const std::string turn = "replacement-" + std::to_string(i);
+        r.say(muse_answers::result(ask.get("id")->dump(), R"({"turnId":")" + turn + R"("})"));
+        r.say(R"({"method":"turn/completed","params":{"sessionId":"root","turnId":")" + turn +
+              R"(","terminal":"completed"}})");
+    }
+    CHECK(r.snap().open_turn == 0 && r.snap().queue.empty());
+}
+
+void check_person_prompts(Rig& r, const std::string& first, const std::string& later, bool expect_retry) {
+    std::vector<std::string> accepted;
+    for (const auto& request : r.written) {
+        if (request.get_str("method") != "turn/start") continue;
+        const auto text = request.get("params")->get_str("displayText").value_or("");
+        for (const auto& wanted : {first, later}) {
+            const std::string suffix = "\n\n" + wanted;
+            if (text == wanted || (text.size() >= suffix.size() &&
+                                   text.compare(text.size() - suffix.size(), suffix.size(), suffix) == 0)) {
+                accepted.push_back(wanted);
+            }
+        }
+    }
+    const std::vector<std::string> expected = expect_retry ? std::vector<std::string>{first, later}
+                                                           : std::vector<std::string>{later};
+    CHECK(accepted == expected);
+    std::vector<std::string> shown;
+    for (const auto& entry : r.snap().transcript) {
+        if (entry.kind != SessionSnapshot::TranscriptItem::Kind::UserPrompt ||
+            (entry.text != first && entry.text != later)) continue;
+        CHECK(!entry.peer);
+        shown.push_back(entry.text);
+    }
+    CHECK((shown == std::vector<std::string>{first, later}));
+}
+
+void a_rejected_first_write_keeps_only_proven_unwritten_person_input() {
+    const std::string first = "acknowledged before the rejected write";
+    const std::string later = "later prompt after rejected write";
+    for (const auto mode : {RejectionRecovery::live_driver, RejectionRecovery::cold_server,
+                            RejectionRecovery::ambiguous_write}) {
+        const bool known = mode != RejectionRecovery::ambiguous_write;
+        Rig r("model-a", false, true);
+        idle_with_a_new_model(r);
+        r.prompt(first.c_str());
+        CHECK(r.snap().open_turn == 2 && r.count("turn/start") == 1);
+        CHECK(r.written.back().get_str("method") == "session/setModel");
+        const auto model_reply = muse_answers::result(r.written.back().get("id")->dump(), "{}");
+        r.prompt(later.c_str());
+        r.host.reject_prompt = first;
+        r.host.definitely_unwritten = known;
+        bool cut = false;
+        if (mode == RejectionRecovery::cold_server) {
+            r.mem.set_step_observer([&](const char* op, const std::string& path) {
+                if (r.host.refusals == 0 || std::string_view(op) != "syncdir" || path != "muse-host") return;
+                // Publish this checkpoint and refuse any later step, including destructor writes.
+                cut = true;
+                r.mem.kill();
+            });
+        }
+        const auto pid = r.mgr->driver_pid("s");
+        r.say(model_reply);
+        r.mem.set_step_observer({});
+        CHECK(r.host.refusals == 1 && r.count("turn/start") == 1);
+        if (mode == RejectionRecovery::cold_server) {
+            CHECK(cut);
+            r.mgr.reset();
+            r.store.reset();
+            r.mem.clean_reboot();
+            CHECK(st::Store::open(r.mem, "muse-host", st::OpenOptions{}, r.store).is_ok());
+            CHECK(DriverSessionManager::open(*r.store, r.host, "srv1", "/srv", r.mgr, {}, r.now).is_ok());
+            r.mgr->set_admin_authority([](const std::string&) { return true; });
+        }
+        if (known) {
+            CHECK(r.mgr->driver_pid("s") != pid && r.snap().open_turn == 0);
+            check_person_queue(r.snap(), first, later);
+        }
+        complete_resumed_turns(r);
+        CHECK(r.mgr->driver_pid("s") != pid);
+        check_person_prompts(r, first, later, known);
+    }
+}
+
 // v1's 45 s are for session/setModel as well (driver.py Rpc._call): the turn fails, and the next one has a new host.
 void a_model_never_answered_fails_the_turn() {
     Rig r("model-a");
@@ -579,6 +724,7 @@ int main() {
     RUN(ordered_stop_keeps_the_prompt_waiting_for_the_model());
     RUN(a_model_never_answered_fails_the_turn());
     RUN(another_turns_end_does_not_end_the_waiting_one());
+    RUN(a_rejected_first_write_keeps_only_proven_unwritten_person_input());
     RUN(a_peers_message_that_waits_for_the_model_is_kept());
     RUN(instructions_a_refused_model_kept_back_go_with_the_next_prompt());
     RUN(a_choice_put_back_during_a_start_gets_a_new_host());
