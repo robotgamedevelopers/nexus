@@ -64,7 +64,8 @@ class ManagerHeldHost final : public HeldHost { public: using PairLender = std::
     std::set<PairId> staged_; std::map<PairId, platform::Handle> channels_; PairLender lender_; PairId active_pair_ = 0; };
 
 struct AppEvent {
-    enum class Kind { hello, self_check_passed, self_check_failed, ready, surface_frame, heartbeat, handover, exited };
+    enum class Kind { hello, self_check_passed, self_check_failed, ready, surface_frame, heartbeat, handover, exited, open_refused,
+        opening };  // its server is opening its store, and goes on saying so (interface::kOpeningChannel)
     PairId pair = 0; AppRole role = AppRole::server; Kind kind = Kind::heartbeat; SchemaVersion version{};
     std::uint64_t min_readable_state_epoch = 0, current_state_epoch = 0, surface_handle = 0, frame_number = 0;
     std::vector<std::uint8_t> bytes; platform::ExitStatus exit_status{}; std::string detail;
@@ -148,12 +149,16 @@ const char* window_module_name();
 Status place_package(const std::string& root, RecordStore& store, PackageVerifier& verifier, const AppPackage& pkg, std::string& out_id);
 Status place_application(const std::string& root, RecordStore& store, PackageVerifier& verifier, const AppPackage& pkg, std::string& out_id);
 
-enum class Phase { stopped, running, checking, ready_to_switch, probation, rollback_pending, restarting_last_good, rescue };
+enum class Phase { stopped, running, checking, ready_to_switch, probation, rollback_pending, restarting_last_good, rescue,
+    // last_good refused its open, for a reason a person mends (interface::kOpenRefusedExit): nothing is counted or
+    // shunned, the rescue view shows the reason, and it is tried again every Options::refused_retry_ms.
+    refused };
 enum class Step {
     place = 1, start_swap, cand_hello, cand_self_check, cand_ready, cand_surface, cand_crash_check, check_timeout,
     finish_check, cand_crash_before_switch, frame_switch, probation_advance, promote, cand_crash_probation,
     cand_hb_stall, probation_hb_timeout, frame_rollback, lg_idle_crash, lg_crash, lg_restart_ready,
     lg_restart_present, lg_restart_fail, power_loss, ring_step_back, promote_retry,
+    cand_refused, lg_refused, lg_retry,
 };
 
 class Observer {
@@ -166,6 +171,7 @@ struct Options {
     std::int64_t check_timeout_ms = 30000, probation_ms = kProbationMs, heartbeat_timeout_ms = 5000;
     std::int64_t crash_loop_window_ms = 300000, max_frame_wait_ms = 32;
     int crash_loop_limit = 3;
+    std::int64_t refused_retry_ms = 5000;
     bool monitor_running_heartbeats = true, headless = false, monitor_idle_heartbeats = false;
     platform::ResourceLimits candidate_limits{};
     std::size_t emergency_fd_reserve = 8;
@@ -180,6 +186,7 @@ struct StatusSnapshot {
     std::uint64_t presented_surface = 0, next_frame_seq = 1;
     bool last_good_idle = false;
     std::size_t shun_count = 0, lg_crashes_in_window = 0;
+    std::int64_t opening_ms = 0;  // nothing is shown yet, and the server has been opening its store for this long
     std::vector<std::uint8_t> handover;
 };
 
@@ -211,6 +218,9 @@ private: friend struct WalkFaultAccess;
         bool server_hello = false, window_hello = false, self_check_ok = false, server_ready = false, window_ready = false, has_surface = false;
         std::uint64_t surface_handle = 0, frame_number = 0;
         bool emitted_hello = false, emitted_self_check = false, emitted_ready = false, emitted_surface = false;
+        std::int64_t opening_since_ms = 0, opening_heard_ms = 0;  // 0: its server has not said that it opens
+        // What the time for the check runs from: a server that says it opens its store has that time from when it said so last.
+        std::int64_t waits_from_ms() const noexcept { return opening_heard_ms > started_ms ? opening_heard_ms : started_ms; }
         bool ready() const noexcept { return server_hello && window_hello && self_check_ok && server_ready && window_ready && has_surface; }
     };
 
@@ -228,7 +238,8 @@ private: friend struct WalkFaultAccess;
     void push_good_ring(const std::string& build_id);
     Status save_record_durable();
     void fail_checking_candidate(const std::string& reason, Step obs_step, std::int64_t now,
-                                 bool restore_held_owner = false);
+                                 bool restore_held_owner = false, bool refused = false);
+    void refuse_last_good(const std::string& why, std::int64_t now);
     void fail_restart_last_good(const std::string& reason, std::int64_t now);
     void advance_good_ring_or_rescue(const std::string& failing_id, const std::string& reason, std::int64_t now);
     void begin_restart_last_good(const std::string& reason, std::int64_t now);
@@ -245,6 +256,9 @@ private: friend struct WalkFaultAccess;
     bool update_peer_event(bool is_cand, const AppEvent& ev, std::int64_t now, bool update_surface);
     bool handle_check_event(const AppEvent& ev, CheckState& st, bool is_candidate, std::int64_t now, Step& fail_step, std::string& fail_reason);
 
+    std::string refused_why_;          // Phase::refused: what the application said
+    std::int64_t refused_at_ms_ = 0;
+    std::int64_t opening_ms_ = 0;
     std::string root_;
     RecordStore& store_;
     HeldHost& held_;
@@ -262,7 +276,7 @@ private: friend struct WalkFaultAccess;
     // A start of last_good that failed, judged at the next step as a failed restart is (begin_restart_last_good).
     std::string pending_start_fail_;
     bool lg_idle_ = false, lg_has_new_surface_ = false, cand_has_new_surface_ = false, restart_ready_to_present_ = false;
-    bool swap_from_running_ = false, has_clock_ms_ = false, fault_early_promote_ = false;
+    bool swap_from_running_ = false, swap_from_refused_ = false, has_clock_ms_ = false, fault_early_promote_ = false;
     std::uint64_t presented_surface_ = 0, lg_surface_ = 0, lg_pending_surface_ = 0, cand_pending_surface_ = 0;
     std::vector<std::uint8_t> cand_handover_;
     // Live incumbent window state for cold rollback, scoped to this swap.

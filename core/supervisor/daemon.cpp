@@ -50,6 +50,8 @@ const char* phase_word(Phase p) {
             return "restarting";
         case Phase::rescue:
             return "rescue";
+        case Phase::refused:
+            return "refused";
     }
     return "stopped";
 }
@@ -167,7 +169,7 @@ void Daemon::tend_terminal(const std::vector<std::uint8_t>& typed, std::int64_t 
 
 void Daemon::take_queued_swap(std::int64_t now) {
     const Phase phase = supervisor_.snapshot().phase;
-    if (now < queue_retry_ms_ || (phase != Phase::running && phase != Phase::rescue)) {
+    if (now < queue_retry_ms_ || (phase != Phase::running && phase != Phase::rescue && phase != Phase::refused)) {
         return;
     }
     const std::string claimed = options_.root + "/swap.inflight";
@@ -257,7 +259,9 @@ std::string Daemon::control(const std::string& request) {
     if (verb == "status" && words.size() == 1) {
         return std::string("ok phase=") + phase_word(snap.phase) + " last_good=" + (snap.last_good.empty() ? "(none)" : snap.last_good) +
                " candidate=" + (snap.candidate.empty() ? "(none)" : snap.candidate) +
-               " shun_count=" + std::to_string(snap.shun_count);
+               " shun_count=" + std::to_string(snap.shun_count) +
+               (snap.opening_ms != 0 ? " opening_s=" + std::to_string(snap.opening_ms / 1000) : std::string()) +
+               (snap.phase == Phase::refused ? " reason=" + snap.rescue_reason : std::string());
     }
     if (verb == "swap" && words.size() == 2) {
         return answer(supervisor_.swap(arg), "swapping to " + arg + ": its check, then probation");
@@ -267,7 +271,7 @@ std::string Daemon::control(const std::string& request) {
         return answer(s, "rolling back to " + (arg.empty() ? std::string("the build before last_good") : arg));
     }
     if (verb == "last-good" && words.size() == 1) {
-        if (snap.phase != Phase::rescue) {
+        if (snap.phase != Phase::rescue && snap.phase != Phase::refused) {
             return "ok last_good=" + (snap.last_good.empty() ? std::string("(none)") : snap.last_good);
         }
         if (snap.last_good.empty()) {
