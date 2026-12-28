@@ -78,11 +78,16 @@ void DriverSessionManager::end_drivers(const std::function<std::uint64_t()>& now
     for (auto& kv : sessions_) park_at_shutdown(kv.second, true);
     const std::uint64_t begun = now_ms(), origin = last_now_ms_;
     // Job notices use the session clock. Advance it by elapsed time, never by the steady clock's epoch.
-    while (std::any_of(reaping_.begin(), reaping_.end(), [](const auto& row) { return row.ending.has_value(); })) {
+    // Finish detached jobs before the engine joins its workers: a worker can block until core's deadline.
+    const auto waiting = [&] {
+        return !job_sweeps_.empty() ||
+               std::any_of(reaping_.begin(), reaping_.end(), [](const auto& row) { return row.ending.has_value(); });
+    };
+    while (waiting()) {
         last_now_ms_ = origin + (now_ms() - begun);
         poll_reaps(last_now_ms_);
         sweep_jobs(last_now_ms_);
-        if (!reaping_.empty()) wait_ms(10);
+        if (waiting()) wait_ms(10);
     }
 }
 
@@ -102,7 +107,12 @@ void DriverSessionManager::poll_reaps(std::uint64_t now_ms) {
             std::vector<std::string> unread;
             bool eof = false;
             (void)row.proc->read_lines(0, unread, eof);  // a full pipe can keep a driver from ending
-            const auto act = row.ending->step(now_ms, row.proc->poll_exit().exited);
+            const bool exited = row.proc->poll_exit().exited;
+            const auto act = row.ending->step(now_ms, exited);
+            if (exited) {
+                const auto it = sessions_.find(row.session_id);
+                if (it != sessions_.end()) store_driver_end(it->second);
+            }
             if (act == DriverEnding::Act::terminate) (void)row.proc->terminate(false);
             if (act == DriverEnding::Act::kill) (void)row.proc->terminate(true);
             if (act != DriverEnding::Act::done) keep.push_back(std::move(row));

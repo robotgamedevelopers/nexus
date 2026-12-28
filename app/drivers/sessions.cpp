@@ -704,6 +704,18 @@ DriverSessionManager::~DriverSessionManager() {
 void DriverSessionManager::park_at_shutdown(Runtime& rt, bool graceful) {
     if (!rt.proc) return;
     park_stopped_driver(rt, last_now_ms_, graceful);
+    if (graceful) {
+        // The driver can still be working. Store the notices now, but leave its live mark and pid for
+        // recovery if the server itself dies before poll_reaps observes the exit.
+        if (Status ps = persist_session(rt.snap); !ps.is_ok()) {
+            log_line("session " + rt.snap.config.session_id + ": stop notices were not stored: " + ps.message());
+        }
+        return;
+    }
+    store_driver_end(rt);
+}
+
+void DriverSessionManager::store_driver_end(Runtime& rt) {
     // An ordinary stop sees each driver end, and stores it (v1 Supervisor::exited): the next start owes the AI
     // no "unknown" and does not show it down. A turn it cut stays open in the record, for that start to return.
     rt.snap.driver_alive = false;

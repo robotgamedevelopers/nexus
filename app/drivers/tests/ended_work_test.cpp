@@ -303,6 +303,28 @@ void test_ordinary_stop_owes_nothing(bool ordered) {
     CHECK(r.written.back().find("nexus") == std::string::npos && r.written.back().find("RETURNED") == std::string::npos);
 }
 
+// Lose the engine while a polite stop still waits. Recovery must know it never observed an exit.
+void test_interrupted_ordered_stop() {
+    Rig r;
+    const auto pid = r.start();
+    r.done(r.prompt("hello"));
+    struct Interrupted {};
+    try {
+        r.mgr->end_drivers([&] { return r.now; }, [&](int) { throw Interrupted{}; });
+        CHECK(false);
+    } catch (const Interrupted&) {
+        st::Bytes raw;
+        SessionSnapshot stored;
+        CHECK(r.store->try_get_bytes(DriverSessionManager::kSessionKind, "a", raw));
+        CHECK(decode_session_record(st::ByteSpan(raw), stored).is_ok());
+        CHECK(stored.durable_live && stored.last_driver_pid == pid);
+    }
+    r.mgr.reset();
+    r.store.reset();
+    r.open();
+    CHECK(r.snap().return_owed == 1 && has(r.snap().ended.lines, "did not see that driver end"));
+}
+
 // The same stop with a job running: the server waits out its grace, so the notice of the next start says it is gone;
 // a turn the stop cut is still returned.
 void test_stop_waits_for_jobs(bool ordered) {
@@ -313,7 +335,13 @@ void test_stop_waits_for_jobs(bool ordered) {
         if (s.force) r.host.table = {row(root, 1, root, "harness", 5)};
     };
     r.prompt("cut by the stop");
-    if (ordered) r.mgr->end_drivers([&] { return r.now; }, [&](int ms) { r.now += ms; });
+    if (ordered) {
+        r.mgr->end_drivers([&] { return r.now; }, [&](int ms) {
+            r.now += ms;
+            r.host.exit_all(0);  // the driver ends at once, its job ignores TERM
+        });
+        CHECK(r.host.job_signals.size() == 2 && r.host.job_signals.back().force);
+    }
     r.stop_and_start();
     CHECK(r.host.job_signals.size() == 2);
     CHECK(has(r.snap().ended.lines, "zsh (pid 5001): ended: nexus asked it to stop at "));
@@ -675,6 +703,7 @@ int main(int argc, char** argv) {
     test_kill_checks_the_start_time();
     test_no_table_no_signal();
     test_driver_exit_ends_jobs();
+    test_interrupted_ordered_stop();
     test_ordinary_stop_owes_nothing(false);
     test_ordinary_stop_owes_nothing(true);
     test_stop_waits_for_jobs(false);
