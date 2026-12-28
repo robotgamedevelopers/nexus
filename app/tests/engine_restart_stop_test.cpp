@@ -6,6 +6,7 @@
 #include "app/sync/prompt_outbox.h"
 #include "app/drivers/protocol.h"
 #include "app/drivers/json.h"
+#include "app/drivers/tests/muse_answers.h"
 
 #include <algorithm>
 #include <charconv>
@@ -61,12 +62,23 @@ public:
     explicit Host(bool fail_second_b) : fail_second_b_(fail_second_b) {
         inner_.set_reply_handler([this](std::string_view line) {
             writes_.emplace_back(line);
-            if (!antigravity_) return std::vector<std::string>{};
+            if (!antigravity_ && !muse_) return std::vector<std::string>{};
             dr::JsonValue request;
             if (!dr::parse_json(line, request).is_ok()) return std::vector<std::string>{};
             const auto id = request.get_u64("id");
             const auto method = request.get_str("method");
             if (!id) return std::vector<std::string>{};
+            if (muse_) {
+                if (hold_muse_model_ && method == "session/setModel") {
+                    muse_model_request_ = id;
+                    return std::vector<std::string>{};
+                }
+                if (method == "turn/start") {
+                    return std::vector<std::string>{
+                        dr::muse_answers::result(std::to_string(*id), R"({"turnId":"fixture-turn"})")};
+                }
+                return dr::muse_answers::at_start(line, "timer-muse-fixture");
+            }
             const std::string reply = R"({"jsonrpc":"2.0","id":)" + std::to_string(*id) + R"(,"result":)";
             if (method == "session/new" || method == "session/load")
                 return std::vector<std::string>{reply + R"({"sessionId":"cut-mail-fixture"}})"};
@@ -89,6 +101,17 @@ public:
     void finish_antigravity_prompts() {
         finish_antigravity_ = true;
     }
+    void speak_muse() {
+        muse_ = true;
+        hold_muse_model_ = true;
+    }
+    bool answer_muse_model() {
+        if (!muse_model_request_) return false;
+        hold_muse_model_ = false;
+        inner_.enqueue_stdout_all(dr::muse_answers::result(std::to_string(*muse_model_request_), "{}"));
+        muse_model_request_.reset();
+        return true;
+    }
     dr::MockProcessHost& inner() { return inner_; }
 
 private:
@@ -97,6 +120,9 @@ private:
     bool fail_second_b_ = false;
     bool antigravity_ = false;
     bool finish_antigravity_ = false;
+    bool muse_ = false;
+    bool hold_muse_model_ = false;
+    std::optional<std::uint64_t> muse_model_request_;
     int b_spawns_ = 0;
 };
 
@@ -508,6 +534,71 @@ void test_a_cut_turns_wake_is_not_given_again() {
     CHECK(box.count_from(from, "OWN-WAKE") == 0);
 }
 
+// A timer-only bus delivery waiting for Muse's model reply is canceled by /stop, just like an unwritten wake.
+void test_muse_timer_waiting_for_model_does_not_become_peer_mail() {
+    constexpr auto timer_body = "MUSE-MODEL-WAIT-SELF-TIMER";
+    constexpr auto resume_body = "MUSE-PERSON-RESUMES";
+    Box box("muse-timer", false);
+    box.host.speak_muse();
+    if (!box.open_engine() || !box.add_ai("wren")) { CHECK(false); return; }
+
+    std::uint64_t bus_sid = 0;
+    if (!box.eng->bus().open_session("wren", bus_sid, "main", "local", true).ok) { CHECK(false); return; }
+    const std::string sid = std::to_string(bus_sid);
+    dr::SessionConfig cfg;
+    cfg.session_id = sid;
+    cfg.ai_name = "wren";
+    cfg.harness = dr::Harness::Muse;
+    cfg.binary = "/bin/mock";
+    cfg.project_dir = (box.dir / "wren").string();
+    cfg.account_home = (box.dir / "muse-account").string();
+    cfg.include_project_tools = false;
+    std::filesystem::create_directories(cfg.project_dir);
+    if (!box.eng->drivers().create_or_update_session(cfg).is_ok() ||
+        !box.eng->drivers().start_driver(sid).is_ok()) { CHECK(false); return; }
+    box.sessions.push_back(sid);
+    for (int i = 0; i < dr::muse_answers::kStartPolls; ++i) box.settle();
+    CHECK(!box.eng->drivers().driver_not_ready(sid));
+    CHECK(box.eng->drivers().set_model_or_effort(sid, true, "muse-wonder-1.0").is_ok());
+
+    bus::ScheduleRequest timer;
+    timer.from_session = bus_sid;
+    timer.to = "wren";
+    timer.subject = "self timer";
+    timer.body = timer_body;
+    timer.in = "5m";
+    CHECK(box.eng->bus().schedule(timer).status.ok);
+    box.clock.advance(6 * 60 * 1000);
+    box.settle();
+    const auto bus_state = box.eng->bus().snapshot();
+    const auto occurrence = std::find_if(bus_state.messages.begin(), bus_state.messages.end(), [&](const auto& message) {
+        return message.from_timer && message.from_session == bus_sid && message.body == timer_body;
+    });
+    CHECK(occurrence != bus_state.messages.end() && occurrence->stage == bus::MessageStage::Delivered);
+    CHECK(box.eng->drivers().session(sid)->open_turn != 0);
+    CHECK(box.count_from(0, "session/setModel") == 1);
+    CHECK(box.count_from(0, "turn/start") == 0);
+
+    CHECK(submit_window_prompt(*box.eng, box.seq, sid, "/stop"));
+    box.settle();
+    CHECK(box.eng->drivers().session(sid)->stopped_by_person);
+    CHECK(box.eng->drivers().session(sid)->queue.empty());
+    CHECK(box.host.answer_muse_model());
+    box.settle();
+    CHECK(box.eng->drivers().session(sid)->open_turn == 0);
+    CHECK(box.count_from(0, timer_body) == 0);
+
+    CHECK(submit_window_prompt(*box.eng, box.seq, sid, resume_body));
+    box.settle();
+    CHECK(box.count_from(0, resume_body) == 1);
+    box.host.inner().enqueue_stdout_all(
+        R"({"method":"turn/completed","params":{"sessionId":"timer-muse-fixture","turnId":"fixture-turn","terminal":"completed"}})");
+    box.settle();
+    CHECK(box.eng->drivers().session(sid)->queue.empty());
+    CHECK(box.count_from(0, "turn/start") == 1);
+    CHECK(box.count_from(0, timer_body) == 0);
+}
+
 // Stopped by the person in that turn: the mail waits for the person's prompt, through the restart.
 void test_a_stopped_ais_cut_mail_waits() {
     Box box("cutstop", false);
@@ -681,6 +772,7 @@ int main() {
     test_a_cut_turns_mail_is_given_again();
     test_cut_mail_distinguishes_a_held_steer();
     test_a_cut_turns_wake_is_not_given_again();
+    test_muse_timer_waiting_for_model_does_not_become_peer_mail();
     test_a_stopped_ais_cut_mail_waits();
     test_codex_boot_queue_is_accepted_once();
     if (g_failed != 0) {
