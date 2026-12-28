@@ -789,6 +789,8 @@ private:
         std::uint64_t discard_steers_for_turn = 0;
         // The open turn's prompt line, not written yet: Claude is in a turn of its own (HarnessAdapter::prompt_waits).
         std::string unsent_prompt;
+        // Only a later batch can answer a deferred prompt written while processing this batch.
+        std::uint64_t deferred_write_at_read = 0;
         // An accepted timer whose first prompt frame still waits. It has no peer delivery attempt.
         std::optional<SessionSnapshot::QueuedPrompt> deferred_timer_prompt;
         // That prompt's own words when another AI's: they go back to the queue if the line is never written.

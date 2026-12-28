@@ -4366,7 +4366,12 @@ Status DriverSessionManager::mark_turn_answered(Runtime& rt, std::uint64_t now_m
     if (!force && rt.snap.turn_answered && !rt.snap.credits.out() && rt.snap.credits.wait_until() == 0) {
         return Status::ok();
     }
-    rt.snap.turn_answered = true;
+    // An earlier line in this batch may just have unlocked the first write. Keep
+    // the output and account effects, but it cannot confirm that frame's delivery.
+    if (rt.snap.open_turn == 0 || rt.snap.deferred_write_turn != rt.snap.open_turn ||
+        rt.deferred_write_at_read == rt.snap.open_turn) {
+        rt.snap.turn_answered = true;
+    }
     // Output never lifts a hold for a login (audit fable M17 / drivers L10): only the login landing does
     // (clear_account_sign_in_hold), or a whole turn answered by a driver started after the refusal (login_proved_by).
     const std::string& account = rt.snap.config.account;
@@ -4886,6 +4891,7 @@ Status DriverSessionManager::poll_driver(Runtime& rt, const std::string& session
     if (booting && !rt.codex_boot_started_ms) rt.codex_boot_started_ms = now_ms;
     // The turn open as this read begins: an over-limit line in it may end that turn and no other (B1, #2167).
     const std::uint64_t turn_at_read = rt.snap.open_turn;
+    rt.deferred_write_at_read = rt.snap.deferred_write_turn;
     Status rs = rt.proc->read_lines(booting || rt.closing_since_ms ? 0 : std::max(0, timeout_ms), lines, eof);
     if (!rs.is_ok()) return rs;
     drain_stderr(rt, session_id);
@@ -5712,6 +5718,7 @@ Status DriverSessionManager::feed_raw_chunk(const std::string& session_id, proto
     evs.reserve(4);
     Status cb_err = Status::ok();
     const std::uint64_t turn_at_read = rt.snap.open_turn;
+    rt.deferred_write_at_read = rt.snap.deferred_write_turn;
     bool ended_by_unreadable = false;
     // The answers to the harness's requests go to the process this chunk came from, and to no other (row 2.4).
     const ProcessHandle* const read_from = rt.proc.get();
