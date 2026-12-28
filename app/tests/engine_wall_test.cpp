@@ -1011,12 +1011,14 @@ void test_walled_job_and_driver_enforcement() {
         // A dial fd the driver does not keep is refused rather than silently dropped.
         engine::PlatformWallEnforcer enf(state_dir.string());
         drv::HarnessLaunchOptions dl;
+        dl.wall.cwd = (private_home / "room").string();
         dl.wall.dial_fd = 57;
         std::vector<std::string> dargv = {"/bin/sh"};
         std::vector<int> dfds;
         CHECK(!enf.wrap_driver(ncfg, dl, dargv, dfds).is_ok());
         // A net_tcp entry that is not a port is refused.
         drv::HarnessLaunchOptions bad;
+        bad.wall.cwd = dl.wall.cwd;
         bad.wall.net_tcp = {"ephemeral"};
         std::vector<std::string> bargv = {"/bin/sh"};
         std::vector<int> bfds;
@@ -1024,6 +1026,7 @@ void test_walled_job_and_driver_enforcement() {
         // deny_write on Linux: the driver does not start (PR #1270, third read), both at wrap_driver and through
         // start_driver.
         drv::HarnessLaunchOptions dw;
+        dw.wall.cwd = dl.wall.cwd;
         dw.wall.deny_write = {(allowed_dir / "keep").string()};
         std::vector<std::string> wargv = {"/bin/sh"};
         std::vector<int> wfds;
