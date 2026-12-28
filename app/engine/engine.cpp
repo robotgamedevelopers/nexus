@@ -2606,7 +2606,6 @@ Status UnifiedServerEngine::open_components(
         return broker::read_github_secret_name(path, ai, name, why);
     };
     bcfg.directory.mas_owner = roster_mas_owner_;
-    bcfg.directory.server_dir = cfg_.state_dir;
     for (const char* env_key : {"PATH", "LANG", "NOVA_SPRINT_ADDR", "NOVA_CONFIG_DB",
                                 "NOVA_BUS_REDIS", "NOVA_BUS_USER"}) {
         std::string env_val;
