@@ -703,16 +703,36 @@ DriverSessionManager::~DriverSessionManager() {
 
 void DriverSessionManager::park_at_shutdown(Runtime& rt, bool graceful) {
     if (!rt.proc) return;
+    // Seal text already accepted for the open turn, including any suffix held by the redactor.
+    // The turn stays open in the record for recovery. Parking drains and discards unread stdout.
+    if (graceful && rt.snap.open_turn != 0) seal_growing_internal(rt, false);
     park_stopped_driver(rt, last_now_ms_, graceful);
     if (graceful) {
-        // The driver can still be working. Store the notices now, but leave its live mark and pid for
+        // The driver can still be working. Checkpoint what waits and leave its live mark and pid for
         // recovery if the server itself dies before poll_reaps observes the exit.
-        if (Status ps = persist_session(rt.snap); !ps.is_ok()) {
-            log_line("session " + rt.snap.config.session_id + ": stop notices were not stored: " + ps.message());
+        if (Status ps = persist_shutdown_session(rt); !ps.is_ok()) {
+            log_line("session " + rt.snap.config.session_id + ": stop checkpoint was not stored: " + ps.message());
         }
         return;
     }
     store_driver_end(rt);
+}
+
+Status DriverSessionManager::persist_shutdown_session(Runtime& rt) {
+    if (rt.snap.pending_steers.empty()) return persist_session(rt.snap);
+
+    // The parked driver cannot take any more lines. Only its unwritten steers go into the durable queue.
+    auto previous_queue = rt.snap.queue;
+    const bool stopped_turn = rt.snap.open_turn != 0 && rt.discard_steers_for_turn == rt.snap.open_turn;
+    (void)give_back_steers(rt.snap, stopped_turn, {}, rt.snap.pending_steers);
+    Status ps = persist_session(rt.snap);
+    if (!ps.is_ok()) {
+        // The checkpoint on driver exit can try the same pending steers again.
+        rt.snap.queue = std::move(previous_queue);
+        return ps;
+    }
+    rt.snap.pending_steers.clear();
+    return ps;
 }
 
 void DriverSessionManager::store_driver_end(Runtime& rt) {
@@ -721,7 +741,7 @@ void DriverSessionManager::store_driver_end(Runtime& rt) {
     rt.snap.driver_alive = false;
     rt.snap.durable_live = false;
     rt.snap.last_driver_pid = 0;
-    if (Status ps = persist_session(rt.snap); !ps.is_ok()) {
+    if (Status ps = persist_shutdown_session(rt); !ps.is_ok()) {
         log_line("session " + rt.snap.config.session_id + ": its driver's end at the stop was not stored: " + ps.message());
     }
 }
