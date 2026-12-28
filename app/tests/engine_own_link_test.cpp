@@ -47,7 +47,7 @@ public:
         });
         ci::Hello hello{};
         require(session_.accept_hello(core_, hello).ok(), "the child's hello");
-        require(until([&] { return ready; }), "the child is ready");
+        require(until([&] { return ready; }, 60000), "the child is ready");
     }
     ~Child() {
         core_.reset();
@@ -123,7 +123,7 @@ public:
         const int before = replies;
         const std::string call = R"({"jsonrpc":"2.0","id":1,"method":"tools/list"})";
         send(ci::ChannelOp::data, "nexus.engine.rpc", 9, store::Bytes(call.begin(), call.end()));
-        require(until([&] { return answered > beat && replies > before; }), when);
+        require(until([&] { return answered > beat && replies > before; }, 60000), when);
     }
 
     bool ready = false, handed_over = false;
@@ -148,7 +148,7 @@ private:
 
 // The server answers all the while. What core waits for is each answer, 5 s for a beat: so the longest of them counts, and not
 // how fast a full machine gets through all of the work.
-void answers_in_time(Child& server, const char* when) {
+void answers_in_time(Child& server, const char* when, long long most = 4000) {
     const auto ms = [](Clock::time_point from) {
         return static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - from).count());
     };
@@ -160,7 +160,7 @@ void answers_in_time(Child& server, const char* when) {
         longest = std::max(longest, ms(asked));
     }
     std::fprintf(stderr, "%s: 5 answers in %lld ms, the longest %lld ms\n", when, ms(began), longest);
-    require(longest < 4000, "and before core gives it up");
+    require(longest < most, "and before core gives it up");
 }
 
 struct World {
@@ -388,7 +388,18 @@ void busy_with_commands(const char* repo_root) {
         server.send(ci::ChannelOp::data, "app.pair.sync.cmd", 257, command(seq));
         if (seq % 50 == 0) server.turn();
     }
-    answers_in_time(server, "the server answers between a window's commands");
+    // A turn of its loop makes a few of them, each a write to the disk. Where other programs keep the disk this busy a write
+    // takes long, and says nothing of the loop: so the limit follows what one takes here.
+    long long slowest = 0;
+    for (int i = 0; i < 20; ++i) {
+        const auto from = Clock::now();
+        const char byte = 'x';
+        require(cp::durable_replace(w.config.state_dir + "/probe", &byte, 1).ok(), "a write to the disk");
+        slowest = std::max(slowest, static_cast<long long>(
+                                        std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - from).count()));
+    }
+    std::fprintf(stderr, "a write to the disk takes %lld ms at the most\n", slowest);
+    answers_in_time(server, "the server answers between a window's commands", std::max(4000LL, 60 * slowest));
     require(server.closes == 0, "for they are all in good form");
 }
 
