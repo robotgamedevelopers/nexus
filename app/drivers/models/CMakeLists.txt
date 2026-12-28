@@ -355,6 +355,9 @@ endforeach()
 app_drivers_tlc(app_drivers_tlc_muse_host_trace_no_exit_polls MuseHostTrace
                 witnesses/WMuseHostNoExitPolls.cfg invariant PROPERTY TraceMatches
                 WALK app_drivers_muse_host_walk DATA MuseHostTraceData SEED 1 STEPS 200)
+app_drivers_tlc(app_drivers_tlc_muse_host_trace_no_exit_go_on MuseHostTrace
+                witnesses/WMuseHostNoExitGoOn.cfg invariant PROPERTY TraceMatches
+                WALK app_drivers_muse_host_walk DATA MuseHostTraceData SEED 2 STEPS 200)
 # Faulty walks: the notice initialized never reaches the stand-in; session/setModel names the other model.
 foreach(fault unasked oldmodel)
     app_drivers_tlc(app_drivers_tlc_muse_host_trace_faulty_${fault} MuseHostTrace MuseHostTrace.cfg invariant
