@@ -9433,6 +9433,7 @@ int run_unified_l6_side(
                 return static_cast<int>(fs.code);
             }
             if (Status ls = handler.step_in_turn(idle); !ls.ok()) {
+                asked_to_end(ls);
                 if (ls.code == Code::closed && host.phase() == runtime::AppPhase::closed) return 0;
                 write_opt_error(options, ls.what);
                 return static_cast<int>(ls.code);
