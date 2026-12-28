@@ -55,6 +55,7 @@ int main(int argc, char** argv) {
     Run run = Run::None;
     std::string runs_id;  // the turn that runs
     int own = 0, mine = 0, prompts = 0, agents = 0, ended = 0;
+    std::uint64_t stopped_turn = 0;  // the turn open at the last stop
     std::size_t begun = 0;  // of r.starts, the prompts the harness has begun or refused
     std::vector<Record> trace;
     const auto record = [&](const char* op) {
@@ -92,6 +93,7 @@ int main(int argc, char** argv) {
                 break;
             case 1:
                 if (r.snap().stopped_by_person || r.adapter().prompt_waits() || mine_in || dice.roll(3) != 0) break;
+                stopped_turn = r.snap().open_turn;
                 good = r.mgr->blank_slate("s").is_ok() && r.poll();
                 op = "stop";
                 break;
@@ -138,9 +140,9 @@ int main(int argc, char** argv) {
                 break;
             case 7:
                 if (!r.snap().credits.holds(r.now) || dice.roll(2) != 0) break;
-                // A stopped turn that is still running does not last so long: its own deadline ends it first (recovery.cpp;
-                // the model of the stop has it).
-                if (r.snap().stopped_by_person && r.snap().open_turn != 0) break;
+                // A turn that was stopped does not last so long, prompted again or not: its own deadline ends it first, and
+                // its driver (recovery.cpp end_hung_stop; the model of the stop has it).
+                if (r.snap().open_turn != 0 && r.snap().open_turn == stopped_turn) break;
                 r.now += 101'000;
                 good = r.poll() && r.poll();
                 op = "holdends";

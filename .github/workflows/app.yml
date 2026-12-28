@@ -79,6 +79,7 @@ jobs:
             core
             app
             tests/driver
+            tests/fixtures/v1-parity/tool-schemas
             tests/fixtures/v1-parity/ws-tools
             tools/toolkit/assets
             .github
@@ -111,6 +112,7 @@ jobs:
             core
             app
             tests/driver
+            tests/fixtures/v1-parity/tool-schemas
             tests/fixtures/v1-parity/ws-tools
             tools/toolkit/assets
             .github
@@ -153,6 +155,7 @@ jobs:
             core
             app
             tests/driver
+            tests/fixtures/v1-parity/tool-schemas
             tests/fixtures/v1-parity/ws-tools
             tools/toolkit/assets
             .github
