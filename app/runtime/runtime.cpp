@@ -141,6 +141,17 @@ Status AppHost::say_opening(const Handle& connection) {
     return session_.send(connection, msg);
 }
 
+Status AppHost::say_refused(const Handle& connection, const std::string& why) {
+    if (phase_ != AppPhase::adopting) {
+        return err_status(Code::invalid, std::string("app say_refused: invalid phase ") + app_phase_name(phase_));
+    }
+    constexpr std::size_t kMost = 4096;     // of a reason: some words, and a path
+    Message msg;
+    msg.kind = MessageKind::channel;
+    msg.channel = {core::interface::ChannelOp::close, 1, core::interface::kOpeningChannel, why.substr(0, kMost), {}};
+    return session_.send(connection, msg);
+}
+
 Status AppHost::send_heartbeat(const Handle& connection, std::uint64_t round, std::uint64_t now_ms) {
     if (phase_ != AppPhase::ready && phase_ != AppPhase::draining) {
         return err_status(Code::invalid, std::string("app heartbeat: cannot send in phase ") + app_phase_name(phase_));

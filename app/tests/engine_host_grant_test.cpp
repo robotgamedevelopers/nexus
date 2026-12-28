@@ -635,9 +635,13 @@ int main() {
                   R"({"version":2,"ais":[{"name":"ada","admin":true,"accounts":["a1"]}]})")
                   .ok());
         engine::ConfiguredRoster r;
-        const auto st = engine::load_configured_roster(col_dir, r);
-        CHECK(!st.ok());
-        CHECK(st.what.find("collides with owner") != std::string::npos);
+        const auto said = [&r](const std::string& what) {
+            for (const auto& line : r.notices) if (line.find(what) != std::string::npos) return true;
+            return false;
+        };
+        CHECK(engine::load_configured_roster(col_dir, r).ok());
+        CHECK(r.ais.empty() && r.admin_name.empty() && r.incomplete);
+        CHECK(said("collides with owner"));
 
         CHECK(write_str(
                   col_dir + "/nexus-config/accounts.json",
@@ -647,19 +651,19 @@ int main() {
                  R"({"version":2,"ais":[{"name":"ada","admin":false,"accounts":["a1"]},{"name":"Ada","admin":true,"accounts":["a2"]}]})",
                  R"({"version":2,"ais":[{"name":"Ada","admin":true,"accounts":["a2"]},{"name":"ada","admin":false,"accounts":["a1"]}]})"}) {
             CHECK(write_str(col_dir + "/nexus-config/ais.json", roster).ok());
-            const auto collision = engine::load_configured_roster(col_dir, r);
-            CHECK(!collision.ok());
-            CHECK(collision.what.find("collide without case") != std::string::npos);
-            CHECK(r.ais.empty());
+            // The first keeps the name, with its own right and no other's.
+            CHECK(engine::load_configured_roster(col_dir, r).ok());
+            CHECK(r.ais.size() == 1 && r.is_admin.size() == 1 && r.is_admin[0] == (r.ais[0] == "Ada"));
+            CHECK(said("duplicate of"));
         }
 
         CHECK(write_str(
                   col_dir + "/nexus-config/ais.json",
                   R"({"version":2,"ais":[{"name":"ada.1","admin":true,"accounts":["a1"]}]})")
                   .ok());
-        const auto invalid_name = engine::load_configured_roster(col_dir, r);
-        CHECK(!invalid_name.ok());
-        CHECK(invalid_name.what.find("reserved for <ai>.<session_id>") != std::string::npos);
+        CHECK(engine::load_configured_roster(col_dir, r).ok());
+        CHECK(r.ais.empty() && r.admin_name.empty());
+        CHECK(said("the AI \"ada.1\" is set aside"));
         (void)platform::remove_tree(col_dir);
     }
 
@@ -705,9 +709,9 @@ int main() {
                   R"({"version":2,"ais":[{"name":"ada","admin":true,"accounts":["a1"]},{"name":"claude","admin":false,"accounts":["a2"]}]})")
                   .ok());
         engine::ConfiguredRoster r;
-        const auto st = engine::load_configured_roster(mixed_dir, r);
-        CHECK(!st.ok());
-        CHECK(st.what.find("harness") != std::string::npos);
+        CHECK(engine::load_configured_roster(mixed_dir, r).ok());
+        CHECK(r.ais == std::vector<std::string>{"ada"} && r.admin_name == "ada");
+        CHECK(!r.notices.empty() && r.notices[0].find("harness") != std::string::npos);
         (void)platform::remove_tree(mixed_dir);
     }
 

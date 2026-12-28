@@ -148,8 +148,10 @@ void ApplicationPair::close(Child child) {
 void ApplicationPair::lose(Child child, const std::string& why) {
     if (!at(child)) return;
     const Life was = keeper_.life(child);
+    const std::string refused = child == Child::server ? std::exchange(refused_, {}) : std::string();
     if (was != Life::leaving) {
-        why_ = std::string(name_of(child)) + ": " + why;
+        // A server that could not open said what a person mends: that, and not how its connection ended.
+        why_ = refused.empty() ? std::string(name_of(child)) + ": " + why : "The server cannot open: " + refused;
         std::fprintf(stderr, "nexus: %s\n", why_.c_str());
     }
     if (child == Child::next) restart_why_ = "ended";
@@ -292,8 +294,10 @@ void ApplicationPair::show_failure(Child child) {
     }
     recovering_ = true;
     const int again = static_cast<int>(keeper_.due_in(child, AwakeClock::seconds()) + 0.999);
+    std::string why;
+    for (const char c : why_) why += c == '\n' ? std::string("\r\n") : std::string(1, c);
     draw_rescue("nexus lost a part of itself and starts it again in " + std::to_string(again) +
-                " s. See the client log.\r\n\r\n" + why_ + "\r\n");
+                " s. See the client log.\r\n\r\n" + why + "\r\n");
 }
 
 // ---- A turn of the loop ----
@@ -384,7 +388,8 @@ cp::Status ApplicationPair::read(Child child) {
 
 cp::Status ApplicationPair::from_server(ci::Message& m) {
     if (m.kind == ci::MessageKind::channel && m.channel.name == ci::kOpeningChannel) {
-        keeper_.opening(Child::server, AwakeClock::seconds());
+        if (m.channel.op == ci::ChannelOp::close) refused_ = std::move(m.channel.reason);
+        else keeper_.opening(Child::server, AwakeClock::seconds());
     } else if (m.kind == ci::MessageKind::channel && cc::is_link(m.channel, ci::ChannelOp::open)) {
         link_.answered();
     } else if (pair_channel(m)) {

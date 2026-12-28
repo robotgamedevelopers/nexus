@@ -205,7 +205,8 @@ const char* kind_name(MessageKind kind);
 inline constexpr int kOpenRefusedExit = 78;
 
 // What an application's server says between its hello and its ready while it opens its store: once a second, on a channel
-// message of this name. Core waits for the ready as long as it goes on saying so (core/supervisor/supervisor.h).
+// message of this name. Core waits for the ready as long as it goes on saying so (core/supervisor/supervisor.h). One that
+// cannot open closes the channel with the reason, which Nexus.app shows (app/engine/application_pair.h).
 inline constexpr char kOpeningChannel[] = "nexus.runtime.opening";
 
 const char* phase_name(Phase phase);

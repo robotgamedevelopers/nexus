@@ -1126,7 +1126,7 @@ void test_committed_damaged_tail_aside_stops() {
         CHECK(s->close().is_ok());
     }
 
-    // Floor removal is durable, and the log is still the old length. The next open cuts it.
+    // The lowered floor is durable, and the log is still the old length. The next open cuts it.
     // Cutting first would leave the log shorter than the floor, and that open would keep refusing.
     {
         MemFs mem;
@@ -1146,7 +1146,7 @@ void test_committed_damaged_tail_aside_stops() {
         Bytes got;
         CHECK(mem.read_whole("kept/log", got).is_ok() && got == damaged);
         CHECK(mem.durable_size("kept/log") == damaged.size());
-        CHECK(mem.read_whole("kept/log.floor", got).code() == Status::Code::NotFound);
+        CHECK(mem.read_whole("kept/log.floor", got).is_ok() && get_u64(got.data() + 4) == 3);
         Bytes kept_aside;
         CHECK(mem.read_whole("kept/" + aside_base, kept_aside).is_ok() && kept_aside == tail);
         RecoveryReport rep;

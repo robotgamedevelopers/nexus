@@ -1,5 +1,6 @@
 // A bad entry in accounts.json or ais.json is set aside. The other accounts and AIs still load.
 // Made-up names only: pat, ada, bee. recovery, a.b, claude, Main and main are the entries under test.
+#include <algorithm>
 #include "app/engine/engine.h"
 #include "app/store/codec.h"
 #include "app/engine/roster_aside.h"
@@ -517,6 +518,7 @@ void test_empty_kept_demotes_then_admin_returns() {
     const std::string ais_aside =
         R"({"version":2,"ais":[{"name":"ada","accounts":["pat"],"admin":true,"memory":"not-a-path"},{"name":"bee","accounts":["pat"],"admin":true,"memory":"not-a-path"}]})";
     write_text(w.root / "nexus-config" / "ais.json", ais_aside);
+    fs::remove(w.root / "nexus-config" / "roster.last");
 
     nexus::app::bus::ManualClock clock(1'700'000'000'000ull);
     nexus::app::engine::EngineConfig cfg;
@@ -689,6 +691,7 @@ void test_aside_line_is_on_the_window_session() {
     }
 
     write_text(w.root / "nexus-config" / "ais.json", ais);
+    fs::remove(w.root / "nexus-config" / "roster.last");    // as at a first open: the rest of the file is used
     auto count_in = [&](nexus::app::engine::UnifiedServerEngine& eng, const std::string& sid) {
         int n = 0;
         const auto* snap = eng.drivers().session(sid);
@@ -805,7 +808,84 @@ void test_aside_line_is_once() {
     fs::remove_all(w.root);
 }
 
+// A mistake in a file that was right before: nothing of the edit is used, the last files go on, and the person reads what is
+// wrong and where. What a later right edit took away does not come back.
+void test_a_mistake_goes_back_to_the_last_files() {
+    const std::string accounts =
+        R"({"version":3,"owner":"pat","accounts":[{"name":"pat","provider":"claude","billing":"subscription"}]})";
+    const auto roster = [](const std::string& more) {
+        return R"({"version":2,"ais":[{"name":"ada","accounts":["pat"],"default":"pat","admin":true})" + more + "]}";
+    };
+    const std::string three = roster(R"(,{"name":"bee","admin":true},{"name":"cy"})");
+    const std::string two = roster(R"(,{"name":"cy"})");
+    const Written w = write_roster(accounts, three);
+    write_launch(w.root);
+    const fs::path ais_json = w.root / "nexus-config" / "ais.json", accounts_json = w.root / "nexus-config" / "accounts.json";
+    const auto open = [&](const std::string& what, const std::vector<std::string>& ais, const std::string& said) {
+        nexus::app::bus::ManualClock clock(1'700'000'000'000ull);
+        nexus::app::engine::EngineConfig cfg;
+        cfg.state_dir = w.root.string();
+        cfg.clock_override = &clock;
+        nexus::app::engine::UnifiedServerEngine eng(cfg);
+        const auto opened = eng.open();
+        if (!opened.ok()) std::fprintf(stderr, "%s: %s\n", what.c_str(), opened.what.c_str());
+        CHECK(opened.ok());
+        if (!opened.ok()) return;
+        nexus::app::engine::ConfiguredRoster r;
+        CHECK(nexus::app::engine::load_configured_roster(w.root.string(), r).ok());
+        if (r.ais != ais) std::fprintf(stderr, "%s: other AIs\n", what.c_str());
+        CHECK(r.ais == ais);
+        CHECK(eng.seat_is_admin("ada"));
+        CHECK(eng.seat_is_admin("bee") == (std::find(ais.begin(), ais.end(), "bee") != ais.end()));
+        const std::string transcript = transcript_text(eng, "ada", nullptr);
+        if (!said.empty()) {
+            if (transcript.find(said) == std::string::npos) std::fprintf(stderr, "%s: said %s\n", what.c_str(), transcript.c_str());
+            CHECK(transcript.find(said) != std::string::npos);
+            CHECK(transcript.find("the last ones that were right") != std::string::npos);
+            CHECK(!eng.reload_configured_roster().ok());    // and a reload applies nothing, as v1's
+        }
+        eng.close();
+    };
+    const std::vector<std::string> all{"ada", "bee", "cy"}, rest{"ada", "cy"};
+    open("right", all, "");
+    write_text(ais_json, two);
+    open("bee is gone", rest, "");
+    write_text(ais_json, "{\n\"version\": 2,\n\"ais\": [,]\n}");
+    open("a comma too many", rest, "line 3");
+    write_text(ais_json, roster(R"(,{"name":"cy"},{"name":"bee","admin":true},{"name":"dot.ted"})"));
+    open("bee comes back beside a mistake", rest, "dot.ted");
+    write_text(ais_json, R"({"version":2,"ais":[{"name":"ada","accounts":["pat"],"admin":"yes"},{"name":"cy","admin":true}]})");
+    open("admin is no yes", rest, "\"admin\" that is not a boolean");
+    fs::remove(ais_json);
+    open("one file is gone", rest, "empty or missing");
+    fs::remove(accounts_json);
+    open("both are gone", rest, "empty or missing");
+    write_text(accounts_json, accounts);
+    write_text(ais_json, two);
+    write_text(w.root / "nexus-config" / "driver-launch.json", "{\"version\":1,\"binaries\":{\"claude\":3}}");
+    open("a drivers file that does not read", rest, "");
+    fs::remove_all(w.root);
+}
+
+// No name that stops v2 stopped v1, and one that is not to be used takes nobody else with it.
+void test_names_never_stop_the_open() {
+    const std::string accounts =
+        R"({"version":3,"owner":"pat","accounts":[{"name":"my.acct","provider":"claude"},{"name":"my-acct","provider":"claude"},{"name":"My_Acct","provider":"codex"}]})";
+    std::string ais = R"({"version":2,"ais":[{"name":"ada","accounts":["my.acct","my-acct"],"default":"my-acct","admin":true})";
+    for (const char* name : {"claude", "a.b", "recovery", "server", "Ada", "pat", "con", "", "../x", "12345678-1234-1234-1234-123456789abc"})
+        ais += std::string(",{\"name\":\"") + name + "\"}";
+    const Written w = write_roster(accounts, ais + "]}");
+    write_launch(w.root);
+    expect_open(w, [](nexus::app::engine::UnifiedServerEngine& eng) {
+        CHECK(eng.seat_is_admin("ada"));
+        CHECK(!transcript_text(eng, "ada", nullptr).empty());
+    });
+    fs::remove_all(w.root);
+}
+
 int main() {
+    test_a_mistake_goes_back_to_the_last_files();
+    test_names_never_stop_the_open();
     test_bad_account_object();
     test_aside_line_is_on_the_window_session();
     test_aside_line_is_once();

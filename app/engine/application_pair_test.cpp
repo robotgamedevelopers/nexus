@@ -429,6 +429,20 @@ void run(const std::string& self, const std::string& root) {
     window = nexus.pid(Child::window);
     require(::kill(static_cast<pid_t>(server), SIGKILL) == 0, "end the server");
     nexus.until([&] { return nexus.pid(Child::server) != server; }, "the lost server is seen");
+    {
+        // Another process has the store: the servers that follow cannot open it, and the person reads why. Once it is let
+        // go the next one opens it.
+        namespace store = nexus::app::store;
+        const auto files = store::make_os_fs();
+        std::unique_ptr<store::Store> held;
+        nexus.until([&] {
+            return store::Store::open(*files, (nexus.state() / "store").string(), store::OpenOptions{}, held).is_ok();
+        }, "the store is taken before the next server has it");
+        nexus.until([&] { return nexus.pair().last_failure().find("The server cannot open: A2 Store::open") == 0; },
+                    "the person is told why there is no server");
+        require(nexus.presenter().snapshot().rescue_active, "in the rescue view");
+        require(held->close().is_ok(), "the store is let go");
+    }
     nexus.settled("both come back");
     require(nexus.pid(Child::server) != server && nexus.pid(Child::window) != window, "two new processes");
     const auto second = nexus.pid(Child::server);

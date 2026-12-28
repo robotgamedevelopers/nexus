@@ -1024,6 +1024,24 @@ bool roster_name_unsafe(const std::string& name) {
            name.find("..") != std::string::npos;
 }
 
+std::string last_roster_path(const std::string& state_dir) { return state_dir + "/nexus-config/roster.last"; }
+
+// The files are taken into use: a later mistake in them goes back to these, never to older ones.
+void keep_last_roster(const std::string& state_dir, const ConfiguredRoster& roster) {
+    if (roster.texts.accounts.empty() || roster.texts.ais.empty()) return;
+    const std::string path = last_roster_path(state_dir);
+    const std::string text = encode_last_roster(roster.texts);
+    bool there = false;
+    std::string was;
+    if (read_roster_file(path, there, was).ok() && there && was == text) return;
+    if (const Status kept = core::platform::durable_replace(path, text.data(), text.size()); !kept.ok()) {
+        std::error_code ec;
+        std::filesystem::remove(path, ec);
+        std::fprintf(stderr, "nexus-server: %s was not written, so a mistake in ais.json has nothing to go back to: %s\n",
+                     path.c_str(), kept.what.c_str());
+    }
+}
+
 Status fill_roster_from_config(const std::string& state_dir, ConfiguredRoster& out) {
     out = ConfiguredRoster{};
     bool accounts_present = false;
@@ -1032,26 +1050,33 @@ Status fill_roster_from_config(const std::string& state_dir, ConfiguredRoster& o
     std::string ais_text;
     const std::string accounts_path = state_dir + "/nexus-config/accounts.json";
     const std::string ais_path = state_dir + "/nexus-config/ais.json";
-    if (Status rs = read_roster_file(accounts_path, accounts_present, accounts_text); !rs.ok()) return rs;
-    if (Status rs = read_roster_file(ais_path, ais_present, ais_text); !rs.ok()) return rs;
-    if (!accounts_present && !ais_present) return Status{};
-    if (!accounts_present || !ais_present) {
-        return Status{Code::invalid, 0,
-                      "roster: accounts.json and ais.json must both be present or both be absent"};
+    // A link in its place, or a file that cannot be read, is a mistake as any other: it reads as an empty one.
+    if (Status rs = read_roster_file(accounts_path, accounts_present, accounts_text); !rs.ok()) {
+        std::fprintf(stderr, "nexus-server: %s\n", rs.what.c_str());
+        accounts_present = true;
+        accounts_text.clear();
     }
+    if (Status rs = read_roster_file(ais_path, ais_present, ais_text); !rs.ok()) {
+        std::fprintf(stderr, "nexus-server: %s\n", rs.what.c_str());
+        ais_present = true;
+        ais_text.clear();
+    }
+    std::optional<RosterTexts> last;
+    {
+        bool there = false;
+        std::string text;
+        if (read_roster_file(last_roster_path(state_dir), there, text).ok() && there) last = decode_last_roster(text);
+    }
+    if (!accounts_present && !ais_present && !last) return Status{};
 
-    OpenRosterDecision decision = decide_open_roster(accounts_text, ais_text, directory_owner_name(state_dir));
-    if (decision.refused) return Status{Code::invalid, 0, decision.refused_why};
+    OpenRosterDecision decision = choose_open_roster(accounts_text, ais_text, last, directory_owner_name(state_dir));
+    for (const std::string& line : decision.notices) std::fprintf(stderr, "%s\n", line.c_str());
     if (decision.owner.empty()) {
         return Status{Code::invalid, 0,
                       "roster: owner is not in config and the state directory has no OS owner"};
     }
-    if (roster_name_unsafe(decision.owner)) {
-        return Status{Code::invalid, 0, "roster: refused owner \"" + decision.owner + "\""};
-    }
-    if (decision.mas_owner_found && !decision.mas_owner.empty() && roster_name_unsafe(decision.mas_owner)) {
-        return Status{Code::invalid, 0, "roster: refused mas_owner \"" + decision.mas_owner + "\""};
-    }
+    out.fell_back = decision.fell_back;
+    if (!decision.fell_back && decision.accounts_object && decision.ais_object) out.texts = {accounts_text, ais_text};
 
     out.files_present = true;
     out.owner = std::move(decision.owner);
@@ -1706,8 +1731,15 @@ Status UnifiedServerEngine::open_components(
     roster_aside_shown_.clear();
     ConfiguredRoster loaded;
     if (Status rs = load_configured_roster(cfg_.state_dir, loaded); !rs.ok()) return refuse(rs);
+    keep_last_roster(cfg_.state_dir, loaded);
     DriverBinaries binaries;
-    if (Status parsed = load_driver_binaries(cfg_.state_dir, binaries); !parsed.ok()) return refuse(parsed);
+    if (Status parsed = load_driver_binaries(cfg_.state_dir, binaries); !parsed.ok()) {
+        // With no program named here every session keeps the one it has.
+        binaries.clear();
+        loaded.notices.push_back("nexus-server: " + parsed.what + ": the file is not used, and every session keeps the program it "
+                                 "has. Mend it and restart nexus.");
+        std::fprintf(stderr, "%s\n", loaded.notices.back().c_str());
+    }
     roster_owner_ = std::move(loaded.owner);
     roster_org_ = std::move(loaded.workspace_org);
     roster_mas_owner_ = std::move(loaded.mas_owner);
@@ -3315,28 +3347,12 @@ std::size_t UnifiedServerEngine::announce_failed_login_seeds() {
 }
 
 
-namespace {
-
-// A line the person is told: it names accounts.json or ais.json and one entry. A whole file, a top-level
-// field, or "no AI is marked admin" stays on stderr only.
-bool aside_line_names_entry(std::string_view line) {
-    const bool file = line.find("accounts.json:") != std::string_view::npos ||
-                      line.find("ais.json:") != std::string_view::npos;
-    if (!file) return false;
-    return line.find("the account \"") != std::string_view::npos ||
-           line.find("the AI \"") != std::string_view::npos ||
-           line.find("limit_keeps_out \"") != std::string_view::npos;
-}
-
-}  // namespace
-
 void UnifiedServerEngine::note_roster_aside(const std::vector<std::string>& notices) {
     // A line already shown this open is not shown again. A reload that finds the same damage
     // adds nothing, and a tab that opens later is not a new occasion.
     std::vector<std::string> fresh;
     fresh.reserve(notices.size());
     for (const std::string& line : notices) {
-        if (!aside_line_names_entry(line)) continue;
         if (std::find(roster_aside_shown_.begin(), roster_aside_shown_.end(), line) != roster_aside_shown_.end()) {
             continue;
         }
@@ -4500,6 +4516,13 @@ Status UnifiedServerEngine::reload_configured_roster() {
     if (!loaded.files_present) {
         return Status{Code::invalid, 0, "reload_configured_roster: accounts.json and ais.json not present"};
     }
+    if (loaded.fell_back) {
+        // As v1's reload: refused with what is wrong, and nothing is applied.
+        std::string why = "reload_configured_roster: refused";
+        for (const std::string& line : loaded.notices) why += "\n" + line;
+        return Status{Code::invalid, 0, why};
+    }
+    keep_last_roster(cfg_.state_dir, loaded);
     roster_files_present_ = true;
     roster_owner_ = std::move(loaded.owner);
     roster_org_ = std::move(loaded.workspace_org);
@@ -8173,16 +8196,20 @@ int run_unified_l6_side(
             write_opt_error(options, s.what);
             return static_cast<int>(s.code);
         }
+        // Said to whoever keeps this server (Nexus.app shows it), and in the exit and the line core reads.
+        const auto refused = [&](const std::string& why) {
+            (void)host.say_refused(borrowed.handle, why);
+            write_opt_error(options, why);
+            return core::interface::kOpenRefusedExit;
+        };
         if (Status rs = resolve_state_dir(cfg.state_dir, std::getenv("NEXUS_ENGINE_STATE_DIR"),
                                           std::getenv("NEXUS_APP_ROOT"), cfg.state_dir);
             !rs.ok()) {
-            write_opt_error(options, "nexus_app_run_server: " + rs.what);
-            return core::interface::kOpenRefusedExit;
+            return refused("nexus_app_run_server: " + rs.what);
         }
         {
             if (const vault::Status ws = give_server_wrap_store(cfg); !ws.ok()) {
-                write_opt_error(options, "nexus_app_run_server: " + ws.format());
-                return core::interface::kOpenRefusedExit;
+                return refused("nexus_app_run_server: " + ws.format());
             }
         }
         // The L6 application host provides a local IPC connection. SSP constructs
@@ -8192,14 +8219,16 @@ int run_unified_l6_side(
         L6ServerHandler handler(host, borrowed.handle, server_eng, transport);
         if (!hcfg.require_handover) {
             if (Status st = handler.start_server(false); !st.ok()) {
+                if (server_eng.open_refused()) return refused(st.what);
                 write_opt_error(options, st.what);
-                return server_eng.open_refused() ? core::interface::kOpenRefusedExit : static_cast<int>(st.code);
+                return static_cast<int>(st.code);
             }
         }
         while (!host.can_mark_ready()) {
             if (Status s = host.recv_once(borrowed.handle, handler); !s.ok()) {
+                if (server_eng.open_refused()) return refused(s.what);
                 write_opt_error(options, s.what);
-                return server_eng.open_refused() ? core::interface::kOpenRefusedExit : static_cast<int>(s.code);
+                return static_cast<int>(s.code);
             }
         }
         if (Status s = host.mark_ready(borrowed.handle, "nexus-engine-server-ready"); !s.ok()) {

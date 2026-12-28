@@ -291,7 +291,8 @@ void ProcessPeer::pump(PairId pair, Pair& p, std::int64_t now, bool awaiting_dra
                 push(pair, r, AppEvent::Kind::ready);
             } else if (r == 0 && !side.ready && m.kind == interface::MessageKind::channel &&
                        m.channel.name == interface::kOpeningChannel) {
-                push(pair, r, AppEvent::Kind::opening);
+                // Its end with a reason is a refusal, which core takes from the exit and the line beside it (ended).
+                if (m.channel.op == interface::ChannelOp::data) push(pair, r, AppEvent::Kind::opening);
             } else if (m.kind == interface::MessageKind::heartbeat) {
                 push(pair, r, AppEvent::Kind::heartbeat);
             } else if (m.kind == interface::MessageKind::handover && side.drain_pending) {

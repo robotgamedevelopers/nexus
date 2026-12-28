@@ -122,6 +122,15 @@ Status name_for(Fs& fs, const std::string& dir, const std::vector<std::string>& 
     }
 }
 
+std::array<std::uint8_t, kFloorBytes> encode_floor(std::uint64_t seq, std::uint64_t bytes) {
+    std::array<std::uint8_t, kFloorBytes> floor{};
+    put_u32(floor.data(), kFloorMagic);
+    put_u64(floor.data() + 4, seq);
+    put_u64(floor.data() + 12, bytes);
+    put_u32(floor.data() + 20, crc32c(ByteSpan(floor.data(), 20)));
+    return floor;
+}
+
 std::string seq_range(std::uint64_t from, std::uint64_t to) {
     return to > from ? "seq " + std::to_string(from) + " to seq " + std::to_string(to) : "seq " + std::to_string(from);
 }
@@ -535,6 +544,7 @@ Status Journal::open(std::uint16_t reader_major, bool read_only, Recovery& out) 
         if (highest > goes_on) {
             what = "saved changes " + seq_range(goes_on + 1, highest) + " could not be read and are not in use" + after +
                    (keep < log.size() ? "" : "; the log is shorter than what was saved, so nothing is left of them");
+            if (floor_unreadable) what += "; changes saved after them may be missing too";
         } else if (out.snapshot_seq == goes_on && goes_on > 0 && !floor_unreadable) {
             what = "the log was damaged inside changes its snapshot already holds; nothing was lost" + after;
             out.recovered_from_covered_snapshot = true;
@@ -545,14 +555,8 @@ Status Journal::open(std::uint16_t reader_major, bool read_only, Recovery& out) 
         // found again, or the note.
         Status saved = keep_aside(names, keep, ByteSpan(log.data() + keep, log.size() - keep), what);
         if (!saved.is_ok()) return saved;
-        if (has_floor_) {
-            Status rm = fs_.remove(floor_path_);
-            if (!rm.is_ok()) return rm;
-            Status sd = fs_.sync_dir(dir_);
-            if (!sd.is_ok()) return sd;
-            has_floor_ = false;
-            floor_seq = floor_bytes = 0;
-        }
+        if (Status lowered = lower_floor(keep == 0 ? 0 : kept_seq, keep); !lowered.is_ok()) return lowered;
+        floor_seq = has_floor_ ? kept_seq : 0;
         if (fault_ != Fault::NoTruncate && keep < log.size()) {
             Status tr = fs_.truncate_and_sync(path("log"), keep);
             if (!tr.is_ok()) return tr;
@@ -626,14 +630,26 @@ Status Journal::protect_recovered_log() {
     return published;
 }
 
+// To what is kept, in one step: were the floor taken away, damage to that before the store is open would not be seen.
+Status Journal::lower_floor(std::uint64_t seq, std::uint64_t bytes) {
+    if (seq == 0) {
+        if (!has_floor_) return Status::ok();
+        Status rm = fs_.remove(floor_path_);
+        if (!rm.is_ok()) return rm;
+    } else {
+        Status wn = fs_.write_new(floor_tmp_path_, encode_floor(seq, bytes));
+        if (!wn.is_ok()) return wn;
+        Status rn = fs_.rename(floor_tmp_path_, floor_path_);
+        if (!rn.is_ok()) return rn;
+    }
+    has_floor_ = seq != 0;
+    return fs_.sync_dir(dir_);
+}
+
 Status Journal::publish_floor(std::uint64_t seq, std::uint64_t bytes) {
     // Flush both files before publishing the floor. If publication may
     // have succeeded, keep the synced log so either floor is safe on reopen.
-    std::array<std::uint8_t, kFloorBytes> floor{};
-    put_u32(floor.data(), kFloorMagic);
-    put_u64(floor.data() + 4, seq);
-    put_u64(floor.data() + 12, bytes);
-    put_u32(floor.data() + 20, crc32c(ByteSpan(floor.data(), 20)));
+    const auto floor = encode_floor(seq, bytes);
     Status wf = fs_.sync_with_new_file(*log_, floor_tmp_path_, floor);
     if (!wf.is_ok()) return wf;
     Status rf = fs_.rename(floor_tmp_path_, floor_path_);

@@ -5,9 +5,9 @@
 #include "app/users/users.h"
 #include "app/vault/include/nexus/vault/format.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
-#include <cstdio>
 #include <map>
 #include <set>
 #include <string>
@@ -16,6 +16,8 @@
 
 namespace nexus::app::engine {
 namespace {
+
+constexpr const char* kNoAdmin = "nexus-server: ais.json: no AI is marked admin and none was made admin";
 
 bool one_line_254(std::string_view s) noexcept {
     if (s.size() > 254) return false;
@@ -32,6 +34,23 @@ bool harness_name(std::string_view low) {
 void add_notice(OpenRosterDecision& d, std::string line) {
     d.notices.push_back(std::move(line));
     d.incomplete = true;
+}
+
+// It becomes a part of a path and of a seat's name.
+bool unsafe_name(std::string_view name) {
+    return name.empty() || name.find('/') != std::string_view::npos || name.find('\\') != std::string_view::npos ||
+           name.find("..") != std::string_view::npos;
+}
+
+// Where a person looks: the line of the byte the JSON reader stopped at, when its words name one.
+std::string on_line(std::string_view text, const std::string& why) {
+    const std::size_t at = why.rfind("at offset ");
+    if (at == std::string::npos) return why;
+    std::size_t offset = 0;
+    for (std::size_t i = at + 10; i < why.size() && why[i] >= '0' && why[i] <= '9' && offset < text.size(); ++i)
+        offset = offset * 10 + static_cast<std::size_t>(why[i] - '0');
+    const auto end = text.begin() + static_cast<std::ptrdiff_t>(std::min(offset, text.size()));
+    return "line " + std::to_string(1 + std::count(text.begin(), end, '\n')) + ": " + why;
 }
 
 enum class Field : std::uint8_t { Absent, Good, Bad };
@@ -258,12 +277,11 @@ std::string seat_why(const std::string& name) {
 
 void take_string(OpenRosterDecision& d, bool object, const migration::JsonValue& doc, const char* key, bool& found,
                  std::string& value, const char* bad) {
-    if (d.refused || !object || found) return;
+    if (!object || found) return;
     std::string got;
     const Field f = read_string_field(doc, key, got);
     if (f == Field::Bad) {
-        d.refused = true;
-        d.refused_why = bad;
+        add_notice(d, std::string("nexus-server: ") + bad + ", and is set aside");
         return;
     }
     if (f == Field::Good) {
@@ -277,9 +295,14 @@ void read_top(OpenRosterDecision& d, bool accounts_object, const migration::Json
     bool owner_from_file = false;
     std::string owner;
     take_string(d, accounts_object, accounts_doc, "owner", owner_from_file, owner,
-                "roster: \"owner\" must be a string");
-    take_string(d, ais_object, ais_doc, "owner", owner_from_file, owner, "roster: \"owner\" must be a string");
-    if (!d.refused && (!owner_from_file || owner.empty())) {
+                "\"owner\" must be a string");
+    take_string(d, ais_object, ais_doc, "owner", owner_from_file, owner, "\"owner\" must be a string");
+    if (owner_from_file && !owner.empty() && unsafe_name(owner)) {
+        add_notice(d, "nexus-server: the owner \"" + owner + "\" is no name and is set aside; the owner is \"" +
+                          std::string(os_owner) + "\"");
+        owner.clear();
+    }
+    if (!owner_from_file || owner.empty()) {
         owner = std::string(os_owner);
         owner_from_file = false;
     }
@@ -287,13 +310,18 @@ void read_top(OpenRosterDecision& d, bool accounts_object, const migration::Json
     d.owner_found = owner_from_file;
 
     take_string(d, accounts_object, accounts_doc, "workspace_org", d.workspace_org_found, d.workspace_org,
-                "roster: \"workspace_org\" must be a string");
+                "\"workspace_org\" must be a string");
     take_string(d, ais_object, ais_doc, "workspace_org", d.workspace_org_found, d.workspace_org,
-                "roster: \"workspace_org\" must be a string");
+                "\"workspace_org\" must be a string");
     take_string(d, accounts_object, accounts_doc, "mas_owner", d.mas_owner_found, d.mas_owner,
-                "roster: \"mas_owner\" must be a string");
+                "\"mas_owner\" must be a string");
     take_string(d, ais_object, ais_doc, "mas_owner", d.mas_owner_found, d.mas_owner,
-                "roster: \"mas_owner\" must be a string");
+                "\"mas_owner\" must be a string");
+    if (d.mas_owner_found && !d.mas_owner.empty() && unsafe_name(d.mas_owner)) {
+        add_notice(d, "nexus-server: mas_owner \"" + d.mas_owner + "\" is no name and is set aside");
+        d.mas_owner_found = false;
+        d.mas_owner.clear();
+    }
 }
 
 void read_ais_extras(OpenRosterDecision& d, const migration::JsonValue& doc) {
@@ -492,6 +520,9 @@ void keep_links(OpenRosterDecision& d, std::vector<AiCand>& cands, const std::se
 OpenRosterDecision decide_open_roster(std::string_view accounts_json, std::string_view ais_json,
                                       std::string_view os_owner) {
     OpenRosterDecision d;
+    const auto broken = [](std::string_view text, const migration::Status& st) {
+        return st.ok() ? std::string() : " (" + (text.empty() ? "it is empty or missing" : on_line(text, st.message)) + ")";
+    };
     migration::JsonValue accounts_doc;
     migration::JsonValue ais_doc;
     bool accounts_object = false;
@@ -499,8 +530,8 @@ OpenRosterDecision decide_open_roster(std::string_view accounts_json, std::strin
     {
         const migration::Status st = migration::parse_json(accounts_json, accounts_doc, true);
         if (!st.ok() || !accounts_doc.is_object()) {
-            add_notice(d, "nexus-server: accounts.json: the file is not a JSON object and is set aside; no accounts "
-                          "are loaded from it");
+            add_notice(d, "nexus-server: accounts.json: the file is not a JSON object" + broken(accounts_json, st) +
+                              " and is set aside; no accounts are loaded from it");
         } else {
             accounts_object = true;
             d.accounts_object = true;
@@ -509,8 +540,8 @@ OpenRosterDecision decide_open_roster(std::string_view accounts_json, std::strin
     {
         const migration::Status st = migration::parse_json(ais_json, ais_doc, true);
         if (!st.ok() || !ais_doc.is_object()) {
-            add_notice(d, "nexus-server: ais.json: the file is not a JSON object and is set aside; no AIs are loaded "
-                          "from it");
+            add_notice(d, "nexus-server: ais.json: the file is not a JSON object" + broken(ais_json, st) +
+                              " and is set aside; no AIs are loaded from it");
         } else {
             ais_object = true;
             d.ais_object = true;
@@ -534,7 +565,7 @@ OpenRosterDecision decide_open_roster(std::string_view accounts_json, std::strin
         if (c.keep && c.ai.admin) any_admin = true;
     }
     if (!any_admin) {
-        d.notices.push_back("nexus-server: ais.json: no AI is marked admin and none was made admin");
+        d.notices.emplace_back(kNoAdmin);
     }
 
     d.registry.accounts = std::move(accounts);
@@ -542,9 +573,48 @@ OpenRosterDecision decide_open_roster(std::string_view accounts_json, std::strin
         if (!c.keep) continue;
         d.registry.ais.push_back(std::move(c.ai));
     }
-    d.ok = !d.refused;
-    for (const std::string& line : d.notices) std::fprintf(stderr, "%s\n", line.c_str());
+    d.ok = true;
     return d;
+}
+
+OpenRosterDecision choose_open_roster(std::string_view accounts_json, std::string_view ais_json,
+                                      const std::optional<RosterTexts>& last, std::string_view os_owner) {
+    OpenRosterDecision now = decide_open_roster(accounts_json, ais_json, os_owner);
+    if (!now.incomplete || !last || (last->accounts == accounts_json && last->ais == ais_json)) return now;
+    OpenRosterDecision was = decide_open_roster(last->accounts, last->ais, os_owner);
+    if (!was.accounts_object || !was.ais_object) return now;
+    // What was set aside before too is no new mistake: it does not hold up the rest of an edit.
+    std::vector<std::string> wrong;
+    for (const std::string& line : now.notices) {
+        if (std::find(was.notices.begin(), was.notices.end(), line) == was.notices.end() && line != kNoAdmin)
+            wrong.push_back(line);
+    }
+    if (wrong.empty()) return now;
+    for (std::string& line : wrong) {
+        // "... is set aside (why); the others stay": here nothing of the edit is taken, so only what is wrong is said.
+        if (const auto tail = line.rfind("; "); tail != std::string::npos) line.erase(tail);
+        if (const auto aside = line.find(" is set aside"); aside != std::string::npos)
+            line.replace(aside, 13, line.find(')', aside) == std::string::npos ? " cannot be used" : " is wrong");
+    }
+    wrong.push_back("nexus-server: so nothing of what ais.json and accounts.json say now is in use: the server goes on with the "
+                    "AIs, accounts and admin of the last ones that were right. Mend what is named above and restart nexus.");
+    was.notices.insert(was.notices.begin(), wrong.begin(), wrong.end());
+    was.fell_back = true;
+    return was;
+}
+
+// "<bytes of accounts.json>\n", then accounts.json, then ais.json: one file, so that the two are always of one moment.
+std::string encode_last_roster(const RosterTexts& texts) {
+    return std::to_string(texts.accounts.size()) + "\n" + texts.accounts + texts.ais;
+}
+
+std::optional<RosterTexts> decode_last_roster(std::string_view text) {
+    std::size_t at = 0, bytes = 0;
+    for (; at < text.size() && at < 10 && text[at] >= '0' && text[at] <= '9'; ++at)
+        bytes = bytes * 10 + static_cast<std::size_t>(text[at] - '0');
+    if (at == 0 || at >= text.size() || text[at] != '\n' || bytes > text.size() - at - 1) return std::nullopt;
+    text.remove_prefix(at + 1);
+    return RosterTexts{std::string(text.substr(0, bytes)), std::string(text.substr(bytes))};
 }
 
 }  // namespace nexus::app::engine

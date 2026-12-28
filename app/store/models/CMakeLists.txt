@@ -39,8 +39,12 @@ app_store_tlc(app_store_tlc_break_major AppStore witnesses/WAppStoreBreakMajor.c
 app_store_tlc(app_store_tlc_no_lock AppStore witnesses/WAppStoreNoLock.cfg invariant PROPERTY LockMutex)
 app_store_tlc(app_store_tlc_ignore_mid AppStore witnesses/WAppStoreIgnoreMidCorrupt.cfg invariant PROPERTY MidCorruptRefused)
 app_store_tlc(app_store_tlc_aside StoreAside StoreAside.cfg pass NODEADLOCK)
-app_store_tlc(app_store_tlc_aside_dropsnap StoreAside witnesses/WStoreAsideDropSnap.cfg invariant PROPERTY SnapshotNotEmptied NODEADLOCK)
-app_store_tlc(app_store_tlc_aside_afterhole StoreAside witnesses/WStoreAsideAfterHole.cfg invariant PROPERTY AppliedIsPrefix NODEADLOCK)
+app_store_tlc(app_store_tlc_aside_notelast StoreAside witnesses/WStoreAsideNoteLast.cfg invariant PROPERTY NeverSilent NODEADLOCK)
+app_store_tlc(app_store_tlc_aside_noteheld StoreAside witnesses/WStoreAsideNoteHeld.cfg invariant PROPERTY NeverSilent NODEADLOCK)
+app_store_tlc(app_store_tlc_aside_nofloor StoreAside witnesses/WStoreAsideNoFloor.cfg invariant PROPERTY NeverSilent NODEADLOCK)
+app_store_tlc(app_store_tlc_aside_toldfirst StoreAside witnesses/WStoreAsideToldFirst.cfg invariant PROPERTY NeverSilent NODEADLOCK)
+app_store_tlc(app_store_tlc_aside_floorgone StoreAside witnesses/WStoreAsideFloorGone.cfg invariant PROPERTY NeverSilent NODEADLOCK)
+app_store_tlc(app_store_tlc_aside_refuse StoreAside witnesses/WStoreAsideRefuse.cfg temporal PROPERTY Opens NODEADLOCK)
 # Row 3.8 (ENG-4): an uncertain commit answered as a definite Failed; a resend would write it twice.
 app_store_tlc(app_store_tlc_uncertain_as_failed AppStore witnesses/WAppStoreUncertainAsFailed.cfg invariant PROPERTY FailedMeansAbsent)
 # Row 3.8 (ENG-4): an engine that keeps answering after its store failed, instead of failing stop.

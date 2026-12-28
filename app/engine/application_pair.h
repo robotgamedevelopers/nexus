@@ -120,6 +120,7 @@ private:
     std::vector<std::uint8_t> handover_;            // the window's, for the one that follows it
     core::platform::Status display_status_;         // the first failure of the window itself
     std::string why_;
+    std::string refused_;                           // the server's own words for why it cannot open, until it is lost
 
     bool server_synced_ = false, window_synced_ = false;
     WindowLink link_;

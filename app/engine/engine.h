@@ -26,6 +26,7 @@
 #include "app/engine/window_host.h"
 #include "app/engine/window_key_rules.h"
 #include "app/engine/window_overlay.h"
+#include "app/engine/roster_aside.h"
 #include "app/engine/tab_start.h"
 #include "app/engine/window_painter.h"
 #include "app/window_audio/ui_audio_output.h"
@@ -222,8 +223,8 @@ struct EngineConfig {
 
 // AI roster and owner loaded from <state_dir>/nexus-config/{accounts,ais}.json.
 // Both files absent: files_present is false and the roster is empty.
-// One file missing, or an owner or mas_owner that is empty or unsafe, still fails closed.
-// A file that is not a JSON object, and each bad account or AI, is set aside. The other entries load.
+// A mistake in either file, or one missing: the last files that were in use are used, whole (choose_open_roster). With
+// none, each bad account or AI is set aside and the other entries load.
 // No kept AI has admin true: the roster still loads, admin_name stays empty, and nobody is made admin.
 // workspace_org stays empty unless accounts.json or ais.json names one. No org is hard-coded.
 struct ConfiguredRoster {
@@ -251,11 +252,13 @@ struct ConfiguredRoster {
     migration::V1Registry registry;
     std::map<std::string, std::string> provider_of;  // each account's provider
     std::vector<std::string> subscriptions;  // those of account_names that are not API-billed (roster_limited)
-    // Every notice decide_open_roster wrote to stderr. Delivery keeps only lines that name an entry.
+    // What is wrong in the files, a line each: written to stderr, and told in a conversation.
     std::vector<std::string> notices;
     // Something of the files was set aside, so an AI or account that is not here is UNKNOWN, never removed: nothing that
     // prunes by the roster may prune while this is true.
     bool incomplete = false;
+    bool fell_back = false;     // these are the last files that were right, not the ones there are
+    RosterTexts texts;          // the files, when they are to be the last ones from now on; empty otherwise
 };
 
 [[nodiscard]] core::platform::Status load_configured_roster(const std::string& state_dir, ConfiguredRoster& out);

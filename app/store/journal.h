@@ -127,6 +127,7 @@ private:
     Status fail_unsynced(Status cause);
     Status check_writable() const;
     Status check_log_size() const;
+    Status lower_floor(std::uint64_t seq, std::uint64_t bytes);
     Status publish_floor(std::uint64_t seq, std::uint64_t bytes);
     Status keep_aside(const std::vector<std::string>& names, std::uint64_t offset, ByteSpan bytes, const std::string& what);
     Status read_notes(Recovery& out);
