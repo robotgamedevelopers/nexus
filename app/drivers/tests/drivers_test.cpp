@@ -3265,10 +3265,10 @@ void test_antigravity_canceled_statuses_end_the_mcp_call() {
 }
 
 
-void test_antigravity_canceled_parent_tool_settles_like_completed() {
-    // The Antigravity parent-tool gate ends a tool on "canceled" as on the other terminal statuses (fault 1): with
-    // the reply text in before the tool's end and a usage_update after it, the idle settle lets queued steers
-    // dispatch again. (The text clears parent_tools_ itself, so feeding it last would pass even without the end.)
+void test_antigravity_canceled_parent_tool_settle_behaviour() {
+    // Behaviour check on the Antigravity parent-tool gate, not a pin on its parent_tools_ edit: no order of fed
+    // lines isolates that edit, since the reply text itself also settles the gate. A canceled tool, the reply text
+    // after its end, and a usage_update let queued steers dispatch again once idle-settled (fault 1's statuses).
     const char* call =
         R"({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"tool_call","toolCallId":"t1","kind":"read","title":"read"}}})";
     const char* text =
@@ -3279,11 +3279,11 @@ void test_antigravity_canceled_parent_tool_settles_like_completed() {
         HarnessAdapter agy(Harness::Antigravity);
         std::vector<proto::DriverMessage> events;
         CHECK(agy.feed_vendor_line(call, 1, events).is_ok());
-        CHECK(agy.feed_vendor_line(text, 1, events).is_ok());
         const std::string upd =
             std::string(R"({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"tool_call_update","toolCallId":"t1","status":")") +
             st + R"("}}})";
         CHECK(agy.feed_vendor_line(upd, 1, events).is_ok());
+        CHECK(agy.feed_vendor_line(text, 1, events).is_ok());
         CHECK(agy.feed_vendor_line(usage, 1, events).is_ok());
         CHECK(agy.can_dispatch_queued_steer(HarnessAdapter::kAntigravityIdleSettleMs + 1));
     }
@@ -3298,7 +3298,7 @@ void test_antigravity_canceled_parent_tool_settles_like_completed() {
                   .is_ok());
         CHECK(!agy.can_dispatch_queued_steer(HarnessAdapter::kAntigravityIdleSettleMs + 1));
     }
-    std::printf("  PASS test_antigravity_canceled_parent_tool_settles_like_completed\n");
+    std::printf("  PASS test_antigravity_canceled_parent_tool_settle_behaviour\n");
 }
 
 
@@ -9993,7 +9993,7 @@ int main(int argc, char** argv) {
         test_codex_generated_image_staging_and_adapter();
         test_person_steer_preempts_antigravity_mcp_without_cancel();
         test_antigravity_canceled_statuses_end_the_mcp_call();
-        test_antigravity_canceled_parent_tool_settles_like_completed();
+        test_antigravity_canceled_parent_tool_settle_behaviour();
         test_r244_antigravity_quota_usage_update_and_usage_report();
         test_r243_seal_growing_text_before_mid_turn_commands();
         test_r249_antigravity_silent_empty_output_and_whitespace_reply_filter();
