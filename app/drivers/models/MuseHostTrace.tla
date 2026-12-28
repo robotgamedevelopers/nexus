@@ -9,6 +9,8 @@
 (***************************************************************************)
 EXTENDS Naturals, Sequences, TLC, MuseHostTraceData
 
+CONSTANT FollowExitPolls
+
 VARIABLES phase, left, told, seen, runs, asked, chosen, used, turn, queue, prompts, spent, lost, wrong, i
 
 M == INSTANCE MuseHost WITH Models <- {1, 2}, MaxPrompts <- TraceMaxPrompts, MaxChildren <- 2, Fault <- "none"
@@ -28,7 +30,8 @@ Step(r) ==
       [] r.op = "ends"    -> M!TurnEnds
       [] r.op = "late"    -> M!ModelLate
       [] r.op = "stray"   -> M!Stray
-      [] r.op = "exits"   -> M!Exits
+      [] r.op = "exits"   -> M!Exits(FollowExitPolls /\ r.alive)
+      [] r.op = "exitpoll" -> M!ExitPoll(FollowExitPolls /\ phase = "none" /\ r.alive)
       [] OTHER            -> FALSE
 
 \* The code's state after record i - 1. ask is the last request Muse was given that waits for its answer.

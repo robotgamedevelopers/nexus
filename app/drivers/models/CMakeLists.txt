@@ -381,6 +381,10 @@ foreach(seed 1 2 3 4 5 6)
     app_drivers_tlc(app_drivers_tlc_muse_host_trace_${seed} MuseHostTrace MuseHostTrace.cfg pass
                     WALK app_drivers_muse_host_walk DATA MuseHostTraceData SEED ${seed} STEPS 200)
 endforeach()
+# Seed 1 crosses an exit during model selection with prompts queued. The old trace model missed the host that starts.
+app_drivers_tlc(app_drivers_tlc_muse_host_trace_no_exit_polls MuseHostTrace
+                witnesses/WMuseHostNoExitPolls.cfg invariant PROPERTY TraceMatches
+                WALK app_drivers_muse_host_walk DATA MuseHostTraceData SEED 1 STEPS 200)
 # Faulty walks: the notice initialized never reaches the stand-in; session/setModel names the other model.
 foreach(fault unasked oldmodel)
     app_drivers_tlc(app_drivers_tlc_muse_host_trace_faulty_${fault} MuseHostTrace MuseHostTrace.cfg invariant

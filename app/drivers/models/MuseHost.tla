@@ -159,14 +159,26 @@ Stray ==
     /\ UNCHANGED <<phase, left, told, seen, runs, asked, chosen, used, queue, prompts, spent, wrong>>
     /\ IF Fault = "stray" THEN turn' = "none" /\ lost' = TRUE ELSE UNCHANGED <<turn, lost>>
 
-\* The host exits. A turn is cut, and what waits goes with the next prompt.
-Exits ==
-    /\ phase # "none" /\ phase' = "none" /\ left' = <<>> /\ told' = FALSE /\ seen' = FALSE
-    /\ runs' = 0 /\ asked' = 0 /\ turn' = "none" /\ spent' = FALSE
-    /\ UNCHANGED <<chosen, used, queue, prompts, lost, wrong>>
+\* The host exits. An idle host can be replaced for waiting work in the same poll.
+Exits(restarts) ==
+    /\ phase # "none" /\ asked' = 0 /\ turn' = "none"
+    /\ UNCHANGED <<chosen, queue, prompts, lost, wrong>>
+    /\ IF restarts
+       THEN /\ phase = "ready" /\ turn = "none" /\ queue > 0 /\ Begin
+       ELSE /\ phase' = "none" /\ left' = <<>> /\ told' = FALSE /\ seen' = FALSE
+            /\ runs' = 0 /\ spent' = FALSE /\ UNCHANGED used
+
+\* A later poll can start the replacement once the old host is gone and its work may run.
+ExitPoll(restarts) ==
+    IF restarts
+    THEN /\ phase = "none" /\ queue > 0 /\ Begin
+         /\ UNCHANGED <<asked, chosen, turn, queue, prompts, lost, wrong>>
+    ELSE UNCHANGED vars
 
 Next == \/ Submit \/ Takes \/ Refuses \/ ModelTaken \/ ModelRefused \/ ModelLate \/ Stop \/ TurnEnds
-        \/ Stray \/ Exits
+        \/ Stray
+        \/ \E restarts \in BOOLEAN : Exits(restarts)
+        \/ ExitPoll(TRUE)
         \/ \E m \in Models \cup {0} : Choose(m)
         \/ \E a, b \in BOOLEAN : Opens(a, b)
         \/ \E c \in 0..MaxChildren : Settles(c)
