@@ -105,6 +105,8 @@ TurnEnds ==
     /\ goOn' = (goOn /\ stopped)
     /\ UNCHANGED <<wait, alive, down, stopped, given, dropped, spawns, oks, stopEnded, conv, owed, lost, untold, restarting>>
 
+\* The walk ends a running driver via handle_driver_crash. That exit is not a failed start.
+\* AppOwedWork counts consecutive start failures and checks the hold at kMaxFailedStarts.
 DriverEnds ==
     LET asks == q > 0 /\ ~stopped IN
     /\ alive
