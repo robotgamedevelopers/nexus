@@ -526,6 +526,8 @@ void api_billed_at_every_open() {
         CHECK(eng.drivers().session(session_of(eng, "cx1"))->config.api_billed == codex_api);
         eng.close();
     }
+}
+
 // The memory an import brought, through the engine: every session of the AI has the one place, before and after it moves,
 // and after ais.json names another home. Two AIs that work in one home each keep their own where it is.
 void one_memory() {
