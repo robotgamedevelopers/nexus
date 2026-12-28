@@ -723,6 +723,7 @@ private:
         MuseBoot muse_settle;
         std::string muse_model;
         std::uint64_t muse_model_req = 0;
+        std::string muse_refused_model;
         std::uint64_t muse_model_since_ms = 0;
         // A /restart whose fresh drivers are not all seen alive yet (restart.cpp; AppRestart.tla pending, seen).
         // Not persisted: a server that ends meanwhile keeps the stop.
@@ -977,10 +978,12 @@ private:
     static std::uint64_t begun_turn(const Runtime& rt) { return rt.muse_model_req != 0 ? 0 : rt.snap.open_turn; }
     Status send_muse_model(Runtime& rt, std::string prompt_line);
     Status take_muse_model_answer(Runtime& rt, std::string_view line, std::uint64_t now_ms, bool& taken);
-    Status end_unbegun_muse_turn(Runtime& rt, std::string why, std::uint64_t now_ms);
+    Status end_unbegun_muse_turn(Runtime& rt, std::string why, std::uint64_t now_ms, bool model_refused = false);
     Status check_muse_model_deadline(Runtime& rt, std::uint64_t now_ms);
-    Status apply_driver_message(Runtime& rt, const proto::DriverMessage& msg, std::uint64_t now_ms);
-    Status apply_driver_message_unflushed(Runtime& rt, const proto::DriverMessage& msg, std::uint64_t now_ms);
+    Status apply_driver_message(Runtime& rt, const proto::DriverMessage& msg, std::uint64_t now_ms,
+                                const SessionSnapshot::QueuedPrompt* retry_prompt = nullptr);
+    Status apply_driver_message_unflushed(Runtime& rt, const proto::DriverMessage& msg, std::uint64_t now_ms,
+                                          const SessionSnapshot::QueuedPrompt* retry_prompt = nullptr);
     Status push_pending_steers(Runtime& rt, std::uint64_t now_ms);
     std::string turn_prompt(const Runtime& rt, std::string_view prompt, bool with_ended_work, bool with_return) const;
     std::string turn_line(const Runtime& rt, const std::string& full_prompt, std::uint64_t turn,
