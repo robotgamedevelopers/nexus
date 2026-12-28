@@ -395,7 +395,9 @@ void claude_with_a_held_own_turn(Rig& r) {
 }
 
 void cold_open_distinguishes_held_output_from_a_persons_answer() {
-    for (const bool stop_while_closing : {false, true}) {
+    enum class Cut { Unanswered, Closing, Buffered, Answered };
+    for (const auto cut : {Cut::Unanswered, Cut::Closing, Cut::Buffered, Cut::Answered}) {
+        const bool stop_while_closing = cut == Cut::Closing;
         Rig r(Harness::Claude);
         claude_with_a_held_own_turn(r);
         std::uint64_t turn = 0;
@@ -407,7 +409,15 @@ void cold_open_distinguishes_held_output_from_a_persons_answer() {
             CHECK(r.snap().open_turn == turn);
             CHECK(r.mgr->stop_open_turn("s").is_ok());
         } else {
-            r.out(kResult, 1600);  // own work ended, the person's turn has no answer yet
+            if (cut == Cut::Buffered) {
+                // The mock returns both lines in one read, before the prompt can be written.
+                r.host.enqueue_stdout_all(kResult);
+                r.out(says("next-own", "ALREADY-BUFFERED"), 1600);
+                CHECK(r.ai_text().find("ALREADY-BUFFERED") != std::string::npos);
+            } else {
+                r.out(kResult, 1600);
+                if (cut == Cut::Answered) r.out(says("mine", "A-REAL-ANSWER"), 1610);
+            }
         }
         CHECK(r.count(kFirstWaitingPrompt) == (stop_while_closing ? 0u : 1u));
         r.mem.kill();
@@ -422,7 +432,7 @@ void cold_open_distinguishes_held_output_from_a_persons_answer() {
             if (item.turn == turn && item.kind == SessionSnapshot::TranscriptItem::Kind::Notice &&
                 item.text.find("could not confirm delivery") != std::string::npos) ++warnings;
         }
-        CHECK(warnings == (stop_while_closing ? 0u : 1u));
+        CHECK(warnings == (stop_while_closing || cut == Cut::Answered ? 0u : 1u));
     }
 }
 
