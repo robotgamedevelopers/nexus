@@ -2456,7 +2456,7 @@ done
                     CHECK(claude_tmps.size() == 2);
 
                     // Start an inert vendor stand-in under each managed room policy. The project shell owns
-                    // the checkout grant; the vendor reads its room and writes its own temporary directory.
+                    // the checkout grant; the vendor reads its room and writes its own temp and state.
                     struct RoomHarness {
                         drv::Harness harness;
                         const char* data;
@@ -2522,8 +2522,9 @@ done
                         });
                         std::vector<std::string> argv{cfg.binary, "-c",
                             "IFS= read -r marker < launch-input && "
-                            "printf '%s\\n' \"$marker\" > \"$1/launch-output\" && printf '%s\\n' \"$marker\"",
-                            "room-fixture", vendor_tmp};
+                            "printf '%s\\n' \"$marker\" > \"$1/launch-output\" && "
+                            "printf '%s\\n' \"$marker\" > \"$2/launch-state\" && printf '%s\\n' \"$marker\"",
+                            "room-fixture", vendor_tmp, vendor_data};
                         std::vector<int> fds;
                         const auto wrapped = custom_enf.wrap_driver(cfg, options, argv, fds);
                         custom_enf.set_post_build_plan_hook_for_test(nullptr);
@@ -2550,6 +2551,7 @@ done
                                                   name.c_str(), rc, output.c_str());
                         CHECK(rc == 0 && output.find("ROOM-READY") != std::string::npos);
                         CHECK(fs::is_regular_file(fs::path(vendor_tmp) / "launch-output"));
+                        CHECK(fs::is_regular_file(fs::path(vendor_data) / "launch-state"));
                     }
 
                     // ais.json's limit_keeps_out about the AI's own directory: a place that holds it does not keep the AI
