@@ -362,6 +362,10 @@ struct Rig {
         store.reset();
         if (!open_objects()) return false;
         if (drv->session(bo_id) == nullptr) return false;
+        // As UnifiedServerEngine::open_components: what was half given is settled, then a cut turn's mail waits again.
+        (void)bus->simulate_restart_recovery();
+        (void)bus->give_cut_turn_again(drv->cut_gives(bo_id));
+        (void)drv->cut_gives_requeued(bo_id);
         tick();
         if (drv->session(bo_id)->driver_down) (void)drv->admin_start(bo_id, true, clock.now_ms());
         if (!drv->session(bo_id)->driver_alive) (void)drv->start_driver(bo_id);

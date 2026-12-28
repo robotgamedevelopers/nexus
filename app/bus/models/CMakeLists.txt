@@ -194,6 +194,19 @@ app_bus_tlc(app_bus_tlc_restart_nologin AppRestart witnesses/WAppRestartNoLogin.
 # Another AI's message to an AI whose driver is not running (row 2.6, t-sp-peer-start): the rule, then each reversed
 # case, which must break the invariant named. The code is bound to it by the engine walk of the session manager and the
 # bus: AppRestart.tla carries the same start and the same count of failed starts (app/tests/restart_walk.cpp).
+# Mail of a turn that a server's end cut is given again, once, saying so. Its walk is the engine's
+# (app/tests/cut_mail_walk.cpp, registered in app/CMakeLists.txt).
+app_bus_tlc(app_bus_tlc_cut_mail AppCutMail AppCutMail.cfg pass NODEADLOCK)
+app_bus_tlc(app_bus_tlc_cut_mail_holds AppCutMail AppCutMailHolds.cfg pass NODEADLOCK)
+foreach(w Dropped:OncePerCut ForgetsSteers:OncePerCut Unmarked:AgainSaysSo EndedToo:OncePerCut
+          WakesStopped:StoppedIsNotWoken TwoPlaces:OncePerCut)
+    string(REPLACE ":" ";" parts "${w}")
+    list(GET parts 0 witness)
+    list(GET parts 1 property)
+    app_bus_tlc(app_bus_tlc_cut_mail_${witness} AppCutMail witnesses/WAppCutMail${witness}.cfg invariant
+                PROPERTY ${property} NODEADLOCK)
+endforeach()
+
 app_bus_tlc(app_bus_tlc_peer_start AppPeerStart AppPeerStart.cfg pass)
 app_bus_tlc(app_bus_tlc_peer_start_stopped AppPeerStart witnesses/WAppPeerStartStartsStopped.cfg invariant
             PROPERTY NoStartWhileHeld)

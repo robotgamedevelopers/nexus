@@ -152,6 +152,11 @@ public:
     Status on_driver_exit(std::uint64_t session_id);
     Status reconcile_pending(std::uint64_t session_id);
     Status simulate_restart_recovery();
+    // Messages from other AIs delivered into a turn that a server's end cut (their attempts, from the driver's record):
+    // queued again, each to be given once more, saying so (v1 Hub::cutTurnMail and replayPrompt, hub.cpp:2175-2216). To
+    // an AI removed since, returned. A timer or a wake is not given again, as in v1: its turnMail names mail alone. Asked
+    // twice for the same attempts it changes nothing the second time.
+    Status give_cut_turn_again(const std::vector<std::uint64_t>& attempts);
     Status migrate_legacy();
 
     // Scheduled wakes & repeating timers (at/in/every/key/cancel)

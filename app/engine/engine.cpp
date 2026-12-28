@@ -1772,6 +1772,8 @@ Status UnifiedServerEngine::open(
     return status;
 }
 
+static std::uint64_t numeric_session_id(std::string_view sid);
+
 Status UnifiedServerEngine::open_components(
     bool is_restart_recovery, const std::map<std::string, drivers::HandoverProcessState>* live_drivers) {
 #if !defined(_WIN32)
@@ -2306,6 +2308,21 @@ Status UnifiedServerEngine::open_components(
     } else if (is_restart_recovery) {
         if (const auto recovery = bus_->simulate_restart_recovery(); !recovery.ok) {
             return Status{Code::os, 0, "A9 BusEngine::simulate_restart_recovery failed: " + recovery.message};
+        }
+    }
+    // Mail in a turn that a server's end cut waits again. What was half given to that tab is settled first, on a start
+    // that took no recovery above too.
+    for (const auto& sid : drivers_->session_ids()) {
+        const auto cut = drivers_->cut_gives(sid);
+        if (cut.empty()) continue;
+        if (const auto settled = bus_->on_driver_exit(numeric_session_id(sid)); !settled.ok) {
+            return Status{Code::os, 0, "A9 BusEngine::on_driver_exit failed: " + settled.message};
+        }
+        if (const auto again = bus_->give_cut_turn_again(cut); !again.ok) {
+            return Status{Code::os, 0, "A9 BusEngine::give_cut_turn_again failed: " + again.message};
+        }
+        if (const auto told = drivers_->cut_gives_requeued(sid); !told.is_ok()) {
+            return Status{Code::os, 0, "DriverSessionManager::cut_gives_requeued failed: " + told.message()};
         }
     }
     {
