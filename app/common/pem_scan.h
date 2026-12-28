@@ -148,6 +148,7 @@ inline bool could_continue_body(std::string_view partial, bool allow_trailing_bl
 // Scans a PEM/PGP private key span starting at `pos` in `s`. Sets `closed_out = true` iff an END marker closed it.
 inline std::size_t scan_pem_span(std::string_view s, std::size_t pos, bool& closed_out) noexcept {
     closed_out = false;
+    if (pos + 11 > s.size() || s.substr(pos, 11) != "-----BEGIN ") return 0;
     std::size_t blen = 0;
     const std::size_t fb = next_line_break(s, pos, blen);
     const std::size_t hdr_end = find_marker_end((fb == std::string_view::npos) ? s.substr(pos) : s.substr(pos, fb - pos),

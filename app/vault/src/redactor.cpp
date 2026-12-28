@@ -229,11 +229,17 @@ std::size_t Redactor::max_holdback_len_with(const NeedleTable& tbl, std::string_
         bool closed = false;
         const std::size_t span = pem_scan::scan_pem_span(tail, begin_pos, closed);
         std::size_t blen = 0;
-        const std::string_view rest = (span == 0) ? std::string_view{} : tail.substr(begin_pos + span);
-        if (!closed && (span == 0 || begin_pos + span == tail.size() ||
-                        (pem_scan::next_line_break(rest, 0, blen) == std::string_view::npos &&
-                         pem_scan::could_continue_body(rest, true)))) {
-            hold = std::max(hold, tail.size() - begin_pos);
+        if (span == 0) {
+            // Not a private key. Hold only while its begin line is still unfinished.
+            if (pem_scan::next_line_break(tail, begin_pos, blen) == std::string_view::npos)
+                hold = std::max(hold, tail.size() - begin_pos);
+        } else if (!closed) {
+            const std::string_view rest = tail.substr(begin_pos + span);
+            if (begin_pos + span == tail.size() ||
+                (pem_scan::next_line_break(rest, 0, blen) == std::string_view::npos &&
+                 pem_scan::could_continue_body(rest, true))) {
+                hold = std::max(hold, tail.size() - begin_pos);
+            }
         }
     }
     check_prefix("-----BEGIN ");

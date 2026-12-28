@@ -100,5 +100,34 @@ int main() {
                                "\n-----END PGP PRIVATE KEY BLOCK-----\n";
         check_forms(red, in, {pgp}, true);
     }
+    {
+        Redactor red;
+        red.add_secret_view("TOK", token);
+        std::string in = "-----BEGIN CERTIFICATE-----\nkeep-me ";
+        while (in.size() < 16380) in.push_back('x');
+        in += token;
+        in.push_back('\n');
+        const std::string shot = red.scrub(in);
+        CHECK(has(shot, "keep-me"));
+        hides_window(shot, token);
+        StreamRedactor stream(red);
+        std::string out = stream.feed(std::string_view(in).substr(0, 16384));
+        out += stream.feed(std::string_view(in).substr(16384));
+        out += stream.finish();
+        CHECK(has(out, "keep-me"));
+        hides_window(out, token);
+    }
+    {
+        Redactor red;
+        const std::string dashes(1000000, '-');
+        const std::string rest = "\nkeep-me\n-----BEGIN RSA PRIVATE KEY-----\n" + body +
+                                 "\n-----END RSA PRIVATE KEY-----\n";
+        StreamRedactor stream(red);
+        std::string out = stream.feed(dashes);
+        out += stream.feed(rest);
+        out += stream.finish();
+        CHECK(has(out, "keep-me"));
+        hides_window(out, body);
+    }
     return check::finish("redactor_stream_forms_test");
 }
