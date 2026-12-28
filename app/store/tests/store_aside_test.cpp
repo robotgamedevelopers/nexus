@@ -1,5 +1,6 @@
 #include "store.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <functional>
@@ -321,7 +322,7 @@ void test_no_saved_change_is_lost_silently() {
                     if (how != 0) struck = !st.is_ok();
                     if (st.is_ok()) expect_told(*s, first, what);
                     // Nobody was told by the first: it ended. The second says it all.
-                    if (s) s->close();
+                    if (s) CHECK(s->close().is_ok() || !st.is_ok() || how == 0);
                     s.reset();
                     mem.set_step_observer(nullptr);
                     mem.crash(MemFs::CrashPlan{});
@@ -389,6 +390,36 @@ void test_a_missing_snapshot_is_refused() {
     std::printf("  PASS test_a_missing_snapshot_is_refused\n");
 }
 
+// A directory whose list leaves a file out, or fails half way: the store is no new one.
+void test_a_list_that_leaves_the_snapshot_out() {
+    class ShortList : public MemFs {
+    public:
+        explicit ShortList(const MemFs& disk) : MemFs(disk) {}
+        bool fails = false;
+        Status list(const std::string& dir, std::vector<std::string>& names) override {
+            const Status s = MemFs::list(dir, names);
+            names.erase(std::remove(names.begin(), names.end(), "snapshot"), names.end());
+            return fails ? Status::failed("injected readdir error") : s;
+        }
+    };
+    std::vector<std::uint64_t> ends;
+    ShortList mem(four_changes(4, ends));
+    std::unique_ptr<Store> s;
+    mem.fails = true;
+    CHECK(!Store::open(mem, kDir, OpenOptions{}, s).is_ok());
+    mem.fails = false;
+    CHECK(Store::open(mem, kDir, OpenOptions{}, s).is_ok());
+    CHECK(s->seq() == 4 && s->get("made", "1") && s->get("made", "4"));
+    CHECK(s->close().is_ok());
+    s.reset();
+    // It is gone: all four changes were in it, and the log beside it is empty.
+    CHECK(mem.remove(kDir + "/snapshot").is_ok());
+    CHECK(mem.sync_dir(kDir).is_ok());
+    const Status st = Store::open(mem, kDir, OpenOptions{}, s);
+    CHECK(!st.is_ok() && st.message().find("missing") != std::string::npos);
+    std::printf("  PASS test_a_list_that_leaves_the_snapshot_out\n");
+}
+
 } // namespace
 
 int main() {
@@ -398,6 +429,7 @@ int main() {
     test_no_saved_change_is_lost_silently();
     test_a_retried_open_keeps_one_copy();
     test_a_missing_snapshot_is_refused();
+    test_a_list_that_leaves_the_snapshot_out();
     std::printf("store_aside: ALL PASSED (%d assertions)\n", g_checks);
     return 0;
 }

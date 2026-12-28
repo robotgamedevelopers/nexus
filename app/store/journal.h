@@ -29,7 +29,8 @@ namespace nexus::app::store {
 //             is written and read a piece at a time (Fs::write_new_streamed, Fs::open_read), never held whole; a
 //             snapshot that fits SNA2 is still written as SNA2, so a build that knows only SNA2 reads it.
 //   log.floor  24-byte committed byte floor: [u32 magic "JLF1"][u64 seq][u64 log_bytes][u32 crc].
-//              A snapshot at or past seq supersedes this floor. Older writers ignore this sidecar.
+//              A snapshot at or past seq supersedes this floor. Older writers ignore this sidecar. It is there from the
+//              first commit on: beside no snapshot and an empty log it says that the store has lost both.
 //   aside-log-<offset>   the bytes from that offset on of a log that was found damaged, kept when the log was cut there.
 //   aside-note-<offset>  what was lost with them, in words, written before the log is cut. aside-told-<offset> once a
 //                        person has been told (notice_told). ".1", ".2" when the name is taken.

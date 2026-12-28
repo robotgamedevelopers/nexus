@@ -782,7 +782,7 @@ void test_legacy_floor_enrollment() {
     CHECK(s->compact().is_ok());
     CHECK(s->close().is_ok());
     mem.clean_reboot();
-    CHECK(mem.read_whole("legacy/log.floor", floor).code() == Status::Code::NotFound);
+    CHECK(mem.read_whole("legacy/log.floor", floor).is_ok());    // it marks a store that has saved something
     CHECK(Store::open(mem, "legacy", opts, s).is_ok());
     CHECK(s->seq() == 1 && s->get("cfg", "old"));
     CHECK(s->close().is_ok());

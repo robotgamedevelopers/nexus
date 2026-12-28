@@ -338,6 +338,16 @@ Status Journal::open(std::uint16_t reader_major, bool read_only, Recovery& out) 
         }
     }
 
+    // A file the list leaves out is asked for by its name before the store is taken to have none: without its snapshot a
+    // store would open as a new one, and the next snapshot would take the old one's place.
+    for (const char* own : {"snapshot", "log", "log.floor"}) {
+        if (has_name(names, own)) continue;
+        std::unique_ptr<ReadFile> there;
+        const Status asked = fs_.open_read(path(own), there);
+        if (asked.is_ok()) names.emplace_back(own);
+        else if (asked.code() != Status::Code::NotFound) return asked;
+    }
+
     // 1. Verify the durable snapshot if present: its header, its size, and its payload's CRC, a piece at a time. Store
     //    reads the payload from out.snapshot_file afterwards, again a piece at a time.
     if (has_name(names, "snapshot")) {
@@ -555,8 +565,8 @@ Status Journal::open(std::uint16_t reader_major, bool read_only, Recovery& out) 
         // found again, or the note.
         Status saved = keep_aside(names, keep, ByteSpan(log.data() + keep, log.size() - keep), what);
         if (!saved.is_ok()) return saved;
-        if (Status lowered = lower_floor(keep == 0 ? 0 : kept_seq, keep); !lowered.is_ok()) return lowered;
-        floor_seq = has_floor_ ? kept_seq : 0;
+        if (Status lowered = lower_floor(goes_on, keep); !lowered.is_ok()) return lowered;
+        floor_seq = goes_on;
         if (fault_ != Fault::NoTruncate && keep < log.size()) {
             Status tr = fs_.truncate_and_sync(path("log"), keep);
             if (!tr.is_ok()) return tr;
@@ -637,7 +647,8 @@ Status Journal::lower_floor(std::uint64_t seq, std::uint64_t bytes) {
         Status rm = fs_.remove(floor_path_);
         if (!rm.is_ok()) return rm;
     } else {
-        Status wn = fs_.write_new(floor_tmp_path_, encode_floor(seq, bytes));
+        // One that names no byte of the log is the snapshot's (compact_streamed).
+        Status wn = fs_.write_new(floor_tmp_path_, encode_floor(seq, std::max<std::uint64_t>(bytes, kBatchHeaderBytes)));
         if (!wn.is_ok()) return wn;
         Status rn = fs_.rename(floor_tmp_path_, floor_path_);
         if (!rn.is_ok()) return rn;
@@ -779,13 +790,8 @@ Status Journal::compact_streamed(std::uint64_t seq, std::uint16_t min_reader_maj
         return sd1;
     }
 
-    // Only the durable snapshot can supersede the old committed prefix.
-    // The directory sync after log replacement also persists this unlink.
-    if (has_floor_) {
-        Status removed = fs_.remove(floor_path_);
-        if (!removed.is_ok()) return removed;
-        has_floor_ = false;
-    }
+    // The floor stays: the snapshot supersedes it, and should the snapshot ever be gone, it is what tells this store, whose
+    // log is empty now, from a new one.
     Status ln = fs_.write_new(path("log.new"), {});
     if (!ln.is_ok()) {
         (void)fs_.remove(path("log.new"));
