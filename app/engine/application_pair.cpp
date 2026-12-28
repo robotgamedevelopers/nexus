@@ -46,7 +46,7 @@ const char* name_of(AppKeeper::Child child) {
 bool pair_channel(const ci::Message& m) {
     if (m.kind != ci::MessageKind::channel) return false;
     const auto& name = m.channel.name;
-    return name == "app.pair.sync.state" || name == "app.pair.sync.cmd" || name == "app.pair.sync.blob" || name == "app.pair.sync.private";
+    return name == "app.pair.terminals" || name == "app.pair.sync.state" || name == "app.pair.sync.cmd" || name == "app.pair.sync.blob" || name == "app.pair.sync.private";
 }
 
 // What a message held here costs: all of it, for a window may send many that say nothing.
@@ -386,6 +386,14 @@ cp::Status ApplicationPair::read(Child child) {
     return {};
 }
 
+// Dropped, and said once for each name: two children of one build know each other's channels, so this is a fault of ours.
+void ApplicationPair::unknown_channel(Child from, const ci::Message& m) {
+    if (m.kind != ci::MessageKind::channel || m.channel.name.rfind("app.pair.", 0) != 0) return;
+    if (unknown_.size() >= 16 || !unknown_.insert(m.channel.name.substr(0, 64)).second) return;
+    std::fprintf(stderr, "nexus: the %s speaks on a channel that is not passed on: %s\n", name_of(from),
+                 m.channel.name.substr(0, 64).c_str());
+}
+
 cp::Status ApplicationPair::from_server(ci::Message& m) {
     if (m.kind == ci::MessageKind::channel && m.channel.name == ci::kOpeningChannel) {
         if (m.channel.op == ci::ChannelOp::close) refused_ = std::move(m.channel.reason);
@@ -400,6 +408,8 @@ cp::Status ApplicationPair::from_server(ci::Message& m) {
     } else if (m.kind == ci::MessageKind::heartbeat && m.heartbeat.side == ci::Side::server &&
                m.heartbeat.round == server_beat_) {
         server_beat_ = 0;
+    } else {
+        unknown_channel(Child::server, m);
     }
     return {};
 }
@@ -493,6 +503,7 @@ cp::Status ApplicationPair::from_window(ci::Message& m) {
     }
     if (m.kind == ci::MessageKind::heartbeat && m.heartbeat.round == window_beat_) window_beat_ = 0;
     if (m.kind == ci::MessageKind::surface) return frame(m);
+    unknown_channel(Child::window, m);
     return {};
 }
 

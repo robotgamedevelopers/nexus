@@ -23,6 +23,7 @@ struct OpenRosterDecision {
     std::string mas_owner;
     migration::V1Registry registry;
     std::vector<std::string> notices;   // in words, a line each; the caller says them
+    bool keeps_out_unknown = false;     // limit_keeps_out has a mistake in it: no AI with a limit is kept
     bool fell_back = false;     // choose_open_roster: this is what the last files say, not the ones given
     bool incomplete = false;    // something was set aside: what is not in registry is unknown, not removed
 };

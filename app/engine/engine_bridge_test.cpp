@@ -62,6 +62,7 @@ struct L6Server {
     std::thread worker;
     int result = -1;
     int opening = 0;  // how often it said that it opens its store
+    std::string refused;  // why it cannot, as it said it on the connection
 
     ~L6Server() { finish(); }
 
@@ -92,7 +93,8 @@ struct L6Server {
             // The server's greeting on the channel for secrets and sign-ins comes when it will (app/signin/private_link.h).
             if (got && message.kind == ci::MessageKind::channel && message.channel.name == "app.pair.sync.private") continue;
             if (got && message.kind == ci::MessageKind::channel && message.channel.name == ci::kOpeningChannel) {
-                ++opening;
+                if (message.channel.op == ci::ChannelOp::close) refused = message.channel.reason;
+                else ++opening;
                 continue;
             }
             if (got && message.kind != kind) {
@@ -143,6 +145,26 @@ bool check_l6_handover(const fs::path& state) {
         typo.state_dir = state.string() + "-typo";
         fs::create_directories(typo.state_dir + "/nexus-config");
         std::ofstream(typo.state_dir + "/nexus-config/ais.json") << "{\"version\":2,\"ais\":[";
+        // A damaged snapshot too: the data, and no build's fault.
+        ae::EngineConfig hurt = cfg;
+        hurt.state_dir = state.string() + "-snapshot";
+        fs::create_directories(hurt.state_dir + "/store");
+        {
+            namespace store = nexus::app::store;
+            const auto files = store::make_os_fs();
+            std::unique_ptr<store::Store> one;
+            if (!store::Store::open(*files, hurt.state_dir + "/store", {}, one).is_ok() ||
+                !one->transact([](store::Transaction& tx) { return tx.put("k", "a", store::Bytes{1}); }).is_ok() ||
+                !one->compact().is_ok() || !one->close().is_ok()) return l6_step_failed(__LINE__);
+            std::fstream at(hurt.state_dir + "/store/snapshot", std::ios::in | std::ios::out | std::ios::binary);
+            at.seekp(40);
+            at.put('\x7f');
+        }
+        L6Server fifth;
+        if (!fifth.start(hurt, false) || fifth.receive(ci::MessageKind::ready, reply)) return l6_step_failed(__LINE__);
+        fifth.finish();
+        if (fifth.result != ci::kOpenRefusedExit || fifth.refused.find("the snapshot is damaged") == std::string::npos)
+            return l6_step_failed(__LINE__);
         L6Server third, fourth;
         if (!third.start(nowhere, false) || third.receive(ci::MessageKind::ready, reply)) return l6_step_failed(__LINE__);
         third.finish();

@@ -348,13 +348,15 @@ void read_ais_extras(OpenRosterDecision& d, const migration::JsonValue& doc) {
     }
     if (const migration::JsonValue* ko = doc.find("limit_keeps_out")) {
         if (!ko->is_array()) {
-            add_notice(d, "nexus-server: ais.json: \"limit_keeps_out\" is set aside; the AIs stay");
+            add_notice(d, "nexus-server: ais.json: \"limit_keeps_out\" is no array, so no AI with a limit runs");
+            d.keeps_out_unknown = true;
         } else {
             for (const migration::JsonValue& e : ko->arr) {
                 if (!e.is_string() || !migration::is_v1_abs_dir(e.s) || e.s == "/") {
                     const std::string shown = e.is_string() ? e.s : std::string("entry");
                     add_notice(d, "nexus-server: ais.json: limit_keeps_out \"" + shown +
-                                      "\" is set aside; the other paths stay");
+                                      "\" is no path, so no AI with a limit runs");
+                    d.keeps_out_unknown = true;
                     continue;
                 }
                 d.registry.limit_keeps_out.push_back(e.s);
@@ -485,6 +487,11 @@ void apply_harness_and_owner(std::vector<AiCand>& cands, const std::string& owne
 
 void keep_links(OpenRosterDecision& d, std::vector<AiCand>& cands, const std::set<std::string>& kept_accounts) {
     for (AiCand& c : cands) {
+        if (c.keep && c.ai.limit && d.keeps_out_unknown) {
+            // Its wall would leave out a directory that a person wanted kept from it.
+            c.keep = false;
+            c.why = "\"limit_keeps_out\" is wrong, so its wall is not known";
+        }
         if (!c.keep) {
             const std::string label = c.label.empty() ? c.ai.name : c.label;
             add_notice(d, "nexus-server: ais.json: the AI \"" + label + "\" is set aside (" + c.why +

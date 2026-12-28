@@ -1,7 +1,8 @@
 // A bad entry in accounts.json or ais.json is set aside. The other accounts and AIs still load.
 // Made-up names only: pat, ada, bee. recovery, a.b, claude, Main and main are the entries under test.
-#include <algorithm>
 #include "app/engine/engine.h"
+#include "app/drivers/child_process.h"
+#include "app/sync/prompt_outbox.h"
 #include "app/store/codec.h"
 #include "app/engine/roster_aside.h"
 
@@ -1052,7 +1053,82 @@ void test_names_never_stop_the_open() {
     fs::remove_all(w.root);
 }
 
+// The person's prompt to an AI that is then set aside waits, whole, and is sent once when the entry is mended.
+void test_a_prompt_to_a_set_aside_ai_waits() {
+    namespace sync = nexus::app::sync;
+    const std::string accounts =
+        R"({"version":3,"owner":"pat","accounts":[{"name":"pat","provider":"claude","billing":"subscription"}]})";
+    const auto ais = [](const std::string& bee) {
+        return R"({"version":2,"ais":[{"name":"ada","accounts":["pat"],"admin":true},{"name":"bee","accounts":["pat"])" + bee + "}]}";
+    };
+    const Written w = write_roster(accounts, ais(""));
+    write_launch(w.root);
+    const auto ais_path = w.root / "nexus-config" / "ais.json";
+    nexus::app::bus::ManualClock clock(1'700'000'000'000ull);
+    nexus::app::drivers::MockProcessHost host;
+    nexus::app::engine::EngineConfig cfg;
+    cfg.state_dir = w.root.string();
+    cfg.clock_override = &clock;
+    cfg.driver_process_host_override = &host;
+    cfg.local_roster_window = true;
+    const std::string words = "what bee was asked";
+    const auto left = [](nexus::app::engine::UnifiedServerEngine& eng) {
+        return eng.store().list(sync::kKindPromptOutbox, "p/").size();
+    };
+    const auto times = [&](nexus::app::engine::UnifiedServerEngine& eng, const std::string& sid) {
+        int n = 0;
+        const auto* snap = eng.drivers().session(sid);
+        if (snap == nullptr) return n;
+        for (const auto& item : snap->transcript) n += item.text == words;
+        for (const auto& waiting : snap->queue) n += waiting.text == words && !waiting.shown;
+        return n;
+    };
+    std::string bee, ada;
+    const auto enqueue = [&](nexus::app::engine::UnifiedServerEngine& eng, const std::string& sid, std::uint64_t n) {
+        CHECK(eng.store().transact([&](nexus::app::store::Transaction& tx) {
+            sync::SyncCommand cmd;
+            cmd.client_id = "window";
+            cmd.cmd_seq = n;
+            cmd.name = sync::kCmdSessionSubmitPrompt;
+            std::string id;
+            return sync::enqueue_prompt_in_tx(tx, cmd, {sid, words}, id);
+        }).is_ok());
+    };
+    {
+        nexus::app::engine::UnifiedServerEngine eng(cfg);
+        CHECK(eng.open().ok());
+        (void)transcript_text(eng, "ada", &ada);
+        (void)transcript_text(eng, "bee", &bee);
+        CHECK(!ada.empty() && !bee.empty());
+        enqueue(eng, bee, 1);
+        enqueue(eng, ada, 2);
+        eng.close();
+    }
+    write_text(ais_path, ais(R"(,"memory":"not-a-path")"));
+    fs::remove(w.root / "nexus-config" / "roster.last");    // no last files: the entry is set aside
+    {
+        nexus::app::engine::UnifiedServerEngine eng(cfg);
+        CHECK(eng.open().ok());
+        for (int i = 0; i < 5; ++i) (void)eng.tick_bus();
+        CHECK(times(eng, bee) == 0);
+        CHECK(times(eng, ada) == 1);    // the others go on
+        CHECK(left(eng) == 1);
+        eng.close();
+    }
+    write_text(ais_path, ais(""));
+    for (int opens = 0; opens < 2; ++opens) {
+        nexus::app::engine::UnifiedServerEngine eng(cfg);
+        CHECK(eng.open().ok());
+        for (int i = 0; i < 5; ++i) (void)eng.tick_bus();
+        CHECK(times(eng, bee) == 1);
+        CHECK(left(eng) == 0);
+        eng.close();
+    }
+    fs::remove_all(w.root);
+}
+
 int main() {
+    test_a_prompt_to_a_set_aside_ai_waits();
     test_a_mistake_goes_back_to_the_last_files();
     test_names_never_stop_the_open();
     test_bad_account_object();

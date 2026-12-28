@@ -24,6 +24,12 @@ constexpr int kMaxUnanswered = 8;
 // What one side may say to the other before that one is ready: a greeting and what was typed.
 constexpr std::size_t kMaxKeptForSibling = 4096;
 
+// What the two sides say to each other, by its names (app/engine/application_pair.cpp pair_channel): the sync and the terminals.
+bool passes_on(const interface::Message& m) {
+    return m.kind == interface::MessageKind::channel &&
+           (m.channel.name.rfind("app.pair.sync.", 0) == 0 || m.channel.name == "app.pair.terminals");
+}
+
 AppRole role_of(int r) {
     return r == 0 ? AppRole::server : AppRole::window;
 }
@@ -333,12 +339,11 @@ void ProcessPeer::pump(PairId pair, Pair& p, std::int64_t now, bool awaiting_dra
                 } else {
                     side.must_draw = true;  // it takes the frame for shown: the next tick asks for one, not "unchanged"
                 }
-            } else if (m.kind == interface::MessageKind::channel && m.channel.name.rfind("app.pair.sync.", 0) == 0 &&
+            } else if (passes_on(m) &&
                        side.ready && !sibling.ended && !sibling.handed_over &&
                        (!sibling.ready || !side.for_sibling.empty())) {
                 side.for_sibling.push_back(std::move(m));
-            } else if (m.kind == interface::MessageKind::channel &&
-                       m.channel.name.rfind("app.pair.sync.", 0) == 0 && side.ready &&
+            } else if (passes_on(m) && side.ready &&
                        sibling.ready && sibling.session && !sibling.handed_over) {
                 post(pair, sibling, 1 - r, std::move(m));
             } else if (m.kind == interface::MessageKind::process_request && r == 0 && held_ != nullptr &&

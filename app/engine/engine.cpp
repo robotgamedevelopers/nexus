@@ -4184,6 +4184,12 @@ store::Status UnifiedServerEngine::dispatch_window_prompts(std::uint64_t now_ms)
         return result;
     }, [this](const auto& row, const auto& result) {
         return row.action.empty() ? record_prompt_result(row, &result) : record_action_result(row, result);
+    }, nullptr, [this](const auto& row) {
+        // Its AI is set aside, which is unknown and not removed: what the person sent it waits for the entry to be mended.
+        if (!roster_incomplete_) return false;
+        const auto* session = drivers_->session(row.session_id);
+        return session == nullptr ||
+               std::find(roster_ais_.begin(), roster_ais_.end(), session->config.ai_name) == roster_ais_.end();
     });
     if (!drained.is_ok()) recover_prompts_ = true;
     return drained;

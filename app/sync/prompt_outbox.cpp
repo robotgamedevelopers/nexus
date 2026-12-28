@@ -500,7 +500,7 @@ store::Status recover_prompt_outbox(store::Store& store,
 }
 
 store::Status claim_next_queued_prompt(store::Store& store,
-                                       std::optional<PromptOutboxRecord>& out_claimed) {
+                                       std::optional<PromptOutboxRecord>& out_claimed, const PromptHoldFn& hold) {
     out_claimed.reset();
     const auto rows = store.list(kKindPromptOutbox, kOutboxEntryPrefix);
     for (const auto& row : rows) {
@@ -509,7 +509,7 @@ store::Status claim_next_queued_prompt(store::Store& store,
             return store::Status::failed("corrupt prompt outbox record: " + row.key);
         }
         rec.store_key = row.key;
-        if (rec.state != PromptOutboxState::Queued) continue;
+        if (rec.state != PromptOutboxState::Queued || (hold && hold(rec))) continue;
 
         PromptOutboxRecord claimed;
         bool did_claim = false;
@@ -554,14 +554,15 @@ store::Status complete_dispatching_prompt(store::Store& store, const std::string
 store::Status drain_prompt_outbox(store::Store& store,
                                   const PromptDispatchFn& dispatch_fn,
                                   const PromptOutcomeFn& on_outcome,
-                                  std::size_t* out_dispatched) {
+                                  std::size_t* out_dispatched,
+                                  const PromptHoldFn& hold) {
     if (out_dispatched) *out_dispatched = 0;
     if (!dispatch_fn) return store::Status::refused("drain_prompt_outbox: null dispatch_fn");
 
     std::size_t count = 0;
     for (;;) {
         std::optional<PromptOutboxRecord> claimed;
-        store::Status cs = claim_next_queued_prompt(store, claimed);
+        store::Status cs = claim_next_queued_prompt(store, claimed, hold);
         if (!cs.is_ok()) return cs;
         if (!claimed.has_value()) break;
 

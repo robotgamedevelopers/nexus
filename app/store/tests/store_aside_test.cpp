@@ -300,18 +300,13 @@ void test_no_saved_change_is_lost_silently() {
                     d.strike(mem);
                     int n = 0;
                     bool struck = false;
-                    if (how == 0) {
-                        mem.set_step_observer([&](const char*, const std::string&) {
-                            if (n++ == step) {
-                                struck = true;
-                                mem.kill();
-                            }
-                        });
-                    } else if (how == 1) {
-                        mem.fail_next_write(step + 1);
-                    } else {
-                        mem.fail_next_sync(step + 1);
-                    }
+                    mem.set_step_observer([&](const char*, const std::string&) {
+                        if (n++ != step) return;
+                        struck = true;
+                        if (how == 0) mem.kill();
+                        else if (how == 1) mem.fail_next_write();
+                        else mem.fail_next_sync();
+                    });
                     OpenOptions opts;
                     opts.auto_compact_bytes = 0;
                     std::unique_ptr<Store> s;
@@ -319,12 +314,12 @@ void test_no_saved_change_is_lost_silently() {
                     const Status st = Store::open(mem, kDir, opts, s, &first);
                     const std::string what = std::string(d.name) + ", snapshot " + std::to_string(in_snapshot) + ", how " +
                                              std::to_string(how) + ", step " + std::to_string(step) + ", first open: " + st.message();
-                    if (how != 0) struck = !st.is_ok();
                     if (st.is_ok() && !(how == 0 && struck)) expect_told(*s, first, what);
                     // Nobody was told by the first: it ended. The second says it all.
                     if (s) CHECK(s->close().is_ok() || !st.is_ok() || how == 0);
                     s.reset();
                     mem.set_step_observer(nullptr);
+                    mem.clear_faults();
                     mem.crash(MemFs::CrashPlan{});
                     RecoveryReport second;
                     const Status again = Store::open(mem, kDir, opts, s, &second);
