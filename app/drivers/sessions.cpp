@@ -2638,6 +2638,7 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
     if (!uncertain_write.empty()) {
         // The frame may have reached the process. Consume the turn and stop that process so
         // it cannot answer this prompt after a new one has opened.
+        rt.no_reset_pass = false;  // its turn opened, though its end is an error
         rt.snap.driver_down = true;
         rt.snap.driver_alive = false;
         end_driver_now(rt, now_ms > 0 ? now_ms : last_now_ms_);
