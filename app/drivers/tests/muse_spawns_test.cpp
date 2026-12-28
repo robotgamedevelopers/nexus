@@ -477,7 +477,8 @@ void test_only_a_failed_spawn_carries_the_conflict() {
 }
 
 void test_a_stalled_child_holds_back_no_wake() {
-    // The last running child ends between turns: it is the last, whatever a failed spawn left behind.
+    // The last running child ends between turns: it is the last, whatever a failed spawn left behind. Its count wakes
+    // nobody: Muse begins a turn itself to give the AI the result (harness_own_turn.cpp).
     std::vector<proto::DriverMessage> events;
     Session s;
     s.spawn_failed("a");
@@ -489,7 +490,7 @@ void test_a_stalled_child_holds_back_no_wake() {
               .is_ok());
     CHECK(events.size() == 1);
     const auto* left = std::get_if<proto::ChildAgents>(&events.front());
-    CHECK(left && left->count == 0 && left->wake_required);
+    CHECK(left && left->count == 0 && !left->wake_required);
 }
 
 void test_the_conflict_owes_the_line_once_a_host() {

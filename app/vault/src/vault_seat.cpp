@@ -29,6 +29,24 @@ bool contains_ctrl_or_tab(std::string_view s) {
     return false;
 }
 
+} // namespace
+
+bool reserved_secret_name(std::string_view name) {
+    // As the names are made (upper_ident here, and the import's ACCT_ names): any case, and '-' or '.' for '_'.
+    const auto begins = [name](std::string_view with) {
+        if (name.size() < with.size()) return false;
+        for (std::size_t i = 0; i < with.size(); ++i) {
+            const char c = name[i];
+            const char folded = c >= 'a' && c <= 'z' ? static_cast<char>(c - 'a' + 'A') : c == '-' || c == '.' ? '_' : c;
+            if (folded != with[i]) return false;
+        }
+        return true;
+    };
+    return begins("ACCT_") || begins("ID_");
+}
+
+namespace {
+
 std::string primary_key_name(std::string_view seat_or_ai) {
     return "ID_" + upper_ident(seat_or_ai);
 }

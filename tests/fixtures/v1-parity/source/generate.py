@@ -206,6 +206,18 @@ SPEC = [
     dict(name="a NUL late in a file does not make it binary for grep", cites=[f"{H}:101-103,236", f"{P}:97-98,211"],
          setup=[{"write": "src/late-nul.txt", "unit": "a", "count": 8192, "tail": "\u0000tail\n"}],
          arguments={"action": "grep", "pattern": "tail", "path": "src/late-nul.txt"}),
+    dict(name="grep ignores case with (?i) at the start", cites=[f"{H}:213-226", f"{P}:192-197"],
+         arguments={"action": "grep", "pattern": "(?i)^INT T[UV]RN", "path": "src/turn.cpp"}),
+    dict(name="grep takes a character by its hexadecimal code", cites=[f"{H}:213-226", f"{P}:192-197"],
+         arguments={"action": "grep", "pattern": "\\x74urn|\\u0074urn", "path": "src/turn.cpp"}),
+    dict(name="grep looks ahead", cites=[f"{H}:213-226", f"{P}:192-197"],
+         arguments={"action": "grep", "pattern": "turn(?= =)", "path": "src/turn.cpp"}),
+    dict(name="grep looks behind", cites=[f"{H}:213-226", f"{P}:192-197"],
+         arguments={"action": "grep", "pattern": "(?<=int )turn", "path": "src/turn.cpp"}),
+    dict(name="grep matches a group again by its number", cites=[f"{H}:213-226", f"{P}:192-197"],
+         arguments={"action": "grep", "pattern": "(\\+|=)=? 1;|(t)u\\2", "path": "src/turn.cpp"}),
+    dict(name="grep repeats more than 1,000 times", cites=[f"{H}:213-226", f"{P}:192-197"],
+         arguments={"action": "grep", "pattern": "x{0,1001}turn = 0", "path": "src/turn.cpp"}),
 ]
 
 # The grep timeout is the Claude driver's alone (house.ts 40-44, 213-256; house.test.ts 260-273); the rpc driver has
