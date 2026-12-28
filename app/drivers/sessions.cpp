@@ -1821,7 +1821,8 @@ Status DriverSessionManager::check_wall(const std::string& session_id) const {
     const bool admin = seat_is_admin(config.ai_name);
     if (admin || config.harness == Harness::Mock) return Status::ok();
     if (!has_wall()) return Status::refused("no wall is set");
-    const HarnessLaunchOptions lopts = launch_options(config, {}, admin);
+    HarnessLaunchOptions lopts = launch_options(config, {}, admin);
+    lopts.look_only = true;
     HarnessLaunchSpec spec;
     if (Status ls = build_launch_spec(lopts, spec); !ls.is_ok()) return ls;
     std::vector<int> fds;

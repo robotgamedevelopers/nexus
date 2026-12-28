@@ -2867,7 +2867,7 @@ drivers::Status PlatformWallEnforcer::wrap_driver(const drivers::SessionConfig& 
                 if (Status gts = ensure_owned_0700_subdir(grok_dir_canon, "tmp", true, grok_tmp_canon); !gts.ok()) {
                     return drivers::Status::refused(gts.what);
                 }
-                if (drivers::Status gws = drivers::write_grok_room(c_acct, lopts.include_project_tools);
+                if (drivers::Status gws = lopts.look_only ? drivers::Status::ok() : drivers::write_grok_room(c_acct, lopts.include_project_tools);
                     !gws.is_ok()) {
                     return gws;
                 }
@@ -2884,7 +2884,7 @@ drivers::Status PlatformWallEnforcer::wrap_driver(const drivers::SessionConfig& 
                 policy_fn = login_seed_policy_;
             }
             std::vector<std::string> all_ais;
-            const bool allow_seed = policy_fn ? policy_fn(scfg.account, scfg.ai_name, all_ais) : false;
+            const bool allow_seed = policy_fn && !lopts.look_only ? policy_fn(scfg.account, scfg.ai_name, all_ais) : false;
             if (allow_seed) {
                 bool seed_failed = false;
                 seed_harness_login_once(
