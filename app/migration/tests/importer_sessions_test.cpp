@@ -523,6 +523,18 @@ void too_long_an_entry_refuses() {
               unsent.message.find("v1 session 1 of alder with its waiting prompts is 6711") != std::string::npos,
           "so are waiting prompts no record holds: " + unsent.message);
     check(!fs::exists(to_waiting), "and --to is never made for them");
+
+    // A session that would fit now and not after a restart added to it: refused a mebibyte before the limit, and not sooner.
+    constexpr std::size_t most = static_cast<std::size_t>(store::kMaxValueBytes) - (std::size_t{1} << 20);
+    for (const bool over : {false, true}) {
+        TempDir t3;
+        V1StoreState near = fixture_store();
+        near.sessions[1].queue.assign(1, std::string(over ? most : most - 64 * 1024, 'x'));
+        make_v1_from(t3.path + "/v1", near);
+        const Status st = import(t3.path + "/v1", t3.path + "/v2", rep);
+        check(over ? st.code == StatusCode::Refused && st.message.find("over the " + std::to_string(most)) != std::string::npos : st.ok(),
+              std::string(over ? "just over it" : "just under it") + ": " + st.message);
+    }
 }
 
 // What stands before a /clear (v1's entry of kind 4) stays in v1, as v1's own server shows it no more: the tab begins after

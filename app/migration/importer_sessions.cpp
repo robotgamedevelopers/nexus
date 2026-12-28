@@ -117,6 +117,10 @@ std::vector<Item> transcript_of(const std::vector<V1Entry>& entries, std::uint64
 // Where a session's record names v2's server, until write() has its id: as long as one.
 constexpr char kNoServer[] = "00000000-0000-4000-8000-000000000000";
 
+// The most a session may be without its transcript, and what waits for it: v2 adds to it as it runs (a turn a restart cut, what
+// is owed for it), and one it then cannot store again is one it cannot open. The room is far more than it ever adds.
+constexpr std::size_t kMostHead = store::kMaxValueBytes - (std::size_t{1} << 20);
+
 class SessionsKind final : public ImportKind {
 public:
     std::string_view name() const noexcept override { return kKind; }
@@ -149,8 +153,8 @@ public:
         for (const auto& snap : snaps_) {
             const std::string who = "import: sessions: v1 session " + snap.config.session_id + " of " + snap.config.ai_name;
             const std::string most = " bytes, over the " + std::to_string(store::kMaxValueBytes) + " v2's store holds in one record";
-            if (const std::size_t n = drivers::encode_session_head(snap).size(); n > store::kMaxValueBytes) {
-                return Status::Refused(who + " is " + std::to_string(n) + most);
+            if (const std::size_t n = drivers::encode_session_head(snap).size(); n > kMostHead) {
+                return Status::Refused(who + " is " + std::to_string(n) + " bytes, over the " + std::to_string(kMostHead) + " a session that is to go on may have");
             }
             for (std::size_t i = 0; i < snap.transcript.size(); ++i) {
                 // An escaped byte is at most six: the entry is encoded only when it could be too long.
@@ -177,11 +181,11 @@ public:
             for (const std::string& p : s.queue) add(p);
             const std::size_t n = drivers::encode_session_head(snap).size();
             snap.queue.clear();
-            if (n > store::kMaxValueBytes) {
+            if (n > kMostHead) {
                 return Status::Refused("import: sessions: v1 session " + snap.config.session_id + " of " +
                                        snap.config.ai_name + " with its waiting prompts is " + std::to_string(n) +
-                                       " bytes, over the " + std::to_string(store::kMaxValueBytes) +
-                                       " v2's store holds in one record");
+                                       " bytes, over the " + std::to_string(kMostHead) +
+                                       " a session that is to go on may have");
             }
         }
         sessions_ = store_.sessions.size();

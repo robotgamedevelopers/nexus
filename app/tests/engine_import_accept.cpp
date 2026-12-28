@@ -503,6 +503,22 @@ int counts(const std::string& dir) {
     return 0;
 }
 
+// The largest record a session is, its transcript's entries apart, and the room left under what the store holds in one.
+int sizes(const std::string& dir) {
+    const auto os = store::make_os_fs();
+    std::unique_ptr<store::Store> st;
+    store::OpenOptions opts;
+    opts.create_if_missing = false;
+    opts.read_only = true;
+    if (const auto s = store::Store::open(*os, dir + "/store", opts, st); !s.is_ok()) return fail("the v2 store does not open: " + s.message());
+    std::size_t most = 0, entry = 0;
+    for (const auto& r : st->list(std::string(drivers::DriverSessionManager::kSessionKind))) most = std::max(most, r.value.size());
+    for (const auto& r : st->list(drivers::kTranscriptEntryKind)) entry = std::max(entry, r.value.size());
+    std::printf("largest_session %zu room %lld largest_entry %zu\n", most,
+                static_cast<long long>(store::kMaxValueBytes) - static_cast<long long>(most), entry);
+    return 0;
+}
+
 int resolve(const std::string& dir) {
     const auto os = store::make_os_fs();
     std::unique_ptr<store::Store> st;
@@ -596,6 +612,7 @@ int main(int argc, char** argv) {
     const std::string mode = argc == 3 ? argv[1] : "";
     if (mode == "counts") return counts(argv[2]);
     if (mode == "resolve") return resolve(argv[2]);
+    if (mode == "sizes") return sizes(argv[2]);
     if (mode == "fixture") {
         const std::string v1 = argv[2];
         // As make_v1_whole, with a past of alder's that a /clear put behind it: neither side may count a thing of it.
@@ -667,6 +684,6 @@ int main(int argc, char** argv) {
         mig::testing::put_v1_store(v1, st);
         return 0;
     }
-    std::fprintf(stderr, "usage: app_engine_import_accept counts|resolve|fixture|fixture-homes|fixture-live <directory>\n");
+    std::fprintf(stderr, "usage: app_engine_import_accept counts|resolve|sizes|fixture|fixture-homes|fixture-live <directory>\n");
     return 2;
 }
