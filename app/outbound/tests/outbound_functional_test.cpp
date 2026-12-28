@@ -9,6 +9,9 @@
 //     and nothing is sent;
 //   - a server offering only X25519: the handshake fails (the client offers no classical group), nothing is sent;
 //   - a certificate from the test CA for another name: refused, nothing is sent;
+//   - each step keeps its own deadline, on the caller's clock (the test's, moved by the server, no real waits): a
+//     connect of 8 s within its 10 s, then an answer 12 s after the request, is read; an answer that never comes ends
+//     at the read's deadline; a handshake past the connect's budget ends there, and nothing is sent;
 //   - a server that echoes the credential: no freed block, OpenSSL's own included (CRYPTO_set_mem_functions), holds it.
 //
 // With no TLS library linked the test cannot run: it says so in one line that its registration then expects
@@ -19,8 +22,11 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
+#include <memory>
 #include <string>
 #include <thread>
+#include <utility>
 
 #include "app/outbound/outbound.h"
 #include "check.h"
@@ -180,7 +186,9 @@ struct Ca {
 // echo is set, with what it received). Its waits are bounded (accept 10 s, reads 10 s).
 class Server {
 public:
-    Server(const Cert& cert, const char* groups, bool echo) : echo_(echo) {
+    // `pause` is called before the handshake (0) and before the answer (1), to pass time.
+    using Pause = std::function<void(int)>;
+    Server(const Cert& cert, const char* groups, bool echo, Pause pause = {}) : pause_(std::move(pause)), echo_(echo) {
         ctx_ = SSL_CTX_new(TLS_server_method());
         SSL_CTX_set_min_proto_version(ctx_, TLS1_3_VERSION);
         SSL_CTX_set1_groups_list(ctx_, groups);
@@ -226,6 +234,7 @@ private:
         read_timeout(c, 10);
         SSL* ssl = SSL_new(ctx_);
         SSL_set_fd(ssl, static_cast<int>(c));
+        if (pause_) pause_(0);
         if (SSL_accept(ssl) == 1) {
             char buf[4096];
             std::string req;
@@ -237,6 +246,7 @@ private:
             }
             OPENSSL_cleanse(buf, sizeof buf);
             got_ = req.find(kSecret) != std::string::npos ? "credential" : "no credential";
+            if (pause_) pause_(1);
             std::string body = echo_ ? req : std::string("ok");
             std::string resp;
             resp.reserve(body.size() + 128);
@@ -255,6 +265,7 @@ private:
         close_sock(c);
     }
 
+    Pause pause_;
     bool echo_;
     SSL_CTX* ctx_ = nullptr;
     Sock fd_{};
@@ -293,6 +304,132 @@ ob::HttpsAnswer call(ob::TlsBackend& backend, std::uint16_t port, bool with_cred
     }
     std::atomic<bool> cancel{false};
     return client.call(c, cancel);
+}
+
+// The test's clock: only the server's pauses move it. Each pause then waits until the client has looked at the clock
+// again (twice: the first look may have begun before the move), so a client that gives up at that time has done so.
+struct TestClock {
+    std::atomic<std::uint64_t> now{1000};
+    std::atomic<std::uint64_t> looks{0};
+    ob::ClockMsFn fn() {
+        return [this] {
+            looks.fetch_add(1);
+            return now.load();
+        };
+    }
+    void pass(std::uint64_t ms) {
+        now.fetch_add(ms);
+        const std::uint64_t from = looks.load();
+        for (int i = 0; i < 1000 && looks.load() < from + 2; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+};
+
+// Connecting held to 10 s, as the Claude renewal holds it; the exchange keeps the call's own deadline.
+class TenSecondConnect final : public ob::TlsBackend {
+public:
+    TenSecondConnect(ob::TlsBackend& inner, ob::ClockMsFn clock) : inner_(inner), clock_(std::move(clock)) {}
+    const char* name() const override { return inner_.name(); }
+    std::unique_ptr<ob::TlsStream> connect(const ob::TlsDial& dial, std::string& why) override {
+        ob::TlsDial d = dial;
+        d.budget_ms = 10000;
+        d.deadline_ms = clock_() + 10000;
+        return inner_.connect(d, why);
+    }
+    std::unique_ptr<ob::TlsStream> connect_plain(const ob::TlsDial&, std::string&) override { return nullptr; }
+
+private:
+    ob::TlsBackend& inner_;
+    ob::ClockMsFn clock_;
+};
+
+// One call of 40 s in all over a connect of at most 10 s, to a server that lets `connect_ms` pass before the handshake
+// and `answer_ms` before its answer.
+ob::HttpsAnswer timed_call(ob::TlsBackend& backend, const Cert& cert, std::uint64_t connect_ms, std::uint64_t answer_ms,
+                           std::string& received, std::uint64_t& ended_at) {
+    TestClock clock;
+    ob::HttpsAnswer a;
+    {
+        Server s(cert, "X25519MLKEM768", false,
+                 [&](int step) { clock.pass(step == 0 ? connect_ms : answer_ms); });
+        TenSecondConnect bounded(backend, clock.fn());
+        OneSecret secrets;
+        ob::HttpsClient client(bounded, &secrets, clock.fn());
+        ob::HttpsCall c;
+        c.url = "https://localhost:" + std::to_string(s.port()) + "/x";
+        c.timeout_ms = 40000;
+        ob::Credential cred;
+        cred.seat = "emma";
+        cred.name = "TEST_TOKEN";
+        c.credential = cred;
+        const std::atomic<bool> cancel{false};
+        a = client.call(c, cancel);
+        ended_at = clock.now.load() - 1000;
+        received = s.received();
+    }
+    return a;
+}
+
+void test_each_step_its_own_deadline(ob::TlsBackend& backend, const Cert& cert) {
+    std::string received;
+    std::uint64_t at = 0;
+    ob::HttpsAnswer a = timed_call(backend, cert, 8000, 12000, received, at);
+    CHECK_MSG(a.outcome == ob::Outcome::ok && a.status == 200 && a.body == "ok", a.error);
+    CHECK(received == "credential" && at == 20000);
+    // No answer within the call's 40 s: the read ends at its deadline, never later.
+    a = timed_call(backend, cert, 8000, 32000, received, at);
+    CHECK_MSG(a.outcome == ob::Outcome::timed_out, a.error);
+    CHECK(received == "credential");
+    // The handshake past the connect's 10 s: ended there, with nothing sent.
+    a = timed_call(backend, cert, 10000, 0, received, at);
+    CHECK_MSG(a.outcome == ob::Outcome::failed && a.error.find("timed out") != std::string::npos, a.error);
+    CHECK(received == "no handshake");
+}
+
+// The same of a connection without TLS, and of a dial that carries no clock: its budget ends its reads.
+void test_plain_deadlines(ob::TlsBackend& backend) {
+    const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
+    sockaddr_in a{};
+    a.sin_family = AF_INET;
+    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    socklen_t len = sizeof a;
+    CHECK(::bind(fd, reinterpret_cast<sockaddr*>(&a), sizeof a) == 0 && ::listen(fd, 4) == 0 &&
+          ::getsockname(fd, reinterpret_cast<sockaddr*>(&a), &len) == 0);
+    const std::atomic<bool> cancel{false};
+    TestClock clock;
+    ob::TlsDial dial;
+    dial.host = "127.0.0.1";
+    dial.port = ntohs(a.sin_port);
+    dial.clock = clock.fn();
+    dial.deadline_ms = 11000;
+    dial.budget_ms = 10000;
+    dial.cancel = &cancel;
+    std::string why;
+    std::uint8_t byte = 0;
+    if (auto stream = backend.connect_plain(dial, why)) {
+        const int c = ::accept(fd, nullptr, nullptr);
+        std::thread later([&] {
+            clock.pass(20000);  // past the connect's end, before the read's
+            CHECK(::send(c, "x", 1, 0) == 1);
+        });
+        const ob::IoResult r = stream->read(&byte, 1, 41000, cancel);
+        later.join();
+        CHECK_MSG(r.io == ob::Io::ok && byte == 'x', r.error);
+        std::thread never([&] { clock.pass(20000); });
+        CHECK(stream->read(&byte, 1, 41000, cancel).io == ob::Io::timed_out);
+        clock.looks.fetch_add(2);  // nobody looks any more
+        never.join();
+        ::close(c);
+    } else {
+        CHECK_MSG(false, why);
+    }
+    dial.clock = nullptr;
+    dial.budget_ms = 200;
+    if (auto stream = backend.connect_plain(dial, why)) {
+        CHECK(stream->read(&byte, 1, ~std::uint64_t{0}, cancel).io == ob::Io::timed_out);
+    } else {
+        CHECK_MSG(false, why);
+    }
+    ::close(fd);
 }
 
 }  // namespace
@@ -353,6 +490,8 @@ int main() {
         CHECK_MSG(a.outcome == ob::Outcome::failed && a.error.find("handshake") != std::string::npos, a.error);
         CHECK(s.received() != "credential");
     }
+    test_each_step_its_own_deadline(*backend, local);
+    test_plain_deadlines(*backend);
     // A certificate from the trusted CA, for another name.
     {
         const Cert other = ca.leaf("other.example");
