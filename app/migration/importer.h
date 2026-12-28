@@ -177,6 +177,9 @@ public:
     // with kV1Absent for one that is not there.
     [[nodiscard]] Status read_profile_file(const std::string& dir, const std::string& name, std::size_t max_bytes,
                                            std::string& out, bool& exists);
+    // One that may hold a secret: in memory that is wiped, and in the receipt by its stamp, never by what is in it.
+    [[nodiscard]] Status read_profile_secret(const std::string& dir, const std::string& name, std::size_t max_bytes,
+                                             vault::SecretBytes& out, bool& exists);
     // Whether such a directory has `name`, looked at and not read, nor in the receipt.
     bool profile_has(const std::string& dir, const std::string& name) const;
 
@@ -311,6 +314,8 @@ private:
     };
 
     V1Source() = default;
+    // The profile directory `dir`, opened once; null: there is none, or it is a link.
+    [[nodiscard]] Status open_profile(const std::string& dir, const std::string& name, V1Source*& out);
     [[nodiscard]] Status open_parent(std::string_view rel, int& dir_fd, std::string& leaf, bool& exists) const;
     [[nodiscard]] Status open_dir_parts(const std::vector<std::string>& parts, int& dir_fd, bool& exists) const;
     [[nodiscard]] Status open_leaf(std::string_view rel, int& fd, bool& exists) const;
@@ -608,7 +613,9 @@ struct ImportReport {
     bool stopped = false;  // V1Source::stopped: only then is everything carried, and only such an import is released
     std::string home;      // the home's canonical path, when the run was given one: only then can it be released
     std::string client;    // the window directory's
-    bool store = false;    // whether it wrote a v2 store: the release is not made without the one it wrote
+    bool store = false;    // whether it wrote a v2 store: the release is not made without the one it wrote, known by these two
+    std::uint64_t store_seq = 0;
+    std::string server;    // v2's server id; empty: it has none yet (no session was brought)
     std::vector<std::pair<std::string, KindTally>> kinds;
     std::vector<V1ReadRecord> v1_reads;
     std::vector<V1LinkRecord> v1_links;

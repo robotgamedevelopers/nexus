@@ -14,6 +14,9 @@
 // all: v1 lines with profiles whose files differ are refused. So is a file v2's reader refuses
 // (drivers::parse_identities_config). The first notice names the AIs left without a definition; the release says it again
 // (importer_gate.cpp). What a definition says is private: none is read here, and none could be.
+//
+// The profile's config.json goes with it, to <to>/profile/config.json, where v2 reads the git servers and the deploy logins
+// (git_hosts, ssh_logins). It is taken for a secret: nothing of it is said, or summed, anywhere.
 #include "importer.h"
 #include "importer_v1_state.h"
 
@@ -32,6 +35,8 @@ namespace {
 constexpr std::string_view kKind = "identities";
 constexpr const char* kFile = "identities.json";
 constexpr const char* kV2File = "nexus-config/identities.json";
+constexpr const char* kConfig = "config.json";
+constexpr const char* kV2Config = "profile/config.json";
 constexpr std::size_t kMostBytes = 64u * 1024u;  // policy/nexus_policy.py MAX_SOURCE
 
 // The profile a driver's command names; empty: it is not the launcher that reads one.
@@ -66,6 +71,7 @@ public:
         text_.clear();
         notices_.clear();
         notes_.clear();
+        config_ = vault::SecretBytes{};
         V1Registry roster;
         bool has_roster = false;
         if (const Status st = read_v1_roster(v1, kKind, roster, has_roster); !st.ok()) return st;
@@ -176,6 +182,29 @@ public:
                                    "carried: v2 has no work routes, so the AIs it names lose them");
             }
         }
+        std::string config_from;
+        for (const auto& [dir, text] : of_profile) {
+            vault::SecretBytes one;
+            bool exists = false;
+            if (const Status st = v1.read_profile_secret(dir, kConfig, kMostBytes, one, exists); !st.ok()) return st;
+            if (!exists || one.view_utf8().empty()) continue;
+            if (!config_from.empty() && one.view_utf8() != config_.view_utf8()) {
+                return Status::Refused("import: identities: v1's " + config_from + "/" + kConfig + " and " + dir + "/" + kConfig +
+                                           " differ, and v2 has one for the server",
+                                       "make the two the same, then import again");
+            }
+            if (config_from.empty()) {
+                config_from = dir;
+                config_ = std::move(one);
+            }
+        }
+        if (config_from.empty()) {
+            notices_.push_back("NO SERVER CONFIG: v1's profile has no " + std::string(kConfig) + ", which names the git servers and the "
+                               "deploy logins: no walled AI reaches a git server, and nexus_ssh login has none; put one at " + v1.to() +
+                               "/" + kV2Config);
+        } else {
+            notices_.push_back("the profile's " + std::string(kConfig) + " (git servers, deploy logins) is carried from " + config_from);
+        }
         return Status::Ok();
     }
 
@@ -184,6 +213,10 @@ public:
         if (!text_.empty()) {
             if (const Status st = v2.make_dirs("nexus-config"); !st.ok()) return st;
             if (const Status st = v2.write_file(kV2File, text_); !st.ok()) return st;
+        }
+        if (!config_.view_utf8().empty()) {
+            if (const Status st = v2.make_dirs("profile"); !st.ok()) return st;
+            if (const Status st = v2.write_file(kV2Config, config_.view_utf8()); !st.ok()) return st;
         }
         tally_ = KindTally{text_.empty() ? 0u : 1u, sha256_hex_str(text_)};
         return Status::Ok();
@@ -195,6 +228,7 @@ public:
 
 private:
     std::string text_, program_;
+    vault::SecretBytes config_;
     std::vector<std::string> notices_, notes_;
     KindTally tally_;
 };

@@ -103,13 +103,12 @@ void named() {
     fixture_put(r.v1 + "/vault-jobs/birch/acct-north/notes.txt", "PLANTED\n");
     fixture_put(r.v1 + "/vault-jobs/loose.json", "PLANTED\n");
     fixture_put(r.v1 + "/nightly/token", "PLANTED\n");
-    fixture_put(r.v1 + "/ssh-identities.json", "PLANTED\n");
     fixture_put(r.client + "/config", "server PLANTED\nserver-command PLANTED\n");
     fixture_put(r.v1 + "/policy.bundle.json", "PLANTED");
     r.import();
     const std::vector<std::string> want{
         "drivers\tai birch", "drivers\tline 5 (not one v1 has)", "drivers\tprimary", "drivers\tsignin",
-        "drivers\tsignin codex", "installed\tnightly", "installed\tssh-identities.json", "policy\tserver",
+        "drivers\tsignin codex", "installed\tnightly", "policy\tserver",
         "setting\tbus-names", "setting\tline 5 (not a setting v1 has)", "setting\tretire-at-idle",
         "vault_job\tbirch/acct-north/water", "window_setting\tserver", "window_setting\tserver-command"};
     std::string got;

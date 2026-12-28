@@ -78,6 +78,9 @@ std::string v1_native_id(std::string_view prompt);
 inline constexpr std::uint8_t kV1ContextBoundary = 4;
 std::size_t v1_context_start(const std::vector<V1Entry>& entries) noexcept;
 
+// The server id in a v2 store's bus registry; empty when it has no registry.
+[[nodiscard]] Status v2_server_of(const store::Store& st, std::string& out);
+
 // v1's receipt counter for `key` (src/store/store.h applied): 0 when there is none.
 std::uint64_t v1_applied(const V1StoreState& store, const std::string& key);
 

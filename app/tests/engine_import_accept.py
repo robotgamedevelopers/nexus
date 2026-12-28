@@ -810,7 +810,7 @@ def main():
     print("driver_launch", len(programs), "sha256", sha(b"".join(b"%s %s\n" % p for p in sorted(programs.items()))),
           "machine", sha(next((w[1] for w in map(bytes.split, settings) if w[:1] == [b"machine"]), b"")))
     print("reserve capacity", int(read(os.path.join(v1, "reserve", "capacity")) or b"1"), "leases 0")
-    for kind in ("cairn", "fleet-config", "nexus-config/credentials.json", "nova-registry.json", "services.json",
+    for kind in ("cairn", "fleet-config", "nexus-config/credentials.json", "nova-registry.json", "services.json", "ssh-identities.json",
                  "tool-grants"):
         found, top = {}, os.path.join(v1, kind)
         for path in [top] if os.path.isfile(top) else [os.path.join(at, f) for at, _dirs, fs in os.walk(top) for f in fs]:
@@ -840,7 +840,7 @@ def main():
     for at, _dirs, names in os.walk(jobs):
         if os.path.relpath(at, jobs).count("/") == 1:
             left += [b"vault_job\t" + os.fsencode(os.path.relpath(at, jobs) + "/" + n[:-5]) for n in names if n.endswith(".json")]
-    left += [b"installed\t" + n.encode() for n in ("nightly", "ssh-identities.json", "push-guard", "profile")
+    left += [b"installed\t" + n.encode() for n in ("nightly", "push-guard", "profile")
              if os.path.lexists(os.path.join(v1, n))]
     print("left_behind", len(set(left)), "sha256", sha(b"".join(line + b"\n" for line in sorted(set(left)))))
     asked = [w[1] for w in map(bytes.split, settings) if w[:1] == [b"asked-every"] and len(w) == 2]

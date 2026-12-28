@@ -3,7 +3,8 @@
 //   cairns            cairn/<session>/: nexus's own store of a session's notes (v1.0.80 tools/cairn/store.go), for an AI with
 //                     no store of its own; the AIs' own are shared, and stay where they are
 //   credential_names  nexus-config/credentials.json: which credential each account uses, by name (v2 reads it there:
-//                     app/engine/outbound_tools.cpp)
+//                     app/engine/outbound_tools.cpp); and ssh-identities.json, which ssh keys an AI may offer
+//                     (app/engine/admin_guard_jobs.cpp reads it there)
 //   fleet_config      fleet-config/state.json, history.jsonl, commit-guard and profiles/ (tools/config/local.go, fleet_job.go), not
 //                     fleet-config/runs/, finished runs and their locks; nova-registry.json is importer_registry.cpp's
 //   services          services.json: what the server keeps running (src/server/service_manifest.cpp)
@@ -201,10 +202,12 @@ std::unique_ptr<ImportKind> make_cairns_kind() {
 std::unique_ptr<ImportKind> make_credential_names_kind() {
     Files f;
     f.kind = "credential_names";
-    f.roots = {"nexus-config/credentials.json"};
+    f.roots = {"nexus-config/credentials.json", "ssh-identities.json"};
     f.only_mine = true;  // src/server/credentials.cpp
-    f.what = "the credentials' names are";
-    f.check = [](const std::string&, const std::string& bytes) {
+    f.what = "the credentials' names and the list of ssh keys the AIs may offer are";
+    f.check = [](const std::string& rel, const std::string& bytes) {
+        JsonValue list;
+        if (rel == "ssh-identities.json") return parse_json(bytes, list);
         std::string canonical;
         return parse_v1_credentials_json(bytes, canonical);
     };

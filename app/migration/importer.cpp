@@ -510,7 +510,9 @@ std::string receipt_text(const ImportReport& rep) {
     out += std::string("stopped\t") + (rep.stopped ? "1" : "0") + "\n";
     if (!rep.home.empty()) out += "home\t" + rep.home + "\n";
     if (!rep.client.empty()) out += "client\t" + rep.client + "\n";
-    out += std::string("store\t") + (rep.store ? "1" : "0") + "\n";
+    // The store it wrote, by what is in it and not by its place: the last sequence and v2's server id, drawn for this import.
+    out += "store\t" + (rep.store ? "1\t" + std::to_string(rep.store_seq) + "\t" + (rep.server.empty() ? "-" : rep.server)
+                                  : std::string("0")) + "\n";
     for (const auto& [name, tally] : rep.kinds) {
         out += "kind\t" + name + "\t" + std::to_string(tally.count) + "\t" + tally.sha256 + "\n";
     }
@@ -977,24 +979,17 @@ std::vector<std::pair<std::string, V1Source*>> V1Source::others() const {
     return all;
 }
 
-Status V1Source::read_profile_file(const std::string& dir, const std::string& name, std::size_t max_bytes, std::string& out,
-                                   bool& exists) {
-    out.clear();
-    exists = false;
+Status V1Source::open_profile(const std::string& dir, const std::string& name, V1Source*& out) {
+    out = nullptr;
     if (dir.empty() || dir.front() != '/' || dir.find('\t') != std::string::npos || name.find('/') != std::string::npos) {
         return Status::Refused("import: refusing the profile file " + dir + "/" + name);
     }
-    // Not there: said in the receipt, so that one made after the import is seen by the release.
-    const auto absent = [&] {
-        reads_.push_back({"profile:" + dir + "/" + name, 0, std::string(kV1Absent), ""});
-        return Status::Ok();
-    };
     auto held = profiles_.find(dir);
     if (held == profiles_.end()) {
         if (sealed_) return Status::Refused("import: the profile " + dir + " was not read before");
         std::error_code ec;
         const std::string plain = dir.substr(0, dir.find_last_not_of('/') + 1);  // v1 sees a link through its slash
-        if (std::filesystem::symlink_status(plain, ec).type() != std::filesystem::file_type::directory) return absent();
+        if (std::filesystem::symlink_status(plain, ec).type() != std::filesystem::file_type::directory) return Status::Ok();
         std::unique_ptr<V1Source> made;
         if (const Status st = V1Source::open(plain, made); !st.ok()) return st;
 #if !defined(_WIN32)
@@ -1007,8 +1002,34 @@ Status V1Source::read_profile_file(const std::string& dir, const std::string& na
         made->stopped_ = stopped_;
         held = profiles_.emplace(dir, std::move(made)).first;
     }
-    const Status st = held->second->read_file_bounded(name, max_bytes, out, exists);
-    return st.ok() && !exists ? absent() : st;
+    out = held->second.get();
+    return Status::Ok();
+}
+
+Status V1Source::read_profile_file(const std::string& dir, const std::string& name, std::size_t max_bytes, std::string& out,
+                                   bool& exists) {
+    out.clear();
+    exists = false;
+    V1Source* profile = nullptr;
+    if (const Status st = open_profile(dir, name, profile); !st.ok()) return st;
+    if (profile != nullptr) {
+        if (const Status st = profile->read_file_bounded(name, max_bytes, out, exists); !st.ok()) return st;
+    }
+    // Not there: said in the receipt, so that one made after the import is seen by the release.
+    if (!exists) reads_.push_back({"profile:" + dir + "/" + name, 0, std::string(kV1Absent), ""});
+    return Status::Ok();
+}
+
+Status V1Source::read_profile_secret(const std::string& dir, const std::string& name, std::size_t max_bytes,
+                                     vault::SecretBytes& out, bool& exists) {
+    exists = false;
+    V1Source* profile = nullptr;
+    if (const Status st = open_profile(dir, name, profile); !st.ok()) return st;
+    if (profile == nullptr) {
+        reads_.push_back({"profile:" + dir + "/" + name, 0, std::string(kV1Absent), ""});
+        return Status::Ok();
+    }
+    return profile->read_secret(name, max_bytes, out, exists);  // which says one that is not there itself
 }
 
 bool V1Source::profile_has(const std::string& dir, const std::string& name) const {
@@ -1798,6 +1819,18 @@ Status run_import(const ImportOptions& opts, ImportReport& report) {
     std::vector<std::string> wrote;
     if (const Status st = from_store(sink.fs().list(to, wrote), "import: list " + to); !st.ok()) return st;
     report.store = std::find(wrote.begin(), wrote.end(), "store") != wrote.end();
+    if (report.store) {
+        std::unique_ptr<store::Store> written;  // read back from the disk
+        store::OpenOptions so;
+        so.create_if_missing = false;
+        so.read_only = true;
+        if (const Status st = from_store(store::Store::open(*rooted, to + "/store", so, written), "import: read the v2 store back");
+            !st.ok()) {
+            return st;
+        }
+        report.store_seq = written->seq();
+        if (const Status st = v2_server_of(*written, report.server); !st.ok()) return st;
+    }
 
     if (const Status st = sink.write_file(kImportReceiptName, receipt_text(report)); !st.ok()) return st;
     tell(opts.observer, "seal");
@@ -1805,6 +1838,8 @@ Status run_import(const ImportOptions& opts, ImportReport& report) {
         return st;
     }
     if (const Status st = from_store(rooted->sync_dir(to), "import: sync " + to); !st.ok()) return st;
+    // The directory's own name too, and the vault's key's beside it.
+    if (::fsync(parent.get()) != 0) return Status::IoError("import: sync the directory " + to + " is in: " + errno_text(errno));
     tell(opts.observer, "unmark");
     return Status::Ok();
 #endif

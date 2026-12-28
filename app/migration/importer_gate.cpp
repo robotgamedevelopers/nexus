@@ -91,14 +91,22 @@ constexpr const char* kImportAgain =
     "with v1 stopped, import into a new directory and release that one; remove this one and its <directory>-vault-wrap, which "
     "hold every AI's secrets where v1's walls do not keep its AIs out";
 
+// What a receipt says of the v2 store its import wrote: none, or its last sequence and its server id ("-": no registry).
+// Neither: a receipt of an older build, which nothing is released by.
+struct WroteStore {
+    bool none = false;
+    std::uint64_t seq = 0;
+    std::string server;
+};
+
 // Whether opts.from is the directory the import was made from (its receipt's `from` line: a copy of a running v1 has a
 // free lock and the same bytes), and what the import read there is byte for byte as it was (the `read` lines; a file with
 // no line was not there; one that holds a secret has a stamp in place of a hash, and is not opened to read: its inode and
 // times say whether it was written since; a directory of secrets has the names in it). v1 went on working if not: it may have given the held mail, sent a wake or run a prompt since,
 // and what the import holds back would then run twice, and what v1 wrote since would be missing from v2. Not looked at
 // again: a placed build and a note's files, which v1 never changes once written (a note is in notes/notes).
-// `no_store`: the import says it wrote no v2 store.
-Status v1_as_imported(store::Fs& os, const GateOptions& opts, std::vector<std::string>& notices, bool& no_store) {
+// `store`: the v2 store the import says it wrote.
+Status v1_as_imported(store::Fs& os, const GateOptions& opts, std::vector<std::string>& notices, WroteStore& store) {
     const std::string path = opts.to + "/" + kImportReceiptName;
     store::Bytes raw;
     if (const auto rs = os.read_whole(path, raw); !rs.is_ok()) {
@@ -122,7 +130,11 @@ Status v1_as_imported(store::Fs& os, const GateOptions& opts, std::vector<std::s
         if (line.rfind("home\t", 0) == 0) home = line.substr(5);
         if (line.rfind("client\t", 0) == 0) client = line.substr(7);
         if (line == "stopped\t1") whole = true;
-        if (line == "store\t0") no_store = true;
+        if (line == "store\t0") store.none = true;
+        if (line.rfind("store\t1\t", 0) == 0) {
+            store.seq = std::strtoull(line.c_str() + 8, nullptr, 10);
+            store.server = line.substr(std::min(line.find('\t', 8), line.size() - 1) + 1);
+        }
         // Who starts with no definition, and what is to be checked of it, is said again here: the last word before v2 runs.
         if (line.rfind("notice\tidentities\t", 0) == 0) definitions.push_back(line.substr(18));
         if (line.rfind("read\t", 0) != 0) continue;
@@ -199,6 +211,17 @@ Status v1_as_imported(store::Fs& os, const GateOptions& opts, std::vector<std::s
         if (rel.rfind("profile:", 0) == 0) {
             const std::string whole_path = rel.substr(8);
             const auto slash = whole_path.rfind('/');
+            if (then.sha256 == "-") {  // one that may hold a secret: by its stamp
+                std::unique_ptr<V1Source> profile;
+                std::uint64_t size = 0;
+                std::string stamp;
+                if (const Status st = V1Source::open(whole_path.substr(0, slash), profile); !st.ok()) return st;
+                if (const Status st = profile->stamp_file(whole_path.substr(slash + 1), size, stamp, exists); !st.ok()) return st;
+                if (!exists || size != then.size || stamp != then.stamp) {
+                    return Status::Refused("release: v1's " + rel + " is not what this import read: somebody changed it", kImportAgain);
+                }
+                continue;
+            }
             std::string bytes;
             if (const Status st = v1->read_profile_file(whole_path.substr(0, slash), whole_path.substr(slash + 1),
                                                         static_cast<std::size_t>(then.size), bytes, exists);
@@ -576,8 +599,8 @@ Status release_v1_gate(const GateOptions& opts, GateReport& report) {
     if (const Status s = lock.take(opts.from); !s.ok()) return s;
     if (opts.observer) opts.observer->on_step("locked", nullptr);
 
-    bool no_store = false;
-    if (const Status s = v1_as_imported(*os, opts, report.notices, no_store); !s.ok()) return s;
+    WroteStore wrote;
+    if (const Status s = v1_as_imported(*os, opts, report.notices, wrote); !s.ok()) return s;
     GateReport rep;
     rep.notices = report.notices;
     if (const Status s = window_since(*os, opts, rep.notices); !s.ok()) return s;
@@ -586,7 +609,7 @@ Status release_v1_gate(const GateOptions& opts, GateReport& report) {
     // whose store is gone, is no import any more.
     struct stat sst {};
     if (::lstat((opts.to + "/store").c_str(), &sst) != 0 && errno == ENOENT) {
-        if (!no_store) {
+        if (!wrote.none) {
             return Status::Refused("release: the v2 store this import wrote, " + opts.to + "/store, is not there", kImportAgain);
         }
         report = std::move(rep);
@@ -598,6 +621,15 @@ Status release_v1_gate(const GateOptions& opts, GateReport& report) {
     if (const auto s = store::Store::open(opts.store_fs != nullptr ? *opts.store_fs : *os, opts.to + "/store", so, st); !s.is_ok()) {
         return Status::Refused("release: the v2 store does not open (a v2 engine that has it open holds it): " +
                                s.message());
+    }
+    // The very store of this import, whole: one made anew in its place, another import's, or one that lost its end has no
+    // work of v1's in it, or not all, and to call that released would lose it.
+    std::string server;
+    if (const Status s = v2_server_of(*st, server); !s.ok()) return s;
+    if (wrote.server.empty() || server != (wrote.server == "-" ? std::string() : wrote.server) || st->seq() < wrote.seq) {
+        return Status::Refused("release: the v2 store in " + opts.to + "/store is not the one this import wrote, or not all of it (the "
+                               "receipt has sequence " + std::to_string(wrote.seq) + " of server " + wrote.server + ", the store " +
+                               std::to_string(st->seq()) + " of " + (server.empty() ? std::string("none") : server) + ")", kImportAgain);
     }
     if (opts.opened) opts.opened(*st);
     Release r(*st, rep, opts.piece_bytes);

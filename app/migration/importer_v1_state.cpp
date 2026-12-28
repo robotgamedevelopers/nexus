@@ -98,6 +98,18 @@ std::string v1_server_id(std::string_view epoch) {
            hex.substr(20, 12);
 }
 
+Status v2_server_of(const store::Store& st, std::string& out) {
+    out.clear();
+    const auto rec = st.get("bus.meta", "state");
+    if (!rec) return Status::Ok();
+    bus::BusState meta;
+    if (const auto ds = bus::decode_meta(std::string(rec->value.begin(), rec->value.end()), meta); !ds.ok) {
+        return Status::Corrupt("the v2 store's bus registry does not decode: " + ds.message);
+    }
+    out = meta.server_guid;
+    return Status::Ok();
+}
+
 Status open_v2_store(ImportSink& v2, std::string_view kind, std::unique_ptr<store::Store>& out) {
     out.reset();
     std::vector<std::string> names;

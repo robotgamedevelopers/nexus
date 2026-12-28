@@ -121,13 +121,45 @@ void carried() {
     check(receipt.find("policy.star") == std::string::npos && receipt.find("PLANTED") == std::string::npos,
           "and reads nothing else of the profile");
     const auto said = r.said();
-    check(said.size() == 2 && said[0].find("/made/up/nova-config answers") != std::string::npos &&
+    check(said.size() == 3 && said[0].find("/made/up/nova-config answers") != std::string::npos &&
               said[0].find("alder (claude), birch (claude)") != std::string::npos && said[1].find("work-routes.json") != std::string::npos,
           "what is to be checked is said, and the routes v2 has not");
+    check(said.back().rfind("NO SERVER CONFIG", 0) == 0 && !fs::exists(r.to + "/profile"), "a profile with no config.json is said");
     check(receipt.find("no_definition") == std::string::npos, "no AI is left without one");
     std::vector<std::string> again;
     const Status rs = r.release(again);
     check(rs.ok() && again.size() >= 2 && again[0] == said[0], "the release says it again: " + rs.message);
+}
+
+// The server's config.json, which may hold a secret: where v2 reads it, byte for byte, this login's alone, and nothing of
+// it anywhere else. The release sees one that changed.
+void server_config() {
+    const std::string config = "{\"git_hosts\":{\"git.example\":{\"token\":\"PLANTED-9\"}},\"ssh_logins\":[]}\n";
+    Run r;
+    fixture_put(r.profile + "/config.json", config);
+    const Status st = r.import();
+    check(st.ok(), "the import succeeds: " + st.message);
+    const std::string at = r.to + "/profile/config.json";
+    check(slurp(at) == config, "it is v1's, byte for byte");
+    check((fs::status(at).permissions() & fs::perms::all) == (fs::perms::owner_read | fs::perms::owner_write) &&
+              (fs::status(r.to + "/profile").permissions() & fs::perms::all) == fs::perms::owner_all,
+          "and this login's alone");
+    const std::string receipt = slurp(r.to + "/" + kImportReceiptName);
+    const std::string line = "read\tprofile:" + r.profile + "/config.json\t";
+    check(receipt.find(line) != std::string::npos && receipt.find("PLANTED") == std::string::npos &&
+              receipt.find(sha256_hex_str(config)) == std::string::npos,
+          "the receipt names it, and has nothing of what is in it");
+    for (const auto& said : r.said()) check(said.find("PLANTED") == std::string::npos, "nor a notice");
+    std::vector<std::string> said;
+    fixture_put(r.profile + "/config.json", config + " ");
+    const Status changed = r.release(said);
+    check(changed.code == StatusCode::Refused && changed.message.find("config.json") != std::string::npos &&
+              changed.message.find("PLANTED") == std::string::npos,
+          "changed since, it refuses the release: " + changed.message);
+
+    Run big;
+    fixture_put(big.profile + "/config.json", std::string(64 * 1024 + 1, ' '));
+    check(big.import().code == StatusCode::Refused, "one over 64 KiB is refused");
 }
 
 void none() {
@@ -342,6 +374,7 @@ void changed_meanwhile() {
 
 int main() {
     carried();
+    server_config();
     none();
     some();
     no_account();

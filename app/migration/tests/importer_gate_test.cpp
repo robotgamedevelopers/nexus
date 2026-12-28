@@ -476,6 +476,8 @@ void said_once() {
         make_v1_from(v1, from);
         ImportOptions o;
         o.from = v1;
+        o.home_dir = v1 + "-home";
+        fs::create_directories(o.home_dir);
         o.to = to;
         ImportReport irep;
         check(run_import(o, irep).ok(), "a v1 that had said to go on imports");
@@ -580,6 +582,34 @@ void store_gone() {
     Status st = release(v1, to, rep);
     check(st.code == StatusCode::Refused && st.message.find("/store, is not there") != std::string::npos,
           "without its store the release refuses: " + st.message);
+    const auto refused = [&](const std::string& what) {
+        const Status s = release(v1, to, rep);
+        check(s.code == StatusCode::Refused && s.message.find("/store") != std::string::npos && rep.sessions == 0, what + ": " + s.message);
+        fs::remove_all(to + "/store");
+    };
+    fs::create_directories(to + "/store");
+    refused("an empty directory in its place refuses");
+    {
+        const auto os = store::make_os_fs();
+        std::unique_ptr<store::Store> fresh;
+        check(store::Store::open(*os, to + "/store", store::OpenOptions{}, fresh).is_ok(), "a new store is made");
+    }
+    refused("and a new store with nothing in it");
+    check(import(v1, t.path + "/other").ok(), "the same v1 imports again");
+    fs::copy(t.path + "/other/store", to + "/store", fs::copy_options::recursive);
+    refused("and another import's store, though it has the same in it");
+    fs::copy(t.path + "/kept", to + "/store", fs::copy_options::recursive);
+    fs::path longest;
+    for (const auto& e : fs::directory_iterator(to + "/store")) {
+        if (e.path().filename().string().rfind("log", 0) == 0 && (longest.empty() || e.file_size() > fs::file_size(longest))) longest = e.path();
+    }
+    check(!longest.empty() && fs::file_size(longest) > 64, "the store has a log");
+    fs::resize_file(longest, fs::file_size(longest) - 20);
+    {
+        const Status s = release(v1, to, rep);
+        check(!s.ok() && rep.sessions == 0, "and one that lost its end: " + s.message);
+        fs::remove_all(to + "/store");
+    }
     fs::rename(t.path + "/kept", to + "/store");
     st = release(v1, to, rep);
     check(st.ok() && rep.sessions == 2, "with it again, it releases: " + st.message);

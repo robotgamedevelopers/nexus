@@ -87,7 +87,7 @@ public:
             settings(text, "window_setting", {"nova-config", "server", "server-command"}, {});
             if (const Status st = policy(*v1.client(), "client"); !st.ok()) return st;
         }
-        for (const char* name : {"nightly", "ssh-identities.json", "push-guard", "profile"}) {
+        for (const char* name : {"nightly", "push-guard", "profile"}) {
             if (type_of(v1, name) != std::filesystem::file_type::not_found) left_["installed"].insert(name);
         }
         say("setting", "v1's settings v2 does not have, not carried");

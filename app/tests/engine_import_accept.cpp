@@ -450,7 +450,7 @@ int counts(const std::string& dir) {
     if (!nexus::app::engine::A2ReserveStore(*st).load(capacity, leases).ok()) return fail("the pool does not load");
     std::printf("reserve capacity %d leases %zu\n", capacity, leases.size());
     for (const std::string kind : {"cairn", "fleet-config", "nexus-config/credentials.json", "nova-registry.json",
-                                   "services.json", "tool-grants"}) {
+                                   "services.json", "ssh-identities.json", "tool-grants"}) {
         lines.clear();
         const std::string at = dir + (kind == "nova-registry.json" ? "/nexus-config/" : "/");  // v2 keeps that one there
         std::vector<std::filesystem::path> all{at + kind};

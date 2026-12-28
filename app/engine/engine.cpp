@@ -1857,8 +1857,14 @@ Status UnifiedServerEngine::open_components(
     roster_account_lists_ = loaded.account_lists;
     roster_account_names_ = std::move(loaded.account_names);
     std::error_code ec;
+    const bool new_state = !std::filesystem::exists(cfg_.state_dir + "/store", ec);
     std::filesystem::create_directories(cfg_.state_dir + "/store", ec);
     std::filesystem::create_directories(cfg_.state_dir + "/vault", ec);
+    if (new_state) {
+        // The state directory's own name, for the store in it (Store::open syncs the state directory itself).
+        const auto parent = std::filesystem::path(cfg_.state_dir).parent_path();
+        if (!parent.empty()) (void)store::make_os_fs()->sync_dir(parent.string());
+    }
     std::filesystem::create_directories(cfg_.state_dir + "/work", ec);
     std::filesystem::create_directories(cfg_.state_dir + "/tmp", ec);
     for (const std::string& ai_name : roster_ais_) {
