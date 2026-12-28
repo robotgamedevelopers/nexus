@@ -380,6 +380,49 @@ void idle_with_a_new_model(Rig& r) {
     r.answers = false;
 }
 
+// A driver-only exit while setModel is pending must return the original person prompt, not a recovery wake.
+void a_driver_exit_returns_the_person_prompt_waiting_for_the_model() {
+    Rig r("model-a");
+    idle_with_a_new_model(r);
+    const std::string first = "person opener not yet written";
+    const std::string later = "person prompt already queued";
+    r.prompt(first.c_str());
+    CHECK(r.written.back().get_str("method") == "session/setModel");
+    r.prompt(later.c_str());
+    CHECK(r.count("turn/start") == 1);
+
+    const auto old_pid = r.mgr->driver_pid("s");
+    r.host.exit_all(1);
+    r.polls(1);
+    const auto record = r.store->get(DriverSessionManager::kSessionKind, "s");
+    SessionSnapshot stored;
+    CHECK(record && decode_session_record(st::ByteSpan(record->value), stored).is_ok());
+    CHECK(stored.open_turn == 0 && stored.queue.size() == 2);
+    CHECK(stored.queue.front().text == first && stored.queue.front().shown && !stored.queue.front().is_wake);
+    CHECK(stored.queue.back().text == later && !stored.queue.back().shown);
+
+    r.answers = true;
+    r.polls(16);
+    CHECK(r.mgr->driver_pid("s") > 0 && r.mgr->driver_pid("s") != old_pid);
+    CHECK(r.count("turn/start") == 2);
+    const auto first_sent = r.last("turn/start").get("params")->get_str("displayText").value_or("");
+    const std::string suffix = "\n\n" + first;
+    CHECK(first_sent == first ||
+          (first_sent.size() >= suffix.size() &&
+           first_sent.compare(first_sent.size() - suffix.size(), suffix.size(), suffix) == 0));
+
+    for (const std::string id : {"after-exit-first", "after-exit-later"}) {
+        r.say(muse_answers::result(r.last("turn/start").get("id")->dump(), R"({"turnId":")" + id + R"("})"));
+        r.say(R"({"jsonrpc":"2.0","method":"turn/completed","params":{"sessionId":"root","turnId":")" + id +
+              R"(","terminal":"completed"}})");
+        CHECK(r.count("turn/start") == 3);
+        CHECK(r.last("turn/start").get("params")->get_str("displayText") == later);
+    }
+    r.now += 130'000;
+    r.polls(4);
+    CHECK(r.count("turn/start") == 3 && r.snap().open_turn == 0 && r.snap().queue.empty());
+}
+
 // The model request alone does not hand Muse the prompt. Keep it through an ordered stop in that interval.
 void ordered_stop_keeps_the_prompt_waiting_for_the_model() {
     const std::string first = "prompt waiting for the model";
@@ -781,6 +824,7 @@ int main() {
     RUN(a_model_and_an_effort_chosen_since_reach_muse());
     RUN(a_refused_model_keeps_the_prompt());
     RUN(a_stop_before_the_prompt_goes_ends_the_turn());
+    RUN(a_driver_exit_returns_the_person_prompt_waiting_for_the_model());
     RUN(ordered_stop_keeps_the_prompt_waiting_for_the_model());
     RUN(a_model_timeout_returns_the_persons_prompt_once());
     RUN(another_turns_end_does_not_end_the_waiting_one());
