@@ -5,6 +5,7 @@
 #include "json.h"
 #include "muse_answers.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>

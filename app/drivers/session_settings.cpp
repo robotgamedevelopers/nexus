@@ -12,9 +12,14 @@
 //     fails the turn (driver.ts revertTo).
 //   - One put back to the harness's default, which v1's server has no way to tell a driver, ends the idle driver: the next starts on the
 //     defaults, in the same conversation (src/server/supervisor.cpp Supervisor::retire).
-//   - Grok and Antigravity are never given a model or an effort in v2, at their start or later: v1 set both on the
-//     session through the options the harness lists (drivers/rpc/nexus_rpc/backends.py acp_select). Until the adapter
-//     does (roadmap row 1.16), the choice is kept and shown, and does not reach them.
+//   - Grok and Antigravity are told on the live session, as v1 tells it (drivers/rpc/nexus_rpc/backends.py
+//     acp_select): a session/set_config_option carrying the listed option's configId and the choice, ahead of the
+//     prompt that needs it. When the session lists no model option, the model goes by session/set_model instead
+//     (backends.py:2350). An alpha model the session does not list, while it runs one of that family, names the
+//     session's own model: nothing is sent. An effort the session does not offer, or no effort option at all, goes
+//     back with v1's refusal in the conversation (v1 fails the turn with it); a refused set goes back the same way,
+//     as Claude's does. One put back to the harness's default ends the idle driver instead: v1 never sends the
+//     default to an ACP session either, so the next driver starts on it.
 //   - Muse is given its model by session/setModel, ahead of the prompt that needs it (muse_host.cpp), and its effort as
 //     turn/start's reasoningEffort (backends.py muse_prompt).
 // A driver is never ended for a setting while a child agent, or a turn Claude began itself, runs in it: the setting waits
@@ -22,6 +27,8 @@
 #include "sessions.h"
 
 #include "json.h"
+
+#include <algorithm>
 
 #include <utility>
 
@@ -60,14 +67,14 @@ std::string claude_control(const std::string& id, JsonValue::Object request) {
 } // namespace
 
 bool DriverSessionManager::setting_needs_new_driver(const Runtime& rt) {
+    // Back to the harness's default, which no tell undoes (above): the idle driver ends and the next starts on it.
     const auto& cfg = rt.snap.config;
-    if (cfg.harness == Harness::Grok || cfg.harness == Harness::Antigravity) return false;  // never given either
     return (!rt.settings.model.empty() && cfg.model.empty()) || (!rt.settings.effort.empty() && cfg.effort.empty());
 }
 
 Status DriverSessionManager::apply_settings(Runtime& rt) {
     if (!rt.proc || !rt.snap.driver_alive || rt.snap.open_turn != 0 || rt.closing_since_ms) return Status::ok();
-    const auto& cfg = rt.snap.config;
+    auto& cfg = rt.snap.config;
     auto& used = rt.settings;
     if (used.model == cfg.model && used.effort == cfg.effort) return Status::ok();
     // Idle, and Claude in no turn of its own: nothing is cut, and none is owed a notice (start_gate.cpp asks the same).
@@ -76,8 +83,8 @@ Status DriverSessionManager::apply_settings(Runtime& rt) {
         return Status::ok();
     }
     // One going back to its default waits for the fresh driver; the other is told now.
-    const bool tell_model = used.model != cfg.model && !cfg.model.empty();
-    const bool tell_effort = used.effort != cfg.effort && !cfg.effort.empty();
+    bool tell_model = used.model != cfg.model && !cfg.model.empty();
+    bool tell_effort = used.effort != cfg.effort && !cfg.effort.empty();
     if (cfg.harness == Harness::Claude) {
         if (tell_model) {
             const std::string id = "model-" + std::to_string(rt.next_req_id++);
@@ -97,6 +104,68 @@ Status DriverSessionManager::apply_settings(Runtime& rt) {
             request["settings"] = JsonValue(std::move(settings));
             if (const Status ws = rt.proc->write_line(claude_control(id, std::move(request))); !ws.is_ok()) return ws;
             used.asked[id] = Runtime::Settings::Asked{false, used.effort, cfg.effort};
+        }
+    }
+    if (cfg.harness == Harness::Grok || cfg.harness == Harness::Antigravity) {
+        const char* name = cfg.harness == Harness::Grok ? "Grok" : "Antigravity";
+        const std::string& sid = rt.snap.vendor_session_id;
+        if ((tell_model || tell_effort) && sid.empty()) return Status::ok();  // its session is not open yet
+        if (tell_model) {
+            if (const auto opt = rt.adapter->acp_model_option()) {
+                const bool alpha = std::all_of(cfg.model.begin(), cfg.model.end(), [](char c) {
+                    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+                });
+                const bool listed =
+                    std::find(opt->offered.begin(), opt->offered.end(), cfg.model) != opt->offered.end();
+                if (!(alpha && !listed && opt->current.rfind(cfg.model + "-", 0) == 0)) {
+                    const std::string id = std::to_string(rt.next_req_id);
+                    if (Status ws = rt.proc->write_line(
+                            rt.adapter->encode_acp_set_config(rt.next_req_id, sid, opt->id, cfg.model));
+                        !ws.is_ok())
+                        return ws;
+                    used.asked[id] = Runtime::Settings::Asked{true, used.model, cfg.model};
+                    ++rt.next_req_id;
+                }
+            } else {
+                const std::string id = std::to_string(rt.next_req_id);
+                if (Status ws =
+                        rt.proc->write_line(rt.adapter->encode_acp_set_model(rt.next_req_id, sid, cfg.model));
+                    !ws.is_ok())
+                    return ws;
+                used.asked[id] = Runtime::Settings::Asked{true, used.model, cfg.model};
+                ++rt.next_req_id;
+            }
+        }
+        if (tell_effort) {
+            const auto opt = rt.adapter->acp_effort_option();
+            const bool listed =
+                opt && (opt->offered.empty() ||
+                        std::find(opt->offered.begin(), opt->offered.end(), cfg.effort) != opt->offered.end());
+            if (listed) {
+                const std::string id = std::to_string(rt.next_req_id);
+                if (Status ws = rt.proc->write_line(
+                        rt.adapter->encode_acp_set_config(rt.next_req_id, sid, opt->id, cfg.effort));
+                    !ws.is_ok())
+                    return ws;
+                used.asked[id] = Runtime::Settings::Asked{false, used.effort, cfg.effort};
+                ++rt.next_req_id;
+            } else {
+                // v1 fails the turn with this (acp_select); before any turn is open, the choice goes back instead.
+                const std::string chosen = cfg.effort;
+                const std::string whose = cfg.model.empty() ? "this model" : cfg.model;
+                cfg.effort.clear();
+                if (rt.adapter) rt.adapter->set_parent_model_effort(cfg.model, cfg.effort);
+                std::string levels;
+                if (opt) {
+                    for (const auto& lv : opt->offered) levels += (levels.empty() ? "" : ", ") + lv;
+                }
+                const std::string why = opt ? (std::string(name) + " offers " + levels + " effort for " + whose +
+                                               ", not " + chosen + ".")
+                                            : (std::string(name) + " has no effort levels for " + whose +
+                                               "; it runs at the model's own.");
+                (void)append_mid_turn_notice(cfg.session_id, why);
+                tell_effort = false;
+            }
         }
     }
     if (tell_model) used.model = cfg.model;
@@ -128,6 +197,43 @@ bool DriverSessionManager::settings_answered(Runtime& rt, std::string_view line)
         return false;       // the turn's own line still
     }
     auto& asked = rt.settings.asked;
+    if (!asked.empty() && line.find("control_response") == std::string_view::npos &&
+        (rt.snap.config.harness == Harness::Grok || rt.snap.config.harness == Harness::Antigravity)) {
+        JsonValue doc;
+        if (!parse_json(line, doc, proto::kMaxVendorLineBytes).is_ok() || !doc.is_object()) return false;
+        const auto id = doc.get_u64("id");
+        if (!id) return false;
+        const auto it = asked.find(std::to_string(*id));
+        if (it == asked.end()) return false;
+        const auto was = std::move(it->second);
+        asked.erase(it);
+        const char* name = rt.snap.config.harness == Harness::Grok ? "Grok" : "Antigravity";
+        if (const JsonValue* err = doc.get("error")) {
+            // Refused: the driver runs on with what it had, and the session says that, as Claude's refusal does.
+            auto& cfg = rt.snap.config;
+            std::string& used = was.model ? rt.settings.model : rt.settings.effort;
+            std::string& chosen = was.model ? cfg.model : cfg.effort;
+            for (auto& pending : asked) {
+                if (pending.second.model == was.model && pending.second.before == was.chosen)
+                    pending.second.before = was.before;
+            }
+            if (used == was.chosen) used = was.before;
+            if (chosen == was.chosen) chosen = was.before;
+            if (rt.adapter) rt.adapter->set_parent_model_effort(cfg.model, cfg.effort);
+            (void)append_mid_turn_notice(
+                cfg.session_id, std::string(name) + " did not take the " + (was.model ? "model" : "effort") + " " +
+                                    was.chosen + ": " + err->get_str("message").value_or("no reason given") +
+                                    "; it stays as it was");
+            return true;
+        }
+        if (const JsonValue* result = doc.get("result");
+            result && result->is_object() && rt.adapter) {
+            if (const JsonValue* cfgs = result->get("configOptions"); cfgs && cfgs->as_array()) {
+                rt.adapter->apply_acp_config_options(*cfgs);
+            }
+        }
+        return true;
+    }
     if (asked.empty() || line.find("control_response") == std::string_view::npos) return false;
     JsonValue doc;
     if (!parse_json(line, doc, proto::kMaxVendorLineBytes).is_ok() || !doc.is_object() ||
