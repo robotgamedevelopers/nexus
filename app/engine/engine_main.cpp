@@ -170,6 +170,14 @@ int main(int argc, char** argv) {
                     eng.active_wall_plan().ok() ? "ok" : "refused",
                     eng.loaded_starlark_modules(),
                     eng.passed_starlark_tests(), eng.import_held() ? " ais=held" : "");
+        // An imported server, before the person's word: whether each AI's program would get its wall, with nothing started.
+        for (const std::string& sid : eng.import_held() ? eng.drivers().session_ids() : std::vector<std::string>{}) {
+            const auto* snap = eng.drivers().session(sid);
+            if (snap == nullptr || snap->config.binary.empty()) continue;
+            const auto ws = eng.drivers().check_wall(sid);
+            std::printf("wall of %s, session %s: %s\n", snap->config.ai_name.c_str(), sid.c_str(),
+                        ws.is_ok() ? "ok" : ("REFUSED: " + ws.message()).c_str());
+        }
         return 0;
     }
 

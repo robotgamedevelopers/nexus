@@ -489,6 +489,9 @@ public:
     void set_login_gate(LoginGate fn) { login_gate_ = std::move(fn); }
     // No driver starts, whoever asks: an imported server before the person's word (app/engine/import_hold.h).
     void hold_all_starts(bool held) { all_starts_held_ = held; }
+    // Whether a start of this session would get its wall: as start_driver builds it, and nothing is started or written. Ok for
+    // the admin, who has none.
+    [[nodiscard]] Status check_wall(const std::string& session_id) const;
     Status login_answered(const std::string& account, std::uint64_t now_ms);
     // Whether the session's start waits for one of its needs now, with no driver.
     bool start_waits(const std::string& session_id) const;
@@ -1009,6 +1012,7 @@ private:
         bool ended_work = false, returned = false, summary = false;
     };
     std::string turn_prompt(const Runtime& rt, std::string_view prompt, bool is_peer, bool shown, const TurnWords& with) const;
+    HarnessLaunchOptions launch_options(const SessionConfig& config, const std::string& resume, bool admin) const;
     // Drops a harness session that cannot be resumed where the session works now (SessionSnapshot::vendor_session_dir).
     void drop_session_of_other_dir(Runtime& rt);
     // Claude does not have the conversation it was told to go on in (v1's session-not-found): the next one starts

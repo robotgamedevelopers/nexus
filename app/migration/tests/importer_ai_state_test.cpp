@@ -10,6 +10,7 @@
 //   none        a v1 with none of it: every kind counts 0, no store is made, no notice
 #include "../importer.h"
 #include "../importer_gate.h"
+#include "../importer_v1_state.h"
 #include "importer_v1_fixture.h"
 
 #include "../../bus/types.h"

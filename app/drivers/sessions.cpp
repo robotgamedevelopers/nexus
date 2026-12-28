@@ -1760,6 +1760,63 @@ Status DriverSessionManager::apply_committed_instructions(const std::string& ses
 
 bool DriverSessionManager::mock_harness_allowed_in_build() noexcept { return NEXUS_DRIVERS_MOCK_HARNESS != 0; }
 
+HarnessLaunchOptions DriverSessionManager::launch_options(const SessionConfig& config, const std::string& resume, bool admin) const {
+    HarnessLaunchOptions lopts;
+    lopts.harness = config.harness;
+    lopts.binary = config.binary;
+    lopts.account_home = config.account_home;
+    lopts.resume_session = resume;
+    lopts.model = config.model;
+    lopts.effort = config.effort;
+    lopts.include_project_tools = config.include_project_tools;
+    lopts.max_subagents = config.max_subagents;
+    lopts.memory_off = config.memory_off;
+    lopts.wall.admin = admin;
+    // Every non-admin seat that reaches here is wrapped by the engine's wall below, or does not start: with no
+    // wrapper it was refused above, and a wrapper that fails returns before the spawn. (A non-admin Mock in a test
+    // build is the one unwalled case; it gets no Claude flags.)
+    lopts.walled_by_engine = !admin && config.harness != Harness::Mock && has_wall();
+    lopts.wall.limited = config.limited;
+    lopts.wall.cwd = config.project_dir;
+    lopts.wall.memory_dir = config.memory_dir;
+    lopts.wall.read_dirs = config.read_dirs;
+    lopts.wall.keep_out = config.keep_out;
+    lopts.wall.deny_write = config.deny_write;
+    if (config.net_tcp.has_value()) lopts.wall.net_tcp = *config.net_tcp;
+    // The base environment, by harness (row 1.14): a Claude driver's names are read from the engine's environment by
+    // name, never the engine's whole environment, and a walled one's PATH and SHELL name only directories its wall
+    // reads; the rpc harnesses get v1's fixed PATH.
+    {
+        std::vector<std::string> reach = walled_system_reach_;
+        if (!config.project_dir.empty()) reach.push_back(config.project_dir);
+        if (!config.account_home.empty()) reach.push_back(config.account_home);
+        reach.insert(reach.end(), config.read_dirs.begin(), config.read_dirs.end());
+        lopts.base_env = driver_base_env(config.harness, engine_env_, admin, reach);
+    }
+    return lopts;
+}
+
+Status DriverSessionManager::check_wall(const std::string& session_id) const {
+    const auto it = sessions_.find(session_id);
+    if (it == sessions_.end()) return Status::not_found("unknown session: " + session_id);
+    const SessionConfig& config = it->second.snap.config;
+    const bool admin = seat_is_admin(config.ai_name);
+    if (admin || config.harness == Harness::Mock) return Status::ok();
+    if (!has_wall()) return Status::refused("no wall is set");
+    const HarnessLaunchOptions lopts = launch_options(config, {}, admin);
+    HarnessLaunchSpec spec;
+    if (Status ls = build_launch_spec(lopts, spec); !ls.is_ok()) return ls;
+    std::vector<int> fds;
+    const Status ws = wall_env_wrapper_ ? wall_env_wrapper_(config, lopts, spec.argv, fds, spec.env)
+                                        : wall_wrapper_(config, lopts, spec.argv, fds);
+#if !defined(_WIN32)
+    for (const int fd : fds) {
+        if (fd >= 3) ::close(fd);
+    }
+#endif
+    return ws;
+}
+
 Status DriverSessionManager::start_driver(const std::string& session_id, std::vector<int> preserve_fds,
                                           std::optional<int> dial_fd) {
     if (closed_) return Status::refused("driver manager is closed and no wall is set");
@@ -1815,38 +1872,7 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
     if (Status gs = pass_start_gate(rt, ready); !gs.is_ok() || !ready) return gs;
 
     drop_session_of_other_dir(rt);
-    HarnessLaunchOptions lopts;
-    lopts.harness = rt.snap.config.harness;
-    lopts.binary = rt.snap.config.binary;
-    lopts.account_home = rt.snap.config.account_home;
-    lopts.resume_session = rt.snap.vendor_session_id;
-    lopts.model = rt.snap.config.model;
-    lopts.effort = rt.snap.config.effort;
-    lopts.include_project_tools = rt.snap.config.include_project_tools;
-    lopts.max_subagents = rt.snap.config.max_subagents;
-    lopts.memory_off = rt.snap.config.memory_off;
-    lopts.wall.admin = admin;
-    // Every non-admin seat that reaches here is wrapped by the engine's wall below, or does not start: with no
-    // wrapper it was refused above, and a wrapper that fails returns before the spawn. (A non-admin Mock in a test
-    // build is the one unwalled case; it gets no Claude flags.)
-    lopts.walled_by_engine = !admin && rt.snap.config.harness != Harness::Mock && has_wall();
-    lopts.wall.limited = rt.snap.config.limited;
-    lopts.wall.cwd = rt.snap.config.project_dir;
-    lopts.wall.memory_dir = rt.snap.config.memory_dir;
-    lopts.wall.read_dirs = rt.snap.config.read_dirs;
-    lopts.wall.keep_out = rt.snap.config.keep_out;
-    lopts.wall.deny_write = rt.snap.config.deny_write;
-    if (rt.snap.config.net_tcp.has_value()) lopts.wall.net_tcp = *rt.snap.config.net_tcp;
-    // The base environment, by harness (row 1.14): a Claude driver's names are read from the engine's environment by
-    // name, never the engine's whole environment, and a walled one's PATH and SHELL name only directories its wall
-    // reads; the rpc harnesses get v1's fixed PATH.
-    {
-        std::vector<std::string> reach = walled_system_reach_;
-        if (!rt.snap.config.project_dir.empty()) reach.push_back(rt.snap.config.project_dir);
-        if (!rt.snap.config.account_home.empty()) reach.push_back(rt.snap.config.account_home);
-        reach.insert(reach.end(), rt.snap.config.read_dirs.begin(), rt.snap.config.read_dirs.end());
-        lopts.base_env = driver_base_env(rt.snap.config.harness, engine_env_, admin, reach);
-    }
+    HarnessLaunchOptions lopts = launch_options(rt.snap.config, rt.snap.vendor_session_id, admin);
     release_runtime_seat_mcp(rt);
 
     std::optional<SeatMcpBinding> acquired_mcp;
