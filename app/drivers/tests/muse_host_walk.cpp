@@ -27,6 +27,8 @@ struct Record {
     std::size_t queue = 0, wakes = 0;
     bool wake_head = false, recovery_closing = false;
     DriverRecoveryWalkProbe::Facts exit_poll{};
+    Recovery after{};
+    bool healthy = false, stopped = false;
     std::uint64_t poll_now = 0;
     bool exiting = false, exit_ready = false, idle = false;
     int m = 0, c = 0, model = 0;
@@ -109,6 +111,8 @@ int main(int argc, char** argv) {
                                                        [](const auto& prompt) { return prompt.is_wake; }));
         r.wake_head = !s.queue.empty() && s.queue.front().is_wake;
         r.recovery_closing = DriverRecoveryWalkProbe::recovery_closing(*mgr, "s");
+        r.stopped = s.stopped_by_person;
+        r.after = DriverRecoveryWalkProbe::read(*mgr, "s").recovery;
         r.told = r.alive && told;
         r.ask = r.alive ? ask : "";
         r.model = ask_model;
@@ -120,6 +124,9 @@ int main(int argc, char** argv) {
         Record r;
         const std::string state(mgr->codex_boot_state("s"));
         const SessionSnapshot& s = *mgr->session("s");
+        // The recovery window can expire on the first poll of a response, including a two-poll timeout.
+        r.healthy = !s.driver_down && !s.last_turn_errored;
+        r.poll_now = now + 10;
         const bool starting = state != "none" && state != "ready";
         switch (roll(12)) {
             case 0:
@@ -209,6 +216,7 @@ int main(int argc, char** argv) {
                 // Its 45 s pass. The answer that never came is not asked for again.
                 ask.clear();
                 now += DriverSessionManager::kCodexBootStepTimeoutMs;
+                r.poll_now = now + 10;
                 for (int i = 0; i < 2; ++i) (void)mgr->poll_session("s", 0, now += 10);
                 r.op = "late";
                 break;
@@ -227,6 +235,7 @@ int main(int argc, char** argv) {
                     now += 1000;
                     r.exit_poll = DriverRecoveryWalkProbe::read(*mgr, "s");
                     r.poll_now = now;
+                    r.healthy = !r.exit_poll.down && !mgr->session("s")->last_turn_errored;
                     r.exiting = r.exit_poll.pid == old_pid;
                     // exit_all affects only the old mock, whose reads drain through EOF after exit.
                     r.exit_ready = r.exiting;
@@ -260,11 +269,13 @@ int main(int argc, char** argv) {
           << b(t.alive) << ", open |-> " << b(t.open) << ", told |-> " << b(t.told) << ", queue |-> " << t.queue
           << ", mode |-> " << b(t.mode) << ", same |-> " << b(t.same) << ", m |-> " << t.m << ", c |-> " << t.c
           << ", model |-> " << t.model << ", wakes |-> " << t.wakes << ", wakeHead |-> " << b(t.wake_head)
-          << ", recoveryClosing |-> " << b(t.recovery_closing)
-          << ", poll |-> [now |-> " << t.poll_now << ", recoveryAt |-> " << t.exit_poll.recovery.at_ms
+          << ", recoveryClosing |-> " << b(t.recovery_closing) << ", stopped |-> " << b(t.stopped)
+          << ", debt |-> [owed |-> " << b(t.after.owed) << ", work |-> " << b(t.after.work)
+          << ", due |-> " << t.after.at_ms << ", wait |-> " << t.after.wait_ms
+          << ", count |-> " << t.after.run << ", forget |-> " << t.after.forget_ms << "]"
+          << ", poll |-> [now |-> " << t.poll_now << ", healthy |-> " << b(t.healthy)
           << ", exiting |-> " << b(t.exiting) << ", exitReady |-> " << b(t.exit_ready) << ", idle |-> " << b(t.idle)
-          << ", recoveryOwed |-> " << b(t.exit_poll.recovery.owed)
-          << ", recoveryWork |-> " << b(t.exit_poll.recovery.work) << ", workOwed |-> " << b(t.exit_poll.work_owed)
+          << ", workOwed |-> " << b(t.exit_poll.work_owed)
           << ", polled |-> " << b(t.exit_poll.polled) << ", down |-> " << b(t.exit_poll.down)
           << ", held |-> " << b(t.exit_poll.held) << ", reaping |-> " << b(t.exit_poll.reaping)
           << ", closing |-> " << b(t.exit_poll.closing) << ", failedStartLimit |-> " << b(t.exit_poll.failed_start_limit)
