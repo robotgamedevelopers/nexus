@@ -819,7 +819,7 @@ void test_driver_env_allow_list_from_engine() {
         CHECK(env_names(*env) == expected);
         CHECK(env->count("HOME") == 1 && env->at("HOME") == acct + "/codex");
 #if !defined(_WIN32)
-        CHECK(env->count("PATH") == 1 && env->at("PATH") == "/bin:/usr/bin");
+        CHECK(env->count("PATH") == 1 && env->at("PATH") == engine_env.at("PATH"));
 #endif
     }
     eng.close();
