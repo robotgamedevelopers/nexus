@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <deque>
 #include <map>
@@ -21,13 +22,13 @@ namespace nexus::app::engine {
 namespace {
 // A renewal that is out: written by its worker, read by the loop.
 struct RenewalOut {
-    std::uint64_t started_ms = 0;
-    std::atomic<bool> sending{false};  // its journal is being written, or its request is out
+    std::atomic<std::uint64_t> sending_ms{0};  // since when its journal is being written or its request is out (steady_ms)
     std::atomic<bool> over{false};     // nothing of it is left to do on the disk
 };
 }  // namespace
 
 struct ClaudeRenewalDesk {
+    std::shared_ptr<std::atomic<int>> saving = std::make_shared<std::atomic<int>>(0);  // finished sign-ins
     std::atomic<bool> stopping{false};  // told to every run and lookup: it ends their connecting, never an exchange
     std::vector<std::shared_ptr<RenewalOut>> out;
     ClaudeRenewals book;
@@ -41,6 +42,12 @@ struct ClaudeRenewalDesk {
 namespace {
 // How often the book is asked, when nothing is urgent: its own pace is a minute an account.
 constexpr std::uint64_t kBookMs = 1000;
+
+std::uint64_t steady_ms() {
+    return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                          std::chrono::steady_clock::now().time_since_epoch())
+                                          .count());
+}
 
 void log(const std::string& account, const std::string& text) {
     std::fprintf(stderr, "nexus engine: Claude login of %s: %s\n", account.c_str(), text.c_str());
@@ -168,7 +175,6 @@ void UnifiedServerEngine::tick_claude_renewals(std::uint64_t now_ms) {
         spec.tool_name = "claude-renewal";
         spec.started_at_ms = now_ms;
         auto out = std::make_shared<RenewalOut>();
-        out->started_ms = now_ms;
         desk.out.push_back(out);
         // No descriptor slot is waited for: an account has one run at a time, and its sessions wait while it is out.
         spec.work = [where = std::move(where), ask = std::move(ask), endpoint = desk.endpoint, result, out,
@@ -182,11 +188,11 @@ void UnifiedServerEngine::tick_claude_renewals(std::uint64_t now_ms) {
             *result = renew_claude_sign_in(
                 {store, *endpoint, [&cli] { return drivers::claude_renewal::read_claude_oauth_settings_at(cli); },
                  {},
-                 // Either this sees the stop, or claude_renewals_left_ms sees `sending`.
+                 // Either this sees the stop, or claude_renewals_left_ms sees `sending_ms`.
                  [&out, &keep] {
-                     out->sending.store(true);
+                     out->sending_ms.store(steady_ms());
                      if (!keep->stopping.load()) return true;
-                     out->sending.store(false);
+                     out->sending_ms.store(0);
                      return false;
                  }},
                 ask, keep->stopping);
@@ -207,17 +213,21 @@ void UnifiedServerEngine::stop_claude_renewals() {
 
 std::uint64_t UnifiedServerEngine::claude_renewals_left_ms() const {
     if (!claude_desk_) return 0;
-    const std::uint64_t now_ms = bus_clock_ ? bus_clock_->now_ms() : 0ULL;
-    std::uint64_t left = 0;
+    std::uint64_t left = claude_desk_->saving->load() > 0 ? kRenewalWorstMs : 0;
     for (const auto& out : claude_desk_->out) {
         if (out->over.load()) continue;
-        const std::uint64_t ran = now_ms > out->started_ms ? now_ms - out->started_ms : 0;
-        const std::uint64_t worst = ran < kRenewalWorstMs ? kRenewalWorstMs - ran : kRenewalStopMs;
-        const bool ends_now = claude_desk_->stopping.load() && !out->sending.load();
-        left = std::max(left, ends_now ? std::min(worst, kRenewalStopMs) : worst);
+        const std::uint64_t since = out->sending_ms.load();
+        if (since == 0) {  // queued or connecting: told to stop it ends at once, else its exchange is all to come
+            left = std::max(left, claude_desk_->stopping.load() ? kRenewalStopMs : kRenewalWorstMs);
+            continue;
+        }
+        const std::uint64_t ran = steady_ms() - since;
+        left = std::max(left, ran + kRenewalStopMs < kRenewalWorstMs ? kRenewalWorstMs - ran : kRenewalStopMs);
     }
     return left;
 }
+
+std::shared_ptr<std::atomic<int>> UnifiedServerEngine::claude_sign_ins_saving() const { return claude_desk_->saving; }
 
 void UnifiedServerEngine::finish_claude_renewal(const std::string& account, RenewalResult& result) {
     if (!claude_desk_ || !drivers_) return;

@@ -403,7 +403,8 @@ public:
     // and sends nothing, one whose request has left goes on to its answer and saves it. Returns at once; again: nothing.
     // close() calls it too, and then waits for them.
     void stop_claude_renewals();
-    // How long until every renewal that is out is surely over, at worst, in ms: 0 when none is. Killed before that, a login
+    // How long until every renewal that is out, and every finished sign-in still being saved, is surely over, at worst, in
+    // ms: 0 when none is. An exchange is counted from its request, on the monotonic clock. Killed before that, a login
     // whose request had left may have to be signed in again; before the request, or after its answer is saved, never.
     [[nodiscard]] std::uint64_t claude_renewals_left_ms() const;
     // The person switched session `sid` to its account now: their switch asks what is left of it (v1 CreditChecks::switched).
@@ -759,6 +760,7 @@ private:
     std::shared_ptr<struct ClaudeRenewalDesk> claude_desk_;
     [[nodiscard]] struct ClaudeAccountRoster claude_account_roster(std::string_view account) const;
     void open_claude_renewals();
+    [[nodiscard]] std::shared_ptr<std::atomic<int>> claude_sign_ins_saving() const;
     void open_login_reach();
     // A person's look at a Claude account's usage (claude_usage.h). usage_waits: /usage in `sid`; true when it is answered
     // once the lookup ends.

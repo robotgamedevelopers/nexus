@@ -161,6 +161,28 @@ void a_lost_answer_is_sent_once_more_and_never_a_third_time() {
     CHECK(g.outcome(false, true) == R::renewed);
 }
 
+// A sign-in finished as it is cancelled, or as the server stops, while a renewal holds the account's lock: it waits for that
+// renewal and is kept. One that no renewal could hold so long is given up, in a bounded number of pauses.
+void a_finished_sign_in_outwaits_a_renewal_though_stopped() {
+    for (const bool ends : {true, false}) {
+        Rig g;
+        const vault::SecretBytes record(std::string_view(record_of(7, g.now)));
+        std::filesystem::create_directories(std::filesystem::path(g.vault.lock_path()).parent_path());
+        std::filesystem::permissions(std::filesystem::path(g.vault.lock_path()).parent_path(), std::filesystem::perms::owner_all);
+        auto renewal = std::make_unique<vault::fs::SlotLock>();
+        CHECK(vault::fs::SlotLock::acquire(g.vault.lock_path(), *renewal).ok());
+        std::uint64_t waited = 0;
+        const auto pause = engine::sign_in_save_pause([] { return true; }, [&] {
+            if (++waited == 30 && ends) renewal.reset();
+        });
+        std::string why;
+        CHECK(engine::store_claude_sign_in(g.vault.where(), record, pause, why) == ends);
+        CHECK(waited == (ends ? 30 : engine::kRenewalWorstMs / 100));
+        renewal.reset();
+        CHECK(g.grant() == (ends ? 7 : 1));
+    }
+}
+
 void a_request_that_never_landed_is_recovered_by_the_resend() {
     Rig g;
     g.now = kStart + 5 * kHour;
@@ -463,6 +485,7 @@ int main() {
     renews_at_half_life_and_stores_before_use();
     busy_waits_for_the_end_and_forced_does_not_end_work();
     a_lost_answer_is_sent_once_more_and_never_a_third_time();
+    a_finished_sign_in_outwaits_a_renewal_though_stopped();
     a_request_that_never_landed_is_recovered_by_the_resend();
     a_resend_is_the_last_whatever_answers();
     never_left_and_refused_defer();

@@ -633,8 +633,8 @@ void a_stop_starts_nothing_and_saves_what_left() {
             CHECK(r.person("first").is_ok());
             (void)r.eng->tick_bus();
             CHECK(r.eng->claude_renewals_left_ms() == engine::kRenewalWorstMs);
-            r.clock.now += 5000;
-            CHECK(r.eng->claude_renewals_left_ms() == engine::kRenewalWorstMs - 5000);
+            r.clock.now += kHour;  // a long wait in the queue, or the wall clock moved: it has not begun
+            CHECK(r.eng->claude_renewals_left_ms() == engine::kRenewalWorstMs);
             const auto was = r.wire->backend.script.on_op;
             if (connecting) {
                 r.wire->backend.script.on_op = [&](const char* op) {
@@ -656,12 +656,14 @@ void a_stop_starts_nothing_and_saves_what_left() {
         r.clock.now += 9 * kHour;
         CHECK(r.person("first").is_ok());
         (void)r.eng->tick_bus();
+        r.clock.now += kHour;
         bool during = false;
         r.wire->on_answered = [&] {
             during = true;
             r.eng->stop_claude_renewals();
             CHECK(r.stored_phase() == engine::RenewalPhase::sending);
-            CHECK(r.eng->claude_renewals_left_ms() == engine::kRenewalWorstMs);
+            const auto left = r.eng->claude_renewals_left_ms();  // counted from the request, not from the queue
+            CHECK(left > engine::kRenewalWorstMs / 2 && left <= engine::kRenewalWorstMs);
         };
         while (r.eng->shared_async_jobs()->run_next_manual_work()) {
         }

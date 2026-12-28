@@ -143,13 +143,15 @@ void UnifiedServerEngine::open_sign_ins(const std::map<std::string, std::string>
     env.keep_claude = [this](const std::string& account) -> SignInRunner::Env::Keep {
         VaultClaudeSignInStore::Where where{cfg_.state_dir + "/vault", cfg_.vault_wrap_store, roster_mas_owner_, account,
                                             claude_sign_in_seats(claude_account_roster(account).holders)};
-        return [where = std::move(where)](const signin::SecretValue& record, const std::function<bool()>& stopped,
-                                          std::string* why) {
-            // Stopped, it tries its last without a wait: a renewal in progress is not waited for.
-            const auto pause = [&stopped] {
-                if (!stopped()) renewal_pause();
-            };
-            return store_claude_sign_in(where, vault::SecretBytes(std::string_view(record.bytes())), pause, *why);
+        return [where = std::move(where), saving = claude_sign_ins_saving()](
+                   const signin::SecretValue& record, const std::function<bool()>& stopped, std::string* why) {
+            struct Saving {  // claude_renewals_left_ms counts it
+                std::atomic<int>& n;
+                explicit Saving(std::atomic<int>& count) : n(count) { n.fetch_add(1); }
+                ~Saving() { n.fetch_sub(1); }
+            } counted(*saving);
+            return store_claude_sign_in(where, vault::SecretBytes(std::string_view(record.bytes())),
+                                        sign_in_save_pause(stopped, renewal_pause), *why);
         };
     };
     env.claim = [this](const signin::HubAccount& account, const SignInRunner::Target& target) {
