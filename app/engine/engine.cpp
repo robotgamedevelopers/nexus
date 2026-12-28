@@ -4162,6 +4162,7 @@ void UnifiedServerEngine::stop() {
 }
 
 void UnifiedServerEngine::close() {
+    import_held_ = false;
     roster_files_present_ = false;
     roster_incomplete_ = false;
     roster_aside_pending_.clear();
