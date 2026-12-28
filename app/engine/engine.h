@@ -145,6 +145,8 @@ struct EngineConfig {
     bus::Clock* clock_override = nullptr;
     // Claude's token endpoint for tests; null: Anthropic's, over post-quantum TLS (claude_renewer.h).
     std::shared_ptr<class TokenEndpoint> claude_token_endpoint_override;
+    // Its usage endpoint for tests; null: Anthropic's (claude_usage.h).
+    std::shared_ptr<class UsageEndpoint> claude_usage_endpoint_override;
     // Whether a provider's sign-in host answers, for tests: empty, or the network's cause (app/outbound/reach.h).
     std::function<std::string(const std::string& host)> login_reach_override;
     // Deterministic frame time for pixel comparisons across independent renderers.
@@ -396,6 +398,9 @@ public:
     // and on every bus tick; what it cannot tell yet (no session, no words) waits, durably (bus.aside_owed), across
     // restarts. Returns the sessions told.
     std::size_t announce_bus_set_aside();
+    // The person switched session `sid` to its account now: their switch asks what is left of it (v1 CreditChecks::switched).
+    // Never for the server's own switch at a limit.
+    void account_chosen(const std::string& sid);
     // A Claude sign-in was stored for `account` (claude_renewer.h store_claude_sign_in, or its oauth-token): its tokens
     // join the redactor and every session on it goes on, on a fresh driver. On the engine's loop.
     void claude_sign_in_stored(const std::string& account);
@@ -747,6 +752,12 @@ private:
     [[nodiscard]] struct ClaudeAccountRoster claude_account_roster(std::string_view account) const;
     void open_claude_renewals();
     void open_login_reach();
+    // A person's look at a Claude account's usage (claude_usage.h). usage_waits: /usage in `sid`; true when it is answered
+    // once the lookup ends.
+    bool usage_waits(const std::string& sid, std::uint64_t now_ms);
+    void begin_claude_usage(const std::string& account, std::uint64_t now_ms);
+    void usage_after_renewal(const std::string& account);
+    void answer_usage(const std::vector<std::string>& sessions);
     void tick_claude_renewals(std::uint64_t now_ms);
     void tell_claude_account(const std::string& account, const std::string& what, bool only_waiting = false);
     void finish_claude_renewal(const std::string& account, struct RenewalResult& result);

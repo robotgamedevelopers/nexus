@@ -633,6 +633,8 @@ public:
     Status apply_antigravity_quota_json(const std::string& session_id, std::string_view quota_json,
                                         std::uint64_t now_ms);
     std::string usage_report(const std::string& session_id) const;
+    // A lookup read what `account` has used (v1 Hub::usageLooked): percentages, -1 for a window it did not say.
+    Status usage_looked_up(const std::string& account, int weekly, int fable, int short_window, std::uint64_t now_ms);
 
     // R243: Seals any non-empty streaming `growing` block before appending mid-turn user slash-command notices.
     Status seal_growing_text(const std::string& session_id);

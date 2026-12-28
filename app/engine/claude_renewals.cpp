@@ -25,6 +25,12 @@ void ClaudeRenewals::ended_token(const std::string& account) {
     a.start_now = true;
 }
 
+void ClaudeRenewals::look(const std::string& account) {
+    Account& a = accounts_[account];
+    a.none = false;
+    if (!a.running) a.start_now = true;  // else the run that is out answers it
+}
+
 void ClaudeRenewals::has_sign_in(const std::string& account) { accounts_[account].none = false; }
 
 void ClaudeRenewals::signed_in(const std::string& account) {
@@ -79,7 +85,7 @@ std::vector<ClaudeRenewals::Run> ClaudeRenewals::due(const std::vector<Use>& use
     for (auto& [name, a] : accounts_) {
         const bool in_use = busy.count(name) != 0;
         if (a.running) continue;
-        if (!(in_use && !a.none) && !a.asked && !a.owed && !a.start) continue;
+        if (!(in_use && !a.none) && !a.asked && !a.owed && !a.start && !a.start_now) continue;
         if (a.next_ms > now_ms && !a.asked && !a.start_now) continue;
         a.next_ms = now_ms + kLookMs;
         a.running = true;
@@ -156,7 +162,7 @@ ClaudeRenewals::View ClaudeRenewals::view(const std::string& account, std::uint6
     const auto it = accounts_.find(account);
     if (it == accounts_.end()) return {};
     const Account& a = it->second;
-    return {a.running, a.forced, a.asked, a.owed, a.caught, a.start, a.replaced,
+    return {a.running, a.forced, a.asked, a.owed, a.caught, a.start, a.replaced, a.start_now,
             now_ms - a.last_answer_ms >= kWindowMs ? 0 : a.answers};
 }
 

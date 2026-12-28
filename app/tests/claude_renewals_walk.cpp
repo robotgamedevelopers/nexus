@@ -37,14 +37,14 @@ int main(int argc, char** argv) {
         const auto v = book.view(kAccount, now);
         records.push_back(std::string("[op |-> \"") + op + "\", running |-> " + walk::boolean(v.running) + ", forced |-> " +
                           walk::boolean(v.forced) + ", asked |-> " + walk::boolean(v.asked) + ", owed |-> " +
-                          walk::boolean(v.owed) + ", caught |-> " + walk::boolean(v.caught) + ", start |-> " + walk::boolean(v.start) + ", replaced |-> " +
+                          walk::boolean(v.owed) + ", caught |-> " + walk::boolean(v.caught) + ", start |-> " + walk::boolean(v.start) + ", startNow |-> " + walk::boolean(v.start_now) + ", replaced |-> " +
                           walk::boolean(v.replaced) + ", answers |-> " + std::to_string(v.answers) + ", then |-> \"" + then +
                           "\", waits |-> " + walk::boolean(book.waits(kAccount)) + "]");
     };
     emit("init", "none");
     while (static_cast<int>(records.size()) <= args.steps) {
         const auto v = book.view(kAccount, now);
-        switch (random.below(9)) {
+        switch (random.below(10)) {
             case 0:
             case 1: {
                 const bool faulty = args.faulty == "forget-refusal" && v.running && !v.caught && v.answers < 2;
@@ -87,6 +87,11 @@ int main(int argc, char** argv) {
                      told(end.then));
                 break;
             }
+            case 9:
+                if (random.below(3) != 0) break;
+                book.look(kAccount);
+                emit("look", "none");
+                break;
             case 8:
                 if (random.below(6) == 0) {
                     book.signed_in(kAccount);

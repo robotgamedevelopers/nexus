@@ -30,7 +30,7 @@ VARIABLES
     running, forced,    \* a run is out, and whether a refusal asked for it
     asked, owed,        \* a refusal wants a run: now, or at the minute's pace
     caught,             \* a refusal came while the run was out
-    start, startNow,    \* a start waits; no run was tried for it yet
+    start, startNow,    \* a start waits; no run was tried for it yet, or a person's look wants one
     replaced,           \* a sign-in was stored while the run was out
     answers,            \* the answers to refusals within the window
     due,                \* the minute has passed: a run may start at its pace
@@ -70,6 +70,11 @@ Refused ==
 EndedToken ==
     /\ start' = TRUE /\ startNow' = (startNow \/ ~start) /\ starts' = TRUE /\ then' = "none"
     /\ UNCHANGED <<running, forced, asked, owed, caught, replaced, answers, due, refusals, early, onEnding>>
+
+\* A person looks at the account's usage and the stored token has ended (look): one run is wanted, and nothing is owed.
+Look ==
+    /\ startNow' = (startNow \/ ~running) /\ then' = "none"
+    /\ UNCHANGED <<running, forced, asked, owed, caught, start, replaced, answers, due, refusals, starts, early, onEnding>>
 
 \* A start on a token with life left: only while nothing waits.
 Start ==
@@ -122,7 +127,7 @@ SignedIn ==
     /\ UNCHANGED <<running, forced, early, onEnding>>
 
 Ends == \E how \in {"renewed", "live", "bad", "none"} : End(how)
-Next == Refused \/ EndedToken \/ Start \/ Run \/ Minute \/ Window \/ SignedIn \/ Ends
+Next == Refused \/ EndedToken \/ Look \/ Start \/ Run \/ Minute \/ Window \/ SignedIn \/ Ends
 \* The loop ticks and runs end.
 Turns == WF_vars(Run) /\ WF_vars(Minute) /\ WF_vars(Ends)
 Spec == Init /\ [][Next]_vars /\ Turns

@@ -330,6 +330,8 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/claude_renewals.h
         engine/claude_renewals.cpp
         engine/claude_renewals_engine.cpp
+        engine/claude_usage.h
+        engine/claude_usage.cpp
         engine/login_reach.cpp
         engine/engine_grants.cpp
         engine/broker_walled_run.h

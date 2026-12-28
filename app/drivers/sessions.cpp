@@ -4748,7 +4748,21 @@ std::string DriverSessionManager::usage_report(const std::string& session_id) co
     if (it == sessions_.end()) return {};
     const auto& s = it->second.snap;
     if (s.config.account.empty()) return {};
+    // The account's readings, whichever of its sessions or lookups they came from (v1 Hub::quota_).
+    if (const auto known = usage_book_.account(s.config.account)) {
+        SessionMeter account;
+        for (const UsageWindow& w : known->windows) {
+            if (w.minutes != UsageBook::kLimitMinutes) account.quota.push_back({w.minutes, double(w.used_percent), w.model});
+        }
+        if (auto card = format_usage_report(s.config.harness, account); !card.empty()) return card;
+    }
     return format_usage_report(s.config.harness, s.meter);
+}
+
+Status DriverSessionManager::usage_looked_up(const std::string& account, int weekly, int fable, int short_window,
+                                             std::uint64_t now_ms) {
+    if (Status s = usage_book_.set_verified(account, true, weekly, fable, short_window, false, now_ms); !s.is_ok()) return s;
+    return usage_book_.flush();
 }
 
 Status DriverSessionManager::seal_growing_text(const std::string& session_id) {

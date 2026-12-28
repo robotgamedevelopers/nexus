@@ -62,12 +62,15 @@ public:
     bool refused(const std::string& account, std::uint64_t now_ms);
     // A start found `account`'s stored token ended: a run is wanted now, and the start waits for its answer.
     void ended_token(const std::string& account);
+    // A person asks what the account has used (claude_usage.h) and its stored token has ended: one run is wanted now. Nothing
+    // is owed: a run that ends with no answer is not tried again for it.
+    void look(const std::string& account);
     // A start was given a token of `account`'s verified sign-in, or a sign-in was stored: it has one.
     void has_sign_in(const std::string& account);
     // A sign-in was stored for `account`: what waited goes on; the answer of a run still out is about the login before.
     void signed_in(const std::string& account);
 
-    // Whether nothing may start on `account`'s token now: a run is out, or asked for and about to be.
+    // Whether a run is out for `account`, or asked for and about to be: nothing may start on its token.
     bool waits(const std::string& account) const;
     // Whether a refusal on `account`, or a start that found the stored token ended, is still owed its answer.
     bool owes_refusal(const std::string& account) const;
@@ -87,7 +90,7 @@ public:
 
     struct View {
         bool running = false, forced = false, asked = false, owed = false, caught = false, start = false;
-        bool replaced = false;
+        bool replaced = false, start_now = false;
         int answers = 0;  // within the window at that time
     };
     View view(const std::string& account, std::uint64_t now_ms) const;  // the walk's
@@ -100,7 +103,7 @@ private:
         bool owed = false;      // a refusal's run ended with no answer: again at the minute's pace
         bool caught = false;    // a refusal came while a run was out: that run answers it
         bool start = false;     // a start waits for an answer
-        bool start_now = false;  // and no run was tried for it yet
+        bool start_now = false;  // and no run was tried for it yet; or a person's look wants one
         bool none = false;      // the last run found no verified sign-in, and none was seen since
         bool replaced = false;  // a sign-in was stored while a run was out
         std::uint64_t next_ms = 0;

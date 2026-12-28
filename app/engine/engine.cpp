@@ -4038,6 +4038,8 @@ store::Status UnifiedServerEngine::dispatch_window_prompts(std::uint64_t now_ms)
                 ? carry_out_session_action(row, now_ms)
                 : refusal
                 ? drivers_->append_mid_turn_notice(row.session_id, *refusal)
+                : route && route->op == "usage" && route->args.empty() && usage_waits(row.session_id, now_ms)
+                ? drivers::Status::ok()
                 : apply_slash_command(*drivers_, *bus_, row.session_id, route, now_ms);
             if (is_prompt && secrets_) secrets_->prompted(row.session_id);
             if (!is_prompt) {
