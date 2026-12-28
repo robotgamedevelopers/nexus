@@ -107,7 +107,7 @@ void UnifiedServerEngine::open_sign_ins(const std::map<std::string, std::string>
         }
         for (const std::string& sid : drivers_->session_ids()) {
             const auto* s = drivers_->session(sid);
-            if (s == nullptr || (found != nullptr && (held || !s->sign_in_held)) || !may(s->config)) continue;
+            if (s == nullptr || (found != nullptr && (held || !s->sign_in_held)) || !may(s->config) || !drivers_->tab_is_open(sid)) continue;
             found = &s->config;
             held = s->sign_in_held;
         }
@@ -193,7 +193,7 @@ std::string UnifiedServerEngine::login_home_taken(const std::string& ai, drivers
     std::string other;
     for (const std::string& sid : drivers_->session_ids()) {
         const auto* s = drivers_->session(sid);
-        if (s == nullptr || s->config.harness != harness) continue;
+        if (s == nullptr || s->config.harness != harness || !drivers_->tab_is_open(sid)) continue;  // a closed one uses none
         const std::string& theirs = s->config.account_home;
         if (!same_directory(theirs.empty() ? shared_login_home(cfg_.state_dir, harness, s->config.ai_name) : theirs, in)) continue;
         if (s->config.account != account) other = s->config.account;

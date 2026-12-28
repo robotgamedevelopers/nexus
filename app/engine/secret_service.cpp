@@ -179,7 +179,7 @@ SecretService::SecretService(Env env, const std::string& state_dir) : env_(std::
         for (const std::string& sid : env_.drivers->session_ids()) {
             const drivers::SessionSnapshot* s = env_.drivers->session(sid);
             const auto id = number_of(sid);
-            if (s != nullptr && id && s->config.account == account) out.push_back(*id);
+            if (s != nullptr && id && s->config.account == account && env_.drivers->tab_is_open(sid)) out.push_back(*id);
         }
         return out;
     };
@@ -309,7 +309,8 @@ void SecretService::follow_holds() {
         const drivers::SessionSnapshot* s = env_.drivers->session(sid);
         if (s == nullptr || s->config.account.empty()) continue;
         const std::string& account = s->config.account;
-        if (s->sign_in_held) held.insert(account);
+        // A closed tab's hold asks nobody to sign in.
+        if (s->sign_in_held && held.count(account) == 0 && env_.drivers->tab_is_open(sid)) held.insert(account);
         // A /restart, or a prompt, lifts the hold of a session whose last turn was answered, on an account that is signed
         // out all the same: no answer came of it, and the offer stands.
         const Seen seen{account, s->turn_answered && !s->sign_in_held && !env_.drivers->account_signed_out(account)};
