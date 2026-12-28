@@ -180,7 +180,11 @@ void one_models_quota_is_only_a_failed_turn() {
         CHECK(r.refuse(R"({"code":-32000,"message":")" + std::string(words) + R"("})"));
         CHECK(r.snap().last_error_code == "driver_turn_failed" && !r.snap().credits.out() && !r.snap().wake_pending);
         CHECK(r.snap().last_error_message.find(words) != std::string::npos);
-        CHECK(r.submit("another model") && r.snap().open_turn != 0);
+        // The refused turn ends its process (take_agy_said): the next prompt waits for the fresh one to load.
+        for (int i = 0; i < 4; ++i) CHECK(r.poll());
+        CHECK(r.submit("another model"));
+        for (int i = 0; i < 6 && r.snap().open_turn == 0; ++i) CHECK(r.poll());
+        CHECK(r.snap().open_turn != 0);
     }
     std::printf("  PASS one_models_quota_is_only_a_failed_turn\n");
 }
@@ -301,7 +305,9 @@ void a_refusal_that_waits_ends_its_turn_once() {
         r.host.exit_all(1);
         for (int i = 0; i < 4; ++i) CHECK(r.poll());
         CHECK(r.snap().last_error_code == (typed ? "usage-limit" : "driver_turn_failed"));
-        CHECK(r.snap().return_owed == 0 && !r.snap().driver_down && r.snap().credits.out() == typed);
+        // A limit with no reset holds the queue the same as one with a reset (driver_down); only a usage limit
+        // marks the account out.
+        CHECK(r.snap().return_owed == 0 && r.snap().driver_down == typed && r.snap().credits.out() == typed);
     }
     {
         Rig r;  // the person stops: that is how the turn ended
@@ -317,6 +323,78 @@ void a_refusal_that_waits_ends_its_turn_once() {
         CHECK(r.refuse(kInternalError) && r.snap().last_error_code == "rate-limit");
     }
     std::printf("  PASS a_refusal_that_waits_ends_its_turn_once\n");
+}
+
+// A limit with no reset time still holds the queue: nothing waiting is spent as its own check, neither by
+// the refusal's own drain nor by later polls. The person's next prompt opens directly and is the check; a change
+// of account lifts the hold (limits_credits_test.cpp account_switch_lifts_hold).
+void no_reset_limit_holds_the_queue() {
+    constexpr const char* kBareInternal = R"({"code":-32603,"message":"Internal error"})";
+    {
+        // Antigravity's balance notice names no wait.
+        Rig r(Harness::Antigravity);
+        CHECK(r.ok && r.submit("work") && r.submit("and this after"));
+        CHECK(r.say(text(kSid, "\xe2\x9a\xa0 Your AI credits balance is too low to continue.")));
+        if (r.snap().open_turn != 0) CHECK(r.answer(kEnd));
+        CHECK(r.snap().last_error_code == "usage-limit" && r.snap().credits.out());
+        CHECK(!r.snap().credits.reset_at() && !r.snap().wake_pending && r.snap().driver_down);
+        for (int i = 0; i < 3; ++i) CHECK(r.poll());
+        CHECK(r.snap().open_turn == 0 && r.snap().queue.size() == 1 && r.wrote("and this after") == 0);
+        // The person's next prompt is the check: what waited goes first on the fresh driver.
+        CHECK(r.submit("the person tries"));
+        CHECK(r.snap().open_turn != 0 && r.wrote("and this after") == 1);
+    }
+    {
+        // Grok's typed limit whose billing answer is missing names none either.
+        Rig r;
+        CHECK(r.ok && r.submit("work") && r.submit("queued behind"));
+        CHECK(r.say(notification("_x.ai/session/prompt_complete",
+                                 R"({"sessionId":"grok-session","promptId":"mine","errorKind":"usage_limit_reached"})")));
+        CHECK(r.refuse(kBareInternal) && r.poll());
+        CHECK(r.wrote("_x.ai/billing") == 2);
+        r.now += HarnessAdapter::kGrokBillingWaitMs;
+        CHECK(r.poll() && r.poll());
+        CHECK(r.snap().open_turn == 0 && r.snap().last_error_code == "usage-limit" && r.snap().credits.out());
+        CHECK(!r.snap().credits.reset_at() && !r.snap().wake_pending && r.snap().driver_down);
+        CHECK(r.snap().queue.size() == 1 && r.wrote("queued behind") == 0);
+        for (int i = 0; i < 3; ++i) CHECK(r.poll());
+        CHECK(r.snap().open_turn == 0 && r.snap().queue.size() == 1 && r.wrote("queued behind") == 0);
+    }
+    std::printf("  PASS no_reset_limit_holds_the_queue\n");
+}
+
+// Finding 2: a message steered into an Antigravity turn is given back when the prompt is refused by an RPC error,
+// and the process ends with what it ran. The steered message runs on the fresh process.
+void agy_rpc_refusal_gives_steers_back_and_ends_the_process() {
+    Rig r(Harness::Antigravity);
+    CHECK(r.ok && r.submit("work") && r.say(text(kSid, "Some words.")));
+    CHECK(r.mgr->steer_open_turn("s", "and this too", true, nullptr, r.now).is_ok() && r.poll() && r.poll());
+    CHECK(r.wrote("and this too") == 1);
+    CHECK(r.refuse(R"({"code":-32603,"message":"Agent RPC failure: prompt refused (try again)"})"));
+    CHECK(r.snap().open_turn == 0 && r.snap().last_error_code == "driver_turn_failed");
+    CHECK(r.snap().last_error_message.find("prompt refused") != std::string::npos);
+    CHECK(r.ai_text().find("Some words.") != std::string::npos);
+    CHECK(r.snap().queue.size() == 1 && r.snap().queue.front().text == "and this too");
+    for (int i = 0; i < 4; ++i) CHECK(r.poll());
+    CHECK(r.wrote("session/load") == 1 && r.snap().queue.empty() && r.snap().open_turn != 0);
+    std::printf("  PASS agy_rpc_refusal_gives_steers_back_and_ends_the_process\n");
+}
+
+// Finding 3: reply text is the model's to write, so an answer that quotes the notice whole in mid-reply is said
+// as it is and marks no account out. The opening case is still read whole by release().
+void a_quoted_notice_in_mid_reply_marks_no_account_out() {
+    const std::string quoted =
+        "Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 1h29m53s.";
+    AgyReply q;
+    CHECK(q.chunk("It said: ", 1, 1000).text == "It said: ");
+    CHECK(q.chunk(quoted, 1, 1000).text == quoted);
+    const auto end = q.release(1, 1000);
+    CHECK(!end.error && end.text.empty());
+    AgyReply o;
+    CHECK(o.chunk(quoted, 1, 1000).text.empty());
+    const auto out = o.release(1, 1000);
+    CHECK(out.error && out.error->code == proto::ErrorCode::UsageLimit && out.error->resets_at == 5394u);
+    std::printf("  PASS a_quoted_notice_in_mid_reply_marks_no_account_out\n");
 }
 
 // backends.py 2708-2719 (update.release()) and 2631-2638.
@@ -439,6 +517,9 @@ int main(int argc, char** argv) {
         {"executor", an_executor_error_ends_the_turn_and_the_process},
         {"grok_internal", groks_internal_error_is_out_of_credits_when_the_billing_says_so},
         {"waits", a_refusal_that_waits_ends_its_turn_once},
+        {"no_reset_hold", no_reset_limit_holds_the_queue},
+        {"agy_rpc_give_back", agy_rpc_refusal_gives_steers_back_and_ends_the_process},
+        {"quoted_notice", a_quoted_notice_in_mid_reply_marks_no_account_out},
         {"kept_back", what_agy_kept_back_is_not_lost},
         {"log", a_refusal_is_logged_redacted},
         {"offset", a_periods_end_with_an_offset},
