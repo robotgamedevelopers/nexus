@@ -147,6 +147,9 @@ Status DriverSessionManager::take_muse_model_answer(Runtime& rt, std::string_vie
     taken = true;
     const JsonValue* error = doc.get("error");
     if (error && !error->is_null() && muse_admission::is_muse_host_busy(*error)) {
+        // A busy answer for a prompt that is gone (stopped or cleared after the call went out): nothing waits any
+        // more, and nothing is owed a resend. End the unbegun turn as stopped instead of waiting it out again.
+        if (rt.unsent_prompt.empty()) return end_unbegun_muse_turn(rt, {}, now_ms);
         // Muse's host-command admission (muse_admission.h): she could not
         // admit the model change now, and a later try can. Never a failure:
         // it waits and is sent again, in v1's words.

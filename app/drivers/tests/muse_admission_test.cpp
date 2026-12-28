@@ -396,10 +396,89 @@ void stop_ends_the_wait() {
     r.say(busy_error(r.last_id("turn/start"), busy_full()));
     CHECK(r.mgr->stop_open_turn("s").is_ok());
     CHECK(r.mgr->adapter("s")->muse_admission_waits() == 1);
+    // The turn ENDED as stopped, writing no interrupt for a run that never began.
+    CHECK(r.snap().open_turn == 0 && !r.snap().last_turn_errored);
+    CHECK(r.count("turn/interrupt") == 0);
     r.now += 5000;
     r.polls(3);
     CHECK(r.count("turn/start") == 1);
     CHECK(r.mgr->adapter("s")->muse_admission_waits() == 1);
+    CHECK(r.snap().open_turn == 0 && !r.snap().last_turn_errored);
+}
+
+// A stop while the start is still unanswered (never refused) ends the unbegun
+// turn as stopped too: the late answer, busy or admitted, revives nothing.
+void stop_during_unanswered_start_ends_the_turn() {
+    Rig r("stop-unanswered");
+    r.prompt("hello");
+    r.polls();
+    CHECK(r.count("turn/start") == 1);
+    CHECK(r.mgr->stop_open_turn("s").is_ok());
+    CHECK(r.snap().open_turn == 0 && !r.snap().last_turn_errored);
+    CHECK(r.count("turn/interrupt") == 0);
+    // The busy answer arrives just after the stop: no wait, no resend, no error.
+    r.say(busy_error(r.last_id("turn/start"), busy_full()));
+    r.now += 5000;
+    r.polls(3);
+    CHECK(r.count("turn/start") == 1);
+    CHECK(r.snap().open_turn == 0 && !r.snap().last_turn_errored);
+}
+
+// A stop while session/setModel waits busy ends the turn properly: no
+// interrupt when the last answer was busy and nothing is outstanding, and the
+// turn is ended, not left to the 45 s deadline.
+void stop_during_setmodel_busy_ends_the_turn() {
+    Rig r("stop-model", "model-a");
+    r.prompt("one");
+    r.polls();
+    r.say(muse_answers::result(r.last_id("turn/start"), R"({"turnId":"t1"})"));
+    r.say(R"({"jsonrpc":"2.0","method":"turn/completed","params":{"sessionId":"root","turnId":"t1","terminal":"completed"}})");
+    SessionConfig c = r.snap().config;
+    c.model = "model-b";
+    CHECK(r.mgr->create_or_update_session(c).is_ok());
+    r.host.set_reply_handler([&](std::string_view line) {
+        JsonValue v;
+        CHECK(parse_json(line, v).is_ok());
+        r.written.push_back(v);
+        return std::vector<std::string>{};
+    });
+    r.prompt("two");
+    CHECK(r.count("session/setModel") == 1);
+    r.say(busy_error(r.last_id("session/setModel"), busy_full()));
+    CHECK(r.mgr->stop_open_turn("s").is_ok());
+    CHECK(r.snap().open_turn == 0 && !r.snap().last_turn_errored);
+    CHECK(r.count("turn/interrupt") == 0);
+    r.now += 60000;
+    r.polls(3);
+    CHECK(r.count("session/setModel") == 1);
+    CHECK(r.snap().open_turn == 0 && !r.snap().last_turn_errored);
+}
+
+// The busy answer arrives just after the stop, for a setModel already out:
+// the turn ends as stopped instead of waiting the busy out again.
+void setmodel_busy_after_stop_ends_the_turn() {
+    Rig r("model-after-stop", "model-a");
+    r.prompt("one");
+    r.polls();
+    r.say(muse_answers::result(r.last_id("turn/start"), R"({"turnId":"t1"})"));
+    r.say(R"({"jsonrpc":"2.0","method":"turn/completed","params":{"sessionId":"root","turnId":"t1","terminal":"completed"}})");
+    SessionConfig c = r.snap().config;
+    c.model = "model-b";
+    CHECK(r.mgr->create_or_update_session(c).is_ok());
+    r.host.set_reply_handler([&](std::string_view line) {
+        JsonValue v;
+        CHECK(parse_json(line, v).is_ok());
+        r.written.push_back(v);
+        return std::vector<std::string>{};
+    });
+    r.prompt("two");
+    CHECK(r.count("session/setModel") == 1);
+    CHECK(r.mgr->stop_open_turn("s").is_ok());
+    r.say(busy_error(r.last_id("session/setModel"), busy_full()));
+    r.now += 60000;
+    r.polls(3);
+    CHECK(r.count("session/setModel") == 1);
+    CHECK(r.snap().open_turn == 0 && !r.snap().last_turn_errored);
 }
 
 // A clear ends the waiting: the refused call does not run then either.
@@ -411,10 +490,14 @@ void clear_ends_the_wait() {
     r.say(busy_error(r.last_id("turn/start"), busy_full()));
     CHECK(r.mgr->blank_slate("s").is_ok());
     CHECK(r.mgr->adapter("s")->muse_admission_waits() == 1);
+    // The turn ENDED as stopped, writing no interrupt for a run that never began.
+    CHECK(r.snap().open_turn == 0 && !r.snap().last_turn_errored);
+    CHECK(r.count("turn/interrupt") == 0);
     r.now += 5000;
     r.polls(3);
     CHECK(r.count("turn/start") == 1);
     CHECK(r.mgr->adapter("s")->muse_admission_waits() == 1);
+    CHECK(r.snap().open_turn == 0 && !r.snap().last_turn_errored);
 }
 
 // The driver's death ends the waiting: nothing is resent into the dead
@@ -630,6 +713,9 @@ int main() {
     RUN(start_refusal_kept_being_said());
     RUN(steer_refusal_is_offered_again());
     RUN(stop_ends_the_wait());
+    RUN(stop_during_unanswered_start_ends_the_turn());
+    RUN(stop_during_setmodel_busy_ends_the_turn());
+    RUN(setmodel_busy_after_stop_ends_the_turn());
     RUN(clear_ends_the_wait());
     RUN(driver_death_ends_the_wait());
     RUN(sessions_do_not_wait_behind());

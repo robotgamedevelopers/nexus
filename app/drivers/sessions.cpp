@@ -3108,9 +3108,10 @@ Status DriverSessionManager::resend_muse_admission(Runtime& rt, std::uint64_t no
         wait && now_ms >= wait->due_ms && rt.muse_model_req != 0 && rt.snap.open_turn != 0 &&
         rt.driver_number == wait->driver) {
         if (rt.unsent_prompt.empty()) {
-            // The turn's prompt is gone (stopped): its answer ends the turn.
+            // The turn's prompt is gone (stopped or cleared): its busy was the last answer, and none will come.
+            // End the unbegun turn as stopped now instead of leaving it open to the 45 s deadline.
             rt.muse_model_wait_.reset();
-            return Status::ok();
+            return end_unbegun_muse_turn(rt, {}, now_ms);
         }
         // Sent again with a new commandId; each try has its own 45 s answer
         // budget (check_muse_model_deadline), as v1's waits never time out.
@@ -3454,6 +3455,13 @@ Status DriverSessionManager::blank_slate(const std::string& session_id, DriverBl
     if (it == sessions_.end()) return Status::not_found("unknown session: " + session_id);
     Runtime& rt = it->second;
     // Muse's host-command admission (muse_admission.h): a clear ends the waiting.
+    // As in stop_open_turn: a turn that never began in Muse (start refused or unanswered, setModel busy) ends as
+    // stopped, with no interrupt for a run that never existed.
+    const bool muse_unbegun =
+        rt.snap.config.harness == Harness::Muse && rt.adapter && !rt.adapter->own_turn_running() &&
+        rt.snap.child_count == 0 &&
+        (rt.muse_start_wait_.has_value() || rt.adapter->muse_start_unanswered() ||
+         (rt.muse_model_req != 0 && rt.muse_model_wait_.has_value()));
     cancel_muse_admission(rt);
     DriverBlankSlate rep;
     const bool was_stopped = rt.snap.stopped_by_person;
@@ -3518,6 +3526,13 @@ Status DriverSessionManager::blank_slate(const std::string& session_id, DriverBl
     drop_unsent_prompt(rt);
     // The open turn has not begun in Muse: a turn that runs there is Muse's own, dropped and stopped as on any stopped AI.
     if (rt.muse_model_req != 0) rt.adapter->quell_own_turn();
+    if (muse_unbegun && rt.snap.open_turn != 0) {
+        // The wait's answer will not come (busy was its last, or the start never answered): end the unbegun
+        // turn as stopped now, not at the 45 s deadline, and write no interrupt for it.
+        rep.turn_stopped = true;
+        if (out) *out = rep;
+        return end_unbegun_muse_turn(rt, {}, last_now_ms_);
+    }
     if (rt.muse_model_req != 0 && rt.snap.child_count == 0 && !own_turn) {
         rep.turn_stopped = true;  // nothing runs in Muse yet (drop_unsent_prompt)
     } else if ((rt.snap.open_turn != 0 || rt.snap.child_count > 0 || own_turn) && rt.proc && rt.adapter && !rt.closing_since_ms &&
@@ -3624,9 +3639,19 @@ Status DriverSessionManager::stop_open_turn(const std::string& session_id) {
     if (it == sessions_.end()) return Status::not_found("unknown session: " + session_id);
     Runtime& rt = it->second;
     // Muse's host-command admission (muse_admission.h): a /stop ends the waiting.
+    // When the turn never began in Muse — its start refused and waiting (or sent and still unanswered), or its
+    // session/setModel answered busy with nothing outstanding — there is no run to interrupt, and an interrupt
+    // would name none (missing_run). With no own turn running and no children, its answer will not come: end it
+    // as stopped now, writing no interrupt. end_unbegun_muse_turn takes back the ended notice.
+    const bool muse_unbegun =
+        rt.snap.config.harness == Harness::Muse && rt.adapter && !rt.adapter->own_turn_running() &&
+        rt.snap.child_count == 0 &&
+        (rt.muse_start_wait_.has_value() || rt.adapter->muse_start_unanswered() ||
+         (rt.muse_model_req != 0 && rt.muse_model_wait_.has_value()));
     cancel_muse_admission(rt);
     if (rt.snap.open_turn == 0 || !rt.proc || rt.closing_since_ms) return Status::ok();
     drop_unsent_prompt(rt);
+    if (muse_unbegun && rt.snap.open_turn != 0) return end_unbegun_muse_turn(rt, {}, last_now_ms_);
     if (rt.muse_model_req != 0) {
         const bool own_turn = rt.adapter->own_turn_running();
         rt.adapter->quell_own_turn();
