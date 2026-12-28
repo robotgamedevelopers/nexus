@@ -593,12 +593,16 @@ void a_look_that_fails_draws_nothing() {
 void a_look_never_holds_back_a_refusal() {
     Rig r(true, record_of(1, kStart));
     CHECK(r.person("prompt-one").is_ok());
+    // Finish the first periodic check so only the usage lookup is outstanding when the driver refuses.
+    CHECK(r.look() == 1);
+    CHECK(r.wire->provider.requests == 0);
     r.ask_usage();
     (void)r.eng->tick_bus();                                // the lookup is out: its job has not run
     r.refuse();
     r.clock.now += 1000;
     (void)r.eng->tick_bus();
     CHECK(r.jobs() == 2);
+    CHECK(r.looked.size() == 1);
     CHECK(r.grant() == 2 && r.wire->provider.requests == 1);
 
     Rig gone(true, record_of(1, kStart));
@@ -610,6 +614,22 @@ void a_look_never_holds_back_a_refusal() {
     gone.ask_usage();
     CHECK(gone.look() == 0);
     CHECK(gone.looked.empty() && gone.wire->provider.requests == 1);
+}
+
+// When the first periodic check is still queued, it already has its instructions. A refusal caught
+// by that check is answered on the next tick, without waiting for the next periodic check.
+void a_refusal_during_a_queued_check_is_not_lost() {
+    Rig r(true, record_of(1, kStart));
+    CHECK(r.person("prompt-one").is_ok());
+    r.ask_usage();
+    (void)r.eng->tick_bus();
+    r.refuse();
+    r.clock.now += 1000;
+    (void)r.eng->tick_bus();
+    CHECK(r.jobs() == 2);  // usage and the ordinary check of a fresh token
+    CHECK(r.looked.size() == 1 && r.grant() == 1 && r.wire->provider.requests == 0);
+    CHECK(r.look() == 1);  // forced, with no further advance of the clock
+    CHECK(r.grant() == 2 && r.wire->provider.requests == 1);
 }
 
 // The server's ordered stop. Nothing starts after it. A run that is still connecting sends nothing and its login is as it
@@ -752,6 +772,7 @@ int main() {
     looks_and_a_prompt_share_one_renewal();
     a_look_that_fails_draws_nothing();
     a_look_never_holds_back_a_refusal();
+    a_refusal_during_a_queued_check_is_not_lost();
     a_stop_starts_nothing_and_saves_what_left();
     a_stop_tells_the_parent_only_after_commit();
     from_the_imported_record_to_a_turn();
