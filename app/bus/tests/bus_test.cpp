@@ -1033,6 +1033,157 @@ void test_cut_replay_keeps_warning_while_a_later_driver_holds_it() {
           "the warning survives because the first driver may have read it");
 }
 
+struct CutMailOrderRig {
+    MemoryStoreBackend store;
+    ManualClock clock{1000};
+    BuiltinSecretScanner scanner;
+    TestWakeSink sink;
+    BusEngine bus{store, clock, scanner, sink};
+    std::uint64_t from = 0;
+    std::uint64_t main = 0;
+    std::uint64_t side = 0;
+
+    bool open() {
+        return bus.init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4").ok &&
+               bus.add_ai("alpha").ok && bus.add_ai("beta").ok &&
+               bus.open_session("alpha", from).ok &&
+               bus.open_session("beta", main, "main", "local", true).ok &&
+               bus.open_session("beta", side, "side", "local", true).ok;
+    }
+
+    SendReceipt send(std::uint64_t to, const char* body) {
+        return bus.send(SendRequest{from, {}, "beta." + std::to_string(to), "cut order", body, {}, {}});
+    }
+};
+
+std::vector<std::string> cut_mail_delivery_ids(const TestWakeSink& sink, std::size_t from) {
+    std::vector<std::string> ids;
+    for (std::size_t i = from; i < sink.delivered.size(); ++i) {
+        const auto& batch = sink.delivered[i].message_ids;
+        ids.insert(ids.end(), batch.begin(), batch.end());
+    }
+    return ids;
+}
+
+void check_cut_mail_prompt(const WakeDeliveryRequest& request, const std::vector<const char*>& bodies,
+                           std::size_t replay_count) {
+    constexpr auto warning = "this message is given to you again";
+    for (std::size_t i = 0; i < bodies.size(); ++i) {
+        const auto at = request.prompt.find(bodies[i]);
+        const auto next = i + 1 < bodies.size() ? request.prompt.find(bodies[i + 1]) : std::string::npos;
+        check(at != std::string::npos && at < next, "rendered mail follows the delivery ID order");
+        if (at == std::string::npos) continue;
+        const auto mark = request.prompt.find(warning, at);
+        check((mark != std::string::npos && mark < next) == (i < replay_count),
+              "only mail from the cut turn carries the resend warning");
+    }
+}
+
+// Closing the side tab moves its existing inbox into the main tab. Its mail predates the cut mail,
+// but the cut group belongs at the front of the main tab's waiting work (v1 Hub::putBack).
+void test_cut_mail_precedes_older_waiting_mail() {
+    CutMailOrderRig rig;
+    const bool opened = rig.open();
+    check(opened, "cut ordering: set up a continuing tab and a side tab");
+    if (!opened) return;
+
+    const auto older = rig.send(rig.side, "OLDER-WAITING");
+    const auto cut = rig.send(rig.main, "CUT-IN-MAIN");
+    check(older.status.ok && cut.status.ok, "cut ordering: queue both envelopes");
+    check(rig.bus.dispatch_session(rig.main).delivered_messages == 1, "give the main tab its own mail");
+    if (rig.sink.delivered.size() != 1) return;
+    check(rig.sink.delivered.back().message_ids == std::vector<std::string>{cut.message_id},
+          "only main-tab mail reached the interrupted turn");
+    const auto attempt = rig.sink.delivered.back().expected_attempt;
+    check(rig.bus.archive_session(rig.side).ok, "move the side tab's older waiting mail to main");
+    check(rig.bus.give_cut_turn_again({}, {attempt}).ok, "return the cut mail ahead of the inbox");
+    const auto newer = rig.send(rig.main, "NEWER-WAITING");
+    check(newer.status.ok, "queue a later ordinary envelope");
+
+    check(rig.bus.set_duty("beta", Duty::On).ok, "ordinary peer mail may steer an open turn");
+    const ScheduleRequest timer{rig.from, "alpha", "beta", "timer", "TIMER-WAITS-FOR-IDLE", "", "1m", "", ""};
+    check(rig.bus.schedule(timer).status.ok, "queue a timer that becomes due at the replay");
+    rig.clock.advance(60'000);
+    (void)rig.bus.tick();
+
+    check(rig.bus.dispatch_session(rig.main).delivered_messages == 1, "first dispatch is the cut mail alone");
+    if (rig.sink.delivered.size() != 2) return;
+    check(rig.sink.delivered[1].message_ids == std::vector<std::string>{cut.message_id},
+          "the first dispatch preserves the original cut ID with no fresh work");
+    check_cut_mail_prompt(rig.sink.delivered[1], {"CUT-IN-MAIN"}, 1);
+    check(rig.sink.delivered[1].prompt.find("TIMER-WAITS-FOR-IDLE") == std::string::npos,
+          "the due timer cannot join the replay batch");
+
+    rig.bus.on_driver_state(rig.main, DriverSessionState{true, true, 0, rig.clock.now_ms(), false, true});
+    check(rig.bus.dispatch_session(rig.main).delivered_messages == 2, "ordinary mail follows the replay in its own batch");
+    check(cut_mail_delivery_ids(rig.sink, 1) == std::vector<std::string>{cut.message_id, older.message_id, newer.message_id},
+          "the original cut ID precedes both ordinary waiting IDs");
+    if (rig.sink.delivered.size() != 3) return;
+    check_cut_mail_prompt(rig.sink.delivered[2], {"OLDER-WAITING", "NEWER-WAITING"}, 0);
+    check(rig.sink.delivered[2].prompt.find("TIMER-WAITS-FOR-IDLE") == std::string::npos &&
+              rig.bus.dispatch_session(rig.main).attempted_messages == 0,
+          "the due timer stays out of the open turn");
+
+    rig.bus.on_driver_state(rig.main, DriverSessionState{true, false, 0, rig.clock.now_ms(), false, false});
+    check(rig.bus.dispatch_session(rig.main).delivered_messages == 1 &&
+              rig.sink.delivered.back().prompt.find("TIMER-WAITS-FOR-IDLE") != std::string::npos,
+          "the due timer goes once the driver is idle");
+}
+
+void test_second_cut_mail_precedes_older_waiting_mail() {
+    CutMailOrderRig rig;
+    const bool opened = rig.open();
+    check(opened, "second cut ordering: set up a continuing tab and a side tab");
+    if (!opened) return;
+
+    const auto older = rig.send(rig.side, "WAITING-THROUGH-BOTH-CUTS");
+    const auto original = rig.send(rig.main, "MAIL-FROM-FIRST-CUT");
+    check(older.status.ok && original.status.ok, "second cut ordering: queue both envelopes");
+    check(rig.bus.dispatch_session(rig.main).delivered_messages == 1, "give the first turn its mail");
+    if (rig.sink.delivered.size() != 1) return;
+    const auto first_attempt = rig.sink.delivered.back().expected_attempt;
+    check(rig.bus.give_cut_turn_again({}, {first_attempt}).ok, "return the first cut mail");
+    const auto joined = rig.send(rig.main, "MAIL-JOINING-THE-REPLAY");
+    check(joined.status.ok, "queue ordinary mail before the first replay");
+    check(rig.bus.dispatch_session(rig.main).delivered_messages == 1, "give the first replay on its own");
+    if (rig.sink.delivered.size() < 2) return;
+    check(rig.sink.delivered[1].message_ids == std::vector<std::string>{original.message_id},
+          "the first replay retains its own original ID");
+    check_cut_mail_prompt(rig.sink.delivered[1], {"MAIL-FROM-FIRST-CUT"}, 1);
+    const auto replay_attempt = rig.sink.delivered[1].expected_attempt;
+
+    check(rig.bus.set_duty("beta", Duty::On).ok, "ordinary peer mail may join the open replay turn");
+    rig.bus.on_driver_state(rig.main, DriverSessionState{true, true, 0, rig.clock.now_ms(), false, true});
+    check(rig.bus.dispatch_session(rig.main).delivered_messages == 1, "give the fresh mail in a separate attempt");
+    check(cut_mail_delivery_ids(rig.sink, 1) == std::vector<std::string>{original.message_id, joined.message_id},
+          "the original replay precedes the mail that just joined");
+    std::vector<std::uint64_t> second_cut{replay_attempt};
+    if (rig.sink.delivered.size() == 3) {
+        check(rig.sink.delivered[2].is_turn_open_steer, "the fresh mail joins the same open turn");
+        check_cut_mail_prompt(rig.sink.delivered[2], {"MAIL-JOINING-THE-REPLAY"}, 0);
+        second_cut.push_back(rig.sink.delivered[2].expected_attempt);
+    }
+    const auto first_replay_end = rig.sink.delivered.size();
+
+    check(rig.bus.archive_session(rig.side).ok, "move older waiting mail into main after the first replay");
+    check(rig.bus.give_cut_turn_again({}, second_cut).ok, "cut the replay turn before it completes");
+    BusEngine reopened(rig.store, rig.clock, rig.scanner, rig.sink);
+    check(reopened.give_cut_turn_again({}, second_cut).ok, "a reopen may repeat the second cut receipt");
+    check(reopened.dispatch_session(rig.main).delivered_messages == 2, "send both cut attempts without the waiting mail");
+    if (rig.sink.delivered.size() <= first_replay_end) return;
+    check(rig.sink.delivered[first_replay_end].message_ids == std::vector<std::string>{original.message_id, joined.message_id},
+          "the second replay keeps both original IDs in the order written");
+    check_cut_mail_prompt(rig.sink.delivered[first_replay_end], {"MAIL-FROM-FIRST-CUT", "MAIL-JOINING-THE-REPLAY"}, 2);
+    check(reopened.dispatch_session(rig.main).delivered_messages == 1, "ordinary mail follows the second replay");
+    check(cut_mail_delivery_ids(rig.sink, first_replay_end) ==
+              std::vector<std::string>{original.message_id, joined.message_id, older.message_id},
+          "the cut attempts precede the older waiting message across both dispatches");
+    if (rig.sink.delivered.size() == first_replay_end + 2) {
+        check_cut_mail_prompt(rig.sink.delivered.back(), {"WAITING-THROUGH-BOTH-CUTS"}, 0);
+    }
+    check(reopened.dispatch_session(rig.main).attempted_messages == 0, "repeating the cut receipt creates no extra copy");
+}
+
 void test_archive_during_delivery() {
     struct ArchivingSink final : WakeSink {
         BusEngine* bus = nullptr;
@@ -2606,6 +2757,8 @@ void test_stop_and_stay_stopped(bool fault) {
 
 int main() {
     test_cut_replay_keeps_warning_while_a_later_driver_holds_it();
+    test_cut_mail_precedes_older_waiting_mail();
+    test_second_cut_mail_precedes_older_waiting_mail();
     test_failed_start_finish_commit();
     test_accepted_finish_refused_is_recorded_later();
     test_kept_finish_recorded_on_driver_exit();
