@@ -117,14 +117,15 @@ struct World {
         cfg.binary = "/bin/mock";
         return mgr->create_or_update_session(cfg).is_ok();
     }
-    // half: the server that follows ends after the bus queued the mail and before the driver's record says so.
+    // half: the first recovery is cut after exact bus replay and before the driver acknowledges it.
     bool restart(bool half) {
         for (int life = half ? 0 : 1; life < 2; ++life) {
             st->abandon_lock_for_test();
             drop();
             fs.clean_reboot();
             clock.advance(1000);
-            if (!open() || !bus->simulate_restart_recovery().ok) return false;
+            if (!open()) return false;
+            // Replay exact attempts before the generic pass can lose their TakenPending provenance.
             const auto unwritten = mgr->unwritten_cut_gives(sid);
             const auto maybe_read = mgr->cut_gives(sid);
             if (std::find_first_of(unwritten.begin(), unwritten.end(), maybe_read.begin(), maybe_read.end()) !=
@@ -134,7 +135,9 @@ struct World {
             }
             if (!bus->give_cut_turn_again(unwritten, maybe_read).ok) return false;
         }
-        return mgr->cut_gives_requeued(sid).is_ok();
+        // As in the engine, reconcile other interrupted deliveries after acknowledging exact replay.
+        if (!mgr->cut_gives_requeued(sid).is_ok()) return false;
+        return bus->simulate_restart_recovery().ok;
     }
     // As UnifiedServerEngine::tick_bus.
     void settle() {
