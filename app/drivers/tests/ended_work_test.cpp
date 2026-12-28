@@ -326,6 +326,70 @@ void test_interrupted_ordered_stop() {
     CHECK(r.snap().return_owed == 1 && has(r.snap().ended.lines, "did not see that driver end"));
 }
 
+// As v1's Supervisor::shutdown does, keep the text accepted before stopping and ignore messages while ending.
+void test_ordered_stop_keeps_accepted_reply() {
+    class HoldingRedactor final : public TurnStreamRedactor {
+    public:
+        std::string feed(std::string_view chunk) override {
+            std::string ready = finish();
+            held_.assign(chunk);
+            return ready;
+        }
+        std::string finish() override {
+            std::string ready;
+            ready.swap(held_);
+            return ready;
+        }
+        bool mark_cut() override { return false; }
+        std::vector<std::size_t> take_cuts() override { return {}; }
+        bool holds_input() const override { return !held_.empty(); }
+
+    private:
+        std::string held_;
+    };
+
+    Rig r;
+    r.mgr->set_turn_redactor_factory([] { return std::make_unique<HoldingRedactor>(); });
+    r.start();
+    std::uint64_t turn = 0;
+    CHECK(r.mgr->submit_prompt("a", "peer prompt", &turn, true, r.now).is_ok());
+    CHECK(turn != 0 && r.snap().open_turn_is_peer);
+    CHECK(r.prompt("next prompt") == 0);
+    r.host.enqueue_stdout_all(proto::encode_driver_message(proto::Text{turn, "Accepted prefix "}));
+    r.host.enqueue_stdout_all(proto::encode_driver_message(proto::Text{turn, "and held suffix."}));
+    r.poll(0);
+    CHECK(r.snap().growing_text == "Accepted prefix ");
+
+    const auto writes = r.written.size();
+    bool sent_during_grace = false;
+    r.mgr->end_drivers([&] { return r.now; }, [&](int ms) {
+        r.now += ms;
+        if (sent_during_grace) return;
+        sent_during_grace = true;
+        r.host.enqueue_stdout_all(proto::encode_driver_message(proto::Text{turn, "Ignored late text."}));
+        proto::Done done;
+        done.turn = turn;
+        done.outcome = proto::Outcome::Ok;
+        r.host.enqueue_stdout_all(proto::encode_driver_message(done));
+        r.host.exit_all(0);
+    });
+    CHECK(sent_during_grace && r.written.size() == writes);
+    r.stop_and_start();
+
+    const auto& snap = r.snap();
+    CHECK(snap.open_turn == 0 && snap.return_owed == 1);
+    CHECK(snap.growing_text.empty());
+    CHECK(snap.queue.size() == 2 && snap.queue.front().is_wake && snap.queue.back().text == "next prompt");
+    std::size_t replies = 0;
+    for (const auto& item : snap.transcript) {
+        if (item.kind != SessionSnapshot::TranscriptItem::Kind::AiText) continue;
+        ++replies;
+        CHECK(item.turn == turn && item.peer);
+        CHECK(item.text == "Accepted prefix and held suffix.");
+    }
+    CHECK(replies == 1);
+}
+
 // The same stop with a job running: the server waits out its grace, so the notice of the next start says it is gone;
 // a turn the stop cut is still returned.
 void test_stop_waits_for_jobs(bool ordered) {
@@ -735,6 +799,7 @@ int main(int argc, char** argv) {
     test_no_table_no_signal();
     test_driver_exit_ends_jobs();
     test_interrupted_ordered_stop();
+    test_ordered_stop_keeps_accepted_reply();
     test_ordinary_stop_owes_nothing(false);
     test_ordinary_stop_owes_nothing(true);
     test_stop_waits_for_jobs(false);
