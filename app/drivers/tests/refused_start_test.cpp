@@ -369,7 +369,7 @@ void a_missing_login_after_the_wait() {
     }
 }
 
-// A wait whose tab may not start any more is over with the refusal: it is said and counted once.
+// The refusal ends the wait and is said once. No driver tried to start, so no failed start is counted.
 void a_refusal_ends_the_wait_before_it() {
     Rig r;
     r.mgr->set_definition_required([](const std::string&) { return true; });
@@ -381,7 +381,8 @@ void a_refusal_ends_the_wait_before_it() {
     CHECK(r.mgr->definition_landed("1", Status::ok(), CommittedInstructionsResult{}, ++r.now).is_ok());
     std::size_t said = 0;
     for (const auto& t : r.s().transcript) said += t.text.find("another machine") != std::string::npos ? 1 : 0;
-    CHECK(said == 1 && r.s().failed_starts == 1 && r.s().queue.size() == 2);
+    CHECK(said == 1 && r.s().queue.size() == 2 && r.mgr->start_is_refused("1"));
+    CHECK(r.s().driver_down && !r.s().starts_held && r.s().failed_starts == 0);
 }
 
 }  // namespace
