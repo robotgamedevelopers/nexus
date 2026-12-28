@@ -792,8 +792,10 @@ private:
         // Only a later batch can answer a deferred prompt written while processing this batch.
         std::uint64_t deferred_write_at_read = 0;
         bool read_predates_prompt() const {
-            return snap.open_turn != 0 && snap.deferred_write_turn == snap.open_turn &&
-                   deferred_write_at_read != snap.open_turn;
+            // A refused intent can leave the released frame waiting for another poll.
+            return snap.deferred_person_prompt.has_value() ||
+                   (snap.open_turn != 0 && snap.deferred_write_turn == snap.open_turn &&
+                    deferred_write_at_read != snap.open_turn);
         }
         // An accepted timer whose first prompt frame still waits. It has no peer delivery attempt.
         std::optional<SessionSnapshot::QueuedPrompt> deferred_timer_prompt;

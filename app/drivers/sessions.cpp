@@ -4402,7 +4402,7 @@ Status DriverSessionManager::apply_driver_message_unflushed(Runtime& rt, const p
                                                             std::uint64_t now_ms,
                                                             const SessionSnapshot::QueuedPrompt* retry_prompt) {
     ++rt.snap.revision;
-    if (rt.snap.ended.turn != 0 && !rt.snap.deferred_person_prompt && !rt.read_predates_prompt()) {
+    if (rt.snap.ended.turn != 0 && !rt.read_predates_prompt()) {
         // The driver speaks of the turn that carried the notice of ended work: the AI has it. It leaves the store now.
         std::uint64_t said = 0;
         if (const auto* m = std::get_if<proto::Text>(&msg)) said = m->turn;
