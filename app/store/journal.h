@@ -71,6 +71,8 @@ public:
         std::vector<Batch> batches;
         std::uint64_t truncated_tail_bytes = 0;
         bool recovered_from_covered_snapshot = false;
+        // Same sentence fprintf'd when a damaged log is kept aside. Empty when nothing was.
+        std::string notice;
     };
 
     // A snapshot's header, SNA2 or SNA3 (above).
@@ -90,6 +92,8 @@ public:
     // The header at the start of `head` (as much of the file as was read, up to kSnapshot3HeaderBytes). False: too
     // short (truncated set), or a wrong magic, major or CRC.
     static bool decode_snapshot_header(ByteSpan head, SnapshotHeader& out, bool& truncated);
+    // A snapshot that does not check is a disk fault. Open fails; the files stay where they are.
+    static Status damaged_snapshot(const std::string& dir, const std::string& detail);
 
     Journal(Fs& fs, std::string dir, Fault fault = Fault::None);
 
@@ -119,6 +123,8 @@ private:
     Status check_writable() const;
     Status check_log_size() const;
     Status publish_floor(std::uint64_t seq, std::uint64_t bytes);
+    // Copy `bytes` to `aside_name` and sync the directory before the caller truncates the log.
+    Status keep_log_aside(const std::string& aside_name, ByteSpan bytes, const std::string& sentence, Recovery& out);
     bool needs_floor_ = false;
     bool has_floor_ = false;
 

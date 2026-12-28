@@ -1769,6 +1769,8 @@ Status UnifiedServerEngine::open(
     store_.reset();
     fs_.reset();
     open_refused_ = false;
+    store_log_damage_notice_.clear();
+    store_log_damage_told_ = false;
     const Status status = open_components(is_restart_recovery, live_drivers);
     if (!status.ok()) close();
     return status;
@@ -1832,11 +1834,15 @@ Status UnifiedServerEngine::open_components(
     }
     store::OpenOptions store_opts;
     store_opts.create_if_missing = true;
-    const store::Status st_open = store::Store::open(*store_fs, cfg_.state_dir + "/store", store_opts, store_);
+    store::RecoveryReport report;
+    const store::Status st_open =
+        store::Store::open(*store_fs, cfg_.state_dir + "/store", store_opts, store_, &report);
     if (!st_open.is_ok()) {
-        const Status why{Code::os, 0, "A2 Store::open failed: " + st_open.message()};
-        return st_open.code() == store::Status::Code::Busy ? refuse(why) : why;
+        // Always the data, the disk or a lock, never the build: the store of last_good was opened by last_good before.
+        return refuse(Status{Code::os, 0, "A2 Store::open failed: " + st_open.message()});
     }
+    // Store::open already wrote this sentence to stderr when it is set. Do not print it again.
+    store_log_damage_notice_ = std::move(report.notice);
     if (const auto gs = resolve_server_guid(*store_, cfg_, server_guid_); !gs.ok()) return refuse(gs);
     for (const auto& [actor, grant] : cfg_.initial_grants) {
         if (Status gs = seed_initial_grant(actor, grant); !gs.ok()) return gs;
@@ -2479,6 +2485,7 @@ Status UnifiedServerEngine::open_components(
     (void)announce_failed_login_seeds();
 
     (void)announce_bus_set_aside();
+    announce_store_log_damage();
     secrets_ = std::make_unique<SecretService>(
         SecretService::Env{store_.get(), vault_.get(), drivers_.get(),
                            [this](const std::string& fn, const std::string& args) -> std::optional<std::string> {
@@ -3439,6 +3446,26 @@ std::size_t UnifiedServerEngine::announce_bus_set_aside() {
     return told;
 }
 
+void UnifiedServerEngine::announce_store_log_damage() {
+    if (store_log_damage_told_ || store_log_damage_notice_.empty() || !drivers_) return;
+    const std::string first_ai = roster_ais_.empty() ? std::string() : roster_ais_.front();
+    std::string admin_sid;
+    std::string first_sid;
+    for (const std::string& sid : drivers_->session_ids()) {
+        const drivers::SessionSnapshot* snap = drivers_->session(sid);
+        if (snap == nullptr) continue;
+        const std::string& ai = snap->config.ai_name;
+        if (admin_sid.empty() && seat_is_admin(ai)) admin_sid = sid;
+        if (first_sid.empty() && !first_ai.empty() && ai == first_ai) first_sid = sid;
+    }
+    const std::string& sid = !admin_sid.empty() ? admin_sid : first_sid;
+    if (sid.empty()) return;
+    // The report sentence unchanged: batches, bytes, and seq range. No clock is added.
+    if (drivers_->append_mid_turn_notice(sid, store_log_damage_notice_).is_ok()) {
+        store_log_damage_told_ = true;
+    }
+}
+
 void UnifiedServerEngine::close() {
     server_guid_.clear();
     open_ = false;
@@ -4378,6 +4405,7 @@ std::size_t UnifiedServerEngine::tick_bus() {
     retry_failed_login_seed_notice();
     if (legacy_account_homes_left_) legacy_account_homes_left_ = !move_legacy_account_homes();
     (void)announce_bus_set_aside();
+    announce_store_log_damage();
     std::size_t progressed = pump_seat_endpoints();
     progressed += bus_->tick();
     progressed += bus_->dispatch_all();
