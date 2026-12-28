@@ -453,8 +453,8 @@ void a_cut_steer_stays_after_the_restored_opener(bool resuming) {
 }
 
 void cold_open_distinguishes_held_output_from_a_persons_answer() {
-    enum class Cut { Unanswered, Closing, Buffered, Answered };
-    for (const auto cut : {Cut::Unanswered, Cut::Closing, Cut::Buffered, Cut::Answered}) {
+    enum class Cut { Unanswered, Closing, Buffered, Answered, Cancelled };
+    for (const auto cut : {Cut::Unanswered, Cut::Closing, Cut::Buffered, Cut::Answered, Cut::Cancelled}) {
         const bool stop_while_closing = cut == Cut::Closing;
         Rig r(Harness::Claude);
         claude_with_a_held_own_turn(r);
@@ -478,19 +478,30 @@ void cold_open_distinguishes_held_output_from_a_persons_answer() {
             }
         }
         CHECK(r.count(kFirstWaitingPrompt) == (stop_while_closing ? 0u : 1u));
-        r.mem.kill();
-        r.mgr.reset();
-        r.store.reset();
-        r.mem.clean_reboot();
-        CHECK(st::Store::open(r.mem, "crossings", st::OpenOptions{}, r.store).is_ok());
-        CHECK(DriverSessionManager::open(*r.store, r.faulty, "srv1", "/srv", r.mgr).is_ok());
-        for (const auto& q : r.snap().queue) CHECK(q.text != kFirstWaitingPrompt);
-        std::size_t warnings = 0;
-        for (const auto& item : r.snap().transcript) {
-            if (item.turn == turn && item.kind == SessionSnapshot::TranscriptItem::Kind::Notice &&
-                item.text.find("could not confirm delivery") != std::string::npos) ++warnings;
+        if (cut == Cut::Cancelled) {
+            // The replacement lifts the stop before Claude replies to the interrupt.
+            CHECK(r.mgr->blank_slate("s").is_ok());
+            CHECK(r.mgr->submit_prompt("s", kLaterQueuedPrompt, nullptr, false, 1620).is_ok());
+            CHECK(!r.snap().stopped_by_person && r.snap().stopped_open_turn == turn && r.snap().open_turn == turn);
         }
-        CHECK(warnings == (stop_while_closing || cut == Cut::Answered ? 0u : 1u));
+        for (int restart = 0; restart != 2; ++restart) {
+            r.mem.kill();
+            r.mgr.reset();
+            r.store.reset();
+            r.mem.clean_reboot();
+            CHECK(st::Store::open(r.mem, "crossings", st::OpenOptions{}, r.store).is_ok());
+            CHECK(DriverSessionManager::open(*r.store, r.faulty, "srv1", "/srv", r.mgr).is_ok());
+            for (const auto& q : r.snap().queue) CHECK(q.text != kFirstWaitingPrompt);
+            std::size_t warnings = 0;
+            for (const auto& item : r.snap().transcript) {
+                if (item.turn == turn && item.kind == SessionSnapshot::TranscriptItem::Kind::Notice &&
+                    item.text.find("could not confirm delivery") != std::string::npos) ++warnings;
+            }
+            CHECK(warnings == (stop_while_closing || cut == Cut::Answered || cut == Cut::Cancelled ? 0u : 1u));
+            if (cut == Cut::Cancelled) {
+                CHECK(r.snap().queue.size() == 1 && r.snap().queue.front().text == kLaterQueuedPrompt);
+            }
+        }
     }
 }
 

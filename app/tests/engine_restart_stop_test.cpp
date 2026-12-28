@@ -1027,7 +1027,7 @@ void test_mail_steered_behind_an_unwritten_person_prompt_survives_two_cuts() {
     CHECK(box.eng->drivers().session(sid)->unwritten_turn_gives.size() == 1);
     CHECK(submit_window_prompt(*box.eng, box.seq, sid, later));
     for (int cut = 0; cut < 2; ++cut) {
-        CHECK(box.count_from(0, person) == 0 && box.count_from(0, body) == 0);
+        CHECK(box.count_from(0, person) == 0 && box.count_from(0, body) == 0 && box.count_from(0, later) == 0);
         mem.kill();
         box.eng.reset();
         mem.clean_reboot();
@@ -1045,6 +1045,7 @@ void test_mail_steered_behind_an_unwritten_person_prompt_survives_two_cuts() {
     for (const auto& line : box.host.writes()) {
         if (line.find(body) == std::string::npos) continue;
         CHECK(line.find(id) != std::string::npos && line.find(kAgain) == std::string::npos);
+        CHECK(line.find(body, line.find(body) + 1) == std::string::npos);
     }
     CHECK(box.eng->bus().delivery_status("ivy", id).find("DELIVERED") != std::string::npos);
     out(result);
