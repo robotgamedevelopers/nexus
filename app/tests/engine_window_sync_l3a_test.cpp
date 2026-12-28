@@ -312,7 +312,7 @@ void test_l3a_window_prompt_failure_and_no_replay() {
         CHECK(wst_err->error_message.find("RETURNED:") != std::string::npos);
     }
 
-    // (b3) A start that is refused: the person's prompt must fail dispatch once, surface dispatch_failed, and never loop.
+    // (b3) A start that is refused: the person's prompt is kept in the queue, is no failed dispatch, and never loops.
     // (Neither a hold for a login nor one for credits refuses the person's prompt any more; a driver this server may not
     // start does: a mock for an AI that is no admin.)
     eng.drivers().set_admin_authority([](const std::string&) { return false; });
@@ -327,7 +327,10 @@ void test_l3a_window_prompt_failure_and_no_replay() {
     CHECK(drain_and_project(false, "", "") == 0u);  // Never loops!
     pump_all(eng, win, shell);
     const auto* wst_disp = shell.session_status_for(alpha_sid);
-    CHECK(wst_disp != nullptr && wst_disp->has_terminal_error && wst_disp->error_code == "dispatch_failed");
+    CHECK(wst_disp != nullptr && wst_disp->error_code != "dispatch_failed" && wst_disp->open_turn_id == 0u);
+    const auto* kept_snap = eng.drivers().session(scfg.session_id);
+    CHECK(kept_snap != nullptr && kept_snap->open_turn == 0u && kept_snap->queue.size() == 1u &&
+          kept_snap->queue.front().text == "to an AI whose driver may not start");
 }
 
 void test_lost_acks_with_queued_prompts_driver_error_and_roster_change() {

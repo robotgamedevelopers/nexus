@@ -34,7 +34,13 @@ struct CommittedInstructionsRequest {
     std::string home_repo_dir;
     std::string prefix;
     std::vector<std::string> files;
+    // The registry row's definition as v1 writes it (json.dumps, its keys as the row has them:
+    // registry_definition.h); empty: written from the fields above.
+    std::string definition_json;
 };
+
+// A string as Python's json.dumps(..., ensure_ascii=False) writes it.
+std::string python_json_string(std::string_view v);
 
 struct CommittedInstructionsResult {
     std::string commit_sha; // strictly from git rev-parse --verify HEAD^{commit}

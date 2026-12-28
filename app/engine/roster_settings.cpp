@@ -143,6 +143,7 @@ RosterAiSettings roster_ai_settings(const migration::V1Registry& reg, std::size_
     if (index >= reg.ais.size()) return out;  // an AI the registry does not hold: limited, the safe direction
     const migration::V1Ai& ai = reg.ais[index];
 
+    out.ai_limit = ai.limit;
     // accounts::limitedFor: the AI's "limit"; else an account the files do not name, or an API-billed one.
     if (ai.limit) {
         out.limited = true;
@@ -210,6 +211,19 @@ std::vector<std::string> old_homes_granted(const std::vector<std::string>& old_h
         if (std::find(done.begin(), done.end(), k) == done.end()) out.push_back(d);
     }
     return out;
+}
+
+bool roster_limited(const RosterAiSettings& s, const std::vector<std::string>& subscriptions, std::string_view account) {
+    if (s.ai_limit) return true;
+    return !account.empty() && std::find(subscriptions.begin(), subscriptions.end(), account) == subscriptions.end();
+}
+
+const migration::V1Instance* instance_of(const RosterAiSettings& s, std::string_view name) {
+    if (s.instances.empty()) return nullptr;
+    for (const migration::V1Instance& in : s.instances) {
+        if (!name.empty() && in.name == name) return &in;
+    }
+    return &s.instances.front();
 }
 
 std::string roster_home(const RosterAiSettings& s, const RosterContext& ctx) {
@@ -317,7 +331,7 @@ void apply_roster_settings(const RosterAiSettings& s, std::string_view ai_name, 
             const migration::V1Instance& in = s.instances.front();
             note("nexus-server: " + ai + "'s instance " + in.name + " is on the machine " + in.machine +
                  ", not this one (" + (ctx.machine.empty() ? std::string("which has no name") : ctx.machine) +
-                 "); it works in " + cfg.project_dir + " here");
+                 "); its sessions there do not start here");
         }
     }
 

@@ -102,6 +102,20 @@ int main(int argc, char** argv) {
         [&](const std::string& session, const std::string&) { return conns[session == kIds[0] ? 0 : 1]; }, lcfg,
         [&](const std::string& session, std::uint64_t, const drv::Status&, const drv::CommittedInstructionsResult&) {
             ++finishes[session == kIds[0] ? 0 : 1];
+        },
+        nullptr,
+        [&](const std::string& session, const std::string& ai, engine::RegistryLanded landed) {
+            const int i = session == kIds[0] ? 0 : 1;
+            if (!seat_known[i]) return nexus::core::platform::Status{nexus::core::platform::Code::invalid, 0, "made up"};
+            engine::AsyncJobSpec job;
+            job.ai_name = engine::server_job_owner(ai);
+            job.conn = conns[i];
+            job.tool_name = "registry_definition";
+            job.work = [row = std::string(R"({"result":{"status":"ok"},"items":[{"kind":"friend","fields":{"name":")") + ai +
+                              R"(","harness":"codex","enabled":true,"note":"","startup":{"home":")" + homes[i].string() +
+                              R"(","prefix":"P","files":["README.md"]}}}]})"](const std::atomic<bool>&) { return row; };
+            job.on_reply = [landed = std::move(landed)](std::string row) { landed(true, std::move(row)); };
+            return coord.submit(std::move(job));
         });
 
     auto def_for = [&](int i) {
@@ -156,7 +170,9 @@ int main(int argc, char** argv) {
         const auto v = loader->view(kIds[s]);
         if (pick < 4 && next_gen <= kMaxGen) {
             seat_known[s] = rnd.below(5) != 0;
-            const std::uint64_t g = loader->load(kIds[s], def_for(s));
+            // Half the loads ask the registry first: that run is one of the load's, as git's are.
+            const std::uint64_t g = rnd.below(2) == 0 ? loader->load(kIds[s], def_for(s))
+                                                      : loader->load_from_registry(kIds[s], kAis[s], "codex");
             next_gen = g + 1;
             const auto after = loader->view(kIds[s]);
             const bool submitted = after.has_value() && after->in_flight;

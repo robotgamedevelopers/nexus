@@ -30,8 +30,6 @@ load(
     "judge_gates",
     "release_consumer",
     "set_identity",
-    "stream_active_count",
-    "stream_failed_count",
     "submit_read",
 )
 load("scripts/sprint/merge_queue.star", "process_merge_queue")
@@ -58,6 +56,20 @@ def _undo_deal(tc, summary, consumer, seat, step, why, claimed):
         rel = jobs_try_reserve_release(seat)
         if not rel["ok"]:
             summary["refused"].append({"consumer": consumer["id"], "seat": seat, "step": "release", "why": rel["why"]})
+
+def _after_deal(rows, seat, cfg):
+    """The free seats once `seat` was dealt a card: its row as it is now, or without it when its hand is full."""
+    out = []
+    for r in rows:
+        if r["name"] == seat:
+            r = store_get(KEY_ROW + seat)["value"]
+            if len(r["hand"]) >= cfg["max_in_hand"]:
+                continue
+        out.append(r)
+    return out
+
+def _without(rows, seat):
+    return [r for r in rows if r["name"] != seat]
 
 def run_tick(now_ms, policy_overrides = {}):
     tc = host_caller()
@@ -120,16 +132,23 @@ def run_tick(now_ms, policy_overrides = {}):
                 summary["reclaimed"].append(cons["id"])
 
     # 3. Run gates on judging cards.
+    to_land = {}
     for item in store_prefix(KEY_CARD):
         c = item["value"]
+        if c["state"] == "ready_to_land":
+            to_land[c["stream"]] = True
         if c["state"] == "judging":
             jg = judge_gates(c["id"], now_ms)
             if jg["ok"]:
                 summary["judged"].append(c["id"])
+                to_land[c["stream"]] = True
 
-    # 4. Run merge queues for each unparked stream.
+    # 4. Run the merge queue of each unparked stream that may have a card to land. It reads every card, so it is not
+    #    asked for the others.
     for s_item in store_prefix(KEY_STREAM):
         st = s_item["value"]
+        if st["name"] not in to_land:
+            continue
         mq = process_merge_queue(st["name"], cfg["merge_batch_size"], now_ms)
         if mq["ok"]:
             for l in mq["landed"]:
@@ -137,13 +156,13 @@ def run_tick(now_ms, policy_overrides = {}):
 
     # 5. Refresh cards & rows, deal reads first, then highest-priority queued work. A seat the bus does not have
     #    live is never dealt (its DEAL could not reach it), nor one whose deal was refused earlier in this tick.
-    live_seats = {}
+    #    The free seats are read once and followed from there: read again for every card, a sprint of a few hundred
+    #    cards ran a tick out of its memory, and a tick that runs out leaves nothing.
+    rows = []
     for r_item in store_prefix(KEY_ROW):
-        live_seats[r_item["value"]["name"]] = bus_who(r_item["value"]["name"]) != ""
-    refused_seats = {}
-
-    def _dealable_rows():
-        return [r_item["value"] for r_item in store_prefix(KEY_ROW) if live_seats.get(r_item["value"]["name"], False) and r_item["value"]["name"] not in refused_seats]
+        r = r_item["value"]
+        if r["role"] in ["worker", "reader"] and len(r["hand"]) < cfg["max_in_hand"] and bus_who(r["name"]) != "":
+            rows.append(r)
 
     cards = [item["value"] for item in store_prefix(KEY_CARD)]
     dep_counts = _dependants_map(cards)
@@ -151,15 +170,19 @@ def run_tick(now_ms, policy_overrides = {}):
         [c for c in cards if c["state"] == "reading"],
         key = lambda c: (-score_card(c, dep_counts.get(c["id"], 0), cfg), c["id"]),
     )
-    for c in reading_cards:
-        open_revs = []
+    reviewers = {}
+    if reading_cards:
         for c_item in store_prefix(KEY_CONSUMER):
             oc = c_item["value"]
-            if oc["card_id"] == c["id"] and oc["kind"] == "read" and oc["attempt"] == c["attempt"] and oc["state"] in ["dealt", "taken", "done"]:
-                open_revs.append(oc["seat"])
+            if oc["kind"] == "read" and oc["state"] in ["dealt", "taken", "done"]:
+                at = oc["card_id"] + "@" + str(oc["attempt"])
+                reviewers[at] = reviewers.get(at, []) + [oc["seat"]]
+    for c in reading_cards:
+        if not rows:
+            break
+        open_revs = reviewers.get(c["id"] + "@" + str(c["attempt"]), [])
         if len(open_revs) >= c["reviews_required"]:
             continue
-        rows = _dealable_rows()
         seat = select_reader_seat(rows, c, open_revs, cfg)
         if seat != None:
             dr = deal_card(c["id"], seat, "read", now_ms, cfg["read_lease_ms"])
@@ -167,48 +190,65 @@ def run_tick(now_ms, policy_overrides = {}):
                 sent = bus_try_send(seat, "DEAL", {"consumer": dr["value"]["id"], "gen": dr["value"]["gen"], "kind": "read"})
                 if not sent["ok"]:
                     _undo_deal(tc, summary, dr["value"], seat, "deal", sent["why"], False)
-                    refused_seats[seat] = True
+                    rows = _without(rows, seat)
                     continue
+                rows = _after_deal(rows, seat, cfg)
                 summary["dealt_reads"].append(dr["value"]["id"])
 
-    cards = [item["value"] for item in store_prefix(KEY_CARD)]
     queued_cards = sorted(
         [c for c in cards if c["state"] == "queued" and c["kind"] == "producer"],
         key = lambda c: (-score_card(c, dep_counts.get(c["id"], 0), cfg), c["id"]),
     )
+    no_seat = []  # tiers no free seat works at; a deal or a refusal only takes seats away
     for c in queued_cards:
-        rows = _dealable_rows()
+        if not rows:
+            break
+        if c["tier"] in no_seat:
+            continue
         seat = select_worker_seat(rows, c, cfg)
-        if seat != None:
+        if seat == None:
+            no_seat.append(c["tier"])
+        else:
             dw = deal_card(c["id"], seat, "work", now_ms, cfg["lease_ms"])
             if dw["ok"]:
                 claimed = jobs_try_reserve_claim(seat, c["id"])
                 if not claimed["ok"]:
                     _undo_deal(tc, summary, dw["value"], seat, "claim", claimed["why"], False)
-                    refused_seats[seat] = True
+                    rows = _without(rows, seat)
                     continue
                 sent = bus_try_send(seat, "DEAL", {"consumer": dw["value"]["id"], "gen": dw["value"]["gen"], "kind": "work"})
                 if not sent["ok"]:
                     _undo_deal(tc, summary, dw["value"], seat, "deal", sent["why"], True)
-                    refused_seats[seat] = True
+                    rows = _without(rows, seat)
                     continue
+                rows = _after_deal(rows, seat, cfg)
                 summary["dealt_work"].append(dw["value"]["id"])
 
     # 6. Stream completion check: emit STREAM DONE / STREAM DONE WITH FAILURES when active == 0,
-    #    closing open land-rate judgements without looping retries. done_emitted is committed only after the
-    #    coordinator's notice is sent: a refused notice leaves the stream as it was, and the next tick sends it
-    #    again (as v1 keeps its queue and resends). A notice sent whose commit then conflicts is sent again too.
+    #    closing open land-rate judgements without looping retries. The mark and the coordinator's notice are committed
+    #    together with the rest of the tick. A notice the bus refuses leaves the stream as it was, and the next tick
+    #    sends it again (as v1 keeps its queue and resends).
+    #    Counted in one pass over the cards as step 5 read them: a deal, or its undoing, leaves an active card active.
+    active_in = {}
+    failed_in = {}
+    for c in cards:
+        if c["state"] in ACTIVE_CARD_STATES:
+            active_in[c["stream"]] = active_in.get(c["stream"], 0) + 1
+        elif c["state"] == "failed":
+            failed_in[c["stream"]] = failed_in.get(c["stream"], 0) + 1
+    judge_items = None
     for s_item in store_prefix(KEY_STREAM):
         st = dict(s_item["value"])
-        active = stream_active_count(st["name"])
-        if active == 0 and not st["done_emitted"]:
-            failed_n = stream_failed_count(st["name"])
+        if active_in.get(st["name"], 0) == 0 and not st["done_emitted"]:
+            failed_n = failed_in.get(st["name"], 0)
             outcome = "STREAM DONE WITH FAILURES" if failed_n > 0 else "STREAM DONE"
             st["done_emitted"] = True
             st["done_outcome"] = outcome
             expected = {s_item["key"]: s_item["version"]}
             writes = {s_item["key"]: st}
-            for j_item in store_prefix(KEY_JUDGE):
+            if judge_items == None:
+                judge_items = store_prefix(KEY_JUDGE)
+            for j_item in judge_items:
                 jv = j_item["value"]
                 if jv["stream"] == st["name"] and jv["state"] == "open" and jv["kind"] == "land-rate":
                     jc = dict(jv)
@@ -223,8 +263,11 @@ def run_tick(now_ms, policy_overrides = {}):
                 if not sent["ok"]:
                     summary["refused"].append({"stream": st["name"], "seat": coord, "step": "stream_done", "why": sent["why"]})
                     continue
-            if store_cas_tx(expected, writes)["ok"]:
-                summary["streams_done"].append({"stream": st["name"], "outcome": outcome})
+            if not store_cas_tx(expected, writes)["ok"]:
+                # Its records were read in this call, so only a write from elsewhere can do this. The notice is staged
+                # already: an error leaves all of the tick undone, rather than a notice without its mark.
+                fail("stream " + st["name"] + " changed while the tick ran")
+            summary["streams_done"].append({"stream": st["name"], "outcome": outcome})
 
     return summary
 

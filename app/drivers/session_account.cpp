@@ -144,6 +144,7 @@ Status DriverSessionManager::apply_next_account(Runtime& rt, std::uint64_t now_m
         release_runtime_seat_mcp(rt);
     }
     ++rt.driver_number;     // what is left of the old driver's output is not the next one's
+    end_start_wait(rt);     // a start that waited did so for the old account's login, or the old harness's definition
     auto& snap = rt.snap;
     const SessionSnapshot::NextAccount next = std::move(*snap.next_account);
     snap.next_account.reset();
@@ -244,6 +245,7 @@ Status DriverSessionManager::compact_session(const std::string& session_id, std:
     rt.started_key.clear();
     ++rt.driver_number;     // what is left of the old driver's output is not the next one's
     rt.settings = {};
+    end_start_wait(rt);
     rt.snap = std::move(next);
     reset_dead_driver(rt);
     what = Compacted::Done;
@@ -307,6 +309,8 @@ Status DriverSessionManager::set_aside_session(const std::string& session_id, st
     rt.restart.reset();
     rt.start_owed = false;
     rt.start_owed_since_ms.reset();
+    rt.work_owed = false;
+    end_start_wait(rt);
     rt.go_on_owed = false;      // a login that lands sends a closed session nothing, loaded again or not
     snap.closed = true;
     snap.await_person = false;
@@ -335,13 +339,9 @@ Status DriverSessionManager::set_aside_session(const std::string& session_id, st
         const Status kept = persist_session(snap);
         return kept.is_ok() ? hand_on() : kept;
     }
-    const Status moved = store_.transact([&](store::Transaction& tx) {
-        const auto put = [&](const SessionSnapshot& s) {
-            return tx.put(std::string(kSessionKind), s.config.session_id, encode_session_record(s), store::SchemaVersion{1, 1, 1});
-        };
-        const auto first = put(snap);
-        return first.is_ok() ? put(heir->second.snap) : first;
-    });
+    ++snap.revision;
+    ++heir->second.snap.revision;
+    const Status moved = records_.commit(std::vector<const SessionSnapshot*>{&snap, &heir->second.snap});
     if (!moved.is_ok()) return moved;       // the store is done for: the server ends, and the next has it as it was
     return hand_on();
 }

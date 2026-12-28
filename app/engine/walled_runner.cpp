@@ -296,6 +296,43 @@ struct VerifiedRoot {
     std::string canonical;
 };
 
+// Walks `named` as the system resolves it, one link at a time. False when it follows a symbolic link that lies in one of
+// `writes` (one the AI may have made or moved), or more links than any system follows; else true, with where it ends.
+bool resolve_past(const std::string& named, const std::vector<std::string>& writes, fs::path& end) {
+    std::vector<fs::path> rest;  // the components still to walk, the next one last
+    const auto push = [&rest](const fs::path& p) {
+        std::vector<fs::path> parts;
+        for (const fs::path& c : p.relative_path()) parts.push_back(c);
+        rest.insert(rest.end(), parts.rbegin(), parts.rend());
+    };
+    end = fs::path(named).root_path();  // always free of links
+    push(fs::path(named));
+    for (int links = 0; !rest.empty();) {
+        const fs::path part = rest.back();
+        rest.pop_back();
+        if (part.empty() || part == ".") continue;
+        if (part == "..") {
+            end = end.parent_path();
+            continue;
+        }
+        std::error_code ec;
+        const fs::path next = end / part;
+        const fs::path target = fs::read_symlink(next, ec);
+        if (ec) {  // not a link
+            end = next;
+            continue;
+        }
+        const std::string dir = normalize_clean_path(end);
+        if (++links > 40 ||
+            std::any_of(writes.begin(), writes.end(), [&](const std::string& w) { return is_same_or_under(dir, w); })) {
+            return false;
+        }
+        if (target.is_absolute()) end = target.root_path();
+        push(target);
+    }
+    return true;
+}
+
 bool path_is_leaf_symlink(const fs::path& p) {
 #if !defined(_WIN32)
     struct stat st{};
@@ -1341,7 +1378,37 @@ Status WalledProcessRunner::prepare_request(const WalledRunRequest& req, const W
 
         std::vector<VerifiedRoot> rw_and_ro_verified = rw_verified;
         std::vector<std::string> effective_ro;
-        for (const std::string& raw_ro : seat.ro_roots) {
+        std::vector<std::string> read_roots = seat.ro_roots;
+        std::vector<std::string> writes;
+        if (!req.server_ro_roots.empty()) {
+            for (const VerifiedRoot& r : rw_verified) writes.push_back(r.canonical);
+            for (const std::string& w : seat.ai_writes) {
+                if (std::string c = canonical_or_weak(w); !c.empty()) writes.push_back(std::move(c));
+            }
+        }
+        for (const std::string& named : req.server_ro_roots) {
+            // One the seat already reaches adds nothing (and would nest a read grant in a write grant).
+            if (named.empty() || has_nul(named) || !fs::path(named).is_absolute()) {
+                return Status{Code::invalid, 0, "wall refused: server read root must be absolute"};
+            }
+            const auto written = [&](const std::string& path) {
+                return std::any_of(rw_verified.begin(), rw_verified.end(),
+                                   [&](const VerifiedRoot& r) { return is_same_or_under(path, r.canonical); });
+            };
+            fs::path end;
+            const bool past = resolve_past(named, writes, end);
+            // The walk's own end is what is granted, never what the name gives a moment later.
+            const std::string canon = past ? normalize_clean_path(end) : canonical_or_weak(named);
+            if (!past && !written(canon)) {
+                return Status{Code::invalid, 0,
+                              "wall refused: " + named + " goes through a link in a directory the AI writes, out of it"};
+            }
+            const bool reached = written(canon) || std::any_of(seat.ro_roots.begin(), seat.ro_roots.end(), [&](const std::string& r) {
+                return is_same_or_under(canon, canonical_or_weak(r));
+            });
+            if (!reached) read_roots.push_back(canon);
+        }
+        for (const std::string& raw_ro : read_roots) {
             if (raw_ro.empty() || has_nul(raw_ro) || !fs::path(raw_ro).is_absolute()) {
                 return Status{Code::invalid, 0, "wall refused: seat ro_root must be absolute"};
             }
@@ -1792,7 +1859,8 @@ Status WalledProcessRunner::submit(WalledRunRequest req,
     state->stream_hub = stream_hub_;
     state->run_seq = run_seq;
     state->conn = req.conn;
-    state->ai_key = ascii_lower_copy(req.caller_ai);
+    const std::string owner = req.server_job ? server_job_owner(req.caller_ai) : req.caller_ai;
+    state->ai_key = ascii_lower_copy(owner);
     state->timeout_ms = req.timeout_ms;
     state->on_output = std::move(req.on_output);
     state->link = link_;
@@ -1800,7 +1868,7 @@ Status WalledProcessRunner::submit(WalledRunRequest req,
     state->request = req;  // with its fetch_secrets: the start checks the request as submit did
 
     AsyncJobSpec spec;
-    spec.ai_name = std::move(req.caller_ai);
+    spec.ai_name = owner;
     spec.session_id = resolved_session_id;
     spec.conn = req.conn;
     if (!req.tool_name.empty()) {

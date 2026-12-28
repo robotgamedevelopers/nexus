@@ -7,8 +7,8 @@
 //   a session's id          kept: v1's ids are the bus's ids, and the bus's next id is v1's next. v2 mints its own
 //                           server id at its first open (engine.cpp resolve_server_guid); v1's sessions stay reachable
 //                           as <v1 server id>.<id> through the predecessor, below v1's next id.
-//   info                    the AI, the harness, the account, the model and the effort; the instance (v1's empty is
-//                           the default, "local"); /name as the bus slug; closed or archived as archived. The AI's
+//   info                    the AI, the harness, the account, the model and the effort; every session is
+//                           this server's ("local"), one on another of its AI's instances under that instance's name; /name as the bus slug; closed or archived as archived. The AI's
 //                           continuing session (its lowest-numbered open one on the default instance, where v1's
 //                           Hub::deliverBus sends its mail) takes the roster's account and harness, the ones the engine
 //                           provisions that AI's driver with (engine.cpp provision_primary_drivers), so that the
@@ -33,10 +33,15 @@
 //   the person's stop       an AI v1's store has stopped ("nexus:stopped:<ai>", v1 Hub::stopped: an odd count) is stopped
 //                           in v2 too, on the bus and in each of its sessions: nothing but the person's prompt opens a
 //                           turn of it, whatever the gate later gives it. v1's store does not say since when.
+//   before a /clear         not carried: v1 keeps it and shows it no more (importer_v1_state.h v1_context_start). A held
+//                           message there is held no more either.
+//   a very long session     its newest entries, as many as leave v2 room to go on in the record; a notice in the tab and in
+//                           the receipt says how many stayed behind.
 //   not carried             the harness's own session id (the harness home v2 runs it in is not v1's, row 5.4); goals
 //                           and the driver's tags.
 #include "importer.h"
 #include "importer_gate.h"
+#include "importer_session_cut.h"
 #include "importer_v1_state.h"
 
 #include "../bus/types.h"
@@ -47,6 +52,7 @@
 #include "v1_parsers.h"
 
 #include <algorithm>
+#include <functional>
 #include <map>
 #include <set>
 #include <utility>
@@ -63,12 +69,18 @@ const store::SchemaVersion kPendingSchema{1, 0, 1};
 
 using Item = drivers::SessionSnapshot::TranscriptItem;
 
-// v1's transcript as the v2 driver keeps one, with each entry's time; `turns` is the last turn it opened.
+// The most a session's record is imported at. v2 writes a session as one record and refuses a prompt that would take it past
+// store::kMaxValueBytes (64 MiB): this leaves a quarter of that for what comes.
+constexpr std::size_t kMostImported = store::kMaxValueBytes / 4 * 3;
+
+// v1's transcript as the v2 driver keeps one, since the last /clear, with each entry's time; `turns` is the last turn it
+// opened.
 std::vector<Item> transcript_of(const std::vector<V1Entry>& entries, std::uint64_t& turns) {
     std::vector<Item> out;
     out.reserve(entries.size());
     turns = 0;
-    for (const V1Entry& e : entries) {
+    for (std::size_t i = v1_context_start(entries); i < entries.size(); ++i) {
+        const V1Entry& e = entries[i];
         Item it;
         it.text = e.text;
         it.peer = e.peer;
@@ -125,7 +137,11 @@ public:
         }
         if (store_.sessions.empty()) return Status::Ok();
         // Built here, before --to is touched, so that a session v2's store cannot hold refuses with nothing written.
+        words_ = [&v1](const std::string& key, const std::string& arg, const std::string& plain) {
+            return v1.words(key, arg, plain);
+        };
         build();
+        words_ = {};
         for (const auto& [key, bytes] : records_) {
             if (bytes.size() > store::kMaxValueBytes) {
                 return Status::Refused("import: sessions: v1 session " + key + " is " + std::to_string(bytes.size()) +
@@ -207,6 +223,19 @@ private:
         return false;
     }
 
+    // The instance a v1 session is on, when it is not its AI's default one: v1 writes the default's name into every
+    // session of an AI that has instances (src/sync/hub.cpp:3468-3470), and a session naming one ais.json no longer has
+    // is the default's too (hub.cpp:3486-3488).
+    const V1Instance* other_instance(const V1SessionInfo& info) const {
+        for (const V1Ai& a : roster_.ais) {
+            if (a.name != info.ai_name) continue;
+            for (std::size_t i = 1; i < a.instances.size(); ++i) {
+                if (a.instances[i].name == info.instance) return &a.instances[i];
+            }
+        }
+        return nullptr;
+    }
+
     // What write() puts, from what read() read: the records, what v1 still owes, and the registry.
     void build() {
         auto& records = records_;
@@ -234,13 +263,18 @@ private:
             sep.id = id;
             sep.ai_uid = uid;
             sep.ai_name = s.info.ai_name;
-            sep.instance = v2_instance(s.info.instance);
+            // Every session is this server's ("local"); one on another of its AI's instances keeps its name, and
+            // the engine gives it that instance's directory (provision_primary_drivers).
+            const V1Instance* elsewhere = has_roster_ ? other_instance(s.info) : nullptr;
+            sep.instance = has_roster_ ? std::string("local") : v2_instance(s.info.instance);
             sep.slug = s.info.name;
             sep.archived = s.info.closed || s.info.archived;
             sep.authoritative_acceptance = true;
-            sep.has_replied = std::any_of(s.transcript.begin(), s.transcript.end(),
+            const auto context = s.transcript.begin() + static_cast<std::ptrdiff_t>(v1_context_start(s.transcript));
+            sep.has_replied = std::any_of(context, s.transcript.end(),
                                           [](const V1Entry& e) { return e.kind == 1u; });
-            const bool continuing = !sep.archived && sep.instance == "local" && bs.continuing_sessions.count(uid) == 0;
+            const bool continuing = !sep.archived && sep.instance == "local" && elsewhere == nullptr &&
+                                    bs.continuing_sessions.count(uid) == 0;
             if (continuing) bs.continuing_sessions[uid] = id;
             bs.sessions.push_back(std::move(sep));
 
@@ -251,6 +285,7 @@ private:
             snap.config.account = s.info.account;
             snap.config.model = s.info.model;
             snap.config.effort = s.info.effort;
+            if (elsewhere != nullptr) snap.config.instance = elsewhere->name;
             std::string account, provider;
             if (continuing && roster_primary(s.info.ai_name, account, provider)) {
                 snap.config.account = account;
@@ -260,7 +295,27 @@ private:
             std::uint64_t turns = 0;
             snap.transcript = transcript_of(s.transcript, turns);
             snap.next_turn = std::max<std::uint64_t>({1, s.driver.next_turn, turns + 1});
-            records.emplace_back(snap.config.session_id, drivers::encode_session_record(snap));
+            store::Bytes record = drivers::encode_session_record(snap);
+            if (record.size() > kMostImported) {
+                // Its oldest entries stay in v1's store, and both the tab and the receipt say so. Each entry is counted at
+                // what it takes in the record, its escapes and fields with it: no more go than must.
+                const std::size_t cut = v2_entries_to_cut(snap.transcript, record.size() - kMostImported + 1024);
+                Item said;
+                said.kind = Item::Kind::Notice;
+                said.text = words_("import_cut_words", std::to_string(cut),
+                                   "The first " + std::to_string(cut) + " entries of this conversation were left in nexus v1's "
+                                   "store: it is longer than one conversation can be here.");
+                said.at_ms = cut < snap.transcript.size() ? snap.transcript[cut].at_ms : 0;
+                said.turn = cut < snap.transcript.size() ? snap.transcript[cut].turn : 0;
+                decltype(snap.transcript) kept;
+                kept.push_back(std::move(said));
+                for (std::size_t at = cut; at < snap.transcript.size(); ++at) kept.push_back(snap.transcript[at]);
+                snap.transcript = std::move(kept);
+                read_notices_.push_back("session " + std::to_string(id) + " is too long for one record of v2: its first " +
+                                        std::to_string(cut) + " entries stay in v1's store, and a notice in the tab says so");
+                record = drivers::encode_session_record(snap);
+            }
+            records.emplace_back(snap.config.session_id, std::move(record));
             const std::vector<std::string> waiting = waiting_of(id, s);
             std::string continuation = s.driver.continuation_prompt;
             if (s.info.closed || s.info.archived) {
@@ -305,7 +360,8 @@ private:
                 (back != store_.raw_applied.end() && back->first.compare(0, returned.size(), returned) == 0)) {
                 continue;
             }
-            const auto e = std::find_if(s.transcript.begin(), s.transcript.end(), [&mail](const V1Entry& x) {
+            const auto context = s.transcript.begin() + static_cast<std::ptrdiff_t>(v1_context_start(s.transcript));
+            const auto e = std::find_if(context, s.transcript.end(), [&mail](const V1Entry& x) {
                 return x.kind == 5u && v1_native_id(x.bus_prompt) == mail;
             });
             if (e == s.transcript.end()) continue;
@@ -326,6 +382,7 @@ private:
         return v1_applied(store_, "nexus:stopped:" + ai) % 2 == 1;
     }
 
+    std::function<std::string(const std::string&, const std::string&, const std::string&)> words_;  // while read() runs
     V1StoreState store_;
     V1Registry roster_;
     bool has_roster_ = false;

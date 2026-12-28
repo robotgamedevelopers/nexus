@@ -500,10 +500,10 @@ private:
                 // One updated beside its old version may begin, or go back, while turns run (their files stay).
                 if (!quiet() && !beside_) cut_ = true;
                 if (s->kind == StepKind::Update) {
-                    Ports q = ports();
-                    engine_.begin_step(harness_, kept_paths(kProgram, b.from, kKeep, q));
+                    Ports at = ports();
+                    engine_.begin_step(harness_, kept_paths(kProgram, b.from, kKeep, at));
                     // Its real file before the step (pin_for); none recorded: the program as it is now.
-                    const std::string pin = pin_for(b, kKeep, q);
+                    const std::string pin = pin_for(b, kKeep, at);
                     if (fault_ != Fault::NoPin) pins_[kProgram] = pin.empty() ? end(kProgram) : pin;
                 }
                 pending_ = true;
