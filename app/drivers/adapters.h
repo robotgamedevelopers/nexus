@@ -378,6 +378,9 @@ public:
     bool muse_start_unanswered() const {
         return turn_active_ && p0_req_id_ != 0 && muse_reply_turn_id_.empty();
     }
+    // A Muse steer is dispatched only with no other Muse steer outstanding (v1 offered only the oldest steer):
+    // neither written-and-unanswered (steer_texts_) nor refused-and-not-yet-absorbed (muse_steer_busy_).
+    bool muse_steer_outstanding() const { return !steer_texts_.empty() || !muse_steer_busy_.empty(); }
     void retarget_muse_start(std::uint64_t req_id) { p0_req_id_ = req_id; }
     void note_muse_admission_wait() { ++muse_admission_waits_; }
     std::uint64_t muse_admission_waits() const { return muse_admission_waits_; }

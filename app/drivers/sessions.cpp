@@ -3050,14 +3050,19 @@ Status DriverSessionManager::absorb_muse_admission(Runtime& rt, std::uint64_t no
     const std::vector<HarnessAdapter::MuseSteerBusy> steers = rt.adapter->take_muse_steer_busy();
     for (auto it = steers.rbegin(); it != steers.rend(); ++it) {
         if (it->text.empty()) continue;
-        // Still first in line: back to the front of the queue, and offered
-        // again after its wait (v1 Turn.steer_busy), never held as refused.
+        // Still in line, by steer_id (never newer than what waits behind it): back to the queue, and offered
+        // again after its wait (v1 Turn.steer_busy), never held as refused. With one unanswered steer at a time
+        // the refused one is the oldest outstanding, so it lands first; the ordered insert holds even if two
+        // refusals ever arrive on one poll.
         auto& wait = rt.muse_steer_waits_[it->steer_id];
         wait.due_ms = now_ms + muse_admission::admission_wait_ms(wait.tries);
         ++wait.tries;
         wait.words = it->words;
-        rt.snap.pending_steers.push_front(
-            SessionSnapshot::PendingSteer{it->steer_id, it->text, it->person, std::nullopt});
+        SessionSnapshot::PendingSteer back{it->steer_id, it->text, it->person, std::nullopt};
+        auto& queue = rt.snap.pending_steers;
+        auto at = queue.begin();
+        while (at != queue.end() && at->steer_id < back.steer_id) ++at;
+        queue.insert(at, std::move(back));
     }
     if (rt.muse_start_wait_ && !rt.adapter->muse_start_still_waiting(rt.muse_start_wait_->req)) {
         // Admitted, moved on, or cancelled meanwhile: nothing waits any more.
@@ -3167,6 +3172,13 @@ Status DriverSessionManager::push_pending_steers(Runtime& rt, std::uint64_t now_
     }
     bool refused_any = false;
     while (!rt.snap.pending_steers.empty() && rt.adapter->can_dispatch_queued_steer(now_ms)) {
+        if (rt.snap.config.harness == Harness::Muse && rt.adapter->muse_steer_outstanding()) {
+            // v1 offered only the oldest steer: the next waits for this one's answer, so two refused together
+            // can never swap order. The held steer stays first in line (absorb requeues it there).
+            rt.adapter->set_has_pending_steers(true);
+            sync_steer_tracking(rt);
+            return Status::ok();
+        }
         const SessionSnapshot::PendingSteer& ps = rt.snap.pending_steers.front();
         if (rt.snap.config.harness == Harness::Muse) {
             const auto held = rt.muse_steer_waits_.find(ps.steer_id);

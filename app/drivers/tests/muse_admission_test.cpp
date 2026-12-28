@@ -214,6 +214,41 @@ void steer_is_offered_again_not_held_refused() {
     CHECK(r.count("turn/steer") == 2);
 }
 
+// Two steers refused together never swap: v1 offered only the oldest
+// steer, so the next waits for this one's answer, and a refused one is
+// requeued by steer_id. The refused oldest goes again before the second,
+// which follows only once the oldest is admitted.
+void steers_refused_together_keep_order() {
+    Rig r("steer-order");
+    open_turn(r);
+    CHECK(r.mgr->steer_open_turn("s", "first", true, nullptr, r.now += 10).is_ok());
+    CHECK(r.mgr->steer_open_turn("s", "second", true, nullptr, r.now += 10).is_ok());
+    r.polls(1);
+    CHECK(r.count("turn/steer") == 1);  // one unanswered at a time
+    const auto text_of = [](const JsonValue& w) {
+        const JsonValue* in = w.get("params") ? w.get("params")->get("input") : nullptr;
+        const auto* arr = in ? in->as_array() : nullptr;
+        if (!arr || arr->empty()) return std::string();
+        return arr->front().get_str("text").value_or("");
+    };
+    std::vector<std::string> order;
+    for (auto it = r.written.rbegin(); it != r.written.rend(); ++it) {
+        if (it->get_str("method") == "turn/steer") order.push_back(text_of(*it));
+    }
+    std::reverse(order.begin(), order.end());
+    CHECK(order == std::vector<std::string>{"first"});
+    r.say(busy_error(r.last_id("turn/steer"), busy_full()));
+    r.now += 1000;
+    r.polls(2);
+    CHECK(r.count("turn/steer") == 2);  // the refused oldest goes again, not the second
+    CHECK(text_of(r.last("turn/steer")) == "first");
+    r.say(muse_answers::result(r.last_id("turn/steer"), "{}"));
+    r.polls(2);
+    CHECK(r.count("turn/steer") == 3);  // admitted at last: the second follows it, in order
+    CHECK(text_of(r.last("turn/steer")) == "second");
+    CHECK(r.mgr->adapter("s")->refused_steers().empty());
+}
+
 // v1's every-other-call path (Rpc._call): a session/setModel Muse could not
 // admit waits and is sent again, and the prompt goes at its answer.
 void setmodel_waits_then_sends_again() {
@@ -752,6 +787,7 @@ int main() {
     RUN(turn_start_words_alone_and_backpressure_wait_too());
     RUN(turn_start_wait_never_fails_the_turn());
     RUN(steer_is_offered_again_not_held_refused());
+    RUN(steers_refused_together_keep_order());
     RUN(setmodel_waits_then_sends_again());
     RUN(setmodel_repeated_refusals_back_off());
     RUN(decide_is_decided_again_soon());
