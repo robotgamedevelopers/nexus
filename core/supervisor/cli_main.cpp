@@ -83,6 +83,12 @@ int run_app_host(int argc, char** argv) {
     if (rc != 0 && opts.error_buf[0] != '\0') {
         std::fprintf(stderr, "nexus core app %s: %s\n", role, opts.error_buf);
     }
+    if (rc == interface::kOpenRefusedExit) {
+        std::string why = opts.error_buf[0] != '\0' ? opts.error_buf : "it did not say why";
+        for (char& c : why) if (c == '\n' || c == '\r') c = ' ';
+        std::fprintf(stdout, "REFUSED %s\n", why.c_str());
+        std::fflush(stdout);
+    }
     return rc;
 }
 

@@ -311,6 +311,9 @@ void rasterize_rendered_frame(
 
 class UnifiedServerEngine {
 public:
+    // After an open that failed: whether it was refused by the configuration, the state directory or a lock another
+    // process holds, none of which another build would open either (interface::kOpenRefusedExit).
+    [[nodiscard]] bool open_refused() const { return open_refused_; }
     explicit UnifiedServerEngine(EngineConfig cfg);
     ~UnifiedServerEngine();
 
@@ -663,6 +666,7 @@ private:
     // Row 1.16 part 2b; after walled_runner_, so it goes first. Its runs' connections: one per session, bound to it.
     std::unique_ptr<CommittedDefinitionLoader> committed_loader_;
     std::map<std::string, AsyncConnectionTag> committed_conns_;
+    bool open_refused_ = false;
     void read_wanted_definitions();
     void make_committed_loader();
     core::platform::Status ask_registry(const std::string& session_id, const std::string& ai, RegistryLanded landed);

@@ -126,6 +126,16 @@ Status AppHost::check_deadline(std::uint64_t now_ms) {
     return Status{};
 }
 
+Status AppHost::say_opening(const Handle& connection) {
+    if (phase_ != AppPhase::adopting) {
+        return err_status(Code::invalid, std::string("app say_opening: invalid phase ") + app_phase_name(phase_));
+    }
+    Message msg;
+    msg.kind = MessageKind::channel;
+    msg.channel = {core::interface::ChannelOp::data, 1, core::interface::kOpeningChannel, {}, {}};
+    return session_.send(connection, msg);
+}
+
 Status AppHost::send_heartbeat(const Handle& connection, std::uint64_t round, std::uint64_t now_ms) {
     if (phase_ != AppPhase::ready && phase_ != AppPhase::draining) {
         return err_status(Code::invalid, std::string("app heartbeat: cannot send in phase ") + app_phase_name(phase_));
