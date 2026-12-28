@@ -5975,7 +5975,19 @@ std::string UnifiedServerEngine::handle_rpc_inner(
             ~RestoreConn() { slot = prev; }
         } restore_conn{active_async_conn_, active_async_conn_};
         active_async_conn_ = conn;
-        return broker_->handle_json(caller, request_json, std::move(on_reply));
+        // The AI is told once that its connection to these tools dropped and came back (app/drivers/tool_link.h). A call
+        // that came before the drop has no note: its answer reaches nobody.
+        const auto note = method == "tools/call" && !caller.is_child && drivers_ ? drivers_->tool_note(caller.session_id)
+                                                                                 : nullptr;
+        if (!note) return broker_->handle_json(caller, request_json, std::move(on_reply));
+        const auto told = [note](std::string said) {
+            if (!note->given && !said.empty()) note->given = drivers::join_tool_note(said, note->text);
+            return said;
+        };
+        if (on_reply) {
+            on_reply = [reply = std::move(on_reply), told](std::string late) { reply(told(std::move(late))); };
+        }
+        return told(broker_->handle_json(caller, request_json, std::move(on_reply)));
     }
 
     // Direct Engine / Game RPC (`{"op": "..."}`)
