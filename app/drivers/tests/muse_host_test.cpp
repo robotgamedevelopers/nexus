@@ -289,7 +289,7 @@ void a_refused_model_keeps_the_prompt() {
         const JsonValue two = r.last("turn/start");
         CHECK(r.count("turn/start") == 2);
         const auto display = two.get("params")->get_str("displayText").value_or("");
-        CHECK(display == "two" || display.ends_with("\n\ntwo"));
+        CHECK(display == "two" || (display.size() >= 5 && display.compare(display.size() - 5, 5, "\n\ntwo") == 0));
         r.say(muse_answers::result(two.get("id")->dump(), R"({"turnId":"t2"})"));
         r.say(R"({"method":"turn/completed","params":{"sessionId":"root","turnId":"t2","terminal":"completed"}})");
         CHECK(r.count("turn/start") == 3 && r.last("turn/start").get("params")->get_str("displayText") == "three");
@@ -384,7 +384,11 @@ void ordered_stop_keeps_the_prompt_waiting_for_the_model() {
             const auto text = request.get("params")->get_str("displayText").value_or("");
             for (const auto& want : {first, second}) {
                 // A RETURNED notice may prefix the original prompt on the wire.
-                if (text == want || text.ends_with("\n\n" + want)) user_prompts.push_back(want);
+                const std::string suffix = "\n\n" + want;
+                if (text == want || (text.size() >= suffix.size() &&
+                                     text.compare(text.size() - suffix.size(), suffix.size(), suffix) == 0)) {
+                    user_prompts.push_back(want);
+                }
             }
         }
         CHECK((user_prompts == std::vector<std::string>{first, second}));
