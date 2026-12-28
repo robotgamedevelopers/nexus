@@ -475,9 +475,11 @@ void test_v1_schemas_typed_fields_grants_and_ports(const fs::path& base) {
             HB_CHECK(!fresh.has_immediate, "a new file in the AI's own directory");
             const fs::path own = fs::path(sprint_call(R"("c1")").working_directory);
             HB_CHECK(!fresh.has_immediate && fs::path(fresh.argv_after_bin[2]) == fs::canonical(own) / "new.txt", "by its whole path");
+#if !defined(_WIN32)
             std::error_code link_ec;
             fs::create_symlink(base / "not_there_yet", own / "dangling", link_ec);
             HB_CHECK(!link_ec && sprint_call(R"("--out","dangling")").has_immediate, "a link to nowhere is refused");
+#endif
             HB_CHECK(sprint_call(R"("--repo",".")").has_immediate && sprint_call(R"("--repo=/tmp/x")").has_immediate, "no directory for --repo");
             HB_CHECK(!sprint_call(R"("--repo","robotgamedevelopers/nexus")").has_immediate, "a repository by its name");
         }
@@ -487,6 +489,7 @@ void test_v1_schemas_typed_fields_grants_and_ports(const fs::path& base) {
                      non_admin, "nexus_fleet", parse_obj(R"({"action":"up"})"), policy, dir, env)
                      .immediate.refused,
                  "non-admin fleet up refused without fleet.run");
+#if !defined(_WIN32)  // the grants file is read on POSIX only
         // fleet.run runs a play with --check, --diff and host/tag selectors after --, NEVER up, commit-guard,
         // --inventory, -e, -i, -M, a file or a template.
         {
@@ -561,6 +564,7 @@ void test_v1_schemas_typed_fields_grants_and_ports(const fs::path& base) {
             }
             (void)::chmod(grants_file.c_str(), 0600);
         }
+#endif
         // The admin's sub-agent asks as the admin; what it asks for holds a credential, which the engine starts for no
         // sub-agent (below, with nexus_sprint).
         const auto up_child = broker::prepare_nova_bridge_call(
