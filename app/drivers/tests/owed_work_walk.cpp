@@ -140,6 +140,21 @@ int main(int argc, char** argv) {
         ++reached["prompt-after-hold"];
         record("personfail");
         r.refusing.refuse = false;
+
+        // Finish the directed work so the random walk still begins with an idle, empty session.
+        if (!r.mgr->poll_session("s", 0, now).is_ok()) return refused_step("poll");
+        record("poll");
+        for (std::size_t remaining = kMaxQueue; remaining != 0; --remaining) {
+            if (r.snap().open_turn == 0 || r.snap().queue.size() != remaining - 1) return refused_step("end");
+            done.turn = r.snap().open_turn;
+            if (!r.say(done, now)) return refused_step("end");
+            record("end");
+        }
+        if (r.snap().open_turn != 0 || !r.snap().queue.empty()) return refused_step("end");
+        r.mgr->shutdown();
+        if (!r.start_server(now) || r.snap().driver_alive || r.snap().driver_down || r.snap().last_turn_errored)
+            return refused_step("shutdown");
+        record("shutdown");
     }
     const auto total_steps = trace.size() + steps;
     bool polled = false;  // a poll has found the starts held, so nothing more is tried
