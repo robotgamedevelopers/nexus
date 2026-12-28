@@ -310,6 +310,10 @@ if(APP_DRIVERS_TESTS)
     target_compile_options(app_drivers_claude_renewal_test PRIVATE ${app_drivers_test_warnings})
     add_test(NAME app_drivers_claude_renewal COMMAND app_drivers_claude_renewal_test)
     set_tests_properties(app_drivers_claude_renewal PROPERTIES LABELS unit TIMEOUT 60)
+    # The same reader on a Claude program that is installed, by hand (claude_settings_check.cpp).
+    add_executable(app_drivers_claude_settings_check claude_settings_check.cpp)
+    target_link_libraries(app_drivers_claude_settings_check PRIVATE nexus_app_drivers)
+    target_compile_options(app_drivers_claude_settings_check PRIVATE ${app_drivers_test_warnings})
 
     # Swap row 1.16 part 3 (rooms.cpp): the Grok profiles and the Antigravity room, each file v1.0.80's byte for byte,
     # written by start_driver inside the account home only, links refused. Files only in a directory of its own in the
