@@ -383,6 +383,8 @@ private:
                 continue;
             }
             answer_.status = status;
+            answer_.reason = std::string(trim(status_line.substr(12)));
+            conn_.scrub(answer_.reason);
             answer_.headers.clear();
             std::size_t pos = line_end == std::string_view::npos ? head.size() : line_end + 2;
             while (pos < head.size()) {
@@ -536,7 +538,7 @@ private:
             answer_.error = std::move(why);
             wipe_all(answer_.body);  // a call that is not ok has no answer to read
         }
-        std::vector<std::string*> texts{&answer_.body};
+        std::vector<std::string*> texts{&answer_.body, &answer_.reason};
         for (auto& header : answer_.headers) texts.push_back(&header.second);
         wipe();
         conn_.finish(outcome, answer_.error, std::move(texts));

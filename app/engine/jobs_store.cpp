@@ -2,7 +2,6 @@
 
 #include "app/starlark/json_lite.h"
 
-#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <string>
@@ -434,14 +433,16 @@ Status A2ReserveStore::save(int capacity, const std::vector<jobs::ReserveLease>&
 namespace {
 
 std::string utc_of(std::int64_t unix_seconds) {
-    const std::chrono::sys_seconds at{std::chrono::seconds(unix_seconds)};
-    const auto day = std::chrono::floor<std::chrono::days>(at);
-    const std::chrono::year_month_day d(day);
-    const std::chrono::hh_mm_ss t(at - day);
-    char text[48];
-    std::snprintf(text, sizeof text, "%04d-%02u-%02uT%02d:%02d:%02dZ", static_cast<int>(d.year()),
-                  static_cast<unsigned>(d.month()), static_cast<unsigned>(d.day()), static_cast<int>(t.hours().count()),
-                  static_cast<int>(t.minutes().count()), static_cast<int>(t.seconds().count()));
+    // Days to a date in the proleptic Gregorian calendar (the inverse of jobs/ledger.cpp's days_from_civil).
+    const std::int64_t days = unix_seconds / 86400, rest = unix_seconds % 86400;  // never negative: until is after now
+    const std::int64_t z = days + 719468, era = z / 146097, doe = z - era * 146097;
+    const std::int64_t yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    const std::int64_t doy = doe - (365 * yoe + yoe / 4 - yoe / 100), mp = (5 * doy + 2) / 153;
+    const std::int64_t month = mp < 10 ? mp + 3 : mp - 9, year = yoe + era * 400 + (month <= 2 ? 1 : 0);
+    char text[96];
+    std::snprintf(text, sizeof text, "%04lld-%02lld-%02lldT%02lld:%02lld:%02lldZ", static_cast<long long>(year),
+                  static_cast<long long>(month), static_cast<long long>(doy - (153 * mp + 2) / 5 + 1),
+                  static_cast<long long>(rest / 3600), static_cast<long long>(rest / 60 % 60), static_cast<long long>(rest % 60));
     return text;
 }
 

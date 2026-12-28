@@ -10,6 +10,7 @@
 # Hex markers match anywhere; decimal markers only as a whole number. Markers, by algorithm:
 #   SHA-2     first round constant, first initial value (also as big-endian bytes)
 #   SHA-1     its fifth initial value and first round constant
+#   MD5       its first round constant (its initial values are four of SHA-1's)
 #   Keccak    third round constant
 #   ML-DSA    q = 8380417
 #   ML-KEM    q = 3329, q^-1 mod 2^16 = 62209, and the first NTT zetas
@@ -40,6 +41,7 @@ endforeach()
 set(hex_markers
     "0x428a2f98" "0x6a09e667" "0x6a,0x09,0xe6,0x67"
     "0xc3d2e1f0" "0x5a827999"
+    "0xd76aa478"
     "0x800000000000808a"
     "2285,2571,2970,1812"
     "0x63,0x7c,0x77,0x7b" "0xc66363a5"
