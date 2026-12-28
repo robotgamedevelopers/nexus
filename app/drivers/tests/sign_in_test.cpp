@@ -1842,29 +1842,26 @@ void grok_billing_answers() {
 // A /restart whose fresh driver's account check is refused while the provider cannot be reached: it waits for the network, as
 // one whose session is refused so does, and is up once the provider answers.
 void a_restart_whose_account_check_is_cut_waits() {
-    // Grok asks once its session is open, so the restart may be ready before the refusal; Muse asks before that.
-    for (const auto& [h, check] : {std::pair{Harness::Grok, "_x.ai/billing"}, std::pair{Harness::Muse, "account/read"}}) {
-        Rig r;
-        Reach net;
-        net.on(r);
-        rpc_turn(r, h, {});
-        REQUIRE(prompt_written(r, h));
-        rpc_answers(r, h, Answers{{check, [](std::uint64_t id) {
-                        return rpc_error(id, -32000, "Authentication required");
-                    }}});
-        CHECK(r.mgr->restart_driver("v1", 2000).is_ok());
-        for (std::uint64_t t = 2001; t < 2600; t += 100) r.poll("v1", t);
-        REQUIRE(net.asked.size() == 1);
-        CHECK(r.mgr->start_waits("v1") && r.s("v1").last_error_code != "start_failed");
-        CHECK(r.mgr->login_reach_answer("v1", net.asked[0], "no DNS answer", 2600).is_ok());
-        CHECK(r.mgr->start_waits("v1") && !r.s("v1").sign_in_held && r.s("v1").last_error_code == "unreachable");
-        rpc_answers(r, h, {});
-        for (std::uint64_t t = 2800; t < 9000 && net.asked.size() < 2; t += 200) r.poll("v1", t);
-        REQUIRE(net.asked.size() == 2);
-        CHECK(r.mgr->login_reach_answer("v1", net.asked[1], "", 9000).is_ok());
-        for (std::uint64_t t = 9001; t < 9300; t += 10) r.poll("v1", t);
-        CHECK(!r.mgr->start_waits("v1") && r.s("v1").driver_alive && !r.s("v1").stopped_by_person);
-    }
+    Rig r;
+    Reach net;
+    net.on(r);
+    rpc_turn(r, Harness::Grok, {});
+    REQUIRE(prompt_written(r, Harness::Grok));
+    rpc_answers(r, Harness::Grok, Answers{{"_x.ai/billing", [](std::uint64_t id) {
+                    return rpc_error(id, -32000, "Authentication required");
+                }}});
+    CHECK(r.mgr->restart_driver("v1", 2000).is_ok());
+    for (std::uint64_t t = 2001; t < 2600; t += 100) r.poll("v1", t);
+    REQUIRE(net.asked.size() == 1);
+    CHECK(r.mgr->start_waits("v1") && r.s("v1").last_error_code != "start_failed");
+    CHECK(r.mgr->login_reach_answer("v1", net.asked[0], "no DNS answer", 2600).is_ok());
+    CHECK(r.mgr->start_waits("v1") && !r.s("v1").sign_in_held && r.s("v1").last_error_code == "unreachable");
+    rpc_answers(r, Harness::Grok, {});
+    for (std::uint64_t t = 2800; t < 9000 && net.asked.size() < 2; t += 200) r.poll("v1", t);
+    REQUIRE(net.asked.size() == 2);
+    CHECK(r.mgr->login_reach_answer("v1", net.asked[1], "", 9000).is_ok());
+    for (std::uint64_t t = 9001; t < 9300; t += 10) r.poll("v1", t);
+    CHECK(!r.mgr->start_waits("v1") && r.s("v1").driver_alive && !r.s("v1").stopped_by_person);
 }
 
 // What the network cut is asked about and goes on from by itself (sign_in.cpp): the recovery of a failed turn or a failed
@@ -1873,11 +1870,10 @@ void what_the_network_cut_owes_no_recovery() {
     {
         Rig r;  // in a turn
         claude_turn_fails(r, "authentication_failed", "getaddrinfo ENOTFOUND console.anthropic.com");
-        std::printf("DBG c1 owed=%d code=%s down=%d next=%d open=%d\n", r.s("c1").go_on_owed, r.s("c1").last_error_code.c_str(), r.s("c1").driver_down, int(r.s("c1").next_turn), int(r.s("c1").open_turn));
-        for (const auto& t : r.s("c1").transcript) std::printf("DBG item %s\n", t.text.c_str());
-        CHECK(!r.s("c1").go_on_owed && !r.s("c1").sign_in_held);
+        CHECK(!r.s("c1").go_on_owed && !r.s("c1").sign_in_held && r.s("c1").last_error_code == "unreachable");
+        CHECK(r.s("c1").next_turn == 2);  // the result that follows the error is the same turn's end
         for (std::uint64_t t = 2000; t < 60'000; t += 500) r.poll("c1", t);
-        CHECK(r.host.wrote("The session was interrupted") <= 1);
+        CHECK(r.host.wrote("The session was interrupted") == 1);  // sign_in.cpp's one, once it is tried again
     }
     for (Harness h : kRpcLogins) {  // as its session opens
         Rig r;

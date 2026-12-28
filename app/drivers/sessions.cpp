@@ -1645,7 +1645,7 @@ Status DriverSessionManager::create_or_update_session(const SessionConfig& cfg) 
                 it->second.snap.wake_pending = false;
             }
             const std::string& error = it->second.snap.last_error_code;
-            const bool no_start = error == "driver_start" || error == "no_credential";
+            const bool no_start = error == "driver_start" || error == "start_failed" || error == "no_credential";
             if (error == "usage-limit" || no_start) {  // the old account's, and over with it
                 // A start refused on the old account is tried on the new one, for what waits.
                 if (no_start && !it->second.snap.sign_in_held && !it->second.proc) {
