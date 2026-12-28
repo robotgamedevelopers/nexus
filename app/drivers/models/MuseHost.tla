@@ -198,13 +198,13 @@ Ordinary ==
     /\ \/ queue < MaxPrompts /\ Submit /\ stopped' = FALSE /\ CarryWake
        \/ Stop /\ stopped' = TRUE /\ queuedWake' = FALSE
        \/ /\ UNCHANGED stopped
-          /\ CarryWake
           /\ \/ \E m \in Models \cup {0} : Choose(m)
              \/ /\ ~closing
                 /\ \/ Takes \/ Refuses \/ ModelTaken \/ ModelRefused \/ ModelLate \/ TurnEnds
                    \/ Stray
                    \/ \E a, b \in BOOLEAN : Opens(a, b)
                    \/ \E c \in 0..MaxChildren : Settles(c)
+          /\ CarryWake
 
 CompleteClose ==
     /\ UNCHANGED <<stopped, queuedWake>>
