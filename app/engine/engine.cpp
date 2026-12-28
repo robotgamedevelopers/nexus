@@ -1814,7 +1814,7 @@ Status UnifiedServerEngine::open_components(
     roster_is_admin_ = std::move(loaded.is_admin);
     roster_accounts_ = loaded.accounts;
     roster_account_lists_ = loaded.account_lists;
-    roster_account_names_ = std::move(loaded.account_names);
+    roster_account_names_ = loaded.account_names;  // provision_primary_drivers reads it below, as the three above it
     std::error_code ec;
     std::filesystem::create_directories(cfg_.state_dir + "/store", ec);
     std::filesystem::create_directories(cfg_.state_dir + "/vault", ec);
