@@ -51,10 +51,16 @@ public:
     const std::string& out_account() const { return out_account_; }
     std::uint64_t last_woke_reset_at() const { return last_woke_reset_at_; }
 
+    // Out with no reset time ahead (exhausted with no valid reset reported): the queue waits for a new
+    // prompt. Nothing waiting is spent as its own check — neither by the refusal's own drain nor by later polls,
+    // a process ending, or a server restart. No new persisted bit: out_ and reset_at_ already persist (sessions.cpp
+    // save/restore), and the pass a newly accepted explicit person prompt brings is in-memory only (Runtime).
+    bool out_without_reset() const { return out_ && reset_at_ == 0; }
     // Held (v1.0.80 src/server/credits.h:86-112): out with a reset time the harness gave that has not come, or a
     // provider's stated wait not yet passed. Then nothing but the person's own prompt goes to the account. With no
-    // reset time nothing is held: a prompt or a wake is the check. Fallback credits play no part in the hold (v1
-    // reads them only for the admin start's 0% check, hub.cpp:5490-5506).
+    // reset time nothing is timed-held: a new prompt or wake is the check, while old queued prompts wait for one
+    // (out_without_reset). Fallback credits play no part in the hold (v1 reads them only for the admin start's 0%
+    // check, hub.cpp:5490-5506).
     bool held_out(std::uint64_t now_ms) const;
     bool waits(std::uint64_t now_ms) const;
     bool holds(std::uint64_t now_ms) const;

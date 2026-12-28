@@ -828,6 +828,15 @@ private:
         DriverJobs jobs;
         // nexus killed this driver and its exit is still to be seen (an over-limit line, the version gate).
         bool ended_by_nexus = false;
+        // A newly accepted explicit person prompt lifts the no-reset wait once: submit_prompt_internal sets it for
+        // the drain that submit tries, and drain_queue_internal spends it there. In memory only: after a restart the
+        // queue waits again until the person prompts.
+        bool no_reset_pass = false;
+        // nexus itself ended this driver process after a failed turn whose host was spent (take_host_spent): its exit
+        // owes nothing — no driver_down, no driver_exit, no recovery — and keeps the error's own decision and
+        // message. Set with the termination, captured before reset_dead_driver, cleared when the driver is reaped.
+        // closing_since_ms and stopped_for_oversized_line are set on the same path but serve other cases.
+        bool host_spent_ended = false;
     };
 
     DriverSessionManager(store::Store& store, ProcessHost& host, std::string server_guid, std::string server_home,
