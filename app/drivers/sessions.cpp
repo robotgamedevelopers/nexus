@@ -2507,6 +2507,7 @@ void DriverSessionManager::lose_conversation(Runtime& rt) {
     s.pending_steers.clear();
     s.in_flight_steers.clear();
     s.queue.push_front({scrub_text(rt.open_prompt), s.open_turn_is_peer, false, true});
+    take_back_ended_notice(rt);
     s.open_turn = 0;
     s.open_turn_is_peer = false;
     s.return_carried = false;  // one it was given is owed still
@@ -4977,8 +4978,8 @@ void DriverSessionManager::replace_host_without_tools(Runtime& rt) {
     stop_for_wall_change(rt);
     rt.tool_note = std::make_shared<ToolNote>(ToolNote{ToolLink::new_host_note(cause)});
     if (had_work && rt.snap.return_owed > 0) {
-        rt.snap.last_return_notice = "RETURNED: your driver was restarted because its connection to the nexus tools could not "
-                                     "be brought back.";
+        rt.snap.owe_returned("RETURNED: your driver was restarted because its connection to the nexus tools could not "
+                                     "be brought back.");
         (void)persist_session(rt.snap);
     }
 }
