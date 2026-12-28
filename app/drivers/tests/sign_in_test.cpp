@@ -1855,6 +1855,9 @@ void a_restart_whose_account_check_is_cut_waits() {
     REQUIRE(net.asked.size() == 1);
     CHECK(r.mgr->start_waits("v1") && r.s("v1").last_error_code != "start_failed");
     CHECK(r.mgr->login_reach_answer("v1", net.asked[0], "no DNS answer", 2600).is_ok());
+    std::printf("DBG waits=%d stopped=%d held=%d code=%s state=%s msg=%s\n", r.mgr->start_waits("v1"), r.s("v1").stopped_by_person,
+                r.s("v1").sign_in_held, r.s("v1").last_error_code.c_str(), std::string(r.mgr->login_reach_state("v1")).c_str(),
+                r.s("v1").last_error_message.c_str());
     CHECK(r.mgr->start_waits("v1") && r.s("v1").stopped_by_person && !r.s("v1").sign_in_held);
     rpc_answers(r, Harness::Grok, {});
     for (std::uint64_t t = 2800; t < 9000 && net.asked.size() < 2; t += 200) r.poll("v1", t);
@@ -1870,6 +1873,7 @@ void what_the_network_cut_owes_no_recovery() {
     {
         Rig r;  // in a turn
         claude_turn_fails(r, "authentication_failed", "getaddrinfo ENOTFOUND console.anthropic.com");
+        std::printf("DBG c1 owed=%d code=%s down=%d\n", r.s("c1").go_on_owed, r.s("c1").last_error_code.c_str(), r.s("c1").driver_down);
         CHECK(!r.s("c1").go_on_owed && !r.s("c1").sign_in_held);
         for (std::uint64_t t = 2000; t < 60'000; t += 500) r.poll("c1", t);
         CHECK(r.host.wrote("The session was interrupted") <= 1);

@@ -402,8 +402,8 @@ if(APP_DRIVERS_TESTS)
     target_compile_options(app_drivers_sign_in_test PRIVATE ${app_drivers_test_warnings})
     set(app_drivers_sign_in_cases
         hold_on_no_credential
-        a_restart_whose_account_check_is_cut_waits
         what_the_network_cut_owes_no_recovery
+        a_restart_whose_account_check_is_cut_waits
         held_driver_is_ended
         person_prompt_after_hold_starts_again
         person_prompt_on_the_held_primary_is_refused
