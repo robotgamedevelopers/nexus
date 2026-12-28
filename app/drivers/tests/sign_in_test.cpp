@@ -1838,6 +1838,31 @@ void grok_billing_answers() {
     }
 }
 
+// A /restart whose fresh driver's account check is refused while the provider cannot be reached: it waits for the network, as
+// one whose session is refused so does, and is up once the provider answers.
+void a_restart_whose_account_check_is_cut_waits() {
+    Rig r;
+    Reach net;
+    net.on(r);
+    rpc_turn(r, Harness::Grok, {});
+    REQUIRE(prompt_written(r, Harness::Grok));
+    rpc_answers(r, Harness::Grok, Answers{{"_x.ai/billing", [](std::uint64_t id) {
+                    return rpc_error(id, -32000, "Authentication required");
+                }}});
+    CHECK(r.mgr->restart_driver("v1", 2000).is_ok());
+    for (std::uint64_t t = 2001; t < 2600; t += 100) r.poll("v1", t);
+    REQUIRE(net.asked.size() == 1);
+    CHECK(r.mgr->start_waits("v1") && r.s("v1").last_error_code != "start_failed");
+    CHECK(r.mgr->login_reach_answer("v1", net.asked[0], "no DNS answer", 2600).is_ok());
+    CHECK(r.mgr->start_waits("v1") && r.s("v1").stopped_by_person && !r.s("v1").sign_in_held);
+    rpc_answers(r, Harness::Grok, {});
+    for (std::uint64_t t = 2800; t < 9000 && net.asked.size() < 2; t += 200) r.poll("v1", t);
+    REQUIRE(net.asked.size() == 2);
+    CHECK(r.mgr->login_reach_answer("v1", net.asked[1], "", 9000).is_ok());
+    for (std::uint64_t t = 9001; t < 9300; t += 10) r.poll("v1", t);
+    CHECK(!r.mgr->start_waits("v1") && r.s("v1").driver_alive && !r.s("v1").stopped_by_person);
+}
+
 struct Case {
     const char* name;
     void (*run)();
@@ -1845,6 +1870,7 @@ struct Case {
 
 const Case kCases[] = {
     {"hold_on_no_credential", hold_on_no_credential},
+    {"a_restart_whose_account_check_is_cut_waits", a_restart_whose_account_check_is_cut_waits},
     {"held_driver_is_ended", held_driver_is_ended},
     {"person_prompt_after_hold_starts_again", person_prompt_after_hold_starts_again},
     {"person_prompt_on_the_held_primary_is_refused", person_prompt_on_the_held_primary_is_refused},

@@ -437,8 +437,8 @@ Status DriverSessionManager::end_unchecked_driver(Runtime& rt, const proto::Erro
     }
     if (kept) start_waits_for_network(rt, std::move(restart));
     Status ps = persist_session(rt.snap);
-    // A /restart whose fresh driver this was has failed (restart.cpp), as with a failed boot.
-    if (rt.restart) fail_pending_restart(rt.snap.config.ai_name, why.cause);
+    // A /restart whose fresh driver this was has failed (restart.cpp), as with a failed boot; one the network cut waits for it.
+    if (!kept && rt.restart) fail_pending_restart(rt.snap.config.ai_name, why.cause);
     return ps;
 }
 
