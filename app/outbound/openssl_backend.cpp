@@ -5,8 +5,9 @@
 // A connection offers only the hybrid post-quantum groups (SSL_CTX_set1_groups_list) and TLS 1.3 with 256-bit suites
 // (SSL_CTX_set_ciphersuites), verifies the peer's chain against the system's roots and that it names the host
 // (SSL_set1_host); it reports the group it negotiated (SSL_get0_group_name) and the host it verified
-// the peer for, and Connection checks both. Sockets are non-blocking; every wait is a poll bounded by the call's
-// deadline and broken into short slices to see the cancel flag. This runs on a job's worker, never the engine's loop.
+// the peer for, and Connection checks both. Sockets are non-blocking; every wait is a poll bounded by its own step's
+// deadline (connecting by the dial's budget, a write or read by the deadline it is given) and broken into short slices
+// to see the cancel flag. This runs on a job's worker, never the engine's loop.
 //
 // On macOS the chain is verified against the system's own roots instead (platform_verify.h: SecTrust), from OpenSSL's
 // certificate-verify callback; the name reported is then the host SecTrust verified the chain for. Windows is not built
@@ -19,6 +20,7 @@
 #include <cerrno>
 #include <chrono>
 #include <cstring>
+#include <limits>
 #include <memory>
 #include <string>
 #include <utility>
@@ -51,16 +53,29 @@ std::uint64_t steady_ms() {
                                           .count());
 }
 
-// The client's clock and the backend's differ: the backend counts its own milliseconds from the dial, with the same
-// budget the dial's deadline leaves (deadline_ms - the client's now, which the dial does not carry: the budget is
-// measured from the call to connect).
+// The clock one connection's deadlines are counted on: the dial's. A dial without one is counted on the backend's own,
+// which no deadline given later is on, so the end of connecting is then the end of everything: never no end.
+class DialClock {
+public:
+    explicit DialClock(const TlsDial& dial) : caller_(dial.clock) { connect_end_ = now() + dial.budget_ms; }
+    std::uint64_t now() const { return caller_ ? caller_() : steady_ms(); }
+    std::uint64_t connect_end() const { return connect_end_; }
+    std::uint64_t end_of(std::uint64_t deadline_ms) const { return caller_ ? deadline_ms : connect_end_; }
+
+private:
+    ClockMsFn caller_;
+    std::uint64_t connect_end_ = 0;
+};
+
+// One step's end, on the connection's clock.
 struct Budget {
+    const DialClock& clock;
     std::uint64_t end_ms;
     const std::atomic<bool>* cancel;
     bool cancelled() const { return cancel != nullptr && cancel->load(std::memory_order_acquire); }
     // The next poll's timeout: at most 50 ms, so a cancel is seen soon; -1 when the budget is spent.
     int slice() const {
-        const std::uint64_t now = steady_ms();
+        const std::uint64_t now = clock.now();
         if (now >= end_ms) return -1;
         return static_cast<int>(std::min<std::uint64_t>(50, end_ms - now));
     }
@@ -167,9 +182,11 @@ int dial_tcp(const TlsDial& dial, const Budget& b, std::string& why, Io& io) {
 // A connection before (or without) TLS: plain reads and writes on the socket.
 class PlainSocket final : public PlainStream {
 public:
-    explicit PlainSocket(int fd) : fd_(fd) {}
-    IoResult write(const std::uint8_t* data, std::size_t size, std::uint64_t, const std::atomic<bool>& cancel) override {
-        const Budget b{end_, &cancel};
+    // `last_ms`: no step ends later than this, whatever deadline it is given.
+    PlainSocket(int fd, const DialClock& clock, std::uint64_t last_ms) : fd_(fd), clock_(clock), last_ms_(last_ms) {}
+    IoResult write(const std::uint8_t* data, std::size_t size, std::uint64_t deadline_ms,
+                   const std::atomic<bool>& cancel) override {
+        const Budget b{clock_, std::min(clock_.end_of(deadline_ms), last_ms_), &cancel};
         for (;;) {
             const ssize_t n = ::send(fd_, data, size, kSendFlags);
             if (n > 0) return IoResult{Io::ok, static_cast<std::size_t>(n), {}};
@@ -181,8 +198,9 @@ public:
             return IoResult{Io::failed, 0, std::string("send: ") + std::strerror(errno)};
         }
     }
-    IoResult read(std::uint8_t* out, std::size_t capacity, std::uint64_t, const std::atomic<bool>& cancel) override {
-        const Budget b{end_, &cancel};
+    IoResult read(std::uint8_t* out, std::size_t capacity, std::uint64_t deadline_ms,
+                  const std::atomic<bool>& cancel) override {
+        const Budget b{clock_, std::min(clock_.end_of(deadline_ms), last_ms_), &cancel};
         for (;;) {
             const ssize_t n = ::recv(fd_, out, capacity, 0);
             if (n > 0) return IoResult{Io::ok, static_cast<std::size_t>(n), {}};
@@ -195,17 +213,18 @@ public:
             return IoResult{Io::failed, 0, std::string("recv: ") + std::strerror(errno)};
         }
     }
-    void set_end(std::uint64_t end) { end_ = end; }
 
 private:
     int fd_;
-    std::uint64_t end_ = 0;
+    const DialClock& clock_;
+    std::uint64_t last_ms_;
 };
 
 // A connection without TLS (loopback only; Connection refuses any other host before it asks).
 class PlainOnly final : public TlsStream {
 public:
-    PlainOnly(int fd, std::uint64_t end) : fd_(fd), sock_(fd) { sock_.set_end(end); }
+    PlainOnly(int fd, DialClock clock)
+        : fd_(fd), clock_(std::move(clock)), sock_(fd, clock_, std::numeric_limits<std::uint64_t>::max()) {}
     ~PlainOnly() override { ::close(fd_); }
     PqTlsSessionInfo negotiated() const override { return PqTlsSessionInfo{}; }
     IoResult write(const std::uint8_t* d, std::size_t n, std::uint64_t dl, const std::atomic<bool>& c) override {
@@ -217,6 +236,7 @@ public:
 
 private:
     int fd_;
+    DialClock clock_;  // before sock_, which reads it
     PlainSocket sock_;
 };
 
@@ -274,8 +294,8 @@ struct VerifyNote {};  // OpenSSL verifies the chain and the name itself
 
 class OpensslStream final : public TlsStream {
 public:
-    OpensslStream(int fd, SSL* ssl, std::uint64_t end, std::string host, std::unique_ptr<VerifyNote> note)
-        : fd_(fd), ssl_(ssl), end_(end), host_(std::move(host)), note_(std::move(note)) {}
+    OpensslStream(int fd, SSL* ssl, DialClock clock, std::string host, std::unique_ptr<VerifyNote> note)
+        : fd_(fd), ssl_(ssl), clock_(std::move(clock)), host_(std::move(host)), note_(std::move(note)) {}
     ~OpensslStream() override {
         SSL_shutdown(ssl_);  // our close_notify, without waiting for the peer's
         SSL_free(ssl_);
@@ -302,8 +322,9 @@ public:
         return info;
     }
 
-    IoResult write(const std::uint8_t* data, std::size_t size, std::uint64_t, const std::atomic<bool>& cancel) override {
-        const Budget b{end_, &cancel};
+    IoResult write(const std::uint8_t* data, std::size_t size, std::uint64_t deadline_ms,
+                   const std::atomic<bool>& cancel) override {
+        const Budget b{clock_, clock_.end_of(deadline_ms), &cancel};
         for (;;) {
             std::size_t done = 0;
             ERR_clear_error();  // SSL_get_error reads this thread's queue: only this call's errors may be on it
@@ -313,8 +334,9 @@ public:
         }
     }
 
-    IoResult read(std::uint8_t* out, std::size_t capacity, std::uint64_t, const std::atomic<bool>& cancel) override {
-        const Budget b{end_, &cancel};
+    IoResult read(std::uint8_t* out, std::size_t capacity, std::uint64_t deadline_ms,
+                  const std::atomic<bool>& cancel) override {
+        const Budget b{clock_, clock_.end_of(deadline_ms), &cancel};
         for (;;) {
             std::size_t got = 0;
             ERR_clear_error();
@@ -339,7 +361,7 @@ private:
 
     int fd_;
     SSL* ssl_;
-    std::uint64_t end_;
+    DialClock clock_;
     std::string host_;
     std::unique_ptr<VerifyNote> note_;
 };
@@ -399,13 +421,13 @@ public:
     const char* name() const override { return "openssl"; }
 
     std::unique_ptr<TlsStream> connect(const TlsDial& dial, std::string& why) override {
-        Budget b{budget_end(dial), dial.cancel};
+        const DialClock clock(dial);
+        const Budget b{clock, clock.connect_end(), dial.cancel};
         Io io = Io::failed;
         const int fd = dial_tcp(dial, b, why, io);
         if (fd < 0) return nullptr;
         if (dial.before_tls) {
-            PlainSocket plain(fd);
-            plain.set_end(b.end_ms);
+            PlainSocket plain(fd, clock, b.end_ms);
             static const std::atomic<bool> never{false};
             if (!dial.before_tls(plain, dial.deadline_ms, dial.cancel != nullptr ? *dial.cancel : never, why)) {
                 ::close(fd);
@@ -452,22 +474,19 @@ public:
                 return nullptr;
             }
         }
-        return std::make_unique<OpensslStream>(fd, ssl, b.end_ms, dial.host, std::move(note));
+        return std::make_unique<OpensslStream>(fd, ssl, clock, dial.host, std::move(note));
     }
 
     std::unique_ptr<TlsStream> connect_plain(const TlsDial& dial, std::string& why) override {
-        Budget b{budget_end(dial), dial.cancel};
+        const DialClock clock(dial);
+        const Budget b{clock, clock.connect_end(), dial.cancel};
         Io io = Io::failed;
         const int fd = dial_tcp(dial, b, why, io);
         if (fd < 0) return nullptr;
-        return std::make_unique<PlainOnly>(fd, b.end_ms);
+        return std::make_unique<PlainOnly>(fd, clock);
     }
 
 private:
-    // The dial carries a deadline on the client's clock; the backend keeps its own: the same budget, from now. Without a
-    // way to read the client's clock here, the budget is the client's whole timeout, which Connection also enforces.
-    static std::uint64_t budget_end(const TlsDial& dial) { return steady_ms() + dial.budget_ms; }
-
     // The roots Linux trusts. The system's own library knows where they are; the pinned one was built knowing no
     // directory of this machine, so it takes the distribution's bundle from where each family keeps it.
     bool load_system_roots(std::string& why) {
