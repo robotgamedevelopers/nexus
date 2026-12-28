@@ -135,6 +135,13 @@ sync::Status UnifiedWindowEngine::send_session_action(const char* command, std::
                                                       const std::string& text) {
     if (!open_ || !win_sync_ || awaiting_window_handover_)
         return sync::Status::make(sync::Code::Closed, "window disconnected");
+    if (auto* page = new_page(session_id)) {    // on its way: the act waits for it (session_life.cpp)
+        NewSession::Entered one;
+        one.text = text;
+        one.act = command;
+        page->entered.push_back(std::move(one));
+        return sync::Status::ok();
+    }
     std::uint64_t seq = 0;
     const auto sent = win_sync_->send_command(
         command, sync::encode_session_action_payload({std::to_string(session_id), text}), &seq);

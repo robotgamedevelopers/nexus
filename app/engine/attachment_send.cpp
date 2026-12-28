@@ -87,6 +87,13 @@ bool UnifiedWindowEngine::draft_upload_pending(std::uint64_t session_id) const {
 
 // Takes the message out of the prompt and starts its first file. `interrupt`: the AI is woken to read it once it is sent.
 bool UnifiedWindowEngine::begin_draft_send_with_images(std::uint64_t sid, bool interrupt) {
+    if (auto* page = new_page(sid)) {   // its session is on its way: this waits for it (session_life.cpp)
+        NewSession::Entered one;
+        one.files = std::exchange(shell_.draft_for_session(sid), {});
+        one.interrupt = interrupt;
+        page->entered.push_back(std::move(one));
+        return true;
+    }
     if (!draft_uploads_.empty()) {   // one message's files at a time, whichever conversation it is in, as v1
         shell_.problem_lines().say(sid, attachment_words("attachment_uploading_text", "[]"));
         return false;

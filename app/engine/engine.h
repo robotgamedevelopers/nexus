@@ -974,8 +974,29 @@ private:
         std::uint64_t asked_from;   // where a failure is said
         std::uint64_t command_seq;
         std::string request;        // the server's name for it, once it has answered
+        // Its page is in view from the press, as a session with a number of the window's own, and what the person enters
+        // there waits for the session (v1 src/sync/mirror.h awaitNewShown, src/frame_host.cpp sendAfterCreate).
+        std::uint64_t page = 0;
+        bool on_page = true;        // false: closed or left before it came
+        bool closed = false;        // closed: archived when it comes
+        std::uint64_t made = 0;
+        struct Entered {
+            std::string text;                           // a prompt or a command; or the act's text
+            std::optional<std::size_t> slash_position;
+            bool for_him = false;
+            std::string act;                            // sync::kCmdSession...
+            std::optional<window::DraftState> files;    // a message with images, as it stood in the prompt
+            bool interrupt = false;
+        };
+        std::vector<Entered> entered;
     };
     std::vector<NewSession> new_sessions_;
+    std::uint64_t pages_ = 0;
+    NewSession* new_page(std::uint64_t session_id);     // the page in view that has this number
+    const NewSession* new_page(std::uint64_t session_id) const { return const_cast<UnifiedWindowEngine*>(this)->new_page(session_id); }
+    void give_back_page(const NewSession& made, window::DraftState& to, window::DraftState page) const;
+    void leave_new_page(NewSession& made);      // what was entered there is the person's again, where they came from
+    void fill_new_session(NewSession& made);    // it is made and listed: all of it goes there
     void wire_session_archive();
     struct LoadingSession {
         std::uint64_t tab_id;

@@ -302,6 +302,14 @@ void UnifiedWindowEngine::send_draft(bool after_files) {
 // One prompt on its way, its bubble shown from here on. Refused here (no server): its words are held again, or, for a
 // command, stay typed; and the window says why.
 bool UnifiedWindowEngine::send_prompt(std::uint64_t sid, std::string text, std::optional<std::size_t> slash_position) {
+    if (auto* page = new_page(sid)) {   // its session is on its way: this waits for it (session_life.cpp)
+        NewSession::Entered one;
+        one.text = std::move(text);
+        one.slash_position = slash_position;
+        one.for_him = entering_for_him_;
+        page->entered.push_back(std::move(one));
+        return true;
+    }
     std::uint64_t seq = 0;
     const auto result = submit_session_prompt(std::to_string(sid), text, &seq);
     if (!result.is_ok()) {
@@ -365,6 +373,12 @@ std::vector<std::string> UnifiedWindowEngine::sending_bubbles(std::uint64_t sess
     if (const auto waiting = after_uploads_.find(session_id); waiting != after_uploads_.end())
         for (const auto& next : waiting->second)
             if (!goal_set_text(next.text).empty()) out.push_back(next.upload ? next.upload->shown : next.text);
+    if (const auto* page = new_page(session_id)) {
+        for (const auto& one : page->entered) {
+            auto text = one.files ? composer::body(*one.files) : one.text;
+            if (one.act.empty() && !one.slash_position && !text.empty()) out.push_back(std::move(text));
+        }
+    }
     return out;
 }
 
@@ -395,6 +409,12 @@ std::map<std::uint64_t, window::DraftState> UnifiedWindowEngine::kept_drafts() c
     }
     for (const auto& [sid, waiting] : after_uploads_)
         for (const auto& next : waiting) take_back_waiting(drafts[sid], next);
+    // A window that starts again knows of no page: what was entered there is kept where the person came from.
+    for (const auto& made : new_sessions_) {
+        auto page = drafts.extract(made.page);
+        if (made.on_page && made.asked_from != 0)
+            give_back_page(made, drafts[made.asked_from], page.empty() ? window::DraftState{} : std::move(page.mapped()));
+    }
     return drafts;
 }
 

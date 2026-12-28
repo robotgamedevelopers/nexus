@@ -7018,6 +7018,8 @@ void UnifiedWindowEngine::sync_roster_tabs() {
         if (shell_.tab_strip().find_tab(tab.tab_id) == nullptr) continue;
         auto& sessions = memberships[tab.title];
         sessions.push_back(tab.session_id);
+        if (const auto* shown = shell_.tab_strip().find_tab(tab.tab_id); new_page(shown->session_id) != nullptr)
+            sessions.push_back(shown->session_id);
         std::sort(sessions.rbegin(), sessions.rend());
         sessions.erase(std::unique(sessions.begin(), sessions.end()), sessions.end());
         const auto assigned = shell_.set_tab_sessions(tab.tab_id, std::move(sessions));
@@ -7686,6 +7688,8 @@ Status UnifiedWindowEngine::save_handover(std::vector<std::uint8_t>& out) {
     for (auto& [sid, upload] : std::exchange(draft_uploads_, {})) take_back_upload(sid, std::move(upload));
     for (auto& [sid, waiting] : std::exchange(after_uploads_, {}))
         for (auto& next : waiting) take_back_waiting(shell_.draft_for_session(sid), std::move(next));
+    for (auto& made : new_sessions_)
+        if (made.on_page) leave_new_page(made);
     auto shell_bytes = shell_.save_handover();
     if (!win_sync_) {
         out = std::move(shell_bytes);
