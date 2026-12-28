@@ -13,6 +13,7 @@
 #pragma warning(pop)
 #endif
 #include "link/link.h"
+#include "crypto/pq_sign.h"
 #include "platform/internal.h"
 
 namespace nexus::core::link {
@@ -257,45 +258,132 @@ Status FragmentAssembly::feed(const DecodedFragment& frag, bool& complete, std::
     return Status{};
 }
 
+Aes256OcbCipher::Aes256OcbCipher(Aes256OcbCipher&& other) noexcept
+    : session_(std::move(other.session_)), peer_session_(std::move(other.peer_session_)),
+      master_(other.master_), session_id_(other.session_id_), peer_id_(other.peer_id_),
+      ready_(other.ready_), have_peer_(other.have_peer_),
+      tx_packet_(std::move(other.tx_packet_)), rx_scratch_(std::move(other.rx_scratch_)) {
+    other.wipe_secrets();
+}
+
+Aes256OcbCipher& Aes256OcbCipher::operator=(Aes256OcbCipher&& other) noexcept {
+    if (this != &other) {
+        wipe_secrets();
+        session_ = std::move(other.session_);
+        peer_session_ = std::move(other.peer_session_);
+        master_ = other.master_;
+        session_id_ = other.session_id_;
+        peer_id_ = other.peer_id_;
+        ready_ = other.ready_;
+        have_peer_ = other.have_peer_;
+        tx_packet_ = std::move(other.tx_packet_);
+        rx_scratch_ = std::move(other.rx_scratch_);
+        other.wipe_secrets();
+    }
+    return *this;
+}
+
+Aes256OcbCipher::~Aes256OcbCipher() { wipe_secrets(); }
+
+void Aes256OcbCipher::wipe_secrets() noexcept {
+    secure_zero(master_.data(), master_.size());
+    secure_zero(session_id_.data(), session_id_.size());
+    secure_zero(peer_id_.data(), peer_id_.size());
+    ready_ = false;
+    have_peer_ = false;
+}
+
+// HKDF-SHA256 (RFC 5869), one block. The session id is the salt; the pairing key is the input.
+Status Aes256OcbCipher::derive(const std::uint8_t id[kWireSessionBytes], std::uint8_t out_key[kAes256KeyBytes]) const {
+    auto prk = crypto::hmac_sha256(id, kWireSessionBytes, master_.data(), master_.size());
+    if (prk.size() != kAes256KeyBytes) {
+        if (!prk.empty()) secure_zero(prk.data(), prk.size());
+        return Status{Code::invalid, 0, "link cipher: hkdf extract failed"};
+    }
+    static constexpr std::uint8_t info[] = {
+        'n','e','x','u','s','-','l','i','n','k','-','s','e','s','s','i','o','n','-','v','1', 0x01};
+    auto okm = crypto::hmac_sha256(prk.data(), prk.size(), info, sizeof info);
+    secure_zero(prk.data(), prk.size());
+    if (okm.size() != kAes256KeyBytes) {
+        secure_zero(okm.data(), okm.size());
+        return Status{Code::invalid, 0, "link cipher: hkdf expand failed"};
+    }
+    std::memcpy(out_key, okm.data(), kAes256KeyBytes);
+    secure_zero(okm.data(), okm.size());
+    return Status{};
+}
+
+Status Aes256OcbCipher::session_for(const std::uint8_t id[kWireSessionBytes], crypto::OcbSession& out) const {
+    std::array<std::uint8_t, kAes256KeyBytes> key{};
+    Status ds = derive(id, key.data());
+    if (ds.ok()) {
+        if (const auto s = out.init_pq(key.data(), key.size()); !s.ok()) ds = Status{Code::invalid, 0, s.what};
+    }
+    secure_zero(key.data(), key.size());
+    return ds;
+}
+
 Status Aes256OcbCipher::create(const std::vector<std::uint8_t>& key, Aes256OcbCipher& out) {
     if (key.size() != kAes256KeyBytes) return Status{Code::invalid, 0, "Aes256OcbCipher: post-quantum policy requires 256-bit (32-byte) key"};
     Aes256OcbCipher fresh;
-    // Legacy framing used a zero prefix. Reserve it and fail closed on RNG error.
+    std::copy(key.begin(), key.end(), fresh.master_.begin());
+    // v1.0.80 made a new session key. A pairing key is shared, so the id is that split.
     do {
-        const auto r = platform::random_bytes(fresh.start_salt_.data(), kStartSaltBytes);
+        const auto r = platform::random_bytes(fresh.session_id_.data(), fresh.session_id_.size());
         if (!r.ok()) return Status{Code::os, r.os_error, r.what};
-    } while (fresh.start_salt_ == decltype(fresh.start_salt_){});
-    const auto s = fresh.session_.init_pq(key.data(), key.size());
-    if (!s.ok()) return Status{Code::invalid, 0, s.what};
+    } while (std::all_of(fresh.session_id_.begin(), fresh.session_id_.end(), [](std::uint8_t b) { return b == 0; }));
+    if (Status ds = fresh.session_for(fresh.session_id_.data(), fresh.session_); !ds.ok()) return ds;
+    fresh.ready_ = true;
     out = std::move(fresh);
     return Status{};
 }
 
 Status Aes256OcbCipher::seal(std::uint64_t dseq, const std::uint8_t* pt, std::size_t pt_len, std::vector<std::uint8_t>& out) {
-    if ((pt_len && !pt) || pt_len > (std::numeric_limits<std::size_t>::max)() - kWireNonceBytes - kWireTagBytes)
+    if (!ready_) return Status{Code::invalid, 0, "Aes256OcbCipher: not initialized"};
+    if ((pt_len && !pt) || pt_len > (std::numeric_limits<std::size_t>::max)() - kWireHeaderBytes - kWireTagBytes)
         return Status{Code::invalid, 0, "invalid link plaintext"};
     auto& packet = tx_packet_;
-    packet.resize(kWireNonceBytes + pt_len + kWireTagBytes);
-    std::copy(start_salt_.begin(), start_salt_.end(), packet.begin());
-    put_u64_be(packet.data() + kStartSaltBytes, dseq);
-    auto* body = packet.data() + kWireNonceBytes;
-    const auto s = session_.seal(packet.data(), nullptr, 0, pt, pt_len, body, body + pt_len);
+    packet.resize(kWireHeaderBytes + pt_len + kWireTagBytes);
+    std::copy(session_id_.begin(), session_id_.end(), packet.begin());
+    put_u64_be(packet.data() + kWireSessionBytes, dseq);
+    auto* body = packet.data() + kWireHeaderBytes;
+    std::uint8_t nonce[kWireNonceBytes];
+    crypto::make_mosh_nonce(dseq, nonce);
+    const auto s = session_.seal(nonce, nullptr, 0, pt, pt_len, body, body + pt_len);
+    secure_zero(nonce, sizeof nonce);
     if (s.ok()) { out.assign(packet.begin(), packet.end()); return Status{}; }
     using C = nexus::core::crypto::Code;
     return (s.code == C::nonce_reused || s.code == C::limit_exceeded) ? Status{Code::nonce_exhausted, 0, s.what} : Status{Code::invalid, 0, s.what};
 }
 
 Status Aes256OcbCipher::open(const std::uint8_t* pkt, std::size_t len, std::uint64_t& dseq, std::vector<std::uint8_t>& out) {
-    if (!pkt || len < kWireNonceBytes + kWireTagBytes ||
-        std::all_of(pkt, pkt + kStartSaltBytes, [](std::uint8_t b) { return b == 0; }))
-        return Status{Code::invalid, 0, "invalid link v2 packet"};
-    const auto* body = pkt + kWireNonceBytes;
-    const auto n = len - kWireNonceBytes - kWireTagBytes;
+    if (!ready_) return Status{Code::invalid, 0, "Aes256OcbCipher: not initialized"};
+    if (!pkt || len < kWireHeaderBytes + kWireTagBytes ||
+        std::all_of(pkt, pkt + kWireSessionBytes, [](std::uint8_t b) { return b == 0; }))
+        return Status{Code::invalid, 0, "invalid link packet"};
+    // A packet under another id is tried under that id's key, and only one that opens makes it the peer's: anybody can
+    // send a made-up id.
+    const bool known = have_peer_ && std::memcmp(peer_id_.data(), pkt, kWireSessionBytes) == 0;
+    crypto::OcbSession fresh;
+    if (!known) {
+        if (Status ps = session_for(pkt, fresh); !ps.ok()) return ps;
+    }
+    const auto* body = pkt + kWireHeaderBytes;
+    const auto n = len - kWireHeaderBytes - kWireTagBytes;
+    const std::uint64_t seq = get_u64_be(pkt + kWireSessionBytes);
+    std::uint8_t nonce[kWireNonceBytes];
+    crypto::make_mosh_nonce(seq, nonce);
     auto& plaintext = rx_scratch_;
     plaintext.resize(n);
-    const auto s = session_.open(pkt, nullptr, 0, body, n, body + n, plaintext.data());
+    const auto s = (known ? peer_session_ : fresh).open(nonce, nullptr, 0, body, n, body + n, plaintext.data());
+    secure_zero(nonce, sizeof nonce);
     if (s.ok()) {
-        dseq = get_u64_be(pkt + kStartSaltBytes);
+        dseq = seq;
+        if (!known) {
+            std::memcpy(peer_id_.data(), pkt, kWireSessionBytes);
+            peer_session_ = std::move(fresh);
+            have_peer_ = true;
+        }
         out.assign(plaintext.begin(), plaintext.end());
         if (n) secure_zero(plaintext.data(), n);
         return Status{};

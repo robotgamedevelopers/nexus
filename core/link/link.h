@@ -4,6 +4,7 @@
 // carries nexus across network roams and Tailscale restarts without redialling ssh or reloading the window.
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -17,13 +18,21 @@
 
 namespace nexus::core::link {
 
-inline constexpr std::uint32_t kProtocolVersion = 2;
+inline constexpr std::uint32_t kProtocolVersion = 3;
 inline constexpr std::size_t kAes256KeyBytes = nexus::core::crypto::kAes256KeySize;
 inline constexpr const char* kPqKexAlgorithms = "mlkem768x25519-sha256,sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com";
 inline constexpr const char* kPqSshCiphers = "aes256-gcm@openssh.com,chacha20-poly1305@openssh.com,aes256-ctr";
-// Link v2 carries the entire nonce. The suffix remains the ordered direction and sequence.
+// The OCB nonce is v1.0.80's: 4 zero bytes, then the 8-byte direction sequence.
+// Those 8 bytes are on the wire. A 16-byte session id is too, and HKDF-SHA256 of the
+// pairing key and that id is the AES-256-OCB key, so two clients that both start at
+// epoch 1 do not share a key. That is all it keeps apart: a session does not know the
+// id, so one pairing still serves one client at a time (gateway/README.md).
+// The version is inside the sealed part, so a peer with another header sees packets
+// that do not open, not a version. kStartSaltBytes is the implicit zero prefix.
 inline constexpr std::size_t kWireNonceBytes = crypto::kOcbNonceSize,
     kStartSaltBytes = kWireNonceBytes - crypto::kMoshWireNonceSize, kWireTagBytes = 16, kTimingBytes = 4, kFragmentHeaderBytes = 10;
+inline constexpr std::size_t kWireSessionBytes = 16;
+inline constexpr std::size_t kWireHeaderBytes = kWireSessionBytes + crypto::kMoshWireNonceSize;
 inline constexpr std::size_t kDefaultMaxFragmentPayload = 1100, kMaxInstructionBytes = 1024 * 1024, kMaxFragmentsPerMessage = 2048;
 
 enum class Code { ok, invalid, not_found, busy, timeout, closed, protocol, auth_failed, replay, nonce_exhausted, os };
@@ -58,13 +67,32 @@ public: virtual ~PacketCipher() = default;
 };
 
 class Aes256OcbCipher final : public PacketCipher {
-public: static Status create(const std::vector<std::uint8_t>& key, Aes256OcbCipher& out);
+public:
+    static Status create(const std::vector<std::uint8_t>& key, Aes256OcbCipher& out);
+    Aes256OcbCipher() = default;
+    Aes256OcbCipher(Aes256OcbCipher&& other) noexcept;
+    Aes256OcbCipher& operator=(Aes256OcbCipher&& other) noexcept;
+    Aes256OcbCipher(const Aes256OcbCipher&) = delete;
+    Aes256OcbCipher& operator=(const Aes256OcbCipher&) = delete;
+    ~Aes256OcbCipher() override;
     std::size_t key_size() const override { return kAes256KeyBytes; }
+    // Whether packets under this id open without a key made anew. For the tests.
+    bool remembers(const std::uint8_t id[kWireSessionBytes]) const noexcept {
+        return have_peer_ && std::equal(peer_id_.begin(), peer_id_.end(), id);
+    }
     Status seal(std::uint64_t direction_seq, const std::uint8_t* pt, std::size_t pt_len, std::vector<std::uint8_t>& out) override;
     Status open(const std::uint8_t* pkt, std::size_t len, std::uint64_t& dseq, std::vector<std::uint8_t>& out) override;
 private:
+    void wipe_secrets() noexcept;
+    Status derive(const std::uint8_t id[kWireSessionBytes], std::uint8_t out_key[kAes256KeyBytes]) const;
+    Status session_for(const std::uint8_t id[kWireSessionBytes], nexus::core::crypto::OcbSession& out) const;
     nexus::core::crypto::OcbSession session_;
-    std::array<std::uint8_t, kStartSaltBytes> start_salt_{};
+    nexus::core::crypto::OcbSession peer_session_;
+    std::array<std::uint8_t, kAes256KeyBytes> master_{};
+    std::array<std::uint8_t, kWireSessionBytes> session_id_{};
+    std::array<std::uint8_t, kWireSessionBytes> peer_id_{};
+    bool ready_ = false;
+    bool have_peer_ = false;
     // Keep the caller's buffers intact on failure, including when input aliases output.
     std::vector<std::uint8_t> tx_packet_, rx_scratch_;
 };
@@ -217,9 +245,10 @@ public: virtual ~Observer() = default;
 
 // The sequence layout (CoreLinkEpoch.tla models it at a small width with the same arithmetic): below the direction bit,
 // a packet's sequence is its sender's epoch in the high kEpochBits and a counter from 1 in the low kCounterBits.
-// Durable counters order peer restarts. Each cipher also gets a fresh OS-generated
-// prefix independent of disk state. This is additional protection, never a reason
-// to reset a counter or trust a receiver floor restored from a full backup.
+// Durable counters order peer restarts. Each cipher also draws a fresh 16-byte id
+// and seals under HKDF-SHA256 of the pairing key and that id, independent of disk
+// state. This is additional protection, never a reason to reset a counter or trust
+// a receiver floor restored from a full backup.
 inline constexpr unsigned kEpochBits = 22;
 inline constexpr unsigned kCounterBits = 40;
 inline constexpr std::uint64_t kMaxEpoch = (std::uint64_t{1} << kEpochBits) - 1;

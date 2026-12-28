@@ -2,7 +2,7 @@
 
 Use the v2 **text-client** with a paired v2 server when you only need a prompt and the finished reply. Studio runs the driver and stores the conversation. The travelling machine can disconnect. This is a terminal path for one existing session and one paired client. It is separate from the desktop's local IPC connection. The older `ssp-client` command runs a test scenario that changes fixture data.
 
-**Upgrade both endpoints together.** Link protocol 2 adds four bytes to each packet. The relay still forwards opaque packets. An older engine cannot read the new format. Keep the epoch file and its adjacent `.highwater` record together. When one record goes back in time the other preserves the latest counters. After a full directory restore, provision a fresh pairing before reconnecting. A restored pair of records cannot establish the latest receive state.
+**Upgrade both endpoints together.** Link protocol 3 puts a 24-byte header on each packet, 12 more than protocol 2. The relay still forwards opaque packets. An older engine cannot read the new format. Keep the epoch file and its adjacent `.highwater` record together. When one record goes back in time the other preserves the latest counters. After a full directory restore, provision a fresh pairing before reconnecting. A restored pair of records cannot establish the latest receive state.
 
 ## Routes
 

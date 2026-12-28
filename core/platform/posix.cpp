@@ -1228,6 +1228,9 @@ Status Listener::listen(const std::string& name, Listener& out) {
     Handle socket(make_socket(SOCK_STREAM));
     if (!socket.valid()) return from_errno(call + ": socket");
     int fd = static_cast<int>(socket.get());
+#if defined(__linux__)
+    if (::fchmod(fd, 0600) != 0) return from_errno(call + ": fchmod");
+#endif
     if (::bind(fd, reinterpret_cast<const sockaddr*>(&addr), sizeof addr) != 0) {
         if (errno != EADDRINUSE) return from_errno(call + ": bind");
         // Something is at the path: with the lock ours, a socket there is a dead listener's (replaced); a file that is
@@ -1238,8 +1241,25 @@ Status Listener::listen(const std::string& name, Listener& out) {
         if (::unlink(name.c_str()) != 0) return from_errno(call + ": unlink the dead listener's socket");
         if (::bind(fd, reinterpret_cast<const sockaddr*>(&addr), sizeof addr) != 0) return from_errno(call + ": bind");
     }
-    if (::chmod(name.c_str(), 0600) != 0 || ::listen(fd, 64) != 0) {
-        Status r = from_errno(call + ": chmod and listen");
+    // The socket is its owner's alone before anything can connect. Linux: the mode given to it before the bind is the
+    // one its name was made with (a umask can only take from it), and no file is changed by path. Elsewhere the name is
+    // changed after the bind, never through a link; a file put in its place in that moment could still be.
+    struct stat bound;
+#if defined(__linux__)
+    const int made = 0;
+#else
+    const int made = ::fchmodat(AT_FDCWD, name.c_str(), 0600, AT_SYMLINK_NOFOLLOW);
+#endif
+    if (made != 0 || ::lstat(name.c_str(), &bound) != 0) {
+        Status r = from_errno(call + ": make the socket its owner's alone");
+        ::unlink(name.c_str());
+        return r;
+    }
+    if (!S_ISSOCK(bound.st_mode)) return refuse(Code::exists, 0, call + ": a file that is not a socket is there");
+    const bool own = (bound.st_mode & 0777) == 0600;
+    if (!own || ::listen(fd, 64) != 0) {
+        Status r = own ? from_errno(call + ": listen")
+                       : refuse(Code::os, 0, call + ": the umask or the directory's rules left the socket another mode than 0600");
         ::unlink(name.c_str());
         return r;
     }

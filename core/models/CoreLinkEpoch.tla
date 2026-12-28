@@ -1,7 +1,9 @@
 ---------------------------- MODULE CoreLinkEpoch ----------------------------
 (* nexus core layer 4 across restarts (core/link/session.cpp, link.h; the v2 review's core H7 and security H1).
  *
- * Two peers, a client "c" and a server "s", share one key for good. Each sends with the layout of
+ * Two peers, a client "c" and a server "s", share one pairing key for good. (Each run now seals
+ * under a key of its own made from it, so a nonce sealed twice here is a sequence sent twice, no longer a nonce used
+ * twice under one key. The rule is kept: sequences only rise.) Each sends with the layout of
  * CoreLinkLayout.tla: epoch << CBits | counter, the counter from 1. An epoch comes from the side's store, which only
  * rises and is durable before the epoch is used (FileEpochStore); a used-up counter takes a new epoch, never a wrap.
  * A receiver judges the epoch before the window: a packet of an epoch it has not taken in this run is taken only
@@ -73,7 +75,7 @@ VARIABLES
                         \* key's), "stale" (an older copy of its own)
     adopted,            \* the client's link-client.adopted record of the key is on disk
     down,               \* the side's last open was refused: it does not run
-    sent, twice,        \* every nonce ever sealed, <<side, seq>> (the key is one for good); one sealed a second time
+    sent, twice,        \* every nonce ever sealed, <<side, seq>> (the pairing key is one for good); one sealed a second time
     losses
 
 store == <<file, adopted, down, sent, twice, losses>>
