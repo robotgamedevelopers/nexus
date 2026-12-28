@@ -375,6 +375,7 @@ void test_a_cut_turns_mail_is_given_again() {
     CHECK(status(ended).find("DELIVERED") != std::string::npos);
     const auto from = box.host.writes().size();
     box.settle();
+    CHECK(box.count_from(from, "The session was interrupted. Please continue") == 0);
     CHECK(box.count_from(from, "MAIL-THAT-OPENED") == 1 && box.count_from(from, "MAIL-STEERED-IN") == 1);
     CHECK(saw_marked_replay(box, from, "MAIL-THAT-OPENED"));
     CHECK(saw_marked_replay(box, from, "MAIL-STEERED-IN"));
@@ -399,7 +400,7 @@ void test_a_cut_turns_mail_is_given_again() {
     CHECK(box.count_from(third, "MAIL-") == 0);
 }
 
-// Both steers are delivered to the manager. Only the first was written to its driver before the cold restart.
+// An orderly close checkpoints an unwritten steer in the driver queue; written mail goes back to the bus.
 void test_cut_mail_distinguishes_a_held_steer() {
     constexpr auto written_body = "MAIL-WRITTEN-STEER";
     constexpr auto held_body = "MAIL-HELD-STEER";
@@ -451,14 +452,14 @@ void test_cut_mail_distinguishes_a_held_steer() {
     const auto held_wait = status(held);
     CHECK(written_wait.find("QUEUED") != std::string::npos &&
           written_wait.find("nexus gives it again") != std::string::npos);
-    CHECK(held_wait.find("QUEUED") != std::string::npos &&
+    CHECK(held_wait.find("DELIVERED") != std::string::npos &&
           held_wait.find("nexus gives it again") == std::string::npos);
     const auto* recovered = box.eng->drivers().session(sid);
     CHECK(recovered);
     if (recovered) {
-        CHECK(std::none_of(recovered->queue.begin(), recovered->queue.end(), [&](const auto& prompt) {
-            return prompt.text.find(held_body) != std::string::npos;
-        }));
+        CHECK(std::count_if(recovered->queue.begin(), recovered->queue.end(), [&](const auto& prompt) {
+            return prompt.give != 0 && prompt.text.find(held_body) != std::string::npos;
+        }) == 1);
     }
     for (int i = 0; i < 12; ++i) {
         box.clock.advance(1'000);

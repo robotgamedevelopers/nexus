@@ -1413,7 +1413,11 @@ Status DriverSessionManager::recover_from_store(
         // Cut at work, in a turn or with background work: the AI is told to go on, ahead of what waits, unless the person
         // had stopped it or such a word waits already (v1 Supervisor's constructor, supervisor.cpp:171-192).
         if (!adopted_proc) {
-            const bool cut = s.open_turn != 0 || (s.child_count != 0 && !faults_.forget_children) ||
+            const bool has_recoverable_mail = !s.turn_gives.empty() || !s.unwritten_turn_gives.empty() ||
+                std::any_of(s.queue.begin(), s.queue.end(), [](const auto& prompt) { return prompt.give != 0; });
+            // Re-given mail already opens a fresh turn and carries the recovery notice.
+            const bool cut_prompt = s.open_turn != 0 && !(s.open_turn_is_peer && has_recoverable_mail);
+            const bool cut = cut_prompt || (s.child_count != 0 && !faults_.forget_children) ||
                              (s.go_on_owed && !faults_.forget_go_on);
             const bool told = !s.queue.empty() && s.queue.front().is_wake;
             if ((told ? faults_.go_on_twice : cut) && !s.await_person && stop_rule::opensByItself(s.stopped_by_person)) {
@@ -2527,7 +2531,7 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
     }
 
     const auto give = unspent_give(rt.snap.config.session_id);
-    const std::uint64_t attempt = give ? give->attempt : queued != nullptr ? queued->give : 0;
+    const std::uint64_t attempt = give ? (give->contains_mail ? give->attempt : 0) : (queued ? queued->give : 0);
     if (rt.codex_boot != Runtime::CodexBoot::Ready || waits_to_start(rt)) {
         std::string scrubbed = scrub_text(prompt);
         if (!queued_prompt_fits(rt, scrubbed, is_peer)) return Status::refused(std::string(kPromptLineTooLarge));
@@ -2948,7 +2952,7 @@ Status DriverSessionManager::submit_prompt_internal(const std::string& session_i
     }
 
     const auto give = unspent_give(session_id);
-    const auto attempt = give ? give->attempt : 0;
+    const auto attempt = give && give->contains_mail ? give->attempt : 0;
 
     // Stopped by the person (stop_rule.h): another AI's prompt waits in the queue, held, until the person prompts;
     // the person's prompt ends the stop and goes first, ahead of everything that waited (v1 #1272, #1295).
@@ -3322,7 +3326,7 @@ Status DriverSessionManager::steer_open_turn(const std::string& session_id, std:
     }
     const std::uint64_t sid = rt.next_steer_id++;
     const auto give = unspent_give(session_id);
-    const std::uint64_t attempt = give ? give->attempt : 0;
+    const std::uint64_t attempt = give && give->contains_mail ? give->attempt : 0;
     if (attempt != 0 && !faults_.forget_turn_gives && !faults_.forget_steer_gives) {
         rt.snap.unwritten_turn_gives.push_back(attempt);
     }
