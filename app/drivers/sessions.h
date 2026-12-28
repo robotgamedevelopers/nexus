@@ -947,7 +947,8 @@ private:
     Status apply_driver_message(Runtime& rt, const proto::DriverMessage& msg, std::uint64_t now_ms);
     Status apply_driver_message_unflushed(Runtime& rt, const proto::DriverMessage& msg, std::uint64_t now_ms);
     Status push_pending_steers(Runtime& rt, std::uint64_t now_ms);
-    std::string turn_prompt(const Runtime& rt, std::string_view prompt, bool is_peer, bool shown) const;
+    std::string turn_prompt(const Runtime& rt, std::string_view prompt, bool is_peer, bool shown,
+                            bool with_summary) const;
     // Drops a harness session that cannot be resumed where the session works now (SessionSnapshot::vendor_session_dir).
     void drop_session_of_other_dir(Runtime& rt);
     // Claude does not have the conversation it was told to go on in (v1's session-not-found): the next one starts

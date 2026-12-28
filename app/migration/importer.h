@@ -608,6 +608,7 @@ struct ImportReport {
     bool stopped = false;  // V1Source::stopped: only then is everything carried, and only such an import is released
     std::string home;      // the home's canonical path, when the run was given one: only then can it be released
     std::string client;    // the window directory's
+    bool store = false;    // whether it wrote a v2 store: the release is not made without the one it wrote
     std::vector<std::pair<std::string, KindTally>> kinds;
     std::vector<V1ReadRecord> v1_reads;
     std::vector<V1LinkRecord> v1_links;

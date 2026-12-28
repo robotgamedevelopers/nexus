@@ -97,7 +97,8 @@ constexpr const char* kImportAgain =
 // times say whether it was written since; a directory of secrets has the names in it). v1 went on working if not: it may have given the held mail, sent a wake or run a prompt since,
 // and what the import holds back would then run twice, and what v1 wrote since would be missing from v2. Not looked at
 // again: a placed build and a note's files, which v1 never changes once written (a note is in notes/notes).
-Status v1_as_imported(store::Fs& os, const GateOptions& opts, std::vector<std::string>& notices) {
+// `no_store`: the import says it wrote no v2 store.
+Status v1_as_imported(store::Fs& os, const GateOptions& opts, std::vector<std::string>& notices, bool& no_store) {
     const std::string path = opts.to + "/" + kImportReceiptName;
     store::Bytes raw;
     if (const auto rs = os.read_whole(path, raw); !rs.is_ok()) {
@@ -121,6 +122,7 @@ Status v1_as_imported(store::Fs& os, const GateOptions& opts, std::vector<std::s
         if (line.rfind("home\t", 0) == 0) home = line.substr(5);
         if (line.rfind("client\t", 0) == 0) client = line.substr(7);
         if (line == "stopped\t1") whole = true;
+        if (line == "store\t0") no_store = true;
         // Who starts with no definition, and what is to be checked of it, is said again here: the last word before v2 runs.
         if (line.rfind("notice\tidentities\t", 0) == 0) definitions.push_back(line.substr(18));
         if (line.rfind("read\t", 0) != 0) continue;
@@ -525,7 +527,6 @@ private:
             if (snap.return_owed == 0) snap.return_owed = 1;
             snap.return_carried = false;
         }
-        }
         // v1's owed work is older than anything v2 queued for the session since the import: it goes first.
         for (auto q = front.rbegin(); q != front.rend(); ++q) snap.queue.push_front(std::move(*q));
         sessions_.emplace_back(rec.version, std::move(snap));
@@ -575,14 +576,19 @@ Status release_v1_gate(const GateOptions& opts, GateReport& report) {
     if (const Status s = lock.take(opts.from); !s.ok()) return s;
     if (opts.observer) opts.observer->on_step("locked", nullptr);
 
-    if (const Status s = v1_as_imported(*os, opts, report.notices); !s.ok()) return s;
+    bool no_store = false;
+    if (const Status s = v1_as_imported(*os, opts, report.notices, no_store); !s.ok()) return s;
     GateReport rep;
     rep.notices = report.notices;
     if (const Status s = window_since(*os, opts, rep.notices); !s.ok()) return s;
 
-    // An import that wrote no records (a v1 with neither a session store nor notes) held nothing back.
+    // An import that wrote no records (a v1 with neither a session store nor notes) held nothing back. One that did, and
+    // whose store is gone, is no import any more.
     struct stat sst {};
     if (::lstat((opts.to + "/store").c_str(), &sst) != 0 && errno == ENOENT) {
+        if (!no_store) {
+            return Status::Refused("release: the v2 store this import wrote, " + opts.to + "/store, is not there", kImportAgain);
+        }
         report = std::move(rep);
         return Status::Ok();
     }

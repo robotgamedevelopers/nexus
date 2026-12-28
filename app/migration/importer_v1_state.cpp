@@ -43,6 +43,13 @@ Status read_v1_session_store(V1Source& v1, std::string_view kind, V1StoreState& 
     snap_bounds.max_bytes = kV1SnapshotHeaderBytes + std::uint64_t{0xffffffffu};
     if (const Status st = v1.read_file("store/snapshot", snap, has_snap, V1Growth::Replaced, snap_bounds); !st.ok()) return st;
     if (const Status st = v1.read_file("store/log", log, has_log, V1Growth::Appends); !st.ok()) return st;
+    // v1 makes the log before its first snapshot and never removes it; without it, it does not start (v1.0.80
+    // src/store/journal.cpp:168). What was written since the snapshot is in it: this is half a copy.
+    if (has_snap && !has_log) {
+        return Status::Refused("import: " + std::string(kind) + ": v1's store/snapshot is there and its store/log is not: v1 "
+                               "itself does not open such a store",
+                               "restore v1's store directory whole, from v1's own or a backup");
+    }
     if (const Status st = parse_v1_store_bytes(bytes_of(snap), has_snap, bytes_of(log), has_log, out); !st.ok()) {
         return refused(kind, "v1's session store", st);
     }

@@ -569,6 +569,22 @@ void long_sessions() {
     check(whole(to) == whole(other) && whole(to) != before, "to the same records and the same transcripts");
 }
 
+// The store the import wrote is gone (moved, half a copy): that is no import with nothing to release.
+void store_gone() {
+    TempDir t;
+    const std::string v1 = t.path + "/v1", to = t.path + "/v2";
+    make_v1_for_gate(v1);
+    check(import(v1, to).ok(), "the import succeeds");
+    fs::rename(to + "/store", t.path + "/kept");
+    GateReport rep;
+    Status st = release(v1, to, rep);
+    check(st.code == StatusCode::Refused && st.message.find("/store, is not there") != std::string::npos,
+          "without its store the release refuses: " + st.message);
+    fs::rename(t.path + "/kept", to + "/store");
+    st = release(v1, to, rep);
+    check(st.ok() && rep.sessions == 2, "with it again, it releases: " + st.message);
+}
+
 void uncertain_release() {
     bool met = false;
     // The store may publish a floor when it opens, before the release's own commit: the first one that is told as
@@ -680,6 +696,7 @@ int main() {
     as_v1_starts();
     said_once();
     long_sessions();
+    store_gone();
     wrong_directory();
     uncertain_release();
     if (failures != 0) {

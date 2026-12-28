@@ -581,6 +581,14 @@ void bad_store_refuses() {
           "a damaged snapshot refuses, naming what it is: " + st.message);
     check(!fs::exists(t.path + "/v2a"), "and --to is never made");
 
+    make_v1_with_sessions(v1);
+    fs::remove(v1 + "/store/log");
+    st = import(v1, t.path + "/v2c", rep);
+    check(st.code == StatusCode::Refused && st.message.find("store/log") != std::string::npos,
+          "a snapshot without its log refuses, as v1 does: " + st.message);
+    check(!fs::exists(t.path + "/v2c"), "and --to is never made");
+    fixture_put(v1 + "/store/log", "");
+
     V1StoreState odd = fixture_store();
     odd.sessions[2].info.harness = "typewriter";
     const auto good = encode_v1_snapshot_file(1, encode_v1_snapshot_payload(odd));

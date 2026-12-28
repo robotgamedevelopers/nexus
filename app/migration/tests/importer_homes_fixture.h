@@ -123,6 +123,7 @@ inline V1StoreState make_v1_with_homes(const std::string& v1, const std::string&
 inline void put_v1_store(const std::string& v1, const V1StoreState& st) {
     const auto snap = encode_v1_snapshot_file(1, encode_v1_snapshot_payload(st));
     fixture_put(v1 + "/store/snapshot", std::string(snap.begin(), snap.end()));
+    fixture_put(v1 + "/store/log", "");  // as a compaction leaves it
 }
 
 // The shape of a server in daily use: five AIs, the first admin, every one with instances in ais.json, on eleven accounts of

@@ -281,6 +281,7 @@ void bare() {
     fixture_put(v1 + "/nexus-config/ais.json", ais);
     const auto snap = encode_v1_snapshot_file(1, encode_v1_snapshot_payload(st));
     fixture_put(v1 + "/store/snapshot", std::string(snap.begin(), snap.end()));
+    fixture_put(v1 + "/store/log", "");
     ImportReport rep;
     const Status done = import(v1, to, rep);
     check(done.ok() && count_of(rep, "duty") == 1 && count_of(rep, "own_work") == 1, "the import succeeds: " + done.message);

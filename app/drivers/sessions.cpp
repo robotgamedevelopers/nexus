@@ -2304,13 +2304,13 @@ bool DriverSessionManager::resume_refused(const Runtime& rt, std::string_view li
 }
 
 std::string DriverSessionManager::turn_prompt(const Runtime& rt, std::string_view prompt, bool is_peer,
-                                              bool shown) const {
+                                              bool shown, bool with_summary) const {
     std::string full_prompt;
     if (rt.snap.return_owed > 0) {
         const std::string repeat = rt.snap.return_sent_count > 0 ? " (possibly repeated)" : "";
         full_prompt += "[" + rt.snap.last_return_notice + repeat + "]\n\n";
     }
-    if (rt.snap.summary_owed) {
+    if (with_summary) {
         full_prompt += fresh_session_summary(rt.snap.config.ai_name, rt.snap.transcript, prompt, is_peer, shown);
     }
     full_prompt += prompt;
@@ -2335,8 +2335,7 @@ bool DriverSessionManager::queued_prompt_fits(const Runtime& rt, std::string_vie
     // make the open's own line larger.
     std::string full_prompt;
     if (rt.snap.return_owed > 0) full_prompt += "[" + rt.snap.last_return_notice + " (possibly repeated)]\n\n";
-    // At its longest (fresh_summary.h): the summary itself is made when the prompt goes.
-    if (rt.snap.summary_owed) full_prompt.append(kFreshSummaryBytes + 1024, ' ');
+    // A summary owed is not counted: a prompt whose line it would make too large goes without it (open_turn_internal).
     full_prompt += prompt;
     const std::string line = turn_line(rt, full_prompt, proto::kMaxTurn, proto::kMaxInteger, false, is_peer);
     return line.size() <= max_write_line_bytes(rt.snap.config.harness);
@@ -2396,7 +2395,8 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
 
     // Whether the transcript has the prompt's entry already, so that a summary leaves it out.
     const bool shown = queued != nullptr && (queued->shown || (queued->bus_shown && queued->bus_shown->empty()));
-    const std::string full_prompt = turn_prompt(rt, prompt, is_peer, shown);
+    bool with_summary = rt.snap.summary_owed;
+    std::string full_prompt = turn_prompt(rt, prompt, is_peer, shown, with_summary);
     const std::uint64_t turn = rt.snap.next_turn;
     const std::uint64_t p0_req_id = (rt.snap.config.harness == Harness::Mock) ? 0ULL : rt.next_req_id;
     // A driver handed over by a swap still owing its instructions was composed by the process before this one.
@@ -2405,7 +2405,12 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
     }
     rt.unsent_prompt.clear();
     rt.unsent_peer_text.clear();
-    const std::string line = adopt ? std::string() : turn_line(rt, full_prompt, turn, p0_req_id, is_wake, is_peer);
+    std::string line = adopt ? std::string() : turn_line(rt, full_prompt, turn, p0_req_id, is_wake, is_peer);
+    if (with_summary && line.size() > max_write_line_bytes(rt.snap.config.harness)) {
+        with_summary = false;  // still owed: the prompt goes, the summary waits for a smaller one
+        full_prompt = turn_prompt(rt, prompt, is_peer, shown, false);
+        line = turn_line(rt, full_prompt, turn, p0_req_id, is_wake, is_peer);
+    }
     if (line.size() > max_write_line_bytes(rt.snap.config.harness)) {
         return Status::refused(std::string(kPromptLineTooLarge));
     }
@@ -2479,7 +2484,7 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
         rt.snap.return_carried = true;
         ++rt.snap.return_sent_count;
     }
-    if (!adopt) rt.snap.summary_owed = false;  // the harness's own turn is written nothing
+    if (!adopt && with_summary) rt.snap.summary_owed = false;  // the harness's own turn is written nothing
     rt.snap.instructions_carried = rt.snap.instructions_owed;  // they ride this prompt, and its record says so
     rt.snap.instructions_owed = false;
     ++rt.snap.next_turn;

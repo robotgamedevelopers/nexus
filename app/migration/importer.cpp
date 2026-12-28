@@ -510,6 +510,7 @@ std::string receipt_text(const ImportReport& rep) {
     out += std::string("stopped\t") + (rep.stopped ? "1" : "0") + "\n";
     if (!rep.home.empty()) out += "home\t" + rep.home + "\n";
     if (!rep.client.empty()) out += "client\t" + rep.client + "\n";
+    out += std::string("store\t") + (rep.store ? "1" : "0") + "\n";
     for (const auto& [name, tally] : rep.kinds) {
         out += "kind\t" + name + "\t" + std::to_string(tally.count) + "\t" + tally.sha256 + "\n";
     }
@@ -1794,6 +1795,9 @@ Status run_import(const ImportOptions& opts, ImportReport& report) {
     if (v1->home() != nullptr) report.home = v1->home()->root();
     if (v1->client() != nullptr) report.client = v1->client()->root();
     report.v1_links = v1->links();
+    std::vector<std::string> wrote;
+    if (const Status st = from_store(sink.fs().list(to, wrote), "import: list " + to); !st.ok()) return st;
+    report.store = std::find(wrote.begin(), wrote.end(), "store") != wrote.end();
 
     if (const Status st = sink.write_file(kImportReceiptName, receipt_text(report)); !st.ok()) return st;
     tell(opts.observer, "seal");

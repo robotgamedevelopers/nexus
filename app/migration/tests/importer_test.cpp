@@ -135,6 +135,7 @@ void make_v1(const std::string& v1, bool roster = true) {
     put(v1 + "/house/edges", kEdges);
     const auto snap = encode_v1_snapshot_file(1, encode_v1_snapshot_payload(V1StoreState{}));
     put(v1 + "/store/snapshot", std::string(snap.begin(), snap.end()));
+    put(v1 + "/store/log", "");
     // With the epoch v1 draws when it begins its notes file: v1's server id comes from it, the same on every import.
     V1NotesState notes;
     notes.epoch = nexus::app::migration::testing::kFixtureEpoch;
@@ -293,7 +294,7 @@ void reads_only_what_it_needs() {
     // read each. Nothing else of v1: not any other build, and no file no kind names.
     check(std::set<std::string>(read.begin(), read.end()) ==
               std::set<std::string>{"builds/" + kBuild + "/formats", "nexus-config/accounts.json", "nexus-config/ais.json",
-                                    "house/edges", "store/snapshot", "notes/notes"},
+                                    "house/edges", "store/snapshot", "store/log", "notes/notes"},
           "the importer read the files its kinds name and nothing else");
 }
 

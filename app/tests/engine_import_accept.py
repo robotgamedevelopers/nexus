@@ -187,6 +187,8 @@ def store(v1):
     sessions, applied, following, seq = {}, {}, 1, 0
     snap = read(os.path.join(v1, "store", "snapshot"))
     if snap is not None:
+        if read(os.path.join(v1, "store", "log")) is None:
+            raise ValueError("store/snapshot is there and store/log is not: v1 itself does not open that")
         magic, fmt, seq, n, _crc = struct.unpack("<4sIQII", snap[:24])
         if magic != b"NXSN" or fmt != 1 or len(snap) != 24 + n:
             raise ValueError("store/snapshot is not v1's")

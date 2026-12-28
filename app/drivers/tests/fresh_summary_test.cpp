@@ -134,6 +134,43 @@ void carried() {
     CHECK(decode_session_record(st::ByteSpan(rec.value), stored).is_ok() && !stored.summary_owed);
 }
 
+// A prompt near the longest line, and a conversation that takes six bytes for one in it: the prompt goes, queued or not,
+// and the summary with the next.
+void too_long_with_it() {
+    st::MemFs mem;
+    std::unique_ptr<st::Store> store;
+    CHECK(st::Store::open(mem, "long", st::OpenOptions{}, store).is_ok());
+    const std::string near(max_write_line_bytes(Harness::Mock) - 40 * 1024, 'A');
+    SessionSnapshot s = owing();
+    s.transcript.push_back(item(Item::Kind::AiText, std::string(20000, '\x01')));
+    s.queue.push_back({near, false, false});
+    CHECK(store->transact([&](st::Transaction& tx) {
+        return tx.put(std::string(DriverSessionManager::kSessionKind), "7", encode_session_record(s), st::SchemaVersion{1, 1, 1});
+    }).is_ok());
+    std::vector<std::string> writes;
+    MockProcessHost host([&](std::string_view line) -> std::vector<std::string> {
+        writes.emplace_back(line);
+        return {};
+    });
+    std::unique_ptr<DriverSessionManager> mgr;
+    CHECK(DriverSessionManager::open(*store, host, "guid-s", "/srv", mgr, {}, 1000).is_ok());
+    mgr->set_admin_authority([](const std::string& ai) { return ai == "ada"; });
+    CHECK(mgr->submit_prompt("7", "And the peas.", nullptr, false, 2000).is_ok());
+    const auto count = [&](const std::string& what) {
+        std::size_t n = 0;
+        for (const std::string& w : writes) n += w.find(what) != std::string::npos;
+        return n;
+    };
+    CHECK(count(near) == 1 && count("fresh harness session") == 0);
+    CHECK(mgr->session("7")->summary_owed && mgr->session("7")->queue.size() == 1);
+    proto::Done dn;
+    dn.turn = mgr->session("7")->open_turn;
+    dn.outcome = proto::Outcome::Ok;
+    host.enqueue_stdout_all(proto::encode_driver_message(dn));
+    CHECK(mgr->poll_session("7", 0, 3000).is_ok());
+    CHECK(count("fresh harness session") == 1 && count("And the peas.") == 1 && !mgr->session("7")->summary_owed);
+}
+
 void lost(Harness harness, bool is_peer) {
     st::MemFs mem;
     std::unique_ptr<st::Store> store;
@@ -289,6 +326,7 @@ int main() {
     words();
     bound();
     carried();
+    too_long_with_it();
     for (const bool is_peer : {false, true}) {
         for (const Harness h : {Harness::Codex, Harness::Grok, Harness::Antigravity, Harness::Muse}) lost(h, is_peer);
     }
