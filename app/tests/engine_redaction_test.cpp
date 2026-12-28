@@ -728,7 +728,7 @@ void test_driver_env_allow_list_from_engine() {
     const fs::path base = tmp_guard.path;
     std::error_code ec;
     fs::create_directories(base, ec);
-    const std::string acct = (base / "accounts").string();
+    const std::string acct = (base / "harness").string();
     fs::create_directories(acct, ec);
 
     vault::PqIdentity emma_id;
@@ -798,7 +798,7 @@ void test_driver_env_allow_list_from_engine() {
         scfg.harness = h;
         scfg.binary = std::string("/opt/vendor/bin/") + id;
         scfg.account = id;
-        scfg.account_home = acct + "/" + id;
+        scfg.account_home = acct + "/" + id + "/emma";
         fs::create_directories(scfg.account_home, ec);
         CHECK(eng.drivers().create_or_update_session(scfg).is_ok());
         const std::size_t before = mock_host.spawned_specs().size();
@@ -826,14 +826,14 @@ void test_driver_env_allow_list_from_engine() {
         CHECK(env->count("TERM") == 1 && env->at("TERM") == "xterm-256color");
         CHECK(env->count("HOME") == 1 && env->at("HOME") == "/Users/person");
         CHECK(env->count("XDG_CONFIG_HOME") == 1 && env->at("XDG_CONFIG_HOME") == "/fixture/config");
-        CHECK(env->count("CLAUDE_CONFIG_DIR") == 1 && env->at("CLAUDE_CONFIG_DIR") == acct + "/claude/.claude");
+        CHECK(env->count("CLAUDE_CONFIG_DIR") == 1 && env->at("CLAUDE_CONFIG_DIR") == acct + "/claude/emma/.claude");
     }
     if (const auto* env = start("codex", drv::Harness::Codex)) {
         std::set<std::string> expected = common;
         expected.insert("CODEX_HOME");
         git_pairs(*env, expected);
         CHECK(env_names(*env) == expected);
-        CHECK(env->count("HOME") == 1 && env->at("HOME") == acct + "/codex");
+        CHECK(env->count("HOME") == 1 && env->at("HOME") == acct + "/codex/emma");
 #if !defined(_WIN32)
         CHECK(env->count("PATH") == 1 && env->at("PATH") == engine_env.at("PATH"));
 #endif
@@ -888,7 +888,7 @@ void test_driver_env_from_real_process_env() {
         scfg.harness = drv::Harness::Claude;
         scfg.binary = "/opt/vendor/bin/claude";
         scfg.account = "acct";
-        scfg.account_home = (base / "accounts" / "acct").string();
+        scfg.account_home = (base / "harness" / "claude" / "emma").string();
         fs::create_directories(scfg.account_home, ec);
         CHECK(eng.drivers().create_or_update_session(scfg).is_ok());
         const std::size_t before = mock_host.spawned_specs().size();
