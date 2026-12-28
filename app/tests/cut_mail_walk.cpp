@@ -89,12 +89,28 @@ struct World {
     }
     bool open() {
         if (!store::Store::open(fs, kDir, store::OpenOptions{}, st).is_ok()) return false;
-        if (!drivers::DriverSessionManager::open(*st, host, "srv-cut-mail", "/nx/home", mgr, faults, clock.now_ms()).is_ok())
-            return false;
+        backend = std::make_unique<engine::A2StoreBusBackend>(*st);
+        // As in engine startup, an exact open-turn claim must still have
+        // real mail in the recovered bus. A later steer cannot stand in for it.
+        const auto replays_opener = [&](std::uint64_t attempt) {
+            bus::NullWakeSink unused;
+            bus::BusEngine reader(*backend, clock, scanner, unused, bus::BusOptions{});
+            bus::BusState state;
+            if (!reader.snapshot_checked(state).ok) return false;
+            return std::any_of(state.messages.begin(), state.messages.end(), [&](const auto& msg) {
+                if (msg.from_timer || msg.attempt != attempt || attempt == 0 ||
+                    (msg.stage != bus::MessageStage::Delivered && msg.stage != bus::MessageStage::TakenPending))
+                    return false;
+                const auto* origin = bus::find_session(state, msg.origin_session);
+                const auto* recipient = bus::find_ai(state, msg.to_ai);
+                return origin && !origin->archived && recipient && !recipient->removed;
+            });
+        };
+        if (!drivers::DriverSessionManager::open(*st, host, "srv-cut-mail", "/nx/home", mgr, faults,
+                                                  clock.now_ms(), replays_opener).is_ok()) return false;
         mgr->set_wall_wrapper([](const drivers::SessionConfig&, const drivers::HarnessLaunchOptions&,
                                  std::vector<std::string>&, std::vector<int>&) { return drivers::Status::ok(); });
         mgr->set_admin_authority([](const std::string&) { return true; });
-        backend = std::make_unique<engine::A2StoreBusBackend>(*st);
         sink = std::make_unique<engine::EngineBusWakeSink>(*mgr, clock);
         bus::BusOptions opts;
         opts.auto_dispatch = true;
