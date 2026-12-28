@@ -180,7 +180,7 @@ if(APP_DRIVERS_TESTS)
              WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_drivers_muse_host)
     set_tests_properties(app_drivers_muse_host PROPERTIES LABELS unit TIMEOUT 60)
 
-    # What a harness says of a turn's end and its tokens: an ACP prompt cut short, Muse's session/tokenUsage.
+    # What a harness says of a turn's end: an ACP prompt cut short is no finished turn.
     add_executable(app_drivers_turn_accounting_test turn_accounting_test.cpp)
     target_link_libraries(app_drivers_turn_accounting_test PRIVATE nexus_app_drivers)
     target_compile_options(app_drivers_turn_accounting_test PRIVATE ${app_drivers_test_warnings})

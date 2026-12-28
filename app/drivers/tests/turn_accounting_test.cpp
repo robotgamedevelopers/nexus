@@ -1,7 +1,6 @@
-// What a harness says of a turn's end and of its tokens, as v1.0.80's drivers took it:
-//   - an ACP prompt (Grok, Antigravity) that ended for any reason but end_turn was cut: the turn failed, what was said
-//     stands (drivers/rpc/nexus_rpc/backends.py:2738-2739);
-//   - Muse's session/tokenUsage, one a model call (backends.py:2816-2836).
+// What a harness says of a turn's end, as v1.0.80's drivers took it: an ACP prompt (Grok, Antigravity) that
+// ended for any reason but end_turn was cut: the turn failed, what was said stands
+// (drivers/rpc/nexus_rpc/backends.py:2738-2739). (Muse's session/tokenUsage meter lives on the muse-slots branch.)
 #include "adapters.h"
 
 #include <cstdio>
@@ -51,33 +50,6 @@ void acp_ends(Harness h, const std::string& reason) {
     CHECK(meter.size() == 1 && meter[0].usage && meter[0].usage->output == 3);
 }
 
-void muse_tokens() {
-    Feed f(Harness::Muse);
-    f.line(R"({"jsonrpc":"2.0","id":1,"result":{"session":{"id":"s"}}})", 0);
-    f.adapter.begin_turn_context(2, "fixture", false, false, 1000);
-    f.line(R"({"jsonrpc":"2.0","id":2,"result":{"turnId":"t"}})", 42);
-    const std::string head = R"({"method":"session/tokenUsage","params":{"sessionId":"s","turnId":"t",)";
-    f.events.clear();
-    f.line(head + R"("promptTokens":100,"usage":{"cacheReadTokens":20,"cacheWriteTokens":10,"outputTokens":5},"cumulative":{"cost":{"partial":false,"usd":0.02}}}})", 42);
-    auto m = f.all<proto::MeterUpdate>();
-    CHECK(m.size() == 1 && m[0].usage);
-    CHECK(m[0].usage->input == 70 && m[0].usage->cache_read == 20 && m[0].usage->cache_write == 10 && m[0].usage->output == 5);
-    CHECK(m[0].context_used == 105 && m[0].cost_usd == 0.02);
-    // The next call adds to the counts; its own total is the context; a partial cost is not said.
-    f.line(head + R"("promptTokens":50,"totalTokens":61,"usage":{"cacheReadTokens":60,"outputTokens":1},"cumulative":{"cost":{"partial":true,"usd":9}}}})", 42);
-    m = f.all<proto::MeterUpdate>();
-    CHECK(m.size() == 2);
-    CHECK(m[1].usage->input == 70 && m[1].usage->cache_read == 80 && m[1].usage->cache_write == 10 && m[1].usage->output == 6);
-    CHECK(m[1].context_used == 61 && !m[1].cost_usd);
-    // Another turn's report, another session's, and one with no counts at all.
-    f.line(R"({"method":"session/tokenUsage","params":{"sessionId":"s","turnId":"other","promptTokens":9}})", 42);
-    f.line(R"({"method":"session/tokenUsage","params":{"sessionId":"x","turnId":"t","promptTokens":9}})", 42);
-    CHECK(f.all<proto::MeterUpdate>().size() == 2);
-    f.line(head + R"("usage":7}})", 42);
-    m = f.all<proto::MeterUpdate>();
-    CHECK(m.size() == 3 && m[2].usage->input == 70 && !m[2].context_used && !m[2].cost_usd);
-}
-
 } // namespace
 
 int main() {
@@ -85,7 +57,6 @@ int main() {
         for (const Harness h : {Harness::Antigravity, Harness::Grok}) {
             for (const char* reason : {"end_turn", "cancelled", "max_tokens", "max_turn_requests", "refusal"}) acp_ends(h, reason);
         }
-        muse_tokens();
     } catch (const std::exception& e) {
         std::fprintf(stderr, "turn_accounting: %s\n", e.what());
         return 1;
