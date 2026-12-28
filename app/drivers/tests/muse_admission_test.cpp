@@ -598,6 +598,28 @@ void driver_death_ends_the_wait() {
     CHECK(r.last("turn/start").get("params")->get_str("displayText") == "again");
 }
 
+// A server handover during a turn/start wait carries the wait: the
+// successor resends the start line with a new commandId, retargeted at its
+// own driver number, and the turn opens once, never as an error.
+void handover_carries_the_start_wait() {
+    Rig r("handover");
+    r.prompt("hello");
+    r.polls();
+    CHECK(r.count("turn/start") == 1);
+    r.say(busy_error(r.last_id("turn/start"), busy_full()));
+    HandoverProcessState held;
+    CHECK(r.mgr->detach_session_for_handover("s", held).is_ok());
+    CHECK(r.mgr->reattach_held_driver("s", held, r.now += 10).is_ok());
+    r.now += 1000;
+    r.polls(2);
+    CHECK(r.count("turn/start") == 2);
+    CHECK(r.command_ids("turn/start").size() == 2);
+    r.say(muse_answers::result(r.last_id("turn/start"), R"({"turnId":"t1"})"));
+    r.polls(2);
+    CHECK(r.snap().open_turn != 0 && !r.snap().last_turn_errored);
+    CHECK(r.count("turn/start") == 2);
+}
+
 // Two sessions on one manager: one waits for admission while the other's
 // calls go through, on the same polls. The wait is per session and per call,
 // never a global block.
@@ -800,6 +822,7 @@ int main() {
     RUN(setmodel_busy_after_stop_ends_the_turn());
     RUN(clear_ends_the_wait());
     RUN(driver_death_ends_the_wait());
+    RUN(handover_carries_the_start_wait());
     RUN(sessions_do_not_wait_behind());
     RUN(decide_cancel_ends_the_wait());
     RUN(admission_predicate_words_and_lines());

@@ -596,6 +596,15 @@ struct DriverContinuation {
     std::uint64_t stop_deadline_ms;
     std::string unsent_prompt;
     std::string unsent_peer_text;
+    // Muse's host-command admission (muse_admission.h): the open turn's line
+    // while its answer may still refuse it, and the waits before a refused
+    // call is sent again. A handover carries them, retargeted at the
+    // successor: the waits are per session and per call, and the turn they
+    // belong to is still open.
+    std::string muse_start_line_;
+    std::optional<muse_admission::PendingStart> muse_start_wait_;
+    std::map<std::uint64_t, muse_admission::SteerWait> muse_steer_waits_;
+    std::optional<muse_admission::ModelWait> muse_model_wait_;
     std::shared_ptr<ToolNote> tool_note;
     bool finished_since_start = false;
     DriverSessionManager::Runtime::TakeQueue take;
@@ -634,7 +643,10 @@ struct DriverContinuation {
           pid(process_id), next_req_id(rt.next_req_id), next_steer_id(rt.next_steer_id),
           discard_steers_for_turn(rt.discard_steers_for_turn), recovery(rt.recovery),
           stop_deadline_turn(rt.stop_deadline_turn), stop_deadline_ms(rt.stop_deadline_ms),
-          unsent_prompt(rt.unsent_prompt), unsent_peer_text(rt.unsent_peer_text), tool_note(rt.tool_note),
+          unsent_prompt(rt.unsent_prompt), unsent_peer_text(rt.unsent_peer_text),
+          muse_start_line_(rt.muse_start_line_), muse_start_wait_(rt.muse_start_wait_),
+          muse_steer_waits_(rt.muse_steer_waits_), muse_model_wait_(rt.muse_model_wait_),
+          tool_note(rt.tool_note),
           finished_since_start(rt.finished_since_start),
           take(std::move(rt.take)),
           settings(std::move(rt.settings)),
@@ -670,6 +682,14 @@ struct DriverContinuation {
         rt.next_steer_id = next_steer_id;
         rt.unsent_prompt = std::move(unsent_prompt);
         rt.unsent_peer_text = std::move(unsent_peer_text);
+        rt.muse_start_line_ = std::move(muse_start_line_);
+        rt.muse_start_wait_ = std::move(muse_start_wait_);
+        rt.muse_steer_waits_ = std::move(muse_steer_waits_);
+        rt.muse_model_wait_ = std::move(muse_model_wait_);
+        // The successor's number: the waits below fire only for the driver
+        // that owes them, and the held driver is the successor now.
+        if (rt.muse_start_wait_) rt.muse_start_wait_->driver = rt.driver_number;
+        if (rt.muse_model_wait_) rt.muse_model_wait_->driver = rt.driver_number;
         rt.tool_note = std::move(tool_note);
         rt.finished_since_start = finished_since_start;
         rt.discard_steers_for_turn = discard_steers_for_turn;
