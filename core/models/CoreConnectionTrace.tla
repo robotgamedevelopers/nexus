@@ -58,6 +58,7 @@ Step(r) ==
           /\ CASE r.op = "write"      -> r.txState > txState
                [] r.op = "sync"       -> r.delivered >= delivered /\ r.txSeq >= txSeq
                [] r.op = "roam"       -> r.peer # peer /\ r.roams = roams + 1 /\ r.authDrops = authDrops
+                                         /\ r.rxHigh > rxHigh  \* only the newest packet moves the peer (audit r2)
                [] r.op = "outage"     -> r.outage = TRUE /\ r.txState >= txState /\ r.delivered >= delivered
                [] r.op = "resume"     -> r.outage = FALSE /\ r.txState >= txState /\ r.delivered >= delivered
                [] r.op = "authdrop"   -> r.authDrops = authDrops + 1 /\ r.peer = peer /\ r.roams = roams /\ r.delivered = delivered
