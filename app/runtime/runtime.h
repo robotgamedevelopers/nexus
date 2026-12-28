@@ -115,7 +115,7 @@ public:
     // goes on saying so.
     core::platform::Status say_opening(const core::platform::Handle& connection);
     // The server cannot open, by what a person mends: why, in words, before it ends with core::interface::kOpenRefusedExit.
-    Status say_refused(const core::platform::Handle& connection, const std::string& why);
+    core::platform::Status say_refused(const core::platform::Handle& connection, const std::string& why);
     core::platform::Status check_deadline(std::uint64_t now_ms);
 
     core::platform::Status send_heartbeat(const core::platform::Handle& connection, std::uint64_t round,
