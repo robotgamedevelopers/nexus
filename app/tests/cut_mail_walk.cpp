@@ -178,12 +178,14 @@ struct World {
         // As in the engine, reconcile other interrupted deliveries after acknowledging exact replay.
         return bus->simulate_restart_recovery().ok;
     }
+    void offer_startup_replay() {
+        if (startup_replay_offered) return;
+        startup_replay_offered = true;
+        (void)bus->dispatch_cut_replays();
+    }
     // As UnifiedServerEngine::tick_bus.
     void settle() {
-        if (!startup_replay_offered) {
-            startup_replay_offered = true;
-            (void)bus->dispatch_cut_replays();
-        }
+        offer_startup_replay();
         for (int n = 0; n < 8; ++n) {
             clock.advance(10);
             (void)mgr->poll_session(sid, 0, clock.now_ms());
@@ -286,7 +288,7 @@ std::vector<std::size_t> order_case(bool held) {
 
 // Startup hands A to the durable queue before the driver starts. Fresh B must
 // lift the failed-start hold without steering past A or duplicating either message.
-int held_replay_case() {
+int held_replay_case(bool resume) {
     World w;
     const auto fail = [](const char* why) {
         std::fprintf(stderr, "cut_mail_walk: %s\n", why);
@@ -310,10 +312,20 @@ int held_replay_case() {
         return fail("opener was not written once");
     if (!w.restart(false)) return fail("cold restart failed");
     w.host.fail_spawn = true;
+    constexpr auto person = "PERSON-LIFTS-STOP";
+    if (resume) {
+        // The engine stages the replay before processing window input on its first tick.
+        w.offer_startup_replay();
+        if (!w.bus->stop_by_person("wren").ok || !w.mgr->blank_slate(w.sid).is_ok())
+            return fail("cannot stop staged replay");
+        if (!w.mgr->submit_prompt(w.sid, person, nullptr, false, w.clock.now_ms()).is_ok() ||
+            !w.bus->prompted_by_person("wren").ok) return fail("cannot release stop");
+    }
     w.settle();
     const auto* held = w.mgr->session(w.sid);
-    if (!held || !held->starts_held || held->failed_starts != 3 || held->queue.size() != 1 ||
-        !held->queue.front().replay_order || held->queue.front().text.find(first) == std::string::npos ||
+    if (!held || !held->starts_held || held->failed_starts != 3 || held->queue.size() != (resume ? 2u : 1u) ||
+        (resume && held->queue.front().text != person) ||
+        !held->queue.back().replay_order || held->queue.back().text.find(first) == std::string::npos ||
         w.prompts.size() != 1)
         return fail("expected replay A queued behind three failed starts");
     // Another fresh message buys one retry budget, even if the driver stays down.
@@ -330,8 +342,8 @@ int held_replay_case() {
     w.settle();
     if (w.mgr->session(w.sid)->starts_held || w.prompts.size() == 1)
         return fail("fresh mail did not restart the held replay");
-    // B may steer A or open after A ends.
-    for (int i = 0; i < 2; ++i) {
+    // B may steer A or open after A ends. Finish the person's turn first if present.
+    for (int i = 0; i < 3; ++i) {
         proto::Done done;
         done.turn = w.mgr->session(w.sid)->open_turn;
         if (!done.turn) break;
@@ -342,6 +354,8 @@ int held_replay_case() {
     std::string writes;
     for (std::size_t i = 1; i < w.prompts.size(); ++i) writes += w.prompts[i] + "\n";
     const auto a = writes.find(first);
+    if (resume && (writes.find(person) >= a || writes.find(person) != writes.rfind(person)))
+        return fail("the prompt lifting stop must go once before the replay");
     const auto r = writes.find(retry);
     const auto b = writes.find(fresh);
     if (b == std::string::npos || a >= r || r >= b || writes.rfind(first) != a ||
@@ -355,7 +369,8 @@ const char* tb(bool b) { return b ? "TRUE" : "FALSE"; }
 }  // namespace
 
 int main(int argc, char** argv) {
-    if (argc == 2 && std::strcmp(argv[1], "--held-replay") == 0) return held_replay_case();
+    if (argc == 2 && std::strcmp(argv[1], "--held-replay") == 0)
+        return held_replay_case(false) || held_replay_case(true);
     if (argc == 2 && std::strcmp(argv[1], "--order") == 0) {
         bool ok = true;
         for (bool held : {false, true}) {
