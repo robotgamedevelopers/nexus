@@ -48,7 +48,7 @@ bool pair_channel(const ci::Message& m) {
     if (m.kind != ci::MessageKind::channel) return false;
     const auto& name = m.channel.name;
     return name == "app.pair.sync.state" || name == "app.pair.sync.cmd" || name == "app.pair.sync.blob" || name == "app.pair.sync.private" ||
-           name == "app.pair.terminals";
+           name == "app.pair.sync.term";
 }
 
 // What a message held here costs: all of it, for a window may send many that say nothing.
