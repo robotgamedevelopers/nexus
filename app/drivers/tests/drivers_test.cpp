@@ -2264,6 +2264,38 @@ void test_posix_spawn_does_not_keep_other_driver_stdin_open() {
     CHECK(first_eof);
 }
 
+void test_posix_spawn_preserves_named_descriptor() {
+    int source[2];
+    CHECK(::pipe(source) == 0);
+    const int named_read = ::fcntl(source[0], F_DUPFD_CLOEXEC, 32);
+    CHECK(named_read >= 32);
+    CHECK(::close(source[0]) == 0);
+    constexpr char marker[] = "named descriptor marker\n";
+    const auto written = ::write(source[1], marker, sizeof(marker) - 1);
+    CHECK(::close(source[1]) == 0);
+    CHECK(written == static_cast<ssize_t>(sizeof(marker) - 1));
+
+    auto host = make_posix_process_host();
+    HarnessLaunchSpec spec;
+    spec.argv = {"/bin/cat", "/dev/fd/" + std::to_string(named_read)};
+    std::unique_ptr<ProcessHandle> proc;
+    const Status spawned = host->spawn(spec, {named_read}, proc);
+    const int parent_flags = ::fcntl(named_read, F_GETFD);
+    CHECK(::close(named_read) == 0);
+    CHECK(spawned.is_ok());
+
+    std::vector<std::string> lines, output;
+    bool eof = false;
+    for (int i = 0; i < 50 && !eof; ++i) {
+        CHECK(proc->read_lines(100, lines, eof).is_ok());
+        output.insert(output.end(), lines.begin(), lines.end());
+    }
+    proc.reset();
+    host->reap_at_close();
+    CHECK(parent_flags >= 0 && (parent_flags & FD_CLOEXEC) != 0);
+    CHECK(eof && output == std::vector<std::string>{"named descriptor marker"});
+}
+
 void test_posix_handover_preserves_partial_stdout() {
     TempDir tmp("handover-stdout");
     auto host = make_posix_process_host();
@@ -9986,6 +10018,7 @@ int main(int argc, char** argv) {
 #if !defined(_WIN32)
         test_swap_reaps_orphaned_posix_driver();
         test_posix_spawn_does_not_keep_other_driver_stdin_open();
+        test_posix_spawn_preserves_named_descriptor();
         test_posix_handover_preserves_partial_stdout();
         test_posix_handover_checks_child_ownership();
         test_posix_spawn_no_execvp_env_leak();
