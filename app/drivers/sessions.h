@@ -888,9 +888,10 @@ private:
     // nothing is written to the driver.
     Status open_turn_internal(Runtime& rt, std::string prompt, bool is_wake, std::uint64_t now_ms,
                               std::uint64_t* turn_out, bool is_peer = false,
-                              const SessionSnapshot::QueuedPrompt* queued = nullptr, bool adopt = false);
+                              const SessionSnapshot::QueuedPrompt* queued = nullptr, bool adopt = false,
+                              bool fresh_arrival = false);
     // Opens the harness's own turn as the wake's and gives it the lines the adapter held.
-    Status adopt_own_turn(Runtime& rt, std::string prompt, std::uint64_t now_ms);
+    Status adopt_own_turn(Runtime& rt, std::string prompt, std::uint64_t now_ms, bool fresh_arrival = false);
     // The person stopped the open turn: a prompt not yet written is never sent, and Claude's own turn ends the turn.
     void drop_unsent_prompt(Runtime& rt);
     // Another AI's prompt that never reached the harness is the queue's first again.

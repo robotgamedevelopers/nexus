@@ -170,9 +170,10 @@ Status DriverSessionManager::start_owed_work(Runtime& rt, const std::string& ses
                                      [](const SessionSnapshot::QueuedPrompt& q) { return !q.is_peer && !q.is_wake; });
     // An account signed out by another session's refusal holds what is not the person's, as at any drain (sign_in.cpp).
     // Out with no reset ahead, even an old queued prompt of the person's waits for a new one (out_without_reset):
-    // a process ending, or a server restart, opens the same hole the polls would.
+    // a process ending, or a server restart, opens the same hole the polls would. A newly accepted prompt's pass
+    // (no_reset_pass) is that new one: it survives the start and lifts the wait when its turn opens.
     if (rt.snap.sign_in_held || (!persons && (rt.snap.await_person || held_for_sign_in(rt))) ||
-        rt.snap.credits.out_without_reset() ||
+        (rt.snap.credits.out_without_reset() && !rt.no_reset_pass) ||
         !rt.snap.credits.can_auto_send(now_ms, rt.snap.config.harness, rt.snap.config.account_has_fallback)) {
         return Status::ok();
     }
