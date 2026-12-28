@@ -1,6 +1,7 @@
 // The importer's gate (importer_gate.h): v1 confirmed stopped by its own store lock, then one transaction on the v2
 // store that gives v2 what the import held back.
 #include "importer_gate.h"
+#include "importer_v1_state.h"
 #include "importer.h"
 #include "v1_parsers.h"
 
