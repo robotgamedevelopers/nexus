@@ -5060,8 +5060,8 @@ void DriverSessionManager::replace_host_without_tools(Runtime& rt) {
     stop_for_wall_change(rt);
     rt.tool_note = std::make_shared<ToolNote>(ToolNote{ToolLink::new_host_note(cause)});
     if (had_work && rt.snap.return_owed > 0) {
-        rt.snap.owe_returned("RETURNED: your driver was restarted because its connection to the nexus tools could not "
-                                     "be brought back.");
+        rt.snap.last_return_notice = "RETURNED: your driver was restarted because its connection to the nexus tools could not "
+                                     "be brought back.";
         (void)persist_session(rt.snap);
     }
 }
