@@ -11,9 +11,9 @@
 // answer alone (the hold lifted by something other than the login). The model must refuse that trace.
 // Seed 0 takes the deterministic recovery path instead of the random walk.
 // --faulty-recoveryorder records the recovery wake after the person prompt it should precede.
-#include "sessions.h"
+#include "recovery_walk_probe.h"
 
-#include <algorithm>
+#include <utility>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -35,6 +35,7 @@ class Router final : public ProcessHost {
 public:
     Status spawn(const HarnessLaunchSpec& spec, const std::vector<int>& preserve_fds,
                  std::unique_ptr<ProcessHandle>& out) override {
+        ++spawn_calls;
         std::unique_ptr<ProcessHandle> h;
         Status s = inner_.spawn(spec, preserve_fds, h);
         if (s.is_ok()) out = std::make_unique<Handle>(*this, std::move(h));
@@ -51,6 +52,7 @@ public:
         }
         return std::nullopt;
     }
+    unsigned spawn_calls = 0;
     std::vector<std::string> written;
 
 private:
@@ -120,6 +122,15 @@ struct Record {
     bool held = false;
     bool down = false;
     bool open = false;
+    bool blocked = false;
+    bool recovery_owed = false;
+    bool recovery_work = false;
+    bool work_owed = false;
+    bool polled = false;
+    std::uint64_t now_ms = 0;
+    std::uint64_t recovery_at_ms = 0;
+    std::uint32_t recovery_run = 0;
+    unsigned poll_spawns = 0;
     std::vector<unsigned> queue;
 };
 
@@ -180,6 +191,7 @@ int main(int argc, char** argv) {
         r.held = snap->sign_in_held;
         r.down = snap->driver_down;
         r.open = snap->open_turn != 0;
+        r.now_ms = clock;
         for (const auto& q : snap->queue) {
             if (q.is_wake && !q.is_peer && q.text == "The session was interrupted. Please continue") {
                 r.queue.push_back(0);
@@ -224,30 +236,30 @@ int main(int argc, char** argv) {
         ++given;
         return true;
     };
-    const auto record_poll = [&] {
-        const Record& before = trace.back();
+    const auto record_poll = [&](bool reverse_recovery_order = false) {
+        const auto before = DriverRecoveryWalkProbe::read(*mgr, sid);
+        const auto spawns_before = host.spawn_calls;
         (void)mgr->poll_session(sid, 0, clock);
-        Record after = observe("");
-        const auto wakes = [](const Record& r) { return std::count(r.queue.begin(), r.queue.end(), 0u); };
-        if (after.phase == before.phase && after.held == before.held && after.down == before.down &&
-            after.open == before.open && after.queue == before.queue) {
-            after.op = "poll_idle";
-        } else if (wakes(after) > wakes(before)) {
-            after.op = "poll_continue";
-            if (faulty == "recoveryorder" && !fault_fired && after.queue.size() > 1 && after.queue.front() == 0) {
-                std::swap(after.queue[0], after.queue[1]);
-                fault_fired = true;
-            }
-        } else {
-            after.op = after.phase == "initialize" ? "poll_start" : "poll_clear";
+        Record after = observe("poll");
+        after.poll_spawns = host.spawn_calls - spawns_before;
+        after.blocked = before.held || before.reaping || before.closing;
+        after.recovery_owed = before.recovery.owed;
+        after.recovery_work = before.recovery.work;
+        after.recovery_at_ms = before.recovery.at_ms;
+        after.recovery_run = before.recovery.run;
+        after.work_owed = before.work_owed;
+        after.polled = before.polled;
+        if (reverse_recovery_order && after.queue.size() > 1 && after.queue.front() == 0) {
+            std::swap(after.queue[0], after.queue[1]);
+            fault_fired = true;
         }
         trace.push_back(std::move(after));
     };
-    const auto finish_step = [&](std::string op) {
+    const auto finish_step = [&](std::string op, bool reverse_recovery_order = false) {
         ++steps;
         ++counts[op];
         record(std::move(op));
-        record_poll();
+        record_poll(reverse_recovery_order);
     };
     const auto timeout = [&] {
         // A driver spawned by the last poll has not armed its boot deadline yet.
@@ -276,14 +288,15 @@ int main(int argc, char** argv) {
         host.exit_all(1);
         poll();
         finish_step("exit");
-        if (trace.back().op != "poll_start" || trace.back().queue != std::vector<unsigned>{2}) {
+        if (trace.back().poll_spawns != 1 || trace.back().phase != "initialize" ||
+            trace.back().queue != std::vector<unsigned>{2}) {
             std::fprintf(stderr, "codex_boot_walk: the cut did not start the waiting prompt's driver\n");
             return 1;
         }
         timeout();
-        finish_step("timeout");
+        finish_step("timeout", faulty == "recoveryorder");
         const auto recovered = observe("");
-        if (trace.back().op != "poll_continue" || recovered.phase != "initialize" ||
+        if (trace.back().poll_spawns != 1 || recovered.phase != "initialize" ||
             recovered.queue != std::vector<unsigned>{0, 2}) {
             std::fprintf(stderr, "codex_boot_walk: recovery did not start with a wake before the waiting prompt\n");
             return 1;
@@ -390,7 +403,12 @@ int main(int argc, char** argv) {
     for (std::size_t i = 0; i < trace.size(); ++i) {
         const Record& r = trace[i];
         out << "  [op |-> \"" << r.op << "\", phase |-> \"" << r.phase << "\", held |-> " << tbool(r.held)
-            << ", down |-> " << tbool(r.down) << ", open |-> " << tbool(r.open) << ", queue |-> <<";
+            << ", down |-> " << tbool(r.down) << ", open |-> " << tbool(r.open)
+            << ", blocked |-> " << tbool(r.blocked) << ", recoveryOwed |-> " << tbool(r.recovery_owed)
+            << ", recoveryWork |-> " << tbool(r.recovery_work) << ", workOwed |-> " << tbool(r.work_owed)
+            << ", polled |-> " << tbool(r.polled) << ", recoveryAt |-> " << r.recovery_at_ms
+            << ", recoveryRun |-> " << r.recovery_run << ", now |-> " << r.now_ms << ", pollSpawns |-> "
+            << r.poll_spawns << ", queue |-> <<";
         for (std::size_t j = 0; j < r.queue.size(); ++j) out << (j ? ", " : "") << r.queue[j];
         out << ">>]";
         if (i + 1 < trace.size()) out << ",";
