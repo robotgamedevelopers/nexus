@@ -1,5 +1,8 @@
 #include "app/engine/engine.h"
+#include "app/drivers/session_record.h"
+#include "app/sync/transcript_log.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -487,6 +490,110 @@ void test_lost_acks_with_queued_prompts_driver_error_and_roster_change() {
     CHECK(replica->take_command_results().empty());
 }
 
+void test_refused_driver_transcript_commit_stays_off_sync() {
+    for (const bool tool : {false, true}) {
+        const ScopedUniqueTempDir dir("nexus_driver_transcript_commit");
+        std::filesystem::create_directories(dir.path / "nexus-config");
+        std::ofstream(dir.path / "nexus-config/accounts.json")
+            << R"({"version":3,"owner":"fixture","accounts":[{"name":"test-account","provider":"claude","billing":"subscription"}]})";
+        std::ofstream(dir.path / "nexus-config/ais.json")
+            << R"({"version":2,"ais":[{"name":"alpha","accounts":["test-account"],"admin":true}]})";
+        store::MemFs mem;
+        drivers::MockProcessHost host;
+        bus::ManualClock clock(1000u);
+        engine::EngineConfig cfg;
+        cfg.state_dir = dir.path.string();
+        cfg.store_fs_override = &mem;
+        cfg.clock_override = &clock;
+        cfg.driver_process_host_override = &host;
+        cfg.local_roster_window = true;
+        sync::MemoryChannelPair link;
+        engine::UnifiedServerEngine server(cfg);
+        const auto opened = server.open();
+        CHECK(opened.ok());
+        if (!opened.ok()) continue;
+        const auto primary = server.store().get("roster", "primary:alpha");
+        CHECK(primary.has_value());
+        if (!primary) continue;
+        drivers::SessionConfig driver;
+        driver.session_id = std::string(primary->value.begin(), primary->value.end());
+        driver.ai_name = "alpha";
+        driver.account = "test-account";
+        driver.harness = drivers::Harness::Mock;
+        driver.binary = "/bin/mock";
+        driver.project_dir = dir.path.string();
+        CHECK(server.drivers().create_or_update_session(driver).is_ok());
+        CHECK(server.start_sync_channel(link.server_side()).ok());
+        sync::WindowOptions options;
+        options.client_id = "window-owner";
+        sync::WindowSync window(link.window_side(), options);
+        CHECK(window.send_hello().is_ok());
+        const auto pump = [&] {
+            for (int i = 0; i < 8; ++i) {
+                CHECK(window.tick().is_ok());
+                server.pump_sync();
+            }
+        };
+
+        const std::string& sid = driver.session_id;
+        const auto numeric_sid = std::stoull(sid);
+        std::uint64_t turn = 0;
+        CHECK(server.drivers().submit_prompt(sid, "first", &turn).is_ok() && turn != 0);
+        const std::string reply = "existing partial reply";
+        host.enqueue_stdout_all(drivers::proto::encode_driver_message(drivers::proto::Text{turn, reply}));
+        CHECK(server.drivers().poll_session(sid, 0, clock.now_ms()).is_ok());
+        // An ordinary queue write checkpoints the growing reply in the source record.
+        CHECK(server.drivers().submit_prompt(sid, "waiting").is_ok());
+        pump();
+        CHECK(window.ready());
+        const auto source_before = drivers::whole_session_record(server.store(), sid);
+        const auto replica_before = sync::whole_transcript_record(window, sid);
+        CHECK(source_before && replica_before);
+        if (!source_before || !replica_before) continue;
+        std::uint64_t replica_turn = 0;
+        std::vector<sync::SyncedTranscriptEntry> entries;
+        CHECK(sync::read_session_transcript(window, numeric_sid, replica_turn, entries));
+        CHECK(replica_turn == turn && !entries.empty() && !entries.back().sealed && entries.back().text == reply);
+
+        // Refuse the source write without poisoning the store. A later tick could publish a dirty snapshot.
+        server.store().set_max_payload_for_test(16);
+        host.enqueue_stdout_all(tool
+            ? drivers::proto::encode_driver_message(drivers::proto::Tool{turn, "Read", "fixture.txt"})
+            : drivers::proto::encode_driver_message(drivers::proto::TextEnd{turn}));
+        CHECK(!server.drivers().poll_session(sid, 0, clock.now_ms()).is_ok());
+        CHECK(!server.store().failed());
+        const auto source_refused = drivers::whole_session_record(server.store(), sid);
+        CHECK(source_refused && source_refused->value == source_before->value);
+        pump();
+        const auto replica_refused = sync::whole_transcript_record(window, sid);
+        CHECK(replica_refused && replica_refused->value == replica_before->value);
+
+        server.store().set_max_payload_for_test(0x7FFFFFFFu);
+        pump();
+        // The driver may retry the boundary. If the window sees it, it must now exist in the source record.
+        const auto source_after = drivers::whole_session_record(server.store(), sid);
+        drivers::SessionSnapshot saved;
+        CHECK(source_after && drivers::decode_session_record(store::ByteSpan(source_after->value), saved).is_ok());
+        CHECK(sync::read_session_transcript(window, numeric_sid, replica_turn, entries));
+        CHECK(replica_turn == turn && saved.open_turn == turn);
+        using DriverKind = drivers::SessionSnapshot::TranscriptItem::Kind;
+        CHECK(std::count_if(entries.begin(), entries.end(), [&](const auto& entry) {
+            return entry.turn_id == turn && entry.kind == sync::SyncedTranscriptKind::Ai && entry.text == reply;
+        }) == 1);
+        CHECK(std::count_if(entries.begin(), entries.end(), [&](const auto& entry) {
+            return entry.turn_id == turn && entry.kind == sync::SyncedTranscriptKind::Ai &&
+                   entry.text == reply && entry.sealed;
+        }) == std::count_if(saved.transcript.begin(), saved.transcript.end(), [&](const auto& entry) {
+            return entry.turn == turn && entry.kind == DriverKind::AiText && entry.text == reply;
+        }));
+        CHECK(std::count_if(entries.begin(), entries.end(), [&](const auto& entry) {
+            return entry.turn_id == turn && entry.kind == sync::SyncedTranscriptKind::Tool;
+        }) == std::count_if(saved.transcript.begin(), saved.transcript.end(), [&](const auto& entry) {
+            return entry.turn == turn && entry.kind == DriverKind::Tool;
+        }));
+    }
+}
+
 // Row 3.9: the only count limit in nexus is 1,024 child agents. The server took at most 64 queued session
 // creations and refused the 65th ("session creation queue is full"); v1 has no such queue bound. 100 queued
 // creations from one window, before the server drains any, are all accepted.
@@ -556,6 +663,7 @@ void test_session_create_queue_has_no_count() {
 int main() {
     test_l3a_window_prompt_failure_and_no_replay();
     test_lost_acks_with_queued_prompts_driver_error_and_roster_change();
+    test_refused_driver_transcript_commit_stays_off_sync();
     test_session_create_queue_has_no_count();
     if (g_failed != 0) {
         std::fprintf(stderr, "app_engine_window_sync_l3a_test: %d/%d FAILED\n", g_failed, g_checks);
