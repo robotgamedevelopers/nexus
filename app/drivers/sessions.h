@@ -527,6 +527,8 @@ public:
                            std::string* yield_notice_out = nullptr, std::uint64_t now_ms = 0,
                            std::optional<std::vector<std::string>> bus_shown = std::nullopt);
 
+    static constexpr std::string_view kPromptLineTooLarge = "prompt line exceeds harness max write line bytes";
+
     // Row 3.8 (BUS-1 restart half): submit_prompt and a peer's steer_open_turn for a prompt the bus hands over. The
     // session record that first takes the prompt (the turn it opens, the steer it is about to send, the queue it joins)
     // is stored in one transaction with the bus attempt (bus_given.h); bus_given reads it back by bus session.
@@ -1032,7 +1034,6 @@ private:
                           std::uint64_t p0_req_id, bool is_wake, bool is_peer) const;
     bool queued_prompt_fits(const Runtime& rt, std::string_view prompt, bool is_peer) const;
     bool unwritten_work_fits(const Runtime& rt) const;
-    static constexpr std::string_view kPromptLineTooLarge = "prompt line exceeds harness max write line bytes";
     static constexpr std::string_view kSessionRecordTooLarge =
         "session record with this turn would exceed the store's max value bytes";
     static constexpr std::string_view kSteerLineTooLarge = "steer line exceeds harness max write line bytes";

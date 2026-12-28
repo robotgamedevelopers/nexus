@@ -2065,6 +2065,18 @@ DispatchReport BusEngine::dispatch_session(std::uint64_t session_id) {
 }
 
 DispatchReport BusEngine::dispatch_session(std::uint64_t session_id, DispatchScratch& scratch, bool replay_only) {
+    bool split = false;
+    auto report = dispatch_batch(session_id, scratch, replay_only, 0, split);
+    if (!split) return report;
+    // v1 Supervisor::batchBus: the driver rejected the combined line before
+    // taking it. Retry the oldest alone, with a fresh attempt and all gates.
+    auto retry = dispatch_batch(session_id, scratch, replay_only, scratch.req.replay_order, split);
+    retry.attempted_messages += report.attempted_messages;
+    return retry;
+}
+
+DispatchReport BusEngine::dispatch_batch(std::uint64_t session_id, DispatchScratch& scratch, bool replay_only,
+                                         std::uint64_t oldest_only, bool& split) {
     DispatchReport rep;
     const std::uint64_t now_ms = clock_.now_ms();
     scratch.req.session_id = 0;
@@ -2266,6 +2278,7 @@ DispatchReport BusEngine::dispatch_session(std::uint64_t session_id, DispatchScr
             bool timer_in_batch = false;
             for (BusMessage* candidate : candidates) {
                 auto& m = *candidate;
+                if (oldest_only && (!batch.empty() || m.replay_order != oldest_only)) break;
                 // One durable priority per handoff. A lower rank must not ride a higher rank past the driver queue.
                 if (!batch.empty() && batch.front()->replay_order != m.replay_order) break;
                 if (fault_ != BusFault::DeliverWhileOff) {
@@ -2450,6 +2463,8 @@ DispatchReport BusEngine::dispatch_session(std::uint64_t session_id, DispatchScr
         if (fault_ != BusFault::FinishForget) unrecorded_finishes_[session_id] = std::move(fin);
         return rep;
     }
+    split = fin.outcome.kind == WakeDeliveryOutcome::Kind::BusyRetryLater && fin.outcome.replay_too_large &&
+            scratch.req.replay_order != 0 && rep.attempted_messages > 1;
     if (fin.outcome.kind == WakeDeliveryOutcome::Kind::FailedStart) {
         rep.failure_detail = fin.outcome.detail;
         rep.status = Status::Refused("wake_failed", fin.outcome.detail.empty() ? "wake sink failed to start" : fin.outcome.detail,
@@ -2545,17 +2560,26 @@ Status BusEngine::record_unrecorded_finish_locked(std::uint64_t session_id) {
 }
 
 std::size_t BusEngine::dispatch_cut_replays() {
-    std::set<std::uint64_t> sessions;
+    std::map<std::uint64_t, std::size_t> remaining;
     for (const auto& mail : snapshot().messages) {
         if (!mail.replay_order || !mail.to_session) continue;
         if (mail.stage == MessageStage::Queued || mail.stage == MessageStage::Held ||
             mail.stage == MessageStage::WakeFailed) {
-            sessions.insert(mail.to_session);
+            ++remaining[mail.to_session];
         }
     }
     std::size_t total = 0;
     DispatchScratch scratch;
-    for (const auto id : sessions) total += dispatch_session(id, scratch, /*replay_only=*/true).attempted_messages;
+    // Stage the rest before a driver can drain later prompts. Each pass must
+    // transfer ownership, and the opening snapshot bounds even concurrent arrivals.
+    for (auto& [id, count] : remaining) {
+        while (count != 0) {
+            const auto report = dispatch_session(id, scratch, /*replay_only=*/true);
+            total += report.attempted_messages;
+            if (!report.status.ok || !report.delivered_messages) break;
+            count -= std::min(count, report.delivered_messages);
+        }
+    }
     return total;
 }
 

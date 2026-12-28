@@ -145,6 +145,11 @@ bus::WakeDeliveryOutcome EngineBusWakeSink::deliver(const bus::WakeDeliveryReque
         out.detail = (turn_id != 0 ? "delivered to driver session " : "in the queue of driver session ") + sid;
         return out;
     }
+    if (replay && req.message_ids.size() > 1 && st.message() == drivers::DriverSessionManager::kPromptLineTooLarge) {
+        out.kind = bus::WakeDeliveryOutcome::Kind::BusyRetryLater;
+        out.replay_too_large = true;
+        return out;
+    }
     if (!running) {
         // The start failed: tried again at the next pass; the session manager counts the failed starts and holds them
         // after kMaxFailedStarts (peer_start.h), which the check above then sees.

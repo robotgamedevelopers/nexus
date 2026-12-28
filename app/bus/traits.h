@@ -379,6 +379,8 @@ struct WakeDeliveryOutcome {
     // the next pass, as before; kRetryOnNewMail: on new mail or a change of holds). Kept in memory only: a server
     // that starts again tries at once, as v1 does (its failed-start count is not durable either).
     std::uint64_t retry_at_ms = 0;
+    // No part of the cut batch was taken. Its combined encoded line was too large.
+    bool replay_too_large = false;
 };
 
 // A8 boundary: wakes a session driver and probes ambiguous in-flight turns after driver exit.

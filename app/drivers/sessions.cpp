@@ -448,10 +448,11 @@ void forget_turn_give(SessionSnapshot& snap, std::uint64_t give) {
     erase_give(snap.unwritten_turn_gives, give);
 }
 
-auto replay_queue_position(std::deque<SessionSnapshot::QueuedPrompt>& queue, std::uint64_t order) {
+auto replay_queue_position(std::deque<SessionSnapshot::QueuedPrompt>& queue, std::uint64_t order, bool restoring) {
     auto at = queue.begin();
     while (at != queue.end() && (at->is_wake || at->resumes_stopped_session)) ++at;
-    while (at != queue.end() && at->replay_order >= order) ++at;
+    // New chunks follow their siblings. An unwritten head goes back before them.
+    while (at != queue.end() && (at->replay_order > order || (!restoring && at->replay_order == order))) ++at;
     return at;
 }
 
@@ -2715,7 +2716,7 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
         waits.timer_only = timer_only;
         waits.replay_order = replay_order;
         auto at = (is_wake || waits.resumes_stopped_session) ? rt.snap.queue.begin() : rt.snap.queue.end();
-        if (waits.replay_order != 0) at = replay_queue_position(rt.snap.queue, waits.replay_order);
+        if (waits.replay_order != 0) at = replay_queue_position(rt.snap.queue, waits.replay_order, /*restoring=*/true);
         const auto inserted = rt.snap.queue.insert(at, std::move(waits));
         if (turn_out) *turn_out = 0;
         Status ps = persist_session_given(rt.snap, BusGivenAs::Queued);
@@ -3172,7 +3173,7 @@ Status DriverSessionManager::submit_prompt_internal(const std::string& session_i
         SessionSnapshot::QueuedPrompt replay{std::move(scrubbed), true, false, false, std::move(bus_shown)};
         replay.give = attempt;
         replay.replay_order = give->replay_order;
-        const auto at = replay_queue_position(rt.snap.queue, replay.replay_order);
+        const auto at = replay_queue_position(rt.snap.queue, replay.replay_order, /*restoring=*/false);
         const auto inserted = rt.snap.queue.insert(at, std::move(replay));
         if (turn_out) *turn_out = 0;
         Status ps = unwritten_work_fits(rt) ? persist_session_given(rt.snap, BusGivenAs::Queued)
@@ -4044,7 +4045,7 @@ void DriverSessionManager::give_back_unsent_peer(std::string text, std::uint64_t
     SessionSnapshot::QueuedPrompt prompt{std::move(text), true, false, true};
     prompt.give = give;
     prompt.replay_order = order;
-    auto at = order == 0 ? queue.begin() : replay_queue_position(queue, order);
+    auto at = order == 0 ? queue.begin() : replay_queue_position(queue, order, /*restoring=*/true);
     queue.insert(at, std::move(prompt));
 }
 
