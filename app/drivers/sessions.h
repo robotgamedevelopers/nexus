@@ -150,6 +150,7 @@ struct SessionSnapshot {
         bool resumes_stopped_session = false;
     };
     std::deque<QueuedPrompt> queue;
+    std::uint64_t stopped_open_turn = 0; // a durable /stop whose open turn has not ended yet
     // An attempt belongs to either this turn or its durable queue. Only the former is replayed by the bus.
     std::uint64_t opening_give = 0; // which of the turn's attempts opened it, if any
     std::vector<std::uint64_t> turn_gives;

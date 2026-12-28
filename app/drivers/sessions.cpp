@@ -153,6 +153,7 @@ Bytes serialize_session(const SessionSnapshot& s, bool with_transcript,
     o["max_subagents"] = JsonValue(static_cast<std::uint64_t>(clamp_max_subagents(s.config.max_subagents)));
     o["next_turn"] = JsonValue(s.next_turn);
     o["open_turn"] = JsonValue(s.open_turn);
+    if (s.open_turn != 0 && s.stopped_open_turn == s.open_turn) o["stopped_open_turn"] = JsonValue(s.stopped_open_turn);
     if (s.open_turn != 0 && s.opening_give != 0) o["opening_give"] = JsonValue(s.opening_give);
     o["vendor_session_id"] = s.vendor_session_id;
     o["durable_live"] = s.durable_live;
@@ -334,6 +335,7 @@ Status deserialize_session(ByteSpan raw, SessionSnapshot& out, bool* has_transcr
         static_cast<unsigned>(doc.get_u64("max_subagents").value_or(kDefaultMaxSubagents)));
     out.next_turn = next_turn_val;
     out.open_turn = doc.get_u64("open_turn").value_or(0);
+    out.stopped_open_turn = doc.get_u64("stopped_open_turn").value_or(0);
     if (out.open_turn != 0) out.opening_give = doc.get_u64("opening_give").value_or(0);
     out.vendor_session_id = doc.get_str("vendor_session_id").value_or("");
     out.durable_live = doc.get_bool("durable_live").value_or(false);
@@ -1545,8 +1547,10 @@ Status DriverSessionManager::recover_from_store(
                      return prompt.give == s.opening_give;
                  }) || ((has_opener(s.turn_gives) || has_opener(s.unwritten_turn_gives)) &&
                         replays_opening_give && replays_opening_give(s.opening_give)));
-            const bool cut_prompt = s.open_turn != 0 && !replays_opener;
-            const bool cut = cut_prompt || (s.child_count != 0 && !faults_.forget_children) ||
+            // The person can lift the stop while this turn is still cancelling, including from another tab.
+            const bool stopped_turn = s.open_turn != 0 && s.stopped_open_turn == s.open_turn;
+            const bool cut_prompt = s.open_turn != 0 && !stopped_turn && !replays_opener;
+            const bool cut = cut_prompt || (!stopped_turn && s.child_count != 0 && !faults_.forget_children) ||
                              (s.go_on_owed && !faults_.forget_go_on);
             const bool told = !s.queue.empty() && s.queue.front().is_wake;
             if ((told ? faults_.go_on_twice : cut) && !s.await_person && stop_rule::opensByItself(s.stopped_by_person)) {
@@ -1569,6 +1573,7 @@ Status DriverSessionManager::recover_from_store(
             s.turn_gives.clear();
             s.unwritten_turn_gives.clear();
             s.open_turn = 0;
+            s.stopped_open_turn = 0;
             s.opening_give = 0;
             s.open_turn_is_peer = false;
             s.mcp_wait_active = false;
@@ -3722,6 +3727,7 @@ Status DriverSessionManager::blank_slate(const std::string& session_id, DriverBl
     const bool was_stopped = rt.snap.stopped_by_person;
     const bool was_await = rt.snap.await_person;
     const bool wake_pending = rt.snap.wake_pending;
+    const auto stopped_open_turn = std::exchange(rt.snap.stopped_open_turn, rt.snap.open_turn);
     const bool go_on_owed = std::exchange(rt.snap.go_on_owed, false);
     std::string held_wake = std::move(rt.snap.held_wake);
     auto previous_queue = std::move(rt.snap.queue);
@@ -3765,6 +3771,7 @@ Status DriverSessionManager::blank_slate(const std::string& session_id, DriverBl
     if (!ps.is_ok()) {
         rt.snap.stopped_by_person = was_stopped;
         rt.snap.await_person = was_await;
+        rt.snap.stopped_open_turn = stopped_open_turn;
         rt.snap.queue = std::move(previous_queue);
         rt.snap.pending_steers = std::move(previous_steers);
         rt.snap.turn_gives = previous_gives;
