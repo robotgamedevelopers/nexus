@@ -386,6 +386,8 @@ public:
     std::uint64_t muse_admission_waits() const { return muse_admission_waits_; }
     void say_muse_admission(std::string line) { agent_request_log_.push_back(std::move(line)); }
     void cancel_muse_admission();
+    // The turn's end: its calls' waits end with it, but a refused decide's retry stands.
+    void cancel_muse_call_admission();
 
 private:
     // harness_own_turn.cpp

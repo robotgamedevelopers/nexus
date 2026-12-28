@@ -730,6 +730,31 @@ void decide_cancel_ends_the_wait() {
     CHECK(m.count("approval/decide") == 2);
 }
 
+// The turn's end is no /stop: a decide refused just before it is still
+// decided again within 2 s.
+void decide_turn_end_keeps_the_retry() {
+    Muse m;
+    m.line(R"({"jsonrpc":"2.0","id":900,"method":"approval/request","params":)" + approval_row("ap-1") + "}", 0);
+    CHECK(m.count("approval/decide") == 1);
+    m.line(busy_error(m.last("approval/decide").get("id")->dump(), busy_full()), 0);
+    m.a.set_turn_active(false);
+    m.tick(2000);
+    CHECK(m.count("approval/listPending") == 1);
+}
+
+// Steady refusals never push the retry later: the earliest due time stands.
+void decide_steady_refusals_keep_earliest_due() {
+    Muse m;
+    m.line(R"({"jsonrpc":"2.0","id":900,"method":"approval/request","params":)" + approval_row("ap-1") + "}", 0);
+    m.line(R"({"jsonrpc":"2.0","id":901,"method":"approval/request","params":)" + approval_row("ap-2") + "}", 0);
+    CHECK(m.count("approval/decide") == 2);
+    m.line(busy_error(m.sent[0].get("id")->dump(), busy_full()), 0);
+    m.line(busy_error(m.sent[1].get("id")->dump(), busy_full()), 500);
+    // The second refusal would push the retry to 2.5 s; the first due (2 s) stands.
+    m.tick(2000);
+    CHECK(m.count("approval/listPending") == 1);
+}
+
 // v1's predicate, waits, words and log lines, exactly: the classification
 // (driver.py:295-305), the pacing that never gives up (driver.py:317-319),
 // the one line of at most 300 characters (driver.py:312-314), and each of
@@ -825,6 +850,8 @@ int main() {
     RUN(handover_carries_the_start_wait());
     RUN(sessions_do_not_wait_behind());
     RUN(decide_cancel_ends_the_wait());
+    RUN(decide_turn_end_keeps_the_retry());
+    RUN(decide_steady_refusals_keep_earliest_due());
     RUN(admission_predicate_words_and_lines());
     RUN(other_harnesses_unchanged());
     std::printf("PASS muse_admission_test\n");

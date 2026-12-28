@@ -1019,6 +1019,9 @@ private:
     // adapter holds (a refused turn/start, refused steers) into the waits
     // above, dropping what the turn no longer owes.
     Status absorb_muse_admission(Runtime& rt, std::uint64_t now_ms);
+    // The turn's end (Done or Error): its admission waits end with it, never sent into another turn, but a
+    // refused decide's 2 s retry stands: approvals are cancelled by a /stop, a clear, or the driver's death only.
+    void cancel_muse_turn_admission(Runtime& rt);
     // Sends a refused call again once its wait is due (turn/start, then
     // session/setModel): once, with a new commandId, while its turn is open
     // on the same driver. A /stop, a clear, or the driver's death cancels it

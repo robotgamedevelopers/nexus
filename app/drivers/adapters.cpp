@@ -1972,8 +1972,9 @@ void HarnessAdapter::set_turn_active(bool v) {
         claude_quelled_ends_turn_ = false;
         // Background work that finished inside the turn and no request took: Claude begins a turn of its own for it.
         if (claude_hand_over_ms_) claude_hand_over_ms_ = claude_fed_ms_;
-        // The turn ended however it did: nothing of Muse's admission waits for another one.
-        cancel_muse_admission();
+        // The turn ended however it did: nothing of Muse's admission waits for another one. A refused
+        // decide's retry is no call of the turn: only a /stop, a clear, or the driver's death cancels it.
+        cancel_muse_call_admission();
     }
 }
 
@@ -2763,10 +2764,16 @@ void HarnessAdapter::muse_stuck_sent() {
 // refused for admission is not sent into another turn, and the expedited
 // decide is not swept for. The count of waits stands, for the log and tests.
 void HarnessAdapter::cancel_muse_admission() {
+    cancel_muse_call_admission();
+    muse_approvals_.cancel_admission();
+}
+
+// The turn's end: its calls wait no more (never sent into another turn), but
+// the expedited decide is still swept for: the turn's end is no /stop.
+void HarnessAdapter::cancel_muse_call_admission() {
     muse_start_busy_.reset();
     muse_steer_busy_.clear();
     muse_start_tries_ = 0;
-    muse_approvals_.cancel_admission();
 }
 
 bool HarnessAdapter::muse_stuck_answer(const JsonValue& doc) {

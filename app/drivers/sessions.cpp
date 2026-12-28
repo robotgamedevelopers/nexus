@@ -3049,6 +3049,14 @@ void DriverSessionManager::cancel_muse_admission(Runtime& rt) {
     rt.muse_model_wait_.reset();
 }
 
+void DriverSessionManager::cancel_muse_turn_admission(Runtime& rt) {
+    if (rt.adapter) rt.adapter->cancel_muse_call_admission();
+    rt.muse_start_line_.clear();
+    rt.muse_start_wait_.reset();
+    rt.muse_steer_waits_.clear();
+    rt.muse_model_wait_.reset();
+}
+
 Status DriverSessionManager::absorb_muse_admission(Runtime& rt, std::uint64_t now_ms) {
     if (rt.snap.config.harness != Harness::Muse || !rt.adapter) return Status::ok();
     HarnessAdapter::MuseStartBusy busy;
@@ -4350,7 +4358,7 @@ Status DriverSessionManager::apply_driver_message_unflushed(Runtime& rt, const p
         }
         seal_growing_internal(rt, false);
         rt.adapter->set_turn_active(false);
-        cancel_muse_admission(rt);
+        cancel_muse_turn_admission(rt);
         clear_compaction(rt, "its turn ended");
         rt.snap.open_turn = 0;
         rt.last_errored_turn = failed_turn;
@@ -4452,7 +4460,7 @@ Status DriverSessionManager::apply_driver_message_unflushed(Runtime& rt, const p
         seal_growing_internal(rt, false);
         sync_steer_tracking(rt);
         rt.adapter->set_turn_active(false);
-        cancel_muse_admission(rt);
+        cancel_muse_turn_admission(rt);
         rt.snap.instructions_carried = false;
         clear_compaction(rt, "its turn ended");
         rt.snap.open_turn = 0;

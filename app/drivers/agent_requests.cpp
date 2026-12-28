@@ -451,7 +451,9 @@ bool MuseApprovals::on_line(const JsonValue& doc, const Context& ctx, Answer& ou
                 // Not a refusal: Muse could not admit it yet. Decided again
                 // by a sweep soon (muse_admission.h), in v1's words.
                 ++admission_waits_;
-                sweep_due_ms_ = ctx.now_ms + muse_admission::kAdmissionRedecideMs;
+                // Steady refusals never push the retry later: the earliest due time stands (v1 kept the earlier).
+                const std::uint64_t due = ctx.now_ms + muse_admission::kAdmissionRedecideMs;
+                if (!sweep_due_ms_ || due < *sweep_due_ms_) sweep_due_ms_ = due;
                 out.log.push_back(
                     muse_admission::decide_waits_log(approval, tool, muse_admission::busy_words(*err)));
             } else {
