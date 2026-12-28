@@ -6,6 +6,8 @@
 #include <fstream>
 
 #include "boot/boot.h"
+#include "boot/login_save_notice.h"
+#include "boot/ordered_stop.h"
 #include "check.h"
 
 #if !defined(_WIN32)
@@ -164,7 +166,7 @@ void service_files() {
     CHECK(out.find("<string>/Users/a b/.nexus/core/boot</string>\n\t\t<string>boot</string>\n\t\t<string>/Users/a b/.nexus/core</string>") !=
           std::string::npos);
     CHECK(out.find("<key>KeepAlive</key>\n\t<true/>") != std::string::npos);
-    CHECK(out.find("<key>ExitTimeOut</key>\n\t<integer>30</integer>") != std::string::npos);
+    CHECK(out.find("<key>ExitTimeOut</key>\n\t<integer>72</integer>") != std::string::npos);
     CHECK_OK(boot::service_text(boot::Service::launchd, "/x/&<>\"'", "/r", out));
     CHECK(out.find("<string>/x/&amp;&lt;&gt;&quot;&apos;</string>") != std::string::npos);
 
@@ -172,7 +174,7 @@ void service_files() {
     CHECK(out.find("ExecStart=\"/home/a b/boot\" boot \"/home/a b/core\"\n") != std::string::npos);
     // systemd signals the launcher alone. Nexus closes its child connections and handles their stop deadlines.
     CHECK(out.find("KillMode=process\n") != std::string::npos);
-    CHECK(out.find("TimeoutStopSec=30\n") != std::string::npos);
+    CHECK(out.find("TimeoutStopSec=72\n") != std::string::npos);
     CHECK(out.find("Restart=always\n") != std::string::npos && out.find("StartLimitIntervalSec=0\n") != std::string::npos);
     CHECK_OK(boot::service_text(boot::Service::systemd, "/x/%h$HOME\\\"", "/r", out));
     CHECK(out.find("ExecStart=\"/x/%%h$$HOME\\\\\\\"\" boot \"/r\"") != std::string::npos);
@@ -206,7 +208,39 @@ void verbs(const std::string& root) {
 
 }  // namespace
 
+static void login_save_stop() {
+    constexpr std::int64_t start = 777;
+    for (const auto left : {0, 1000, 8000, 17500, 50000}) {
+        const auto limit = left <= 8000 ? 10000 : left + 2000;
+        boot::OrderedStop stop(start);
+        CHECK(!stop.due(start + 1999, false, false, left).window);
+        CHECK(stop.due(start + 2000, false, false, left).window);
+        CHECK(!stop.due(start + limit - 1, false, false, left).server);
+        const auto due = stop.due(start + limit, false, false, left);
+        CHECK(due.server && !due.window);
+        CHECK(!stop.due(start + 60000, false, false, left).server);
+        boot::OrderedStop ended(start);
+        CHECK(!ended.due(start + limit, true, true, left).server);
+    }
+    platform::Handle parent, child;
+    CHECK_OK(platform::local_pair(parent, child));
+    boot::LoginSaveNotice notice;
+    CHECK(notice.read(parent) == 0);
+    boot::LoginSaveNotice::send(child, 1000);
+    CHECK(notice.read(parent) == 0);
+    boot::LoginSaveNotice::send(child, 17500);
+    CHECK(notice.read(parent) == 17500);
+    boot::LoginSaveNotice::send(child, 50000);
+    CHECK(notice.read(parent) == 17500);  // no second allowance
+    platform::Handle other, noisy;
+    CHECK_OK(platform::local_pair(other, noisy));
+    CHECK_OK(platform::write_all(noisy, "SAVING_LOGIN 50000\n", 19));
+    boot::LoginSaveNotice noise;
+    CHECK(noise.read(other) == 0);
+}
+
 int main() {
+    login_save_stop();
     const std::string root = fs::absolute("root").string();
     fs::remove_all(root);
     fs::remove_all("no-such-parent");
