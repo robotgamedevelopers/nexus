@@ -1143,12 +1143,16 @@ void DriverSessionManager::append_redacted_text(Runtime& rt, std::string_view te
         cut.tail.append(text.substr(offset, boundary - offset));
         // The notice is already durable. Complete the reply on its earlier side.
         if (cut.has_reply) {
-            transcript.append_text(cut.notice_index - 1, cut.tail);
+            if (!cut.tail.empty()) {
+                transcript.append_text(cut.notice_index - 1, cut.tail);
+                rt.output_checkpoint_before = transcript.stored_as();
+            }
         } else if (cut.tail.find_first_not_of(" \t\r\n") != std::string::npos) {
             auto notice = transcript.begin() + cut.notice_index;
             const auto turn = notice == transcript.end() ? rt.snap.open_turn : notice->turn;
             transcript.insert(notice, SessionSnapshot::TranscriptItem{
                 SessionSnapshot::TranscriptItem::Kind::AiText, turn, std::move(cut.tail), cut.peer});
+            rt.output_checkpoint_before = transcript.stored_as();
             for (auto& pending : cuts) ++pending.notice_index;
             rt.snap.growing_continuing = true;
         }
@@ -1218,6 +1222,18 @@ Status DriverSessionManager::persist_session(const SessionSnapshot& snap) {
         return Status::ok();
     }
     return records_.commit(snap);
+}
+
+Status DriverSessionManager::checkpoint_output(Runtime& rt) {
+    if (!rt.output_checkpoint_before) return Status::ok();
+    if (store_.failed()) return Status::failed("The store failed before the driver output could be checkpointed.");
+    const auto& transcript = rt.snap.transcript;
+    // Done, Error or another event in the read may already have committed the completed block.
+    if (*rt.output_checkpoint_before == transcript.stored_as() || transcript.same() != transcript.size()) {
+        if (Status ps = records_.commit(rt.snap); !ps.is_ok()) return ps;
+    }
+    rt.output_checkpoint_before.reset();
+    return Status::ok();
 }
 
 Status DriverSessionManager::commit_sessions(const std::set<std::string>& ids) {
@@ -3877,7 +3893,7 @@ Status DriverSessionManager::replay_own_lines(Runtime& rt, const std::vector<std
             if (!as.is_ok()) return as;
         }
     }
-    return Status::ok();
+    return checkpoint_output(rt);
 }
 
 void DriverSessionManager::give_back_unsent_peer(std::string text, std::uint64_t give,
@@ -4179,7 +4195,11 @@ Status DriverSessionManager::apply_driver_message_unflushed(Runtime& rt, const p
         return Status::ok();
     }
     if (const auto* end = std::get_if<proto::TextEnd>(&msg)) {
-        if (rt.snap.open_turn != 0 && end->turn == rt.snap.open_turn) seal_growing_internal(rt);
+        if (rt.snap.open_turn == 0 || end->turn != rt.snap.open_turn) return Status::ok();
+        const bool had_tail = !rt.snap.growing_text.empty() || rt.snap.growing_continuing;
+        seal_growing_internal(rt);
+        const auto& transcript = rt.snap.transcript;
+        if (had_tail || transcript.same() != transcript.size()) rt.output_checkpoint_before = transcript.stored_as();
         return Status::ok();
     }
     if (const auto* tl = std::get_if<proto::Tool>(&msg)) {
@@ -4203,6 +4223,7 @@ Status DriverSessionManager::apply_driver_message_unflushed(Runtime& rt, const p
                 SessionSnapshot::TranscriptItem::Kind::Tool, rt.snap.open_turn, 
                 tool_entry_line(cut_units(scrub_text(tl->name), 200), cut_units(scrub_text(tl->summary), 200)),
                 rt.snap.open_turn_is_peer});
+            rt.output_checkpoint_before = rt.snap.transcript.stored_as();
         }
         return Status::ok();
     }
@@ -4223,7 +4244,8 @@ Status DriverSessionManager::apply_driver_message_unflushed(Runtime& rt, const p
         SessionSnapshot::TranscriptItem done{SessionSnapshot::TranscriptItem::Kind::Notice, rt.snap.open_turn, "Context compacted."};
         done.compaction = true;
         rt.snap.transcript.push_back(std::move(done));
-        return persist_session(rt.snap);
+        rt.output_checkpoint_before = rt.snap.transcript.stored_as();
+        return Status::ok();
     }
     if (const auto* bq = std::get_if<proto::BusQuery>(&msg)) {
         rt.adapter->set_tools_used(true);
@@ -4579,6 +4601,18 @@ Status DriverSessionManager::poll_session(const std::string& session_id, int tim
     auto it = sessions_.find(session_id);
     if (it == sessions_.end()) return Status::not_found("unknown session: " + session_id);
     Runtime& rt = it->second;
+    if (Status ps = checkpoint_output(rt); !ps.is_ok()) return ps;
+    if (Status polled = poll_driver(rt, session_id, timeout_ms, now_ms); !polled.is_ok()) return polled;
+    return checkpoint_output(rt);
+}
+
+bool DriverSessionManager::output_checkpoint_pending(const std::string& session_id) const {
+    const auto it = sessions_.find(session_id);
+    return it != sessions_.end() && it->second.output_checkpoint_before.has_value();
+}
+
+Status DriverSessionManager::poll_driver(Runtime& rt, const std::string& session_id, int timeout_ms,
+                                         std::uint64_t now_ms) {
     if (now_ms > 0) last_now_ms_ = now_ms;
     poll_reaps(now_ms > 0 ? now_ms : last_now_ms_);
     sweep_jobs(last_now_ms_);
@@ -5424,6 +5458,7 @@ Status DriverSessionManager::feed_raw_chunk(const std::string& session_id, proto
     auto it = sessions_.find(session_id);
     if (it == sessions_.end()) return Status::not_found("unknown session: " + session_id);
     Runtime& rt = it->second;
+    if (Status ps = checkpoint_output(rt); !ps.is_ok()) return ps;
     if (rt.codex_boot_reaping) return Status::ok();
     std::vector<proto::DriverMessage> evs;
     evs.reserve(4);
@@ -5501,7 +5536,7 @@ Status DriverSessionManager::feed_raw_chunk(const std::string& session_id, proto
     if (!cb_err.is_ok()) return cb_err;
     Status os = handle_oversized_lines(rt, session_id, reader.max_line_bytes(), over, turn_at_read, now_ms);
     if (!os.is_ok()) return os;
-    return scan_st;
+    return scan_st.is_ok() ? checkpoint_output(rt) : scan_st;
 }
 
 Status DriverSessionManager::apply_catalog(const std::string& session_id, const HarnessCatalog& cat) {

@@ -581,6 +581,8 @@ public:
 
     // Processes stdout lines and exit status for `session_id` in one non-blocking poll step.
     Status poll_session(const std::string& session_id, int timeout_ms, std::uint64_t now_ms);
+    // Projection waits for sealed output to be recorded in the driver's session.
+    bool output_checkpoint_pending(const std::string& session_id) const;
 
     // Simulates or handles an observed abrupt crash / kill of a running driver (preserving RETURNED!).
     Status handle_driver_crash(const std::string& session_id, std::string reason = "driver killed");
@@ -713,6 +715,8 @@ private:
             bool peer = false;
         };
         std::deque<NoticeCut> notice_cuts;
+        // The transcript's last durable write when an output boundary was accepted.
+        std::optional<std::uint64_t> output_checkpoint_before;
         std::string startup_context;
         // Row 1.16: the AI's committed startup definition (load_instructions_and_room), the base of startup_context.
         std::string committed_prompt;
@@ -854,6 +858,8 @@ private:
                          DriverFaultToggles faults);
 
     Status persist_session(const SessionSnapshot& snap);
+    Status checkpoint_output(Runtime& rt);
+    Status poll_driver(Runtime& rt, const std::string& session_id, int timeout_ms, std::uint64_t now_ms);
     Status commit_sessions(const std::set<std::string>& ids);
     Status one_commit_error_;  // the first of its commits that a start made and that failed
     std::set<std::string>* one_commit_ = nullptr;  // in_one_commit: the sessions changed and not yet stored
