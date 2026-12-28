@@ -73,6 +73,7 @@ struct ScopedUniqueTempDir {
 #include <sys/wait.h>
 #include <unistd.h>
 #if defined(__APPLE__)
+#include <dlfcn.h>
 #include <mach-o/dyld.h>
 #include <mach/mach.h>
 #include <servers/bootstrap.h>
@@ -123,6 +124,25 @@ bool any_detail_contains(const std::vector<Refusal>& refusals, const std::string
     }
     return false;
 }
+
+#if defined(__APPLE__)
+constexpr char kMappingFixtureFile[] = "nexus-wall-mapping-fixture.dylib";
+constexpr int kMappingDenied = 31;
+
+int load_mapping_fixture(const fs::path& directory) {
+    const auto file = directory / kMappingFixtureFile;
+    void* const library = ::dlopen(file.c_str(), RTLD_NOW | RTLD_LOCAL);
+    if (library == nullptr) {
+        const char* const reason = ::dlerror();
+        std::fprintf(stderr, "loading mapping fixture: %s\n", reason ? reason : "no detail");
+        return kMappingDenied;
+    }
+    const auto fixture = reinterpret_cast<int (*)()>(::dlsym(library, "nexus_wall_mapping_fixture"));
+    const bool loaded = fixture != nullptr && fixture() == 42;
+    const int closed = ::dlclose(library);
+    return loaded && closed == 0 ? 0 : 32;
+}
+#endif
 
 int probe_child_main(int argc, char** argv) {
     if (argc < 3 || std::strcmp(argv[1], "--probe") != 0) return -1;
@@ -286,6 +306,7 @@ int probe_child_main(int argc, char** argv) {
     }
 #endif
 #if defined(__APPLE__)
+    if (mode == "load-mapping-fixture" && argc == 4) return load_mapping_fixture(argv[3]);
     if (mode == "mach-lookup" && argc == 4) {
         mach_port_t port = MACH_PORT_NULL;
         const kern_return_t kr = ::bootstrap_look_up(bootstrap_port, argv[3], &port);
@@ -360,6 +381,46 @@ int probe_child_main(int argc, char** argv) {
 #endif
     return 99;
 }
+
+#if defined(__APPLE__)
+void test_darwin_executable_mapping(const fs::path& library) {
+    const ScopedUniqueTempDir scratch("nexus-wall-map");
+    const fs::path login = scratch.path / "login";
+    const fs::path seat = login / "seat";
+    const fs::path temporary = scratch.path / "tmp";
+    const fs::path standins = scratch.path / "standins";
+    const fs::path project = scratch.path / "project";
+    const fs::path prohibited = scratch.path / "prohibited";
+    for (const auto& directory : {seat, temporary, standins, project, prohibited}) fs::create_directories(directory);
+    const bool standins_ready = write_ssh_stand_ins(standins.string()).ok;
+    CHECK(standins_ready);
+    if (!standins_ready) return;
+    for (const auto& directory : {project, prohibited}) {
+        fs::copy_file(library, directory / kMappingFixtureFile);
+        const int baseline = load_mapping_fixture(directory);
+        CHECK(baseline == 0);
+        if (baseline != 0) return;
+    }
+
+    const std::string self = self_executable_path();
+    CHECK(!self.empty());
+    if (self.empty()) return;
+    WallPolicySpec spec;
+    spec.login_home = login.string();
+    spec.ai_home = seat.string();
+    spec.tmp_dir = temporary.string();
+    spec.cwd = spec.ai_home;
+    spec.extra_read_dirs = {fs::path(self).parent_path().string(), project.string()};
+    spec.ssh_stand_in_dir = standins.string();
+    spec.argv = {self, "--probe", "load-mapping-fixture", project.string()};
+    const auto allowed = run_walled(spec);
+    CHECK_DETAIL(allowed.launched && allowed.exit_code == 0, allowed.stderr_text);
+
+    spec.argv.back() = prohibited.string();
+    const auto denied = run_walled(spec);
+    CHECK_DETAIL(denied.launched && denied.exit_code == kMappingDenied, denied.stderr_text);
+}
+#endif
 
 void write_file_str(const std::string& path, const std::string& data, int mode = 0600) {
 #if !defined(_WIN32)
@@ -1368,6 +1429,12 @@ void test_darwin_mach_lookup_is_v1s(const std::string& base) {
 int main(int argc, char** argv) {
     int probe = probe_child_main(argc, argv);
     if (probe >= 0) return probe;
+#if defined(__APPLE__)
+    if (argc == 3 && std::strcmp(argv[1], "--darwin-executable-mapping") == 0) {
+        test_darwin_executable_mapping(argv[2]);
+        return wall_check::finish("app_wall_darwin_executable_mapping_test");
+    }
+#endif
 
     const std::string base = fs::absolute("wall_test_root").generic_string();
     fs::remove_all(base);
