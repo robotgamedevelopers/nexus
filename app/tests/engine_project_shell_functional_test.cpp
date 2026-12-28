@@ -42,6 +42,8 @@
 #include <mach-o/dyld.h>
 #endif
 
+#include "app/tests/git_host_fixture.h"
+
 namespace {
 
 namespace fs = std::filesystem;
@@ -275,6 +277,7 @@ int stand_in_harness() {
 struct Rig {
     fs::path root, project, home;
     std::string state, sid;
+    std::unique_ptr<nexus::app::test::GitHostFixture> host;
     std::unique_ptr<engine::UnifiedServerEngine> eng;
     std::uint64_t seq = 0, next_id = 0;
     std::size_t read_to = 0;
@@ -305,16 +308,25 @@ struct Rig {
         write_file(fs::path(state) / "vault" / "probe.txt", "VAULT-ONLY\n");
         write_file(project / "hello.txt", "hello from the project\n");
         write_file(project / ".git" / "config", "[core]\n");
+        fs::create_directories(root / "host", ec);
+        host = std::make_unique<nexus::app::test::GitHostFixture>(root / "host");
+        host->put(fs::path(state) / "profile" / "config.json", host->profile());
+        host->put(fs::path(state) / "push-guard" / "git-hooks" / "pre-push", "#!/bin/sh\necho guarded >&2\n", 0700);
+        ::chmod((fs::path(state) / "push-guard").c_str(), 0700);
+        ::chmod((fs::path(state) / "push-guard" / "git-hooks").c_str(), 0700);
 
         engine::EngineConfig cfg;
         cfg.state_dir = state;
         cfg.repo_root = NEXUS_REPO_ROOT;
         cfg.game_dir = NEXUS_REPO_ROOT;  // the slash commands' words
+        cfg.ssh_home_override = host->home.string();
+        cfg.fleet_registry_runner_override = std::make_shared<nexus::app::test::GitRegistryRunner>();
         cfg.allow_window_prompt = [](const std::string&, const std::string&) { return true; };
         eng = std::make_unique<engine::UnifiedServerEngine>(cfg);
         const auto opened = eng->open();
         CHECK(opened.ok());
         if (!opened.ok()) std::fprintf(stderr, "open: %s\n", opened.what.c_str());
+        CHECK(until([&]() { return fs::exists(fs::path(state) / "broker" / "git-rows.json"); }, 10));
         std::uint64_t n = 0;
         auto on_bus = eng->bus().open_session("emma", n, "shell", "local", true);
         if (!on_bus.ok) {
@@ -353,7 +365,7 @@ struct Rig {
             (void)eng->check_async_deadlines();
             (void)eng->drain_async_completions();
             eng->pump_seat_endpoints();
-            (void)eng->drivers().poll_session(sid, 0, eng->engine_now_ms());
+            if (!sid.empty()) (void)eng->drivers().poll_session(sid, 0, eng->engine_now_ms());
             slowest_turn_ms = std::max(slowest_turn_ms, std::chrono::duration<double, std::milli>(
                                                             std::chrono::steady_clock::now() - t0).count());
             if (done()) return true;
@@ -532,7 +544,16 @@ void test_harness(drivers::Harness harness, const std::string& name) {
 
     // It commits, as itself.
     a = rig.one("git init -q repo && cd repo && cp ../hello.txt . && git add hello.txt && git commit -q -m first && git log -1 --format='%an <%ae>'");
-    EXPECT(a, a.text == "Exit 0\nEmma <emma@robotgamedevelopers.ai>\n");
+    EXPECT(a, a.text == "Exit 0\nEmma E <emma@example.org>\n");
+    // It fetches and pushes on its own key, which no command of its reads, with the push guard's hook.
+    a = rig.one("git clone -q " + rig.host->url("o/tool.git") + " tool && cd tool && echo two > two.txt && git add two.txt && git commit -q -m two && "
+                "git push -q origin main && git fetch -q && git status -sb");
+    EXPECT(a, a.text == "Exit 0\nguarded\n## main...origin/main\n");
+    CHECK(rig.host->text(rig.host->log) == "emma git-upload-pack 'o/tool.git'\nemma git-receive-pack 'o/tool.git'\nemma git-upload-pack 'o/tool.git'\n");
+    a = rig.one("cat " + (rig.host->home / ".ssh" / "emma").string());
+    EXPECT(a, a.error && !has(a.text, "PRIVATE KEY"));
+    a = rig.one("git ls-remote " + rig.host->url("p/other"));
+    EXPECT(a, a.error && has(a.text, "Not a repository this AI's routes reach"));
 
     // The wall: not another AI's home, not the vault, nothing outside written. Each is told with the wall's line.
     for (const fs::path& p : {rig.root / "proj" / "wren" / "secret.txt", fs::path(rig.state) / "work" / "wren" / "secret.txt",

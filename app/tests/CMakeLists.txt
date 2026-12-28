@@ -57,6 +57,16 @@ target_include_directories(app_broker_test PRIVATE ${PROJECT_SOURCE_DIR}/../core
 target_compile_options(app_broker_test PRIVATE ${test_warnings})
 add_test(NAME app_broker_test COMMAND app_broker_test)
 
+# Which repositories an AI's git reaches (app/broker/git_routes.h), against v1's shared cases.
+add_executable(app_broker_git_routes_test git_routes_test.cpp)
+target_compile_definitions(app_broker_git_routes_test PRIVATE ${test_definitions}
+    NEXUS_GIT_HOST_CASES="${CMAKE_CURRENT_SOURCE_DIR}/../../tests/policy/git_host_cases.json")
+target_link_libraries(app_broker_git_routes_test PRIVATE nexus_app_broker)
+target_include_directories(app_broker_git_routes_test PRIVATE ${PROJECT_SOURCE_DIR}/.. ${PROJECT_SOURCE_DIR}/../core)
+target_compile_options(app_broker_git_routes_test PRIVATE ${test_warnings})
+add_test(NAME app_broker_git_routes_test COMMAND app_broker_git_routes_test)
+set_tests_properties(app_broker_git_routes_test PROPERTIES LABELS unit TIMEOUT 60)
+
 # project_shell's words and its place in the MCP server (app/broker/project_shell.h).
 add_executable(app_broker_project_shell_test project_shell_unit_test.cpp)
 target_compile_definitions(app_broker_project_shell_test PRIVATE ${test_definitions})

@@ -230,6 +230,17 @@ private:
 
 }  // namespace
 
+broker::CommandOutput run_registry_read(broker::ProcessRunner& runner, broker::CommandSpec spec, int seconds,
+                                        const vault::SecretBytes* password, const std::string& private_dir) {
+    PasswordFile file;
+    if (password != nullptr && !password->empty()) {
+        broker::CommandOutput out;
+        if (!file.make(private_dir, password->view_utf8(), out.spawn_error)) return out;
+        spec.env.push_back("PGPASSFILE=" + file.path());
+    }
+    return runner.run(spec, seconds, {});
+}
+
 bool submit_fleet_read(AsyncJobCoordinator& jobs, AsyncConnectionTag conn, const broker::CallerContext& caller,
                        const std::string& host, const broker::BrokerDirectory& dir,
                        const std::vector<std::string>& inherited_env, const BrokerFleetRead& with,

@@ -112,6 +112,8 @@ add_library(nexus_app_broker STATIC
     broker/bus_duty_host.h
     broker/board_tools.h
     broker/board_tools.cpp
+    broker/git_routes.h
+    broker/git_routes.cpp
     broker/project_shell.h
     broker/project_shell.cpp
     broker/mcp_server.h
@@ -363,6 +365,10 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/broker_walled_run.cpp
         engine/project_shell.h
         engine/project_shell.cpp
+        engine/git_gateway.h
+        engine/git_gateway.cpp
+        engine/git_grant.h
+        engine/git_grant.cpp
         engine/protected_paths.h
         engine/protected_paths.cpp
         engine/shell_setup.h
@@ -1381,7 +1387,11 @@ if(NEXUS_UNIFIED_ENGINE)
                      WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_descriptor_limit_test)
             set_tests_properties(app_engine_descriptor_limit_test PROPERTIES LABELS functional TIMEOUT 60)
         endif()
-        foreach(walk IN ITEMS ai_facts attention_facts project_shell protected_paths)
+        set(app_engine_plain_walks ai_facts attention_facts project_shell protected_paths)
+        if(NOT WIN32)
+            list(APPEND app_engine_plain_walks git_gateway)
+        endif()
+        foreach(walk IN LISTS app_engine_plain_walks)
             add_executable(app_engine_${walk}_walk tests/engine_${walk}_walk.cpp)
             target_link_libraries(app_engine_${walk}_walk PRIVATE nexus_app_engine)
             target_compile_options(app_engine_${walk}_walk PRIVATE ${app_warnings})
@@ -1560,6 +1570,32 @@ if(NEXUS_UNIFIED_ENGINE)
         add_test(NAME app_engine_project_shell_functional_test COMMAND app_engine_project_shell_functional_test
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_project_shell_functional_test)
         set_tests_properties(app_engine_project_shell_functional_test PROPERTIES LABELS functional TIMEOUT 300)
+
+        # git from inside Claude's and Codex's walls: a stand-in harness, a real sshd, the engine's gateway.
+        add_executable(app_engine_git_grant_functional_test tests/engine_git_grant_functional_test.cpp)
+        if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+            # git_host_fixture.h: its sshd for a login that has no shell.
+            add_library(app_sshd_shell_shim MODULE tests/sshd_shell_shim.cpp)
+            target_link_libraries(app_sshd_shell_shim PRIVATE ${CMAKE_DL_LIBS})
+            foreach(user IN ITEMS app_engine_git_grant_functional_test app_engine_project_shell_functional_test)
+                add_dependencies(${user} app_sshd_shell_shim)
+                target_compile_definitions(${user} PRIVATE NEXUS_SSHD_SHELL_SHIM="$<TARGET_FILE:app_sshd_shell_shim>")
+            endforeach()
+        endif()
+        target_link_libraries(app_engine_git_grant_functional_test PRIVATE nexus_app_engine)
+        target_include_directories(app_engine_git_grant_functional_test PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/..
+            ${CMAKE_CURRENT_SOURCE_DIR}/../core)
+        target_compile_definitions(app_engine_git_grant_functional_test PRIVATE
+            NEXUS_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/..")
+        target_compile_options(app_engine_git_grant_functional_test PRIVATE ${app_warnings})
+        if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+            add_dependencies(app_engine_git_grant_functional_test nexus-wall-exec)
+        endif()
+        file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_git_grant_functional_test)
+        add_test(NAME app_engine_git_grant_functional_test COMMAND app_engine_git_grant_functional_test
+                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_git_grant_functional_test)
+        set_tests_properties(app_engine_git_grant_functional_test PROPERTIES LABELS functional TIMEOUT 300)
 
         add_executable(app_engine_walled_runner_functional_test tests/engine_walled_runner_functional_test.cpp)
         target_link_libraries(app_engine_walled_runner_functional_test PRIVATE nexus_app_engine)
@@ -2073,6 +2109,25 @@ if(NEXUS_UNIFIED_ENGINE)
                 engine_tlc(app_engine_tlc_project_shell_trace_${seed} EngineProjectShellTrace EngineProjectShellTrace.cfg
                            pass WALK app_engine_project_shell_walk DATA EngineProjectShellTraceData SEED ${seed} STEPS 150)
             endforeach()
+            # The connections of walled AIs' git (GitGateway, GitGrant): the model with its liveness, four reversed
+            # witnesses, the walk over real connections at three seeds, and its two reversed walks.
+            engine_tlc(app_engine_tlc_git_gateway EngineGitGateway EngineGitGateway.cfg pass NODEADLOCK)
+            foreach(w IN ITEMS "Stranger OnlyTheNamedRun" "NoWidth AtMostItsWidth" "LateWord OneVoice" "StopLeaves NoneRunsStopped")
+                string(REPLACE " " ";" w "${w}")
+                list(GET w 0 fault)
+                list(GET w 1 broken)
+                engine_tlc(app_engine_tlc_git_gateway_${fault} EngineGitGateway
+                           witnesses/WEngineGitGateway${fault}.cfg invariant PROPERTY ${broken} NODEADLOCK)
+            endforeach()
+            foreach(seed IN ITEMS 1 2 3)
+                engine_tlc(app_engine_tlc_git_gateway_trace_${seed} EngineGitGatewayTrace EngineGitGatewayTrace.cfg pass
+                           WALK app_engine_git_gateway_walk DATA EngineGitGatewayTraceData SEED ${seed} STEPS 120)
+            endforeach()
+            engine_tlc(app_engine_tlc_git_gateway_trace_said EngineGitGatewayTrace EngineGitGatewayTrace.cfg
+                       invariant PROPERTY Matches
+                       WALK app_engine_git_gateway_walk DATA EngineGitGatewayTraceData SEED 1 STEPS 120 FAULTY said)
+            engine_tlc(app_engine_tlc_git_gateway_trace_step EngineGitGatewayTrace EngineGitGatewayTrace.cfg deadlock
+                       WALK app_engine_git_gateway_walk DATA EngineGitGatewayTraceData SEED 1 STEPS 60 FAULTY step)
             # The protected paths of a project several commands run in (ProtectedProject).
             engine_tlc(app_engine_tlc_protected_paths EngineProtectedPaths EngineProtectedPaths.cfg pass NODEADLOCK)
             engine_tlc(app_engine_tlc_protected_paths_own_before EngineProtectedPaths

@@ -542,6 +542,18 @@ void add_no_keychain_git_env(std::map<std::string, std::string>& env) {
     env["GIT_CONFIG_COUNT"] = std::to_string(count + 1);
 }
 
+void add_git_settings_env(std::map<std::string, std::string>& env, const GitSettings& git) {
+    std::size_t count = 0;
+    if (const auto it = env.find("GIT_CONFIG_COUNT"); it != env.end()) count = static_cast<std::size_t>(std::stoul(it->second));
+    for (const auto& [key, value] : git.config) {
+        env["GIT_CONFIG_KEY_" + std::to_string(count)] = key;
+        env["GIT_CONFIG_VALUE_" + std::to_string(count)] = value;
+        ++count;
+    }
+    if (count > 0) env["GIT_CONFIG_COUNT"] = std::to_string(count);
+    for (const auto& [name, value] : git.environment) env[name] = value;
+}
+
 std::map<std::string, std::string> build_process_env(Harness harness, std::string_view account_home,
                                                      const std::map<std::string, std::string>& base_env,
                                                      bool admin, std::optional<int> claude_token_fd,
@@ -1131,9 +1143,10 @@ std::vector<std::string> claude_effort_args(std::string_view effort) {
     return {"--effort=" + std::string(effort)};
 }
 
-std::string codex_shell_no_keychain_setting() {
+std::string codex_shell_git_setting(const GitSettings& git) {
     std::map<std::string, std::string> env;
     add_no_keychain_git_env(env);
+    add_git_settings_env(env, git);
     std::string out = "shell_environment_policy.set={";
     bool first = true;
     for (const auto& [name, value] : env) {
@@ -1174,9 +1187,9 @@ std::vector<std::string> codex_config_overrides(const WallOptions& wall, std::st
             out.push_back("sandbox_workspace_write.writable_roots=" + JsonValue(std::move(roots)).dump());
         }
     }
-    // Walled and admin alike, as v1: the no-keychain names again for Codex's shell (codex_shell_no_keychain_setting).
+    // Walled and admin alike, as v1: git's settings again for Codex's shell (codex_shell_git_setting).
     out.push_back("-c");
-    out.push_back(codex_shell_no_keychain_setting());
+    out.push_back(codex_shell_git_setting(wall.git));
     if (with_project_tools) {
         out.push_back("-c");
         out.push_back("features.multi_agent=true");
@@ -1813,6 +1826,7 @@ Status build_launch_spec(const HarnessLaunchOptions& opts, HarnessLaunchSpec& ou
     out.cwd = opts.wall.cwd.empty() ? opts.account_home : opts.wall.cwd;
     out.env = build_process_env(opts.harness, opts.account_home, opts.base_env, opts.wall.admin,
                                 opts.claude_token_fd, opts.wall.tmp_dir);
+    if (opts.harness != Harness::Mock) add_git_settings_env(out.env, opts.wall.git);
 
     std::vector<std::string> inner;
     switch (opts.harness) {
