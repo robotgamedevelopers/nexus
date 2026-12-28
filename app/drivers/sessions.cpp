@@ -3297,24 +3297,37 @@ Status DriverSessionManager::push_pending_steers(Runtime& rt, std::uint64_t now_
     if (!rt.unsent_prompt.empty()) {
         // The turn's own prompt first, once Claude's own turn has ended.
         if (rt.adapter->prompt_waits()) return Status::ok();
-        const bool model_first = muse_model_changed(rt);
-        if (!model_first) {
-            if (Status ps = record_peer_write(rt, rt.unsent_peer_give); !ps.is_ok()) return ps;
-        }
-        const std::string prompt = std::exchange(rt.unsent_prompt, {});
-        if (!model_first) {
-            // After a write attempt delivery can be uncertain.
-            rt.deferred_person_prompt.reset();
-            rt.unsent_peer_text.clear();
-            rt.unsent_peer_give = 0;
-        }
-        const Status written = model_first ? send_muse_model(rt, prompt) : rt.proc->write_line(prompt);
-        if (written.is_ok() && model_first) return Status::ok();  // the prompt waits again
-        if (!written.is_ok()) {
-            // Recorded as open and never sent: a driver that takes no line is ended, and the exit path cuts the turn
-            // with it, told to the AI as any cut turn is.
-            kill_and_reap(rt);
+        if (muse_model_changed(rt)) {
+            // A model request does not send the prompt. Its answer will try this block again.
+            if (!send_muse_model(rt, std::exchange(rt.unsent_prompt, {})).is_ok()) kill_and_reap(rt);
             return Status::ok();
+        }
+        if (Status ps = record_peer_write(rt, rt.unsent_peer_give); !ps.is_ok()) return ps;
+
+        // A throw or an ambiguous write must not leave an exact retry on the exit path.
+        const auto prompt = std::exchange(rt.unsent_prompt, {});
+        auto person = std::exchange(rt.deferred_person_prompt, std::nullopt);
+        auto peer = std::exchange(rt.unsent_peer_text, {});
+        const auto give = std::exchange(rt.unsent_peer_give, 0);
+        const auto written = rt.proc->write_line_with_evidence(prompt);
+        if (!written.status.is_ok()) {
+            if (!written.definitely_unwritten || (!person && peer.empty())) {
+                kill_and_reap(rt);
+                return Status::ok();
+            }
+            // The harness accepted no bytes. Close it now: reset_dead_driver puts the already
+            // shown opener ahead of unwritten steers and clears the turn's receipts in one commit.
+            rt.deferred_person_prompt = std::move(person);
+            rt.unsent_peer_text = std::move(peer);
+            rt.unsent_peer_give = give;
+            take_back_ended_notice(rt);
+            Status saved = handle_driver_crash(rt.snap.config.session_id, "the driver refused its first prompt write");
+            if (!saved.is_ok()) {
+                // The process is gone. Retry the resulting snapshot before another poll can drain it.
+                rt.output_checkpoint_before = rt.snap.transcript.stored_as();
+                start_what_waits(rt);
+            }
+            return saved;
         }
     }
     const bool mcp_busy = rt.snap.mcp_wait_active || rt.adapter->has_active_mcp_call();
@@ -4688,6 +4701,7 @@ Status DriverSessionManager::poll_driver(Runtime& rt, const std::string& session
     // is not the new one's.
     const std::uint64_t reading = rt.driver_number;
     for (const auto& ln : lines) {
+        if (!rt.proc) return Status::ok();  // a rejected deferred write ended this driver
         if (rt.restart && !says_up) says_up = line_says_up(rt.snap.config.harness, ln);
         if (rt.codex_boot != Runtime::CodexBoot::Ready) {
             Status bs = advance_codex_boot(rt, ln, now_ms);
@@ -5124,7 +5138,8 @@ Status DriverSessionManager::handle_driver_crash(const std::string& session_id, 
     const bool had_open = (rt.snap.open_turn != 0);
     const bool had_work = had_open || rt.snap.child_count > 0 || rt.snap.durable_live;
     const bool at_work = had_open && rt.discard_steers_for_turn != rt.snap.open_turn &&
-                         (!rt.deferred_person_prompt || rt.snap.child_count > 0 || rt.adapter->own_turn_running());
+                         ((!rt.deferred_person_prompt && rt.unsent_peer_text.empty()) || rt.snap.child_count > 0 ||
+                          rt.adapter->own_turn_running());
     reset_dead_driver(rt);
     rt.snap.driver_down = true;
     rt.snap.return_carried = false;
@@ -5492,7 +5507,7 @@ Status DriverSessionManager::feed_raw_chunk(const std::string& session_id, proto
     };
     Status scan_st = reader.scan(chunk, [&](std::string_view line) {
         if (rt.stopped_for_oversized_line) return Status::ok();
-        if (read_from && rt.proc && !same_process()) return Status::ok();  // as poll_session: replaced by a fresh driver
+        if (read_from && !same_process()) return Status::ok();  // the driver ended or was replaced
         if (rt.codex_boot != Runtime::CodexBoot::Ready) {
             Status bs = advance_codex_boot(rt, line, now_ms);
             if (bs.is_ok() && rt.codex_boot == Runtime::CodexBoot::Ready)
