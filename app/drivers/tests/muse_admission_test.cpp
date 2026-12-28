@@ -580,7 +580,7 @@ void admission_predicate_words_and_lines() {
         CHECK(muse_admission::admission_wait_ms(tries) == 5000);
     }
     CHECK(muse_admission::busy_words(full) == "host command admission capacity 4 is exhausted");
-    CHECK(muse_admission::busy_words(parse("{\"message\":\"a\n b\t\tc\"}")) == "a b c");
+    CHECK(muse_admission::busy_words(parse(R"({"message":"a\n b\t\tc"})")) == "a b c");
     CHECK(muse_admission::busy_words(parse("{}")) == "busy");
     CHECK(muse_admission::busy_words(parse(R"({"message":""})")) == "busy");
     {

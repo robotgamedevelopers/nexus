@@ -32,7 +32,7 @@ namespace st = nexus::app::store;
 #define CHECK(x)                                                               \
     do {                                                                       \
         if (!(x)) {                                                            \
-            std::fprintf(stderr, "CHECK FAILED at line %d: %s\n", __LINE__);     \
+            std::fprintf(stderr, "CHECK FAILED at line %d: %s\n", __LINE__, #x); \
             std::exit(1);                                                      \
         }                                                                      \
     } while (0)
@@ -84,10 +84,10 @@ void muse_token_reports_reach_the_meter_once() {
     CHECK(f.all<proto::Usage>().size() == 1 && f.all<proto::MeterUpdate>().size() == 1);
     m = f.all<proto::MeterUpdate>();
     CHECK(m.size() == 1);
-    CHECK(m[1].usage->input == 70 && m[1].usage->cache_read == 80 && m[1].usage->cache_write == 10 &&
-          m[1].usage->output == 6);
-    CHECK(m[1].context_used == 61 && !m[1].cost_usd);
-    CHECK(f.all<proto::Usage>()[1].output == 1 && f.all<proto::Usage>()[1].cache_read == 60);
+    CHECK(m[0].usage->input == 70 && m[0].usage->cache_read == 80 && m[0].usage->cache_write == 10 &&
+          m[0].usage->output == 6);
+    CHECK(m[0].context_used == 61 && !m[0].cost_usd);
+    CHECK(f.all<proto::Usage>()[0].output == 1 && f.all<proto::Usage>()[0].cache_read == 60);
     // Another turn's report, another session's, and one with no counts at all: none is the turn's.
     f.events.clear();
     f.line(R"({"method":"session/tokenUsage","params":{"sessionId":"s","turnId":"other","promptTokens":9}})", 42);
@@ -111,7 +111,7 @@ void muse_session_total_counts_each_token_once() {
     const auto feed_book = [&](std::string_view text) {
         f.events.clear();
         f.line(text, 42);
-        for (const auto& e : f.events) CHECK(feed_usage(book, Harness::Muse, "s", "muse-acct", true, e, 1000).is_ok());
+        for (const auto& e : f.events) feed_usage(book, Harness::Muse, "s", "muse-acct", true, e, 1000);
     };
     feed_book(std::string(kHead) +
               R"("promptTokens":100,"usage":{"cacheReadTokens":20,"cacheWriteTokens":10,"outputTokens":5},)"

@@ -52,7 +52,7 @@ inline std::optional<proto::MeterUpdate> MuseMeter::report(const JsonValue& para
     if (input && write) *input -= std::min(*input, *write);
     // v1 Turn.tokens (driver.py:1442-1448): one report's counts added, each
     // capped at 2**53 - 1.
-    constexpr std::uint64_t kMost = (std::uint64_t{1} << 53) - 1;
+    static constexpr std::uint64_t kMost = (std::uint64_t{1} << 53) - 1;
     const auto add = [](std::optional<std::uint64_t>& to, const std::optional<std::uint64_t>& more) {
         if (more && *more <= kMost) to = std::min(kMost, to.value_or(0) + *more);
     };
