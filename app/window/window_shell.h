@@ -18,6 +18,7 @@
 #include "problem_lines.h"
 #include "transcript_control.h"
 #include "transcript.h"
+#include "transcript_follower.h"
 #include "widget_renderer.h"
 #include "window_picker.h"
 
@@ -424,6 +425,7 @@ private:
         std::uint64_t mark = 0;     // WindowSync::catch_up_mark then
     };
     std::map<std::uint64_t, ShownPrompts> shown_prompts_;
+    void hear_transcript(const sync::WindowSync& win, std::uint64_t session_id, ShownPrompts& shown, bool news);
     std::uint64_t sync_pass_ = 1;
     WidgetRenderer renderer_;
     std::uint64_t rendered_tab_id_ = 0;

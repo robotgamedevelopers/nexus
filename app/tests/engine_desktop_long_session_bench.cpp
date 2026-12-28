@@ -97,8 +97,8 @@ void run(const char* repo_root) {
     longest = 0.0;
     at = Clock::now();
     for (int i = 0; i < 600; ++i) {
-        core::interface::Input wheel;
-        wheel.kind = core::interface::InputKind::scroll;
+        nexus::core::interface::Input wheel;
+        wheel.kind = nexus::core::interface::InputKind::scroll;
         wheel.x = kW * 0.5f;
         wheel.y = kH * 0.4f;
         wheel.dy = 200'000.0f;

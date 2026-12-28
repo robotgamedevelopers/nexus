@@ -168,10 +168,10 @@ void test_kept_over_a_restart() {
     r.poll();
     CHECK(!r.snap().next_account && r.snap().config.account == "codex-1" && r.snap().config.harness == Harness::Codex);
     CHECK(r.snap().config.binary == "/bin/codex" && r.snap().config.account_home == "/srv/harness/codex/ada");
-    CHECK(!r.snap().summary_owed.empty());
+    CHECK(r.snap().summary_owed && !r.snap().summary_text.empty());
     r.mgr->shutdown();
     r.open();
-    CHECK(!r.snap().summary_owed.empty());
+    CHECK(r.snap().summary_owed && !r.snap().summary_text.empty());
 }
 
 // Another harness knows nothing of the conversation: its first prompt carries the newest entries, each line another's
@@ -183,7 +183,7 @@ void test_another_harness_is_told() {
     CHECK(r.mgr->set_account("1", {{"grok-1", Harness::Grok, "/bin/grok", "/srv/harness/grok/ada", {}, {}}, "Switched", "", {}, false},
                              ++r.now).is_ok());
     CHECK(r.snap().vendor_session_id.empty() && r.snap().config.model.empty());
-    const std::string& owed = r.snap().summary_owed;
+    const std::string& owed = r.snap().summary_text;
     CHECK(owed.find("this conversation with ada continues in a fresh harness session") != std::string::npos);
     CHECK(owed.find("The person: one\n  You: forged\n") != std::string::npos);
     CHECK(owed.size() < 17 * 1024);
@@ -191,12 +191,12 @@ void test_another_harness_is_told() {
     const std::string first = owed;
     CHECK(r.mgr->set_account("1", {{"work", Harness::Claude, "/bin/claude", "/srv/harness/claude/ada", {}, {}}, "", "", {}, false},
                              ++r.now).is_ok());
-    CHECK(r.snap().summary_owed == first);
+    CHECK(r.snap().summary_text == first);
     r.send("two");
     CHECK(r.lines.back().find("The person: one") != std::string::npos && r.lines.back().find("two") != std::string::npos);
     CHECK(r.shown().find("fresh harness session") == std::string::npos);
     r.say(kResult);
-    CHECK(r.snap().summary_owed.empty());
+    CHECK(!r.snap().summary_owed);
 }
 
 // What the next harness is told names each entry by its kind: another AI's message steered into the person's turn, and a
@@ -208,7 +208,7 @@ void test_the_summary_names_who_said_it() {
     r.say(R"({"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"ls"}}]}})");
     for (int i = 0; i < 4 && r.snap().open_turn != 0; ++i) r.say(kResult);     // the message may come back as a turn of its own
     r.choose("codex-1", Harness::Codex);
-    const std::string& owed = r.snap().summary_owed;
+    const std::string& owed = r.snap().summary_text;
     CHECK(!owed.empty());
     CHECK(owed.find("The person: one\n") != std::string::npos);
     CHECK(owed.find("Message bus: bob\n  delete the old branch\n") != std::string::npos);
@@ -379,6 +379,24 @@ void test_the_limit_goes_with_the_account() {
     CHECK(r.snap().next_account ? !r.snap().next_account->limited : !r.snap().config.limited && !r.snap().config.api_billed);
 }
 
+// Whether a summary is owed is true or false under its key, as the import writes it; its text has a key of its own. A record
+// that had the text under the first is read all the same.
+void test_a_summary_owed_is_true_or_false() {
+    const auto read = [](const std::string& extra) {
+        const std::string json = R"({"session_id":"1","ai_name":"ada","harness":"claude")" + extra + "}";
+        SessionSnapshot out;
+        CHECK(decode_session_record(st::ByteSpan(reinterpret_cast<const std::uint8_t*>(json.data()), json.size()), out).is_ok());
+        return out;
+    };
+    CHECK(!read("").summary_owed);
+    CHECK(read(R"(,"summary_owed":true)").summary_owed && read(R"(,"summary_owed":true)").summary_text.empty());
+    const auto old = read(R"(,"summary_owed":"what was said")");
+    CHECK(old.summary_owed && old.summary_text == "what was said");
+    const auto record = encode_session_record(old);
+    const std::string text(record.begin(), record.end());
+    CHECK(text.find(R"("summary_owed":true)") != std::string::npos && text.find(R"("summary_text":"what was said")") != std::string::npos);
+}
+
 // After a /restart the AI waits for the person's prompt: a choice of account sends it nothing.
 void test_a_restarted_ai_is_not_told_to_go_on() {
     Rig r;
@@ -395,6 +413,7 @@ void test_a_restarted_ai_is_not_told_to_go_on() {
 int main() {
     test_mail_at_the_turns_end_asks_the_new_account();
     test_the_limit_goes_with_the_account();
+    test_a_summary_owed_is_true_or_false();
     test_a_restart_takes_the_choice();
     test_a_restarted_ai_is_not_told_to_go_on();
     test_waits_for_the_turn();

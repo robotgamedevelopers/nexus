@@ -81,11 +81,11 @@ std::string summary_of(const SessionSnapshot& snap) {
     return text + "[nexus: the prompt follows.]\n\n";
 }
 
-// The one place that says a summary is owed, before the harness's next prompt. The import's record has it as true or false
-// and makes the text as the prompt goes (#2489): where that is in, this sets it.
+// The one place that says a summary is owed, before the harness's next prompt.
 void owe_summary(SessionSnapshot& snap, const std::string& heading = {}) {
-    snap.summary_owed = summary_of(snap);
-    if (!snap.summary_owed.empty()) snap.summary_owed = heading + snap.summary_owed;
+    snap.summary_text = summary_of(snap);
+    snap.summary_owed = !snap.summary_text.empty();
+    if (snap.summary_owed) snap.summary_text = heading + snap.summary_text;
 }
 
 // The one place that puts a session on another account: what held it on the old one, a sign-in, a limit, a driver that was
@@ -181,7 +181,7 @@ Status DriverSessionManager::apply_next_account(Runtime& rt, std::uint64_t now_m
     snap.next_account.reset();
     if (snap.config.harness != next.harness) {
         // One switched again before its first turn has said nothing there: the summary owed is still the whole of it.
-        if (snap.summary_owed.empty()) owe_summary(snap);
+        if (!snap.summary_owed) owe_summary(snap);
         snap.vendor_session_id.clear();
         snap.config.model = next.model;
         snap.config.effort = next.effort;
@@ -242,7 +242,9 @@ Status DriverSessionManager::compact_session(const std::string& session_id, std:
     next.child_models.clear();
     next.child_efforts.clear();
     next.driver_alive = false;
-    next.durable_live = false;
+    // As clear_session_context: what is owed of ended work goes with it, and so does the mark of the driver about to end.
+    if (next.ended.turn != 0) next.ended.resend(2);
+    next.durable_live = rt.proc != nullptr;
     next.last_driver_pid = 0;
     next.vendor_session_id.clear();
     if (next.goal_next_ms == 0) next.goal.clear();      // held by the harness's own conversation, which ends; nexus's own goes on
@@ -250,16 +252,23 @@ Status DriverSessionManager::compact_session(const std::string& session_id, std:
     // Compacted again before a turn, the whole conversation is still here to tell.
     owe_summary(next, "[nexus: The person compacted this conversation at " + utc_of(now_ms) + ".]\n\n");
     if (Status ps = persist_session(next); !ps.is_ok()) return ps;
-    if (rt.proc) {
-        (void)rt.proc->terminate(true);
+    const bool had_driver = rt.proc != nullptr;
+    if (had_driver) {
+        end_driver_now(rt, now_ms);
         rt.proc.reset();
+        next.ended = std::move(rt.snap.ended);
     }
+    next.durable_live = false;
     rt.started_key.clear();
     ++rt.driver_number;     // what is left of the old driver's output is not the next one's
     rt.settings = {};
     end_start_wait(rt);
     rt.snap = std::move(next);
     reset_dead_driver(rt);
+    rt.recovery.settle();
+    if (had_driver) {
+        if (Status ps = persist_session(rt.snap); !ps.is_ok()) return ps;
+    }
     what = Compacted::Done;
     log_line("nexus drivers[" + session_id + "]: compacted by the person's /compact");
     return Status::ok();
@@ -287,7 +296,7 @@ Status DriverSessionManager::set_aside_session(const std::string& session_id, st
     auto& snap = rt.snap;
     const auto heir = carry_to == session_id ? sessions_.end() : sessions_.find(carry_to);
     if (rt.proc) {
-        (void)rt.proc->terminate(true);
+        end_driver_now(rt, last_now_ms_);
         rt.proc.reset();
         release_runtime_seat_mcp(rt);
     }
@@ -298,7 +307,11 @@ Status DriverSessionManager::set_aside_session(const std::string& session_id, st
         if (persons || heir == sessions_.end()) {
             unsent.push_back(std::move(text));
         } else {
-            heir->second.snap.queue.push_back(SessionSnapshot::QueuedPrompt{std::move(text), true, false, false, std::move(shows)});
+            SessionSnapshot::QueuedPrompt mail;
+            mail.text = std::move(text);
+            mail.is_peer = true;
+            mail.bus_shown = std::move(shows);
+            heir->second.snap.queue.push_back(std::move(mail));
             ++carried;
         }
     };
@@ -323,6 +336,8 @@ Status DriverSessionManager::set_aside_session(const std::string& session_id, st
     rt.start_owed_since_ms.reset();
     rt.work_owed = false;
     end_start_wait(rt);
+    rt.recovery.settle();
+    snap.go_on_owed = false;
     rt.go_on_owed = false;      // a login that lands sends a closed session nothing, loaded again or not
     snap.closed = true;
     snap.await_person = false;

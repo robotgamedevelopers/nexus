@@ -37,7 +37,9 @@ inline std::size_t give_back_steers(SessionSnapshot& snap, bool stopped_turn,
     const auto give = [&](std::string text, bool person, std::optional<std::vector<std::string>> shown) {
         const bool command = person && goals && text.rfind("/goal ", 0) == 0;
         if (command && goals_back != nullptr) ++*goals_back;
-        back.push_back(SessionSnapshot::QueuedPrompt{std::move(text), !person, false, command, std::move(shown), command});
+        SessionSnapshot::QueuedPrompt again{std::move(text), !person, false, command, std::move(shown)};
+        again.command = command;
+        back.push_back(std::move(again));
     };
     for (auto& u : untaken) {
         if (stopped_turn && !stop_rule::keptByStop(!u.person)) continue;

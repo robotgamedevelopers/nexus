@@ -121,13 +121,13 @@ void test_a_fresh_session_told_the_conversation() {
 void test_twice_and_before_any_turn() {
     Rig r;
     CHECK(r.compact() == Compacted::Done);
-    CHECK(r.snap().summary_owed.empty());                   // nothing was said yet
+    CHECK(!r.snap().summary_owed);                   // nothing was said yet
     r.send("blue");
     r.say(kResult);
     CHECK(r.compact() == Compacted::Done);
-    const std::string owed = r.snap().summary_owed;
+    const std::string owed = r.snap().summary_text;
     CHECK(r.compact() == Compacted::Done);
-    CHECK(r.snap().summary_owed == owed);                   // not a summary of a summary
+    CHECK(r.snap().summary_text == owed);                   // not a summary of a summary
 }
 
 void test_refused_at_work() {
@@ -138,7 +138,7 @@ void test_refused_at_work() {
     r.send("green");
     CHECK(r.snap().queue.size() == 1);
     CHECK(r.compact() == Compacted::AtWork);
-    CHECK(r.snap().queue.size() == 1 && r.snap().summary_owed.empty());
+    CHECK(r.snap().queue.size() == 1 && !r.snap().summary_owed);
     auto what = Compacted::Done;
     CHECK(!r.mgr->compact_session("9", kNow, what).is_ok());
 }
@@ -150,7 +150,7 @@ void test_while_a_restart_starts() {
     r.say(kResult);
     CHECK(r.mgr->restart_driver("1", ++r.now).is_ok());
     CHECK(r.compact() == Compacted::Starting);
-    CHECK(r.snap().summary_owed.empty());
+    CHECK(!r.snap().summary_owed);
 }
 
 // The write fails: the driver and the conversation are as they were.
@@ -162,7 +162,7 @@ void test_a_failed_write_ends_nothing() {
     r.mem.fail_next_write(4);
     auto what = Compacted::Done;
     CHECK(!r.mgr->compact_session("1", kNow, what).is_ok() && what != Compacted::Done);
-    CHECK(r.snap().driver_alive && r.snap().vendor_session_id == "vendor-1" && r.snap().summary_owed.empty());
+    CHECK(r.snap().driver_alive && r.snap().vendor_session_id == "vendor-1" && !r.snap().summary_owed);
 }
 
 // Out of credits the command is answered all the same, and the hold stays.
