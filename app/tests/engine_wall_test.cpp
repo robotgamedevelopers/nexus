@@ -2443,6 +2443,79 @@ done
                     }
                     CHECK(claude_tmps.size() == 2);
 
+                    // A room harness can read its managed room and write its own state. Only the project
+                    // shell should be granted the checkout. Inspect the real plan without running it.
+                    struct RoomHarness {
+                        drv::Harness harness;
+                        const char* data;
+                        const char* tmp;
+                    };
+                    const RoomHarness room_harnesses[] = {
+                        {drv::Harness::Antigravity, ".gemini", "tmp"},
+                        {drv::Harness::Grok, ".grok", ".grok/tmp"},
+                        {drv::Harness::Muse, ".config/muse", "tmp"},
+                    };
+                    const auto under = [](const std::string& path, const std::string& directory) {
+                        return path == directory || directory == "/" ||
+                               path.compare(0, directory.size() + 1, directory + "/") == 0;
+                    };
+                    const std::string checkout = fs::canonical(ada_work).string();
+                    for (const auto& [harness, data, tmp] : room_harnesses) {
+                        const std::string name(drv::harness_name(harness));
+                        const fs::path account_home = prod_state / "harness" / name / "ada";
+                        for (const char* sub : {"room", data, tmp}) {
+                            fs::create_directories(account_home / sub);
+                        }
+                        const std::string room = fs::canonical(account_home / "room").string();
+                        const std::string vendor_data = fs::canonical(account_home / data).string();
+                        const std::string vendor_tmp = fs::canonical(account_home / tmp).string();
+                        drv::SessionConfig cfg;
+                        cfg.session_id = "room-plan-" + name;
+                        cfg.ai_name = "ada";
+                        cfg.account = "acct1";
+                        cfg.harness = harness;
+                        cfg.binary = "/bin/sh";
+                        cfg.account_home = account_home.string();
+                        cfg.project_dir = checkout;
+                        cfg.limited = true;
+                        drv::HarnessLaunchOptions options;
+                        options.harness = harness;
+                        options.binary = cfg.binary;
+                        options.account_home = cfg.account_home;
+                        options.wall.cwd = room;
+                        options.wall.limited = true;
+                        bool seen = false;
+                        custom_enf.set_post_build_plan_hook_for_test([&](nexus::app::wall::WallPlan& plan) {
+                            seen = true;
+                            const auto covers = [&](const auto& roots, const std::string& path) {
+                                return std::any_of(roots.begin(), roots.end(), [&](const auto& grant) {
+                                    return under(path, grant);
+                                });
+                            };
+                            const auto overlaps_checkout = [&](const auto& roots) {
+                                return std::any_of(roots.begin(), roots.end(), [&](const auto& grant) {
+                                    return under(checkout, grant) || under(grant, checkout);
+                                });
+                            };
+                            CHECK(plan.resolved_cwd == room);
+                            CHECK(covers(plan.read_dirs, room));
+                            CHECK(!covers(plan.write_dirs, room));
+                            CHECK(!overlaps_checkout(plan.read_dirs));
+                            CHECK(!overlaps_checkout(plan.write_dirs));
+                            CHECK(covers(plan.write_dirs, vendor_data));
+                            CHECK(covers(plan.write_dirs, vendor_tmp));
+                        });
+                        std::vector<std::string> argv{cfg.binary};
+                        std::vector<int> fds;
+                        const auto wrapped = custom_enf.wrap_driver(cfg, options, argv, fds);
+                        custom_enf.set_post_build_plan_hook_for_test(nullptr);
+                        for (int fd : fds) ::close(fd);
+                        if (!seen || !wrapped.is_ok()) {
+                            std::fprintf(stderr, "room wall plan (%s): %s\n", name.c_str(), wrapped.message().c_str());
+                        }
+                        CHECK(seen && wrapped.is_ok());
+                    }
+
                     // ais.json's limit_keeps_out about the AI's own directory: a place that holds it does not keep the AI
                     // from starting; a directory of the roster inside that place is still refused; a place inside its
                     // directory is denied where the system can hold that (macOS), and refused where it can not.
