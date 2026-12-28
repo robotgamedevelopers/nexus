@@ -1705,6 +1705,7 @@ Status UnifiedServerEngine::open_components(
         return refuse(Status{Code::invalid, 0, gate.message + (gate.fix.empty() ? "" : "; " + gate.fix)});
     }
     roster_files_present_ = false;
+    roster_incomplete_ = false;
     roster_aside_pending_.clear();
     roster_aside_shown_.clear();
     ConfiguredRoster loaded;
@@ -1721,6 +1722,7 @@ Status UnifiedServerEngine::open_components(
     roster_account_lists_ = loaded.account_lists;
     roster_account_names_ = std::move(loaded.account_names);
     roster_files_present_ = loaded.files_present;
+    roster_incomplete_ = loaded.incomplete;
     std::error_code ec;
     std::filesystem::create_directories(cfg_.state_dir + "/store", ec);
     std::filesystem::create_directories(cfg_.state_dir + "/vault", ec);
@@ -2074,7 +2076,7 @@ Status UnifiedServerEngine::open_components(
     platform_wall_ptr->set_login_seed_policy(
         [this](std::string_view acct, std::string_view ai_name, std::vector<std::string>& out_all_ais) -> bool {
             out_all_ais = roster_ais_;
-            if (acct.empty() || ai_name.empty()) return false;
+            if (roster_incomplete_ || acct.empty() || ai_name.empty()) return false;
             const std::string winner =
                 migration::designated_login_seed_recipient(acct, roster_ais_, roster_accounts_);
             return !winner.empty() && winner == ai_name;
@@ -3513,6 +3515,7 @@ void UnifiedServerEngine::announce_store_log_damage() {
 
 void UnifiedServerEngine::close() {
     roster_files_present_ = false;
+    roster_incomplete_ = false;
     roster_aside_pending_.clear();
     roster_aside_shown_.clear();
     server_guid_.clear();
@@ -3960,11 +3963,13 @@ store::Status UnifiedServerEngine::publish_roster_sessions() {
                 if (!status.is_ok()) return status;
             }
         }
-        for (const char* prefix : {"session:", "primary:"}) {
-            for (const auto& record : tx.list("roster", prefix)) {
-                if (rows.count(record.key)) continue;
-                const auto removed = tx.erase("roster", record.key);
-                if (!removed.is_ok()) return removed;
+        if (!roster_incomplete_) {
+            for (const char* prefix : {"session:", "primary:"}) {
+                for (const auto& record : tx.list("roster", prefix)) {
+                    if (rows.count(record.key)) continue;
+                    const auto removed = tx.erase("roster", record.key);
+                    if (!removed.is_ok()) return removed;
+                }
             }
         }
         return store::Status::ok();
@@ -4506,6 +4511,7 @@ Status UnifiedServerEngine::reload_configured_roster() {
         return Status{Code::invalid, 0, "reload_configured_roster: accounts.json and ais.json not present"};
     }
     roster_files_present_ = true;
+    roster_incomplete_ = loaded.incomplete;
     roster_owner_ = std::move(loaded.owner);
     roster_org_ = std::move(loaded.workspace_org);
     roster_admin_ = std::move(loaded.admin_name);
@@ -5966,7 +5972,7 @@ std::string UnifiedServerEngine::handle_rpc_inner(
         return R"seat({"ok":false,"error":"REFUSED: seat ')seat" + caller_ai +
                R"seat(' is unusable (failed vault load at startup)"})seat";
     }
-    if (!roster_ais_.empty()) {
+    if (roster_incomplete_ || !roster_ais_.empty()) {
         const bool owner_caller = !roster_owner_.empty() && caller_ai == roster_owner_;
         bool member = owner_caller;
         if (!member) {
