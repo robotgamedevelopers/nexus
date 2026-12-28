@@ -353,6 +353,9 @@ foreach(seed 1 2 3 4 5 6)
     app_drivers_tlc(app_drivers_tlc_muse_host_trace_${seed} MuseHostTrace MuseHostTrace.cfg pass
                     WALK app_drivers_muse_host_walk DATA MuseHostTraceData SEED ${seed} STEPS 200)
 endforeach()
+# The live silent host holds its pending recovery until the exact quiet-close deadline.
+app_drivers_tlc(app_drivers_tlc_muse_host_trace_close_deadline MuseHostTrace MuseHostTrace.cfg pass
+                WALK app_drivers_muse_host_walk DATA MuseHostTraceData SEED 0 STEPS 1)
 # Seed 1 crosses an exit during model selection with prompts queued. The old trace model missed the host that starts.
 app_drivers_tlc(app_drivers_tlc_muse_host_trace_no_exit_polls MuseHostTrace
                 witnesses/WMuseHostNoExitPolls.cfg invariant PROPERTY TraceMatches
