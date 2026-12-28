@@ -148,6 +148,7 @@ struct SessionSnapshot {
         bool timer_only = false;
         std::uint64_t replay_order = 0;
         bool resumes_stopped_session = false;
+        bool restored_opener = false;  // mail steered into this person's deferred turn follows its opening prompt
     };
     std::deque<QueuedPrompt> queue;
     std::uint64_t stopped_open_turn = 0; // a durable /stop whose open turn has not ended yet

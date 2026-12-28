@@ -214,7 +214,9 @@ Bytes serialize_session(const SessionSnapshot& s, bool with_transcript,
         JsonValue::Object qo;
         qo["text"] = q.text;
         qo["is_peer"] = q.is_peer;
-        qo["is_wake"] = q.is_wake;
+        // An opener cannot be a wake. Keep this entry within the deferred marker's size.
+        if (q.restored_opener) qo["opener"] = true;
+        else qo["is_wake"] = q.is_wake;
         if (q.shown) qo["shown"] = true;
         if (q.bus_shown) qo["bus_shown"] = serialize_string_list(*q.bus_shown);
         if (q.give != 0) qo["give"] = JsonValue(q.give);
@@ -404,6 +406,7 @@ Status deserialize_session(ByteSpan raw, SessionSnapshot& out, bool* has_transcr
                    held && held->get_u64("turn") == out.open_turn && held->get_bool("shown").value_or(false)) {
             if (auto text = held->get_str("text"); text && !text->empty()) {
                 out.deferred_person_prompt = SessionSnapshot::QueuedPrompt{std::move(*text), false, false, true};
+                out.deferred_person_prompt->restored_opener = true;
                 out.deferred_person_prompt->resumes_stopped_session = held->get_bool("resumes_stopped_session").value_or(false);
             }
         }
@@ -434,6 +437,7 @@ Status deserialize_session(ByteSpan raw, SessionSnapshot& out, bool* has_transcr
                 qp.timer_only = item.get_bool("timer_only").value_or(false);
                 qp.replay_order = item.get_u64("replay_order").value_or(0);
                 qp.resumes_stopped_session = item.get_bool("resumes_stopped_session").value_or(false);
+                qp.restored_opener = !qp.is_peer && !qp.is_wake && qp.shown && item.get_bool("opener").value_or(false);
                 if (item.get("bus_shown") != nullptr) {
                     Status shown = deserialize_string_list(item.get("bus_shown"), "bus_shown", qp.bus_shown.emplace());
                     if (!shown.is_ok()) return shown;
@@ -468,7 +472,7 @@ void forget_turn_give(SessionSnapshot& snap, std::uint64_t give) {
 
 auto replay_queue_position(std::deque<SessionSnapshot::QueuedPrompt>& queue, std::uint64_t order) {
     auto at = queue.begin();
-    while (at != queue.end() && (at->is_wake || at->resumes_stopped_session)) ++at;
+    while (at != queue.end() && (at->is_wake || at->resumes_stopped_session || at->restored_opener)) ++at;
     while (at != queue.end() && at->replay_order >= order) ++at;
     return at;
 }
@@ -2746,6 +2750,7 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
         SessionSnapshot::QueuedPrompt waits{std::move(scrubbed), is_peer, is_wake};
         if (queued != nullptr) {
             waits.shown = queued->shown;
+            waits.restored_opener = queued->restored_opener;
             waits.bus_shown = queued->bus_shown;
             waits.resumes_stopped_session = queued->resumes_stopped_session;
         }
@@ -2753,7 +2758,12 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
         waits.timer_only = timer_only;
         waits.replay_order = replay_order;
         auto at = (is_wake || waits.resumes_stopped_session) ? rt.snap.queue.begin() : rt.snap.queue.end();
-        if (waits.replay_order != 0) at = replay_queue_position(rt.snap.queue, waits.replay_order);
+        if (waits.restored_opener) {
+            at = rt.snap.queue.begin();
+            if (at != rt.snap.queue.end() && at->is_wake) ++at;
+        } else if (waits.replay_order != 0) {
+            at = replay_queue_position(rt.snap.queue, waits.replay_order);
+        }
         const auto inserted = rt.snap.queue.insert(at, std::move(waits));
         if (turn_out) *turn_out = 0;
         Status ps = persist_session_given(rt.snap, BusGivenAs::Queued);
@@ -2921,6 +2931,7 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
     if ((prompt_waits || model_waits) && !is_peer && !is_wake && !timer_only && attempt == 0 &&
         !prompt.empty() && !(queued && queued->bus_shown)) {
         rt.snap.deferred_person_prompt = SessionSnapshot::QueuedPrompt{scrub_text(prompt), false, false, true};
+        rt.snap.deferred_person_prompt->restored_opener = true;
         rt.snap.deferred_person_prompt->resumes_stopped_session = queued && queued->resumes_stopped_session;
         if (!queued_prompt_fits(rt, rt.snap.deferred_person_prompt->text, false)) {
             restore_in_memory();
