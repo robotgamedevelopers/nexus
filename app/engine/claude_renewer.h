@@ -155,6 +155,12 @@ private:
 // The endpoint of this build's TLS library. With none linked every request is one that never left, and says why.
 std::shared_ptr<TokenEndpoint> make_system_token_endpoint();
 
+// The longest one renewal runs after it started, on a disk that answers: to connect, to exchange, and the tries of its two
+// writes. And the longest it goes on, told to stop, while its request has not left.
+inline constexpr std::uint64_t kRenewalWorstMs = HttpsTokenEndpoint::kConnectMs + HttpsTokenEndpoint::kExchangeMs +
+                                                 2ULL * VaultClaudeSignInStore::kSeatTries * 100;
+inline constexpr std::uint64_t kRenewalStopMs = 1000;
+
 // 0.1 s on a worker's thread, never on the engine's loop.
 void renewal_pause();
 
@@ -173,6 +179,9 @@ struct RenewalPorts {
     TokenEndpoint& endpoint;
     std::function<std::optional<drivers::claude_renewal::OAuthSettings>()> settings;
     std::function<void(std::string_view step)> step;  // after each of the model's steps; may be empty
+    // Asked once, connected, just before the journal is written: false ends the run with nothing written or sent. May be
+    // empty.
+    std::function<bool()> may_send = {};
 };
 
 struct RenewalResult {

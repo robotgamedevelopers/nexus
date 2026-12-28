@@ -8,15 +8,28 @@
 #include "app/starlark/json_lite.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cstdio>
 #include <deque>
 #include <map>
 #include <memory>
 #include <utility>
+#include <vector>
 
 namespace nexus::app::engine {
 
+namespace {
+// A renewal that is out: written by its worker, read by the loop.
+struct RenewalOut {
+    std::uint64_t started_ms = 0;
+    std::atomic<bool> sending{false};  // its journal is being written, or its request is out
+    std::atomic<bool> over{false};     // nothing of it is left to do on the disk
+};
+}  // namespace
+
 struct ClaudeRenewalDesk {
+    std::atomic<bool> stopping{false};  // told to every run and lookup: it ends their connecting, never an exchange
+    std::vector<std::shared_ptr<RenewalOut>> out;
     ClaudeRenewals book;
     std::shared_ptr<TokenEndpoint> endpoint;  // the runs' own: each holds it to its end
     ClaudeUsageAsks asks;
@@ -123,6 +136,9 @@ void UnifiedServerEngine::open_claude_renewals() {
 void UnifiedServerEngine::tick_claude_renewals(std::uint64_t now_ms) {
     if (!claude_desk_ || roster_account_emails_.empty()) return;
     ClaudeRenewalDesk& desk = *claude_desk_;
+    if (desk.stopping.load()) return;
+    desk.out.erase(std::remove_if(desk.out.begin(), desk.out.end(), [](const auto& o) { return o->over.load(); }),
+                   desk.out.end());
     answer_usage(desk.asks.waited_out(now_ms));
     const bool soon = now_ms >= desk.looked_ms && now_ms - desk.looked_ms < kBookMs;  // a clock set back is not soon
     if (soon && !desk.book.urgent()) return;
@@ -151,21 +167,56 @@ void UnifiedServerEngine::tick_claude_renewals(std::uint64_t now_ms) {
         spec.conn = default_async_conn_;
         spec.tool_name = "claude-renewal";
         spec.started_at_ms = now_ms;
+        auto out = std::make_shared<RenewalOut>();
+        out->started_ms = now_ms;
+        desk.out.push_back(out);
         // No descriptor slot is waited for: an account has one run at a time, and its sessions wait while it is out.
-        spec.work = [where = std::move(where), ask = std::move(ask), endpoint = desk.endpoint, result,
-                     cli = use != accounts.end() ? use->binary : std::string()](const std::atomic<bool>& cancel) {
+        spec.work = [where = std::move(where), ask = std::move(ask), endpoint = desk.endpoint, result, out,
+                     keep = claude_desk_,  // kept to its end, for `stopping`: the coordinator's own flag cuts nothing here
+                     cli = use != accounts.end() ? use->binary : std::string()](const std::atomic<bool>&) {
+            struct Over {
+                std::shared_ptr<RenewalOut> out;
+                ~Over() { out->over.store(true); }
+            } over{out};
             VaultClaudeSignInStore store(where, renewal_pause);
             *result = renew_claude_sign_in(
-                {store, *endpoint, [&cli] { return drivers::claude_renewal::read_claude_oauth_settings_at(cli); }, {}},
-                ask, cancel);
+                {store, *endpoint, [&cli] { return drivers::claude_renewal::read_claude_oauth_settings_at(cli); },
+                 {},
+                 // Either this sees the stop, or claude_renewals_left_ms sees `sending`.
+                 [&out, &keep] {
+                     out->sending.store(true);
+                     if (!keep->stopping.load()) return true;
+                     out->sending.store(false);
+                     return false;
+                 }},
+                ask, keep->stopping);
             return std::string("ok");
         };
         spec.on_reply = [this, account = run.account, result](std::string) { finish_claude_renewal(account, *result); };
         if (const core::platform::Status st = jobs->submit(std::move(spec)); !st.ok()) {
+            out->over.store(true);
             result->why = "its job did not start: " + st.what;
             finish_claude_renewal(run.account, *result);
         }
     }
+}
+
+void UnifiedServerEngine::stop_claude_renewals() {
+    if (claude_desk_) claude_desk_->stopping.store(true);
+}
+
+std::uint64_t UnifiedServerEngine::claude_renewals_left_ms() const {
+    if (!claude_desk_) return 0;
+    const std::uint64_t now_ms = bus_clock_ ? bus_clock_->now_ms() : 0ULL;
+    std::uint64_t left = 0;
+    for (const auto& out : claude_desk_->out) {
+        if (out->over.load()) continue;
+        const std::uint64_t ran = now_ms > out->started_ms ? now_ms - out->started_ms : 0;
+        const std::uint64_t worst = ran < kRenewalWorstMs ? kRenewalWorstMs - ran : kRenewalStopMs;
+        const bool ends_now = claude_desk_->stopping.load() && !out->sending.load();
+        left = std::max(left, ends_now ? std::min(worst, kRenewalStopMs) : worst);
+    }
+    return left;
 }
 
 void UnifiedServerEngine::finish_claude_renewal(const std::string& account, RenewalResult& result) {
@@ -276,7 +327,7 @@ void UnifiedServerEngine::begin_claude_usage(const std::string& account, std::ui
     }
     if (stored.is != VerifiedStart::Is::token) return over("the account has no login that works");
     const auto jobs = shared_async_jobs();
-    if (!jobs) return over("the server is closing");
+    if (!jobs || desk.stopping.load()) return over("the server is closing");
 
     struct Lookup {
         vault::SecretBytes token;

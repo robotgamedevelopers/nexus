@@ -322,6 +322,10 @@ RenewalResult renew_claude_sign_in(RenewalPorts ports, const RenewalAsk& ask, co
 
     why.clear();
     const auto commit = [&]() -> bool {
+        if (ports.may_send && !ports.may_send()) {
+            why = "the server is stopping";
+            return false;
+        }
         const RenewalPhase phase = resend ? RenewalPhase::resending : RenewalPhase::sending;
         if (!ports.store.write(claude_record_in_phase(signed_in, phase), why)) {
             // The failed write may still be on the disk (a directory that could not be synced), and nothing will be

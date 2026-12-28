@@ -198,6 +198,11 @@ struct Rig {
         (void)eng->drivers().poll_session("7", 0, clock.now);
     }
     int grant() {
+        const engine::ClaudeSignIn got = stored();
+        return std::atoi(std::string(got.refresh_token.view_utf8()).c_str() + std::string("made-up-refresh-token-number-").size());
+    }
+    engine::RenewalPhase stored_phase() { return stored().phase; }
+    engine::ClaudeSignIn stored() {
         vault::VaultStore store((base / "vault").string());
         vault::PqIdentity id;
         vault::SecretBytes rec;
@@ -206,8 +211,7 @@ struct Rig {
         CHECK(store.load(false).ok() && store.load_local_identity("server", id).ok());
         CHECK(store.unwrap_secret({}, "server", "ACCT_WORK_VERIFIED_CLAUDE_JSON", id, rec).ok());
         CHECK_MSG(engine::read_claude_sign_in(rec, got, why), why);
-        const std::string t(got.refresh_token.view_utf8());
-        return std::atoi(t.c_str() + std::string("made-up-refresh-token-number-").size());
+        return got;
     }
 };
 
@@ -608,6 +612,70 @@ void a_look_never_holds_back_a_refusal() {
     CHECK(gone.looked.empty() && gone.wire->provider.requests == 1);
 }
 
+// The server's ordered stop. Nothing starts after it. A run that is still connecting sends nothing and its login is as it
+// was; one whose request has left saves its answer. While one is out the server can say how long it may take.
+void a_stop_starts_nothing_and_saves_what_left() {
+    {   // Asked before it: no run and no lookup starts, whoever waits.
+        Rig r(true, record_of(1, kStart));
+        r.clock.now += 9 * kHour;
+        CHECK(r.eng->claude_renewals_left_ms() == 0);
+        r.eng->stop_claude_renewals();
+        CHECK(r.person("first").is_ok());
+        r.ask_usage();
+        CHECK(r.look() == 0 && r.look(60000) == 0);
+        CHECK(r.wire->provider.requests == 0 && r.looked.empty() && r.grant() == 1 && r.snap().queue.size() == 1);
+    }
+    {   // Told before its job ran, or as it connects: nothing is sent, and nothing in the record says that it was.
+        for (const bool connecting : {false, true}) {
+            Rig r(true, record_of(1, kStart));
+            r.clock.now += 9 * kHour;
+            CHECK(r.person("first").is_ok());
+            (void)r.eng->tick_bus();
+            CHECK(r.eng->claude_renewals_left_ms() == engine::kRenewalWorstMs);
+            r.clock.now += 5000;
+            CHECK(r.eng->claude_renewals_left_ms() == engine::kRenewalWorstMs - 5000);
+            const auto was = r.wire->backend.script.on_op;
+            if (connecting) {
+                r.wire->backend.script.on_op = [&](const char* op) {
+                    was(op);
+                    if (std::string(op) == "connect") r.eng->stop_claude_renewals();
+                };
+            } else {
+                r.eng->stop_claude_renewals();
+                CHECK(r.eng->claude_renewals_left_ms() == engine::kRenewalStopMs);
+            }
+            CHECK(r.jobs() == 1);
+            CHECK(r.eng->claude_renewals_left_ms() == 0);
+            CHECK(r.wire->provider.requests == 0 && r.grant() == 1 && r.stored_phase() == engine::RenewalPhase::rest);
+            CHECK(!r.snap().sign_in_held);
+        }
+    }
+    {   // Told while the provider has the request: the answer is saved, then the server ends, and the next one goes on.
+        Rig r(true, record_of(1, kStart));
+        r.clock.now += 9 * kHour;
+        CHECK(r.person("first").is_ok());
+        (void)r.eng->tick_bus();
+        bool during = false;
+        r.wire->on_answered = [&] {
+            during = true;
+            r.eng->stop_claude_renewals();
+            CHECK(r.stored_phase() == engine::RenewalPhase::sending);
+            CHECK(r.eng->claude_renewals_left_ms() == engine::kRenewalWorstMs);
+        };
+        while (r.eng->shared_async_jobs()->run_next_manual_work()) {
+        }
+        CHECK(during && r.eng->claude_renewals_left_ms() == 0);
+        CHECK(r.grant() == 2 && r.stored_phase() == engine::RenewalPhase::rest);
+        r.eng->close();
+        r.host.tokens.clear();
+        r.wire->on_answered = {};
+        r.open();
+        CHECK(r.person("again").is_ok());
+        CHECK((r.host.tokens == std::vector<std::string>{access_of(2)}));
+        CHECK(r.wire->provider.requests == 1);
+    }
+}
+
 // The answer as v1's helper read it (tests/server/test_verified_claude.py): percentages rounded up, the limits list over
 // the windows, and the latest reset of the account's own windows that are used up.
 void the_usage_answer_is_read_as_v1_did() {
@@ -650,6 +718,7 @@ int main() {
     looks_and_a_prompt_share_one_renewal();
     a_look_that_fails_draws_nothing();
     a_look_never_holds_back_a_refusal();
+    a_stop_starts_nothing_and_saves_what_left();
     from_the_imported_record_to_a_turn();
     an_account_with_an_email_never_falls_back();
     a_start_on_an_ended_token_waits_for_the_renewal();

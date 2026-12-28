@@ -3473,6 +3473,7 @@ std::size_t UnifiedServerEngine::announce_bus_set_aside() {
 void UnifiedServerEngine::close() {
     server_guid_.clear();
     open_ = false;
+    stop_claude_renewals();
     if (seat_endpoints_) seat_endpoints_->shutdown();
     if (const auto jobs = shared_async_jobs()) jobs->shutdown();
     committed_loader_.reset();

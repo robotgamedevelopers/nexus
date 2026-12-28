@@ -398,6 +398,14 @@ public:
     // and on every bus tick; what it cannot tell yet (no session, no words) waits, durably (bus.aside_owed), across
     // restarts. Returns the sessions told.
     std::size_t announce_bus_set_aside();
+    // The server's ordered stop, for Claude's renewals (claude_renewals_engine.cpp). Both on the engine's loop.
+    // Starts no renewal and no usage lookup from now on, and tells the ones that are out: one that is still connecting ends
+    // and sends nothing, one whose request has left goes on to its answer and saves it. Returns at once; again: nothing.
+    // close() calls it too, and then waits for them.
+    void stop_claude_renewals();
+    // How long until every renewal that is out is surely over, at worst, in ms: 0 when none is. Killed before that, a login
+    // whose request had left may have to be signed in again; before the request, or after its answer is saved, never.
+    [[nodiscard]] std::uint64_t claude_renewals_left_ms() const;
     // The person switched session `sid` to its account now: their switch asks what is left of it (v1 CreditChecks::switched).
     // Never for the server's own switch at a limit.
     void account_chosen(const std::string& sid);
