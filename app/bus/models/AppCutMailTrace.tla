@@ -10,7 +10,7 @@
 (***************************************************************************)
 EXTENDS Naturals, Sequences, TLC, AppCutMailTraceData
 
-VARIABLES stage, steered, again, writes, marked, open, stopped, restarts, twice, woken, cuts, i
+VARIABLES stage, steered, again, writes, marked, open, nonPeer, stopped, restarts, twice, woken, cuts, i
 
 M == INSTANCE AppCutMail WITH Msgs <- 1..TraceMsgs, MaxRestarts <- Len(Trace), Holds <- TraceHolds, Fault <- "none"
 
@@ -26,9 +26,10 @@ Step(r) ==
 
 TraceMatches ==
     i > 1 => LET r == Trace[i - 1] IN
-             /\ stage = r.stage /\ writes = r.writes /\ marked = r.marked /\ open = r.open /\ stopped = r.stopped
+             /\ stage = r.stage /\ writes = r.writes /\ marked = r.marked
+             /\ open = r.open /\ nonPeer = r.nonPeer /\ stopped = r.stopped
 
-traceVars == <<stage, steered, again, writes, marked, open, stopped, restarts, twice, woken, cuts, i>>
+traceVars == <<stage, steered, again, writes, marked, open, nonPeer, stopped, restarts, twice, woken, cuts, i>>
 
 TraceInit == M!Init /\ i = 1
 TraceNext == i <= Len(Trace) /\ Step(Trace[i]) /\ i' = i + 1

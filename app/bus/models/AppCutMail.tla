@@ -49,13 +49,14 @@ VARIABLES
     writes,     \* [m -> Nat]: how often the driver was written it
     marked,     \* [m -> BOOLEAN]: the last of them said that it is given again
     open,       \* the AI's turn is open
+    nonPeer,    \* the open turn began with a person's prompt or a recovery wake
     stopped,    \* stopped by the person
     restarts,
     twice,      \* the messages that wait in the session's queue and in the bus at once (only the fault makes one)
     woken,      \* history: a stopped AI was given something
     cuts        \* [m -> Nat], history: how often a server's end cut a turn that held it
 
-vars == <<stage, steered, again, writes, marked, open, stopped, restarts, twice, woken, cuts>>
+vars == <<stage, steered, again, writes, marked, open, nonPeer, stopped, restarts, twice, woken, cuts>>
 
 Stages == {"none", "queued", "given", "done", "held", "kept"}
 In(st, s) == {m \in Msgs : st[m] = s}
@@ -63,12 +64,14 @@ In(st, s) == {m \in Msgs : st[m] = s}
 TypeOK ==
     /\ stage \in [Msgs -> Stages] /\ steered \in [Msgs -> BOOLEAN] /\ again \in [Msgs -> BOOLEAN]
     /\ writes \in [Msgs -> Nat] /\ marked \in [Msgs -> BOOLEAN] /\ cuts \in [Msgs -> Nat]
-    /\ open \in BOOLEAN /\ stopped \in BOOLEAN /\ restarts \in Nat /\ woken \in BOOLEAN /\ twice \subseteq Msgs
+    /\ open \in BOOLEAN /\ nonPeer \in BOOLEAN /\ stopped \in BOOLEAN
+    /\ nonPeer => open
+    /\ restarts \in Nat /\ woken \in BOOLEAN /\ twice \subseteq Msgs
 
 Init ==
     /\ stage = [m \in Msgs |-> "none"] /\ steered = [m \in Msgs |-> FALSE] /\ again = [m \in Msgs |-> FALSE]
     /\ writes = [m \in Msgs |-> 0] /\ marked = [m \in Msgs |-> FALSE] /\ cuts = [m \in Msgs |-> 0]
-    /\ open = FALSE /\ stopped = FALSE /\ restarts = 0 /\ woken = FALSE /\ twice = {}
+    /\ open = FALSE /\ nonPeer = FALSE /\ stopped = FALSE /\ restarts = 0 /\ woken = FALSE /\ twice = {}
 
 \* The ticks after a step that left the stages st, the again marks ag, the turn open or not (op) and the AI stopped or
 \* not (sp): what waits is given together, into the open turn (a harness that Holds is not written it yet) or into one
@@ -89,7 +92,7 @@ Send(m) ==
     /\ stage[m] = "none"
     /\ open /\ ~stopped /\ Holds => In(stage, "held") = {} /\ In(stage, "kept") = {}
     /\ Settle([stage EXCEPT ![m] = "queued"], again, open, stopped)
-    /\ UNCHANGED <<stopped, restarts, twice, cuts>>
+    /\ UNCHANGED <<nonPeer, stopped, restarts, twice, cuts>>
 
 \* The harness has answered. What is held for the turn is written and the turn goes on; else the turn ends, and what a
 \* /stop kept opens the next, unless the AI is stopped still.
@@ -101,23 +104,25 @@ EndTurn ==
             /\ writes' = [m \in Msgs |-> IF stage[m] = "held" THEN writes[m] + 1 ELSE writes[m]]
             /\ marked' = [m \in Msgs |-> IF stage[m] = "held" THEN again[m] /\ Fault # "unmarked" ELSE marked[m]]
             /\ again' = [m \in Msgs |-> again[m] /\ stage[m] # "held"]
-            /\ UNCHANGED <<steered, open, woken>>
-       ELSE Settle([m \in Msgs |-> IF stage[m] = "given" THEN "done"
-                             ELSE IF stage[m] = "kept" /\ ~stopped THEN "queued" ELSE stage[m]],
-              again, FALSE, stopped)
+            /\ UNCHANGED <<steered, open, nonPeer, woken>>
+       ELSE /\ nonPeer' = FALSE
+            /\ Settle([m \in Msgs |-> IF stage[m] = "given" THEN "done"
+                                      ELSE IF stage[m] = "kept" /\ ~stopped THEN "queued" ELSE stage[m]],
+                       again, FALSE, stopped)
     /\ UNCHANGED <<stopped, restarts, twice, cuts>>
 
 \* The person's /stop: the turn runs on until its driver ends it.
 Stop ==
     /\ stopped' = TRUE
     /\ stage' = [m \in Msgs |-> IF stage[m] = "held" THEN "kept" ELSE stage[m]]
-    /\ UNCHANGED <<steered, again, writes, marked, open, restarts, twice, woken, cuts>>
+    /\ UNCHANGED <<steered, again, writes, marked, open, nonPeer, restarts, twice, woken, cuts>>
 
 \* The person's prompt opens a turn; what waited for it follows into that turn.
 Person ==
     /\ ~open
     /\ Holds => In(stage, "kept") = {} \/ In(stage, "queued") = {}
     /\ stopped' = FALSE
+    /\ nonPeer' = TRUE
     /\ Settle(stage, again, TRUE, FALSE)
     /\ UNCHANGED <<restarts, twice, cuts>>
 
@@ -140,9 +145,11 @@ Restart ==
     /\ twice' = twice \cup (IF TwoPlaces THEN In(stage, "kept") ELSE {})
     /\ restarts' = restarts + 1
     /\ cuts' = [m \in Msgs |-> IF stage[m] = "given" THEN cuts[m] + 1 ELSE cuts[m]]
+    \* Recovery starts cut person or wake turns separately, before handing over waiting mail.
+    /\ nonPeer' = nonPeer /\ ~stopped
     /\ Settle([m \in Msgs |-> IF Back(m) THEN "queued" ELSE IF stage[m] \in {"given", "held"} THEN "done" ELSE stage[m]],
               [m \in Msgs |-> again[m] \/
-                  (Back(m) /\ (stage[m] = "given" \/ Fault = "marksunwritten"))], FALSE, stopped)
+                  (Back(m) /\ (stage[m] = "given" \/ Fault = "marksunwritten"))], nonPeer', stopped)
     /\ UNCHANGED stopped
 
 Next == (\E m \in Msgs : Send(m)) \/ EndTurn \/ Stop \/ Person \/ Restart

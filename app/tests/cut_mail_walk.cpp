@@ -248,7 +248,8 @@ int main(int argc, char** argv) {
         }
         trace.push_back("[op |-> \"" + op + "\", m |-> " + std::to_string(m) + ", stage |-> <<" + stages +
                         ">>, writes |-> <<" + writes + ">>, marked |-> <<" + marked + ">>, open |-> " +
-                        tb(s->open_turn != 0) + ", stopped |-> " + tb(s->stopped_by_person) + "]");
+                        tb(s->open_turn != 0) + ", nonPeer |-> " + tb(s->open_turn != 0 && !s->open_turn_is_peer) +
+                        ", stopped |-> " + tb(s->stopped_by_person) + "]");
         ++kinds[op];
     };
     const auto over = [&w] { w.prompts.push_back("TURN-ENDED"); };  // the walk's own mark between two turns
