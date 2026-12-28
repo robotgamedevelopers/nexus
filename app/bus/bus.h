@@ -152,6 +152,11 @@ public:
     Status on_driver_exit(std::uint64_t session_id);
     Status reconcile_pending(std::uint64_t session_id);
     Status simulate_restart_recovery();
+    // Replay peer mail by the globally unique attempts recorded in a cut turn. An unwritten attempt waits again
+    // without a warning; a maybe-read attempt warns the recipient to check before acting. Matching delivered and
+    // pending records are eligible. Timers and other attempts keep their normal recovery. Repeating the call is safe.
+    Status give_cut_turn_again(const std::vector<std::uint64_t>& unwritten_attempts,
+                               const std::vector<std::uint64_t>& maybe_read_attempts);
     Status migrate_legacy();
 
     // Scheduled wakes & repeating timers (at/in/every/key/cancel)

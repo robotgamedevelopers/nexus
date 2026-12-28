@@ -454,13 +454,18 @@ void write_meta_records(Writer& w, const BusState& s) {
     for (const auto& ai : s.await_person) { w.rec("AWAIT"); w.s(ai); }
 }
 
+// Replay has no provider turn until it is given again. Keep the old record shape and use its otherwise empty
+// vendor turn slot for the mark. Older builds read this string without putting it in prompts or status.
+constexpr std::string_view kGivenAgainMarker("\0nexus-cut-mail", sizeof("\0nexus-cut-mail") - 1);
+
 void write_msg_record(Writer& w, const BusMessage& m) {
     w.rec("MSG"); w.u(m.seq); w.s(m.id); w.s(m.upstream_id);
     w.u(m.sent_at_ms); w.u(m.given_at_ms); w.u(m.delivered_at_ms); w.u(m.moved_at_ms);
     w.s(m.from_server); w.s(m.from_ai); w.s(m.from_address); w.u(m.from_session);
     w.s(m.to_address); w.s(m.to_ai); w.u(m.to_session); w.u(m.origin_session); w.u(m.moved_to);
     w.s(m.reply_to); w.s(m.subject); w.s(m.body); w.s(m.prompt);
-    w.u(m.attempt); w.u(m.turn); w.s(m.vendor_turn); w.u(static_cast<std::uint64_t>(m.stage));
+    w.u(m.attempt); w.u(m.turn); w.s(m.given_again ? kGivenAgainMarker : std::string_view(m.vendor_turn));
+    w.u(static_cast<std::uint64_t>(m.stage));
     w.s(m.hold_reason); w.s(m.wake_error);
     w.b(m.from_timer); w.b(m.own_moved); w.b(m.stuck_told); w.b(m.unknown_told_to_ai);
 }
@@ -486,12 +491,12 @@ bool same_message(const BusMessage& a, const BusMessage& b) {
                     a.from_server, a.from_ai, a.from_address, a.from_session, a.to_address, a.to_ai, a.to_session,
                     a.origin_session, a.moved_to, a.reply_to, a.subject, a.body, a.prompt, a.attempt, a.turn,
                     a.vendor_turn, a.stage, a.hold_reason, a.wake_error, a.from_timer, a.own_moved, a.stuck_told,
-                    a.unknown_told_to_ai) ==
+                    a.unknown_told_to_ai, a.given_again) ==
            std::tie(b.seq, b.id, b.upstream_id, b.sent_at_ms, b.given_at_ms, b.delivered_at_ms, b.moved_at_ms,
                     b.from_server, b.from_ai, b.from_address, b.from_session, b.to_address, b.to_ai, b.to_session,
                     b.origin_session, b.moved_to, b.reply_to, b.subject, b.body, b.prompt, b.attempt, b.turn,
                     b.vendor_turn, b.stage, b.hold_reason, b.wake_error, b.from_timer, b.own_moved, b.stuck_told,
-                    b.unknown_told_to_ai);
+                    b.unknown_told_to_ai, b.given_again);
 }
 
 bool same_wake(const ScheduledWake& a, const ScheduledWake& b) {
@@ -523,6 +528,8 @@ bool read_msg_fields(Reader& r, BusMessage& m) {
         return false;
     }
     m.stage = static_cast<MessageStage>(stg);
+    m.given_again = m.vendor_turn == kGivenAgainMarker;
+    if (m.given_again) m.vendor_turn.clear();
     return true;
 }
 
