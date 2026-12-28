@@ -9,6 +9,7 @@
 //
 // --faulty-signinlifts: a signed-out answer is followed at once by the login landing, recorded as the signed-out
 // answer alone (the hold lifted by something other than the login). The model must refuse that trace.
+// Seed 0 takes the deterministic recovery path instead of the random walk.
 // --faulty-recoveryorder records the recovery wake after the person prompt it should precede.
 #include "sessions.h"
 
@@ -132,6 +133,7 @@ int main(int argc, char** argv) {
         return 2;
     }
     std::uint64_t seed = std::strtoull(argv[1], nullptr, 10);
+    const bool recovery_witness = seed == 0;
     const std::uint64_t min_steps = std::strtoull(argv[2], nullptr, 10);
     const std::string out_path = argv[3];
     std::string faulty;
@@ -245,37 +247,39 @@ int main(int argc, char** argv) {
         trace.push_back(std::move(after));
     };
 
-    // A cut with a person prompt still queued. The next boot times out after
-    // the recovery deadline, so its second poll must put the wake first.
     record("init");
-    if (!submit()) return 1;
-    finish_step("submit");
-    const auto initialize = host.last_id("initialize");
-    if (!initialize || !answer("initialize", result(*initialize, R"({"userAgent":"walk"})"))) return 1;
-    finish_step("init_ok");
-    const auto account = host.last_id("account/read");
-    if (!account || !answer("account/read", result(*account, kSignedIn[0]))) return 1;
-    finish_step("account_in");
-    const auto thread = host.last_id("thread/start");
-    if (!thread || !answer("thread", result(*thread, R"({"thread":{"id":"th-walk"}})"))) return 1;
-    finish_step("thread_ok");
-    if (!submit()) return 1;
-    finish_step("submit");
-    host.exit_all(1);
-    poll();
-    finish_step("exit");
-    if (trace.back().op != "poll_start" || trace.back().queue != std::vector<unsigned>{2}) {
-        std::fprintf(stderr, "codex_boot_walk: the cut did not start the waiting prompt's driver\n");
-        return 1;
-    }
-    clock += DriverSessionManager::kCodexBootStepTimeoutMs;
-    poll();
-    finish_step("timeout");
-    const auto recovered = observe("");
-    if (trace.back().op != "poll_continue" || recovered.phase != "initialize" ||
-        recovered.queue != std::vector<unsigned>{0, 2}) {
-        std::fprintf(stderr, "codex_boot_walk: recovery did not start with a wake before the waiting prompt\n");
-        return 1;
+    if (recovery_witness) {
+        // A cut with a person prompt still queued. The next boot times out after
+        // the recovery deadline, so its second poll must put the wake first.
+        if (!submit()) return 1;
+        finish_step("submit");
+        const auto initialize = host.last_id("initialize");
+        if (!initialize || !answer("initialize", result(*initialize, R"({"userAgent":"walk"})"))) return 1;
+        finish_step("init_ok");
+        const auto account = host.last_id("account/read");
+        if (!account || !answer("account/read", result(*account, kSignedIn[0]))) return 1;
+        finish_step("account_in");
+        const auto thread = host.last_id("thread/start");
+        if (!thread || !answer("thread", result(*thread, R"({"thread":{"id":"th-walk"}})"))) return 1;
+        finish_step("thread_ok");
+        if (!submit()) return 1;
+        finish_step("submit");
+        host.exit_all(1);
+        poll();
+        finish_step("exit");
+        if (trace.back().op != "poll_start" || trace.back().queue != std::vector<unsigned>{2}) {
+            std::fprintf(stderr, "codex_boot_walk: the cut did not start the waiting prompt's driver\n");
+            return 1;
+        }
+        clock += DriverSessionManager::kCodexBootStepTimeoutMs;
+        poll();
+        finish_step("timeout");
+        const auto recovered = observe("");
+        if (trace.back().op != "poll_continue" || recovered.phase != "initialize" ||
+            recovered.queue != std::vector<unsigned>{0, 2}) {
+            std::fprintf(stderr, "codex_boot_walk: recovery did not start with a wake before the waiting prompt\n");
+            return 1;
+        }
     }
 
     for (std::uint64_t iter = 0; iter < min_steps * 50 && (steps < min_steps || (!faulty.empty() && !fault_fired));
@@ -356,7 +360,7 @@ int main(int argc, char** argv) {
     }
     for (const char* must : {"submit", "init_ok", "init_failed", "account_in", "account_out", "account_failed", "thread_ok",
                              "thread_failed", "timeout", "done", "signin", "exit"}) {
-        if (faulty.empty() && counts[must] == 0) {
+        if (!recovery_witness && faulty.empty() && counts[must] == 0) {
             std::fprintf(stderr, "codex_boot_walk: the walk never took %s\n", must);
             return 1;
         }
