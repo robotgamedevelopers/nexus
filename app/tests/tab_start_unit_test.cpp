@@ -73,6 +73,12 @@ int main() {
     // Claude is given its account's own token at each start.
     starts(r, tab(H::Claude, "moon"), __LINE__);
     starts(r, tab(H::Claude, "sun"), __LINE__);
+    auto unconfirmed = r;
+    const auto key = engine::home_key(H::Codex, "ivy");
+    unconfirmed.home_account.erase(key);
+    unconfirmed.unconfirmed_homes.insert(key);
+    refuses(unconfirmed, tab(H::Codex, "spare"), "whose account could not be confirmed", __LINE__);
+    starts(unconfirmed, tab(H::Claude, "moon"), __LINE__);
     CHECK(engine::login_in_home(H::Grok) && engine::login_in_home(H::Antigravity) && engine::login_in_home(H::Muse));
     CHECK(!engine::login_in_home(H::Claude) && !engine::login_in_home(H::Mock));
 

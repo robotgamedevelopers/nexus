@@ -4,6 +4,7 @@
 #include "app/store/codec.h"
 #include "app/engine/roster_aside.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <filesystem>
@@ -579,6 +580,8 @@ void test_incomplete_roster_preserves_vault_admin_until_confirmed_removal() {
     CHECK(ada_seat != nullptr && ada_seat->is_admin);
     CHECK(!eng.seat_is_admin("ada"));
     CHECK(!eng.drivers().seat_is_admin("ada"));
+    CHECK(eng.handle_rpc("ada", R"({"jsonrpc":"2.0","id":1,"method":"tools/list"})")
+              .find("caller is not a configured seat") != std::string::npos);
     const auto* bee_seat = eng.vault().find_seat("bee");
     CHECK(bee_seat == nullptr || !bee_seat->is_admin);
     CHECK(!eng.seat_is_admin("bee"));
@@ -855,6 +858,27 @@ void test_incomplete_roster_keeps_stored_ai_and_tab() {
         check_row("session:" + session, "bee");
     };
     check_bee_rows();
+    const auto bus_state = eng.bus().snapshot();
+    const auto endpoint = std::find_if(bus_state.sessions.begin(), bus_state.sessions.end(), [&](const auto& row) {
+        return std::to_string(row.id) == session;
+    });
+    CHECK(endpoint != bus_state.sessions.end());
+    if (endpoint == bus_state.sessions.end()) {
+        eng.close();
+        fs::remove_all(w.root);
+        return;
+    }
+    // Match an accepted create request waiting for provisioning at the time of the roster read.
+    const std::string request = "held-create";
+    const std::string outbox = "session_create_outbox";
+    nexus::app::store::Writer writer;
+    writer.str("bee");
+    writer.u64(endpoint->id);
+    writer.u64(0);
+    const auto waiting = writer.take();
+    CHECK(eng.store().transact([&](nexus::app::store::Transaction& tx) {
+        return tx.put(outbox, request, waiting);
+    }).is_ok());
 
     write_text(ais_path, incomplete);
     CHECK(eng.reload_configured_roster().ok());
@@ -867,6 +891,10 @@ void test_incomplete_roster_keeps_stored_ai_and_tab() {
     if (reopened.ok()) {
         check_row("ai:ada", "admin");
         check_bee_rows();
+        (void)eng.tick_bus();
+        const auto deferred = eng.store().get(outbox, request);
+        CHECK(deferred && deferred->value == waiting);
+        CHECK(!eng.store().get("roster", "failed:" + request));
         eng.close();
     }
 
@@ -878,6 +906,9 @@ void test_incomplete_roster_keeps_stored_ai_and_tab() {
         CHECK(!eng.store().get("roster", "ai:bee"));
         CHECK(!eng.store().get("roster", "primary:bee"));
         CHECK(!eng.store().get("roster", "session:" + session));
+        (void)eng.tick_bus();
+        CHECK(!eng.store().get(outbox, request));
+        CHECK(eng.store().get("roster", "failed:" + request).has_value());
         eng.close();
     }
     fs::remove_all(w.root);

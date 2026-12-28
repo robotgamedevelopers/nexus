@@ -3066,6 +3066,14 @@ Status UnifiedServerEngine::fill_launch_roster(const ConfiguredRoster& loaded, c
             const std::string key = home_key(harness, ai);
             const auto kept = store_->get("roster", "home:" + key);
             const std::string was = kept ? std::string(kept->value.begin(), kept->value.end()) : std::string();
+            if (loaded.incomplete && was.empty()) {
+                const auto path = std::filesystem::path(cfg_.state_dir) / "harness" / name / ai;
+                std::error_code error;
+                if (std::filesystem::symlink_status(path, error).type() != std::filesystem::file_type::not_found) {
+                    next.unconfirmed_homes.insert(key);
+                    continue;
+                }
+            }
             if (!was.empty() && (is_own(was) || own.empty() || loaded.incomplete)) {
                 next.home_account[key] = was;
                 continue;
@@ -3875,6 +3883,7 @@ store::Status UnifiedServerEngine::provision_window_sessions() {
         if (!decode_session_create(record.value, row)) return store::Status::failed("invalid session creation record");
         const auto* source = roster_session_template(row.ai, std::to_string(row.template_id));
         if (!source) {
+            if (roster_incomplete_) continue;  // Keep the accepted request until its template can be checked again.
             if (row.allocated_id) {
                 const auto archived = bus_->archive_session(row.allocated_id);
                 if (!archived.ok) return store::Status::failed(archived.message);

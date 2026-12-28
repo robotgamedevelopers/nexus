@@ -50,7 +50,12 @@ std::string tab_start_refusal(const LaunchRoster& roster, const drivers::Session
                "was not sent. Add " + harness + "'s program there.";
     }
     if (login_in_home(tab.harness)) {
-        const auto home = roster.home_account.find(home_key(tab.harness, tab.ai_name));
+        const auto key = home_key(tab.harness, tab.ai_name);
+        if (roster.unconfirmed_homes.count(key)) {
+            return session + " has a " + harness + " home whose account could not be confirmed from the incomplete "
+                   "roster, so the prompt was not sent.";
+        }
+        const auto home = roster.home_account.find(key);
         if (home != roster.home_account.end() && home->second != tab.account) {
             return session + " runs on the account " + tab.account + ", and " + tab.ai_name + "'s " + harness +
                    " login is the account " + home->second + "'s, so the prompt was not sent. nexus-server does not yet "
