@@ -1044,6 +1044,41 @@ void test_live_kernel_wall_probes(const std::string& base) {
     }
 #endif
 
+#if defined(__APPLE__)
+    // 3d) The Metal Toolchain's own metal runs walled where cryptexd has mounted one (v1 891ecba74,
+    //     TestFunctionalMetalToolchainCryptexReads); its mount takes no write, and /private/var/run is not listed.
+    {
+        const std::string mnt = "/private/var/run/com.apple.security.cryptexd/mnt";
+        std::string metal;
+        std::error_code mec;
+        for (fs::directory_iterator it(mnt, mec), end; !mec && it != end; it.increment(mec)) {
+            const std::string at = it->path().string() + "/Metal.xctoolchain/usr/bin/metal";
+            std::error_code none;
+            if (it->path().filename().string().rfind("com.apple.MobileAsset.MetalToolchain-", 0) == 0 &&
+                fs::exists(at, none)) metal = at;
+        }
+        WallPolicySpec s = base_spec();
+        if (metal.empty()) {
+            std::printf("   no Metal Toolchain cryptex is mounted here: its metal was not run\n");
+        } else {
+            s.argv = {metal, "--version"};
+            const RunResult r = run_walled(s);
+            CHECK_DETAIL(r.launched && r.exit_code == 0 &&
+                             (r.stdout_text + r.stderr_text).find("Apple metal") != std::string::npos,
+                         r.stdout_text + r.stderr_text);
+            std::printf("   the Metal Toolchain's metal ran walled\n");
+        }
+        s.argv = {self_exe, "--probe", "try-write", mnt + "/nexus-wall-test"};
+        s.preflight_command = false;
+        CHECK(run_walled(s).exit_code == 11);
+        s.argv = {"/bin/ls", "/private/var/run"};
+        const RunResult listed = run_walled(s);
+        CHECK_DETAIL(listed.launched && listed.exit_code != 0 &&
+                         listed.stderr_text.find("Operation not permitted") != std::string::npos,
+                     listed.stdout_text + listed.stderr_text);
+    }
+#endif
+
     // 4) ~/.ssh key and ~/.nexus/server DENIED both pre-flight and by kernel; macOS ID_* denied while id_map.go allowed!
     {
         WallPolicySpec s_pre = base_spec();
