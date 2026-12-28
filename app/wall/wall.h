@@ -115,6 +115,7 @@ struct WallPolicySpec {
     std::string cwd;
     std::string own_harness_home;
     std::string own_account_home;
+    bool ai_home_read_only = false;  // a managed harness room, with writes granted to separate data directories
     std::vector<std::string> sibling_homes;
     std::vector<std::string> extra_read_dirs;
     std::vector<std::string> extra_exec_files;

@@ -2345,8 +2345,13 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
             if (r_ai == "/" || (!r_login.empty() && under_path(r_login, r_ai))) {
                 plan.refusals.push_back({"bad_ai_home", "ai_home cannot be /, login_home, or above login_home"});
             } else {
-                add_dir_checked("write", spec.ai_home, plan.write_dirs, true,
-                                spec.role == SeatRole::child ? &spec.outer_write_dirs : nullptr, true);
+                if (spec.ai_home_read_only) {
+                    add_dir_checked("read", spec.ai_home, plan.read_dirs, true,
+                                    spec.role == SeatRole::child ? &spec.outer_read_dirs : nullptr, true);
+                } else {
+                    add_dir_checked("write", spec.ai_home, plan.write_dirs, true,
+                                    spec.role == SeatRole::child ? &spec.outer_write_dirs : nullptr, true);
+                }
             }
         }
         if (!spec.tmp_dir.empty()) {

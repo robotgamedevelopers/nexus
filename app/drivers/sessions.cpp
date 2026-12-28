@@ -1638,6 +1638,7 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
     if (!reap_failed_codex_boot(rt)) return Status::refused("The driver is still stopping. Retry after it exits.");
     const bool admin = seat_is_admin(rt.snap.config.ai_name);
     const auto decision = launch_key(rt.snap.config, admin);
+    const bool must_wall = requires_engine_wall(rt.snap.config.harness, admin);
     if (rt.snap.driver_alive && rt.proc != nullptr) {
         if (decision == rt.started_key && !start_refused(rt.snap.config) && !owes_unread_definition(rt)) return Status::ok();
         // Running under a decision that no longer holds (the authority demoted its AI, say), or handed over before its
@@ -1656,12 +1657,11 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
         return Status::refused("mock harness refused for non-admin session " + session_id +
                                ": a Mock driver runs unwalled, so outside a test build only the admin seat may start one");
     }
-    // Fail closed: a non-admin driver runs walled or not at all. With no wall wrapper set (the engine sets it at open
-    // and clears it first thing in close()), refuse before anything is written or spawned. The admin seat runs as
-    // the human by design and needs none.
-    if (!admin && rt.snap.config.harness != Harness::Mock && !has_wall()) {
-        return Status::refused("driver refused for non-admin session " + session_id +
-                               ": no wall is set (the engine is not open, or is closing), and a non-admin driver "
+    // Refuse before writing a room or spawning when this harness needs the engine wall.
+    if (must_wall && !has_wall()) {
+        const std::string seat = admin ? "admin" : "non-admin";
+        return Status::refused("driver refused for " + seat + " session " + session_id +
+                               ": no wall is set (the engine is not open, or is closing), and this driver "
                                "never runs unwalled");
     }
 
@@ -1680,10 +1680,7 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
     lopts.max_subagents = rt.snap.config.max_subagents;
     lopts.memory_off = rt.snap.config.memory_off;
     lopts.wall.admin = admin;
-    // Every non-admin seat that reaches here is wrapped by the engine's wall below, or does not start: with no
-    // wrapper it was refused above, and a wrapper that fails returns before the spawn. (A non-admin Mock in a test
-    // build is the one unwalled case; it gets no Claude flags.)
-    lopts.walled_by_engine = !admin && rt.snap.config.harness != Harness::Mock && has_wall();
+    lopts.walled_by_engine = must_wall;
     lopts.wall.limited = rt.snap.config.limited;
     const std::string tab_room = antigravity_tab_room(rt.snap.config);
     if (!tab_room.empty() && (tab_room.size() > 240 || !std::all_of(tab_room.begin(), tab_room.end(), [](char c) {
@@ -1854,9 +1851,7 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
         }
     } wall_fd_closer{preserve_fds, wall_fd_start};
 
-    // A non-admin Mock session reaches here only in a test build (refused above otherwise); any other non-admin
-    // session has a wall wrapper (refused above otherwise).
-    if (!admin && rt.snap.config.harness != Harness::Mock) {
+    if (must_wall) {
         const std::vector<std::string> bare = spec.argv;
         Status ws = wall_env_wrapper_
                         ? wall_env_wrapper_(rt.snap.config, lopts, spec.argv, preserve_fds, spec.env)
@@ -4366,6 +4361,8 @@ std::string DriverSessionManager::launch_key(const SessionConfig& c, bool admin)
         for (const auto& v : vs) add(v);
     };
     add(admin ? "admin" : "walled");
+    // Do not adopt an older driver that could see the project directly.
+    if (uses_project_shell(c.harness)) add("room-wall");
     add(server_guid_);
     add(c.session_id);
     add(std::to_string(clamp_max_subagents(c.max_subagents)));

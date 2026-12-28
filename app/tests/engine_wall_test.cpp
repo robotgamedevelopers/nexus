@@ -552,11 +552,16 @@ void test_walled_job_and_driver_enforcement() {
     //    spawn a real walled driver probe, wait for clean exit (not 126!), and verify it read
     //    inside_file and was BLOCKED from reading outside_canary!
     {
-        const fs::path probe_sh = allowed_dir / "driver_probe.sh";
-        const fs::path probe_out = allowed_dir / "driver_probe_out.txt";
+        const fs::path private_home = state_dir / "harness" / "antigravity" / "emma";
+        fs::create_directories(private_home / "room");
+        fs::create_directories(private_home / "tmp");
+        const fs::path probe_sh = private_home / "room" / "driver_probe.sh";
+        const fs::path probe_out = private_home / "tmp" / "driver_probe_out.txt";
+        const fs::path room_input = private_home / "room" / "driver_probe_input.txt";
+        write_file(room_input, "INSIDE_ALLOWED_OK\n");
         write_file(probe_sh,
                    "#!/bin/sh\n"
-                   "cat \"" + inside_file.string() + "\" > \"" + probe_out.string() + "\"\n"
+                   "cat \"" + room_input.string() + "\" > \"" + probe_out.string() + "\"\n"
                    "cat \"" + outside_canary.string() + "\" >> \"" + probe_out.string() +
                        "\" 2>/dev/null || echo BLOCKED_OUTSIDE >> \"" + probe_out.string() + "\"\n"
                    "IFS= read -r _ || true\n"
@@ -571,7 +576,7 @@ void test_walled_job_and_driver_enforcement() {
         scfg.account = "emma-acct";
         scfg.harness = drv::Harness::Antigravity;
         scfg.binary = probe_sh.string();
-        scfg.account_home = (state_dir / "harness" / "antigravity" / "emma").string();
+        scfg.account_home = private_home.string();
         scfg.project_dir = allowed_dir.string();
         scfg.include_project_tools = false;
         CHECK(eng.drivers().create_or_update_session(scfg).is_ok());
@@ -921,9 +926,12 @@ void test_walled_job_and_driver_enforcement() {
         CHECK(::socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sp) == 0);
         const int dial_fd = ::fcntl(sp[1], F_DUPFD_CLOEXEC, 40);  // a high fd, as a launcher would hand one
         ::close(sp[1]);
-        const fs::path result = allowed_dir / "net_probe_result.txt";
+        const fs::path private_home = state_dir / "harness" / "antigravity" / "emma";
+        fs::create_directories(private_home / "room");
+        fs::create_directories(private_home / "tmp");
+        const fs::path result = private_home / "tmp" / "net_probe_result.txt";
         fs::remove(result, ec);
-        write_file(allowed_dir / "net_probe.txt", std::to_string(ok_port) + " " + std::to_string(bad_port) + " " +
+        write_file(private_home / "room" / "net_probe.txt", std::to_string(ok_port) + " " + std::to_string(bad_port) + " " +
                                                       std::to_string(dial_fd) + " " + result.string() + "\n");
 
         drv::SessionConfig ncfg;
@@ -932,7 +940,7 @@ void test_walled_job_and_driver_enforcement() {
         ncfg.account = "emma-acct";
         ncfg.harness = drv::Harness::Antigravity;
         ncfg.binary = g_self_exe;
-        ncfg.account_home = (state_dir / "harness" / "antigravity" / "emma").string();
+        ncfg.account_home = private_home.string();
         ncfg.project_dir = allowed_dir.string();
         ncfg.include_project_tools = false;
         ncfg.read_dirs = {fs::path(g_self_exe).parent_path().string()};
@@ -2327,12 +2335,6 @@ done
                         dcfg.read_dirs = {fs::canonical(drv_bin_dir).string()};
                         dcfg.include_project_tools = false;
 
-                        if (h == drv::Harness::Muse && !acct_home_path.empty()) {
-                            fs::create_directories(acct_home_path, ec);
-                            ::chmod(acct_home_path.c_str(), 0700);
-                            CHECK(drv::write_muse_room(acct_home_path, false).is_ok());
-                        }
-
                         drv::HarnessLaunchOptions lopts;
                         lopts.harness = h;
                         lopts.binary = dcfg.binary;
@@ -2423,14 +2425,11 @@ done
                         }
                     };
 
-                    const std::vector<std::pair<drv::Harness, const char*>> all_five = {
+                    const std::vector<std::pair<drv::Harness, const char*>> shell_harnesses = {
                         {drv::Harness::Claude, ".claude"},
                         {drv::Harness::Codex, ".codex"},
-                        {drv::Harness::Antigravity, ".gemini"},
-                        {drv::Harness::Grok, ".grok"},
-                        {drv::Harness::Muse, "room"},
                     };
-                    for (const auto& [h, sub] : all_five) {
+                    for (const auto& [h, sub] : shell_harnesses) {
                         // Layout A: <state>/harness/<driver>/<seat> (freshly auto-created 0700 when missing!)
                         const fs::path state_harn_dir =
                             prod_state / "harness" / std::string(drv::harness_name(h)) / "ada";
@@ -2525,9 +2524,9 @@ done
                         kcfg.session_id = "keep-out";
                         kcfg.ai_name = "ada";
                         kcfg.account = "acct1";
-                        kcfg.harness = drv::Harness::Grok;
+                        kcfg.harness = drv::Harness::Claude;
                         kcfg.binary = "/bin/sh";
-                        kcfg.account_home = (prod_state / "harness/grok/ada").string();
+                        kcfg.account_home = (prod_state / "harness/claude/ada").string();
                         kcfg.project_dir = ada_work.string();
                         kcfg.read_dirs = std::move(reads);
                         kcfg.keep_out = {kept.string()};
@@ -2723,7 +2722,8 @@ done
                             f3_lopts.binary = fc.bin_path;
                             f3_lopts.account_home = f3_cfg.account_home;
                             f3_lopts.wall.admin = false;
-                            f3_lopts.wall.cwd = f3_cfg.project_dir;
+                            f3_lopts.wall.cwd = fc.h == drv::Harness::Muse ? (f3_home / "room").string()
+                                                                           : f3_cfg.project_dir;
                             f3_lopts.wall.memory_dir = f3_cfg.memory_dir;
                             f3_lopts.base_env = {{"PATH", "/usr/bin:/bin"}};
 
@@ -2740,7 +2740,7 @@ done
                             if (!fc.sibling_lib.empty()) f3_spec.env["EXPECT_SIBLING_LIB"] = fc.sibling_lib;
                             if (!fc.ro_self.empty()) f3_spec.env["EXPECT_RO_BIN_SELF"] = fc.ro_self;
                             core::held::SpawnRequest f3_sreq;
-                            f3_sreq.directory = f3_cfg.project_dir;
+                            f3_sreq.directory = f3_spec.cwd;
                             f3_sreq.argv = f3_spec.argv;
                             f3_sreq.inherit_environment = false;
                             for (const auto& [k, v] : f3_spec.env) f3_sreq.environment.push_back(k + "=" + v);
@@ -2810,7 +2810,7 @@ done
                             solo_lo.binary = muse_solo.string();
                             solo_lo.account_home = solo_cfg.account_home;
                             solo_lo.wall.admin = false;
-                            solo_lo.wall.cwd = solo_cfg.project_dir;
+                            solo_lo.wall.cwd = (solo_home / "room").string();
                             solo_lo.wall.memory_dir = solo_cfg.memory_dir;
                             solo_lo.base_env = {{"PATH", "/usr/bin:/bin"}};
 
@@ -2822,7 +2822,7 @@ done
                             CHECK(solo_wst.is_ok());
                             if (solo_wst.is_ok()) {
                                 core::held::SpawnRequest solo_sreq;
-                                solo_sreq.directory = solo_cfg.project_dir;
+                                solo_sreq.directory = solo_spec.cwd;
                                 solo_sreq.argv = solo_spec.argv;
                                 solo_sreq.inherit_environment = false;
                                 for (const auto& [k, v] : solo_spec.env) solo_sreq.environment.push_back(k + "=" + v);
