@@ -402,6 +402,21 @@ void stop_ends_the_wait() {
     CHECK(r.mgr->adapter("s")->muse_admission_waits() == 1);
 }
 
+// A clear ends the waiting: the refused call does not run then either.
+void clear_ends_the_wait() {
+    Rig r("clear");
+    r.prompt("hello");
+    r.polls();
+    CHECK(r.count("turn/start") == 1);
+    r.say(busy_error(r.last_id("turn/start"), busy_full()));
+    CHECK(r.mgr->blank_slate("s").is_ok());
+    CHECK(r.mgr->adapter("s")->muse_admission_waits() == 1);
+    r.now += 5000;
+    r.polls(3);
+    CHECK(r.count("turn/start") == 1);
+    CHECK(r.mgr->adapter("s")->muse_admission_waits() == 1);
+}
+
 // The driver's death ends the waiting: nothing is resent into the dead
 // driver, and the next prompt opens a new turn on a new driver, once.
 void driver_death_ends_the_wait() {
@@ -615,6 +630,7 @@ int main() {
     RUN(start_refusal_kept_being_said());
     RUN(steer_refusal_is_offered_again());
     RUN(stop_ends_the_wait());
+    RUN(clear_ends_the_wait());
     RUN(driver_death_ends_the_wait());
     RUN(sessions_do_not_wait_behind());
     RUN(decide_cancel_ends_the_wait());
