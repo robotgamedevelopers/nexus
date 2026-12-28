@@ -264,6 +264,7 @@ void one_tabs_hold_is_not_the_ais() {
     s.start(R"(["a","b"])");
     const std::string good = s.main_tab();
     const std::string bad = s.tab("b");
+    s.start(R"(["a","b"])");  // the tab has its program
     const auto holds = [&] {
         (void)s.eng->tick_bus();
         const auto closed = [&](const std::string& id) { return s.eng->drivers().tab_is_open(id); };
