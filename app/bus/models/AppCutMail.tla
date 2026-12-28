@@ -60,6 +60,7 @@ vars == <<stage, steered, again, writes, marked, open, nonPeer, stopped, restart
 
 Stages == {"none", "queued", "given", "done", "held", "kept"}
 In(st, s) == {m \in Msgs : st[m] = s}
+WriteCount(m) == IF m \in twice THEN 2 ELSE 1
 
 TypeOK ==
     /\ stage \in [Msgs -> Stages] /\ steered \in [Msgs -> BOOLEAN] /\ again \in [Msgs -> BOOLEAN]
@@ -83,7 +84,7 @@ Settle(st, ag, op, sp, park) ==
                                     ELSE IF m \in goes THEN IF park THEN "kept" ELSE "held"
                                     ELSE st[m]]
        /\ steered' = [m \in Msgs |-> IF m \in goes THEN op /\ ~park ELSE steered[m]]
-       /\ writes' = [m \in Msgs |-> IF m \in writ THEN writes[m] + (IF m \in twice THEN 2 ELSE 1) ELSE writes[m]]
+       /\ writes' = [m \in Msgs |-> IF m \in writ THEN writes[m] + WriteCount(m) ELSE writes[m]]
        /\ marked' = [m \in Msgs |-> IF m \in writ THEN ag[m] /\ Fault # "unmarked" ELSE marked[m]]
        /\ again' = [m \in Msgs |-> ag[m] /\ m \notin writ]
        /\ open' = (op \/ goes # {})
@@ -103,7 +104,7 @@ EndTurn ==
     /\ open
     /\ IF GoesOn
        THEN /\ stage' = [m \in Msgs |-> IF stage[m] = "held" THEN "given" ELSE stage[m]]
-            /\ writes' = [m \in Msgs |-> IF stage[m] = "held" THEN writes[m] + 1 ELSE writes[m]]
+            /\ writes' = [m \in Msgs |-> IF stage[m] = "held" THEN writes[m] + WriteCount(m) ELSE writes[m]]
             /\ marked' = [m \in Msgs |-> IF stage[m] = "held" THEN again[m] /\ Fault # "unmarked" ELSE marked[m]]
             /\ again' = [m \in Msgs |-> again[m] /\ stage[m] # "held"]
             /\ UNCHANGED <<steered, open, nonPeer, woken>>
@@ -155,6 +156,9 @@ Restart ==
 Next == (\E m \in Msgs : Send(m)) \/ EndTurn \/ Stop \/ Person \/ Restart
 
 Spec == Init /\ [][Next]_vars
+
+\* A message never belongs to both the bus and the durable session queue.
+OneOwner == twice = {}
 
 \* Written once, and once more for every turn that was cut under it: never lost, and never twice for one reason. One that
 \* waits is owed one write more.
