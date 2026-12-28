@@ -1317,7 +1317,6 @@ Status run_import(const ImportOptions& opts, ImportReport& report) {
         tell(opts.observer, "refuse");
         return st;
     }
-    v1->set_words(opts.words);
     std::string to;
     bool to_exists = false;
     if (const Status st = canonical_dir(opts.to, to, to_exists); !st.ok()) {
@@ -1394,7 +1393,6 @@ Status run_import(const ImportOptions& opts, ImportReport& report) {
                                        report.from + " as when the import began");
             }
             v1 = std::move(again);
-            v1->set_words(opts.words);
         }
         std::string changed;
         for (auto& k : *kinds) {

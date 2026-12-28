@@ -200,7 +200,6 @@ set(importer_sources
     ${CMAKE_CURRENT_SOURCE_DIR}/../importer_house.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../importer_v1_state.h
     ${CMAKE_CURRENT_SOURCE_DIR}/../importer_v1_state.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/../importer_session_cut.h
     ${CMAKE_CURRENT_SOURCE_DIR}/../importer_sessions.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../importer_v2_bus.h
     ${CMAKE_CURRENT_SOURCE_DIR}/../importer_v2_bus.cpp

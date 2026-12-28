@@ -285,36 +285,50 @@ private:
         if (const auto it = owed_.find(id); it != owed_.end()) {
             const Owed& o = it->second;
             if (o.open_turn != 0) {
-                // v2's restart recovery (DriverSessionManager::recover_from_store) cuts it and owes RETURNED. A turn
-                // v2 opened itself and never closed is cut there already; v1's is owed as one more.
+                // Cut, and its RETURNED owed, exactly as v2's restart recovery cuts one (the same code): here, so that v2's
+                // first start has no session's record to write again. A turn v2 opened itself and never closed is cut with
+                // it; v1's is owed as one more.
                 if (snap.open_turn == 0) {
                     snap.open_turn = o.open_turn;
                     snap.next_turn = std::max(snap.next_turn, o.open_turn + 1);
                 } else {
                     ++snap.return_owed;
                 }
+                snap.cut_by_restart();
                 ++rep_.open_turns;
             }
             // As v1's own start (src/server/supervisor.cpp, the constructor): the request a turn that was open had been
             // continuing is not sent again, for it may have run already; one still to be continued goes, told so; and an
-            // AI that was working with no turn open is owed the word that it was interrupted.
+            // AI that was working with no turn open is owed the word that it was interrupted. Cut at work, in a turn or
+            // out of one, it is told to go on, ahead of what waits: the turn is cut here, so v2's restart recovery finds
+            // none to say it for. Not one the person stopped, and once: v1 may have said it already.
+            const bool told = (!o.waiting.empty() && o.waiting.front() == kV1SwitchedPrompt) ||
+                              std::find(o.waiting.begin(), o.waiting.end(), kV1InterruptedPrompt) != o.waiting.end();
             if (o.open_turn == 0 && !o.continuation.empty()) {
                 front.push_back(Queued{std::string(kV1ContinueNote) + o.continuation, v1_bus_prompt(o.continuation),
                                        false, true});
                 ++rep_.shown_prompts;
-            } else if (o.open_turn == 0 && o.working != 0 &&
-                       (o.waiting.empty() || (o.waiting.front() != kV1InterruptedPrompt &&
-                                              o.waiting.front() != kV1SwitchedPrompt))) {  // v1 says it once
-                // In the words v2's own restart recovery uses (DriverSessionManager::recover_from_store).
-                ++snap.return_owed;
-                snap.last_return_notice =
-                    "RETURNED: nexus-server restarted before your previous driver/turn ended; verify background work.";
-                ++rep_.interrupted;
+            } else if ((o.open_turn != 0 || o.working != 0) && !told) {
+                if (o.open_turn == 0) {
+                    // In the words v2's own restart recovery uses (DriverSessionManager::recover_from_store).
+                    ++snap.return_owed;
+                    snap.last_return_notice =
+                        "RETURNED: nexus-server restarted before your previous driver/turn ended; verify background work.";
+                    ++rep_.interrupted;
+                }
+                if (!snap.stopped_by_person) front.push_back(Queued{std::string(kV1InterruptedPrompt), false, true});
             }
             for (const std::string& p : o.waiting) {
                 if (p.compare(0, kV1PendingGoalClear.size(), kV1PendingGoalClear) == 0) {
                     rep_.notices.push_back("session " + id + ": v1's pending goal clear was not given (goals are not "
                                            "carried): " + p.substr(kV1PendingGoalClear.size()));
+                    continue;
+                }
+                // The server's own words are no person's prompt. An AI is not told to go on with work the person stopped
+                // (v1 erases that word when the person's prompt ends the stop: Supervisor::prompt).
+                if (p == kV1InterruptedPrompt && snap.stopped_by_person) continue;
+                if (p == kV1InterruptedPrompt || p == kV1SwitchedPrompt) {
+                    front.push_back(Queued{p, false, true});
                     continue;
                 }
                 front.push_back(Queued{p, v1_bus_prompt(p), false, true});
@@ -348,6 +362,11 @@ private:
                 rep_.notices.push_back("session " + id + " is archived: " + std::to_string(archived_mail) +
                                        " message" + (archived_mail == 1 ? "" : "s") + " v1 held for it stay held");
             }
+        }
+        // Told once: a v2 that ran before the release may have queued the same word for a cut turn of its own.
+        const auto go_on = [](const Queued& q) { return q.is_wake && q.text == kV1InterruptedPrompt; };
+        if (std::any_of(front.begin(), front.end(), go_on)) {
+            snap.queue.erase(std::remove_if(snap.queue.begin(), snap.queue.end(), go_on), snap.queue.end());
         }
         // v1's owed work is older than anything v2 queued for the session since the import: it goes first.
         for (auto q = front.rbegin(); q != front.rend(); ++q) snap.queue.push_front(std::move(*q));

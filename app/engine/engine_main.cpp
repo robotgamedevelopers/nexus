@@ -332,19 +332,6 @@ int main(int argc, char** argv) {
         nexus::app::migration::ImportOptions iopts;
         iopts.from = import_from;
         iopts.to = import_to;
-        // The words a person will read in an imported tab are Starlark's, as every other's are.
-        nexus::starlark::CapabilityHost word_caps;
-        nexus::starlark::StarlarkHost word_host(word_caps);
-        const bool has_words = !cfg.game_root().empty() && word_host.load_game_tree(cfg.game_root()).ok;
-        iopts.words = [&](const std::string& key, const std::string& arg) -> std::string {
-            if (!has_words) return {};
-            const auto w = word_host.call("scripts/views/session_labels.star", key, "[\"" + arg + "\"]");
-            nexus::starlark::detail::JsonValue v;
-            std::string why;
-            if (!w.ok || !nexus::starlark::detail::parse_json(w.result_json, v, why)) return {};
-            const auto* s = v.as_string();
-            return s != nullptr ? *s : std::string();
-        };
         nexus::app::migration::ImportReport irep;
         if (const auto st = nexus::app::migration::run_import(iopts, irep); !st.ok()) {
             std::string fix_words = st.fix;
