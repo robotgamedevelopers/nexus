@@ -2118,6 +2118,18 @@ if(NEXUS_UNIFIED_ENGINE)
             add_test(NAME app_engine_claude_renewal_engine_test COMMAND app_engine_claude_renewal_engine_test
                      WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_claude_renewal_engine_test)
             set_tests_properties(app_engine_claude_renewal_engine_test PROPERTIES LABELS unit TIMEOUT 60)
+            # A renewal and a usage lookup over the TLS library linked here, against a local server.
+            add_executable(app_engine_claude_login_tls_test tests/claude_login_tls_test.cpp)
+            target_link_libraries(app_engine_claude_login_tls_test PRIVATE nexus_app_engine)
+            target_compile_options(app_engine_claude_login_tls_test PRIVATE ${app_warnings})
+            file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_claude_login_tls_test)
+            add_test(NAME app_engine_claude_login_tls_test COMMAND app_engine_claude_login_tls_test
+                     WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_claude_login_tls_test)
+            set_tests_properties(app_engine_claude_login_tls_test PROPERTIES LABELS functional TIMEOUT 60)
+            if(NOT NEXUS_OUTBOUND_HAS_OPENSSL)
+                set_tests_properties(app_engine_claude_login_tls_test PROPERTIES
+                    PASS_REGULAR_EXPRESSION "claude_login_tls: EXPECTED TO FAIL: no TLS backend")
+            endif()
         endif()
 
         # An AI's stored sessions when its accounts change between two starts of the server.

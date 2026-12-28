@@ -54,13 +54,15 @@ public:
 class HttpsUsageEndpoint final : public UsageEndpoint {
 public:
     static constexpr std::uint64_t kLookupMs = 15000;  // v1 kUsageLookupSeconds
-    HttpsUsageEndpoint(outbound::TlsBackend& backend, outbound::ClockMsFn clock)
-        : backend_(backend), clock_(std::move(clock)) {}
+    static constexpr const char* kUrl = "https://api.anthropic.com/api/oauth/usage";
+    HttpsUsageEndpoint(outbound::TlsBackend& backend, outbound::ClockMsFn clock, std::string url = kUrl)
+        : backend_(backend), clock_(std::move(clock)), url_(std::move(url)) {}
     Answer usage(const vault::SecretBytes& access_token, const std::atomic<bool>& cancel) override;
 
 private:
     outbound::TlsBackend& backend_;
     outbound::ClockMsFn clock_;
+    std::string url_;
 };
 // Over this build's TLS library. With none linked every lookup fails, and says why.
 std::shared_ptr<UsageEndpoint> make_system_usage_endpoint();

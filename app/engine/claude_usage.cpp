@@ -178,7 +178,7 @@ UsageEndpoint::Answer HttpsUsageEndpoint::usage(const vault::SecretBytes& access
     TokenLease lease(access_token);
     outbound::HttpsClient client(backend_, &lease, clock_);
     outbound::HttpsCall call;
-    call.url = "https://api.anthropic.com/api/oauth/usage";
+    call.url = url_;
     call.headers = {{"anthropic-beta", "oauth-2025-04-20"}, {"Accept", "application/json"}};
     outbound::Credential credential;
     credential.seat = "server";

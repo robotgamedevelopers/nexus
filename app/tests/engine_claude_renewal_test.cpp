@@ -152,10 +152,10 @@ struct Rig {
         sync::SyncCommand cmd;
         cmd.name = sync::kCmdSessionSubmitPrompt;
         cmd.client_id = "window";
-        cmd.epoch = 1;
-        cmd.seq = static_cast<std::uint64_t>(++prompts);
+        cmd.client_epoch = 1;
+        cmd.cmd_seq = static_cast<std::uint64_t>(++prompts);
         std::string id;
-        CHECK(eng->store()->transact([&](store::Transaction& tx) {
+        CHECK(eng->store().transact([&](store::Transaction& tx) {
             return sync::enqueue_prompt_in_tx(tx, cmd, {"7", "/usage"}, id);
         }).is_ok());
     }
