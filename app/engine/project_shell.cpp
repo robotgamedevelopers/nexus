@@ -171,7 +171,7 @@ void ProjectShell::call(const broker::CallerContext& caller, const std::string& 
     if (session->message_waits && !caller.is_child) return answer(say(true, false, broker::kProjectShellInterrupted));
     run->session = std::move(*session);
     if (shared_->config.git) {
-        if (const Status gs = shared_->config.git(caller.ai_name, caller.is_admin, run->git); !gs.ok()) {
+        if (const Status gs = shared_->config.git(caller.ai_name, caller.is_admin && !caller.is_child, run->git); !gs.ok()) {
             return answer(say(false, true, gs.what));
         }
     }
