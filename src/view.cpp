@@ -7315,7 +7315,7 @@ struct Builder {
             {PrKitTextRole_Body, PrKitTone_Secondary}};      // kPromptHidden: a span's markers out of sight
         area.styles = promptText;
         area.styleCount = kPromptStyles;
-        if (!inactive && view.windowApp.surface.focusPrompt && !view.promptDismissed && !view.find.open &&
+        if (!inactive && view.windowApp.surface.focusPrompt && !view.outputFocused() && !view.find.open &&
                 view.prompt != kPrLayoutNodeNone && prLayoutNodeIsValid(tree, view.prompt) &&
                 prUiFocus(ui) != view.prompt)
             prUiSetFocus(ui, view.prompt);
@@ -7468,7 +7468,7 @@ struct Builder {
         view.prompt = edit;
         // The focus is the secret dialog's while it shows (secretDialog), and the account dialog's while it shows
         // (accountDialog): Prax's modal takes focus into its content, and its Escape closes it.
-        if (!inactive && view.windowApp.surface.focusPrompt && prUiFocus(ui) != edit && !view.promptDismissed &&
+        if (!inactive && view.windowApp.surface.focusPrompt && prUiFocus(ui) != edit && !view.outputFocused() &&
                 !view.find.open)
             prUiSetFocus(ui, edit);
         PrStringView changed{};
@@ -7585,7 +7585,7 @@ struct Builder {
                 prKitSetOpen(kit, window, false);
                 view.secretShown = 0;
                 if (view.prompt != kPrLayoutNodeNone && view.windowApp.surface.focusPrompt &&
-                        !view.promptDismissed && !view.find.open)
+                        !view.outputFocused() && !view.find.open)
                     prUiSetFocus(ui, view.prompt);
                 promptAnotherRound(window);
             }
@@ -7652,7 +7652,7 @@ struct Builder {
             if (!fresh) {
                 view.secrets->cancel();
                 if (view.prompt != kPrLayoutNodeNone && view.windowApp.surface.focusPrompt &&
-                        !view.promptDismissed && !view.find.open)
+                        !view.outputFocused() && !view.find.open)
                     prUiSetFocus(ui, view.prompt);
                 promptAnotherRound(window);
             }
@@ -7669,7 +7669,7 @@ struct Builder {
                 view.secretShown = 0;
                 view.secretField = kPrLayoutNodeNone;
                 if (view.prompt != kPrLayoutNodeNone && view.windowApp.surface.focusPrompt &&
-                        !view.promptDismissed && !view.find.open)
+                        !view.outputFocused() && !view.find.open)
                     prUiSetFocus(ui, view.prompt);
                 promptAnotherRound(answer.card);    // and another round now, without it: this frame draws no card
             }
@@ -7792,7 +7792,7 @@ struct Builder {
 
     void returnFocusToPrompt(PrLayoutNode roundNode) {
         if (!promptInactive() && view.prompt != kPrLayoutNodeNone && view.windowApp.surface.focusPrompt &&
-                !view.promptDismissed && !view.find.open) {
+                !view.outputFocused() && !view.find.open) {
             prUiSetFocus(ui, view.prompt);
             promptAnotherRound(roundNode);
         }
@@ -8721,7 +8721,7 @@ struct Builder {
         prJsonWriterKey(w, sv("help_visible"));
         prJsonWriterBool(w, view.help.open);
         prJsonWriterKey(w, sv("output_focused"));
-        prJsonWriterBool(w, view.promptDismissed);
+        prJsonWriterBool(w, view.outputFocused());
         if (active && active->kind == TabKind::AI && view.accountMenuRows) {
             if (auto rows = view.accountMenuRows()) {
                 prJsonWriterKey(w, sv("signed_in_accounts"));
