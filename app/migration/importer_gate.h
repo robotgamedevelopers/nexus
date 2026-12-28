@@ -7,6 +7,10 @@
 // v1 that starts meanwhile cannot open its store. Lock busy: refused, "v1 is still running", nothing changed. Nothing
 // is ever written in v1's directory.
 //
+// The whole of v1: an import made while v1 ran carries no secret, no sign-in and nothing else that moves only at the
+// switch (importer.h V1Source::stopped); one made without --home carries nothing of the login's secret store. The receipt
+// says so of both, and neither is ever released.
+//
 // v1 as it was imported: under that lock, --from must be the directory the import was made from, and what the import read
 // of its store, notes, config and house must be byte for byte what the import's receipt says it read. An import may be taken from a running v1, but v1 then goes on: it gives held mail, sends
 // wakes and runs prompts itself, and releasing the older import would do those again and miss what v1 wrote since. So
@@ -30,7 +34,10 @@
 //                         effect(Prompt), src/sync/hub.cpp deliverBus), so they are queued shown and open their turn with
 //                         no second entry; the person's queued prompts get theirs when sent. A prompt is another AI's by
 //                         v1's busPrompt rule (src/sync/bus_peer.h). A waiting goal clear (v1 kPendingGoalClear) is
-//                         dropped, with a notice: goals are not carried.
+//                         dropped, with a notice: v2 pursues no goals.
+//   ended work            each kV1GatedEndedWorkKind record is what its session's driver is owed first (last_return_notice),
+//                         given ahead of its next prompt and opening no turn. When v1 had a turn open as well, that turn is
+//                         cut here, in the words of v2's restart recovery, which would write them over the notice.
 //   the gated records     erased. A second release finds nothing and is Ok with every count 0.
 //
 // The state machine (v1 running or stopped, its lock, what is gated and what is live) is
@@ -75,6 +82,7 @@ struct GateReport {
     std::uint64_t shown_prompts = 0;  // queued with their entry already written (continuation, waiting)
     std::uint64_t person_prompts = 0; // the person's queued prompts
     std::uint64_t held_messages = 0;  // held mail put into the bus
+    std::uint64_t ended_work = 0;     // sessions owed the notice of their last driver's ended work
     std::uint64_t interrupted = 0;    // sessions that were working with no turn open, owed the word of it
     // What a reader of the release must know that the counts do not say, one line each.
     std::vector<std::string> notices;

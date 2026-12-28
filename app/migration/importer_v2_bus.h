@@ -45,4 +45,9 @@ struct V2Put {
 [[nodiscard]] Status commit_v2_bus(V2Bus& bus, std::string_view kind, const std::vector<V2Put>& puts,
                                    std::string& summed);
 
+// Puts records that are not the bus's into the v2 store in one transaction, and adds each to `summed` as commit_v2_bus
+// does. Nothing to put: the store is not opened.
+[[nodiscard]] Status put_v2_records(ImportSink& v2, std::string_view kind, const std::vector<V2Put>& puts,
+                                    std::string& summed);
+
 }  // namespace nexus::app::migration
