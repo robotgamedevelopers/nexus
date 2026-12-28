@@ -1759,6 +1759,9 @@ Status DriverSessionManager::create_or_update_session(const SessionConfig& cfg) 
         // The goal was that conversation's.
         if (it->second.snap.config.harness != cfg.harness) {
             it->second.snap.vendor_session_id.clear();
+            it->second.snap.vendor_session_dir.clear();
+            it->second.snap.summary_owed = it->second.snap.summary_owed ||
+                                           (it->second.snap.next_turn > 1 && !it->second.snap.transcript.empty());
             it->second.snap.goal = {};
         }
         it->second.adapter = std::make_unique<HarnessAdapter>(cfg.harness);
