@@ -1,6 +1,6 @@
 """Nexus.app as macOS and a person open it: the bare PATH, twice at once, with words it does not know.
 
-usage: macos_launch_test.py <Nexus.app's program> <scratch directory>
+usage: nexus_app_launch_test.py <Nexus.app's program> <scratch directory>
 Headless, on state directories of its own.
 """
 import os
@@ -98,7 +98,7 @@ def main():
 
     if failures:
         sys.exit(f"{len(failures)} failed")
-    print("macos_launch_test: passed")
+    print("nexus_app_launch_test: passed")
 
 
 if __name__ == "__main__":

@@ -703,7 +703,7 @@ if(NEXUS_UNIFIED_ENGINE)
             # A headless nexus is started, opened twice and ended; its state and home are the test's own.
             file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/run/macos_nexus_app_launch")
             add_test(NAME macos_nexus_app_launch
-                COMMAND "${NEXUS_DESKTOP_FIXTURE_PYTHON}" -I "${CMAKE_CURRENT_SOURCE_DIR}/engine/macos_launch_test.py"
+                COMMAND "${NEXUS_DESKTOP_FIXTURE_PYTHON}" -I "${CMAKE_CURRENT_SOURCE_DIR}/../tests/build/nexus_app_launch_test.py"
                     "$<TARGET_FILE:nexus_unified_client_app>" "${CMAKE_CURRENT_BINARY_DIR}/run/macos_nexus_app_launch")
             set_tests_properties(macos_nexus_app_launch PROPERTIES LABELS "functional" TIMEOUT 240)
 
