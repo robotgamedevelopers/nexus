@@ -542,7 +542,7 @@ void test_links_are_refused_not_followed() {
         {Harness::Grok, "", true},
         {Harness::Antigravity, ".gemini/antigravity-cli/settings.json", false},
         {Harness::Antigravity, ".gemini/config/config.json", false},
-        {Harness::Antigravity, "room/.agents/agents/nexus-worker/agent.md", false},
+        {Harness::Antigravity, "room/tab-s1/.agents/agents/nexus-worker/agent.md", false},
         {Harness::Antigravity, ".gemini", true},
         {Harness::Antigravity, "room", true},
         {Harness::Antigravity, "", true},
