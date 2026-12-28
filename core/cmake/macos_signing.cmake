@@ -412,6 +412,20 @@ function(_nexus_core_check_signed_bundle target)
     endif()
 endfunction()
 
+# The command that signs one file as the programs are signed, for a program another compiler builds (Go): run it as the
+# last COMMAND of the rule that makes the file.
+function(nexus_core_sign_file_command out file)
+    set(command /usr/bin/codesign --force --sign "${NEXUS_MAC_SIGN}")
+    if(NOT NEXUS_MAC_SIGN STREQUAL "-")
+        if(NOT "${NEXUS_MAC_SIGN_KEYCHAIN}" STREQUAL "")
+            list(APPEND command --keychain "${NEXUS_MAC_SIGN_KEYCHAIN}")
+        endif()
+        list(APPEND command "-r=${NEXUS_SIGN_REQUIREMENT}")
+    endif()
+    list(APPEND command --identifier "${NEXUS_SIGN_ID}" --timestamp=none "${file}")
+    set(${out} "${command}" PARENT_SCOPE)
+endfunction()
+
 function(nexus_core_sign_program target)
     _nexus_core_check_signed_bundle(${target})
     if(NEXUS_MAC_SIGN STREQUAL "-")
