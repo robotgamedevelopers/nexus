@@ -950,8 +950,15 @@ Status provision_primary_drivers(const ConfiguredRoster& roster, const DriverBin
         for (drivers::SessionConfig& config : configs) {
             if (config.harness == drivers::Harness::Mock) continue;
             const std::vector<std::string>* linked = i < roster.account_lists.size() ? &roster.account_lists[i] : nullptr;
-            if (!roster.incomplete && !config.account.empty() && linked != nullptr &&
-                std::find(linked->begin(), linked->end(), config.account) == linked->end() &&
+            const bool account_unlinked = !config.account.empty() && linked != nullptr &&
+                std::find(linked->begin(), linked->end(), config.account) == linked->end();
+            const migration::V1Instance* instance = i < roster.settings.size()
+                ? instance_of(roster.settings[i], config.instance) : nullptr;
+            const bool instance_unlisted = !config.instance.empty() &&
+                (instance == nullptr || instance->name != config.instance);
+            // Keep the complete launch settings until the old account or instance is confirmed gone.
+            if (roster.incomplete && (account_unlinked || instance_unlisted)) continue;
+            if (account_unlinked &&
                 roster.account_providers[i] == drivers::harness_name(config.harness)) {
                 std::fprintf(stderr, "nexus-server: session %s (%s): account %s -> %s\n", config.session_id.c_str(),
                              ai.c_str(), config.account.c_str(), roster.accounts[i].c_str());
@@ -976,13 +983,9 @@ Status provision_primary_drivers(const ConfiguredRoster& roster, const DriverBin
             if (i < roster.settings.size()) {
                 apply_roster_settings(roster.settings[i], ai, roster_ctx, config, &notes);
                 config.limited = roster_limited(roster.settings[i], roster.subscriptions, config.account);
-                const migration::V1Instance* in = instance_of(roster.settings[i], config.instance);
-                if (!roster.incomplete && (in == nullptr || in->name != config.instance)) {
-                    config.instance.clear();  // gone: its AI's default
-                }
-                if (in != nullptr && in->name == config.instance && !config.instance.empty() &&
-                    same_machine(in->machine, roster_ctx.machine, roster_ctx.host_name)) {
-                    config.project_dir = in->dir;
+                if (instance_unlisted) config.instance.clear();  // gone: its AI's default
+                if (!config.instance.empty() && same_machine(instance->machine, roster_ctx.machine, roster_ctx.host_name)) {
+                    config.project_dir = instance->dir;
                 }
             }
             for (const std::string& line : notes) {
@@ -3942,8 +3945,13 @@ store::Status UnifiedServerEngine::publish_roster_sessions() {
         if (row.allocated_id) incomplete.insert(row.allocated_id);
     }
     std::map<std::string, store::Bytes> rows;
+    std::set<std::string> archived;
     for (const auto& session : state.sessions) {
-        if (session.archived || session.instance != "local" || incomplete.count(session.id) ||
+        if (session.archived) {
+            if (roster_incomplete_) archived.insert(std::to_string(session.id));
+            continue;
+        }
+        if (session.instance != "local" || incomplete.count(session.id) ||
             std::find(roster_ais_.begin(), roster_ais_.end(), session.ai_name) == roster_ais_.end()) continue;
         const auto primary = state.continuing_sessions.find(session.ai_uid);
         const bool is_primary = primary != state.continuing_sessions.end() && primary->second == session.id;
@@ -3963,13 +3971,15 @@ store::Status UnifiedServerEngine::publish_roster_sessions() {
                 if (!status.is_ok()) return status;
             }
         }
-        if (!roster_incomplete_) {
-            for (const char* prefix : {"session:", "primary:"}) {
-                for (const auto& record : tx.list("roster", prefix)) {
-                    if (rows.count(record.key)) continue;
-                    const auto removed = tx.erase("roster", record.key);
-                    if (!removed.is_ok()) return removed;
+        for (const std::string_view prefix : {"session:", "primary:"}) {
+            for (const auto& record : tx.list("roster", std::string(prefix))) {
+                if (rows.count(record.key)) continue;
+                if (roster_incomplete_) {
+                    const auto sid = prefix == "primary:" ? bytes_to_str(record.value) : record.key.substr(prefix.size());
+                    if (!archived.count(sid)) continue;
                 }
+                const auto removed = tx.erase("roster", record.key);
+                if (!removed.is_ok()) return removed;
             }
         }
         return store::Status::ok();
