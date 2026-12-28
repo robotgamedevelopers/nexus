@@ -241,6 +241,51 @@ void setmodel_waits_then_sends_again() {
     r.say(muse_answers::result(r.last_id("session/setModel"), "{}"));
     r.polls(2);
     CHECK(r.last("turn/start").get("params")->get_str("displayText") == "two");
+
+// Steady refusals back off: each wait paces further out (0.25 s, 0.5 s,
+// 1 s, ...), never 4 sends a second for ever.
+void setmodel_repeated_refusals_back_off() {
+    Rig r("model-backoff", "model-a");
+    r.prompt("one");
+    r.polls();
+    r.say(muse_answers::result(r.last_id("turn/start"), R"({"turnId":"t1"})"));
+    r.say(R"({"jsonrpc":"2.0","method":"turn/completed","params":{"sessionId":"root","turnId":"t1","terminal":"completed"}})");
+    SessionConfig c = r.snap().config;
+    c.model = "model-b";
+    CHECK(r.mgr->create_or_update_session(c).is_ok());
+    r.host.set_reply_handler([&](std::string_view line) {
+        JsonValue v;
+        CHECK(parse_json(line, v).is_ok());
+        r.written.push_back(v);
+        return std::vector<std::string>{};
+    });
+    r.prompt("two");
+    CHECK(r.count("session/setModel") == 1);
+    r.say(busy_error(r.last_id("session/setModel"), busy_full()));
+    // First wait 0.25 s: 0.3 s later it is sent again.
+    r.now += 300;
+    r.polls(2);
+    CHECK(r.count("session/setModel") == 2);
+    r.say(busy_error(r.last_id("session/setModel"), busy_full()));
+    // Second wait 0.5 s: 0.3 s later nothing is sent; 0.3 s after that it is.
+    r.now += 300;
+    r.polls(2);
+    CHECK(r.count("session/setModel") == 2);
+    r.now += 300;
+    r.polls(2);
+    CHECK(r.count("session/setModel") == 3);
+    r.say(busy_error(r.last_id("session/setModel"), busy_full()));
+    // Third wait 1 s: 0.6 s later nothing is sent; 0.5 s after that it is.
+    r.now += 600;
+    r.polls(2);
+    CHECK(r.count("session/setModel") == 3);
+    r.now += 500;
+    r.polls(2);
+    CHECK(r.count("session/setModel") == 4);
+    r.say(muse_answers::result(r.last_id("session/setModel"), "{}"));
+    r.polls(2);
+    CHECK(r.last("turn/start").get("params")->get_str("displayText") == "two");
+}
     r.say(muse_answers::result(r.last_id("turn/start"), R"({"turnId":"t2"})"));
     CHECK(r.snap().open_turn != 0 && !r.snap().last_turn_errored);
 }
@@ -708,6 +753,7 @@ int main() {
     RUN(turn_start_wait_never_fails_the_turn());
     RUN(steer_is_offered_again_not_held_refused());
     RUN(setmodel_waits_then_sends_again());
+    RUN(setmodel_repeated_refusals_back_off());
     RUN(decide_is_decided_again_soon());
     RUN(start_refusal_is_no_error_of_the_turn());
     RUN(start_refusal_kept_being_said());

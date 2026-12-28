@@ -3104,8 +3104,8 @@ Status DriverSessionManager::resend_muse_admission(Runtime& rt, std::uint64_t no
         if (Status ws = rt.proc->write_line(doc.dump()); !ws.is_ok()) return ws;
         rt.adapter->retarget_muse_start(req_id);
     }
-    if (const auto& wait = rt.muse_model_wait_;
-        wait && now_ms >= wait->due_ms && rt.muse_model_req != 0 && rt.snap.open_turn != 0 &&
+    if (auto& wait = rt.muse_model_wait_;
+        wait && wait->due_ms != 0 && now_ms >= wait->due_ms && rt.muse_model_req != 0 && rt.snap.open_turn != 0 &&
         rt.driver_number == wait->driver) {
         if (rt.unsent_prompt.empty()) {
             // The turn's prompt is gone (stopped or cleared): its busy was the last answer, and none will come.
@@ -3115,7 +3115,10 @@ Status DriverSessionManager::resend_muse_admission(Runtime& rt, std::uint64_t no
         }
         // Sent again with a new commandId; each try has its own 45 s answer
         // budget (check_muse_model_deadline), as v1's waits never time out.
-        rt.muse_model_wait_.reset();
+        // The wait struct stands: only its due time is cleared, so the next
+        // refusal paces further out (admission_wait_ms(tries)) instead of
+        // restarting at 4 sends a second for ever.
+        wait->due_ms = 0;
         std::string prompt = std::exchange(rt.unsent_prompt, {});
         return send_muse_model(rt, std::move(prompt));
     }
