@@ -2607,7 +2607,8 @@ bool DriverSessionManager::unwritten_work_fits(const Runtime& rt) const {
 
 Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt, bool is_wake,
                                                 std::uint64_t now_ms, std::uint64_t* turn_out,
-                                                bool is_peer, const SessionSnapshot::QueuedPrompt* queued, bool adopt) {
+                                                bool is_peer, const SessionSnapshot::QueuedPrompt* queued,
+                                                bool adopt, bool* queue_restored) {
     (void)now_ms;
     if (rt.snap.open_turn != 0 && !faults_.allow_overlapping_turns) {
         return Status::conflict("OneTurn invariant: session already has open turn " +
@@ -2889,6 +2890,12 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
         // Never sent: the store goes back to the record it held, and memory with it.
         restore_in_memory();
         rt.recovery = prev_recovery;
+        if (queued != nullptr && queue_restored != nullptr) {
+            // The queue already owns this prompt. Restore it before closing the
+            // turn durably so a crash cannot lose it between commits.
+            rt.snap.queue.push_front(*queued);
+            *queue_restored = true;
+        }
         if (Status rs = take_back_given(rt.snap, give); !rs.is_ok()) {
             return Status::failed(ws.message() + "; the open turn it stored could not be taken back: " + rs.message());
         }
@@ -2960,12 +2967,14 @@ Status DriverSessionManager::drain_queue_internal(Runtime& rt, std::uint64_t now
         SessionSnapshot::QueuedPrompt next_p = std::move(rt.snap.queue.front());
         rt.snap.queue.pop_front();
         const auto next_turn = rt.snap.next_turn;
-        Status os =
-            open_turn_internal(rt, next_p.text, next_p.is_wake, effective_now, turn_out, next_p.is_peer, &next_p);
+        bool queue_restored = false;
+        Status os = open_turn_internal(rt, next_p.text, next_p.is_wake, effective_now, turn_out, next_p.is_peer,
+                                       &next_p, /*adopt=*/false, &queue_restored);
         after_queued_open(rt, os.is_ok());
         if (os.is_ok() && persons) settle_held_wakes(rt, effective_now);
-        // A throw during the write consumes this turn even if its error cannot be stored.
-        if (os.is_ok() || rt.snap.next_turn != next_turn) return os;
+        // A throw consumes the turn even if its error cannot be stored. A rejected
+        // write has already put the prompt back as part of its rollback.
+        if (os.is_ok() || rt.snap.next_turn != next_turn || queue_restored) return os;
         if (os.message() == kPromptLineTooLarge || os.message() == kSessionRecordTooLarge) {
             const std::string why =
                 os.message() == kPromptLineTooLarge
