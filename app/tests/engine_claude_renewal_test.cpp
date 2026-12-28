@@ -786,6 +786,7 @@ void an_import_that_is_held_uses_no_login() {
     restart();
     CHECK(r.eng->import_held() && r.snap().queue.size() == 1);
     r.ask_usage();
+    r.eng->account_chosen("7");
     for (int day = 0; day < 3; ++day) {
         for (int i = 0; i < 24; ++i) CHECK(r.look(kHour) == 0);
         CHECK(r.host.tokens.empty() && r.wire->provider.requests == 0 && r.looked.empty() && r.grant() == 1);
