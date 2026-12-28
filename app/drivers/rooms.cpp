@@ -419,7 +419,12 @@ Status write_antigravity_start_room(const AntigravityStartRoom& room) {
         s = open_chain(home.get(), {"tmp"}, tmp);
         if (!s.is_ok()) return s;
     }
-    s = write_in(home.get(), {"room", ".agents", "agents", "nexus-dialogue"}, "agent.md",
+    Fd chat_room;
+    std::vector<std::string> room_parts{"room"};
+    if (!room.tab_room.empty()) room_parts.push_back(room.tab_room);
+    s = open_chain(home.get(), room_parts, chat_room);
+    if (!s.is_ok()) return s;
+    s = write_in(chat_room.get(), {".agents", "agents", "nexus-dialogue"}, "agent.md",
                  render_antigravity_dialogue_agent_md());
     if (!s.is_ok()) return s;
     s = write_in(home.get(), {".gemini", "antigravity-cli"}, "settings.json", render_antigravity_settings_json());
@@ -438,10 +443,10 @@ Status write_antigravity_start_room(const AntigravityStartRoom& room) {
         if (!s.is_ok()) return s;
     }
     if (room.project_tools) {
-        s = write_in(home.get(), {"room", ".agents", "agents", "nexus-project"}, "agent.md",
+        s = write_in(chat_room.get(), {".agents", "agents", "nexus-project"}, "agent.md",
                      render_antigravity_project_agent_md(agents));
         if (!s.is_ok()) return s;
-        s = write_in(home.get(), {"room", ".agents", "agents", std::string(kGrokWorker)}, "agent.md",
+        s = write_in(chat_room.get(), {".agents", "agents", std::string(kGrokWorker)}, "agent.md",
                      render_antigravity_worker_agent_md(agents));
         if (!s.is_ok()) return s;
     }
@@ -451,7 +456,9 @@ Status write_antigravity_start_room(const AntigravityStartRoom& room) {
     std::error_code ec;
     fs::create_directories(home / "tmp", ec);
     if (ec) return Status::failed("cannot make tmp: " + ec.message());
-    const fs::path agents_dir = home / "room" / ".agents" / "agents";
+    fs::path chat_room = home / "room";
+    if (!room.tab_room.empty()) chat_room /= room.tab_room;
+    const fs::path agents_dir = chat_room / ".agents" / "agents";
     Status s = win_write(agents_dir / "nexus-dialogue", "agent.md", render_antigravity_dialogue_agent_md());
     if (!s.is_ok()) return s;
     s = win_write(home / ".gemini" / "antigravity-cli", "settings.json", render_antigravity_settings_json());
@@ -480,7 +487,7 @@ Status write_antigravity_start_room(const AntigravityStartRoom& room) {
 }
 
 Status write_start_room(Harness harness, std::string_view account_home, std::string_view project_dir,
-                        bool project_tools, std::string_view standing_instructions) {
+                        bool project_tools, std::string_view standing_instructions, std::string_view tab_room) {
     if (account_home.empty()) return Status::ok();
     switch (harness) {
         case Harness::Grok:
@@ -493,6 +500,7 @@ Status write_start_room(Harness harness, std::string_view account_home, std::str
             room.project_dir = std::string(project_dir);
             room.project_tools = project_tools;
             room.standing_instructions = std::string(standing_instructions);
+            room.tab_room = std::string(tab_room);
             return write_antigravity_start_room(room);
         }
         case Harness::Claude:
@@ -502,6 +510,17 @@ Status write_start_room(Harness harness, std::string_view account_home, std::str
             return Status::ok();
     }
     return Status::ok();
+}
+
+std::string driver_working_dir(Harness harness, std::string_view account_home, std::string_view project_dir,
+                               std::string_view tab_room) {
+    if (account_home.empty() ||
+        (harness != Harness::Antigravity && harness != Harness::Grok && harness != Harness::Muse)) {
+        return std::string(project_dir);
+    }
+    std::filesystem::path room = std::filesystem::path(account_home) / "room";
+    if (!tab_room.empty()) room /= tab_room;
+    return room.string();
 }
 
 } // namespace nexus::app::drivers

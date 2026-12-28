@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdlib>
+#include <initializer_list>
 #include <sstream>
 
 #include "json.h"
@@ -942,22 +943,28 @@ Status write_antigravity_room(const AntigravityRoomConfig& cfg) {
         if (!st.is_ok()) return st;
     }
 
+    const auto room_parts = [&](std::initializer_list<const char*> tail) {
+        std::vector<std::string> parts{"room"};
+        if (!cfg.tab_room.empty()) parts.push_back(cfg.tab_room);
+        parts.insert(parts.end(), tail.begin(), tail.end());
+        return parts;
+    };
     int dlg_fd = -1;
-    st = open_or_mkdir_chain(cfg.home_dir, {"room", ".agents", "agents", "nexus-dialogue"}, dlg_fd);
+    st = open_or_mkdir_chain(cfg.home_dir, room_parts({".agents", "agents", "nexus-dialogue"}), dlg_fd);
     if (!st.is_ok()) return st;
     st = write_private_file_at(dlg_fd, "agent.md", render_antigravity_dialogue_agent_md());
     ::close(dlg_fd);
     if (!st.is_ok()) return st;
 
     int proj_fd = -1;
-    st = open_or_mkdir_chain(cfg.home_dir, {"room", ".agents", "agents", "nexus-project"}, proj_fd);
+    st = open_or_mkdir_chain(cfg.home_dir, room_parts({".agents", "agents", "nexus-project"}), proj_fd);
     if (!st.is_ok()) return st;
     st = write_private_file_at(proj_fd, "agent.md", render_antigravity_project_agent_md(cfg));
     ::close(proj_fd);
     if (!st.is_ok()) return st;
 
     int wrk_fd = -1;
-    st = open_or_mkdir_chain(cfg.home_dir, {"room", ".agents", "agents", "nexus-worker"}, wrk_fd);
+    st = open_or_mkdir_chain(cfg.home_dir, room_parts({".agents", "agents", "nexus-worker"}), wrk_fd);
     if (!st.is_ok()) return st;
     st = write_private_file_at(wrk_fd, "agent.md", render_antigravity_worker_agent_md(cfg));
     ::close(wrk_fd);
@@ -965,7 +972,7 @@ Status write_antigravity_room(const AntigravityRoomConfig& cfg) {
 
     if (cfg.include_project_tools && (!cfg.mcp_socket.empty() || cfg.dial_fd.has_value())) {
         int agents_dir_fd = -1;
-        st = open_or_mkdir_chain(cfg.home_dir, {"room", ".agents"}, agents_dir_fd);
+        st = open_or_mkdir_chain(cfg.home_dir, room_parts({".agents"}), agents_dir_fd);
         if (!st.is_ok()) return st;
         st = write_private_file_at(agents_dir_fd, "mcp_config.json",
                                    render_antigravity_mcp_config_json(cfg.mcp_socket, cfg.dial_fd, cfg.mcp_bridge_bin));
@@ -993,7 +1000,9 @@ Status write_antigravity_room(const AntigravityRoomConfig& cfg) {
         if (!st.is_ok()) return st;
     }
 
-    const fs::path agents_dir = home / "room" / ".agents";
+    fs::path room = home / "room";
+    if (!cfg.tab_room.empty()) room /= cfg.tab_room;
+    const fs::path agents_dir = room / ".agents";
     st = write_win32_file(agents_dir / "agents" / "nexus-dialogue", "agent.md",
                           render_antigravity_dialogue_agent_md());
     if (!st.is_ok()) return st;
@@ -1015,7 +1024,7 @@ Status write_antigravity_room(const AntigravityRoomConfig& cfg) {
 #endif
 }
 
-Status remove_antigravity_mcp_config_nofol(const std::string& home_dir) {
+Status remove_antigravity_mcp_config_nofol(const std::string& home_dir, const std::string& tab_room) {
     if (home_dir.empty()) return Status::ok();
 #if !defined(_WIN32)
     const int home_fd = ::open(home_dir.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
@@ -1023,12 +1032,22 @@ Status remove_antigravity_mcp_config_nofol(const std::string& home_dir) {
         if (errno == ENOENT) return Status::ok();
         return Status::refused("Antigravity account_home is a symlink or inaccessible: " + home_dir);
     }
-    const int room_fd = ::openat(home_fd, "room", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    int room_fd = ::openat(home_fd, "room", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
     const int room_err = errno;
     ::close(home_fd);
     if (room_fd < 0) {
         if (room_err == ENOENT) return Status::ok();
         return Status::refused("Antigravity room directory is a symlink or inaccessible");
+    }
+    if (!tab_room.empty()) {
+        const int tab_fd = ::openat(room_fd, tab_room.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+        const int tab_err = errno;
+        ::close(room_fd);
+        if (tab_fd < 0) {
+            if (tab_err == ENOENT) return Status::ok();
+            return Status::refused("Antigravity tab room is a symlink or inaccessible");
+        }
+        room_fd = tab_fd;
     }
     const int agents_fd = ::openat(room_fd, ".agents", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
     const int agents_err = errno;
@@ -1049,7 +1068,9 @@ Status remove_antigravity_mcp_config_nofol(const std::string& home_dir) {
     return Status::failed("cannot unlink Antigravity mcp_config.json");
 #else
     std::error_code ec;
-    std::filesystem::remove(std::filesystem::path(home_dir) / "room" / ".agents" / "mcp_config.json", ec);
+    auto room = std::filesystem::path(home_dir) / "room";
+    if (!tab_room.empty()) room /= tab_room;
+    std::filesystem::remove(room / ".agents" / "mcp_config.json", ec);
     return Status::ok();
 #endif
 }
@@ -1411,7 +1432,10 @@ Status write_muse_room(std::string_view account_home, bool include_project_tools
 #else
     namespace fs = std::filesystem;
     std::error_code ec;
-    const fs::path ag_dir = fs::path(std::string(account_home)) / "room" / ".agents" / "agents";
+    const fs::path room = fs::path(std::string(account_home)) / "room";
+    fs::create_directories(room, ec);
+    if (ec) return Status::failed("cannot make Muse room directory: " + ec.message());
+    const fs::path ag_dir = room / ".agents" / "agents";
     if (include_project_tools) {
         for (const auto& d : kDefs) {
             Status st = write_win32_file(ag_dir, std::string(d.name) + ".md",

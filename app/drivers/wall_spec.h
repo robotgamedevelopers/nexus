@@ -62,6 +62,7 @@ struct AntigravityRoomConfig {
     std::optional<int> dial_fd;    // optional Linux --dial-fd
     std::string mcp_bridge_bin;    // optional dial bridge binary
     bool include_project_tools = true;
+    std::string tab_room;          // a private component underneath room
 };
 
 // Environment sanitization & cache pinning.
@@ -148,7 +149,7 @@ Status validate_memory_dir(std::string_view memory_dir, std::string_view server_
 //   (as v1.0.80 writes them, rooms.h; nexus-worker carries the standing instructions whole)
 // - <home>/room/.agents/mcp_config.json (when `include_project_tools` is true)
 Status write_antigravity_room(const AntigravityRoomConfig& cfg);
-Status remove_antigravity_mcp_config_nofol(const std::string& home_dir);
+Status remove_antigravity_mcp_config_nofol(const std::string& home_dir, const std::string& tab_room = {});
 
 // Renders Antigravity settings.json text (for deterministic verification and atomic writes).
 std::string render_antigravity_settings_json();

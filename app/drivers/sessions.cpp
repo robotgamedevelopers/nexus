@@ -30,6 +30,15 @@ namespace nexus::app::drivers {
 
 namespace {
 
+std::string antigravity_tab_room(const SessionConfig& cfg) {
+    if (cfg.harness != Harness::Antigravity || !cfg.include_project_tools) return {};
+    return "tab-" + cfg.session_id;
+}
+
+std::string session_working_dir(const SessionConfig& cfg) {
+    return driver_working_dir(cfg.harness, cfg.account_home, cfg.project_dir, antigravity_tab_room(cfg));
+}
+
 // The request a harness's session open is (v1's names, for the boot's failure sentence).
 std::string open_method(Harness h, bool loading) {
     switch (h) {
@@ -782,6 +791,7 @@ void DriverSessionManager::write_antigravity_seat_mcp_config(Runtime& rt) const 
     if (!std::filesystem::is_directory(home, ec) || ec) return;
     AntigravityRoomConfig room;
     room.home_dir = rt.snap.config.account_home;
+    room.tab_room = antigravity_tab_room(rt.snap.config);
     room.project_dir = rt.snap.config.project_dir;
     // As write_start_room gives them at the start: the standing instructions, without the lines on the AI's own tools.
     room.instructions = rt.standing_text;
@@ -1675,7 +1685,14 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
     // build is the one unwalled case; it gets no Claude flags.)
     lopts.walled_by_engine = !admin && rt.snap.config.harness != Harness::Mock && has_wall();
     lopts.wall.limited = rt.snap.config.limited;
-    lopts.wall.cwd = rt.snap.config.project_dir;
+    const std::string tab_room = antigravity_tab_room(rt.snap.config);
+    if (!tab_room.empty() && (tab_room.size() > 240 || !std::all_of(tab_room.begin(), tab_room.end(), [](char c) {
+            return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+                   c == '-' || c == '_';
+        }))) {
+        return Status::refused("Antigravity tab ID cannot name a private room");
+    }
+    lopts.wall.cwd = session_working_dir(rt.snap.config);
     lopts.wall.memory_dir = rt.snap.config.memory_dir;
     lopts.wall.read_dirs = rt.snap.config.read_dirs;
     lopts.wall.keep_out = rt.snap.config.keep_out;
@@ -1779,7 +1796,10 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
 
     rt.antigravity_mcp_written = false;
     if (rt.snap.config.harness == Harness::Antigravity && !rt.snap.config.account_home.empty()) {
+        // Remove a shared file left by an old launch before the vendor searches the tab's parent room.
         Status rms = remove_antigravity_mcp_config_nofol(rt.snap.config.account_home);
+        if (!rms.is_ok()) return rms;
+        if (!tab_room.empty()) rms = remove_antigravity_mcp_config_nofol(rt.snap.config.account_home, tab_room);
         if (!rms.is_ok()) return rms;
     }
     if (rt.snap.config.harness == Harness::Muse && !rt.snap.config.account_home.empty()) {
@@ -1813,7 +1833,7 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
     // Row 1.16: Grok's agent profiles and Antigravity's room, in the account home, as v1 writes them at each start
     // (rooms.h). After the text is composed: Antigravity's nexus-worker definition carries it.
     if (Status rs = write_start_room(rt.snap.config.harness, rt.snap.config.account_home, rt.snap.config.project_dir,
-                                     rt.snap.config.include_project_tools, rt.standing_text);
+                                     rt.snap.config.include_project_tools, rt.standing_text, tab_room);
         !rs.is_ok()) {
         return rs;
     }
@@ -1930,7 +1950,7 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
         // prompt of a conversation the driver begins (none for one it resumes, which has them).
         const std::string open_msg = with_session_open_instructions(
             rt.snap.config.harness,
-            rt.adapter->encode_session_open(open_id, rt.snap.config.project_dir, rt.snap.vendor_session_id,
+            rt.adapter->encode_session_open(open_id, session_working_dir(rt.snap.config), rt.snap.vendor_session_id,
                                             rt.snap.config.include_project_tools, rt.snap.config.model,
                                             rt.snap.config.effort, mcp_cmd),
             rt.startup_context);
@@ -2063,7 +2083,7 @@ Status DriverSessionManager::reopen_lost_session(Runtime& rt, std::uint64_t now_
     const grok_batch::McpCommand* mcp_cmd = rt.seat_mcp.has_value() ? &rt.seat_mcp->mcp_command : nullptr;
     const std::string line = with_session_open_instructions(
         rt.snap.config.harness,
-        rt.adapter->encode_session_open(rt.codex_boot_req_id, rt.snap.config.project_dir, "",
+        rt.adapter->encode_session_open(rt.codex_boot_req_id, session_working_dir(rt.snap.config), "",
                                         rt.snap.config.include_project_tools, rt.snap.config.model,
                                         rt.snap.config.effort, mcp_cmd),
         rt.startup_context);
@@ -4354,6 +4374,7 @@ std::string DriverSessionManager::launch_key(const SessionConfig& c, bool admin)
     add(c.account);  // a driver goes on on the login it was started with
     add(c.account_home);
     add(c.project_dir);
+    if (const std::string launch_dir = session_working_dir(c); launch_dir != c.project_dir) add(launch_dir);
     add(c.memory_dir);
     add(c.memory_off ? "1" : "0");
     add(c.limited ? "1" : "0");

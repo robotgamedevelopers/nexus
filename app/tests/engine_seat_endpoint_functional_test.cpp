@@ -1375,7 +1375,7 @@ void test_per_endpoint_memory_bounds_line_limit_and_stalled_reader() {
     // ---- (e) Live Antigravity room/.agents/mcp_config.json points to is_child=true Unix socket ----
     {
         const fs::path agy_home = root / "acct" / "agy_a";
-        const fs::path mcp_cfg_file = agy_home / "room" / ".agents" / "mcp_config.json";
+        const fs::path mcp_cfg_file = agy_home / "room" / "tab-53" / ".agents" / "mcp_config.json";
         drivers::SessionConfig s_agy;
         s_agy.session_id = "53";
         s_agy.ai_name = "seat_a";

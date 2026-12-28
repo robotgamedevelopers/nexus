@@ -2575,7 +2575,7 @@ drivers::Status PlatformWallEnforcer::wrap_driver(const drivers::SessionConfig& 
     if (Status ts = ensure_seat_tmp_dir(pspec.seat_name, pspec.tmp_dir); !ts.ok()) {
         return drivers::Status::refused(ts.what);
     }
-    pspec.cwd = !scfg.project_dir.empty() ? scfg.project_dir : pspec.ai_home;
+    pspec.cwd = !lopts.wall.cwd.empty() ? lopts.wall.cwd : (!scfg.project_dir.empty() ? scfg.project_dir : pspec.ai_home);
     // Never fall back to session_id for own_harness_home: empty ai_name leaves own_harness_home empty.
     pspec.own_harness_home = seat_harness_home(pspec.login_home, scfg.harness, scfg.ai_name);
     populate_sibling_homes(pspec.seat_name, pspec.sibling_homes);

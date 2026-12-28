@@ -256,7 +256,7 @@ void test_all_five_harnesses_receive_per_seat_endpoints() {
     // ---- 4. Antigravity (parent ACP gets is_child=false; room/.agents/mcp_config.json gets is_child=true!) ----
     {
         const fs::path agy_home = acct_root / "agy-rowan";
-        const fs::path stale_mcp = agy_home / "room" / ".agents" / "mcp_config.json";
+        const fs::path stale_mcp = agy_home / "room" / "tab-104" / ".agents" / "mcp_config.json";
         write_file(stale_mcp, R"({"mcpServers":{"stale":{"command":"/bin/false"}}})");
         CHECK(fs::exists(stale_mcp));
 
@@ -288,6 +288,7 @@ void test_all_five_harnesses_receive_per_seat_endpoints() {
         drivers::JsonValue snew;
         CHECK(drivers::parse_json(written_stdin.back(), snew).is_ok());
         CHECK(snew.get_str("method").value_or("") == "session/new");
+        CHECK(snew.get("params")->get_str("cwd") == (agy_home / "room/tab-104").string());
         const auto* srvs = snew.get("params")->get("mcpServers")->as_array();
         CHECK(srvs != nullptr && srvs->size() == 1);
         CHECK((*srvs)[0].get_str("name").value_or("") == "nexus_project");
@@ -328,6 +329,7 @@ void test_all_five_harnesses_receive_per_seat_endpoints() {
         drivers::JsonValue sload;
         CHECK(drivers::parse_json(written_stdin.back(), sload).is_ok());
         CHECK(sload.get_str("method").value_or("") == "session/load");
+        CHECK(sload.get("params")->get_str("cwd") == (agy_home / "room/tab-104").string());
         const std::uint64_t load_id = sload.get_u64("id").value_or(0);
         CHECK(load_id != 0);
 
