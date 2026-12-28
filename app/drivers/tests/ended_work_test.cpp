@@ -553,6 +553,37 @@ void test_crash_keeps_reply_sealed_by_visible_tool() {
     check_entries();
 }
 
+// Several reply boundaries from one read share a checkpoint. An idle read has nothing to store.
+void test_sealed_transcript_uses_one_commit_per_poll() {
+    Rig r;
+    r.start();
+    const std::uint64_t turn = r.prompt("start");
+    CHECK(turn != 0);
+    const auto before = r.snap().transcript.size();
+    std::size_t commits = 0;
+    const auto watch = r.store->watch({std::string(DriverSessionManager::kSessionKind), "a"},
+                                      [&](const st::WatchBatch&) { ++commits; });
+
+    r.host.enqueue_stdout_all(proto::encode_driver_message(proto::Text{turn, "First reply."}));
+    r.host.enqueue_stdout_all(proto::encode_driver_message(proto::TextEnd{turn}));
+    r.host.enqueue_stdout_all(proto::encode_driver_message(proto::Tool{turn, "Read", "First input"}));
+    r.host.enqueue_stdout_all(proto::encode_driver_message(proto::Text{turn, "Second reply."}));
+    r.host.enqueue_stdout_all(proto::encode_driver_message(proto::Tool{turn, "Read", "Second input"}));
+    r.poll(0);
+
+    CHECK(commits == 1);
+    const auto& transcript = r.snap().transcript;
+    using Kind = SessionSnapshot::TranscriptItem::Kind;
+    CHECK(r.snap().open_turn == turn && transcript.size() == before + 4);
+    CHECK(transcript[before].kind == Kind::AiText && transcript[before].text == "First reply.");
+    CHECK(transcript[before + 1].kind == Kind::Tool);
+    CHECK(transcript[before + 2].kind == Kind::AiText && transcript[before + 2].text == "Second reply.");
+    CHECK(transcript[before + 3].kind == Kind::Tool);
+    r.poll(1);
+    CHECK(commits == 1);
+    r.store->unwatch(watch);
+}
+
 // nexus_own: the list names each notice and its conversation, and the release takes it off by that id, for that AI only,
 // its lines in the answer; across a restart it stays off.
 void test_list_and_release() {
@@ -918,6 +949,7 @@ int main(int argc, char** argv) {
     test_crash_is_unknown_and_repeats();
     test_crash_seals_saved_reply_once();
     test_crash_keeps_reply_sealed_by_visible_tool();
+    test_sealed_transcript_uses_one_commit_per_poll();
     test_list_and_release();
     test_swap_carries_the_jobs();
     test_reused_root_pid_is_not_the_driver();
