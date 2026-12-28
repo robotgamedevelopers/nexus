@@ -3267,20 +3267,24 @@ void test_antigravity_canceled_statuses_end_the_mcp_call() {
 
 void test_antigravity_canceled_parent_tool_settles_like_completed() {
     // The Antigravity parent-tool gate ends a tool on "canceled" as on the other terminal statuses (fault 1): with
-    // the reply text in and the tool gone, the idle settle lets queued steers dispatch again.
+    // the reply text in before the tool's end and a usage_update after it, the idle settle lets queued steers
+    // dispatch again. (The text clears parent_tools_ itself, so feeding it last would pass even without the end.)
     const char* call =
         R"({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"tool_call","toolCallId":"t1","kind":"read","title":"read"}}})";
     const char* text =
         R"({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"agent_message_chunk","content":{"text":"working"}}}})";
+    const char* usage =
+        R"({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"usage_update"}}})";
     for (const char* st : {"canceled", "cancelled", "completed", "failed", "rejected"}) {
         HarnessAdapter agy(Harness::Antigravity);
         std::vector<proto::DriverMessage> events;
         CHECK(agy.feed_vendor_line(call, 1, events).is_ok());
+        CHECK(agy.feed_vendor_line(text, 1, events).is_ok());
         const std::string upd =
             std::string(R"({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"tool_call_update","toolCallId":"t1","status":")") +
             st + R"("}}})";
         CHECK(agy.feed_vendor_line(upd, 1, events).is_ok());
-        CHECK(agy.feed_vendor_line(text, 1, events).is_ok());
+        CHECK(agy.feed_vendor_line(usage, 1, events).is_ok());
         CHECK(agy.can_dispatch_queued_steer(HarnessAdapter::kAntigravityIdleSettleMs + 1));
     }
     // A tool still running holds the gate: nothing has settled it.
