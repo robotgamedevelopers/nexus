@@ -617,8 +617,9 @@ OpenRosterDecision choose_open_roster(std::string_view accounts_json, std::strin
     for (std::string& line : wrong) {
         // "... is set aside (why); the others stay": here nothing of the edit is taken, so only what is wrong is said.
         if (const auto tail = line.rfind("; "); tail != std::string::npos) line.erase(tail);
-        if (const auto aside = line.find(" is set aside"); aside != std::string::npos)
-            line.replace(aside, 13, line.find(')', aside) == std::string::npos ? " cannot be used" : " is wrong");
+        for (const std::string_view aside : {" is set aside", " are set aside"}) {
+            if (const auto at = line.find(aside); at != std::string::npos) line.replace(at, aside.size(), " cannot be used");
+        }
     }
     wrong.push_back("nexus-server: so nothing of what ais.json and accounts.json say now is in use: the server goes on with the "
                     "AIs, accounts and admin of the last ones that were right. Mend what is named above and restart nexus.");
