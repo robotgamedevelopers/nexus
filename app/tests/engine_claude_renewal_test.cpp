@@ -593,6 +593,7 @@ void a_look_that_fails_draws_nothing() {
 void a_look_never_holds_back_a_refusal() {
     Rig r(true, record_of(1, kStart));
     CHECK(r.person("prompt-one").is_ok());
+    CHECK(r.look() == 1);                                   // the minute's look, with nothing due
     r.ask_usage();
     (void)r.eng->tick_bus();                                // the lookup is out: its job has not run
     r.refuse();

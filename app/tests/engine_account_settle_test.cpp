@@ -103,6 +103,11 @@ struct Server {
         host.enqueue_stdout_all(R"({"type":"rate_limit_event","rate_limit_info":{"status":"rejected","rateLimitType":"five_hour","message":"5h usage limit reached","resetsAt":1800009000}})");
         host.enqueue_stdout_all(R"({"type":"result","subtype":"success","is_error":true,"result":"5h usage limit reached","session_id":"v"})");
     }
+    // Polled after an open: the first poll settles what the old driver had, the second starts what waits
+    // (DriverSessionManager::start_owed_work).
+    void poll_opened(const std::string& id) {
+        for (int i = 0; i < 2; ++i) CHECK(eng->drivers().poll_session(id, 0, clock.now_ms()).is_ok());
+    }
     void set(const std::string& id, const std::function<void(drv::SessionConfig&)>& change) {
         auto cfg = snap(id).config;
         change(cfg);
@@ -161,7 +166,7 @@ void nothing_to_run_on() {
     CHECK(s.host.spawned_specs().empty() && s.snap(id).queue.size() == 1 && s.snap(id).driver_down);
     s.start(R"(["b"])");
     CHECK(s.snap(id).config.account == "b" && !s.snap(id).last_turn_errored);
-    CHECK(s.eng->drivers().poll_session(id, 0, s.clock.now_ms()).is_ok());
+    s.poll_opened(id);
     CHECK(s.host.sent("kept-words") == 1 && s.snap(id).queue.empty());
 }
 
@@ -196,7 +201,7 @@ void what_waited_for_the_old_account_goes_on() {
     s.start(R"(["b"])");
     CHECK(s.snap(id).config.account == "b" && !s.snap(id).credits.out());
     CHECK(!s.snap(id).driver_down && !s.snap(id).last_turn_errored);
-    CHECK(s.eng->drivers().poll_session(id, 0, now()).is_ok());
+    s.poll_opened(id);
     CHECK(s.host.sent("second-words") == 1 && s.snap(id).queue.empty());
 
     // The new account is out too, and the server knows: nothing is sent to it.
@@ -216,7 +221,7 @@ void what_waited_for_the_old_account_goes_on() {
     const std::size_t lines = t.host.lines.size();
     t.start(R"(["b"])");
     CHECK(t.snap(one).config.account == "b" && t.snap(one).credits.out());
-    CHECK(t.eng->drivers().poll_session(one, 0, t.clock.now_ms()).is_ok());
+    t.poll_opened(one);
     CHECK(t.host.lines.size() == lines && t.host.sent("waiting-words") == 0);
     CHECK(t.snap(one).queue.size() == 1 && t.snap(one).driver_down);
 }

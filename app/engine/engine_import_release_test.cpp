@@ -133,6 +133,7 @@ done
 
         // No released timer before its time.
         (void)eng.tick_bus();
+        (void)eng.tick_bus();  // the first look settles what the old drivers had, the second starts what is owed
         bool timer = false;
         for (const auto& m : eng.bus().snapshot().messages) timer = timer || m.from_timer;
         check(!timer, "no timer fires before its time");
