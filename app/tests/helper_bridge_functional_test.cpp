@@ -345,13 +345,15 @@ void run_helper_bridge_functional_suite() {
 
         // A file of nobody's but the server's, named outright or through a link in the AI's own directory: nothing starts.
         CHECK_HF(::symlink(vault_secret.c_str(), (emma_work / "brief.md").c_str()) == 0);
+        int steal_id = 210;
         for (const std::string& file : {vault_secret.string(), std::string("brief.md"), std::string("../rowan/brief.md")}) {
             broker::JsonValue steal = broker::JsonValue::make_object();
             steal.set("action", broker::JsonValue::make_string("take"));
             broker::JsonValue words = broker::JsonValue::make_array();
             for (const std::string& w : {std::string("card-1"), std::string("--brief-file"), file}) words.array_val.push_back(broker::JsonValue::make_string(w));
             steal.set("args", std::move(words));
-            const McpReply no = call_mcp_tool(eng, "emma", conn, 21, "nexus_sprint", steal);
+            const McpReply no = call_mcp_tool(eng, "emma", conn, steal_id++, "nexus_sprint", steal);
+            if (no.text.find("is outside your directory") == std::string::npos) std::fprintf(stderr, "%s: %s\n", file.c_str(), no.raw.c_str());
             CHECK_HF(no.is_error && no.text.find("is outside your directory") != std::string::npos);
         }
         CHECK_HF(sprint_srv.hits.load() == 1);
