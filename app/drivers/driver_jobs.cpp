@@ -11,6 +11,19 @@
 
 namespace nexus::app::drivers {
 
+std::string utc_of(std::uint64_t now_ms) {
+    const std::time_t secs = static_cast<std::time_t>(now_ms / 1000);
+    std::tm tm{};
+#if defined(_WIN32)
+    gmtime_s(&tm, &secs);
+#else
+    gmtime_r(&secs, &tm);
+#endif
+    char buf[64];
+    const std::size_t n = std::strftime(buf, sizeof buf, "%Y-%m-%dT%H:%M:%SZ", &tm);
+    return std::string(buf, n);
+}
+
 void DriverSessionManager::look_at_jobs(Runtime& rt) {
     if (!rt.proc || rt.proc->pid() <= 1) return;
     const std::vector<JobRow> table = host_.processes();
