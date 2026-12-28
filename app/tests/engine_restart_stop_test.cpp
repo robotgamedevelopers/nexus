@@ -239,6 +239,7 @@ void test_compaction_checkpoint_refusal_then_cold_reopen() {
     CHECK(drivers.poll_session(sid, 0, box.clock.now_ms()).is_ok());
     box.eng->store().set_max_payload_for_test(16);
     box.host.inner().enqueue_stdout_all(proto::encode_driver_message(proto::Compaction{false, true}));
+    box.host.inner().enqueue_stdout_all(proto::encode_driver_message(proto::Tool{turn, "Read", "after compaction"}));
     CHECK(!drivers.poll_session(sid, 0, box.clock.now_ms()).is_ok());
     CHECK(!box.eng->store().failed());
     CHECK(drivers.output_checkpoint_pending(sid));
@@ -250,7 +251,7 @@ void test_compaction_checkpoint_refusal_then_cold_reopen() {
         std::uint64_t open_turn = 0;
         std::vector<sync::SyncedTranscriptEntry> entries;
         CHECK(sync::read_session_transcript(box.eng->store(), id, open_turn, entries));
-        std::size_t replies = 0, notices = 0;
+        std::size_t replies = 0, notices = 0, tools = 0;
         for (const auto& entry : entries) {
             if (entry.turn_id != turn) continue;
             if (entry.kind == sync::SyncedTranscriptKind::Ai && entry.text == reply) {
@@ -261,8 +262,12 @@ void test_compaction_checkpoint_refusal_then_cold_reopen() {
                 CHECK(replies == 1);
                 ++notices;
             }
+            if (entry.kind == sync::SyncedTranscriptKind::Tool) {
+                CHECK(notices == 1 && entry.text.find("after compaction") != std::string::npos);
+                ++tools;
+            }
         }
-        CHECK(replies == 1 && notices == 1);
+        CHECK(replies == 1 && notices == 1 && tools == 1);
     };
     (void)box.eng->tick_bus();
     check_projection();

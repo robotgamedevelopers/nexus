@@ -539,7 +539,7 @@ void test_refused_driver_transcript_commit_stays_off_sync() {
         const auto numeric_sid = std::stoull(sid);
         std::uint64_t turn = 0;
         CHECK(server.drivers().submit_prompt(sid, "first", &turn).is_ok() && turn != 0);
-        const std::string reply = "existing partial reply";
+        const std::string reply = "existing partial reply ";
         host.enqueue_stdout_all(drivers::proto::encode_driver_message(drivers::proto::Text{turn, reply}));
         CHECK(server.drivers().poll_session(sid, 0, clock.now_ms()).is_ok());
         // Peer text is durable in the driver checkpoint but absent from the window's queue projection.
