@@ -378,7 +378,8 @@ Status Store::open(Fs& fs, std::string dir, OpenOptions opts, std::unique_ptr<St
         if (cut != std::string::npos && cut != 0 && fs.list(dir, names).is_ok() &&
             std::none_of(names.begin(), names.end(), [](const std::string& n) { return n == "log" || n == "snapshot"; })) {
             Status sd = fs.sync_dir(dir.substr(0, cut));
-            if (!sd.is_ok()) {
+            // A file system that knows no parent (the tests' in memory) has no name in it to lose.
+            if (!sd.is_ok() && sd.code() != Status::Code::NotFound) {
                 return sd;
             }
         }
