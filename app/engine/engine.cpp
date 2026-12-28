@@ -1897,18 +1897,18 @@ Status UnifiedServerEngine::open_components(
         window_name_key_ = bytes_to_str(held->value);
     } else {
         std::uint8_t bits[32];
-        if (Status rs = core::platform::random_bytes(bits, sizeof bits); !rs.ok()) return rs;
+        if (Status rs = core::platform::random_bytes(bits, sizeof bits); !rs.ok()) return refuse(rs);
         window_name_key_.assign(reinterpret_cast<const char*>(bits), sizeof bits);
         const store::Status kept = store_->transact(
             [&](store::Transaction& tx) { return tx.put(kWindowNameKeyKind, "key", str_to_bytes(window_name_key_)); });
-        if (!kept.is_ok()) return Status{Code::os, 0, "window name key: " + kept.message()};
+        if (!kept.is_ok()) return refuse(Status{Code::os, 0, "window name key: " + kept.message()});
     }
     if (const auto held = store_->get(kServerIdentityKind, kServerIdentityKey);
         !held || bytes_to_str(held->value) != server_guid_) {
         const store::Status told = store_->transact([&](store::Transaction& tx) {
             return tx.put(kServerIdentityKind, kServerIdentityKey, str_to_bytes(server_guid_));
         });
-        if (!told.is_ok()) return Status{Code::os, 0, "server identity record: " + told.message()};
+        if (!told.is_ok()) return refuse(Status{Code::os, 0, "server identity record: " + told.message()});
     }
     for (const auto& [actor, grant] : cfg_.initial_grants) {
         if (Status gs = seed_initial_grant(actor, grant); !gs.ok()) return gs;
