@@ -30,6 +30,10 @@ public:
     ProcessPeer(std::string root, window::Presenter& presenter, boot::Clock& clock, std::int64_t beat_every_ms = 1000);
     ~ProcessPeer() override;
 
+    // Every pair ends as at an ordinary stop: asked, waited for, and killed only when its time is up. stop_pair, which the
+    // supervisor calls for a side that failed, hung or was replaced, kills at once.
+    void end_all();
+
     Status start_pair(PairId pair, const std::string& build_id, const std::string& app_dir,
                       const std::vector<std::uint8_t>& handover) override;
     Status start_pair_limited(PairId pair, const std::string& build_id, const std::string& app_dir,

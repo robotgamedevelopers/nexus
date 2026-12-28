@@ -92,6 +92,8 @@ public:
     explicit AppHost(HostConfig config);
 
     AppPhase phase() const { return phase_; }
+    // A later call can report an invalid phase after the first failed write closed the link.
+    bool link_closed() const { return link_closed_; }
     const HostConfig& config() const { return config_; }
     const core::interface::Session& session() const { return session_; }
     const core::interface::HelloReply& hello_reply() const { return hello_reply_; }
@@ -167,6 +169,7 @@ private:
     core::interface::Session session_;
     core::interface::HelloReply hello_reply_;
     AppPhase phase_ = AppPhase::awaiting_hello;
+    bool link_closed_ = false;
     bool handover_adopted_ = false;
     std::uint32_t held_adopted_ = 0;
     std::uint64_t last_beat_sent_ms_ = 0;

@@ -649,7 +649,20 @@ std::string McpServer::handle_json(const CallerContext& caller, std::string_view
     } else if (tool_name == "nexus_version") {
         result = handle_version(caller, tool_args);
     } else if (tool_name == "nexus_own") {
+        static constexpr std::string_view kEndedWork = "ended-work-";
+        std::string own_action, own_id;
+        tool_args.get_string("action", own_action);
+        tool_args.get_string("id", own_id);
         result = handle_own(caller, tool_args, ledger_);
+        if (config_.release_ended_work && !caller.is_child && own_action == "release" &&
+            own_id.compare(0, kEndedWork.size(), kEndedWork) == 0 && result.capability == "own.release") {
+            // The arguments are checked above; the notice is the driver manager's, by the id nexus_own list showed.
+            std::string answer, why;
+            const bool released = config_.release_ended_work(caller, own_id.substr(kEndedWork.size()), answer, why);
+            result.ok = released;
+            result.refused = !released;
+            result.text = released ? answer : why;
+        }
         if (result.ok && result.action == "list" && config_.peer_bus_host != nullptr &&
             !config_.directory.enable_host_nova_bridge && !caller.is_child) {
             const PolicyDecision decision = policy.evaluate(PolicyQuery{caller, tool_name, "list", "", false, tool_args});
@@ -662,6 +675,13 @@ std::string McpServer::handle_json(const CallerContext& caller, std::string_view
                 result.refused = !native.ok;
                 if (native.ok && !ledger_.list(caller.ai_name).empty()) result.text = native.text + "\n" + result.text;
                 else result.text = native.text;
+            }
+        }
+        if (result.ok && result.action == "list" && !caller.is_child && config_.ended_work_list) {
+            if (const auto lines = config_.ended_work_list(caller); !lines.empty()) {
+                while (!result.text.empty() && result.text.back() == '\n') result.text.pop_back();
+                result.text += "\nWhat became of your previous drivers' background work, not yet confirmed received:";
+                for (const auto& line : lines) result.text += "\n" + line;
             }
         }
     } else if (tool_name == "nexus_secrets") {

@@ -2575,6 +2575,15 @@ Status UnifiedServerEngine::open_components(
     broker_timer_port_ = std::make_unique<broker::BusTimerPort>(*bus_);
     bcfg.timer_port = broker_timer_port_.get();
     duty_host_ = std::make_unique<broker::BusDutyHost>(*bus_, *bus_clock_);
+    bcfg.ended_work_list = [this](const broker::CallerContext& caller) {
+        return drivers_ ? drivers_->ended_work_list(caller.ai_name) : std::vector<std::string>{};
+    };
+    bcfg.release_ended_work = [this](const broker::CallerContext& caller, const std::string& number,
+                                     std::string& answer, std::string& why) {
+        if (drivers_) return drivers_->release_ended_work(caller.ai_name, number, answer, why);
+        why = "the server is stopping";
+        return false;
+    };
     bcfg.duty_host = duty_host_.get();
 
     auto created_jobs = std::make_shared<AsyncJobCoordinator>(cfg_.async_jobs_manual_executor);
@@ -3552,6 +3561,16 @@ void UnifiedServerEngine::announce_store_log_damage() {
     // The line is stored now. Until here every open says it again, whatever ended the one before.
     if (const auto told = store_->notice_told(); !told.is_ok())
         std::fprintf(stderr, "nexus-server: the next start says this again: %s\n", told.message().c_str());
+}
+
+// Every commit is on the disk when it is made, so a job that does not hear its cancel, and is still joined by close() when
+// core's time is up, loses nothing of the store's.
+void UnifiedServerEngine::stop() {
+    if (open_) {
+        if (const auto jobs = shared_async_jobs()) jobs->shutdown(/*join=*/false);
+        if (drivers_) drivers_->end_drivers();
+    }
+    close();
 }
 
 void UnifiedServerEngine::close() {
@@ -8272,9 +8291,16 @@ int run_unified_l6_side(
         // its own engine and leaves roster-backed window prompts disabled.
         cfg.local_roster_window = true;
         UnifiedServerEngine server_eng(cfg);
+        // Core asks this side to end by closing its connection (core/boot/ordered_stop.h): its drivers get their time, and
+        // then the store closes. A side that failed, its store among it, ends at once, to be started again; but for a window
+        // that stopped reading, whose dropped link reads as a closed one here.
+        const auto asked_to_end = [&server_eng, &host](const Status& why) {
+            if (why.code == Code::closed || host.link_closed()) server_eng.stop();
+        };
         L6ServerHandler handler(host, borrowed.handle, server_eng, transport);
         if (!hcfg.require_handover) {
             if (Status st = handler.start_server(false); !st.ok()) {
+                asked_to_end(st);
                 if (server_eng.open_refused()) return refused(st.what);
                 write_opt_error(options, st.what);
                 return static_cast<int>(st.code);
@@ -8282,23 +8308,27 @@ int run_unified_l6_side(
         }
         while (!host.can_mark_ready()) {
             if (Status s = host.recv_once(borrowed.handle, handler); !s.ok()) {
+                asked_to_end(s);
                 if (server_eng.open_refused()) return refused(s.what);
                 write_opt_error(options, s.what);
                 return static_cast<int>(s.code);
             }
         }
         if (Status s = host.mark_ready(borrowed.handle, "nexus-engine-server-ready"); !s.ok()) {
+            asked_to_end(s);
             write_opt_error(options, s.what);
             return static_cast<int>(s.code);
         }
         bool idle = true;       // nothing of core's waited at the last look
         while (host.phase() == runtime::AppPhase::ready || host.phase() == runtime::AppPhase::draining) {
             if (Status fs = handler.flush_deferred_replies(); !fs.ok()) {
+                asked_to_end(fs);
                 if (fs.code == Code::closed && host.phase() == runtime::AppPhase::closed) return 0;
                 write_opt_error(options, fs.what);
                 return static_cast<int>(fs.code);
             }
             if (Status ls = handler.step_in_turn(idle); !ls.ok()) {
+                asked_to_end(ls);
                 if (ls.code == Code::closed && host.phase() == runtime::AppPhase::closed) return 0;
                 write_opt_error(options, ls.what);
                 return static_cast<int>(ls.code);
@@ -8306,12 +8336,14 @@ int run_unified_l6_side(
             bool got_msg = false;
             Status s = host.poll_recv_once(borrowed.handle, handler, got_msg);
             if (!s.ok()) {
+                asked_to_end(s);
                 if (s.code == Code::closed && host.phase() == runtime::AppPhase::closed) return 0;
                 write_opt_error(options, s.what);
                 return static_cast<int>(s.code);
             }
             idle = !got_msg;
             if (Status fs = handler.flush_deferred_replies(); !fs.ok()) {
+                asked_to_end(fs);
                 if (fs.code == Code::closed && host.phase() == runtime::AppPhase::closed) return 0;
                 write_opt_error(options, fs.what);
                 return static_cast<int>(fs.code);
@@ -8325,6 +8357,7 @@ int run_unified_l6_side(
                     : server_wait_ms(server_eng.drivers_at_work() || host.session().unsent() != 0);
                 if (server_eng.wait_for_seat_or_async_wakeup(slice_ms, borrowed.handle.get())) {
                     if (Status wfs = handler.flush_deferred_replies(); !wfs.ok()) {
+                        asked_to_end(wfs);
                         if (wfs.code == Code::closed && host.phase() == runtime::AppPhase::closed) return 0;
                         write_opt_error(options, wfs.what);
                         return static_cast<int>(wfs.code);
@@ -8334,6 +8367,7 @@ int run_unified_l6_side(
             if (!got_msg && host.phase() == runtime::AppPhase::ready) {
                 // Nothing from the parent: look at the drivers, on this loop's own pace and not the heartbeat's.
                 if (Status ps = handler.push_drivers(); !ps.ok()) {
+                    asked_to_end(ps);
                     if (ps.code == Code::closed && host.phase() == runtime::AppPhase::closed) return 0;
                     write_opt_error(options, ps.what);
                     return static_cast<int>(ps.code);
@@ -8347,6 +8381,8 @@ int run_unified_l6_side(
                 core::platform::wait_ready(borrowed.handle, host.session().unsent() != 0, kDriversQuietWaitMs);
             }
         }
+        // Sync can queue a failed send for retry and return success. The host already saw the close.
+        asked_to_end(Status{});
         return 0;
     }
 

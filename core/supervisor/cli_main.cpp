@@ -196,6 +196,7 @@ int run_daemon(int argc, char** argv) {
         }
     }
     (void)lifeline.release();
+    peer.end_all();
     runtime.close();
     (void)held_mgr.shutdown();
     return 0;

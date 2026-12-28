@@ -91,8 +91,11 @@ std::string rpc(ci::Session& sess, cp::Handle& conn, const std::string& req) {
     msg.channel.payload.assign(req.begin(), req.end());
     SD_CHECK(sess.send(conn, msg).ok());
     ci::Message reply{};
-    SD_CHECK(sess.recv(conn, reply).ok());
-    SD_CHECK(reply.kind == ci::MessageKind::channel);
+    do {
+        SD_CHECK(sess.recv(conn, reply).ok());
+    } while (reply.kind == ci::MessageKind::channel && reply.channel.name == "app.pair.sync.private");
+    SD_CHECK(reply.kind == ci::MessageKind::channel && reply.channel.id == msg.channel.id &&
+             reply.channel.name == msg.channel.name);
     return std::string(reinterpret_cast<const char*>(reply.channel.payload.data()), reply.channel.payload.size());
 }
 
@@ -122,14 +125,20 @@ std::string start_once(const std::string& home, const std::string& root, const s
     SD_CHECK(sess.accept_hello(core_conn, hello).ok());
     SD_CHECK(hello.side == ci::Side::server);
     ci::Message ready{};
-    do {    // it says that it opens its store, before it is ready
+    bool opening = false;
+    for (;;) {
         SD_CHECK(sess.recv(core_conn, ready).ok());
-    } while (ready.kind == ci::MessageKind::channel && ready.channel.name == ci::kOpeningChannel);
-    SD_CHECK(ready.kind == ci::MessageKind::ready);
+        if (ready.kind == ci::MessageKind::ready) break;
+        SD_CHECK(ready.kind == ci::MessageKind::channel);
+        if (ready.channel.name == ci::kOpeningChannel) opening = true;
+        else SD_CHECK(ready.channel.name == "app.pair.sync.private");
+    }
+    SD_CHECK(opening);
     const std::string reply = rpc(sess, core_conn, req);
     core_conn.reset();
     cp::ExitStatus ex{};
     SD_CHECK(proc.wait(ex).ok());
+    SD_CHECK(!ex.signaled && ex.code == 0);
     return reply;
 }
 
@@ -182,8 +191,7 @@ void override_beats_app_root(const std::string& base) {
     std::printf("[PASS] NEXUS_ENGINE_STATE_DIR beats the parent of NEXUS_APP_ROOT\n");
 }
 
-// A server start of nexus-engine with `extra_env` must be refused with `want` on stderr. The core end is closed at
-// once, so an engine that does not refuse fails its handshake instead of hanging the test.
+// An invalid launch must introduce itself to core before exiting with a refusal and a diagnostic.
 void engine_start_is_refused(const std::string& base, const std::string& extra_env, const std::string& want) {
     cp::Handle core_conn, app_conn, err_r, err_w;
     SD_CHECK(cp::local_pair(core_conn, app_conn).ok());
@@ -199,12 +207,17 @@ void engine_start_is_refused(const std::string& base, const std::string& extra_e
     SD_CHECK(cp::Process::spawn(sp, proc).ok());
     app_conn.reset();
     err_w.reset();
-    core_conn.reset();
+    ci::Session sess(ci::Role::core);
+    ci::Hello hello{};
+    SD_CHECK(sess.accept_hello(core_conn, hello).ok());
+    SD_CHECK(hello.side == ci::Side::server);
+    ci::Message message{};
+    SD_CHECK(sess.recv(core_conn, message).code == cp::Code::closed);
     const std::string err = read_all(err_r);
     cp::ExitStatus ex{};
     SD_CHECK(proc.wait(ex).ok());
     std::printf("[%s] exit %d: %s", extra_env.c_str(), ex.code, err.c_str());
-    SD_CHECK(!ex.signaled && ex.code != 0);
+    SD_CHECK(!ex.signaled && ex.code == ci::kOpenRefusedExit);
     SD_CHECK(err.find(want) != std::string::npos);
     std::printf("[PASS] refused: %s\n", want.c_str());
 }
