@@ -105,6 +105,19 @@ JsonValue::Object transcript_item_json(const SessionSnapshot::TranscriptItem& ti
     return to;
 }
 
+void seal_reply(SessionSnapshot& snap, bool cut) {
+    const bool has_text = !snap.growing_text.empty() &&
+                          (snap.growing_continuing || snap.growing_text.find_first_not_of(" \t\n\r") != std::string::npos);
+    if (has_text) {
+        SessionSnapshot::TranscriptItem reply{SessionSnapshot::TranscriptItem::Kind::AiText, snap.open_turn,
+                                              std::move(snap.growing_text), snap.open_turn_is_peer};
+        reply.continues = snap.growing_continuing;
+        snap.transcript.push_back(std::move(reply));
+    }
+    snap.growing_text.clear();
+    if (has_text || !cut) snap.growing_continuing = cut;
+}
+
 Bytes json_bytes(JsonValue::Object o) {
     const std::string dump = JsonValue(std::move(o)).dump();
     return Bytes(reinterpret_cast<const std::uint8_t*>(dump.data()),
@@ -187,6 +200,7 @@ Bytes serialize_session(const SessionSnapshot& s, bool with_transcript) {
     o["mcp_preempt_count"] = JsonValue(static_cast<std::uint64_t>(s.mcp_preempt_count));
     o["last_mcp_yield_notice"] = s.last_mcp_yield_notice;
     o["growing_text"] = s.growing_text;
+    if (s.growing_continuing) o["growing_continuing"] = true;
     if (with_transcript) {
         JsonValue::Array ta;
         for (const auto& ti : s.transcript) ta.emplace_back(transcript_item_json(ti));
@@ -352,6 +366,7 @@ Status deserialize_session(ByteSpan raw, SessionSnapshot& out, bool* has_transcr
     out.mcp_preempt_count = static_cast<std::uint32_t>(doc.get_u64("mcp_preempt_count").value_or(0));
     out.last_mcp_yield_notice = doc.get_str("last_mcp_yield_notice").value_or("");
     out.growing_text = doc.get_str("growing_text").value_or("");
+    out.growing_continuing = doc.get_bool("growing_continuing").value_or(false);
     if (const JsonValue* ta = doc.get("transcript"); ta && ta->as_array()) {
         if (has_transcript) *has_transcript = true;
         for (const auto& item : *ta->as_array()) out.transcript.push_back(transcript_item_of(item));
@@ -1354,6 +1369,11 @@ Status DriverSessionManager::recover_from_store(
         mutated = mutated || empty_prompts != s.queue.end();
         s.queue.erase(empty_prompts, s.queue.end());
         if (!adopted_proc) {
+            // Saved reply text belongs to the interrupted turn. A live handover keeps its stream open instead.
+            if (!s.growing_text.empty()) {
+                seal_reply(s, false);
+                mutated = true;
+            }
             // Written to a driver that is gone and never confirmed: written again.
             if (s.ended.turn != 0) {
                 s.ended.resend(1);
@@ -3919,26 +3939,7 @@ Status DriverSessionManager::mark_turn_answered(Runtime& rt, std::uint64_t now_m
 
 void DriverSessionManager::seal_growing_internal(Runtime& rt, bool cut) {
     if (!cut) flush_turn_redactor(rt);
-    const auto is_ascii_space = [](char c) {
-        return c == ' ' || c == '\t' || c == '\n' || c == '\r';
-    };
-    if (!rt.snap.growing_continuing && !rt.snap.growing_text.empty() &&
-        std::all_of(rt.snap.growing_text.begin(), rt.snap.growing_text.end(), is_ascii_space)) {
-        rt.snap.growing_text.clear();
-        std::vector<proto::DriverMessage> unused;
-        (void)rt.adapter->seal_text_block(rt.snap.open_turn, unused);
-        return;
-    }
-    if (!rt.snap.growing_text.empty()) {
-        SessionSnapshot::TranscriptItem sealed{SessionSnapshot::TranscriptItem::Kind::AiText, rt.snap.open_turn,
-                                               std::move(rt.snap.growing_text), rt.snap.open_turn_is_peer};
-        sealed.continues = rt.snap.growing_continuing;
-        rt.snap.transcript.push_back(std::move(sealed));
-        rt.snap.growing_text.clear();
-        rt.snap.growing_continuing = cut;
-    } else if (!cut) {
-        rt.snap.growing_continuing = false;
-    }
+    seal_reply(rt.snap, cut);
     std::vector<proto::DriverMessage> unused;
     (void)rt.adapter->seal_text_block(rt.snap.open_turn, unused);
 }
