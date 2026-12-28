@@ -1501,10 +1501,10 @@ void HarnessAdapter::set_agent_parent_context(AgentParentContext ctx) {
 }
 
 void HarnessAdapter::set_parent_model_effort(std::string model, std::string effort) {
+    // The session's own reported model and effort are the session's to keep: the effort is judged by what the
+    // session runs (session_settings.cpp), and wiping them here accepts anything and kills the alpha-family rule.
     parent_model_ = std::move(model);
     parent_effort_ = std::move(effort);
-    if (!parent_model_.empty()) session_model_.clear();
-    if (!parent_effort_.empty()) session_effort_.clear();
 }
 
 void HarnessAdapter::apply_catalog_for_agents(const HarnessCatalog& cat) {

@@ -781,6 +781,9 @@ private:
             std::string effort;
             std::map<std::string, Asked> asked;
             std::optional<Asked> turn_changed;  // the model the open turn changed to
+            // The open turn's prompt is held for an ACP setting's answer (session_settings.cpp), and since when:
+            // the answer releases it, the 45 s limit ends the turn still unbegun (check_settings_deadline).
+            std::optional<std::uint64_t> since_ms;
         };
         Settings settings;
         std::uint64_t driver_number = 0;    // counts the drivers started for the session
@@ -933,8 +936,20 @@ private:
     Status apply_settings(Runtime& rt);
     // One was put back to the harness's default, which an idle driver learns only by being started again.
     static bool setting_needs_new_driver(const Runtime& rt);
-    bool settings_answered(Runtime& rt, std::string_view line);
+    Status settings_answered(Runtime& rt, std::string_view line, std::uint64_t now_ms, bool& taken);
     void model_of_turn_is_none(Runtime& rt);
+    // A Grok or Antigravity setting told but not answered yet: the open turn's prompt waits for it.
+    static bool acp_settings_wait(const Runtime& rt);
+    // One of the unanswered asks the model's: the effort is judged only once the model answers.
+    static bool acp_model_waiting(const Runtime& rt);
+    // The effort, judged by the session's reported options, after the model is told (or alone when it is not).
+    Status tell_acp_effort(Runtime& rt);
+    // A refused ACP set goes back with v1's words, as Claude's refusal does.
+    void refuse_acp_setting(Runtime& rt, const Runtime::Settings::Asked& was, const std::string& message);
+    // The open turn ends with its prompt never written: failed (why), or stopped before its setting answered.
+    Status end_unbegun_acp_turn(Runtime& rt, std::string why, std::uint64_t now_ms);
+    // The setting's answer never came: what was told goes back, and the unbegun turn ends, as at Muse's 45 s limit.
+    Status check_settings_deadline(Runtime& rt, std::uint64_t now_ms);
     // take_queue.cpp
     bool turn_stopping(const Runtime& rt) const;
     // `entry`: what the transcript has yet to show of them (QueuedPrompt::shown). Null: the joining stops before one that
@@ -972,7 +987,9 @@ private:
     static bool muse_model_changed(const Runtime& rt);
     // The turn the harness's lines can be about: none while the open one has not begun in Muse, which waits for the answer
     // to session/setModel. A turn Muse runs meanwhile is its own, and its end is not the open one's.
-    static std::uint64_t begun_turn(const Runtime& rt) { return rt.muse_model_req != 0 ? 0 : rt.snap.open_turn; }
+    static std::uint64_t begun_turn(const Runtime& rt) {
+        return (rt.muse_model_req != 0 || acp_settings_wait(rt)) ? 0 : rt.snap.open_turn;
+    }
     Status send_muse_model(Runtime& rt, std::string prompt_line);
     Status take_muse_model_answer(Runtime& rt, std::string_view line, std::uint64_t now_ms, bool& taken);
     Status end_unbegun_muse_turn(Runtime& rt, std::string why, std::uint64_t now_ms);

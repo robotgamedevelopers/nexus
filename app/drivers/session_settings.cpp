@@ -14,12 +14,15 @@
 //     defaults, in the same conversation (src/server/supervisor.cpp Supervisor::retire).
 //   - Grok and Antigravity are told on the live session, as v1 tells it (drivers/rpc/nexus_rpc/backends.py
 //     acp_select): a session/set_config_option carrying the listed option's configId and the choice, ahead of the
-//     prompt that needs it. When the session lists no model option, the model goes by session/set_model instead
-//     (backends.py:2350). An alpha model the session does not list, while it runs one of that family, names the
-//     session's own model: nothing is sent. An effort the session does not offer, or no effort option at all, goes
-//     back with v1's refusal in the conversation (v1 fails the turn with it); a refused set goes back the same way,
-//     as Claude's does. One put back to the harness's default ends the idle driver instead: v1 never sends the
-//     default to an ACP session either, so the next driver starts on it.
+//     prompt that needs it. The model goes first and the effort is judged by the model's answer, then told too;
+//     v1 sends the effort again after every model change. When the session lists no model option, the model goes
+//     by session/set_model instead (backends.py:2350). An alpha model the session does not list, while it runs one
+//     of that family, names the session's own model: nothing is sent. An effort the session does not offer, or no
+//     effort option at all, goes back to the effort in use with v1's refusal in the conversation (v1 fails the turn
+//     with it); a refused or unanswered set goes back the same way, as Claude's does. The prompt waits for the
+//     answers in unsent_prompt, up to 45 s as Muse's model does (muse_host.cpp). One put back to the harness's
+//     default ends the idle driver instead: v1 never sends the default to an ACP session either, so the next
+//     driver starts on it.
 //   - Muse is given its model by session/setModel, ahead of the prompt that needs it (muse_host.cpp), and its effort as
 //     turn/start's reasoningEffort (backends.py muse_prompt).
 // A driver is never ended for a setting while a child agent, or a turn Claude began itself, runs in it: the setting waits
@@ -74,6 +77,9 @@ bool DriverSessionManager::setting_needs_new_driver(const Runtime& rt) {
 
 Status DriverSessionManager::apply_settings(Runtime& rt) {
     if (!rt.proc || !rt.snap.driver_alive || rt.snap.open_turn != 0 || rt.closing_since_ms) return Status::ok();
+    // A saved conversation still loading names its session already, but its options have not arrived: a set sent
+    // now would judge the effort by no levels, or tell a session not yet open. Settings wait for the boot.
+    if (rt.codex_boot != Runtime::CodexBoot::Ready) return Status::ok();
     auto& cfg = rt.snap.config;
     auto& used = rt.settings;
     if (used.model == cfg.model && used.effort == cfg.effort) return Status::ok();
@@ -107,7 +113,6 @@ Status DriverSessionManager::apply_settings(Runtime& rt) {
         }
     }
     if (cfg.harness == Harness::Grok || cfg.harness == Harness::Antigravity) {
-        const char* name = cfg.harness == Harness::Grok ? "Grok" : "Antigravity";
         const std::string& sid = rt.snap.vendor_session_id;
         if ((tell_model || tell_effort) && sid.empty()) return Status::ok();  // its session is not open yet
         if (tell_model) {
@@ -125,6 +130,7 @@ Status DriverSessionManager::apply_settings(Runtime& rt) {
                         return ws;
                     used.asked[id] = Runtime::Settings::Asked{true, used.model, cfg.model};
                     ++rt.next_req_id;
+                    used.model = cfg.model;
                 }
             } else {
                 const std::string id = std::to_string(rt.next_req_id);
@@ -134,43 +140,89 @@ Status DriverSessionManager::apply_settings(Runtime& rt) {
                     return ws;
                 used.asked[id] = Runtime::Settings::Asked{true, used.model, cfg.model};
                 ++rt.next_req_id;
+                used.model = cfg.model;
             }
         }
-        if (tell_effort) {
-            const auto opt = rt.adapter->acp_effort_option();
-            const bool listed =
-                opt && (opt->offered.empty() ||
-                        std::find(opt->offered.begin(), opt->offered.end(), cfg.effort) != opt->offered.end());
-            if (listed) {
-                const std::string id = std::to_string(rt.next_req_id);
-                if (Status ws = rt.proc->write_line(
-                        rt.adapter->encode_acp_set_config(rt.next_req_id, sid, opt->id, cfg.effort));
-                    !ws.is_ok())
-                    return ws;
-                used.asked[id] = Runtime::Settings::Asked{false, used.effort, cfg.effort};
-                ++rt.next_req_id;
-            } else {
-                // v1 fails the turn with this (acp_select); before any turn is open, the choice goes back instead.
-                const std::string chosen = cfg.effort;
-                const std::string whose = cfg.model.empty() ? "this model" : cfg.model;
-                cfg.effort.clear();
-                if (rt.adapter) rt.adapter->set_parent_model_effort(cfg.model, cfg.effort);
-                std::string levels;
-                if (opt) {
-                    for (const auto& lv : opt->offered) levels += (levels.empty() ? "" : ", ") + lv;
-                }
-                const std::string why = opt ? (std::string(name) + " offers " + levels + " effort for " + whose +
-                                               ", not " + chosen + ".")
-                                            : (std::string(name) + " has no effort levels for " + whose +
-                                               "; it runs at the model's own.");
-                (void)append_mid_turn_notice(cfg.session_id, why);
-                tell_effort = false;
-            }
+        // v1 judges the effort by the model's own answer (backends.py acp_select): while the model is still
+        // unanswered its levels are the old one's, so the effort waits for the model's answer (settings_answered).
+        if (tell_effort && !acp_model_waiting(rt)) {
+            if (Status es = tell_acp_effort(rt); !es.is_ok()) return es;
         }
+    } else {
+        if (tell_model) used.model = cfg.model;
+        if (tell_effort) used.effort = cfg.effort;
     }
-    if (tell_model) used.model = cfg.model;
-    if (tell_effort) used.effort = cfg.effort;
     return Status::ok();
+}
+
+bool DriverSessionManager::acp_settings_wait(const Runtime& rt) {
+    return (rt.snap.config.harness == Harness::Grok || rt.snap.config.harness == Harness::Antigravity) &&
+           !rt.settings.asked.empty();
+}
+
+bool DriverSessionManager::acp_model_waiting(const Runtime& rt) {
+    for (const auto& kv : rt.settings.asked) {
+        if (kv.second.model) return true;
+    }
+    return false;
+}
+
+Status DriverSessionManager::tell_acp_effort(Runtime& rt) {
+    auto& cfg = rt.snap.config;
+    auto& used = rt.settings;
+    const char* name = cfg.harness == Harness::Grok ? "Grok" : "Antigravity";
+    const std::string& sid = rt.snap.vendor_session_id;
+    if (sid.empty()) return Status::ok();  // its session is not open yet
+    const auto opt = rt.adapter->acp_effort_option();
+    const bool listed = opt && (opt->offered.empty() ||
+                                std::find(opt->offered.begin(), opt->offered.end(), cfg.effort) != opt->offered.end());
+    if (listed) {
+        const std::string id = std::to_string(rt.next_req_id);
+        if (Status ws =
+                rt.proc->write_line(rt.adapter->encode_acp_set_config(rt.next_req_id, sid, opt->id, cfg.effort));
+            !ws.is_ok())
+            return ws;
+        used.asked[id] = Runtime::Settings::Asked{false, used.effort, cfg.effort};
+        ++rt.next_req_id;
+        used.effort = cfg.effort;
+        return Status::ok();
+    }
+    // v1 fails the turn with this (acp_select); before any turn is open, or on the held one, the choice goes back
+    // to the effort in use instead.
+    const std::string chosen = cfg.effort;
+    const std::string whose = cfg.model.empty() ? "this model" : cfg.model;
+    // v1 names the session, not the harness, for Grok.
+    const std::string whose_offers = cfg.harness == Harness::Grok ? "This ACP session" : name;
+    cfg.effort = used.effort;
+    if (rt.adapter) rt.adapter->set_parent_model_effort(cfg.model, cfg.effort);
+    std::string levels;
+    if (opt) {
+        for (const auto& lv : opt->offered) levels += (levels.empty() ? "" : ", ") + lv;
+    }
+    const std::string why = opt ? (whose_offers + " offers " + levels + " effort for " + whose + ", not " + chosen +
+                                   ".")
+                                : (whose_offers + " has no effort levels for " + whose + "; it runs at the model's own.");
+    (void)append_mid_turn_notice(cfg.session_id, why);
+    return Status::ok();
+}
+
+void DriverSessionManager::refuse_acp_setting(Runtime& rt, const Runtime::Settings::Asked& was,
+                                              const std::string& message) {
+    // Refused: the driver runs on with what it had, and the session says that, as Claude's refusal does.
+    auto& cfg = rt.snap.config;
+    std::string& used = was.model ? rt.settings.model : rt.settings.effort;
+    std::string& chosen = was.model ? cfg.model : cfg.effort;
+    for (auto& pending : rt.settings.asked) {
+        if (pending.second.model == was.model && pending.second.before == was.chosen)
+            pending.second.before = was.before;
+    }
+    if (used == was.chosen) used = was.before;
+    if (chosen == was.chosen) chosen = was.before;
+    if (rt.adapter) rt.adapter->set_parent_model_effort(cfg.model, cfg.effort);
+    const char* name = rt.snap.config.harness == Harness::Grok ? "Grok" : "Antigravity";
+    (void)append_mid_turn_notice(
+        cfg.session_id, std::string(name) + " did not take the " + (was.model ? "model" : "effort") + " " +
+                            was.chosen + ": " + message + "; it stays as it was");
 }
 
 void DriverSessionManager::model_of_turn_is_none(Runtime& rt) {
@@ -187,64 +239,65 @@ void DriverSessionManager::model_of_turn_is_none(Runtime& rt) {
                                                      " from the next turn");
 }
 
-bool DriverSessionManager::settings_answered(Runtime& rt, std::string_view line) {
+Status DriverSessionManager::settings_answered(Runtime& rt, std::string_view line, std::uint64_t now_ms,
+                                               bool& taken) {
+    taken = false;
     if (rt.settings.turn_changed && line.find("\"model_not_found\"") != std::string_view::npos) {
         JsonValue said;
         if (parse_json(line, said, proto::kMaxVendorLineBytes).is_ok() && said.is_object() &&
             said.get_str("type").value_or("") == "assistant" && said.get_str("error").value_or("") == "model_not_found" &&
             said.get_str("parent_tool_use_id").value_or("").empty())      // a child agent's model is not the session's
             model_of_turn_is_none(rt);
-        return false;       // the turn's own line still
+        return Status::ok();       // the turn's own line still
     }
     auto& asked = rt.settings.asked;
     if (!asked.empty() && line.find("control_response") == std::string_view::npos &&
         (rt.snap.config.harness == Harness::Grok || rt.snap.config.harness == Harness::Antigravity)) {
         JsonValue doc;
-        if (!parse_json(line, doc, proto::kMaxVendorLineBytes).is_ok() || !doc.is_object()) return false;
+        if (!parse_json(line, doc, proto::kMaxVendorLineBytes).is_ok() || !doc.is_object()) return Status::ok();
+        // A permission request of the agent's is not one of our answers: it names a method, as ours never do.
+        if (doc.get("method")) return Status::ok();
         const auto id = doc.get_u64("id");
-        if (!id) return false;
+        if (!id) return Status::ok();
         const auto it = asked.find(std::to_string(*id));
-        if (it == asked.end()) return false;
+        if (it == asked.end()) return Status::ok();
         const auto was = std::move(it->second);
         asked.erase(it);
-        const char* name = rt.snap.config.harness == Harness::Grok ? "Grok" : "Antigravity";
-        if (const JsonValue* err = doc.get("error")) {
-            // Refused: the driver runs on with what it had, and the session says that, as Claude's refusal does.
-            auto& cfg = rt.snap.config;
-            std::string& used = was.model ? rt.settings.model : rt.settings.effort;
-            std::string& chosen = was.model ? cfg.model : cfg.effort;
-            for (auto& pending : asked) {
-                if (pending.second.model == was.model && pending.second.before == was.chosen)
-                    pending.second.before = was.before;
-            }
-            if (used == was.chosen) used = was.before;
-            if (chosen == was.chosen) chosen = was.before;
-            if (rt.adapter) rt.adapter->set_parent_model_effort(cfg.model, cfg.effort);
-            (void)append_mid_turn_notice(
-                cfg.session_id, std::string(name) + " did not take the " + (was.model ? "model" : "effort") + " " +
-                                    was.chosen + ": " + err->get_str("message").value_or("no reason given") +
-                                    "; it stays as it was");
-            return true;
-        }
-        if (const JsonValue* result = doc.get("result");
-            result && result->is_object() && rt.adapter) {
+        taken = true;
+        if (const JsonValue* err = doc.get("error"); err && !err->is_null()) {
+            refuse_acp_setting(rt, was, err->get_str("message").value_or("no reason given"));
+        } else if (const JsonValue* result = doc.get("result");
+                   result && result->is_object() && rt.adapter) {
             if (const JsonValue* cfgs = result->get("configOptions"); cfgs && cfgs->as_array()) {
                 rt.adapter->apply_acp_config_options(*cfgs);
             }
         }
-        return true;
+        // The model is told first and the effort judged by its answer; v1 sends the effort again after every
+        // model change.
+        if (was.model && rt.snap.config.effort != rt.settings.effort && !acp_model_waiting(rt)) {
+            if (Status es = tell_acp_effort(rt); !es.is_ok()) return es;
+        }
+        if (asked.empty()) {
+            rt.settings.since_ms.reset();
+            // Stopped while the setting was unanswered: the prompt is gone, and the answer ends the open turn.
+            if (rt.unsent_prompt.empty() && rt.snap.open_turn != 0) {
+                return end_unbegun_acp_turn(rt, "", now_ms);
+            }
+        }
+        return Status::ok();
     }
-    if (asked.empty() || line.find("control_response") == std::string_view::npos) return false;
+    if (asked.empty() || line.find("control_response") == std::string_view::npos) return Status::ok();
     JsonValue doc;
     if (!parse_json(line, doc, proto::kMaxVendorLineBytes).is_ok() || !doc.is_object() ||
-        doc.get_str("type").value_or("") != "control_response") return false;
+        doc.get_str("type").value_or("") != "control_response") return Status::ok();
     const JsonValue* response = doc.get("response");
-    if (response == nullptr) return false;
+    if (response == nullptr) return Status::ok();
     const auto it = asked.find(response->get_str("request_id").value_or(""));
-    if (it == asked.end()) return false;
+    if (it == asked.end()) return Status::ok();
     const auto was = std::move(it->second);
     asked.erase(it);
-    if (response->get_str("subtype").value_or("") != "error") return true;
+    taken = true;
+    if (response->get_str("subtype").value_or("") != "error") return Status::ok();
     // Refused: the driver runs on with what it had, and the session says that again, unless the person has chosen anew.
     auto& cfg = rt.snap.config;
     std::string& used = was.model ? rt.settings.model : rt.settings.effort;
@@ -261,7 +314,45 @@ bool DriverSessionManager::settings_answered(Runtime& rt, std::string_view line)
     (void)append_mid_turn_notice(cfg.session_id, "Claude did not take the " + name + " " + was.chosen + ": " +
                                                      response->get_str("error").value_or("no reason given") + "; the " +
                                                      name + " stays as it was");
-    return true;
+    return Status::ok();
+}
+
+Status DriverSessionManager::end_unbegun_acp_turn(Runtime& rt, std::string why, std::uint64_t now_ms) {
+    rt.settings.asked.clear();
+    rt.settings.since_ms.reset();
+    const bool stopped = rt.unsent_prompt.empty();
+    rt.unsent_prompt.clear();
+    rt.unsent_peer_text.clear();
+    const std::uint64_t turn = rt.snap.open_turn;
+    if (turn == 0) return Status::ok();
+    // The instructions the prompt carried go with the next one, and the notice of ended work.
+    take_back_ended_notice(rt);
+    rt.snap.owe_cut_instructions();
+    if (stopped) {
+        proto::Done done;
+        done.turn = turn;
+        done.outcome = proto::Outcome::Stopped;
+        return apply_driver_message(rt, done, now_ms);
+    }
+    proto::Error failed;
+    failed.turn = turn;
+    failed.code = proto::ErrorCode::Harness;
+    failed.cause = std::move(why);
+    return apply_driver_message(rt, failed, now_ms);
+}
+
+// v1's 45 s for a call (driver.py Rpc._call): a setting the harness never answers goes back, and the turn that
+// never began ends, so no unconfirmed model is left shown past it.
+Status DriverSessionManager::check_settings_deadline(Runtime& rt, std::uint64_t now_ms) {
+    if (!acp_settings_wait(rt) || !rt.settings.since_ms || rt.closing_since_ms) return Status::ok();
+    if (now_ms < *rt.settings.since_ms + kCodexBootStepTimeoutMs) return Status::ok();
+    const auto pending = rt.settings.asked;
+    rt.settings.asked.clear();
+    for (const auto& kv : pending) refuse_acp_setting(rt, kv.second, "no answer within 45 s");
+    return end_unbegun_acp_turn(
+        rt, "The harness failed to start or returned an invalid or late RPC response (no answer to the session's "
+            "model or effort setting within 45 s).",
+        now_ms);
 }
 
 } // namespace nexus::app::drivers
