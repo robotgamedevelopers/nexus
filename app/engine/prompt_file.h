@@ -1,9 +1,18 @@
 // What a paste or a drop is taken as. v1.0.80 src/paste_read.h PasteJoin, once both of its
 // answers are already in one input: a failed read, else the files, else an image, else the text.
-// A paste of files does not also insert the text. No clock and no bytes: the caller reads, attaches, and says so.
+// A paste of files does not also insert the text.
+//
+// The bytes are read off the window's loop. PromptDropSource keeps a drop's files open until those reads end.
 #pragma once
 
+#include "core/platform/platform.h"
+
 #include <cstdint>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <vector>
 
 namespace nexus::app::engine {
 
@@ -23,5 +32,59 @@ inline PromptFileStep prompt_file_step(bool read_failed, bool has_files, bool ha
     if (has_text) return PromptFileStep::Text;
     return PromptFileStep::Nothing;
 }
+
+// One drop's open files. The engine keeps its own copy until that drop's reads finish, so the caller may end its
+// copy and remove the paths as soon as take_clipboard returns. Opening does not read the bytes.
+struct PromptDropBody {
+    PromptDropBody() = default;
+    PromptDropBody(const PromptDropBody&) = delete;
+    PromptDropBody& operator=(const PromptDropBody&) = delete;
+    ~PromptDropBody();
+
+    std::string path;
+    std::intptr_t fd = -1;
+    std::uint64_t size = 0;
+    bool known_size = false;
+    bool directory = false;
+};
+
+class PromptDropSource {
+public:
+    PromptDropSource() = default;
+    explicit PromptDropSource(std::string path);
+    void end() { body.reset(); }
+
+    std::shared_ptr<PromptDropBody> body;
+};
+
+struct PromptFileJob {
+    std::uint64_t load = 0;
+    std::uint64_t session = 0;
+    std::string name;
+    std::string path;
+    PromptDropSource source;
+    std::shared_ptr<core::platform::Handle> image;
+    std::uint64_t image_bytes = 0;
+    bool is_image = false;
+};
+
+struct PromptFileResult {
+    std::uint64_t load = 0;
+    std::uint64_t session = 0;
+    std::string error;
+    std::vector<std::uint8_t> bytes;
+};
+
+struct PromptFileInbox {
+    std::mutex mu;
+    std::vector<PromptFileResult> done;
+};
+
+struct PromptFileSlot {
+    std::shared_ptr<PromptFileInbox> inbox = std::make_shared<PromptFileInbox>();
+    std::vector<PromptFileJob> queued;
+    std::map<std::uint64_t, std::uint64_t> reserved;
+    std::uint64_t next = 1;
+};
 
 }  // namespace nexus::app::engine
