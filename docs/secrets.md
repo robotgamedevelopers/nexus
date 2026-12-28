@@ -412,8 +412,8 @@ ends the whole login (`invalid_grant`). So the renewer keeps these rules:
   life (the next run renews it), and scopes without inference keep the old ones.
 - **A refresh token is presented at most twice, and never after its successor was saved.** A request whose outcome
   is unknown (a run cut after its journal, a timeout, a reset, a 5xx, a reply that could not be used) may or may not
-  have spent the token, and giving up loses the login for certain, so it is sent exactly once more, a minute later,
-  journalled `resending` first. Whatever answers that resend but a grant (refused as spent, refused for now, or no
+  have spent the token, and giving up loses the login for certain, so it is sent exactly once more, a minute later
+  (after a renewal made only for a usage lookup, not before the account is next used), journalled `resending` first. Whatever answers that resend but a grant (refused as spent, refused for now, or no
   answer at all), the account is interrupted: it says once "renewal could not be confirmed; sign in to continue", needs a sign-in, and
   the token is never sent a third time. A request that provably never left (the connection was refused or the name
   did not resolve), or that the endpoint refused without spending it (429, 503, another 4xx), is retried a minute

@@ -131,6 +131,8 @@ public:
     // Whether a run with --now is wanted for `account`; urgent: at once, else at the renewer's pace (owed).
     bool asked(const std::string& account) const { return asked_.contains(account) || owed_.contains(account); }
     bool urgent(const std::string& account) const { return asked_.contains(account); }
+    // Whether a refusal waits for the run for `account` running now. Asked before ended(), which answers it.
+    bool waits(const std::string& account) const { return waiting_.contains(account); }
     // The run for `account` starts (or none can: no login stored): the ask is taken. True: it was asked.
     bool take(const std::string& account);
     // A run for `account` ended with `outcome` (renewed, not-due, deferred, interrupted, revoked, or a refusal);

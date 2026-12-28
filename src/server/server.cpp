@@ -2791,7 +2791,9 @@ void Server::renewLogins(Millis now, bool startNew) {
         if (result.end == CommandResult::End::Exited && result.code == 15) outcome = "deferred";
         const bool askedNow = renewingNow_;
         renewingNow_ = false;
-        const bool forUsage = std::exchange(renewingForUsage_, false);
+        // For a usage lookup alone: no driver used the account when the run started, and none was refused since (one that
+        // was waits for this run's answer, and its person is told as ever).
+        const bool forUsage = std::exchange(renewingForUsage_, false) && !renewAsked_.waits(account);
         outcome = renewOutcome(outcome, renewingStore_, verifiedStoreDigest(paths_.accounts + "/" + account));
         if (outcome != "deferred") renewDeferred_.erase(account);
         usageRenewals_.renewed(account, outcome);
@@ -2824,10 +2826,15 @@ void Server::renewLogins(Millis now, bool startNew) {
                 ? "The renewal of " + account + "'s login could not be confirmed after two tries, and nexus never "
                   "sends it a third time (Anthropic would end the login). Sign in to continue."
                 : "Anthropic ended " + account + "'s login (its renewal was refused). Sign in to continue.";
-            // The sign-in card asks (needsSignIn); the conversation is told nothing, the log has it (AGENTS.md).
-            if (renewTold_[account] != outcome) std::fprintf(stderr, "nexus-server: %s: %s\n", account.c_str(), text.c_str());
-            renewTold_[account] = outcome;
-            hub_->needsSignIn(account, text);
+            if (forUsage || renewTold_[account] != outcome)
+                std::fprintf(stderr, "nexus-server: %s: %s\n", account.c_str(), text.c_str());
+            // The sign-in card asks (needsSignIn); the conversation is told nothing, the log has it (AGENTS.md). For a
+            // usage lookup alone no turn was refused, and the log is all: a driver's next start meets the same answer in
+            // the journal, with nothing sent, and the card comes then.
+            if (!forUsage) {
+                renewTold_[account] = outcome;
+                hub_->needsSignIn(account, text);
+            }
         } else if (forUsage) {
             // Asked by a usage lookup alone: a failure is the log's, never the transcript's (AGENTS.md "The usage card").
             std::fprintf(stderr, "nexus-server: %s: login renewal %s\n", account.c_str(), outcome.c_str());
