@@ -579,6 +579,29 @@ void test_job_started_in_the_grace() {
     CHECK(r.host.job_signals.size() == 4 && r.host.job_signals[2].force && r.host.job_signals[3].force);
 }
 
+void test_server_stop_sweeps_job_of_preparked_driver() {
+    Rig r;
+    const std::int64_t root = r.start();
+    r.host.ignore_term = true;
+    CHECK(r.mgr->restart_driver("a", r.now).is_ok());
+    CHECK(r.host.job_signals.empty());
+
+    r.host.table.push_back(row(5001, root, 5001, "make"));
+    r.host.on_signal = [&](const MockProcessHost::JobSignal& signal) {
+        CHECK(signal.group && signal.id == 5001);
+        if (signal.force) r.host.table = {row(root, 1, root, "harness", 5)};
+    };
+    r.mgr->end_drivers([&] { return r.now; }, [&](int ms) { r.now += ms; });
+    CHECK(r.host.job_signals.size() == 2);
+    CHECK(!r.host.job_signals.front().force && r.host.job_signals.back().force);
+
+    st::Bytes raw;
+    SessionSnapshot stored;
+    CHECK(r.store->try_get_bytes(DriverSessionManager::kSessionKind, "a", raw));
+    CHECK(decode_session_record(st::ByteSpan(raw), stored).is_ok());
+    CHECK(has(stored.ended.lines, "make (pid 5001): ended: nexus asked it to stop at "));
+}
+
 // /clear: what became of the old driver's jobs is said in the fresh context, and a notice already owed is not lost.
 void test_clear_keeps_the_notice() {
     Rig r;
@@ -812,6 +835,7 @@ int main(int argc, char** argv) {
     test_a_look_collects_no_exit();
     test_old_finished_jobs_are_not_news();
     test_job_started_in_the_grace();
+    test_server_stop_sweeps_job_of_preparked_driver();
     test_clear_keeps_the_notice();
     test_cause_is_nexus_when_it_killed_it();
     std::printf("ended work: passed\n");
