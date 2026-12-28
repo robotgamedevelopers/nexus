@@ -193,7 +193,8 @@ std::string UnifiedServerEngine::login_home_taken(const std::string& ai, drivers
     std::string other;
     for (const std::string& sid : drivers_->session_ids()) {
         const auto* s = drivers_->session(sid);
-        if (s == nullptr || s->config.harness != harness || !drivers_->tab_is_open(sid)) continue;  // a closed one uses none
+        // A closed tab counts too: whose the login is that no record names is not known, and it is not written over.
+        if (s == nullptr || s->config.harness != harness) continue;
         const std::string& theirs = s->config.account_home;
         if (!same_directory(theirs.empty() ? shared_login_home(cfg_.state_dir, harness, s->config.ai_name) : theirs, in)) continue;
         if (s->config.account != account) other = s->config.account;

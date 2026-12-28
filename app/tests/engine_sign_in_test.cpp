@@ -760,6 +760,23 @@ void restart(const std::string& root) {
     require(stage().empty(), "and left nothing");
 }
 
+// A closed tab's hold, kept in the store: the next server asks nobody to sign its account in. An open one's it does.
+void a_closed_tab_asks_for_nobody(const std::string& root) {
+    for (const bool closed : {true, false}) {
+        Rig r("engine-sign-in-closed", "codex", "exit 1", root);
+        r.refuse();
+        if (closed) require(r.server->bus().archive_session(std::stoull(r.session("alpha").config.session_id)).ok, "it is closed");
+        r.desktop.reset();
+        r.server->close();
+        r.server = std::make_unique<engine::UnifiedServerEngine>(r.config);
+        require(r.server->open().ok(), "the next server");
+        require(r.session("alpha").sign_in_held, "its hold is stored");
+        r.desktop = std::make_unique<Desktop>(*r.server, r.config);
+        for (int i = 0; i < 40; ++i) r.desktop->pump(1);
+        require(r.server->secrets()->hub().sign_ins().live("acct-one") == !closed, closed ? "nobody is asked" : "the person is asked");
+    }
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -793,5 +810,6 @@ int main(int argc, char** argv) {
     run("claude, a second account", [&] { claude_second(root); });
     run("claude, nobody's", [&] { claude_verified(root, "eve@example.com"); });
     run("restart", [&] { restart(root); });
+    run("a closed tab", [&] { a_closed_tab_asks_for_nobody(root); });
     return failed == 0 ? 0 : 1;
 }

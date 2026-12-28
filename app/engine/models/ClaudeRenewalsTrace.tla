@@ -10,6 +10,7 @@ Step(r) ==
     CASE r.op = "refused"   -> Refused
       [] r.op = "ended"     -> EndedToken
       [] r.op = "look"      -> Look
+      [] r.op = "nobody"    -> NobodyWaits
       [] r.op = "start"     -> Start
       [] r.op = "run"       -> Run
       [] r.op = "minute"    -> Minute

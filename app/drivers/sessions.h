@@ -155,6 +155,11 @@ struct SessionSnapshot {
     // Kept with the vendor's session id: a driver that stops between opening the conversation and its first prompt
     // resumes one that never had them.
     bool instructions_owed = false;
+    // v1's rules for a harness's conversation (v1.0.80 src/server/supervisor.cpp:2183-2212): the directory it was held
+    // in (empty: not known), as the harness keeps it by directory and resumes it only there; and that the next prompt
+    // carries a summary of the conversation so far, its harness session having been dropped (fresh_summary.h).
+    std::string vendor_session_dir;
+    bool summary_owed = false;
     // They rode the open turn's prompt. The record is stored before the prompt is written (row 3.8), so a turn cut
     // before its end, by a server that died in between too, owes them again (owe_cut_instructions): told twice does no
     // harm, never told does.
@@ -163,7 +168,8 @@ struct SessionSnapshot {
         if (instructions_carried) instructions_owed = true;
         instructions_carried = false;
     }
-    // The session goes to another account or harness: its harness conversation stays with the old one.
+    // The session goes to another account or harness: its harness conversation stays with the old one, and a summary of it is
+    // owed when anything was said.
     void disown_conversation();
     bool loaded_from_dirty_tree = false;
     bool open_turn_is_peer = false;
@@ -364,6 +370,8 @@ public:
         bool busy = false;
     };
     std::vector<LoginUse> claude_login_uses() const;
+    // Whether an open tab on `account` waits for its login: a start, a cut turn's "go on" or a prompt.
+    bool login_waited_for(const std::string& account) const;
     // The account's stored login works: what waited for it goes on. `renewed`: its token is a new one, so a driver
     // started before is replaced at its next turn.
     std::vector<std::string> login_renewed(const std::string& account, bool renewed, std::uint64_t now_ms);
@@ -912,6 +920,7 @@ private:
     Status goal_reported(Runtime& rt, const proto::Goal& said);
     // sign_in.cpp: the refusal of a login (ErrorCode::NoCredential), whether a session is held for its login or its
     // account's, the person's queued prompt going ahead of held mail, and the timed "go on".
+    static bool persons_wait(const Runtime& rt);
     void hold_for_sign_in(Runtime& rt, std::uint64_t failed_turn, std::uint64_t now_ms);
     bool held_for_sign_in(const Runtime& rt) const;
     // The account's provider is being asked for, or cannot be reached: no start (start_gate.cpp), and, for a driver that
@@ -1061,7 +1070,11 @@ private:
     Status apply_driver_message(Runtime& rt, const proto::DriverMessage& msg, std::uint64_t now_ms);
     Status apply_driver_message_unflushed(Runtime& rt, const proto::DriverMessage& msg, std::uint64_t now_ms);
     Status push_pending_steers(Runtime& rt, std::uint64_t now_ms);
-    std::string turn_prompt(const Runtime& rt, std::string_view prompt, bool with_ended_work, bool with_return) const;
+    // Which of nexus's own words go in front of a prompt.
+    struct TurnWords {
+        bool ended_work = false, returned = false, summary = false;
+    };
+    std::string turn_prompt(const Runtime& rt, std::string_view prompt, bool is_peer, bool shown, const TurnWords& with) const;
     std::string turn_line(const Runtime& rt, const std::string& full_prompt, std::uint64_t turn,
                           std::uint64_t p0_req_id, bool is_wake, bool is_peer) const;
     bool queued_prompt_fits(const Runtime& rt, std::string_view prompt, bool is_peer) const;

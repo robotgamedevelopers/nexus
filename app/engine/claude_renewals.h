@@ -31,6 +31,8 @@ namespace nexus::app::engine {
 class ClaudeRenewals {
 public:
     static constexpr std::uint64_t kLookMs = 60ULL * 1000;         // v1 kRenewCheckMs
+    static constexpr int kDeferredSlow = 10;                       // so many deferrals in a row: then at kSlowMs' pace
+    static constexpr std::uint64_t kSlowMs = 5ULL * 60 * 1000;
     static constexpr std::uint64_t kWindowMs = 10ULL * 60 * 1000;  // v1 RenewAsked
     static constexpr int kMaxAnswers = 2;
     static constexpr int kDeferredTell = 5;                        // v1 kRenewDeferredTell
@@ -69,6 +71,10 @@ public:
     void has_sign_in(const std::string& account);
     // A sign-in was stored for `account`: what waited goes on; the answer of a run still out is about the login before.
     void signed_in(const std::string& account);
+
+    // Nobody waits on `account` any more (its sessions closed, stopped, or moved to another): what was owed an answer is not
+    // tried again for its own sake.
+    void nobody_waits(const std::string& account);
 
     // Whether a run is out for `account`, or asked for and about to be: nothing may start on its token.
     bool waits(const std::string& account) const;

@@ -402,6 +402,7 @@ if(APP_DRIVERS_TESTS)
     target_compile_options(app_drivers_sign_in_test PRIVATE ${app_drivers_test_warnings})
     set(app_drivers_sign_in_cases
         hold_on_no_credential
+        prompts_around_a_cut_turn_keep_their_order
         what_the_network_cut_owes_no_recovery
         a_restart_whose_account_check_is_cut_waits
         held_driver_is_ended

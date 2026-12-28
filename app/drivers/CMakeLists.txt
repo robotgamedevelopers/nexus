@@ -59,6 +59,8 @@ add_library(nexus_app_drivers_base STATIC
     tool_line.cpp
     driver_messages.h
     driver_messages.cpp
+    fresh_summary.h
+    fresh_summary.cpp
     pq_sign.h
     pq_sign.cpp
     meter.h
