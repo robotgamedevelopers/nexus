@@ -1,4 +1,6 @@
 #include "app/engine/engine.h"
+#include "app/engine/claude_renewer.h"
+#include "core/boot/login_save_notice.h"
 #include "app/engine/opening_notice.h"
 #include "app/engine/outbound_tools.h"
 #include "app/engine/bus_wake_sink.h"
@@ -3492,6 +3494,16 @@ std::size_t UnifiedServerEngine::announce_bus_set_aside() {
 // core's time is up, loses nothing of the store's.
 void UnifiedServerEngine::stop() {
     if (open_) {
+        // After this fence a worker either abandons the connection or is counted through its last write.
+        // Let the parent know before ending the drivers, while the save proceeds independently.
+        stop_claude_renewals();
+        static_assert(kRenewalWorstMs <= core::boot::kLoginSaveMaxMs);
+        const auto left = claude_renewals_left_ms();
+        if (left > kRenewalStopMs) {
+            core::platform::Handle parent(core::platform::standard_handle(1));
+            core::boot::LoginSaveNotice::send(parent, left);
+            (void)parent.release();
+        }
         if (const auto jobs = shared_async_jobs()) jobs->shutdown(/*join=*/false);
         if (drivers_) drivers_->end_drivers();
     }
