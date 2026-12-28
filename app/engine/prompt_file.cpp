@@ -408,6 +408,8 @@ void UnifiedWindowEngine::take_clipboard(const core::interface::Input& input, co
                 prompt_file_note(sid, kBadName);
                 continue;
             }
+            // Size and directory come from a source the caller already opened, or from the read below.
+            // This call does not stat the path: the window loop does not wait on a disk.
             const bool from_source = source.body && source.body->path == path;
             bool directory = from_source && source.body->directory;
             bool known = false;
@@ -415,16 +417,6 @@ void UnifiedWindowEngine::take_clipboard(const core::interface::Input& input, co
             if (from_source && source.body->fd >= 0 && source.body->known_size && !directory) {
                 known = true;
                 size = source.body->size;
-            }
-            if (!directory && !known) {
-                if (core::platform::directory_exists(path)) directory = true;
-                else {
-                    std::uint64_t sized = 0;
-                    if (core::platform::file_size(path, sized).ok()) {
-                        known = true;
-                        size = sized;
-                    }
-                }
             }
             if (directory || (known && size > kMaxAttachmentBytes)) {
                 list(name, window::QuotedFileState::Failed, 0, kSizeSentence);

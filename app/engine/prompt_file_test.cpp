@@ -435,7 +435,7 @@ void gone_too_large_and_one_good(const char* repo_root, ae::AnimationClock::Cloc
           find_chip(draft.quoted_images, "nexus-pf-big.bin")->original_bytes.empty());
     CHECK(find_chip(draft.quoted_images, "nexus-pf-gone.txt") != nullptr &&
           find_chip(draft.quoted_images, "nexus-pf-gone.txt")->original_bytes.empty());
-    CHECK(has_line(shell.problem_lines().of(101), kSizeSentence));
+    CHECK(shell.problem_lines().of(101).empty());
 
     engine.finish_prompt_files(at);
     const auto* good_chip = find_chip(draft.quoted_images, "nexus-pf-good.txt");
@@ -473,7 +473,7 @@ void directory_is_refused(const char* repo_root, ae::AnimationClock::Clock::time
     engine.route_input(file_drop({dir.string()}));
     const auto* chip = find_chip(draft.quoted_images, "nexus-pf-dir");
     CHECK(chip != nullptr && chip->original_bytes.empty());
-    CHECK(shell.problem_lines().of(101) == kSizeSentence);
+    CHECK(shell.problem_lines().of(101).empty());
     CHECK(draft.text == "keep");
 
     engine.finish_prompt_files(at);
@@ -547,7 +547,7 @@ void send_while_loading_is_refused(const char* repo_root, ae::AnimationClock::Cl
           find_chip(draft.quoted_images, "nexus-pf-loading.txt")->original_bytes.empty());
     CHECK(find_chip(draft.quoted_images, "nexus-pf-dir") != nullptr &&
           find_chip(draft.quoted_images, "nexus-pf-dir")->original_bytes.empty());
-    CHECK(shell.problem_lines().of(101) == kSizeSentence);
+    CHECK(shell.problem_lines().of(101).empty());
 
     (void)engine.prompt_key("Command+Enter", seconds_of(at));
     CHECK(shell.problem_lines().of(101) == kUploadingSentence);
