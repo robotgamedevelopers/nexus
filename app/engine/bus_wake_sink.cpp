@@ -41,18 +41,22 @@ bus::WakeDeliveryOutcome EngineBusWakeSink::deliver(const bus::WakeDeliveryReque
         out.detail = "driver session offline: " + sid;
         return out;
     }
-    if (!replay && std::any_of(snap->queue.begin(), snap->queue.end(),
-                               [](const auto& prompt) { return prompt.replay_order != 0; })) {
-        out.kind = bus::WakeDeliveryOutcome::Kind::BusyRetryLater;
-        out.detail = "waiting for cut mail to be sent: " + sid;
-        return out;
-    }
     // A driver that is merely not running is started for the message (row 2.6; v1 Supervisor::startDriver,
     // src/server/supervisor.cpp:2173), unless something holds it (app/drivers/peer_start.h): then not again until
     // the hold ends, at its time or on a change of state. After its failed starts it is tried again only for new
     // mail (v1 supervisor.cpp:927-932), and the message's receipt says its wake failed (v1 hub.cpp:2343-2345).
     // One that must be ended and started again first is not running for this: the message stays the bus's meanwhile.
     const bool running = snap->driver_alive && !snap->driver_down && !drivers_.starts_again_first(sid);
+    // A queued replay keeps its place. Fresh mail can retry its failed start once,
+    // but stays on the bus until the replay has left the queue.
+    const bool replay_waits = !replay && std::any_of(snap->queue.begin(), snap->queue.end(),
+        [](const auto& prompt) { return prompt.replay_order != 0; });
+    const bool held_start = !running && (snap->starts_held || drivers_.start_is_refused(sid));
+    if (replay_waits && (!held_start || snap->open_turn != 0)) {
+        out.kind = bus::WakeDeliveryOutcome::Kind::BusyRetryLater;
+        out.detail = "waiting for cut mail to be sent: " + sid;
+        return out;
+    }
     // A timed message starts it as another AI's mail does (row 2.7): v1 gives both through Hub::deliverBus
     // (src/sync/hub.cpp:1883-1916) to the same pending supervisor (src/server/drivers.cpp:1185-1202).
     const bool signed_out = drivers_.held_for_sign_in(sid);
@@ -72,13 +76,13 @@ bus::WakeDeliveryOutcome EngineBusWakeSink::deliver(const bus::WakeDeliveryReque
             out.retry_at_ms = hold.until_ms != 0 ? hold.until_ms : bus::kRetryOnNewMail;
             return out;
         }
-        if ((snap->starts_held || drivers_.start_is_refused(sid)) && !req.new_mail) {
+        if (held_start && !req.new_mail) {
             out.kind = bus::WakeDeliveryOutcome::Kind::FailedStart;
             out.detail = wake_failed(req.recipient_ai);
             out.retry_at_ms = bus::kRetryOnNewMail;
             return out;
         }
-        if (!replay && drivers_.starts_before_prompt(sid)) {
+        if (!replay && (replay_waits || drivers_.starts_before_prompt(sid))) {
             // It opens its session first: started now, and the message given once it takes a prompt.
             const auto started = drivers_.start_for_message(sid);
             out.kind = started.is_ok() ? bus::WakeDeliveryOutcome::Kind::BusyRetryLater
