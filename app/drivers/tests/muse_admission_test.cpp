@@ -636,6 +636,29 @@ void driver_death_ends_the_wait() {
     CHECK(r.last("turn/start").get("params")->get_str("displayText") == "again");
 }
 
+// A turn Muse starts itself during the wait never closes the waiting
+// turn, and the prompt is never lost: while the start is refused the
+// turn has not begun, so another turn's completion ends nothing. The
+// wait fires on, the start is resent, and the turn opens once.
+void own_turn_during_wait_closes_nothing() {
+    Rig r("own-wait");
+    r.prompt("hello");
+    r.polls();
+    CHECK(r.count("turn/start") == 1);
+    r.say(busy_error(r.last_id("turn/start"), busy_full()));
+    // A sub-agent finishes and Muse starts its own turn to deliver the result; it completes.
+    r.say(R"({"jsonrpc":"2.0","method":"turn/started","params":{"sessionId":"root","turnId":"own1"}})");
+    r.say(R"({"jsonrpc":"2.0","method":"turn/completed","params":{"sessionId":"root","turnId":"own1","terminal":"completed"}})");
+    CHECK(r.snap().open_turn != 0 && !r.snap().last_turn_errored);
+    r.now += 1000;
+    r.polls(2);
+    CHECK(r.count("turn/start") == 2);
+    r.say(muse_answers::result(r.last_id("turn/start"), R"({"turnId":"t1"})"));
+    r.polls(2);
+    CHECK(r.snap().open_turn != 0 && !r.snap().last_turn_errored);
+    CHECK(r.count("turn/start") == 2);
+}
+
 // A server handover during a turn/start wait carries the wait: the
 // successor resends the start line with a new commandId, retargeted at its
 // own driver number, and the turn opens once, never as an error.
@@ -936,6 +959,7 @@ int main() {
     RUN(driver_death_ends_the_wait());
     RUN(failed_start_resend_ends_the_driver());
     RUN(failed_model_resend_ends_the_driver());
+    RUN(own_turn_during_wait_closes_nothing());
     RUN(handover_carries_the_start_wait());
     RUN(sessions_do_not_wait_behind());
     RUN(decide_cancel_ends_the_wait());
