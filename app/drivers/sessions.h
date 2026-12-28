@@ -262,8 +262,7 @@ struct SessionSnapshot {
     // turn carries.
     std::string note_owed;
     std::uint64_t note_carried = 0;
-    // What a harness that has none of this conversation is told before its first prompt, until a turn has carried it.
-    bool summary_owed = false;
+    // With summary_owed above: the words, where the change of account or /compact has made them already.
     std::string summary_text;
     // The account the person sees: the chosen one, even before it is taken.
     const std::string& shown_account() const { return next_account ? next_account->account : config.account; }

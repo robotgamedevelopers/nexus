@@ -170,7 +170,6 @@ Bytes serialize_session(const SessionSnapshot& s, bool with_transcript) {
     }
     if (!s.account_request.empty()) o["account_request"] = s.account_request;
     if (s.closed) o["closed"] = true;
-    if (s.summary_owed) o["summary_owed"] = true;
     if (!s.summary_text.empty()) o["summary_text"] = s.summary_text;
     if (!s.note_owed.empty()) o["note_owed"] = s.note_owed;
     if (s.last_turn_errored) {
@@ -393,7 +392,6 @@ Status deserialize_session(ByteSpan raw, SessionSnapshot& out, bool* has_transcr
     out.instructions_sha256 = doc.get_str("instructions_sha256").value_or("");
     out.instructions_owed = doc.get_bool("instructions_owed").value_or(false);
     out.vendor_session_dir = doc.get_str("vendor_session_dir").value_or("");
-    out.summary_owed = doc.get_bool("summary_owed").value_or(false);
     if (Status fs = deserialize_string_list(doc.get("former_dirs"), "former_dirs", out.former_dirs); !fs.is_ok()) return fs;
     out.instructions_carried = doc.get_bool("instructions_carried").value_or(false);
     out.credits.restore(doc.get_bool("credits_out").value_or(false),
@@ -2605,7 +2603,7 @@ std::string DriverSessionManager::turn_prompt(const Runtime& rt, std::string_vie
         if (!full_prompt.empty()) full_prompt.pop_back();  // one block of nexus's own words before the prompt, not two
         full_prompt += "[" + rt.snap.last_return_notice + repeat + "]\n\n";
     }
-    if (with.summary) {
+    if (with.summary && rt.snap.summary_text.empty()) {
         full_prompt += fresh_session_summary(rt.snap.config.ai_name, rt.snap.transcript, prompt, is_peer, shown);
     }
     full_prompt += rt.snap.note_owed;
