@@ -168,17 +168,21 @@ Exits(restarts) ==
        ELSE /\ phase' = "none" /\ left' = <<>> /\ told' = FALSE /\ seen' = FALSE
             /\ runs' = 0 /\ spent' = FALSE /\ UNCHANGED used
 
+\* A due recovery can queue GoOn on a live idle host and wait for its exit.
+QueueRecovery(q) ==
+    /\ phase = "ready" /\ turn = "none" /\ queue' = q
+    /\ UNCHANGED <<phase, left, told, seen, runs, asked, chosen, used, turn, prompts, spent, lost, wrong>>
+
 \* A later poll can start the replacement once the old host is gone and its work may run.
-ExitPoll(restarts) ==
-    IF restarts
-    THEN /\ phase = "none" /\ queue > 0 /\ Begin
-         /\ UNCHANGED <<asked, chosen, turn, queue, prompts, lost, wrong>>
-    ELSE UNCHANGED vars
+ExitPoll(restarts, q) ==
+    /\ phase = "none" /\ queue' = q
+    /\ IF restarts THEN q > 0 /\ Begin ELSE UNCHANGED <<phase, left, told, seen, runs, used, spent>>
+    /\ UNCHANGED <<asked, chosen, turn, prompts, lost, wrong>>
 
 Next == \/ Submit \/ Takes \/ Refuses \/ ModelTaken \/ ModelRefused \/ ModelLate \/ Stop \/ TurnEnds
         \/ Stray
         \/ \E restarts \in BOOLEAN : Exits(restarts)
-        \/ ExitPoll(TRUE)
+        \/ ExitPoll(TRUE, queue)
         \/ \E m \in Models \cup {0} : Choose(m)
         \/ \E a, b \in BOOLEAN : Opens(a, b)
         \/ \E c \in 0..MaxChildren : Settles(c)

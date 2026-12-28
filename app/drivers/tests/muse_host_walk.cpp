@@ -4,8 +4,9 @@
 // Usage: walk <seed> <steps> <out.tla> [--faulty-<fault>]. Faults, in what the stand-in is given: unasked, a notice
 // initialized that never reached it; oldmodel, session/setModel names another model.
 #include "json.h"
-#include "sessions.h"
+#include "recovery_walk_probe.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -23,7 +24,11 @@ namespace st = nexus::app::store;
 struct Record {
     std::string op, ask;
     bool ready = false, alive = false, open = false, told = false, mode = false, same = false;
-    std::size_t queue = 0;
+    std::size_t queue = 0, wakes = 0;
+    bool wake_head = false;
+    DriverRecoveryWalkProbe::Facts exit_poll{};
+    std::uint64_t poll_now = 0;
+    bool exiting = false;
     int m = 0, c = 0, model = 0;
 };
 
@@ -100,6 +105,9 @@ int main(int argc, char** argv) {
         r.ready = state == "ready";
         r.open = s.open_turn != 0;
         r.queue = s.queue.size();
+        r.wakes = static_cast<std::size_t>(std::count_if(s.queue.begin(), s.queue.end(),
+                                                       [](const auto& prompt) { return prompt.is_wake; }));
+        r.wake_head = !s.queue.empty() && s.queue.front().is_wake;
         r.told = r.alive && told;
         r.ask = r.alive ? ask : "";
         r.model = ask_model;
@@ -209,16 +217,22 @@ int main(int argc, char** argv) {
                     std::to_string(++turns) + R"(","terminal":"completed"}})");
                 r.op = "stray";
                 break;
-            case 11:
+            case 11: {
                 if (state == "none" || roll(12) != 0) continue;
+                const auto old_pid = mgr->driver_pid("s");
                 ask.clear();
                 host.exit_all(1);
                 for (int i = 0; i < 3; ++i) {
-                    (void)mgr->poll_session("s", 0, now += 1000);
+                    now += 1000;
+                    r.exit_poll = DriverRecoveryWalkProbe::read(*mgr, "s");
+                    r.poll_now = now;
+                    r.exiting = r.exit_poll.pid == old_pid;
+                    (void)mgr->poll_session("s", 0, now);
                     r.op = i == 0 ? "exits" : "exitpoll";
                     if (i < 2) record(r);
                 }
                 break;
+            }
         }
         if (two_asked) {
             std::fprintf(stderr, "a request was written before the one ahead of it was answered\n");
@@ -240,7 +254,14 @@ int main(int argc, char** argv) {
         f << "    [op |-> \"" << t.op << "\", ask |-> \"" << t.ask << "\", ready |-> " << b(t.ready) << ", alive |-> "
           << b(t.alive) << ", open |-> " << b(t.open) << ", told |-> " << b(t.told) << ", queue |-> " << t.queue
           << ", mode |-> " << b(t.mode) << ", same |-> " << b(t.same) << ", m |-> " << t.m << ", c |-> " << t.c
-          << ", model |-> " << t.model << "]" << (i + 1 < trace.size() ? ",\n" : "\n");
+          << ", model |-> " << t.model << ", wakes |-> " << t.wakes << ", wakeHead |-> " << b(t.wake_head)
+          << ", poll |-> [now |-> " << t.poll_now << ", recoveryAt |-> " << t.exit_poll.recovery.at_ms
+          << ", exiting |-> " << b(t.exiting) << ", recoveryOwed |-> " << b(t.exit_poll.recovery.owed)
+          << ", recoveryWork |-> " << b(t.exit_poll.recovery.work) << ", workOwed |-> " << b(t.exit_poll.work_owed)
+          << ", polled |-> " << b(t.exit_poll.polled) << ", down |-> " << b(t.exit_poll.down)
+          << ", held |-> " << b(t.exit_poll.held) << ", reaping |-> " << b(t.exit_poll.reaping)
+          << ", closing |-> " << b(t.exit_poll.closing) << ", failedStartLimit |-> " << b(t.exit_poll.failed_start_limit)
+          << "]]" << (i + 1 < trace.size() ? ",\n" : "\n");
         ++kinds[t.op];
     }
     f << ">>\n=============================================================================\n";
