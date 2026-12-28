@@ -19,6 +19,7 @@
 #include "app/migration/importer_gate.h"
 #include "app/migration/importer_v1_state.h"
 #include "app/migration/tests/importer_v1_fixture.h"
+#include "app/tests/claude_token_fixture.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -102,6 +103,9 @@ done
     }
     check(::chmod(child.c_str(), 0700) == 0, "the driver program is made");
 
+    // Its accounts are signed in: a message for an AI whose account is signed out is held (the sign-in itself is
+    // engine_sign_in_test's).
+    nexus::app::test::store_claude_fixture_tokens(fs::path(to) / "nexus-config");
     nexus::app::bus::ManualClock clock(t0 + 90'000);  // no real time: the clock is an argument
     nexus::app::engine::EngineConfig cfg;
     cfg.state_dir = to;
@@ -144,10 +148,6 @@ done
             dc.harness = drivers::Harness::Mock;
             dc.binary = child.string();
             dc.project_dir = base;
-            // This made-up install has no login, so what waits for alder has asked for one.
-            check(alder->sign_in_held && alder->failed_starts == 0, "the start for what was owed is held for a sign-in");
-            // It goes on with the made-up program on an account of its own: birch is on this one, and still signed out.
-            dc.account = "acct-made-up";
             check(eng.drivers().create_or_update_session(dc).is_ok(), "alder's session takes the driver program");
             const auto started = eng.drivers().admin_start("1", true, clock.now_ms());
             check(started.is_ok() && !alder->sign_in_held, "alder's driver starts: " + started.message());
@@ -171,9 +171,6 @@ done
                 (void)eng.bus().dispatch_all();
                 if (!eng.drivers().poll_session("1", 50, clock.now_ms()).is_ok()) break;
             }
-            for (const auto& m : eng.bus().snapshot().messages)
-                if (m.id == mig::testing::kHeldMessageId) std::printf("DBG why=%s stage=%d to=%s sess=%d\n", m.hold_reason.c_str(), int(m.stage), m.to_ai.c_str(), int(m.to_session));
-            std::printf("DBG alder down=%d stop=%d await=%d held=%d alive=%d signed=%d q=%d\n", alder->driver_down, alder->stopped_by_person, alder->await_person, alder->sign_in_held, alder->driver_alive, eng.drivers().account_signed_out(alder->config.account), int(alder->queue.size()));
             check(held_stage() == nexus::app::bus::MessageStage::Delivered, "the held mail is Delivered once given");
             check(items_with(*alder, "reply " + std::to_string(first + 1)) == 1, "the held mail's turn was answered");
             const auto entries = std::count_if(alder->transcript.begin(), alder->transcript.end(), [&](const auto& it) {
