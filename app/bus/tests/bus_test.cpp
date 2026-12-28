@@ -377,6 +377,61 @@ void test_due_batch_preserves_order() {
     check(bus.tick() == 1, "periodic timer fires after delivery at next boundary");
 }
 
+void test_stop_separates_self_wakes_from_external_work() {
+    MemoryStoreBackend store;
+    ManualClock clock(1'796'000'000'000ull);
+    BuiltinSecretScanner scanner;
+    TestWakeSink sink;
+    BusEngine bus(store, clock, scanner, sink);
+    check(bus.init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4").ok, "stop wake home");
+    check(bus.add_ai("alpha").ok && bus.add_ai("beta").ok, "stop wake add peers");
+    std::uint64_t alpha = 0, beta = 0;
+    check(bus.open_session("alpha", alpha).ok && bus.open_session("beta", beta).ok, "stop wake open peers");
+    DriverSessionState running;
+    running.driver_running = true;
+    bus.on_driver_state(beta, running);
+
+    const auto external = bus.schedule(ScheduleRequest{
+        alpha, {}, "beta", "External wake", "external wake payload", "", "1m", "", ""});
+    const auto self = bus.schedule(ScheduleRequest{
+        beta, {}, "beta", "Self wake", "self wake payload", "", "2m", "", ""});
+    clock.advance(60'000);
+    check(bus.tick() == 1, "stop wake materialize the external occurrence");
+    const auto mail = bus.send(SendRequest{alpha, {}, "beta", "Peer mail", "peer mail payload", {}, {}});
+    check(external.status.ok && self.status.ok && mail.status.ok, "stop wake stage work");
+    const std::string external_id = external.id + "@" + std::to_string(external.due_at_ms);
+    const std::string self_id = self.id + "@" + std::to_string(self.due_at_ms);
+    clock.advance(60'000);
+    check(bus.tick() == 1, "stop wake materialize the self occurrence");
+
+    const auto first = bus.dispatch_session(beta);
+    check(first.status.ok && first.delivered_messages == 2 && sink.delivered.size() == 1,
+          "external wake may share the peer prompt, self wake waits");
+    if (sink.delivered.empty()) return;
+    const auto first_ids = sink.delivered.front().message_ids;
+    check(std::find(first_ids.begin(), first_ids.end(), external_id) != first_ids.end() &&
+          std::find(first_ids.begin(), first_ids.end(), mail.message_id) != first_ids.end() &&
+          std::find(first_ids.begin(), first_ids.end(), self_id) == first_ids.end(),
+          "only external work was included");
+
+    check(bus.stop_by_person("beta").ok, "stop wake record the person's stop");
+    check(bus.give_cut_turn_again({sink.delivered.front().expected_attempt}, {}).ok,
+          "stop wake return the known-unwritten batch");
+    check(bus.dispatch_session(beta).delivered_messages == 0, "stop wake no dispatch while stopped");
+    check(bus.prompted_by_person("beta").ok, "stop wake the person resumes");
+    check(bus.dispatch_session(beta).delivered_messages == 2 && sink.delivered.size() == 2 &&
+          sink.delivered.back().message_ids == first_ids,
+          "stop wake both unwritten external items resume under their original IDs and order");
+    check(bus.delivery_status("beta", self_id).find("blank slate") != std::string::npos,
+          "stop wake the self wake was cancelled");
+    if (sink.delivered.size() != 2) return;
+    check(bus.give_cut_turn_again({}, {sink.delivered.back().expected_attempt}).ok,
+          "stop wake recover a batch that may already have been read");
+    check(bus.dispatch_session(beta).delivered_messages == 1 && sink.delivered.size() == 3 &&
+          sink.delivered.back().message_ids == std::vector<std::string>{mail.message_id},
+          "a timed occurrence is not replayed without proof that it was unwritten");
+}
+
 void test_idle_dispatch_loads() {
     struct CountingStore final : StoreBackend {
         MemoryStoreBackend inner;
@@ -2765,6 +2820,7 @@ int main() {
     test_bus_quarantine();
     test_peer_mail_passes_held_peer_timer();
     test_due_batch_preserves_order();
+    test_stop_separates_self_wakes_from_external_work();
     test_idle_dispatch_loads();
     test_who_pip_and_child_labels();
     test_session_page_after_id();

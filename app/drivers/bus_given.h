@@ -33,7 +33,7 @@ inline constexpr std::string_view kBusGivenKind = "driver_bus_given";
 struct BusGive {
     std::uint64_t bus_session = 0;
     std::uint64_t attempt = 0;
-    bool contains_mail = true;  // a timer-only attempt is settled by the timer ledger
+    bool contains_mail = true;  // a self-wake-only attempt is settled by the timer ledger
     std::uint64_t replay_order = 0;
     bool stage_replay = false;
 };

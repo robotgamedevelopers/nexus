@@ -135,6 +135,10 @@ bool ascii_iequals_local(std::string_view a, std::string_view b) noexcept {
     return true;
 }
 
+bool self_scheduled_wake(const BusMessage& message) {
+    return message.from_timer && ascii_iequals_local(message.from_ai, message.to_ai);
+}
+
 Presence find_presence_ci(const BusState& st, std::string_view ai_name) {
     for (const auto& [k, v] : st.presences) {
         if (ascii_iequals_local(k, ai_name)) return v;
@@ -2281,6 +2285,8 @@ DispatchReport BusEngine::dispatch_batch(std::uint64_t session_id, DispatchScrat
                 if (retry.order && (!batch.empty() || m.replay_order != retry.order)) break;
                 // One durable priority per handoff. A lower rank must not ride a higher rank past the driver queue.
                 if (!batch.empty() && batch.front()->replay_order != m.replay_order) break;
+                // Stop can cancel a self-wake without discarding the other work in the driver's prompt.
+                if (!batch.empty() && self_scheduled_wake(*batch.front()) != self_scheduled_wake(m)) break;
                 if (fault_ != BusFault::DeliverWhileOff) {
                     const std::string hr = compute_hold_reason(st, *sess, avail_, now_ms,
                                                                m.from_timer && !drv.driver_running, m.from_ai, false,
@@ -2309,7 +2315,7 @@ DispatchReport BusEngine::dispatch_batch(std::uint64_t session_id, DispatchScrat
             {
                 std::vector<BusMessage*> rest;
                 for (BusMessage* m : batch) {
-                    const ScheduledWake* w = overdue_wake(st, *m, now_ms);
+                    const ScheduledWake* w = m->replay_order == 0 ? overdue_wake(st, *m, now_ms) : nullptr;
                     if (w != nullptr) overdue.emplace_back(m, w);
                     else rest.push_back(m);
                 }
@@ -2387,7 +2393,7 @@ DispatchReport BusEngine::dispatch_batch(std::uint64_t session_id, DispatchScrat
                     if (m->given_again) scratch.combined += kGivenAgainNote;
                 }
                 if (m->turn == 0) scratch.req.new_mail = true;  // never given to the sink before
-                if (!m->from_timer) scratch.req.peer_mail = true;
+                if (!self_scheduled_wake(*m)) scratch.req.peer_mail = true;
                 m->stage = MessageStage::TakenPending;
                 m->origin_session = session_id;
                 m->attempt = attempt_id;
@@ -2792,10 +2798,12 @@ Status BusEngine::give_cut_turn_again(const std::vector<std::uint64_t>& unwritte
     return mutate_writable([&](BusState& st) {
         std::vector<BusMessage*> replay;
         for (auto& m : st.messages) {
-            if (m.from_timer || m.attempt == 0 ||
+            if (m.attempt == 0 ||
                 (m.stage != MessageStage::Delivered && m.stage != MessageStage::TakenPending)) {
                 continue;
             }
+            // A timer already written will not fire again. An unwritten wake from another AI is still owed.
+            if (m.from_timer && (self_scheduled_wake(m) || unwritten.count(m.attempt) == 0)) continue;
             const bool warn = maybe_read.count(m.attempt) != 0;
             if (!warn && unwritten.count(m.attempt) == 0) continue;
             const auto unsettled = unrecorded_finishes_.find(m.origin_session);
