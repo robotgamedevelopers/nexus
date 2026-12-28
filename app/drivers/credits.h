@@ -41,6 +41,9 @@ class SessionCredits {
 public:
     void limit_reported(std::optional<std::uint64_t> reset_at_s, const std::string& account);
     void exhausted();
+    // A limit that names no reset keeps the stored time (ResetKept): when that time has passed it is not a hold
+    // any more, so drop it and let out_without_reset() read true again.
+    void drop_past_reset(std::uint64_t now_ms);
     void answered();
     void throttled(std::optional<std::uint64_t> reset_at_s);
     void account_changed();

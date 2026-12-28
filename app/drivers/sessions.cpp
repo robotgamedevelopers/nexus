@@ -4088,6 +4088,7 @@ Status DriverSessionManager::apply_driver_message_unflushed(Runtime& rt, const p
                 }
                 rt.snap.credits.limit_reported(er->resets_at, rt.snap.config.account);
                 rt.snap.credits.exhausted();
+                if (!er->resets_at) rt.snap.credits.drop_past_reset(now_ms);
                 rt.no_reset_pass = false;  // a new limit is recorded: the wait begins anew
                 if (er->resets_at && CreditsBook::takes(rt.snap.config.account, *er->resets_at)) {
                     if (Status bs = CreditsBook::record_out(store_, rt.snap.config.account, *er->resets_at);
@@ -4144,12 +4145,14 @@ Status DriverSessionManager::apply_driver_message_unflushed(Runtime& rt, const p
             }
             rt.snap.credits.limit_reported(er->resets_at, rt.snap.config.account);
             rt.snap.credits.exhausted();
+            if (!er->resets_at) rt.snap.credits.drop_past_reset(now_ms != 0 ? now_ms : last_now_ms_);
             rt.no_reset_pass = false;  // a new limit is recorded: the wait begins anew
             if (er->resets_at && CreditsBook::takes(rt.snap.config.account, *er->resets_at)) {
                 book_out = *er->resets_at;
             }
-            // A timed hold keeps the driver down; with no reset ahead the no-reset wait holds the queue instead.
-            if (!rt.snap.credits.out_without_reset()) rt.snap.driver_down = true;
+            // A hold with its reset still ahead keeps the driver down (v1 held_); with no reset ahead the
+            // no-reset wait holds the queue instead, and a stored past reset is no hold either.
+            if (rt.snap.credits.held_out(now_ms != 0 ? now_ms : last_now_ms_)) rt.snap.driver_down = true;
             if (rt.snap.credits.held_out(now_ms != 0 ? now_ms : last_now_ms_)) {
                 // The go-on is for the work the limit cut: only a limit that came in an open turn owes it (v1
                 // limitInterrupted_, set only while Working, supervisor.cpp:1408-1414), once per reset time.

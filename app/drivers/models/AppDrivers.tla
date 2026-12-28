@@ -423,16 +423,18 @@ CompleteTurnOk(s) ==
     /\ UNCHANGED <<sentSeq, steerAfterCommit>>
 
 \* The open turn's usage limit, with a reset time ahead (timed) or none: out of credits, fallback credits or not. A
-\* report with no time keeps the time already known (v1 Credits::limitReported, ResetKept). With the reset ahead the
-\* start is held (driverDown, v1 held_) and the limit's own wake is owed for the reset; with none nothing is held and
-\* no wake is owed that no reset would send (v1 Supervisor::rotationExhausted, supervisor.cpp:549-552).
+\* report with no time keeps the time already known (v1 Credits::limitReported, ResetKept), unless that time has
+\* passed: then it is dropped (SessionCredits::drop_past_reset), so the wait is the no-reset one again. With the
+\* reset ahead the start is held (driverDown, v1 held_) and the limit's own wake is owed for the reset; with none
+\* nothing is held and no wake is owed that no reset would send (v1 Supervisor::rotationExhausted,
+\* supervisor.cpp:549-552).
 HitQuotaLimit(s, timed) ==
     /\ openTurns[s] = 1
     /\ clock < MaxTime
     /\ openTurns' = [openTurns EXCEPT ![s] = 0]
     /\ creditsOut' = [creditsOut EXCEPT ![s] = TRUE]
     /\ UNCHANGED quotaZero
-    /\ resetAt' = [resetAt EXCEPT ![s] = IF timed THEN clock + 1 ELSE @]
+    /\ resetAt' = [resetAt EXCEPT ![s] = IF timed THEN clock + 1 ELSE IF @ <= clock THEN 0 ELSE @]
     /\ wakePending' = [wakePending EXCEPT ![s] = IF resetAt'[s] > clock THEN TRUE ELSE @]
     /\ driverDown' = [driverDown EXCEPT ![s] = IF resetAt'[s] > clock THEN TRUE ELSE @]
     /\ returnCarried' = [returnCarried EXCEPT ![s] = FALSE]
