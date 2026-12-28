@@ -10,7 +10,7 @@
 (***************************************************************************)
 EXTENDS Naturals, Sequences, TLC, AppCutMailTraceData
 
-VARIABLES stage, steered, again, writes, marked, open, nonPeer, stopped, restarts, twice, woken, cuts, i
+VARIABLES stage, steered, again, writes, marked, open, nonPeer, stopped, restarts, claims, local, heldQ, priority, waiting, sent, batch, woken, cuts, i
 
 M == INSTANCE AppCutMail WITH Msgs <- 1..TraceMsgs, MaxRestarts <- Len(Trace), Holds <- TraceHolds, Fault <- "none"
 
@@ -25,11 +25,13 @@ Step(r) ==
       [] OTHER            -> FALSE
 
 TraceMatches ==
-    i > 1 => LET r == Trace[i - 1] IN
+    /\ TraceOrder = M!RecoveryQueue(TraceHolds, <<1>>, <<2>>)
+    /\ i > 1 => LET r == Trace[i - 1] IN
              /\ stage = r.stage /\ writes = r.writes /\ marked = r.marked
+             /\ claims = r.claims /\ local = r.local /\ batch = r.batch
              /\ open = r.open /\ nonPeer = r.nonPeer /\ stopped = r.stopped
 
-traceVars == <<stage, steered, again, writes, marked, open, nonPeer, stopped, restarts, twice, woken, cuts, i>>
+traceVars == <<stage, steered, again, writes, marked, open, nonPeer, stopped, restarts, claims, local, heldQ, priority, waiting, sent, batch, woken, cuts, i>>
 
 TraceInit == M!Init /\ i = 1
 TraceNext == i <= Len(Trace) /\ Step(Trace[i]) /\ i' = i + 1
@@ -37,6 +39,8 @@ Done == i = Len(Trace) + 1 /\ UNCHANGED traceVars
 TraceSpec == TraceInit /\ [][TraceNext \/ Done]_traceVars
 
 TypeOK == M!TypeOK
+OneOwner == M!OneOwner
+ReplayFirst == M!ReplayFirst
 OncePerCut == M!OncePerCut
 AgainSaysSo == M!AgainSaysSo
 NeverMarksFirst == M!NeverMarksFirst

@@ -32,13 +32,14 @@
 (* (mail of a turn that ended comes back too), "wakesstopped" (given to an *)
 (* AI the person stopped), "twoplaces" (what a /stop keeps is still named  *)
 (* as the open turn's, so a restart gives it from both), "marksunwritten" *)
-(* (an unwritten first delivery is falsely marked as a resend).           *)
+(* (an unwritten first delivery is falsely marked as a resend), "late"   *)
+(* (replay behind a later arrival).                                       *)
 (***************************************************************************)
-EXTENDS Naturals
+EXTENDS Naturals, Sequences
 
 CONSTANTS Msgs, MaxRestarts, Holds, Fault
 
-ASSUME Fault \in {"none", "dropped", "forgetssteers", "unmarked", "endedtoo", "wakesstopped", "twoplaces", "marksunwritten"}
+ASSUME Fault \in {"none", "dropped", "forgetssteers", "unmarked", "endedtoo", "wakesstopped", "twoplaces", "marksunwritten", "late"}
 ASSUME Holds \in BOOLEAN
 
 VARIABLES
@@ -52,50 +53,82 @@ VARIABLES
     nonPeer,    \* the open turn began with a person's prompt or a recovery wake
     stopped,    \* stopped by the person
     restarts,
-    twice,      \* the messages that wait in the session's queue and in the bus at once (only the fault makes one)
+    claims,     \* attempt IDs still owned by the open turn, projected onto messages
+    local,      \* messages in the durable driver queue
+    heldQ,      \* unwritten steers in the open turn
+    priority,   \* cut deliveries still ahead of later work, whether marked or unwritten
+    waiting,    \* bus dispatch order
+    sent,       \* original send order, independent of each restart
+    batch,      \* writes in this step, including every body within each prompt
     woken,      \* history: a stopped AI was given something
     cuts        \* [m -> Nat], history: how often a server's end cut a turn that held it
 
-vars == <<stage, steered, again, writes, marked, open, nonPeer, stopped, restarts, twice, woken, cuts>>
+vars == <<stage, steered, again, writes, marked, open, nonPeer, stopped, restarts, claims, local, heldQ, priority, waiting, sent, batch, woken, cuts>>
 
 Stages == {"none", "queued", "given", "done", "held", "kept"}
 In(st, s) == {m \in Msgs : st[m] = s}
-WriteCount(m) == IF m \in twice THEN 2 ELSE 1
+Items(q) == {q[i] : i \in DOMAIN q}
+InOrder(ms) == SelectSeq(sent, LAMBDA m : m \in ms)
 
 TypeOK ==
     /\ stage \in [Msgs -> Stages] /\ steered \in [Msgs -> BOOLEAN] /\ again \in [Msgs -> BOOLEAN]
     /\ writes \in [Msgs -> Nat] /\ marked \in [Msgs -> BOOLEAN] /\ cuts \in [Msgs -> Nat]
     /\ open \in BOOLEAN /\ nonPeer \in BOOLEAN /\ stopped \in BOOLEAN
     /\ nonPeer => open
-    /\ restarts \in Nat /\ woken \in BOOLEAN /\ twice \subseteq Msgs
+    /\ restarts \in Nat /\ woken \in BOOLEAN /\ claims \subseteq Msgs /\ Items(local) \subseteq Msgs /\ Items(heldQ) \subseteq Msgs /\ priority \subseteq Msgs
+    /\ Items(sent) \subseteq Msgs /\ Items(waiting) \subseteq Msgs /\ Items(batch) \subseteq Msgs
 
 Init ==
     /\ stage = [m \in Msgs |-> "none"] /\ steered = [m \in Msgs |-> FALSE] /\ again = [m \in Msgs |-> FALSE]
     /\ writes = [m \in Msgs |-> 0] /\ marked = [m \in Msgs |-> FALSE] /\ cuts = [m \in Msgs |-> 0]
-    /\ open = FALSE /\ nonPeer = FALSE /\ stopped = FALSE /\ restarts = 0 /\ woken = FALSE /\ twice = {}
+    /\ open = FALSE /\ nonPeer = FALSE /\ stopped = FALSE /\ restarts = 0 /\ woken = FALSE /\ claims = {} /\ local = <<>> /\ heldQ = <<>> /\ priority = {}
+    /\ waiting = <<>> /\ sent = <<>> /\ batch = <<>>
 
-\* The ticks after a step that left the stages st, the again marks ag, the turn open or not (op) and the AI stopped or
-\* not (sp): what waits is given together, into the open turn or into one it opens. A recovering Mock session accepts
-\* the bus batch into its local queue before it starts the recovery wake. Antigravity holds it for the open turn.
-Settle(st, ag, op, sp, park) ==
-    LET goes == IF sp /\ Fault # "wakesstopped" THEN {} ELSE {m \in Msgs : st[m] = "queued"}
-        writ == IF op /\ (Holds \/ park) THEN {} ELSE goes
-    IN /\ stage' = [m \in Msgs |-> IF m \in writ THEN "given"
-                                    ELSE IF m \in goes THEN IF park THEN "kept" ELSE "held"
+PutBack(replay, later) == IF Fault = "late" THEN later \o replay ELSE replay \o later
+
+\* Two cross-queue observations from the walk. 0 is Nexus's own recovery
+\* prompt. 1 is the cut delivery. 2 is a queued person prompt after the
+\* peer opener, or a checkpointed held steer after a person's turn.
+RecoveryQueue(wake, replay, later) ==
+    (IF wake THEN <<0>> ELSE <<>>) \o PutBack(replay, later)
+
+\* One dispatch cycle. Replays join the session ahead of later work, behind
+\* any active wake. Ordinary bus mail cannot steer past a queued replay.
+Settle(st, ag, op, sp, queue, turn, kept, recover) ==
+    LET blocked == sp /\ Fault # "wakesstopped"
+        replay == IF blocked THEN <<>> ELSE SelectSeq(queue, LAMBDA m : m \in recover)
+        pending == PutBack(replay, kept)
+        fresh == SelectSeq(queue, LAMBDA m : m \notin recover)
+        busy == op /\ (Items(pending) \cap recover # {})
+        takes == IF blocked \/ busy THEN <<>> ELSE fresh
+        first == IF blocked \/ op THEN <<>> ELSE pending
+        hold == Holds /\ (op \/ first # <<>>)
+        writ == IF hold THEN first ELSE first \o takes
+        goes == Items(first) \cup Items(takes)
+    IN /\ waiting' = IF blocked THEN queue ELSE IF busy THEN fresh ELSE <<>>
+       /\ local' = IF blocked \/ op THEN pending ELSE <<>>
+       /\ claims' = turn \cup goes
+       /\ heldQ' = IF hold THEN takes ELSE <<>>
+       /\ priority' = recover \ Items(writ)
+       /\ batch' = writ
+       /\ stage' = [m \in Msgs |-> IF m \in Items(writ) THEN "given"
+                                    ELSE IF m \in Items(heldQ') THEN "held"
+                                    ELSE IF m \in Items(local') THEN "kept"
                                     ELSE st[m]]
-       /\ steered' = [m \in Msgs |-> IF m \in goes THEN op /\ ~park ELSE steered[m]]
-       /\ writes' = [m \in Msgs |-> IF m \in writ THEN writes[m] + WriteCount(m) ELSE writes[m]]
-       /\ marked' = [m \in Msgs |-> IF m \in writ THEN ag[m] /\ Fault # "unmarked" ELSE marked[m]]
-       /\ again' = [m \in Msgs |-> ag[m] /\ m \notin writ]
+       /\ steered' = [m \in Msgs |-> IF m \in goes THEN m \in Items(takes) /\ (op \/ first # <<>>) ELSE steered[m]]
+       /\ writes' = [m \in Msgs |-> IF m \in Items(writ) THEN writes[m] + 1 ELSE writes[m]]
+       /\ marked' = [m \in Msgs |-> IF m \in Items(writ) THEN ag[m] /\ Fault # "unmarked" ELSE marked[m]]
+       /\ again' = [m \in Msgs |-> ag[m] /\ m \notin Items(writ)]
        /\ open' = (op \/ goes # {})
        /\ woken' = (woken \/ (sp /\ goes # {}))
 
-\* One bundle at a time is held or kept, so that the queue's order needs no model.
+\* The Antigravity walk allows one outstanding held bundle.
 Send(m) ==
     /\ stage[m] = "none"
     /\ open /\ ~stopped /\ Holds => In(stage, "held") = {} /\ In(stage, "kept") = {}
-    /\ Settle([stage EXCEPT ![m] = "queued"], again, open, stopped, FALSE)
-    /\ UNCHANGED <<nonPeer, stopped, restarts, twice, cuts>>
+    /\ sent' = Append(sent, m)
+    /\ Settle([stage EXCEPT ![m] = "queued"], again, open, stopped, Append(waiting, m), claims, local, priority)
+    /\ UNCHANGED <<nonPeer, stopped, restarts, cuts>>
 
 \* The harness has answered. What is held for the turn is written and the turn goes on; else the turn ends, and what a
 \* /stop kept opens the next, unless the AI is stopped still.
@@ -104,21 +137,26 @@ EndTurn ==
     /\ open
     /\ IF GoesOn
        THEN /\ stage' = [m \in Msgs |-> IF stage[m] = "held" THEN "given" ELSE stage[m]]
-            /\ writes' = [m \in Msgs |-> IF stage[m] = "held" THEN writes[m] + WriteCount(m) ELSE writes[m]]
+            /\ writes' = [m \in Msgs |-> IF stage[m] = "held" THEN writes[m] + 1 ELSE writes[m]]
             /\ marked' = [m \in Msgs |-> IF stage[m] = "held" THEN again[m] /\ Fault # "unmarked" ELSE marked[m]]
             /\ again' = [m \in Msgs |-> again[m] /\ stage[m] # "held"]
-            /\ UNCHANGED <<steered, open, nonPeer, woken>>
+            /\ batch' = heldQ
+            /\ heldQ' = <<>>
+            /\ UNCHANGED <<steered, open, nonPeer, woken, waiting, claims, local, priority>>
        ELSE /\ nonPeer' = FALSE
-            /\ Settle([m \in Msgs |-> IF stage[m] = "given" THEN "done"
-                                      ELSE IF stage[m] = "kept" /\ ~stopped THEN "queued" ELSE stage[m]],
-                       again, FALSE, stopped, FALSE)
-    /\ UNCHANGED <<stopped, restarts, twice, cuts>>
+            /\ Settle([m \in Msgs |-> IF stage[m] = "given" THEN "done" ELSE stage[m]],
+                       again, FALSE, stopped, waiting, {}, local, priority)
+    /\ UNCHANGED <<stopped, restarts, sent, cuts>>
 
 \* The person's /stop: the turn runs on until its driver ends it.
 Stop ==
     /\ stopped' = TRUE
+    /\ local' = local \o heldQ
+    /\ heldQ' = <<>>
+    /\ claims' = IF Fault = "twoplaces" THEN claims ELSE claims \ In(stage, "held")
+    /\ batch' = <<>>
     /\ stage' = [m \in Msgs |-> IF stage[m] = "held" THEN "kept" ELSE stage[m]]
-    /\ UNCHANGED <<steered, again, writes, marked, open, nonPeer, restarts, twice, woken, cuts>>
+    /\ UNCHANGED <<steered, again, writes, marked, open, nonPeer, restarts, priority, waiting, sent, woken, cuts>>
 
 \* The person's prompt opens a turn; what waited for it follows into that turn.
 Person ==
@@ -126,16 +164,13 @@ Person ==
     /\ Holds => In(stage, "kept") = {} \/ In(stage, "queued") = {}
     /\ stopped' = FALSE
     /\ nonPeer' = TRUE
-    /\ Settle(stage, again, TRUE, FALSE, FALSE)
-    /\ UNCHANGED <<restarts, twice, cuts>>
+    /\ Settle(stage, again, TRUE, FALSE, waiting, claims, local, priority)
+    /\ UNCHANGED <<restarts, sent, cuts>>
 
-\* What a /stop kept is still named as the open turn's: the bus gives it, and the session's queue gives it too.
-TwoPlaces == Fault = "twoplaces" /\ open
-
+\* Recovery reads the durable turn claims, not the classification being checked.
 Back(m) ==
-    \/ stage[m] \in {"given", "held"} /\ Fault # "dropped" /\ ~(steered[m] /\ Fault = "forgetssteers")
+    \/ m \in claims /\ Fault # "dropped" /\ ~(steered[m] /\ Fault = "forgetssteers")
     \/ stage[m] = "done" /\ Fault = "endedtoo"
-    \/ stage[m] = "kept" /\ TwoPlaces
 
 \* The server ends and the next one runs. Whether one ended half way in between changes nothing that is seen.
 Restart ==
@@ -143,22 +178,37 @@ Restart ==
     \* The walk excludes a second interruption while a running session already owns a queued batch. This step
     \* isolates the bus replay; the previously stopped case still checks that kept mail has one owner.
     /\ In(stage, "kept") = {} \/ stopped
-    /\ twice' = twice \cup (IF TwoPlaces THEN In(stage, "kept") ELSE {})
     /\ restarts' = restarts + 1
     /\ cuts' = [m \in Msgs |-> IF stage[m] = "given" THEN cuts[m] + 1 ELSE cuts[m]]
     \* Recovery starts cut person or wake turns separately, before handing over waiting mail.
     /\ nonPeer' = (nonPeer /\ ~stopped)
     /\ Settle([m \in Msgs |-> IF Back(m) THEN "queued" ELSE IF stage[m] \in {"given", "held"} THEN "done" ELSE stage[m]],
               [m \in Msgs |-> again[m] \/
-                  (Back(m) /\ (stage[m] = "given" \/ Fault = "marksunwritten"))], nonPeer', stopped, nonPeer' /\ ~Holds)
-    /\ UNCHANGED stopped
+                  (Back(m) /\ (stage[m] = "given" \/ Fault = "marksunwritten"))], nonPeer', stopped,
+              PutBack(InOrder({m \in Msgs : Back(m)}), waiting), {}, local, priority \cup {m \in Msgs : Back(m)})
+    /\ UNCHANGED <<stopped, sent>>
 
 Next == (\E m \in Msgs : Send(m)) \/ EndTurn \/ Stop \/ Person \/ Restart
 
 Spec == Init /\ [][Next]_vars
 
 \* A message never belongs to both the bus and the durable session queue.
-OneOwner == twice = {}
+OneOwner ==
+    /\ claims \cap Items(local) = {}
+    /\ (claims \cup Items(local)) \cap Items(waiting) = {}
+    /\ claims = In(stage, "given") \cup In(stage, "held")
+    /\ Items(local) = In(stage, "kept")
+    /\ Items(heldQ) = In(stage, "held")
+    /\ Items(waiting) = In(stage, "queued")
+
+\* Compare actual dispatch and driver batches to send history, including duplicate entries.
+ReplayFirst ==
+    /\ waiting = InOrder(Items(waiting))
+    /\ batch = InOrder(Items(batch))
+    /\ local = InOrder(Items(local))
+    /\ heldQ = InOrder(Items(heldQ))
+    /\ \A i \in DOMAIN sent : sent[i] \in priority =>
+          \A j \in DOMAIN sent : j > i => sent[j] \notin Items(batch)
 
 \* Written once, and once more for every turn that was cut under it: never lost, and never twice for one reason. One that
 \* waits is owed one write more.
@@ -171,7 +221,7 @@ OncePerCut ==
 AgainSaysSo == \A m \in Msgs : writes[m] > 1 => marked[m]
 \* The model knows whether its fake driver was written the message. A first delivery carries no resend notice.
 NeverMarksFirst == \A m \in Msgs : writes[m] <= 1 => ~marked[m]
-\* It waits only for the person.
-WaitsOnlyStopped == \A m \in Msgs : stage[m] = "queued" => stopped
+\* A bus row waits for the person or for a priority replay in front of it.
+WaitsOnlyStopped == \A m \in Msgs : stage[m] = "queued" => stopped \/ (open /\ Items(local) \cap priority # {})
 StoppedIsNotWoken == ~woken
 =============================================================================

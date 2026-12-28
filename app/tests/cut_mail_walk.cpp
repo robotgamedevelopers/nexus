@@ -7,7 +7,8 @@
 // Orderly shutdown's durable session queue is exercised by the server's ordered-stop tests.
 //
 // Usage: app_engine_cut_mail_walk SEED STEPS OUT.tla [--faulty-KIND]
-//   KIND: dropped, forgetssteers, twoplaces (DriverFaultToggles); the un-faulted model must refuse each.
+//   KIND: dropped, forgetssteers, twoplaces (DriverFaultToggles), order (permuted observation).
+//   --order runs just the two cross-queue order checks.
 //   An odd seed walks Antigravity, which is written no steer while it answers, so that the session holds it; an even one
 //   the Mock harness, which is written it at once.
 #include "app/bus/bus.h"
@@ -208,15 +209,17 @@ std::vector<std::size_t> order_case(bool held) {
             for (std::size_t pos = 0; pos < p.size();) {
                 const auto first = p.find(a, pos);
                 const auto second = p.find(later, pos);
-                if (first == std::string::npos && second == std::string::npos) break;
-                writes.push_back(first < second ? 1 : 2);
-                pos = std::min(first, second) + 1;
+                const auto wake = p.find("The session was interrupted. Please continue", pos);
+                const auto next = std::min({first, second, wake});
+                if (next == std::string::npos) break;
+                writes.push_back(next == wake ? 0 : next == first ? 1 : 2);
+                pos = next + 1;
             }
         }
         return writes;
     };
-    if (observe(0) != std::vector<std::size_t>{1} || !w.restart(false)) return {};
     const auto from = w.prompts.size();
+    if (observe(0) != std::vector<std::size_t>{1} || !w.restart(false)) return {};
     s = w.mgr->session(w.sid);
     if (!s || std::none_of(s->queue.begin(), s->queue.end(), [&](const auto& q) {
             return q.text.find(later) != std::string::npos;
@@ -249,7 +252,8 @@ int main(int argc, char** argv) {
         bool ok = true;
         for (bool held : {false, true}) {
             const auto seen = order_case(held);
-            if (seen == std::vector<std::size_t>{1, 2}) continue;
+            const auto expected = held ? std::vector<std::size_t>{0, 1, 2} : std::vector<std::size_t>{1, 2};
+            if (seen == expected) continue;
             std::fprintf(stderr, "cut_mail_walk: expected replay 1 before later %s 2, got", held ? "steer" : "prompt");
             for (auto n : seen) std::fprintf(stderr, " %zu", n);
             std::fprintf(stderr, "\n");
@@ -265,9 +269,11 @@ int main(int argc, char** argv) {
     const std::uint64_t steps = std::strtoull(argv[2], nullptr, 10);
     World w;
     w.antigravity = seed % 2 == 1;
+    bool reverse_order = false;
     if (argc >= 5) {
         if (std::strcmp(argv[4], "--faulty-dropped") == 0) w.faults.forget_turn_gives = true;
         else if (std::strcmp(argv[4], "--faulty-forgetssteers") == 0) w.faults.forget_steer_gives = true;
+        else if (std::strcmp(argv[4], "--faulty-order") == 0) reverse_order = true;
         else if (std::strcmp(argv[4], "--faulty-twoplaces") == 0) w.faults.stop_keeps_gives = true;
         else {
             std::fprintf(stderr, "cut_mail_walk: unknown argument %s\n", argv[4]);
@@ -285,9 +291,69 @@ int main(int argc, char** argv) {
     const auto body = [](std::size_t m) { return "MAIL-" + std::string(1, static_cast<char>('A' + m)) + "-BODY"; };
     std::vector<std::string> trace;
     std::map<std::string, int> kinds;
+    std::size_t observed = 0;
+    std::array<std::size_t, kMsgs> counts{};
+    std::array<bool, kMsgs> notices{};
+    // A requeue clears a bus row's attempt. Keep prior mappings so a stale
+    // durable claim is observable even between replay and the next dispatch.
+    std::map<std::uint64_t, std::vector<std::size_t>> attempts;
     const auto record = [&](const std::string& op, std::size_t m) {
         const auto* s = w.mgr->session(w.sid);
         const bus::BusState bs = w.bus->snapshot();
+        // Project the two independent durable records. A delivered bus row alone says
+        // nothing about whether the session has kept or written the same attempt.
+        store::Bytes raw;
+        drivers::SessionSnapshot saved;
+        if (!w.st->try_get_bytes(drivers::DriverSessionManager::kSessionKind, w.sid, raw) ||
+            !drivers::decode_session_record(store::ByteSpan(raw), saved).is_ok()) {
+            std::fprintf(stderr, "cut_mail_walk: cannot read persisted ownership\n");
+            std::exit(1);
+        }
+        std::string claims, local, batch;
+        const auto add = [](std::string& list, std::size_t id) {
+            if (!list.empty()) list += ", ";
+            list += std::to_string(id);
+        };
+        for (const auto& msg : bs.messages) {
+            if (msg.attempt == 0) continue;
+            const auto id = std::find(ids.begin(), ids.end(), msg.id);
+            if (id == ids.end()) continue;
+            const auto number = static_cast<std::size_t>(id - ids.begin()) + 1;
+            auto& members = attempts[msg.attempt];
+            if (std::find(members.begin(), members.end(), number) == members.end()) members.push_back(number);
+        }
+        std::array<bool, kMsgs> claimed{};
+        const auto project = [&](std::uint64_t attempt, bool queued) {
+            auto& list = queued ? local : claims;
+            const auto found = attempts.find(attempt);
+            if (found == attempts.end()) {
+                add(list, 0);  // invalid reference, outside the model's message numbers
+                return;
+            }
+            for (const auto id : found->second) {
+                if (!queued && claimed[id - 1]) add(list, 0);
+                if (!queued) claimed[id - 1] = true;
+                add(list, id);
+            }
+        };
+        for (const auto* gives : {&saved.turn_gives, &saved.unwritten_turn_gives, &saved.cut_gives, &saved.unwritten_cut_gives})
+            for (auto attempt : *gives) project(attempt, false);
+        for (const auto& q : saved.queue)
+            if (q.give != 0) project(q.give, true);
+        // Scan by byte offset, including repeated tokens in the same write.
+        for (; observed < w.prompts.size(); ++observed) {
+            const auto& line = w.prompts[observed];
+            for (auto pos = line.find("MAIL-"); pos != std::string::npos; pos = line.find("MAIL-", pos + 5)) {
+                for (std::size_t i = 0; i < kMsgs; ++i) {
+                    if (line.compare(pos, body(i).size(), body(i)) != 0) continue;
+                    add(batch, i + 1);
+                    ++counts[i];
+                    const auto note = line.find("(From nexus: this message is given to you again", pos);
+                    notices[i] = note < line.find("MAIL-", pos + 5);
+                    break;
+                }
+            }
+        }
         std::string stages, writes, marked;
         for (std::size_t i = 0; i < kMsgs; ++i) {
             const char* stage = "none";
@@ -324,24 +390,13 @@ int main(int argc, char** argv) {
                     case bus::MessageStage::Refused: stage = "other"; break;  // no step of the model leaves one
                 }
             }
-            std::size_t n = 0;
-            bool said = false;
-            for (const auto& p : w.prompts) {
-                const auto at = p.find(body(i));
-                if (at == std::string::npos) continue;
-                ++n;
-                // Behind this message and before the next one's own text.
-                const auto note = p.find("(From nexus: this message is given to you again", at);
-                std::size_t next = std::string::npos;
-                for (std::size_t j = 0; j < kMsgs; ++j) next = std::min(next, j == i ? next : p.find(body(j), at));
-                said = note != std::string::npos && note < next;
-            }
             stages += std::string(i ? ", " : "") + "\"" + stage + "\"";
-            writes += (i ? ", " : "") + std::to_string(n);
-            marked += std::string(i ? ", " : "") + tb(said);
+            writes += (i ? ", " : "") + std::to_string(counts[i]);
+            marked += std::string(i ? ", " : "") + tb(notices[i]);
         }
         trace.push_back("[op |-> \"" + op + "\", m |-> " + std::to_string(m) + ", stage |-> <<" + stages +
-                        ">>, writes |-> <<" + writes + ">>, marked |-> <<" + marked + ">>, open |-> " +
+                        ">>, writes |-> <<" + writes + ">>, marked |-> <<" + marked + ">>, batch |-> <<" + batch +
+                        ">>, claims |-> {" + claims + "}, local |-> <<" + local + ">>, open |-> " +
                         tb(s->open_turn != 0) + ", nonPeer |-> " + tb(s->open_turn != 0 && !s->open_turn_is_peer) +
                         ", stopped |-> " + tb(s->stopped_by_person) + "]");
         ++kinds[op];
@@ -417,10 +472,23 @@ int main(int argc, char** argv) {
             }
         }
     }
+    // Independent of the random sequence. One real cross-queue recovery per seed.
+    auto order = order_case(w.antigravity);
+    if (order.empty()) {
+        std::fprintf(stderr, "cut_mail_walk: no cross-queue recovery observation\n");
+        return 1;
+    }
+    if (reverse_order) {
+        // Change order alone. A missing write or an already inverted pair is no witness.
+        if (order.size() < 2 || order[order.size() - 2] != 1 || order.back() != 2) return 1;
+        std::swap(order[order.size() - 2], order.back());
+    }
     std::ofstream f(argv[3]);
     f << "------------------------- MODULE AppCutMailTraceData -------------------------\n"
          "\\* Written by app/tests/cut_mail_walk.cpp, for AppCutMailTrace.tla.\n"
-         "EXTENDS TLC\nTraceHolds == " << tb(w.antigravity) << "\nTraceMsgs == " << kMsgs << "\nTrace == <<\n";
+         "EXTENDS TLC\nTraceHolds == " << tb(w.antigravity) << "\nTraceMsgs == " << kMsgs << "\nTraceOrder == <<";
+    for (std::size_t i = 0; i < order.size(); ++i) f << (i ? ", " : "") << order[i];
+    f << ">>\nTrace == <<\n";
     for (std::size_t i = 0; i < trace.size(); ++i) f << "    " << trace[i] << (i + 1 < trace.size() ? ",\n" : "\n");
     f << ">>\n=============================================================================\n";
     f.close();
