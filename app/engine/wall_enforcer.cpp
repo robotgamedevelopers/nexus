@@ -3223,7 +3223,10 @@ drivers::Status PlatformWallEnforcer::wrap_driver(const drivers::SessionConfig& 
     }
     // agy's own language server listens on a port the system gives it, on the loopback, and agy connects to it (v1
     // antigravity_account.py:180-181, 315-321). It alone: no other harness's driver may listen.
-    if (scfg.harness == drivers::Harness::Antigravity) pspec.net_listen_tcp = {0};
+    if (scfg.harness == drivers::Harness::Antigravity) {
+        pspec.net_listen_tcp = {0};
+        pspec.listen_without_egress = true;
+    }
     if (!lopts.mcp_config_dir.empty()) {
         pspec.mcp_config_dir = lopts.mcp_config_dir;
     }

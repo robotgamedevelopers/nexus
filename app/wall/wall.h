@@ -142,6 +142,8 @@ struct WallPolicySpec {
     // loopback, on Linux on any host, as Landlock filters by port alone. macOS holds the listener to the loopback;
     // Landlock cannot see the address either, so on Linux the program is trusted to bind the loopback, as in v1.
     std::vector<std::uint16_t> net_listen_tcp;
+    // The listener is wanted though the outbound ports are not named, for the network is open (Antigravity's own server).
+    bool listen_without_egress = false;
     // The terminal the program runs under (/dev/ttysN), which it may read, write and set. macOS alone needs it: there
     // the wall judges the program's inherited descriptors too, and a CLI that asks for a code reads it from one.
     std::string terminal;
