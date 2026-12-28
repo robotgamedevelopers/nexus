@@ -120,6 +120,8 @@ struct BrokerDirectory {
     // A secret a call names, for the program it starts (nexus_fleet secrets); false when there is none of that name.
     std::function<bool(const CallerContext&, std::string_view name, std::string& value)> handed_secret;
     std::string nova_bin_dir;
+    // Set (the engine): the directory one nova-* program is taken from now, "" when no place has it (the walled runner's rule).
+    std::function<std::string(const std::string& program)> nova_program_dir;
     // Explicit toolkit asset directory for tests. Empty: the assets compiled into this binary.
     // The server does not set this from the environment or from a build-tree path.
     std::string toolkit_assets;

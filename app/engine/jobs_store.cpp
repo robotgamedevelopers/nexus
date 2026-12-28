@@ -2,6 +2,7 @@
 
 #include "app/starlark/json_lite.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <string>
@@ -457,7 +458,8 @@ bool StoredOwnedWork::declare(const std::string& ai_name, const std::string& wha
         return false;
     }
     jobs::OwnedEntry made;
-    if (const Status st = ledger_.declare(ai_name, what, until, how_to_stop, made); !st.ok()) {
+    // `made` is filled once the store has it: what fails after that is the audit's line, not the declaration.
+    if (const Status st = ledger_.declare(ai_name, what, until, how_to_stop, made); !st.ok() && made.id.empty()) {
         why = "It was not kept: " + st.what;
         return false;
     }
@@ -473,8 +475,10 @@ bool StoredOwnedWork::release(const std::string& ai_name, const std::string& id,
             return false;
         }
         const Status st = ledger_.release(ai_name, id);
-        if (!st.ok()) why = "It was not released: " + st.what;
-        return st.ok();
+        const auto left = ledger_.list(ai_name);
+        const bool gone = std::none_of(left.begin(), left.end(), [&id](const jobs::OwnedEntry& o) { return o.id == id; });
+        if (!gone) why = "It was not released: " + st.what;
+        return gone;
     }
     why = "No declaration " + id + " of yours. nexus_own list shows what you hold.";
     return false;
@@ -482,7 +486,12 @@ bool StoredOwnedWork::release(const std::string& ai_name, const std::string& id,
 
 std::vector<broker::OwnedWorkItem> StoredOwnedWork::list(const std::string& ai_name) {
     std::vector<broker::OwnedWorkItem> out;
-    for (const jobs::OwnedEntry& e : ledger_.list(ai_name)) {
+    std::vector<jobs::OwnedEntry> entries = ledger_.list(ai_name);
+    // Oldest first, as v1: the store gives its rows by the text of their keys, own-10 before own-2.
+    std::stable_sort(entries.begin(), entries.end(), [](const jobs::OwnedEntry& a, const jobs::OwnedEntry& b) {
+        return a.id.size() != b.id.size() ? a.id.size() < b.id.size() : a.id < b.id;
+    });
+    for (const jobs::OwnedEntry& e : entries) {
         std::string until = e.until_unix > 0 ? utc_of(e.until_unix) : std::string();
         if (e.past_until) until += ", past";
         out.push_back(broker::OwnedWorkItem{e.id, e.owner, e.what, std::move(until), e.how_to_stop});

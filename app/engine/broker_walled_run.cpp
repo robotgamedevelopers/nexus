@@ -125,8 +125,8 @@ bool submit_broker_run(WalledProcessRunner& runner, AsyncConnectionTag conn, con
         why = "the secret " + vault_name + " for " + plan.tool + " is not in the server's vault" +
               (lookup_why.empty() ? std::string() : (": " + lookup_why));
         if (plan.tool == "nexus_github") {
-            why += ". The admin puts a GitHub token there under that name (nexus_secrets set, name " + vault_name +
-                   "), or names another secret in nexus-config/credentials.json: a login under \"logins\" with its "
+            why += ". A GitHub token must be in the server's vault under that name (" + vault_name +
+                   "), or the admin names another secret in nexus-config/credentials.json: a login under \"logins\" with its "
                    "\"secret\", and that login as \"github\" under \"default\"";
         }
         return false;
@@ -151,6 +151,11 @@ bool submit_broker_run(WalledProcessRunner& runner, AsyncConnectionTag conn, con
         WalledRunRequest::BrokerSecretFile out{f.file, f.name, f.before, f.after, {}};
         if (!f.vault_name.empty()) {
             if (!from_vault(f.vault_name, out.value)) return false;
+            // As every value handed over: one the redactor could not hide is not given out.
+            if (out.value.size() < vault::RedactorConfig{}.min_secret_len) {
+                why = "the secret " + f.vault_name + " for " + plan.tool + " is too short to be one";
+                return false;
+            }
             // It stands between quotes there.
             for (const char c : out.value.view_utf8()) {
                 if (c <= ' ' || c > '~' || c == '"' || c == '\\') {

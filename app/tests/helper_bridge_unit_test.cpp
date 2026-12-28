@@ -690,19 +690,48 @@ void test_off_loop_mcp_and_walled_runner(const fs::path& base) {
         HB_CHECK(eng.shared_async_jobs()->run_next_manual_work(), "worker runs the child's helper");
         HB_CHECK(eng.drain_async_completions() == 1 && late_child.has_value(), "the child's helper answered");
 
-        // nexus_sprint needs the server's credentials: never inside a seat's wall, neither a walled AI's nor the admin's
-        // sub-agent's; the admin's own seat, which has none, gets it with the login's HOME.
+        // nexus_sprint needs the server's credentials: never inside a seat's wall, so it is the server's own run, for every AI
+        // and its sub-agents as in v1, in a directory none of them writes.
         eng_backend->next_stdout = "sprint-taken\n";
         const char* const sprint =
             R"({"jsonrpc":"2.0","id":17,"method":"tools/call","params":{"name":"nexus_sprint","arguments":{"action":"take","args":["card-42"]}}})";
-        const int ran = eng_backend->calls;
-        for (const auto& [who_calls, tag] : {std::pair{"emma", econn}, std::pair{"rowan", child_conn}}) {
+        const int walls_before = eng_wall.wrap_calls;
+        const auto emmas_child = eng.open_async_connection(45, /*child=*/true);
+        for (const auto& [who_calls, tag] : {std::pair{"emma", econn}, std::pair{"emma", emmas_child}, std::pair{"rowan", child_conn}}) {
             std::optional<std::string> late;
             const std::string imm = eng.handle_rpc_async(who_calls, sprint, tag, [&](std::string r) { late = std::move(r); });
-            const std::string said = late.value_or(imm);
-            HB_CHECK(said.find("never enters a seat's wall") != std::string::npos, "sprint refused inside a wall");
+            HB_CHECK(imm.empty() && eng.shared_async_jobs()->run_next_manual_work(), "sprint runs for every AI");
+            HB_CHECK(eng.drain_async_completions() == 1 && late.has_value() && late->find("sprint-taken") != std::string::npos,
+                     "sprint answered");
+            HB_CHECK(eng_backend->last_prepared.unwalled && eng_backend->last_prepared.argv.back() == who_calls,
+                     "outside the seat's wall, as the AI that asked");
+            HB_CHECK(fs::path(eng_backend->last_prepared.working_directory).filename() == "helper-run", "where no seat writes");
         }
-        HB_CHECK(eng_backend->calls == ran && !eng.shared_async_jobs()->run_next_manual_work(), "nothing was started");
+        HB_CHECK(eng_wall.wrap_calls == walls_before, "no seat's wall was built for it");
+        // The registry: reading for all, writing by v1's grant. A play is not a sub-agent's.
+        const auto asks = [&](const char* ai, engine::AsyncConnectionTag tag, const std::string& tool, const std::string& arguments) {
+            std::optional<std::string> late;
+            const std::string imm = eng.handle_rpc_async(
+                ai, R"({"jsonrpc":"2.0","id":)" + std::to_string(1700 + eng_backend->calls * 10 + static_cast<int>(arguments.size())) +
+                        R"(,"method":"tools/call","params":{"name":")" + tool + R"(","arguments":)" + arguments + "}}",
+                tag, [&](std::string r) { late = std::move(r); });
+            if (!imm.empty()) return imm;
+            if (!late) {
+                (void)eng.shared_async_jobs()->run_next_manual_work();
+                (void)eng.drain_async_completions();
+            }
+            return late.value_or("no answer");
+        };
+        eng_backend->next_stdout = "[]\n";
+        int calls = eng_backend->calls;
+        HB_CHECK(asks("emma", econn, "nexus_registry", R"({"args":["machine","list"]})").find("\"isError\":true") == std::string::npos &&
+                     eng_backend->calls == calls + 1, "every AI reads the registry");
+        calls = eng_backend->calls;
+        HB_CHECK(asks("emma", econn, "nexus_registry", R"({"args":["machine","remove","x1"]})").find("registry.machine.remove") != std::string::npos &&
+                     eng_backend->calls == calls, "a write needs v1's grant, named");
+        HB_CHECK(asks("rowan", child_conn, "nexus_fleet", R"({"action":"up"})").find("not a sub-agent's") != std::string::npos &&
+                     eng_backend->calls == calls, "a sub-agent starts no play");
+        eng_backend->next_stdout = "sprint-taken\n";
         const auto admin_conn = eng.open_async_connection(44);
         std::optional<std::string> late_sprint;
         const std::string imm_sprint =

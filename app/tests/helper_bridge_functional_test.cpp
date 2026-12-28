@@ -329,8 +329,8 @@ void run_helper_bridge_functional_suite() {
         CHECK_HF(saved == "hello_cairn");
     }
 
-    // 2. `nexus_sprint` needs the server's credentials, so a walled AI is refused before anything starts: no program runs
-    //    and nothing connects.
+    // 2. `nexus_sprint` needs the server's credentials: it is the server's own run for any AI, as in v1, with that AI's name,
+    //    in a directory no seat writes; the values reach the program and never the answer.
     {
         broker::JsonValue args = broker::JsonValue::make_object();
         args.set("action", broker::JsonValue::make_string("take"));
@@ -338,9 +338,23 @@ void run_helper_bridge_functional_suite() {
         arr.array_val.push_back(broker::JsonValue::make_string("card-1"));
         args.set("args", std::move(arr));
         const McpReply rep = call_mcp_tool(eng, "emma", conn, 2, "nexus_sprint", args);
-        CHECK_HF(rep.is_error && rep.text.find("never enters a seat's wall") != std::string::npos);
-        CHECK_HF(sprint_srv.hits.load() == 0 && blocked_srv.hits.load() == 0);
+        if (rep.is_error) std::fprintf(stderr, "nexus_sprint: %s\n", rep.raw.c_str());
+        CHECK_HF(!rep.is_error && rep.text.find("SPRINT_PROBE_OK as emma in helper-run") != std::string::npos);
+        CHECK_HF(sprint_srv.hits.load() == 1 && blocked_srv.hits.load() == 0);
         CHECK_HF(rep.raw.find(kPgPw) == std::string::npos && rep.raw.find(kBusPw) == std::string::npos);
+
+        // A file of nobody's but the server's, named outright or through a link in the AI's own directory: nothing starts.
+        CHECK_HF(::symlink(vault_secret.c_str(), (emma_work / "brief.md").c_str()) == 0);
+        for (const std::string& file : {vault_secret.string(), std::string("brief.md"), std::string("../rowan/brief.md")}) {
+            broker::JsonValue steal = broker::JsonValue::make_object();
+            steal.set("action", broker::JsonValue::make_string("take"));
+            broker::JsonValue words = broker::JsonValue::make_array();
+            for (const std::string& w : {std::string("card-1"), std::string("--brief-file"), file}) words.array_val.push_back(broker::JsonValue::make_string(w));
+            steal.set("args", std::move(words));
+            const McpReply no = call_mcp_tool(eng, "emma", conn, 21, "nexus_sprint", steal);
+            CHECK_HF(no.is_error && no.text.find("is outside your directory") != std::string::npos);
+        }
+        CHECK_HF(sprint_srv.hits.load() == 1);
     }
 
     // 3. No packaged `nexus-reserve`: refused, and nothing reaches the bus's Redis in its place.
@@ -390,13 +404,43 @@ void run_helper_bridge_functional_suite() {
         }
     }
 
+    // 3c. A server that was told no helper directory, as an app bundle's is: a helper that is not beside the program is taken
+    //     from the login's ~/.local/bin, inside the AI's real wall, and one that is nowhere is said to be missing, by name.
+    {
+        eng.close();
+        const fs::path login_bin = fake_home / ".local" / "bin";
+        fs::create_directories(login_bin, ec);
+        install_probe_copy(probe_bin, login_bin / "nova-cairn");
+        engine::EngineConfig bare = cfg;
+        bare.nova_bin_dir.clear();
+        bare.login_home = fake_home.string();
+        engine::UnifiedServerEngine second(bare);
+        CHECK_HF(second.open().ok());
+        const engine::AsyncConnectionTag tag = second.open_async_connection(401);
+        broker::JsonValue args = broker::JsonValue::make_object();
+        args.set("action", broker::JsonValue::make_string("append"));
+        args.set("entry", broker::JsonValue::make_string("02"));
+        args.set("text", broker::JsonValue::make_string("hello_cairn|" + probe_context));
+        const McpReply rep = call_mcp_tool(second, "emma", tag, 41, "nexus_cairn", args);
+        if (rep.is_error) std::fprintf(stderr, "cairn from the login's directory: %s\n", rep.raw.c_str());
+        CHECK_HF(!rep.is_error && rep.text.find("CAIRN_PROBE_OK") != std::string::npos);
+        broker::JsonValue map = broker::JsonValue::make_object();
+        map.set("action", broker::JsonValue::make_string("version"));
+        const McpReply none = call_mcp_tool(second, "emma", tag, 42, "nexus_roadmap", map);
+        CHECK_HF(none.is_error && none.text.find("no nova-roadmap on this machine") != std::string::npos);
+        CHECK_HF(none.text.find(login_bin.string()) != std::string::npos);
+        second.close();
+        CHECK_HF(eng.open().ok());
+    }
+    const engine::AsyncConnectionTag conn_again = eng.open_async_connection(307);
+
     // 4. Forged `--as` word inside arguments is refused word-by-word before spawning.
     {
         broker::JsonValue args = broker::JsonValue::make_object();
         args.set("action", broker::JsonValue::make_string("search"));
         args.set("query", broker::JsonValue::make_string("--as=rowan"));
 
-        const McpReply rep = call_mcp_tool(eng, "emma", conn, 4, "nexus_cairn", args);
+        const McpReply rep = call_mcp_tool(eng, "emma", conn_again, 4, "nexus_cairn", args);
         CHECK_HF(rep.is_error);
     }
 }

@@ -2542,7 +2542,7 @@ Status UnifiedServerEngine::open_components(
     // A secret a call names for a play (nexus_fleet secrets): where nexus_secrets exec finds it, the server's seat and then
     // the calling AI's own, and never an account's sign-in.
     bcfg.directory.handed_secret = [this](const broker::CallerContext& caller, std::string_view name, std::string& out) {
-        if (!vault_ || name.substr(0, 5) == "ACCT_") return false;
+        if (!vault_ || vault::reserved_secret_name(name)) return false;
         vault::SecretBytes value;
         auto st = vault_->unwrap_secret("server", "server", name, server_pq_id_, value);
         if (st.code == vault::ErrorCode::secret_not_found) {
@@ -2678,6 +2678,8 @@ Status UnifiedServerEngine::open_components(
         WalledRunnerConfig wrcfg;
         wrcfg.state_dir = cfg_.state_dir;
         wrcfg.pinned_helper_dir = cfg_.nova_bin_dir;
+        // v1's second place (tools/nova/main.go resolve), when no directory was named: the login's own nova-tools.
+        if (cfg_.nova_bin_dir.empty() && !cfg_.login_home.empty()) wrcfg.login_helper_dir = cfg_.login_home + "/.local/bin";
         wrcfg.wall_builder =
             cfg_.seat_wall_builder_override != nullptr ? cfg_.seat_wall_builder_override : platform_wall_ptr;
         wrcfg.shared_redactor = shared_redactor_.get();
@@ -2823,6 +2825,20 @@ Status UnifiedServerEngine::open_components(
         walled_runner_ = std::make_unique<WalledProcessRunner>(*created_jobs, std::move(wrcfg));
         if (!walled_runner_->pinned_helper_dir().empty()) {
             bcfg.directory.nova_bin_dir = walled_runner_->pinned_helper_dir();
+        }
+        bcfg.directory.nova_program_dir = [runner = walled_runner_.get()](const std::string& program) {
+            return runner->helper_dir_of(program);
+        };
+        if (bcfg.directory.enable_host_nova_bridge) {
+            // Said once, by name: each of these tools says the same when it is called.
+            for (const auto& [helper, or_else] : std::initializer_list<std::pair<const char*, const char*>>{
+                     {"nova-cairn", "nexus-cairn"}, {"nova-config", ""}, {"nova-fleet", ""}, {"nova-go-cache-clean", ""},
+                     {"nova-roadmap", ""}, {"nova-sandbox", "nexus-sandbox"}, {"nova-sprint", ""}}) {
+                if (!walled_runner_->helper_dir_of(helper).empty() || (*or_else != '\0' && !walled_runner_->helper_dir_of(or_else).empty())) {
+                    continue;
+                }
+                std::fprintf(stderr, "nexus-server: %s: its tool answers so until it is there\n", walled_runner_->missing_helper(helper).c_str());
+            }
         }
         bcfg.directory.resolve_ai_cairns_dir = [seat_lookup_fn, this](const broker::CallerContext& caller) -> std::string {
             // The store its ais.json entry names (v1's aiCairnsDir), else a folder in its memory (the seat's second
@@ -3013,8 +3029,8 @@ Status UnifiedServerEngine::open_components(
                                                                             std::string& lwhy) {
             if (!vault_) return false;
             // Whichever seat holds one: v1's cutover left them with the AI that has the account (handover.cpp).
-            if (exec && name.substr(0, 5) == "ACCT_") {
-                lwhy = "a name beginning ACCT_ is an account's sign-in, which no command is given";
+            if (exec && vault::reserved_secret_name(name)) {
+                lwhy = "a name beginning ACCT_ is an account's sign-in and one beginning ID_ an AI's own key, which no command is given";
                 return false;
             }
             auto st = vault_->unwrap_secret("server", "server", name, server_pq_id_, out);
@@ -3193,16 +3209,16 @@ Status UnifiedServerEngine::open_components(
         }
 
         // No credential of the server's enters a seat's wall: a helper there runs with the seat's own HOME and files, and
-        // those can choose what it starts (nova-fleet looks for programs in ~/.local/bin, git reads ~/.gitconfig). v1
-        // ran such a helper on the host; until the broker's own run is in v2, only the admin's seat, which has no wall,
-        // is served. This holds for the helpers of these tools: the admin AI's sub-agent may still run a command with named
-        // secrets by nexus_secrets exec, as in v1.
-        if (!prep.secret_env.empty() && (!caller.is_admin || caller.is_child)) {
+        // those can choose what it starts. So a helper that needs one is the server's own run, as every one was in v1: outside
+        // the seat's wall, with the login's HOME, in a directory no seat writes. Who may ask for what was decided before
+        // (ssh_github.cpp, registry_tool.cpp: v1's rules, reading for all and writing by the grant). A sub-agent asks as its
+        // AI, but starts no play: a play runs files of the directory it is told, and those are any sub-agent's to write.
+        const bool credentialed = !prep.secret_env.empty();
+        if (credentialed && caller.is_child && tool_name == "nexus_fleet" && prep.action != "rented") {
             for (auto& [k, v] : prep.secret_env) vault::wipe_memory(v.data(), v.size());
             broker::BrokerInfraResult no;
             no.refused = true;
-            no.text = tool_name + ": not in v2 yet for anyone but the admin AI itself, its sub-agents neither: it needs a credential of the server's, "
-                                  "which never enters a seat's wall";
+            no.text = "nexus_fleet: a play is the AI's own to run, not a sub-agent's: ask the AI that started you";
             no.capability = prep.capability;
             no.target = prep.target;
             no.action = prep.action;
@@ -3221,15 +3237,15 @@ Status UnifiedServerEngine::open_components(
         if (!prep.working_directory.empty()) {
             wreq.working_directory = prep.working_directory;
         }
-        if (!prep.secret_env.empty()) {
-            // A helper that holds a credential runs where no seat writes. The admin's sub-agents write in its project,
-            // and git takes programs to run from the .git/config it finds there. v1 ran it in the sprint service's own.
+        if (credentialed) {
+            // Where no seat writes: git takes programs to run from the .git/config it finds. v1's was the sprint service's own.
             wreq.working_directory = helper_run_dir();
+            wreq.server_helper = true;
         }
         wreq.pinned_helper_net_tcp = prep.net_tcp_ports;
         wreq.stdin_data = std::move(prep.stdin_data);
         wreq.check_before_start = std::move(prep.check_before_start);
-        if (tool_name == "nexus_fleet" && caller.is_admin && !caller.is_child && broker::fleet_reads_record(prep.action)) {
+        if (tool_name == "nexus_fleet" && credentialed && !caller.is_child && broker::fleet_reads_record(prep.action)) {
             // A play reaches its hosts with the login's agent (v1's commandEnv). The verbs that reach none do not get it:
             // they run in the project, where a sub-agent writes.
             wreq.admin_login_env = {"SSH_AUTH_SOCK"};

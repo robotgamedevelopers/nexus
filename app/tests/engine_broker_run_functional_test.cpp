@@ -94,6 +94,9 @@ void secrets_exec(engine::UnifiedServerEngine& eng, engine::AsyncConnectionTag c
     keep("ada", "BEAN_TOKEN", "made-up-bean-of-ada-herself");
     keep("ada", "ACCT_OTHER_OAUTH_TOKEN", "made-up-sign-in-left-with-ada");
     keep("ada", "SHORT_PIN", "7Q");
+    keep("ada", "acct_other_oauth_token", "made-up-sign-in-in-small-letters");
+    keep("server", "ID_ADA", "made-up-key-of-ada");
+    keep("server", "id_ada_mas", "made-up-second-key-of-ada");
     keep("ada", "PEA_TOKEN", "made-up-pea-of-ada-herself");
     keep("bo", "BO_TOKEN", "made-up-token-of-bo-himself");
 
@@ -135,6 +138,9 @@ void secrets_exec(engine::UnifiedServerEngine& eng, engine::AsyncConnectionTag c
                                    {"ada", R"("BO_TOKEN")"},
                                    {"ada", R"("ACCT_FIXTURE_OAUTH_TOKEN")"},
                                    {"ada", R"("ACCT_OTHER_OAUTH_TOKEN")"},
+                                   {"ada", R"("acct_other_oauth_token")"},
+                                   {"ada", R"("ID_ADA")"},
+                                   {"ada", R"("id_ada_mas")"},
                                    {"ada", R"("PEA_TOKEN","NOBODY_HAS_IT")"}}) {
         out = exec(ai, only, touch, at_once);
         std::error_code ec;

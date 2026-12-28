@@ -21,6 +21,7 @@
 #include "tests/check.h"
 
 #include <atomic>
+#include <algorithm>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
@@ -1140,7 +1141,7 @@ void test_the_ai_is_told_its_tools_came_back() {
     sc.session_id = "61";
     sc.ai_name = "rowan";
     sc.harness = drivers::Harness::Muse;
-    sc.account = "fixture";
+    sc.account = "fixture-muse";
     sc.binary = "/bin/sh";
     sc.account_home = fs::absolute(fs::path(dir) / "harness" / "muse" / "rowan").string();
     sc.project_dir = fs::absolute(fs::path(dir) / "work" / "rowan").string();
@@ -1232,6 +1233,7 @@ void test_a_harness_that_asks_is_allowed_what_its_endpoint_serves() {
             sc.session_id = sid;
             sc.ai_name = "rowan";
             sc.harness = harness;
+            sc.account = "fixture-" + std::string(drivers::harness_name(harness));
             sc.binary = "/bin/sh";
             sc.account_home = fs::absolute(fs::path(dir) / "accounts" / sid).string();
             sc.project_dir = fs::absolute(fs::path(dir) / "projects" / "rowan").string();
@@ -1282,6 +1284,8 @@ void test_a_harness_that_asks_is_allowed_what_its_endpoint_serves() {
                 if (tools != nullptr && tools->as_array() != nullptr) {
                     for (const auto& t : *tools->as_array()) served.push_back(t.get_str("name").value_or(""));
                 }
+                // v1's shell among them: these harnesses have none of their own.
+                CHECK(std::count(served.begin(), served.end(), std::string("project_shell")) == 1);
             }
 
             const auto allowed = [&](const std::string& tool) {

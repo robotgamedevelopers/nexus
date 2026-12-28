@@ -171,44 +171,25 @@ int main(int argc, char** argv) {
     }
 
     if (prog == "nova-sprint") {
-        // Expects: take card-1 --note <bus_file>|<vault_file>|<unallowed_port> --as emma
+        // Expects: take card-1 --as emma, the server's own credentials, and a directory with nothing in it.
         if (args.size() < 2 || args[args.size() - 2] != "--as" || args[args.size() - 1] != "emma") {
             std::fprintf(stderr, "PROBE_FAIL: nova-sprint missing trailing --as emma\n");
             return 20;
         }
-        std::string note;
-        for (std::size_t i = 0; i + 1 < args.size(); ++i) {
-            if (args[i] == "--note") note = args[i + 1];
-        }
-        const auto parts = split_bar(note);
-        if (parts.size() != 3) {
-            std::fprintf(stderr, "PROBE_FAIL: nova-sprint bad --note\n");
-            return 21;
-        }
-        if (can_open_readonly(parts[0]) || can_open_readonly(parts[1])) {
-            std::fprintf(stderr, "PROBE_FAIL: nova-sprint leaked ~/.config/nova-bus or vault!\n");
-            return 22;
-        }
-        const int unallowed_port = std::atoi(parts[2].c_str());
-        std::string unallowed_reply;
-        if (tcp_ping_loopback(unallowed_port, unallowed_reply) == 0) {
-            std::fprintf(stderr, "PROBE_FAIL: nova-sprint connected to unallowed TCP port %d!\n", unallowed_port);
-            return 23;
-        }
-
         const int sprint_port = parse_host_port(std::getenv("NOVA_SPRINT_ADDR"));
         std::string reply;
         if (sprint_port <= 0 || tcp_ping_loopback(sprint_port, reply) != 0) {
             std::fprintf(stderr, "PROBE_FAIL: nova-sprint could not connect to allowed port %d\n", sprint_port);
             return 24;
         }
-        const char* pg_pw = std::getenv("NOVA_PG_PASSWORD");
+        const char* pg_pw = std::getenv("NOVA_SPRINT_PG_PASSWORD");
         const char* bus_pw = std::getenv("NOVA_BUS_PASSWORD");
         if (pg_pw == nullptr || pg_pw[0] == '\0' || bus_pw == nullptr || bus_pw[0] == '\0') {
             std::fprintf(stderr, "PROBE_FAIL: nova-sprint missing injected PG/BUS secrets\n");
             return 25;
         }
-        std::printf("SPRINT_PROBE_OK tcp=%s pg=%s bus=%s\n", reply.c_str(), pg_pw, bus_pw);
+        std::printf("SPRINT_PROBE_OK as emma in %s\ntcp=%s pg=%s bus=%s\n",
+                    std::filesystem::current_path().filename().string().c_str(), reply.c_str(), pg_pw, bus_pw);
         std::fprintf(stderr, "sprint_diag=%s\n", pg_pw);
         return 0;
     }
