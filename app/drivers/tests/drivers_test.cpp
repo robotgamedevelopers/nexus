@@ -8635,6 +8635,47 @@ void test_fail_closed_without_a_wall() {
     CHECK(mgr->start_driver("admin-seat").is_ok());
     CHECK(host.spawned_specs().size() == 2);
 
+#if !defined(_WIN32)
+    // The vendor process for these harnesses needs a wall even for an admin seat.
+    TempDir vendor_fixture("admin-vendor-wall");
+    for (Harness harness : {Harness::Antigravity, Harness::Grok, Harness::Muse}) {
+        const std::string vendor(harness_name(harness));
+        SessionConfig vendor_cfg = admin_cfg;
+        vendor_cfg.harness = harness;
+        vendor_cfg.session_id = "admin-" + vendor;
+        vendor_cfg.binary = "/test/bin/" + vendor;
+        vendor_cfg.account_home = (vendor_fixture.path / vendor / "seat").string();
+        vendor_cfg.project_dir = (vendor_fixture.path / "checkout").string();
+        vendor_cfg.include_project_tools = false;
+        fs::create_directories(vendor_cfg.account_home);
+        fs::create_directories(vendor_cfg.project_dir);
+        CHECK(mgr->create_or_update_session(vendor_cfg).is_ok());
+        CHECK(mgr->seat_is_admin(vendor_cfg.ai_name));
+        const auto spawns_before = host.spawned_specs().size();
+        const Status without_wall = mgr->start_driver(vendor_cfg.session_id);
+        CHECK(without_wall.code() == st::Status::Code::Refused);
+        CHECK(host.spawned_specs().size() == spawns_before);
+        CHECK(!mgr->session(vendor_cfg.session_id)->durable_live);
+
+        int vendor_wall_calls = 0;
+        mgr->set_wall_wrapper([&](const SessionConfig& session, const HarnessLaunchOptions& options,
+                                  std::vector<std::string>& argv, std::vector<int>&) {
+            CHECK(session.session_id == vendor_cfg.session_id);
+            CHECK(options.harness == harness && options.walled_by_engine);
+            ++vendor_wall_calls;
+            argv.insert(argv.begin(), {"/test/wall-exec", "--"});
+            return Status::ok();
+        });
+        CHECK(mgr->start_driver(vendor_cfg.session_id).is_ok());
+        mgr->set_wall_wrapper(nullptr);
+        CHECK(vendor_wall_calls == 1);
+        CHECK(host.spawned_specs().size() == spawns_before + 1);
+        const auto& argv = host.spawned_specs().back().argv;
+        CHECK(argv.size() >= 3 && argv[0] == "/test/wall-exec" && argv[1] == "--");
+        CHECK(std::find(argv.begin(), argv.end(), vendor_cfg.binary) != argv.end());
+    }
+#endif
+
     std::printf("  PASS test_fail_closed_without_a_wall\n");
 }
 
