@@ -272,6 +272,7 @@ void test_antigravity() {
 // Muse is asked as Codex is, in one page; and a running Grok model that has no levels any more keeps none.
 void test_muse_and_grok() {
     Rig m(Harness::Muse);
+    m.say("{\"id\":" + m.id_of("initialize") + ",\"result\":{}}");     // it is asked once it runs, as v1 asks
     m.say("{\"id\":" + m.id_of("model/list") + R"(,"result":{"models":[{"modelId":"muse-spark","defaultReasoningEffort":"high",)"
           R"("variants":["low","high"]},{"modelId":"muse-wonder"}]}})");
     CHECK(m.known(Harness::Muse) == "muse-spark!high[low,high] muse-wonder[]");

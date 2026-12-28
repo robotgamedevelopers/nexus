@@ -349,10 +349,33 @@ void test_mail_at_the_turns_end_asks_the_new_account() {
     CHECK(r.snap().next_account && r.snap().config.account == "work");
     r.say(kResult);
     CHECK(r.snap().config.account == "home" && !r.snap().next_account && r.snap().credits.out());
-    CHECK(r.mgr->submit_prompt("1", "mail", nullptr, true, ++r.now).is_ok());
-    CHECK(r.snap().open_turn == 0 && r.snap().queue.size() == 1);
+    // What the bus asks before it gives a message (bus_wake_sink.cpp).
+    CHECK(r.snap().open_turn == 0 && !r.snap().credits.can_auto_send(r.now, Harness::Claude, false));
     r.send("mine");
     CHECK(r.snap().open_turn != 0 && r.lines.back().find("mine") != std::string::npos);
+}
+
+// The limit and the billing are the account's: they come with it, over a server's end too, before its first driver starts.
+void test_the_limit_goes_with_the_account() {
+    Rig r;
+    auto cfg = r.snap().config;
+    cfg.limited = false;
+    CHECK(r.mgr->create_or_update_session(cfg).is_ok());
+    r.send("one");
+    SessionSnapshot::NextAccount paid{"code", Harness::Codex, "/bin/codex", "/srv/harness/codex/ada", {}, {}, true, true};
+    CHECK(r.mgr->set_account("1", {paid, "", "", {}, false}, ++r.now).is_ok());
+    CHECK(!r.snap().config.limited && !r.snap().config.api_billed);     // the turn that runs is the old account's
+    r.open();
+    CHECK(r.snap().next_account && r.snap().next_account->limited && r.snap().next_account->api_billed);
+    r.send("two");
+    CHECK(r.snap().config.account == "code" && r.snap().config.limited && r.snap().config.api_billed);
+    std::string argv;
+    for (const auto& a : r.host->spawned_specs().back().argv) argv += a + "\n";
+    CHECK(argv.find("workspace-write") != std::string::npos && argv.find("danger-full-access") == std::string::npos);
+    r.poll();
+    CHECK(r.mgr->set_account("1", {{"work", Harness::Claude, "/bin/claude", "/srv/harness/claude/ada", {}, {}, false, false},
+                                   "", "", {}, false}, ++r.now).is_ok());
+    CHECK(r.snap().next_account ? !r.snap().next_account->limited : !r.snap().config.limited && !r.snap().config.api_billed);
 }
 
 // After a /restart the AI waits for the person's prompt: a choice of account sends it nothing.
@@ -370,6 +393,7 @@ void test_a_restarted_ai_is_not_told_to_go_on() {
 
 int main() {
     test_mail_at_the_turns_end_asks_the_new_account();
+    test_the_limit_goes_with_the_account();
     test_a_restart_takes_the_choice();
     test_a_restarted_ai_is_not_told_to_go_on();
     test_waits_for_the_turn();

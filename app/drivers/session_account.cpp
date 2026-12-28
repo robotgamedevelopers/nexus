@@ -184,6 +184,8 @@ Status DriverSessionManager::apply_next_account(Runtime& rt, std::uint64_t now_m
     snap.config.harness = next.harness;
     snap.config.binary = next.binary;
     snap.config.account_home = next.account_home;
+    snap.config.limited = next.limited;
+    snap.config.api_billed = next.api_billed;
     snap.credits.account_changed();
     snap.sign_in_held = false;
     snap.driver_down = false;

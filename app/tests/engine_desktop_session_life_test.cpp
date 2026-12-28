@@ -71,13 +71,14 @@ struct Rig {
     explicit Rig(const char* repo_root) {
         write_roster_fixtures(state.path, R"({"version":2,"ais":[)"
                                           R"({"name":"alpha","accounts":["fixture","home","code"],"admin":true},)"
-                                          R"({"name":"beta","accounts":["fixture"]}]})");
+                                          R"({"name":"beta","accounts":["fixture","paid"]}]})");
         const auto dir = state.path / "nexus-config";
         write_fixture(dir / "accounts.json",
                       R"({"version":3,"owner":"pat","accounts":[)"
                       R"({"name":"fixture","provider":"claude","billing":"subscription"},)"
                       R"({"name":"home","provider":"claude","billing":"subscription","label":"Home","email":"pat@example.com"},)"
                       R"({"name":"code","provider":"codex","billing":"subscription"},)"
+                      R"({"name":"paid","provider":"claude","billing":"api"},)"
                       R"({"name":"other","provider":"claude","billing":"subscription"}]})");
         store_claude_fixture_tokens(dir);
         fs::create_directories(game);
@@ -345,6 +346,17 @@ void another_account(const char* root) {
             "with no email, marked where the label starts");
 }
 
+// What an account is billed by, and the limit that goes with it, are the session's as soon as it is on it.
+void an_account_billed_by_use(const char* root) {
+    Rig r(root);
+    const auto sid = r.desktop->tab("beta").session_id;
+    require(!r.snap(sid).config.limited, "a subscription's: not limited");
+    r.act(sync::kCmdSessionSetAccount, sid, "paid");
+    require(r.snap(sid).config.account == "paid" && r.snap(sid).config.limited && r.snap(sid).config.api_billed, "limited at once");
+    r.act(sync::kCmdSessionSetAccount, sid, "fixture");
+    require(!r.snap(sid).config.limited && !r.snap(sid).config.api_billed, "and not once it is back");
+}
+
 // Command-N: a session like the one in view, not like the AI's first, shown in its tab, its AI sent the opening the game
 // has for it, which nothing shows; asked for once though its answer was lost.
 void a_new_session(const char* root) {
@@ -431,7 +443,8 @@ int main(int argc, char** argv) {
         another_account(argv[1]);
         a_goal(argv[1]);
         a_new_session(argv[1]);
-        std::cout << "desktop session life: 7/7 phases passed\n";
+        an_account_billed_by_use(argv[1]);
+        std::cout << "desktop session life: 8/8 phases passed\n";
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;

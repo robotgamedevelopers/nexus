@@ -220,6 +220,8 @@ struct SessionSnapshot {
         std::string account_home;
         std::string model;      // on another harness, chosen since: the session's own are the old one's
         std::string effort;
+        bool limited = true;    // SessionConfig's, of this account; one stored without it is limited
+        bool api_billed = false;
     };
     std::optional<NextAccount> next_account;
     std::string account_request;    // the request that last chose an account: one done again changes nothing

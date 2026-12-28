@@ -74,7 +74,8 @@ int main(int argc, char** argv) {
                 (void)pacer.answered(pacer.in_flight(), window::FramePacer::Answer::surface);
             }
         }
-        const double hz = double(NSScreen.mainScreen.maximumFramesPerSecond);
+        double hz = 60.0;
+        if (@available(macOS 12.0, *)) hz = double(NSScreen.mainScreen.maximumFramesPerSecond);
         presenter.close();
         const bool secure_after = IsSecureEventInputEnabled();
         std::printf("SECURE ENTRY before %d during %d after %d, the window had the keyboard %d\n", secure_before,

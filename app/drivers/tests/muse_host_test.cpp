@@ -147,7 +147,7 @@ void the_start_and_the_first_turn_are_v1s() {
     Rig r;
     r.prompt("hello");
     r.polls();
-    CHECK((r.methods() == std::vector<std::string>{"initialize", "initialized", "account/read", "usage/refresh",
+    CHECK((r.methods() == std::vector<std::string>{"initialize", "initialized", "model/list", "account/read", "usage/refresh",
                                                    "session/start", "view/subscribe", "subagent/list", "turn/start"}));
     r.say(muse_answers::result(r.last("turn/start").get("id")->dump(), R"({"status":"accepted","turnId":"t1"})"));
     CHECK(r.mgr->steer_open_turn("s", "and this", true, nullptr, r.now += 10).is_ok());
@@ -218,7 +218,7 @@ void a_resumed_conversation_is_settled() {
                R"({"subagentId":"c3","controlStatus":"recoveryPending"},{"subagentId":"c4","controlStatus":"closed"}]})";
     r.prompt("again");
     r.polls(12);
-    CHECK((r.methods() == std::vector<std::string>{"initialize", "initialized", "account/read", "usage/refresh",
+    CHECK((r.methods() == std::vector<std::string>{"initialize", "initialized", "model/list", "account/read", "usage/refresh",
                                                    "session/resume", "session/setApprovalMode", "session/setModel",
                                                    "view/subscribe", "subagent/list", "subagent/close", "subagent/close",
                                                    "turn/start"}));

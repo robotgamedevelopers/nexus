@@ -426,7 +426,6 @@ void test_all_five_harnesses_receive_per_seat_endpoints() {
                 CHECK(eng.drivers().poll_session("105", 0, now).is_ok());
             }
         };
-        const std::size_t before = written_stdin.size() - 1;
         up_to_open(1450);
 
         const auto* muse_mcp = eng.drivers().active_seat_mcp("105");

@@ -205,10 +205,14 @@ std::optional<drivers::SessionSnapshot::NextAccount> UnifiedServerEngine::accoun
     const auto harness = drivers::parse_harness(known->provider);
     const auto binary = driver_binaries_.find(known->provider);
     if (!harness || binary == driver_binaries_.end()) return std::nullopt;
+    const auto ai_now = launch_roster_.ais.find(ai);
+    const bool limited = ai_now == launch_roster_.ais.end() ||
+                         roster_limited(ai_now->second.settings, launch_roster_.subscriptions, account);
     // One home an AI has for a harness, whatever account it uses there (provision_primary_drivers).
     return drivers::SessionSnapshot::NextAccount{
         account, *harness, binary->second,
-        state_path("harness/" + std::string(drivers::harness_name(*harness)) + "/" + ai), {}, {}};
+        state_path("harness/" + std::string(drivers::harness_name(*harness)) + "/" + ai), {}, {},
+        limited, known->billing == migration::V1Billing::Api};
 }
 
 drivers::Status UnifiedServerEngine::choose_account(const std::string& sid, const std::string& choice,

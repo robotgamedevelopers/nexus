@@ -193,9 +193,7 @@ void test_a_failed_turn_gives_it_back() {
         CHECK(r.count(R"(two\n\nthree)") == 1);
         r.say(reset_ahead ? kLimit
                           : R"({"type":"rate_limit_event","rate_limit_info":{"status":"rejected","rateLimitType":"five_hour"}})");
-        r.say(kFailed);
-        CHECK(r.snap().open_turn == 1);     // the harness may still take it in
-        r.say(kFailed);
+        r.say(kFailed);     // a turn that failed takes nothing in: its first result ends it (v1 driver.ts:2477)
         if (reset_ahead) {
             CHECK(r.snap().open_turn == 0);
             CHECK(r.snap().queue.size() == 1 && r.snap().queue.front().text == "two\n\nthree");

@@ -3857,14 +3857,10 @@ store::Status UnifiedServerEngine::provision_window_sessions() {
             config.account_home = next.account_home;
         }
         config.instance.clear();
-        // v1's new session is on its AI's default account. A harness whose login is in the home stays on that login's.
-        if (config.harness == drivers::Harness::Claude) {
-            const std::string account = seat_account(row.ai);
-            const auto provider = launch_roster_.provider_of.find(account);
-            if (provider != launch_roster_.provider_of.end() && provider->second == "claude") config.account = account;
-        }
-        if (const auto ai = launch_roster_.ais.find(row.ai); ai != launch_roster_.ais.end()) {
-            config.limited = roster_limited(ai->second.settings, launch_roster_.subscriptions, config.account);
+        // It is on the account of the session it is made like (v1 policy/rules/server/sessions.star new_session).
+        if (const auto launch = account_launch(row.ai, config.account)) {
+            config.limited = launch->limited;
+            config.api_billed = launch->api_billed;
         }
         if (!row.allocated_id) {
             std::uint64_t sid = 0;

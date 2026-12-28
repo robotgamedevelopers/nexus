@@ -3284,7 +3284,7 @@ def enc_bigint():
     // compile on the caller's own worker it grew with what earlier evaluations had left there.
     #[test]
     fn a_compile_counts_its_own_memory_whatever_its_thread_did_before() {
-        let cbs = NexusA13HostCallbacks { host_ctx: std::ptr::null_mut(), host_invoke: None, test_reset: None };
+        let cbs = NexusA13HostCallbacks { host_ctx: std::ptr::null_mut(), host_invoke: None, test_reset: None, clock: NexusA13EvalClock::MACHINE };
         let mut wide = default_limits();
         wide.max_steps = 5_000_000;
         wide.max_duration_ms = 10_000;

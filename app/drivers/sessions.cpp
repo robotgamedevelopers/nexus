@@ -155,6 +155,8 @@ Bytes serialize_session(const SessionSnapshot& s, bool with_transcript) {
         next["account_home"] = s.next_account->account_home;
         next["model"] = s.next_account->model;
         next["effort"] = s.next_account->effort;
+        next["limited"] = s.next_account->limited;
+        next["api_billed"] = s.next_account->api_billed;
         o["next_account"] = JsonValue(std::move(next));
     }
     if (!s.account_request.empty()) o["account_request"] = s.account_request;
@@ -317,7 +319,8 @@ Status deserialize_session(ByteSpan raw, SessionSnapshot& out, bool* has_transcr
         out.next_account = SessionSnapshot::NextAccount{account, *harness, next->get_str("binary").value_or(""),
                                                         next->get_str("account_home").value_or(""),
                                                         next->get_str("model").value_or(""),
-                                                        next->get_str("effort").value_or("")};
+                                                        next->get_str("effort").value_or(""),
+                                                         next->get_bool("limited").value_or(true), next->get_bool("api_billed").value_or(false)};
     }
     out.account_request = doc.get_str("account_request").value_or("");
     out.closed = doc.get_bool("closed").value_or(false);
