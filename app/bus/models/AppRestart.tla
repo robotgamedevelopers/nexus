@@ -166,7 +166,7 @@ TabState == [proc : {"live", "none"}, need : {"none", "def", "login"}, boot : {"
              pending : BOOLEAN, seen : BOOLEAN, wait : BOOLEAN, down : BOOLEAN,
              wr : {"ok", "closed", "full"}, closing : BOOLEAN, stale : 0..1, said : BOOLEAN,
              bh : SUBSET Ids, bq : SUBSET Ids, w : SUBSET Ids,
-             fs : 0..3, sh : BOOLEAN, fin : BOOLEAN, tr : SUBSET Ids, refused : BOOLEAN,
+             fs : 0..3, sh : BOOLEAN, fin : BOOLEAN, tr : SUBSET Ids, refused : BOOLEAN, retryHeld : BOOLEAN,
              rec : [kind : {"none", "quiet", "work"}, left : 0..120000, runs : 0..3, window : 0..600000]]
 
 Answers == {"none", "ready", "starting", "failed", "waiting", "started"}
@@ -426,7 +426,7 @@ BusDispatch(C, t, k) ==
                    ELSE IF k = 1 \/ D.s[t].turn # "none" THEN D ELSE [D EXCEPT !.s[t].q = Append(@, S)]
     IN
     IF C.busStop[a] \/ C.busAwait[a] THEN [C EXCEPT !.s[t] = HoldTab(x)]
-    ELSE IF x.need # "none" \/ (~Is("QueuedIsBusy") /\ (x.closing \/ x.boot # "ready"))
+    ELSE IF x.retryHeld \/ x.need # "none" \/ (~Is("QueuedIsBusy") /\ (x.closing \/ x.boot # "ready"))
          THEN [C EXCEPT !.s[t].bh = {}, !.s[t].bq = S]
     ELSE LET C1 == [C EXCEPT !.s[t].bh = {}, !.s[t].bq = S, !.s[t].tr = @ \cup S]
          IN IF S = {} THEN C1
@@ -590,7 +590,7 @@ DoMail(C, t) ==
         C1 == IF C.busStop[a] \/ C.busAwait[a] \/ C.s[t].bh # {}
                 THEN [C EXCEPT !.s[t].bh = @ \cup {i}]
                 ELSE [C EXCEPT !.s[t].bq = @ \cup {i}]
-    IN Round(BusDispatch(C1, t, 1))
+    IN Round(BusDispatch([C1 EXCEPT !.s[t].retryHeld = FALSE], t, 1))
 
 -----------------------------------------------------------------------------
 (* The outside world: the driver, and time.                                   *)
@@ -820,7 +820,7 @@ Tab0(t) == [proc |-> IF Waits(t) THEN "none" ELSE "live", need |-> IF Waits(t) T
             intr |-> "no", q |-> <<>>, stopped |-> FALSE, awaitP |-> FALSE, pending |-> FALSE,
             seen |-> FALSE, wait |-> FALSE, down |-> FALSE, wr |-> "ok", closing |-> FALSE, stale |-> 0,
             said |-> FALSE, bh |-> {}, bq |-> {}, w |-> {}, fs |-> 0, sh |-> FALSE, fin |-> FALSE, tr |-> {},
-            refused |-> FALSE, rec |-> [kind |-> "none", left |-> 0, runs |-> 0, window |-> 0]]
+            refused |-> FALSE, retryHeld |-> FALSE, rec |-> [kind |-> "none", left |-> 0, runs |-> 0, window |-> 0]]
 
 Init ==
     /\ tab = [a1 |-> Tab0("a1"), a2 |-> Tab0("a2"), b1 |-> Tab0("b1")]

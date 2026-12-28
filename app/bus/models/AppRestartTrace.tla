@@ -61,8 +61,9 @@ Late(N, r) == [N EXCEPT !.s["a1"].q = LateQ(N.s["a1"].q, r.s["a1"].q),
 
 \* Step (AppRestart.tla), with the code's count of copies as Late gives it.
 TraceStep(op, t, r) ==
-    LET before == [Cur EXCEPT !.s["a1"].rec = r.recovery["a1"], !.s["a2"].rec = r.recovery["a2"],
-                              !.s["b1"].rec = r.recovery["b1"]] IN
+    LET Input(u) == [Cur.s[u] EXCEPT !.rec = r.recovery[u], !.retryHeld = r.dispatch[u].retryHeld,
+                                    !.refused = r.dispatch[u].refused]
+        before == [Cur EXCEPT !.s["a1"] = Input("a1"), !.s["a2"] = Input("a2"), !.s["b1"] = Input("b1")] IN
     \E N0 \in {After(before, op, t)} : \E N \in {Late(N0, r)} :
         /\ tab' = N.s
         /\ busStop' = N.busStop

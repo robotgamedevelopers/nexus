@@ -77,6 +77,18 @@
 #include <unistd.h>  // mkdtemp on macOS
 #endif
 
+namespace nexus::app::bus {
+
+struct BusRetryWalkProbe {
+    static bool held(const BusEngine& bus, std::uint64_t session, std::uint64_t now_ms) {
+        std::lock_guard<std::mutex> lock(bus.mu_);
+        const auto retry = bus.retry_at_.find(session);
+        return retry != bus.retry_at_.end() && now_ms < retry->second;
+    }
+};
+
+} // namespace nexus::app::bus
+
 namespace {
 
 using namespace nexus::app;
@@ -808,6 +820,7 @@ struct Walk {
         const auto poll_at = clock.now_ms() + 1 +
             (op == Op::Timeout ? dr::DriverSessionManager::kCodexBootStepTimeoutMs : 0);
         std::string recovery = "[";
+        std::string dispatch = "[";
         for (int u = 0; u < kTabs; ++u) {
             const auto rec = dr::DriverRecoveryWalkProbe::read(eng->drivers(), sid[u]).recovery;
             const auto left = rec.at_ms > poll_at && rec.owed ? rec.at_ms - poll_at : 0;
@@ -816,8 +829,12 @@ struct Walk {
                 tla_str(!rec.owed ? "none" : rec.work ? "work" : "quiet") +
                 ", left |-> " + std::to_string(left) + ", runs |-> " + std::to_string(rec.run) +
                 ", window |-> " + std::to_string(window) + "]";
+            dispatch += std::string(u ? ", " : "") + kTabLabel[u] + " |-> [retryHeld |-> " +
+                walk::boolean(bus::BusRetryWalkProbe::held(eng->bus(), bus_sid[u], poll_at)) +
+                ", refused |-> " + walk::boolean(eng->drivers().start_is_refused(sid[u])) + "]";
         }
         recovery += "]";
+        dispatch += "]";
         clock.advance(1);
         std::string answer = "none";
         Proc* p = held(t);
@@ -993,7 +1010,7 @@ struct Walk {
         step += "], again |-> [";
         for (int u = 0; u < kTabs; ++u)
             step += std::string(u ? ", " : "") + kTabLabel[u] + " |-> " + std::to_string(host.again[u]);
-        step += "], recovery |-> " + recovery;
+        step += "], recovery |-> " + recovery + ", dispatch |-> " + dispatch;
         return step;
     }
 };
