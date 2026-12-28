@@ -165,10 +165,10 @@ int main(int argc, char** argv) {
             std::fprintf(stderr, "nexus-engine self-check failed: %s\n", st.what.c_str());
             return 1;
         }
-        std::printf("nexus-engine self-check ok: wall=%s modules=%zu self_tests=%zu\n",
+        std::printf("nexus-engine self-check ok: wall=%s modules=%zu self_tests=%zu%s\n",
                     eng.active_wall_plan().ok() ? "ok" : "refused",
                     eng.loaded_starlark_modules(),
-                    eng.passed_starlark_tests());
+                    eng.passed_starlark_tests(), eng.import_held() ? " ais=held" : "");
         return 0;
     }
 
