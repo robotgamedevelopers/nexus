@@ -783,7 +783,7 @@ private:
             std::optional<Asked> turn_changed;  // the model the open turn changed to
             // The open turn's prompt is held for an ACP setting's answer (session_settings.cpp), and since when:
             // the answer releases it, the 45 s limit ends the turn still unbegun (check_settings_deadline).
-            std::optional<std::uint64_t> since_ms;
+            std::optional<std::uint64_t> since_ms = std::nullopt;
         };
         Settings settings;
         std::uint64_t driver_number = 0;    // counts the drivers started for the session
