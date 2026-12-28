@@ -164,6 +164,9 @@ public:
         return Status::Ok();
     }
 
+    // Where it stopped.
+    std::size_t at() const { return pos_; }
+
 private:
     void skip_ws() noexcept {
         while (pos_ < s_.size()) {
@@ -518,7 +521,9 @@ bool under_or_equal_dir(std::string_view p, std::string_view root) noexcept {
 
 Status parse_json(std::string_view text, JsonValue& out, bool reject_duplicate_keys) {
     JsonParser p(text, reject_duplicate_keys);
-    return p.parse(out);
+    Status st = p.parse(out);
+    if (!st.ok() && st.message.find("at offset ") == std::string::npos) st.message += " at offset " + std::to_string(p.at());
+    return st;
 }
 
 std::string encode_json_canonical(const JsonValue& v) {

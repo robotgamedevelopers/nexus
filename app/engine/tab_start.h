@@ -14,6 +14,7 @@
 #include "app/engine/roster_settings.h"
 
 #include <map>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -30,8 +31,10 @@ struct LaunchRoster {
     std::vector<std::string> subscriptions;           // those that are not API-billed (roster_limited)
     std::map<std::string, std::string> programs;      // the drivers file: a harness's program; none at all: no such file
     std::map<std::string, std::string> home_account;  // home_key(): the account the AI's home for that harness is for
+    std::set<std::string> unconfirmed_homes;           // existing homes without a binding in an incomplete roster
     std::string machine;
     std::string host_name;
+    bool incomplete = false;    // an AI or an instance that is not here is unknown, and nothing is started on what it was
 };
 
 [[nodiscard]] std::string home_key(drivers::Harness harness, const std::string& ai);

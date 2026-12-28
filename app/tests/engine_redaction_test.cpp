@@ -603,7 +603,7 @@ void test_driver_turn_stream_redaction() {
     {
         vault::VaultStore pre((base / "vault").string());
         CHECK(pre.load().ok());
-        CHECK(pre.create_seat_identity("emma", "emma", vault::Owner{"made-up-owner"}, emma_id, true, true).ok());
+        CHECK(pre.create_seat_identity("emma", "emma", vault::Owner{"made-up-owner"}, emma_id, true, false).ok());
         CHECK(pre.accept_secret("emma", "DRV_REG", to_secret(reg_secret), emma_id).ok());
     }
 
@@ -735,7 +735,7 @@ void test_driver_env_allow_list_from_engine() {
     {
         vault::VaultStore pre((base / "vault").string());
         CHECK(pre.load().ok());
-        CHECK(pre.create_seat_identity("emma", "emma", vault::Owner{"made-up-owner"}, emma_id, true, true).ok());
+        CHECK(pre.create_seat_identity("emma", "emma", vault::Owner{"made-up-owner"}, emma_id, true, false).ok());
         // The Claude start's account login (app/engine/claude_token.h), made up: without one the start is refused.
         CHECK(pre.accept_secret("emma", engine::claude_token_secret_name("claude"),
                                 to_secret("made-up-env-test-sign-in-not-real"), emma_id).ok());
@@ -848,7 +848,7 @@ void test_driver_env_from_real_process_env() {
     {
         vault::VaultStore pre((base / "vault").string());
         CHECK(pre.load().ok());
-        CHECK(pre.create_seat_identity("emma", "emma", vault::Owner{"made-up-owner"}, emma_id, true, true).ok());
+        CHECK(pre.create_seat_identity("emma", "emma", vault::Owner{"made-up-owner"}, emma_id, true, false).ok());
         CHECK(pre.accept_secret("emma", engine::claude_token_secret_name("acct"),
                                 to_secret("made-up-env-test-sign-in-not-real"), emma_id).ok());
     }
@@ -922,7 +922,7 @@ void test_driver_prompts_metadata_notices_and_cut_seal() {
     {
         vault::VaultStore pre((base / "vault").string());
         CHECK(pre.load().ok());
-        CHECK(pre.create_seat_identity("emma", "emma", vault::Owner{"made-up-owner"}, emma_id, true, true).ok());
+        CHECK(pre.create_seat_identity("emma", "emma", vault::Owner{"made-up-owner"}, emma_id, true, false).ok());
         CHECK(pre.accept_secret("emma", "P_REG", to_secret(reg_secret), emma_id).ok());
     }
 

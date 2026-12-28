@@ -27,6 +27,7 @@
 #include "app/engine/roster_settings.h"
 #include "app/engine/window_host.h"
 #include "app/engine/window_key_rules.h"
+#include "app/engine/roster_aside.h"
 #include "app/engine/tab_start.h"
 #include "app/engine/window_overlay.h"
 #include "app/engine/window_painter.h"
@@ -243,8 +244,9 @@ struct EngineConfig {
 
 // AI roster and owner loaded from <state_dir>/nexus-config/{accounts,ais}.json.
 // Both files absent: files_present is false and the roster is empty.
-// One file missing, corrupt JSON, or a registry the v1 validators refuse: load fails closed.
-// A present roster with no seat marked "admin": true fails closed. The first seat is not admin.
+// A mistake in either file, or one missing: the last files that were in use are used, whole (choose_open_roster). With
+// none, each bad account or AI is set aside and the other entries load.
+// No kept AI has admin true: the roster still loads, admin_name stays empty, and nobody is made admin.
 // workspace_org stays empty unless accounts.json or ais.json names one. No org is hard-coded.
 struct ConfiguredRoster {
     bool files_present = false;
@@ -274,6 +276,13 @@ struct ConfiguredRoster {
     migration::V1Registry registry;
     std::map<std::string, std::string> provider_of;  // each account's provider
     std::vector<std::string> subscriptions;  // those of account_names that are not API-billed (roster_limited)
+    // What is wrong in the files, a line each: written to stderr, and told in a conversation.
+    std::vector<std::string> notices;
+    // Something of the files was set aside, so an AI or account that is not here is UNKNOWN, never removed: nothing that
+    // prunes by the roster may prune while this is true.
+    bool incomplete = false;
+    bool fell_back = false;     // these are the last files that were right, not the ones there are
+    RosterTexts texts;          // the files, when they are to be the last ones from now on; empty otherwise
 };
 
 [[nodiscard]] core::platform::Status load_configured_roster(const std::string& state_dir, ConfiguredRoster& out);
@@ -444,6 +453,8 @@ public:
     void sync_link_ended(sync::ChannelTransport& transport);
     void clear_window_views();
     void pump_sync();
+    // Why the window's sync could not go on at the last pump: its link ends, and this server goes on.
+    std::optional<std::string> take_sync_error() { return std::exchange(sync_error_, std::nullopt); }
     sync::ServerSync* server_sync() noexcept { return server_sync_.get(); }
     std::size_t tick_bus();
     // Whether a driver has a turn open, child agents running or prompts waiting: words may come at any moment.
@@ -599,6 +610,13 @@ private:
     store::Status record_action_result(const sync::PromptOutboxRecord& row, const sync::PromptDispatchOutcome& result);
     store::Status queue_session_create(const sync::SyncCommand& cmd, store::Transaction& tx, sync::CommandResult& res);
     store::Status provision_window_sessions();
+    // Aside lines that name the file and the entry, told once into an admin session (or the first kept AI).
+    void note_roster_aside(const std::vector<std::string>& notices);
+    void announce_roster_aside();
+    // One session: the one the window shows first. A saved selection names it when that
+    // session still belongs to a kept AI. Otherwise it is the primary session of the first
+    // AI tab. Empty when none exists yet.
+    [[nodiscard]] std::string roster_aside_target() const;
     store::Status publish_roster_sessions();
     const drivers::SessionConfig* roster_session_template(const std::string& ai, const std::string& sid) const;
     store::Status finish_session_create(const store::Record& request, std::uint64_t sid,
@@ -707,6 +725,10 @@ private:
     std::unique_ptr<bus::WakeSink> bus_wake_sink_;
     std::unique_ptr<bus::BusEngine> bus_;
     bool set_aside_words_missing_ = false;
+    // Damaged-log sentence from this open's Store::open. Empty when the log was whole. Told once.
+    std::string store_log_damage_notice_;
+    bool store_log_damage_told_ = false;
+    void announce_store_log_damage();
     bool pending_failed_login_seeds_ = true;
     std::optional<std::vector<std::string>> seed_notice_tried_with_;  // the sessions there were at the last try
     bool legacy_account_homes_left_ = false;
@@ -718,6 +740,7 @@ private:
     std::unique_ptr<AiFacts> ai_facts_;
     std::unique_ptr<AttentionFacts> attention_;
     std::unique_ptr<sync::ServerSync> server_sync_;
+    std::optional<std::string> sync_error_;
     std::uint64_t next_sync_conn_id_ = 1;
     std::uint64_t active_sync_conn_id_ = 0;
 
@@ -811,6 +834,12 @@ private:
     void tell_claude_account(const std::string& account, const std::string& what, bool only_waiting = false);
     void finish_claude_renewal(const std::string& account, struct RenewalResult& result);
     void hide_claude_sign_in(std::string_view account, std::string_view access, std::string_view refresh);
+    // Both roster files were present. False when both are absent: that is not an empty kept roster.
+    bool roster_files_present_ = false;
+    bool roster_incomplete_ = false;
+    std::vector<std::string> roster_aside_pending_;
+    // Lines already put in one session this open. A reload of the same damage, and a later tab, do not add them.
+    std::vector<std::string> roster_aside_shown_;
     [[nodiscard]] bool is_sprint_verb_export(const std::string& mod, const std::string& fn) const;
     [[nodiscard]] bool authorize_starlark_rpc(const std::string& caller_ai, const std::string& mod,
                                               const std::string& fn, std::string& args_json,
@@ -908,6 +937,12 @@ public:
 
     sync::Status tick_window_sync();
     void follow_link(double now_sec);   // whether the server is lost, for the window's "Disconnected" card
+    // Whoever runs the link asks after a tick, its own or a frame's, whether the sync could go on with it: why not, once.
+    std::optional<std::string> take_link_error() { return std::exchange(link_error_, std::nullopt); }
+    void link_failed(const std::string& why) { if (!link_error_) link_error_ = why; }
+    // The server's wire and this window's cannot be read by each other: the window says which end to update, and asks no more.
+    bool link_refused() const { return link_status_.code == sync::Code::VersionMismatch; }
+    void link_again();      // there is a new link: the window's sync says hello on it
     void route_input(const core::interface::Input& input);
 
     // Feeds replicated store records directly into Starlark view evaluation & renders RGBA frame.
@@ -1024,6 +1059,9 @@ private:
     bool link_heard_ = false;     // this window has had its server's state
     bool link_was_lost_ = false;  // what tick_window_sync last told secrets_
     sync::Status link_status_;    // the last tick's
+    std::optional<std::string> link_error_;
+    sync::ChannelTransport* sync_transport_ = nullptr;
+    std::uint64_t sync_link_id_ = 0;    // the connection the window's sync is on
     std::unique_ptr<WindowSecrets> secrets_;
     // window_secret_card.cpp: what secrets_ asks for, in the shell's own secret dialog.
     void open_window_secrets(sync::ChannelTransport& transport);

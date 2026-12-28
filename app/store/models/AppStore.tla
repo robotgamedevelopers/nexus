@@ -4,7 +4,7 @@
    - Single-writer OS lock exclusivity (AcquireLock / ReleaseLock / Crash)
    - Multi-record atomic transactions framed as single CRC-32C journal batches
    - Post-commit durable watch notifications (never fired before SyncLog)
-   - Crash recovery: torn/partial tail batch truncation vs fail-loud mid-log corruption
+   - Crash recovery: torn/partial tail batch truncation vs fail-loud mid-log corruption (a read-only open; what a server does with one: StoreAside.tla)
    - Additive-only schema version checks across builds & rollbacks
    - Two-phase durable snapshot + log replacement compaction without losing committed state or history
    - What the caller is told of each commit (ghost told): Ok, Failed (the log was cut back: nothing written), or

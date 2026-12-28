@@ -212,6 +212,9 @@ void engine_start_is_refused(const std::string& base, const std::string& extra_e
     SD_CHECK(sess.accept_hello(core_conn, hello).ok());
     SD_CHECK(hello.side == ci::Side::server);
     ci::Message message{};
+    SD_CHECK(sess.recv(core_conn, message).ok());
+    SD_CHECK(message.channel.name == ci::kOpeningChannel && message.channel.op == ci::ChannelOp::close &&
+             message.channel.reason.find(want) != std::string::npos);     // why, to who keeps it
     SD_CHECK(sess.recv(core_conn, message).code == cp::Code::closed);
     const std::string err = read_all(err_r);
     cp::ExitStatus ex{};

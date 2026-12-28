@@ -63,3 +63,9 @@ without a floor records the intact recovered log on its first successful writabl
 A read-only open never enrolls a log. Transactions written by older binaries after rollback remain outside the protected
 prefix until the next successful writable open with an upgraded binary. A missing complete batch that predates enrollment
 cannot be discovered from a shorter valid legacy log alone. Compaction retires the floor only after syncing the snapshot.
+
+## What v2 does otherwise, on purpose
+
+`overrides.tsv` holds it, case by case. A write to an open store whose log has lost committed bytes is refused, as in v1.
+An open is not: v2's store is the whole server, and one lost change must not leave a person without it. The open keeps what
+is damaged aside, writes down which changes are lost, and says so until a person has read it (app/store/journal.h).
