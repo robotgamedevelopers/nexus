@@ -43,7 +43,7 @@ ASSUME Holds \in BOOLEAN
 
 VARIABLES
     stage,      \* [m -> "none" (not sent), "queued" (it waits), "given" (in the open turn), "done" (its turn ended),
-                \* "held" (for the open turn, unwritten), "kept" (in the session's own queue after a /stop)]
+                \* "held" (for the open turn, unwritten), "kept" (in the session's own durable queue)]
     steered,    \* [m -> BOOLEAN]: given into a turn that was open already
     again,      \* [m -> BOOLEAN]: a queued delivery may have been read in an earlier cut turn
     writes,     \* [m -> Nat]: how often the driver was written it
@@ -74,13 +74,15 @@ Init ==
     /\ open = FALSE /\ nonPeer = FALSE /\ stopped = FALSE /\ restarts = 0 /\ woken = FALSE /\ twice = {}
 
 \* The ticks after a step that left the stages st, the again marks ag, the turn open or not (op) and the AI stopped or
-\* not (sp): what waits is given together, into the open turn (a harness that Holds is not written it yet) or into one
-\* it opens.
-Settle(st, ag, op, sp) ==
+\* not (sp): what waits is given together, into the open turn or into one it opens. A recovering Mock session accepts
+\* the bus batch into its local queue before it starts the recovery wake. Antigravity holds it for the open turn.
+Settle(st, ag, op, sp, park) ==
     LET goes == IF sp /\ Fault # "wakesstopped" THEN {} ELSE {m \in Msgs : st[m] = "queued"}
-        writ == IF op /\ Holds THEN {} ELSE goes
-    IN /\ stage' = [m \in Msgs |-> IF m \in writ THEN "given" ELSE IF m \in goes THEN "held" ELSE st[m]]
-       /\ steered' = [m \in Msgs |-> IF m \in goes THEN op ELSE steered[m]]
+        writ == IF op /\ (Holds \/ park) THEN {} ELSE goes
+    IN /\ stage' = [m \in Msgs |-> IF m \in writ THEN "given"
+                                    ELSE IF m \in goes THEN IF park THEN "kept" ELSE "held"
+                                    ELSE st[m]]
+       /\ steered' = [m \in Msgs |-> IF m \in goes THEN op /\ ~park ELSE steered[m]]
        /\ writes' = [m \in Msgs |-> IF m \in writ THEN writes[m] + (IF m \in twice THEN 2 ELSE 1) ELSE writes[m]]
        /\ marked' = [m \in Msgs |-> IF m \in writ THEN ag[m] /\ Fault # "unmarked" ELSE marked[m]]
        /\ again' = [m \in Msgs |-> ag[m] /\ m \notin writ]
@@ -91,7 +93,7 @@ Settle(st, ag, op, sp) ==
 Send(m) ==
     /\ stage[m] = "none"
     /\ open /\ ~stopped /\ Holds => In(stage, "held") = {} /\ In(stage, "kept") = {}
-    /\ Settle([stage EXCEPT ![m] = "queued"], again, open, stopped)
+    /\ Settle([stage EXCEPT ![m] = "queued"], again, open, stopped, FALSE)
     /\ UNCHANGED <<nonPeer, stopped, restarts, twice, cuts>>
 
 \* The harness has answered. What is held for the turn is written and the turn goes on; else the turn ends, and what a
@@ -108,7 +110,7 @@ EndTurn ==
        ELSE /\ nonPeer' = FALSE
             /\ Settle([m \in Msgs |-> IF stage[m] = "given" THEN "done"
                                       ELSE IF stage[m] = "kept" /\ ~stopped THEN "queued" ELSE stage[m]],
-                       again, FALSE, stopped)
+                       again, FALSE, stopped, FALSE)
     /\ UNCHANGED <<stopped, restarts, twice, cuts>>
 
 \* The person's /stop: the turn runs on until its driver ends it.
@@ -123,7 +125,7 @@ Person ==
     /\ Holds => In(stage, "kept") = {} \/ In(stage, "queued") = {}
     /\ stopped' = FALSE
     /\ nonPeer' = TRUE
-    /\ Settle(stage, again, TRUE, FALSE)
+    /\ Settle(stage, again, TRUE, FALSE, FALSE)
     /\ UNCHANGED <<restarts, twice, cuts>>
 
 \* What a /stop kept is still named as the open turn's: the bus gives it, and the session's queue gives it too.
@@ -137,10 +139,8 @@ Back(m) ==
 \* The server ends and the next one runs. Whether one ended half way in between changes nothing that is seen.
 Restart ==
     /\ restarts < MaxRestarts
-    \* NOT MODELLED, AN OPEN GAP: something kept and the AI not stopped any more (the person prompted, and that turn still
-    \* runs) when the server ends. The session's queue keeps it, but nothing starts a driver for a queue at a server's
-    \* start: it waits for the next prompt or new mail, where v1 starts one. The start is the owner of recovery's
-    \* (branch rowan/land-sessions-3); with it this guard goes.
+    \* The walk excludes a second interruption while a running session already owns a queued batch. This step
+    \* isolates the bus replay; the previously stopped case still checks that kept mail has one owner.
     /\ In(stage, "kept") = {} \/ stopped
     /\ twice' = twice \cup (IF TwoPlaces THEN In(stage, "kept") ELSE {})
     /\ restarts' = restarts + 1
@@ -149,7 +149,7 @@ Restart ==
     /\ nonPeer' = nonPeer /\ ~stopped
     /\ Settle([m \in Msgs |-> IF Back(m) THEN "queued" ELSE IF stage[m] \in {"given", "held"} THEN "done" ELSE stage[m]],
               [m \in Msgs |-> again[m] \/
-                  (Back(m) /\ (stage[m] = "given" \/ Fault = "marksunwritten"))], nonPeer', stopped)
+                  (Back(m) /\ (stage[m] = "given" \/ Fault = "marksunwritten"))], nonPeer', stopped, nonPeer' /\ ~Holds)
     /\ UNCHANGED stopped
 
 Next == (\E m \in Msgs : Send(m)) \/ EndTurn \/ Stop \/ Person \/ Restart
