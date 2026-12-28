@@ -2617,6 +2617,51 @@ done
                     if (around.message().find("grant_inside_deny") == std::string::npos)
                         std::fprintf(stderr, "a read directory around the place: %s\n", around.message().c_str());
                     CHECK(!around.is_ok() && around.message().find("grant_inside_deny") != std::string::npos);
+
+                    // A tool's bound memory and private temp still work when keep-out names a directory above
+                    // either one. Configured reads beside those grants or a keep-out naming temp itself still fail.
+                    engine::SeatWallRequest seat_req;
+                    seat_req.seat_name = "ada";
+                    seat_req.working_directory = ada_work.string();
+                    seat_req.rw_paths = {ada_work.string(), ada_mem.string()};
+                    const fs::path own_tmp = fs::canonical(ada_tmp_str);
+                    const auto seat_keep_out = [&](const fs::path& kept, std::vector<std::string> reads, bool run) {
+                        seat_req.keep_out = {kept.string()};
+                        seat_req.ro_paths = std::move(reads);
+                        std::vector<std::string> argv{"/bin/sh", "-c",
+                            "printf '%s\\n' kept > \"$1/seat-keep-out\" && printf '%s\\n' kept > \"$2/seat-keep-out\"",
+                            "keep-out-fixture", ada_mem.string(), own_tmp.string()};
+                        std::vector<std::string> env{"PATH=/usr/bin:/bin"};
+                        std::vector<int> fds;
+                        const auto status = custom_enf.wrap_seat_argv(seat_req, argv, env, fds);
+                        if (status.ok() && run) {
+                            core::held::SpawnRequest req;
+                            req.directory = ada_work.string();
+                            req.argv = std::move(argv);
+                            req.inherit_environment = false;
+                            req.environment = std::move(env);
+                            for (int fd : fds) {
+                                req.channels.push_back(
+                                    {{fd}, "plan", core::platform::Handle(::dup(fd)), core::platform::Handle(fd)});
+                            }
+                            fds.clear();
+                            std::string output;
+                            const int rc = run_wrapped_spawn(req, output);
+                            if (rc != 0) std::fprintf(stderr, "seat keep-out fixture failed: %s\n", output.c_str());
+                            CHECK(rc == 0);
+                        }
+                        for (int fd : fds) ::close(fd);
+                        return status;
+                    };
+                    CHECK(seat_keep_out(ada_mem.parent_path(), {}, true).ok());
+                    CHECK(seat_keep_out(own_tmp.parent_path(), {}, true).ok());
+                    CHECK(seat_keep_out(pat_home, {}, true).ok());
+                    CHECK(fs::is_regular_file(ada_mem / "seat-keep-out"));
+                    CHECK(fs::is_regular_file(own_tmp / "seat-keep-out"));
+                    CHECK(!seat_keep_out(own_tmp, {}, false).ok());
+                    const auto bad_read = seat_keep_out(pat_home, {beside.string()}, false);
+                    CHECK(!bad_read.ok() && bad_read.what.find("grant_inside_deny") != std::string::npos);
+
                     // Its own directory is open to it, and the rest of the place is not.
                     write_file(beside / "secret.txt", "KEPT_OUT");
                     write_file(ada_work / "own.txt", "OWN");
