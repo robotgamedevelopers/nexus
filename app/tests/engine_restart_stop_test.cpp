@@ -1137,6 +1137,36 @@ void test_muse_timer_waiting_for_model_does_not_become_peer_mail(bool driver_die
     CHECK(box.count_from(0, timer_body) == 0);
 }
 
+// The person has replaced an interrupted turn, but its driver has not answered /stop yet.
+void test_reopening_after_stop_does_not_resume_the_cancelled_turn() {
+    constexpr auto replacement = "PERSON-REPLACES-CANCELLED-TURN";
+    Box box("cut-stop-lift", false);
+    if (!box.open_engine() || !box.add_ai("wren")) { CHECK(false); return; }
+    const auto sid = box.open_session("wren", "main", (box.dir / "wren").string());
+    if (sid.empty()) { CHECK(false); return; }
+    CHECK(submit_window_prompt(*box.eng, box.seq, sid, "PERSON-CANCELLED-TURN"));
+    box.settle();
+    const auto turn = box.eng->drivers().session(sid)->open_turn;
+    CHECK(turn != 0);
+    CHECK(submit_window_prompt(*box.eng, box.seq, sid, "/stop"));
+    CHECK(box.eng->drivers().session(sid)->stopped_by_person);
+    CHECK(submit_window_prompt(*box.eng, box.seq, sid, replacement));
+    const auto* before = box.eng->drivers().session(sid);
+    CHECK(before && before->open_turn == turn && !before->stopped_by_person);
+    CHECK(before && before->queue.size() == 1 && before->queue.front().resumes_stopped_session &&
+          before->queue.front().text == replacement);
+    CHECK(box.count_from(0, replacement) == 0);
+
+    const auto from = box.host.writes().size();
+    if (!box.restart_server()) { CHECK(false); return; }
+    box.settle();
+    CHECK(box.count_from(from, replacement) == 1);
+    if (const auto open = box.eng->drivers().session(sid)->open_turn; open != 0) box.done(open);
+    box.settle();
+    CHECK(box.count_from(from, "The session was interrupted. Please continue") == 0);
+    CHECK(box.count_from(0, replacement) == 1);
+}
+
 // Stopped by the person in that turn: the mail waits for the person's prompt, through the restart.
 void test_a_stopped_ais_cut_mail_waits() {
     Box box("cutstop", false);
@@ -1391,6 +1421,7 @@ int main() {
     test_a_cut_turns_wake_is_not_given_again();
     test_muse_timer_waiting_for_model_does_not_become_peer_mail(false);
     test_muse_timer_waiting_for_model_does_not_become_peer_mail(true);
+    test_reopening_after_stop_does_not_resume_the_cancelled_turn();
     test_a_stopped_ais_cut_mail_waits();
     test_resume_prompt_precedes_cut_mail_while_antigravity_loads();
     test_codex_boot_queue_is_accepted_once();
