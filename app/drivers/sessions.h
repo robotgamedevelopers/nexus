@@ -425,7 +425,7 @@ public:
     void shutdown();
     void set_turn_redactor_factory(TurnRedactorFactory factory);
 
-    using ReplaysOpeningGive = std::function<bool(std::uint64_t)>;
+    using ReplaysOpeningGive = std::function<bool(std::uint64_t attempt, bool unwritten)>;
     static Status open(store::Store& store, ProcessHost& host, std::string server_guid, std::string server_home,
                        std::unique_ptr<DriverSessionManager>& out,
                        DriverFaultToggles faults = {}, std::uint64_t now_ms = 0,

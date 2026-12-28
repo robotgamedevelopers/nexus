@@ -2068,7 +2068,8 @@ Status UnifiedServerEngine::open_components(
     // A turn record can outlive its mail or hold only a timer and an older UNKNOWN notice. Check the bus's
     // durable mail before the manager decides whether this exact opening can be replayed during startup.
     std::optional<std::set<std::uint64_t>> replayable_openings;
-    const auto replays_opening_give = [&](std::uint64_t attempt) {
+    std::set<std::uint64_t> unwritten_wake_openings;
+    const auto replays_opening_give = [&](std::uint64_t attempt, bool unwritten) {
         if (!replayable_openings) {
             replayable_openings.emplace();
             A2StoreBusBackend backend(*store_);
@@ -2080,18 +2081,21 @@ Status UnifiedServerEngine::open_components(
             bus::BusState state;
             if (reader.snapshot_checked(state).ok) {
                 for (const auto& message : state.messages) {
-                    if (message.from_timer || message.attempt == 0 ||
+                    if (message.attempt == 0 ||
                         (message.stage != bus::MessageStage::Delivered &&
                          message.stage != bus::MessageStage::TakenPending)) continue;
                     const auto* origin = bus::find_session(state, message.origin_session);
                     const auto* recipient = bus::find_ai(state, message.to_ai);
                     if (origin && !origin->archived && recipient && !recipient->removed) {
-                        replayable_openings->insert(message.attempt);
+                        if (!message.from_timer) replayable_openings->insert(message.attempt);
+                        else if (bus::ascii_lower(message.from_ai) != bus::ascii_lower(message.to_ai))
+                            unwritten_wake_openings.insert(message.attempt);
                     }
                 }
             }
         }
-        return replayable_openings->count(attempt) != 0;
+        return replayable_openings->count(attempt) != 0 ||
+               (unwritten && unwritten_wake_openings.count(attempt) != 0);
     };
     const auto drv_st = live_drivers != nullptr
         ? drivers::DriverSessionManager::open_for_swap(

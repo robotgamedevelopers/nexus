@@ -1551,12 +1551,13 @@ Status DriverSessionManager::recover_from_store(
             const auto has_opener = [opening = s.opening_give](const auto& gives) {
                 return std::find(gives.begin(), gives.end(), opening) != gives.end();
             };
+            const bool opener_unwritten = has_opener(s.unwritten_turn_gives);
             // Replaying the opening mail continues the interrupted turn. Mail that arrived later does not.
             const bool replays_opener = s.open_turn_is_peer && s.opening_give != 0 &&
                 (std::any_of(s.queue.begin(), s.queue.end(), [&](const auto& prompt) {
                      return prompt.give == s.opening_give;
-                 }) || ((has_opener(s.turn_gives) || has_opener(s.unwritten_turn_gives)) &&
-                        replays_opening_give && replays_opening_give(s.opening_give)));
+                 }) || ((has_opener(s.turn_gives) || opener_unwritten) &&
+                        replays_opening_give && replays_opening_give(s.opening_give, opener_unwritten)));
             // The person can lift the stop while this turn is still cancelling, including from another tab.
             const bool stopped_turn = s.open_turn != 0 && s.stopped_open_turn == s.open_turn;
             const bool cut_prompt = s.open_turn != 0 && !stopped_turn && !replays_opener;
