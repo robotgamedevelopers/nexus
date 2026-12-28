@@ -495,6 +495,10 @@ void keep_links(OpenRosterDecision& d, std::vector<AiCand>& cands, const std::se
             add_notice(d, "nexus-server: ais.json: the AI \"" + c.ai.name +
                               "\" has \"admin\" that is not a boolean; it is not admin");
         }
+        if (c.ai.admin && c.ai.limit) {     // v1 refuses the two together; neither is guessed at, so it has less
+            add_notice(d, "nexus-server: ais.json: the AI \"" + c.ai.name + "\" has both \"admin\" and \"limit\"; it is not admin");
+            c.ai.admin = false;
+        }
         std::vector<std::string> links;
         std::set<std::string> seen;
         for (const std::string& link : c.ai.accounts) {
