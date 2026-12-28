@@ -631,6 +631,19 @@ void test_a_cut_turns_mail_is_given_again() {
     const auto third = box.host.writes().size();
     box.settle();
     CHECK(box.count_from(third, "MAIL-") == 0);
+
+    // The open turn can outlive the bus record that supplied it. Its driver still needs to continue.
+    const auto orphan = send("MAIL-MISSING-ITS-RECEIPT");
+    CHECK(!orphan.empty() && status(orphan).find("DELIVERED") != std::string::npos);
+    CHECK(box.eng->drivers().session(a)->open_turn != 0);
+    CHECK(box.eng->store().transact([&](store::Transaction& tx) {
+        return tx.erase("bus.msg", orphan);
+    }).is_ok());
+    if (!box.restart_server()) { CHECK(false); return; }
+    const auto fourth = box.host.writes().size();
+    box.settle();
+    CHECK(box.count_from(fourth, "The session was interrupted. Please continue") == 1);
+    CHECK(box.count_from(fourth, "MAIL-MISSING-ITS-RECEIPT") == 0);
 }
 
 // v1 Hub::putBack gives mail from an interrupted turn before prompts queued behind it.
