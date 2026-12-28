@@ -14,6 +14,7 @@
 // The store is written with v1's layout (v1_parsers.cpp encode_v1_snapshot_payload, v1.0.80 src/store/store.cpp:1027-1054):
 // the message's entry (kind 5, its prompt with v1's header line), nexus:mail:<session>:<id> (hub.cpp mailKey) and the
 // driver's turn mail (tag 0xAA). The harness is a mock process that ends each turn; no real time, no network.
+#include "app/engine/import_hold.h"
 #include "claude_token_fixture.h"
 #include "app/drivers/child_process.h"
 #include "app/drivers/json.h"
@@ -172,6 +173,7 @@ int main() {
     };
     for (int open = 0; open < 2; ++open) {
         engine::EngineConfig config;
+        std::ofstream(to + "/" + nexus::app::engine::kImportGoFile).flush();  // the person's word: the AIs may start
         config.state_dir = to;
         config.game_dir = NEXUS_TEST_REPO_ROOT;
         config.repo_root = NEXUS_TEST_REPO_ROOT;

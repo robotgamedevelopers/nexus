@@ -1648,6 +1648,7 @@ bool DriverSessionManager::mock_harness_allowed_in_build() noexcept { return NEX
 Status DriverSessionManager::start_driver(const std::string& session_id, std::vector<int> preserve_fds,
                                           std::optional<int> dial_fd) {
     if (closed_) return Status::refused("driver manager is closed and no wall is set");
+    if (all_starts_held_) return Status::refused("no AI starts yet: this server was brought over from nexus v1 and waits for its person's word");
     auto it = sessions_.find(session_id);
     if (it == sessions_.end()) return Status::not_found("unknown session: " + session_id);
     // What a start stores is stored before the process is there, so not with the rest of in_one_commit.

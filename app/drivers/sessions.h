@@ -465,6 +465,8 @@ public:
     enum class StartAnswer : std::uint8_t { Ready, Waits, Refused };
     using LoginGate = std::function<StartAnswer(const SessionConfig& cfg, std::string& why)>;
     void set_login_gate(LoginGate fn) { login_gate_ = std::move(fn); }
+    // No driver starts, whoever asks: an imported server before the person's word (app/engine/import_hold.h).
+    void hold_all_starts(bool held) { all_starts_held_ = held; }
     Status login_answered(const std::string& account, std::uint64_t now_ms);
     // Whether the session's start waits for one of its needs now, with no driver.
     bool start_waits(const std::string& session_id) const;
@@ -1090,6 +1092,7 @@ private:
     bool start_refused(const SessionConfig& cfg) const { return start_refusal_ && !start_refusal_(cfg).empty(); }
     DefinitionRequired definition_required_;
     LoginGate login_gate_;
+    bool all_starts_held_ = false;
     EngineEnvLookup engine_env_;
     std::vector<std::string> walled_system_reach_;
     LiveSession live_session_;

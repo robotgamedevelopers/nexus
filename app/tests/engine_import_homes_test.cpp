@@ -5,6 +5,7 @@
 // Muse session/resume, or session/start with the id), finds the conversation where that harness files it in the home it
 // was given, and writes both, and the prompt, in its working directory. An id with no file there is answered as the
 // harness does, with an error, and fails the test, as does a summary before the prompt.
+#include "app/engine/import_hold.h"
 #include "claude_token_fixture.h"
 #include "app/drivers/json.h"
 #include "app/engine/engine.h"
@@ -198,6 +199,7 @@ void first_turns(const std::string& self, bool live) {
     nexus::app::test::store_claude_fixture_tokens(fs::path(to) / "nexus-config");
 
     engine::EngineConfig config;
+    std::ofstream(to + "/" + nexus::app::engine::kImportGoFile).flush();  // the person's word: the AIs may start
     config.state_dir = to;
     config.game_dir = NEXUS_TEST_REPO_ROOT;
     config.repo_root = NEXUS_TEST_REPO_ROOT;

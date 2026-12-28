@@ -828,6 +828,15 @@ if(NEXUS_UNIFIED_ENGINE)
                          ${CMAKE_CURRENT_SOURCE_DIR}/migration/tests/v1_recorded/hub_stopped/v1
                  WORKING_DIRECTORY "${import_window_dir}")
         set_tests_properties(app_engine_import_window_test PROPERTIES LABELS unit TIMEOUT 60)
+        # An imported server starts nothing, gives nothing and fires nothing before the person's word (engine/import_hold.h).
+        add_executable(app_engine_import_hold_test engine/engine_import_hold_test.cpp)
+        target_link_libraries(app_engine_import_hold_test PRIVATE nexus_app_engine)
+        target_compile_options(app_engine_import_hold_test PRIVATE ${app_warnings})
+        set(import_hold_dir "${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_import_hold_test")
+        file(MAKE_DIRECTORY "${import_hold_dir}")
+        add_test(NAME app_engine_import_hold_test COMMAND app_engine_import_hold_test
+                 WORKING_DIRECTORY "${import_hold_dir}")
+        set_tests_properties(app_engine_import_hold_test PROPERTIES LABELS "functional" TIMEOUT 60)
         # Row 5.3: an imported server works where v1's did: a nexus_github call on a mas-bandwidth repository goes through.
         add_executable(app_engine_import_domain_test engine/engine_import_domain_test.cpp)
         target_link_libraries(app_engine_import_domain_test PRIVATE nexus_app_engine)

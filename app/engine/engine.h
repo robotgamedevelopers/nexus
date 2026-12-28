@@ -399,6 +399,8 @@ public:
     void pump_sync();
     sync::ServerSync* server_sync() noexcept { return server_sync_.get(); }
     std::size_t tick_bus();
+    // Whether an import holds every AI (import_hold.h).
+    bool import_held() const noexcept { return import_held_; }
     // Whether a driver has a turn open, child agents running or prompts waiting: words may come at any moment.
     [[nodiscard]] bool drivers_at_work() const;
     DriverPollSlice last_driver_poll_slice() const noexcept { return driver_polling_.last_slice(); }
@@ -638,6 +640,9 @@ private:
     bool pending_failed_login_seeds_ = true;
     std::optional<std::vector<std::string>> seed_notice_tried_with_;  // the sessions there were at the last try
     bool legacy_account_homes_left_ = false;
+    bool import_held_ = false;
+    // Reads the hold at an open; ends it when the person's word is there.
+    void look_at_import_hold(bool opening);
     void retry_failed_login_seed_notice();
     std::map<std::string, std::string> ai_homes() const;
     bool move_legacy_account_homes();

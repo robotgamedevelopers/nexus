@@ -5,12 +5,14 @@
 // (app/engine/tab_start.h).
 //
 // Made-up names. The drivers are not started for real: the process host records what each would be given.
+#include "app/engine/import_hold.h"
 #include "app/engine/engine.h"
 #include "app/migration/importer.h"
 #include "app/migration/importer_gate.h"
 #include "app/migration/tests/importer_homes_fixture.h"
 #include "app/tests/claude_token_fixture.h"
 
+#include <fstream>
 #include <algorithm>
 #include <cstdio>
 #include <filesystem>
@@ -100,6 +102,7 @@ int main() {
     Host host;
     nexus::app::bus::ManualClock clock(mig::testing::kT0 + 90'000);
     engine::EngineConfig cfg;
+    std::ofstream(to + "/" + nexus::app::engine::kImportGoFile).flush();  // the person's word: the AIs may start
     cfg.state_dir = to;
     cfg.clock_override = &clock;
     cfg.driver_process_host_override = &host;

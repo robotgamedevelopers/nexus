@@ -1,5 +1,6 @@
 #include "app/engine/engine.h"
 #include "app/engine/server_guid.h"
+#include "app/engine/import_hold.h"
 #include "app/engine/imported_memory.h"
 #include "app/engine/outbound_tools.h"
 #include "app/engine/bus_wake_sink.h"
@@ -2306,6 +2307,7 @@ Status UnifiedServerEngine::open_components(
     // One damaged record must not stop nexus opening: it is set aside (and the person told), not refused.
     bus_opts.strict_quarantine = false;
     bus_ = std::make_unique<bus::BusEngine>(*bus_backend_, *bus_clock_, *bus_scanner_, *bus_wake_sink_, bus_opts);
+    look_at_import_hold(true);
     drivers_->set_ai_stopped([this](const std::string& ai) { return bus_ && bus_->stopped(bus::ascii_lower(ai)); });
     drivers_->set_live_session([this](const std::string& sid) {
         if (!bus_) return true;
@@ -4359,9 +4361,40 @@ bool UnifiedServerEngine::drivers_at_work() const {
     return false;
 }
 
+void UnifiedServerEngine::look_at_import_hold(bool opening) {
+    if (opening) import_held_ = store_->get(kImportHoldKind, kImportHoldKey).has_value();
+    if (!import_held_) return;
+    const std::filesystem::path go = std::filesystem::path(cfg_.state_dir) / kImportGoFile;
+    std::error_code ec;
+    if (std::filesystem::is_regular_file(std::filesystem::symlink_status(go, ec))) {
+        const auto ended = store_->transact([](store::Transaction& tx) { return tx.erase(kImportHoldKind, kImportHoldKey); });
+        if (ended.is_ok()) {
+            import_held_ = false;
+            std::filesystem::remove(go, ec);
+            std::fprintf(stderr, "nexus engine: the person's word is there: the AIs may start\n");
+        }
+    }
+    if (drivers_) drivers_->hold_all_starts(import_held_);
+}
+
 std::size_t UnifiedServerEngine::tick_bus() {
     if (secrets_) secrets_->tick();
     if (!bus_) return 0;
+    if (import_held_) look_at_import_hold(false);
+    if (import_held_) {
+        // Shown, and no more: nothing is started, given, fired or sent.
+        const std::uint64_t now_ms = bus_clock_ ? bus_clock_->now_ms() : 0ULL;
+        const auto shown = window_prompt_routes();
+        for (const std::string& sid : drivers_ ? drivers_->session_ids() : std::vector<std::string>{}) {
+            const drivers::SessionSnapshot* snap = drivers_->session(sid);
+            const auto bus_sid = numeric_session_id(sid);
+            if (snap == nullptr || bus_sid == 0 || !window_session_allowed(sid, shown)) continue;
+            if (attention_) attention_->session_polled(*snap, bus_sid, drivers_->session_activity(sid, now_ms), now_ms);
+            (void)project_driver(*snap, bus_sid);
+        }
+        if (attention_) (void)attention_->flush();
+        return pump_seat_endpoints();
+    }
     if (drivers_) {
         if (const auto provisioned = provision_window_sessions(); !provisioned.is_ok()) {
             std::fprintf(stderr, "nexus engine: session creation needs recovery: %s\n",

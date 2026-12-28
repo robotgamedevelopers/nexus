@@ -53,6 +53,7 @@
 #include "../bus/types.h"
 #include "../drivers/session_record.h"
 #include "../drivers/sessions.h"
+#include "../engine/import_hold.h"
 #include "../engine/server_guid.h"
 #include "../store/schema.h"
 #include "../store/store.h"
@@ -233,6 +234,8 @@ public:
             for (auto& [key, bytes] : pending_) {
                 if (auto s = tx.put(kV1PendingKind, key, bytes, kPendingSchema); !s.is_ok()) return s;
             }
+            // No AI starts before the person says so (app/engine/import_hold.h).
+            if (auto s = tx.put(engine::kImportHoldKind, engine::kImportHoldKey, store::Bytes{'1'}); !s.is_ok()) return s;
             return tx.put("bus.meta", "state", store::Bytes(stamped_meta.begin(), stamped_meta.end()));
         });
         if (!committed.is_ok()) return Status::IoError("import: sessions: " + committed.message());

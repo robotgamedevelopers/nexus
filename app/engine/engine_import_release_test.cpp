@@ -12,6 +12,7 @@
 // - the released timer does not fire before its time and fires at it (tick_bus), to alder's session 1
 //
 // The driver program is a shell script run as alder's (the admin seat's) driver: a functional test.
+#include "app/engine/import_hold.h"
 #include "app/engine/engine.h"
 #include "app/bus/traits.h"
 #include "app/drivers/sessions.h"
@@ -110,6 +111,7 @@ int main() {
         const auto before = records();
         nexus::app::bus::ManualClock first_clock(t0 + 60'000);
         nexus::app::engine::EngineConfig first;
+        std::ofstream(to + "/" + nexus::app::engine::kImportGoFile).flush();  // the person's word: the AIs may start
         first.state_dir = to;
         first.clock_override = &first_clock;
         const auto open_once = [&] {

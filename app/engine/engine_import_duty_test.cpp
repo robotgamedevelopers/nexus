@@ -11,6 +11,7 @@
 //
 // The driver program is a shell script run as alder's (the admin seat's) driver: a functional test. The clock is an
 // argument.
+#include "app/engine/import_hold.h"
 #include "app/engine/engine.h"
 #include "app/bus/traits.h"
 #include "app/drivers/sessions.h"
@@ -102,6 +103,7 @@ done
 
     bus::ManualClock clock(mig::testing::kT0 + 90'000);
     nexus::app::engine::EngineConfig cfg;
+    std::ofstream(to + "/" + nexus::app::engine::kImportGoFile).flush();  // the person's word: the AIs may start
     cfg.state_dir = to;
     cfg.clock_override = &clock;
     nexus::app::engine::UnifiedServerEngine eng(cfg);
