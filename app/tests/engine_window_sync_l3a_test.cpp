@@ -542,8 +542,8 @@ void test_refused_driver_transcript_commit_stays_off_sync() {
         const std::string reply = "existing partial reply";
         host.enqueue_stdout_all(drivers::proto::encode_driver_message(drivers::proto::Text{turn, reply}));
         CHECK(server.drivers().poll_session(sid, 0, clock.now_ms()).is_ok());
-        // An ordinary queue write checkpoints the growing reply in the source record.
-        CHECK(server.drivers().submit_prompt(sid, "waiting").is_ok());
+        // Peer text is durable in the driver checkpoint but absent from the window's queue projection.
+        CHECK(server.drivers().submit_prompt(sid, std::string(16 * 1024, 'p'), nullptr, true).is_ok());
         pump();
         CHECK(window.ready());
         const auto source_before = drivers::whole_session_record(server.store(), sid);
@@ -555,8 +555,8 @@ void test_refused_driver_transcript_commit_stays_off_sync() {
         CHECK(sync::read_session_transcript(window, numeric_sid, replica_turn, entries));
         CHECK(replica_turn == turn && !entries.empty() && !entries.back().sealed && entries.back().text == reply);
 
-        // Refuse the source write without poisoning the store. A later tick could publish a dirty snapshot.
-        server.store().set_max_payload_for_test(16);
+        // Refuse only the larger source checkpoint. The small sync transcript can still be written.
+        server.store().set_max_payload_for_test(8 * 1024);
         host.enqueue_stdout_all(tool
             ? drivers::proto::encode_driver_message(drivers::proto::Tool{turn, "Read", "fixture.txt"})
             : drivers::proto::encode_driver_message(drivers::proto::TextEnd{turn}));
@@ -570,7 +570,7 @@ void test_refused_driver_transcript_commit_stays_off_sync() {
 
         server.store().set_max_payload_for_test(0x7FFFFFFFu);
         pump();
-        // The driver may retry the boundary. If the window sees it, it must now exist in the source record.
+        // The retry commits the exact sealed output to the source and then publishes it.
         const auto source_after = drivers::whole_session_record(server.store(), sid);
         drivers::SessionSnapshot saved;
         CHECK(source_after && drivers::decode_session_record(store::ByteSpan(source_after->value), saved).is_ok());
@@ -583,14 +583,16 @@ void test_refused_driver_transcript_commit_stays_off_sync() {
         CHECK(std::count_if(entries.begin(), entries.end(), [&](const auto& entry) {
             return entry.turn_id == turn && entry.kind == sync::SyncedTranscriptKind::Ai &&
                    entry.text == reply && entry.sealed;
-        }) == std::count_if(saved.transcript.begin(), saved.transcript.end(), [&](const auto& entry) {
+        }) == 1);
+        CHECK(std::count_if(saved.transcript.begin(), saved.transcript.end(), [&](const auto& entry) {
             return entry.turn == turn && entry.kind == DriverKind::AiText && entry.text == reply;
-        }));
+        }) == 1);
         CHECK(std::count_if(entries.begin(), entries.end(), [&](const auto& entry) {
             return entry.turn_id == turn && entry.kind == sync::SyncedTranscriptKind::Tool;
-        }) == std::count_if(saved.transcript.begin(), saved.transcript.end(), [&](const auto& entry) {
+        }) == (tool ? 1 : 0));
+        CHECK(std::count_if(saved.transcript.begin(), saved.transcript.end(), [&](const auto& entry) {
             return entry.turn == turn && entry.kind == DriverKind::Tool;
-        }));
+        }) == (tool ? 1 : 0));
     }
 }
 
