@@ -247,9 +247,10 @@ int connect_small_rcvbuf(const std::string& path) {
     return fd;
 }
 
-// A TCP connection (loopback) with unsent data and an hour of SO_LINGER, its peer never reading: whoever closes the
-// last copy of it waits that hour, unless the linger is taken off first. `peer` is the other end, kept open.
-int lingering_tcp(int& listener, int& peer, int seconds = 3600) {
+// A TCP connection (loopback) with unsent data and minutes of SO_LINGER, its peer never reading: whoever closes the
+// last copy of it waits them out, unless the linger is taken off first. `peer` is the other end, kept open.
+// Five minutes: macOS keeps a linger in ticks, 100 a second, in 15 bits, and refuses one that does not fit.
+int lingering_tcp(int& listener, int& peer, int seconds = 300) {
     listener = ::socket(AF_INET, SOCK_STREAM, 0);
     struct sockaddr_in at{};
     at.sin_family = AF_INET;
@@ -270,13 +271,13 @@ int lingering_tcp(int& listener, int& peer, int seconds = 3600) {
     for (int i = 0; i < 4096 && ::write(fd, fill.data(), fill.size()) > 0; ++i) {
     }
     (void)::fcntl(fd, F_SETFL, fl);  // a close waits out the linger only on a blocking socket on some systems
-    struct linger hour{1, seconds};
+    struct linger minutes{1, seconds};
 #if defined(SO_LINGER_SEC)
     const int option = SO_LINGER_SEC;  // macOS counts SO_LINGER itself in ticks, 100 a second
 #else
     const int option = SO_LINGER;
 #endif
-    CHECK(::setsockopt(fd, SOL_SOCKET, option, &hour, sizeof(hour)) == 0);
+    CHECK(::setsockopt(fd, SOL_SOCKET, option, &minutes, sizeof(minutes)) == 0);
     return fd;
 }
 
@@ -1373,7 +1374,7 @@ void test_per_endpoint_memory_bounds_line_limit_and_stalled_reader() {
         seps->release("61", false);
     }
 
-    // ---- (q) A descriptor sent with a request, a socket whose close waits an hour: taken and closed at once, whether
+    // ---- (q) A descriptor sent with a request, a socket whose close waits minutes: taken and closed at once, whether
     //          it was read with the request or still queued when the connection closed ----
     {
         const int cfd = connect_unix_stream(mcp_a->mcp_socket);
