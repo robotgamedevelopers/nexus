@@ -160,6 +160,7 @@ std::optional<Stop> Connection::open(const std::string& host, std::uint16_t port
     dial.port = port;
     dial.groups = offered_groups();
     dial.ciphers = offered_ciphers();
+    dial.clock = clock_;
     dial.deadline_ms = deadline_;
     dial.budget_ms = timeout_ms_;
     dial.cancel = &cancel_;

@@ -225,6 +225,9 @@ void test_seat_workspace_confinement_and_modes() {
         std::error_code ec;
         fs::create_directories(work_emma_deny_write, ec);
     }
+    const fs::path ivy_home = shared_ro.parent_path() / "ivy-home";
+    fs::create_directories(ivy_home);
+    bool ivy_reads_beside = false;
     cfg.seat_lookup = [&](std::string_view caller, AsyncConnectionTag tag) -> std::optional<WalledSeatConfig> {
         if (caller == "emma") {
             if (tag.connection_id == 999) return std::nullopt; // unbound multi-session simulation
@@ -246,6 +249,15 @@ void test_seat_workspace_confinement_and_modes() {
             sc.session_id = "sess-rowan";
             sc.is_admin = true;
             sc.rw_roots = {work_rowan.string()};
+            return sc;
+        }
+        if (caller == "ivy") {  // her work directory is in a kept-out place
+            WalledSeatConfig sc;
+            sc.seat_name = "ivy";
+            sc.session_id = "sess-ivy";
+            sc.rw_roots = {ivy_home.string()};
+            if (ivy_reads_beside) sc.ro_roots = {shared_ro.string()};
+            sc.keep_out = {shared_ro.parent_path().string()};
             return sc;
         }
         return std::nullopt;
@@ -373,6 +385,28 @@ void test_seat_workspace_confinement_and_modes() {
             ereq.untrusted_env = {bad_env};
             CHECK_TRUE(!runner.submit(std::move(ereq), [](WalledRunResult) {}).ok());
         }
+    }
+
+    // 2b. A kept-out place that holds the seat's own directory does not keep it from its runs (the committed definition is
+    //     read by one); another directory in that place, named for it to read, is still refused.
+    {
+        const auto run = [&] {
+            WalledRunRequest r;
+            r.caller_ai = "ivy";
+            r.conn = conn;
+            r.mode = WalledRunMode::SeatWorkspace;
+            r.argv = {"/bin/echo", "home"};
+            return runner.submit(std::move(r), [](WalledRunResult) {});
+        };
+        const auto own = run();
+        if (!own.ok()) std::fprintf(stderr, "kept-out home: %s\n", own.what.c_str());
+        CHECK_TRUE(own.ok());
+        CHECK_TRUE(wall_builder.last_req.keep_out.empty());
+        CHECK_TRUE(coord.run_next_manual_work());
+        (void)coord.drain_completions();
+        ivy_reads_beside = true;
+        const auto beside = run();
+        CHECK_TRUE(!beside.ok() && beside.what.find("keep_out") != std::string::npos);
     }
 
     // 3. Widening attempts (~/Documents, sibling seat work dir, ~/.ssh, ~/.nexus/core, keep_out) are ALL REFUSED!

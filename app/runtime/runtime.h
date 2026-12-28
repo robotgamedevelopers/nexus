@@ -92,6 +92,8 @@ public:
     explicit AppHost(HostConfig config);
 
     AppPhase phase() const { return phase_; }
+    // A later call can report an invalid phase after the first failed write closed the link.
+    bool link_closed() const { return link_closed_; }
     const HostConfig& config() const { return config_; }
     const core::interface::Session& session() const { return session_; }
     const core::interface::HelloReply& hello_reply() const { return hello_reply_; }
@@ -111,6 +113,9 @@ public:
     core::platform::Status mark_ready(const core::platform::Handle& connection,
                                       const std::string& detail = std::string(),
                                       std::uint64_t now_ms = 0);
+    // Between the hello and the ready: the server says that it is opening its store, which core waits for as long as it
+    // goes on saying so.
+    core::platform::Status say_opening(const core::platform::Handle& connection);
     core::platform::Status check_deadline(std::uint64_t now_ms);
 
     core::platform::Status send_heartbeat(const core::platform::Handle& connection, std::uint64_t round,
@@ -161,6 +166,7 @@ private:
     core::interface::Session session_;
     core::interface::HelloReply hello_reply_;
     AppPhase phase_ = AppPhase::awaiting_hello;
+    bool link_closed_ = false;
     bool handover_adopted_ = false;
     std::uint32_t held_adopted_ = 0;
     std::uint64_t last_beat_sent_ms_ = 0;

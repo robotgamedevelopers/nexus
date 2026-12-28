@@ -188,7 +188,7 @@ void test_error_code_matrix_isolation_and_reopen(const char* repo_root) {
         }
     }
 
-    // 4. Full server + desktop reopen: alpha stays healthy/recovered, beta keeps persisted Harness error, zero replay.
+    // 4. Full server + desktop reopen: alpha stays healthy/recovered, beta goes on by itself, zero replay.
     {
         engine::UnifiedServerEngine server(config);
         const auto opening = server.open();
@@ -213,13 +213,15 @@ void test_error_code_matrix_isolation_and_reopen(const char* repo_root) {
         desktop.verify_render_clean();
 
         desktop.select(beta);
-        const auto* b_drv = server.drivers().session(beta_sid);
-        const auto* b_st = desktop.shell().session_status_for(beta_id);
-        require(b_drv && b_drv->last_turn_errored && b_drv->last_error_code == "driver_turn_failed" &&
-                    b_drv->last_error_message == kHarnessCause &&
-                    b_st && b_st->has_terminal_error && b_st->error_code == "driver_turn_failed" &&
-                    b_st->error_message == kHarnessCause,
-                "reopened beta preserved persisted Harness error verbatim");
+        // The server ended while beta's recovery was owed: the next one tells it to go on (v1 supervisor.cpp:171-192).
+        require(desktop.pump_until([&] {
+                    (void)server.tick_bus();
+                    const auto* b_drv = server.drivers().session(beta_sid);
+                    const auto* b_st = desktop.shell().session_status_for(beta_id);
+                    return b_drv && b_drv->open_turn != 0 && b_drv->open_turn_is_wake && !b_drv->last_turn_errored &&
+                           b_st && !b_st->has_terminal_error;
+                }),
+                "reopened beta was told to go on and its Harness error is cleared");
         desktop.verify_render_clean();
 
         require(alpha_sends == 4u && beta_sends == 1u,

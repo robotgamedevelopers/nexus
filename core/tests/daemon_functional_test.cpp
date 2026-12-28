@@ -30,6 +30,7 @@
 #include "rescue/terminal.h"
 #include "supervisor/control_timeout.h"
 #include "supervisor/daemon.h"
+#include "supervisor/peer.h"
 
 using namespace nexus::core;
 namespace fs = std::filesystem;
@@ -179,7 +180,7 @@ struct Daemon {
     int stop() {
         lifeline.reset();
         platform::ExitStatus ex{};
-        if (!wait_for(10000, [&] { return !running(); })) {
+        if (!wait_for(20000, [&] { return !running(); })) {
             (void)proc.kill_group();
             (void)proc.wait(ex);
             return -1;
@@ -242,6 +243,22 @@ void test_hung_application() {
     CHECK(d.stop() == 0);
 }
 
+// An ordinary stop: the application still has 3 s of work when core closes its connection, and does it. Before, core killed
+// it at once, and the launcher would have killed core after 2 s.
+void test_ordered_stop() {
+    std::printf("-- an ordinary stop waits for the application\n");
+    Root r("ordered_stop", NEXUS_SLOW_END_MODULE_BIN);
+    Daemon d(r);
+    CHECK(wait_for(30000, [&] { return field(r.status(), "app.phase") == "running" && r.good(); }));
+    const std::string note = r.root + "/ended-in-order";
+    CHECK(!fs::exists(note));
+    const auto t0 = std::chrono::steady_clock::now();
+    CHECK(d.stop() == 0);
+    const auto took = std::chrono::steady_clock::now() - t0;
+    CHECK(fs::exists(note));
+    CHECK(took >= std::chrono::milliseconds(2900) && took < std::chrono::milliseconds(9000));
+}
+
 std::string control_test_directory(const std::string& prefix) {
 #if defined(_WIN32)
     return fs::absolute(prefix + std::to_string(platform::current_process_id())).string();
@@ -249,6 +266,193 @@ std::string control_test_directory(const std::string& prefix) {
     return "/tmp/" + prefix + std::to_string(platform::current_process_id());
 #endif
 }
+
+// One side of an application, run by this program as `core app` runs one (ProcessPeer starts its own executable). The window
+// is ready at once, speaks to its server at once, and answers core; the server says that it opens until `go` is there,
+// then writes down what the window had said.
+int waiting_side(const std::string& role, const std::string& root) {
+    const bool server = role == "server";
+    std::printf("IFACE\n");
+    std::fflush(stdout);
+    platform::Handle conn(platform::standard_handle(0));
+    interface::Limits limits;
+    limits.io_timeout_ms = 5000;
+    interface::Session session(interface::Role::application, limits);
+    interface::Hello hello;
+    hello.side = server ? interface::Side::server : interface::Side::window;
+    hello.major = interface::kInterfaceMajor;
+    hello.minor = interface::kInterfaceMinor;
+    hello.schema_build = interface::schema_build();
+    if (!session.client_handshake(conn, hello, nullptr).ok()) return 1;
+    const auto say = [&](const std::string& name, const std::string& text) {
+        interface::Message m;
+        m.kind = interface::MessageKind::channel;
+        m.channel = {interface::ChannelOp::data, 1, name, {}, {text.begin(), text.end()}};
+        return session.send(conn, m).ok();
+    };
+    if (server && fs::exists(root + "/refuse")) {
+        std::printf("REFUSED ais.json does not read\n");
+        std::fflush(stdout);
+        return interface::kOpenRefusedExit;
+    }
+    while (server && !fs::exists(root + "/go")) {
+        if (!say(interface::kOpeningChannel, "")) return 1;
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    interface::Message ready;
+    ready.kind = interface::MessageKind::ready;
+    ready.ready = {hello.side, "waiting"};
+    if (!session.send(conn, ready).ok()) return 1;
+    for (int i = 1; !server && i <= 3; ++i) {
+        if (!say("app.pair.test", std::to_string(i))) return 1;
+    }
+    std::string heard;
+    std::uint64_t round = 0;
+    for (;;) {
+        interface::Message in;
+        limits.io_timeout_ms = 30000;
+        if (!session.recv(conn, in).ok()) return 0;
+        if (in.kind == interface::MessageKind::channel && server) {
+            heard.append(in.channel.payload.begin(), in.channel.payload.end());
+            if (heard.size() == 3 && !platform::durable_replace(root + "/heard", heard.data(), heard.size()).ok()) return 1;
+        } else if (in.kind == interface::MessageKind::heartbeat || in.kind == interface::MessageKind::frame_tick) {
+            interface::Message out;
+            out.kind = interface::MessageKind::heartbeat;
+            out.heartbeat = {hello.side, ++round};
+            if (!session.send(conn, out).ok()) return 1;
+        }
+    }
+}
+
+// The server opens for more than an hour of core's clock, and the window is there all the while: core goes on reading it,
+// or its connection fills with its answers to core's beats and it gives up. What it said to the server first is kept.
+void test_a_live_window_beside_a_long_open() {
+    std::printf("-- a window that waits an hour for its server is read all the while\n");
+    struct Clock final : boot::Clock {
+        std::int64_t now = 1000;
+        std::int64_t now_ms() override { return now; }
+        void sleep_ms(int ms) override { now += ms; }
+    } clock;
+    const std::string root = fs::absolute("long-open").string();
+    fs::remove_all(root);
+    fs::create_directories(root);
+    window::Presenter presenter;
+    supervisor::ProcessPeer peer(root, presenter, clock);
+    const auto started = peer.start_pair(1, "long-open", root, {});
+    CHECK_OK(started);
+    if (!started.ok()) return;
+    int beats = 0, opening = 0;
+    std::vector<supervisor::AppEvent> events;
+    const auto turn = [&] {
+        clock.now += 1000;
+        peer.send_frame_tick(1, 1);
+        events.clear();
+        peer.poll_events(events);
+        for (const auto& ev : events) {
+            if (ev.kind == supervisor::AppEvent::Kind::exited) std::fprintf(stderr, "gone: %s\n", ev.detail.c_str());
+            CHECK(ev.kind != supervisor::AppEvent::Kind::exited);
+            beats += ev.kind == supervisor::AppEvent::Kind::heartbeat && ev.role == supervisor::AppRole::window ? 1 : 0;
+            opening += ev.kind == supervisor::AppEvent::Kind::opening ? 1 : 0;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    };
+    for (int s = 0; s < 6000 && peer.pair_alive(1); ++s) turn();
+    CHECK(peer.pair_alive(1) && beats > 5000 && opening > 10);
+    CHECK_OK(platform::durable_replace(root + "/go", "1", 1));
+    CHECK(wait_for(10000, [&] {
+        turn();
+        return fs::exists(root + "/heard");
+    }));
+    std::string heard;
+    CHECK_OK(platform::read_file(root + "/heard", 16, heard));
+    CHECK(heard == "123" && peer.pair_alive(1));
+    CHECK_OK(peer.stop_pair(1));
+}
+
+// The server refuses its open right after its hello, and core has more to hand over than their connection holds: that is a
+// refusal too, not a start that failed.
+void test_a_refusal_with_a_handover_unread() {
+    std::printf("-- a refusal is one, also when a handover waits unread\n");
+    const std::string root = fs::absolute("refused-handover").string();
+    fs::remove_all(root);
+    fs::create_directories(root);
+    CHECK_OK(platform::durable_replace(root + "/refuse", "1", 1));
+    window::Presenter presenter;
+    boot::Clock& clock = boot::system_clock();
+    supervisor::ProcessPeer peer(root, presenter, clock);
+    CHECK_OK(peer.start_pair(1, "refused-handover", root, std::vector<std::uint8_t>(4u << 20, 7)));
+    std::vector<supervisor::AppEvent> events;
+    CHECK(wait_for(10000, [&] {
+        peer.poll_events(events);
+        for (const auto& ev : events) {
+            if (ev.role == supervisor::AppRole::server && ev.kind == supervisor::AppEvent::Kind::open_refused) return true;
+        }
+        return false;
+    }));
+    for (const auto& ev : events) {
+        if (ev.role != supervisor::AppRole::server) continue;
+        CHECK(ev.kind == supervisor::AppEvent::Kind::hello || ev.kind == supervisor::AppEvent::Kind::open_refused);
+        if (ev.kind == supervisor::AppEvent::Kind::open_refused) CHECK(ev.detail == "ais.json does not read");
+    }
+    CHECK_OK(peer.stop_pair(1));
+}
+
+// A missing transition invalidates the rest of a swap sequence. Report the last
+// observation before stopping the daemon, so a later timeout cannot hide it.
+bool await_status(Root& root, Daemon& daemon, const std::string& expected, int ms = 20000,
+                  bool require_good = false, bool require_shun = false) {
+    std::string status;
+    const bool ready = wait_for(ms, [&] {
+        status = root.status();
+        return field(status, "daemon").find(expected) != std::string::npos &&
+               (!require_good || root.good()) &&
+               (!require_shun || field(status, "app.shun_count") == "1");
+    });
+    if (!ready) {
+        std::fprintf(stderr, "Waiting for daemon '%s', last status\n%s\n", expected.c_str(), status.c_str());
+        CHECK(daemon.stop() == 0);
+    }
+    CHECK(ready);
+    return ready;
+}
+
+// An open that takes longer than the two seconds a hello is given: the server says that it opens, so core waits, and
+// neither restarts nor shuns it (supervisor_test.cpp has one longer than the whole time for the check). One that is refused for something a person mends is tried again
+// until it is let through, with the reason in the status.
+void test_slow_and_refused_open() {
+    std::printf("-- a slow open is waited for, a refused one tried again; nothing is shunned\n");
+    {
+        Root r(control_test_directory("nexus-slow-"), NEXUS_APP_MODULE_BIN);
+        const std::string slow = "slow 6000";
+        CHECK_OK(platform::durable_replace(r.root + "/stub_open", slow.data(), slow.size()));
+        const auto began = std::chrono::steady_clock::now();
+        Daemon d(r);
+        CHECK(await_status(r, d, "opening_s=", 10000));
+        CHECK(await_status(r, d, "phase=running last_good=" + r.app_id, 30000));
+        CHECK(std::chrono::steady_clock::now() - began >= std::chrono::seconds(6));
+        const std::string status = r.status();
+        CHECK(field(status, "app.shun_count") == "0" && field(status, "app.last_good") == r.app_id);
+        CHECK(status.find("timed out") == std::string::npos);
+        CHECK(d.running() && d.stop() == 0);
+    }
+    {
+        Root r(control_test_directory("nexus-refused-"), NEXUS_APP_MODULE_BIN);
+        const std::string refuse = "refuse ais.json does not read";
+        CHECK_OK(platform::durable_replace(r.root + "/stub_open", refuse.data(), refuse.size()));
+        Daemon d(r);
+        CHECK(await_status(r, d, "ais.json does not read"));
+        std::this_thread::sleep_for(std::chrono::milliseconds(12000));  // two more tries
+        const std::string status = r.status();
+        CHECK(field(status, "app.shun_count") == "0" && field(status, "app.last_good") == r.app_id);
+        CHECK(field(status, "daemon").find("phase=rescue") == std::string::npos);
+        std::error_code ec;
+        fs::remove(r.root + "/stub_open", ec);
+        CHECK(await_status(r, d, "phase=running last_good=" + r.app_id));
+        CHECK(field(r.status(), "app.shun_count") == "0");
+        CHECK(d.running() && d.stop() == 0);
+    }
+}
+
 
 // Use a scripted control peer so the disconnect happens after a reply prefix was sent.
 void test_control_reconnect() {
@@ -402,25 +606,6 @@ void test_control_reconnect() {
         listener.close();
     }
     fs::remove_all(root);
-}
-
-// A missing transition invalidates the rest of a swap sequence. Report the last
-// observation before stopping the daemon, so a later timeout cannot hide it.
-bool await_status(Root& root, Daemon& daemon, const std::string& expected, int ms = 20000,
-                  bool require_good = false, bool require_shun = false) {
-    std::string status;
-    const bool ready = wait_for(ms, [&] {
-        status = root.status();
-        return field(status, "daemon").find(expected) != std::string::npos &&
-               (!require_good || root.good()) &&
-               (!require_shun || field(status, "app.shun_count") == "1");
-    });
-    if (!ready) {
-        std::fprintf(stderr, "Waiting for daemon '%s', last status\n%s\n", expected.c_str(), status.c_str());
-        CHECK(daemon.stop() == 0);
-    }
-    CHECK(ready);
-    return ready;
 }
 
 // `core swap`, `core place-app --activate` and `core rollback` reach the running daemon over its control channel and
@@ -786,6 +971,13 @@ int main(int argc, char** argv) {
     if (which == "broken") test_broken_application();
     if (which == "healthy") test_healthy_application();
     if (which == "hung") test_hung_application();
+    if (which == "ordered_stop") test_ordered_stop();
+    if (which == "app" && argc >= 4) return waiting_side(argv[2], argv[3]);
+    if (which == "opening") {
+        test_a_live_window_beside_a_long_open();
+        test_a_refusal_with_a_handover_unread();
+        test_slow_and_refused_open();
+    }
     if (which == "shell") test_rescue_shell();
     if (which == "swap") {
         test_control_reconnect();
