@@ -914,8 +914,8 @@ void test_a_cut_turns_wake_is_not_given_again() {
     CHECK(box.count_from(from, "OWN-WAKE") == 0);
 }
 
-// A timer-only bus delivery waiting for Muse's model reply is canceled by /stop, just like an unwritten wake.
-void test_muse_timer_waiting_for_model_does_not_become_peer_mail() {
+// A timer-only delivery waiting for Muse's first prompt write remains a timer after exit or /stop.
+void test_muse_timer_waiting_for_model_does_not_become_peer_mail(bool driver_dies) {
     constexpr auto timer_body = "MUSE-MODEL-WAIT-SELF-TIMER";
     constexpr auto resume_body = "MUSE-PERSON-RESUMES";
     Box box("muse-timer", false);
@@ -931,8 +931,8 @@ void test_muse_timer_waiting_for_model_does_not_become_peer_mail() {
     cfg.ai_name = "wren";
     cfg.harness = dr::Harness::Muse;
     cfg.binary = "/bin/mock";
-    cfg.project_dir = (box.dir / "wren").string();
-    cfg.account_home = (box.dir / "muse-account").string();
+    cfg.project_dir = (box.dir / "work/wren").string();
+    cfg.account_home = (box.dir / "harness/muse/wren").string();
     cfg.include_project_tools = false;
     std::filesystem::create_directories(cfg.project_dir);
     std::filesystem::create_directories(cfg.account_home);
@@ -960,6 +960,37 @@ void test_muse_timer_waiting_for_model_does_not_become_peer_mail() {
     CHECK(box.eng->drivers().session(sid)->open_turn != 0);
     CHECK(box.count_from(0, "session/setModel") == 1);
     CHECK(box.count_from(0, "turn/start") == 0);
+
+    if (driver_dies) {
+        box.host.inner().exit_all(1);
+        CHECK(box.eng->drivers().poll_session(sid, 0, box.clock.now_ms()).is_ok());
+        const auto* cut = box.eng->drivers().session(sid);
+        CHECK(cut->open_turn == 0 && cut->queue.size() == 1);
+        CHECK(cut->turn_gives.empty() && cut->unwritten_turn_gives.empty());
+        if (!cut->queue.empty()) {
+            const auto& queued = cut->queue.front();
+            CHECK(queued.timer_only && queued.give == 0);
+            CHECK(queued.text.find(timer_body) != std::string::npos);
+        }
+        box.host.hold_muse_model(false);
+        for (int i = 0; i < 12; ++i) {
+            box.clock.advance(1000);
+            box.settle();
+        }
+        CHECK(box.count_from(0, timer_body) == 1);
+        CHECK(box.count_from(0, "turn/start") == 1);
+        const auto after = box.eng->bus().snapshot();
+        CHECK(std::count_if(after.messages.begin(), after.messages.end(), [&](const auto& message) {
+            return message.from_timer && message.body == timer_body;
+        }) == 1);
+        if (occurrence != bus_state.messages.end()) {
+            const auto same = std::find_if(after.messages.begin(), after.messages.end(), [&](const auto& message) {
+                return message.id == occurrence->id;
+            });
+            CHECK(same != after.messages.end() && same->stage == bus::MessageStage::Delivered);
+        }
+        return;
+    }
 
     CHECK(submit_window_prompt(*box.eng, box.seq, sid, "/stop"));
     box.settle();
@@ -1159,7 +1190,8 @@ int main() {
     test_muse_model_failure_keeps_accepted_mail();
     test_muse_deferred_peer_write_recovers_only_when_unwritten();
     test_a_cut_turns_wake_is_not_given_again();
-    test_muse_timer_waiting_for_model_does_not_become_peer_mail();
+    test_muse_timer_waiting_for_model_does_not_become_peer_mail(false);
+    test_muse_timer_waiting_for_model_does_not_become_peer_mail(true);
     test_a_stopped_ais_cut_mail_waits();
     test_codex_boot_queue_is_accepted_once();
     if (g_failed != 0) {
