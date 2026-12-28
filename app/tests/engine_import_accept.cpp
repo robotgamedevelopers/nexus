@@ -265,6 +265,12 @@ int counts(const std::string& dir) {
         if (!store::AdditiveRecordView::parse(store::ByteSpan(r.value), v, f).is_ok()) return fail("a notice does not read");
         ended.push_back(r.key + " " + mig::sha256_hex_str("[" + f.str(0).value_or("") + "]") + "\n");
     }
+    for (const auto& [id, s] : sessions) {
+        if (!s.ended.owed()) continue;
+        std::string block = s.ended.block();
+        while (!block.empty() && block.back() == '\n') block.pop_back();
+        ended.push_back(std::to_string(id) + " " + mig::sha256_hex_str(block) + "\n");
+    }
     std::size_t delivered = 0, returned = 0, held = 0;
     for (const char* kind : {"bus.msg", mig::kV1GatedMailKind}) {
         for (const auto& r : st->list(kind)) {

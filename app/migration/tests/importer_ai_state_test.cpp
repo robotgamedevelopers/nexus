@@ -230,9 +230,9 @@ void whole() {
     for (const char* id : {"1", "2"}) {
         const auto s = v2.session(id);
         check(s.return_owed == 1 && s.open_turn == 0 && s.driver_down && !s.durable_live && !s.return_carried &&
-                  s.last_return_notice.find("nexus: notice ended-work-") == 0 &&
-                  s.last_return_notice.find("]\n\n[RETURNED: nexus-server restarted") != std::string::npos,
-              std::string("session ") + id + " is owed its notice, then the word of its cut turn: " + s.last_return_notice);
+                  s.ended.owed() && s.ended.block().find("[nexus: notice ended-work-") == 0 &&
+                  s.last_return_notice.find("RETURNED: nexus-server restarted") == 0,
+              std::string("session ") + id + " is owed its notice, then the word of its cut turn: " + s.ended.block() + s.last_return_notice);
     }
     check(v2.st->close().is_ok(), "the store closes");
     v2.st.reset();

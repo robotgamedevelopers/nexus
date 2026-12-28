@@ -92,7 +92,7 @@ public:
                 die("a session record does not decode");
             }
             if (s.open_turn != 0 || s.return_owed != 0 || !s.queue.empty()) h.live.insert("owed:" + rec.key);
-            if (s.return_owed != 0 && s.last_return_notice.find("notice ended-work-") != std::string::npos) {
+            if (s.ended.owed()) {
                 h.live.insert("ended:" + rec.key);
             }
         }
