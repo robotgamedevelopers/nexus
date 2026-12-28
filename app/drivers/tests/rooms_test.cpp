@@ -227,9 +227,9 @@ struct Rig {
         mgr->set_admin_authority([](const std::string&) { return false; });
     }
 
-    Status start(Harness h, const fs::path& home, const fs::path& project, bool tools) {
+    Status start(Harness h, const fs::path& home, const fs::path& project, bool tools, const std::string& sid = "s1") {
         SessionConfig cfg;
-        cfg.session_id = "s1";
+        cfg.session_id = sid;
         cfg.ai_name = "example-ai";
         cfg.harness = h;
         cfg.account = "example-account";
@@ -238,7 +238,7 @@ struct Rig {
         cfg.project_dir = project.string();
         cfg.include_project_tools = tools;
         CHECK(mgr->create_or_update_session(cfg).is_ok());
-        return mgr->start_driver("s1");
+        return mgr->start_driver(sid);
     }
 };
 
@@ -426,19 +426,22 @@ void test_antigravity_start_writes_its_room() {
     Rig rig(d.path);
     CHECK(rig.start(Harness::Antigravity, home, project, true).is_ok());
     CHECK(rig.host.spawned_specs().size() == 1);
+    const fs::path room = home / "room/tab-s1";
+    CHECK(fs::path(rig.host.spawned_specs().front().cwd) == room);
+    CHECK(rig.mgr->session("s1")->config.project_dir == project.string());
 
     CHECK(read_text(home / ".gemini/antigravity-cli/settings.json") == kV1AgySettings);
-    CHECK(read_text(home / "room/.agents/agents/nexus-dialogue/agent.md") == kV1AgyDialogue);
+    CHECK(read_text(room / ".agents/agents/nexus-dialogue/agent.md") == kV1AgyDialogue);
     // The very first start already gives both agents the AI's standing instructions, and the worker's carry them whole
     // as they stand before the lines on the AI's own tools (v1 driver.py:1724, before :1766-1791).
     const std::string standing = launcher_startup_text("", project.string()) + "\n\n" + std::string(kAiSetupGuide) +
                                  "\n\n" + std::string(kFileAccessRule);
     CHECK(standing.find("ROOM-RULE-WORD") != std::string::npos);
-    CHECK(read_text(home / "room/.agents/agents/nexus-project/agent.md") ==
+    CHECK(read_text(room / ".agents/agents/nexus-project/agent.md") ==
           kV1AgyProject + v1_project_lines(project.string()) +
               "\n\nYour standing instructions are appended to this prompt. If they are no longer in your context "
               "(after a compaction), read those files again before you act.");
-    CHECK(read_text(home / "room/.agents/agents/nexus-worker/agent.md") ==
+    CHECK(read_text(room / ".agents/agents/nexus-worker/agent.md") ==
           kV1AgyWorker + v1_project_lines(project.string()) +
               "\n\nThe standing instructions of the AI you work for, which hold for you too:\n\n" + standing);
     JsonValue cfg;
@@ -448,15 +451,16 @@ void test_antigravity_start_writes_its_room() {
     CHECK(cfg == want);
     CHECK(mode_of(home / ".gemini/config") == 0700u);
     for (const char* f : {".gemini/antigravity-cli/settings.json", ".gemini/config/config.json",
-                          "room/.agents/agents/nexus-dialogue/agent.md", "room/.agents/agents/nexus-project/agent.md",
-                          "room/.agents/agents/nexus-worker/agent.md"}) {
+                          "room/tab-s1/.agents/agents/nexus-dialogue/agent.md", "room/tab-s1/.agents/agents/nexus-project/agent.md",
+                          "room/tab-s1/.agents/agents/nexus-worker/agent.md"}) {
         CHECK(mode_of(home / f) == 0600u);
     }
-    for (const char* dir : {"tmp", "room", "room/.agents", "room/.agents/agents", ".gemini/antigravity-cli"}) {
+    for (const char* dir : {"tmp", "room", "room/tab-s1", "room/tab-s1/.agents", "room/tab-s1/.agents/agents",
+                            ".gemini/antigravity-cli"}) {
         CHECK(mode_of(home / dir) == 0700u);
     }
     // The room's MCP configuration is written after the session opens (row 1.3), never at the start.
-    CHECK(!fs::exists(home / "room/.agents/mcp_config.json"));
+    CHECK(!fs::exists(room / ".agents/mcp_config.json"));
     CHECK(tree_outside(d.path, home) == before);
 
     // Without the project tools: the dialogue room only, as v1's _command.
@@ -464,6 +468,8 @@ void test_antigravity_start_writes_its_room() {
     const fs::path home2 = d2.path / "account";
     Rig rig2(d2.path);
     CHECK(rig2.start(Harness::Antigravity, home2, project, false).is_ok());
+    CHECK(rig2.host.spawned_specs().size() == 1);
+    CHECK(fs::path(rig2.host.spawned_specs().front().cwd) == home2 / "room");
     CHECK(fs::is_regular_file(home2 / "room/.agents/agents/nexus-dialogue/agent.md"));
     CHECK(!fs::exists(home2 / "room/.agents/agents/nexus-project"));
     CHECK(!fs::exists(home2 / "room/.agents/agents/nexus-worker"));
@@ -481,29 +487,43 @@ void test_antigravity_mcp_write_keeps_the_room() {
     write_text(project / "AGENTS.md", "ROOM-RULE-WORD\n");
     Rig rig(d.path);
     rig.mgr->set_seat_mcp_provider(
-        {[](const SessionConfig&, bool, bool is_child, DriverSessionManager::SeatMcpBinding& out) {
-             out.mcp_socket = is_child ? "/tmp/example-child.sock" : "/tmp/example.sock";
+        {[](const SessionConfig& cfg, bool, bool is_child, DriverSessionManager::SeatMcpBinding& out) {
+             out.mcp_socket = "/tmp/example-" + cfg.session_id + (is_child ? "-child.sock" : ".sock");
              return Status::ok();
          },
          [](const std::string&, bool) {}});
-    rig.host.set_reply_handler([](std::string_view line) -> std::vector<std::string> {
+    std::vector<std::string> acp_cwds;
+    rig.host.set_reply_handler([&](std::string_view line) -> std::vector<std::string> {
         JsonValue doc;
         if (!parse_json(line, doc).is_ok()) return {};
         if (doc.get_str("method").value_or("") != "session/new") return {};
+        const auto* params = doc.get("params");
+        CHECK(params != nullptr);
+        acp_cwds.push_back(params->get_str("cwd").value_or(""));
         return {"{\"jsonrpc\":\"2.0\",\"id\":" + std::to_string(doc.get_u64("id").value_or(0)) +
                 ",\"result\":{\"sessionId\":\"agy-conversation-1\"}}"};
     });
     CHECK(rig.start(Harness::Antigravity, home, project, true).is_ok());
-    const fs::path agents = home / "room/.agents/agents";
+    const fs::path room = home / "room/tab-s1";
+    const fs::path second_room = home / "room/tab-s2";
+    const fs::path agents = room / ".agents/agents";
     const std::string worker = read_text(agents / "nexus-worker/agent.md");
     const std::string own = read_text(agents / "nexus-project/agent.md");
     CHECK(worker.find("ROOM-RULE-WORD") != std::string::npos);
-    CHECK(!fs::exists(home / "room/.agents/mcp_config.json"));
+    CHECK(!fs::exists(room / ".agents/mcp_config.json"));
     std::uint64_t now = 1000;
     for (int i = 0; i < 4; ++i) (void)rig.mgr->poll_session("s1", 0, now += 10);
-    CHECK(read_text(home / "room/.agents/mcp_config.json").find("/tmp/example-child.sock") != std::string::npos);
+    const fs::path first_config = room / ".agents/mcp_config.json";
+    const std::string first_mcp = read_text(first_config);
+    CHECK(first_mcp.find("/tmp/example-s1-child.sock") != std::string::npos);
     CHECK(read_text(agents / "nexus-worker/agent.md") == worker);
     CHECK(read_text(agents / "nexus-project/agent.md") == own);
+    CHECK(rig.start(Harness::Antigravity, home, project, true, "s2").is_ok());
+    CHECK(read_text(first_config) == first_mcp);
+    for (int i = 0; i < 4; ++i) (void)rig.mgr->poll_session("s2", 0, now += 10);
+    CHECK(read_text(first_config) == first_mcp);
+    CHECK(read_text(second_room / ".agents/mcp_config.json").find("/tmp/example-s2-child.sock") != std::string::npos);
+    CHECK((acp_cwds == std::vector<std::string>{room.string(), second_room.string()}));
     std::printf("  PASS test_antigravity_mcp_write_keeps_the_room\n");
 }
 
