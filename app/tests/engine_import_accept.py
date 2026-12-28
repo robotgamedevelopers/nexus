@@ -470,7 +470,7 @@ def window(client, sessions, listed):
     for key, value in re.findall(rb'"((?:[^"\\]|\\.)*)" ([01])\n', get("session-quiet.txt") or b""):
         quiet[re.sub(rb"\\(.)", rb"\1", key)] = value
     server, known = told[1] if told else b"localhost", {t[0] for t in typed} | {key.split(b" ")[0] for key in quiet}
-    if server not in known and len(known) == 1:
+    if not told and server not in known and len(known) == 1:
         server = known.pop()
     drafts = {}
     for where, ai, texts in typed:

@@ -155,7 +155,8 @@ Status SessionRecords::load(const store::Record& record, SessionSnapshot& out, b
     return Status::ok();
 }
 
-Status SessionRecords::plan(const SessionSnapshot& snap, Plan& out) {
+Status SessionRecords::plan(const SessionSnapshot& snap, std::size_t& in_one, Plan& out) {
+    const auto size_of = [](const SessionSnapshot::TranscriptItem& item) { return item.text.size() + 128; };
     const std::string& sid = snap.config.session_id;
     out = Plan{};
     out.snap = &snap;
@@ -166,26 +167,37 @@ Status SessionRecords::plan(const SessionSnapshot& snap, Plan& out) {
         return ls;
     }
     if (out.now.write != 0 && snap.transcript.stored_as() == out.now.write) {
-        out.generation = out.now.generation;
-        out.from = snap.transcript.same();
-        return Status::ok();
+        std::size_t changed = 0;
+        for (std::size_t i = snap.transcript.same(); i < snap.transcript.size(); ++i) changed += size_of(snap.transcript[i]);
+        if (changed == 0 || in_one + changed <= piece_bytes_) {
+            in_one += changed;
+            out.generation = out.now.generation;
+            out.from = snap.transcript.same();
+            return Status::ok();
+        }
     }
-    // Not what the store holds: whole, into the next generation, all but its last piece before the transaction that
+    // Not what the store holds, or changed by more than goes in one transaction with the rest: whole, into the next generation, all but its last piece before the transaction that
     // names it.
     out.whole = true;
     auto& highest = highest_[sid];
     highest = std::max(highest, out.now.generation) + 1;    // never one that was tried: an attempt may have been cut or refused
     out.generation = highest;
     std::size_t bytes = 0;
-    for (std::size_t i = 0; i < snap.transcript.size(); ++i) {
-        bytes += snap.transcript[i].text.size() + 128;
-        if (bytes < piece_bytes_) continue;
+    const auto piece = [&](std::size_t to) {
         Status ps = store_.transact(
-            [&](store::Transaction& tx) { return put_entries(tx, snap, out.generation, out.from, i + 1); });
+            [&](store::Transaction& tx) { return put_entries(tx, snap, out.generation, out.from, to); });
         if (!ps.is_ok()) return ps;
-        out.from = i + 1;
+        out.from = to;
         bytes = 0;
+        return Status::ok();
+    };
+    for (std::size_t i = 0; i < snap.transcript.size(); ++i) {
+        bytes += size_of(snap.transcript[i]);
+        if (bytes < piece_bytes_) continue;
+        if (Status ps = piece(i + 1); !ps.is_ok()) return ps;
     }
+    if (bytes != 0 && in_one + bytes > piece_bytes_) return piece(snap.transcript.size());
+    in_one += bytes;
     return Status::ok();
 }
 
@@ -210,8 +222,9 @@ Status SessionRecords::commit(const SessionSnapshot& snap, const Extra& extra) {
 
 Status SessionRecords::commit(const std::vector<const SessionSnapshot*>& snaps, const Extra& extra) {
     std::vector<Plan> plans(snaps.size());
+    std::size_t in_one = 0;
     for (std::size_t i = 0; i < snaps.size(); ++i) {
-        if (Status ps = plan(*snaps[i], plans[i]); !ps.is_ok()) return ps;
+        if (Status ps = plan(*snaps[i], in_one, plans[i]); !ps.is_ok()) return ps;
     }
     Status cs = store_.transact([&](store::Transaction& tx) {
         if (extra) {
@@ -241,13 +254,18 @@ Status SessionRecords::commit(const std::vector<const SessionSnapshot*>& snaps, 
 }
 
 Status SessionRecords::erase_all(const std::vector<std::string>& keys) {
-    if (keys.empty()) return Status::ok();
-    return store_.transact([&](store::Transaction& tx) {
-        for (const auto& key : keys) {
-            if (Status es = tx.erase(kTranscriptEntryKind, key); !es.is_ok()) return es;
-        }
-        return Status::ok();
-    });
+    // Nobody reads them, so they need not go together: a great many are more than one transaction takes.
+    constexpr std::size_t kAtOnce = 100'000;
+    for (std::size_t from = 0; from < keys.size(); from += kAtOnce) {
+        Status gone = store_.transact([&](store::Transaction& tx) {
+            for (std::size_t i = from; i < std::min(keys.size(), from + kAtOnce); ++i) {
+                if (Status es = tx.erase(kTranscriptEntryKind, keys[i]); !es.is_ok()) return es;
+            }
+            return Status::ok();
+        });
+        if (!gone.is_ok()) return gone;
+    }
+    return Status::ok();
 }
 
 Status SessionRecords::set_aside(store::Transaction& tx, const std::string& sid, const std::string& quarantined_key) {
@@ -324,24 +342,6 @@ std::optional<store::Record> whole_session_record(store::Store& store, const std
     if (!rec || !SessionRecords(store).load(*rec, snap, move_over).is_ok()) return std::nullopt;
     rec->value = encode_session_record(snap);
     return rec;
-}
-
-Status SessionRecords::put_whole(store::Transaction& tx, const SessionSnapshot& session) {
-    const std::string& sid = session.config.session_id;
-    Log now;
-    if (Status ls = read_log(sid, now); !ls.is_ok()) return ls;
-    auto& highest = highest_[sid];
-    highest = std::max(highest, now.generation) + 1;
-    Plan plan;
-    plan.snap = &session;
-    plan.now = now;
-    plan.generation = highest;
-    plan.whole = true;
-    if (Status ss = stage(tx, plan); !ss.is_ok()) return ss;
-    for (std::uint64_t n = 1; n <= now.count; ++n) {
-        if (Status es = tx.erase(kTranscriptEntryKind, log_prefix(sid, now.generation) + hex16(n)); !es.is_ok()) return es;
-    }
-    return Status::ok();
 }
 
 }  // namespace nexus::app::drivers

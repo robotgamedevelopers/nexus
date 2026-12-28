@@ -283,11 +283,14 @@ private:
         std::vector<V1KeptDraft> kept;
         V1ClientConfig config;
         bool good = false;
+        const std::size_t said = notices_.size();
         if (const Status st = take(client, "config", good,
                                    [&](const std::string& t) { return parse_v1_client_config(t, config); });
             !st.ok()) {
             return st;
         }
+        // Whether v1's window had its server from elsewhere: a config that names one, or that does not read, says not so.
+        const bool unnamed = !config.server_set && notices_.size() == said;
         if (const Status st = take(client, "composers.txt", good,
                                    [&](const std::string& t) { return parse_v1_composers(t, composers); });
             !st.ok()) {
@@ -318,14 +321,19 @@ private:
             return st;
         }
 
-        // The server this window is linked to: the one its config names (v1's default is localhost); when the files know only
-        // one other, that one.
+        // The server this window is linked to: the one its config names (v1's default is localhost). When it names none and
+        // the files know only one other, that one, and it is said: another server's text never goes into a prompt here
+        // unsaid, though an AI has the same name in both.
         std::set<std::string> servers;
         for (const auto& c : composers) servers.insert(c.server);
         for (const auto& k : kept) servers.insert(k.server);
         for (const auto& [key, quiet] : rows) servers.insert(key.substr(0, key.find(' ')));
         std::string server = config.server_host;
-        if (servers.count(server) == 0 && servers.size() == 1) server = *servers.begin();
+        if (unnamed && servers.count(server) == 0 && servers.size() == 1) {
+            server = *servers.begin();
+            notices_.push_back("v1's window config names no server: its unsent texts and its /quiet choices are taken for this "
+                               "server's, the only one they name (" + server + ")");
+        }
 
         std::size_t elsewhere = 0, unreadable = 0;
         const auto part = [&](const std::string& at, const std::string& ai, const std::string& text) {

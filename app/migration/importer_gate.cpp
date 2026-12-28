@@ -315,7 +315,8 @@ private:
 
 class Release {
 public:
-    Release(store::Store& st, GateReport& rep) : st_(st), rep_(rep) {}
+    Release(store::Store& st, GateReport& rep, std::size_t piece_bytes)
+        : st_(st), transcripts_(st, piece_bytes == 0 ? drivers::SessionRecords::kPieceBytes : piece_bytes), rep_(rep) {}
 
     Status build() {
         for (const auto& rec : st_.list(kV1GatedWakeKind)) {
@@ -375,7 +376,11 @@ public:
 
     Status commit() {
         if (wakes_.empty() && sessions_.empty() && owed_.empty() && held_.empty() && ended_.empty()) return Status::Ok();  // released
-        const auto done = st_.transact([&](store::Transaction& tx) {
+        std::vector<const drivers::SessionSnapshot*> snaps;
+        for (const auto& [version, snap] : sessions_) snaps.push_back(&snap);
+        // All that says v1's work is v2's is one transaction. A transcript too long for it is written before, where nobody
+        // reads it until then (drivers::SessionRecords): a release cut or refused on the way has changed nothing.
+        const auto done = transcripts_.commit(snaps, [&](store::Transaction& tx) {
             for (const auto& rec : wakes_) {
                 if (auto s = tx.put("bus.wake", rec.key, rec.value, rec.schema); !s.is_ok()) return s;
                 if (auto s = tx.erase_if_version(kV1GatedWakeKind, rec.key, rec.version); !s.is_ok()) return s;
@@ -386,7 +391,6 @@ public:
                     !s.is_ok()) {
                     return s;
                 }
-                if (auto s = transcripts_.put_whole(tx, snap); !s.is_ok()) return s;
             }
             for (const auto& [id, o] : owed_) {
                 if (auto s = tx.erase(kV1PendingKind, id); !s.is_ok()) return s;
@@ -529,7 +533,7 @@ private:
     }
 
     store::Store& st_;
-    drivers::SessionRecords transcripts_{st_};
+    drivers::SessionRecords transcripts_;
     GateReport& rep_;
     std::vector<store::Record> wakes_;
     std::set<std::string> archived_;
@@ -589,7 +593,7 @@ Status release_v1_gate(const GateOptions& opts, GateReport& report) {
                                s.message());
     }
     if (opts.opened) opts.opened(*st);
-    Release r(*st, rep);
+    Release r(*st, rep, opts.piece_bytes);
     if (const Status s = r.build(); !s.ok()) return s;
     if (const Status s = r.commit(); !s.ok()) return s;
     if (opts.observer) opts.observer->on_step("committed", st.get());
