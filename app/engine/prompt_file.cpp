@@ -23,6 +23,9 @@ bool unnamed(const std::string& name) { return name.empty() || name == "." || na
 }  // namespace
 
 void UnifiedWindowEngine::take_clipboard(const core::interface::Input& input, core::platform::Handle image) {
+    // v1.0.80 src/frame_host.cpp route: while locked, nothing is pasted or dropped. The handle is closed unread.
+    if (!shell_.client_lock().draws_content()) return;
+
     using core::interface::InputKind;
     const auto input_at = cfg_.frame_time_override ? cfg_.frame_time_override(input_frame_seq_)
                                                    : AnimationClock::Clock::now();

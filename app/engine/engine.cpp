@@ -7681,6 +7681,8 @@ public:
     }
 
     Status on_clipboard(const core::interface::Input& input, Handle image) override {
+        // The same refusal as other input while locked (WindowHost::locked_input). Nothing is attached.
+        if (!win_.shell().client_lock().draws_content()) return say_overlay();
         const auto step = prompt_file_step(input.read_failed, !input.files.empty(), input.image_bytes > 0,
                                            !input.text.empty());
         // Text stays on the input path, so the painter can still quote it or file a long paste.
