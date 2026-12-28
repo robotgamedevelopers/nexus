@@ -201,6 +201,23 @@ void help() {
     };
     const float two = columns("2"), one = columns("1");
     check(one > 0.0f && one < two, "one column is narrower");
+    // Where the system says nothing of scroll bars they have room of their own, as v1.0.80's window has on Linux; the host
+    // with no system at all, which the reference pictures come from, lays them over the content.
+    const auto sheet = [&](std::optional<bool> overlay, bool offscreen) {
+        Rig over;
+        nexus::app::engine::WindowComfort system;
+        system.overlay_scrollbars = overlay;
+        system.offscreen = offscreen;
+        over.window.set_comfort(system, over.now);
+        Pixels drawn;
+        std::string error;
+        check(over.show(open, R"({"transcript_style":{"idle_animations":false},"help":{"layout":{"max_columns":1}}})") &&
+                  over.window.render(drawn, error), "a sheet that scrolls " + error);
+        return drawn.rgba;
+    };
+    const auto unsaid = sheet(std::nullopt, false);
+    check(unsaid == sheet(false, false), "nothing said: bars that take room, always there");
+    check(unsaid != sheet(std::nullopt, true), "not as with no system at all");
     // Another family for the interface, while the sheet is open, is measured and drawn at once.
     check(rig.show(open), "v1's fonts");
     const auto sans = rig.window.box("help");

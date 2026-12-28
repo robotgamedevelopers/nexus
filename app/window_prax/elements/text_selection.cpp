@@ -129,8 +129,14 @@ bool TextSelection::event(const Frame& f, const PrAppEvent& e, PrLayoutNode view
         return false;
     }
     const bool down = e.kind == PrAppEventKind_PointerDown && e.pointer.button == 0;
+    if (down) touching_ = e.pointer.type == PrAppPointerType_Touch;
     const bool drag = dragging_ && (e.kind == PrAppEventKind_PointerMove || e.kind == PrAppEventKind_PointerUp);
     if (!down && !drag) return false;
+    // A finger never selects by dragging: its moves are the scroll's, and its lift only opens the link it was pressed on.
+    if (drag && touching_) {
+        if (e.kind == PrAppEventKind_PointerUp) dragging_ = false;
+        return true;
+    }
     const auto pos = e.pointer.position;
     if (down) {
         clear();

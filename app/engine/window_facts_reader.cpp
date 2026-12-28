@@ -1,5 +1,7 @@
 #include "app/engine/window_facts_reader.h"
 
+#include "app/engine/window_secrets.h"
+
 #include "app/sync/prompt_outbox.h"
 #include "app/sync/reply_image_id.h"
 #include "core/window/clipboard_shortcut.h"
@@ -66,13 +68,15 @@ std::optional<TranscriptFacts> WindowFactsReader::transcript(std::uint64_t sessi
         return std::nullopt;
     }
     // Older entries that come on request change no head: where the window starts is part of what was read.
-    const std::uint64_t first = sync_->history_first(session_id);
+    const std::uint64_t first = sync_->history_first(session_id), snapshots = sync_->snapshots_applied();
     auto held = transcripts_.find(session_id);
-    if (held == transcripts_.end() || held->second.version != version || held->second.first != first) {
+    if (held == transcripts_.end() || held->second.version != version || held->second.first != first ||
+        held->second.snapshots != snapshots) {
         const auto record = sync_->get(sync::kKindSessionTranscript, key);
         if (!record) return std::nullopt;
         sync::TranscriptHead head;
         const bool kept = held != transcripts_.end() && held->second.head && held->second.first == first &&
+                          held->second.snapshots == snapshots &&
                           sync::decode_transcript_head(store::ByteSpan(record->value.data(), record->value.size()), head) &&
                           same_sealed(*held->second.head, head) && read_tail(head, held->second);
         if (!kept) {
@@ -90,6 +94,7 @@ std::optional<TranscriptFacts> WindowFactsReader::transcript(std::uint64_t sessi
         }
         held->second.version = version;
         held->second.first = first;
+        held->second.snapshots = snapshots;
         held->second.revision = ++reads_;
     }
     TranscriptFacts out;
@@ -142,6 +147,35 @@ bool WindowFactsReader::draft(std::uint64_t session_id, WindowDraft& out) const 
     return true;
 }
 
+bool WindowFactsReader::draft_image(std::uint64_t session_id, std::size_t index, const BytesFn& read) const {
+    if (shell_ == nullptr || !read) return false;
+    const auto& drafts = shell_->composer_drafts();
+    const auto held = drafts.find(session_id);
+    if (held == drafts.end() || index >= held->second.quoted_images.size()) return false;
+    const auto& image = held->second.quoted_images[index];
+    if (!image.original_bytes.empty()) {
+        read(image.original_bytes.data(), image.original_bytes.size());
+        return true;
+    }
+    const auto blob = sync_ != nullptr && !image.blob_id.empty() ? sync_->get_blob(image.blob_id) : std::nullopt;
+    if (!blob && sync_ != nullptr && sync_->blob_refusal(image.blob_id)) return false;   // it will not come
+    if (blob) read(blob->data(), blob->size());
+    else read(nullptr, 0);      // still on its way
+    return true;
+}
+
+const window::SentPicture* WindowFactsReader::sent_picture(std::uint64_t session_id, std::string_view line) const {
+    return shell_ != nullptr ? shell_->sent_pictures().find(session_id, line) : nullptr;
+}
+
+std::string_view WindowFactsReader::sent_message(std::uint64_t session_id, const std::string& text) const {
+    return shell_ != nullptr ? shell_->sent_pictures().shown(session_id, text) : std::string_view(text);
+}
+
+std::string_view WindowFactsReader::vault_text() const {
+    return shell_ == nullptr || secrets_ == nullptr || !shell_->vault_card_open() ? std::string_view() : secrets_->vault_value();
+}
+
 std::string_view WindowFactsReader::secret_text() const {
     if (shell_ == nullptr || !shell_->secret_dialog_covers()) return {};
     return shell_->secret_dialog().card().pill.secret_bytes;
@@ -158,7 +192,24 @@ bool WindowEditsWriter::set_draft(std::uint64_t session_id, const WindowDraft& d
     held.text = draft.text;
     held.caret = std::min(draft.caret, held.text.size());
     held.selection_anchor = std::min(draft.anchor, held.text.size());
+    shell_->observe_prompt();
     return true;
+}
+
+std::shared_ptr<const terminals::TerminalView> WindowFactsReader::terminal(std::uint64_t tab) const {
+    if (shell_ == nullptr || terminals_ == nullptr) return nullptr;
+    const auto* held = terminals_->find(tab);
+    return held != nullptr ? held->view : nullptr;
+}
+
+bool WindowEditsWriter::terminal_input(std::uint64_t tab, std::string_view bytes) {
+    return shell_ != nullptr && terminals_ != nullptr && shell_->client_lock().draws_content() &&
+           terminals_->input(tab, bytes);
+}
+
+bool WindowEditsWriter::terminal_resize(std::uint64_t tab, std::uint32_t columns, std::uint32_t rows) {
+    return shell_ != nullptr && terminals_ != nullptr && shell_->client_lock().draws_content() &&
+           terminals_->resize(tab, columns, rows);
 }
 
 bool WindowEditsWriter::copy_text(std::string_view text) {

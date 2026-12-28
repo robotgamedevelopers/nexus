@@ -31,6 +31,9 @@ const char* key_platform_name(KeyPlatform platform) noexcept;
 // key with no name.
 std::string key_name(const core::interface::Input& input, KeyPlatform platform = kHostKeyPlatform);
 
+// A modifier by itself, or a lock key: held or pressed, it is not yet the person doing anything.
+bool modifier_alone(const core::interface::Input& input, KeyPlatform platform = kHostKeyPlatform);
+
 // The key with its modifiers, Command, Option, Control, Shift in that order; caps lock is none. Empty as key_name's.
 std::string key_chord(const core::interface::Input& input, KeyPlatform platform = kHostKeyPlatform);
 

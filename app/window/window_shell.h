@@ -8,13 +8,18 @@
 #include "disconnected.h"
 #include "codec.h"
 #include "pressed_prompts.h"
+#include "prompt_history.h"
 #include "secret_dialog.h"
 #include "sound_events.h"
 #include "dashboard_page.h"
 #include "terminal_audio.h"
+#include "prompt_notes.h"
+#include "sent_pictures.h"
+#include "problem_lines.h"
 #include "transcript_control.h"
 #include "transcript.h"
 #include "widget_renderer.h"
+#include "window_picker.h"
 
 #include <cstdint>
 #include <functional>
@@ -79,6 +84,8 @@ struct WindowHandoverState {
     std::vector<TerminalHandoverState> terminals;
     std::map<std::uint64_t, TranscriptHandoverState> session_transcripts;
     std::map<std::uint64_t, OutOfCreditsStatus> session_credits;
+    std::optional<int> text_steps;
+    std::vector<TabPlace> tab_places;
 };
 
 [[nodiscard]] store::Bytes encode_window_handover(const WindowHandoverState& st);
@@ -131,7 +138,8 @@ public:
                                               std::string account,
                                               std::string key_name,
                                               std::string request_id,
-                                              std::string line = {});
+                                              std::string line = {},
+                                              std::size_t most_bytes = 16384);
     [[nodiscard]] Status paste_into_secret_dialog(std::string_view text);
     SecretPromptOutcome submit_secret_dialog(const SecretDialogController::SaveSecretFn& save_fn = {});
     SecretResultNotice cancel_secret_dialog(bool refused = false);
@@ -150,6 +158,19 @@ public:
     // /help's sheet, over the whole window: only a painter that draws the cards shows it, so it is open under no other.
     void set_help(bool open) noexcept { help_ = open; }
     bool help_open() const noexcept { return help_ && painter_cards_ && lock_.draws_content(); }
+    // One of the vault's pages that takes no typing (/secrets): the names, an entry, a line. As with help, only a painter
+    // that draws the cards shows one.
+    void set_vault_card(bool open) noexcept { vault_card_ = open; }
+    bool vault_card() const noexcept { return vault_card_; }
+    bool vault_card_open() const noexcept { return vault_card_ && painter_cards_ && lock_.draws_content(); }
+    // The open picker, over the page of the tab in front. As with help, only a painter that draws the cards shows one, so
+    // none opens under another. It goes with its tab, and when a value is asked for (settle_picker, once each round:
+    // v1.0.80 src/view.cpp describeWindow).
+    [[nodiscard]] Status open_picker(std::string kind, std::string rows = {});
+    [[nodiscard]] bool point_picker(std::string value);
+    void close_picker() noexcept;
+    void settle_picker() noexcept;
+    const WindowPicker* picker() const noexcept;
     // The window's painter draws the cards (the secret dialog, the archive question) and has their input: the hand-drawn
     // window draws neither. False while the painter has no window to show, when the hand-drawn ones are what the person
     // sees (app/engine/window_host.h).
@@ -205,8 +226,6 @@ public:
     bool scroll_transcript_at(float x, float y, float delta_y, double now_sec);
     // Zero means no editable composer owns keyboard focus.
     std::uint64_t focused_composer_session() const noexcept;
-    // Where the shown tab's composer begins in the last frame, px from the window's top; none while none shows.
-    std::optional<float> composer_top() const noexcept;
     bool insert_committed_text(std::string_view text, double now_sec);
     bool transfer_prompt_selection(bool cut, double now_sec, bool (*write_text)(std::string_view));
     void update_composing_text(std::string_view text, std::size_t offset, std::size_t caret);
@@ -217,6 +236,14 @@ public:
 
     // Composer editing and submission end recall while preserving the visible draft.
     void end_prompt_history() noexcept;
+    // Up (`older`) or Down in the prompt: whether it was the history's, from an empty prompt or while one is browsed.
+    bool recall_prompt(bool older);
+    bool browsing_prompts() const noexcept { return prompt_recall_.browsing(); }
+    const PromptHistory& prompt_recall() const noexcept { return prompt_recall_; }
+    // What was sent in a session, newest first, a run of one text once.
+    std::vector<std::string> prompt_history(std::uint64_t session_id) const;
+    // Ends a browse that no longer stands, after anything but a key of its own changed the prompt.
+    void observe_prompt();
     std::size_t prompt_history_position(std::uint64_t session_id) const;
     void remember_slash_submission(std::uint64_t session_id, std::size_t position, std::string text);
 
@@ -233,6 +260,12 @@ public:
     const SessionMenuOverlay& session_menu() const noexcept { return session_menu_overlay_; }
     DashboardPageAsks& dashboard_page() noexcept { return dashboard_page_; }
     const DashboardPageAsks& dashboard_page() const noexcept { return dashboard_page_; }
+    // The text scale the person chose, in whole steps from 1; none until they choose one (app/engine/text_scale.h).
+    std::optional<int>& text_steps() noexcept { return text_steps_; }
+    const std::optional<int>& text_steps() const noexcept { return text_steps_; }
+    // Every tab's place, once one was moved into another group (app/engine/tab_layout.h); empty until then.
+    std::vector<TabPlace>& tab_places() noexcept { return tab_places_; }
+    const std::vector<TabPlace>& tab_places() const noexcept { return tab_places_; }
     // The tab strip as the last frame laid it out (its header band, for the window's painter).
     const StripLayout& rendered_tab_strip() const noexcept { return rendered_tab_strip_; }
     // Whether the last frame showed the header with no lock screen and no dialog or scrim that covers it (the secret
@@ -242,6 +275,8 @@ public:
     // Whether the header takes input now, read live (not latched by the last frame): unlocked, and no dialog,
     // question, tab menu or popup is open.
     bool tab_header_input_clear() const noexcept;
+    // Whether a menu or popup drawn by hand is open: the session menu too, where the painter draws none.
+    bool hand_menu_open() const noexcept;
     // Whether the secret dialog is open over the active tab, read live: it covers the whole window, the header too.
     bool secret_dialog_covers() const noexcept {
         return secrets_.is_open() && (secrets_.card().tab_id == 0 || secrets_.card().tab_id == tabs_.active_tab_id());
@@ -269,13 +304,29 @@ public:
     // What the Prax transcript was last asked, and its find bar (transcript_control.h).
     TranscriptControl& transcript_control() noexcept { return transcript_control_; }
     const TranscriptControl& transcript_control() const noexcept { return transcript_control_; }
+    PromptNotes& prompt_notes() noexcept { return prompt_notes_; }
+    const PromptNotes& prompt_notes() const noexcept { return prompt_notes_; }
+    SentPictures& sent_pictures() noexcept { return sent_pictures_; }
+    const SentPictures& sent_pictures() const noexcept { return sent_pictures_; }
+    // `given` bytes were to go into the session's draft and `kept` did: the conversation says so at its end, and goes there.
+    void prompt_was_cut(std::uint64_t session_id, std::size_t given, std::size_t kept) {
+        prompt_notes_.cut(session_id, given, kept, draft_for_session(session_id).text);
+        if (transcript_control_.session() == session_id) transcript_control_.ask("bottom");
+    }
     ClientLock& client_lock() noexcept { return lock_; }
     const ClientLock& client_lock() const noexcept { return lock_; }
+    ProblemLines& problem_lines() noexcept { return problem_lines_; }
+    const ProblemLines& problem_lines() const noexcept { return problem_lines_; }
+    // The tabs, or their sessions, changed.
+    void keep_problem_lines();
     ReplyImageCache& image_cache() noexcept { return images_; }
     const ReplyImageCache& image_cache() const noexcept { return images_; }
     SoundEvents& sounds() noexcept { return sounds_; }
     // This window sent the session a prompt, or the server refused it: one of its own has no sound when it shows.
-    void own_prompt_sent(std::uint64_t session_id) { ++shown_prompts_[session_id].own; }
+    void own_prompt_sent(std::uint64_t session_id) {
+        ++shown_prompts_[session_id].own;
+        prompt_notes_.sent(session_id);
+    }
     void own_prompt_refused(std::uint64_t session_id) {
         auto& own = shown_prompts_[session_id].own;
         if (own != 0) --own;
@@ -329,8 +380,6 @@ public:
     // supplies its UI policy's unnamed label.
     [[nodiscard]] std::string session_menu_label(const sync::WindowSync& win, std::uint64_t session_id,
                                                   std::string_view unnamed) const;
-    void show_session_name_answer(std::uint64_t session_id, const sync::CommandResult& result,
-                                  std::string_view unnamed);
     SessionTranscript& transcript_for_session(std::uint64_t session_id);
     const SessionTranscript* find_transcript_for_session(std::uint64_t session_id) const noexcept;
     const sync::SessionMeter* meter_for_session(std::uint64_t session_id) const noexcept;
@@ -382,11 +431,13 @@ private:
     std::uint64_t prompt_drag_session_ = 0;
     std::uint32_t prompt_drag_widget_ = kInvalidNode;
 
+    std::vector<TabPlace> tab_places_;
     std::map<std::uint64_t, KnightRiderBar> cursors_;
     std::map<std::uint64_t, PressedPrompts> pressed_;
     std::map<std::uint64_t, std::uint64_t> nudges_;
     std::map<std::uint64_t, TerminalTabView> terminals_;
     DashboardPageAsks dashboard_page_;
+    std::optional<int> text_steps_;
     std::map<std::uint64_t, DraftState> drafts_;
     std::uint64_t composer_revision_ = 0;
     std::map<std::uint64_t, TranscriptSelection> selections_;
@@ -400,6 +451,9 @@ private:
     SessionTranscript* active_viewport_transcript() noexcept;
     std::optional<TranscriptFindBar> transcript_find_;
     TranscriptControl transcript_control_;
+    PromptNotes prompt_notes_;
+    SentPictures sent_pictures_;
+    ProblemLines problem_lines_;
     std::uint64_t transcript_find_tab_ = 0;
     std::uint64_t transcript_find_session_ = 0;
     std::map<std::uint64_t, TranscriptLayoutCache> layout_caches_;
@@ -431,6 +485,8 @@ private:
     std::optional<PendingArchive> pending_archive_;
     bool painter_cards_ = false;
     bool help_ = false;
+    bool vault_card_ = false;
+    WindowPicker picker_;
     DisconnectNotice disconnect_;
     std::string link_refusal_;
 
@@ -445,15 +501,9 @@ private:
     };
     std::map<std::uint64_t, PromptQueue> prompt_queues_;
     std::map<std::uint64_t, std::vector<SlashSubmission>> slash_submissions_;
-    std::vector<std::string> prompt_history(std::uint64_t session_id) const;
 
-    struct PromptRecall {
-        std::uint64_t tab_id;
-        std::uint64_t session_id;
-        std::vector<std::string> newest_first;
-        std::size_t index = 0;
-    };
-    std::optional<PromptRecall> prompt_recall_;
+    PromptHistory prompt_recall_;
+    PromptHistory::Place prompt_place() const;
     std::uint64_t composing_session_ = 0;
     std::size_t composing_caret_ = 0;
     std::string composing_text_;

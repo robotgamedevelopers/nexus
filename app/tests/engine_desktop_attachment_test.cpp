@@ -55,13 +55,9 @@ void press_enter(Desktop& desktop) {
     nexus::app::test::send_with_enter(desktop.window(), enter);
 }
 
+// What the window says itself under the conversation, as the game is given it.
 bool notice_says(Desktop& desktop, std::uint64_t sid, const std::string& words) {
-    const auto* t = desktop.transcript(sid);
-    if (t == nullptr) return false;
-    for (const auto& e : t->committed_entries()) {
-        if (e.text.find(words) != std::string::npos) return true;
-    }
-    return false;
+    return desktop.shell().problem_lines().of(sid).find(words) != std::string::npos;
 }
 
 // Runs the one placement job the server started for an upload and delivers its answer on the loop.
@@ -118,6 +114,12 @@ void checks(Desktop& desktop, engine::UnifiedServerEngine& server, const engine:
         require(desktop.window().draft_upload_pending(alpha), "the image is uploading");
         require(desktop.shell().draft_for_session(alpha).text.empty() &&
                     desktop.window().sending_bubbles(alpha).size() == 1, "the message left the prompt on the press");
+        // Its bubble has the image from the press, by the line that names it, in the image's own bytes and size.
+        const std::string bubble = desktop.window().sending_bubbles(alpha)[0];
+        const auto* sent = desktop.shell().sent_pictures().find(alpha, bubble.substr(0, bubble.find('\n')));
+        const auto png = one_pixel_png();
+        require(sent != nullptr && *sent->bytes == std::string(png.begin(), png.end()) && sent->width_px == 1 && sent->height_px == 1,
+                "the message shows the image it was sent with");
         const auto look = [&] { return desktop.shell().cursor_for_session(alpha).state().look; };
         require(look() == sync::CursorLook::Pulse, "the AI is shown at work from the press, its file still on the way");
         desktop.pump();
@@ -158,8 +160,29 @@ void checks(Desktop& desktop, engine::UnifiedServerEngine& server, const engine:
                     return false;
                 }),
                 "alpha's driver got the prompt with the image's path, the quote and the words");
+        // And its entry, which names the image by its path, still has it; without it, it would read as it did when sent.
+        std::string entry;
+        require(desktop.pump_until([&] {
+                    const auto* transcript = desktop.transcript(alpha);
+                    if (transcript == nullptr) return false;
+                    for (const auto& e : transcript->committed_entries())
+                        if (e.text.find(path) != std::string::npos) entry = e.text;
+                    return !entry.empty();
+                }),
+                "the message is an entry");
+        require(!entry.empty() && desktop.shell().sent_pictures().find(alpha, entry.substr(0, entry.find('\n'))) != nullptr,
+                ("the entry's first line is the image's: " + entry).c_str());
+        require(desktop.shell().sent_pictures().shown(alpha, entry) == bubble, "and it reads as its bubble did");
+        require(desktop.pump_until([&] { return desktop.shell().sent_pictures().find(alpha, bubble.substr(0, bubble.find('\n'))) == nullptr; }),
+                "the name it had on its way holds no picture any more");
         require(entries(bravo_work) == 0, "nothing reached bravo's directory");
     }
+
+    // The first line of the newest bubble on its way: its first file's marker.
+    const auto marker_of = [&](std::uint64_t sid) {
+        const auto up = desktop.window().sending_bubbles(sid).back();
+        return up.substr(0, up.find('\n'));
+    };
 
     // 2. A placement that fails (incoming/ a symlink out): said in Starlark's words, the draft kept, nothing sent.
     {
@@ -178,16 +201,34 @@ void checks(Desktop& desktop, engine::UnifiedServerEngine& server, const engine:
         require(desktop.pump_until([&] { return presses().empty(); }), "the first prompt is applied: its press is over");
         press_enter(desktop);
         require(presses() == std::vector<std::uint64_t>{window::PressedPrompts::kUnsent}, "a prompt on its way");
+        const std::string marker = marker_of(alpha);
+        require(desktop.shell().sent_pictures().find(alpha, marker) != nullptr, "its image is in its bubble");
         run_placement(desktop, server);
         require(desktop.pump_until([&] { return !desktop.window().draft_upload_pending(alpha); }),
                 "the failed upload ended");
         require(notice_says(desktop, alpha, "Attachment upload failed for shot.png. The file could not be written"),
                 "the window says the upload failed, in the attachments' words");
+        // It stands until the person's next key in this conversation: not a modifier alone, and in no other conversation.
+        const auto key = [&](std::uint32_t sym) {
+            nexus::core::interface::Input input;
+            input.kind = nexus::core::interface::InputKind::key_down;
+            input.key_sym = sym;
+            desktop.window().route_input(input);
+        };
+        require(!notice_says(desktop, bravo, "failed"), "bravo's conversation says nothing");
+        key(0xFFE1);   // Shift
+        desktop.select(desktop.tab("bravo"));
+        key(0xFF53);   // an arrow, in bravo's
+        desktop.select(alpha_tab);
+        require(notice_says(desktop, alpha, "Attachment upload failed"), "it stands through what is no key here");
+        key(0xE9);     // any key: a letter with no name of its own
+        require(!notice_says(desktop, alpha, "Attachment"), "and goes at the next one");
         require(presses().empty(), "and the AI is no longer shown at work for it");
         const auto& kept = desktop.shell().draft_for_session(alpha);
         require(kept.text.empty() && kept.held_text == "and this?" && kept.quoted_images.size() == 1,
                 "its words are held again and its image waits");
         require(desktop.window().sending_bubbles(alpha).empty(), "and it is no longer on its way");
+        require(desktop.pump_until([&] { return desktop.shell().sent_pictures().find(alpha, marker) == nullptr; }), "nor is its image kept for a bubble");
         desktop.pump();
         require(alpha_lines.size() == lines_before, "no prompt went to alpha's driver");
         require(entries(elsewhere) == 0, "nothing was written where the symlink points");
@@ -258,6 +299,53 @@ void checks(Desktop& desktop, engine::UnifiedServerEngine& server, const engine:
         require(given("win the match") < 0 || given("win the match") > given("with a picture"), "in the order pressed");
     }
 
+    // One message's files at a time: what is sent in another conversation meanwhile waits in its prompt, and the window
+    // says so there, as v1.0.80 did (src/frame_host.cpp:2222).
+    {
+        with_image("alpha's picture");
+        require(desktop.shell().sent_pictures().find(alpha, marker_of(alpha)) != nullptr,
+                "the sending bubble has its image from the press");
+        desktop.select(desktop.tab("bravo"));
+        type("hello bravo");
+        press_enter(desktop);
+        auto& other = desktop.shell().draft_for_session(bravo);
+        require(other.text + other.held_text == "hello bravo" && desktop.window().sending_bubbles(bravo).empty(),
+                "bravo's words wait");
+        require(notice_says(desktop, bravo, "An attachment is uploading. Send this bubble when it finishes."), "and why");
+        run_placement(desktop, server);
+        require(desktop.pump_until([&] { return !desktop.window().draft_upload_pending(alpha); }), "alpha's files landed");
+        press_enter(desktop);
+        require(desktop.pump_until([&] { return other.text.empty() && other.held_text.empty(); }), "then bravo's words go");
+        desktop.select(alpha_tab);
+        require(desktop.pump_until([&] { return desktop.window().sending_bubbles(alpha).empty(); }), "and alpha's have gone");
+    }
+
+    // Commands that wait for the files go in the order pressed, whichever conversations they are for (v1's one queue,
+    // afterUpload_): bravo's setting, pressed first, does not wait for the files of alpha's goal.
+    {
+        const auto settled = [&](std::uint64_t sid) { return server.drivers().session(std::to_string(sid))->config.model; };
+        with_image("before both");
+        desktop.select(desktop.tab("bravo"));
+        type("/model haiku");
+        press_enter(desktop);
+        require(desktop.shell().draft_for_session(bravo).text.empty() && settled(bravo) != "haiku", "bravo's setting waits");
+        desktop.select(alpha_tab);
+        window::QuotedImageRef image;
+        image.path = "/somewhere/shot.png";
+        image.original_bytes = one_pixel_png();
+        draft().quoted_images.push_back(image);
+        type("/goal win with a picture");
+        press_enter(desktop);
+        desktop.pump();
+        require(draft().text.empty() && settled(bravo) != "haiku", "so does alpha's goal, with its own image");
+        run_placement(desktop, server);
+        require(desktop.pump_until([&] { return settled(bravo) == "haiku"; }), "bravo's setting goes when the first files land");
+        require(desktop.window().draft_upload_pending(alpha) && desktop.window().sending_bubbles(alpha).size() >= 1,
+                "ahead of the files of alpha's goal");
+        run_placement(desktop, server);
+        require(desktop.pump_until([&] { return desktop.window().sending_bubbles(alpha).empty(); }), "which goes then");
+    }
+
     // A form of /stop the server does not carry out stops nothing: it waits, and the message goes.
     {
         with_image("still sent");
@@ -274,22 +362,46 @@ void checks(Desktop& desktop, engine::UnifiedServerEngine& server, const engine:
     // 5. A stop ends the files too, and what waited for them: nothing is sent when they land.
     {
         with_image("never sent");
+        const std::string marker = marker_of(alpha);
         type("/model sonnet");
         press_enter(desktop);
         type("/stop");
         press_enter(desktop);
         require(!desktop.window().draft_upload_pending(alpha) && desktop.window().sending_bubbles(alpha).empty(),
                 "the message is off its way on the press");
+        require(desktop.pump_until([&] { return desktop.shell().sent_pictures().find(alpha, marker) == nullptr; }), "its image with it");
         require(notice_says(desktop, alpha, "Queued commands for alpha were cancelled."), "and the window says what else went");
         run_placement(desktop, server);
         desktop.pump();
         require(given("never sent") < 0 && snap()->config.model == "opus" && draft().held_text.empty(), "nothing goes later");
     }
 
+    // An upload that fails with a setting waiting behind it: the setting goes, by itself, and the line that says what failed
+    // stands until the person's next key.
+    {
+        const fs::path elsewhere = state_path / "elsewhere";
+        fs::remove_all(alpha_work / "incoming");
+        fs::create_directory_symlink(elsewhere, alpha_work / "incoming");
+        with_image("never placed");
+        type("/model sonnet");
+        press_enter(desktop);
+        run_placement(desktop, server);
+        require(desktop.pump_until([&] { return snap()->config.model == "sonnet"; }), "the setting went");
+        require(notice_says(desktop, alpha, "Attachment upload failed for shot.png."), "and the line still says what failed");
+        nexus::core::interface::Input key;
+        key.kind = nexus::core::interface::InputKind::key_down;
+        key.key_sym = 'x';
+        desktop.window().route_input(key);
+        require(!notice_says(desktop, alpha, "Attachment upload failed"), "the next key takes it away");
+        fs::remove(alpha_work / "incoming");
+        draft() = window::DraftState{};
+    }
+
     // 6. A message whose files landed and that the server then refuses, and one sent after it: both are the person's
     // again, in the order he sent them, the first as he wrote it, with its image.
     {
         with_image("refused with a picture");
+        const std::string marker = marker_of(alpha);
         desktop.link().hold_window_to_server(sync::kChannelCmd, true);
         run_placement(desktop, server);
         require(desktop.pump_until([&] { return !desktop.window().draft_upload_pending(alpha); }), "the files landed");
@@ -321,7 +433,9 @@ void checks(Desktop& desktop, engine::UnifiedServerEngine& server, const engine:
                 return nexus::app::store::Status::ok();
             });
         desktop.link().hold_window_to_server(sync::kChannelCmd, false);
+        require(desktop.shell().sent_pictures().find(alpha, marker) != nullptr, "its bubble has its image until the answer");
         require(desktop.pump_until([&] { return desktop.window().sending_bubbles(alpha).empty(); }), "refused");
+        require(desktop.pump_until([&] { return desktop.shell().sent_pictures().find(alpha, marker) == nullptr; }), "and not after it");
         require(draft().held_text == "refused with a picture\n\nrefused after it\n\nheld since", draft().held_text.c_str());
         require(draft().quoted_images.size() == 1 && draft().quoted_images[0].original_bytes == one_pixel_png(),
                 "and its image waits");

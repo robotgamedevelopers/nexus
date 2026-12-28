@@ -391,6 +391,11 @@ void test_window_prompt_turn(bool recover_uncertain) {
     }
     pump();
     CHECK(replica->ready());
+    window::TabState board;
+    board.tab_id = 1;
+    board.group = window::TabGroup::Dashboard;
+    board.title = "Dashboard";
+    CHECK(window.shell().open_tab(board).is_ok());
     window::TabState selected;
     selected.tab_id = 42;
     selected.group = window::TabGroup::Ai;
@@ -543,7 +548,7 @@ void test_window_prompt_turn(bool recover_uncertain) {
     CHECK(target && target->config.model == "selected" && target->config.effort == "high");
     CHECK(target && target->queue.empty() && target->open_turn == 0);
     CHECK(target && transcript_contains(*target, "Use /account"));
-    CHECK(target && transcript_contains(*target, "Use /info"));
+    CHECK(target && transcript_contains(*target, "**Session info**"));
     CHECK(target && !transcript_contains(*target, "**Usage**"));
     CHECK(other && other->config.model.empty() && other->config.effort.empty() && other->transcript.empty());
     CHECK(next.submit_session_prompt("42", "/effort medium").is_ok());
