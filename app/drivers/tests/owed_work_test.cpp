@@ -198,8 +198,8 @@ void failed_starts_stop_at_three() {
     CHECK(r.count(kGoOn) == 1 && r.snap().queue.size() == 1);
 }
 
-// After a server's restart every start asks for the AI's definition first. A read that failed is tried again by the polls,
-// quietly, and the third in a row is said and the last; a definition that is refused is said and tried once.
+// After a server's restart every start asks for the AI's definition first. A read that failed is tried again by itself,
+// quietly and after the recovery's waits, and the third in a row is said and the last; a definition that is refused is said and tried once.
 void a_definition_that_could_not_be_read_is_asked_again() {
     ServerRig r(Harness::Grok);
     const auto require = [&](bool on) {
@@ -248,31 +248,36 @@ void a_definition_that_could_not_be_read_is_asked_again() {
     restart(3000);
     const int tries = r.refusing.tries;
     CHECK(!land(Status::failed("the registry did not answer"), 3002).is_ok());
-    CHECK(wait_of() == Wait::None && r.snap().driver_down && r.snap().failed_starts == 1);
-    CHECK(notices("the registry did not answer") == 0 && r.snap().last_error_message == "the registry did not answer");
-    CHECK(r.mgr->poll_session("s", 0, 3003).is_ok());
-    CHECK(land(Status::ok(), 3004).is_ok());
+    CHECK(wait_of() == Wait::None && r.snap().failed_starts == 1 && notices("the registry did not answer") == 0);
+    std::uint64_t now = 3003;
+    const auto until_asked = [&](std::uint64_t end) {
+        for (; now < end && wait_of() != Wait::Wanted; now += 1000) CHECK(r.mgr->poll_session("s", 0, now).is_ok());
+    };
+    until_asked(200'000);
+    CHECK(land(Status::ok(), now).is_ok());
     CHECK(r.refusing.tries == tries + 1 && r.snap().driver_alive && !r.snap().driver_down);
 
     // Three in a row: held, said once, the prompt kept.
     CHECK(r.mgr->blank_slate("s").is_ok());
-    CHECK(r.start_server(4000));
+    CHECK(r.start_server(300'000));
     require(true);
-    CHECK(r.mgr->submit_prompt("s", "kept", nullptr, false, 4001).is_ok());
-    restart(5000);
-    for (std::uint64_t t = 5002; t < 5020 && wait_of() == Wait::Wanted; ++t) {
-        CHECK(!land(Status::failed("the registry did not answer"), t).is_ok());
-        CHECK(r.mgr->poll_session("s", 0, t).is_ok());
+    CHECK(r.mgr->submit_prompt("s", "kept", nullptr, false, 300'001).is_ok());
+    restart(400'000);
+    now = 400'002;
+    for (int i = 0; i < 3; ++i) {
+        until_asked(now + 200'000);
+        CHECK(!land(Status::failed("the registry did not answer"), now).is_ok());
     }
     CHECK(r.snap().starts_held && r.snap().failed_starts == 3 && r.snap().queue.size() == 1);
     CHECK(notices("the registry did not answer") == 1 && notices("nexus stopped starting ada's driver") == 1);
-    for (std::uint64_t t = 5020; t < 5030; ++t) CHECK(r.mgr->poll_session("s", 0, t).is_ok());
-    CHECK(wait_of() == Wait::None && r.snap().driver_down);
+    until_asked(now + 300'000);
+    CHECK(wait_of() == Wait::None && r.snap().starts_held);
 
     // Refused: one try, said, and the prompt waits for the next one.
-    restart(6000);
-    CHECK(!land(Status::refused("ada is missing or disabled"), 6002).is_ok());
-    for (std::uint64_t t = 6003; t < 6020; ++t) CHECK(r.mgr->poll_session("s", 0, t).is_ok());
+    restart(2'000'000);
+    now = 2'000'002;
+    CHECK(!land(Status::refused("ada is missing or disabled"), now).is_ok());
+    until_asked(now + 300'000);
     CHECK(wait_of() == Wait::None && r.snap().queue.size() == 1 && notices("ada is missing or disabled") == 1);
     std::error_code ec;
     std::filesystem::remove_all(home, ec);
@@ -302,11 +307,14 @@ void a_booting_harness_gets_it_after_its_open() {
     CHECK(r.refusing.tries == tries + 1 && r.snap().open_turn == 0);
     r.host.exit_all(1);
     for (std::uint64_t t = 3002; t < 3010; ++t) (void)r.mgr->poll_session("s", 0, t);
-    CHECK(r.refusing.tries == tries + 2 && r.snap().queue.size() == 1);
-    CHECK(out(R"({"id":)" + id_of("initialize") + R"(,"result":{}})", 3011));
+    // A harness that would not start is tried again after the recovery's wait, 5 s (recovery.h).
+    CHECK(r.refusing.tries == tries + 1 && r.snap().queue.size() == 1 && r.snap().driver_down);
+    CHECK(r.mgr->poll_session("s", 0, 3002 + 4999).is_ok() && r.refusing.tries == tries + 1);
+    CHECK(r.mgr->poll_session("s", 0, 3002 + 5000).is_ok() && r.refusing.tries == tries + 2);
+    CHECK(out(R"({"id":)" + id_of("initialize") + R"(,"result":{}})", 8011));
     CHECK(out(R"({"id":)" + id_of("account/read") +
-                  R"(,"result":{"account":{"type":"chatgpt","email":"person@example.com","planType":"plus"}}})", 3011));
-    CHECK(out(R"({"id":)" + id_of("thread/start") + R"(,"result":{"thread":{"id":"th"}}})", 3012));
+                  R"(,"result":{"account":{"type":"chatgpt","email":"person@example.com","planType":"plus"}}})", 8011));
+    CHECK(out(R"({"id":)" + id_of("thread/start") + R"(,"result":{"thread":{"id":"th"}}})", 8012));
     CHECK(r.snap().open_turn != 0 && r.snap().queue.empty() && r.count("queued") == 1);
     CHECK(r.refusing.tries == tries + 2);
 }
