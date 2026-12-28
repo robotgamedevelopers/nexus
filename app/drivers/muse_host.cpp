@@ -144,6 +144,11 @@ Status DriverSessionManager::take_muse_model_answer(Runtime& rt, std::string_vie
         return Status::ok();
     }
     taken = true;
+    // A timeout whose terminal write was refused still owns this request ID.
+    // A late answer cannot send the prompt on the host we already marked unusable.
+    if (rt.refused_login && now_ms >= rt.muse_model_since_ms + kCodexBootStepTimeoutMs) {
+        return check_muse_model_deadline(rt, now_ms);
+    }
     const JsonValue* error = doc.get("error");
     if (error && !error->is_null()) {
         return end_unbegun_muse_turn(rt, refused_words("session/setModel", error), now_ms, true);
@@ -156,39 +161,71 @@ Status DriverSessionManager::take_muse_model_answer(Runtime& rt, std::string_vie
 // The open turn ends and Muse has had nothing of it: it failed (why), or the person stopped it before its prompt went.
 Status DriverSessionManager::end_unbegun_muse_turn(Runtime& rt, std::string why, std::uint64_t now_ms,
                                                    bool model_refused) {
-    rt.muse_model_req = 0;
+    const auto model_req = std::exchange(rt.muse_model_req, 0);
     const bool stopped = rt.unsent_prompt.empty();
     const std::uint64_t turn = rt.snap.open_turn;
     std::optional<SessionSnapshot::QueuedPrompt> unwritten;
-    if (model_refused) {
-        const std::string refused_model = std::exchange(rt.muse_model, {});
-        if (!stopped && turn != 0) {
+    if (!stopped && turn != 0) {
+        // The prompt never went to Muse. Preserve accepted mail with its original attempt
+        // so the session queue retries it without asking the bus to give it again.
+        if (!rt.unsent_peer_text.empty()) {
+            unwritten = SessionSnapshot::QueuedPrompt{rt.unsent_peer_text, true, false, true, {}, rt.unsent_peer_give};
+        } else if (model_refused) {
             unwritten = rt.deferred_person_prompt;
-            if (!rt.unsent_peer_text.empty()) {
-                unwritten = SessionSnapshot::QueuedPrompt{rt.unsent_peer_text, true, false, true, {}, rt.unsent_peer_give};
-            }
-            if (unwritten) rt.muse_refused_model = refused_model;
         }
     }
-    rt.unsent_prompt.clear();
-    rt.unsent_peer_text.clear();
-    rt.unsent_peer_give = 0;
-    rt.deferred_person_prompt.reset();
+    std::string model;
+    std::string refused_model;
+    if (model_refused) {
+        model = std::exchange(rt.muse_model, {});
+        if (unwritten) refused_model = std::exchange(rt.muse_refused_model, model);
+    }
+    auto prompt = std::exchange(rt.unsent_prompt, {});
+    auto peer_text = std::exchange(rt.unsent_peer_text, {});
+    const auto peer_give = std::exchange(rt.unsent_peer_give, 0);
+    auto person_prompt = std::exchange(rt.deferred_person_prompt, std::nullopt);
     if (turn == 0) return Status::ok();
     // The instructions the prompt carried go with the next one, and the notice of ended work.
+    const auto ended_turn = rt.snap.ended.turn;
+    const bool instructions_owed = rt.snap.instructions_owed;
+    const bool instructions_carried = rt.snap.instructions_carried;
     take_back_ended_notice(rt);
     rt.snap.owe_cut_instructions();
+    const bool retry_after_timeout = unwritten.has_value() && !model_refused;
+    const bool was_down = rt.snap.driver_down;
+    if (retry_after_timeout) rt.snap.driver_down = true;  // keep the queue from draining before recovery is due
+    Status result;
     if (stopped) {
         proto::Done done;
         done.turn = turn;
         done.outcome = proto::Outcome::Stopped;
-        return apply_driver_message(rt, done, now_ms);
+        result = apply_driver_message(rt, done, now_ms);
+    } else {
+        proto::Error failed;
+        failed.turn = turn;
+        failed.code = proto::ErrorCode::Harness;
+        failed.cause = std::move(why);
+        result = apply_driver_message(rt, failed, now_ms, unwritten ? &*unwritten : nullptr);
     }
-    proto::Error failed;
-    failed.turn = turn;
-    failed.code = proto::ErrorCode::Harness;
-    failed.cause = std::move(why);
-    return apply_driver_message(rt, failed, now_ms, unwritten ? &*unwritten : nullptr);
+    if (!result.is_ok() && rt.snap.open_turn == turn) {
+        // The terminal write did not take. Restore what was changed before its undo snapshot.
+        rt.muse_model_req = model_req;
+        if (model_refused) {
+            rt.muse_model = std::move(model);
+            if (unwritten) rt.muse_refused_model = std::move(refused_model);
+        }
+        rt.unsent_prompt = std::move(prompt);
+        rt.unsent_peer_text = std::move(peer_text);
+        rt.unsent_peer_give = peer_give;
+        rt.deferred_person_prompt = std::move(person_prompt);
+        rt.snap.ended.turn = ended_turn;
+        rt.snap.instructions_owed = instructions_owed;
+        rt.snap.instructions_carried = instructions_carried;
+        rt.snap.driver_down = was_down;
+    } else if (result.is_ok() && retry_after_timeout && mark_go_on(rt, false)) {
+        owe_recovery(rt, false, now_ms);
+    }
+    return result;
 }
 
 // v1's 45 s for a call (driver.py Rpc._call): the turn fails, and a host that answers nothing is not asked again: the next
