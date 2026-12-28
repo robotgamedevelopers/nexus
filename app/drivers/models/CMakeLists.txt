@@ -139,6 +139,9 @@ app_drivers_tlc(app_drivers_tlc_codex_boot_trace_recovery CodexBootTrace CodexBo
 app_drivers_tlc(app_drivers_tlc_codex_boot_trace_faulty_recoveryorder CodexBootTrace CodexBootTrace.cfg invariant
                 PROPERTY Matches NODEADLOCK
                 WALK app_drivers_codex_boot_walk DATA CodexBootTraceData SEED 0 STEPS 1 FAULTY recoveryorder)
+app_drivers_tlc(app_drivers_tlc_codex_boot_trace_faulty_forgetcut CodexBootTrace CodexBootTrace.cfg invariant
+                PROPERTY Matches NODEADLOCK
+                WALK app_drivers_codex_boot_walk DATA CodexBootTraceData SEED 0 STEPS 1 FAULTY forgetcut)
 
 # The Grok child batch (nexus_child_batch, app/drivers/grok_batch.h), ported with v1's model (main 1.0.73, #2054).
 app_drivers_tlc(app_drivers_tlc_grok_batch GrokChildBatch GrokChildBatch.cfg pass)
