@@ -261,7 +261,9 @@ void a_deferred_person_prompt_survives_power_loss() {
 }
 
 void a_refused_write_checkpoint_sends_nothing() {
-    for (const bool stop : {false, true}) {
+    enum class Next { Stop, Reopen, Retry };
+    for (const auto next : {Next::Stop, Next::Reopen, Next::Retry}) {
+        const bool stop = next == Next::Stop;
         Rig r(Harness::Claude);
         const auto original = submit_prompt_behind_claudes_own_turn(r);
         r.store->set_max_payload_for_test(16);
@@ -269,6 +271,19 @@ void a_refused_write_checkpoint_sends_nothing() {
         CHECK(!r.mgr->poll_session("s", 0, 1600).is_ok());
         CHECK(!r.store->failed() && r.count(kFirstWaitingPrompt) == 0);
         r.store->set_max_payload_for_test(0x7FFFFFFFu);
+        if (next == Next::Retry) {
+            // The previous result released Claude's own turn, but the checkpoint
+            // failed. A result read before this retry cannot answer the person.
+            r.out(kResult, 1610);
+            CHECK(r.snap().open_turn == original && !r.snap().turn_answered);
+            CHECK(r.count(kFirstWaitingPrompt) == 1 && r.count(kLaterQueuedPrompt) == 0);
+            r.out(kResult, 1620);
+            CHECK(r.count(kFirstWaitingPrompt) == 1 && r.count(kLaterQueuedPrompt) == 1);
+            r.out(kResult, 1630);
+            CHECK(r.snap().open_turn == 0 && r.snap().queue.empty());
+            check_first_prompt_appears_once(r, original);
+            continue;
+        }
         if (stop) CHECK(r.mgr->blank_slate("s").is_ok());
         r.mem.kill();
         r.mgr.reset();
