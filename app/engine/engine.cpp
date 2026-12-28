@@ -4050,6 +4050,8 @@ void UnifiedServerEngine::stop() {
         if (drivers_) drivers_->end_drivers();
     }
     close();
+}
+
 void UnifiedServerEngine::announce_store_log_damage() {
     if (store_log_damage_told_ || store_log_damage_notice_.empty() || !drivers_) return;
     const std::string first_ai = roster_ais_.empty() ? std::string() : roster_ais_.front();
