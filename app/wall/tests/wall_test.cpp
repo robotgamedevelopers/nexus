@@ -1206,6 +1206,36 @@ void test_live_kernel_wall_probes(const std::string& base) {
 
 }  // namespace
 
+void test_darwin_sdk_mount_reads(const std::string& base) {
+    const std::string ai_home = base + "/sdk-seat";
+    const std::string tmp_dir = base + "/sdk-tmp";
+    fs::create_directories(ai_home);
+    fs::create_directories(tmp_dir);
+    HostCapabilities mac;
+    mac.os = TargetOS::macos;
+    mac.arch = CpuArch::arm64;
+    mac.sandbox_exec_available = true;
+    WallPolicySpec spec;
+    spec.role = SeatRole::ai;
+    spec.login_home = base;
+    spec.ai_home = ai_home;
+    spec.tmp_dir = tmp_dir;
+    spec.cwd = ai_home;
+    spec.preflight_command = false;
+    spec.argv = {"/bin/sh"};
+
+    const WallPlan plan = build_plan(spec, mac);
+    CHECK(plan.ok());
+    const std::string& profile = plan.darwin.profile_text;
+    const std::string mount = "(subpath \"/private/var/run/com.apple.security.cryptexd/mnt\")";
+    CHECK(profile.find("(allow file-read* " + mount + ")\n") != std::string::npos);
+    CHECK(profile.find("(allow file-read-metadata (literal \"/private/var/run\") "
+                       "(literal \"/private/var/run/com.apple.security.cryptexd\"))\n") != std::string::npos);
+    CHECK(profile.find("(subpath \"/private/var/run\")") == std::string::npos);
+    CHECK(profile.find("(subpath \"/private/var/run/com.apple.security.cryptexd\")") == std::string::npos);
+    CHECK(profile.find(mount) == profile.rfind(mount));
+}
+
 // The Seatbelt profile's Mach services are v1.0.80's, name for name (tools/sandbox/darwin.sb.tmpl): libinfo, logger
 // and trustd.agent always; the resolver's dnssd and configd only with egress ports (v1's driver profiles); never
 // com.apple.SecurityServer (securityd, the user's Keychain; v1 #1823). Live on macOS: a walled lookup of
@@ -1319,6 +1349,7 @@ int main(int argc, char** argv) {
     );
     fs::remove_all(live_base);
     fs::create_directories(live_base);
+    test_darwin_sdk_mount_reads(live_base);
     test_live_kernel_wall_probes(live_base);
     test_darwin_mach_lookup_is_v1s(live_base);
     fs::remove_all(live_base);
