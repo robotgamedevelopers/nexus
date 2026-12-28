@@ -90,9 +90,61 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "owed_work_walk: the manager refused step %zu, %s\n", trace.size() + 1, op);
         return 1;
     };
+    if (argc < 5 && steps >= kFullWalk) {
+        // Exercise the least frequent recovery paths before the seeded walk. TLC checks these steps too.
+        const auto missing_start = [&] {
+            r.refusing.missing = true;
+            record("lacks");
+            if (!r.mgr->submit_prompt("s", "person", nullptr, false, now).is_ok() || !r.mgr->start_is_refused("s") ||
+                r.snap().queue.size() != 1) return false;
+            ++reached["refused"];
+            record("personrefused");
+            r.refusing.missing = false;
+            return true;
+        };
+        if (!missing_start()) return refused_step("personrefused");
+        (void)r.mgr->clear_account_sign_in_hold("acct", now);
+        if (r.mgr->start_is_refused("s") || r.snap().open_turn == 0) return refused_step("landed");
+        ++reached["refused-landed"];
+        record("landed");
+
+        proto::Done done;
+        done.turn = r.snap().open_turn;
+        done.outcome = proto::Outcome::Ok;
+        if (!r.say(done, now) || !r.snap().driver_alive || r.snap().open_turn != 0 || r.snap().child_count != 0)
+            return refused_step("end");
+        record("end");
+        r.mgr->shutdown();
+        if (!r.start_server(now) || r.snap().driver_alive) return refused_step("shutdown");
+        ++reached["idle-restart"];
+        record("shutdown");
+
+        if (!missing_start()) return refused_step("personrefused");
+        record("found");
+        r.refusing.refuse = true;
+        if (!r.mgr->submit_prompt("s", "second", nullptr, false, now).is_ok() || r.snap().failed_starts != 1)
+            return refused_step("personfail");
+        record("personfail");
+        for (std::uint32_t failed = 2; failed <= 3; ++failed) {
+            (void)r.mgr->poll_session("s", 0, now);
+            if (r.snap().failed_starts != failed) return refused_step("pollfail");
+            record("pollfail");
+        }
+        if (!r.snap().starts_held) return refused_step("pollfail");
+        ++reached["held"];
+        (void)r.mgr->poll_session("s", 0, now);
+        if (!r.snap().starts_held || r.snap().failed_starts != 3) return refused_step("pollfail");
+        record("pollfail");
+        if (!r.mgr->submit_prompt("s", "third", nullptr, false, now).is_ok() || r.snap().starts_held ||
+            r.snap().failed_starts != 1 || r.snap().queue.size() != kMaxQueue) return refused_step("personfail");
+        ++reached["prompt-after-hold"];
+        record("personfail");
+        r.refusing.refuse = false;
+    }
+    const auto total_steps = trace.size() + steps;
     bool polled = false;  // a poll has found the starts held, so nothing more is tried
     bool poll_next = false;  // what a step made due is run by the next poll, before anything else is said
-    while (trace.size() < steps) {
+    while (trace.size() < total_steps) {
         const SessionSnapshot& s = r.snap();
         const std::uint64_t turn = s.open_turn;
         const std::uint32_t roll = std::exchange(poll_next, false) ? 99 : next_rand() % 100;
