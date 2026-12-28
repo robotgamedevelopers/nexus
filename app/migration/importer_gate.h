@@ -47,6 +47,7 @@
 #include "v1_types.h"
 
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -73,6 +74,8 @@ struct GateOptions {
     std::string to;            // the v2 state directory the import wrote (complete)
     GateObserver* observer = nullptr;
     store::Fs* store_fs = nullptr;  // the v2 store's file system in a test that makes one of its writes fail
+    std::function<void(store::Store&)> opened;  // a test's: called once the v2 store is open
+    std::size_t piece_bytes = 0;    // how much of the transcripts goes in one transaction (drivers::SessionRecords); 0: its own
 };
 
 struct GateReport {

@@ -34,6 +34,7 @@
 #include "importer_v1_fixture.h"
 
 #include "../../bus/types.h"
+#include "../../drivers/session_record.h"
 #include "../../drivers/sessions.h"
 #include "../../store/fs.h"
 #include "../../store/store.h"
@@ -516,6 +517,58 @@ void said_once() {
     }
 }
 
+// No transaction of the release has to hold a whole transcript, nor all of them: the store takes only so much in one. Two
+// long sessions, one with held mail near its beginning, are released by a store that takes less than either; and a
+// release refused half way has changed nothing, and is made again.
+void long_sessions() {
+    TempDir t;
+    const std::string v1 = t.path + "/v1", to = t.path + "/v2", other = t.path + "/other";
+    V1StoreState from = fixture_store_for_gate();
+    for (const std::uint64_t id : {1u, 2u}) {
+        auto& entries = from.sessions[id].transcript;
+        for (int i = 0; i < 600; ++i) entries.push_back(fixture_entry(1, std::to_string(i) + std::string(1000, 'w'), kT0 + 9000 + i));
+    }
+    make_v1_from(v1, from);
+    check(import(v1, to).ok(), "the import of two long sessions succeeds");
+    fs::copy(to, other, fs::copy_options::recursive | fs::copy_options::copy_symlinks);
+    const auto whole = [](const std::string& dir) {
+        std::map<std::string, std::string> out;
+        auto os = store::make_os_fs();
+        std::unique_ptr<store::Store> v2;
+        store::OpenOptions opts;
+        opts.create_if_missing = false;
+        if (!store::Store::open(*os, dir + "/store", opts, v2).is_ok()) {
+            check(false, "the v2 store opens");
+            return out;
+        }
+        out = dump(*v2);
+        for (const char* id : {"1", "2", "3"}) {
+            const auto rec = drivers::whole_session_record(*v2, id);
+            check(rec.has_value(), std::string("session ") + id + " reads whole");
+            if (rec) out[std::string("whole\t") + id] = std::string(rec->value.begin(), rec->value.end());
+        }
+        return out;
+    };
+    const auto before = whole(to);
+
+    GateOptions g;
+    g.from = v1;
+    g.to = to;
+    g.piece_bytes = 32 * 1024;
+    g.opened = [](store::Store& st) { st.set_max_payload_for_test(1500); };  // a piece does not fit: refused on the way
+    GateReport rep;
+    Status st = release_v1_gate(g, rep);
+    check(!st.ok() && st.code != StatusCode::Uncertain && rep.sessions == 0, "a store that takes no piece refuses: " + st.message);
+    check(whole(to) == before, "and everything is as it was");
+
+    g.opened = [](store::Store& s) { s.set_max_payload_for_test(200 * 1024); };  // of about 700 KiB in each session
+    st = release_v1_gate(g, rep);
+    check(st.ok() && rep.sessions == 2 && rep.held_messages == 1, "a store that takes less than a transcript releases: " + st.message);
+    GateReport plain;
+    check(release(v1, other, plain).ok() && plain.sessions == rep.sessions, "and so does one that takes everything at once");
+    check(whole(to) == whole(other) && whole(to) != before, "to the same records and the same transcripts");
+}
+
 void uncertain_release() {
     bool met = false;
     // The store may publish a floor when it opens, before the release's own commit: the first one that is told as
@@ -626,6 +679,7 @@ int main() {
     refused_stale();
     as_v1_starts();
     said_once();
+    long_sessions();
     wrong_directory();
     uncertain_release();
     if (failures != 0) {

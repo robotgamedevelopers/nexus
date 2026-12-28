@@ -588,6 +588,7 @@ Status release_v1_gate(const GateOptions& opts, GateReport& report) {
         return Status::Refused("release: the v2 store does not open (a v2 engine that has it open holds it): " +
                                s.message());
     }
+    if (opts.opened) opts.opened(*st);
     Release r(*st, rep);
     if (const Status s = r.build(); !s.ok()) return s;
     if (const Status s = r.commit(); !s.ok()) return s;

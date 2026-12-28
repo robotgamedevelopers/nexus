@@ -220,6 +220,40 @@ void quiet() {
           "the default is quiet, and alder's is loud");
 }
 
+// The window's config names its server: what the files have of another, though they name no other, is that one's. An AI of
+// the same name there is another AI.
+void of_one_other_server() {
+    const auto files = [](const TempDir& t) {
+        mig::testing::fixture_put(t.path + "/client/composers.txt",
+                                  "nexus composers 1\ncomposer elsewhere alder 0 9\n\nNot here.\n");
+        mig::testing::fixture_put(t.path + "/client/kept-drafts.txt",
+                                  "nexus kept drafts 2\ndraft elsewhere alder 9\nNor this.\n");
+        mig::testing::fixture_put(t.path + "/client/session-quiet.txt", "\"elsewhere 1 alder acct-north\" 1\n");
+    };
+    for (const std::string config : {"server garden\n", "server localhost\n", "server\n"}) {   // the last does not read
+        TempDir t;
+        files(t);
+        mig::testing::fixture_put(t.path + "/client/config", config);
+        const std::string said = notices_of(t.import(), "window");
+        check(!fs::exists(t.path + "/v2/l6-composers.bin"), "no text of another server is in a prompt here: " + config);
+        check(!fs::exists(t.path + "/v2/session-quiet.txt"), "nor its /quiet: " + config);
+        check(said.find("2 unsent texts typed in a window linked to another server") != std::string::npos &&
+                  said.find("1 /quiet or /loud choice not carried") != std::string::npos,
+              "both are named: " + said);
+        check(said.find("Not here") == std::string::npos && said.find("Nor this") == std::string::npos, "without his words");
+    }
+    // A config that names none: v1 was given its server when it was started, and it is the one the files name.
+    TempDir t;
+    files(t);
+    mig::testing::fixture_put(t.path + "/client/config", "# none\n");
+    const std::string said = notices_of(t.import(), "window");
+    ae::ComposerCheckpoint::Snapshot typed;
+    check(ae::ComposerCheckpoint(t.path + "/v2/l6-composers.bin").load(typed).ok() && typed.drafts.size() == 1 &&
+              typed.drafts[1].text == "Not here.\n\nNor this.",
+          "with no server named, the only one there is is this one");
+    check(said.find("names no server") != std::string::npos, "and that is said: " + said);
+}
+
 void v1s_own(const std::string& recorded) {
     TempDir t;
     fs::remove_all(t.path + "/v1");
@@ -374,6 +408,7 @@ int main(int argc, char** argv) {
     if (argc != 2) return 2;
     as_he_left_it();
     quiet();
+    of_one_other_server();
     v1s_own(argv[1]);
     dashboards();
     older_files();
