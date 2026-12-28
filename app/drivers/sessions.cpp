@@ -1083,12 +1083,16 @@ void DriverSessionManager::append_redacted_text(Runtime& rt, std::string_view te
         cut.tail.append(text.substr(offset, boundary - offset));
         // The notice is already durable. Complete the reply on its earlier side.
         if (cut.has_reply) {
-            transcript.append_text(cut.notice_index - 1, cut.tail);
+            if (!cut.tail.empty()) {
+                transcript.append_text(cut.notice_index - 1, cut.tail);
+                rt.output_checkpoint_before = transcript.stored_as();
+            }
         } else if (cut.tail.find_first_not_of(" \t\r\n") != std::string::npos) {
             auto notice = transcript.begin() + cut.notice_index;
             const auto turn = notice == transcript.end() ? rt.snap.open_turn : notice->turn;
             transcript.insert(notice, SessionSnapshot::TranscriptItem{
                 SessionSnapshot::TranscriptItem::Kind::AiText, turn, std::move(cut.tail), cut.peer});
+            rt.output_checkpoint_before = transcript.stored_as();
             for (auto& pending : cuts) ++pending.notice_index;
             rt.snap.growing_continuing = true;
         }
