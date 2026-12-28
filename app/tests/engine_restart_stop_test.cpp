@@ -688,7 +688,8 @@ void test_cut_mail_precedes_the_person_prompt_queued_behind_it() {
     CHECK(box.eng->bus().delivery_status("ivy", id).find("DELIVERED") != std::string::npos);
 }
 
-// An orderly close checkpoints an unwritten steer in the driver queue; written mail goes back to the bus.
+// An orderly stop checkpoints an unwritten steer in the driver queue. Written mail goes back to the bus,
+// with its warning, and still precedes the later unwritten steer when the server reopens.
 void test_cut_mail_distinguishes_a_held_steer() {
     constexpr auto written_body = "MAIL-WRITTEN-STEER";
     constexpr auto held_body = "MAIL-HELD-STEER";
@@ -733,9 +734,12 @@ void test_cut_mail_distinguishes_a_held_steer() {
     const auto* before = box.eng->drivers().session(sid);
     CHECK(before && before->open_turn != 0 && before->pending_steers.size() == 1);
 
-    box.host.finish_antigravity_prompts();
-    if (!box.restart_server()) { CHECK(false); return; }
+    box.eng->stop();
+    CHECK(box.count_from(0, held_body) == 0);
     const auto replay = box.host.writes().size();
+    box.host.finish_antigravity_prompts();
+    box.eng = std::make_unique<engine::UnifiedServerEngine>(box.cfg);
+    if (!box.eng->open(/*is_restart_recovery=*/true, /*live_drivers=*/nullptr).ok()) { CHECK(false); return; }
     const auto written_wait = status(written);
     const auto held_wait = status(held);
     CHECK(written_wait.find("QUEUED") != std::string::npos &&
@@ -757,6 +761,17 @@ void test_cut_mail_distinguishes_a_held_steer() {
     CHECK(box.count_from(replay, held_body) == 1);
     CHECK(saw_marked_replay(box, replay, written_body));
     CHECK(!saw_marked_replay(box, replay, held_body));
+    const auto& writes = box.host.writes();
+    const auto replay_start = writes.begin() + static_cast<std::ptrdiff_t>(replay);
+    const auto written_again = std::find_if(replay_start, writes.end(), [&](const std::string& line) {
+        return line.find(written_body) != std::string::npos;
+    });
+    const auto held_first_write = std::find_if(replay_start, writes.end(), [&](const std::string& line) {
+        return line.find(held_body) != std::string::npos;
+    });
+    CHECK(written_again != writes.end() && held_first_write != writes.end() &&
+          (written_again < held_first_write ||
+           (written_again == held_first_write && written_again->find(written_body) < held_first_write->find(held_body))));
     CHECK(status(written).find("DELIVERED") != std::string::npos);
     CHECK(status(held).find("DELIVERED") != std::string::npos);
 }
