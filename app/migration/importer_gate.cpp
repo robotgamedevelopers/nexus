@@ -380,12 +380,9 @@ public:
             owed_[rec.key] = std::move(o);
         }
         for (const auto& rec : st_.list(kV1GatedEndedWorkKind)) {
-            store::SchemaVersion v;
-            store::AdditiveRecordView view;
-            if (!store::AdditiveRecordView::parse(store::ByteSpan(rec.value), v, view).is_ok() || !view.str(0)) {
+            if (!decode_ended_work(store::ByteSpan(rec.value), ended_[rec.key])) {
                 return Status::Corrupt("release: the notice of ended work of session " + rec.key + " does not parse");
             }
-            ended_[rec.key] = *view.str(0);
         }
         std::vector<std::string> sessions;
         for (const auto& [id, o] : owed_) sessions.push_back(id);
@@ -489,7 +486,7 @@ private:
                 if (o.open_turn == 0) {
                     // In the words v2's own restart recovery uses (DriverSessionManager::recover_from_store).
                     ++snap.return_owed;
-                    snap.owe_returned("RETURNED: nexus-server restarted before your previous driver/turn ended; verify background work.");
+                    snap.last_return_notice = "RETURNED: nexus-server restarted before your previous driver/turn ended; verify background work.";
                     ++rep_.interrupted;
                 }
                 if (!snap.stopped_by_person) front.push_back(Queued{std::string(kV1InterruptedPrompt), false, true});
@@ -544,12 +541,10 @@ private:
             snap.queue.erase(std::remove_if(snap.queue.begin(), snap.queue.end(), go_on), snap.queue.end());
         }
         if (const auto it = ended_.find(id); it != ended_.end()) {
-            // Told ahead of the session's next prompt, whoever's, and until a turn that carried it is answered, with the word
-            // of a turn the stop cut behind it. A driver v2 had started on the import and never saw end is cut with it.
+            // A driver v2 had started on the import and never saw end is cut with it.
             if (snap.open_turn != 0 || snap.durable_live) snap.cut_by_restart();
-            snap.last_return_notice = it->second + (snap.return_owed == 0 ? "" : "]\n\n[" + snap.last_return_notice);
-            if (snap.return_owed == 0) snap.return_owed = 1;
-            snap.return_carried = false;
+            if (snap.ended.empty()) snap.ended = it->second;
+            else snap.ended.note(it->second.lines, snap.next_turn);
         }
         // v1's owed work is older than anything v2 queued for the session since the import: it goes first.
         for (auto q = front.rbegin(); q != front.rend(); ++q) snap.queue.push_front(std::move(*q));
@@ -565,7 +560,7 @@ private:
     std::set<std::string> archived_;
     std::map<std::string, std::vector<bus::BusMessage>> held_;
     std::map<std::string, Owed> owed_;
-    std::map<std::string, std::string> ended_;  // session: the notice
+    std::map<std::string, drivers::EndedWorkNotice> ended_;  // by session
     std::vector<std::pair<std::uint64_t, drivers::SessionSnapshot>> sessions_;   // each with the version it was read at
 };
 

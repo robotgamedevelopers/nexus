@@ -107,12 +107,10 @@ struct Opened {
     // The notice of ended work held back for a session.
     std::string ended(const std::string& id) const {
         store::Record rec;
-        store::SchemaVersion v;
-        store::AdditiveRecordView f;
-        return st->get_into(kV1GatedEndedWorkKind, id, rec) &&
-                       store::AdditiveRecordView::parse(store::ByteSpan(rec.value), v, f).is_ok()
-                   ? f.str(0).value_or("")
-                   : std::string();
+        drivers::EndedWorkNotice n;
+        if (!st->get_into(kV1GatedEndedWorkKind, id, rec) || !decode_ended_work(store::ByteSpan(rec.value), n)) return {};
+        const std::string block = n.block();  // "[...]" and an empty line
+        return block.size() < 4 ? block : block.substr(1, block.size() - 4);
     }
     drivers::SessionSnapshot session(const std::string& id) const {
         store::Record rec;
@@ -229,10 +227,11 @@ void whole() {
     check(v2.st->list(kV1GatedEndedWorkKind).empty() && v2.st->list(kV1GatedMailKind).empty(), "nothing is held back");
     for (const char* id : {"1", "2"}) {
         const auto s = v2.session(id);
-        check(s.return_owed == 1 && s.open_turn == 0 && s.driver_down && !s.durable_live && !s.return_carried &&
-                  s.last_return_notice.find("nexus: notice ended-work-") == 0 &&
-                  s.last_return_notice.find("]\n\n[RETURNED: nexus-server restarted") != std::string::npos,
-              std::string("session ") + id + " is owed its notice, then the word of its cut turn: " + s.last_return_notice);
+        check(s.return_owed == 1 && s.open_turn == 0 && !s.driver_down && !s.durable_live && !s.return_carried &&
+                  s.last_return_notice.rfind("RETURNED: nexus-server restarted", 0) == 0,
+              std::string("session ") + id + " is owed the word of its cut turn: " + s.last_return_notice);
+        check(s.ended.owed() && s.ended.block().rfind("[nexus: notice ended-work-", 0) == 0,
+              std::string("session ") + id + " is owed its notice, which nexus_own lists: " + s.ended.block());
     }
     check(v2.st->close().is_ok(), "the store closes");
     v2.st.reset();

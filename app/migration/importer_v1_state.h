@@ -5,6 +5,7 @@
 #include "importer.h"
 #include "v1_types.h"
 
+#include "../drivers/ended_work.h"
 #include "../store/store.h"
 
 #include <cstddef>
@@ -64,9 +65,11 @@ std::vector<std::string> v1_waiting_prompts(const V1StoreState& store, std::uint
 // in the transcript: the prompt to give. Empty for an AI that is not off duty (importer_bus_messages.cpp).
 std::map<std::size_t, std::string> v1_mail_off_duty(const V1StoreState& store, std::uint64_t id, const V1Session& s, bool gone);
 
-// The notice of ended work v1 owes a session, in the words its next start would send, without the brackets round it; empty
-// when it owes none (importer_ended_work.cpp).
-std::string v1_ended_work_notice(const V1DriverState& driver);
+// The notice of ended work v1 owes a session, as its next start would send it; empty when it owes none
+// (importer_ended_work.cpp). And its record while the gate holds it back (kV1GatedEndedWorkKind).
+drivers::EndedWorkNotice v1_ended_work(const V1DriverState& driver);
+store::Bytes encode_ended_work(const drivers::EndedWorkNotice& notice);
+[[nodiscard]] bool decode_ended_work(store::ByteSpan raw, drivers::EndedWorkNotice& out);
 
 // The id of the nexus AI's message a prompt gives, by its own header, its first line (v1.0.80 src/sync/bus_peer.h
 // busHeaderId); empty for any other prompt.

@@ -260,10 +260,10 @@ int counts(const std::string& dir) {
 
     std::vector<std::string> lines, ended;
     for (const auto& r : st->list(mig::kV1GatedEndedWorkKind)) {
-        store::SchemaVersion v;
-        store::AdditiveRecordView f;
-        if (!store::AdditiveRecordView::parse(store::ByteSpan(r.value), v, f).is_ok()) return fail("a notice does not read");
-        ended.push_back(r.key + " " + mig::sha256_hex_str("[" + f.str(0).value_or("") + "]") + "\n");
+        drivers::EndedWorkNotice n;
+        if (!mig::decode_ended_work(store::ByteSpan(r.value), n)) return fail("a notice does not read");
+        const std::string block = n.block();
+        ended.push_back(r.key + " " + mig::sha256_hex_str(block.substr(0, block.size() - 2)) + "\n");  // less its empty line
     }
     std::size_t delivered = 0, returned = 0, held = 0;
     for (const char* kind : {"bus.msg", mig::kV1GatedMailKind}) {

@@ -7,9 +7,9 @@
 // (src/server/supervisor.cpp, the constructor, noteEndedWork, endedWorkBlock).
 //
 // What maps to what: v2 gives a driver's session what it is owed ahead of its next prompt, whoever's, and opens no turn for
-// it (app/drivers/sessions.cpp turn_prompt, SessionSnapshot::last_return_notice), as v1 does; it is kept until a turn that
+// it (app/drivers/ended_work.h, SessionSnapshot::ended), as v1 does; it is kept until a turn that
 // carried it is answered. v1 may still give it itself, so the import keeps it under kV1GatedEndedWorkKind, keyed by the
-// session, and the gate puts it there once v1 is stopped, ahead of the word of a turn the stop cut.
+// session, and the gate puts it there once v1 is stopped; nexus_own lists it and releases it, as in v1.
 #include "importer.h"
 #include "importer_v1_state.h"
 #include "importer_v2_bus.h"
@@ -26,25 +26,6 @@ namespace nexus::app::migration {
 namespace {
 
 constexpr std::string_view kKind = "ended_work";
-constexpr std::string_view kUpdate = " (an update: newer evidence than an earlier notice gave)";  // sync/ledger.h
-constexpr std::string_view kDriverUnseen =
-    "your previous driver, and the background programs and sub-agents it ran: unknown. nexus did not see that driver end "
-    "(the server ended without ending it: a crash, a kill, a power loss or a failed swap), so it cannot say whether any of "
-    "it still runs, or how it ended; check before starting anything again";
-
-// v1.0.80 src/sync/ledger.cpp supersedeEndedWork: a newer line replaces the one about the same process ("zsh (pid 7): ").
-void supersede(std::vector<std::string>& lines, const std::vector<std::string>& later) {
-    for (const std::string& update : later) {
-        const auto end = update.find("): ");
-        const std::string key = end == std::string::npos ? std::string() : update.substr(0, end + 3);
-        const auto it = key.empty() ? lines.end() : std::find_if(lines.begin(), lines.end(), [&](const std::string& l) {
-            return l.compare(0, key.size(), key) == 0;
-        });
-        if (it != lines.end()) *it = update + std::string(kUpdate);
-        else lines.push_back(update + std::string(kUpdate));
-    }
-}
-
 class EndedWorkKind final : public ImportKind {
 public:
     std::string_view name() const noexcept override { return kKind; }
@@ -54,11 +35,9 @@ public:
         V1StoreState store;
         if (const Status st = read_v1_session_store(v1, kKind, store); !st.ok()) return st;
         for (const auto& [id, s] : store.sessions) {
-            const std::string notice = v1_ended_work_notice(s.driver);
+            const drivers::EndedWorkNotice notice = v1_ended_work(s.driver);
             if (notice.empty()) continue;
-            store::AdditiveRecordBuilder rec;
-            rec.add_str(notice);
-            const store::Bytes b = rec.finish();
+            const store::Bytes b = encode_ended_work(notice);
             owed_.push_back(V2Put{kV1GatedEndedWorkKind, std::to_string(id), std::string(b.begin(), b.end()), {}});
         }
         return Status::Ok();
@@ -81,23 +60,39 @@ private:
 
 }  // namespace
 
-std::string v1_ended_work_notice(const V1DriverState& d) {
-    std::vector<std::string> lines = d.ended_work;
-    unsigned repeat = d.ended_work_repeat;
-    if (d.ended_work_turn != 0) {
-        repeat = 1;
-        supersede(lines, d.ended_work_later);
+drivers::EndedWorkNotice v1_ended_work(const V1DriverState& d) {
+    drivers::EndedWorkNotice n;
+    n.lines = d.ended_work;
+    n.id = d.ended_work_id;
+    n.turn = d.ended_work_turn;
+    n.repeat = d.ended_work_repeat;
+    n.later = d.ended_work_later;
+    if (n.turn != 0) n.resend(1);
+    if (d.driver_live) n.note({drivers::unseen_end_line()}, d.next_turn);
+    if (!n.empty() && n.id == 0) n.id = d.next_turn;
+    return n;
+}
+
+store::Bytes encode_ended_work(const drivers::EndedWorkNotice& n) {
+    store::AdditiveRecordBuilder rec;
+    rec.add_u64(n.id).add_u64(n.repeat).add_u64(n.lines.size());
+    for (const std::string& line : n.lines) rec.add_str(line);
+    return rec.finish();
+}
+
+bool decode_ended_work(store::ByteSpan raw, drivers::EndedWorkNotice& out) {
+    out = {};
+    store::SchemaVersion v;
+    store::AdditiveRecordView f;
+    if (!store::AdditiveRecordView::parse(raw, v, f).is_ok() || !f.u64(0) || !f.u64(1) || !f.u64(2)) return false;
+    out.id = *f.u64(0);
+    out.repeat = static_cast<std::uint8_t>(*f.u64(1));
+    for (std::uint64_t i = 0; i < *f.u64(2); ++i) {
+        const auto line = f.str(3 + i);
+        if (!line) return false;
+        out.lines.push_back(*line);
     }
-    if (d.driver_live) lines.emplace_back(kDriverUnseen);
-    if (lines.empty()) return {};
-    std::string text = "nexus: notice ended-work-" + std::to_string(d.ended_work_id != 0 ? d.ended_work_id : d.next_turn) +
-                       ", what became of your previous driver's background work";
-    if (repeat == 1) text += "; possibly repeated (nexus restarted before it was confirmed)";
-    if (repeat == 2) text += "; possibly repeated (its driver ended before it was confirmed)";
-    text += ". nexus started none of it again for you, and reading this starts nothing; start again only what you still need, "
-            "after checking that it is not still running:";
-    for (const std::string& line : lines) text += "\n- " + line;
-    return text;
+    return !out.empty();
 }
 
 std::unique_ptr<ImportKind> make_ended_work_kind() { return std::make_unique<EndedWorkKind>(); }

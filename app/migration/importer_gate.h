@@ -35,7 +35,7 @@
 //                         no second entry; the person's queued prompts get theirs when sent. A prompt is another AI's by
 //                         v1's busPrompt rule (src/sync/bus_peer.h). A waiting goal clear (v1 kPendingGoalClear) is
 //                         dropped, with a notice: v2 pursues no goals.
-//   ended work            each kV1GatedEndedWorkKind record is what its session's driver is owed first (last_return_notice),
+//   ended work            each kV1GatedEndedWorkKind record is what its session's driver is owed first (SessionSnapshot::ended),
 //                         given ahead of its next prompt and opening no turn. When v1 had a turn open as well, that turn is
 //                         cut here, in the words of v2's restart recovery, which would write them over the notice.
 //   the gated records     erased. A second release finds nothing and is Ok with every count 0.
