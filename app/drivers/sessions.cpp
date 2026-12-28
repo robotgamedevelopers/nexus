@@ -3074,7 +3074,7 @@ Status DriverSessionManager::keep_refused_prompt(Runtime& rt, std::string_view p
     const std::string code = rt.snap.last_error_code;
     const std::string message = rt.snap.last_error_message;
     SessionSnapshot::QueuedPrompt kept{std::move(scrubbed), false, false};
-    kept.resumes_stopped_session = stopped || await;
+    kept.resumes_stopped_session = stopped || await || (ai_stopped_ && ai_stopped_(rt.snap.config.ai_name));
     if (first) rt.snap.queue.push_front(std::move(kept));
     else rt.snap.queue.push_back(std::move(kept));
     rt.snap.stopped_by_person = false;
@@ -3153,7 +3153,7 @@ Status DriverSessionManager::submit_prompt_internal(const std::string& session_i
             return ps;
         }
         // Acceptance gives this queue the only copy. Existing driver readiness and account gates govern draining it.
-        if (rt.snap.driver_down) rt.work_owed = true;
+        if (give->startup_replay || rt.snap.driver_down) rt.work_owed = true;
         else (void)drain_queue_internal(rt, effective_now);
         return Status::ok();
     }
@@ -3161,7 +3161,8 @@ Status DriverSessionManager::submit_prompt_internal(const std::string& session_i
     // Stopped by the person (stop_rule.h): another AI's prompt waits in the queue, held, until the person prompts;
     // the person's prompt ends the stop and goes first, ahead of everything that waited (v1 #1272, #1295).
     bool person_first = false;
-    if (rt.snap.stopped_by_person || rt.snap.await_person) {
+    const bool lifts_ai_stop = !is_peer && ai_stopped_ && ai_stopped_(rt.snap.config.ai_name);
+    if (rt.snap.stopped_by_person || rt.snap.await_person || lifts_ai_stop) {
         if (is_peer) {
             std::string scrubbed = scrub_text(prompt);
             if (!queued_prompt_fits(rt, scrubbed, is_peer)) return Status::refused(std::string(kPromptLineTooLarge));

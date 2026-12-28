@@ -2080,6 +2080,7 @@ DispatchReport BusEngine::dispatch_session(std::uint64_t session_id, DispatchScr
     scratch.req.peer_mail = false;
     scratch.req.includes_unknown_peer = false;
     scratch.req.replay_order = 0;
+    scratch.req.startup_replay = replay_only;
     std::uint64_t attempt_id = 0;
     // MSVC allocates a sentinel even for an empty set. Keep idle dispatch allocation-free.
     std::optional<std::set<std::uint64_t>> included_unknown;

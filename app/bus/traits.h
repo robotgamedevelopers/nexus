@@ -364,6 +364,7 @@ struct WakeDeliveryRequest {
     // An earlier message's body was included with its unknown-delivery warning.
     bool includes_unknown_peer = false;
     std::uint64_t replay_order = 0;  // nonzero only for a restored cut-mail batch
+    bool startup_replay = false;     // stage durably before processing window input
 };
 
 // WakeDeliveryOutcome::retry_at_ms: not again until new mail for the session, or a change of its AI's holds.

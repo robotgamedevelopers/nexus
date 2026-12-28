@@ -97,7 +97,7 @@ bus::WakeDeliveryOutcome EngineBusWakeSink::deliver(const bus::WakeDeliveryReque
     }
     // The driver's record that first holds this prompt carries the bus attempt (bus_given.h).
     const drivers::BusGive give{req.session_id, req.expected_attempt,
-                                req.peer_mail || req.includes_unknown_peer, req.replay_order};
+                                req.peer_mail || req.includes_unknown_peer, req.replay_order, req.startup_replay};
     if (!replay && snap->open_turn != 0) {
         if (req.is_turn_open_steer) {
             const auto st = drivers_.steer_bus_turn(sid, req.prompt, give, req.bus_shown);
