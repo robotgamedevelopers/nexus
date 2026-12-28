@@ -5,12 +5,16 @@
 #include "app/engine/engine.h"
 #include "app/sync/prompt_outbox.h"
 #include "app/drivers/protocol.h"
+#include "app/drivers/json.h"
 
-#include <cstdio>
+#include <algorithm>
 #include <charconv>
-#include <optional>
+#include <cstddef>
+#include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <memory>
+#include <optional>
 #include <string>
 #include <unistd.h>
 #include <vector>
@@ -57,6 +61,17 @@ public:
     explicit Host(bool fail_second_b) : fail_second_b_(fail_second_b) {
         inner_.set_reply_handler([this](std::string_view line) {
             writes_.emplace_back(line);
+            if (!antigravity_) return std::vector<std::string>{};
+            dr::JsonValue request;
+            if (!dr::parse_json(line, request).is_ok()) return std::vector<std::string>{};
+            const auto id = request.get_u64("id");
+            const auto method = request.get_str("method");
+            if (!id) return std::vector<std::string>{};
+            const std::string reply = R"({"jsonrpc":"2.0","id":)" + std::to_string(*id) + R"(,"result":)";
+            if (method == "session/new" || method == "session/load")
+                return std::vector<std::string>{reply + R"({"sessionId":"cut-mail-fixture"}})"};
+            if (finish_antigravity_ && method == "session/prompt")
+                return std::vector<std::string>{reply + R"({"stopReason":"end_turn"}})"};
             return std::vector<std::string>{};
         });
     }
@@ -68,12 +83,20 @@ public:
         return inner_.spawn(spec, preserve_fds, out);
     }
     const std::vector<std::string>& writes() const { return writes_; }
+    void speak_antigravity() {
+        antigravity_ = true;
+    }
+    void finish_antigravity_prompts() {
+        finish_antigravity_ = true;
+    }
     dr::MockProcessHost& inner() { return inner_; }
 
 private:
     dr::MockProcessHost inner_;
     std::vector<std::string> writes_;
     bool fail_second_b_ = false;
+    bool antigravity_ = false;
+    bool finish_antigravity_ = false;
     int b_spawns_ = 0;
 };
 
@@ -81,6 +104,7 @@ struct Box {
     std::filesystem::path dir;
     bus::ManualClock clock;
     Host host;
+    engine::EngineConfig config;
     std::unique_ptr<engine::UnifiedServerEngine> eng;
     std::uint64_t seq = 0;
     std::vector<std::string> sessions;
@@ -97,12 +121,18 @@ struct Box {
         cfg.allow_window_prompt = [](const std::string&, const std::string&) { return true; };
         cfg.clock_override = &clock;
         cfg.driver_process_host_override = &host;
-        eng = std::make_unique<engine::UnifiedServerEngine>(cfg);
+        config = cfg;
+        eng = std::make_unique<engine::UnifiedServerEngine>(config);
     }
     ~Box() {
         if (eng) eng->close();
         std::error_code ec;
         std::filesystem::remove_all(dir, ec);
+    }
+    bool restart_server() {
+        eng->close();
+        eng = std::make_unique<engine::UnifiedServerEngine>(config);
+        return eng->open(/*is_restart_recovery=*/true, /*live_drivers=*/nullptr).ok();
     }
     bool open_engine() { return eng && !dir.empty() && eng->open().ok(); }
     bool add_ai(const std::string& name) {
@@ -110,14 +140,16 @@ struct Box {
         if (!eng->vault().create_seat_identity(name, name, vault::Owner{"made-up-owner"}, id, true, false).ok()) return false;
         return eng->bus().add_ai(name).ok;
     }
-    std::string open_session(const std::string& ai, const std::string& slug, const std::string& project) {
+    std::string open_session(const std::string& ai, const std::string& slug, const std::string& project,
+                             dr::Harness harness = dr::Harness::Mock) {
         std::uint64_t sid = 0;
         if (!eng->bus().open_session(ai, sid, slug, "local", true).ok) return {};
         dr::SessionConfig c;
         c.session_id = std::to_string(sid);
         c.ai_name = ai;
-        c.harness = dr::Harness::Mock;
+        c.harness = harness;
         c.binary = "/bin/mock";
+        if (harness == dr::Harness::Antigravity) c.include_project_tools = false;
         c.project_dir = project;
         std::error_code ec;
         std::filesystem::create_directories(c.project_dir, ec);
@@ -286,6 +318,213 @@ void test_restart_delivers_held_mail_once() {
     CHECK(box.count_from(from, "HELD-BUS-MAIL") == 1);
 }
 
+constexpr const char* kAgain = "this message is given to you again. A restart of nexus cut the turn";
+
+bool marked_replay(const std::string& write, const std::string& body) {
+    const auto at = write.find(body);
+    if (at == std::string::npos) return false;
+    const auto after = at + body.size();
+    const auto notice = write.find(kAgain, after);
+    return notice != std::string::npos && notice < write.find("MAIL-", after);
+}
+
+bool saw_marked_replay(const Box& box, std::size_t from, const std::string& body) {
+    const auto& writes = box.host.writes();
+    return std::any_of(writes.begin() + static_cast<std::ptrdiff_t>(from), writes.end(),
+                       [&](const std::string& write) { return marked_replay(write, body); });
+}
+
+// v1 Hub::cutTurnMail (hub.cpp:2175-2216): mail in the turn a restart cut is given once more, saying so, with nobody
+// prompting; its sender reads that it waits again, not DELIVERED. Mail of a turn that ended is never given again.
+void test_a_cut_turns_mail_is_given_again() {
+    Box box("cutmail", false);
+    if (!box.open_engine()) { CHECK(false); return; }
+    CHECK(box.add_ai("wren"));
+    CHECK(box.add_ai("ivy"));
+    const std::string a = box.open_session("wren", "main", (box.dir / "wren").string());
+    CHECK(!a.empty());
+    if (a.empty()) return;
+    CHECK(!box.open_session("ivy", "main", (box.dir / "ivy").string()).empty());
+    const auto send = [&](const char* body) {
+        const std::string sent = box.eng->handle_rpc(
+            "ivy", std::string(R"({"op":"bus.send","to":"wren","subject":"hello","body":")") + body + R"("})");
+        box.settle();
+        return mid_of(sent);
+    };
+    const auto status = [&](const std::string& id) {
+        return box.eng->handle_rpc("ivy", R"({"op":"bus.status","message_id":")" + id + R"("})");
+    };
+    const std::string ended = send("MAIL-OF-AN-ENDED-TURN");
+    CHECK(box.count_from(0, "MAIL-OF-AN-ENDED-TURN") == 1);
+    const auto first_turn = box.eng->drivers().session(a)->open_turn;
+    CHECK(first_turn != 0);
+    if (first_turn == 0) return;
+    box.done(first_turn);
+    box.settle();
+    CHECK(box.eng->drivers().session(a)->open_turn == 0);
+    const std::string opened = send("MAIL-THAT-OPENED");
+    const std::string steered = send("MAIL-STEERED-IN");
+    CHECK(box.eng->drivers().session(a)->open_turn != 0);
+    CHECK(box.count_from(0, "MAIL-THAT-OPENED") == 1 && box.count_from(0, "MAIL-STEERED-IN") == 1);
+    CHECK(status(opened).find("DELIVERED") != std::string::npos);
+
+    if (!box.restart_server()) { CHECK(false); return; }
+    for (const auto& id : {opened, steered}) {
+        CHECK(status(id).find("QUEUED") != std::string::npos && status(id).find("nexus gives it again") != std::string::npos);
+    }
+    CHECK(status(ended).find("DELIVERED") != std::string::npos);
+    const auto from = box.host.writes().size();
+    box.settle();
+    CHECK(box.count_from(from, "MAIL-THAT-OPENED") == 1 && box.count_from(from, "MAIL-STEERED-IN") == 1);
+    CHECK(saw_marked_replay(box, from, "MAIL-THAT-OPENED"));
+    CHECK(saw_marked_replay(box, from, "MAIL-STEERED-IN"));
+    CHECK(box.count_from(from, "MAIL-OF-AN-ENDED-TURN") == 0);
+    CHECK(status(opened).find("DELIVERED") != std::string::npos);
+
+    // Cut again before it ended: given again; ended, then a restart: not.
+    if (!box.restart_server()) { CHECK(false); return; }
+    const auto second = box.host.writes().size();
+    box.settle();
+    CHECK(box.count_from(second, "MAIL-THAT-OPENED") == 1);
+    CHECK(box.count_from(second, "MAIL-STEERED-IN") == 1);
+    CHECK(saw_marked_replay(box, second, "MAIL-THAT-OPENED"));
+    CHECK(saw_marked_replay(box, second, "MAIL-STEERED-IN"));
+    for (int i = 0; i < 4 && box.eng->drivers().session(a)->open_turn != 0; ++i) {
+        box.done(box.eng->drivers().session(a)->open_turn);
+        box.settle();
+    }
+    if (!box.restart_server()) { CHECK(false); return; }
+    const auto third = box.host.writes().size();
+    box.settle();
+    CHECK(box.count_from(third, "MAIL-") == 0);
+}
+
+// Both steers are delivered to the manager. Only the first was written to its driver before the cold restart.
+void test_cut_mail_distinguishes_a_held_steer() {
+    constexpr auto written_body = "MAIL-WRITTEN-STEER";
+    constexpr auto held_body = "MAIL-HELD-STEER";
+    Box box("cut-held-steer", false);
+    box.host.speak_antigravity();
+    if (!box.open_engine()) { CHECK(false); return; }
+    CHECK(box.add_ai("wren"));
+    CHECK(box.add_ai("ivy"));
+    const auto sid = box.open_session("wren", "main", (box.dir / "wren").string(), dr::Harness::Antigravity);
+    CHECK(!sid.empty());
+    if (sid.empty()) return;
+    CHECK(!box.open_session("ivy", "main", (box.dir / "ivy").string()).empty());
+    CHECK(box.eng->bus().set_duty("wren", bus::Duty::On).ok);
+    box.settle();
+
+    CHECK(submit_window_prompt(*box.eng, box.seq, sid, "start a turn"));
+    box.settle();
+    box.host.inner().enqueue_stdout_all(
+        R"({"method":"session/update","params":{"sessionId":"cut-mail-fixture","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"working"}}}})");
+    box.settle();
+    box.clock.advance(1'000);
+    box.settle();
+
+    const auto send = [&](const char* body) {
+        auto id = mid_of(box.eng->handle_rpc(
+            "ivy", std::string(R"({"op":"bus.send","to":"wren","subject":"hello","body":")") + body + R"("})"));
+        CHECK(!id.empty());
+        box.settle();
+        return id;
+    };
+    const auto status = [&](const std::string& id) {
+        return box.eng->bus().delivery_status("ivy", id);
+    };
+    const auto written = send(written_body);
+    CHECK(status(written).find("DELIVERED") != std::string::npos);
+    CHECK(box.count_from(0, written_body) == 1);
+
+    CHECK(box.eng->drivers().begin_mcp_wait(sid, "fixture-wait").is_ok());
+    const auto held = send(held_body);
+    CHECK(status(held).find("DELIVERED") != std::string::npos);
+    CHECK(box.count_from(0, held_body) == 0);
+    const auto* before = box.eng->drivers().session(sid);
+    CHECK(before && before->open_turn != 0 && before->pending_steers.size() == 1);
+
+    box.host.finish_antigravity_prompts();
+    if (!box.restart_server()) { CHECK(false); return; }
+    const auto replay = box.host.writes().size();
+    const auto written_wait = status(written);
+    const auto held_wait = status(held);
+    CHECK(written_wait.find("QUEUED") != std::string::npos &&
+          written_wait.find("nexus gives it again") != std::string::npos);
+    CHECK(held_wait.find("QUEUED") != std::string::npos &&
+          held_wait.find("nexus gives it again") == std::string::npos);
+    const auto* recovered = box.eng->drivers().session(sid);
+    CHECK(recovered);
+    if (recovered) {
+        CHECK(std::none_of(recovered->queue.begin(), recovered->queue.end(), [&](const auto& prompt) {
+            return prompt.text.find(held_body) != std::string::npos;
+        }));
+    }
+    for (int i = 0; i < 12; ++i) {
+        box.clock.advance(1'000);
+        box.settle();
+    }
+    CHECK(box.count_from(replay, written_body) == 1);
+    CHECK(box.count_from(replay, held_body) == 1);
+    CHECK(saw_marked_replay(box, replay, written_body));
+    CHECK(!saw_marked_replay(box, replay, held_body));
+    CHECK(status(written).find("DELIVERED") != std::string::npos);
+    CHECK(status(held).find("DELIVERED") != std::string::npos);
+}
+
+// v1's turnMail names mail alone: a wake an AI set for itself opens a turn, and a restart that cuts it gives it no
+// second time.
+void test_a_cut_turns_wake_is_not_given_again() {
+    Box box("cutwake", false);
+    if (!box.open_engine()) { CHECK(false); return; }
+    CHECK(box.add_ai("wren"));
+    const std::string a = box.open_session("wren", "main", (box.dir / "wren").string());
+    CHECK(!a.empty());
+    if (a.empty()) return;
+    bus::ScheduleRequest wake;
+    wake.from_session = std::strtoull(a.c_str(), nullptr, 10);
+    wake.to = "wren";
+    wake.subject = "later";
+    wake.body = "OWN-WAKE";
+    wake.in = "5m";
+    CHECK(box.eng->bus().schedule(wake).status.ok);
+    box.clock.advance(6 * 60 * 1000);
+    box.settle();
+    CHECK(box.count_from(0, "OWN-WAKE") == 1 && box.eng->drivers().session(a)->open_turn != 0);
+    if (!box.restart_server()) { CHECK(false); return; }
+    const auto from = box.host.writes().size();
+    box.settle();
+    CHECK(box.count_from(from, "OWN-WAKE") == 0);
+}
+
+// Stopped by the person in that turn: the mail waits for the person's prompt, through the restart.
+void test_a_stopped_ais_cut_mail_waits() {
+    Box box("cutstop", false);
+    if (!box.open_engine()) { CHECK(false); return; }
+    CHECK(box.add_ai("wren"));
+    CHECK(box.add_ai("ivy"));
+    const std::string a = box.open_session("wren", "main", (box.dir / "wren").string());
+    CHECK(!box.open_session("ivy", "main", (box.dir / "ivy").string()).empty());
+    CHECK(!mid_of(box.eng->handle_rpc(
+        "ivy", R"({"op":"bus.send","to":"wren","subject":"hello","body":"MAIL-STOPPED"})")).empty());
+    box.settle();
+    CHECK(box.count_from(0, "MAIL-STOPPED") == 1);
+    CHECK(submit_window_prompt(*box.eng, box.seq, a, "/stop"));
+    box.settle();
+    if (!box.restart_server()) { CHECK(false); return; }
+    box.settle();
+    CHECK(box.count_from(0, "MAIL-STOPPED") == 1 && !box.eng->drivers().session(a)->driver_alive);
+    const auto from = box.host.writes().size();
+    CHECK(submit_window_prompt(*box.eng, box.seq, a, "go on"));
+    for (int i = 0; i < 4; ++i) {
+        box.settle();
+        if (const auto t = box.eng->drivers().session(a)->open_turn; t != 0) box.done(t);
+    }
+    box.settle();
+    CHECK(box.count_from(from, "MAIL-STOPPED") == 1 && box.count_from(from, "go on") == 1);
+    CHECK(saw_marked_replay(box, from, "MAIL-STOPPED"));
+}
+
 // v1 hub.cpp:586-596, 6030-6040: "/stop all" is the blank slate of every session of the AI: both tabs stopped, their
 // queued prompts gone, another AI untouched.
 void test_stop_all_stops_every_tab() {
@@ -428,6 +667,10 @@ int main() {
     test_partial_start_keeps_the_bus_stopped();
     test_restart_delivers_held_mail_once();
     test_stop_all_stops_every_tab();
+    test_a_cut_turns_mail_is_given_again();
+    test_cut_mail_distinguishes_a_held_steer();
+    test_a_cut_turns_wake_is_not_given_again();
+    test_a_stopped_ais_cut_mail_waits();
     test_codex_boot_queue_is_accepted_once();
     if (g_failed != 0) {
         std::fprintf(stderr, "app_engine_restart_stop: %d checks, %d failed\n", g_checks, g_failed);
