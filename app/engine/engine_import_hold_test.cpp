@@ -10,6 +10,7 @@
 #include "app/bus/types.h"
 #include "app/engine/engine.h"
 #include "app/engine/import_hold.h"
+#include "app/engine/roster_settings.h"
 #include "app/migration/importer.h"
 #include "app/migration/importer_gate.h"
 #include "app/migration/tests/importer_v1_fixture.h"
@@ -74,6 +75,22 @@ void run(const std::string& base, bool at_open) {
     auto from = mig::testing::fixture_store_for_gate();
     from.raw_applied["nexus:stopped:birch"] = 1;  // the person's stop, made in v1
     mig::testing::make_v1_from(v1, from);
+    const std::string birch_home = base + "/birch-home";
+    fs::create_directories(birch_home);
+    {
+        std::string ais = mig::testing::fixture_ais();
+        char host[256] = {};
+        (void)::gethostname(host, sizeof host - 1);
+        const std::string name = "\"name\":\"birch\",";
+        const auto at = ais.find(name);
+        check(at != std::string::npos, "the fixture's roster has birch");
+        if (at != std::string::npos) {
+            ais.insert(at + name.size(), "\"instances\":[{\"name\":\"main\",\"machine\":\"" + ae::server_machine("", host) +
+                                             "\",\"dir\":\"" + birch_home + "\"}],");
+        }
+        mig::testing::fixture_put(v1 + "/nexus-config/ais.json", ais);
+        mig::testing::fixture_put(v1 + "/ais/birch/memory/MEMORY.md", "The shed key is under the pot.\n");
+    }
     const fs::path runs = fs::path(base) / "runs", child = fs::path(base) / "driver";
     {
         std::ofstream script(child);
@@ -118,6 +135,7 @@ done
     };
     auto eng = opened("the release");
     check(eng->import_held(), "it is held");
+    check(fs::exists(to + "/ais/birch/memory/MEMORY.md") && !fs::exists(birch_home + "/working-memory"), "an imported memory stays where it is");
     for (const char* id : {"1", "2"}) {
         drivers::SessionConfig dc = eng->drivers().session(id)->config;
         dc.harness = drivers::Harness::Mock;
@@ -171,6 +189,7 @@ done
     eng.reset();
     eng = opened("after it");
     check(!eng->import_held(), "and no later open is held");
+    check(fs::exists(birch_home + "/working-memory/MEMORY.md"), "and the memory is in its AI's home");
     eng->close();
 }
 

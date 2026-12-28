@@ -2404,7 +2404,7 @@ Status UnifiedServerEngine::open_components(
         const auto stored = drivers_->in_one_commit([&] {
             provisioned = provision_primary_drivers(loaded, binaries, cfg_.state_dir, cfg_.login_home, cfg_.machine_name,
                                                     bus_->snapshot(), launch_roster_.home_account,
-                                                    live_drivers == nullptr, *drivers_);
+                                                    live_drivers == nullptr && !import_held_, *drivers_);
             return drivers::Status::ok();
         });
         if (!provisioned.ok()) return provisioned;
