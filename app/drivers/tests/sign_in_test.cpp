@@ -1864,6 +1864,42 @@ void a_restart_whose_account_check_is_cut_waits() {
     CHECK(!r.mgr->start_waits("v1") && r.s("v1").driver_alive && !r.s("v1").stopped_by_person);
 }
 
+// What the network cut is asked about and goes on from by itself (sign_in.cpp): the recovery of a failed turn or a failed
+// start (recovery.cpp) is not owed beside it, or a second "go on" would be sent, and starts made while nothing answers.
+void what_the_network_cut_owes_no_recovery() {
+    {
+        Rig r;  // in a turn
+        claude_turn_fails(r, "authentication_failed", "getaddrinfo ENOTFOUND console.anthropic.com");
+        CHECK(!r.s("c1").go_on_owed && !r.s("c1").sign_in_held);
+        for (std::uint64_t t = 2000; t < 60'000; t += 500) r.poll("c1", t);
+        CHECK(r.host.wrote("The session was interrupted") <= 1);
+    }
+    for (Harness h : kRpcLogins) {  // as its session opens
+        Rig r;
+        Reach net;
+        net.on(r);
+        const Answers cut = open_answered_by(h, error_body(-32000, "Authentication required",
+                                                           R"({"cause":"dial tcp: lookup auth.x.ai: no such host"})"), true);
+        rpc_turn(r, h, cut);
+        const std::size_t spawns = r.host.spawns;
+        CHECK(!r.s("v1").sign_in_held && !r.s("v1").go_on_owed && r.s("v1").failed_starts == 0);
+        for (std::uint64_t t = 2000; t < 120'000; t += 500) r.poll("v1", t);
+        CHECK(r.host.spawns == spawns && net.asked.size() == 1);  // asked, and nothing starts until that is answered
+        // The provider answers each time, and the harness says each time that it does not: that ends.
+        rpc_answers(r, h, cut);
+        std::size_t answered = 0;
+        for (std::uint64_t t = 120'000; t < 900'000; t += 500) {
+            while (answered < net.asked.size()) CHECK(r.mgr->login_reach_answer("v1", net.asked[answered++], "", t).is_ok());
+            r.poll("v1", t);
+        }
+        const std::size_t ended = r.host.spawns;
+        for (std::uint64_t t = 900'000; t < 1'800'000; t += 500) r.poll("v1", t);
+        if (ended > spawns + 8) std::printf("%s: %zu starts\n", std::string(harness_name(h)).c_str(), ended - spawns);
+        CHECK(ended <= spawns + 8 && r.host.spawns == ended);
+        CHECK(!r.s("v1").sign_in_held && !r.s("v1").driver_alive && r.s("v1").last_turn_errored);
+    }
+}
+
 struct Case {
     const char* name;
     void (*run)();
@@ -1871,6 +1907,7 @@ struct Case {
 
 const Case kCases[] = {
     {"hold_on_no_credential", hold_on_no_credential},
+    {"what_the_network_cut_owes_no_recovery", what_the_network_cut_owes_no_recovery},
     {"a_restart_whose_account_check_is_cut_waits", a_restart_whose_account_check_is_cut_waits},
     {"held_driver_is_ended", held_driver_is_ended},
     {"person_prompt_after_hold_starts_again", person_prompt_after_hold_starts_again},

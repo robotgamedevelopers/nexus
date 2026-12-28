@@ -403,6 +403,7 @@ if(APP_DRIVERS_TESTS)
     set(app_drivers_sign_in_cases
         hold_on_no_credential
         a_restart_whose_account_check_is_cut_waits
+        what_the_network_cut_owes_no_recovery
         held_driver_is_ended
         person_prompt_after_hold_starts_again
         person_prompt_on_the_held_primary_is_refused
