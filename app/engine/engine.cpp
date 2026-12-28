@@ -2558,6 +2558,9 @@ Status UnifiedServerEngine::open_components(
     // never the shared work/ that holds every AI's dir. repo_root is no root at all: it holds scripts/*.star, which the
     // engine reloads and runs before every script call, and the human's checkout.
     bcfg.directory.ai_work_root_base = cfg_.state_dir + "/work";
+    bcfg.directory.resolve_ai_temp_dir = [tmp = cfg_.state_dir + "/tmp/"](const broker::CallerContext& caller) {
+        return caller.ai_name.empty() ? std::string() : tmp + caller.ai_name;  // project_shell.cpp's TMPDIR for it
+    };
     // And no copy root may overlap the engine's live Starlark tree or its state dir (outside the caller's own work dir),
     // whatever a root is named: checked by canonical path in the broker.
     if (!cfg_.repo_root.empty()) {
@@ -2603,6 +2606,7 @@ Status UnifiedServerEngine::open_components(
             bcfg.directory.fleet_known_hosts_source = ssh_home + "/.ssh/nova-fleet.known_hosts";
             // Part 5: v1's per-AI login keys (policy/ai_login.py pq_key_path), given to a run as its key file.
             bcfg.directory.ai_login_key_dir = ssh_home + "/.ssh/nexus-ai-login";
+            bcfg.directory.admin_login_key_dir = ssh_home + "/.ssh";
             // Row 1.19: action login's keys and known_hosts. The real home is ssh_login.cpp's own to find (no link in it).
             bcfg.directory.ssh_login_home = cfg_.ssh_home_override;
         }

@@ -445,6 +445,41 @@ void test_every_field_v1_had_reaches_its_handler() {
     eng.close();
 }
 
+// The board's files are the AI's own: from the directory its session works in or its temporary one, and saved into the first.
+void test_the_boards_files_are_the_ais_own() {
+#if !defined(_WIN32)
+    Rig rig;
+    engine::UnifiedServerEngine eng(rig.cfg);
+    CHECK(eng.open().ok());
+    rig.sessions(eng);
+    const fs::path works = rig.root / "work" / "emma", temp = fs::path(rig.cfg.state_dir) / "tmp" / "emma";
+    write_file(works / "plan.txt", "from where I work");
+    write_file(temp / "shot.txt", "from my temporary directory");
+    write_file(rig.root / "work" / "rowan" / "his.txt", "rowan's");
+    const auto post = [&](const std::string& file) {
+        const std::string said = text_of(eng.seat_endpoints()->send_virtual_request(
+            std::to_string(rig.emma), false,
+            R"({"jsonrpc":"2.0","id":)" + std::to_string(9000 + file.size()) +
+                R"(,"method":"tools/call","params":{"name":"nexus_bus_status","arguments":{"action":"board post","to":"emma","text":"t","attach":[")" +
+                file + R"("]}}})"));
+        std::printf("board post %s: %s\n", file.c_str(), said.c_str());
+        return said;
+    };
+    CHECK(has(post("plan.txt"), "with 1 file(s)"));
+    CHECK(has(post((temp / "shot.txt").string()), "with 1 file(s)"));
+    CHECK(!has(post((rig.root / "work" / "rowan" / "his.txt").string()), "with 1 file(s)"));
+    const std::string board = rig.call(eng, rig.emma, "nexus_bus_status", {{"action", "board"}});
+    const std::size_t at = board.find("nb-");
+    CHECK(at != std::string::npos);
+    fs::remove(works / "plan.txt");
+    for (std::size_t from = at; from != std::string::npos; from = board.find("nb-", from + 3)) {
+        (void)rig.call(eng, rig.emma, "nexus_bus_status", {{"action", "board save"}, {"id", board.substr(from, board.find_first_of(" \t\n:,", from) - from)}});
+    }
+    CHECK(read_file(works / "plan.txt") == "from where I work" && read_file(works / "shot.txt") == "from my temporary directory");
+    eng.close();
+#endif
+}
+
 // What nexus_own keeps is the stored ledger, the one the import fills: seen again after a restart, each AI's own.
 void test_what_an_ai_declared_is_there_after_a_restart() {
     Rig rig;
@@ -555,6 +590,7 @@ void test_each_harness_is_offered_v1s_tools() {
 }  // namespace
 
 int main() {
+    test_the_boards_files_are_the_ais_own();
     test_what_an_ai_declared_is_there_after_a_restart();
     test_each_harness_is_offered_v1s_tools();
     test_every_field_v1_had_reaches_its_handler();

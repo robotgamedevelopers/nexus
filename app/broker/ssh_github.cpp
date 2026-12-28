@@ -965,6 +965,7 @@ BrokerRunPlan plan_ssh(const CallerContext& caller, const JsonValue& args, const
     const std::vector<std::pair<const char*, std::string>> opts = {
         {"IdentitiesOnly=", "yes"}, {"IdentityFile=", with_key ? std::string(kBrokerKeyFileToken) : std::string("none")},
         {"IdentityAgent=", with_key ? std::string("none") : agent_sock}, {"BatchMode=", "yes"},
+        {"ConnectTimeout=", "15"},  // v1's SSH_OPTIONS: a machine that is down says so in seconds
         {"StrictHostKeyChecking=", "yes"}, {"UserKnownHostsFile=", known_hosts}, {"GlobalKnownHostsFile=", "/dev/null"},
         {"UpdateHostKeys=", "no"}, {"ClearAllForwardings=", "yes"}, {"ForwardAgent=", "no"},
         {"ForwardX11=", "no"}, {"PermitLocalCommand=", "no"}, {"ControlMaster=", "no"},
@@ -1034,6 +1035,7 @@ BrokerRunPlan plan_ssh(const CallerContext& caller, const JsonValue& args, const
         spec = with_broker_key(std::move(spec));
         plan.login_key_root = dir.ai_login_key_dir;
         plan.login_key_name = caller.ai_name + "-pq";
+        if (caller.is_admin) plan.login_key_else_root = dir.admin_login_key_dir;
     }
 
     plan.ready = true;

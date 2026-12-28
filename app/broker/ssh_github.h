@@ -145,6 +145,7 @@ struct BrokerRunPlan {
     // Part 5: the caller's login key, <login_key_root>/<login_key_name>, read off the loop by the runner's worker and
     // given to ssh as the inherited key file kBrokerKeyFileToken stands for. Empty: no key (IdentityFile=none).
     std::string login_key_root;
+    std::string login_key_else_root;  // the admin's: where the key is when it is not in the first (BrokerDirectory::admin_login_key_dir)
     std::string login_key_name;
     // Row 1.19, action login (ssh_login.h): what is checked and put in the run's scratch directory first, off the loop
     // on the runner's worker (a name lookup, known_hosts, the file for standard input). False: nothing is run, and
