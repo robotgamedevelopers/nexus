@@ -3,7 +3,7 @@
 # macOS keeps a privacy grant by the bundle's identifier and the signature's requirement, so the Info.plist and every
 # signature in the bundle name the same identifier, v1's, and a grant made once holds for v1, for v2 and on the way back.
 # LSUIElement, as v1's: neither the program nor its server and window children put an icon in the Dock as they start.
-foreach(v APP ID)
+foreach(v APP ID HELPERS)
     if("${${v}}" STREQUAL "")
         message(FATAL_ERROR "app identity: ${v} is not set")
     endif()

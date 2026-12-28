@@ -700,18 +700,18 @@ if(NEXUS_UNIFIED_ENGINE)
                     -P "${CMAKE_CURRENT_SOURCE_DIR}/engine/macos_app_identity_check.cmake")
             set_tests_properties(macos_nexus_app_identity PROPERTIES LABELS "functional" TIMEOUT 60)
 
-            # A headless nexus is started, opened twice and ended; its state and home are the test's own.
-            file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/run/macos_nexus_app_launch")
+            # A headless nexus is started, opened again and ended; its state and home are the test's own, in a directory
+            # short enough for a socket's path.
             add_test(NAME macos_nexus_app_launch
                 COMMAND "${NEXUS_DESKTOP_FIXTURE_PYTHON}" -I "${CMAKE_CURRENT_SOURCE_DIR}/../tests/build/nexus_app_launch_test.py"
-                    "$<TARGET_FILE:nexus_unified_client_app>" "${CMAKE_CURRENT_BINARY_DIR}/run/macos_nexus_app_launch")
-            set_tests_properties(macos_nexus_app_launch PROPERTIES LABELS "functional" TIMEOUT 240)
+                    "$<TARGET_FILE:nexus_unified_client_app>" /tmp)
+            set_tests_properties(macos_nexus_app_launch PROPERTIES LABELS "functional" TIMEOUT 400)
 
             # tools/nexus-update-client, on made-up apps and signers of its own (none in the person's keychains).
             add_test(NAME macos_update_client_test
                 COMMAND "${NEXUS_DESKTOP_FIXTURE_PYTHON}" -I
                     "${CMAKE_CURRENT_SOURCE_DIR}/../tests/build/update_client_test.py" "${CMAKE_CURRENT_SOURCE_DIR}/..")
-            set_tests_properties(macos_update_client_test PROPERTIES LABELS "functional" TIMEOUT 60)
+            set_tests_properties(macos_update_client_test PROPERTIES LABELS "functional" TIMEOUT 180)
 
             add_test(NAME macos_nexus_app_window_classes_once
                 COMMAND ${CMAKE_COMMAND}

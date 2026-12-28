@@ -866,7 +866,12 @@ void test_darwin_metal_toolchain_cryptex_reads(const std::string& base) {
     const std::string grant = "(allow file-read* process-exec* (subpath \"" + mnt + "\"))";
     const auto granted = t.find(grant);
     CHECK(granted != std::string::npos);
-    // The mount is named once, by that grant: no rule lets it be written.
+    // The mount is named once, by that grant, and no place the wall lets be written is it, holds it or is in it. (A
+    // place to write is a parameter of the profile, not in its text.)
+    for (const std::string& kv : p.darwin.params) {
+        const std::string at = kv.substr(kv.find('=') + 1) + "/";
+        CHECK((mnt + "/").rfind(at, 0) != 0 && at.rfind(mnt + "/", 0) != 0);
+    }
     CHECK(t.find(mnt) == t.find(mnt, granted) && t.find(mnt, granted + grant.size()) == std::string::npos);
     CHECK(t.find("(literal \"/private/var/run\")") != std::string::npos);
     CHECK(t.find("(literal \"/private/var/run/com.apple.security.cryptexd\")") != std::string::npos);

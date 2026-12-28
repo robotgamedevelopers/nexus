@@ -87,7 +87,7 @@ def main():
             f"#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"{tcc_log}\"\n"
         )
         os.chmod(fake_tcc, 0o755)
-        env = dict(os.environ, NEXUS_TCCUTIL=str(fake_tcc))
+        env = dict(os.environ, NEXUS_TCCUTIL=str(fake_tcc), HOME=str(tmp / "home"))
 
         adhoc_app = tmp / "src-adhoc.app"
         s1_v1 = tmp / "src-s1-v1.app"
@@ -149,6 +149,12 @@ def main():
         for source in (adhoc_app, s2_v1):
             fail = run(str(updater), "--allow-resign", "--beside", str(v1), str(source), str(drive), env=env, check=False)
             assert fail.returncode != 0 and marker(drive) == "s1-v2\n", fail
+        # --beside forgotten, and the grants would be reset: not while v1's app is where apps are.
+        other = tmp / "other"
+        other.mkdir()
+        run(str(updater), str(adhoc_app), str(other / "drive.app"), env=dict(env, HOME=str(tmp)))
+        run(str(updater), str(s1_v1), str(other / "drive.app"), env=dict(env, HOME=str(tmp)))
+        assert marker(other / "drive.app") == "s1-v1\n" and not tcc_log.exists()
         # Never in v1's own place, under any spelling of its name.
         for place in (v1, apps / "Nexus.app"):
             fail = run(str(updater), "--beside", str(v1), str(s1_v1), str(place), env=env, check=False)

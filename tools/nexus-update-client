@@ -60,6 +60,19 @@ def reset_folder_tcc():
         subprocess.run([tccutil, "reset", service, IDENTIFIER], check=False, capture_output=True, text=True)
 
 
+def another_installed(destination):
+    """An app with this identifier at a usual place, beside the one that is replaced: a reset would take its grants too."""
+    for folder in (Path.home() / "Applications", Path("/Applications")):
+        app = folder / "Nexus.app"
+        try:
+            if app.exists() and not app.samefile(destination):
+                checked("/usr/bin/codesign", "--verify", "-R", f'=identifier "{IDENTIFIER}"', app)
+                return True
+        except (OSError, subprocess.CalledProcessError):
+            continue
+    return False
+
+
 def install(source, destination, allow_resign=False, reset_tcc=True, beside=None, keep=None):
     if destination.is_symlink() or source.resolve() == destination.resolve():
         raise ValueError("choose a separate application directory as the install destination")
@@ -96,8 +109,11 @@ def install(source, destination, allow_resign=False, reset_tcc=True, beside=None
                              "--keep PATH.app where the one there is to be kept")
         if keep is not None:
             # A whole copy before the swap: cut here, the app in place is still the one there was.
-            checked("/usr/bin/ditto", destination, keep)
-            verify(keep)
+            with tempfile.TemporaryDirectory(prefix=".nexus-keep-", dir=keep.parent) as aside:
+                copy = Path(aside) / "Nexus.app"
+                checked("/usr/bin/ditto", destination, copy)
+                verify(copy)
+                copy.rename(keep)
         # Both directory entries live on the same volume. A failed swap leaves the old client in place.
         libc = ctypes.CDLL(None, use_errno=True)
         rename = libc.renamex_np
@@ -107,7 +123,8 @@ def install(source, destination, allow_resign=False, reset_tcc=True, beside=None
             raise OSError(error, os.strerror(error))
         # Upgrading from an ad-hoc build (cdhash-pinned) or across signers leaves stale TCC folder denies/mismatches;
         # reset the four per-folder services best-effort (never Full Disk Access) so macOS grants persist hereafter.
-        if reset_tcc and not staged_adhoc and (inst_adhoc or inst_req != staged_req):
+        if reset_tcc and not staged_adhoc and (inst_adhoc or inst_req != staged_req) \
+                and not another_installed(destination):
             reset_folder_tcc()
 
 

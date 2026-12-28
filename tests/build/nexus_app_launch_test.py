@@ -68,12 +68,24 @@ def main():
             check(status == 2 and "Nexus.app:" in said, f"{words[0]}...{words[-1]!r} is refused ({status}): {said[-200:]}")
         check(not never.exists() and not (home / ".nexus-v2").exists(), "a refused start makes no state directory")
 
+        def nexus(state):
+            return subprocess.Popen([PROGRAM, "--headless", "--state-dir", str(state)], env=env,
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+
+        started = []
         state = scratch / "state"
-        first = subprocess.Popen([PROGRAM, "--headless", "--state-dir", str(state)], env=env,
-                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         try:
-            server = wait_for("the first nexus's server", 20, lambda: servers(state))
-            wait_for("its store", 20, lambda: (state / "store").is_dir())
+            # Two at the same moment: one has it, the other is answered by it.
+            started += [nexus(state), nexus(state)]
+            wait_for("one of two to end", 60, lambda: [p for p in started if p.poll() is not None])
+            gone = next(p for p in started if p.poll() is not None)
+            first = started[1 - started.index(gone)]
+            said = gone.stderr.read()
+            check(gone.returncode == 0 and "its window is shown" in said, f"of two at once one is told ({gone.returncode}): "
+                  f"{said[-200:]}")
+            server = wait_for("the one server", 60, lambda: servers(state))
+            wait_for("its store", 60, lambda: (state / "store").is_dir())
+            check((state / "client.sock").exists(), "it listens for a second open")
             seen = next(iter(server.values())).split(" PATH=", 1)[-1].split(" ")[0]
             check(seen == f"{home}/.local/bin:/opt/homebrew/bin:/usr/local/bin:{BARE}",
                   f"opened with macOS's bare PATH, the server has the person's: {seen}")
@@ -81,20 +93,30 @@ def main():
             link = scratch / "same"
             link.symlink_to(state)
             for name in (state, link):
-                status, said = opened("--headless", "--state-dir", str(name))
-                check(status == 0 and "is open already" in said, f"a second open on {name.name} ends by itself "
+                status, said = opened("--headless", "--state-dir", str(name), limit=60)
+                check(status == 0 and "its window is shown" in said, f"a second open on {name.name} is answered and ends "
                       f"({status}): {said[-200:]}")
             check(first.poll() is None and set(servers(state)) == set(server), "the first and its one server go on")
-        finally:
+
+            # Opened while the first quits: it waits, and is the one that runs.
             first.send_signal(signal.SIGTERM)
-            try:
-                first.wait(20)
-            except subprocess.TimeoutExpired:
-                first.kill()
-                first.wait()
-        check(first.returncode == 0, f"the first quits when asked ({first.returncode})")
-        status, said = opened("--headless", "--once", "--state-dir", str(state), limit=30)
-        check(status == 0, f"after it, nexus opens there again ({status}): {said[-300:]}")
+            started.append(nexus(state))
+            first.wait(60)
+            check(first.returncode == 0, f"the first quits when asked ({first.returncode})")
+            next_server = wait_for("the server of the one opened meanwhile", 60,
+                                   lambda: set(servers(state)) - set(server))
+            check(started[-1].poll() is None and len(next_server) == 1, "nexus opened while another quits is there after it")
+
+            # One that was killed leaves its socket and holds nothing.
+            started[-1].kill()
+            started[-1].wait()
+            status, said = opened("--headless", "--once", "--state-dir", str(state), limit=60)
+            check(status == 0, f"after a crash nexus opens there again ({status}): {said[-300:]}")
+        finally:
+            for p in started:
+                if p.poll() is None:
+                    p.kill()
+                    p.wait()
 
     if failures:
         sys.exit(f"{len(failures)} failed")

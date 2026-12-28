@@ -66,6 +66,8 @@ public:
     void quit_and_wait();
 
     bool done() const { return keeper_.done(); }
+    // Asked to quit, and not taken back: nothing opens a window here any more.
+    bool quitting() const { return leave_ == AppKeeper::Goal::quit || keeper_.goal() == AppKeeper::Goal::quit; }
     const AppKeeper& keeper() const { return keeper_; }
     // Called before a connection of connections() is closed (Presenter::unwatch).
     std::function<void()> before_close;

@@ -139,23 +139,38 @@ cp::Status resolve_desktop_state(const std::string& given, const std::filesystem
 // One nexus on a state directory, as v1's window had one on its home (v1.0.80 src/client_home.cpp claimClientHome): two
 // would be two servers for one store. Held to the end; the system lets it go however this process ends.
 struct StateClaim {
-    cp::Listener opened;  // <state>/client.sock: a second open connects, and the window here is shown
+    cp::Listener opened;  // <state>/client.sock: a second open connects, and is told kShown once the window is shown
     cp::Lock lock;        // the listener's own lock, where the path is too long for a socket
 };
+constexpr char kShown = 's';
+// One that quits says nothing and is waited for, longer than its children are given to end; then nexus opens here.
+constexpr auto kClaimBudget = std::chrono::seconds(25);
+constexpr int kAnswerMs = 500;
 
-cp::Status claim_state(const std::string& state_dir, StateClaim& claim) {
+// ok: this process has it. busy: another has, and `shown` says whether it showed its window.
+cp::Status claim_state(const std::string& state_dir, StateClaim& claim, bool& shown) {
+    shown = false;
     std::error_code error;
     std::filesystem::create_directories(std::filesystem::path(state_dir).parent_path(), error);
     if (::mkdir(state_dir.c_str(), 0700) != 0 && errno != EEXIST)
         return {cp::Code::os, errno, "could not make " + state_dir + ": " + std::strerror(errno)};
     const std::string name = state_dir + "/client.sock";
-    auto status = cp::Listener::listen(name, claim.opened);
-    if (status.code == cp::Code::too_long) status = cp::Lock::try_acquire(name + ".lock", claim.lock);
-    if (status.code == cp::Code::busy) {
-        cp::Handle shown;
-        (void)cp::connect_local(name, shown);  // to be heard is enough; one that is only starting shows itself anyway
+    const auto until = std::chrono::steady_clock::now() + kClaimBudget;
+    for (;;) {
+        auto status = cp::Listener::listen(name, claim.opened);
+        if (status.code == cp::Code::too_long) status = cp::Lock::try_acquire(name + ".lock", claim.lock);
+        if (status.code != cp::Code::busy) return status;
+        cp::Handle first;
+        char answer = 0;
+        std::size_t got = 0;
+        if (cp::connect_local(name, first).ok() &&
+            cp::read_some_timeout(first, &answer, 1, kAnswerMs, got).ok() && got == 1 && answer == kShown) {
+            shown = true;
+            return status;
+        }
+        if (std::chrono::steady_clock::now() >= until) return status;
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
     }
-    return status;
 }
 
 // launchd, and `kill`, ask with this one: nexus quits as from its menu.
@@ -235,16 +250,16 @@ int run_live_window(EngineConfig cfg, const std::string& dylib_path, bool headle
             if (auto st = presenter.tick_frame(tick); !st.ok()) return give_up(st);
             // The window's close button ends the window, as /quit does: the server and every AI go on.
             if (presenter.native_close_requested()) pair.quit_window();
-            bool reopened = presenter.take_reopened();
-            for (bool came = true; came;) {
+            if (presenter.take_reopened()) pair.open_window();
+            for (;;) {
                 cp::Handle second;
-                came = false;
-                if (!opened.accept_ready(second, came).ok()) break;  // not listening, where the path was too long
-                reopened |= came;
-            }
-            if (reopened) {
+                bool came = false;
+                // Not ok: not listening, where the path was too long for a socket.
+                if (!opened.accept_ready(second, came).ok() || !came) break;
+                if (pair.quitting()) continue;
                 pair.open_window();
                 if (!headless && !overlay) [NSApp activateIgnoringOtherApps:YES];
+                (void)cp::write_all_timeout(second, &kShown, 1, kAnswerMs);
             }
             if (once) {
                 saw_rescue |= presenter.snapshot().rescue_active;
@@ -395,9 +410,15 @@ int main(int argc, char** argv) {
                 return 2;
             }
             StateClaim claim;
-            if (const auto status = claim_state(cfg.state_dir, claim); status.code == cp::Code::busy) {
-                std::fprintf(stderr, "Nexus.app: nexus is open already on %s\n", cfg.state_dir.c_str());
+            bool shown = false;
+            if (const auto status = claim_state(cfg.state_dir, claim, shown); shown) {
+                std::fprintf(stderr, "Nexus.app: nexus is open already on %s, and its window is shown\n",
+                             cfg.state_dir.c_str());
                 return 0;
+            } else if (status.code == cp::Code::busy) {
+                std::fprintf(stderr, "Nexus.app: another nexus has %s and does not answer: %s\n", cfg.state_dir.c_str(),
+                             status.what.c_str());
+                return 1;
             } else if (!status.ok()) {
                 std::fprintf(stderr, "Nexus.app: %s\n", status.what.c_str());
                 return 1;
