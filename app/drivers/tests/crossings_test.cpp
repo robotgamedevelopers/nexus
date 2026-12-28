@@ -260,32 +260,6 @@ void a_deferred_person_prompt_survives_power_loss() {
     std::printf("  PASS a_deferred_person_prompt_survives_power_loss\n");
 }
 
-void a_cut_steer_stays_after_the_restored_opener() {
-    Rig r(Harness::Claude);
-    const auto original = submit_prompt_behind_claudes_own_turn(r, true);
-    // Cut again after recovery stored the opener but before the bus hands its steer back.
-    for (int i = 0; i != 2; ++i) {
-        r.mem.kill();
-        r.mgr.reset();
-        r.store.reset();
-        r.mem.clean_reboot();
-        CHECK(st::Store::open(r.mem, "crossings", st::OpenOptions{}, r.store).is_ok());
-        CHECK(DriverSessionManager::open(*r.store, r.faulty, "srv1", "/srv", r.mgr).is_ok());
-        CHECK(r.snap().unwritten_cut_gives == std::vector<std::uint64_t>{42});
-    }
-    r.mgr->set_admin_authority([](const std::string&) { return true; });
-    CHECK(r.mgr->submit_bus_prompt("s", "STEER-AFTER-OPENER", BusGive{17, 43, true, 1}).is_ok());
-    CHECK(r.mgr->poll_session("s", 0, 2000).is_ok());
-    CHECK(r.mgr->poll_session("s", 0, 2010).is_ok());
-    if (r.snap().open_turn_is_wake) r.out(kResult, 2020);
-    CHECK(r.count(kFirstWaitingPrompt) == 1 && r.count("STEER-AFTER-OPENER") == 0);
-    r.out(kResult, 2030);
-    CHECK(r.count("STEER-AFTER-OPENER") == 1 && r.count(kLaterQueuedPrompt) == 0);
-    r.out(kResult, 2040);
-    CHECK(r.count(kLaterQueuedPrompt) == 1);
-    check_first_prompt_appears_once(r, original);
-}
-
 void a_refused_write_checkpoint_sends_nothing() {
     for (const bool stop : {false, true}) {
         Rig r(Harness::Claude);
@@ -392,6 +366,56 @@ void claude_with_a_held_own_turn(Rig& r) {
     r.out(kBgEnd, 1300);
     r.out(says("own", "HELD-OWN"), 1400);
     CHECK(r.snap().open_turn == 0 && !r.snap().held_wake.empty());
+}
+
+void a_cut_steer_stays_after_the_restored_opener(bool resuming) {
+    Rig r(Harness::Claude);
+    constexpr std::uint64_t now = 4000 * 1000ULL + 1;
+    std::uint64_t original = 0;
+    if (resuming) {
+        original = submit_prompt_behind_claudes_own_turn(r, true);
+    } else {
+        // Let the throttle expire without polling the held wake. This opener has no
+        // stop-lifting priority that could conceal a failure to preserve its order.
+        claude_with_a_held_own_turn(r);
+        CHECK(r.mgr->submit_prompt("s", kFirstWaitingPrompt, &original, false, now).is_ok());
+        CHECK(original != 0 && r.count(kFirstWaitingPrompt) == 0);
+        CHECK(r.mgr->steer_bus_turn("s", "STEER-AFTER-OPENER", BusGive{17, 42}).is_ok());
+        CHECK(r.mgr->submit_prompt("s", kLaterQueuedPrompt, nullptr, false, now + 10).is_ok());
+    }
+    CHECK(r.snap().deferred_person_prompt && r.snap().deferred_person_prompt->resumes_stopped_session == resuming);
+    // Cut again after recovery stored the opener but before the bus hands its steer back.
+    for (int i = 0; i != 2; ++i) {
+        r.mem.kill();
+        r.mgr.reset();
+        r.store.reset();
+        r.mem.clean_reboot();
+        CHECK(st::Store::open(r.mem, "crossings", st::OpenOptions{}, r.store).is_ok());
+        CHECK(DriverSessionManager::open(*r.store, r.faulty, "srv1", "/srv", r.mgr).is_ok());
+        CHECK(r.snap().unwritten_cut_gives == std::vector<std::uint64_t>{42});
+    }
+    r.mgr->set_admin_authority([](const std::string&) { return true; });
+    CHECK(r.mgr->submit_bus_prompt("s", "STEER-AFTER-OPENER", BusGive{17, 43, true, 1, true}).is_ok());
+    CHECK(r.count(kFirstWaitingPrompt) == 0 && r.count("STEER-AFTER-OPENER") == 0);
+    const auto record = whole_session_record(*r.store, "s");
+    SessionSnapshot saved;
+    CHECK(record && decode_session_record(record->value, saved).is_ok());
+    const auto& q = saved.queue;
+    const auto offset = !q.empty() && q.front().is_wake ? 1u : 0u;
+    CHECK(q.size() == offset + 3);
+    if (q.size() != offset + 3) return;
+    CHECK(q[offset].text == kFirstWaitingPrompt && q[offset].resumes_stopped_session == resuming);
+    CHECK(q[offset + 1].give == 43 && q[offset + 1].text == "STEER-AFTER-OPENER");
+    CHECK(q[offset + 2].text == kLaterQueuedPrompt);
+    CHECK(r.mgr->poll_session("s", 0, now + 20).is_ok());
+    CHECK(r.mgr->poll_session("s", 0, now + 30).is_ok());
+    if (r.snap().open_turn_is_wake) r.out(kResult, now + 40);
+    CHECK(r.count(kFirstWaitingPrompt) == 1 && r.count("STEER-AFTER-OPENER") == 0);
+    r.out(kResult, now + 50);
+    CHECK(r.count("STEER-AFTER-OPENER") == 1 && r.count(kLaterQueuedPrompt) == 0);
+    r.out(kResult, now + 60);
+    CHECK(r.count(kLaterQueuedPrompt) == 1);
+    check_first_prompt_appears_once(r, original);
 }
 
 void cold_open_distinguishes_held_output_from_a_persons_answer() {
@@ -913,7 +937,8 @@ void starts_that_fail_before_a_process_are_counted() {
 
 int main() {
     a_deferred_person_prompt_survives_power_loss();
-    a_cut_steer_stays_after_the_restored_opener();
+    a_cut_steer_stays_after_the_restored_opener(false);
+    a_cut_steer_stays_after_the_restored_opener(true);
     a_refused_write_checkpoint_sends_nothing();
     a_prompt_that_crosses_claudes_own_turn_keeps_its_turn();
     an_unwritten_person_prompt_survives_ordered_shutdown();
