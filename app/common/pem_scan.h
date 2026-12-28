@@ -119,8 +119,9 @@ inline std::string_view body_view(std::string_view line) noexcept {
     return v;
 }
 
-// An unfinished JSON line break at the end of a read: backslash, backslash-r, or backslash-r-backslash.
+// An unfinished break at the end of a read: a CR, or a JSON break (backslash, backslash-r, backslash-r-backslash).
 inline std::string_view strip_open_escape(std::string_view line) noexcept {
+    if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
     if (line.size() >= 3 && line[line.size() - 3] == '\\' && line[line.size() - 2] == 'r' && line.back() == '\\') {
         line.remove_suffix(3);
     } else if (line.size() >= 2 && line[line.size() - 2] == '\\' && line.back() == 'r') {
@@ -166,7 +167,8 @@ inline std::size_t scan_pem_span(std::string_view s, std::size_t pos, bool& clos
             return (p + eend) - pos;
         }
         const std::string_view raw = (brk == std::string_view::npos) ? strip_open_escape(line) : line;
-        const std::string_view body = body_view(raw);
+        // A finished line may carry a trailing blank. An unfinished line keeps it, so the next byte can show prose.
+        const std::string_view body = (brk == std::string_view::npos) ? lead_view(raw) : body_view(raw);
         if (is_armor_header(body)) {
             // Armor stays inside the block.
         } else if (body.empty()) {

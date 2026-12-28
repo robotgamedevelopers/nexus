@@ -325,7 +325,7 @@ std::string StreamRedactor::feed(std::string_view chunk) {
         }
         return cut;
     };
-    // Longest proper prefix of a needle that is a suffix of the buffer, when that prefix is long enough to matter.
+    // Longest proper prefix of a needle that is a suffix of the buffer.
     auto proper_prefix = [&]() {
         std::size_t best = 0;
         const std::string_view buf(buffer_);
@@ -333,7 +333,7 @@ std::string StreamRedactor::feed(std::string_view chunk) {
             const std::string& needle = rule.needle;
             if (needle.size() < 2) continue;
             const std::size_t maxk = std::min(needle.size() - 1, buf.size());
-            for (std::size_t k = maxk; k > best && k >= 6; --k) {
+            for (std::size_t k = maxk; k > best; --k) {
                 if (buf.substr(buf.size() - k) == std::string_view(needle).substr(0, k)) {
                     best = k;
                     break;
@@ -364,23 +364,44 @@ std::string StreamRedactor::feed(std::string_view chunk) {
     RedactScratch scratch;
     std::string out;
     auto mapped = cuts_.prefix(emit_len);
-    bool token_hit_at_end = false;
-    redactor_.scrub_into_with(*tbl, slice, scratch, out, mapped.empty() ? nullptr : &mapped, &token_hit_at_end);
+    redactor_.scrub_into_with(*tbl, slice, scratch, out, mapped.empty() ? nullptr : &mapped, nullptr);
+    // A full needle, or a proper prefix that contains a non-token character, stays buffered.
+    auto blocked_token = [&](std::size_t at) {
+        if (at >= buffer_.size()) return false;
+        const std::string_view rest(buffer_.data() + at, buffer_.size() - at);
+        for (const auto& rule : tbl->rules) {
+            const std::string& needle = rule.needle;
+            if (needle.size() < 2 || rest.empty()) continue;
+            if (rest.size() >= needle.size() && rest.substr(0, needle.size()) == std::string_view(needle)) return true;
+            const std::size_t k = std::min(needle.size() - 1, rest.size());
+            if (rest.substr(0, k) != std::string_view(needle).substr(0, k)) continue;
+            for (std::size_t i = 0; i < k; ++i) {
+                if (!is_token_char(static_cast<unsigned char>(rest[i]))) return true;
+            }
+        }
+        return false;
+    };
+    auto swallow_rest = [&]() {
+        while (emit_len < buffer_.size() && is_token_char(static_cast<unsigned char>(buffer_[emit_len])) &&
+               !blocked_token(emit_len)) {
+            ++emit_len;
+        }
+        swallowing_secret_token_ = (emit_len == buffer_.size());
+    };
     if (opens_pem) {
         pem_.enter();
     } else if (forced && out == slice) {
-        std::size_t ts = slice.size();
-        while (ts > 0 && is_token_char(static_cast<unsigned char>(slice[ts - 1]))) --ts;
-        if (slice.size() - ts >= 16384) {
-            mapped = cuts_.prefix(ts);
-            redactor_.scrub_into_with(*tbl, slice.substr(0, ts), scratch, out, mapped.empty() ? nullptr : &mapped);
+        std::size_t ts = buffer_.size();
+        while (ts > 0 && is_token_char(static_cast<unsigned char>(buffer_[ts - 1]))) --ts;
+        if (buffer_.size() - ts >= 16384) {
+            const std::size_t keep = std::min(ts, slice.size());
+            mapped = cuts_.prefix(keep);
+            redactor_.scrub_into_with(*tbl, slice.substr(0, keep), scratch, out, mapped.empty() ? nullptr : &mapped);
             out.append("[REDACTED:TOKEN]");
-            swallowing_secret_token_ = true;
+            swallow_rest();
         }
-    } else if (emit_len > 0 && (token_hit_at_end || forced) &&
-               is_token_char(static_cast<unsigned char>(buffer_[emit_len - 1]))) {
-        while (emit_len < buffer_.size() && is_token_char(static_cast<unsigned char>(buffer_[emit_len]))) ++emit_len;
-        swallowing_secret_token_ = (emit_len == buffer_.size());
+    } else if (forced && emit_len > 0 && is_token_char(static_cast<unsigned char>(buffer_[emit_len - 1]))) {
+        swallow_rest();
     }
     cuts_.consume(emit_len, mapped, out.size());
     wipe_prefix(buffer_, emit_len);
