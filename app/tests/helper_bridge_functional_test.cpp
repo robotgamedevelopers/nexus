@@ -343,20 +343,44 @@ void run_helper_bridge_functional_suite() {
         CHECK_HF(sprint_srv.hits.load() == 1 && blocked_srv.hits.load() == 0);
         CHECK_HF(rep.raw.find(kPgPw) == std::string::npos && rep.raw.find(kBusPw) == std::string::npos);
 
-        // A file of nobody's but the server's, named outright or through a link in the AI's own directory: nothing starts.
-        CHECK_HF(::symlink(vault_secret.c_str(), (emma_work / "brief.md").c_str()) == 0);
-        int steal_id = 210;
-        for (const std::string& file : {vault_secret.string(), std::string("brief.md"), std::string("../rowan/brief.md")}) {
-            broker::JsonValue steal = broker::JsonValue::make_object();
-            steal.set("action", broker::JsonValue::make_string("take"));
+        // Files that are not the AI's own: the server's, another AI's (which its own wall would not let it read), each named
+        // outright, with "..", through a link to the file and through a link to its directory. Nothing starts for any.
+        const fs::path rowan_work = state_dir / "work" / "rowan";
+        fs::create_directories(rowan_work, ec);
+        write_text_file(rowan_work / "brief.md", "ROWANS_OWN_BRIEF\n", 0600);
+        CHECK_HF(::symlink(vault_secret.c_str(), (emma_work / "to_vault.md").c_str()) == 0);
+        CHECK_HF(::symlink((rowan_work / "brief.md").c_str(), (emma_work / "to_rowans.md").c_str()) == 0);
+        CHECK_HF(::symlink(rowan_work.c_str(), (emma_work / "rowans_dir").c_str()) == 0);
+        write_text_file(emma_work / "mine.md", "EMMAS_OWN_BRIEF\n", 0600);
+        int brief_id = 210;  // a call id comes once on a connection
+        const auto with_brief = [&](const std::string& flag, const std::string& file) {
+            broker::JsonValue call = broker::JsonValue::make_object();
+            call.set("action", broker::JsonValue::make_string("take"));
             broker::JsonValue words = broker::JsonValue::make_array();
-            for (const std::string& w : {std::string("card-1"), std::string("--brief-file"), file}) words.array_val.push_back(broker::JsonValue::make_string(w));
-            steal.set("args", std::move(words));
-            const McpReply no = call_mcp_tool(eng, "emma", conn, steal_id++, "nexus_sprint", steal);
-            if (no.text.find("is outside your directory") == std::string::npos) std::fprintf(stderr, "%s: %s\n", file.c_str(), no.raw.c_str());
-            CHECK_HF(no.is_error && no.text.find("is outside your directory") != std::string::npos);
+            words.array_val.push_back(broker::JsonValue::make_string("card-1"));
+            if (flag.back() == '=') {
+                words.array_val.push_back(broker::JsonValue::make_string(flag + file));
+            } else {
+                words.array_val.push_back(broker::JsonValue::make_string(flag));
+                words.array_val.push_back(broker::JsonValue::make_string(file));
+            }
+            call.set("args", std::move(words));
+            return call_mcp_tool(eng, "emma", conn, brief_id++, "nexus_sprint", call);
+        };
+        for (const char* flag : {"--brief-file", "--brief-file=", "--out"}) {
+            for (const std::string& file :
+                 {vault_secret.string(), (rowan_work / "brief.md").string(), std::string("../rowan/brief.md"),
+                  (emma_work / ".." / "rowan" / "brief.md").string(), std::string("to_vault.md"), std::string("to_rowans.md"),
+                  std::string("rowans_dir/brief.md"), std::string("rowans_dir/new.md")}) {
+                const McpReply no = with_brief(flag, file);
+                if (no.text.find("is outside your directory") == std::string::npos) {
+                    std::fprintf(stderr, "%s %s: %s\n", flag, file.c_str(), no.raw.c_str());
+                }
+                CHECK_HF(no.is_error && no.text.find("is outside your directory") != std::string::npos);
+            }
         }
         CHECK_HF(sprint_srv.hits.load() == 1);
+        CHECK_HF(!with_brief("--brief-file", "mine.md").is_error && sprint_srv.hits.load() == 2);
     }
 
     // 3. No packaged `nexus-reserve`: refused, and nothing reaches the bus's Redis in its place.
