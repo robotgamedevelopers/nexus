@@ -733,6 +733,7 @@ private:
     std::vector<std::string> roster_account_names_;
     // Both roster files were present. False when both are absent: that is not an empty kept roster.
     bool roster_files_present_ = false;
+    bool roster_incomplete_ = false;
     std::vector<std::string> roster_aside_pending_;
     // Lines already put in one session this open. A reload of the same damage, and a later tab, do not add them.
     std::vector<std::string> roster_aside_shown_;

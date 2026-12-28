@@ -950,8 +950,15 @@ Status provision_primary_drivers(const ConfiguredRoster& roster, const DriverBin
         for (drivers::SessionConfig& config : configs) {
             if (config.harness == drivers::Harness::Mock) continue;
             const std::vector<std::string>* linked = i < roster.account_lists.size() ? &roster.account_lists[i] : nullptr;
-            if (!config.account.empty() && linked != nullptr &&
-                std::find(linked->begin(), linked->end(), config.account) == linked->end() &&
+            const bool account_unlinked = !config.account.empty() && linked != nullptr &&
+                std::find(linked->begin(), linked->end(), config.account) == linked->end();
+            const migration::V1Instance* instance = i < roster.settings.size()
+                ? instance_of(roster.settings[i], config.instance) : nullptr;
+            const bool instance_unlisted = !config.instance.empty() &&
+                (instance == nullptr || instance->name != config.instance);
+            // Keep the complete launch settings until the old account or instance is confirmed gone.
+            if (roster.incomplete && (account_unlinked || instance_unlisted)) continue;
+            if (account_unlinked &&
                 roster.account_providers[i] == drivers::harness_name(config.harness)) {
                 std::fprintf(stderr, "nexus-server: session %s (%s): account %s -> %s\n", config.session_id.c_str(),
                              ai.c_str(), config.account.c_str(), roster.accounts[i].c_str());
@@ -976,17 +983,16 @@ Status provision_primary_drivers(const ConfiguredRoster& roster, const DriverBin
             if (i < roster.settings.size()) {
                 apply_roster_settings(roster.settings[i], ai, roster_ctx, config, &notes);
                 config.limited = roster_limited(roster.settings[i], roster.subscriptions, config.account);
-                const migration::V1Instance* in = instance_of(roster.settings[i], config.instance);
-                if (in == nullptr || in->name != config.instance) config.instance.clear();  // gone: its AI's default
-                if (!config.instance.empty() && same_machine(in->machine, roster_ctx.machine, roster_ctx.host_name)) {
-                    config.project_dir = in->dir;
+                if (instance_unlisted) config.instance.clear();  // gone: its AI's default
+                if (!config.instance.empty() && same_machine(instance->machine, roster_ctx.machine, roster_ctx.host_name)) {
+                    config.project_dir = instance->dir;
                 }
             }
             for (const std::string& line : notes) {
                 if (said.insert(line).second) std::fprintf(stderr, "%s\n", line.c_str());
             }
             const auto home = home_account.find(home_key(config.harness, ai));
-            if (!seeded && config.account == roster.accounts[i] &&
+            if (!roster.incomplete && !seeded && config.account == roster.accounts[i] &&
                 (home == home_account.end() || home->second == config.account) &&
                 migration::designated_login_seed_recipient(config.account, roster.ais, roster.accounts) == ai) {
                 seeded = true;
@@ -1009,7 +1015,7 @@ Status provision_primary_drivers(const ConfiguredRoster& roster, const DriverBin
         }
     }
     // v1 Hub::useAccounts (hub.cpp:3775-3778): an account accounts.json no longer names keeps no usage.
-    if (roster.files_present) {
+    if (roster.files_present && !roster.incomplete) {
         std::map<std::string, std::string> known;
         for (std::size_t i = 0; i < roster.registry_accounts.size(); ++i) {
             known[roster.registry_accounts[i]] = i < roster.registry_logins.size() ? roster.registry_logins[i] : "";
@@ -1727,6 +1733,7 @@ Status UnifiedServerEngine::open_components(
         return refuse(Status{Code::invalid, 0, gate.message + (gate.fix.empty() ? "" : "; " + gate.fix)});
     }
     roster_files_present_ = false;
+    roster_incomplete_ = false;
     roster_aside_pending_.clear();
     roster_aside_shown_.clear();
     ConfiguredRoster loaded;
@@ -1750,6 +1757,7 @@ Status UnifiedServerEngine::open_components(
     roster_account_lists_ = loaded.account_lists;
     roster_account_names_ = std::move(loaded.account_names);
     roster_files_present_ = loaded.files_present;
+    roster_incomplete_ = loaded.incomplete;
     std::error_code ec;
     std::filesystem::create_directories(cfg_.state_dir + "/store", ec);
     std::filesystem::create_directories(cfg_.state_dir + "/vault", ec);
@@ -1784,11 +1792,13 @@ Status UnifiedServerEngine::open_components(
         const store::Status roster_put = store_->transact([&](store::Transaction& tx) -> store::Status {
             if (auto ps = tx.put("roster", "owner", str_to_bytes(roster_owner_)); !ps.is_ok()) return ps;
             if (auto ps = tx.put("roster", "workspace_org", str_to_bytes(roster_org_)); !ps.is_ok()) return ps;
-            for (const auto& existing : tx.list("roster", "ai:")) {
-                if (existing.key.rfind("ai:", 0) != 0) continue;
-                const std::string name = existing.key.substr(3);
-                if (std::find(roster_ais_.begin(), roster_ais_.end(), name) == roster_ais_.end()) {
-                    if (auto es = tx.erase("roster", existing.key); !es.is_ok()) return es;
+            if (!loaded.incomplete) {
+                for (const auto& existing : tx.list("roster", "ai:")) {
+                    if (existing.key.rfind("ai:", 0) != 0) continue;
+                    const std::string name = existing.key.substr(3);
+                    if (std::find(roster_ais_.begin(), roster_ais_.end(), name) == roster_ais_.end()) {
+                        if (auto es = tx.erase("roster", existing.key); !es.is_ok()) return es;
+                    }
                 }
             }
             for (std::size_t i = 0; i < roster_ais_.size(); ++i) {
@@ -1840,8 +1850,8 @@ Status UnifiedServerEngine::open_components(
             return refuse(Status{Code::os, 0, "A3 create_seat_identity failed: " + cs.message});
         }
     }
-    // Both files absent is not an empty kept roster, so this stays skipped and the vault bit remains.
-    if (roster_files_present_) {
+    // Only a complete roster confirms that an absent seat was removed.
+    if (roster_files_present_ && !loaded.incomplete) {
         // Demote any non-server vault seat removed from the roster so it can never remain unwalled.
         for (const auto& seat_rec : vault_->list_seats()) {
             if (seat_rec.is_server || !seat_rec.is_admin) continue;
@@ -1979,11 +1989,11 @@ Status UnifiedServerEngine::open_components(
         owned_driver_proc_host_ = drivers::make_os_process_host();
         driver_proc_host_ = owned_driver_proc_host_.get();
     }
-    // Adoption and new launches use the current vault seat, never a session's stored admin flag.
-    // The server seat is not an AI and cannot authorize a driver as admin.
-    const auto admin_authority = [v = vault_.get()](const std::string& ai_name) {
-        if (ai_name == "server") return false;
-        const vault::SeatRecord* rec = v->find_seat(ai_name);
+    // Adoption and new launches require both the effective roster and the durable vault seat.
+    // An incomplete roster preserves an omitted seat's vault record without giving its drivers admin authority.
+    const auto admin_authority = [this](const std::string& ai_name) {
+        if (ai_name == "server" || !seat_is_admin(ai_name)) return false;
+        const vault::SeatRecord* rec = vault_->find_seat(ai_name);
         return rec != nullptr && rec->ai_name == ai_name && rec->is_admin;
     };
     // Row 1.16: the drivers' server home is the person's login home (v1's HOME: where each AI's memory lives and
@@ -2101,7 +2111,7 @@ Status UnifiedServerEngine::open_components(
     platform_wall_ptr->set_login_seed_policy(
         [this](std::string_view acct, std::string_view ai_name, std::vector<std::string>& out_all_ais) -> bool {
             out_all_ais = roster_ais_;
-            if (acct.empty() || ai_name.empty()) return false;
+            if (roster_incomplete_ || acct.empty() || ai_name.empty()) return false;
             const std::string winner =
                 migration::designated_login_seed_recipient(acct, roster_ais_, roster_accounts_);
             return !winner.empty() && winner == ai_name;
@@ -3088,7 +3098,15 @@ Status UnifiedServerEngine::fill_launch_roster(const ConfiguredRoster& loaded, c
             const std::string key = home_key(harness, ai);
             const auto kept = store_->get("roster", "home:" + key);
             const std::string was = kept ? std::string(kept->value.begin(), kept->value.end()) : std::string();
-            if (!was.empty() && (is_own(was) || own.empty())) {
+            if (loaded.incomplete && was.empty()) {
+                const auto path = std::filesystem::path(cfg_.state_dir) / "harness" / name / ai;
+                std::error_code error;
+                if (std::filesystem::symlink_status(path, error).type() != std::filesystem::file_type::not_found) {
+                    next.unconfirmed_homes.insert(key);
+                    continue;
+                }
+            }
+            if (!was.empty() && (is_own(was) || own.empty() || loaded.incomplete)) {
                 next.home_account[key] = was;
                 continue;
             }
@@ -3524,6 +3542,7 @@ void UnifiedServerEngine::announce_store_log_damage() {
 
 void UnifiedServerEngine::close() {
     roster_files_present_ = false;
+    roster_incomplete_ = false;
     roster_aside_pending_.clear();
     roster_aside_shown_.clear();
     server_guid_.clear();
@@ -3880,6 +3899,7 @@ store::Status UnifiedServerEngine::provision_window_sessions() {
         if (!decode_session_create(record.value, row)) return store::Status::failed("invalid session creation record");
         const auto* source = roster_session_template(row.ai, std::to_string(row.template_id));
         if (!source) {
+            if (roster_incomplete_) continue;  // Keep the accepted request until its template can be checked again.
             if (row.allocated_id) {
                 const auto archived = bus_->archive_session(row.allocated_id);
                 if (!archived.ok) return store::Status::failed(archived.message);
@@ -3950,8 +3970,13 @@ store::Status UnifiedServerEngine::publish_roster_sessions() {
         if (row.allocated_id) incomplete.insert(row.allocated_id);
     }
     std::map<std::string, store::Bytes> rows;
+    std::set<std::string> archived;
     for (const auto& session : state.sessions) {
-        if (session.archived || session.instance != "local" || incomplete.count(session.id) ||
+        if (session.archived) {
+            if (roster_incomplete_) archived.insert(std::to_string(session.id));
+            continue;
+        }
+        if (session.instance != "local" || incomplete.count(session.id) ||
             std::find(roster_ais_.begin(), roster_ais_.end(), session.ai_name) == roster_ais_.end()) continue;
         const auto primary = state.continuing_sessions.find(session.ai_uid);
         const bool is_primary = primary != state.continuing_sessions.end() && primary->second == session.id;
@@ -3971,9 +3996,13 @@ store::Status UnifiedServerEngine::publish_roster_sessions() {
                 if (!status.is_ok()) return status;
             }
         }
-        for (const char* prefix : {"session:", "primary:"}) {
-            for (const auto& record : tx.list("roster", prefix)) {
+        for (const std::string_view prefix : {"session:", "primary:"}) {
+            for (const auto& record : tx.list("roster", std::string(prefix))) {
                 if (rows.count(record.key)) continue;
+                if (roster_incomplete_) {
+                    const auto sid = prefix == "primary:" ? bytes_to_str(record.value) : record.key.substr(prefix.size());
+                    if (!archived.count(sid)) continue;
+                }
                 const auto removed = tx.erase("roster", record.key);
                 if (!removed.is_ok()) return removed;
             }
@@ -4524,6 +4553,7 @@ Status UnifiedServerEngine::reload_configured_roster() {
     }
     keep_last_roster(cfg_.state_dir, loaded);
     roster_files_present_ = true;
+    roster_incomplete_ = loaded.incomplete;
     roster_owner_ = std::move(loaded.owner);
     roster_org_ = std::move(loaded.workspace_org);
     roster_admin_ = std::move(loaded.admin_name);
@@ -4539,11 +4569,13 @@ Status UnifiedServerEngine::reload_configured_roster() {
     const store::Status roster_put = store_->transact([&](store::Transaction& tx) -> store::Status {
         if (auto ps = tx.put("roster", "owner", str_to_bytes(roster_owner_)); !ps.is_ok()) return ps;
         if (auto ps = tx.put("roster", "workspace_org", str_to_bytes(roster_org_)); !ps.is_ok()) return ps;
-        for (const auto& existing : tx.list("roster", "ai:")) {
-            if (existing.key.rfind("ai:", 0) != 0) continue;
-            const std::string name = existing.key.substr(3);
-            if (std::find(roster_ais_.begin(), roster_ais_.end(), name) == roster_ais_.end()) {
-                if (auto es = tx.erase("roster", existing.key); !es.is_ok()) return es;
+        if (!loaded.incomplete) {
+            for (const auto& existing : tx.list("roster", "ai:")) {
+                if (existing.key.rfind("ai:", 0) != 0) continue;
+                const std::string name = existing.key.substr(3);
+                if (std::find(roster_ais_.begin(), roster_ais_.end(), name) == roster_ais_.end()) {
+                    if (auto es = tx.erase("roster", existing.key); !es.is_ok()) return es;
+                }
             }
         }
         for (std::size_t i = 0; i < roster_ais_.size(); ++i) {
@@ -4575,19 +4607,21 @@ Status UnifiedServerEngine::reload_configured_roster() {
                 return Status{Code::os, 0, "reload_configured_roster: create_seat_identity failed: " + cs.message};
             }
         }
-        for (const auto& seat_rec : vault_->list_seats()) {
-            if (seat_rec.is_server || !seat_rec.is_admin) continue;
-            const bool in_roster =
-                std::find(roster_ais_.begin(), roster_ais_.end(), seat_rec.seat) != roster_ais_.end();
-            if (!in_roster) {
-                if (const auto sa = vault_->set_seat_admin(seat_rec.seat, false); !sa.ok()) {
-                    return Status{Code::os, 0, "reload_configured_roster: demote removed seat failed: " + sa.message};
+        if (!loaded.incomplete) {
+            for (const auto& seat_rec : vault_->list_seats()) {
+                if (seat_rec.is_server || !seat_rec.is_admin) continue;
+                const bool in_roster =
+                    std::find(roster_ais_.begin(), roster_ais_.end(), seat_rec.seat) != roster_ais_.end();
+                if (!in_roster) {
+                    if (const auto sa = vault_->set_seat_admin(seat_rec.seat, false); !sa.ok()) {
+                        return Status{Code::os, 0, "reload_configured_roster: demote removed seat failed: " + sa.message};
+                    }
                 }
             }
         }
     }
 
-    {
+    if (!loaded.incomplete) {
         std::lock_guard<std::mutex> lock(driver_cred_mu_);
         for (auto it = driver_credentials_.begin(); it != driver_credentials_.end();) {
             if (std::find(roster_ais_.begin(), roster_ais_.end(), it->second.ai_name) == roster_ais_.end()) {
@@ -5980,7 +6014,7 @@ std::string UnifiedServerEngine::handle_rpc_inner(
         return R"seat({"ok":false,"error":"REFUSED: seat ')seat" + caller_ai +
                R"seat(' is unusable (failed vault load at startup)"})seat";
     }
-    if (!roster_ais_.empty()) {
+    if (roster_incomplete_ || !roster_ais_.empty()) {
         const bool owner_caller = !roster_owner_.empty() && caller_ai == roster_owner_;
         bool member = owner_caller;
         if (!member) {

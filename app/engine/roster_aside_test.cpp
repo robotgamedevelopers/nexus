@@ -5,6 +5,7 @@
 #include "app/store/codec.h"
 #include "app/engine/roster_aside.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <filesystem>
@@ -391,6 +392,51 @@ void write_text(const fs::path& path, const std::string& data) {
     out << data;
 }
 
+void test_incomplete_accounts_preserve_usage_until_confirmed_removal() {
+    using nexus::app::drivers::UsageBook;
+    const std::string accounts =
+        R"({"version":3,"owner":"pat","accounts":[{"name":"pat","provider":"claude","billing":"subscription"},{"name":"spare","provider":"claude","billing":"subscription"}]})";
+    const std::string ais =
+        R"({"version":2,"ais":[{"name":"ada","accounts":["pat"],"default":"pat","admin":true}]})";
+    Written w = write_roster(accounts, ais);
+    const auto put_accounts = [&](const std::string& text) {
+        w.accounts = text;
+        write_text(w.root / "nexus-config" / "accounts.json", text);
+    };
+    const std::string kind(UsageBook::kAccountKind);
+    nexus::app::store::Bytes original;
+    expect_open(w, [&](nexus::app::engine::UnifiedServerEngine& eng) {
+        UsageBook book(eng.store());
+        const auto login = UsageBook::login_key("claude", "");
+        CHECK(book.set_known_accounts({{"pat", login}, {"spare", login}}).is_ok());
+        CHECK(book.report_quota("spare", true, 10080, 42, "", 1'700'000'000'000ull).is_ok());
+        CHECK(book.flush().is_ok());
+        const auto stored = eng.store().get(kind, "spare");
+        CHECK(stored.has_value());
+        if (stored) original = stored->value;
+    });
+    const auto check_usage = [&](nexus::app::engine::UnifiedServerEngine& eng) {
+        CHECK(eng.has_configured_roster());
+        const auto stored = eng.store().get(kind, "spare");
+        CHECK(stored.has_value() && stored->value == original);
+    };
+
+    put_accounts("{");
+    expect_open(w, check_usage);
+    put_accounts(
+        R"({"version":3,"owner":"pat","accounts":[{"name":"pat","provider":"claude","billing":"subscription"},{"name":"spare","provider":false}]})");
+    expect_open(w, check_usage);
+    put_accounts(accounts);
+    expect_open(w, check_usage);
+
+    put_accounts(R"({"version":3,"owner":"pat","accounts":[{"name":"pat","provider":"claude","billing":"subscription"}]})");
+    expect_open(w, [&](nexus::app::engine::UnifiedServerEngine& eng) {
+        CHECK(eng.has_configured_roster());
+        CHECK(!eng.store().get(kind, "spare").has_value());
+    });
+    fs::remove_all(w.root);
+}
+
 // An absolute stand-in program so open provisions ada's primary driver session. Nothing is started.
 void write_launch(const fs::path& root) {
     const fs::path binary = root / "claude-bin";
@@ -479,10 +525,9 @@ void test_person_sees_aside_and_bee_returns() {
     fs::remove_all(w.root);
 }
 
-// Every entry set aside, files still present: ada was admin and must not stay admin. bee's own admin true
-// is on a bad entry and must not make bee admin. Writing ada back as admin boolean true seats her again
-// and does not rewrite the conversation that was already there.
-void test_empty_kept_demotes_then_admin_returns() {
+// An incomplete roster preserves the persisted admin bit while denying runtime authority. Repair restores
+// authority and keeps the existing conversation. A complete roster can confirm a removal and clear the bit.
+void test_incomplete_roster_preserves_vault_admin_until_confirmed_removal() {
     const std::string accounts =
         R"({"version":3,"owner":"pat","accounts":[{"name":"pat","provider":"claude","billing":"subscription"}]})";
     const std::string ais_admin =
@@ -507,6 +552,7 @@ void test_empty_kept_demotes_then_admin_returns() {
         const auto* ada_seat = eng.vault().find_seat("ada");
         CHECK(ada_seat != nullptr && ada_seat->is_admin);
         CHECK(eng.seat_is_admin("ada"));
+        CHECK(eng.drivers().seat_is_admin("ada"));
         (void)transcript_text(eng, "ada", &ada_sid);
         if (ada_sid.empty()) {
             std::fprintf(stderr, "roster_aside_test: open did not leave a driver session for ada\n");
@@ -533,12 +579,15 @@ void test_empty_kept_demotes_then_admin_returns() {
         return;
     }
     const auto* ada_seat = eng.vault().find_seat("ada");
-    CHECK(ada_seat != nullptr && !ada_seat->is_admin);
+    CHECK(ada_seat != nullptr && ada_seat->is_admin);
     CHECK(!eng.seat_is_admin("ada"));
+    CHECK(!eng.drivers().seat_is_admin("ada"));
+    CHECK(eng.handle_rpc("ada", R"({"jsonrpc":"2.0","id":1,"method":"tools/list"})")
+              .find("caller is not a configured seat") != std::string::npos);
     const auto* bee_seat = eng.vault().find_seat("bee");
     CHECK(bee_seat == nullptr || !bee_seat->is_admin);
     CHECK(!eng.seat_is_admin("bee"));
-    CHECK(no_vault_admin_except(eng, ""));
+    CHECK(no_vault_admin_except(eng, "ada"));
     CHECK(read_all(w.root / "nexus-config" / "accounts.json") == accounts);
     CHECK(read_all(w.root / "nexus-config" / "ais.json") == ais_aside);
     bool sid_kept = false;
@@ -558,6 +607,7 @@ void test_empty_kept_demotes_then_admin_returns() {
     const auto* ada_back = eng.vault().find_seat("ada");
     CHECK(ada_back != nullptr && ada_back->is_admin);
     CHECK(eng.seat_is_admin("ada"));
+    CHECK(eng.drivers().seat_is_admin("ada"));
     const auto* bee_after = eng.vault().find_seat("bee");
     CHECK(bee_after == nullptr || !bee_after->is_admin);
     CHECK(!eng.seat_is_admin("bee"));
@@ -570,6 +620,20 @@ void test_empty_kept_demotes_then_admin_returns() {
     CHECK(sid_kept);
     CHECK(read_all(w.root / "nexus-config" / "accounts.json") == accounts);
     CHECK(read_all(w.root / "nexus-config" / "ais.json") == ais_back);
+
+    write_text(w.root / "nexus-config" / "ais.json", ais_aside);
+    CHECK(eng.reload_configured_roster().ok());
+    const auto* ada_aside = eng.vault().find_seat("ada");
+    CHECK(ada_aside != nullptr && ada_aside->is_admin);
+    CHECK(!eng.seat_is_admin("ada"));
+    CHECK(!eng.drivers().seat_is_admin("ada"));
+
+    write_text(w.root / "nexus-config" / "ais.json", R"({"version":2,"ais":[]})");
+    CHECK(eng.reload_configured_roster().ok());
+    const auto* ada_removed = eng.vault().find_seat("ada");
+    CHECK(ada_removed != nullptr && !ada_removed->is_admin);
+    CHECK(!eng.seat_is_admin("ada"));
+    CHECK(!eng.drivers().seat_is_admin("ada"));
     eng.close();
     fs::remove_all(w.root);
 }
@@ -753,6 +817,106 @@ void test_aside_line_is_on_the_window_session() {
     fs::remove_all(w.root);
 }
 
+void test_incomplete_roster_keeps_stored_ai_and_tab() {
+    const std::string accounts =
+        R"({"version":3,"owner":"pat","accounts":[{"name":"pat","provider":"claude","billing":"subscription"}]})";
+    const std::string complete =
+        R"({"version":2,"ais":[{"name":"ada","accounts":["pat"],"admin":true},{"name":"bee","accounts":["pat"]}]})";
+    const std::string incomplete =
+        R"({"version":2,"ais":[{"name":"ada","accounts":["pat"],"admin":true},{"name":"bee","accounts":["pat"],"memory":"not-a-path"}]})";
+    const std::string removed =
+        R"({"version":2,"ais":[{"name":"ada","accounts":["pat"],"admin":true}]})";
+    const Written w = write_roster(accounts, complete);
+    write_launch(w.root);
+    const auto ais_path = w.root / "nexus-config" / "ais.json";
+
+    nexus::app::bus::ManualClock clock(1'700'000'000'000ull);
+    nexus::app::engine::EngineConfig cfg;
+    cfg.state_dir = w.root.string();
+    cfg.clock_override = &clock;
+    nexus::app::engine::UnifiedServerEngine eng(cfg);
+    const auto opened = eng.open();
+    CHECK(opened.ok());
+    if (!opened.ok()) {
+        fs::remove_all(w.root);
+        return;
+    }
+
+    const auto primary = eng.store().get("roster", "primary:bee");
+    CHECK(primary.has_value());
+    if (!primary) {
+        eng.close();
+        fs::remove_all(w.root);
+        return;
+    }
+    const std::string session(primary->value.begin(), primary->value.end());
+    CHECK(!session.empty());
+    const auto check_row = [&](const std::string& key, const std::string& value) {
+        const auto rec = eng.store().get("roster", key);
+        CHECK(rec && std::string(rec->value.begin(), rec->value.end()) == value);
+    };
+    const auto check_bee_rows = [&] {
+        check_row("ai:bee", "member");
+        check_row("primary:bee", session);
+        check_row("session:" + session, "bee");
+    };
+    check_bee_rows();
+    const auto bus_state = eng.bus().snapshot();
+    const auto endpoint = std::find_if(bus_state.sessions.begin(), bus_state.sessions.end(), [&](const auto& row) {
+        return std::to_string(row.id) == session;
+    });
+    CHECK(endpoint != bus_state.sessions.end());
+    if (endpoint == bus_state.sessions.end()) {
+        eng.close();
+        fs::remove_all(w.root);
+        return;
+    }
+    // Match an accepted create request waiting for provisioning at the time of the roster read.
+    const std::string request = "held-create";
+    const std::string outbox = "session_create_outbox";
+    nexus::app::store::Writer writer;
+    writer.str("bee");
+    writer.u64(endpoint->id);
+    writer.u64(0);
+    const auto waiting = writer.take();
+    CHECK(eng.store().transact([&](nexus::app::store::Transaction& tx) {
+        return tx.put(outbox, request, waiting);
+    }).is_ok());
+
+    write_text(ais_path, incomplete);
+    CHECK(eng.reload_configured_roster().ok());
+    check_row("ai:ada", "admin");
+    check_bee_rows();
+    eng.close();
+
+    const auto reopened = eng.open();
+    CHECK(reopened.ok());
+    if (reopened.ok()) {
+        check_row("ai:ada", "admin");
+        check_bee_rows();
+        (void)eng.tick_bus();
+        const auto deferred = eng.store().get(outbox, request);
+        CHECK(deferred && deferred->value == waiting);
+        CHECK(!eng.store().get("roster", "failed:" + request));
+        eng.close();
+    }
+
+    write_text(ais_path, removed);
+    const auto after_removal = eng.open();
+    CHECK(after_removal.ok());
+    if (after_removal.ok()) {
+        check_row("ai:ada", "admin");
+        CHECK(!eng.store().get("roster", "ai:bee"));
+        CHECK(!eng.store().get("roster", "primary:bee"));
+        CHECK(!eng.store().get("roster", "session:" + session));
+        (void)eng.tick_bus();
+        CHECK(!eng.store().get(outbox, request));
+        CHECK(eng.store().get("roster", "failed:" + request).has_value());
+        eng.close();
+    }
+    fs::remove_all(w.root);
+}
+
 // The person sees an aside line once. A second session of the admin, and a reload that
 // changes nothing, do not add it again.
 void test_aside_line_is_once() {
@@ -887,7 +1051,9 @@ int main() {
     test_a_mistake_goes_back_to_the_last_files();
     test_names_never_stop_the_open();
     test_bad_account_object();
+    test_incomplete_accounts_preserve_usage_until_confirmed_removal();
     test_aside_line_is_on_the_window_session();
+    test_incomplete_roster_keeps_stored_ai_and_tab();
     test_aside_line_is_once();
     test_ais_not_json();
     test_no_admin();
@@ -898,7 +1064,7 @@ int main() {
     test_folded_account_names();
     test_nonbool_admin_does_not_spread();
     test_person_sees_aside_and_bee_returns();
-    test_empty_kept_demotes_then_admin_returns();
+    test_incomplete_roster_preserves_vault_admin_until_confirmed_removal();
     test_absent_files_keep_vault_admin();
     std::printf("roster_aside_test: %d checks, %d failed\n", g_checks, g_failed);
     return g_failed == 0 ? 0 : 1;
