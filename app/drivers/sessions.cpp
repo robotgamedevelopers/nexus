@@ -4076,6 +4076,7 @@ Status DriverSessionManager::apply_driver_message_unflushed(Runtime& rt, const p
         SessionSnapshot::TranscriptItem done{SessionSnapshot::TranscriptItem::Kind::Notice, rt.snap.open_turn, "Context compacted."};
         done.compaction = true;
         rt.snap.transcript.push_back(std::move(done));
+        rt.output_checkpoint_before = rt.snap.transcript.stored_as();
         return persist_session(rt.snap);
     }
     if (const auto* bq = std::get_if<proto::BusQuery>(&msg)) {
