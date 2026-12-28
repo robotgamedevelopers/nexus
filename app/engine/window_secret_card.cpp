@@ -80,6 +80,7 @@ void UnifiedWindowEngine::open_window_secrets(sync::ChannelTransport& transport)
     env.connected = [this] { return win_sync_ && win_sync_->ready(); };
     env.signed_in = [this] {
         (void)shell_.sounds().raise(window::sound_event::kAccountSignedIn, shell_.client_lock().draws_content());
+    };
     env.active_ai = [this]() -> std::string {
         const auto* tab = shell_.tab_strip().active_tab();
         if (tab == nullptr || tab->group != window::TabGroup::Ai || tab->session_id == 0 || !win_sync_) return {};
