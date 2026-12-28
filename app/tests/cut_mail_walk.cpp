@@ -20,6 +20,7 @@
 #include "app/store/store.h"
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -264,10 +265,14 @@ int main(int argc, char** argv) {
             return m.stage == bus::MessageStage::Queued || m.stage == bus::MessageStage::Held;
         });
     };
+    // The duplicate-owner fault needs a held steer when /stop records its queue. Cut before the provider
+    // can close the stopped turn and clear its old attempt. Use the same actions as the rest of the walk.
+    constexpr std::array<std::uint32_t, 4> two_places_prefix{60, 0, 50, 75};  // person, send, stop, restart
     std::size_t sent = 0;
     while (trace.size() < steps) {
         const auto* s = w.mgr->session(w.sid);
-        const std::uint32_t roll = next_rand() % 100;
+        const bool in_two_places_prefix = w.faults.stop_keeps_gives && trace.size() < two_places_prefix.size();
+        const std::uint32_t roll = in_two_places_prefix ? two_places_prefix[trace.size()] : next_rand() % 100;
         if (roll < 25) {
             if (sent == kMsgs || (w.antigravity && s->open_turn != 0 && !s->stopped_by_person && waits_in_session())) continue;
             bus::SendRequest req;
@@ -313,6 +318,10 @@ int main(int argc, char** argv) {
             if (!w.restart(next_rand() % 3 == 0)) return 1;
             w.settle();
             record("restart", 0);
+            if (in_two_places_prefix && trace.back().find("\"twice\"") == std::string::npos) {
+                std::fprintf(stderr, "cut_mail_walk: duplicate-owner fault did not leave mail in both queues\n");
+                return 1;
+            }
         }
     }
     std::ofstream f(argv[3]);
