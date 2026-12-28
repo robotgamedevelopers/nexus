@@ -322,7 +322,9 @@ Status deserialize_session(ByteSpan raw, SessionSnapshot& out, bool* has_transcr
         out.last_exit_status = static_cast<int>(*exit_status);
     }
     // A hold for a login is for this run only (v1 Hub::refused_, hub.h:1415, "never read from disk"): after a
-    // restart the account counts as signed in until a driver refuses it again.
+    // restart the account counts as signed in until a driver refuses it again. The down mark it set goes with it, or
+    // nothing would lift it.
+    if (doc.get_bool("sign_in_held").value_or(false)) out.driver_down = false;
     out.sign_in_held = false;
     out.stopped_by_person = doc.get_bool("stopped_by_person").value_or(false);
     out.await_person = doc.get_bool("await_person").value_or(false);
@@ -694,9 +696,9 @@ struct DriverContinuation {
 bool DriverSessionManager::driver_not_ready(const std::string& session_id) const {
     const auto it = sessions_.find(session_id);
     if (it == sessions_.end()) return false;
-    if (!it->second.proc) return waits_to_start(it->second);
+    if (!it->second.proc || waits_to_start(it->second)) return waits_to_start(it->second);
     return it->second.codex_boot != Runtime::CodexBoot::Ready || it->second.muse_model_req != 0 ||
-           it->second.closing_since_ms.has_value();
+           it->second.closing_since_ms.has_value() || login_changes(it->second) || turn_waits_for_network(it->second);
 }
 
 bool DriverSessionManager::boots_before_prompt(Harness h) {
@@ -747,6 +749,9 @@ void DriverSessionManager::shutdown() {
     reaping_.clear();
     set_wall_wrapper(nullptr);
     set_claude_token_source(nullptr);
+    set_login_refused(nullptr);
+    set_login_changing(nullptr);
+    set_login_reach(nullptr);
     set_admin_authority(nullptr);
     set_start_refusal(nullptr);
     set_definition_required(nullptr);
@@ -1193,6 +1198,14 @@ void DriverSessionManager::configure_adapter_context(Runtime& rt) {
     rt.adapter->set_agent_parent_context(std::move(ctx));
 }
 
+void SessionSnapshot::disown_conversation() {
+    if (vendor_session_id.empty()) return;
+    vendor_session_id.clear();
+    // What the conversation held: the harness's goal, and the standing instructions a new one is given again.
+    goal = {};
+    instructions_carried = false;
+}
+
 bool DriverSessionManager::apply_credits_book_if_idle(SessionSnapshot& s, std::uint64_t now_ms) {
     if (s.config.account.empty() || s.credits.out()) return false;
     if (s.open_turn != 0 || s.child_count != 0) return false;
@@ -1208,6 +1221,9 @@ void SessionSnapshot::disown_conversation() {
     vendor_session_id.clear();
     vendor_session_dir.clear();
     summary_owed = summary_owed || (next_turn > 1 && !transcript.empty());
+    // What the conversation held: the harness's goal, and the standing instructions a new one is given again.
+    goal = {};
+    instructions_carried = false;
 }
 
 void SessionSnapshot::cut_by_restart() {
@@ -1653,7 +1669,27 @@ Status DriverSessionManager::create_or_update_session(const SessionConfig& cfg) 
                 if (!it->second.snap.sign_in_held) it->second.snap.driver_down = false;
                 it->second.snap.wake_pending = false;
             }
+            const std::string& error = it->second.snap.last_error_code;
+            const bool no_start = error == "driver_start" || error == "start_failed" || error == "no_credential";
+            if (error == "usage-limit" || no_start) {  // the old account's, and over with it
+                // A start refused on the old account is tried on the new one, for what waits.
+                if (no_start && !it->second.snap.sign_in_held && !it->second.proc) {
+                    it->second.snap.driver_down = false;
+                    it->second.snap.starts_held = false;
+                    it->second.snap.failed_starts = 0;
+                }
+                it->second.snap.last_turn_errored = false;
+                it->second.snap.last_error_code.clear();
+                it->second.snap.last_error_message.clear();
+            }
             it->second.snap.credits.account_changed();
+            // What waited for the old account's login asks for the new one's, at the next poll.
+            it->second.reach = {};
+            it->second.go_on_owed = false;
+            if (std::exchange(it->second.login_wait, false)) {
+                it->second.start_owed = true;
+                it->second.start_owed_since_ms.reset();
+            }
         }
         if (it->second.snap.sign_in_held) {
             it->second.snap.sign_in_held = false;
@@ -1676,12 +1712,29 @@ Status DriverSessionManager::create_or_update_session(const SessionConfig& cfg) 
         it->second.snap.vendor_session_dir.empty()) {
         it->second.snap.vendor_session_dir = was;
     }
-    // The harness's conversation belongs to the account that held it: another is not asked to resume it. It starts afresh,
-    // given a summary with its first prompt when anything was said (v1 supervisor.cpp:2183-2212).
-    if (it->second.snap.config.harness != cfg.harness || it->second.snap.config.account != cfg.account) {
+    const bool other_account = it->second.snap.config.account != cfg.account;
+    // The harness's conversation belongs to the account that held it: another is not asked to resume it, and starts afresh,
+    // given a summary with its first prompt when anything was said (v1 supervisor.cpp:2183-2212). A login of the same account, renewed or new, changes nothing here.
+    if (other_account || it->second.snap.config.harness != cfg.harness) {
+        if (!it->second.snap.vendor_session_id.empty()) {
+            log_line("nexus drivers[" + cfg.session_id + "]: another account's conversation is not resumed: a fresh one starts");
+            it->second.adapter = std::make_unique<HarnessAdapter>(cfg.harness);
+        }
         it->second.snap.disown_conversation();
     }
     it->second.snap.config = cfg;
+    if (other_account) {
+        // Whether an account may run past its limit is the account's, and the new one has said nothing yet. What the
+        // credits book knows of it holds at once.
+        it->second.snap.config.account_has_fallback = false;
+        if (it->second.snap.meter) it->second.snap.meter->quota.clear();
+        if (last_now_ms_ > 0) {
+            (void)apply_credits_book_if_idle(it->second.snap, last_now_ms_);
+            // Out until a time ahead: what waits goes at that reset, or behind the person's next prompt (v1
+            // supervisor.cpp:205-220).
+            if (it->second.snap.credits.held_out(last_now_ms_) && !it->second.proc) it->second.snap.driver_down = true;
+        }
+    }
     configure_adapter_context(it->second);
     if (!cfg.binary.empty()) {
         updater_.use(std::string(harness_name(cfg.harness)), cfg.binary);
@@ -2106,6 +2159,7 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
     rt.started_key = decision;
     rt.started_seq = ++login_seq_;
     ++rt.driver_number;
+    rt.started_ms = last_now_ms_;
     rt.settings = {rt.snap.config.model, rt.snap.config.effort, {}, {}};
     rt.closing_since_ms.reset();
     rt.closing_polls = 0;
@@ -2180,8 +2234,8 @@ bool DriverSessionManager::reap_failed_codex_boot(Runtime& rt) {
 
 void DriverSessionManager::count_failed_start(Runtime& rt, const std::string& why) const {
     // After kMaxFailedStarts in a row nexus starts it no more until the next prompt. A missing login is its own hold,
-    // not a failed start.
-    if (rt.finished_since_start || rt.snap.sign_in_held) return;
+    // not a failed start; nor is a login the network kept from being asked about (sign_in.cpp ask_login_reach, login_cut).
+    if (rt.finished_since_start || rt.snap.sign_in_held || rt.reach.cut || rt.reach.check != 0) return;
     if (++rt.snap.failed_starts < kMaxFailedStarts || rt.snap.starts_held || faults_.starts_never_held) return;
     rt.snap.starts_held = true;
     std::string last = scrub_text(why);
@@ -2198,6 +2252,10 @@ Status DriverSessionManager::start_for_turn(Runtime& rt) {
     const std::uint32_t before = rt.snap.failed_starts;
     Status ss = start_driver(rt.snap.config.session_id);
     // After a failed commit nothing more is kept: fail-stop.
+    if (!ss.is_ok() && !rt.proc && !store_.failed()) {
+        end_start_wait(rt);  // refused before the gate, an earlier wait of its start is over too: it is not refused twice
+        hold_if_no_login(rt, ss);
+    }
     rt.start_refused = !ss.is_ok() && !store_.failed() && start_was_refused(rt, ss);
     rt.start_failed = !ss.is_ok() && !store_.failed() && !rt.start_refused;
     if (rt.start_refused) {
@@ -2232,6 +2290,7 @@ Status DriverSessionManager::start_for_message(const std::string& session_id) {
         rt.snap.failed_starts = 0;
     }
     const bool was_down = std::exchange(rt.snap.driver_down, false);
+    end_refused_driver(rt);  // one that runs on a refused or replaced login is not what the message needs
     if (Status as = apply_settings(rt); !as.is_ok()) return as;
     Status ss = start_for_turn(rt);
     if (!ss.is_ok() && was_down) rt.snap.driver_down = true;
@@ -2254,7 +2313,8 @@ Status DriverSessionManager::fail_codex_boot(Runtime& rt, std::string reason) {
     // A harness that would not start is tried again after the recovery's wait (v1: its driver fails the turn, and a fresh
     // one follows), at the next poll once those are spent; kMaxFailedStarts in a row end it either way.
     start_what_waits(rt);
-    if (!rt.snap.sign_in_held && !rt.recovery.spent()) {
+    // Not when the network cut it: its login is asked about again by itself, or it was given up for good (sign_in.cpp).
+    if (!rt.snap.sign_in_held && !rt.recovery.spent() && !network_cut(rt) && rt.reach.said <= kMaxCutsSaid) {
         owe_recovery(rt, false, last_now_ms_);
         if (rt.recovery.owed) rt.work_owed = false;
     }
@@ -2347,12 +2407,9 @@ Status DriverSessionManager::advance_codex_boot(Runtime& rt, std::string_view li
             if (loading && session_was_lost(words)) return reopen_lost_session(rt, now_ms);
             // v1's test of an open refused for want of a login (login_words.h, driver.py:540-582), or of one whose network
             // failed, which keeps the login.
-            const auto login = err ? rpc_login_refusal(method, *err, std::nullopt) : std::nullopt;
-            if (login && login->code == proto::ErrorCode::NoCredential) {
-                hold_for_sign_in(rt, 0, now_ms);
-                rt.refused_login = false;  // fail_codex_boot ends this driver itself
+            if (const auto login = err ? rpc_login_refusal(method, *err, std::nullopt) : std::nullopt) {
+                return boot_login_refused(rt, *login, now_ms);
             }
-            if (login) return fail_codex_boot(rt, login->cause);
             return fail_codex_boot(rt, refused_words(method, err));
         }
         std::vector<proto::DriverMessage> evs;
@@ -2541,7 +2598,7 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
     if (rt.snap.driver_down || rt.snap.sign_in_held) {
         return Status::refused("cannot open turn while driver is down or held for sign-in");
     }
-    end_refused_driver(rt);  // sign_in.cpp: a turn never opens on a driver that holds a refused login
+    end_refused_driver(rt, adopt);  // sign_in.cpp: a turn never opens on a driver that holds a refused login
     // The harness's own turn runs already: a setting waits for the next turn, never ending the driver under it.
     if (!adopt) {
         if (Status as = apply_settings(rt); !as.is_ok()) return as;
@@ -2800,6 +2857,7 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
     rt.work_owed = false;
     rt.jobs.finished.clear();  // the harness is alive to tell the AI of those itself
     if (turn_out) *turn_out = turn;
+    rt.reach.cut = false;   // it finds out for itself; `tries` stays until a turn is answered (sign_in.cpp)
     rt.go_on_owed = false;  // any turn that opens settles the "go on" a refused login owed (sign_in.cpp)
     // This prompt crossed a turn Claude had begun itself: that turn ends first, inside this one.
     return adopt ? Status::ok() : replay_own_lines(rt, rt.adapter->take_crossed_lines(), now_ms);
@@ -2839,6 +2897,8 @@ Status DriverSessionManager::drain_queue_internal(Runtime& rt, std::uint64_t now
             rt.snap.queue.push_front(std::move(mine));
             persons = true;
         }
+        // Its provider cannot be reached: what waits goes when it can (sign_in.cpp login_reached). A start asks the gate.
+        if (turn_waits_for_network(rt)) return Status::ok();
         // The driver starts before the prompt leaves the queue: a start stores the session, and what it stores must
         // still have the prompt, so that neither a refused start nor a server that dies here can lose it. The prompt also
         // stays at the front while a start waits for what it needs (start_gate.cpp).
@@ -2938,7 +2998,9 @@ Status DriverSessionManager::keep_refused_prompt(Runtime& rt, std::string_view p
 Status DriverSessionManager::submit_prompt(const std::string& session_id, std::string prompt,
                                            std::uint64_t* turn_out, bool is_peer, std::uint64_t now_ms,
                                            std::optional<std::vector<std::string>> bus_shown) {
+    const bool owed = !is_peer && owes_go_on(session_id);
     Status st = submit_prompt_internal(session_id, std::move(prompt), turn_out, is_peer, now_ms, std::move(bus_shown));
+    if (owed && !st.is_ok()) sessions_.find(session_id)->second.go_on_owed = true;  // not taken: it replaces nothing
     // The person's prompt is the end of a restart that was still starting (AppRestart.tla DoPrompt).
     if (st.is_ok() && !is_peer) clear_pending_restart(sessions_.find(session_id)->second.snap.config.ai_name);
     return st;
@@ -2962,6 +3024,11 @@ Status DriverSessionManager::submit_prompt_internal(const std::string& session_i
     if (is_peer && held_for_sign_in(rt)) return Status::refused(std::string(kHeldForSignIn));
     // The person's: it lifts the session's own hold, and a fresh driver starts for it (sign_in.cpp).
     if (!is_peer) lift_hold_for_person(rt);
+    if (is_peer && turn_waits_for_network(rt)) return Status::refused(std::string(kNetworkCut));
+    // The person's prompt tries at once, on the login as it is, and goes ahead of what waited for a better one; it takes
+    // the place of the "go on" that a refused login owed.
+    const bool owed = !is_peer && std::exchange(rt.go_on_owed, false);
+    if (!is_peer && rt.reach.cut) end_login_cut(rt);
     // Any prompt, the person's or another AI's, tries a held start again from a count of 0 (v1 supervisor.cpp:927-932).
     if (rt.snap.starts_held) {
         rt.snap.starts_held = false;
@@ -2970,7 +3037,7 @@ Status DriverSessionManager::submit_prompt_internal(const std::string& session_i
 
     // Stopped by the person (stop_rule.h): another AI's prompt waits in the queue, held, until the person prompts;
     // the person's prompt ends the stop and goes first, ahead of everything that waited (v1 #1272, #1295).
-    bool person_first = false;
+    bool person_first = owed;
     if (rt.snap.stopped_by_person || rt.snap.await_person) {
         if (is_peer) {
             std::string scrubbed = scrub_text(prompt);
@@ -3643,7 +3710,7 @@ Status DriverSessionManager::send_automated_wake(const std::string& session_id, 
         if (Status ps = hold_wake(); !ps.is_ok()) return ps;
         return Status::refused("OutOfCredits hold active before reset_at; refusing automated wake");
     }
-    if (rt.snap.open_turn != 0) return hold_wake();
+    if (rt.snap.open_turn != 0 || turn_waits_for_network(rt)) return hold_wake();
     // The wake lifts the down mark with its open, in one commit; an open that fails before or at its commit puts it
     // back, as the store still has it. The out itself stays until a turn answers.
     const bool prev_driver_down = rt.snap.driver_down;
@@ -3683,7 +3750,8 @@ Status DriverSessionManager::take_driver_wake(Runtime& rt, std::string prompt, s
         }
         return ps;
     }
-    if (rt.snap.driver_down) {
+    // Nor from a driver whose login was refused, which the next turn ends: what it says is the refused turn's end.
+    if (rt.snap.driver_down || rt.refused_login) {
         if (adopts) rt.adapter->quell_own_turn();
         return Status::ok();
     }
@@ -3889,9 +3957,7 @@ Status DriverSessionManager::resume_after_sign_in(const std::string& session_id,
         if (rt.snap.wake_pending) {
             return open_turn_internal(rt, "Sign-in restored; resuming pending work.", true, now_ms, nullptr);
         }
-        if (rt.go_on_owed && now_ms >= rt.go_on_due_ms) {
-            return open_turn_internal(rt, std::string(kSignInGoOn), true, now_ms, nullptr);
-        }
+        return go_on_if_due(rt, now_ms);
     }
     return Status::ok();
 }
@@ -4182,6 +4248,8 @@ Status DriverSessionManager::apply_driver_message_unflushed(Runtime& rt, const p
     }
     if (const auto* er = std::get_if<proto::Error>(&msg)) {
         if (er->turn && *er->turn != rt.snap.open_turn) return Status::ok();
+        const proto::Error said = refusal_as_read(rt, *er);
+        er = &said;
         if (!er->turn && rt.snap.open_turn != 0) {
             // Row 2.10, as v1 (src/server/supervisor.cpp:1371-1373): an error that names no turn is the driver's
             // notice, never the open turn's end; only an error naming the open turn fails it. A missing login is still
@@ -4228,8 +4296,14 @@ Status DriverSessionManager::apply_driver_message_unflushed(Runtime& rt, const p
         }
         rt.snap.turn_errored = true;
         rt.snap.turn_answered = false;
+        bool renewing = false;  // the turn is cut and goes on by itself: no failure the person is shown
         if (er->code == proto::ErrorCode::NoCredential) {
-            hold_for_sign_in(rt, failed_turn, now_ms);
+            renewing = hold_for_renewal(rt, failed_turn, now_ms) || ask_login_reach(rt, *er, failed_turn, now_ms);
+            if (!renewing) hold_for_sign_in(rt, failed_turn, now_ms);
+        } else if (er->code == proto::ErrorCode::Unreachable) {
+            // A harness that answered its session's request so has no session: the next turn starts a fresh one.
+            if (er->ambiguous) rt.refused_login = rt.proc != nullptr;
+            (void)login_cut(rt, failed_turn, now_ms, true);
         } else if (er->code == proto::ErrorCode::UsageLimit && !stopped_turn) {
             if (failed_turn != 0) {
                 rt.snap.last_turn_errored = true;
@@ -4292,7 +4366,7 @@ Status DriverSessionManager::apply_driver_message_unflushed(Runtime& rt, const p
         // A harness that answered with an error had the prompt; one that is gone may not have.
         if (!rt.snap.driver_alive) rt.snap.owe_cut_instructions();
         rt.snap.instructions_carried = false;
-        if (failed_turn != 0 && er->code != proto::ErrorCode::UsageLimit &&
+        if (failed_turn != 0 && !renewing && er->code != proto::ErrorCode::UsageLimit &&
             er->code != proto::ErrorCode::RateLimit) {
             rt.snap.last_turn_errored = true;
             rt.snap.last_error_code = terminal_error_code(er->code);
@@ -4318,7 +4392,8 @@ Status DriverSessionManager::apply_driver_message_unflushed(Runtime& rt, const p
         // stopped is not told to go on.
         const bool recovers = failed_turn != 0 && er->code != proto::ErrorCode::UsageLimit &&
                               er->code != proto::ErrorCode::ModelLimit && er->code != proto::ErrorCode::RateLimit &&
-                              er->code != proto::ErrorCode::NoCredential && mark_go_on(rt, !stopped_turn);
+                              er->code != proto::ErrorCode::NoCredential && er->code != proto::ErrorCode::Unreachable &&
+                              mark_go_on(rt, !stopped_turn);
         Status ps = records_.commit(rt.snap, [&](store::Transaction& tx) {
             return book_out ? CreditsBook::stage_out(tx, rt.snap.config.account, *book_out) : Status::ok();
         });
@@ -4329,7 +4404,8 @@ Status DriverSessionManager::apply_driver_message_unflushed(Runtime& rt, const p
         }
         if (rt.adapter->take_account_check_failed()) return end_unchecked_driver(rt, *er, failed_turn != 0);
         if (recovers) owe_recovery(rt, !stopped_turn, now_ms != 0 ? now_ms : last_now_ms_);
-        if (er->code != proto::ErrorCode::NoCredential && (er->code != proto::ErrorCode::RateLimit || stopped_turn)) {
+        if (renewing ||
+            (er->code != proto::ErrorCode::NoCredential && (er->code != proto::ErrorCode::RateLimit || stopped_turn))) {
             return drain_queue_internal(rt, now_ms);
         }
         return Status::ok();
@@ -4422,6 +4498,7 @@ Status DriverSessionManager::apply_driver_message_unflushed(Runtime& rt, const p
         }
 
         // A driver started after the refusal answered a turn: the account's login works again (sign_in.cpp).
+        if (dn->outcome == proto::Outcome::Ok && !turn_errored) rt.reach.tries = rt.reach.said = 0;
         const bool login_proved = dn->outcome == proto::Outcome::Ok && !turn_errored && login_proved_by(rt, *dn);
         if (login_proved) signed_out_.erase(rt.snap.config.account);
         // Drain next queued prompt (including any steer requeued on timeout or second unacked result).
@@ -4445,6 +4522,7 @@ Status DriverSessionManager::poll_session(const std::string& session_id, int tim
         return Status::ok();
     }
     if (start_after_old_driver(rt, session_id, now_ms)) return Status::ok();
+    if (Status ls = retry_login_if_due(rt, now_ms); !ls.is_ok()) return ls;
     if (waits_to_start(rt)) return Status::ok();  // it goes on when what it waits for comes (start_gate.cpp)
     (void)go_on_if_due(rt, now_ms);  // sign_in.cpp: the timed check of the one "go on" a refused login owed
     bool ending = false;
@@ -5099,7 +5177,21 @@ std::string DriverSessionManager::usage_report(const std::string& session_id) co
     if (it == sessions_.end()) return {};
     const auto& s = it->second.snap;
     if (s.config.account.empty()) return {};
+    // The account's readings, whichever of its sessions or lookups they came from (v1 Hub::quota_).
+    if (const auto known = usage_book_.account(s.config.account)) {
+        SessionMeter account;
+        for (const UsageWindow& w : known->windows) {
+            if (w.minutes != UsageBook::kLimitMinutes) account.quota.push_back({w.minutes, double(w.used_percent), w.model});
+        }
+        if (auto card = format_usage_report(s.config.harness, account); !card.empty()) return card;
+    }
     return format_usage_report(s.config.harness, s.meter);
+}
+
+Status DriverSessionManager::usage_looked_up(const std::string& account, int weekly, int fable, int short_window,
+                                             std::uint64_t now_ms) {
+    if (Status s = usage_book_.set_verified(account, true, weekly, fable, short_window, false, now_ms); !s.is_ok()) return s;
+    return usage_book_.flush();
 }
 
 Status DriverSessionManager::seal_growing_text(const std::string& session_id) {

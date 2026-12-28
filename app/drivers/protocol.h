@@ -194,6 +194,9 @@ struct Error {
     std::string errno_name;
     std::optional<std::uint64_t> signal;
     std::optional<std::uint64_t> status;
+    // NoCredential in words a harness also uses when its provider could not be reached (v1 Failure.ambiguous): believed
+    // only once the provider's sign-in host answers (sign_in.cpp).
+    bool ambiguous = false;
 };
 
 struct AskSecret {

@@ -2,6 +2,8 @@
 #include "app/engine/server_guid.h"
 #include "app/engine/import_hold.h"
 #include "app/engine/imported_memory.h"
+#include "app/engine/claude_renewer.h"
+#include "core/boot/login_save_notice.h"
 #include "app/engine/opening_notice.h"
 #include "app/engine/outbound_tools.h"
 #include "app/engine/bus_wake_sink.h"
@@ -25,14 +27,17 @@
 #include "app/engine/server_dashboards.h"
 #include "app/engine/server_pace.h"
 #include "app/engine/session_facts.h"
+#include "app/engine/sign_in_runner.h"
+#include "app/signin/signin_gate.h"
+#include "app/signin/login_run.h"
 #include "app/engine/store_health.h"
 #include "app/engine/ui_layer_store.h"
 #include "app/engine/window_host.h"
 #include "app/engine/window_keys.h"
 #include "app/engine/window_sounds.h"
-#include "app/engine/window_secrets.h"
 #include "app/engine/window_facts.h"
 #include "app/engine/window_record_kinds.h"
+#include "app/engine/window_secrets.h"
 #include "app/application/surface_bridge.h"
 #include "app/bus/addressing.h"
 #include "app/engine/wall_enforcer.h"
@@ -71,6 +76,7 @@
 #include <limits>
 #include <random>
 #include <thread>
+#include <utility>
 #include <tuple>
 
 #if !defined(_WIN32)
@@ -888,11 +894,36 @@ bool same_launch_settings(const drivers::SessionConfig& a, const drivers::Sessio
            a.api_billed == b.api_billed;
 }
 
+// The account and harness of a stored session of the roster's AI `i`, as v1 settles them (Hub::settleOne, hub.cpp:3523-3545):
+// an account that is its AI's no more gives way to the AI's own, of whatever provider; and a session runs the harness of its
+// account's provider. Another harness takes nothing of the old one's: its program, home, model and effort go. An AI left
+// with no account keeps the name of the one it had, and is refused at its start (tab_start_refusal).
+void settle_account(const ConfiguredRoster& roster, std::size_t i, drivers::SessionConfig& config) {
+    if (config.account.empty() || i >= roster.account_lists.size()) return;
+    const auto& linked = roster.account_lists[i];
+    const bool own = std::find(linked.begin(), linked.end(), config.account) != linked.end();
+    const std::string account = own || roster.accounts[i].empty() ? config.account : roster.accounts[i];
+    if (!own && account == config.account) return;
+    const auto provider = roster.provider_of.find(account);
+    const auto harness = provider == roster.provider_of.end() ? std::nullopt : drivers::parse_harness(provider->second);
+    if (!harness || *harness == drivers::Harness::Mock) return;
+    if (account == config.account && *harness == config.harness) return;
+    std::fprintf(stderr, "nexus-server: session %s (%s): account %s (%s) -> %s (%s)\n", config.session_id.c_str(),
+                 config.ai_name.c_str(), config.account.c_str(), std::string(drivers::harness_name(config.harness)).c_str(),
+                 account.c_str(), std::string(drivers::harness_name(*harness)).c_str());
+    config.account = account;
+    if (*harness == config.harness) return;
+    config.harness = *harness;
+    config.binary.clear();
+    config.account_home.clear();
+    config.model.clear();
+    config.effort.clear();
+}
+
 // Each AI's main session is made when there is none, and every open session of every AI takes what the drivers file and
 // ais.json say now (v1 resolves each session from them, src/server/drivers.cpp:687-812): the program, the home, the
 // directory of its instance, the limit of the account it is on, sub-agents, memory, keep-outs and old homes. A session
-// keeps its own account, harness, model and effort; one on an account its AI no longer has goes to the AI's own, when
-// that is of the same provider (hub.cpp settleOne). One that may not start is refused at its start, in words
+// keeps its own account, harness, model and effort while its AI has that account (settle_account). One that may not start is refused at its start, in words
 // (tab_start_refusal): nothing of one AI keeps the server from opening for the others.
 Status provision_primary_drivers(const ConfiguredRoster& roster, const DriverBinaries& binaries,
                                  const std::string& state_dir, const std::string& login_home,
@@ -1024,14 +1055,9 @@ Status provision_primary_drivers(const ConfiguredRoster& roster, const DriverBin
         std::set<std::string> said;  // one line for the AI, not one for each of its tabs
         for (drivers::SessionConfig& config : configs) {
             if (config.harness == drivers::Harness::Mock) continue;
-            const std::vector<std::string>* linked = i < roster.account_lists.size() ? &roster.account_lists[i] : nullptr;
-            if (!config.account.empty() && linked != nullptr &&
-                std::find(linked->begin(), linked->end(), config.account) == linked->end() &&
-                roster.account_providers[i] == drivers::harness_name(config.harness)) {
-                std::fprintf(stderr, "nexus-server: session %s (%s): account %s -> %s\n", config.session_id.c_str(),
-                             ai.c_str(), config.account.c_str(), roster.accounts[i].c_str());
-                config.account = roster.accounts[i];
-            }
+            // The retired shared home of the account it had, whatever it moves to below.
+            const bool legacy_home = config.account_home == (root / "accounts" / config.account).string();
+            settle_account(roster, i, config);
             config.api_billed = !config.account.empty() &&
                                 std::find(roster.account_names.begin(), roster.account_names.end(), config.account) !=
                                     roster.account_names.end() &&
@@ -1041,7 +1067,7 @@ Status provision_primary_drivers(const ConfiguredRoster& roster, const DriverBin
             const auto binary = binaries.find(std::string(drivers::harness_name(config.harness)));
             if (!binaries.empty()) config.binary = binary == binaries.end() ? std::string() : binary->second;
             // The AI's own harness home; one on the retired shared accounts/<account> default is moved to it.
-            if (config.account_home.empty() || config.account_home == (root / "accounts" / config.account).string()) {
+            if (config.account_home.empty() || legacy_home) {
                 config.account_home =
                     (root / "harness" / std::string(drivers::harness_name(config.harness)) / ai).string();
             }
@@ -1248,6 +1274,7 @@ Status fill_roster_from_config(const std::string& state_dir, ConfiguredRoster& o
     }
     for (const auto& entry : reg.accounts) {
         out.account_names.push_back(entry.name);
+        if (!entry.email.empty()) out.account_emails[entry.name] = entry.email;
         out.provider_of[entry.name] = entry.provider;
         if (entry.billing != migration::V1Billing::Api) out.subscriptions.push_back(entry.name);
     }
@@ -1863,6 +1890,7 @@ Status UnifiedServerEngine::open_components(
     roster_accounts_ = loaded.accounts;
     roster_account_lists_ = loaded.account_lists;
     roster_account_names_ = loaded.account_names;  // provision_primary_drivers reads it below, as the three above it
+    roster_account_emails_ = std::move(loaded.account_emails);
     std::error_code ec;
     const bool new_state = !std::filesystem::exists(cfg_.state_dir + "/store", ec);
     std::filesystem::create_directories(cfg_.state_dir + "/store", ec);
@@ -2234,25 +2262,10 @@ Status UnifiedServerEngine::open_components(
                             std::map<std::string, std::string>& env) {
             return platform_wall_ptr->wrap_driver(scfg, lopts, argv, preserve_fds, &env);
         });
-    // Claude's sign-in on a descriptor, from the vault (claude_token.h). The manager's shutdown clears it before
-    // close drops the vault.
-    drivers_->set_claude_token_source(make_claude_token_source(
-        *vault_,
-        [this](std::string_view account) {
-            ClaudeAccountRoster known;
-            known.accounts = roster_account_names_;
-            for (std::size_t i = 0; i < roster_ais_.size(); ++i) {
-                const bool runs_on = i < roster_accounts_.size() && roster_accounts_[i] == account;
-                const bool lists = i < roster_account_lists_.size() &&
-                                   std::find(roster_account_lists_[i].begin(), roster_account_lists_[i].end(),
-                                             account) != roster_account_lists_[i].end();
-                if (runs_on || lists) known.holders.push_back(roster_ais_[i]);
-            }
-            return known;
-        },
-        [this](std::string_view name, std::string_view token) {
-            if (shared_redactor_) shared_redactor_->add_secret_view(name, token);
-        }));
+    // Claude's sign-in on a descriptor, from the vault (claude_token.h), and its renewal. The manager's shutdown clears
+    // both before close drops the vault.
+    open_claude_renewals();
+    open_login_reach();
     drivers_->set_start_refused_words([this](const std::string& reason) -> std::string {
         if (!starlark_) return {};
         const auto words = starlark_->call("scripts/views/driver_notices.star", "prompt_kept_notice",
@@ -2552,7 +2565,23 @@ Status UnifiedServerEngine::open_components(
                                return *value.as_string();
                            },
                            [this] { return bus_clock_ ? bus_clock_->now_ms() : std::uint64_t{0}; },
-                           {}, {}, cfg_.login_reaches_drivers},
+                           [this](const std::string& session_id, const std::string& account) {
+                               return switch_session_account(session_id, account);
+                           },
+                           [this](const std::string& account) { return sign_ins_ && sign_ins_->confirms(account); },
+                           cfg_.login_reaches_drivers,
+                           [this](const std::string& account, bool claude) {
+                               if (ai_facts_) ai_facts_->signed_in(account);
+                               if (!claude || !claude_desk_) return false;
+                               claude_sign_in_stored(account);
+                               return true;
+                           },
+                           [this](const drivers::SessionConfig& tab, const std::string& account, const std::string& provider) {
+                               const auto harness = drivers::parse_harness(provider);
+                               const bool own = harness && *harness == tab.harness && account == tab.account;
+                               return harness ? login_home_taken(tab.ai_name, *harness, own ? tab.account_home : std::string(), account)
+                                              : std::string();
+                           }},
         cfg_.state_dir);
 
     // What the last process committed for a script and had not sent yet.
@@ -2698,6 +2727,7 @@ Status UnifiedServerEngine::open_components(
     }
     default_async_conn_ = created_jobs->open_connection(0);
     active_async_conn_ = default_async_conn_;
+    open_sign_ins(binaries, platform_wall_ptr, engine_env_for_drivers(cfg_.driver_env_override));
 
     {
         WalledRunnerConfig wrcfg;
@@ -3240,7 +3270,20 @@ Status UnifiedServerEngine::fill_launch_roster(const ConfiguredRoster& loaded, c
             };
             const std::string key = home_key(harness, ai);
             const auto kept = store_->get("roster", "home:" + key);
-            const std::string was = kept ? std::string(kept->value.begin(), kept->value.end()) : std::string();
+            std::string was = kept ? std::string(kept->value.begin(), kept->value.end()) : std::string();
+            // A sign-in the server's end cut short, that left no login: the home is given back to whom it was kept for.
+            if (const auto before = store_->get("roster", "home-was:" + key)) {
+                const std::string home = (std::filesystem::path(cfg_.state_dir) / "harness" / name / ai).string();
+                const bool landed = login_there(home, harness);
+                if (landed || !signin::login_pending(home)) {
+                    if (!landed) was.assign(before->value.begin() + 1, before->value.end());
+                    const auto settled = store_->transact([&](store::Transaction& tx) {
+                        if (auto st = tx.erase("roster", "home-was:" + key); landed || !st.is_ok()) return st;
+                        return was.empty() ? tx.erase("roster", "home:" + key) : tx.put("roster", "home:" + key, str_to_bytes(was));
+                    });
+                    if (!settled.is_ok()) return Status{Code::os, 0, "could not give a home back after a sign-in: " + settled.message()};
+                }
+            }
             if (!was.empty() && (is_own(was) || own.empty())) {
                 next.home_account[key] = was;
                 continue;
@@ -3537,8 +3580,14 @@ std::size_t UnifiedServerEngine::announce_bus_set_aside() {
 
 // Every commit is on the disk when it is made, so a job that does not hear its cancel, and is still joined by close() when
 // core's time is up, loses nothing of the store's.
-void UnifiedServerEngine::stop() {
+void UnifiedServerEngine::stop(const std::function<void(std::uint64_t)>& saving_login) {
     if (open_) {
+        // After this fence a worker either abandons the connection or is counted through its last write.
+        // Let the parent know before ending the drivers, while the save proceeds independently.
+        stop_claude_renewals();
+        static_assert(kRenewalWorstMs <= core::boot::kLoginSaveMaxMs);
+        const auto left = claude_renewals_left_ms();
+        if (saving_login && left > kRenewalStopMs) saving_login(left);
         if (const auto jobs = shared_async_jobs()) jobs->shutdown(/*join=*/false);
         if (drivers_) drivers_->end_drivers();
     }
@@ -3548,6 +3597,7 @@ void UnifiedServerEngine::stop() {
 void UnifiedServerEngine::close() {
     server_guid_.clear();
     open_ = false;
+    stop_claude_renewals();
     if (seat_endpoints_) seat_endpoints_->shutdown();
     if (const auto jobs = shared_async_jobs()) jobs->shutdown();
     committed_loader_.reset();
@@ -3563,6 +3613,7 @@ void UnifiedServerEngine::close() {
     }
     stop_sync_channel();
     secrets_.reset();
+    sign_ins_.reset();
     broker_.reset();
     ui_layer_host_.reset();
     duty_host_.reset();
@@ -3582,6 +3633,7 @@ void UnifiedServerEngine::close() {
     // Reap owned children, leaving the manager available to refuse late starts.
     // Detached drivers belong to the handover.
     if (drivers_) drivers_->shutdown();
+    claude_desk_.reset();
     seat_endpoints_.reset();
     {
         std::lock_guard<std::mutex> lock(driver_cred_mu_);
@@ -3706,6 +3758,11 @@ drivers::Status apply_slash_command(drivers::DriverSessionManager& drivers, bus:
 }
 
 }  // namespace
+
+bool asks_for_sign_in(starlark::StarlarkHost* host, const std::string& text) {
+    const auto route = route_slash_command(host, text);
+    return route && route->op == "sign_in";
+}
 
 bool UnifiedWindowEngine::active_draft_is_slash_command() {
     const auto* tab = shell_.tab_strip().active_tab();
@@ -4100,10 +4157,14 @@ store::Status UnifiedServerEngine::dispatch_window_prompts(std::uint64_t now_ms)
                 std::fprintf(stderr, "nexus engine: could not clear the cursor of %s\n", seat_name.c_str());
             const auto submitted = is_prompt
                 ? drivers_->submit_prompt(row.session_id, row.prompt, &result.turn_id, false, now_ms)
+                : route && route->op == "sign_in" && secrets_
+                ? (secrets_->sign_in_asked(row.session_id), drivers::Status::ok())
                 : is_action && !is_stop
                 ? carry_out_session_action(row, now_ms)
                 : refusal
                 ? drivers_->append_mid_turn_notice(row.session_id, *refusal)
+                : route && route->op == "usage" && route->args.empty() && usage_waits(row.session_id, now_ms)
+                ? drivers::Status::ok()
                 : apply_slash_command(*drivers_, *bus_, row.session_id, route, now_ms);
             if (is_prompt && secrets_) secrets_->prompted(row.session_id);
             if (!is_prompt) {
@@ -4416,6 +4477,8 @@ void UnifiedServerEngine::look_at_import_hold(bool opening) {
             import_held_ = false;
             std::filesystem::remove(go, ec);
             std::fprintf(stderr, "nexus engine: the person's word is there: the AIs may start\n");
+            // The accounts that turned out to be signed out meanwhile are offered their sign-in now.
+            if (sign_ins_ && secrets_) secrets_->set_runner(sign_ins_->hooks(), signin::localHostName());
         }
     }
     if (drivers_) drivers_->hold_all_starts(import_held_);
@@ -4423,6 +4486,8 @@ void UnifiedServerEngine::look_at_import_hold(bool opening) {
 
 std::size_t UnifiedServerEngine::tick_bus() {
     if (import_held_) look_at_import_hold(false);
+    // No sign-in, renewal or lookup before the person's word (import_hold.h).
+    if (sign_ins_ && !import_held_) sign_ins_->tick();
     if (secrets_ && !import_held_) secrets_->tick();
     if (!bus_) return 0;
     if (import_held_) {
@@ -4521,6 +4586,7 @@ std::size_t UnifiedServerEngine::tick_bus() {
         }
         feed_driver_holds(*bus_, *drivers_, now_ms);
     }
+    if (drivers_) tick_claude_renewals(bus_clock_ ? bus_clock_->now_ms() : 0ULL);
     retry_failed_login_seed_notice();
     if (legacy_account_homes_left_) legacy_account_homes_left_ = !move_legacy_account_homes();
     (void)announce_bus_set_aside();
@@ -4580,6 +4646,9 @@ Status UnifiedServerEngine::reload_configured_roster() {
     roster_ais_ = std::move(loaded.ais);
     roster_is_admin_ = std::move(loaded.is_admin);
     roster_accounts_ = std::move(loaded.accounts);
+    roster_account_lists_ = std::move(loaded.account_lists);
+    roster_account_names_ = std::move(loaded.account_names);
+    roster_account_emails_ = std::move(loaded.account_emails);
 
     std::error_code ec;
     for (const std::string& ai_name : roster_ais_) {
@@ -7125,6 +7194,9 @@ sync::Status UnifiedWindowEngine::tick_window_sync() {
     const auto status = win_sync_->tick();
     link_status_ = status;
     if (secrets_) {
+        // A link that drops ends what the window was doing over it, and one that is back begins its sealed exchange anew.
+        const bool lost = link_heard_ && (!status.is_ok() || !win_sync_->ready());
+        if (lost != std::exchange(link_was_lost_, lost)) secrets_->link_lost();
         secrets_->tick();
         show_secret_ask();
     }
@@ -7164,6 +7236,20 @@ void UnifiedWindowEngine::follow_link(double now_sec) {
     if (shell_.disconnected_holds()) shell_.end_held_tab_input();
 }
 
+namespace {
+// Shift, Control, Caps Lock, Meta, Alt, Super and Hyper, left and right, as key_sym names them: X11's names, and on
+// Windows its own key codes.
+bool modifier_key(std::uint32_t key_sym) {
+#if defined(_WIN32)
+    if ((key_sym >= 0x10 && key_sym <= 0x12) || key_sym == 0x14 || key_sym == 0x5B || key_sym == 0x5C ||
+        (key_sym >= 0xA0 && key_sym <= 0xA5)) {
+        return true;
+    }
+#endif
+    return key_sym >= 0xFFE1 && key_sym <= 0xFFEE;
+}
+}  // namespace
+
 void UnifiedWindowEngine::route_input(const core::interface::Input& input) {
     using core::interface::InputKind;
     // Input is stamped with the clock frames are drawn on: the test's held time where one is injected
@@ -7175,6 +7261,11 @@ void UnifiedWindowEngine::route_input(const core::interface::Input& input) {
     // Before the window host: a drawn lock card takes every key there is. Never one that may be of a password.
     if (input.kind == InputKind::key_down && !key_may_type(input) && !shell_.client_lock().draws_content() && starlark_ && !input.composing &&
         !input.repeated && overlay_.lock_key(*starlark_, win_sync_.get(), key_chord(input))) return;
+    // What the person does in a tab, a card over it included, ends its sign-in's notice; one that answers the same press comes
+    // after. A modifier alone is no act: the code to type on a page stays while its browser is brought up.
+    const bool acts = (input.kind == InputKind::key_down && !input.repeated && !modifier_key(input.key_sym)) ||
+                      input.kind == InputKind::text || input.kind == InputKind::paste;
+    if (secrets_ && acts && shown_session() != 0) secrets_->person_acted(shown_session());
     if (window_host_ && starlark_ && window_host_->input(window_host_context(input_frame_seq_), input)) {
         checkpoint_roster_selection();
         return;
@@ -8061,8 +8152,16 @@ int run_unified_l6_side(
         // Core asks this side to end by closing its connection (core/boot/ordered_stop.h): its drivers get their time, and
         // then the store closes. A side that failed, its store among it, ends at once, to be started again; but for a window
         // that stopped reading, whose dropped link reads as a closed one here.
-        const auto asked_to_end = [&server_eng, &host](const Status& why) {
-            if (why.code == Code::closed || host.link_closed()) server_eng.stop();
+        const auto asked_to_end = [&server_eng, &host, &borrowed](const Status& why) {
+            if (why.code != Code::closed && !host.link_closed()) return;
+            // Both launchers give the server the application link on 0 and the status pair on 1.
+            // A host supplying a different application link owns its own standard output.
+            server_eng.stop([&borrowed](std::uint64_t left) {
+                if (borrowed.handle.get() != core::platform::standard_handle(0)) return;
+                BorrowedHandle status(core::platform::standard_handle(1));
+                if (core::platform::is_lifeline_handle(status.handle.get()))
+                    core::boot::LoginSaveNotice::send(status.handle, left);
+            });
         };
         L6ServerHandler handler(host, borrowed.handle, server_eng, transport);
         if (!hcfg.require_handover) {

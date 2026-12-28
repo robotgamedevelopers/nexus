@@ -69,10 +69,9 @@ std::shared_ptr<const Redactor::NeedleTable> Redactor::snapshot() const { std::l
 
 void Redactor::add_secret(std::string_view name, const SecretBytes& value) { add_secret_view(name, value.view_utf8()); }
 
-void Redactor::add_secret_view(std::string_view name, std::string_view value) {
+void Redactor::add_candidates(std::string_view name, std::string_view value, std::vector<Candidate>& added) const {
     if (name.empty() || value.size() < cfg_.min_secret_len) return;
     const std::string tag = "<" + std::string(name) + ">";
-    std::vector<Candidate> added;
     auto add_cand = [&](std::string n) {
         if (n.size() >= cfg_.min_secret_len || n == value) added.push_back({std::move(n), tag});
         else wipe_str(n);
@@ -95,9 +94,32 @@ void Redactor::add_secret_view(std::string_view name, std::string_view value) {
         add_cand(url_encode(value, true));
         add_cand(url_encode(value, false));
     }
+}
+
+void Redactor::add_secret_view(std::string_view name, std::string_view value) {
+    std::vector<Candidate> added;
+    add_candidates(name, value, added);
+    if (added.empty()) return;
+    put(std::move(added), {});
+}
+
+void Redactor::set_secret_views(std::string_view name, const std::vector<std::string_view>& values) {
+    std::vector<Candidate> added;
+    for (const std::string_view value : values) add_candidates(name, value, added);
+    put(std::move(added), "<" + std::string(name) + ">");
+}
+
+void Redactor::put(std::vector<Candidate> added, const std::string& instead_of) {
     std::lock_guard<std::mutex> lk(mu_);
     auto next = std::make_shared<NeedleTable>();
-    next->rules = table_->rules;
+    next->rules.reserve(table_->rules.size() + added.size());  // never moved: a move of a short needle leaves its bytes
+    bool shrank = false;
+    for (const Candidate& r : table_->rules) {
+        const bool goes = !instead_of.empty() && r.replacement == instead_of &&
+                          std::none_of(added.begin(), added.end(), [&](const Candidate& c) { return c.needle == r.needle; });
+        if (!goes) next->rules.push_back(r);
+        shrank = shrank || goes;
+    }
     // A needle the table already has (the same secret added again, or an encoding equal to the value itself) is wiped
     // and dropped here, never left to an erase that would free its bytes unwiped.
     bool grew = false;
@@ -111,7 +133,7 @@ void Redactor::add_secret_view(std::string_view name, std::string_view value) {
         next->rules.push_back(std::move(c));
         grew = true;
     }
-    if (!grew) return;  // `next`, a copy of the table, is wiped as it goes (~NeedleTable)
+    if (!grew && !shrank) return;  // `next`, a copy of the table, is wiped as it goes (~NeedleTable)
     std::sort(next->rules.begin(), next->rules.end(), [](const Candidate& a, const Candidate& b) {
         if (a.needle.size() != b.needle.size()) return a.needle.size() > b.needle.size();
         return a.needle < b.needle;

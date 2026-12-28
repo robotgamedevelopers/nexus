@@ -2,6 +2,7 @@
 #include "supervisor/peer.h"
 
 #include "boot/ordered_stop.h"
+#include "boot/login_save_notice.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -51,7 +52,7 @@ ProcessPeer::~ProcessPeer() {
 
 // Core's own ordinary end (boot/ordered_stop.h).
 void ProcessPeer::end_all() {
-    struct Ending { Side* server; Side* window; boot::OrderedStop stop; };
+    struct Ending { Side* server; Side* window; boot::OrderedStop stop; boot::LoginSaveNotice notice{}; };
     std::vector<Ending> ending;
     for (auto& kv : pairs_) {
         for (Side& side : kv.second.sides) {
@@ -70,10 +71,11 @@ void ProcessPeer::end_all() {
         waiting = false;
         for (Ending& each : ending) {
             const bool server = gone(*each.server), window = gone(*each.window);
-            const auto kill = each.stop.due(clock_.now_ms(), server, window);
+            const auto saving = each.notice.read(each.server->said);
+            const auto kill = each.stop.due(clock_.now_ms(), server, window, saving);
             if (kill.server) {
                 std::fprintf(stderr, "nexus core: the application server did not end in %lld ms, so it is killed\n",
-                             static_cast<long long>(boot::kServerEndMs));
+                             static_cast<long long>(boot::server_end_ms(saving)));
                 (void)each.server->proc.kill_group();
             }
             if (kill.window) (void)each.window->proc.kill_group();
