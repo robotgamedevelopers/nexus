@@ -194,17 +194,25 @@ int main(int argc, char** argv) {
     nexus::core::held::Epoch held_ep = 0;
     if (!env.held.open().ok() || !env.held.begin_app(held_ep).ok()) return 1;
 
-    // Fresh per-run disk directory so every EngineStopCrash -> EngineStart genuinely destroys
-    // in-memory stores and reloads all state from disk. It lives in the working directory, which
-    // ctest gives this test of its own, never a fixed temp path another run could share.
-    const fs::path walk_dir = (fs::current_path() / ("engine_jobs_walk_" + std::to_string(args.seed))).lexically_normal();
+    // Repeated CTest invocations can share both the working directory and seed.
+    // Claim an unused directory atomically. Never erase a sibling walk's store.
+    fs::path walk_dir;
     std::error_code dir_ec;
-    fs::remove_all(walk_dir, dir_ec);
-    fs::create_directories(walk_dir / "store", dir_ec);
+    for (unsigned slot = 0; ; ++slot) {
+        walk_dir = fs::current_path() / ("engine_jobs_walk_" + std::to_string(args.seed) + "_" + std::to_string(slot));
+        if (fs::create_directory(walk_dir, dir_ec)) break;
+        if (dir_ec) {
+            std::fprintf(stderr, "jobs_walk: cannot create scratch directory: %s\n", dir_ec.message().c_str());
+            return 1;
+        }
+    }
     struct DirCleanup {
         fs::path p;
         ~DirCleanup() { std::error_code e; fs::remove_all(p, e); }
     } dir_cleanup{walk_dir};
+    if (!fs::create_directory(walk_dir / "store", dir_ec)) return 1;
+    // CTest only needs the verdict. Keep explicit trace paths for model replay.
+    if (args.out == "--private-trace") args.out = (walk_dir / "AppJobsTraceData.tla").string();
 
     // Configure host reserve pool to Capacity = 2 in the real A2 Store, then reopen with fresh audit file.
     {
@@ -326,7 +334,8 @@ int main(int argc, char** argv) {
             JobSpec js;
             js.principal = "ai1";
             js.name = "worker";
-            js.argv = {env.self, "child", "sleep"};
+            // Held stdin keeps this worker alive until cancellation or manager shutdown.
+            js.argv = {env.self, "child", "wait-exit", "0"};
             js.wall.profile_id = "sandbox-default";
             JobRecord jr;
             Status s = ds.jobs->submit(js, jr);
