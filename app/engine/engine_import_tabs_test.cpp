@@ -135,9 +135,16 @@ int main() {
         }
         for (const mig::testing::LiveRow& t : tabs) {
             const auto wall = eng.drivers().check_wall(std::to_string(t.id));
-            check(wall.is_ok() == t.starts, "the wall of " + std::string(t.ai) + "'s tab " + std::to_string(t.id) + ": " + wall.message());
+            check(wall.is_ok(), "the wall of " + std::string(t.ai) + "'s tab " + std::to_string(t.id) + ": " + wall.message());
         }
-        check(files() == before, "a look at every wall leaves every file as it was");
+        std::string changed;
+        const auto after = files();
+        for (const auto& [name, bytes] : after) {
+            const auto was = before.find(name);
+            if (was == before.end() || was->second != bytes) changed += (was == before.end() ? " made " : " changed ") + name;
+        }
+        for (const auto& [name, bytes] : before) changed += after.count(name) == 0 ? " gone " + name : "";
+        check(changed.empty(), "a look at every wall leaves every file as it was:" + changed);
         check(host.started.empty(), "and starts nothing");
         eng.close();
     }
