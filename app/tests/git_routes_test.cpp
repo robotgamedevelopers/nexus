@@ -190,7 +190,9 @@ int main() {
     CHECK(git_key_file(two, "/h", "git-mas.example.net", "ada", why) == "/h/.ssh/nexus-git-mas/ada");
     CHECK(git_key_file(two, "/h", "git-robot.example.net", "ada", why) == "/h/.ssh/nexus-git-robot/ada");
     CHECK(git_key_file(two, "/h", "github.com", "ada", why) == "/h/.ssh/nexus-github/ada");
-    CHECK(git_key_file({two[0], {"git-mas.other.net", "git", "k", 22, {}, {}}}, "/h", "git-mas.example.net", "ada", why).empty() && !why.empty());
+    std::vector<GitHost> alike = two;
+    alike[1].host = "git-mas.other.net";
+    CHECK(git_key_file(alike, "/h", "git-mas.example.net", "ada", why).empty() && !why.empty());
     CHECK(git_key_file(two, "/h", "github.example.net", "ada", why).empty() && git_key_file(two, "/h", "github.com", "../ada", why).empty());
     return check::finish("git_routes_test");
 }
