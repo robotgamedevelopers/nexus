@@ -766,6 +766,78 @@ void test_aside_line_is_on_the_window_session() {
     fs::remove_all(w.root);
 }
 
+void test_incomplete_roster_keeps_stored_ai_and_tab() {
+    const std::string accounts =
+        R"({"version":3,"owner":"pat","accounts":[{"name":"pat","provider":"claude","billing":"subscription"}]})";
+    const std::string complete =
+        R"({"version":2,"ais":[{"name":"ada","accounts":["pat"],"admin":true},{"name":"bee","accounts":["pat"]}]})";
+    const std::string incomplete =
+        R"({"version":2,"ais":[{"name":"ada","accounts":["pat"],"admin":true},{"name":"bee","accounts":["pat"],"memory":"not-a-path"}]})";
+    const std::string removed =
+        R"({"version":2,"ais":[{"name":"ada","accounts":["pat"],"admin":true}]})";
+    const Written w = write_roster(accounts, complete);
+    write_launch(w.root);
+    const auto ais_path = w.root / "nexus-config" / "ais.json";
+
+    nexus::app::bus::ManualClock clock(1'700'000'000'000ull);
+    nexus::app::engine::EngineConfig cfg;
+    cfg.state_dir = w.root.string();
+    cfg.clock_override = &clock;
+    nexus::app::engine::UnifiedServerEngine eng(cfg);
+    const auto opened = eng.open();
+    CHECK(opened.ok());
+    if (!opened.ok()) {
+        fs::remove_all(w.root);
+        return;
+    }
+
+    const auto primary = eng.store().get("roster", "primary:bee");
+    CHECK(primary.has_value());
+    if (!primary) {
+        eng.close();
+        fs::remove_all(w.root);
+        return;
+    }
+    const std::string session(primary->value.begin(), primary->value.end());
+    CHECK(!session.empty());
+    const auto check_row = [&](const std::string& key, const std::string& value) {
+        const auto rec = eng.store().get("roster", key);
+        CHECK(rec && std::string(rec->value.begin(), rec->value.end()) == value);
+    };
+    const auto check_bee_rows = [&] {
+        check_row("ai:bee", "member");
+        check_row("primary:bee", session);
+        check_row("session:" + session, "bee");
+    };
+    check_bee_rows();
+
+    write_text(ais_path, incomplete);
+    CHECK(eng.reload_configured_roster().ok());
+    check_row("ai:ada", "admin");
+    check_bee_rows();
+    eng.close();
+
+    const auto reopened = eng.open();
+    CHECK(reopened.ok());
+    if (reopened.ok()) {
+        check_row("ai:ada", "admin");
+        check_bee_rows();
+        eng.close();
+    }
+
+    write_text(ais_path, removed);
+    const auto after_removal = eng.open();
+    CHECK(after_removal.ok());
+    if (after_removal.ok()) {
+        check_row("ai:ada", "admin");
+        CHECK(!eng.store().get("roster", "ai:bee"));
+        CHECK(!eng.store().get("roster", "primary:bee"));
+        CHECK(!eng.store().get("roster", "session:" + session));
+        eng.close();
+    }
+    fs::remove_all(w.root);
+}
+
 // The person sees an aside line once. A second session of the admin, and a reload that
 // changes nothing, do not add it again.
 void test_aside_line_is_once() {
@@ -824,6 +896,7 @@ void test_aside_line_is_once() {
 int main() {
     test_bad_account_object();
     test_aside_line_is_on_the_window_session();
+    test_incomplete_roster_keeps_stored_ai_and_tab();
     test_aside_line_is_once();
     test_ais_not_json();
     test_no_admin();
