@@ -420,14 +420,14 @@ public:
     using ServedTools = std::function<std::set<std::string>(const SessionConfig&)>;
     void set_served_tools(ServedTools fn) { served_tools_ = std::move(fn); }
 
-    // Row 1.14: where a Claude driver's PATH, USER, LOGNAME, SHELL and TERM come from (driver_base_env, wall_spec.h),
-    // and the directories every walled driver's wall reads (the platform's system roots) that a walled PATH or SHELL
-    // may name; a session's own project_dir and read_dirs are added to those at each start. The engine sets both at
-    // open; with no lookup set a Claude driver gets only the PATH fallback. The lookup is asked only for the names of
-    // kDriverEngineEnvNames, at each start, on the caller's thread: it must not block.
-    void set_engine_env(EngineEnvLookup lookup, std::vector<std::string> walled_system_reach) {
+    // The engine sets the named environment lookup and the platform roots the driver wall already reads.
+    // At each start the manager adds the session's roots and includes the selected Xcode root for Codex's PATH.
+    // The lookup runs on the caller's thread and must not block.
+    void set_engine_env(EngineEnvLookup lookup, std::vector<std::string> walled_system_reach,
+                        std::vector<std::string> walled_codex_sdk_reach = {}) {
         engine_env_ = std::move(lookup);
         walled_system_reach_ = std::move(walled_system_reach);
+        walled_codex_sdk_reach_ = std::move(walled_codex_sdk_reach);
     }
     const std::vector<std::string>& walled_system_reach() const { return walled_system_reach_; }
 
@@ -1320,6 +1320,7 @@ private:
     bool all_starts_held_ = false;
     EngineEnvLookup engine_env_;
     std::vector<std::string> walled_system_reach_;
+    std::vector<std::string> walled_codex_sdk_reach_;
     LiveSession live_session_;
     AiStopped ai_stopped_;
     std::vector<ReapingDriver> reaping_;

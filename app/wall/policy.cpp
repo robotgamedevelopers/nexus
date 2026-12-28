@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <iterator>
 #include <set>
 #include <sstream>
 #include <string_view>
@@ -2378,8 +2379,13 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
             if (r_ai == "/" || (!r_login.empty() && under_path(r_login, r_ai))) {
                 plan.refusals.push_back({"bad_ai_home", "ai_home cannot be /, login_home, or above login_home"});
             } else {
-                add_dir_checked("write", spec.ai_home, plan.write_dirs, true,
-                                spec.role == SeatRole::child ? &spec.outer_write_dirs : nullptr, true);
+                if (spec.ai_home_read_only) {
+                    add_dir_checked("read", spec.ai_home, plan.read_dirs, true,
+                                    spec.role == SeatRole::child ? &spec.outer_read_dirs : nullptr, true);
+                } else {
+                    add_dir_checked("write", spec.ai_home, plan.write_dirs, true,
+                                    spec.role == SeatRole::child ? &spec.outer_write_dirs : nullptr, true);
+                }
             }
         }
         if (!spec.tmp_dir.empty()) {
@@ -2796,6 +2802,7 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
         std::ostringstream sb;
         sb << "(version 1)\n(deny default (with no-report))\n"
            << "(allow process-fork)\n"
+           << "(allow process-info* (target self))\n"
            << "(allow signal (target self) (target children))\n"
            << "(allow sysctl-read)\n"
            // macOS has no wall between the processes of one login here: the kernel never asks the sandbox about
@@ -2822,9 +2829,17 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
             }
             return true;
         };
+        // A loader maps code from executable and library roots. The data roots also have a historical exec rule.
+        const std::string_view system_data_roots[] = {
+            "/Library/Preferences/com.apple.dt.Xcode.plist", "/private/etc", "/private/var/select", "/private/var/db/timezone", "/dev",
+        };
         for (const std::string& sr : darwin_system_roots()) {
             if (sbpl_path_ok(sr, "darwin system root")) {
                 sb << "(allow file-read* process-exec* (subpath \"" << sr << "\"))\n";
+                if (std::find(std::begin(system_data_roots), std::end(system_data_roots), std::string_view(sr)) ==
+                    std::end(system_data_roots)) {
+                    sb << "(allow file-map-executable (subpath \"" << sr << "\"))\n";
+                }
             }
         }
         // /dev is among the roots, and a terminal there is somebody's: the person's own windows, or one a sign-in's code is
@@ -2833,9 +2848,14 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
         sb << "(allow file-read-metadata (literal \"/System\") (literal \"/System/Volumes\") "
               "(literal \"/System/Volumes/Preboot\") (literal \"/Library\") (literal \"/opt\") "
               "(literal \"/private\") (literal \"/private/var\") (literal \"/private/var/db\"))\n";
+        // The Metal SDK is mounted by cryptexd. Its parent directories only need path metadata.
+        sb << "(allow file-read-metadata (literal \"/private/var/run\") "
+              "(literal \"/private/var/run/com.apple.security.cryptexd\"))\n"
+           << "(allow file-read* (subpath \"/private/var/run/com.apple.security.cryptexd/mnt\"))\n";
         for (const std::string& opt : host.darwin_opt_roots) {
             if (sbpl_path_ok(opt, "darwin opt root")) {
-                sb << "(allow file-read* process-exec* (subpath \"" << opt << "\"))\n";
+                sb << "(allow file-read* process-exec* (subpath \"" << opt << "\"))\n"
+                   << "(allow file-map-executable (subpath \"" << opt << "\"))\n";
             }
         }
         const std::vector<std::string> link_lits = link_literals_for(plan.link_spellings);
@@ -2853,13 +2873,15 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
         for (std::size_t i = 0; i < plan.read_dirs.size(); ++i) {
             if (sbpl_path_ok(plan.read_dirs[i], "read dir")) {
                 sb << "(allow file-read* (subpath (param \"READ" << i << "\")))\n"
-                   << "(allow process-exec* (subpath (param \"READ" << i << "\")))\n";
+                   << "(allow process-exec* (subpath (param \"READ" << i << "\")))\n"
+                   << "(allow file-map-executable (subpath (param \"READ" << i << "\")))\n";
                 plan.darwin.params.push_back("READ" + std::to_string(i) + "=" + plan.read_dirs[i]);
             }
         }
         for (std::size_t i = 0; i < plan.exec_files.size(); ++i) {
             if (sbpl_path_ok(plan.exec_files[i], "exec file")) {
-                sb << "(allow file-read* process-exec* (literal (param \"EXECFILE" << i << "\")))\n";
+                sb << "(allow file-read* process-exec* (literal (param \"EXECFILE" << i << "\")))\n"
+                   << "(allow file-map-executable (literal (param \"EXECFILE" << i << "\")))\n";
                 plan.darwin.params.push_back("EXECFILE" + std::to_string(i) + "=" + plan.exec_files[i]);
             }
         }
@@ -2879,27 +2901,31 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
             plan.darwin.params.push_back("WRITE" + std::to_string(i) + "=" + plan.write_dirs[i]);
             if (is_protected_driver_home(plan.write_dirs[i])) {
                 sb << "(allow file-read* (subpath (param \"WRITE" << i << "\")))\n"
-                   << "(allow process-exec* (subpath (param \"WRITE" << i << "\")))\n";
+                   << "(allow process-exec* (subpath (param \"WRITE" << i << "\")))\n"
+                   << "(allow file-map-executable (subpath (param \"WRITE" << i << "\")))\n";
                 for (const std::string& sub : collect_driver_home_writable_subdirs(plan.write_dirs[i])) {
                     if (!sbpl_path_ok(sub, "driver home write subdir")) continue;
                     const std::size_t k = darwin_home_subs.size();
                     darwin_home_subs.push_back({k, i, sub});
                     plan.darwin.params.push_back("HOMESUB" + std::to_string(k) + "=" + sub);
                     sb << "(allow file-read* file-write* (subpath (param \"HOMESUB" << k << "\")))\n"
-                       << "(allow process-exec* (subpath (param \"HOMESUB" << k << "\")))\n";
+                       << "(allow process-exec* (subpath (param \"HOMESUB" << k << "\")))\n"
+                       << "(allow file-map-executable (subpath (param \"HOMESUB" << k << "\")))\n";
                     if (!plan.no_unix_in_writes) {
                         sb << "(allow network-outbound (subpath (param \"HOMESUB" << k << "\")))\n";
                     }
                 }
             } else {
                 sb << "(allow file-read* file-write* (subpath (param \"WRITE" << i << "\")))\n"
-                   << "(allow process-exec* (subpath (param \"WRITE" << i << "\")))\n";
+                   << "(allow process-exec* (subpath (param \"WRITE" << i << "\")))\n"
+                   << "(allow file-map-executable (subpath (param \"WRITE" << i << "\")))\n";
                 if (!plan.no_unix_in_writes) {
                     sb << "(allow network-outbound (subpath (param \"WRITE" << i << "\")))\n";
                 }
             }
         }
         sb << "(allow file-write* (literal \"/dev/null\") (literal \"/dev/tty\"))\n";
+        sb << "(allow file-ioctl (literal \"/dev/null\"))\n";
         if (!plan.net_deny) {
             sb << "(allow network-outbound (remote ip) (literal \"/private/var/run/mDNSResponder\"))\n";
         }
@@ -2936,7 +2962,8 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
         for (std::size_t i = 0; i < plan.deny_dirs.size(); ++i) {
             if (!is_implicit_nexus_server_deny(plan.deny_dirs[i])) continue;
             if (sbpl_path_ok(plan.deny_dirs[i], "deny dir")) {
-                sb << "(deny file-read* file-write* process-exec* network-outbound (subpath (param \"DENY" << i << "\")))\n";
+                sb << "(deny file-read* file-write* process-exec* network-outbound (subpath (param \"DENY" << i << "\")))\n"
+                   << "(deny file-map-executable (subpath (param \"DENY" << i << "\")))\n";
                 plan.darwin.params.push_back("DENY" + std::to_string(i) + "=" + plan.deny_dirs[i]);
             }
         }
@@ -2993,31 +3020,36 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
         for (std::size_t i = 0; i < plan.read_dirs.size(); ++i) {
             if (is_nexus_server_carveout(plan.read_dirs[i], true) && !under_non_implicit_deny(plan.read_dirs[i])) {
                 sb << "(allow file-read* (subpath (param \"READ" << i << "\")))\n"
-                   << "(allow process-exec* (subpath (param \"READ" << i << "\")))\n";
+                   << "(allow process-exec* (subpath (param \"READ" << i << "\")))\n"
+                   << "(allow file-map-executable (subpath (param \"READ" << i << "\")))\n";
             }
         }
         for (std::size_t i = 0; i < plan.exec_files.size(); ++i) {
             if (is_nexus_server_carveout(plan.exec_files[i], true) && !is_builds_carveout(plan.exec_files[i]) &&
                 !under_non_implicit_deny(plan.exec_files[i])) {
-                sb << "(allow file-read* process-exec* (literal (param \"EXECFILE" << i << "\")))\n";
+                sb << "(allow file-read* process-exec* (literal (param \"EXECFILE" << i << "\")))\n"
+                   << "(allow file-map-executable (literal (param \"EXECFILE" << i << "\")))\n";
             }
         }
         for (std::size_t i = 0; i < plan.write_dirs.size(); ++i) {
             if (is_nexus_server_carveout(plan.write_dirs[i], false) && !under_non_implicit_deny(plan.write_dirs[i])) {
                 if (is_protected_driver_home(plan.write_dirs[i])) {
                     sb << "(allow file-read* (subpath (param \"WRITE" << i << "\")))\n"
-                   << "(allow process-exec* (subpath (param \"WRITE" << i << "\")))\n";
+                       << "(allow process-exec* (subpath (param \"WRITE" << i << "\")))\n"
+                       << "(allow file-map-executable (subpath (param \"WRITE" << i << "\")))\n";
                     for (const DarwinHomeSub& hs : darwin_home_subs) {
                         if (hs.parent_write_idx != i || under_non_implicit_deny(hs.path)) continue;
                         sb << "(allow file-read* file-write* (subpath (param \"HOMESUB" << hs.idx << "\")))\n"
-                           << "(allow process-exec* (subpath (param \"HOMESUB" << hs.idx << "\")))\n";
+                           << "(allow process-exec* (subpath (param \"HOMESUB" << hs.idx << "\")))\n"
+                           << "(allow file-map-executable (subpath (param \"HOMESUB" << hs.idx << "\")))\n";
                         if (!plan.no_unix_in_writes) {
                             sb << "(allow network-outbound (subpath (param \"HOMESUB" << hs.idx << "\")))\n";
                         }
                     }
                 } else {
                     sb << "(allow file-read* file-write* (subpath (param \"WRITE" << i << "\")))\n"
-                   << "(allow process-exec* (subpath (param \"WRITE" << i << "\")))\n";
+                       << "(allow process-exec* (subpath (param \"WRITE" << i << "\")))\n"
+                       << "(allow file-map-executable (subpath (param \"WRITE" << i << "\")))\n";
                     if (!plan.no_unix_in_writes) {
                         sb << "(allow network-outbound (subpath (param \"WRITE" << i << "\")))\n";
                     }
@@ -3045,7 +3077,8 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
         for (std::size_t i = 0; i < plan.deny_dirs.size(); ++i) {
             if (is_implicit_nexus_server_deny(plan.deny_dirs[i])) continue;
             if (sbpl_path_ok(plan.deny_dirs[i], "deny dir")) {
-                sb << "(deny file-read* file-write* process-exec* network-outbound (subpath (param \"DENY" << i << "\")))\n";
+                sb << "(deny file-read* file-write* process-exec* network-outbound (subpath (param \"DENY" << i << "\")))\n"
+                   << "(deny file-map-executable (subpath (param \"DENY" << i << "\")))\n";
                 plan.darwin.params.push_back("DENY" + std::to_string(i) + "=" + plan.deny_dirs[i]);
             }
         }
@@ -3064,7 +3097,8 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
                 const std::string dpath = ar + sub;
                 if (sbpl_path_ok(dpath, "account secret deny")) {
                     sb << "(deny file-read* file-write* process-exec* network-outbound "
-                       << "(subpath (param \"ACCTDENY" << acct_deny_idx << "\")))\n";
+                       << "(subpath (param \"ACCTDENY" << acct_deny_idx << "\")))\n"
+                       << "(deny file-map-executable (subpath (param \"ACCTDENY" << acct_deny_idx << "\")))\n";
                     plan.darwin.params.push_back("ACCTDENY" + std::to_string(acct_deny_idx) + "=" + dpath);
                     ++acct_deny_idx;
                 }
@@ -3107,11 +3141,12 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
         }
         if (plan.no_ssh) {
             sb << "(deny network-outbound (remote ip \"*:22\"))\n"
-               << "(deny file-read-data process-exec* "
+               << "(deny file-read-data process-exec* file-map-executable "
                   "(literal \"/usr/bin/ssh\") (literal \"/usr/bin/scp\") (literal \"/usr/bin/sftp\") "
                   "(literal \"/usr/bin/slogin\") (literal \"/usr/bin/ssh-add\") (literal \"/usr/bin/ssh-agent\") "
                   "(literal \"/usr/bin/ssh-keygen\") (literal \"/usr/bin/ssh-keyscan\"))\n"
-               << "(deny file-read-data (regex #\"/ID_[^/.]*$\"))\n";
+               << "(deny file-read-data (regex #\"/ID_[^/.]*$\"))\n"
+               << "(deny file-map-executable (regex #\"/ID_[^/.]*$\"))\n";
         }
         if (spec.allow_gpu) {
             sb << "(allow iokit-open (iokit-user-client-class \"AGXDeviceUserClient\" \"IOSurfaceRootUserClient\"))\n"

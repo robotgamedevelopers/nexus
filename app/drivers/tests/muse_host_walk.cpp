@@ -70,6 +70,11 @@ int main(int argc, char** argv) {
         !DriverSessionManager::open(*store, host, "srv1", "/srv", mgr).is_ok())
         return 1;
     mgr->set_admin_authority([](const std::string&) { return true; });
+    mgr->set_wall_wrapper([](const SessionConfig&, const HarnessLaunchOptions&,
+                             std::vector<std::string>& argv, std::vector<int>&) {
+        argv.insert(argv.begin(), {"/test/wall-exec", "--"});
+        return Status::ok();
+    });
     SessionConfig cfg;
     cfg.session_id = "s";
     cfg.ai_name = "ada";

@@ -554,7 +554,7 @@ void test_worker_session_new_is_the_parents() {
     HarnessLaunchSpec parent;
     parent.harness = Harness::Grok;
     parent.argv = {"/usr/bin/sandbox-exec", "-p", "x", "/bin/grok", "agent", "--no-leader", "--agent-profile",
-                   "/h/nexus-bus-agent.md", "stdio"};
+                   "/h/room/nexus-bus-agent.md", "stdio"};
     HarnessLaunchSpec worker;
     CHECK(build_grok_worker_launch_spec(parent, "/h", worker).is_ok());
     CHECK(worker.argv[7] == "/h/.grok/agents/nexus-worker.md");
