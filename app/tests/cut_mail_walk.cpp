@@ -286,6 +286,58 @@ std::vector<std::size_t> order_case(bool held) {
 }
 
 
+// Both writes fit Mock separately. The cut gives them one replay rank, but
+// their combined line cannot fit. Keep the later person's prompt behind both.
+int large_replay_case() {
+    World w;
+    const auto fail = [](const char* why) {
+        std::fprintf(stderr, "cut_mail_walk: %s\n", why);
+        return 1;
+    };
+    if (!w.first_open()) return fail("cannot open large replay fixture");
+    w.settle();
+    const auto send = [&](const std::string& body) {
+        bus::SendRequest req;
+        req.from_session = w.from;
+        req.to = "wren";
+        req.subject = "large";
+        req.body = body;
+        const auto receipt = w.bus->send(req);
+        w.settle();
+        return receipt.status.ok ? receipt.message_id : std::string{};
+    };
+    const auto a = "LARGE-OPENER " + std::string(600 * 1024, 'a');
+    const auto b = "LARGE-STEER " + std::string(600 * 1024, 'b');
+    const auto first = send(a);
+    const auto turn = w.mgr->session(w.sid)->open_turn;
+    const auto second = send(b);
+    const auto* s = w.mgr->session(w.sid);
+    if (first.empty() || second.empty() || first == second || !turn || s->open_turn != turn ||
+        s->turn_gives.size() != 2 || w.prompts.size() != 2 ||
+        w.prompts[0].find(a) == std::string::npos || w.prompts[1].find(b) == std::string::npos)
+        return fail("expected separate opener and steer in one turn");
+    constexpr auto person = "PERSON-AFTER-LARGE-REPLAY";
+    if (!w.mgr->submit_prompt(w.sid, person, nullptr, false, w.clock.now_ms()).is_ok() ||
+        w.prompts.size() != 2 || !w.restart(true)) return fail("failed to cut large turn");
+    w.settle();
+    for (int i = 0; i < 4; ++i) {
+        proto::Done done;
+        done.turn = w.mgr->session(w.sid)->open_turn;
+        if (!done.turn) break;
+        done.outcome = proto::Outcome::Ok;
+        w.host.enqueue_stdout_all(proto::encode_driver_message(done));
+        w.settle();
+    }
+    const auto marked = [](const std::string& line, const std::string& id, const std::string& body) {
+        return line.find(id) != std::string::npos && line.find(body) != std::string::npos &&
+               line.find("(From nexus: this message is given to you again") != std::string::npos;
+    };
+    if (w.prompts.size() != 5 || !marked(w.prompts[2], first, a) || !marked(w.prompts[3], second, b) ||
+        w.prompts[4].find(person) == std::string::npos)
+        return fail("expected exactly the marked opener, marked steer, then person");
+    return 0;
+}
+
 // Startup hands A to the durable queue before the driver starts. Fresh B must
 // lift the failed-start hold without steering past A or duplicating either message.
 int held_replay_case(bool resume) {
@@ -369,6 +421,7 @@ const char* tb(bool b) { return b ? "TRUE" : "FALSE"; }
 }  // namespace
 
 int main(int argc, char** argv) {
+    if (argc == 2 && std::strcmp(argv[1], "--large-replay") == 0) return large_replay_case();
     if (argc == 2 && std::strcmp(argv[1], "--held-replay") == 0)
         return held_replay_case(false) || held_replay_case(true);
     if (argc == 2 && std::strcmp(argv[1], "--order") == 0) {
