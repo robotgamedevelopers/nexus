@@ -2442,8 +2442,8 @@ done
                     }
                     CHECK(claude_tmps.size() == 2);
 
-                    // A room harness can read its managed room and write its own state. Only the project
-                    // shell should be granted the checkout. Inspect the real plan without running it.
+                    // Start an inert vendor stand-in under each managed room policy. The project shell owns
+                    // the checkout grant; the vendor reads its room and writes its own temporary directory.
                     struct RoomHarness {
                         drv::Harness harness;
                         const char* data;
@@ -2468,6 +2468,7 @@ done
                         const std::string room = fs::canonical(account_home / "room").string();
                         const std::string vendor_data = fs::canonical(account_home / data).string();
                         const std::string vendor_tmp = fs::canonical(account_home / tmp).string();
+                        write_file(fs::path(room) / "launch-input", "ROOM-READY\n");
                         drv::SessionConfig cfg;
                         cfg.session_id = "room-plan-" + name;
                         cfg.ai_name = "ada";
@@ -2477,12 +2478,14 @@ done
                         cfg.account_home = account_home.string();
                         cfg.project_dir = checkout;
                         cfg.limited = true;
+                        cfg.include_project_tools = false;
                         drv::HarnessLaunchOptions options;
                         options.harness = harness;
                         options.binary = cfg.binary;
                         options.account_home = cfg.account_home;
                         options.wall.cwd = room;
                         options.wall.limited = true;
+                        options.include_project_tools = false;
                         bool seen = false;
                         custom_enf.set_post_build_plan_hook_for_test([&](nexus::app::wall::WallPlan& plan) {
                             seen = true;
@@ -2504,15 +2507,36 @@ done
                             CHECK(covers(plan.write_dirs, vendor_data));
                             CHECK(covers(plan.write_dirs, vendor_tmp));
                         });
-                        std::vector<std::string> argv{cfg.binary};
+                        std::vector<std::string> argv{cfg.binary, "-c",
+                            "IFS= read -r marker < launch-input && "
+                            "printf '%s\\n' \"$marker\" > \"$1/launch-output\" && printf '%s\\n' \"$marker\"",
+                            "room-fixture", vendor_tmp};
                         std::vector<int> fds;
                         const auto wrapped = custom_enf.wrap_driver(cfg, options, argv, fds);
                         custom_enf.set_post_build_plan_hook_for_test(nullptr);
-                        for (int fd : fds) ::close(fd);
                         if (!seen || !wrapped.is_ok()) {
                             std::fprintf(stderr, "room wall plan (%s): %s\n", name.c_str(), wrapped.message().c_str());
                         }
                         CHECK(seen && wrapped.is_ok());
+                        if (!wrapped.is_ok()) {
+                            for (int fd : fds) ::close(fd);
+                            continue;
+                        }
+                        core::held::SpawnRequest req;
+                        req.directory = room;
+                        req.argv = std::move(argv);
+                        req.inherit_environment = false;
+                        req.environment = {"PATH=/usr/bin:/bin"};
+                        for (int fd : fds) {
+                            req.channels.push_back(
+                                {{fd}, "plan", core::platform::Handle(::dup(fd)), core::platform::Handle(fd)});
+                        }
+                        std::string output;
+                        const int rc = run_wrapped_spawn(req, output);
+                        if (rc != 0) std::fprintf(stderr, "live room driver (%s) failed rc=%d: %s\n",
+                                                  name.c_str(), rc, output.c_str());
+                        CHECK(rc == 0 && output.find("ROOM-READY") != std::string::npos);
+                        CHECK(fs::is_regular_file(fs::path(vendor_tmp) / "launch-output"));
                     }
 
                     // ais.json's limit_keeps_out about the AI's own directory: a place that holds it does not keep the AI
