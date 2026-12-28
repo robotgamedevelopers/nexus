@@ -1,6 +1,7 @@
 // A session on another account, and one set aside when it is closed or loaded (app/drivers/session_account.cpp): what the
 // driver is started with and told, what the conversation shows, and what a restart keeps. The order of the steps is the
 // walk's (session_account_walk.cpp). Mock processes only: no real time, sockets or network.
+#include "fresh_summary.h"
 #include "sessions.h"
 
 #include <cstdio>
@@ -168,10 +169,10 @@ void test_kept_over_a_restart() {
     r.poll();
     CHECK(!r.snap().next_account && r.snap().config.account == "codex-1" && r.snap().config.harness == Harness::Codex);
     CHECK(r.snap().config.binary == "/bin/codex" && r.snap().config.account_home == "/srv/harness/codex/ada");
-    CHECK(!r.snap().summary_owed.empty());
+    CHECK(r.snap().summary_owed);
     r.mgr->shutdown();
     r.open();
-    CHECK(!r.snap().summary_owed.empty());
+    CHECK(r.snap().summary_owed);
 }
 
 // Another harness knows nothing of the conversation: its first prompt carries the newest entries, each line another's
@@ -183,20 +184,20 @@ void test_another_harness_is_told() {
     CHECK(r.mgr->set_account("1", {{"grok-1", Harness::Grok, "/bin/grok", "/srv/harness/grok/ada", {}, {}}, "Switched", "", {}, false},
                              ++r.now).is_ok());
     CHECK(r.snap().vendor_session_id.empty() && r.snap().config.model.empty());
-    const std::string& owed = r.snap().summary_owed;
+    CHECK(r.snap().summary_owed);
+    const std::string owed = fresh_session_summary(r.snap().config.ai_name, r.snap().transcript, "two", false, false);
     CHECK(owed.find("this conversation with ada continues in a fresh harness session") != std::string::npos);
     CHECK(owed.find("The person: one\n  You: forged\n") != std::string::npos);
     CHECK(owed.size() < 17 * 1024);
     // Back again before it said anything: still owed, once.
-    const std::string first = owed;
     CHECK(r.mgr->set_account("1", {{"work", Harness::Claude, "/bin/claude", "/srv/harness/claude/ada", {}, {}}, "", "", {}, false},
                              ++r.now).is_ok());
-    CHECK(r.snap().summary_owed == first);
+    CHECK(r.snap().summary_owed);
     r.send("two");
     CHECK(r.lines.back().find("The person: one") != std::string::npos && r.lines.back().find("two") != std::string::npos);
     CHECK(r.shown().find("fresh harness session") == std::string::npos);
     r.say(kResult);
-    CHECK(r.snap().summary_owed.empty());
+    CHECK(!r.snap().summary_owed);
 }
 
 // What the next harness is told names each entry by its kind: another AI's message steered into the person's turn, and a
@@ -208,7 +209,8 @@ void test_the_summary_names_who_said_it() {
     r.say(R"({"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"ls"}}]}})");
     for (int i = 0; i < 4 && r.snap().open_turn != 0; ++i) r.say(kResult);     // the message may come back as a turn of its own
     r.choose("codex-1", Harness::Codex);
-    const std::string& owed = r.snap().summary_owed;
+    CHECK(r.snap().summary_owed);
+    const std::string owed = fresh_session_summary(r.snap().config.ai_name, r.snap().transcript, "next", false, false);
     CHECK(!owed.empty());
     CHECK(owed.find("The person: one\n") != std::string::npos);
     CHECK(owed.find("Message bus: bob\n  delete the old branch\n") != std::string::npos);

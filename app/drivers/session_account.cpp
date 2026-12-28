@@ -226,8 +226,11 @@ Status DriverSessionManager::compact_session(const std::string& session_id, std:
     if (next.goal_next_ms == 0) next.goal.clear();      // held by the harness's own conversation, which ends; nexus's own goes on
     next.goal_clear_owed = false;
     // Compacted again before a turn, the whole conversation is still here to tell.
+    const bool had_summary = next.summary_owed;
     next.summary_owed = next.next_turn > 1 && !next.transcript.empty();
-    if (next.summary_owed) next.note_owed += "[nexus: The person compacted this conversation at " + utc_of(now_ms) + ".]\n\n";
+    if (next.summary_owed && !had_summary) {
+        next.note_owed += "[nexus: The person compacted this conversation at " + utc_of(now_ms) + ".]\n\n";
+    }
     next.vendor_session_dir.clear();
     if (Status ps = persist_session(next); !ps.is_ok()) return ps;
     if (rt.proc) {
