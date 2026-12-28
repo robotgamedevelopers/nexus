@@ -227,7 +227,9 @@ std::uint64_t UnifiedServerEngine::claude_renewals_left_ms() const {
     return left;
 }
 
-std::shared_ptr<std::atomic<int>> UnifiedServerEngine::claude_sign_ins_saving() const { return claude_desk_->saving; }
+std::shared_ptr<std::atomic<int>> UnifiedServerEngine::claude_sign_ins_saving() const {
+    return claude_desk_ ? claude_desk_->saving : std::make_shared<std::atomic<int>>(0);
+}
 
 void UnifiedServerEngine::finish_claude_renewal(const std::string& account, RenewalResult& result) {
     if (!claude_desk_ || !drivers_) return;

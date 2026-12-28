@@ -2208,7 +2208,8 @@ Status DriverSessionManager::fail_codex_boot(Runtime& rt, std::string reason) {
     // A harness that would not start is tried again after the recovery's wait (v1: its driver fails the turn, and a fresh
     // one follows), at the next poll once those are spent; kMaxFailedStarts in a row end it either way.
     start_what_waits(rt);
-    if (!rt.snap.sign_in_held && !rt.recovery.spent()) {
+    // Not when the network cut it: its login is asked about again by itself, or it was given up for good (sign_in.cpp).
+    if (!rt.snap.sign_in_held && !rt.recovery.spent() && !network_cut(rt) && rt.reach.said <= kMaxCutsSaid) {
         owe_recovery(rt, false, last_now_ms_);
         if (rt.recovery.owed) rt.work_owed = false;
     }
@@ -4228,7 +4229,8 @@ Status DriverSessionManager::apply_driver_message_unflushed(Runtime& rt, const p
         // stopped is not told to go on.
         const bool recovers = failed_turn != 0 && er->code != proto::ErrorCode::UsageLimit &&
                               er->code != proto::ErrorCode::ModelLimit && er->code != proto::ErrorCode::RateLimit &&
-                              er->code != proto::ErrorCode::NoCredential && mark_go_on(rt, !stopped_turn);
+                              er->code != proto::ErrorCode::NoCredential && er->code != proto::ErrorCode::Unreachable &&
+                              mark_go_on(rt, !stopped_turn);
         Status ps = records_.commit(rt.snap, [&](store::Transaction& tx) {
             return book_out ? CreditsBook::stage_out(tx, rt.snap.config.account, *book_out) : Status::ok();
         });
