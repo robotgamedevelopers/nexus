@@ -31,6 +31,9 @@ if(NOT NEXUS_OUTBOUND_HAS_OPENSSL)
         PASS_REGULAR_EXPRESSION "outbound_functional: EXPECTED TO FAIL: no TLS backend")
 endif()
 
+# Whether a provider's host answers at all (reach.h), over this machine's loopback.
+outbound_test(app_outbound_reach_test reach_test.cpp functional)
+
 add_executable(app_outbound_walk outbound_walk.cpp)
 target_compile_definitions(app_outbound_walk PRIVATE ${outbound_test_definitions})
 target_link_libraries(app_outbound_walk PRIVATE nexus_app_outbound)

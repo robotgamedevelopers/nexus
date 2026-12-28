@@ -94,6 +94,7 @@ void test_ai_facts(const char* repo_root) {
     config.driver_process_host_override = &host;
     config.ai_file_look_override = files;
     config.local_roster_window = true;
+    config.login_reaches_drivers = false;   // no secret is asked for here: its dialog, over the composer, has its own tests
 
     engine::UnifiedServerEngine server(config);
     const auto opening = server.open();
