@@ -220,6 +220,105 @@ void test_sealed_projection_survives_cold_reopen() {
     check_projection(false);
 }
 
+// The harness reports a completed compaction while its turn is still open. A refused
+// checkpoint must keep the sealed reply and compaction together until both are durable.
+void test_compaction_checkpoint_refusal_then_cold_reopen() {
+    store::MemFs mem;
+    Box box("compaction-refusal", false, &mem);
+    if (!box.open_engine() || !box.add_ai("wren")) { CHECK(false); return; }
+    const std::string sid = box.open_session("wren", "main", (box.dir / "wren").string());
+    if (sid.empty()) { CHECK(false); return; }
+    const auto id = std::stoull(sid);
+    auto& drivers = box.eng->drivers();
+    std::uint64_t turn = 0;
+    CHECK(drivers.submit_prompt(sid, "compact this", &turn, false, box.clock.now_ms()).is_ok());
+    CHECK(turn != 0);
+    (void)box.eng->tick_bus();
+    const std::string reply = "The last sentence before compaction.";
+    box.host.inner().enqueue_stdout_all(proto::encode_driver_message(proto::Text{turn, reply}));
+    CHECK(drivers.poll_session(sid, 0, box.clock.now_ms()).is_ok());
+    box.eng->store().set_max_payload_for_test(16);
+    box.host.inner().enqueue_stdout_all(proto::encode_driver_message(proto::Compaction{false, true}));
+    CHECK(!drivers.poll_session(sid, 0, box.clock.now_ms()).is_ok());
+    CHECK(!box.eng->store().failed());
+    CHECK(drivers.output_checkpoint_pending(sid));
+    box.eng->store().set_max_payload_for_test(0x7FFFFFFFu);
+    // No more driver output. A normal poll must retry the failed boundary by itself.
+    CHECK(drivers.poll_session(sid, 0, box.clock.now_ms()).is_ok());
+    CHECK(!drivers.output_checkpoint_pending(sid));
+    const auto check_projection = [&] {
+        std::uint64_t open_turn = 0;
+        std::vector<sync::SyncedTranscriptEntry> entries;
+        CHECK(sync::read_session_transcript(box.eng->store(), id, open_turn, entries));
+        std::size_t replies = 0, notices = 0;
+        for (const auto& entry : entries) {
+            if (entry.turn_id != turn) continue;
+            if (entry.kind == sync::SyncedTranscriptKind::Ai && entry.text == reply) {
+                CHECK(entry.sealed && notices == 0);
+                ++replies;
+            }
+            if (entry.text == "Context compacted.") {
+                CHECK(replies == 1);
+                ++notices;
+            }
+        }
+        CHECK(replies == 1 && notices == 1);
+    };
+    (void)box.eng->tick_bus();
+    check_projection();
+    mem.kill();
+    box.eng.reset();
+    mem.clean_reboot();
+    box.eng = std::make_unique<engine::UnifiedServerEngine>(box.cfg);
+    if (!box.open_engine()) { CHECK(false); return; }
+    (void)box.eng->tick_bus();
+    check_projection();
+}
+
+// A later delta may finish text before a durable notice while the new tail is
+// still streaming. Crash before TextEnd. Only the earlier sealed block is required.
+void test_resolved_notice_cut_survives_cold_reopen() {
+    store::MemFs mem;
+    Box box("notice-cut", false, &mem);
+    if (!box.open_engine() || !box.add_ai("wren")) { CHECK(false); return; }
+    const std::string sid = box.open_session("wren", "main", (box.dir / "wren").string());
+    if (sid.empty()) { CHECK(false); return; }
+    const auto id = std::stoull(sid);
+    std::uint64_t turn = 0;
+    CHECK(box.eng->drivers().submit_prompt(sid, "start", &turn, false, box.clock.now_ms()).is_ok());
+    CHECK(turn != 0);
+    box.host.inner().enqueue_stdout_all(proto::encode_driver_message(proto::Text{turn, "Hello world"}));
+    CHECK(box.eng->drivers().poll_session(sid, 0, box.clock.now_ms()).is_ok());
+    CHECK(box.eng->drivers().append_mid_turn_notice(sid, "marker").is_ok());
+    const auto check_projection = [&](const std::string& expected) {
+        std::uint64_t open_turn = 0;
+        std::vector<sync::SyncedTranscriptEntry> entries;
+        CHECK(sync::read_session_transcript(box.eng->store(), id, open_turn, entries));
+        std::size_t before = 0, markers = 0;
+        for (const auto& entry : entries) {
+            if (entry.turn_id != turn) continue;
+            if (entry.kind == sync::SyncedTranscriptKind::Ai && markers == 0) {
+                CHECK(entry.sealed && entry.text == expected);
+                ++before;
+            }
+            if (entry.text == "marker") ++markers;
+        }
+        CHECK(before == 1 && markers == 1);
+    };
+    (void)box.eng->tick_bus();
+    check_projection("Hello ");
+    box.host.inner().enqueue_stdout_all(proto::encode_driver_message(proto::Text{turn, " after "}));
+    (void)box.eng->tick_bus();
+    check_projection("Hello world");
+    mem.kill();
+    box.eng.reset();
+    mem.clean_reboot();
+    box.eng = std::make_unique<engine::UnifiedServerEngine>(box.cfg);
+    if (!box.open_engine()) { CHECK(false); return; }
+    (void)box.eng->tick_bus();
+    check_projection("Hello world");
+}
+
 std::string mid_of(const std::string& sent);
 
 void test_partial_start_keeps_the_bus_stopped() {
@@ -469,6 +568,8 @@ void test_own_wake_during_a_boot_goes_with_the_stop() {
 }  // namespace
 
 int main() {
+    test_resolved_notice_cut_survives_cold_reopen();
+    test_compaction_checkpoint_refusal_then_cold_reopen();
     test_sealed_projection_survives_cold_reopen();
     test_own_wake_during_a_boot_goes_with_the_stop();
     test_partial_start_keeps_the_bus_stopped();
