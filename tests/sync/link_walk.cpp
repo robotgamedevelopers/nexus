@@ -3,7 +3,7 @@
 // fake_mosh.h, with datagrams lost, repeated and reordered at random.
 //
 //   link_walk <seed> <steps> <windows> [--faulty-applier | --faulty-mirror | --faulty-tail | --faulty-close |
-//             --faulty-ensure] <out.tla>
+//             --faulty-ensure | --faulty-plain-stop] <out.tla>
 //
 // The pieces are the ones nexus runs: each window's sync::Actions (its list, as mosh's sender holds it), the server's
 // sync::Applier per window and one sync::Hub over a MemoryStore with a Responder, the server's sync::Sessions as
@@ -11,7 +11,7 @@
 // sync::Mirror, which keeps which session each AI tab shows. The server starts holding one session, AI a's
 // (id 1); AI b has none until a window's ensure or create makes one. The Responder stands for the drivers
 // (src/server/drivers.h): a send gives the prompt and a placeholder reply, a queue puts the prompt in the queue, and a
-// stop is counted. The steps it records:
+// stop is the archive's session-only stop, counted without dropping prompts. The steps it records:
 //   act      a window makes an action: a send, a queue or a stop naming one of the ids the hub may hold (held or not),
 //            a create for an AI (copying no session, or one of those ids), or an ensure for an AI
 //   deliver  a range of a window's actions reaches the server's Applier: the range mosh's receiver gives the server
@@ -34,6 +34,7 @@
 //   --faulty-mirror   each window mirrors with a new Mirror each time, which has forgotten what it showed
 //   --faulty-tail     the server's tail is one entry longer than the spec's
 //   --faulty-close    the server closes an entry without dropping the open one, so the text shows twice
+//   --faulty-plain-stop  a session stop loses its marker and clears the queues of that AI
 //   --faulty-ensure   the server takes an ensure as a create: the AI gets a session whether or not it has one
 
 #include <cstdint>
@@ -49,6 +50,7 @@
 #include "fake_mosh.h"
 #include "model.h"
 #include "sync/actions.h"
+#include "sync/client.h"
 #include "sync/hub.h"
 #include "sync/mirror.h"
 #include "sync/sessions.h"
@@ -66,7 +68,7 @@ const std::vector<std::string> kAIs = {"a", "b"};
 constexpr std::size_t kW = 3;
 constexpr SessionId kMaxSessions = 4;      // the hub's limit: the ids the spec has are 1..4
 
-enum class Fault { None, Applier, Mirror, Tail, Close, Ensure };
+enum class Fault { None, Applier, Mirror, Tail, Close, Ensure, PlainStop };
 
 std::string str(const std::string& s) {
     return "\"" + s + "\"";
@@ -83,7 +85,7 @@ const char* kindName(ActionKind kind) {
     }
 }
 
-// An action's text: "<window> <number>", the window from 1. A stop, a create and an ensure carry none.
+// The text of Send and Queue is "<window> <number>", the window from 1.
 std::string textOf(std::size_t c, std::uint64_t n) {
     return std::to_string(c + 1) + " " + std::to_string(n);
 }
@@ -221,7 +223,11 @@ public:
             // Mostly a session the window shows, at times any id.
             const SessionId shown = w.mirror->session(w.model.tab(rng.below(kAIs.size())).id);
             a.session = shown != 0 && !rng.chance(4) ? shown : 1 + rng.below(kMaxSessions);
-            if (a.kind != ActionKind::Stop) {
+            if (a.kind == ActionKind::Stop) {
+                // Link counts a stop of one session's turn and retains its queue. Use the marker sent by
+                // closeActions for that step. A plain stop clears every queue for the AI (StopGrey).
+                if (fault_ != Fault::PlainStop) a.text = kArchiveClose;
+            } else {
                 a.text = textOf(c, w.made.size() + 1);
             }
         }
@@ -674,7 +680,7 @@ int walk(std::uint64_t seed, std::uint64_t steps, std::size_t windows, Fault fau
         return 1;
     }
     const char* faults[] = {"", ", faulty applier", ", faulty mirror", ", faulty tail", ", faulty close",
-                            ", faulty ensure"};
+                            ", faulty ensure", ", faulty plain stop"};
     out << "---- MODULE LinkTraceData ----\n";
     out << "\\* Written by tests/sync/link_walk: seed " << seed << ", " << steps << " steps, " << windows << " windows"
         << faults[static_cast<int>(fault)] << ".\n";
@@ -721,7 +727,7 @@ int main(int argc, char** argv) {
     int faults = 0;
     const std::map<std::string, Fault> named = {{"--faulty-applier", Fault::Applier},
         {"--faulty-mirror", Fault::Mirror}, {"--faulty-tail", Fault::Tail}, {"--faulty-close", Fault::Close},
-        {"--faulty-ensure", Fault::Ensure}};
+        {"--faulty-ensure", Fault::Ensure}, {"--faulty-plain-stop", Fault::PlainStop}};
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
         auto it = named.find(a);
@@ -736,7 +742,7 @@ int main(int argc, char** argv) {
     if (rest.size() != 4 || !parse(rest[0].c_str(), seed) || !parse(rest[1].c_str(), steps) ||
             !parse(rest[2].c_str(), windows) || windows < 1 || windows > 4 || faults > 1) {
         std::fprintf(stderr, "usage: link_walk <seed> <steps> <windows 1..4> [--faulty-applier | --faulty-mirror | "
-                     "--faulty-tail | --faulty-close | --faulty-ensure] <out.tla>\n");
+                     "--faulty-tail | --faulty-close | --faulty-ensure | --faulty-plain-stop] <out.tla>\n");
         return 2;
     }
     return walk(seed, steps, static_cast<std::size_t>(windows), fault, rest[3].c_str());
