@@ -731,26 +731,46 @@ Status DriverSessionManager::persist_shutdown_session(Runtime& rt) {
     const bool previous_instructions_owed = rt.snap.instructions_owed;
     const bool previous_instructions_carried = rt.snap.instructions_carried;
     const bool previous_return_carried = rt.snap.return_carried;
-    const bool stopped_turn = rt.snap.open_turn != 0 && rt.discard_steers_for_turn == rt.snap.open_turn;
-    (void)give_back_steers(rt.snap, stopped_turn, {}, rt.snap.pending_steers);
-    if (requeue_deferred_person_prompt(rt)) {
-        // This prompt never began. Keep the recovery marker only if there was separate harness work to continue.
-        if (rt.snap.child_count == 0 && !rt.adapter->own_turn_running()) rt.snap.open_turn = 0;
-        rt.snap.owe_cut_instructions();
-        rt.snap.return_carried = false;
-    }
-    Status ps = persist_session(rt.snap);
-    if (!ps.is_ok()) {
-        // The checkpoint on driver exit can try the same work again.
-        rt.snap.queue = std::move(previous_queue);
+    const auto restore = [&] {
+        rt.snap.queue = previous_queue;
         rt.snap.open_turn = previous_turn;
         rt.snap.instructions_owed = previous_instructions_owed;
         rt.snap.instructions_carried = previous_instructions_carried;
         rt.snap.return_carried = previous_return_carried;
+    };
+    const auto stage_prompt = [&] {
+        if (!requeue_deferred_person_prompt(rt)) return false;
+        // This prompt never began. Keep the recovery marker only if there was separate harness work to continue.
+        if (rt.snap.child_count == 0 && !rt.adapter->own_turn_running()) rt.snap.open_turn = 0;
+        rt.snap.owe_cut_instructions();
+        rt.snap.return_carried = false;
+        return true;
+    };
+    auto pending = rt.snap.pending_steers;
+    for (auto& steer : pending) steer.text = scrub_text(steer.text);
+    const bool stopped_turn = rt.snap.open_turn != 0 && rt.discard_steers_for_turn == rt.snap.open_turn;
+    (void)give_back_steers(rt.snap, stopped_turn, {}, std::move(pending));
+    bool prompt_staged = stage_prompt();
+    const bool all_fit = encode_session_head(rt.snap).size() <= store::kMaxValueBytes;
+    if (!all_fit) {
+        // If possible, keep the earlier prompt as well as the existing queue, reply, and exit evidence.
+        restore();
+        prompt_staged = stage_prompt();
+        if (prompt_staged && encode_session_head(rt.snap).size() > store::kMaxValueBytes) {
+            restore();
+            prompt_staged = false;
+        }
+        log_line("session " + rt.snap.config.session_id +
+                 ": not all unwritten work fit within the shutdown checkpoint's session record limit");
+    }
+    Status ps = persist_session(rt.snap);
+    if (!ps.is_ok()) {
+        // The checkpoint on driver exit can try the same work again.
+        restore();
         return ps;
     }
-    rt.deferred_person_prompt.reset();
-    rt.snap.pending_steers.clear();
+    if (all_fit || prompt_staged) rt.deferred_person_prompt.reset();
+    if (all_fit) rt.snap.pending_steers.clear();
     return ps;
 }
 
