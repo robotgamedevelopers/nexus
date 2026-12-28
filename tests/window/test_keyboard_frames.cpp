@@ -40,6 +40,7 @@
 #include "pr/ui.h"
 
 #include "frame_host.h"
+#include "frame_test_fonts.h"
 #include "ui_compositor.h"
 #include "keyboard_room.h"
 #include "model.h"
@@ -89,9 +90,7 @@ const Device kIPad{"iPad 13-inch", {1032, 1376}, {24, 0, 20, 0}, {24, 0, 20, 0}}
 const Device kIPhone{"iPhone 17 Pro", {402, 874}, {62, 0, 34, 0}, {0, 62, 21, 62}};
 
 struct Window {
-    PrFontSystem* system = prFontSystemCreate(PrFontSystemBackend_Default);
-    PrFontSet* fonts = prFontSetCreate(nullptr);
-    PrTextShaper* shaper = prTextShaperCreate(PrTextShaperBackend_Default);
+    PrFontSet* fonts = nexus_test::sharedFonts().fonts;
     PrLayoutTree* tree = nullptr;
     PrUi* ui = nullptr;
     PrKit* kit = nullptr;
@@ -117,9 +116,8 @@ struct Window {
     explicit Window(const Device& d, bool turned = false)
         : extent(turned ? PrVec2{d.size.y, d.size.x} : d.size), device(d), safe(turned ? d.turned : d.upright) {
         view.tapEndsEditing = true;
-        prFontSetSetSystem(fonts, system);
-        prFontSetSetDefaultFamily(fonts, prFontFamilyGeneric(PrFontGeneric_SystemUi));
-        PrLayoutTreeDesc desc{.shaper = shaper, .targetPixelRatio = 2};
+        view.windowShaper = nexus_test::sharedFonts().shaper;
+        PrLayoutTreeDesc desc{.shaper = view.windowShaper, .targetPixelRatio = 2};
         tree = prLayoutTreeCreate(&desc);
         ui = createUi(tree);
         PrKitTheme theme = windowTheme(fonts, false);
@@ -139,9 +137,6 @@ struct Window {
         prKitDestroy(kit);
         destroyUi(ui);
         prLayoutTreeDestroy(tree);
-        prTextShaperDestroy(shaper);
-        prFontSetDestroy(fonts);
-        prFontSystemDestroy(system);
     }
 
     // The keyboard's rect for the coming frame, as the frame reads it (main_ios.cpp beginFrame): empty while none
