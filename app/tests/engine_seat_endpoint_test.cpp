@@ -109,6 +109,8 @@ bool check_driver_start(const drivers::Status& status, const char* session) {
         std::fprintf(stderr, "session %s did not start: %s\n", session, status.message().c_str());
     }
     return status.is_ok();
+}
+
 // The last line that opened a session: what a driver is asked after it (its models) is not looked at here.
 std::string last_open(const std::vector<std::string>& lines) {
     for (auto it = lines.rbegin(); it != lines.rend(); ++it) {
