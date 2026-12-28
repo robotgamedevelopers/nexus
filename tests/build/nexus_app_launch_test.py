@@ -107,11 +107,20 @@ def main():
                                    lambda: set(servers(state)) - set(server))
             check(started[-1].poll() is None and len(next_server) == 1, "nexus opened while another quits is there after it")
 
-            # One that was killed leaves its socket and holds nothing.
+            # One that was killed leaves its socket and holds nothing. Its server ends by itself, a moment later: until it
+            # has let the store go the new one's is started again, as after any failed start.
             started[-1].kill()
             started[-1].wait()
-            status, said = opened("--headless", "--once", "--state-dir", str(state), limit=60)
-            check(status == 0, f"after a crash nexus opens there again ({status}): {said[-300:]}")
+            started.append(nexus(state))
+
+            def settled():
+                before = set(servers(state))
+                time.sleep(2)
+                return before if len(before) == 1 and before == set(servers(state)) else None
+
+            last = wait_for("one server that stays, after a crash", 60, settled)
+            check(started[-1].poll() is None and not last & (set(server) | next_server),
+                  "after a crash nexus opens there again, with a server of its own")
         finally:
             for p in started:
                 if p.poll() is None:
