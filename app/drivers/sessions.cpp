@@ -1679,7 +1679,7 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
     lopts.include_project_tools = rt.snap.config.include_project_tools;
     lopts.max_subagents = rt.snap.config.max_subagents;
     lopts.memory_off = rt.snap.config.memory_off;
-    lopts.wall.admin = admin;
+    lopts.wall.admin = admin && !must_wall;
     lopts.walled_by_engine = must_wall;
     lopts.wall.limited = rt.snap.config.limited;
     const std::string tab_room = antigravity_tab_room(rt.snap.config);
@@ -1704,7 +1704,7 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
         if (!rt.snap.config.project_dir.empty()) reach.push_back(rt.snap.config.project_dir);
         if (!rt.snap.config.account_home.empty()) reach.push_back(rt.snap.config.account_home);
         reach.insert(reach.end(), rt.snap.config.read_dirs.begin(), rt.snap.config.read_dirs.end());
-        lopts.base_env = driver_base_env(rt.snap.config.harness, engine_env_, admin, reach);
+        lopts.base_env = driver_base_env(rt.snap.config.harness, engine_env_, lopts.wall.admin, reach);
     }
     release_runtime_seat_mcp(rt);
 

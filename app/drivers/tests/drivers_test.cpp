@@ -3846,7 +3846,8 @@ void test_v1_0_38_to_42_ports_and_slice2_inline_fixes() {
         CHECK(mgr->create_or_update_session(cfg_closed).is_ok());
         CHECK(mgr->load_instructions_and_room("s-closed", ireq).is_ok());
         CHECK(mgr->start_driver("s-closed").is_ok());  // the start writes the room, from the text it composes
-        const std::string worker_closed = read_text_file(room_default / "room/.agents/agents/nexus-worker/agent.md");
+        const std::string worker_closed = read_text_file(room_default / "room/tab-s-closed/.agents/agents/nexus-worker/agent.md");
+        CHECK(!worker_closed.empty());
         CHECK(worker_closed.find("Use nexus_bus_send") == std::string::npos);
 
         SessionConfig cfg_open;
@@ -3860,7 +3861,8 @@ void test_v1_0_38_to_42_ports_and_slice2_inline_fixes() {
         CHECK(mgr->create_or_update_session(cfg_open).is_ok());
         CHECK(mgr->load_instructions_and_room("s-open", ireq).is_ok());
         CHECK(mgr->start_driver("s-open").is_ok());
-        const std::string worker_open = read_text_file(room_enabled / "room/.agents/agents/nexus-worker/agent.md");
+        const std::string worker_open = read_text_file(room_enabled / "room/tab-s-open/.agents/agents/nexus-worker/agent.md");
+        CHECK(!worker_open.empty());
         CHECK(worker_open.find("Use nexus_bus_send") != std::string::npos);
         // The committed definition and its home line reach the worker; the AI's own sub-agent line does not.
         CHECK(worker_open.find("Committed README.") != std::string::npos);
