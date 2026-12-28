@@ -3,6 +3,7 @@
 // argument; no files, no processes. The separate inherited group uses one pipe to model a swap.
 
 #include "server/log_stamp.h"
+#include "server/swap.h"
 
 #include <unistd.h>
 
@@ -135,11 +136,22 @@ int inherited() {
     if (std::fwrite(retired.data(), 1, cut, stderr) != cut || std::fflush(stderr) != 0) return 1;
     if (::write(STDERR_FILENO, driver.data(), driver.size()) != static_cast<ssize_t>(driver.size())) return 1;
     if (std::fputs(retired.c_str() + cut, stderr) < 0 || std::fflush(stderr) != 0) return 1;
-    // A second swap skips atexit. A retry after a failed exec must not duplicate the tail.
-    const std::string tail = "last partial line";
-    if (std::fputs(tail.c_str(), stderr) < 0) return 1;
-    flushBeforeExec();
-    flushBeforeExec();
+    // An empty executable path makes execve fail. Observe the actual swap and rollback boundary
+    // before atexit, with a driver line immediately following each partial server line.
+    // A separate buffered stream must also reach the pipe before exec.
+    std::FILE* buffered = ::fdopen(::dup(STDERR_FILENO), "w");
+    if (buffered == nullptr || std::setvbuf(buffered, nullptr, _IOFBF, BUFSIZ) != 0) return 1;
+    std::string expected = driver + retired;
+    for (bool back : {false, true}) {
+        const std::string tail = back ? "partial rollback" : "partial swap";
+        if (std::fputs("buffered\n", buffered) < 0 || std::fputs(tail.c_str(), stderr) < 0) return 1;
+        std::string why;
+        nexus::server::execSwap(nexus::server::swapArgv("", "dir", 42, back), &why);
+        if (why.empty()) return 1;
+        if (::write(STDERR_FILENO, driver.data(), driver.size()) != static_cast<ssize_t>(driver.size())) return 1;
+        expected += "buffered\n" + tail + "\n" + driver;
+    }
+    if (std::fclose(buffered) != 0) return 1;
     ::close(STDERR_FILENO);
     std::string observed;
     char bytes[512];
@@ -151,8 +163,8 @@ int inherited() {
         observed.append(bytes, static_cast<std::size_t>(n));
     }
     ::close(ends[0]);
-    if (observed == driver + retired + tail) return 0;
-    std::printf("expected two intact lines and one partial tail, got:\n%s", observed.c_str());
+    if (observed == expected) return 0;
+    std::printf("expected:\n%sgot:\n%s", expected.c_str(), observed.c_str());
     return 1;
 }
 
