@@ -319,6 +319,12 @@ int large_replay_case() {
     constexpr auto person = "PERSON-AFTER-LARGE-REPLAY";
     if (!w.mgr->submit_prompt(w.sid, person, nullptr, false, w.clock.now_ms()).is_ok() ||
         w.prompts.size() != 2 || !w.restart(true)) return fail("failed to cut large turn");
+    w.offer_startup_replay();
+    const auto& q = w.mgr->session(w.sid)->queue;
+    if (w.prompts.size() != 2 || q.size() != 3 || !q[0].give || !q[1].give || q[0].give == q[1].give ||
+        !q[0].replay_order || q[0].replay_order != q[1].replay_order ||
+        q[0].text.find(a) == std::string::npos || q[1].text.find(b) == std::string::npos || q[2].text != person)
+        return fail("expected two separate startup claims ahead of the person before any poll");
     w.settle();
     for (int i = 0; i < 4; ++i) {
         proto::Done done;
@@ -329,10 +335,13 @@ int large_replay_case() {
         w.settle();
     }
     const auto marked = [](const std::string& line, const std::string& id, const std::string& body) {
-        return line.find(id) != std::string::npos && line.find(body) != std::string::npos &&
-               line.find("(From nexus: this message is given to you again") != std::string::npos;
+        const auto header = line.find("(id " + id + ")");
+        const auto at = line.find(body);
+        const auto notice = line.find("(From nexus: this message is given to you again");
+        return header < at && at < notice && notice != std::string::npos;
     };
     if (w.prompts.size() != 5 || !marked(w.prompts[2], first, a) || !marked(w.prompts[3], second, b) ||
+        w.prompts[2].find("nexus restarted or your driver started fresh while you were away.") == std::string::npos ||
         w.prompts[4].find(person) == std::string::npos)
         return fail("expected exactly the marked opener, marked steer, then person");
     return 0;
