@@ -1042,8 +1042,8 @@ void test_a_mistake_goes_back_to_the_last_files() {
 // No name that stops v2 stopped v1, and one that is not to be used takes nobody else with it.
 void test_names_never_stop_the_open() {
     const std::string accounts =
-        R"({"version":3,"owner":"pat","accounts":[{"name":"my.acct","provider":"claude"},{"name":"my-acct","provider":"claude"},{"name":"My_Acct","provider":"codex"}]})";
-    std::string ais = R"({"version":2,"ais":[{"name":"ada","accounts":["my.acct","my-acct"],"default":"my-acct","admin":true})";
+        R"({"version":3,"owner":"pat","accounts":[{"name":"my.acct","provider":"claude"},{"name":"my-acct","provider":"claude"},{"name":"My_Acct","provider":"codex"},{"name":"fine","provider":"claude"}]})";
+    std::string ais = R"({"version":2,"ais":[{"name":"ada","accounts":["my.acct","my-acct","fine"],"default":"my-acct","admin":true})";
     for (const char* name : {"claude", "a.b", "recovery", "server", "Ada", "pat", "con", "", "../x", "12345678-1234-1234-1234-123456789abc"})
         ais += std::string(",{\"name\":\"") + name + "\"}";
     const Written w = write_roster(accounts, ais + "]}");
