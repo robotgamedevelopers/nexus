@@ -3392,7 +3392,7 @@ Status DriverSessionManager::end_stop_by_person(const std::string& session_id, s
     // It is the end of a restart that was still starting, as the person's prompt is (AppRestart.tla DoEnter).
     clear_pending_restart(rt.snap.config.ai_name);
     // What was held goes now, in order: the queue, then a held wake.
-    rt.start_refused = false;
+    if (!rt.snap.queue.empty()) rt.start_refused = false;
     // With no driver up the polls start it.
     if (!rt.proc) start_what_waits(rt);
     Status ds = drain_queue_internal(rt, now_ms);

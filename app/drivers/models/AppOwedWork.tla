@@ -240,7 +240,7 @@ Landed ==
 \* The person prompted the AI in another tab of it: the stop ends here too, and what was held goes on.
 StopOver ==
     /\ s.stopped
-    /\ LET t == [s EXCEPT !.stopped = FALSE, !.refused = FALSE]
+    /\ LET t == [s EXCEPT !.stopped = FALSE, !.refused = s.refused /\ s.queue = <<>>]
            u == IF s.alive THEN t ELSE [t EXCEPT !.owed = s.queue # <<>>, !.seen = TRUE]
        IN s' = Drain(u, TRUE)
 
