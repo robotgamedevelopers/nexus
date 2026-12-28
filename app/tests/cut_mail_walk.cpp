@@ -7,7 +7,7 @@
 // Orderly shutdown's durable session queue is exercised by the server's ordered-stop tests.
 //
 // Usage: app_engine_cut_mail_walk SEED STEPS OUT.tla [--faulty-KIND]
-//   KIND: dropped, forgetssteers, twoplaces (DriverFaultToggles), order (permuted observation).
+//   KIND: dropped, forgetssteers, twoplaces (DriverFaultToggles), order, stale (altered observations).
 //   --order runs just the two cross-queue order checks.
 //   An odd seed walks Antigravity, which is written no steer while it answers, so that the session holds it; an even one
 //   the Mock harness, which is written it at once.
@@ -286,9 +286,11 @@ int main(int argc, char** argv) {
     World w;
     w.antigravity = seed % 2 == 1;
     bool reverse_order = false;
+    bool stale_claim = false;
     if (argc >= 5) {
         if (std::strcmp(argv[4], "--faulty-dropped") == 0) w.faults.forget_turn_gives = true;
         else if (std::strcmp(argv[4], "--faulty-forgetssteers") == 0) w.faults.forget_steer_gives = true;
+        else if (std::strcmp(argv[4], "--faulty-stale") == 0) stale_claim = true;
         else if (std::strcmp(argv[4], "--faulty-order") == 0) reverse_order = true;
         else if (std::strcmp(argv[4], "--faulty-twoplaces") == 0) w.faults.stop_keeps_gives = true;
         else {
@@ -313,6 +315,8 @@ int main(int argc, char** argv) {
     // A requeue clears a bus row's attempt. Keep prior mappings so a stale
     // durable claim is observable even between replay and the next dispatch.
     std::map<std::uint64_t, std::vector<std::size_t>> attempts;
+    std::uint64_t original = 0;
+    bool injected = false;
     const auto record = [&](const std::string& op, std::size_t m) {
         const auto* s = w.mgr->session(w.sid);
         const bus::BusState bs = w.bus->snapshot();
@@ -330,13 +334,24 @@ int main(int argc, char** argv) {
             if (!list.empty()) list += ", ";
             list += std::to_string(id);
         };
+        std::array<std::uint64_t, kMsgs> current{};
         for (const auto& msg : bs.messages) {
             if (msg.attempt == 0) continue;
             const auto id = std::find(ids.begin(), ids.end(), msg.id);
             if (id == ids.end()) continue;
             const auto number = static_cast<std::size_t>(id - ids.begin()) + 1;
+            current[number - 1] = msg.attempt;
             auto& members = attempts[msg.attempt];
             if (std::find(members.begin(), members.end(), number) == members.end()) members.push_back(number);
+        }
+        // Seed 1 starts with a send and a cut. Substitute only the first
+        // delivery ID in the decoded copy after the same message is replayed.
+        if (stale_claim && trace.empty() && op == "send") original = current[0];
+        if (stale_claim && trace.size() == 1 && op == "restart" && original != 0 &&
+            current[0] != 0 && current[0] != original && saved.turn_gives.size() == 1 &&
+            saved.turn_gives.front() == current[0]) {
+            saved.turn_gives.front() = original;
+            injected = true;
         }
         std::array<bool, kMsgs> claimed{};
         const auto project = [&](std::uint64_t attempt, bool queued) {
@@ -347,7 +362,7 @@ int main(int argc, char** argv) {
                 return;
             }
             for (const auto id : found->second) {
-                if (!queued && claimed[id - 1]) add(list, 0);
+                if (current[id - 1] != attempt || (!queued && claimed[id - 1])) add(list, 0);
                 if (!queued) claimed[id - 1] = true;
                 add(list, id);
             }
@@ -487,6 +502,10 @@ int main(int argc, char** argv) {
                 return 1;
             }
         }
+    }
+    if (stale_claim && !injected) {
+        std::fprintf(stderr, "cut_mail_walk: no replayed opener for stale claim witness\n");
+        return 1;
     }
     // Independent of the random sequence. One real cross-queue recovery per seed.
     auto order = order_case(w.antigravity);
