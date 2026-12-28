@@ -38,8 +38,9 @@ std::optional<VendorLogin> vendor_login(drivers::Harness harness, LoginJob::How 
     if (binary.empty() || binary.front() != '/' || stage.empty()) return std::nullopt;
     VendorLogin out;
     out.env = drivers::build_process_env(harness, stage, user, false, std::nullopt, {});
-    // The stand-ins for a browser first; then the system's own programs, and no others.
-    out.env["PATH"] = stage + "/bin:/usr/bin:/bin:/usr/sbin:/sbin";
+    // The stand-ins for a browser first; then what lies beside the vendor's program, as in v1 (signin_runner.cpp:427: a
+    // program that is a script finds its interpreter there), and the system's own.
+    out.env["PATH"] = stage + "/bin:" + std::filesystem::path(binary).parent_path().string() + ":/usr/bin:/bin:/usr/sbin:/sbin";
     out.env["TERM"] = "xterm-256color";
     const bool confirm = step == LoginJob::Step::Confirm;
     switch (harness) {

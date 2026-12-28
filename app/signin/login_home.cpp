@@ -516,7 +516,8 @@ std::string LoginHome::make_stage(std::string* why) {
     };
     if (!stamp_under(home_, prior_)) return refuse("the account's login was not read");
     step("stage");
-    const std::string name = std::string(kStagePrefix) + random_hex(8);
+    // Short: a socket the vendor makes in its temporary directory, inside it, has 103 bytes for its whole path on macOS.
+    const std::string name = std::string(kStagePrefix) + random_hex(4);
     if (::mkdirat(fd_, name.c_str(), 0700) != 0) return refuse("a directory for the sign-in was not made");
     stage_name_ = name;
     stage_path_ = path_ + "/" + name;

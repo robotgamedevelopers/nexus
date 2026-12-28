@@ -2304,6 +2304,9 @@ done
 
                     // Antigravity's own language server listens on the loopback, and agy connects to it (v1
                     // antigravity_account.py:180-181, 315-321). No other harness's driver may listen at all.
+                    std::uint16_t held_port = 0;
+                    const int held_listener = listen_loopback(held_port);
+                    CHECK(held_listener >= 0);
                     for (const drv::Harness h : {drv::Harness::Antigravity, drv::Harness::Claude, drv::Harness::Codex,
                                                  drv::Harness::Grok, drv::Harness::Muse}) {
                         const std::string harness(drv::harness_name(h));
@@ -2324,7 +2327,7 @@ done
                         drv::HarnessLaunchOptions lo;
                         lo.harness = h;
                         lo.wall.read_dirs = lcfg.read_dirs;
-                        std::vector<std::string> largv = {g_self_exe, "--listen-probe"};
+                        std::vector<std::string> largv = {g_self_exe, "--listen-probe", std::to_string(held_port)};
                         std::map<std::string, std::string> lenv = {{"PATH", "/usr/bin:/bin"}};
                         std::vector<int> lfds;
                         const auto lst = custom_enf.wrap_driver(lcfg, lo, largv, lfds, &lenv);
@@ -2345,10 +2348,17 @@ done
                         std::string said;
                         CHECK(run_wrapped_spawn(lreq, said) == 0);
                         const bool may = h == drv::Harness::Antigravity;
-                        const bool right = said.find(may ? "LISTENS=1 errno=0 THROUGH=1" : "LISTENS=0") != std::string::npos;
+                        bool right = said.find(may ? "LISTENS=ok THROUGH=1" : "LISTENS=refused") != std::string::npos &&
+                                     said.find(may ? "HELD=ok" : "HELD=refused") != std::string::npos &&
+                                     said.find("SSH=refused") != std::string::npos;
+#if defined(__APPLE__)
+                        right = right && said.find("EVERY=refused") != std::string::npos;
+#endif
                         CHECK(right);
                         if (!right) std::fprintf(stderr, "listen probe, %s said: %s\n", harness.c_str(), said.c_str());
                     }
+
+                    if (held_listener >= 0) ::close(held_listener);
 
                     auto run_live_driver_case = [&](drv::Harness h, const char* sub, const std::string& acct_name,
                                                     const std::string& acct_home_path, bool empty_home) {
@@ -3229,7 +3239,25 @@ done
 
 #if !defined(_WIN32)
 // A program that listens on a port the system gives it, on the loopback, and connects to itself, as Antigravity's agy does.
-int listen_probe_main() {
+// Then what the wall is to refuse whoever asks: a listener on every address (macOS; Landlock knows ports alone), port 22,
+// and, for a driver that may not listen, a program of this machine's that does: `held`, a port with one.
+int listen_probe_main(const char* held) {
+    const auto call = [](bool bind_it, std::uint32_t address, std::uint16_t to) {
+        const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
+        struct sockaddr_in at{};
+        at.sin_family = AF_INET;
+        at.sin_addr.s_addr = htonl(address);
+        at.sin_port = htons(to);
+        const auto* p = reinterpret_cast<struct sockaddr*>(&at);
+        const int rc = fd < 0 ? -1 : bind_it ? ::bind(fd, p, sizeof at) : ::connect(fd, p, sizeof at);
+        const int why = rc == 0 ? 0 : errno;
+        if (fd >= 0) ::close(fd);
+        return why;
+    };
+    const auto word = [](int why) { return why == EPERM || why == EACCES ? "refused" : why == 0 ? "ok" : std::strerror(why); };
+    std::printf("HELD=%s\n", word(call(false, INADDR_LOOPBACK, static_cast<std::uint16_t>(std::atoi(held)))));
+    std::printf("SSH=%s\n", word(call(false, INADDR_LOOPBACK, 22)));
+    std::printf("EVERY=%s\n", word(call(true, INADDR_ANY, 0)));
     std::uint16_t port = 0;
     const int l = listen_loopback(port);
     const int why = errno;
@@ -3242,14 +3270,14 @@ int listen_probe_main() {
     const int s = through ? ::accept(l, nullptr, nullptr) : -1;
     char b = 0;
     through = s >= 0 && ::write(c, "x", 1) == 1 && ::read(s, &b, 1) == 1 && b == 'x';
-    std::printf("LISTENS=%d errno=%d THROUGH=%d\n", l >= 0 ? 1 : 0, l >= 0 ? 0 : why, through ? 1 : 0);
+    std::printf("LISTENS=%s THROUGH=%d\n", l >= 0 ? "ok" : word(why), through ? 1 : 0);
     return 0;
 }
 #endif
 
 int main(int argc, char** argv) {
 #if !defined(_WIN32)
-    if (argc == 2 && std::strcmp(argv[1], "--listen-probe") == 0) return listen_probe_main();
+    if (argc == 3 && std::strcmp(argv[1], "--listen-probe") == 0) return listen_probe_main(argv[2]);
     if (argc >= 2 && std::strcmp(argv[1], "--write-root-probe") == 0) {
         return write_root_probe_main(argc, argv);
     }
