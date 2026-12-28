@@ -1174,6 +1174,8 @@ private:
     // session_settings.cpp: before a turn's prompt, and for each line of the driver's (true: it was an answer to it).
     Status apply_settings(Runtime& rt);
     Status apply_next_account(Runtime& rt, std::uint64_t now_ms);   // session_account.cpp
+    void leave_account(Runtime& rt);
+    void arrive_at_account(Runtime& rt);
     // One was put back to the harness's default, which an idle driver learns only by being started again.
     static bool setting_needs_new_driver(const Runtime& rt);
     // A Muse host whose nexus tools could not be brought back is ended at a turn's start, and a new one runs the turn.
