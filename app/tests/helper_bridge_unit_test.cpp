@@ -465,6 +465,23 @@ void test_v1_schemas_typed_fields_grants_and_ports(const fs::path& base) {
                      .immediate.refused,
                  "non-admin --brief-file outside workspace refused");
 
+        // A file still to be written is the AI's own to name; a link to nowhere, another place, or a directory for --repo is not.
+        {
+            const auto sprint_call = [&](const std::string& words) {
+                return broker::prepare_nova_bridge_call(
+                    non_admin, "nexus_sprint", parse_obj("{\"action\":\"show\",\"args\":[" + words + "]}"), policy, dir, env);
+            };
+            const auto fresh = sprint_call(R"("--out","new.txt")");
+            HB_CHECK(!fresh.has_immediate, "a new file in the AI's own directory");
+            const fs::path own = fs::path(sprint_call(R"("c1")").working_directory);
+            HB_CHECK(!fresh.has_immediate && fs::path(fresh.argv_after_bin[2]) == fs::canonical(own) / "new.txt", "by its whole path");
+            std::error_code link_ec;
+            fs::create_symlink(base / "not_there_yet", own / "dangling", link_ec);
+            HB_CHECK(!link_ec && sprint_call(R"("--out","dangling")").has_immediate, "a link to nowhere is refused");
+            HB_CHECK(sprint_call(R"("--repo",".")").has_immediate && sprint_call(R"("--repo=/tmp/x")").has_immediate, "no directory for --repo");
+            HB_CHECK(!sprint_call(R"("--repo","robotgamedevelopers/nexus")").has_immediate, "a repository by its name");
+        }
+
         // Fleet grants & TCP ports
         HB_CHECK(broker::prepare_nova_bridge_call(
                      non_admin, "nexus_fleet", parse_obj(R"({"action":"up"})"), policy, dir, env)

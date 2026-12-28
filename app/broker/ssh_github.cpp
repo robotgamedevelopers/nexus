@@ -556,16 +556,22 @@ bool OwnedWorkLedger::declare(const std::string& ai_name, const std::string& wha
         ++held;
         if (job && oldest_job.empty()) oldest_job = item.id;
     }
-    if (job && held >= kMaxOwnedPerAi && release(ai_name, oldest_job, why)) --held;
+    const bool jobs_full = job && held >= kMaxOwnedPerAi;
+    if (jobs_full) held = kMaxOwnedPerAi - 1;  // the oldest goes once the new one is kept (below)
     if (held >= kMaxOwnedPerAi) {
         why = "You hold " + std::to_string(held) + " declarations, the most there may be; release one first (nexus_own "
               "list shows them).";
         return false;
     }
-    if (host_ != nullptr) return host_->declare(ai_name, what, until, how_to_stop, out_id, why);
-    std::lock_guard<std::mutex> lock(mu_);
-    out_id = "own-" + std::to_string(++next_id_);
-    items_.push_back(OwnedWorkItem{out_id, ai_name, what, until, how_to_stop});
+    if (host_ != nullptr) {
+        if (!host_->declare(ai_name, what, until, how_to_stop, out_id, why)) return false;
+    } else {
+        std::lock_guard<std::mutex> lock(mu_);
+        out_id = "own-" + std::to_string(++next_id_);
+        items_.push_back(OwnedWorkItem{out_id, ai_name, what, until, how_to_stop});
+    }
+    std::string unsaid;
+    if (jobs_full) (void)release(ai_name, oldest_job, unsaid);
     return true;
 }
 
@@ -1883,7 +1889,8 @@ bool own_sprint_file(const std::string& project, std::string& path, std::string&
     const fs::path real = fs::weakly_canonical(fs::path(project) / path, ec);
     const std::string in = root.generic_string() + "/", at = real.generic_string();
     // What is no file yet but a link to nowhere would be made where the link says.
-    const bool dangling = !ec && fs::is_symlink(fs::symlink_status(real, ec));
+    std::error_code not_there;  // a file still to be written is no fault
+    const bool dangling = !ec && fs::is_symlink(fs::symlink_status(real, not_there));
     if (ec || dangling || at.rfind(in, 0) != 0) {
         why = path + " is outside your directory, " + project + ": nova-sprint reads and writes only files of yours";
         return false;

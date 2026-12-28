@@ -797,7 +797,7 @@ std::string McpServer::handle_json(const CallerContext& caller, std::string_view
         result = handle_version(caller, tool_args);
     } else if (tool_name == "nexus_own") {
         result = handle_own(caller, tool_args, ledger_);
-        if (result.ok && result.action == "list" && config_.peer_bus_host != nullptr) {
+        if (result.ok && result.action == "list" && config_.peer_bus_host != nullptr && !caller.is_child) {
             const PolicyDecision decision = policy.evaluate(PolicyQuery{caller, tool_name, "list", "", false, tool_args});
             if (!decision.allowed) {
                 result = BrokerInfraResult{false, true, decision.reason, decision.capability, "", "list",

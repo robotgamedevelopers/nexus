@@ -2852,6 +2852,14 @@ Status UnifiedServerEngine::open_components(
             const auto seat = seat_lookup_fn(caller.ai_name, active_async_conn_);
             return seat.has_value() && seat->rw_roots.size() > 1u ? seat->rw_roots[1] + "/cairns" : std::string();
         };
+        bcfg.directory.resolve_ai_kept_out = [seat_lookup_fn, this](const broker::CallerContext& caller) {
+            std::vector<std::string> kept;
+            if (const auto seat = seat_lookup_fn(caller.ai_name, active_async_conn_); seat.has_value()) {
+                kept = seat->keep_out;
+                kept.insert(kept.end(), seat->deny_write.begin(), seat->deny_write.end());
+            }
+            return kept;
+        };
         bcfg.directory.resolve_ai_project_dir = [seat_lookup_fn, this](const broker::CallerContext& caller) -> std::string {
             if (auto seat = seat_lookup_fn(caller.ai_name, active_async_conn_);
                 seat.has_value() && !seat->rw_roots.empty()) {

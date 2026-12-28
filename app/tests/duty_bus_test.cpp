@@ -179,7 +179,10 @@ void test_duty_through_broker_into_bus() {
         text = call(srv, worker, id++, R"({"action":"who"})", is_err, "nexus_bus_status");
         CHECK(!is_err && has(text, "emma"));
         const std::string own = call(srv, rowan, id++, R"({"action":"list"})", is_err, "nexus_own");
-        CHECK(!is_err && call(srv, worker, id++, R"({"action":"list"})", is_err, "nexus_own") == own && !is_err);
+        // The AI's waiting mail, presence and wakes are its own to see; a sub-agent sees what was declared.
+        CHECK(!is_err && has(own, "[nexus: your ledger]"));
+        const std::string childs = call(srv, worker, id++, R"({"action":"list"})", is_err, "nexus_own");
+        CHECK(!is_err && !has(childs, "your ledger") && has(childs, "In flight for rowan"));
     }
 
     // An AI the bus does not know is refused, never a silent success.

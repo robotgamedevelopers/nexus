@@ -94,6 +94,9 @@ struct BrokerDirectory {
     // The caller's own temporary directory (its shell's TMPDIR), a place its files may come from and go to, as its work
     // directory is (v1 broker_tools.py places). Unset: none.
     std::function<std::string(const CallerContext&)> resolve_ai_temp_dir;
+    // What the wall of the caller's session keeps from it, inside its own directory or not (its keep_out and deny_write): no
+    // file is taken from there for it, nor put there.
+    std::function<std::vector<std::string>(const CallerContext&)> resolve_ai_kept_out;
     // A nexus_ssh run's job id (v1 new_job: 16 hex digits); unset: 8 random bytes. Tests give a fixed one.
     std::function<std::string()> ssh_job_id;
     std::string github_config_dir;
@@ -225,6 +228,7 @@ struct SshCopyFence {
     std::vector<std::string> protected_trees;
     std::string exempt;
     std::string exempt_temp;  // the caller's own temporary directory, the same
+    std::vector<std::string> kept_out;  // BrokerDirectory::resolve_ai_kept_out: refused wherever a root holds it
 };
 SshCopyFence ssh_copy_fence_for(const BrokerDirectory& dir, const CallerContext& caller);
 

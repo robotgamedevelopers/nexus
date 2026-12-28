@@ -664,6 +664,12 @@ void test_pinned_helper_trust() {
         CHECK_TRUE(fs::path(runs("nova-roadmap")).parent_path().filename() == "bin");
         write_regular_file(login / "nova-roadmap", "#!/bin/sh\nexit 0 # newer\n", 0755);
         CHECK_TRUE(fs::path(runs("nova-roadmap")).filename() == "nova-roadmap");
+        WalledRunnerConfig beside = cfg;
+        beside.pinned_helper_dir.clear();
+        beside.login_helper_dir = login.string();
+        write_regular_file(login / "nova-fleet", "#!/bin/sh\nexit 0\n", 0755);
+        WalledProcessRunner unnamed(coord, beside);
+        CHECK_TRUE(unnamed.helper_dir_of("nova-fleet") == login.string());
         const std::string none = runs("nova-nowhere");
         CHECK_TRUE(none.find("no nova-nowhere on this machine") != std::string::npos && none.find(login.string()) != std::string::npos);
 

@@ -459,7 +459,7 @@ bool ssh_copy_rel_forbidden(std::string_view rel) {
     for (std::size_t i = 0; i < comps.size(); ++i) {
         const std::string& c = comps[i];
         if (c.empty() || c == "." || c == "..") return true;
-        if (c == ".git" || c == ".ssh" || c == ".gnupg" || c == ".aws" || c == ".kube" || c == ".nexus" ||
+        if (c == ".git" || c == ".claude" || c == ".mcp.json" || c == ".ssh" || c == ".gnupg" || c == ".aws" || c == ".kube" || c == ".nexus" ||
             c == "vault") {
             return true;
         }
@@ -564,6 +564,7 @@ std::vector<SshCopyRoot> ssh_copy_roots_for(const BrokerDirectory& dir, const Ca
 SshCopyFence ssh_copy_fence_for(const BrokerDirectory& dir, const CallerContext& caller) {
     SshCopyFence f;
     f.protected_trees = dir.protected_trees;
+    if (dir.resolve_ai_kept_out) f.kept_out = dir.resolve_ai_kept_out(caller);
     // The caller's own places, by its name: the server's work dir for it, then its temporary directory.
     for (const SshCopyRoot& r : ssh_copy_roots_for(dir, caller)) {
         if (r.own_name.empty()) continue;
@@ -572,8 +573,28 @@ SshCopyFence ssh_copy_fence_for(const BrokerDirectory& dir, const CallerContext&
     return f;
 }
 
+static bool find_ssh_copy_local_path(const std::string& raw_path, bool is_copy_to, const std::vector<SshCopyRoot>& roots,
+                                     SshCopyLocalTarget& out, std::string& why, const SshCopyFence& fence);
+
 bool validate_ssh_copy_local_path(const std::string& raw_path, bool is_copy_to, const std::vector<SshCopyRoot>& roots,
                                   SshCopyLocalTarget& out, std::string& why, const SshCopyFence& fence) {
+    if (!find_ssh_copy_local_path(raw_path, is_copy_to, roots, out, why, fence)) return false;
+    const std::string at = ssh_copy_fence_canon(out.resolved);
+    const std::string root = ssh_copy_fence_canon(out.root);
+    for (const std::string& kept : fence.kept_out) {
+        // One that holds the whole root (the server's own directory, with the AI's work directory in it) is what the wall
+        // makes that exception to; the fence above has judged it.
+        const std::string k = kept.empty() ? std::string() : ssh_copy_fence_canon(kept);
+        if (k.empty() || !under_dir_prefix(k, root) || !under_dir_prefix(at, k)) continue;
+        out = SshCopyLocalTarget{};
+        why = "SEC REFUSED: this AI's wall keeps it out of that place";
+        return false;
+    }
+    return true;
+}
+
+static bool find_ssh_copy_local_path(const std::string& raw_path, bool is_copy_to, const std::vector<SshCopyRoot>& roots,
+                                     SshCopyLocalTarget& out, std::string& why, const SshCopyFence& fence) {
     why.clear();
     out = SshCopyLocalTarget{};
     // Only the roots that grant this copy's access take part: a read-only root is never a copy_from destination.
