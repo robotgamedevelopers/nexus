@@ -585,6 +585,29 @@ void a_look_that_fails_draws_nothing() {
     }
 }
 
+// A token refused while a lookup is out is renewed at once, as ever; and a signed-out account is not looked up.
+void a_look_never_holds_back_a_refusal() {
+    Rig r(true, record_of(1, kStart));
+    CHECK(r.person("prompt-one").is_ok());
+    r.ask_usage();
+    (void)r.eng->tick_bus();                                // the lookup is out: its job has not run
+    r.refuse();
+    r.clock.now += 1000;
+    (void)r.eng->tick_bus();
+    CHECK(r.jobs() == 2);
+    CHECK(r.grant() == 2 && r.wire->provider.requests == 1);
+
+    Rig gone(true, record_of(1, kStart));
+    gone.clock.now += 9 * kHour;
+    gone.wire->provider.live.clear();
+    CHECK(gone.person("first").is_ok());
+    CHECK(gone.look() == 1);
+    CHECK(gone.snap().sign_in_held);
+    gone.ask_usage();
+    CHECK(gone.look() == 0);
+    CHECK(gone.looked.empty() && gone.wire->provider.requests == 1);
+}
+
 // The answer as v1's helper read it (tests/server/test_verified_claude.py): percentages rounded up, the limits list over
 // the windows, and the latest reset of the account's own windows that are used up.
 void the_usage_answer_is_read_as_v1_did() {
@@ -626,6 +649,7 @@ int main() {
     a_switch_to_an_idle_account_renews_it();
     looks_and_a_prompt_share_one_renewal();
     a_look_that_fails_draws_nothing();
+    a_look_never_holds_back_a_refusal();
     from_the_imported_record_to_a_turn();
     an_account_with_an_email_never_falls_back();
     a_start_on_an_ended_token_waits_for_the_renewal();

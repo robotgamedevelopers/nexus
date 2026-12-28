@@ -134,7 +134,8 @@ void UnifiedServerEngine::tick_claude_renewals(std::uint64_t now_ms) {
     std::vector<ClaudeRenewals::Use> uses;
     for (const auto& use : accounts) {
         if (use.alive && roster_account_emails_.count(use.account) != 0) 
-            uses.push_back({use.account, use.busy || desk.asks.in_flight(use.account)});
+            // A lookup's request is on the token too, but it never holds back the answer to a refusal.
+            uses.push_back({use.account, use.busy || (desk.asks.in_flight(use.account) && !desk.book.owes_refusal(use.account))});
     }
     for (const ClaudeRenewals::Run& run : desk.book.due(uses, now_ms)) {
         const ClaudeAccountRoster roster = claude_account_roster(run.account);
@@ -262,6 +263,7 @@ void UnifiedServerEngine::begin_claude_usage(const std::string& account, std::ui
         answer_usage(desk.asks.over(account, std::nullopt));
     };
     const ClaudeAccountRoster roster = claude_account_roster(account);
+    if (drivers_->account_signed_out(account)) return over("the account is signed out");
     if (desk.book.waits(account)) {  // the token it has now is about to end
         desk.asks.renewing(account);
         return;

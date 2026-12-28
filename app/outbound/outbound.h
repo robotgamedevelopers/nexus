@@ -19,7 +19,8 @@
 // The call blocks the thread it runs on. It never runs on the engine's loop: make_https_job hands it to the async job
 // coordinator (app/engine/async_jobs.h), whose worker runs it and whose loop delivers the answer.
 //
-// The TLS library is a seam (TlsBackend). This build links none: make_system_tls_backend() answers null and says why.
+// The TLS library is a seam (TlsBackend): OpenSSL 3.5, the system's or, on macOS and older Linux, the pinned one built
+// from source. Where none is linked (Windows) make_system_tls_backend() answers null and says why.
 // The model OutboundCall.tla (app/outbound/models) describes one call's steps; outbound_walk binds it to this code.
 #pragma once
 
@@ -195,6 +196,7 @@ const char* outcome_name(Outcome outcome) noexcept;
 struct HttpsAnswer {
     Outcome outcome = Outcome::failed;
     int status = 0;
+    std::string reason;  // the status line's words ("Too Many Requests"); may be empty
     std::vector<std::pair<std::string, std::string>> headers;  // names lowercased
     std::string body;
     PqTlsSessionInfo tls;

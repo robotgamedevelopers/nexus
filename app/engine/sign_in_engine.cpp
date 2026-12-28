@@ -256,8 +256,10 @@ bool UnifiedServerEngine::switch_session_account(const std::string& session_id, 
     if (!moved.is_ok()) {
         std::fprintf(stderr, "nexus engine: session %s was not moved to %s: %s\n", session_id.c_str(), account.c_str(),
                      moved.message().c_str());
+        return false;
     }
-    return moved.is_ok();
+    account_chosen(session_id);  // the person's own switch asks what is left of it
+    return true;
 }
 
 }  // namespace nexus::app::engine
