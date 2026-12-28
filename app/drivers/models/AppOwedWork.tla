@@ -124,10 +124,10 @@ Owe(t, w) ==
          [t EXCEPT !.rec = TRUE, !.work = t.work \/ w,
                    !.left = IF t.rec THEN t.left ELSE wait, !.waited = IF t.rec THEN t.waited ELSE 0]
 
-\* A failed start leaves the session broken: a recovery is owed that clears it, with nothing to go on with (v1 abandon,
-\* phase Starting).
+\* Each failed start records its error. A recovery is owed to clear it, with nothing to go on with (v1 abandon,
+\* phase Starting). Only consecutive failures at the limit hold further starts.
 FailedStart(t) ==
-    [Owe(t, FALSE) EXCEPT !.fails = Min(t.fails + 1, MaxFails + 1),
+    [Owe(t, FALSE) EXCEPT !.err = TRUE, !.fails = Min(t.fails + 1, MaxFails + 1),
               !.held = t.held \/ (t.fails + 1 >= MaxFails /\ Fault # "startsforever")]
 
 \* A start that something is missing for. What waits is kept, and the session shown down with the reason.
@@ -168,8 +168,8 @@ StartOwed(t, starts) ==
          IF ~due /\ ~(Fault = "startsstopped" /\ t.queue # <<>> /\ ~t.held) THEN [t EXCEPT !.owed = FALSE]
          ELSE IF Fault = "neverstarts" THEN t
          ELSE LET d == Drain([t EXCEPT !.down = FALSE], starts) IN
-              \* A start that fails leaves the session down, and the last one says so.
-              IF d.alive \/ d.refused THEN d ELSE [d EXCEPT !.down = TRUE, !.err = d.err \/ d.held]
+              \* A start that fails leaves the session down.
+              IF d.alive \/ d.refused THEN d ELSE [d EXCEPT !.down = TRUE]
 
 \* The driver has gone, and what ran in it.
 Gone(t0) ==
@@ -217,7 +217,7 @@ PersonFail ==
     /\ s.turn = "none" /\ ~s.alive /\ ~s.stopped /\ s.queue # <<>> /\ ~s.missing
     /\ LET t == FailedStart([s EXCEPT !.held = FALSE, !.fails = IF s.held THEN 0 ELSE s.fails,
                                       !.queue = Append(s.queue, "p")])
-       IN s' = [t EXCEPT !.owed = Fault # "strands", !.seen = TRUE, !.err = t.err \/ t.held, !.refused = FALSE]
+       IN s' = [t EXCEPT !.owed = Fault # "strands", !.seen = TRUE, !.refused = FALSE]
 
 \* The same where the start is refused: kept, first if it ends a stop, and said.
 PersonRefused ==
