@@ -115,6 +115,14 @@ void test_engine_copy_roots_wiring() {
     CHECK(!reads(work + "/rowan/theirs.txt", dir, emma));
     CHECK(!writes(work + "/rowan/planted.txt", dir, emma));
     CHECK(!reads(work + "/emma/mine.txt", dir, rowan));
+    // The AI's own temporary directory, both ways, and no other AI's.
+    fs::create_directories(canon(state_dir) + "/tmp/emma");
+    fs::create_directories(canon(state_dir) + "/tmp/rowan");
+    write_file(canon(state_dir) + "/tmp/emma/note.txt", "emma\n");
+    write_file(canon(state_dir) + "/tmp/rowan/note.txt", "rowan\n");
+    CHECK(reads(canon(state_dir) + "/tmp/emma/note.txt", dir, emma));
+    CHECK(writes(canon(state_dir) + "/tmp/emma/new.txt", dir, emma));
+    CHECK(!reads(canon(state_dir) + "/tmp/rowan/note.txt", dir, emma));
     // The engine feeds no shared roots: the repo is no root at all.
     CHECK(dir.allowed_workspace_roots.empty());
     CHECK(!reads(repo_root + "/src/main.cpp", dir, emma));

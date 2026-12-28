@@ -84,9 +84,11 @@ struct Rig {
         const fs::path conf = root / "state" / "nexus-config";
         write_file(conf / "accounts.json",
                    R"({"version":3,"owner":"pat","workspace_org":"example-org",)"
-                   R"("accounts":[{"name":"fixture","provider":"claude","billing":"subscription"}]})");
+                   R"("accounts":[{"name":"fixture","provider":"claude","billing":"subscription"},)"
+                   R"({"name":"fixture-codex","provider":"codex","billing":"subscription"},{"name":"fixture-grok","provider":"grok","billing":"subscription"},)"
+                   R"({"name":"fixture-antigravity","provider":"antigravity","billing":"subscription"},{"name":"fixture-muse","provider":"muse","billing":"subscription"}]})");
         write_file(conf / "ais.json",
-                   R"({"version":2,"ais":[{"name":"emma","accounts":["fixture"],"admin":false},)"
+                   R"({"version":2,"ais":[{"name":"emma","accounts":["fixture","fixture-codex","fixture-grok","fixture-antigravity","fixture-muse"],"admin":false},)"
                    R"({"name":"rowan","accounts":["fixture"],"admin":true}]})");
         nexus::app::test::store_claude_fixture_tokens(conf);
         cfg.state_dir = (root / "state").string();
@@ -443,6 +445,41 @@ void test_every_field_v1_had_reaches_its_handler() {
     eng.close();
 }
 
+// The board's files are the AI's own: from the directory its session works in or its temporary one, and saved into the first.
+void test_the_boards_files_are_the_ais_own() {
+#if !defined(_WIN32)
+    Rig rig;
+    engine::UnifiedServerEngine eng(rig.cfg);
+    CHECK(eng.open().ok());
+    rig.sessions(eng);
+    const fs::path works = rig.root / "work" / "emma", temp = fs::path(rig.cfg.state_dir) / "tmp" / "emma";
+    write_file(works / "plan.txt", "from where I work");
+    write_file(temp / "shot.txt", "from my temporary directory");
+    write_file(rig.root / "work" / "rowan" / "his.txt", "rowan's");
+    const auto post = [&](const std::string& file) {
+        const std::string said = text_of(eng.seat_endpoints()->send_virtual_request(
+            std::to_string(rig.emma), false,
+            R"({"jsonrpc":"2.0","id":)" + std::to_string(9000 + file.size()) +
+                R"(,"method":"tools/call","params":{"name":"nexus_bus_status","arguments":{"action":"board post","to":"emma","text":"t","attach":[")" +
+                file + R"("]}}})"));
+        std::printf("board post %s: %s\n", file.c_str(), said.c_str());
+        return said;
+    };
+    CHECK(has(post("plan.txt"), "with 1 file(s)"));
+    CHECK(has(post((temp / "shot.txt").string()), "with 1 file(s)"));
+    CHECK(!has(post((rig.root / "work" / "rowan" / "his.txt").string()), "with 1 file(s)"));
+    const std::string board = rig.call(eng, rig.emma, "nexus_bus_status", {{"action", "board"}});
+    const std::size_t at = board.find("nb-");
+    CHECK(at != std::string::npos);
+    fs::remove(works / "plan.txt");
+    for (std::size_t from = at; from != std::string::npos; from = board.find("nb-", from + 3)) {
+        (void)rig.call(eng, rig.emma, "nexus_bus_status", {{"action", "board save"}, {"id", board.substr(from, board.find_first_of(" \t\n:,", from) - from)}});
+    }
+    CHECK(read_file(works / "plan.txt") == "from where I work" && read_file(works / "shot.txt") == "from my temporary directory");
+    eng.close();
+#endif
+}
+
 // What nexus_own keeps is the stored ledger, the one the import fills: seen again after a restart, each AI's own.
 void test_what_an_ai_declared_is_there_after_a_restart() {
     Rig rig;
@@ -471,6 +508,16 @@ void test_what_an_ai_declared_is_there_after_a_restart() {
     CHECK(has(rig.call(eng, rig.emma, "nexus_own", {{"action", "declare"}, {"what", "next"}}), "Declared own-3"));
     nexus::app::jobs::OwnedEntry claim;  // nexus's own claim for the AI is seen, not the AI's to take back
     CHECK(eng.owned_ledger().declare("emma", "a sprint card", "", "", claim, "sprint").ok());
+    // nexus's notes of ssh jobs nobody waited for take none of the AI's own 32, and the oldest of them goes first.
+    for (int i = 0; i < 40; ++i) {
+        std::string made, why;
+        CHECK(eng.broker().ledger().declare("emma", "nexus_ssh job j" + std::to_string(i) + " on bench", "",
+                                            "nexus_ssh action wait, host bench, job j" + std::to_string(i), made, why));
+    }
+    std::size_t jobs_noted = 0;
+    for (const auto& item : eng.broker().ledger().list("emma")) jobs_noted += item.what.rfind("nexus_ssh job ", 0) == 0 ? 1u : 0u;
+    CHECK(jobs_noted == 32u);
+    CHECK(has(rig.call(eng, rig.emma, "nexus_own", {{"action", "declare"}, {"what", "still room"}}), "Declared own-"));
     CHECK(has(rig.call(eng, rig.emma, "nexus_own", {{"action", "release"}, {"id", claim.id}}), "a claim nexus made for you"));
     eng.close();
 }
@@ -496,7 +543,7 @@ void test_each_harness_is_offered_v1s_tools() {
         s.session_id = "71";
         s.ai_name = "emma";
         s.harness = harness;
-        s.account = harness == H::Claude ? "fixture" : "";
+        s.account = harness == H::Claude ? "fixture" : "fixture-" + name;
         s.binary = "/bin/sh";
         s.account_home = (rig.root / "state" / "harness" / name / "emma").string();
         s.project_dir = (rig.root / "work" / "emma").string();
@@ -543,6 +590,7 @@ void test_each_harness_is_offered_v1s_tools() {
 }  // namespace
 
 int main() {
+    test_the_boards_files_are_the_ais_own();
     test_what_an_ai_declared_is_there_after_a_restart();
     test_each_harness_is_offered_v1s_tools();
     test_every_field_v1_had_reaches_its_handler();

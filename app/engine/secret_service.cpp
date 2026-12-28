@@ -81,7 +81,7 @@ bool VaultSecretKeeper::takes(const std::string& account, const std::string& wha
             const std::vector<std::string> files = signin::secretFiles(a.facts.provider);
             return std::any_of(files.begin(), files.end(), [&](const std::string& f) { return fold(f) == name; });
         };
-        return name.rfind("ACCT_", 0) != 0 && name.rfind("ID_", 0) != 0 &&
+        return !vault::reserved_secret_name(what) &&
                std::none_of(accounts_.begin(), accounts_.end(), is_login);
     }
     // The vault's name folds case, '.', '-' and '_': two accounts that meet there would take each other's login.

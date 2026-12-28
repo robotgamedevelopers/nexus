@@ -275,7 +275,11 @@ std::vector<std::string> clean_nova_bridge_env(const std::vector<std::string>& i
     return env;
 }
 
-std::string resolve_nova_bin_dir(const BrokerDirectory& dir, const std::vector<std::string>& inherited) {
+std::string resolve_nova_bin_dir(const BrokerDirectory& dir, const std::vector<std::string>& inherited,
+                                 const std::string& program = {}) {
+    if (dir.nova_program_dir && !program.empty()) {
+        if (std::string found = dir.nova_program_dir(program); !found.empty()) return found;
+    }
     if (!dir.nova_bin_dir.empty()) return dir.nova_bin_dir;
     std::string home = find_env_val(inherited, "HOME");
     if (home.empty()) {
@@ -539,7 +543,20 @@ bool OwnedWorkLedger::declare(const std::string& ai_name, const std::string& wha
         return false;
     }
     constexpr std::size_t kMaxOwnedPerAi = 32;  // v1.0.80's (src/sync/ledger.h kMaxOwnedPerAI), and its words
-    const std::size_t held = list(ai_name).size();
+    // nexus's own notes of nexus_ssh jobs still running are counted apart, so that jobs nobody waited for never keep an AI
+    // from declaring its work: past the same number the oldest of them goes.
+    const auto job_note = [](const std::string& w, const std::string& stop) {
+        return w.rfind("nexus_ssh job ", 0) == 0 && stop.rfind("nexus_ssh action wait", 0) == 0;
+    };
+    const bool job = job_note(what, how_to_stop);
+    std::size_t held = 0;
+    std::string oldest_job;
+    for (const OwnedWorkItem& item : list(ai_name)) {
+        if (job_note(item.what, item.how_to_stop) != job) continue;
+        ++held;
+        if (job && oldest_job.empty()) oldest_job = item.id;
+    }
+    if (job && held >= kMaxOwnedPerAi && release(ai_name, oldest_job, why)) --held;
     if (held >= kMaxOwnedPerAi) {
         why = "You hold " + std::to_string(held) + " declarations, the most there may be; release one first (nexus_own "
               "list shows them).";
@@ -948,6 +965,7 @@ BrokerRunPlan plan_ssh(const CallerContext& caller, const JsonValue& args, const
     const std::vector<std::pair<const char*, std::string>> opts = {
         {"IdentitiesOnly=", "yes"}, {"IdentityFile=", with_key ? std::string(kBrokerKeyFileToken) : std::string("none")},
         {"IdentityAgent=", with_key ? std::string("none") : agent_sock}, {"BatchMode=", "yes"},
+        {"ConnectTimeout=", "15"},  // v1's SSH_OPTIONS: a machine that is down says so in seconds
         {"StrictHostKeyChecking=", "yes"}, {"UserKnownHostsFile=", known_hosts}, {"GlobalKnownHostsFile=", "/dev/null"},
         {"UpdateHostKeys=", "no"}, {"ClearAllForwardings=", "yes"}, {"ForwardAgent=", "no"},
         {"ForwardX11=", "no"}, {"PermitLocalCommand=", "no"}, {"ControlMaster=", "no"},
@@ -1017,6 +1035,7 @@ BrokerRunPlan plan_ssh(const CallerContext& caller, const JsonValue& args, const
         spec = with_broker_key(std::move(spec));
         plan.login_key_root = dir.ai_login_key_dir;
         plan.login_key_name = caller.ai_name + "-pq";
+        if (caller.is_admin) plan.login_key_else_root = dir.admin_login_key_dir;
     }
 
     plan.ready = true;
@@ -1051,7 +1070,7 @@ bool fleet_registry_read_spec(const CallerContext& caller, const BrokerDirectory
         return false;
     }
     spec = CommandSpec{};
-    spec.program = resolve_nova_bin_dir(dir, inherited_env) + "/nova-config";
+    spec.program = resolve_nova_bin_dir(dir, inherited_env, "nova-config") + "/nova-config";
     spec.argv.push_back(spec.program);
     spec.argv.insert(spec.argv.end(), plan.args.begin(), plan.args.end());
     spec.env = clean_nova_bridge_env(inherited_env, caller);
@@ -1842,6 +1861,95 @@ std::string from_project(const std::string& project, const std::string& value) {
     return (std::filesystem::path(project) / value).lexically_normal().generic_string();
 }
 
+// A file nova-sprint reads or writes for `project`'s AI, outside every wall: the path with its links followed, when it lies in
+// that directory (v1 tools/sprint/main.go own). False: `why`.
+bool own_sprint_file(const std::string& project, std::string& path, std::string& why) {
+    namespace fs = std::filesystem;
+    if (project.empty()) {
+        why = path + " names a host file, and only a file in your own directory may be named; no directory of yours is known to this call";
+        return false;
+    }
+    if (path.rfind('~', 0) == 0 || path.rfind("file:", 0) == 0) {
+        why = path + ": give the path from your own directory, " + project;
+        return false;
+    }
+    std::error_code ec;
+    const fs::path root = fs::canonical(project, ec);
+    if (ec) {
+        why = "your directory " + project + " cannot be read";
+        return false;
+    }
+    // Links followed as far as there is something there; a file still to be written keeps its name.
+    const fs::path real = fs::weakly_canonical(fs::path(project) / path, ec);
+    const std::string in = root.generic_string() + "/", at = real.generic_string();
+    // What is no file yet but a link to nowhere would be made where the link says.
+    const bool dangling = !ec && fs::is_symlink(fs::symlink_status(real, ec));
+    if (ec || dangling || at.rfind(in, 0) != 0) {
+        why = path + " is outside your directory, " + project + ": nova-sprint reads and writes only files of yours";
+        return false;
+    }
+    path = at;
+    return true;
+}
+
+// v1's confine, for every AI but the admin: the files the verbs name, and any other argument that starts like a path, for a
+// verb added later. One thing is stricter: a repository is named, never a directory of the AI's, because git runs programs
+// a directory's own .git/config names, and this run holds the server's credentials.
+std::string confine_sprint_files(const std::string& project, const std::string& verb, std::vector<std::string>& args) {
+    const bool board = verb.rfind("work ", 0) == 0;  // its plain words are never files (v1 workBoard)
+    static const std::set<std::string_view> kPathFlags = {"brief-file", "out", "file"};
+    static const std::set<std::string_view> kTextFlags = {
+        "reason", "gate", "note", "result", "on", "epoch", "stream", "state", "head", "role", "width", "tiers",
+        "base", "mode", "forge", "land", "sentinel", "needs", "usage", "cost"};
+    const auto local = [](std::string_view v) {
+        return v.rfind('/', 0) == 0 || v.rfind('.', 0) == 0 || v.rfind('~', 0) == 0 || v.rfind("file:", 0) == 0;
+    };
+    const auto version = [](const std::string& v) {
+        return v == "default" || (!v.empty() && v.find_first_not_of("0123456789") == std::string::npos);
+    };
+    const bool path_verb = verb == "policy set" || verb == "policy check" || verb == "restore";
+    bool in_path = false, repo_next = false;
+    std::string why;
+    for (std::size_t i = 0; i < args.size(); ++i) {
+        std::string& a = args[i];
+        const std::size_t eq = a.find('=');
+        const std::string name = a.substr(0, eq);
+        const std::size_t dashes = name.find_first_not_of('-');
+        const bool flag = !name.empty() && name.front() == '-' && dashes != std::string::npos;
+        const std::string canon = flag ? name.substr(dashes) : std::string();
+        if (flag && kTextFlags.count(canon) != 0u) {
+            if (eq == std::string::npos) ++i;
+            in_path = repo_next = false;
+            continue;
+        }
+        if (flag && (kPathFlags.count(canon) != 0u || canon == "repo")) {
+            in_path = canon != "repo";
+            repo_next = canon == "repo" && eq == std::string::npos;
+            if (eq == std::string::npos) continue;
+            std::string value = a.substr(eq + 1);
+            if (canon == "repo") {
+                if (local(value)) return "--repo names a repository, <org>/<repo> or its URL, never a directory";
+                continue;
+            }
+            if (!own_sprint_file(project, value, why)) return why;
+            a = name + "=" + value;
+            continue;
+        }
+        if (flag) {
+            in_path = repo_next = false;
+            continue;
+        }
+        if (repo_next) {
+            repo_next = false;
+            if (local(a)) return "--repo names a repository, <org>/<repo> or its URL, never a directory";
+            continue;
+        }
+        const bool is_path = in_path || (!board && (path_verb ? (verb != "policy check" || !version(a)) : (local(a) && a.front() != '.')));
+        if (is_path && !own_sprint_file(project, a, why)) return why;
+    }
+    return {};
+}
+
 // nova-fleet's: --inventory FILE, and after -- ansible-playbook's -i FILE and @FILE of -e.
 void fleet_files_from_project(const std::string& project, std::vector<std::string>& args) {
     bool file_next = false;
@@ -1964,7 +2072,7 @@ NovaBridgePreparedCall prepare_registry_config_call(
 
     prep.finish_kind = NovaBridgeFinishKind::RegistryConfig;
     prep.helper_name = bin_name;
-    prep.explicit_program_path = resolve_nova_bin_dir(dir, inherited_env) + "/" + bin_name;
+    prep.explicit_program_path = resolve_nova_bin_dir(dir, inherited_env, bin_name) + "/" + bin_name;
     prep.argv_after_bin = plan.args;
     prep.clean_env = clean_nova_bridge_env(inherited_env, caller);
     for (const std::string& entry : plan.env) {
@@ -2398,47 +2506,9 @@ NovaBridgePreparedCall prepare_nova_bridge_call(
             }
             stdin_payload = sv->string_val;
         }
-        // Confine non-admin host file flags (--brief-file, --out, --file) inside the AI's own work directory.
-        if (!is_effective_admin && !ai_project_dir.empty()) {
-            const std::string clean_proj = std::filesystem::path(ai_project_dir).lexically_normal().generic_string();
-            for (std::size_t i = 0; i < extra_args.size(); ++i) {
-                std::string& a = extra_args[i];
-                std::size_t d = 0;
-                while (d < a.size() && a[d] == '-') ++d;
-                const std::string_view rest = std::string_view(a).substr(d);
-                const std::size_t eq = rest.find('=');
-                const std::string_view fname = (eq == std::string_view::npos) ? rest : rest.substr(0, eq);
-                if (d > 0 && (fname == "brief-file" || fname == "out" || fname == "file")) {
-                    auto confine_one = [&](std::string& val) -> bool {
-                        if (val.empty() || val == "-" || has_path_part(val, "..") || val.rfind("file:", 0) == 0 || val.front() == '~') {
-                            return val == "-";
-                        }
-                        const std::filesystem::path resolved = std::filesystem::path(val).is_absolute()
-                            ? std::filesystem::path(val).lexically_normal()
-                            : (std::filesystem::path(clean_proj) / val).lexically_normal();
-                        const std::string gs = resolved.generic_string();
-                        if (gs != clean_proj && !(gs.size() > clean_proj.size() &&
-                                                  gs.rfind(clean_proj + "/", 0) == 0)) {
-                            return false;
-                        }
-                        val = gs;
-                        return true;
-                    };
-                    if (eq != std::string_view::npos) {
-                        std::string v(rest.substr(eq + 1));
-                        if (!confine_one(v)) {
-                            return immediate(make_refusal(action, bin_name, "bridge.nexus_sprint", caller.access_domain(), {},
-                                                          "SEC REFUSED: nova-sprint file path must lie inside caller workspace"));
-                        }
-                        a = std::string(a.substr(0, d + eq + 1)) + v;
-                    } else if (i + 1 < extra_args.size()) {
-                        if (!confine_one(extra_args[i + 1])) {
-                            return immediate(make_refusal(action, bin_name, "bridge.nexus_sprint", caller.access_domain(), {},
-                                                          "SEC REFUSED: nova-sprint file path must lie inside caller workspace"));
-                        }
-                        ++i;
-                    }
-                }
+        if (!is_effective_admin) {
+            if (std::string why = confine_sprint_files(ai_project_dir, action, extra_args); !why.empty()) {
+                return immediate(make_refusal(action, bin_name, "bridge.nexus_sprint", caller.access_domain(), {}, "SEC REFUSED: " + why));
             }
         }
         if (is_effective_admin && !ai_project_dir.empty()) {
@@ -2698,7 +2768,7 @@ NovaBridgePreparedCall prepare_nova_bridge_call(
             }
         }
         policy_action = action;
-        if (is_effective_admin && fleet_reads_record(action)) fleet_files_from_project(ai_project_dir, fleet_args);
+        if (!caller.is_child && fleet_reads_record(action)) fleet_files_from_project(ai_project_dir, fleet_args);
         cli_argv.push_back(action);
         cli_argv.insert(cli_argv.end(), fleet_args.begin(), fleet_args.end());
         extra_clean_env.emplace_back("GIT_NO_LAZY_FETCH=1");  // commit-guard reads the project's history, and fetches nothing
@@ -3047,7 +3117,7 @@ NovaBridgePreparedCall prepare_nova_bridge_call(
     NovaBridgePreparedCall prep;
     prep.finish_kind = finish_kind;
     prep.helper_name = bin_name;
-    prep.explicit_program_path = resolved_bin_dir + "/" + bin_name;
+    prep.explicit_program_path = resolve_nova_bin_dir(dir, inherited_env, bin_name) + "/" + bin_name;
     prep.working_directory = std::move(working_dir);
     prep.argv_after_bin = std::move(cli_argv);
     prep.first_argv = std::move(first_argv);

@@ -512,11 +512,15 @@ bool ssh_copy_root_fenced(const std::string& canon_root, const SshCopyFence& fen
     r = to_lower(r);
 #endif
     const std::string e = fence.exempt.empty() ? std::string() : ssh_copy_fence_canon(fence.exempt);
+    const std::string t = fence.exempt_temp.empty() ? std::string() : ssh_copy_fence_canon(fence.exempt_temp);
+    const auto passes = [&r](const std::string& own, const std::string& tree) {
+        return !own.empty() && own != tree && under_dir_prefix(own, tree) && under_dir_prefix(r, own);
+    };
     for (const std::string& raw : fence.protected_trees) {
         if (raw.empty()) continue;
         const std::string p = ssh_copy_fence_canon(raw);
         if (!under_dir_prefix(r, p) && !under_dir_prefix(p, r)) continue;
-        if (!e.empty() && e != p && under_dir_prefix(e, p) && under_dir_prefix(r, e)) continue;
+        if (passes(e, p) || passes(t, p)) continue;
         return true;
     }
     return false;
@@ -542,7 +546,14 @@ std::vector<SshCopyRoot> ssh_copy_roots_for(const BrokerDirectory& dir, const Ca
         caller.ai_name.find("..") == std::string::npos) {
         std::string base = dir.ai_work_root_base;
         while (base.size() > 1 && (base.back() == '/' || base.back() == '\\')) base.pop_back();
-        roots.push_back(SshCopyRoot{base + "/" + caller.ai_name, true, true, caller.ai_name});
+        const std::string own = base + "/" + caller.ai_name;
+        std::string works = dir.resolve_ai_project_dir ? dir.resolve_ai_project_dir(caller) : std::string();
+        while (works.size() > 1 && works.back() == '/') works.pop_back();
+        if (!works.empty() && works != own) roots.push_back(SshCopyRoot{works, true, true});
+        roots.push_back(SshCopyRoot{own, true, true, caller.ai_name});
+        if (std::string temp = dir.resolve_ai_temp_dir ? dir.resolve_ai_temp_dir(caller) : std::string(); !temp.empty()) {
+            roots.push_back(SshCopyRoot{std::move(temp), true, true, caller.ai_name});
+        }
     }
     for (const std::string& r : dir.allowed_workspace_roots) {
         if (!r.empty()) roots.push_back(SshCopyRoot{r, true, false});
@@ -553,8 +564,11 @@ std::vector<SshCopyRoot> ssh_copy_roots_for(const BrokerDirectory& dir, const Ca
 SshCopyFence ssh_copy_fence_for(const BrokerDirectory& dir, const CallerContext& caller) {
     SshCopyFence f;
     f.protected_trees = dir.protected_trees;
-    const std::vector<SshCopyRoot> roots = ssh_copy_roots_for(dir, caller);
-    if (!dir.ai_work_root_base.empty() && !roots.empty() && roots.front().write) f.exempt = roots.front().path;
+    // The caller's own places, by its name: the server's work dir for it, then its temporary directory.
+    for (const SshCopyRoot& r : ssh_copy_roots_for(dir, caller)) {
+        if (r.own_name.empty()) continue;
+        (f.exempt.empty() ? f.exempt : f.exempt_temp) = r.path;
+    }
     return f;
 }
 

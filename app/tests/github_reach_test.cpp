@@ -376,6 +376,15 @@ void test_every_ai_does_the_work_when_the_engine_says_so() {
         CHECK(allowed(caller(), a));
     }
     CHECK(!allowed(caller(), {"pr", "merge", "5", "-R", "mas-bandwidth/next", "-m"}));
+    // v1's rule: every AI writes, the admin or not, and a sub-agent as its AI.
+    for (const bool admin : {true, false}) {
+        for (const bool is_child : {true, false}) {
+            CallerContext who = caller();
+            who.is_admin = admin;
+            who.is_child = is_child;
+            CHECK(allowed(who, create));
+        }
+    }
     CallerContext child = caller();
     child.is_child = true;  // a sub-agent as its AI, as in v1
     CHECK(allowed(child, create));

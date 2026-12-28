@@ -1235,16 +1235,57 @@ Status resolve_pinned_helper_dir(const std::string& configured_dir, std::string&
     if (Status st = core::platform::self_path(self); !st.ok() || self.empty()) {
         return Status{Code::not_found, st.os_error, "pinned helper dir: self_path unavailable"};
     }
-    const fs::path exe_dir = fs::path(self).parent_path();
+    return helper_dir_beside(self, out_dir);
+}
+
+namespace {
+
+bool holds_file(const fs::path& path) {
+    std::error_code ec;
+    return fs::is_regular_file(path, ec) && !ec;
+}
+
+// An empty directory, or one with other things in it, is no helper directory.
+bool holds_a_helper(const fs::path& dir) {
+    std::error_code ec;
+    for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
+        if (it->path().filename().string().rfind("nova-", 0) == 0) return true;
+    }
+    return false;
+}
+
+}  // namespace
+
+Status helper_dir_beside(const std::string& program_path, std::string& out_dir) {
+    out_dir.clear();
+    const fs::path exe_dir = fs::path(program_path).parent_path();
     if (exe_dir.filename() == "MacOS" && exe_dir.parent_path().filename() == "Contents") {
         const fs::path contents = exe_dir.parent_path();
         for (const fs::path& cand : {contents / "Resources" / "bin", contents / "bin", contents.parent_path() / "bin"}) {
-            if (verify_trusted_helper_directory_path(cand, out_dir).ok()) {
+            if (holds_a_helper(cand) && verify_trusted_helper_directory_path(cand, out_dir).ok()) {
                 return Status{};
             }
         }
     }
     return verify_trusted_helper_directory_path(exe_dir, out_dir);
+}
+
+std::string WalledProcessRunner::helper_dir_of(const std::string& helper_name) const {
+    if (!is_valid_single_segment(helper_name)) return {};
+    // The fleet's own nova-fleet, the plays every other caller runs, unless the operator named the directory.
+    const bool login_first = helper_name == "nova-fleet" && cfg_.pinned_helper_dir.empty();
+    const std::string& pinned = resolved_helper_dir_;
+    const std::string& login = cfg_.login_helper_dir;
+    for (const std::string* dir : {login_first ? &login : &pinned, login_first ? &pinned : &login}) {
+        if (!dir->empty() && holds_file(fs::path(*dir) / helper_name)) return *dir;
+    }
+    return {};
+}
+
+std::string WalledProcessRunner::missing_helper(const std::string& helper_name) const {
+    std::string looked = resolved_helper_dir_;
+    if (!cfg_.login_helper_dir.empty()) looked += (looked.empty() ? "" : " and ") + cfg_.login_helper_dir;
+    return "no " + helper_name + " on this machine" + (looked.empty() ? std::string() : " (looked in " + looked + ")");
 }
 
 Status validate_pinned_helper_binary(const std::string& pinned_dir,
@@ -1433,6 +1474,9 @@ Status WalledProcessRunner::prepare_request(const WalledRunRequest& req, const W
         return Status{Code::invalid, 0, "walled runner refused: secrets named with no way to fetch them"};
     }
 
+    if (req.server_helper && req.mode != WalledRunMode::PinnedHelper) {
+        return Status{Code::invalid, 0, "walled runner refused: only a pinned helper is the server's own run"};
+    }
     if (!req.pinned_helper_net_tcp.empty() && req.mode != WalledRunMode::PinnedHelper) {
         return Status{Code::invalid, 0,
                       "walled runner refused: pinned_helper_net_tcp is valid only for PinnedHelper"};
@@ -1842,20 +1886,31 @@ Status WalledProcessRunner::prepare_request(const WalledRunRequest& req, const W
         }
 
         case WalledRunMode::PinnedHelper: {
-            if (!helper_dir_status_.ok()) {
-                return helper_dir_status_;
-            }
             for (const std::string& a : req.argv) {
                 if (has_nul(a)) return Status{Code::invalid, 0, "pinned helper refused: argument contains NUL"};
             }
+            if (!is_valid_single_segment(req.helper_name)) {
+                return Status{Code::invalid, 0, "pinned helper refused: helper_name must be a single path segment"};
+            }
+            std::string helper_dir = helper_dir_of(req.helper_name);
+            if (helper_dir.empty()) {
+                if (!helper_dir_status_.ok() && cfg_.login_helper_dir.empty()) return helper_dir_status_;
+                // A link, or a thing that is no file, is said to be so; what is not there is named with where it was looked for.
+                std::error_code there;
+                if (resolved_helper_dir_.empty() ||
+                    fs::symlink_status(fs::path(resolved_helper_dir_) / req.helper_name, there).type() == fs::file_type::not_found) {
+                    return Status{Code::not_found, 0, "pinned helper refused: helper binary not found: " + missing_helper(req.helper_name)};
+                }
+                helper_dir = resolved_helper_dir_;
+            }
             std::string helper_bin;
-            if (Status hs = validate_pinned_helper_binary(resolved_helper_dir_, req.helper_name, helper_bin); !hs.ok()) {
+            if (Status hs = validate_pinned_helper_binary(helper_dir, req.helper_name, helper_bin); !hs.ok()) {
                 return hs;
             }
             std::vector<std::string> full_argv;
             full_argv.reserve(1 + req.argv.size());
             full_argv.push_back(helper_bin);
-            out_prepared.pinned_helper_path = helper_bin;
+            if (helper_dir == resolved_helper_dir_) out_prepared.pinned_helper_path = helper_bin;  // the login's own is read anew
             for (const std::string& a : req.argv) full_argv.push_back(a);
 
             std::vector<wall::SecretFinding> findings;
@@ -1865,7 +1920,10 @@ Status WalledProcessRunner::prepare_request(const WalledRunRequest& req, const W
                 return Status{Code::invalid, 0, "pinned helper refused: EnvArgvGuard rejected " + detail};
             }
 
-            if (seat.is_admin) {
+            if (req.server_helper && req.working_directory.empty()) {
+                return Status{Code::invalid, 0, "pinned helper refused: the server's own run names its directory"};
+            }
+            if (seat.is_admin || req.server_helper) {
                 std::string cwd = req.working_directory;
                 if (cwd.empty() && !seat.rw_roots.empty()) cwd = seat.rw_roots[0];
                 if (!cwd.empty()) {
@@ -1900,7 +1958,7 @@ Status WalledProcessRunner::prepare_request(const WalledRunRequest& req, const W
                     }
                 }
             }
-            return build_walled_seat_spawn(std::move(full_argv), {resolved_helper_dir_}, wall_env, req.pinned_helper_net_tcp);
+            return build_walled_seat_spawn(std::move(full_argv), {helper_dir}, wall_env, req.pinned_helper_net_tcp);
         }
 
         case WalledRunMode::AdminUnwalled:

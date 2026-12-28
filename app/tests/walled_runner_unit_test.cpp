@@ -636,6 +636,72 @@ void test_pinned_helper_trust() {
         CHECK_TRUE(!runner.submit(std::move(req), [](WalledRunResult) {}).ok());
     }
 
+    // 3b. A helper that is not in the pinned directory is taken from the login's own, read anew at each run (an update there
+    //     needs no restart); nova-fleet from there first, unless the directory was named. One in neither is said by name.
+    {
+        const fs::path login = tmp.path / "login" / ".local" / "bin";
+        fs::create_directories(login, ec);
+        write_regular_file(login / "nova-roadmap", "#!/bin/sh\nexit 0\n", 0755);
+        write_regular_file(login / "nova-cairn", "#!/bin/sh\nexit 1\n", 0755);
+        WalledRunnerConfig two = cfg;
+        two.login_helper_dir = login.string();
+        WalledProcessRunner both(coord, two);
+        const auto runs = [&](const char* helper) {
+            WalledRunRequest req;
+            req.caller_ai = "rowan";
+            req.conn = conn;
+            req.mode = WalledRunMode::PinnedHelper;
+            req.helper_name = helper;
+            std::optional<WalledRunResult> got;
+            const auto st = both.submit(std::move(req), [&](WalledRunResult r) { got = std::move(r); });
+            if (!st.ok()) return st.what;
+            CHECK_TRUE(coord.run_next_manual_work());
+            CHECK_TRUE(coord.drain_completions() == 1);
+            CHECK_TRUE(got.has_value());
+            return got->ok ? backend->last_prepared.argv[0] : got->error;
+        };
+        CHECK_TRUE(both.helper_dir_of("nova-cairn") == both.pinned_helper_dir());
+        CHECK_TRUE(fs::path(runs("nova-roadmap")).parent_path().filename() == "bin");
+        write_regular_file(login / "nova-roadmap", "#!/bin/sh\nexit 0 # newer\n", 0755);
+        CHECK_TRUE(fs::path(runs("nova-roadmap")).filename() == "nova-roadmap");
+        const std::string none = runs("nova-nowhere");
+        CHECK_TRUE(none.find("no nova-nowhere on this machine") != std::string::npos && none.find(login.string()) != std::string::npos);
+
+        // The server's own run is outside the seat's wall, and only a pinned helper's, in a directory it names.
+        const int walls = wall_builder.calls;
+        for (const bool named : {true, false}) {
+            WalledRunRequest own;
+            own.caller_ai = "emma";
+            own.conn = conn;
+            own.mode = WalledRunMode::PinnedHelper;
+            own.helper_name = "nova-cairn";
+            own.server_helper = true;
+            if (named) own.working_directory = tmp.path.string();
+            CHECK_TRUE(both.submit(std::move(own), [](WalledRunResult) {}).ok() == named);
+        }
+        CHECK_TRUE(coord.run_next_manual_work());
+        (void)coord.drain_completions();
+        CHECK_TRUE(backend->last_prepared.unwalled && wall_builder.calls == walls);
+        WalledRunRequest shell;
+        shell.caller_ai = "emma";
+        shell.conn = conn;
+        shell.mode = WalledRunMode::SeatWorkspace;
+        shell.argv = {"/bin/sh"};
+        shell.server_helper = true;
+        CHECK_TRUE(!both.submit(std::move(shell), [](WalledRunResult) {}).ok());
+
+        // An app bundle: the first directory that holds a helper, never an empty one before it.
+        const fs::path contents = tmp.path / "Nexus.app" / "Contents";
+        for (const char* d : {"MacOS", "Resources/bin", "bin"}) fs::create_directories(contents / d, ec);
+        const std::string program = (contents / "MacOS" / "Nexus").string();
+        std::string dir;
+        CHECK_TRUE(helper_dir_beside(program, dir).ok() && fs::path(dir).filename() == "MacOS");
+        write_regular_file(contents / "bin" / "nova-cairn", "#!/bin/sh\nexit 0\n", 0755);
+        CHECK_TRUE(helper_dir_beside(program, dir).ok() && fs::path(dir).parent_path().filename() == "Contents");
+        write_regular_file(contents / "Resources" / "bin" / "nova-cairn", "#!/bin/sh\nexit 0\n", 0755);
+        CHECK_TRUE(helper_dir_beside(program, dir).ok() && fs::path(dir).parent_path().filename() == "Resources");
+    }
+
     // 4. Group-writable (0775) pinned_helper_dir is REFUSED.
     const fs::path bad_dir = tmp.path / "bad_group_dir";
     fs::create_directories(bad_dir, ec);

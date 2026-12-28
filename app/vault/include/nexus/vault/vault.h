@@ -54,6 +54,10 @@ struct PendingSecret {
     bool is_key_seed = false;
 };
 
+// Whether an entry of this name is an account's sign-in (ACCT_...) or an AI's own key (ID_...), however it is spelt: neither
+// is ever given to a command, a play or a call that names secrets, nor taken for a value the person was asked for.
+[[nodiscard]] bool reserved_secret_name(std::string_view name);
+
 class VaultStore {
 public:
     // mas_owner: the owner who holds the mas-bandwidth domain (config key "mas_owner"). Empty: no owner does, so no

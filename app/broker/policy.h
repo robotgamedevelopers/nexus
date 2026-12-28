@@ -88,6 +88,12 @@ struct BrokerDirectory {
     // ai-logins play). Set: each broker nexus_ssh run is given the caller's <ai>-pq key as a key file only it
     // reads (row 1.12 part 5). Empty: no key.
     std::string ai_login_key_dir;
+    // Where the admin AI's own <ai>-pq is when it is not in ai_login_key_dir: <home>/.ssh, where v1's admin kept it (v1 gave
+    // that directory's nexus-ai-login to the other AIs alone). Empty: nowhere else.
+    std::string admin_login_key_dir;
+    // The caller's own temporary directory (its shell's TMPDIR), a place its files may come from and go to, as its work
+    // directory is (v1 broker_tools.py places). Unset: none.
+    std::function<std::string(const CallerContext&)> resolve_ai_temp_dir;
     // A nexus_ssh run's job id (v1 new_job: 16 hex digits); unset: 8 random bytes. Tests give a fixed one.
     std::function<std::string()> ssh_job_id;
     std::string github_config_dir;
@@ -120,6 +126,8 @@ struct BrokerDirectory {
     // A secret a call names, for the program it starts (nexus_fleet secrets); false when there is none of that name.
     std::function<bool(const CallerContext&, std::string_view name, std::string& value)> handed_secret;
     std::string nova_bin_dir;
+    // Set (the engine): the directory one nova-* program is taken from now, "" when no place has it (the walled runner's rule).
+    std::function<std::string(const std::string& program)> nova_program_dir;
     // Explicit toolkit asset directory for tests. Empty: the assets compiled into this binary.
     // The server does not set this from the environment or from a build-tree path.
     std::string toolkit_assets;
@@ -205,8 +213,9 @@ struct SshCopyRoot {
     std::string own_name;
 };
 
-// The roots a caller may copy under: its own work dir (<ai_work_root_base>/<ai>, read and write, first, so a relative
-// path lands there), then each allowed_workspace_roots entry read-only (a copy_to source only). Another AI's work
+// The roots a caller may copy under, read and write: the directory its session works in (resolve_ai_project_dir, what its
+// shell starts in; first, so a relative path lands there), the server's own work dir for it (<ai_work_root_base>/<ai>) and
+// its temporary directory; then each allowed_workspace_roots entry read-only (a copy_to source only). Another AI's work
 // dir is never among them.
 std::vector<SshCopyRoot> ssh_copy_roots_for(const BrokerDirectory& dir, const CallerContext& caller);
 
@@ -215,6 +224,7 @@ std::vector<SshCopyRoot> ssh_copy_roots_for(const BrokerDirectory& dir, const Ca
 struct SshCopyFence {
     std::vector<std::string> protected_trees;
     std::string exempt;
+    std::string exempt_temp;  // the caller's own temporary directory, the same
 };
 SshCopyFence ssh_copy_fence_for(const BrokerDirectory& dir, const CallerContext& caller);
 

@@ -20,6 +20,25 @@
 
 namespace nexus::app::engine {
 
+namespace {
+
+// A regular file of this login's that no one else may read, never a link. What is not there is the read's to say.
+bool login_alone_reads(const std::string& path, std::string& why) {
+#if !defined(_WIN32)
+    struct stat st {};
+    if (::lstat(path.c_str(), &st) != 0) return true;
+    if (S_ISREG(st.st_mode) && st.st_uid == ::geteuid() && (st.st_mode & 0077) == 0) return true;
+    why = "it is not a file that this login alone may read (mode 0600)";
+    return false;
+#else
+    (void)path;
+    (void)why;
+    return true;
+#endif
+}
+
+}  // namespace
+
 WalledRunRequest broker_run_request(const broker::CallerContext& caller, AsyncConnectionTag conn,
                                     const broker::BrokerRunPlan& plan) {
     WalledRunRequest req;
@@ -69,17 +88,26 @@ WalledRunRequest broker_run_request(const broker::CallerContext& caller, AsyncCo
         // directory with no link followed, and given to ssh only as the run's key file
         // (WalledRunRequest::broker_key_secret). Its name is the connection's caller's (plan_ssh); nothing in the
         // call's arguments names it.
-        req.broker_key_secret = [root = plan.login_key_root, rel = plan.login_key_name](vault::SecretBytes& out) {
+        req.broker_key_secret = [root = plan.login_key_root, rel = plan.login_key_name,
+                                 second = plan.login_key_else_root](vault::SecretBytes& out) {
             std::string bytes;
             bool too_large = false;
             std::string why;
-            const bool ok = broker::confined_read_bytes(root, rel, std::numeric_limits<std::uint64_t>::max(), bytes,
-                                                        too_large, why);
+            std::string at = root;
+            std::error_code there;
+            if (!second.empty() &&
+                std::filesystem::symlink_status(std::filesystem::path(root) / rel, there).type() == std::filesystem::file_type::not_found) {
+                at = second;
+            }
+            // The admin's own lies among the login's other keys: only one the login alone may read is taken for it.
+            const bool own = at == root || login_alone_reads(at + "/" + rel, why);
+            const bool ok = own && broker::confined_read_bytes(at, rel, std::numeric_limits<std::uint64_t>::max(), bytes,
+                                                               too_large, why);
             if (ok) out.assign_utf8(bytes);
             if (!bytes.empty()) vault::wipe_memory(bytes.data(), bytes.size());
             if (ok) return core::platform::Status{};
             return core::platform::Status{core::platform::Code::invalid, 0,
-                                          "SSH REFUSED: this AI's login key (" + rel + ") could not be read: " + why};
+                                          "SSH REFUSED: this AI's login key (" + at + "/" + rel + ") could not be read: " + why};
         };
     }
     req.timeout_ms = plan.timeout_ms;
@@ -125,8 +153,8 @@ bool submit_broker_run(WalledProcessRunner& runner, AsyncConnectionTag conn, con
         why = "the secret " + vault_name + " for " + plan.tool + " is not in the server's vault" +
               (lookup_why.empty() ? std::string() : (": " + lookup_why));
         if (plan.tool == "nexus_github") {
-            why += ". The admin puts a GitHub token there under that name (nexus_secrets set, name " + vault_name +
-                   "), or names another secret in nexus-config/credentials.json: a login under \"logins\" with its "
+            why += ". A GitHub token must be in the server's vault under that name (" + vault_name +
+                   "), or the admin names another secret in nexus-config/credentials.json: a login under \"logins\" with its "
                    "\"secret\", and that login as \"github\" under \"default\"";
         }
         return false;
@@ -151,6 +179,11 @@ bool submit_broker_run(WalledProcessRunner& runner, AsyncConnectionTag conn, con
         WalledRunRequest::BrokerSecretFile out{f.file, f.name, f.before, f.after, {}};
         if (!f.vault_name.empty()) {
             if (!from_vault(f.vault_name, out.value)) return false;
+            // As every value handed over: one the redactor could not hide is not given out.
+            if (out.value.size() < vault::RedactorConfig{}.min_secret_len) {
+                why = "the secret " + f.vault_name + " for " + plan.tool + " is too short to be one";
+                return false;
+            }
             // It stands between quotes there.
             for (const char c : out.value.view_utf8()) {
                 if (c <= ' ' || c > '~' || c == '"' || c == '\\') {

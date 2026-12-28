@@ -1118,6 +1118,46 @@ bool env_has(const std::vector<std::string>& env, const std::string& prefix) {
     return false;
 }
 
+// v1's admin kept its key beside the login's own, ~/.ssh/<ai>-pq, not among the other AIs': found there when it is not in the
+// first place, for the admin alone, and never one others may read, nor a link. A key that is nowhere is named by its path.
+void test_the_admins_key_is_where_v1_had_it() {
+#if !defined(_WIN32)
+    std::string dot_ssh;
+    Rig rig([&](Rig& r, BrokerConfig& cfg) {
+        dot_ssh = (r.tmp.path / "home" / ".ssh").string();
+        std::error_code ec;
+        fs::create_directories(dot_ssh + "/nexus-ai-login", ec);
+        cfg.directory.ai_login_key_dir = dot_ssh + "/nexus-ai-login";
+        cfg.directory.admin_login_key_dir = dot_ssh;
+    });
+    bool deferred = false, is_err = false;
+    int id = 40;
+    const auto run = [&](const CallerContext& who) {
+        return reply_text(rig.call(who, ++id, "nexus_ssh", R"({"action":"run","host":"bench1","command":"true"})", deferred), is_err);
+    };
+    const std::string mine = dot_ssh + "/ada-pq";
+    std::string said = run(admin_named("ada"));
+    CHECK(is_err && contains(said, mine) && rig.backend->calls == 0);
+    std::ofstream(mine) << kAdaKey;
+    fs::permissions(mine, fs::perms::owner_read | fs::perms::owner_write);
+    (void)run(admin_named("ada"));
+    CHECK(rig.backend->calls == 1 && rig.backend->key_seen == kAdaKey);
+    CHECK(any_holds(rig.backend->last.argv, "ConnectTimeout=15"));
+    // Not another AI's to be given, whatever lies there under its name.
+    std::ofstream(dot_ssh + "/bo-pq") << kBoKey;
+    fs::permissions(dot_ssh + "/bo-pq", fs::perms::owner_read | fs::perms::owner_write);
+    said = run(caller_named("bo"));
+    CHECK(is_err && contains(said, "nexus-ai-login/bo-pq") && rig.backend->calls == 1);
+    fs::permissions(mine, fs::perms::group_read, fs::perm_options::add);
+    said = run(admin_named("ada"));
+    CHECK(is_err && contains(said, "this login alone") && rig.backend->calls == 1);
+    fs::remove(mine);
+    fs::create_symlink(dot_ssh + "/bo-pq", mine);
+    (void)run(admin_named("ada"));
+    CHECK(is_err && rig.backend->calls == 1);
+#endif
+}
+
 void test_ssh_run_key_is_callers_only() {
     KeyRig k;
     Rig& rig = *k.rig;
@@ -1565,6 +1605,7 @@ int main() {
     test_read_fleet_for();
     test_ssh_hosts_from_registry();
     test_ssh_logins_by_machine_and_registry_failure();
+    test_the_admins_key_is_where_v1_had_it();
     test_ssh_run_key_is_callers_only();
     test_ssh_run_key_refusals();
     test_runner_key_rules();

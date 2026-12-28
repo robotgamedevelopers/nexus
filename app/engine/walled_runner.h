@@ -283,7 +283,12 @@ struct WalledRunRequest {
     // Asked on the worker just before the program starts; a non-empty answer is why it does not.
     std::function<std::string()> check_before_start;
 
-    // Names copied from the server's own environment for the admin's unwalled helper; refused for a walled run.
+    // PinnedHelper only: the server's own run of the helper for this AI, as v1's were: outside the seat's wall, with the
+    // login's HOME, since it is handed a credential of the server's, which never enters a seat's wall. The caller chooses the
+    // program, checks every argument against v1's rule for that AI, and names a directory no seat writes.
+    bool server_helper = false;
+
+    // Names copied from the server's own environment for an unwalled helper; refused for a walled run.
     std::vector<std::string> admin_login_env;
 
     // Optional stdin bytes fed non-blockingly to the child's stdin pipe (empty binds stdin to /dev/null).
@@ -404,8 +409,12 @@ using WalledRunCallback = std::function<void(WalledRunResult)>;
 struct WalledRunnerConfig {
     std::string state_dir;
     // Explicit pinned helper directory; if empty, derived strictly from `core::platform::self_path`
-    // with zero fallback to `PATH`, `~/.local/bin`, or runtime environment variables.
+    // with zero fallback to `PATH` or runtime environment variables.
     std::string pinned_helper_dir;
+    // Where the login's own nova-tools are installed (~/.local/bin; nova-fleet install puts and updates them): a helper that
+    // is not in the pinned directory is taken from here, and nova-fleet always, as v1 did (tools/nova/main.go resolve). What
+    // is here is read anew at each run, never held to the bytes it had when the server started. Empty: nowhere else.
+    std::string login_helper_dir;
     const SeatWallBuilder* wall_builder = nullptr;
     SeatConfigLookup seat_lookup;
     // Who a BrokerOwned run is for: its seat's name, session and admin mark only, since it is given none of the seat's
@@ -423,6 +432,10 @@ struct WalledRunnerConfig {
 
 [[nodiscard]] core::platform::Status resolve_pinned_helper_dir(const std::string& configured_dir,
                                                                std::string& out_dir);
+
+// The helper directory of a program at `program_path`: in an app bundle the first of Contents/Resources/bin, Contents/bin and
+// bin beside the bundle that holds a helper; else the program's own.
+[[nodiscard]] core::platform::Status helper_dir_beside(const std::string& program_path, std::string& out_dir);
 
 [[nodiscard]] core::platform::Status validate_pinned_helper_binary(const std::string& pinned_dir,
                                                                    std::string_view helper_name,
@@ -448,6 +461,9 @@ public:
     std::size_t drain_stream_chunks();
 
     [[nodiscard]] const std::string& pinned_helper_dir() const noexcept { return resolved_helper_dir_; }
+    // The directory this run of a helper is taken from; "" when neither place has it (missing_helper says so by name).
+    [[nodiscard]] std::string helper_dir_of(const std::string& helper_name) const;
+    [[nodiscard]] std::string missing_helper(const std::string& helper_name) const;
 
 private:
     struct StreamHub;
