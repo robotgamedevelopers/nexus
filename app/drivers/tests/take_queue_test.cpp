@@ -44,6 +44,19 @@ std::string delta(const std::string& text) {
            text + R"("}}})";
 }
 
+// The configOptions an ACP session lists, v1's shapes: Grok's ids are model/reasoning_effort
+// (drivers/rpc/fixtures/grok-1.0.92-goal.json), Antigravity's model/effort (drivers_test.cpp:4367).
+std::string acp_config_options(Harness harness, const std::string& model, const std::string& effort) {
+    const std::string effort_id = harness == Harness::Antigravity ? "effort" : "reasoning_effort";
+    const std::string models = harness == Harness::Antigravity
+        ? R"([{"name":"Gemini 4 Carbon","value":"gemini-4-carbon"},{"name":"Gemini 4 Hydrogen","value":"gemini-4-hydrogen"}])"
+        : R"([{"name":"Grok 4.7","value":"grok-4.7"},{"name":"Grok 4.7 Fast","value":"grok-4.7-build-fast"}])";
+    return R"([{"category":"model","currentValue":")" + model + R"(","id":"model","name":"Model","options":)" +
+           models +
+           R"(,"type":"select"},{"category":"thought_level","currentValue":")" + effort + R"(","id":")" + effort_id +
+           R"(","name":"Reasoning Effort","options":[{"name":"Low","value":"low"},{"name":"Medium","value":"medium"},{"name":"High","value":"high"}],"type":"select"}])";
+}
+
 struct Rig {
     st::MemFs mem;
     std::unique_ptr<st::Store> store;
@@ -51,8 +64,13 @@ struct Rig {
     MockProcessHost host;
     std::unique_ptr<DriverSessionManager> mgr;
     std::uint64_t now = 1000;
+    // What this rig's ACP session lists and answers (fault 2): its current model and effort, by the ids above.
+    std::string acp_model = "grok-4.7";
+    std::string acp_effort = "high";
+    bool refuse_acp_set = false;
 
     explicit Rig(Harness harness = Harness::Claude) {
+        if (harness == Harness::Antigravity) acp_model = "gemini-4-carbon";
         host.set_reply_handler([this, harness](std::string_view line) {
             lines.emplace_back(line);
             if (harness == Harness::Muse) return muse_answers::at_start(line, "s-1");
@@ -62,8 +80,28 @@ struct Rig {
             const std::string id = std::to_string(*v.get_u64("id"));
             const auto method = v.get_str("method").value_or("");
             if (method == "initialize") return std::vector<std::string>{R"({"jsonrpc":"2.0","id":)" + id + R"(,"result":{}})"};
-            if (method == "session/new" || method == "session/start")
+            if (method == "session/new" || method == "session/start") {
+                if (harness == Harness::Grok || harness == Harness::Antigravity)
+                    return std::vector<std::string>{R"({"jsonrpc":"2.0","id":)" + id +
+                                                    R"(,"result":{"sessionId":"s-1","configOptions":)" +
+                                                    acp_config_options(harness, acp_model, acp_effort) + R"(}})"};
                 return std::vector<std::string>{R"({"jsonrpc":"2.0","id":)" + id + R"(,"result":{"sessionId":"s-1","session":{"sessionId":"s-1"}}})"};
+            }
+            if (method == "session/set_config_option" &&
+                (harness == Harness::Grok || harness == Harness::Antigravity)) {
+                if (refuse_acp_set)
+                    return std::vector<std::string>{R"({"jsonrpc":"2.0","id":)" + id +
+                                                    R"(,"error":{"code":-32602,"message":"unknown value"}})"};
+                const JsonValue* params = v.get("params");
+                const std::string cid = params ? params->get_str("configId").value_or("") : "";
+                const std::string value = params ? params->get_str("value").value_or("") : "";
+                if (cid == "model") acp_model = value;
+                if (cid == "reasoning_effort" || cid == "effort") acp_effort = value;
+                return std::vector<std::string>{R"({"jsonrpc":"2.0","id":)" + id + R"(,"result":{"configOptions":)" +
+                                                acp_config_options(harness, acp_model, acp_effort) + R"(}})"};
+            }
+            if (method == "session/set_model")
+                return std::vector<std::string>{R"({"jsonrpc":"2.0","id":)" + id + R"(,"result":{}})"};
             return std::vector<std::string>{};
         });
         CHECK(st::Store::open(mem, "take", st::OpenOptions{}, store).is_ok());
@@ -495,6 +533,109 @@ void test_muse_is_told_as_v1_tells_it() {
     CHECK(r.count("session/setModel") == 1 && r.count(R"("reasoningEffort":"high")") == 1);
 }
 
+// Fault 2's turn helpers: opening and ending an ACP turn, v1's prompt answer shape (grok_batch_test.cpp fake_grok).
+void open_acp_turn(Rig& r, const std::string& text) {
+    r.send(text);
+    for (int i = 0; i < 12 && r.snap().open_turn == 0; ++i) CHECK(r.mgr->poll_session("1", 0, ++r.now).is_ok());
+    CHECK(r.snap().open_turn != 0);
+}
+
+void end_acp_turn(Rig& r) {
+    std::uint64_t pid = 0;
+    for (const auto& l : r.lines) {
+        JsonValue d;
+        if (!parse_json(l, d).is_ok()) continue;
+        if (d.get_str("method").value_or("") == "session/prompt" && d.get_u64("id")) pid = *d.get_u64("id");
+    }
+    CHECK(pid != 0);
+    r.say(R"({"jsonrpc":"2.0","id":)" + std::to_string(pid) + R"(,"result":{"stopReason":"end_turn"}})");
+    CHECK(r.snap().open_turn == 0);
+}
+
+// /model for Grok reaches the session the way v1 selects it (drivers/rpc/nexus_rpc/backends.py acp_select): a
+// session/set_config_option naming the listed option's id and the harness's session, ahead of the prompt that needs
+// it, saying nothing in the conversation.
+void test_grok_model_reaches_the_session_as_v1_selects_it() {
+    Rig r(Harness::Grok);
+    CHECK(r.mgr->set_model_or_effort("1", true, "grok-4.7-build-fast").is_ok());
+    open_acp_turn(r, "one");
+    std::size_t set_at = r.lines.size(), prompt_at = r.lines.size();
+    for (std::size_t i = 0; i < r.lines.size(); ++i) {
+        if (r.lines[i].find("\"session/set_config_option\"") != std::string::npos &&
+            r.lines[i].find("\"configId\":\"model\"") != std::string::npos &&
+            r.lines[i].find("grok-4.7-build-fast") != std::string::npos)
+            set_at = std::min(set_at, i);
+        if (r.lines[i].find("\"session/prompt\"") != std::string::npos) prompt_at = std::min(prompt_at, i);
+    }
+    CHECK(set_at < r.lines.size());
+    CHECK(prompt_at < r.lines.size());
+    CHECK(set_at < prompt_at);
+    CHECK(r.lines[set_at].find("\"sessionId\":\"s-1\"") != std::string::npos);
+    CHECK(r.shown() == "P:one|");
+}
+
+// /model and /effort for Antigravity each reach the session through the options it lists (model, effort).
+void test_antigravity_model_and_effort_reach_the_session_as_v1_selects_them() {
+    Rig r(Harness::Antigravity);
+    CHECK(r.mgr->set_model_or_effort("1", true, "gemini-4-hydrogen").is_ok());
+    CHECK(r.mgr->set_model_or_effort("1", false, "medium").is_ok());
+    open_acp_turn(r, "one");
+    std::size_t model_at = r.lines.size(), effort_at = r.lines.size(), prompt_at = r.lines.size();
+    for (std::size_t i = 0; i < r.lines.size(); ++i) {
+        if (r.lines[i].find("\"session/set_config_option\"") != std::string::npos &&
+            r.lines[i].find("\"configId\":\"model\"") != std::string::npos &&
+            r.lines[i].find("gemini-4-hydrogen") != std::string::npos)
+            model_at = std::min(model_at, i);
+        if (r.lines[i].find("\"session/set_config_option\"") != std::string::npos &&
+            r.lines[i].find("\"configId\":\"effort\"") != std::string::npos &&
+            r.lines[i].find("\"medium\"") != std::string::npos)
+            effort_at = std::min(effort_at, i);
+        if (r.lines[i].find("\"session/prompt\"") != std::string::npos) prompt_at = std::min(prompt_at, i);
+    }
+    CHECK(model_at < r.lines.size());
+    CHECK(effort_at < r.lines.size());
+    CHECK(prompt_at < r.lines.size());
+    CHECK(model_at < prompt_at);
+    CHECK(effort_at < prompt_at);
+    CHECK(r.shown() == "P:one|");
+}
+
+// An effort the session does not offer goes back, saying v1's refusal (acp_select's "offers ... not ...").
+void test_acp_effort_the_session_does_not_offer_goes_back() {
+    Rig r(Harness::Antigravity);
+    CHECK(r.mgr->set_model_or_effort("1", false, "ultra").is_ok());
+    open_acp_turn(r, "one");
+    CHECK(r.snap().config.effort.empty());
+    CHECK(r.count("\"session/set_config_option\"") == 0);
+    CHECK(r.shown().find("offers low, medium, high effort for this model, not ultra") != std::string::npos);
+}
+
+// Refused by the harness: the session says so and uses the one before, as Claude's refusal does.
+void test_acp_refused_model_goes_back() {
+    Rig r(Harness::Grok);
+    r.refuse_acp_set = true;
+    CHECK(r.mgr->set_model_or_effort("1", true, "grok-4.7-build-fast").is_ok());
+    open_acp_turn(r, "one");
+    CHECK(r.snap().config.model.empty());
+    CHECK(r.shown().find("did not take the model grok-4.7-build-fast") != std::string::npos);
+}
+
+// Back to the default, which v1 never tells an ACP session (acp_select sends only what the turn names): the idle
+// driver ends, and the next one starts on the harness's defaults, in the same conversation.
+void test_acp_back_to_the_default_is_a_fresh_driver() {
+    Rig r(Harness::Grok);
+    CHECK(r.mgr->set_model_or_effort("1", true, "grok-4.7-build-fast").is_ok());
+    open_acp_turn(r, "one");
+    end_acp_turn(r);
+    CHECK(r.host.spawned_specs().size() == 1);
+    CHECK(r.count("grok-4.7-build-fast") == 1);
+    CHECK(r.mgr->set_model_or_effort("1", true, "").is_ok());
+    open_acp_turn(r, "two");
+    CHECK(r.host.spawned_specs().size() == 2);
+    CHECK(r.count("grok-4.7-build-fast") == 1);
+    CHECK(r.shown() == "P:one|P:two|");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -518,6 +659,11 @@ int main(int argc, char** argv) {
     test_a_failed_commit_stops_nothing();
     test_settings_say_nothing();
     test_muse_is_told_as_v1_tells_it();
+    test_grok_model_reaches_the_session_as_v1_selects_it();
+    test_antigravity_model_and_effort_reach_the_session_as_v1_selects_them();
+    test_acp_effort_the_session_does_not_offer_goes_back();
+    test_acp_refused_model_goes_back();
+    test_acp_back_to_the_default_is_a_fresh_driver();
     std::printf("app_drivers_take_queue: %d checks passed\n", g_checks);
     return 0;
 }

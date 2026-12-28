@@ -3243,6 +3243,27 @@ void test_person_steer_preempts_antigravity_mcp_without_cancel() {
     std::printf("  PASS test_person_steer_preempts_antigravity_mcp_without_cancel\n");
 }
 
+// Fault 1 (beside #2511): an Antigravity tool update with status "canceled" or "cancelled" ends the tool call, as
+// completed and failed do (v1 driver.py _TERMINAL_TOOL_STATUSES, backends.py _CHILD_TOOL_ENDS): the call stops
+// blocking later steers.
+void test_antigravity_canceled_statuses_end_the_mcp_call() {
+    for (const char* st : {"canceled", "cancelled", "completed", "failed"}) {
+        HarnessAdapter agy(Harness::Antigravity);
+        std::vector<proto::DriverMessage> evs;
+        CHECK(agy.feed_vendor_line(
+            R"({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"tool_call","toolCallId":"mcp-1","kind":"mcp","title":"nexus_status"}}})",
+            1, evs).is_ok());
+        CHECK(agy.has_active_mcp_call());
+        const std::string upd =
+            std::string(R"({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"tool_call_update","toolCallId":"mcp-1","status":")") +
+            st + R"("}}})";
+        CHECK(agy.feed_vendor_line(upd, 1, evs).is_ok());
+        CHECK(!agy.has_active_mcp_call());
+    }
+    std::printf("  PASS test_antigravity_canceled_statuses_end_the_mcp_call\n");
+}
+
+
 void test_r244_antigravity_quota_usage_update_and_usage_report() {
     // 1. Parse Google Cloud Code / G1 retrieveUserQuota buckets JSON + ISO-8601 resetTime.
     const std::string cloud_code_json = R"({
@@ -9845,6 +9866,7 @@ int main(int argc, char** argv) {
         test_codex_boot_timeout_preserves_queued_prompt();
         test_codex_generated_image_staging_and_adapter();
         test_person_steer_preempts_antigravity_mcp_without_cancel();
+        test_antigravity_canceled_statuses_end_the_mcp_call();
         test_r244_antigravity_quota_usage_update_and_usage_report();
         test_r243_seal_growing_text_before_mid_turn_commands();
         test_r249_antigravity_silent_empty_output_and_whitespace_reply_filter();
