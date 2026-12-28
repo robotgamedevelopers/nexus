@@ -1,5 +1,6 @@
 #include "app/engine/engine.h"
 #include "app/engine/server_guid.h"
+#include "app/engine/imported_memory.h"
 #include "app/engine/outbound_tools.h"
 #include "app/engine/bus_wake_sink.h"
 #include "app/broker/bus_timer_port.h"
@@ -894,7 +895,7 @@ bool same_launch_settings(const drivers::SessionConfig& a, const drivers::Sessio
 Status provision_primary_drivers(const ConfiguredRoster& roster, const DriverBinaries& binaries,
                                  const std::string& state_dir, const std::string& login_home,
                                  const std::string& machine_name, const bus::BusState& bus_state,
-                                 const std::map<std::string, std::string>& home_account,
+                                 const std::map<std::string, std::string>& home_account, bool cold_start,
                                  drivers::DriverSessionManager& manager) {
     if (roster.ais.empty()) return Status{};
     if (bus_state.server_guid.empty()) return Status{Code::os, 0, "driver launch could not read the bus registry"};
@@ -907,13 +908,69 @@ Status provision_primary_drivers(const ConfiguredRoster& roster, const DriverBin
     roster_ctx.login_home = login_home;
     roster_ctx.host_name = local_host_name();
     roster_ctx.machine = server_machine(machine_name, roster_ctx.host_name);
+    // An AI whose ais.json names no memory has the one an import brought, when one did (imported_memory.h). It is not
+    // moved into a home another AI works in too: each AI's memory is kept out of every other's wall.
+    std::vector<RosterAiSettings> settings = roster.settings;
+    std::vector<std::string> homes;
+    for (std::size_t i = 0; i < settings.size() && i < roster.ais.size(); ++i) {
+        homes.push_back(ready_home(settings[i], roster.ais[i], roster_ctx));
+    }
+    for (std::size_t i = 0; i < homes.size(); ++i) {
+        if (!settings[i].memory_on || !settings[i].memory_dir.empty()) continue;
+        std::string home = homes[i];
+        std::vector<std::string> others;  // by their real paths, as this AI's places are recorded
+        for (std::size_t j = 0; j < homes.size(); ++j) {
+            std::error_code ec;
+            if (j != i && !homes[j].empty()) others.push_back(std::filesystem::weakly_canonical(homes[j], ec).string());
+            // Its last name as written: that AI may have a link there, which makes nothing of ours its own.
+            const std::filesystem::path named(settings[j].memory_dir);
+            if (j != i && !named.empty()) {
+                others.push_back((std::filesystem::weakly_canonical(named.parent_path(), ec) / named.filename()).string());
+            }
+            if (j != i && !homes[i].empty() && !homes[j].empty() &&
+                (PlatformWallEnforcer::directory_holds(homes[i], homes[j]) ||
+                 PlatformWallEnforcer::directory_holds(homes[j], homes[i]))) {
+                home.clear();
+            }
+            // Nor where ais.json names another AI's.
+            if (j != i && !home.empty() && !settings[j].memory_dir.empty() &&
+                PlatformWallEnforcer::directory_holds(home + "/working-memory", settings[j].memory_dir)) {
+                home.clear();
+            }
+        }
+        std::vector<std::string> notes;
+        settings[i].memory_dir = imported_memory_dir(root.string(), roster.ais[i], home, cold_start, &notes,
+                                                     ImportedMemoryStop::None, others);
+        // The admin has no wall, and so no start refused for a memory that cannot be found: none, for as long as that is so.
+        if (std::filesystem::path(settings[i].memory_dir).filename() == kImportedMemoryMark) {
+            settings[i].memory_on = i >= roster.is_admin.size() || !roster.is_admin[i];
+        }
+        for (const std::string& line : notes) std::fprintf(stderr, "%s\n", line.c_str());
+    }
+    // An AI whose home holds another's memory is refused by its wall at every start (that memory is kept out of it), and
+    // the refusal names no remedy. The admin has no wall.
+    for (std::size_t i = 0; i < homes.size(); ++i) {
+        const std::string memory = roster_memory_dir(settings[i], roster.ais[i], login_home);
+        for (std::size_t j = 0; j < homes.size(); ++j) {
+            const bool admin = j < roster.is_admin.size() && roster.is_admin[j];
+            if (j == i || admin || memory.empty() || homes[j].empty() ||
+                !PlatformWallEnforcer::directory_holds(homes[j], memory)) {
+                continue;
+            }
+            std::fprintf(stderr,
+                         "nexus-server: %s cannot start: its home %s holds %s's memory %s. Give %s a \"memory\" outside "
+                         "that home in ais.json, with what is in it now moved there\n",
+                         roster.ais[j].c_str(), homes[j].c_str(), roster.ais[i].c_str(), memory.c_str(),
+                         roster.ais[i].c_str());
+        }
+    }
     // Every place an AI writes (v1 drivers.cpp:866-870, 900-916): each AI's home and memory directory, every stored
     // session's directory, the wall's shared tmp, the login's temp.
     for (std::size_t i = 0; i < roster.ais.size(); ++i) {
-        const std::string here = i < roster.settings.size() ? roster_home(roster.settings[i], roster_ctx) : "";
+        const std::string here = i < settings.size() ? roster_home(settings[i], roster_ctx) : "";
         roster_ctx.writers.push_back(here.empty() ? (root / "work" / roster.ais[i]).string() : here);
-        if (i < roster.settings.size()) {
-            const std::string memory = roster_memory_dir(roster.settings[i], roster.ais[i], login_home);
+        if (i < settings.size()) {
+            const std::string memory = roster_memory_dir(settings[i], roster.ais[i], login_home);
             if (!memory.empty()) roster_ctx.writers.push_back(memory);
             for (const auto& in : roster.settings[i].instances) {
                 if (same_machine(in.machine, roster_ctx.machine, roster_ctx.host_name)) roster_ctx.writers.push_back(in.dir);
@@ -989,13 +1046,15 @@ Status provision_primary_drivers(const ConfiguredRoster& roster, const DriverBin
             if (config.project_dir.empty()) config.project_dir = (root / "work" / ai).string();
             // Row 1.16: the roster's settings for the AI, as they are now, at every open (v1 reads them at each start).
             std::vector<std::string> notes;
-            if (i < roster.settings.size()) {
-                apply_roster_settings(roster.settings[i], ai, roster_ctx, config, &notes);
-                config.limited = roster_limited(roster.settings[i], roster.subscriptions, config.account);
-                const migration::V1Instance* in = instance_of(roster.settings[i], config.instance);
+            if (i < settings.size()) {
+                apply_roster_settings(settings[i], ai, roster_ctx, config, &notes);
+                config.limited = roster_limited(settings[i], roster.subscriptions, config.account);
+                const migration::V1Instance* in = instance_of(settings[i], config.instance);
                 if (in == nullptr || in->name != config.instance) config.instance.clear();  // gone: its AI's default
                 if (!config.instance.empty() && same_machine(in->machine, roster_ctx.machine, roster_ctx.host_name)) {
-                    config.project_dir = in->dir;
+                    std::error_code ec;  // by its real path, as ready_home names the default one
+                    config.project_dir = std::filesystem::weakly_canonical(in->dir, ec).string();
+                    if (ec) config.project_dir = in->dir;
                 }
             }
             for (const std::string& line : notes) {
@@ -2065,6 +2124,9 @@ Status UnifiedServerEngine::open_components(
         }
         platform_wall_ptr->schedule_tmp_cleanup(live_seats);
     }
+    platform_wall_ptr->set_written_dirs_provider([this](std::string_view seat_name) {
+        return drivers_ ? drivers_->written_dirs(seat_name) : std::vector<std::string>{};
+    });
     const bool synthetic_seat_endpoints =
         (cfg_.driver_process_host_override != nullptr) && !cfg_.seat_endpoints_live_transport;
     seat_endpoints_ = std::make_unique<SeatEndpointManager>(
@@ -2333,7 +2395,8 @@ Status UnifiedServerEngine::open_components(
         Status provisioned;
         const auto stored = drivers_->in_one_commit([&] {
             provisioned = provision_primary_drivers(loaded, binaries, cfg_.state_dir, cfg_.login_home, cfg_.machine_name,
-                                                    bus_->snapshot(), launch_roster_.home_account, *drivers_);
+                                                    bus_->snapshot(), launch_roster_.home_account,
+                                                    live_drivers == nullptr, *drivers_);
             return drivers::Status::ok();
         });
         if (!provisioned.ok()) return provisioned;
@@ -2482,10 +2545,12 @@ Status UnifiedServerEngine::open_components(
     broker::BrokerConfig bcfg;
     bcfg.directory.owner = roster_owner_;
     bcfg.directory.mas_owner = roster_mas_owner_;
-    // nexus_ssh copy: each AI's only root is its own <state_dir>/work/<ai> (the broker appends the caller's name),
-    // never the shared work/ that holds every AI's dir. repo_root is no root at all: it holds scripts/*.star, which the
-    // engine reloads and runs before every script call, and the human's checkout.
+    // nexus_ssh copy: an AI's only root is its own directory, <state_dir>/work/<ai> unless it has a home of its own
+    // (ai_homes: ais.json, app/engine/roster_settings.h); the broker appends the caller's name. Never the shared work/
+    // that holds every AI's dir. repo_root is no root at all: it holds scripts/*.star, which the engine reloads and runs
+    // before every script call, and the human's checkout.
     bcfg.directory.ai_work_root_base = cfg_.state_dir + "/work";
+    bcfg.directory.ai_homes = ai_homes();
     // And no copy root may overlap the engine's live Starlark tree or its state dir (outside the caller's own work dir),
     // whatever a root is named: checked by canonical path in the broker.
     if (!cfg_.repo_root.empty()) {
@@ -3067,6 +3132,28 @@ void UnifiedServerEngine::retry_failed_login_seed_notice() {
     if (seed_notice_tried_with_ == now) return;
     (void)announce_failed_login_seeds();
     seed_notice_tried_with_ = std::move(now);
+}
+
+// Each AI that works outside <state>/work, by its sessions' own directory as provisioned: its home (the roster's), by its
+// real path. An AI whose sessions disagree has the one of its continuing session.
+std::map<std::string, std::string> UnifiedServerEngine::ai_homes() const {
+    std::map<std::string, std::string> out;
+    if (!drivers_ || !bus_) return out;
+    std::error_code ec;
+    const std::string work = (std::filesystem::absolute(cfg_.state_dir, ec) / "work").string();
+    const bus::BusState state = bus_->snapshot();
+    for (const auto& endpoint : state.sessions) {
+        const auto continuing = state.continuing_sessions.find(endpoint.ai_uid);
+        if (continuing == state.continuing_sessions.end() || continuing->second != endpoint.id) continue;
+        const auto* snap = drivers_->session(std::to_string(endpoint.id));
+        if (snap == nullptr || snap->config.project_dir.empty() ||
+            snap->config.project_dir == work + "/" + endpoint.ai_name) {
+            continue;
+        }
+        const std::filesystem::path real = std::filesystem::canonical(snap->config.project_dir, ec);
+        if (!ec) out[endpoint.ai_name] = real.string();
+    }
+    return out;
 }
 
 namespace {

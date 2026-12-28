@@ -98,8 +98,7 @@ void carried_and_refused() {
     check(tally != nullptr && tally->count == 2, "two dashboards carried");
     std::vector<std::string> lines;
     for (const auto& [kind, line] : rep.notices) {
-        if (kind != "dashboards") continue;  // the kinds of the switch say that this v1 is not confirmed stopped
-        lines.push_back(line);
+        if (kind == "dashboards") lines.push_back(line);  // the roster's memories have one of their own
     }
     check(lines.size() == 5, "five lines refused, each a notice (" + std::to_string(lines.size()) + ")");
     const char* want[] = {"config line 5: ", "config line 6: ", "config line 7: ", "config line 8: ",

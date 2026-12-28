@@ -106,6 +106,9 @@ struct BrokerDirectory {
     // read or write; the one exception is the caller's own work dir inside state_dir.
     std::vector<std::string> protected_trees;
     std::string ai_work_root_base;
+    // The AIs that work in a home of their own (ais.json's "dir"), by name, each by its real path: that AI's own root in
+    // place of <ai_work_root_base>/<name>. Unlike the latter it has no exception from protected_trees.
+    std::map<std::string, std::string> ai_homes;
     std::string nova_bin_dir;
     // The server directory (v1: ~/.nexus/server): its tool-grants file holds "<ai> <capability>" lines
     // (nexus_registry, nexus_config writes). Empty: <HOME>/.nexus/server, v1's on the cutover host.
@@ -171,7 +174,8 @@ struct SshCopyRoot {
     bool write = false;
     // Set on a caller's own work dir to the caller's AI name: the root's canonical last component must equal it
     // exactly (same bytes, same case), or the root is skipped. A name the filesystem would alias (Windows strips a
-    // trailing dot; a case-insensitive volume folds case) then never lands in another AI's dir.
+    // trailing dot; a case-insensitive volume folds case) then never lands in another AI's dir. For a home (ai_homes)
+    // it is the home's whole real path, which the canonical root must equal: a link put in its place is skipped.
     std::string own_name;
 };
 

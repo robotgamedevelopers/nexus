@@ -141,6 +141,13 @@ struct SessionSnapshot {
     // Kept with the vendor's session id: a driver that stops between opening the conversation and its first prompt
     // resumes one that never had them.
     bool instructions_owed = false;
+    // v1's rules for a harness's conversation (v1.0.80 src/server/supervisor.cpp:2183-2212): the directory it was held
+    // in (empty: not known), as the harness keeps it by directory and resumes it only there; and that the next prompt
+    // carries a summary of the conversation so far, its harness session having been dropped (fresh_summary.h).
+    std::string vendor_session_dir;
+    bool summary_owed = false;
+    // The directories the session worked in before config.project_dir: a link the AI left in one is still of its making.
+    std::vector<std::string> former_dirs;
     // They rode the open turn's prompt. The record is stored before the prompt is written (row 3.8), so a turn cut
     // before its end, by a server that died in between too, owes them again (owe_cut_instructions): told twice does no
     // harm, never told does.
@@ -423,6 +430,8 @@ public:
     bool store_failed() const { return store_.failed(); }
     const HarnessAdapter* adapter(const std::string& session_id) const;
     std::vector<std::string> session_ids() const;
+    // Every directory the AI's sessions work in or worked in before, and their account homes: where it can have put a link.
+    std::vector<std::string> written_dirs(std::string_view ai_name) const;
     // Next in key order, wrapping to the beginning. Empty when there are no sessions.
     std::string next_session_id(const std::string& after) const;
     const std::vector<CorruptSessionRecord>& corrupt_sessions() const { return corrupt_sessions_; }
@@ -676,6 +685,12 @@ private:
         enum class CodexBoot { Ready, Initialize, ReadAccount, OpenThread, Settle };
         CodexBoot codex_boot = CodexBoot::Ready;
         std::uint64_t codex_boot_req_id = 0;
+        // Claude was told on its command line to go on in a conversation, and has not said yet that it does. (The others
+        // open their session before a prompt is written: reopen_lost_session.)
+        bool resuming = false;
+        // It has said that it does not have it: this driver is ending, and the next one begins a new conversation.
+        bool conversation_lost = false;
+        std::string open_prompt;  // what opened the turn that is open, without what nexus put before it
         std::optional<std::uint64_t> codex_boot_started_ms;
         // The account check a Muse or Grok driver owes an answer to, and since when (HarnessAdapter::open_account_check).
         std::uint64_t account_check = 0;
@@ -932,7 +947,14 @@ private:
     Status apply_driver_message(Runtime& rt, const proto::DriverMessage& msg, std::uint64_t now_ms);
     Status apply_driver_message_unflushed(Runtime& rt, const proto::DriverMessage& msg, std::uint64_t now_ms);
     Status push_pending_steers(Runtime& rt, std::uint64_t now_ms);
-    std::string turn_prompt(const Runtime& rt, std::string_view prompt) const;
+    std::string turn_prompt(const Runtime& rt, std::string_view prompt, bool is_peer, bool shown) const;
+    // Drops a harness session that cannot be resumed where the session works now (SessionSnapshot::vendor_session_dir).
+    void drop_session_of_other_dir(Runtime& rt);
+    // Claude does not have the conversation it was told to go on in (v1's session-not-found): the next one starts
+    // afresh, with a summary, and with the prompt this one was given, which it never took (v1 driver.ts notFound).
+    // `line` is what it said, on either stream.
+    bool resume_refused(const Runtime& rt, std::string_view line, bool from_stderr) const;
+    void lose_conversation(Runtime& rt);
     std::string turn_line(const Runtime& rt, const std::string& full_prompt, std::uint64_t turn,
                           std::uint64_t p0_req_id, bool is_wake, bool is_peer) const;
     bool queued_prompt_fits(const Runtime& rt, std::string_view prompt, bool is_peer) const;

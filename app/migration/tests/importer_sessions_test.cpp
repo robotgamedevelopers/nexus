@@ -577,8 +577,8 @@ void bad_store_refuses() {
     fixture_put(v1 + "/store/snapshot", snap);
     ImportReport rep;
     Status st = import(v1, t.path + "/v2a", rep);
-    check(st.code == StatusCode::Refused && st.message.find("sessions") != std::string::npos,
-          "a damaged snapshot refuses, naming the kind: " + st.message);
+    check(st.code == StatusCode::Refused && st.message.find("session store") != std::string::npos,
+          "a damaged snapshot refuses, naming what it is: " + st.message);
     check(!fs::exists(t.path + "/v2a"), "and --to is never made");
 
     V1StoreState odd = fixture_store();

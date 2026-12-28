@@ -740,8 +740,10 @@ void vendor_logins_seeded_per_ai() {
     struct stat fst{};
     check(::lstat(stella_cx.c_str(), &fst) == 0 && S_ISREG(fst.st_mode) && (fst.st_mode & 0777) == 0600,
           "stella codex auth.json is regular 0600");
-    check(!fs::exists(to + "/harness/codex/stella/.codex/config.toml"),
-          "stella did not receive non-login config.toml");
+    // The person's settings of the account go to each AI on it (importer_homes.cpp); a login to one.
+    check(fs::exists(to + "/harness/codex/stella/.codex/config.toml") &&
+              fs::exists(to + "/harness/codex/skye/.codex/config.toml"),
+          "both AIs on codex-main received its config.toml");
     check(!fs::exists(to + "/harness/codex/skye/.codex/auth.json"),
           "F2: second AI skye on shared codex-main starts with no copied codex login");
     check(!fs::exists(to + "/harness/codex/stella/.local"),

@@ -119,6 +119,8 @@ struct WallPolicySpec {
     std::vector<std::string> extra_read_dirs;
     std::vector<std::string> extra_exec_files;
     std::vector<std::string> extra_write_dirs;
+    // Those of extra_write_dirs checked by their real path already: one that has since come to resolve elsewhere is refused.
+    std::vector<std::string> real_write_dirs;
     std::vector<std::string> deny_dirs;
     // Never granted, nor any directory holding one (wall_floor's protected list): the vault's seat-key wrapping
     // directories the server resolved (app/vault/include/nexus/vault/wrap.h).

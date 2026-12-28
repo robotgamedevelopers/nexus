@@ -146,6 +146,8 @@ struct V1DirEntry {
     enum class Type : std::uint8_t { File = 0, Dir = 1, Symlink = 2, Other = 3 };
     std::string name;
     Type type = Type::Other;
+    bool shared = false;      // a file with another name too (a hard link): a read of it is refused
+    bool executable = false;  // by its owner
 };
 
 // Read-only access to one v1 server directory. Paths are relative to it ("nexus-config/ais.json"); absolute paths,
@@ -234,7 +236,10 @@ public:
     [[nodiscard]] Status resolve(std::string_view rel, std::string& out, bool& exists);
 
     // Lists a directory ("" is the v1 directory itself). Missing: exists = false and Ok.
-    [[nodiscard]] Status list_dir(std::string_view rel, std::vector<V1DirEntry>& out, bool& exists);
+    // V1Growth::Still (a vendor CLI's home, of many thousands of directories): not held open, and refused unless stopped(),
+    // as a file read so.
+    [[nodiscard]] Status list_dir(std::string_view rel, std::vector<V1DirEntry>& out, bool& exists,
+                                  V1Growth growth = V1Growth::Replaced);
 
     // list_dir, and a line of the receipt with what was in it (V1ReadRecord), which the gate compares.
     [[nodiscard]] Status list_secrets_dir(std::string_view rel, std::vector<V1DirEntry>& out, bool& exists);
@@ -308,6 +313,8 @@ private:
     std::vector<V1ReadRecord> reads_;
     std::vector<V1LinkRecord> links_;
     std::vector<FileSeen> files_seen_;
+    std::multimap<std::string, std::size_t, std::less<>> file_at_;  // files_seen_ by path, in the order read
+    void saw(FileSeen seen);
     std::vector<DirSeen> dirs_seen_;
     bool sealed_ = false;
     bool stopped_ = false;
@@ -512,6 +519,13 @@ std::unique_ptr<ImportKind> make_reserve_kind();
 // by which v2 starts them. A harness an AI runs that has none is a notice. Count: the harnesses with a program.
 std::unique_ptr<ImportKind> make_driver_launch_kind();
 
+
+// The vendor CLIs' homes: each AI's own conversations and its account's settings, into its own home, with v1 stopped
+// only. importer_homes.h and importer_homes.cpp say what goes and what stays. Count: the files.
+std::unique_ptr<ImportKind> make_vendor_homes_kind();
+
+// The memories v1 keeps in its own directory, with v1 stopped only. importer_memory.cpp. Count: the memories.
+std::unique_ptr<ImportKind> make_memory_kind();
 // The fleet registry's address (v1's nova-registry.json) into <to>/nexus-config/nova-registry.json, byte for byte. None in
 // v1: nothing written, and v2 uses the same default as v1. Count: 1 or 0.
 std::unique_ptr<ImportKind> make_registry_kind();
