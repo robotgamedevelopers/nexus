@@ -654,6 +654,19 @@ if(NEXUS_UNIFIED_ENGINE)
                     "$<TARGET_BUNDLE_DIR:nexus_unified_client_app>")
             set_tests_properties(macos_nexus_app_signature PROPERTIES LABELS "functional" TIMEOUT 60)
 
+            add_test(NAME macos_nexus_app_identity
+                COMMAND ${CMAKE_COMMAND}
+                    "-DAPP=$<TARGET_BUNDLE_DIR:nexus_unified_client_app>" "-DID=${NEXUS_SIGN_ID}"
+                    -P "${CMAKE_CURRENT_SOURCE_DIR}/engine/macos_app_identity_check.cmake")
+            set_tests_properties(macos_nexus_app_identity PROPERTIES LABELS "functional" TIMEOUT 60)
+
+            # tools/nexus-update-client, on made-up apps and signers of its own (none in the person's keychains).
+            find_program(NEXUS_DESKTOP_FIXTURE_PYTHON NAMES python3 REQUIRED)
+            add_test(NAME macos_update_client_test
+                COMMAND "${NEXUS_DESKTOP_FIXTURE_PYTHON}" -I
+                    "${CMAKE_CURRENT_SOURCE_DIR}/../tests/build/update_client_test.py" "${CMAKE_CURRENT_SOURCE_DIR}/..")
+            set_tests_properties(macos_update_client_test PROPERTIES LABELS "functional" TIMEOUT 60)
+
             add_test(NAME macos_nexus_app_window_classes_once
                 COMMAND ${CMAKE_COMMAND}
                     "-DPROGRAM=$<TARGET_FILE:nexus_unified_client_app>" "-DMODULE=$<TARGET_FILE:application>"
