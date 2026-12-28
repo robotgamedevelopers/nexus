@@ -7,6 +7,7 @@
 #include "app/sync/transcript_log.h"
 #include "app/drivers/protocol.h"
 #include "app/drivers/json.h"
+#include "app/drivers/session_record.h"
 #include "app/drivers/tests/muse_answers.h"
 
 #include <algorithm>
@@ -19,6 +20,7 @@
 #include <optional>
 #include <string>
 #include <unistd.h>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -93,7 +95,11 @@ public:
         if (fail_second_b_ && spec.cwd.find("wren-b") != std::string::npos) {
             if (++b_spawns_ >= 2) return dr::Status::failed("wren-b refused");
         }
-        return inner_.spawn(spec, preserve_fds, out);
+        const auto started = inner_.spawn(spec, preserve_fds, out);
+        if (started.is_ok() && muse_start_failure_) {
+            out = std::make_unique<WriteFailureHandle>(*this, std::move(out));
+        }
+        return started;
     }
     const std::vector<std::string>& writes() const { return writes_; }
     void speak_antigravity() {
@@ -104,16 +110,54 @@ public:
     }
     void speak_muse() { muse_ = true; }
     void hold_muse_model(bool hold) { hold_muse_model_ = hold; }
+    void reject_muse_start_after_model_answer(bool definitely_unwritten) {
+        muse_start_failure_ = definitely_unwritten;
+    }
+    const std::string& rejected_muse_start() const { return rejected_muse_start_; }
     bool answer_muse_model() {
         if (!muse_model_request_) return false;
         hold_muse_model_ = false;
         inner_.enqueue_stdout_all(dr::muse_answers::result(*muse_model_request_, "{}"));
         muse_model_request_.reset();
+        muse_model_acknowledged_ = true;
         return true;
     }
     dr::MockProcessHost& inner() { return inner_; }
 
 private:
+    class WriteFailureHandle final : public dr::ProcessHandle {
+    public:
+        WriteFailureHandle(Host& host, std::unique_ptr<dr::ProcessHandle> inner)
+            : host_(host), inner_(std::move(inner)) {}
+        dr::Status write_line(std::string_view line) override {
+            return write_line_with_evidence(line).status;
+        }
+        dr::ProcessWriteResult write_line_with_evidence(std::string_view line) override {
+            if (host_.muse_model_acknowledged_ && host_.muse_start_failure_) {
+                dr::JsonValue request;
+                if (dr::parse_json(line, request).is_ok() && request.get_str("method") == "turn/start") {
+                    const bool evidence = *host_.muse_start_failure_;
+                    host_.muse_start_failure_.reset();
+                    host_.rejected_muse_start_ = line;
+                    return {dr::Status::failed("fixture EPIPE at deferred turn/start"), evidence};
+                }
+            }
+            return inner_->write_line_with_evidence(line);
+        }
+        dr::Status close_stdin() override { return inner_->close_stdin(); }
+        dr::Status read_lines(int timeout, std::vector<std::string>& lines, bool& eof) override {
+            return inner_->read_lines(timeout, lines, eof);
+        }
+        dr::ProcessExit poll_exit() override { return inner_->poll_exit(); }
+        dr::Status terminate(bool force) override { return inner_->terminate(force); }
+        bool holds_pid() const override { return inner_->holds_pid(); }
+        std::int64_t pid() const override { return inner_->pid(); }
+
+    private:
+        Host& host_;
+        std::unique_ptr<dr::ProcessHandle> inner_;
+    };
+
     dr::MockProcessHost inner_;
     std::vector<std::string> writes_;
     bool fail_second_b_ = false;
@@ -122,6 +166,9 @@ private:
     bool muse_ = false;
     bool hold_muse_model_ = false;
     std::optional<std::string> muse_model_request_;
+    std::optional<bool> muse_start_failure_;
+    std::string rejected_muse_start_;
+    bool muse_model_acknowledged_ = false;
     int b_spawns_ = 0;
 };
 
@@ -760,6 +807,88 @@ void test_muse_model_failure_keeps_accepted_mail() {
     }
 }
 
+// The model ACK releases an already accepted peer prompt. The write failure's evidence, not its words,
+// decides whether the session may retry the original attempt as a first delivery.
+void test_muse_deferred_peer_write_recovers_only_when_unwritten() {
+    constexpr auto body = "MAIL-MUSE-DEFERRED-WRITE";
+    for (const bool definitely_unwritten : {true, false}) {
+        Box box("muse-deferred-write", false);
+        box.host.speak_muse();
+        box.host.reject_muse_start_after_model_answer(definitely_unwritten);
+        if (!box.open_engine() || !box.add_ai("wren") || !box.add_ai("ivy")) { CHECK(false); return; }
+        const auto sid = box.open_session("wren", "main", (box.dir / "wren").string(), dr::Harness::Muse);
+        if (sid.empty() || box.open_session("ivy", "main", (box.dir / "ivy").string()).empty()) {
+            CHECK(false);
+            return;
+        }
+        CHECK(box.eng->bus().set_duty("wren", bus::Duty::On).ok);
+        box.settle();
+        CHECK(!box.eng->drivers().driver_not_ready(sid));
+        CHECK(box.eng->drivers().set_model_or_effort(sid, true, "model-b").is_ok());
+        box.host.hold_muse_model(true);
+
+        const auto first = box.host.writes().size();
+        const auto id = mid_of(box.eng->handle_rpc(
+            "ivy", std::string(R"({"op":"bus.send","to":"wren","subject":"model","body":")") + body + R"("})"));
+        CHECK(!id.empty());
+        box.settle();
+        const auto receipt = [&] {
+            const auto state = box.eng->bus().snapshot();
+            const auto it = std::find_if(state.messages.begin(), state.messages.end(),
+                                         [&](const auto& message) { return message.id == id; });
+            CHECK(it != state.messages.end());
+            return it == state.messages.end() ? bus::BusMessage{} : *it;
+        };
+        const auto accepted = receipt();
+        CHECK(accepted.stage == bus::MessageStage::Delivered && accepted.attempt != 0 && !accepted.given_again);
+        const auto* waiting = box.eng->drivers().session(sid);
+        CHECK(waiting && waiting->open_turn != 0 && waiting->open_turn_is_peer);
+        CHECK(waiting && waiting->unwritten_turn_gives == std::vector<std::uint64_t>{accepted.attempt});
+        CHECK(box.count_from(first, body) == 0);
+        if (!box.host.answer_muse_model()) { CHECK(false); return; }
+
+        // A single poll lets us read the committed owner before a replacement can drain its queue.
+        CHECK(box.eng->drivers().poll_session(sid, 0, box.clock.now_ms()).is_ok());
+        CHECK(box.host.rejected_muse_start().find(body) != std::string::npos);
+        CHECK(box.count_from(first, body) == 0);
+        CHECK(receipt() == accepted);
+        const auto record = box.eng->store().get(dr::DriverSessionManager::kSessionKind, sid);
+        if (!record) { CHECK(false); return; }
+        dr::SessionRecords records(box.eng->store());
+        dr::SessionSnapshot saved;
+        bool move_over = false;
+        if (!records.load(*record, saved, move_over).is_ok()) { CHECK(false); return; }
+        const auto owns_attempt = [&](const auto& queued) { return queued.give == accepted.attempt; };
+        CHECK(std::count_if(saved.queue.begin(), saved.queue.end(), owns_attempt) == (definitely_unwritten ? 1 : 0));
+        if (definitely_unwritten) {
+            CHECK(saved.open_turn == 0 && saved.turn_gives.empty() && saved.unwritten_turn_gives.empty());
+            CHECK(saved.cut_gives.empty() && saved.unwritten_cut_gives.empty());
+            const auto queued = std::find_if(saved.queue.begin(), saved.queue.end(), owns_attempt);
+            if (queued != saved.queue.end()) {
+                CHECK(queued->is_peer && !queued->is_wake && queued->text.find(body) != std::string::npos);
+                CHECK(queued->text.find(kAgain) == std::string::npos);
+            }
+        }
+
+        for (int i = 0; i < 12; ++i) {
+            box.clock.advance(1'000);
+            box.settle();
+        }
+        if (definitely_unwritten) {
+            const auto* sent = box.eng->drivers().session(sid);
+            CHECK(sent && sent->open_turn_is_peer && sent->queue.empty());
+            CHECK(sent && sent->turn_gives == std::vector<std::uint64_t>{accepted.attempt});
+            CHECK(box.count_from(first, "\"method\":\"initialize\"") == 1);
+            CHECK(box.count_from(first, "\"method\":\"turn/start\"") == 1);
+            CHECK(box.count_from(first, body) == 1 && !saw_marked_replay(box, first, body));
+        } else {
+            CHECK(box.count_from(first, body) == 0);
+            CHECK(!box.eng->drivers().has_queued_bus_attempt(accepted.attempt));
+        }
+        CHECK(receipt() == accepted);
+    }
+}
+
 // v1's turnMail names mail alone: a wake an AI set for itself opens a turn, and a restart that cuts it gives it no
 // second time.
 void test_a_cut_turns_wake_is_not_given_again() {
@@ -1028,6 +1157,7 @@ int main() {
     test_a_cut_turns_mail_is_given_again();
     test_cut_mail_distinguishes_a_held_steer();
     test_muse_model_failure_keeps_accepted_mail();
+    test_muse_deferred_peer_write_recovers_only_when_unwritten();
     test_a_cut_turns_wake_is_not_given_again();
     test_muse_timer_waiting_for_model_does_not_become_peer_mail();
     test_a_stopped_ais_cut_mail_waits();
