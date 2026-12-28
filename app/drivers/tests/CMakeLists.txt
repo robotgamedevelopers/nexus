@@ -94,6 +94,12 @@ if(APP_DRIVERS_TESTS)
     target_compile_options(app_drivers_acp_refusals_test PRIVATE ${app_drivers_test_warnings})
     add_test(NAME app_drivers_acp_refusals COMMAND app_drivers_acp_refusals_test)
     set_tests_properties(app_drivers_acp_refusals PROPERTIES LABELS unit TIMEOUT 60)
+    # The walk over a prompt Grok refuses: no GrokRefusalTrace.tla checks its trace yet, so this is only the walk
+    # completing (seeded): every refusal-flow operation it tries must succeed, or it exits nonzero.
+    file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/grok_refusal_walk)
+    add_test(NAME app_drivers_grok_refusal_walk COMMAND app_drivers_grok_refusal_walk 1 120 GrokRefusalTraceData.tla
+             WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/grok_refusal_walk)
+    set_tests_properties(app_drivers_grok_refusal_walk PROPERTIES LABELS unit TIMEOUT 60)
     # v1's read of the verification link from Cloud Code, not in v2 yet: expected to fail at that check alone.
     add_test(NAME app_drivers_acp_refusals_cloud_code_link COMMAND app_drivers_acp_refusals_test cloud_code_link)
     set_tests_properties(app_drivers_acp_refusals_cloud_code_link PROPERTIES LABELS unit TIMEOUT 60
