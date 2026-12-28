@@ -146,6 +146,8 @@ Status DriverSessionManager::start_fresh_driver(Runtime& rt, const std::string& 
     Status ss = start_driver(session_id);
     // One that started and would not take its first line is not left running.
     if (!ss.is_ok() && rt.proc && !rt.codex_boot_reaping) end_driver_by_person(rt, now_ms, "");
+    // Refused for want of a login: held at once, so that the sign-in is offered before any other prompt.
+    if (!ss.is_ok() && !rt.proc && !store_.failed()) hold_if_no_login(rt, ss);
     return ss;
 }
 
@@ -382,6 +384,8 @@ Status DriverSessionManager::restart_driver(const std::string& session_id, std::
         rt.snap.stopped_by_person = true;
         rt.snap.await_person = false;
         rt.snap.sign_in_held = false;
+        rt.go_on_owed = false;  // a blank slate: nothing goes on by itself
+        rt.reach = {};
         rt.snap.driver_down = false;
         rt.snap.failed_starts = 0;
         rt.snap.starts_held = false;
