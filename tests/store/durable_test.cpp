@@ -846,7 +846,12 @@ void test_native_bus() {
     class Driver final : public Responder {
     public:
         SessionInfo defaults(const std::string& name) const override { return {name, "driver", {}, {}, {}}; }
-        std::vector<SessionChange> prepareBus(SessionId, const std::string&, std::string&) override { return {}; }
+        // Count calls at the driver boundary too. A duplicate wake can leave the same stored transcript.
+        std::vector<SessionId> deliveries;
+        std::vector<SessionChange> prepareBus(SessionId id, const std::string&, std::string&) override {
+            deliveries.push_back(id);
+            return {};
+        }
         std::vector<SessionChange> send(SessionId, const std::string&) override { return {}; }
         std::vector<SessionChange> queue(SessionId, const std::string&) override { return {}; }
         std::vector<SessionChange> stop(SessionId) override { return {}; }
@@ -866,8 +871,9 @@ void test_native_bus() {
         CHECK(hub.apply(ensure(1, "ada"), &why, "w"));
         CHECK(hub.apply(create(2, "ada", 1), &why, "w"));
         receipt = hub.sendBus(2, nonce, "bo", "Review", "Please check.", {}, why);
-        CHECK(!receipt.empty() && why.empty());
+        CHECK(receipt == "nx-2-" + nonce && why.empty());
         CHECK(hub.sendBus(2, nonce, "bo", "Review", "Please check.", {}, why) == receipt);
+        CHECK(driver.deliveries == std::vector<SessionId>{3});
         const auto* recipient = ds.find(3);
         CHECK(recipient && recipient->busPrompts.size() == 1);
         CHECK(hub.busStatus(3, "who").find("ada\t") != std::string::npos);
@@ -906,9 +912,12 @@ void test_native_bus() {
     hub.useAccounts(registry, nullptr);
     CHECK(hub.state().init_diff().find("Please check.") != std::string::npos);
     CHECK(hub.sendBus(2, nonce, "bo", "Review", "Please check.", {}, why) == receipt);
+    CHECK(driver.deliveries == std::vector<SessionId>{3});
+    CHECK(ds.find(3) && ds.find(3)->busPrompts.size() == 1);
     CHECK(hub.apply(create(3, "bo", 3), &why, "w"));
     CHECK(hub.sendBus(4, replyNonce, "ada", "Re", "Wrong conversation", receipt, why).empty());
-    CHECK(!hub.sendBus(3, replyNonce, "ada", "Re", "Finished.", receipt, why).empty());
+    CHECK(hub.sendBus(3, replyNonce, "ada", "Re", "Finished.", receipt, why) == "nx-3-" + replyNonce);
+    CHECK((driver.deliveries == std::vector<SessionId>{3, 2}));
     CHECK(ds.find(2) && ds.find(2)->busPrompts.size() == 1);
     CHECK(ds.find(1) && ds.find(1)->busPrompts.empty());
     CHECK(hub.busStatus(2, "show sessions bo 0").find("nexus-bo-4") != std::string::npos);
