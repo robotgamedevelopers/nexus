@@ -626,6 +626,8 @@ if(NEXUS_UNIFIED_ENGINE)
         set_target_properties(nexus_unified_client_app PROPERTIES
             OUTPUT_NAME "Nexus"
             MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_SOURCE_DIR}/engine/Info.plist.in"
+            # The signature's own identifier, and v1's: macOS keeps the person's privacy grants by it.
+            MACOSX_BUNDLE_GUI_IDENTIFIER "${NEXUS_SIGN_ID}"
             RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
             BUNDLE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
         add_dependencies(nexus_unified_client_app application)

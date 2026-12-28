@@ -1,9 +1,14 @@
 #!/usr/bin/env python3
-"""Install a sealed macOS client at its existing path while its window stays open."""
+"""Install a sealed macOS client at its existing path while its window stays open.
+
+Two apps on one Mac (v2 beside v1) have one identifier, so macOS keeps their privacy grants as one. --beside names the app
+that is there: the new one has its signer or is refused, never takes its place, and no grant is reset.
+"""
 import argparse
 import ctypes
 import os
 from pathlib import Path
+import plistlib
 import subprocess
 import tempfile
 
@@ -44,26 +49,55 @@ def same_signer(installed, staged, allow_resign=False):
     return inst_adhoc, inst_req, staged_adhoc, staged_req
 
 
+def major(app):
+    with open(app / "Contents/Info.plist", "rb") as f:
+        return str(plistlib.load(f).get("CFBundleShortVersionString", "")).partition(".")[0]
+
+
 def reset_folder_tcc():
     tccutil = os.environ.get("NEXUS_TCCUTIL") or "/usr/bin/tccutil"
     for service in TCC_FOLDER_SERVICES:
         subprocess.run([tccutil, "reset", service, IDENTIFIER], check=False, capture_output=True, text=True)
 
 
-def install(source, destination, allow_resign=False, reset_tcc=True):
+def install(source, destination, allow_resign=False, reset_tcc=True, beside=None, keep=None):
     if destination.is_symlink() or source.resolve() == destination.resolve():
         raise ValueError("choose a separate application directory as the install destination")
     if destination.suffix != ".app" or not source.is_dir():
         raise ValueError("expected a built .app and a destination .app")
+    if beside is not None:
+        verify(beside)
+        # The file system may not tell nexus.app from Nexus.app.
+        if destination.exists() and destination.samefile(beside):
+            raise ValueError(f"{destination} is the app to install beside: choose another place")
+        reset_tcc = False
+    if keep is not None and (keep.suffix != ".app" or os.path.lexists(keep)):
+        raise ValueError(f"--keep takes the path of a new .app: {keep}")
     with tempfile.TemporaryDirectory(prefix=".nexus-install-", dir=destination.parent) as temp:
         staged = Path(temp) / "Nexus.app"
         checked("/usr/bin/ditto", source, staged)
         verify(staged)
+        if beside is not None:
+            _, requirement = signer_info(beside)
+            if not requirement:
+                raise ValueError(f"could not read the signing requirement of {beside}")
+            try:
+                checked("/usr/bin/codesign", "--verify", "-R", "=" + requirement, staged)
+            except subprocess.CalledProcessError:
+                raise ValueError(f"{source} is not signed by the signer of {beside}: macOS would ask for every permission "
+                                 "again and take them from that app") from None
         if not destination.exists():
             staged.rename(destination)
             return
         verify(destination)
         inst_adhoc, inst_req, staged_adhoc, staged_req = same_signer(destination, staged, allow_resign=allow_resign)
+        if keep is None and major(destination) != major(staged):
+            raise ValueError(f"{destination} is version {major(destination) or 'unknown'} and {source} is not: say with "
+                             "--keep PATH.app where the one there is to be kept")
+        if keep is not None:
+            # A whole copy before the swap: cut here, the app in place is still the one there was.
+            checked("/usr/bin/ditto", destination, keep)
+            verify(keep)
         # Both directory entries live on the same volume. A failed swap leaves the old client in place.
         libc = ctypes.CDLL(None, use_errno=True)
         rename = libc.renamex_np
@@ -85,9 +119,14 @@ if __name__ == "__main__":
                         help="allow replacing an app signed by a different non-adhoc identity")
     parser.add_argument("--no-tcc-reset", action="store_true",
                         help="skip per-folder TCC reset when upgrading from ad-hoc or another signer")
+    parser.add_argument("--beside", type=Path, metavar="APP",
+                        help="an installed app this one runs beside: the same signer is required, and no grant is reset")
+    parser.add_argument("--keep", type=Path, metavar="PATH.app",
+                        help="keep the app that is replaced here; required when the major version changes")
     args = parser.parse_args()
     try:
-        install(args.source, args.destination, allow_resign=args.allow_resign, reset_tcc=not args.no_tcc_reset)
+        install(args.source, args.destination, allow_resign=args.allow_resign, reset_tcc=not args.no_tcc_reset,
+                beside=args.beside, keep=args.keep)
     except subprocess.CalledProcessError as exc:
         parser.exit(1, exc.stderr or str(exc))
     except (OSError, ValueError) as exc:

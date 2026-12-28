@@ -297,8 +297,6 @@ use root-includes
 core/**
 app/**
 tests/driver/**
-tests/build/update_client_test.py
-tools/nexus-update-client
 
 area app-bus
 use github
