@@ -341,7 +341,7 @@ app_drivers_tlc(app_drivers_tlc_upgrade_drain_trace_faulty_stopsbusy AppUpgradeD
 app_drivers_tlc(app_drivers_tlc_muse_host MuseHost MuseHost.cfg pass NODEADLOCK)
 app_drivers_tlc(app_drivers_tlc_muse_host_stuck_close MuseHost witnesses/WMuseHostStuckClose.cfg temporal
                 PROPERTY ClosingProgress NODEADLOCK)
-foreach(w Early:PromptInPlace NoModel:PromptInPlace Stray:WaitingTurnKept)
+foreach(w Early:PromptInPlace NoModel:PromptInPlace Stray:WaitingTurnKept DropDeferred:WaitingTurnKept)
     string(REPLACE ":" ";" parts "${w}")
     list(GET parts 0 witness)
     list(GET parts 1 property)

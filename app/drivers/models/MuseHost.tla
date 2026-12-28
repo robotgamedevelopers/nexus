@@ -15,7 +15,9 @@
 (* A model chosen since goes as session/setModel, and the prompt that      *)
 (* needs it waits for the answer. Until then nothing of Muse's is about    *)
 (* the open turn: only that answer, 45 s without one, or the host's end    *)
-(* ends it. A host that did not answer is not used again. A choice put     *)
+(* ends it. An unwritten person prompt returns to the front of the queue. *)
+(* A refusal holds the queue for that model. Timeout waits for recovery.  *)
+(* A host that did not answer is not used again. A choice put             *)
 (* back to none cannot be told to Muse: the next turn starts a new host    *)
 (* (session_settings.cpp). A host that is still starting for a prompt is   *)
 (* held to the same rule each time that prompt is looked at again.         *)
@@ -43,15 +45,16 @@ VARIABLES
     prompts,  \* history: prompts given
     closing,  \* an idle old host being ended for recovery; no new turn can open
     spent,    \* the host let a session/setModel's 45 s pass: the next turn starts another
-    lost,     \* history: a turn that waited was closed with no word, by an end that was not its own
+    refused,  \* model that holds queued work after refusing session/setModel; 0: none
+    lost,     \* history: a deferred prompt vanished on refusal, timeout, exit or an unrelated end
     wrong     \* history: a prompt was written too early, or on another model than the one chosen
 
-vars == <<phase, left, told, seen, runs, asked, chosen, used, turn, queue, prompts, closing, spent, lost, wrong>>
+vars == <<phase, left, told, seen, runs, asked, chosen, used, turn, queue, prompts, closing, spent, refused, lost, wrong>>
 
 Init ==
     /\ phase = "none" /\ left = <<>> /\ told = FALSE /\ seen = FALSE /\ runs = 0 /\ asked = 0
     /\ chosen \in Models \cup {0} /\ used = 0 /\ turn = "none" /\ queue = 0 /\ prompts = 0 /\ spent = FALSE
-    /\ closing = FALSE /\ lost = FALSE /\ wrong = FALSE
+    /\ closing = FALSE /\ refused = 0 /\ lost = FALSE /\ wrong = FALSE
 
 \* A prompt's line is written to the host now, which runs model r.
 Write(r) == wrong' = (wrong \/ phase' # "ready" \/ ~told' \/ ~seen' \/ (chosen # 0 /\ r # chosen))
@@ -81,11 +84,11 @@ Starts(p, l, t, s, r) ==
     ELSE phase' = p /\ left' = l /\ told' = t /\ seen' = s /\ runs' = r /\ used' = chosen /\ UNCHANGED spent
 
 Submit ==
-    /\ prompts < MaxPrompts /\ prompts' = prompts + 1
+    /\ prompts < MaxPrompts /\ prompts' = prompts + 1 /\ refused' = 0
     /\ UNCHANGED <<chosen, lost>>
     /\ IF phase = "none" \/ (spent /\ turn = "none")
        THEN Begin /\ queue' = queue + 1 /\ UNCHANGED <<asked, turn, wrong>>
-       ELSE IF phase = "ready" /\ turn = "none" /\ ~closing THEN Next1(1, runs)
+       ELSE IF phase = "ready" /\ turn = "none" /\ ~closing THEN Next1(queue + 1, runs)
        ELSE /\ queue' = queue + 1 /\ UNCHANGED <<asked, turn, wrong>>
             /\ IF phase = "ready" THEN UNCHANGED <<phase, left, told, seen, runs, used, spent>>
                ELSE Starts(phase, left, told, seen, runs)
@@ -138,8 +141,17 @@ ModelTaken ==
     /\ IF turn = "waits" THEN UNCHANGED <<phase, left, told, seen, used, queue, spent>> /\ Send(runs)
        ELSE Next1(queue, runs)
 
-\* The turn fails, or was stopped; what waits asks again.
-ModelRefused == asked # 0 /\ UNCHANGED <<chosen, prompts, lost>> /\ Next1(queue, 0)
+\* A matched error returns the open prompt and keeps the same model from draining it on every poll.
+KeepDeferred == IF Fault = "dropdeferred" THEN queue ELSE queue + 1
+
+ModelRefused(retain) ==
+    /\ asked # 0 /\ UNCHANGED <<chosen, prompts>>
+    /\ IF retain
+       THEN /\ refused' = asked /\ lost' = (lost \/ KeepDeferred # queue + 1)
+            /\ IF chosen # asked THEN Next1(KeepDeferred, 0)
+               ELSE /\ turn' = "none" /\ asked' = 0 /\ runs' = 0 /\ queue' = KeepDeferred
+                    /\ UNCHANGED <<phase, left, told, seen, used, spent, wrong>>
+       ELSE Next1(queue, 0) /\ UNCHANGED <<refused, lost>>
 
 \* The person stops a turn whose prompt has not gone, or what has been queued behind one already stopped.
 Stop ==
@@ -148,11 +160,24 @@ Stop ==
 
 TurnEnds == turn = "runs" /\ phase = "ready" /\ UNCHANGED <<chosen, prompts, lost>> /\ Next1(queue, runs)
 
-\* 45 s without the answer: the turn fails, or was stopped, and what waits goes to a new host.
-ModelLate ==
+\* 45 s without the answer: the host cannot take another turn. Recovery has its own delay.
+ModelLate(retain) ==
     /\ asked # 0 /\ asked' = 0 /\ turn' = "none"
-    /\ UNCHANGED <<chosen, prompts, queue, lost, wrong>>
-    /\ IF queue > 0 THEN Begin ELSE spent' = TRUE /\ runs' = 0 /\ UNCHANGED <<phase, left, told, seen, used>>
+    /\ queue' = (IF retain THEN KeepDeferred ELSE queue)
+    /\ lost' = (lost \/ (retain /\ queue' # queue + 1))
+    /\ UNCHANGED <<chosen, prompts, wrong>>
+    /\ IF ~retain /\ queue > 0 THEN Begin
+       ELSE spent' = TRUE /\ runs' = 0 /\ UNCHANGED <<phase, left, told, seen, used>>
+
+\* A poll can release the queued head after a model change or once timeout recovery is due.
+PollRetained(recoveryDue) ==
+    IF phase = "ready" /\ turn = "none" /\ ~closing /\ queue > 0 /\ (spent \/ refused # 0)
+    THEN /\ UNCHANGED <<chosen, prompts, lost>>
+         /\ IF spent /\ recoveryDue
+            THEN Begin /\ UNCHANGED <<asked, turn, queue, wrong>>
+            ELSE IF ~spent /\ chosen # refused THEN Next1(queue, runs)
+                 ELSE UNCHANGED <<phase, left, told, seen, runs, asked, used, turn, queue, spent, wrong>>
+    ELSE UNCHANGED <<phase, left, told, seen, runs, asked, chosen, used, turn, queue, prompts, spent, lost, wrong>>
 
 \* The end of a turn that is not the open one, which has not begun in Muse.
 Stray ==
@@ -161,9 +186,11 @@ Stray ==
     /\ IF Fault = "stray" THEN turn' = "none" /\ lost' = TRUE ELSE UNCHANGED <<turn, lost>>
 
 \* The host exits. An idle host can be replaced for waiting work in the same poll.
-Exits(restarts) ==
+Exits(restarts, retain) ==
     /\ phase # "none" /\ asked' = 0 /\ turn' = "none" /\ closing' = FALSE
-    /\ UNCHANGED <<chosen, queue, prompts, lost, wrong>>
+    /\ queue' = (IF retain THEN KeepDeferred ELSE queue)
+    /\ lost' = (lost \/ (retain /\ queue' # queue + 1))
+    /\ UNCHANGED <<chosen, prompts, wrong>>
     /\ IF restarts
        THEN /\ phase = "ready" /\ turn = "none" /\ queue > 0 /\ Begin
        ELSE /\ phase' = "none" /\ left' = <<>> /\ told' = FALSE /\ seen' = FALSE
@@ -182,25 +209,29 @@ ExitPoll(restarts, q) ==
     /\ UNCHANGED <<asked, chosen, turn, prompts, lost, wrong>>
 
 \* Closing has a bounded grace in the implementation. Fair reaping represents that bound here.
-FinishClose(restarts) == closing /\ Fault # "stuckclose" /\ Exits(restarts)
+FinishClose(restarts) == closing /\ Fault # "stuckclose" /\ Exits(restarts, FALSE)
 
 Ordinary ==
     /\ UNCHANGED closing
     /\ \/ Submit
-       \/ \E m \in Models \cup {0} : Choose(m)
-       \/ /\ ~closing
-          /\ \/ Takes \/ Refuses \/ ModelTaken \/ ModelRefused \/ ModelLate \/ Stop \/ TurnEnds
-             \/ Stray \/ ExitPoll(TRUE, queue)
-             \/ \E a, b \in BOOLEAN : Opens(a, b)
-             \/ \E c \in 0..MaxChildren : Settles(c)
+       \/ ~closing /\ ModelRefused(turn = "waits")
+       \/ /\ UNCHANGED refused
+          /\ \/ \E m \in Models \cup {0} : Choose(m)
+             \/ /\ ~closing
+                /\ \/ Takes \/ Refuses \/ ModelTaken \/ ModelLate(turn = "waits") \/ Stop \/ TurnEnds
+                   \/ PollRetained(TRUE)
+                   \/ Stray \/ ExitPoll(TRUE, queue)
+                   \/ \E a, b \in BOOLEAN : Opens(a, b)
+                   \/ \E c \in 0..MaxChildren : Settles(c)
 
 Next ==
     \/ Ordinary
-    \/ ~closing /\ (\E restarts \in BOOLEAN : Exits(restarts))
-    \/ queue < MaxPrompts /\ QueueRecovery(queue + 1)
-    \/ FinishClose(TRUE)
+    \/ /\ UNCHANGED refused
+       /\ \/ ~closing /\ (\E restarts \in BOOLEAN : Exits(restarts, turn = "waits"))
+          \/ queue < MaxPrompts /\ QueueRecovery(queue + 1)
+          \/ FinishClose(TRUE)
 
-Spec == Init /\ [][Next]_vars /\ WF_vars(FinishClose(TRUE))
+Spec == Init /\ [][Next]_vars /\ WF_vars(FinishClose(TRUE) /\ UNCHANGED refused)
 
 ClosingProgress == closing ~> ~closing
 
@@ -211,14 +242,14 @@ TypeOK ==
 
 \* A prompt goes only to a host that is ready, told, read, and on the model chosen for the session.
 PromptInPlace == ~wrong
-\* A turn that waits for the model is closed by that answer, its time, or the host's end.
+\* Refusal, timeout and exit keep the deferred prompt. An unrelated end leaves it in place.
 WaitingTurnKept == ~lost
 \* The host is ready only when nothing is left to ask.
 ReadyIsSettled == phase = "ready" => left = <<>> /\ told /\ seen
 \* A prompt that waits has a host on its way or a turn ahead of it.
-NothingStuck == queue > 0 => phase # "ready" \/ turn # "none" \/ closing
+NothingStuck == queue > 0 => phase # "ready" \/ turn # "none" \/ closing \/ refused # 0 \/ spent
 CloseHasWork == closing => phase = "ready" /\ turn = "none" /\ asked = 0 /\ queue > 0
 \* A host that did not answer has no turn.
-SpentHasNoTurn == spent => turn = "none" /\ queue = 0
+SpentHasNoTurn == spent => turn = "none" /\ asked = 0
 WaitsForAnAnswer == turn \in {"waits", "dropped"} <=> asked # 0
 =============================================================================

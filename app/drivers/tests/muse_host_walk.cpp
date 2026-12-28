@@ -8,7 +8,6 @@
 #include "json.h"
 #include "recovery_walk_probe.h"
 
-#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -27,8 +26,9 @@ namespace st = nexus::app::store;
 struct Record {
     std::string op, ask;
     bool ready = false, alive = false, open = false, told = false, mode = false, same = false;
-    std::size_t queue = 0, wakes = 0;
-    bool wake_head = false, recovery_closing = false;
+    std::size_t queue = 0;
+    std::vector<bool> wakes;
+    bool open_wake = false, recovery_closing = false;
     DriverRecoveryWalkProbe::Facts exit_poll{};
     std::uint64_t poll_now = 0;
     bool exiting = false, exit_ready = false, idle = false;
@@ -118,9 +118,8 @@ int main(int argc, char** argv) {
         r.ready = state == "ready";
         r.open = s.open_turn != 0;
         r.queue = s.queue.size();
-        r.wakes = static_cast<std::size_t>(std::count_if(s.queue.begin(), s.queue.end(),
-                                                       [](const auto& prompt) { return prompt.is_wake; }));
-        r.wake_head = !s.queue.empty() && s.queue.front().is_wake;
+        for (const auto& prompt : s.queue) r.wakes.push_back(prompt.is_wake);
+        r.open_wake = s.open_turn != 0 && s.open_turn_is_wake;
         r.recovery_closing = DriverRecoveryWalkProbe::recovery_closing(*mgr, "s");
         r.told = r.alive && told;
         r.ask = r.alive ? ask : "";
@@ -141,6 +140,7 @@ int main(int argc, char** argv) {
         return r;
     };
     if (closing_fixture) {
+        const auto wake_at_head = [](const Record& r) { return !r.wakes.empty() && r.wakes.front(); };
         const auto note = [&](std::string op, bool mode = false) {
             Record r;
             r.op = std::move(op);
@@ -176,22 +176,27 @@ int main(int argc, char** argv) {
         now = recovery.at_ms;
         const auto deadline = now + DriverSessionManager::kUpgradeEndGraceMs;
         record(poll("recoverypoll", old_pid, false));
-        if (!trace.back().recovery_closing || !trace.back().wake_head || trace.back().queue != 1 || !ask.empty())
+        if (!trace.back().recovery_closing || !wake_at_head(trace.back()) || trace.back().queue != 1 || !ask.empty())
             return 1;
         if (!submit()) return 1;
         now = deadline - (early_exit ? 2 : 1);
         record(poll("recoverypoll", old_pid, false));
-        if (!trace.back().recovery_closing || trace.back().queue != 2 || !trace.back().wake_head ||
+        if (!trace.back().recovery_closing || trace.back().queue != 2 || !wake_at_head(trace.back()) ||
             mgr->driver_pid("s") != old_pid || !ask.empty())
             return 1;
         if (faulty == "earlyclose") trace.back().recovery_closing = false;
         if (early_exit) host.exit_all(0);
         now = early_exit ? deadline - 1 : deadline;
         record(poll("recoverypoll", old_pid, early_exit));
-        if (trace.back().recovery_closing || trace.back().queue != 2 || !trace.back().wake_head ||
+        if (trace.back().recovery_closing || trace.back().queue != 2 || !wake_at_head(trace.back()) ||
             mgr->driver_pid("s") == old_pid || ask != "initialize" || two_asked)
             return 1;
     }
+    bool model_refused = false;
+    const auto poll_retained = [&](bool check_due_time) {
+        now += check_due_time ? kRecoveryBackoffMs[0] : 10;
+        record(poll("pollretained", mgr->driver_pid("s"), false));
+    };
 
     std::size_t selected = 0;
     for (std::size_t tries = 0; !closing_fixture && selected < steps && tries < steps * 60; ++tries) {
@@ -199,6 +204,8 @@ int main(int argc, char** argv) {
         const std::string state(mgr->codex_boot_state("s"));
         const SessionSnapshot& s = *mgr->session("s");
         const bool starting = state != "none" && state != "ready";
+        bool check_retained = false;
+        bool check_recovery = false;
         switch (roll(12)) {
             case 0:
                 if (state != "none" && s.queue.size() >= 3) continue;
@@ -206,6 +213,7 @@ int main(int argc, char** argv) {
                     std::fprintf(stderr, "a prompt was refused\n");
                     return 1;
                 }
+                model_refused = false;
                 r.op = "submit";
                 break;
             case 1: {
@@ -220,6 +228,7 @@ int main(int argc, char** argv) {
                 }
                 r.op = "choose";
                 r.m = m;
+                check_retained = model_refused && state == "ready" && s.open_turn == 0 && !s.queue.empty();
                 break;
             }
             case 2:
@@ -263,6 +272,9 @@ int main(int argc, char** argv) {
                 if (roll(3) == 0) {
                     answer(R"("error":{"code":-32602,"message":"no such model"})");
                     r.op = "modelno";
+                    const auto& after = *mgr->session("s");
+                    model_refused = after.last_turn_errored && after.open_turn == 0 && !after.queue.empty();
+                    check_retained = model_refused && mgr->codex_boot_state("s") == "ready";
                 } else {
                     answer(R"("result":{})");
                     r.op = "modelok";
@@ -282,14 +294,17 @@ int main(int argc, char** argv) {
                 r.op = "ends";
                 break;
             }
-            case 9:
+            case 9: {
                 if (state != "ready" || ask != "session/setModel" || roll(4) != 0) continue;
-                // Its 45 s pass. The answer that never came is not asked for again.
+                // Separate the deadline from the polls that wait for and then attempt recovery.
                 ask.clear();
                 now += DriverSessionManager::kCodexBootStepTimeoutMs;
-                for (int i = 0; i < 2; ++i) (void)mgr->poll_session("s", 0, now += 10);
+                (void)mgr->poll_session("s", 0, now += 10);
+                const auto& after = *mgr->session("s");
+                check_recovery = after.driver_down && after.open_turn == 0 && !after.queue.empty();
                 r.op = "late";
                 break;
+            }
             case 10:
                 if (state != "ready" || ask != "session/setModel" || s.stopped_by_person) continue;
                 say(R"({"jsonrpc":"2.0","method":"turn/completed","params":{"sessionId":"root","turnId":"own-)" +
@@ -313,7 +328,10 @@ int main(int argc, char** argv) {
             std::fprintf(stderr, "a request was written before the one ahead of it was answered\n");
             return 1;
         }
+        const bool deadline = r.op == "late";
         record(std::move(r));
+        if (check_retained || deadline) poll_retained(false);
+        if (check_recovery) poll_retained(true);
         ++selected;
     }
 
@@ -330,8 +348,9 @@ int main(int argc, char** argv) {
         f << "    [op |-> \"" << t.op << "\", ask |-> \"" << t.ask << "\", ready |-> " << b(t.ready) << ", alive |-> "
           << b(t.alive) << ", open |-> " << b(t.open) << ", told |-> " << b(t.told) << ", queue |-> " << t.queue
           << ", mode |-> " << b(t.mode) << ", same |-> " << b(t.same) << ", m |-> " << t.m << ", c |-> " << t.c
-          << ", model |-> " << t.model << ", wakes |-> " << t.wakes << ", wakeHead |-> " << b(t.wake_head)
-          << ", recoveryClosing |-> " << b(t.recovery_closing)
+          << ", model |-> " << t.model << ", openWake |-> " << b(t.open_wake) << ", wakes |-> <<";
+        for (std::size_t j = 0; j < t.wakes.size(); ++j) f << (j == 0 ? "" : ", ") << b(t.wakes[j]);
+        f << ">>, recoveryClosing |-> " << b(t.recovery_closing)
           << ", poll |-> [now |-> " << t.poll_now << ", recoveryAt |-> " << t.exit_poll.recovery.at_ms
           << ", exiting |-> " << b(t.exiting) << ", exitReady |-> " << b(t.exit_ready) << ", idle |-> " << b(t.idle)
           << ", recoveryOwed |-> " << b(t.exit_poll.recovery.owed)
