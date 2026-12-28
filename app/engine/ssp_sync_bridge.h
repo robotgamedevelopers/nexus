@@ -2,6 +2,7 @@
 
 #include "app/signin/private_link.h"
 #include "app/sync/sync.h"
+#include "app/terminals/terminal_link.h"
 #include "core/link/link.h"
 
 #include <cstdint>
