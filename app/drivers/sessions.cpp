@@ -594,6 +594,7 @@ struct DriverContinuation {
     std::uint64_t stop_deadline_ms;
     std::string unsent_prompt;
     std::string unsent_peer_text;
+    std::optional<SessionSnapshot::QueuedPrompt> deferred_person_prompt;
     DriverSessionManager::Runtime::TakeQueue take;
     DriverSessionManager::Runtime::Settings settings;
     std::unique_ptr<HarnessAdapter> adapter;
@@ -631,6 +632,7 @@ struct DriverContinuation {
           discard_steers_for_turn(rt.discard_steers_for_turn), recovery(rt.recovery),
           stop_deadline_turn(rt.stop_deadline_turn), stop_deadline_ms(rt.stop_deadline_ms),
           unsent_prompt(rt.unsent_prompt), unsent_peer_text(rt.unsent_peer_text),
+          deferred_person_prompt(rt.deferred_person_prompt),
           take(std::move(rt.take)),
           settings(std::move(rt.settings)),
           adapter(std::make_unique<HarnessAdapter>(*rt.adapter)),
@@ -665,6 +667,7 @@ struct DriverContinuation {
         rt.next_steer_id = next_steer_id;
         rt.unsent_prompt = std::move(unsent_prompt);
         rt.unsent_peer_text = std::move(unsent_peer_text);
+        rt.deferred_person_prompt = std::move(deferred_person_prompt);
         rt.discard_steers_for_turn = discard_steers_for_turn;
         rt.take = std::move(take);
         rt.settings = std::move(settings);
@@ -715,22 +718,38 @@ void DriverSessionManager::park_at_shutdown(Runtime& rt, bool graceful) {
         }
         return;
     }
+    rt.deferred_person_prompt.reset();  // immediate close does not checkpoint an interrupted open
     store_driver_end(rt);
 }
 
 Status DriverSessionManager::persist_shutdown_session(Runtime& rt) {
-    if (rt.snap.pending_steers.empty()) return persist_session(rt.snap);
+    if (rt.snap.pending_steers.empty() && !rt.deferred_person_prompt) return persist_session(rt.snap);
 
-    // The parked driver cannot take any more lines. Only its unwritten steers go into the durable queue.
+    // The parked driver cannot take any more lines. The prompt awaiting its first write goes before its steers.
     auto previous_queue = rt.snap.queue;
+    const auto previous_turn = rt.snap.open_turn;
+    const bool previous_instructions_owed = rt.snap.instructions_owed;
+    const bool previous_instructions_carried = rt.snap.instructions_carried;
+    const bool previous_return_carried = rt.snap.return_carried;
     const bool stopped_turn = rt.snap.open_turn != 0 && rt.discard_steers_for_turn == rt.snap.open_turn;
     (void)give_back_steers(rt.snap, stopped_turn, {}, rt.snap.pending_steers);
+    if (requeue_deferred_person_prompt(rt)) {
+        // This prompt never began. Keep the recovery marker only if there was separate harness work to continue.
+        if (rt.snap.child_count == 0 && !rt.adapter->own_turn_running()) rt.snap.open_turn = 0;
+        rt.snap.owe_cut_instructions();
+        rt.snap.return_carried = false;
+    }
     Status ps = persist_session(rt.snap);
     if (!ps.is_ok()) {
-        // The checkpoint on driver exit can try the same pending steers again.
+        // The checkpoint on driver exit can try the same work again.
         rt.snap.queue = std::move(previous_queue);
+        rt.snap.open_turn = previous_turn;
+        rt.snap.instructions_owed = previous_instructions_owed;
+        rt.snap.instructions_carried = previous_instructions_carried;
+        rt.snap.return_carried = previous_return_carried;
         return ps;
     }
+    rt.deferred_person_prompt.reset();
     rt.snap.pending_steers.clear();
     return ps;
 }
@@ -2465,6 +2484,7 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
     }
     rt.unsent_prompt.clear();
     rt.unsent_peer_text.clear();
+    rt.deferred_person_prompt.reset();
     std::string line = adopt ? std::string() : turn_line(rt, full_prompt, turn, p0_req_id, is_wake, is_peer);
     if (with_ended_work && line.size() > max_write_line_bytes(rt.snap.config.harness)) {
         with_ended_work = false;  // still owed: the prompt goes, the notice waits for a smaller one
@@ -2635,6 +2655,10 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
             ws = send_muse_model(rt, line);  // muse_host.cpp: the prompt goes at its answer
             if (ws.is_ok() && is_peer) rt.unsent_peer_text = scrub_text(prompt);
         } else if (!adopt) ws = rt.proc->write_line(line);
+        if (ws.is_ok() && !rt.unsent_prompt.empty() && !is_peer && !is_wake && !prompt.empty() &&
+            !(queued && queued->bus_shown)) {
+            rt.deferred_person_prompt = SessionSnapshot::QueuedPrompt{scrub_text(prompt), false, false, true};
+        }
     } catch (const std::exception& error) {
         uncertain_write = std::string("The driver threw while submitting this turn: ") + error.what();
     } catch (...) {
@@ -3026,6 +3050,7 @@ Status DriverSessionManager::push_pending_steers(Runtime& rt, std::uint64_t now_
         if (rt.adapter->prompt_waits()) return Status::ok();
         const bool model_first = muse_model_changed(rt);
         const std::string prompt = std::exchange(rt.unsent_prompt, {});
+        if (!model_first) rt.deferred_person_prompt.reset();  // after a write attempt delivery can be uncertain
         const Status written = model_first ? send_muse_model(rt, prompt) : rt.proc->write_line(prompt);
         if (written.is_ok() && model_first) return Status::ok();  // the prompt waits again
         if (!written.is_ok()) {
@@ -3609,12 +3634,21 @@ void DriverSessionManager::give_back_unsent_peer(std::string text, std::deque<Se
 }
 
 void DriverSessionManager::drop_unsent_prompt(Runtime& rt) {
+    rt.deferred_person_prompt.reset();
     rt.unsent_peer_text.clear();
     if (rt.unsent_prompt.empty()) return;
     rt.unsent_prompt.clear();
     take_back_ended_notice(rt);
     if (rt.muse_model_req != 0) return;  // no turn of Muse's runs: the answer it waits for ends the open one
     if (rt.adapter) rt.adapter->own_turn_ends_open_turn();
+}
+
+bool DriverSessionManager::requeue_deferred_person_prompt(Runtime& rt) {
+    if (!rt.deferred_person_prompt || rt.snap.open_turn == 0 || rt.snap.stopped_by_person || turn_stopping(rt)) {
+        return false;
+    }
+    rt.snap.queue.push_front(*rt.deferred_person_prompt);
+    return true;
 }
 
 Status DriverSessionManager::send_held_wake(Runtime& rt, std::uint64_t now_ms) {
@@ -4502,7 +4536,8 @@ Status DriverSessionManager::poll_session(const std::string& session_id, int tim
         driver_ends(rt, now_ms, !ex.exited);  // one that only closed its output is killed here
         const bool quiet_end = rt.upgrade_ending && !had_open && !had_children;
         // The turn was the person's to end: they had stopped it, so the AI is not told to go on with it.
-        const bool at_work = had_open && rt.discard_steers_for_turn != rt.snap.open_turn;
+        const bool at_work = had_open && rt.discard_steers_for_turn != rt.snap.open_turn &&
+                             (!rt.deferred_person_prompt || had_children || rt.adapter->own_turn_running());
         rt.proc.reset();
         reset_dead_driver(rt);
         if (!quiet_end) {
@@ -4751,6 +4786,8 @@ void DriverSessionManager::reset_dead_driver(Runtime& rt) {
     // (src/server/supervisor.cpp cutWritten).
     (void)give_back_steers(rt.snap, rt.snap.open_turn != 0 && rt.discard_steers_for_turn == rt.snap.open_turn, {},
                            std::move(rt.snap.pending_steers));
+    (void)requeue_deferred_person_prompt(rt);
+    rt.deferred_person_prompt.reset();
     rt.snap.open_turn = 0;
     rt.snap.open_turn_is_peer = false;
     rt.snap.open_turn_is_wake = false;
@@ -4789,7 +4826,8 @@ Status DriverSessionManager::handle_driver_crash(const std::string& session_id, 
     }
     const bool had_open = (rt.snap.open_turn != 0);
     const bool had_work = had_open || rt.snap.child_count > 0 || rt.snap.durable_live;
-    const bool at_work = had_open && rt.discard_steers_for_turn != rt.snap.open_turn;
+    const bool at_work = had_open && rt.discard_steers_for_turn != rt.snap.open_turn &&
+                         (!rt.deferred_person_prompt || rt.snap.child_count > 0 || rt.adapter->own_turn_running());
     reset_dead_driver(rt);
     rt.snap.driver_down = true;
     rt.snap.return_carried = false;
