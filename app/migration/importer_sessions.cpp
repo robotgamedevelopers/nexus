@@ -334,10 +334,24 @@ private:
             std::string continuation = s.driver.continuation_prompt;
             if (s.info.closed || s.info.archived) {
                 const std::size_t unsent = s.driver.waiting.size() + s.queue.size() + (continuation.empty() ? 0 : 1);
+                if (unsent != 0 && s.info.archived) {
+                    // As v1 writes it when the person opens the session again (src/sync/hub.cpp loadSession): they are not sent,
+                    // and their words are in the conversation. v2 opens it as it is, so they are written now.
+                    drivers::SessionSnapshot::TranscriptItem said;
+                    said.kind = drivers::SessionSnapshot::TranscriptItem::Kind::Notice;
+                    said.at_ms = s.info.archived_ms;
+                    said.text = "Not sent: these prompts were waiting when this session was archived; send again any you still want:";
+                    std::vector<std::string> all = s.driver.waiting;
+                    if (!continuation.empty()) all.insert(all.begin(), continuation);
+                    all.insert(all.end(), s.queue.begin(), s.queue.end());
+                    for (const std::string& p : all) said.text += "\n\xe2\x80\xa2 " + p;
+                    snaps_.back().transcript.push_back(std::move(said));
+                }
                 if (unsent != 0) {
                     read_notices_.push_back("session " + std::to_string(id) + " is archived with " +
                                             std::to_string(unsent) + " prompt" + (unsent == 1 ? "" : "s") +
-                                            " never sent: not carried, as v1 does not send them either");
+                                            " never sent: " + (s.info.archived ? "in the conversation, as v1 lists them when it is opened again"
+                                                                                    : "it was closed for good, and v1 never opens it again"));
                 }
                 continue;
             }

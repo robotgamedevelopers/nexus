@@ -398,6 +398,20 @@ void as_v1_starts() {
     check(std::any_of(irep.notices.begin(), irep.notices.end(),
                       [](const auto& n) { return n.second.find("session 3 is archived with 2 prompts") == 0; }),
           "the archived session's prompts are a notice");
+    {
+        auto files = store::make_os_fs();
+        std::unique_ptr<store::Store> imported;
+        store::OpenOptions ro;
+        ro.create_if_missing = false;
+        ro.read_only = true;
+        check(store::Store::open(*files, to + "/store", ro, imported).is_ok(), "the v2 store opens");
+        const auto rec = imported ? drivers::whole_session_record(*imported, "3") : std::nullopt;
+        drivers::SessionSnapshot third;
+        check(rec && drivers::decode_session_record(store::ByteSpan(rec->value), third).is_ok() && !third.transcript.empty() &&
+                  third.transcript.back().text == "Not sent: these prompts were waiting when this session was archived; send again any "
+                                                  "you still want:\n\xe2\x80\xa2 And the pots.\n\xe2\x80\xa2 Count them again.",
+              "and their words are in the conversation, as v1 lists them when it is opened again");
+    }
     GateReport rep;
     const Status st = release(v1, to, rep);
     check(st.ok() && rep.interrupted == 1 && rep.open_turns == 0, "the release succeeds: " + st.message);
@@ -601,9 +615,9 @@ void store_gone() {
     fs::copy(t.path + "/kept", to + "/store", fs::copy_options::recursive);
     fs::path longest;
     for (const auto& e : fs::directory_iterator(to + "/store")) {
-        if (e.path().filename().string().rfind("log", 0) == 0 && (longest.empty() || e.file_size() > fs::file_size(longest))) longest = e.path();
+        if (e.is_regular_file() && (longest.empty() || e.file_size() > fs::file_size(longest))) longest = e.path();
     }
-    check(!longest.empty() && fs::file_size(longest) > 64, "the store has a log");
+    check(longest.filename() == "snapshot" && fs::file_size(longest) > 64, "the import ends with a snapshot");
     fs::resize_file(longest, fs::file_size(longest) - 20);
     {
         const Status s = release(v1, to, rep);

@@ -118,7 +118,7 @@ class Info:
 
     def __init__(self):
         self.closed, self.goal, self.goal_next, self.auto, self.clean = False, b"", 0, False, False
-        self.harness_name, self.prompt_name, self.archived = b"", b"", 0
+        self.harness_name, self.prompt_name, self.archived, self.kept = b"", b"", 0, False
 
 
 def tags(r, d):
@@ -151,7 +151,7 @@ def tags(r, d):
         elif tag == 0xAA:
             d.mail = [r.str() for _ in range(r.u32())]
         elif tag == 0xAC:
-            i.archived = r.u64()
+            i.archived, i.kept = r.u64(), True
         elif tag == 0xAE:
             d.live = r.u8()
             d.ended = [r.str() for _ in range(r.u32())]
@@ -173,7 +173,7 @@ def shown(entries):
 
 class Session:
     def __init__(self):
-        self.entries, self.queue, self.driver, self.ai, self.info = [], 0, Driver(), b"", Info()
+        self.entries, self.queue, self.driver, self.ai, self.info = [], [], Driver(), b"", Info()
         self.harness = self.instance = self.account = b""
 
 
@@ -200,9 +200,7 @@ def store(v1):
             sid = f.u64()
             s.ai, s.harness, s.account, _model, _effort = (f.str() for _ in range(5))
             s.entries = [entry(f.str()) for _ in range(f.u32())]
-            s.queue = f.u32()
-            for _ in range(s.queue):
-                f.str()
+            s.queue = [f.str() for _ in range(f.u32())]
             s.driver = driver(f)
             s.driver.summary = f.u8() != 0
             s.driver.dir = f.str()
@@ -234,7 +232,7 @@ def store(v1):
                 s.entries.append(entry(f.str()))  # an entry is framed in its change too
                 s.info.clean = s.info.clean and s.entries[-1][0] in (1, 2, 3)
             elif kind == 2:
-                s.queue += 1
+                s.queue.append(f.str())
                 s.info.clean = False
             elif kind == 3:
                 s.driver = driver(f)
@@ -243,7 +241,7 @@ def store(v1):
                     s.driver.dir = f.str()
                     tags(f, s.driver)
             elif kind == 4:
-                s.queue -= 1
+                s.queue.pop(0)
             elif kind == 5:
                 s.ai, s.harness, s.account, _model, _effort = (f.str() for _ in range(5))
                 s.instance = f.str()
@@ -639,6 +637,12 @@ def main():
     for sid in sorted(sessions):
         h, timed = hashlib.sha256(), 0
         seen = sessions[sid].entries[shown(sessions[sid].entries):]
+        s = sessions[sid]
+        unsent = ([s.driver.goes_on] if s.driver.goes_on else []) + s.driver.waiting + s.queue
+        if s.info.closed and s.info.kept and unsent:
+            # What v1 writes into an archived session when it is opened again (src/sync/hub.cpp loadSession).
+            seen = seen + [(4, "Not sent: these prompts were waiting when this session was archived; send again any you still want:".encode()
+                            + b"".join(b"\n\xe2\x80\xa2 " + p for p in unsent), b"", s.info.archived)]
         for kind, text, _prompt, at in seen:
             k = letter.get(kind, b"N")
             kinds[k] += 1
@@ -744,7 +748,7 @@ def main():
         owing["sessions"] += 1
         owing["open"] += d.turn != 0
         owing["waiting"] += waiting
-        owing["queued"] += s.queue
+        owing["queued"] += len(s.queue)
         owing["working"] += d.working
     print("owed", *(x for pair in owing.items() for x in pair))
     ais = {s.ai for s in sessions.values()}

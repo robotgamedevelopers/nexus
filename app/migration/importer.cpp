@@ -1840,6 +1840,9 @@ Status run_import(const ImportOptions& opts, ImportReport& report) {
             });
             if (const Status st = from_store(held, "import: the hold"); !st.ok()) return st;
         }
+        // It ends with a snapshot, which the store reads back by its checksum: one that is a log alone has nothing to go by when the
+        // log's beginning is damaged.
+        if (const Status st = from_store(written->compact(), "import: the store's snapshot"); !st.ok()) return st;
         report.store_seq = written->seq();
         if (const Status st = v2_server_of(*written, report.server); !st.ok()) return st;
     }

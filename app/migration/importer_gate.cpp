@@ -632,6 +632,8 @@ Status release_v1_gate(const GateOptions& opts, GateReport& report) {
     if (const Status s = r.build(); !s.ok()) return s;
     if (const Status s = r.commit(); !s.ok()) return s;
     if (opts.observer) opts.observer->on_step("committed", st.get());
+    // As the import: a snapshot at the end. The release stands without it.
+    if (const auto s = st->compact(); !s.is_ok()) rep.notices.push_back("the store was released, and its snapshot was not written: " + s.message());
     if (const auto s = st->close(); !s.is_ok()) {
         return Status::IoError("release: the v2 store did not close after the release: " + s.message());
     }
