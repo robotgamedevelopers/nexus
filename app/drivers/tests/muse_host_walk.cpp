@@ -3,6 +3,8 @@
 // walk says so. Every record is the code's own state after the step.
 // Usage: walk <seed> <steps> <out.tla> [--faulty-<fault>]. Faults, in what the stand-in is given: unasked, a notice
 // initialized that never reached it; oldmodel, session/setModel names another model.
+// Seed 0 exercises recovery of a live idle host at its close deadline, or on EOF with --closing-exit.
+// --faulty-earlyclose changes only its recorded closing observation just before the deadline.
 #include "json.h"
 #include "recovery_walk_probe.h"
 
@@ -14,6 +16,7 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace {
@@ -36,10 +39,18 @@ struct Record {
 
 int main(int argc, char** argv) {
     if (argc < 4) return 2;
-    std::uint64_t rng = std::strtoull(argv[1], nullptr, 10) * 0x9e3779b97f4a7c15ULL + 1;
+    const std::uint64_t seed = std::strtoull(argv[1], nullptr, 10);
+    std::uint64_t rng = seed * 0x9e3779b97f4a7c15ULL + 1;
     const std::size_t steps = std::strtoull(argv[2], nullptr, 10);
-    const std::string faulty = argc > 4 ? std::string(argv[4]).substr(sizeof("--faulty-") - 1) : "";
-    if (!faulty.empty() && faulty != "unasked" && faulty != "oldmodel") return 2;
+    const std::string_view option = argc > 4 ? argv[4] : "";
+    const bool early_exit = option == "--closing-exit";
+    const bool closing_fixture = seed == 0;
+    constexpr std::string_view fault_prefix = "--faulty-";
+    const auto faulty = option.starts_with(fault_prefix) ? option.substr(fault_prefix.size()) : std::string_view{};
+    if (!option.empty()) {
+        if (closing_fixture && !early_exit && faulty != "earlyclose") return 2;
+        if (!closing_fixture && faulty != "unasked" && faulty != "oldmodel") return 2;
+    }
     const auto roll = [&rng](std::uint64_t n) {
         rng ^= rng << 13;
         rng ^= rng >> 7;
@@ -115,8 +126,73 @@ int main(int argc, char** argv) {
         trace.push_back(std::move(r));
     };
 
+    const auto poll = [&](std::string op, std::int64_t old_pid, bool requested_exit) {
+        Record r;
+        r.op = std::move(op);
+        r.exit_poll = DriverRecoveryWalkProbe::read(*mgr, "s");
+        r.poll_now = now;
+        // exit_all affects only the old mock, whose reads drain through EOF after exit.
+        r.exiting = requested_exit && r.exit_poll.pid == old_pid;
+        r.exit_ready = r.exiting;
+        r.idle = mgr->session("s")->child_count == 0;
+        (void)mgr->poll_session("s", 0, now);
+        return r;
+    };
+    if (closing_fixture) {
+        const auto note = [&](std::string op, bool mode = false) {
+            Record r;
+            r.op = std::move(op);
+            r.mode = mode;
+            record(std::move(r));
+        };
+        const auto submit = [&] {
+            if (!mgr->submit_prompt("s", "prompt " + std::to_string(++prompts), nullptr, false, now += 10).is_ok())
+                return false;
+            note("submit");
+            return true;
+        };
+        if (!submit()) return 1;
+        answer(R"("result":{})");
+        note("takes");
+        answer(R"("result":{"state":"accountLogin","credentialRequired":true})");
+        note("takes");
+        answer(R"("result":{"subscriptionActive":true})");
+        note("takes");
+        answer(R"("result":{"session":{"sessionId":"root","modelId":"other","approvalMode":{"mode":"promptUnmatched"}},"viewCursor":"v:1"})");
+        note("opens", true);
+        answer(R"("result":{})");
+        note("settles");
+        answer(R"("result":{"subagents":[]})");
+        note("settles");
+        if (ask != "turn/start") return 1;
+        answer(R"("result":{"status":"accepted","turnId":"t1"})");
+        say(R"({"jsonrpc":"2.0","method":"turn/completed","params":{"sessionId":"root","turnId":"t1","terminal":"failed","error":{"kind":"modelError"}}})");
+        note("ends");
+        const auto recovery = DriverRecoveryWalkProbe::read(*mgr, "s").recovery;
+        if (!recovery.owed || !recovery.work || !ask.empty()) return 1;
+        const auto old_pid = mgr->driver_pid("s");
+        now = recovery.at_ms;
+        const auto deadline = now + DriverSessionManager::kUpgradeEndGraceMs;
+        record(poll("recoverypoll", old_pid, false));
+        if (!trace.back().recovery_closing || !trace.back().wake_head || trace.back().queue != 1 || !ask.empty())
+            return 1;
+        if (!submit()) return 1;
+        now = deadline - (early_exit ? 2 : 1);
+        record(poll("recoverypoll", old_pid, false));
+        if (!trace.back().recovery_closing || trace.back().queue != 2 || !trace.back().wake_head ||
+            mgr->driver_pid("s") != old_pid || !ask.empty())
+            return 1;
+        if (faulty == "earlyclose") trace.back().recovery_closing = false;
+        if (early_exit) host.exit_all(0);
+        now = early_exit ? deadline - 1 : deadline;
+        record(poll("recoverypoll", old_pid, early_exit));
+        if (trace.back().recovery_closing || trace.back().queue != 2 || !trace.back().wake_head ||
+            mgr->driver_pid("s") == old_pid || ask != "initialize" || two_asked)
+            return 1;
+    }
+
     std::size_t selected = 0;
-    for (std::size_t tries = 0; selected < steps && tries < steps * 60; ++tries) {
+    for (std::size_t tries = 0; !closing_fixture && selected < steps && tries < steps * 60; ++tries) {
         Record r;
         const std::string state(mgr->codex_boot_state("s"));
         const SessionSnapshot& s = *mgr->session("s");
@@ -225,14 +301,7 @@ int main(int argc, char** argv) {
                 host.exit_all(1);
                 for (int i = 0; i < 3; ++i) {
                     now += 1000;
-                    r.exit_poll = DriverRecoveryWalkProbe::read(*mgr, "s");
-                    r.poll_now = now;
-                    r.exiting = r.exit_poll.pid == old_pid;
-                    // exit_all affects only the old mock, whose reads drain through EOF after exit.
-                    r.exit_ready = r.exiting;
-                    r.idle = mgr->session("s")->child_count == 0;
-                    (void)mgr->poll_session("s", 0, now);
-                    r.op = i == 0 ? "exits" : "exitpoll";
+                    r = poll(i == 0 ? "exits" : "exitpoll", old_pid, true);
                     if (i < 2) record(r);
                 }
                 break;
@@ -275,7 +344,7 @@ int main(int argc, char** argv) {
     for (const auto& [k, v] : kinds) std::printf("%s %d\n", k.c_str(), v);
     std::printf("records %zu\n", trace.size());
     // Nearly every kind of step was met, or the walk says little.
-    if (selected < steps || kinds.size() < 9) {
+    if (!closing_fixture && (selected < steps || kinds.size() < 9)) {
         std::fprintf(stderr, "a poor walk\n");
         return 1;
     }
