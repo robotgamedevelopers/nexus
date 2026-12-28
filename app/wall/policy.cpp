@@ -2796,6 +2796,10 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
         sb << "(allow file-read-metadata (literal \"/System\") (literal \"/System/Volumes\") "
               "(literal \"/System/Volumes/Preboot\") (literal \"/Library\") (literal \"/opt\") "
               "(literal \"/private\") (literal \"/private/var\") (literal \"/private/var/db\"))\n";
+        // The Metal SDK is mounted by cryptexd. Its parent directories only need path metadata.
+        sb << "(allow file-read-metadata (literal \"/private/var/run\") "
+              "(literal \"/private/var/run/com.apple.security.cryptexd\"))\n"
+           << "(allow file-read* (subpath \"/private/var/run/com.apple.security.cryptexd/mnt\"))\n";
         for (const std::string& opt : host.darwin_opt_roots) {
             if (sbpl_path_ok(opt, "darwin opt root")) {
                 sb << "(allow file-read* process-exec* (subpath \"" << opt << "\"))\n";
