@@ -25,6 +25,7 @@ struct OpenRosterDecision {
     std::string mas_owner;
     migration::V1Registry registry;
     std::vector<std::string> notices;
+    bool incomplete = false;    // something was set aside: what is not in registry is unknown, not removed
 };
 
 // os_owner is used when neither file names an owner. Each notice is written to stderr and returned.

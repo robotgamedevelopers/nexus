@@ -253,6 +253,9 @@ struct ConfiguredRoster {
     std::vector<std::string> subscriptions;  // those of account_names that are not API-billed (roster_limited)
     // Every notice decide_open_roster wrote to stderr. Delivery keeps only lines that name an entry.
     std::vector<std::string> notices;
+    // Something of the files was set aside, so an AI or account that is not here is UNKNOWN, never removed: nothing that
+    // prunes by the roster may prune while this is true.
+    bool incomplete = false;
 };
 
 [[nodiscard]] core::platform::Status load_configured_roster(const std::string& state_dir, ConfiguredRoster& out);

@@ -1093,6 +1093,7 @@ Status fill_roster_from_config(const std::string& state_dir, ConfiguredRoster& o
     }
     out.registry = std::move(decision.registry);
     out.notices = std::move(decision.notices);
+    out.incomplete = decision.incomplete;
     return Status{};
 }
 

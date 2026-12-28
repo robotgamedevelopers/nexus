@@ -29,7 +29,10 @@ bool harness_name(std::string_view low) {
     return low == "claude" || low == "codex" || low == "gemini" || low == "antigravity" || low == "opencode";
 }
 
-void add_notice(OpenRosterDecision& d, std::string line) { d.notices.push_back(std::move(line)); }
+void add_notice(OpenRosterDecision& d, std::string line) {
+    d.notices.push_back(std::move(line));
+    d.incomplete = true;
+}
 
 enum class Field : std::uint8_t { Absent, Good, Bad };
 
@@ -531,7 +534,7 @@ OpenRosterDecision decide_open_roster(std::string_view accounts_json, std::strin
         if (c.keep && c.ai.admin) any_admin = true;
     }
     if (!any_admin) {
-        add_notice(d, "nexus-server: ais.json: no AI is marked admin and none was made admin");
+        d.notices.push_back("nexus-server: ais.json: no AI is marked admin and none was made admin");
     }
 
     d.registry.accounts = std::move(accounts);
