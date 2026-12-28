@@ -4135,6 +4135,7 @@ void UnifiedServerEngine::stop(const std::function<void(std::uint64_t)>& saving_
 }
 
 void UnifiedServerEngine::close() {
+    import_held_ = false;
     roster_files_present_ = false;
     roster_incomplete_ = false;
     roster_aside_pending_.clear();
