@@ -3610,14 +3610,6 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
             }
         }
         proto::Error err = provider_refusal(harness_, *error_obj, 0, now_ms);
-        if (harness_ == Harness::Antigravity && active_turn != 0 && doc.get_u64("id") == p0_req_id_) {
-            if (err.code == proto::ErrorCode::Harness) {
-                // What a step kept back can say more than this answer does: a notice, or its own words.
-                if (end_agy_step(active_turn, now_ms, events_out)) return Status::ok();
-            } else if (auto said = agy_reply_.release(active_turn, now_ms); !said.error) {
-                (void)take_agy_said(std::move(said), active_turn, events_out);
-            }
-        }
         // Row 2.10, as v1's rpc driver matches every answer to its call (drivers/rpc/nexus_rpc/backends.py:2706): an
         // error that answers a call other than the turn's own prompt is that call's, not the turn's; it names no turn.
         // An error with an id no call used is a stray, and fails the turn as v1 does (driver.py:539-540).
@@ -3632,6 +3624,21 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
         if (error_obj->get_i64("code") == -32029) err.code = proto::ErrorCode::UsageLimit;
         if (const JsonValue* data = error_obj->get("data"); data && !err.resets_at) {
             err.resets_at = data->get_u64("resetsAt");
+        }
+        if (harness_ == Harness::Antigravity && active_turn != 0 && doc.get_u64("id") == p0_req_id_) {
+            // The prompt's own answer ends the prompt: what a step kept back goes first (its words, or the notice
+            // that explains them), then the answer's own refusal. What the harness was given and has not begun goes
+            // back to the queue, and the process ends with what it ran (take_agy_said, as v1 ends its host after a
+            // failed turn and steered_end gives its steers back). The answer's own refusal counts before a vaguer
+            // word of the executor's.
+            auto said = agy_reply_.release(active_turn, now_ms);
+            if (!said.error) {
+                said.error = std::move(err);
+            } else if (said.error->code == proto::ErrorCode::Harness && err.code != proto::ErrorCode::Harness) {
+                said.error = std::move(err);
+            }
+            (void)take_agy_said(std::move(said), active_turn, events_out);
+            return Status::ok();
         }
         if (harness_ == Harness::Grok && err.turn && answered == p0_req_id_) {
             // A limit its completion told already is the reason, whatever this answer says (v1 raises it there).
