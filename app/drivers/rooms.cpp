@@ -358,7 +358,10 @@ Status write_grok_profiles(std::string_view account_home, bool project_tools,
         s = open_chain(home.get(), dirs, dir);
         if (!s.is_ok()) return s;
     }
-    s = write_file_at(home.get(), profile, render_grok_agent_md(project_tools));
+    Fd room;
+    s = open_chain(home.get(), {"room"}, room);
+    if (!s.is_ok()) return s;
+    s = write_file_at(room.get(), profile, render_grok_agent_md(project_tools));
     if (!s.is_ok()) return s;
     Fd agents;
     s = open_chain(home.get(), {".grok", "agents"}, agents);
@@ -382,7 +385,7 @@ Status write_grok_profiles(std::string_view account_home, bool project_tools,
         fs::create_directories(home / d, ec);
         if (ec) return Status::failed("cannot make " + std::string(d) + ": " + ec.message());
     }
-    Status s = win_write(home, profile, render_grok_agent_md(project_tools));
+    Status s = win_write(home / "room", profile, render_grok_agent_md(project_tools));
     if (!s.is_ok()) return s;
     s = win_write(home / ".grok" / "agents", worker_file, render_grok_worker_md());
     if (!s.is_ok()) return s;

@@ -381,22 +381,22 @@ void test_grok_start_writes_its_profiles() {
         CHECK(rig.host.spawned_specs().size() == 1);
 
         const std::string profile = tools ? "nexus-bus-agent.md" : "nexus-agent.md";
-        CHECK(read_text(home / profile) == (tools ? kV1GrokBus : kV1GrokAgent));
-        CHECK(!fs::exists(home / (tools ? "nexus-agent.md" : "nexus-bus-agent.md")));
+        CHECK(read_text(home / "room" / profile) == (tools ? kV1GrokBus : kV1GrokAgent));
+        CHECK(!fs::exists(home / "room" / (tools ? "nexus-agent.md" : "nexus-bus-agent.md")));
         CHECK(read_text(home / ".grok/agents/nexus-worker.md") == v1_grok_worker());
-        CHECK(mode_of(home / profile) == 0600u);
+        CHECK(mode_of(home / "room" / profile) == 0600u);
         CHECK(mode_of(home / ".grok/agents/nexus-worker.md") == 0600u);
         for (const char* dir : {"", ".grok", ".grok/tmp", ".grok/agents", "room"}) {
             CHECK(mode_of(home / dir) == 0700u);
         }
         // The profile the launch names is the one written.
         bool named = false;
-        for (const auto& a : rig.host.spawned_specs().front().argv) named = named || a == (home / profile).string();
+        for (const auto& a : rig.host.spawned_specs().front().argv) named = named || a == (home / "room" / profile).string();
         CHECK(named);
-        // Nothing else in the account home but what v1 writes there.
+        // The account holds vendor state and the private room.
         std::set<std::string> top;
         for (const auto& e : fs::directory_iterator(home)) top.insert(e.path().filename().string());
-        CHECK((top == std::set<std::string>{".grok", "room", profile}));
+        CHECK((top == std::set<std::string>{".grok", "room"}));
         // Nothing outside it: the directories above it were made, and nothing else changed.
         auto after = tree_outside(d.path, home);
         CHECK(after.erase("accounts") == 1);
@@ -536,7 +536,7 @@ void test_links_are_refused_not_followed() {
         bool to_dir;         // the link points at a directory (else a file)
     };
     const Case cases[] = {
-        {Harness::Grok, "nexus-bus-agent.md", false},
+        {Harness::Grok, "room/nexus-bus-agent.md", false},
         {Harness::Grok, ".grok/agents/nexus-worker.md", false},
         {Harness::Grok, ".grok", true},
         {Harness::Grok, "", true},

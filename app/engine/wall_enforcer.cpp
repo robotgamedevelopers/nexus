@@ -2860,7 +2860,6 @@ drivers::Status PlatformWallEnforcer::wrap_driver(const drivers::SessionConfig& 
             if (!room_status.ok() || !is_same_or_under(actual_room, c_acct + "/room")) {
                 return drivers::Status::refused("wall refused: harness working directory is outside its private room");
             }
-            pspec.extra_read_dirs.push_back(c_acct);
             if (!c_ai.empty()) pspec.deny_dirs.push_back(c_ai);
             if (scfg.harness == drivers::Harness::Grok) {
                 pspec.extra_write_dirs.push_back(c_acct + "/.grok");

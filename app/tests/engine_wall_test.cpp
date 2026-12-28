@@ -209,14 +209,21 @@ int proc_pin_and_descendant_probe_main() {
 }
 
 // A walled driver that really opens sockets (PR #1270 review, second read). The engine starts this binary as an
-// Antigravity driver (argv[1] == "acp"); it reads its orders from net_probe.txt in its working directory (the
-// project): "<allowed port> <refused port> <dial fd> <result file>", and writes one KEY=VALUE line per probe.
+// Antigravity driver (argv[1] == "acp"); it reads its orders from net_probe.txt in its private room and writes one
+// KEY=VALUE line per probe.
 int net_probe_driver_main() {
     std::ifstream in("net_probe.txt");
     int ok_port = 0, bad_port = 0, dial_fd = -1;
     std::string out_path;
-    if (!(in >> ok_port >> bad_port >> dial_fd >> out_path)) return 90;
+    if (!(in >> ok_port >> bad_port >> dial_fd >> out_path)) {
+        std::fprintf(stderr, "net fixture could not read its room input\n");
+        return 90;
+    }
     std::ofstream out(out_path, std::ios::trunc);
+    if (!out) {
+        std::fprintf(stderr, "net fixture could not open its output\n");
+        return 95;
+    }
     auto connect_to = [](int port, int& err) -> bool {
         const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
         if (fd < 0) {
@@ -274,7 +281,10 @@ int net_probe_driver_main() {
     const bool hello = passed >= 0 && ::write(passed, "VIA_PASSED\n", 11) == 11;
     out << "DIAL_PASSED=" << (hello ? 1 : 0) << "\n";
     if (passed >= 0) ::close(passed);
-    return 0;
+    out.close();
+    if (out) return 0;
+    std::fprintf(stderr, "net fixture could not save its output\n");
+    return 96;
 }
 
 int listen_loopback(std::uint16_t& port) {

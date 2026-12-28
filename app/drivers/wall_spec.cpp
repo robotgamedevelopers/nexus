@@ -1339,17 +1339,19 @@ Status write_grok_room(std::string_view account_home, bool include_project_tools
         ::close(home_fd);
         return Status::refused("Grok account_home has unsafe group/world write bits");
     }
-    const char* profile_name = include_project_tools ? "nexus-bus-agent.md" : "nexus-agent.md";
-    st = write_private_file_at(home_fd, profile_name, render_grok_agent_md(include_project_tools));
     ::close(home_fd);
+    int room_fd = -1;
+    st = open_or_mkdir_chain(std::string(account_home), {"room"}, room_fd);
+    if (!st.is_ok()) return st;
+    const char* profile_name = include_project_tools ? "nexus-bus-agent.md" : "nexus-agent.md";
+    st = write_private_file_at(room_fd, profile_name, render_grok_agent_md(include_project_tools));
+    ::close(room_fd);
     if (!st.is_ok()) return st;
 
-    for (const auto& chain : std::vector<std::vector<std::string>>{{"room"}, {".grok", "tmp"}}) {
-        int dfd = -1;
-        st = open_or_mkdir_chain(std::string(account_home), chain, dfd);
-        if (!st.is_ok()) return st;
-        ::close(dfd);
-    }
+    int tmp_fd = -1;
+    st = open_or_mkdir_chain(std::string(account_home), {".grok", "tmp"}, tmp_fd);
+    if (!st.is_ok()) return st;
+    ::close(tmp_fd);
     int ag_fd = -1;
     st = open_or_mkdir_chain(std::string(account_home), {".grok", "agents"}, ag_fd);
     if (!st.is_ok()) return st;
@@ -1363,7 +1365,7 @@ Status write_grok_room(std::string_view account_home, bool include_project_tools
     fs::create_directories(home / "room", ec);
     fs::create_directories(home / ".grok" / "tmp", ec);
     const char* profile_name = include_project_tools ? "nexus-bus-agent.md" : "nexus-agent.md";
-    Status st = write_win32_file(home, profile_name, render_grok_agent_md(include_project_tools));
+    Status st = write_win32_file(home / "room", profile_name, render_grok_agent_md(include_project_tools));
     if (!st.is_ok()) return st;
     return write_win32_file(home / ".grok" / "agents", "nexus-worker.md", render_grok_worker_md());
 #endif
@@ -1959,7 +1961,7 @@ Status build_launch_spec(const HarnessLaunchOptions& opts, HarnessLaunchSpec& ou
             if (opts.login) {
                 inner = {opts.binary, "login", "--device-auth"};
             } else {
-                const std::string profile = opts.account_home + "/" +
+                const std::string profile = opts.account_home + "/room/" +
                                             (opts.include_project_tools ? "nexus-bus-agent.md" : "nexus-agent.md");
                 inner = {opts.binary, "agent", "--no-leader", "--agent-profile", profile, "stdio"};
                 out.env["GROK_MAX_CONCURRENT_SUBAGENTS"] = std::to_string(clamp_max_subagents(opts.max_subagents));

@@ -1407,10 +1407,13 @@ void test_per_endpoint_memory_bounds_line_limit_and_stalled_reader() {
 #if defined(__linux__)
         host.capture_fds = true;
 #endif
-        CHECK(eng.drivers().start_driver("53").is_ok());
+        const auto started = eng.drivers().start_driver("53");
+        if (!started.is_ok()) std::fprintf(stderr, "start Antigravity fixture: %s\n", started.message().c_str());
+        CHECK(started.is_ok());
 #if defined(__linux__)
         host.capture_fds = false;
 #endif
+        if (!started.is_ok()) return;
         host.enqueue_stdout_all(R"({"jsonrpc":"2.0","id":2,"result":{"sessionId":"agy-live-53"}})");
         CHECK(eng.drivers().poll_session("53", 0, clock.now_ms()).is_ok());
         CHECK(fs::is_regular_file(mcp_cfg_file));
@@ -1419,7 +1422,10 @@ void test_per_endpoint_memory_bounds_line_limit_and_stalled_reader() {
         std::string raw((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
         drivers::JsonValue doc;
         CHECK(drivers::parse_json(raw, doc).is_ok());
-        const auto* server = doc.get("mcpServers")->get("nexus_project");
+        const auto* servers = doc.get("mcpServers");
+        const auto* server = servers ? servers->get("nexus_project") : nullptr;
+        CHECK(server != nullptr);
+        if (server == nullptr) return;
         const auto* args = server->get("args")->as_array();
         std::vector<std::string> configured_args;
         if (args != nullptr) {

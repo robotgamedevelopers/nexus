@@ -4049,7 +4049,7 @@ void test_v1_0_38_to_42_ports_and_slice2_inline_fixes() {
         // Chat-only mode removes staged agent files:
         CHECK(write_muse_room(mtmp.path.string(), false).is_ok());
         CHECK(write_grok_room((mtmp.path / "grok_home").string(), true).is_ok());
-        CHECK(std::filesystem::exists(mtmp.path / "grok_home" / "nexus-bus-agent.md"));
+        CHECK(std::filesystem::exists(mtmp.path / "grok_home" / "room" / "nexus-bus-agent.md"));
         CHECK(std::filesystem::exists(mtmp.path / "grok_home" / ".grok" / "agents" / "nexus-worker.md"));
         CHECK(!fs::exists(mtmp.path / "room" / ".agents" / "agents" / "general-purpose.md"));
     }

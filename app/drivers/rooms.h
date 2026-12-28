@@ -41,7 +41,7 @@ std::map<std::string, std::string> grok_worker_types(const std::vector<std::stri
 
 // v1 grok_account._prepare(home, bus=project_tools, workers=workers):
 //   directories .grok, .grok/tmp, .grok/agents and room (0700 when made);
-//   nexus-bus-agent.md (with the project tools) or nexus-agent.md, the profile build_launch_spec names;
+//   room/nexus-bus-agent.md (with the project tools) or room/nexus-agent.md, the profile build_launch_spec names;
 //   .grok/agents/nexus-worker.md, and with `workers` (grok_worker_types) each nexus-worker-<effort>.md it names, the
 //   typed workers it no longer names removed. With no `workers` (no catalog known) the typed ones already there stay.
 // Every file 0600.
