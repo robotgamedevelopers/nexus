@@ -153,6 +153,8 @@ public:
     void close_stdout_all();
     // Each live mock driver exits on its own with this status.
     void exit_all(int code);
+    // Writes fail (EPIPE): write_line on any live mock driver fails, the driver stays up.
+    bool fail_writes = false;
     // Mock drivers that have not exited.
     std::size_t running() const;
 

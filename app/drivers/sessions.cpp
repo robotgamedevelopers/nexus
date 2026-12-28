@@ -3155,7 +3155,12 @@ Status DriverSessionManager::resend_muse_admission(Runtime& rt, std::uint64_t no
             err.cause = "The harness refused turn/start: " + words;
             return apply_driver_message(rt, err, now_ms);
         }
-        if (Status ws = rt.proc->write_line(doc.dump()); !ws.is_ok()) return ws;
+        if (Status ws = rt.proc->write_line(doc.dump()); !ws.is_ok()) {
+            // Recorded as open and never sent: a driver that takes no line is ended, and the exit path
+            // cuts the turn with it, told to the AI as any cut turn is.
+            kill_and_reap(rt);
+            return Status::ok();
+        }
         rt.adapter->retarget_muse_start(req_id);
     }
     if (auto& wait = rt.muse_model_wait_;
@@ -3174,7 +3179,13 @@ Status DriverSessionManager::resend_muse_admission(Runtime& rt, std::uint64_t no
         // restarting at 4 sends a second for ever.
         wait->due_ms = 0;
         std::string prompt = std::exchange(rt.unsent_prompt, {});
-        return send_muse_model(rt, std::move(prompt));
+        if (Status ms = send_muse_model(rt, std::move(prompt)); !ms.is_ok()) {
+            // Recorded as open and never sent: a driver that takes no line is ended, and the exit path
+            // cuts the turn with it, told to the AI as any cut turn is.
+            kill_and_reap(rt);
+            return Status::ok();
+        }
+        return Status::ok();
     }
     for (const auto& [id, wait] : rt.muse_steer_waits_) {
         (void)id;

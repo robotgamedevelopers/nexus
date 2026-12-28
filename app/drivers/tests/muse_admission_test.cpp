@@ -658,6 +658,53 @@ void handover_carries_the_start_wait() {
     CHECK(r.count("turn/start") == 2);
 }
 
+// A failed resend ends the driver: the wait is already reset when the
+// write takes no line, so only kill_and_reap keeps the turn from
+// staying open. The exit path cuts the turn with it; nothing is resent.
+void failed_start_resend_ends_the_driver() {
+    Rig r("resend-fail");
+    r.prompt("hello");
+    r.polls();
+    CHECK(r.count("turn/start") == 1);
+    r.say(busy_error(r.last_id("turn/start"), busy_full()));
+    r.host.fail_writes = true;
+    r.now += 1000;
+    r.polls(3);
+    CHECK(r.count("turn/start") == 1);
+    CHECK(r.host.running() == 0);
+    r.host.fail_writes = false;
+    r.now += 60000;
+    r.polls(3);
+    CHECK(r.count("turn/start") == 1);
+}
+
+// The same for a session/setModel resend: a write that takes no line
+// ends the driver instead of leaving the turn open on a dead request.
+void failed_model_resend_ends_the_driver() {
+    Rig r("model-resend-fail", "model-a");
+    r.prompt("one");
+    r.polls();
+    r.say(muse_answers::result(r.last_id("turn/start"), R"({"turnId":"t1"})"));
+    r.say(R"({"jsonrpc":"2.0","method":"turn/completed","params":{"sessionId":"root","turnId":"t1","terminal":"completed"}})");
+    SessionConfig c = r.snap().config;
+    c.model = "model-b";
+    CHECK(r.mgr->create_or_update_session(c).is_ok());
+    r.host.set_reply_handler([&](std::string_view line) {
+        JsonValue v;
+        CHECK(parse_json(line, v).is_ok());
+        r.written.push_back(v);
+        return std::vector<std::string>{};
+    });
+    r.prompt("two");
+    CHECK(r.count("session/setModel") == 1);
+    r.say(busy_error(r.last_id("session/setModel"), busy_full()));
+    r.host.fail_writes = true;
+    r.now += 1000;
+    r.polls(3);
+    CHECK(r.count("session/setModel") == 1);
+    CHECK(r.host.running() == 0);
+}
+
 // Two sessions on one manager: one waits for admission while the other's
 // calls go through, on the same polls. The wait is per session and per call,
 // never a global block.
@@ -887,6 +934,8 @@ int main() {
     RUN(setmodel_busy_after_stop_ends_the_turn());
     RUN(clear_ends_the_wait());
     RUN(driver_death_ends_the_wait());
+    RUN(failed_start_resend_ends_the_driver());
+    RUN(failed_model_resend_ends_the_driver());
     RUN(handover_carries_the_start_wait());
     RUN(sessions_do_not_wait_behind());
     RUN(decide_cancel_ends_the_wait());
