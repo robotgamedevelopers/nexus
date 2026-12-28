@@ -147,7 +147,7 @@ Restart ==
     /\ restarts' = restarts + 1
     /\ cuts' = [m \in Msgs |-> IF stage[m] = "given" THEN cuts[m] + 1 ELSE cuts[m]]
     \* Recovery starts cut person or wake turns separately, before handing over waiting mail.
-    /\ nonPeer' = nonPeer /\ ~stopped
+    /\ nonPeer' = (nonPeer /\ ~stopped)
     /\ Settle([m \in Msgs |-> IF Back(m) THEN "queued" ELSE IF stage[m] \in {"given", "held"} THEN "done" ELSE stage[m]],
               [m \in Msgs |-> again[m] \/
                   (Back(m) /\ (stage[m] = "given" \/ Fault = "marksunwritten"))], nonPeer', stopped, nonPeer' /\ ~Holds)
