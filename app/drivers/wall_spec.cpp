@@ -504,6 +504,11 @@ std::map<std::string, std::string> driver_base_env(Harness harness, const Engine
     if (std::optional<std::string> term = engine_value("TERM"); term.has_value() && plain_term_name(*term)) {
         env["TERM"] = *term;
     }
+    if (harness == Harness::Claude && admin) {
+        for (std::string_view name : kClaudeAdminHomeEnvNames) {
+            if (std::optional<std::string> value = engine_value(name)) env[std::string(name)] = *value;
+        }
+    }
     return env;
 }
 
@@ -551,7 +556,7 @@ std::map<std::string, std::string> build_process_env(Harness harness, std::strin
         env = strip_credential_vars(env);
     }
     const std::string home(account_home);
-    if (!home.empty()) {
+    if (!home.empty() && !(harness == Harness::Claude && admin)) {
         env["HOME"] = home;
         env["XDG_CONFIG_HOME"] = home + "/.config";
         env["XDG_DATA_HOME"] = home + "/.local/share";

@@ -73,17 +73,15 @@ std::map<std::string, std::string> strip_credential_vars(const std::map<std::str
                                                          std::vector<std::string>* removed = nullptr);
 // Row 1.14: the base of a driver's environment (HarnessLaunchOptions::base_env), as v1 gave each harness its own.
 //
-// Claude (and Mock, the test harness): five names read from the engine's environment one at a time, by name, and no
-// other: never a copy of the engine's environment with names taken out, since it may hold tokens and settings no AI
-// should see. v1's Claude CLI got these from nexus-server's own environment (drivers/claude/src/main.ts:194,
-// harnessEnv over the driver's process.env, which src/server/drivers.cpp:225-231 spawnDriver fills from the
-// server's), together with everything else there; v2 narrows that to the five on purpose.
+// Claude and Mock read the common names from the engine's environment one at a time. Admin Claude also reads the
+// login's HOME and XDG directories (v1 drivers/claude/src/env.ts harnessEnv). Claude's config directory comes from
+// the selected account in build_process_env.
 //
 // Codex, Grok, Antigravity and Muse: v1's rpc driver gives these a fixed PATH and none of the five
 // (drivers/rpc/nexus_rpc/account_runtime.py:196-200, process_env), and so does v2; the engine is not asked.
-//
-// build_process_env then adds what every driver gets whatever the engine has (HOME, TMPDIR, LANG and the rest).
 inline constexpr std::array<std::string_view, 5> kDriverEngineEnvNames = {"PATH", "USER", "LOGNAME", "SHELL", "TERM"};
+inline constexpr std::array<std::string_view, 5> kClaudeAdminHomeEnvNames = {
+    "HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME"};
 // v1's rpc PATH is "<nova stand-ins>:/bin:/usr/bin" (account_runtime.py:200, os.defpath); v2 has no stand-ins yet.
 // When it does, they go first on this PATH.
 inline constexpr std::string_view kRpcHarnessPath = "/bin:/usr/bin";
@@ -91,8 +89,7 @@ inline constexpr std::string_view kRpcHarnessPath = "/bin:/usr/bin";
 // fallback (src/server/server.cpp:1325-1330).
 inline constexpr std::string_view kDriverFallbackPath = "/usr/bin:/bin";
 
-// The engine's environment, read one name at a time: the value, or nullopt when the name is not set. Never asked for
-// a name outside kDriverEngineEnvNames.
+// The engine's environment, read by allowlisted name. Returns nullopt when the name is unset.
 using EngineEnvLookup = std::function<std::optional<std::string>(std::string_view name)>;
 
 // The base environment of a driver of `harness`:
@@ -107,6 +104,7 @@ using EngineEnvLookup = std::function<std::optional<std::string>(std::string_vie
 //              left out, as v1 passed none when the server had none.
 //     TERM     the engine's, when it is a plain terminal name (letters, digits, '.', '_', '+', '-', at most 64);
 //              otherwise left out (under launchd v1's Claude saw none).
+//   Admin Claude also gets the engine's HOME and XDG values when defined.
 // A value with a control byte in it is never given. With no `engine_env`, a Claude driver gets only the PATH fallback.
 // On Windows, where no driver runs walled (the wall is macOS's and Linux's), PATH is split on ';' and has no fallback.
 std::map<std::string, std::string> driver_base_env(Harness harness, const EngineEnvLookup& engine_env, bool admin,
