@@ -126,10 +126,18 @@ std::uint64_t claude_reset_instant(std::string_view iso) {
         if (d.peek() == ':') d.skip();
         offset = sign * (hours * 3600 + d.number(2) * 60);
     }
-    const std::chrono::year_month_day date{std::chrono::year{year}, std::chrono::month{static_cast<unsigned>(month)},
-                                           std::chrono::day{static_cast<unsigned>(day)}};
-    if (!d.good() || !d.done() || !date.ok() || hour > 23 || minute > 59 || second > 59) return 0;
-    const std::int64_t days = std::chrono::sys_days{date}.time_since_epoch().count();
+    static constexpr int kDays[] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+    const bool leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+    if (!d.good() || !d.done() || month < 1 || month > 12 || day < 1 || day > kDays[month - 1] + (month == 2 && leap ? 1 : 0) ||
+        year < 1 || hour > 23 || minute > 59 || second > 59) {
+        return 0;
+    }
+    // Days since 1970-01-01 (Howard Hinnant's days_from_civil).
+    const std::int64_t y = month <= 2 ? year - 1 : year;
+    const std::int64_t era = y / 400;
+    const std::int64_t yoe = y - era * 400;
+    const std::int64_t doy = (153 * (month + (month > 2 ? -3 : 9)) + 2) / 5 + day - 1;
+    const std::int64_t days = era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719468;
     const std::int64_t at = days * 86400 + hour * 3600 + minute * 60 + second - offset + (fraction ? 1 : 0);
     return at > 0 ? static_cast<std::uint64_t>(at) : 0;
 }
