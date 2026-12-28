@@ -4368,10 +4368,7 @@ Status DriverSessionManager::mark_turn_answered(Runtime& rt, std::uint64_t now_m
     }
     // An earlier line in this batch may just have unlocked the first write. Keep
     // the output and account effects, but it cannot confirm that frame's delivery.
-    if (rt.snap.open_turn == 0 || rt.snap.deferred_write_turn != rt.snap.open_turn ||
-        rt.deferred_write_at_read == rt.snap.open_turn) {
-        rt.snap.turn_answered = true;
-    }
+    if (!rt.read_predates_prompt()) rt.snap.turn_answered = true;
     // Output never lifts a hold for a login (audit fable M17 / drivers L10): only the login landing does
     // (clear_account_sign_in_hold), or a whole turn answered by a driver started after the refusal (login_proved_by).
     const std::string& account = rt.snap.config.account;
@@ -4405,7 +4402,7 @@ Status DriverSessionManager::apply_driver_message_unflushed(Runtime& rt, const p
                                                             std::uint64_t now_ms,
                                                             const SessionSnapshot::QueuedPrompt* retry_prompt) {
     ++rt.snap.revision;
-    if (rt.snap.ended.turn != 0) {
+    if (rt.snap.ended.turn != 0 && !rt.snap.deferred_person_prompt && !rt.read_predates_prompt()) {
         // The driver speaks of the turn that carried the notice of ended work: the AI has it. It leaves the store now.
         std::uint64_t said = 0;
         if (const auto* m = std::get_if<proto::Text>(&msg)) said = m->turn;
@@ -4932,7 +4929,7 @@ Status DriverSessionManager::poll_driver(Runtime& rt, const std::string& session
         }
         if (settings_answered(rt, ln)) continue;
         std::vector<proto::DriverMessage> evs;
-        Status fs = rt.adapter->feed_vendor_line(ln, begun_turn(rt), evs, now_ms);
+        Status fs = rt.adapter->feed_vendor_line(ln, begun_turn(rt), evs, now_ms, rt.read_predates_prompt());
         dispatch_hook_calls(session_id, rt);
         write_agent_replies(session_id, *rt.adapter, same_process());
         if (!fs.is_ok() && rt.adapter->last_line_fault() != VendorLineFault::None) {
@@ -5746,7 +5743,7 @@ Status DriverSessionManager::feed_raw_chunk(const std::string& session_id, proto
             if (taken) return Status::ok();
         }
         evs.clear();
-        Status fs = rt.adapter->feed_vendor_line(line, begun_turn(rt), evs, now_ms);
+        Status fs = rt.adapter->feed_vendor_line(line, begun_turn(rt), evs, now_ms, rt.read_predates_prompt());
         dispatch_hook_calls(session_id, rt);
         write_agent_replies(session_id, *rt.adapter, same_process());
         if (!fs.is_ok() && rt.adapter->last_line_fault() != VendorLineFault::None) {
