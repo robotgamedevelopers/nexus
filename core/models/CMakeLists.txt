@@ -231,6 +231,14 @@ core_tlc(core_tlc_supervisor_nohbsend CoreSupervisor witnesses/WSupervisorNohbse
 core_tlc(core_tlc_supervisor_noshell CoreSupervisor witnesses/WSupervisorNoshell.cfg temporal PROPERTY ShellBehindRescue)
 core_tlc(core_tlc_supervisor_activatedirect CoreSupervisor witnesses/WSupervisorActivatedirect.cfg invariant PROPERTY LastGoodPromoted)
 core_tlc(core_tlc_supervisor_shuninterrupted CoreSupervisor witnesses/WSupervisorShuninterrupted.cfg invariant PROPERTY HealthyNeverShunned)
+# The slow open itself, and the window that waits beside it (CoreOpening.tla).
+core_tlc(core_tlc_opening CoreOpening CoreOpening.cfg pass)
+core_tlc(core_tlc_opening_unread CoreOpening witnesses/WOpeningUnread.cfg invariant PROPERTY NeverJudged)
+core_tlc(core_tlc_opening_fixedtime CoreOpening witnesses/WOpeningFixedtime.cfg invariant PROPERTY NeverJudged)
+core_tlc(core_tlc_opening_refusedisfailed CoreOpening witnesses/WOpeningRefusedisfailed.cfg invariant PROPERTY NeverJudged)
+core_tlc(core_tlc_supervisor_refusals CoreSupervisor CoreSupervisorRefusals.cfg pass)
+core_tlc(core_tlc_supervisor_slowopen CoreSupervisor witnesses/WSupervisorSlowopen.cfg invariant PROPERTY HealthyNeverShunned)
+core_tlc(core_tlc_supervisor_shunrefused CoreSupervisor witnesses/WSupervisorShunrefused.cfg invariant PROPERTY HealthyNeverShunned)
 core_tlc(core_tlc_supervisor_exitonsavefail CoreSupervisor witnesses/WSupervisorExitonsavefail.cfg invariant PROPERTY CoreUp)
 core_tlc(core_tlc_supervisor_locknoretry CoreSupervisor witnesses/WSupervisorLocknoretry.cfg invariant PROPERTY CoreUp)
 core_tlc(core_tlc_supervisor_markdrop CoreSupervisor witnesses/WSupervisorMarkdrop.cfg invariant PROPERTY MarkedMeansWritten)
@@ -319,6 +327,17 @@ core_tlc(core_tlc_overlay_trace_switchkept CoreOverlayTrace CoreOverlayTrace.cfg
          WALK core_overlay_walk DATA CoreOverlayTraceData SEED 1 STEPS 800 FAULTY switchkept)
 core_tlc(core_tlc_toggle_motion_trace_linger CoreToggleMotionTrace CoreToggleMotionTrace.cfg invariant PROPERTY Matches
          WALK core_overlay_walk DATA CoreToggleMotionTraceData SEED 1 STEPS 800 FAULTY linger)
+
+# An ordinary stop, from the launcher down (CoreStop.tla: boot/ordered_stop.h).
+core_tlc(core_tlc_stop CoreStop CoreStop.cfg pass NODEADLOCK)
+core_tlc(core_tlc_stop_at_once CoreStop witnesses/WCoreStopKillAtOnce.cfg invariant PROPERTY StepIsWhole NODEADLOCK)
+core_tlc(core_tlc_stop_short_launcher CoreStop witnesses/WCoreStopShortLauncher.cfg invariant PROPERTY NextFindsNothing NODEADLOCK)
+foreach(seed RANGE 1 ${NEXUS_CORE_TRACE_SEEDS})
+    core_tlc(core_tlc_stop_trace_${seed} CoreStopTrace CoreStopTrace.cfg pass
+             WALK core_ordered_stop_walk DATA CoreStopTraceData SEED ${seed} STEPS 400)
+endforeach()
+core_tlc(core_tlc_stop_trace_early CoreStopTrace CoreStopTrace.cfg deadlock
+         WALK core_ordered_stop_walk DATA CoreStopTraceData SEED 1 STEPS 400 FAULTY early)
 
 # How the overlay comes by its hotkey (CoreOverlayLaunch.tla: window/overlay_launch.h).
 core_tlc(core_tlc_overlay_launch CoreOverlayLaunch CoreOverlayLaunch.cfg pass)

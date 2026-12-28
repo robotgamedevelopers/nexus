@@ -593,13 +593,16 @@ void a_look_that_fails_draws_nothing() {
 void a_look_never_holds_back_a_refusal() {
     Rig r(true, record_of(1, kStart));
     CHECK(r.person("prompt-one").is_ok());
-    CHECK(r.look() == 1);                                   // the minute's look, with nothing due
+    // Finish the first periodic check so only the usage lookup is outstanding when the driver refuses.
+    CHECK(r.look() == 1);
+    CHECK(r.wire->provider.requests == 0);
     r.ask_usage();
     (void)r.eng->tick_bus();                                // the lookup is out: its job has not run
     r.refuse();
     r.clock.now += 1000;
     (void)r.eng->tick_bus();
     CHECK(r.jobs() == 2);
+    CHECK(r.looked.size() == 1);
     CHECK(r.grant() == 2 && r.wire->provider.requests == 1);
 
     Rig gone(true, record_of(1, kStart));
@@ -611,6 +614,22 @@ void a_look_never_holds_back_a_refusal() {
     gone.ask_usage();
     CHECK(gone.look() == 0);
     CHECK(gone.looked.empty() && gone.wire->provider.requests == 1);
+}
+
+// When the first periodic check is still queued, it already has its instructions. A refusal caught
+// by that check is answered on the next tick, without waiting for the next periodic check.
+void a_refusal_during_a_queued_check_is_not_lost() {
+    Rig r(true, record_of(1, kStart));
+    CHECK(r.person("prompt-one").is_ok());
+    r.ask_usage();
+    (void)r.eng->tick_bus();
+    r.refuse();
+    r.clock.now += 1000;
+    (void)r.eng->tick_bus();
+    CHECK(r.jobs() == 2);  // usage and the ordinary check of a fresh token
+    CHECK(r.looked.size() == 1 && r.grant() == 1 && r.wire->provider.requests == 0);
+    CHECK(r.look() == 1);  // forced, with no further advance of the clock
+    CHECK(r.grant() == 2 && r.wire->provider.requests == 1);
 }
 
 // The server's ordered stop. Nothing starts after it. A run that is still connecting sends nothing and its login is as it
@@ -679,6 +698,40 @@ void a_stop_starts_nothing_and_saves_what_left() {
     }
 }
 
+// Exercise the stop itself and the time it gives the host. The manual executor runs the stop inside
+// the fake provider's callback, so it cannot join this stack. Hold its coordinator until
+// the callback returns and the worker has finished saving, then reopen the record in another engine.
+void a_stop_tells_the_parent_only_after_commit() {
+    for (const bool committed : {false, true}) {
+        Rig r(true, record_of(1, kStart));
+        r.clock.now += 9 * kHour;
+        CHECK(r.person("first").is_ok());
+        (void)r.eng->tick_bus();
+        std::vector<std::uint64_t> notices;
+        const auto saving = [&](std::uint64_t left) { notices.push_back(left); };
+        const auto jobs = r.eng->shared_async_jobs();
+        if (!committed) {
+            r.eng->stop(saving);
+            CHECK(notices.empty() && !jobs->run_next_manual_work());
+            CHECK(r.wire->provider.requests == 0 && r.grant() == 1);
+            continue;
+        }
+        bool stopped = false;
+        r.wire->on_answered = [&] {
+            r.eng->stop(saving);
+            CHECK(notices.size() == 1 && notices.front() == engine::kRenewalWorstMs);
+            stopped = true;
+        };
+        while (jobs->run_next_manual_work()) {}
+        CHECK(stopped && r.grant() == 2 && r.stored_phase() == engine::RenewalPhase::rest);
+        r.wire->on_answered = {};
+        r.open();
+        CHECK(r.person("again").is_ok());
+        CHECK((r.host.tokens == std::vector<std::string>{access_of(2)}));
+        CHECK(r.wire->provider.requests == 1);
+    }
+}
+
 // The answer as v1's helper read it (tests/server/test_verified_claude.py): percentages rounded up, the limits list over
 // the windows, and the latest reset of the account's own windows that are used up.
 void the_usage_answer_is_read_as_v1_did() {
@@ -721,7 +774,9 @@ int main() {
     looks_and_a_prompt_share_one_renewal();
     a_look_that_fails_draws_nothing();
     a_look_never_holds_back_a_refusal();
+    a_refusal_during_a_queued_check_is_not_lost();
     a_stop_starts_nothing_and_saves_what_left();
+    a_stop_tells_the_parent_only_after_commit();
     from_the_imported_record_to_a_turn();
     an_account_with_an_email_never_falls_back();
     a_start_on_an_ended_token_waits_for_the_renewal();

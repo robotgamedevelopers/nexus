@@ -15,6 +15,8 @@
 // Model: app/engine/models/EngineAppKeeper.tla, walked by app/engine/app_keeper_walk.cpp.
 #pragma once
 
+#include "core/boot/ordered_stop.h"
+
 #include <algorithm>
 #include <cstdint>
 #include <deque>
@@ -54,7 +56,7 @@ public:
     // v1.0.80 src/client_restart.h kRestartReadySeconds and kRestartStopSeconds.
     static constexpr double kWindowStartSeconds = 20, kWindowEndSeconds = 2;
     static constexpr double kHandoverSeconds = 5;
-    static constexpr double kServerEndSeconds = 10;     // under launchd's own 20 s
+    static constexpr double kServerEndSeconds = core::boot::kServerEndMs / 1000.0;
     static constexpr double kSettledSeconds = 60;       // up this long, a child's next loss waits the least again
     static double backoff(int losses) { return std::min(30.0, static_cast<double>(1u << std::clamp(losses - 1, 0, 5))); }
 
@@ -78,6 +80,10 @@ public:
         if (s.life != Life::starting) return;
         s.life = Life::up;
         s.up_since = now;
+    }
+    // The server says that it is still opening its store: its time runs from now.
+    void opening(Child child, double now) {
+        if (child == Child::server && server_.life == Life::starting) server_.deadline = now + kServerStartSeconds;
     }
     // The window gave what it holds, and is ending.
     void handed_over(double now) {
@@ -152,11 +158,14 @@ public:
     // ---- The clock ----
 
     // One thing that is due, if any; call it until it says nothing.
-    Turn turn(double now) {
+    Turn turn(double now, std::uint64_t saving_ms = 0) {
         for (Slot* s : {&server_, &window_}) {
             if (s->life == Life::up && now - s->up_since >= kSettledSeconds) s->losses = 0;
         }
-        if (late(server_, now)) return give_up(Child::server, now, Turn::server_late);
+        // Only a leaving server gets this allowance. Keep its original deadline, so polling cannot renew it.
+        const double extra = server_.life == Life::leaving
+            ? static_cast<double>(core::boot::server_end_ms(saving_ms) - core::boot::kServerEndMs) / 1000.0 : 0;
+        if (late(server_, now - extra)) return give_up(Child::server, now, Turn::server_late);
         if (late(window_, now) || (asked_ && now >= window_.deadline)) return give_up(Child::window, now, Turn::window_late);
         if (late(next_, now) && !asked_) return give_up(Child::next, now, Turn::next_late);
         if (late(old_, now)) return give_up(Child::old, now, Turn::old_late);

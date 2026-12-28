@@ -294,25 +294,32 @@ app_drivers_tlc(app_drivers_tlc_usage_book_trace_faulty_restartwipe UsageBookTra
                 PROPERTY TraceMatches WALK app_drivers_usage_book_walk DATA UsageBookTraceData SEED 1 STEPS 200
                 FAULTY restartwipe)
 
-# What a server's restart leaves owed (DriverSessionManager::start_owed_work): the model, its reversed witnesses, and the
-# trace walk over the real manager, whose server is stopped and opened again; each faulty walk must be refused.
+# How a session carries on by itself after a failure (recovery.cpp, start_owed_work): the model, its reversed witnesses,
+# and the trace walk over the real manager, whose drivers die, fail and hang and whose server is stopped and opened
+# again; each faulty walk must be refused.
 app_drivers_tlc(app_drivers_tlc_owed_work AppOwedWork AppOwedWork.cfg pass NODEADLOCK)
 foreach(w NeverStarts:OwedStarts StartsStopped:StoppedOpensNothing ToldTwice:ToldOnce ForgetsChildren:CutIsTold
-          StartsForever:StartsBounded)
+          StartsForever:StartsBounded NoRecovery:CutIsTold AtOnce:RetrySpaced RecoversForever:RetriesBounded
+          ForgetsGoOn:CutIsTold IdleDown:DownIsOwed HungStop:StopEnds Strands:WaitingIsOwed
+          NeverDue:RecoversInTime LosesQueue:NothingLost
+          RefusalCounts:RefusedCountsNothing FailureWaits:FailedIsTried)
     string(REPLACE ":" ";" parts "${w}")
     list(GET parts 0 witness)
     list(GET parts 1 property)
     app_drivers_tlc(app_drivers_tlc_owed_work_${witness} AppOwedWork witnesses/WOwedWork${witness}.cfg
                     invariant PROPERTY ${property} NODEADLOCK)
 endforeach()
-foreach(seed 1 2 3 4 5 6 7 8)
+# The walk fails, before TLC, on a seed that misses a state it is for, and prints which count was 0: so these are the
+# first eight seeds that reach them all. Seeds 1 to 14, the others too, were each accepted by the model (24 December).
+foreach(seed 3 6 7 9 13 16 17 20)
     app_drivers_tlc(app_drivers_tlc_owed_work_trace_${seed} AppOwedWorkTrace AppOwedWorkTrace.cfg pass
-                    WALK app_drivers_owed_work_walk DATA AppOwedWorkTraceData SEED ${seed} STEPS 600)
+                    WALK app_drivers_owed_work_walk DATA AppOwedWorkTraceData SEED ${seed} STEPS 1600)
 endforeach()
-foreach(fault neverstarts toldtwice forgetschildren startsstopped startsforever)
+foreach(fault neverstarts toldtwice forgetschildren startsstopped startsforever norecovery atonce recoversforever forgetsgoon
+              idledown hungstop strands)
     app_drivers_tlc(app_drivers_tlc_owed_work_trace_faulty_${fault} AppOwedWorkTrace AppOwedWorkTrace.cfg
                     invariant PROPERTY TraceMatches NODEADLOCK
-                    WALK app_drivers_owed_work_walk DATA AppOwedWorkTraceData SEED 6 STEPS 600 FAULTY ${fault})
+                    WALK app_drivers_owed_work_walk DATA AppOwedWorkTraceData SEED 3 STEPS 1600 FAULTY ${fault})
 endforeach()
 
 # Swap row 3.10: an upgrade's drain (app/drivers/upgrade_drain.h). The model, its reversed witnesses, and the trace walk
@@ -364,6 +371,16 @@ endforeach()
 
 # The person's empty Enter with prompts queued (app/drivers/take_queue.cpp), ported with v1's models/TakeQueue.tla.
 app_drivers_tlc(app_drivers_tlc_take_queue AppTakeQueue AppTakeQueue.cfg pass NODEADLOCK)
+# A server that stops ends its drivers (app/drivers/driver_ending.h).
+app_drivers_tlc(app_drivers_tlc_driver_ending AppDriverEnding AppDriverEnding.cfg pass NODEADLOCK)
+app_drivers_tlc(app_drivers_tlc_driver_ending_no_time AppDriverEnding witnesses/WAppDriverEndingNoTime.cfg invariant
+                PROPERTY HasItsTime NODEADLOCK)
+foreach(seed 1 2 3)
+    app_drivers_tlc(app_drivers_tlc_driver_ending_trace_${seed} AppDriverEndingTrace AppDriverEndingTrace.cfg pass
+                    WALK app_drivers_driver_ending_walk DATA AppDriverEndingTraceData SEED ${seed} STEPS 300)
+endforeach()
+app_drivers_tlc(app_drivers_tlc_driver_ending_trace_hasty AppDriverEndingTrace AppDriverEndingTrace.cfg deadlock
+                WALK app_drivers_driver_ending_walk DATA AppDriverEndingTraceData SEED 1 STEPS 300 FAULTY hasty)
 app_drivers_tlc(app_drivers_tlc_take_queue_drop AppTakeQueue witnesses/WAppTakeQueueDrop.cfg invariant PROPERTY OnceInOrder)
 app_drivers_tlc(app_drivers_tlc_take_queue_single AppTakeQueue witnesses/WAppTakeQueueSingle.cfg invariant PROPERTY JoinTakesAll)
 app_drivers_tlc(app_drivers_tlc_take_queue_stop_agents AppTakeQueue witnesses/WAppTakeQueueStopAgents.cfg invariant PROPERTY KeepsAgents)
@@ -398,3 +415,25 @@ endforeach()
 app_drivers_tlc(app_drivers_tlc_session_record_trace_forgot AppSessionRecordTrace AppSessionRecordTrace.cfg invariant
                 PROPERTY Matches NODEADLOCK
                 WALK app_drivers_session_record_walk DATA AppSessionRecordTraceData SEED 1 STEPS 400 FAULTY forgot)
+
+# What a driver started, ended with it and told to the AI (ended_work.h, driver_jobs.cpp): the model, a reversed witness
+# for each wrong code it must refuse, and the trace walk over the real manager, two faulty walks refused.
+app_drivers_tlc(app_drivers_tlc_ended_work AppEndedWork AppEndedWork.cfg pass NODEADLOCK)
+app_drivers_tlc(app_drivers_tlc_ended_work_group_only AppEndedWork witnesses/WAppEndedWorkGroupOnly.cfg invariant PROPERTY NoGhost)
+app_drivers_tlc(app_drivers_tlc_ended_work_whole_tree AppEndedWork witnesses/WAppEndedWorkWholeTree.cfg invariant PROPERTY Spared)
+app_drivers_tlc(app_drivers_tlc_ended_work_unstored_stop AppEndedWork witnesses/WAppEndedWorkUnstoredStop.cfg invariant
+                PROPERTY UnknownOnce)
+app_drivers_tlc(app_drivers_tlc_ended_work_one_step AppEndedWork witnesses/WAppEndedWorkOneStep.cfg invariant PROPERTY Told)
+app_drivers_tlc(app_drivers_tlc_ended_work_keeps_finished AppEndedWork witnesses/WAppEndedWorkKeepsFinished.cfg invariant
+                PROPERTY NoOldNews)
+app_drivers_tlc(app_drivers_tlc_ended_work_evidence_in_memory AppEndedWork witnesses/WAppEndedWorkEvidenceInMemory.cfg
+                invariant PROPERTY Told)
+foreach(seed 1 2 3 4)
+    app_drivers_tlc(app_drivers_tlc_ended_work_trace_${seed} AppEndedWorkTrace AppEndedWorkTrace.cfg pass
+                    WALK app_drivers_ended_work_walk DATA AppEndedWorkTraceData SEED ${seed} STEPS 300)
+endforeach()
+foreach(fault guessed unstored)
+    app_drivers_tlc(app_drivers_tlc_ended_work_trace_faulty_${fault} AppEndedWorkTrace AppEndedWorkTrace.cfg
+                    invariant PROPERTY Matches
+                    WALK app_drivers_ended_work_walk DATA AppEndedWorkTraceData SEED 1 STEPS 300 FAULTY ${fault})
+endforeach()

@@ -30,6 +30,10 @@ public:
     ProcessPeer(std::string root, window::Presenter& presenter, boot::Clock& clock, std::int64_t beat_every_ms = 1000);
     ~ProcessPeer() override;
 
+    // Every pair ends as at an ordinary stop: asked, waited for, and killed only when its time is up. stop_pair, which the
+    // supervisor calls for a side that failed, hung or was replaced, kills at once.
+    void end_all();
+
     Status start_pair(PairId pair, const std::string& build_id, const std::string& app_dir,
                       const std::vector<std::uint8_t>& handover) override;
     Status start_pair_limited(PairId pair, const std::string& build_id, const std::string& app_dir,
@@ -59,6 +63,8 @@ public:
 private:
     struct Side {
         platform::Handle conn;
+        platform::Handle said;      // its standard output: IFACE, then REFUSED on failure or a login save notice at stop
+        std::string said_text;      // the end of what it said there
         platform::Process proc;
         std::unique_ptr<interface::Session> session;
         bool ready = false;
@@ -73,6 +79,7 @@ private:
         bool drain_pending = false;
         bool handed_over = false;
         Status drain_result;
+        std::vector<interface::Message> for_sibling;  // said to the other side before that one was ready, in order
     };
     struct Pair {
         std::string build_id;
@@ -86,6 +93,7 @@ private:
     void pump(PairId pair, Pair& p, std::int64_t now, bool awaiting_drain = false);
     void ended(PairId pair, Side& side, int r, const std::string& why, const platform::ExitStatus* known = nullptr);
     void push(PairId pair, int r, AppEvent::Kind kind);
+    static bool refused_open(Side& side, int wait_ms, std::string& why);
     static void stop(Pair& p);
     void handle_process_request(PairId pair, Side& side, const interface::ProcessRequest& req);
     Status send_process_notice(PairId pair, Side& side, const interface::ProcessNotice& notice, platform::native_handle h = platform::invalid_handle);

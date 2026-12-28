@@ -1,4 +1,5 @@
 #include "app/engine/application_pair.h"
+#include "core/boot/login_save_notice.h"
 
 #include "app/engine/client_channel.h"
 #include "app/engine/composer_caret_channel.h"
@@ -62,15 +63,19 @@ ci::Limits limits() {
 struct ApplicationPair::Process {
     explicit Process(ci::Side s, bool gives) : side(s), expects_handover(gives) {}
 
-    // Hello was taken, and the handover, where it waits for one, was sent: what is sent now it reads once it is ready.
-    bool can_take() const { return greeted && !expects_handover; }
+    // Hello was taken, and the handover, where it waits for one, was sent. A server is given nothing more until it is ready:
+    // it says hello before it opens its store, and reads nothing meanwhile.
+    bool can_take() const { return greeted && !expects_handover && (ready || side == ci::Side::window); }
     cp::Status send(const ci::Message& m) { return session.send(connection, m); }
 
     ci::Side side;
     bool expects_handover;
     bool greeted = false;
+    bool ready = false;
     ci::Session session{ci::Role::core, limits()};
     cp::Handle connection;
+    cp::Handle status;
+    core::boot::LoginSaveNotice notice;
     cp::Process process;    // destroyed first: it ends the child, whatever it still does
 };
 
@@ -105,10 +110,13 @@ void ApplicationPair::start(Child child, bool handover) {
     auto p = std::make_unique<Process>(side, handover);
     cp::SpawnOptions spawn;
     spawn.argv = options_.command(side, handover);
-    cp::Handle app_end;
+    cp::Handle app_end, status_end;
     cp::Status st = cp::local_pair(p->connection, app_end);
+    // This server-only pair survives the close that asks it to stop.
+    if (st.ok() && child == Child::server) st = cp::local_pair(p->status, status_end);
     if (st.ok()) {
         spawn.handles = {{0, app_end.get()}};
+        if (status_end.valid()) spawn.handles.push_back({1, status_end.get()});
         if (const auto err = cp::standard_handle(2); err != cp::invalid_handle) spawn.handles.push_back({2, err});
         st = cp::Process::spawn(spawn, p->process);
     }
@@ -210,7 +218,9 @@ void ApplicationPair::carry_out() {
             }
         }
         const double now = AwakeClock::seconds();
-        const auto turn = keeper_.turn(now);
+        const auto saving = server_ && keeper_.life(Child::server) == Life::leaving
+            ? server_->notice.read(server_->status) : 0;
+        const auto turn = keeper_.turn(now, saving);
         if (turn == AppKeeper::Turn::nothing) return;
         const char* late = turn == AppKeeper::Turn::server_late ? "the application server"
             : turn == AppKeeper::Turn::window_late || turn == AppKeeper::Turn::next_late ? "the application window" : nullptr;
@@ -320,9 +330,6 @@ cp::Status ApplicationPair::greet(Child child) {
         p.expects_handover = false;
         if (auto st = p.send(m); !st.ok()) return st;
     }
-    if (child == Child::server) {
-        for (auto& m : std::exchange(held_, {})) if (auto st = p.send(m); !st.ok()) return st;
-    }
     keeper_.hello(child, AwakeClock::seconds());
     return {};
 }
@@ -343,6 +350,10 @@ cp::Status ApplicationPair::read(Child child) {
     if (m.kind == ci::MessageKind::ready) {
         if (m.ready.side != p.side) return {cp::Code::invalid, 0, "ready named the other side"};
         keeper_.ready(child, AwakeClock::seconds());
+        p.ready = true;
+        if (child == Child::server) {
+            for (auto& held : std::exchange(held_, {})) if (auto st = p.send(held); !st.ok()) return st;
+        }
         return {};
     }
     if (child == Child::server) return from_server(m);
@@ -351,7 +362,9 @@ cp::Status ApplicationPair::read(Child child) {
 }
 
 cp::Status ApplicationPair::from_server(ci::Message& m) {
-    if (m.kind == ci::MessageKind::channel && cc::is_link(m.channel, ci::ChannelOp::open)) {
+    if (m.kind == ci::MessageKind::channel && m.channel.name == ci::kOpeningChannel) {
+        keeper_.opening(Child::server, AwakeClock::seconds());
+    } else if (m.kind == ci::MessageKind::channel && cc::is_link(m.channel, ci::ChannelOp::open)) {
         link_.answered();
     } else if (pair_channel(m)) {
         // What it still says to a window that is gone is nobody's.

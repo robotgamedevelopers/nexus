@@ -50,12 +50,14 @@ public:
         return Status::ok();
     }
 
+    bool holds_pid() const override { return !collected_; }
     ProcessExit poll_exit() override {
+        collected_ = exited_;
         return ProcessExit{exited_, exit_status_, exit_signal_};
     }
 
     Status terminate(bool force) override {
-        if (!exited_) {
+        if (!exited_ && (force || !host_.ignore_term)) {
             exited_ = true;
             exit_signal_ = force ? 9 : 15;
         }
@@ -105,6 +107,7 @@ public:
     }
     std::size_t stdout_line_limit() const override { return reader_.max_line_bytes(); }
     void close_stdout() { stdout_closed_ = true; }
+    bool running() const { return !exited_; }
     void exit_with(int code) {
         if (!exited_) {
             exited_ = true;
@@ -120,6 +123,7 @@ private:
     bool stdin_closed_ = false;
     bool stdout_closed_ = false;
     bool exited_ = false;
+    bool collected_ = false;
     std::optional<int> exit_status_;
     std::optional<int> exit_signal_;
     proto::LineReader reader_;
@@ -167,8 +171,25 @@ void MockProcessHost::close_stdout_all() {
     for (auto* h : handles_) h->close_stdout();
 }
 
+std::size_t MockProcessHost::running() const {
+    return static_cast<std::size_t>(std::count_if(handles_.begin(), handles_.end(), [](const auto* h) { return h->running(); }));
+}
+
 void MockProcessHost::exit_all(int code) {
     for (auto* h : handles_) h->exit_with(code);
+}
+
+void MockProcessHost::signalled(JobSignal s) {
+    job_signals.push_back(s);
+    if (on_signal) {
+        on_signal(s);
+        return;
+    }
+    std::vector<JobRow> left;
+    for (auto& r : table) {
+        if (s.group ? r.pgid != s.id : r.pid != s.id) left.push_back(std::move(r));
+    }
+    table = std::move(left);
 }
 
 } // namespace nexus::app::drivers

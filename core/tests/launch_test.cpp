@@ -6,6 +6,8 @@
 #include <fstream>
 #include <thread>
 
+#include "boot/ordered_stop.h"
+#include "boot/login_save_notice.h"
 #include "boot_core.h"
 
 #if defined(_WIN32)
@@ -217,9 +219,9 @@ public:
     }
 };
 
-// A graceful stop waits 2 s of the launcher's clock for the build to end, not 200 counted sleeps: under a clock whose
-// 10 ms sleep lasts a 16 ms Windows timer tick it gives up after 125 sleeps (counted, it took 200, about 3.1 s). A
-// clock that never moves still ends, at the 200 tries. The build here ignores its lifeline, so each stop waits its
+// A graceful stop waits kCoreEndMs of the launcher's clock for the build to end (boot/ordered_stop.h), not a count of
+// sleeps: under a clock whose 10 ms sleep lasts a 16 ms Windows timer tick it gives up after fewer sleeps. A clock that
+// never moves still ends, at a try for each 10 ms. The build here ignores its lifeline, so each stop waits its
 // whole time and then kills it.
 void stop_waits() {
     std::printf("-- stop waits\n");
@@ -231,12 +233,43 @@ void stop_waits() {
     CHECK_OK(boot::launch(root, tick, options, ended, &tick_stop));
     boot::clear_stop_signal();
     CHECK(tick_stop.saw_termstop);
-    CHECK(tick.sleeps == 125);
+    CHECK(tick.sleeps == boot::kCoreEndMs / 16);
     CHECK_OK(boot::launch(root, frozen, options, ended, &frozen_stop));
     boot::clear_stop_signal();
     CHECK(frozen_stop.saw_termstop);
-    CHECK(frozen.sleeps == 200);
+    CHECK(frozen.sleeps == boot::kCoreEndMs / 10);
     CHECK(!has(id, "refused") && !has(id, "good"));
+}
+
+// The main application link has closed by now. Only the separate status pair is still open.
+void login_save_channel() {
+    platform::Handle parent, child;
+    CHECK_OK(platform::local_pair(parent, child));
+    boot::LoginSaveNotice notice;
+    CHECK(notice.read(parent) == 0);
+    boot::LoginSaveNotice::send(child, 1000);
+    CHECK(notice.read(parent) == 0);
+    boot::LoginSaveNotice::send(child, 17500);
+    CHECK(notice.read(parent) == 17500);
+    boot::LoginSaveNotice::send(child, 50000);
+    CHECK(notice.read(parent) == 17500);  // no second allowance
+    platform::Handle other, noisy;
+    CHECK_OK(platform::local_pair(other, noisy));
+    constexpr char line[] = "SAVING_LOGIN 50000\n";
+    CHECK_OK(platform::write_all(noisy, line, sizeof line - 1));
+    boot::LoginSaveNotice noise;
+    CHECK(noise.read(other) == 0);
+    // A split control frame is not a notice until complete. A claimed 50,001 ms is outside the contract.
+    for (const auto low : {0x50, 0x51}) {
+        platform::Handle reader, writer;
+        CHECK_OK(platform::local_pair(reader, writer));
+        const std::uint8_t bytes[] = {0, 'N', 'X', 'L', 'S', 1, 0xc3, static_cast<std::uint8_t>(low)};
+        boot::LoginSaveNotice split;
+        CHECK_OK(platform::write_all(writer, bytes, sizeof bytes - 1));
+        CHECK(split.read(reader) == 0);
+        CHECK_OK(platform::write_all(writer, bytes + sizeof bytes - 1, 1));
+        CHECK(split.read(reader) == (low == 0x50 ? 50000u : 0u));
+    }
 }
 
 // The lifeline: a launcher that dies (here killed, its group with it) takes its build with it, though the build
@@ -291,6 +324,7 @@ int main(int argc, char** argv) {
     deaths();
     refusals();
     stop_waits();
+    login_save_channel();
     lifeline(self);
     return check::finish("core_launch_test");
 }

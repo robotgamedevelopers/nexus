@@ -63,7 +63,7 @@ bus::WakeDeliveryOutcome EngineBusWakeSink::deliver(const bus::WakeDeliveryReque
             out.retry_at_ms = hold.until_ms != 0 ? hold.until_ms : bus::kRetryOnNewMail;
             return out;
         }
-        if (snap->starts_held && !req.new_mail) {
+        if ((snap->starts_held || drivers_.start_is_refused(sid)) && !req.new_mail) {
             out.kind = bus::WakeDeliveryOutcome::Kind::FailedStart;
             out.detail = wake_failed(req.recipient_ai);
             out.retry_at_ms = bus::kRetryOnNewMail;
