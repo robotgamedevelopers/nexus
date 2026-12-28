@@ -1088,7 +1088,7 @@ private:
     void park_at_shutdown(Runtime& rt, bool graceful);
     Status persist_shutdown_session(Runtime& rt);
     void store_driver_end(Runtime& rt);
-    void poll_reaps(std::uint64_t now_ms);
+    void poll_reaps(std::uint64_t now_ms, bool ending_server = false);
     bool old_driver_ending(const std::string& session_id) const;
     // A start that cannot wait for the old driver's grace: it is KILLed now, so two never run on one conversation.
     void kill_old_drivers(const std::string& session_id);
