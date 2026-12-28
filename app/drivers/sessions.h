@@ -1080,6 +1080,7 @@ private:
     bool session_is_live(const std::string& session_id) const;
     void park_stopped_driver(Runtime& rt, std::uint64_t now_ms, bool graceful = false);
     void park_at_shutdown(Runtime& rt, bool graceful);
+    Status persist_shutdown_session(Runtime& rt);
     void store_driver_end(Runtime& rt);
     void poll_reaps(std::uint64_t now_ms);
     bool old_driver_ending(const std::string& session_id) const;
