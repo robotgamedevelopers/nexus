@@ -483,7 +483,6 @@ void typed_new_and_close(const char* root) {
 // has for it, which nothing shows; asked for once though its answer was lost.
 void a_new_session(const char* root) {
     Rig r(root);
-    const auto first = r.shown();
     const auto second = r.another();
     r.act(sync::kCmdSessionSetModel, second, "opus");
     r.act(sync::kCmdSessionSetAccount, second, "home");
