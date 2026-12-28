@@ -55,6 +55,16 @@ if(NEXUS_WALL_TESTS)
     add_test(NAME app_wall_test COMMAND wall_test WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/wall_test)
     set_tests_properties(app_wall_test PROPERTIES TIMEOUT 120)
 
+    if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+        add_library(wall_map_fixture SHARED tests/wall_map_fixture.cpp)
+        target_compile_options(wall_map_fixture PRIVATE ${wall_warnings})
+        add_dependencies(wall_test wall_map_fixture)
+        add_test(NAME app_wall_darwin_executable_mapping_test
+                 COMMAND wall_test --darwin-executable-mapping $<TARGET_FILE:wall_map_fixture>
+                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/wall_test)
+        set_tests_properties(app_wall_darwin_executable_mapping_test PROPERTIES LABELS functional TIMEOUT 30)
+    endif()
+
     add_executable(wall_walk tests/wall_walk.cpp)
     target_link_libraries(wall_walk PRIVATE nexus_app_wall)
     target_include_directories(wall_walk PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
