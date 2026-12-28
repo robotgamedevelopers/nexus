@@ -94,6 +94,13 @@ int main() {
     auto stranger = tab(H::Codex, "");
     stranger.ai_name = "nobody";
     starts(r, stranger, __LINE__);  // not the roster's to judge
+    // A roster with something set aside: who is not in it is not known, and nothing is started on what was.
+    auto incomplete = r;
+    incomplete.incomplete = true;
+    refuses(incomplete, stranger, "what ais.json says of nobody cannot be used", __LINE__);
+    refuses(incomplete, tab(H::Codex, "sub", "no-more"), "instance no-more, which ais.json does not name", __LINE__);
+    starts(incomplete, tab(H::Codex, "sub", "barn"), __LINE__);
+    starts(incomplete, tab(H::Codex, "sub"), __LINE__);
     starts(r, tab(H::Mock, ""), __LINE__);
 
     std::printf("app_engine_tab_start_unit_test: %d checks, %d failed\n", g_checks, g_fails);

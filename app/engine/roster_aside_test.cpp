@@ -1026,6 +1026,8 @@ void test_a_mistake_goes_back_to_the_last_files() {
     open("bee comes back beside a mistake", rest, "dot.ted");
     write_text(ais_json, R"({"version":2,"ais":[{"name":"ada","accounts":["pat"],"admin":"yes"},{"name":"cy","admin":true}]})");
     open("admin is no yes", rest, "\"admin\" that is not a boolean");
+    write_text(ais_json, R"({"version":2,"ais":[{"name":"Ada","accounts":["pat"],"default":"pat","admin":true},{"name":"cy"}]})");
+    open("a name in other letters", rest, "an AI keeps its name");
     fs::remove(ais_json);
     open("one file is gone", rest, "empty or missing");
     fs::remove(accounts_json);
@@ -1112,6 +1114,26 @@ void test_a_prompt_to_a_set_aside_ai_waits() {
         for (int i = 0; i < 5; ++i) (void)eng.tick_bus();
         CHECK(times(eng, bee) == 0);
         CHECK(times(eng, ada) == 1);    // the others go on
+        // Whatever would start bee's driver meets the same door: a message from another AI, its account's credits, a start.
+        const auto of_bee = [&] {
+            return std::count_if(host.spawned_specs().begin(), host.spawned_specs().end(),
+                                 [](const auto& spec) { return spec.cwd.find("/work/bee") != std::string::npos; });
+        };
+        const auto before = of_bee();
+        nexus::app::bus::SendRequest mail;
+        mail.from_session = std::stoull(ada);
+        mail.to = "bee";
+        mail.subject = "wake";
+        mail.body = "are you there";
+        CHECK(eng.bus().send(mail).status.ok);
+        for (int i = 0; i < 5; ++i) (void)eng.tick_bus();
+        CHECK(of_bee() == before);
+        (void)eng.drivers().clear_account_credits("pat");
+        for (int i = 0; i < 5; ++i) (void)eng.tick_bus();
+        CHECK(of_bee() == before);
+        const auto started = eng.drivers().start_driver(bee);
+        CHECK(!started.is_ok() && started.message().find("ais.json says of bee cannot be used") != std::string::npos);
+        CHECK(of_bee() == before);
         CHECK(left(eng) == 1);
         eng.close();
     }

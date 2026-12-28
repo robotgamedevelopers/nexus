@@ -3081,6 +3081,7 @@ Status UnifiedServerEngine::fill_launch_roster(const ConfiguredRoster& loaded, c
     next.subscriptions = loaded.subscriptions;
     next.programs = programs;
     next.host_name = local_host_name();
+    next.incomplete = loaded.incomplete;
     next.machine = server_machine(cfg_.machine_name, next.host_name);
     const bus::BusState state = bus_->snapshot();
     const std::set<std::string> running = drivers_->seats_with_live_processes();
@@ -4188,8 +4189,9 @@ store::Status UnifiedServerEngine::dispatch_window_prompts(std::uint64_t now_ms)
         // Its AI is set aside, which is unknown and not removed: what the person sent it waits for the entry to be mended.
         if (!roster_incomplete_) return false;
         const auto* session = drivers_->session(row.session_id);
-        return session == nullptr ||
-               std::find(roster_ais_.begin(), roster_ais_.end(), session->config.ai_name) == roster_ais_.end();
+        // An act on a session that is not here (one to be loaded) says itself whether it can be done.
+        if (session == nullptr) return row.action.empty();
+        return std::find(roster_ais_.begin(), roster_ais_.end(), session->config.ai_name) == roster_ais_.end();
     });
     if (!drained.is_ok()) recover_prompts_ = true;
     return drained;
@@ -4573,6 +4575,7 @@ Status UnifiedServerEngine::reload_configured_roster() {
     keep_last_roster(cfg_.state_dir, loaded);
     roster_files_present_ = true;
     roster_incomplete_ = loaded.incomplete;
+    launch_roster_.incomplete = loaded.incomplete;
     roster_owner_ = std::move(loaded.owner);
     roster_org_ = std::move(loaded.workspace_org);
     roster_admin_ = std::move(loaded.admin_name);

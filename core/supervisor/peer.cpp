@@ -24,10 +24,9 @@ constexpr int kMaxUnanswered = 8;
 // What one side may say to the other before that one is ready: a greeting and what was typed.
 constexpr std::size_t kMaxKeptForSibling = 4096;
 
-// What the two sides say to each other, by its names (app/engine/application_pair.cpp pair_channel): the sync and the terminals.
+// What the two sides say to each other.
 bool passes_on(const interface::Message& m) {
-    return m.kind == interface::MessageKind::channel &&
-           (m.channel.name.rfind("app.pair.sync.", 0) == 0 || m.channel.name == "app.pair.terminals");
+    return m.kind == interface::MessageKind::channel && m.channel.name.rfind("app.pair.sync.", 0) == 0;
 }
 
 AppRole role_of(int r) {

@@ -45,8 +45,9 @@ const char* name_of(AppKeeper::Child child) {
 // The sync between the two children, which is passed on: by its names, and not whatever a child calls app.pair.*.
 bool pair_channel(const ci::Message& m) {
     if (m.kind != ci::MessageKind::channel) return false;
-    const auto& name = m.channel.name;
-    return name == "app.pair.terminals" || name == "app.pair.sync.state" || name == "app.pair.sync.cmd" || name == "app.pair.sync.blob" || name == "app.pair.sync.private";
+    for (const char* name : {"app.pair.sync.state", "app.pair.sync.cmd", "app.pair.sync.blob", "app.pair.sync.private", "app.pair.sync.term"})
+        if (m.channel.name == name) return true;
+    return false;
 }
 
 // What a message held here costs: all of it, for a window may send many that say nothing.

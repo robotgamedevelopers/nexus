@@ -34,6 +34,7 @@ struct LaunchRoster {
     std::set<std::string> unconfirmed_homes;           // existing homes without a binding in an incomplete roster
     std::string machine;
     std::string host_name;
+    bool incomplete = false;    // an AI or an instance that is not here is unknown, and nothing is started on what it was
 };
 
 [[nodiscard]] std::string home_key(drivers::Harness harness, const std::string& ai);

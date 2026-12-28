@@ -591,9 +591,19 @@ OpenRosterDecision decide_open_roster(std::string_view accounts_json, std::strin
 OpenRosterDecision choose_open_roster(std::string_view accounts_json, std::string_view ais_json,
                                       const std::optional<RosterTexts>& last, std::string_view os_owner) {
     OpenRosterDecision now = decide_open_roster(accounts_json, ais_json, os_owner);
-    if (!now.incomplete || !last || (last->accounts == accounts_json && last->ais == ais_json)) return now;
+    if (!last || (last->accounts == accounts_json && last->ais == ais_json)) return now;
     OpenRosterDecision was = decide_open_roster(last->accounts, last->ais, os_owner);
     if (!was.accounts_object || !was.ais_object) return now;
+    // One name in other letters is the same AI to the bus and to a disk that ignores case, and another to the vault: its key's
+    // file would be written over, and what the key opens be lost with it.
+    for (const auto& ai : now.registry.ais) {
+        for (const auto& old : was.registry.ais) {
+            if (ai.name != old.name && bus::ascii_lower(ai.name) == bus::ascii_lower(old.name))
+                add_notice(now, "nexus-server: ais.json: the AI \"" + ai.name + "\" is the \"" + old.name +
+                                    "\" of before in other letters, and an AI keeps its name");
+        }
+    }
+    if (!now.incomplete) return now;
     // What was set aside before too is no new mistake: it does not hold up the rest of an edit.
     std::vector<std::string> wrong;
     for (const std::string& line : now.notices) {
