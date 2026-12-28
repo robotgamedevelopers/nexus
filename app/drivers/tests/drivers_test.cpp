@@ -2262,7 +2262,8 @@ void test_posix_handover_preserves_partial_stdout() {
     std::unique_ptr<ProcessHandle> duplicate;
     CHECK(host->adopt(repeated_claim, duplicate).code() == Status::Code::Refused);
     CHECK(!duplicate);
-    CHECK(proc->write_line("continue").is_ok());
+    const ProcessWriteResult written = proc->write_line_with_evidence("continue");
+    CHECK(written.status.is_ok() && !written.definitely_unwritten);
 
     std::vector<std::string> output;
     for (int i = 0; i < 50 && !eof; ++i) {
@@ -6486,11 +6487,13 @@ void test_sigpipe_on_exited_driver_does_not_kill_server_c3() {
     CHECK(observed == 0);
     CHECK(info.si_pid != 0);
     CHECK(proc->poll_exit().exited);
-    // Writing to the dead child's stdin MUST return Failed (EPIPE), never kill the process with SIGPIPE (141)!
-    const Status ws = proc->write_line(R"({"kind":"prompt","text":"after-exit"})");
-    CHECK(!ws.is_ok());
-    CHECK(ws.code() == Status::Code::Failed);
-    CHECK(ws.message().find("EPIPE") != std::string::npos);
+    // The first write to the dead child's stdin fails before a byte can cross the pipe.
+    // The failed write also closes the parent descriptor, so a second line is known unwritten too.
+    const ProcessWriteResult broken = proc->write_line_with_evidence(R"({"kind":"prompt","text":"after-exit"})");
+    CHECK(broken.status.code() == Status::Code::Failed && broken.definitely_unwritten);
+    CHECK(broken.status.message().find("EPIPE") != std::string::npos);
+    const ProcessWriteResult closed = proc->write_line_with_evidence(R"({"kind":"prompt","text":"after-close"})");
+    CHECK(closed.status.code() == Status::Code::Failed && closed.definitely_unwritten);
     std::printf("  PASS test_sigpipe_on_exited_driver_does_not_kill_server_c3\n");
 #endif
 }
