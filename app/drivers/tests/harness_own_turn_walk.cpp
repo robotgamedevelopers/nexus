@@ -138,6 +138,9 @@ int main(int argc, char** argv) {
                 break;
             case 7:
                 if (!r.snap().credits.holds(r.now) || dice.roll(2) != 0) break;
+                // A stopped turn that is still running does not last so long: its own deadline ends it first (recovery.cpp;
+                // the model of the stop has it).
+                if (r.snap().stopped_by_person && r.snap().open_turn != 0) break;
                 r.now += 101'000;
                 good = r.poll() && r.poll();
                 op = "holdends";
