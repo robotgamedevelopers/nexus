@@ -1741,7 +1741,7 @@ void test_committed_head_instructions_and_memory_md() {
                               "/System/Volumes/Data" + server_home.string() + "/.nexus/core").is_ok());
 
     const std::string full = compose_startup_context(Harness::Antigravity, res.prompt_text, mem_txt,
-                                                     "/proj", true, true);
+                                                     "/proj", true, true, false);
     CHECK(full.find("# MEMORY.md") != std::string::npos);
     CHECK(full.find("invoke_subagent") != std::string::npos);
 
@@ -2601,13 +2601,14 @@ void test_codex_failed_turn_keeps_driver_and_child() {
         R"({"method":"turn/completed","params":{"threadId":"root","turn":{"id":"second","status":"completed"}}})");
     poll(1005);
     const auto* recovered = mgr->session(cfg.session_id);
-    CHECK(recovered->open_turn == 0 && recovered->child_count == 0);
+    // The agent ended in the turn and the AI did not wait for it: its result opens the wake after it (own_turn_test).
+    CHECK(recovered->open_turn == 3 && recovered->open_turn_is_wake && recovered->child_count == 0);
     CHECK(!recovered->last_turn_errored && recovered->last_error_message.empty());
     CHECK(recovered->transcript.back().text == "Recovered");
     CHECK(mgr->driver_pid(cfg.session_id) == pid);
     CHECK(host.spawned_specs().size() == 1);
-    CHECK(methods == (std::vector<std::string>{"initialize", "initialized", "account/read", "thread/start",
-                                                "thread/goal/get", "turn/start", "turn/start"}));
+    CHECK(methods == (std::vector<std::string>{"initialize", "initialized", "account/read", "thread/start", "thread/goal/get",
+                                                "turn/start", "turn/start", "turn/start"}));
 }
 
 void test_codex_boot_waits_for_thread_before_first_prompt() {

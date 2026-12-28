@@ -1438,7 +1438,8 @@ Status PlatformWallEnforcer::wrap_with_plan(const wall::WallPolicySpec& pspec,
                                             std::vector<int>* driver_preserve_fds,
                                             std::vector<std::string>* out_env,
                                             const std::string& own_account,
-                                            const BrokerWallRequest* broker) const {
+                                            const BrokerWallRequest* broker,
+                                            std::string* wall_line) const {
     if (argv.empty()) {
         return Status{Code::invalid, 0, "wall refused: empty command argv"};
     }
@@ -1472,6 +1473,7 @@ Status PlatformWallEnforcer::wrap_with_plan(const wall::WallPolicySpec& pspec,
     if (plan.unwalled) {
         return Status{Code::invalid, 0, "wall refused: non-admin process cannot run unwalled"};
     }
+    if (wall_line != nullptr) *wall_line = plan.wall_line;
     if (plan.write_dirs.size() != expected_writes.size()) {
         return Status{Code::invalid, 0, "wall refused: write_dirs count mismatch in built plan"};
     }
@@ -2208,6 +2210,32 @@ Status place_keep_out(const std::vector<std::string>& kept_out, wall::WallPolicy
     return Status{};
 }
 
+#if defined(__APPLE__)
+// A limited AI, and an AI's own shell command, does not write what its git runs, or is told to run: a hook, or a config line
+// that names a program, would run outside the wall when somebody else uses git there (v1 codex_account.py
+// permission_settings, and Claude's own sandbox). Where .git is there at the start, so that an AI can still make its first;
+// and .git stays in its place, or a rename would take these out from under their paths. Commits, branches, tags and gc are
+// not touched. A .git that is no directory (a linked worktree's, a submodule's) names where the repository is: it is not
+// written at all (v1 wall.ts). The rules hold for any case of the names, and for names not there yet.
+void protect_existing_git_root(wall::WallPolicySpec& spec) {
+    const std::string git = canonical_clean(spec.ai_home) + "/.git";
+    struct stat st{};
+    if (::lstat(git.c_str(), &st) != 0) return;
+
+    const auto deny_write = [&](const std::string& path) {
+        if (std::find(spec.deny_write.begin(), spec.deny_write.end(), path) == spec.deny_write.end()) {
+            spec.deny_write.push_back(path);
+        }
+    };
+    if (S_ISDIR(st.st_mode)) {
+        for (const char* leaf : {"/hooks", "/config", "/commondir"}) deny_write(git + leaf);
+    } else {
+        deny_write(git);
+    }
+    spec.keep_in_place.push_back(git);
+}
+#endif
+
 #if !defined(_WIN32)
 // v1 env.ts claudeTmpOf and makeClaudeTmp: Claude's own temporary directory ($CLAUDE_CODE_TMPDIR), which must be short
 // for its sockets. v1 measured (2.1.322, with Claude's own sandbox on) that past 44 bytes for claude-<uid> in it Claude
@@ -2386,10 +2414,29 @@ Status PlatformWallEnforcer::wrap_seat_argv(const SeatWallRequest& req,
     wopts.net_tcp = req.net_tcp;
 
     wall::WallPolicySpec pspec;
+    if (!req.own_harness_reads.empty()) {
+        // Folders of the seat's own harness home (an Antigravity AI's answers that agy wrote to a file): the home is
+        // named so that the checks know them for the seat's own, and only these folders are granted.
+        pspec.own_harness_home = seat_harness_home(real_login_home_, drivers::Harness::Antigravity, req.seat_name);
+        wopts.read_dirs.insert(wopts.read_dirs.end(), req.own_harness_reads.begin(), req.own_harness_reads.end());
+    }
     if (Status bs = build_driver_policy(scfg, wopts, req.sibling_homes, pspec); !bs.ok()) {
         return bs;
     }
-    pspec.preflight_command = true;
+#if defined(__APPLE__)
+    if (req.own_command) protect_existing_git_root(pspec);
+#endif
+    pspec.preflight_command = !req.own_command;
+    pspec.scan_argv_for_secrets = !req.own_command;
+    pspec.ssh_stand_in_dir = req.stand_in_dir;
+    if (req.own_command) {
+        // As v1's project shell (project_tools.py shell_command, which names no --net-deny): any machine, any port, this
+        // machine's own too, and on Linux a server of its own. Not port 22: no wall of v2's has it (no_ssh). No Unix
+        // socket either, so no other AI's tools and no daemon that listens on one.
+        pspec.net_deny = false;
+        pspec.net_egress_tcp.clear();
+    }
+    if (req.own_command) pspec.explicit_env.push_back("HOME=" + pspec.tmp_dir);
     pspec.argv = argv;
 
     auto is_stripped_env_name = [](const std::string& name) -> bool {
@@ -2445,7 +2492,12 @@ Status PlatformWallEnforcer::wrap_seat_argv(const SeatWallRequest& req,
     add_baseline_env("USER", nullptr);
     add_baseline_env("LOGNAME", nullptr);
 
-    return wrap_with_plan(pspec, argv, nullptr, &preserve_fds, &environment);
+    const Status ws = wrap_with_plan(pspec, argv, nullptr, &preserve_fds, &environment, {}, nullptr, req.wall_line);
+#if defined(__linux__)
+    // What the command leaves behind stays its child, so that its end reaches it (process_tree.h).
+    if (ws.ok() && req.own_command) argv.insert(argv.begin() + 1, "--subreaper");
+#endif
+    return ws;
 }
 
 Status PlatformWallEnforcer::wrap_broker_argv(const BrokerWallRequest& req,
@@ -3104,24 +3156,7 @@ drivers::Status PlatformWallEnforcer::wrap_driver(const drivers::SessionConfig& 
 #endif
     pspec.deny_write = !lopts.wall.deny_write.empty() ? lopts.wall.deny_write : scfg.deny_write;
 #if defined(__APPLE__)
-    // A limited AI does not write what its git runs, or is told to run: a hook, or a config line that names a program,
-    // would run outside the wall when somebody else uses git there (v1 codex_account.py permission_settings, and
-    // Claude's own sandbox). Where .git is there at the start, so that an AI can still make its first; and .git stays in
-    // its place, or a rename would take these out from under their paths. Commits, branches, tags and gc are not touched.
-    // A .git that is no directory (a linked worktree's, a submodule's) names where the repository is: it is not written
-    // at all (v1 wall.ts). The rules hold for any case of the names, and for names not there yet.
-    if (lopts.wall.limited) {
-        const std::string git = canonical_clean(pspec.ai_home) + "/.git";
-        struct stat st{};
-        if (::lstat(git.c_str(), &st) == 0) {
-            if (S_ISDIR(st.st_mode)) {
-                for (const char* rel : {"/hooks", "/config", "/commondir"}) pspec.deny_write.push_back(git + rel);
-            } else {
-                pspec.deny_write.push_back(git);
-            }
-            pspec.keep_in_place.push_back(git);
-        }
-    }
+    if (lopts.wall.limited) protect_existing_git_root(pspec);
 #endif
     pspec.preflight_command = false;
     pspec.argv = argv;

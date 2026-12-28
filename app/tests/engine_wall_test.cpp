@@ -1310,6 +1310,65 @@ void test_walled_job_and_driver_enforcement() {
             CHECK(custom_enf.ensure_seat_tmp_dir("bob", bob_tmp_str).ok());
             write_file(fs::path(bob_tmp_str) / "secret.txt", "BOB_TMP_SECRET");
 
+#if defined(__APPLE__)
+            // Inspect the platform policy used by a confined project-shell request.
+            for (const bool gitfile : {false, true}) {
+                const fs::path project = ada_work / (gitfile ? "linked-fixture" : "repository-fixture");
+                fs::create_directories(project);
+                const std::string root = fs::canonical(project).string();
+                const std::string git = root + "/.git";
+                if (gitfile) write_file(git, "gitdir: ../gitfile-target\n");
+                else fs::create_directories(fs::path(git) / "hooks");
+
+                engine::SeatWallRequest shell_req;
+                shell_req.seat_name = "ada";
+                shell_req.working_directory = root;
+                shell_req.rw_paths = {root};
+                shell_req.own_command = true;
+                shell_req.deny_write = {git + "/hooks", git + "/config", git + "/commondir",
+                                        root + "/.mcp.json", root + "/.claude"};
+                bool seen = false;
+                custom_enf.set_post_build_plan_hook_for_test([&](nexus::app::wall::WallPlan& plan) {
+                    seen = true;
+                    const auto rule_parameter = [&](std::string_view prefix, const std::string& path) {
+                        for (const std::string& param : plan.darwin.params) {
+                            const auto eq = param.find('=');
+                            if (eq != std::string::npos && param.compare(0, prefix.size(), prefix) == 0 &&
+                                param.substr(eq + 1) == path) return param.substr(0, eq);
+                        }
+                        return std::string{};
+                    };
+                    const std::string pin = rule_parameter("PIN", git);
+                    CHECK(!pin.empty());
+                    CHECK(plan.darwin.profile_text.find(
+                              "(deny file-write-unlink (literal (param \"" + pin + "\")))") !=
+                          std::string::npos);
+                    const auto read_only = [&](const std::string& path) {
+                        const std::string key = rule_parameter("NOWRITE", path);
+                        return !key.empty() &&
+                               plan.darwin.profile_text.find(
+                                   "(deny file-write* (subpath (param \"" + key + "\")))") != std::string::npos;
+                    };
+                    CHECK(read_only(git) == gitfile);
+                    if (!gitfile) {
+                        CHECK(read_only(git + "/hooks"));
+                        CHECK(read_only(git + "/config"));
+                        CHECK(read_only(git + "/commondir"));
+                        CHECK(!read_only(git + "/index"));
+                    }
+                    CHECK(read_only(root + "/.mcp.json"));
+                    CHECK(read_only(root + "/.claude"));
+                });
+                std::vector<std::string> argv{"/bin/sh", "-c", "true"};
+                std::vector<std::string> env{"PATH=/usr/bin:/bin"};
+                std::vector<int> fds;
+                const auto status = custom_enf.wrap_seat_argv(shell_req, argv, env, fds);
+                custom_enf.set_post_build_plan_hook_for_test(nullptr);
+                for (int fd : fds) ::close(fd);
+                CHECK(status.ok() && seen);
+            }
+#endif
+
             // Positive: ada job & ada driver wrap cleanly in production layout under both default & custom core_root.
             jobs::WallSpec ada_ws;
             ada_ws.profile_id = "ada";

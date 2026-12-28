@@ -59,6 +59,9 @@ struct BrokerFleetRead {
     std::shared_ptr<std::set<std::string>> key_types;
     std::shared_ptr<std::mutex> key_types_mu;
     std::function<std::uint64_t()> now_ms;
+    // The registry's password, given to its program by a file in `private_dir` (the server's own) for that run alone.
+    std::shared_ptr<vault::SecretBytes> password;
+    std::string private_dir;
 };
 bool submit_fleet_read(AsyncJobCoordinator& jobs, AsyncConnectionTag conn, const broker::CallerContext& caller,
                        const std::string& host, const broker::BrokerDirectory& dir,

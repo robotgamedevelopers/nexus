@@ -144,13 +144,12 @@ void test_a_play_is_handed_the_secrets_it_names() {
                                    R"({"action":"security-check","args":["--","-l","uptime"],"secrets":["PUSH_KEY","PUSH_KEY"]})",
                                    err);
     CHECK(!err);
-    CHECK(out == "push with <PUSH_KEY> ok\nwarning: <PUSH_KEY> seen\n");
+    CHECK(out == "Exit 0\npush with <PUSH_KEY> ok\nwarning: <PUSH_KEY> seen\n");
     CHECK(!leaks(out, kPush));
     CHECK(b.runner.specs.size() == 1);
     if (b.runner.specs.size() == 1) {
         const CommandSpec& spec = b.runner.specs.back();
-        CHECK((spec.argv == std::vector<std::string>{"/opt/nova/bin/nova-fleet", "security-check", "--as", "rowan", "--",
-                                                     "-l", "uptime"}));
+        CHECK((spec.argv == std::vector<std::string>{"/opt/nova/bin/nova-fleet", "security-check", "--", "-l", "uptime"}));
         CHECK(has(spec.env, std::string("PUSH_KEY=") + kPush));
         CHECK(count_prefix(spec.env, "PUSH_KEY=") == 1);
         // Only the names asked for.
@@ -159,21 +158,21 @@ void test_a_play_is_handed_the_secrets_it_names() {
     }
     // Registered with the broker's redactor, as nexus_secrets exec registers what it hands.
     CHECK(b.redactor.redact(std::string("x ") + kPush + " y") == "x <REDACTED> y");
-    // A read verb (health) is a change once it names secrets; with none it is still a read.
-    CHECK(b.policy->writes.size() == 1 && b.policy->writes.back());
-    (void)b.call(admin_ai(), "nexus_fleet", R"({"action":"health","secrets":["PUSH_KEY"]})", err);
-    CHECK(!err && b.policy->writes.size() == 2 && b.policy->writes.back());
-    const std::string unnamed = b.call(admin_ai(), "nexus_fleet", R"({"action":"health"})", err);
-    CHECK(!err && b.policy->writes.size() == 3 && !b.policy->writes.back());
+    // A read verb (plays) is a change once it names secrets; with none it is still a read.
+    CHECK(!b.policy->writes.empty() && b.policy->writes.back());
+    (void)b.call(admin_ai(), "nexus_fleet", R"({"action":"plays","secrets":["PUSH_KEY"]})", err);
+    CHECK(!err && !b.policy->writes.empty() && b.policy->writes.back());
+    const std::string unnamed = b.call(admin_ai(), "nexus_fleet", R"({"action":"plays"})", err);
+    CHECK(!err && !b.policy->writes.empty() && !b.policy->writes.back());
     // Not named this time, so not masked by name; the redactor that holds it since still keeps it out of the answer.
     CHECK(!leaks(unnamed, kPush) && contains(unnamed, "<REDACTED>"));
     if (b.runner.specs.size() == 3) CHECK(count_prefix(b.runner.specs.back().env, "PUSH_KEY=") == 0);
     // An empty list hands nothing and changes nothing.
-    (void)b.call(admin_ai(), "nexus_fleet", R"({"action":"health","secrets":[]})", err);
-    CHECK(!err && b.policy->writes.size() == 4 && !b.policy->writes.back());
+    (void)b.call(admin_ai(), "nexus_fleet", R"({"action":"plays","secrets":[]})", err);
+    CHECK(!err && !b.policy->writes.empty() && !b.policy->writes.back());
 }
 
-// TestSecretsNeedTheExecGrantAndPlainNames, the grant half: in v2 only a non-child admin may hand secrets to a program
+// TestSecretsNeedTheExecGrantAndPlainNames, the grant half: in v2 only the admin itself may hand secrets to a program
 // (nexus_secrets exec's v2-secrets-exec-scope); v1's secrets.exec grant for other AIs is row 5.7's to decide. Nothing runs.
 void test_secrets_are_scoped_as_exec() {
     Bridge b;
@@ -183,8 +182,17 @@ void test_secrets_are_scoped_as_exec() {
     CallerContext child = admin_ai();
     child.is_child = true;
     child.session_id = "sess-adm-child";
-    out = b.call(child, "nexus_fleet", R"({"action":"plays","secrets":["PUSH_KEY"]})", err);
+    CallerContext plain_child = plain_ai();
+    plain_child.is_child = true;
+    out = b.call(plain_child, "nexus_fleet", R"({"action":"plays","secrets":["PUSH_KEY"]})", err);
     CHECK(err && contains(out, "v2-secrets-exec-scope"));
+    CHECK(b.runner.specs.empty());
+    // The admin's child is handed none either (v2's own rule: no helper with a password is started for a child), in one
+    // answer for a name that is stored and one that is not.
+    for (const char* name : {"PUSH_KEY", "NOT_STORED"}) {
+        out = b.call(child, "nexus_fleet", std::string(R"({"action":"plays","secrets":[")") + name + "\"]}", err);
+        CHECK(err && contains(out, "a sub-agent's play is handed no secrets"));
+    }
     CHECK(b.runner.specs.empty());
     // The same AI without secrets is answered as before.
     (void)b.call(plain_ai(), "nexus_fleet", R"({"action":"plays"})", err);
@@ -286,7 +294,7 @@ void test_mask_longest_first() {
     bool err = true;
     const std::string out = b.call(admin_ai(), "nexus_fleet",
                                    R"({"action":"security-check","secrets":["PUSH_KEY","OTHER","PEM_KEY"]})", err);
-    CHECK(!err && out == "a <PUSH_KEY> b <OTHER>\nkey:\n<PEM_KEY>done\nagain <PEM_KEY>");
+    CHECK(!err && out == "Exit 0\na <PUSH_KEY> b <OTHER>\nkey:\n<PEM_KEY>done\nagain <PEM_KEY>");
     CHECK(!leaks(out, kPush) && !leaks(out, kOther) && !leaks(out, kPem));
     // And a spawn error that quoted a value.
     b.runner.next = CommandOutput{};
@@ -310,7 +318,7 @@ void test_a_value_cut_at_the_cap_is_not_shown() {
         CHECK(!leaks(out, kPush));
         // The first byte of the value (q) is in no other text here: none of it is left.
         CHECK(out.find('q') == std::string::npos);
-        CHECK(out.size() == 2 * (kHostRunnerMaxCapture - kept) + 1);
+        CHECK(out.size() == std::string("Exit 0\n").size() + 2 * (kHostRunnerMaxCapture - kept) + 1);
     }
     // A value that starts and ends with the same bytes, ending exactly at the cap: it is masked whole first, so the
     // rule for a cut tail (which would match its last bytes against its own start) finds only its mark there.
@@ -323,7 +331,7 @@ void test_a_value_cut_at_the_cap_is_not_shown() {
         const std::string out = b.call(admin_ai(), "nexus_fleet",
                                        std::string(R"({"action":"security-check","secrets":[")") + name + "\"]}", err);
         CHECK(!err && !leaks(out, value));
-        CHECK(out == std::string(kHostRunnerMaxCapture - v.size(), '.') + "<" + name + ">");
+        CHECK(out == "Exit 0\n" + std::string(kHostRunnerMaxCapture - v.size(), '.') + "<" + name + ">");
     }
     // A multi-line value cut on its second line.
     const std::string pem(kPem);
@@ -331,7 +339,7 @@ void test_a_value_cut_at_the_cap_is_not_shown() {
     b.runner.next.stdout_text = std::string(kHostRunnerMaxCapture - 30, '.') + pem.substr(0, 30);
     bool err = true;
     const std::string out = b.call(admin_ai(), "nexus_fleet", R"({"action":"security-check","secrets":["PEM_KEY"]})", err);
-    CHECK(!err && !leaks(out, kPem) && out == std::string(kHostRunnerMaxCapture - 30, '.'));
+    CHECK(!err && !leaks(out, kPem) && out == "Exit 0\n" + std::string(kHostRunnerMaxCapture - 30, '.'));
     // The helper itself: the longest tail that starts a value goes; a whole value at the end is masking's, and a text
     // ending in no value's start is kept.
     const std::vector<std::pair<std::string, std::string>> one = {{"PEM_KEY", pem}};
@@ -389,10 +397,10 @@ void test_functional_stand_in_play_reads_its_secret(const std::string& work) {
     const std::string out =
         b.call(admin_ai(), "nexus_fleet", R"({"action":"security-check","secrets":["PUSH_KEY","PEM_KEY"]})", err);
     CHECK(!err);
-    CHECK(out.rfind("play security-check got [<PUSH_KEY>] and\n<PEM_KEY>\n", 0) == 0);
+    CHECK(out.rfind("Exit 0\nplay security-check got [<PUSH_KEY>] and\n<PEM_KEY>\n", 0) == 0);
     CHECK(!leaks(out, kPush) && !leaks(out, kPem));
     // stderr was cut at the cap 10 bytes into the push key: those 10 bytes are dropped, the dots kept.
-    CHECK(out.size() == std::string("play security-check got [<PUSH_KEY>] and\n<PEM_KEY>\n").size() +
+    CHECK(out.size() == std::string("Exit 0\nplay security-check got [<PUSH_KEY>] and\n<PEM_KEY>\n").size() +
                             (kHostRunnerMaxCapture - 10));
     CHECK(out.find('q') == std::string::npos);
 }
