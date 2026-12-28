@@ -34,6 +34,8 @@ public:
     bool refuse_writes = false;
     bool refuse_spawns = false;
     int spawn_tries = 0;
+    std::string reject_frame_once;
+    int rejected_frames = 0;
     Status spawn(const HarnessLaunchSpec& spec, const std::vector<int>& fds,
                  std::unique_ptr<ProcessHandle>& out) override {
         ++spawn_tries;
@@ -45,11 +47,23 @@ public:
     }
 
 private:
+    bool rejects(std::string_view line) {
+        if (reject_frame_once.empty() || line.find(reject_frame_once) == std::string_view::npos) return false;
+        reject_frame_once.clear();
+        ++rejected_frames;
+        return true;
+    }
+
     class Handle final : public ProcessHandle {
     public:
         Handle(std::unique_ptr<ProcessHandle> h, FaultyHost& host) : h_(std::move(h)), host_(host) {}
         Status write_line(std::string_view line) override {
-            return host_.refuse_writes ? Status::failed("driver stdin closed") : h_->write_line(line);
+            if (host_.refuse_writes || host_.rejects(line)) return Status::failed("driver stdin closed");
+            return h_->write_line(line);
+        }
+        ProcessWriteResult write_line_with_evidence(std::string_view line) override {
+            if (host_.refuse_writes || host_.rejects(line)) return {Status::failed("driver stdin closed"), true};
+            return h_->write_line_with_evidence(line);
         }
         Status close_stdin() override { return h_->close_stdin(); }
         Status read_lines(int t, std::vector<std::string>& l, bool& eof) override { return h_->read_lines(t, l, eof); }
@@ -484,6 +498,54 @@ void another_ais_unsent_prompt_goes_back() {
     std::printf("  PASS another_ais_unsent_prompt_goes_back\n");
 }
 
+void a_rejected_deferred_peer_frame_keeps_its_attempt() {
+    Rig r(Harness::Claude);
+    claude_with_a_held_own_turn(r);
+    constexpr const char* mail = "PEER-MAIL-BEHIND-CLAUDES-OWN-TURN";
+    constexpr BusGive give{17, 42};
+    constexpr std::uint64_t now = 4000 * 1000ULL;
+    // Advance the manager's clock to the end of the throttle without polling
+    // Claude's own turn, which would adopt its wake before the mail arrives.
+    bool woke = false;
+    CHECK(r.mgr->check_session_credit_reset("s", now, woke).is_ok() && !woke);
+    std::uint64_t turn = 0;
+    CHECK(r.mgr->submit_bus_prompt("s", mail, give, &turn).is_ok());
+    CHECK(turn != 0 && r.snap().open_turn == turn && r.snap().open_turn_is_peer);
+    CHECK(r.snap().unwritten_turn_gives == std::vector<std::uint64_t>{give.attempt});
+    CHECK(r.mgr->bus_given(give.bus_session).attempt == give.attempt && r.count(mail) == 0);
+
+    // Finishing the own turn releases the accepted frame. Reject it before
+    // handing any bytes to the mock, so only the durable queue can retry it.
+    r.faulty.reject_frame_once = mail;
+    r.out(kResult, now + 1);
+    CHECK(r.faulty.rejected_frames == 1 && r.count(mail) == 0);
+    const auto record = whole_session_record(*r.store, "s");
+    SessionSnapshot stored;
+    CHECK(record && decode_session_record(record->value, stored).is_ok());
+    CHECK(stored.queue.size() == 1 && stored.queue.front().is_peer && stored.queue.front().text == mail);
+    CHECK(stored.queue.front().give == give.attempt);
+    CHECK(stored.turn_gives.empty() && stored.unwritten_turn_gives.empty());
+    CHECK(stored.cut_gives.empty() && stored.unwritten_cut_gives.empty());
+    CHECK(r.mgr->bus_given(give.bus_session).attempt == give.attempt);
+
+    r.mgr.reset();
+    r.store.reset();
+    CHECK(st::Store::open(r.mem, "crossings", st::OpenOptions{}, r.store).is_ok());
+    CHECK(DriverSessionManager::open(*r.store, r.faulty, "srv1", "/srv", r.mgr).is_ok());
+    r.mgr->set_admin_authority([](const std::string&) { return true; });
+    CHECK(r.mgr->has_queued_bus_attempt(give.attempt));
+    CHECK(r.mgr->cut_gives("s").empty() && r.mgr->unwritten_cut_gives("s").empty());
+    CHECK(r.mgr->poll_session("s", 0, now + 10).is_ok());
+    CHECK(r.mgr->poll_session("s", 0, now + 20).is_ok());
+    if (r.snap().open_turn_is_wake) r.out(kResult, now + 21);
+    CHECK(r.host.spawned_specs().size() == 2);
+    CHECK(r.snap().open_turn_is_peer && r.snap().turn_gives == std::vector<std::uint64_t>{give.attempt});
+    CHECK(r.snap().queue.empty() && r.count(mail) == 1 && r.count("this message is given to you again") == 0);
+    r.out(kResult, now + 30);
+    CHECK(r.snap().open_turn == 0 && r.snap().queue.empty() && r.count(mail) == 1);
+    std::printf("  PASS a_rejected_deferred_peer_frame_keeps_its_attempt\n");
+}
+
 // The same empty Enter with another AI's message as the unwritten prompt: the bus counts it as given, so it is sent.
 void an_empty_enter_keeps_another_ais_unsent_prompt() {
     Rig r(Harness::Claude);
@@ -712,6 +774,7 @@ int main() {
     a_stop_forgets_a_finished_own_turn();
     an_upgrade_keeps_the_limits_go_on();
     another_ais_unsent_prompt_goes_back();
+    a_rejected_deferred_peer_frame_keeps_its_attempt();
     an_empty_enter_keeps_another_ais_unsent_prompt();
     an_empty_enters_stop_owes_no_limit_either();
     a_setting_never_ends_claudes_own_turn();
