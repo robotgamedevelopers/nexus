@@ -999,7 +999,9 @@ void AsyncJobCoordinator::shutdown(bool join) {
     std::vector<WorkItem> dropped;
     {
         std::lock_guard<std::mutex> lock(mu_);
-        if (shutting_down_ && workers_.empty() && queued_count_locked() == 0 && ready_.empty()) return;
+        // Even a server that never started a worker owns its wakeup handles until the joining call.
+        if (join_started_ || (shutting_down_ && !join)) return;
+        join_started_ = join;
         shutting_down_ = true;
         active_connections_.clear();
         // Started jobs no thread has taken, and queued ones, never run.

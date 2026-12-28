@@ -292,6 +292,7 @@ private:
     mutable std::mutex mu_;
     std::condition_variable worker_cv_;
     bool shutting_down_ = false;
+    bool join_started_ = false;
     std::size_t max_workers_ = kMaxAsyncWorkers;
     bool force_thread_spawn_fault_ = false;
     std::size_t idle_workers_ = 0;
