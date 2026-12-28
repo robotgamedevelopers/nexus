@@ -2,13 +2,16 @@
 //   1. Non-capable caller MUST be refused (fail closed without spawning).
 //   2. Hanging bridged tool (stays up after stdout goes quiet) MUST be killed at deadline.
 #include "app/engine/engine.h"
+#include "app/store/fs.h"
 
 #include <algorithm>
 #include <chrono>
+#include <condition_variable>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <map>
+#include <mutex>
 #include <string>
 
 #if !defined(_WIN32)
@@ -52,6 +55,7 @@ public:
 namespace ci = nexus::core::interface;
 namespace cp = nexus::core::platform;
 namespace ae = nexus::app::engine;
+namespace store = nexus::app::store;
 
 // Use the production app entry and wire protocol. Each side opens its own
 // store, so the same exclusive lock applies as in separate processes.
@@ -84,7 +88,7 @@ struct L6Server {
         return session.accept_hello(core_end, hello).ok() && hello.side == ci::Side::server;
     }
 
-    bool receive(ci::MessageKind kind, ci::Message& message) {
+    bool receive(ci::MessageKind kind, ci::Message& message, bool want_opening = false) {
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
         while (std::chrono::steady_clock::now() < deadline) {
             bool got = false;
@@ -93,6 +97,7 @@ struct L6Server {
             if (got && message.kind == ci::MessageKind::channel && message.channel.name == "app.pair.sync.private") continue;
             if (got && message.kind == ci::MessageKind::channel && message.channel.name == ci::kOpeningChannel) {
                 ++opening;
+                if (want_opening) return true;
                 continue;
             }
             if (got && message.kind != kind) {
@@ -110,6 +115,61 @@ struct L6Server {
 bool l6_step_failed(int line) {
     std::fprintf(stderr, "engine_bridge_test.cpp:%d: l6 handover step did not hold\n", line);
     return false;
+}
+
+class OpeningStore final : public store::MemFs {
+public:
+    store::Status lock(const std::string& dir, store::LockMode mode, std::unique_ptr<store::FileLock>& out) override {
+        const auto status = MemFs::lock(dir, mode, out);
+        if (status.is_ok() && mode == store::LockMode::Exclusive) {
+            std::unique_lock<std::mutex> lock(mu_);
+            acquired_ = true;
+            changed_.notify_all();
+            changed_.wait(lock, [this] { return released_; });
+        }
+        return status;
+    }
+
+    bool wait_for_writer() {
+        std::unique_lock<std::mutex> lock(mu_);
+        return changed_.wait_for(lock, std::chrono::seconds(5), [this] { return acquired_; });
+    }
+
+    void release_open() {
+        {
+            std::lock_guard<std::mutex> lock(mu_);
+            released_ = true;
+        }
+        changed_.notify_all();
+    }
+
+private:
+    std::mutex mu_;
+    std::condition_variable changed_;
+    bool acquired_ = false;
+    bool released_ = false;
+};
+
+bool check_l6_close_while_opening(const fs::path& state) {
+    OpeningStore opening_store;
+    ae::EngineConfig cfg;
+    cfg.state_dir = state.string();
+    cfg.store_fs_override = &opening_store;
+    cfg.vault_wrap_store = std::make_shared<nexus::app::vault::FileWrapKeyStore>(state.string() + "-vault-wrap");
+    L6Server server;
+    ci::Message message{};
+    const bool opening = server.start(cfg, false) && opening_store.wait_for_writer() &&
+                         server.receive(ci::MessageKind::channel, message, /*want_opening=*/true) &&
+                         message.channel.name == ci::kOpeningChannel;
+    server.core_end.reset();
+    opening_store.release_open();
+    server.finish();
+    if (!opening || server.result != static_cast<int>(cp::Code::closed)) return l6_step_failed(__LINE__);
+
+    L6Server reopened;
+    if (!reopened.start(cfg, false) || !reopened.receive(ci::MessageKind::ready, message)) return l6_step_failed(__LINE__);
+    reopened.finish();
+    return reopened.result == 0;
 }
 
 bool check_l6_handover(const fs::path& state) {
@@ -366,6 +426,7 @@ int main() {
     }
     ::chmod(fake_tool.c_str(), 0755);
 
+    CHECK(check_l6_close_while_opening(state_dir / "l6-open-stop"));
     CHECK(check_l6_handover(state_dir / "l6-swap"));
 #if !defined(_WIN32)
     // The L6 server side turned core files off for this process (app/engine/no_core_dumps.h; t-sp-later-vault).
