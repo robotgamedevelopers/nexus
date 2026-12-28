@@ -6,7 +6,9 @@
 // on-demand billing: the account is out, until the period's end. Anything else, or no answer in
 // kGrokBillingWaitMs: the refusal stays what it was. An answer that said used up stands until that end or until a
 // turn is answered, so the billing is asked once while the account is out (Glenn, 1 December 2026); any other answer
-// is of its moment, and the next refusal asks again.
+// is of its moment, and the next refusal asks again. Trade, recorded as such: a stored "used up" answer may be
+// reused for a later refusal after on-demand billing is turned on; asking again would cost one billing question per
+// refused prompt, against Glenn's "once". Any answered prompt clears the stored answer.
 #include "adapters.h"
 #include "provider_refusal.h"
 
