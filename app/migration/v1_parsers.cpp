@@ -1258,11 +1258,7 @@ std::string encode_v1_notes(const V1NotesState& notes) {
         notes_field_u(out, b.posted_ms);
         notes_field_s(out, b.text);
         notes_field_s(out, b.taken_by);
-        if (b.taken_at_ms == 0 && b.taken_by.empty()) {
-            notes_field_s(out, "");
-        } else {
-            notes_field_u(out, b.taken_at_ms);
-        }
+        notes_field_u(out, b.taken_at_ms);
         notes_field_u(out, b.files.size());
         for (const V1NoteFile& f : b.files) {
             notes_field_s(out, f.name);

@@ -52,6 +52,7 @@ std::string open_engine(const std::string& dir) {
     if (!st.ok()) return st.what.empty() ? "refused" : st.what;
     check(eng.vault().find_seat("alder") != nullptr, "the imported admin AI has a seat");
     check(eng.vault().find_seat("birch") != nullptr, "the imported second AI has a seat");
+    check(eng.broker().directory().server_dir.empty(), "v1 was not seen stopped: its grants are still read where they are");
     eng.close();
     return {};
 }

@@ -41,8 +41,13 @@ struct V2Put {
                                  std::vector<std::string>& notices);
 
 // Puts every record and the registry as it now is, in one transaction, and adds each to `summed` as
-// "<kind>\n<key>\n<length>\n<bytes>" in that order (the registry last): the kind's checksum is over it.
+// "<kind>\n<key>\n<length>\n<bytes>" in that order (the registry last, without v2's server id): the kind's checksum is over it.
 [[nodiscard]] Status commit_v2_bus(V2Bus& bus, std::string_view kind, const std::vector<V2Put>& puts,
                                    std::string& summed);
+
+// Puts records that are not the bus's into the v2 store in one transaction, and adds each to `summed` as commit_v2_bus
+// does. Nothing to put: the store is not opened.
+[[nodiscard]] Status put_v2_records(ImportSink& v2, std::string_view kind, const std::vector<V2Put>& puts,
+                                    std::string& summed);
 
 }  // namespace nexus::app::migration

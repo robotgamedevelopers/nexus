@@ -70,6 +70,9 @@ int main(int argc, char** argv) {
     std::string v2_root_dir;
     std::string import_from;
     std::string import_to;
+    std::string import_client;
+    std::string import_home;
+    std::string import_mas_owner, import_workspace_org, import_profile;
     bool release_v1 = false;
     std::string server_unit_path;
     std::string macos_plist_path;
@@ -128,6 +131,11 @@ int main(int argc, char** argv) {
         else if (arg == "--v2-root-dir") v2_root_dir = next_val();
         else if (arg == "--from") import_from = next_val();
         else if (arg == "--to") import_to = next_val();
+        else if (arg == "--client") import_client = next_val();
+        else if (arg == "--home") import_home = next_val();
+        else if (arg == "--mas-owner") import_mas_owner = next_val();
+        else if (arg == "--workspace-org") import_workspace_org = next_val();
+        else if (arg == "--profile") import_profile = next_val();
         else if (arg == "--release-v1") release_v1 = true;
         else if (arg == "--server-unit") server_unit_path = next_val();
         else if (arg == "--macos-plist") macos_plist_path = next_val();
@@ -160,10 +168,18 @@ int main(int argc, char** argv) {
             std::fprintf(stderr, "nexus-engine self-check failed: %s\n", st.what.c_str());
             return 1;
         }
-        std::printf("nexus-engine self-check ok: wall=%s modules=%zu self_tests=%zu\n",
+        std::printf("nexus-engine self-check ok: wall=%s modules=%zu self_tests=%zu%s\n",
                     eng.active_wall_plan().ok() ? "ok" : "refused",
                     eng.loaded_starlark_modules(),
-                    eng.passed_starlark_tests());
+                    eng.passed_starlark_tests(), eng.import_held() ? " ais=held" : "");
+        // An imported server, before the person's word: whether each AI's program would get its wall, with nothing started.
+        for (const std::string& sid : eng.import_held() ? eng.drivers().session_ids() : std::vector<std::string>{}) {
+            const auto* snap = eng.drivers().session(sid);
+            if (snap == nullptr || snap->config.binary.empty()) continue;
+            const auto ws = eng.drivers().check_wall(sid);
+            std::printf("wall of %s, session %s: %s\n", snap->config.ai_name.c_str(), sid.c_str(),
+                        ws.is_ok() ? "ok" : ("REFUSED: " + ws.message()).c_str());
+        }
         return 0;
     }
 
@@ -304,7 +320,10 @@ int main(int argc, char** argv) {
     if (mode == "import") {
         if (import_from.empty() || import_to.empty()) {
             std::fprintf(stderr, "nexus-engine import: --from <v1 server dir> and --to <new v2 state dir> required "
-                                 "(with --release-v1: --to is the imported state dir)\n");
+                                 "(with --release-v1: --to is the imported state dir); at the switch also --home <the home "
+                                 "of v1's login>, whose secret store an import needs to be released, and --client <v1's "
+                                 "window dir, ~/.nexus/client>; --mas-owner and --workspace-org when the import says it "
+                                 "found neither; --profile <dir> when v1's drivers name two that differ\n");
             return 2;
         }
         // The swap step (app/migration/importer_gate.h): once v1 is stopped, give v2 what the import held back.
@@ -320,33 +339,26 @@ int main(int argc, char** argv) {
                 return 1;
             }
             std::printf("nexus-engine import --release-v1 ok: wakes=%llu sessions=%llu open_turns=%llu "
-                        "shown_prompts=%llu person_prompts=%llu held_messages=%llu interrupted=%llu\n",
+                        "shown_prompts=%llu person_prompts=%llu held_messages=%llu interrupted=%llu ended_work=%llu\n",
                         static_cast<unsigned long long>(gate_rep.wakes),
                         static_cast<unsigned long long>(gate_rep.sessions),
                         static_cast<unsigned long long>(gate_rep.open_turns),
                         static_cast<unsigned long long>(gate_rep.shown_prompts),
                         static_cast<unsigned long long>(gate_rep.person_prompts),
                         static_cast<unsigned long long>(gate_rep.held_messages),
-                        static_cast<unsigned long long>(gate_rep.interrupted));
+                        static_cast<unsigned long long>(gate_rep.interrupted),
+                        static_cast<unsigned long long>(gate_rep.ended_work));
             for (const auto& line : gate_rep.notices) std::printf("notice release: %s\n", line.c_str());
             return 0;
         }
         nexus::app::migration::ImportOptions iopts;
         iopts.from = import_from;
         iopts.to = import_to;
-        // The words a person will read in an imported tab are Starlark's, as every other's are.
-        nexus::starlark::CapabilityHost word_caps;
-        nexus::starlark::StarlarkHost word_host(word_caps);
-        const bool has_words = !cfg.game_root().empty() && word_host.load_game_tree(cfg.game_root()).ok;
-        iopts.words = [&](const std::string& key, const std::string& arg) -> std::string {
-            if (!has_words) return {};
-            const auto w = word_host.call("scripts/views/session_labels.star", key, "[\"" + arg + "\"]");
-            nexus::starlark::detail::JsonValue v;
-            std::string why;
-            if (!w.ok || !nexus::starlark::detail::parse_json(w.result_json, v, why)) return {};
-            const auto* s = v.as_string();
-            return s != nullptr ? *s : std::string();
-        };
+        iopts.client_dir = import_client;
+        iopts.home_dir = import_home;
+        iopts.mas_owner = import_mas_owner;
+        iopts.workspace_org = import_workspace_org;
+        iopts.profile = import_profile;
         nexus::app::migration::ImportReport irep;
         if (const auto st = nexus::app::migration::run_import(iopts, irep); !st.ok()) {
             std::string fix_words = st.fix;
