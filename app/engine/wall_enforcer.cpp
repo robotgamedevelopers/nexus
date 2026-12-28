@@ -1186,14 +1186,13 @@ Status PlatformWallEnforcer::check_state_dir_allowlist(const std::string& seat_n
                    is_same_or_under_raw(f_path, base_root + "/harness-binaries") ||
                    strict_child_raw(base_root + "/current/drivers") ||
                    strict_child_raw(base_root + "/drivers") ||
-                   is_same_or_under_raw(f_path, base_root + "/push-guard") ||
                    under_rel_drivers_raw(base_root + "/releases");
         };
         const bool ok = is_same_or_under_raw(f_path, f_state + "/work/" + f_seat) ||
                         is_same_or_under_raw(f_path, f_state + "/tmp/" + f_seat) ||
                         is_same_or_under_raw(f_path, f_state + "/ais/" + f_seat) ||
                         is_same_or_under_raw(f_path, f_state + "/server/ais/" + f_seat + "/memory") ||
-                        (!is_write && (ro_bin_or_build_raw(f_state) ||
+                        (!is_write && (wall::push_guard_place(f_path, f_state) || ro_bin_or_build_raw(f_state) ||
                                        ro_bin_or_build_raw(f_state + "/server")));
         // Each AI's way to the server's git (git_grant.h) is that AI's alone.
         // (A server's own directory may be the "server" below this one.)
