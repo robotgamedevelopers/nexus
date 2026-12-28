@@ -358,6 +358,44 @@ void test_restart_reports_a_failed_start() {
     std::printf("  PASS test_restart_reports_a_failed_start\n");
 }
 
+// A /restart whose start is refused at once for want of a login (no definition is waited for, so start_gate.cpp's
+// refuse_start is not asked) holds the session and its account, as any other start does: the sign-in is offered. Both ways
+// there: with no old driver to wait for, and at the poll that sees a slow one gone. The login's landing lifts the hold, and
+// the person's stop stays.
+void test_a_restart_with_no_login_asks_for_one() {
+    for (const bool slow : {false, true}) {
+        Rig r;
+        bool login = true;
+        r.mgr->set_claude_token_source([&](const SessionConfig&, int& fd) {
+            fd = -1;
+            return login ? Status::ok() : Status::refused("no-credential: the account team is not logged in");
+        });
+        SessionConfig cfg;
+        cfg.session_id = cfg.ai_name = "cl";
+        cfg.harness = Harness::Claude;
+        cfg.binary = "/bin/driver";
+        cfg.account = "team";
+        CHECK(r.mgr->create_or_update_session(cfg).is_ok());
+        CHECK(r.mgr->start_driver("cl").is_ok());
+        CHECK(!r.mgr->account_signed_out("team"));
+        login = false;
+        r.ends.ignore_term = slow;
+        std::string notice;
+        CHECK(r.mgr->restart_driver("cl", 1000, &notice).is_ok());
+        CHECK((notice.find("the start failed: no-credential: ") != std::string::npos) == !slow);
+        for (std::uint64_t now = 1001; slow && now < 60'000; now += 1000) CHECK(r.mgr->poll_session("cl", 0, now).is_ok());
+        const auto* snap = r.mgr->session("cl");
+        CHECK(snap->sign_in_held && r.mgr->account_signed_out("team"));
+        CHECK(snap->stopped_by_person && !snap->driver_alive && snap->failed_starts == 0);
+        CHECK(snap->last_error_message.find("team is not logged in") != std::string::npos);
+        CHECK(r.host.spawned_specs().size() == 1);
+        login = true;
+        (void)r.mgr->clear_account_sign_in_hold("team", 70'000);
+        CHECK(!snap->sign_in_held && !r.mgr->account_signed_out("team") && snap->stopped_by_person);
+    }
+    std::printf("  PASS test_a_restart_with_no_login_asks_for_one\n");
+}
+
 // Only the exact command restarts the AI. Words after it, including "window", restart nothing.
 void test_restart_with_words_after_restarts_nothing() {
     Rig r;
@@ -1062,6 +1100,7 @@ int main() {
     test_restart_keeps_the_conversation();
     test_person_restart_lifts_a_sign_in_hold();
     test_restart_reports_a_failed_start();
+    test_a_restart_with_no_login_asks_for_one();
     test_partial_start_leaves_every_session_stopped();
     test_drain_error_is_not_a_failed_start();
     test_restart_with_words_after_restarts_nothing();
