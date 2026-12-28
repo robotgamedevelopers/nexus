@@ -968,6 +968,39 @@ void test_egress_ports_and_deny_write_plans(const std::string& base) {
         CHECK(build_plan(k, mac).ok());
         CHECK(contains_code(build_plan(k, lin).refusals, "keep_in_place_unsupported"));
     }
+    // Executable mappings follow the workspace grant and its explicit exclusion.
+    {
+        WallPolicySpec s = spec();
+        s.inner_deny_dirs = {ai_home + "/keep"};
+        const WallPlan p = build_plan(s, mac);
+        CHECK(p.ok());
+        const auto param_for = [&](const char* prefix, const std::string& path) {
+            for (const std::string& kv : p.darwin.params) {
+                const auto equals = kv.find('=');
+                if (kv.rfind(prefix, 0) == 0 && equals != std::string::npos && kv.substr(equals + 1) == path) {
+                    return kv.substr(0, equals);
+                }
+            }
+            return std::string{};
+        };
+        const auto project = param_for("WRITE", ai);
+        const auto read = param_for("READ", ai);
+        const auto kept_out = param_for("DENY", real_if_exists_for_test(ai_home + "/keep"));
+        const auto& text = p.darwin.profile_text;
+        const auto allow = text.find("(allow file-map-executable (subpath (param \"" + project + "\")))");
+        const auto allow_read = text.find("(allow file-map-executable (subpath (param \"" + read + "\")))");
+        const auto deny = text.find("(deny file-map-executable (subpath (param \"" + kept_out + "\")))");
+        CHECK(!project.empty() && !read.empty() && !kept_out.empty());
+        CHECK(deny != std::string::npos && allow < deny && allow_read < deny);
+        CHECK(text.find("(allow file-map-executable)") == std::string::npos);
+        CHECK(text.find("(allow file-map-executable (subpath \"/\"))") == std::string::npos);
+        CHECK(text.find("(allow file-map-executable (subpath \"/System/Library\"))") != std::string::npos);
+        for (const auto* path : {"/dev", "/private/etc", "/private/var/db/timezone", "/private/var/select",
+                                 "/Library/Preferences/com.apple.dt.Xcode.plist"}) {
+            CHECK(text.find(std::string("(allow file-map-executable (subpath \"") + path + "\"))") == std::string::npos);
+        }
+        CHECK(text.find("(deny file-map-executable (regex #\"/ID_[^/.]*$\"))") != std::string::npos);
+    }
 }
 
 void test_live_kernel_wall_probes(const std::string& base) {
