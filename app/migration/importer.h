@@ -102,7 +102,7 @@ struct V1ReadBounds {
 // has "-" for its SHA-256: nothing of a value, not even its hash, is kept. What says later whether it is still the file
 // that was read is its stamp: inode, modification and change time. One that was looked for and not there has kV1Absent, and
 // one line for a directory of secrets has its path with a "/" at the end, how many entries it had, and a SHA-256 of their
-// names (V1Source::list_secrets_dir): so that a secret made after the import is seen too.
+// names (V1Source::list_dir_kept): so that a file made after the import is seen too.
 inline constexpr std::string_view kV1Absent = "absent";
 struct V1ReadRecord {
     std::string rel_path;
@@ -250,7 +250,11 @@ public:
                                   V1Growth growth = V1Growth::Replaced);
 
     // list_dir, and a line of the receipt with what was in it (V1ReadRecord), which the gate compares.
-    [[nodiscard]] Status list_secrets_dir(std::string_view rel, std::vector<V1DirEntry>& out, bool& exists);
+    // For every directory whose files a kind carries: one more there after the import is one v2 would not have.
+    [[nodiscard]] Status list_dir_kept(std::string_view rel, std::vector<V1DirEntry>& out, bool& exists,
+                                       V1Growth growth = V1Growth::Replaced);
+    // A file looked for in a listing and not there, for the receipt as well.
+    void saw_none(std::string_view rel) { reads_.push_back(V1ReadRecord{std::string(rel), 0, std::string(kV1Absent), {}}); }
 
     // Every file read so far of this directory, in the order read; all_reads() adds the other two directories'.
     const std::vector<V1ReadRecord>& reads() const noexcept { return reads_; }

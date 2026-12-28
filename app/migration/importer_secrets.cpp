@@ -292,7 +292,7 @@ private:
         }
         std::vector<V1DirEntry> files;
         bool exists = false;
-        if (const Status st = v1.home()->list_secrets_dir(kLoginDir, files, exists); !st.ok()) return st;
+        if (const Status st = v1.home()->list_dir_kept(kLoginDir, files, exists); !st.ok()) return st;
         std::vector<std::string> seats;
         for (const V1DirEntry& f : files) {
             const std::size_t dot = f.name.rfind(".key");
@@ -394,7 +394,7 @@ private:
     Status read_vaults(V1Source& v1, const V1Registry& reg) {
         std::vector<V1DirEntry> ais;
         bool exists = false;
-        if (const Status st = v1.list_secrets_dir("vault", ais, exists); !st.ok()) return st;
+        if (const Status st = v1.list_dir_kept("vault", ais, exists); !st.ok()) return st;
         for (const V1DirEntry& dir : ais) {
             const auto ai = std::find_if(reg.ais.begin(), reg.ais.end(), [&](const V1Ai& a) { return a.name == dir.name; });
             if (dir.type != V1DirEntry::Type::Dir || ai == reg.ais.end()) {
@@ -402,7 +402,7 @@ private:
                 continue;
             }
             std::vector<V1DirEntry> slots;
-            if (const Status st = v1.list_secrets_dir("vault/" + dir.name, slots, exists); !st.ok()) return st;
+            if (const Status st = v1.list_dir_kept("vault/" + dir.name, slots, exists); !st.ok()) return st;
             const auto rank = [&](const std::string& account) {
                 return std::find(ai->accounts.begin(), ai->accounts.end(), account) - ai->accounts.begin();
             };

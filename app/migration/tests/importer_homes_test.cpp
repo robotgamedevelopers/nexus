@@ -399,7 +399,7 @@ void added_after() {
         {folder + "/" + std::string(ash.id) + "/tool-results/a.txt", folder + "/"},
         {"ais/ash/memory/new.md", "ais/ash/memory/"},
         {"ais/ash/memory/more/peas.md", "ais/ash/memory/more/"},
-        {"ais/birch/memory/MEMORY.md", "ais/birch/memory/"},                 // an AI that had none
+        {"ais/maple/memory/MEMORY.md", "ais/maple/memory/"},                 // an AI that had none
     };
     for (const auto& [file, named] : added) {
         fixture_put(r.v1 + "/" + file, "written since\n");

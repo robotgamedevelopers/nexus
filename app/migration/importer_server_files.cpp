@@ -144,7 +144,7 @@ private:
         if (dir) {
             std::vector<V1DirEntry> entries;
             bool exists = false;
-            if (const Status ls = v1.list_dir(rel, entries, exists); !ls.ok()) return ls;
+            if (const Status ls = v1.list_dir_kept(rel, entries, exists); !ls.ok()) return ls;
             std::sort(entries.begin(), entries.end(), [](const V1DirEntry& a, const V1DirEntry& b) { return a.name < b.name; });
             for (const V1DirEntry& e : entries) {
                 if (e.name.size() > 4 && e.name.compare(e.name.size() - 4, 4, ".tmp") == 0) continue;  // a write cut short

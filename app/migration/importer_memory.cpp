@@ -99,7 +99,7 @@ private:
 
     Status collect(V1Source& v1, const std::string& dir, Memory& m, bool& exists) {
         std::vector<V1DirEntry> entries;
-        if (const Status st = v1.list_dir(dir, entries, exists, V1Growth::Still); !st.ok() || !exists) return st;
+        if (const Status st = v1.list_dir_kept(dir, entries, exists, V1Growth::Still); !st.ok() || !exists) return st;
         m.dirs.push_back(dir);
         for (const V1DirEntry& e : entries) {
             const std::string path = dir + "/" + e.name;

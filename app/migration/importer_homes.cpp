@@ -154,7 +154,10 @@ public:
             const std::string dir = slash == std::string::npos ? "" : path.substr(0, slash);
             const std::string leaf = slash == std::string::npos ? path : path.substr(slash + 1);
             const std::vector<V1DirEntry>* entries = nullptr;
-            if (const Status st = list(joined(home, dir), entries); !st.ok()) return st;
+            if (const Status st = list(joined(home, dir), entries, false); !st.ok()) return st;
+            if (std::none_of(entries->begin(), entries->end(), [&](const V1DirEntry& e) { return e.name == leaf; })) {
+                v1_.saw_none(joined(home, path));
+            }
             for (const V1DirEntry& e : *entries) {
                 if (e.name != leaf) continue;
                 std::vector<std::string> files;
@@ -166,12 +169,16 @@ public:
     }
 
 private:
-    // Listed once each: two AIs on one account look in the same places.
-    Status list(const std::string& rel, const std::vector<V1DirEntry>*& out) {
+    // Listed once each: two AIs on one account look in the same places. `kept`: what is in it is carried or looked through,
+    // so the receipt has its names; else it is where one setting was looked for, among what the CLI makes as it runs.
+    Status list(const std::string& rel, const std::vector<V1DirEntry>*& out, bool kept = true) {
         const auto [at, fresh] = listed_.try_emplace(rel);
-        if (fresh) {
+        if (fresh || (kept && kept_.count(rel) == 0)) {
             bool exists = false;
-            if (const Status st = v1_.list_dir(rel, at->second, exists, V1Growth::Still); !st.ok()) return st;
+            const Status st = kept ? v1_.list_dir_kept(rel, at->second, exists, V1Growth::Still)
+                                   : v1_.list_dir(rel, at->second, exists, V1Growth::Still);
+            if (!st.ok()) return st;
+            if (kept) kept_.insert(rel);
         }
         out = &at->second;
         return Status::Ok();
@@ -300,6 +307,7 @@ private:
     V1Source& v1_;
     HomesPlan& out_;
     std::map<std::string, std::vector<V1DirEntry>> listed_;
+    std::set<std::string> kept_;
     std::map<std::string, std::size_t> place_;
     std::set<std::string> left_;  // counted once, whoever else looks there
     std::set<std::string> programs_;

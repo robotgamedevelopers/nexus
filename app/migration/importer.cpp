@@ -948,8 +948,8 @@ Status V1Source::prefix_sha256(std::string_view rel, std::uint64_t length, std::
 #endif
 }
 
-Status V1Source::list_secrets_dir(std::string_view rel, std::vector<V1DirEntry>& out, bool& exists) {
-    if (const Status st = list_dir(rel, out, exists); !st.ok()) return st;
+Status V1Source::list_dir_kept(std::string_view rel, std::vector<V1DirEntry>& out, bool& exists, V1Growth growth) {
+    if (const Status st = list_dir(rel, out, exists, growth); !st.ok()) return st;
     std::vector<std::string> names;
     for (const V1DirEntry& e : out) names.push_back(e.name + "\n");
     std::sort(names.begin(), names.end());

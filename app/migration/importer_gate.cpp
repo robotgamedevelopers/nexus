@@ -207,7 +207,8 @@ Status v1_as_imported(store::Fs& os, const GateOptions& opts, std::vector<std::s
         } else
         if (!path.empty() && path.back() == '/') {
             std::vector<V1DirEntry> now;
-            if (const Status st = in.list_secrets_dir(path.substr(0, path.size() - 1), now, exists); !st.ok()) return st;
+            if (const Status st = in.list_dir_kept(path.substr(0, path.size() - 1), now, exists,
+                                                       at_home ? V1Growth::Replaced : V1Growth::Still); !st.ok()) return st;
             same = in.reads().back().sha256 == then.sha256;
         } else if (then.sha256 == "-" || then.sha256 == kV1Absent) {
             std::uint64_t size = 0;
