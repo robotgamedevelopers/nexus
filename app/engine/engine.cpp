@@ -897,7 +897,7 @@ bool same_launch_settings(const drivers::SessionConfig& a, const drivers::Sessio
 Status provision_primary_drivers(const ConfiguredRoster& roster, const DriverBinaries& binaries,
                                  const std::string& state_dir, const std::string& login_home,
                                  const std::string& machine_name, const bus::BusState& bus_state,
-                                 const std::map<std::string, std::string>& home_account, bool cold_start,
+                                 const std::map<std::string, std::string>& home_account, bool cold_start, bool import_held,
                                  drivers::DriverSessionManager& manager) {
     if (roster.ais.empty()) return Status{};
     if (bus_state.server_guid.empty()) return Status{Code::os, 0, "driver launch could not read the bus registry"};
@@ -1063,7 +1063,7 @@ Status provision_primary_drivers(const ConfiguredRoster& roster, const DriverBin
                 if (said.insert(line).second) std::fprintf(stderr, "%s\n", line.c_str());
             }
             const auto home = home_account.find(home_key(config.harness, ai));
-            if (!seeded && config.account == roster.accounts[i] &&
+            if (!import_held && !seeded && config.account == roster.accounts[i] &&
                 (home == home_account.end() || home->second == config.account) &&
                 migration::designated_login_seed_recipient(config.account, roster.ais, roster.accounts) == ai) {
                 seeded = true;
@@ -2218,6 +2218,7 @@ Status UnifiedServerEngine::open_components(
     platform_wall_ptr->set_login_seed_policy(
         [this](std::string_view acct, std::string_view ai_name, std::vector<std::string>& out_all_ais) -> bool {
             out_all_ais = roster_ais_;
+            if (import_held_) return false;  // no login is copied, or used, before the person's word (import_hold.h)
             if (acct.empty() || ai_name.empty()) return false;
             const std::string winner =
                 migration::designated_login_seed_recipient(acct, roster_ais_, roster_accounts_);
@@ -2413,7 +2414,7 @@ Status UnifiedServerEngine::open_components(
         const auto stored = drivers_->in_one_commit([&] {
             provisioned = provision_primary_drivers(loaded, binaries, cfg_.state_dir, cfg_.login_home, cfg_.machine_name,
                                                     bus_->snapshot(), launch_roster_.home_account,
-                                                    live_drivers == nullptr && !import_held_, *drivers_);
+                                                    live_drivers == nullptr && !import_held_, import_held_, *drivers_);
             return drivers::Status::ok();
         });
         if (!provisioned.ok()) return provisioned;

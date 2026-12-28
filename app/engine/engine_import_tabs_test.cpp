@@ -102,12 +102,46 @@ int main() {
     Host host;
     nexus::app::bus::ManualClock clock(mig::testing::kT0 + 90'000);
     engine::EngineConfig cfg;
-    std::ofstream(to + "/" + nexus::app::engine::kImportGoFile).flush();  // the person's word: the AIs may start
     cfg.state_dir = to;
     cfg.clock_override = &clock;
     cfg.driver_process_host_override = &host;
     cfg.wall_exec_bin = base + "/bin/nexus-wall-exec";
     cfg.login_home = login;
+    // Before the person's word, on a copy with a login of Codex's that a start would copy into its AI's home: each tab's wall is
+    // looked at, as the switch asks before it goes on, and no file is made, changed or copied, and nothing starts.
+    {
+        const fs::path held = base + "/held";
+        fs::copy(to, held, fs::copy_options::recursive | fs::copy_options::copy_symlinks);
+        fs::remove_all(held / "migration");
+        for (const auto& ai : fs::directory_iterator(held / "harness/codex", ec)) fs::remove(ai.path() / ".codex/auth.json", ec);
+        mig::testing::fixture_put((held / "accounts/acct-codex/.codex/auth.json").string(), "{\"made\":\"up\"}\n");
+        engine::EngineConfig hc = cfg;
+        hc.state_dir = held.string();
+        engine::UnifiedServerEngine eng(hc);
+        const auto opened = eng.open(false);
+        check(opened.ok() && eng.import_held(), "the held import opens: " + opened.what);
+        const auto files = [&] {
+            std::map<std::string, std::string> out;
+            for (const auto& e : fs::recursive_directory_iterator(held)) {
+                if (!e.is_regular_file() || e.is_symlink()) continue;
+                std::ifstream in(e.path(), std::ios::binary);
+                out[e.path().string()] = std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+            }
+            return out;
+        };
+        const auto before = files();
+        for (const auto& [name, bytes] : before) {
+            check(bytes != "{\"made\":\"up\"}\n" || name.find("/accounts/acct-codex/") != std::string::npos, "the open copied no login: " + name);
+        }
+        for (const mig::testing::LiveRow& t : tabs) {
+            const auto wall = eng.drivers().check_wall(std::to_string(t.id));
+            check(wall.is_ok() == t.starts, "the wall of " + std::string(t.ai) + "'s tab " + std::to_string(t.id) + ": " + wall.message());
+        }
+        check(files() == before, "a look at every wall leaves every file as it was");
+        check(host.started.empty(), "and starts nothing");
+        eng.close();
+    }
+    std::ofstream(to + "/" + nexus::app::engine::kImportGoFile).flush();  // the person's word: the AIs may start
     // Twice: the first open settles the tabs, the second finds them settled.
     for (int open = 1; open <= 2; ++open) {
         const std::string at = "open " + std::to_string(open) + ": ";

@@ -7,7 +7,8 @@
 // opened by any path is held. The file kImportGoFile in the state directory ends it: the engine sees it at its next look or
 // its next open, erases the record, then the file. Once: with no record the file means nothing.
 //
-// Nor is an imported memory moved into its AI's home (imported_memory.h): it is used where it is until the next open after.
+// No login of v1's is copied into an AI's home either, by an open or by a look at its wall (wall_enforcer.h
+// seed_harness_login_once); the import brought its own. Nor is an imported memory moved into its AI's home (imported_memory.h): it is used where it is until the next open after.
 //
 // While it stands (UnifiedServerEngine::tick_bus) the sessions are shown and their drivers are not polled, the bus is not
 // ticked, what the person types waits in the store, and DriverSessionManager::start_driver refuses whoever asks.
