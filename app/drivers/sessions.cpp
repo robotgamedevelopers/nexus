@@ -1496,6 +1496,19 @@ Status DriverSessionManager::create_or_update_session(const SessionConfig& cfg) 
                 if (!it->second.snap.sign_in_held) it->second.snap.driver_down = false;
                 it->second.snap.wake_pending = false;
             }
+            const std::string& error = it->second.snap.last_error_code;
+            const bool no_start = error == "driver_start" || error == "no_credential";
+            if (error == "usage-limit" || no_start) {  // the old account's, and over with it
+                // A start refused on the old account is tried on the new one, for what waits.
+                if (no_start && !it->second.snap.sign_in_held && !it->second.proc) {
+                    it->second.snap.driver_down = false;
+                    it->second.snap.starts_held = false;
+                    it->second.snap.failed_starts = 0;
+                }
+                it->second.snap.last_turn_errored = false;
+                it->second.snap.last_error_code.clear();
+                it->second.snap.last_error_message.clear();
+            }
             it->second.snap.credits.account_changed();
             // What waited for the old account's login asks for the new one's, at the next poll.
             it->second.reach = {};
@@ -1513,9 +1526,28 @@ Status DriverSessionManager::create_or_update_session(const SessionConfig& cfg) 
         }
     }
     if (it->second.snap.config.harness != cfg.harness || !it->second.adapter) {
+        // Another harness knows nothing of the conversation the old one kept: its first start makes a new one.
+        // The goal was that conversation's.
+        if (it->second.snap.config.harness != cfg.harness) {
+            it->second.snap.vendor_session_id.clear();
+            it->second.snap.goal = {};
+        }
         it->second.adapter = std::make_unique<HarnessAdapter>(cfg.harness);
     }
+    const bool other_account = it->second.snap.config.account != cfg.account;
     it->second.snap.config = cfg;
+    if (other_account) {
+        // Whether an account may run past its limit is the account's, and the new one has said nothing yet. What the
+        // credits book knows of it holds at once.
+        it->second.snap.config.account_has_fallback = false;
+        if (it->second.snap.meter) it->second.snap.meter->quota.clear();
+        if (last_now_ms_ > 0) {
+            (void)apply_credits_book_if_idle(it->second.snap, last_now_ms_);
+            // Out until a time ahead: what waits goes at that reset, or behind the person's next prompt (v1
+            // supervisor.cpp:205-220).
+            if (it->second.snap.credits.held_out(last_now_ms_) && !it->second.proc) it->second.snap.driver_down = true;
+        }
+    }
     configure_adapter_context(it->second);
     if (!cfg.binary.empty()) {
         updater_.use(std::string(harness_name(cfg.harness)), cfg.binary);
