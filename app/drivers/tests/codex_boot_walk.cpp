@@ -224,10 +224,7 @@ int main(int argc, char** argv) {
         ++given;
         return true;
     };
-    const auto finish_step = [&](std::string op) {
-        ++steps;
-        ++counts[op];
-        record(std::move(op));
+    const auto record_poll = [&] {
         const Record& before = trace.back();
         (void)mgr->poll_session(sid, 0, clock);
         Record after = observe("");
@@ -245,6 +242,18 @@ int main(int argc, char** argv) {
             after.op = after.phase == "initialize" ? "poll_start" : "poll_clear";
         }
         trace.push_back(std::move(after));
+    };
+    const auto finish_step = [&](std::string op) {
+        ++steps;
+        ++counts[op];
+        record(std::move(op));
+        record_poll();
+    };
+    const auto timeout = [&] {
+        // A driver spawned by the last poll has not armed its boot deadline yet.
+        record_poll();
+        clock += DriverSessionManager::kCodexBootStepTimeoutMs;
+        poll();
     };
 
     record("init");
@@ -271,8 +280,7 @@ int main(int argc, char** argv) {
             std::fprintf(stderr, "codex_boot_walk: the cut did not start the waiting prompt's driver\n");
             return 1;
         }
-        clock += DriverSessionManager::kCodexBootStepTimeoutMs;
-        poll();
+        timeout();
         finish_step("timeout");
         const auto recovered = observe("");
         if (trace.back().op != "poll_continue" || recovered.phase != "initialize" ||
@@ -296,8 +304,7 @@ int main(int argc, char** argv) {
             poll();
             op = "exit";
         } else if (pick == 9 && phase != "none" && phase != "ready") {
-            clock += DriverSessionManager::kCodexBootStepTimeoutMs;  // the step's deadline passes with no answer
-            poll();
+            timeout();
             op = "timeout";
         } else if (phase == "initialize") {
             const auto id = host.last_id("initialize");
