@@ -27,7 +27,7 @@ AddWake(p) == IncludeGoOn /\ RecoveryDue(p) /\ p.recoveryWork /\ ~wakeHead
 
 PollExit(p) ==
     LET q == queue + (IF AddWake(p) THEN 1 ELSE 0) IN
-    IF p.reaping THEN UNCHANGED M!vars
+    IF p.reaping THEN UNCHANGED <<phase, left, told, seen, runs, asked, chosen, used, turn, queue, prompts, spent, lost, wrong>>
     ELSE IF p.exiting
          THEN IF RecoveryDue(p) /\ p.recoveryWork
               THEN M!QueueRecovery(q)
@@ -37,7 +37,7 @@ PollExit(p) ==
               THEN LET starts == q > 0 /\ ~p.held /\ (RecoveryDue(p) \/
                                 (IF p.workOwed THEN p.polled ELSE ~p.down))
                    IN M!ExitPoll(FollowExitPolls /\ starts, q)
-              ELSE UNCHANGED M!vars
+              ELSE UNCHANGED <<phase, left, told, seen, runs, asked, chosen, used, turn, queue, prompts, spent, lost, wrong>>
 
 Step(r) ==
     CASE r.op = "submit"  -> M!Submit
