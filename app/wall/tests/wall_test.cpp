@@ -475,6 +475,42 @@ void test_wall_floor_and_command_preflight(const std::string& base) {
     }
 }
 
+void test_darwin_ioctl_is_limited_to_two_devices(const std::string& base) {
+    const std::string login_home = base + "/ioctl-home";
+    const std::string ai_home = login_home + "/seat";
+    const std::string tmp_dir = base + "/ioctl-tmp";
+    fs::create_directories(ai_home);
+    fs::create_directories(tmp_dir);
+
+    HostCapabilities mac;
+    mac.os = TargetOS::macos;
+    mac.arch = CpuArch::arm64;
+    mac.sandbox_exec_available = true;
+
+    WallPolicySpec spec;
+    spec.role = SeatRole::ai;
+    spec.login_home = login_home;
+    spec.ai_home = ai_home;
+    spec.tmp_dir = tmp_dir;
+    spec.cwd = ai_home;
+    spec.net_deny = true;
+    spec.preflight_command = false;
+    spec.argv = {"/bin/sh"};
+
+    const WallPlan plan = build_plan(spec, mac);
+    CHECK(plan.ok());
+    const std::string& profile = plan.darwin.profile_text;
+    const std::string grant = "(allow file-ioctl (literal \"/dev/null\") (literal \"/dev/tty\"))\n";
+    const auto at = profile.find(grant);
+    CHECK(at != std::string::npos);
+    if (at != std::string::npos) {
+        // This is the only ioctl rule. Other device paths and writable directories get no ioctl grant.
+        CHECK(profile.find("file-ioctl") == at + std::string("(allow ").size());
+        CHECK(profile.find("file-ioctl", at + grant.size()) == std::string::npos);
+    }
+    CHECK(profile.find("(allow file-write* (literal \"/dev/null\") (literal \"/dev/tty\"))\n") != std::string::npos);
+}
+
 void test_secret_guard_and_policy_refusals(const std::string& base) {
     std::printf("-- EnvArgvGuard, Vault trait, admin vs non-admin, ssh/egress/push-guard policy\n");
     const std::string login_home = base + "/p_alice";
@@ -1338,6 +1374,7 @@ int main(int argc, char** argv) {
     fs::create_directories(base);
 
     test_wall_floor_and_command_preflight(base);
+    test_darwin_ioctl_is_limited_to_two_devices(base);
     test_secret_guard_and_policy_refusals(base);
     test_egress_ports_and_deny_write_plans(base);
     const std::string live_base = "/tmp/nexus-wall-live-" + std::to_string(
