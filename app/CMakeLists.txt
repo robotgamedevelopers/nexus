@@ -1963,8 +1963,9 @@ if(NEXUS_UNIFIED_ENGINE)
                        invariant PROPERTY NoStaleFinish NODEADLOCK)
             engine_tlc(app_engine_tlc_committed_double_finish CommittedLoad witnesses/WCommittedLoadDoubleFinish.cfg
                        invariant PROPERTY AtMostOneFinishPerLoad NODEADLOCK)
+            # Seed 3: its 32 steps load, land, supersede and forget; the workflow checks that a forget is in the trace.
             engine_tlc(app_engine_tlc_committed_trace CommittedLoadTrace CommittedLoadTrace.cfg pass
-                       WALK app_committed_definition_walk DATA CommittedLoadTraceData SEED 1 STEPS 32)
+                       WALK app_committed_definition_walk DATA CommittedLoadTraceData SEED 3 STEPS 32)
             engine_tlc(app_engine_tlc_committed_trace_bad CommittedLoadTrace CommittedLoadTrace.cfg
                        invariant PROPERTY Matches
                        WALK app_committed_definition_walk DATA CommittedLoadTraceData SEED 1 STEPS 32 FAULTY extra-finish)
