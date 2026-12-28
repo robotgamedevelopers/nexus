@@ -24,6 +24,7 @@
 #include "../drivers/registry_definition.h"
 
 #include "v1_parsers.h"
+#include "nexus/vault/types.h"
 
 #include <algorithm>
 #include <map>
