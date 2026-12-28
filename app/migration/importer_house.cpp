@@ -48,7 +48,7 @@ public:
         files_.clear();
         std::vector<V1DirEntry> top;
         bool exists = false;
-        if (const Status st = v1.list_dir(kHouseDir, top, exists); !st.ok()) return st;
+        if (const Status st = v1.list_dir_kept(kHouseDir, top, exists); !st.ok()) return st;
         if (!exists) return Status::Ok();
         std::vector<HouseFile> want;
         for (const auto& e : top) {
@@ -57,7 +57,7 @@ public:
             if (e.name == "asked") {  // a link or a file here is refused by list_dir, as anything v1 never makes
                 std::vector<V1DirEntry> asked;
                 bool asked_exists = false;
-                if (const Status st = v1.list_dir(std::string(kHouseDir) + "/asked", asked, asked_exists); !st.ok()) {
+                if (const Status st = v1.list_dir_kept(std::string(kHouseDir) + "/asked", asked, asked_exists); !st.ok()) {
                     return st;
                 }
                 for (const auto& a : asked) {

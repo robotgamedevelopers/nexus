@@ -9,13 +9,15 @@
 //                     v1 with no store directory, and the v2 store held open (a running v2 engine); v1's lock is let go
 //                     after each (it can be taken again)
 //   release           v1 stopped: the counts; both wakes are bus.wake records with the bytes they were held with and
-//                     none is left gated; birch's record has v1's open turn and, in its queue, the continuation and
+//                     none is left gated; birch's record has v1's open turn and, in its queue, the word to go on and
 //                     the waiting prompts (alder's message as peer), shown, then the person's queued prompt, not
 //                     shown; the request that turn was continuing is not sent again, the message written in it is; the
 //                     goal clear is dropped with a notice; alder's queue is the person's queued prompt, not shown; the
 //                     held message is Queued in the bus and its v1 entry gone; no import.v1_pending record is left
 //   as_v1_starts      a request still to be continued goes with v1's words; an AI working with no turn open is owed the
-//                     word; an archived session is given nothing, and its held mail stays Held
+//                     word, and told to go on; an archived session is given nothing, and its held mail stays Held
+//   said_once         a word to go on that v1 had queued, or v2 for a turn of its own before the release, is said once, as
+//                     the server's and not the person's; to an AI the person stopped, not at all
 //   wrong_directory   a copy of the v1 directory that was imported is refused
 //   second_release    a second release changes nothing and counts 0
 //   uncertain_release the release's commit is in place but its last directory sync failed: told as not known, with "do not
@@ -32,6 +34,7 @@
 #include "importer_v1_fixture.h"
 
 #include "../../bus/types.h"
+#include "../../drivers/session_record.h"
 #include "../../drivers/sessions.h"
 #include "../../store/fs.h"
 #include "../../store/store.h"
@@ -162,6 +165,10 @@ bool lock_is_free(const std::string& v1) {
 Status import(const std::string& from, const std::string& to) {
     ImportOptions o;
     o.from = from;
+    o.home_dir = from + "-home";
+    fs::create_directories(o.home_dir);
+    o.client_dir = o.home_dir + "-window";
+    fs::create_directories(o.client_dir);
     o.to = to;
     ImportReport rep;
     return run_import(o, rep);
@@ -194,6 +201,18 @@ void gate() {
         check(st.ok(), "the import succeeds: " + st.message);
     }
     const auto imported = records_of(to);
+    std::map<std::string, store::Bytes> whole_imported;  // each session with its transcript in it, before the release
+    {
+        auto os = store::make_os_fs();
+        std::unique_ptr<store::Store> v2;
+        store::OpenOptions opts;
+        opts.create_if_missing = false;
+        opts.read_only = true;
+        check(store::Store::open(*os, to + "/store", opts, v2).is_ok(), "the import's store opens");
+        for (const char* id : {"1", "2"}) {
+            if (const auto rec = drivers::whole_session_record(*v2, id)) whole_imported[id] = rec->value;
+        }
+    }
     check(imported.count(std::string(kV1GatedWakeKind) + "\t" + kTimerId) == 1 &&
               imported.count(std::string(kV1PendingKind) + "\t2") == 1,
           "the import held the timer and birch's owed work back");
@@ -252,9 +271,9 @@ void gate() {
           "the message of the cut turn and two waiting prompts (" + std::to_string(rep.shown_prompts) + ")");
     check(rep.person_prompts == 2, "alder's and birch's queued prompts (" + std::to_string(rep.person_prompts) + ")");
     check(rep.held_messages == 1, "the held message put into the bus");
-    check(rep.notices.size() == 1 && rep.notices[0].find("goal") != std::string::npos &&
-              rep.notices[0].find(kGoalClearText) != std::string::npos,
-          "the goal clear is dropped with a notice");
+    check(rep.notices.size() == 2 && rep.notices[0].find("NO DEFINITION: alder, birch") == 0 &&
+              rep.notices[1].find("goal") != std::string::npos && rep.notices[1].find(kGoalClearText) != std::string::npos,
+          "that this v1 names no profile is said first; the goal clear is dropped with a notice");
 
     auto os = store::make_os_fs();
     std::unique_ptr<store::Store> st;
@@ -279,12 +298,13 @@ void gate() {
     drivers::SessionSnapshot birch, birch_imported, alder;
     check(snap_of("2", birch), "birch's record decodes");
     {
-        const std::string& raw = imported.at(std::string(drivers::DriverSessionManager::kSessionKind) + "\t2");
-        const store::Bytes b(raw.begin(), raw.end());
+        const store::Bytes& b = whole_imported.at("2");
         check(drivers::decode_session_record(store::ByteSpan(b), birch_imported).is_ok(),
               "the imported record decodes");
     }
-    check(birch.open_turn == 2 && birch.next_turn >= 3, "birch's record has v1's open turn, for v2's recovery");
+    check(birch.open_turn == 0 && birch.next_turn >= 3 && birch.return_owed == 1 && birch.driver_down &&
+              birch.last_return_notice.find("RETURNED: nexus-server restarted") == 0,
+          "birch's open turn is cut, and the word of it owed, as v2's own restart does");
     check(birch.transcript.size() == birch_imported.transcript.size(), "birch's transcript is as imported");
     const std::vector<std::pair<std::string, std::pair<bool, bool>>> want{
         {fixture_turn_mail_entry().bus_prompt + std::string(kV1ReplayNote), {true, true}},
@@ -292,7 +312,11 @@ void gate() {
         {"And the shed roof.", {false, true}},
         {"Then the hedge.", {false, false}},
     };
-    check(birch.queue.size() == want.size(), "birch's queue holds four prompts (" +
+    check(!birch.queue.empty() && birch.queue.front().text == kV1InterruptedPrompt && birch.queue.front().is_wake &&
+              !birch.queue.front().is_peer,
+          "birch, cut in a turn, is told to go on, ahead of what waits");
+    if (!birch.queue.empty()) birch.queue.pop_front();
+    check(birch.queue.size() == want.size(), "birch's queue then holds four prompts (" +
                                                  std::to_string(birch.queue.size()) + ")");
     for (std::size_t i = 0; i < std::min(want.size(), birch.queue.size()); ++i) {
         const auto& q = birch.queue[i];
@@ -307,8 +331,7 @@ void gate() {
           "alder's queued prompt is first in its queue, not shown");
     drivers::SessionSnapshot alder_imported;
     {
-        const std::string& raw = imported.at(std::string(drivers::DriverSessionManager::kSessionKind) + "\t1");
-        const store::Bytes b(raw.begin(), raw.end());
+        const store::Bytes& b = whole_imported.at("1");
         check(drivers::decode_session_record(store::ByteSpan(b), alder_imported).is_ok() &&
                   alder.transcript.size() + 1 == alder_imported.transcript.size() &&
                   std::none_of(alder.transcript.begin(), alder.transcript.end(),
@@ -341,8 +364,9 @@ void gate() {
         check(s2.ok(), "a second release is Ok: " + s2.message);
     }
     check(again.wakes == 0 && again.sessions == 0 && again.open_turns == 0 && again.shown_prompts == 0 &&
-              again.person_prompts == 0 && again.held_messages == 0 && again.notices.empty(),
-          "and counts nothing");
+              again.person_prompts == 0 && again.held_messages == 0 && again.notices.size() == 1 &&
+              again.notices[0] == rep.notices[0],
+          "and counts nothing, and says again who has no definition");
     check(records_of(to) == released, "and changes nothing");
 
     check(tree_hash(v1) == v1_before, "v1 is byte for byte as it began");
@@ -364,6 +388,10 @@ void as_v1_starts() {
     make_v1_from(v1, from);
     ImportOptions o;
     o.from = v1;
+    o.home_dir = v1 + "-home";
+    fs::create_directories(o.home_dir);
+    o.client_dir = o.home_dir + "-window";
+    fs::create_directories(o.client_dir);
     o.to = to;
     ImportReport irep;
     check(run_import(o, irep).ok(), "the import succeeds");
@@ -398,6 +426,12 @@ void as_v1_starts() {
           "with no turn cut, no message is given again");
     check(snap("1").return_owed == 1 && snap("1").last_return_notice.rfind("RETURNED: ", 0) == 0,
           "alder, working when v1 stopped, is owed the word of it, and the word is there");
+    const auto alder = snap("1");
+    check(alder.queue.size() == 2 && alder.queue[0].text == kV1InterruptedPrompt && alder.queue[0].is_wake &&
+              alder.queue[1].text == "And the gate?",
+          "and it is told to go on, ahead of the person's prompt");
+    check(std::none_of(birch.queue.begin(), birch.queue.end(), [](const auto& q) { return q.is_wake; }),
+          "birch, with a request to continue, is not told so as well");
     check(snap("3").queue.empty(), "the archived session is given nothing");
     store::Record rec;
     bus::BusMessage m;
@@ -430,6 +464,156 @@ private:
     int nth_;
     bool armed_ = false;
 };
+
+void said_once() {
+    for (const bool stopped : {false, true}) {
+        TempDir t;
+        const std::string v1 = t.path + "/v1", to = t.path + "/v2";
+        V1StoreState from = fixture_store_for_gate();
+        auto& waiting = from.sessions[2].driver.waiting;
+        waiting.insert(waiting.begin(), std::string(kV1InterruptedPrompt));
+        if (stopped) from.raw_applied["nexus:stopped:birch"] = 1;
+        make_v1_from(v1, from);
+        ImportOptions o;
+        o.from = v1;
+        o.home_dir = v1 + "-home";
+        fs::create_directories(o.home_dir);
+        o.to = to;
+        ImportReport irep;
+        check(run_import(o, irep).ok(), "a v1 that had said to go on imports");
+        auto os = store::make_os_fs();
+        store::OpenOptions opts;
+        opts.create_if_missing = false;
+        const auto birch = [&](store::Store& st) {
+            drivers::SessionSnapshot s;
+            const auto rec = drivers::whole_session_record(st, "2");
+            check(rec && drivers::decode_session_record(store::ByteSpan(rec->value), s).is_ok(), "birch's record decodes");
+            return s;
+        };
+        {
+            std::unique_ptr<store::Store> v2;
+            check(store::Store::open(*os, to + "/store", opts, v2).is_ok(), "the v2 store opens");
+            if (!v2) return;
+            drivers::SessionSnapshot s = birch(*v2);
+            s.queue.push_back({std::string(kV1InterruptedPrompt), false, true, false});  // v2's, for a turn of its own
+            check(drivers::SessionRecords(*v2).commit(s).is_ok(),
+                  "v2 ran before the release");
+            check(v2->close().is_ok(), "and stopped");
+        }
+        GateReport rep;
+        const Status st = release(v1, to, rep);
+        check(st.ok(), "the release succeeds: " + st.message);
+        std::unique_ptr<store::Store> v2;
+        check(store::Store::open(*os, to + "/store", opts, v2).is_ok(), "the released store opens");
+        if (!v2) return;
+        const auto s = birch(*v2);
+        const auto said = std::count_if(s.queue.begin(), s.queue.end(),
+                                        [](const auto& q) { return q.text == kV1InterruptedPrompt; });
+        if (stopped) {
+            check(std::none_of(s.queue.begin(), s.queue.end() - 1, [](const auto& q) { return q.is_wake; }) && said == 1,
+                  "v1's word is not carried to an AI the person stopped; what v2 queued itself is left alone");
+        } else {
+            check(said == 1 && s.queue.front().text == kV1InterruptedPrompt && s.queue.front().is_wake,
+                  "birch is told to go on once, first, by the server (" + std::to_string(said) + ")");
+        }
+    }
+}
+
+// No transaction of the release has to hold a whole transcript, nor all of them: the store takes only so much in one. Two
+// long sessions, one with held mail near its beginning, are released by a store that takes less than either; and a
+// release refused half way has changed nothing, and is made again.
+void long_sessions() {
+    TempDir t;
+    const std::string v1 = t.path + "/v1", to = t.path + "/v2", other = t.path + "/other";
+    V1StoreState from = fixture_store_for_gate();
+    for (const std::uint64_t id : {1u, 2u}) {
+        auto& entries = from.sessions[id].transcript;
+        for (int i = 0; i < 600; ++i) entries.push_back(fixture_entry(1, std::to_string(i) + std::string(1000, 'w'), kT0 + 9000 + i));
+    }
+    make_v1_from(v1, from);
+    check(import(v1, to).ok(), "the import of two long sessions succeeds");
+    fs::copy(to, other, fs::copy_options::recursive | fs::copy_options::copy_symlinks);
+    const auto whole = [](const std::string& dir) {
+        std::map<std::string, std::string> out;
+        auto os = store::make_os_fs();
+        std::unique_ptr<store::Store> v2;
+        store::OpenOptions opts;
+        opts.create_if_missing = false;
+        if (!store::Store::open(*os, dir + "/store", opts, v2).is_ok()) {
+            check(false, "the v2 store opens");
+            return out;
+        }
+        out = dump(*v2);
+        for (const char* id : {"1", "2", "3"}) {
+            const auto rec = drivers::whole_session_record(*v2, id);
+            check(rec.has_value(), std::string("session ") + id + " reads whole");
+            if (rec) out[std::string("whole\t") + id] = std::string(rec->value.begin(), rec->value.end());
+        }
+        return out;
+    };
+    const auto before = whole(to);
+
+    GateOptions g;
+    g.from = v1;
+    g.to = to;
+    g.piece_bytes = 32 * 1024;
+    g.opened = [](store::Store& st) { st.set_max_payload_for_test(1500); };  // a piece does not fit: refused on the way
+    GateReport rep;
+    Status st = release_v1_gate(g, rep);
+    check(!st.ok() && st.code != StatusCode::Uncertain && rep.sessions == 0, "a store that takes no piece refuses: " + st.message);
+    check(whole(to) == before, "and everything is as it was");
+
+    g.opened = [](store::Store& s) { s.set_max_payload_for_test(200 * 1024); };  // of about 700 KiB in each session
+    st = release_v1_gate(g, rep);
+    check(st.ok() && rep.sessions == 2 && rep.held_messages == 1, "a store that takes less than a transcript releases: " + st.message);
+    GateReport plain;
+    check(release(v1, other, plain).ok() && plain.sessions == rep.sessions, "and so does one that takes everything at once");
+    check(whole(to) == whole(other) && whole(to) != before, "to the same records and the same transcripts");
+}
+
+// The store the import wrote is gone (moved, half a copy): that is no import with nothing to release.
+void store_gone() {
+    TempDir t;
+    const std::string v1 = t.path + "/v1", to = t.path + "/v2";
+    make_v1_for_gate(v1);
+    check(import(v1, to).ok(), "the import succeeds");
+    fs::rename(to + "/store", t.path + "/kept");
+    GateReport rep;
+    Status st = release(v1, to, rep);
+    check(st.code == StatusCode::Refused && st.message.find("/store, is not there") != std::string::npos,
+          "without its store the release refuses: " + st.message);
+    const auto refused = [&](const std::string& what) {
+        const Status s = release(v1, to, rep);
+        check(s.code == StatusCode::Refused && s.message.find("/store") != std::string::npos && rep.sessions == 0, what + ": " + s.message);
+        fs::remove_all(to + "/store");
+    };
+    fs::create_directories(to + "/store");
+    refused("an empty directory in its place refuses");
+    {
+        const auto os = store::make_os_fs();
+        std::unique_ptr<store::Store> fresh;
+        check(store::Store::open(*os, to + "/store", store::OpenOptions{}, fresh).is_ok(), "a new store is made");
+    }
+    refused("and a new store with nothing in it");
+    check(import(v1, t.path + "/other").ok(), "the same v1 imports again");
+    fs::copy(t.path + "/other/store", to + "/store", fs::copy_options::recursive);
+    refused("and another import's store, though it has the same in it");
+    fs::copy(t.path + "/kept", to + "/store", fs::copy_options::recursive);
+    fs::path longest;
+    for (const auto& e : fs::directory_iterator(to + "/store")) {
+        if (e.path().filename().string().rfind("log", 0) == 0 && (longest.empty() || e.file_size() > fs::file_size(longest))) longest = e.path();
+    }
+    check(!longest.empty() && fs::file_size(longest) > 64, "the store has a log");
+    fs::resize_file(longest, fs::file_size(longest) - 20);
+    {
+        const Status s = release(v1, to, rep);
+        check(!s.ok() && rep.sessions == 0, "and one that lost its end: " + s.message);
+        fs::remove_all(to + "/store");
+    }
+    fs::rename(t.path + "/kept", to + "/store");
+    st = release(v1, to, rep);
+    check(st.ok() && rep.sessions == 2, "with it again, it releases: " + st.message);
+}
 
 void uncertain_release() {
     bool met = false;
@@ -487,6 +671,10 @@ void refused_stale() {
     const auto import = [&](const std::string& to) {
         ImportOptions o;
         o.from = v1;
+        o.home_dir = v1 + "-home";
+        fs::create_directories(o.home_dir);
+        o.client_dir = o.home_dir + "-window";
+        fs::create_directories(o.client_dir);
         o.to = to;
         ImportReport rep;
         const Status st = run_import(o, rep);
@@ -536,6 +724,9 @@ int main() {
     gate();
     refused_stale();
     as_v1_starts();
+    said_once();
+    long_sessions();
+    store_gone();
     wrong_directory();
     uncertain_release();
     if (failures != 0) {

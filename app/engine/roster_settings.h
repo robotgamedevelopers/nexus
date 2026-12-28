@@ -125,6 +125,12 @@ struct RosterContext {
 [[nodiscard]] std::string roster_memory_dir(const RosterAiSettings& s, std::string_view ai_name,
                                             std::string_view login_home);
 
+// The AI's home made ready and by its real path: roster_home(), the default home ~/NexusWorkspaces/<AI> made when missing
+// (every level 0700, as v1's makeDefaultHome, ai_health.cpp:396-406). By its real path, since the wall
+// grants real directories only and a harness files its conversations by the real path. Empty as roster_home() is.
+[[nodiscard]] std::string ready_home(const RosterAiSettings& s, std::string_view ai_name, const RosterContext& ctx,
+                                     std::vector<std::string>* notes = nullptr);
+
 // The login's temporary directories, as v1's wall counts them among the places an AI writes (src/server/drivers.cpp
 // wallTemp): $TMPDIR as given and resolved (with its parent when it is a macOS per-login .../T), /tmp, /private/tmp.
 [[nodiscard]] std::vector<std::string> login_temp_dirs(const char* tmpdir);

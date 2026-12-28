@@ -152,7 +152,7 @@ void messages() {
         if (given) held.raw_applied[std::string("nexus:mail:1:") + kBirchMessageId] = 1;
         const auto hs = encode_v1_snapshot_file(1, encode_v1_snapshot_payload(held));
         fixture_put(v1 + "/store/snapshot", std::string(hs.begin(), hs.end()));
-        fs::remove(v1 + "/store/log");
+        fixture_put(v1 + "/store/log", "");
         const std::string dir = t.path + (given ? "/v2-held-given" : "/v2-held");
         ImportReport hrep;
         check(import(v1, dir, hrep).ok(), "the import with a held message succeeds");
@@ -174,7 +174,7 @@ void messages() {
     returned.raw_applied[std::string("nexus:mail-returned:") + kBirchMessageId + ":1:birch"] = 1;
     const auto snap = encode_v1_snapshot_file(1, encode_v1_snapshot_payload(returned));
     fixture_put(v1 + "/store/snapshot", std::string(snap.begin(), snap.end()));
-    fs::remove(v1 + "/store/log");
+    fixture_put(v1 + "/store/log", "");
     check(import(v1, t.path + "/v2r", rep).ok(), "the import with a returned message succeeds");
     V2 r(t.path + "/v2r");
     bus::BusMessage back;
@@ -247,7 +247,7 @@ void header() {
     st.sessions[1].transcript.push_back(old);
     const auto snap = encode_v1_snapshot_file(1, encode_v1_snapshot_payload(st));
     fixture_put(v1 + "/store/snapshot", std::string(snap.begin(), snap.end()));
-    fs::remove(v1 + "/store/log");
+    fixture_put(v1 + "/store/log", "");
     ImportReport rep;
     check(import(v1, t.path + "/v2", rep).ok(), "the import succeeds");
     const KindTally* tally = tally_of(rep, "bus_messages");
@@ -419,7 +419,7 @@ void notes_without_store() {
     const std::string v1 = t.path + "/v1", to = t.path + "/v2";
     make_v1_with_sessions(v1);
     fs::remove(v1 + "/store/snapshot");
-    fs::remove(v1 + "/store/log");
+    fixture_put(v1 + "/store/log", "");
     ImportReport rep;
     const Status st = import(v1, to, rep);
     check(st.ok(), "a v1 with notes and no session store imports: " + st.message);

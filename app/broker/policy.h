@@ -119,6 +119,9 @@ struct BrokerDirectory {
     std::function<std::string(const CallerContext&)> resolve_ai_cairns_dir;
     // A secret a call names, for the program it starts (nexus_fleet secrets); false when there is none of that name.
     std::function<bool(const CallerContext&, std::string_view name, std::string& value)> handed_secret;
+    // The AIs that work in a home of their own (ais.json's "dir"), by name, each by its real path: that AI's own root in
+    // place of <ai_work_root_base>/<name>. Unlike the latter it has no exception from protected_trees.
+    std::map<std::string, std::string> ai_homes;
     std::string nova_bin_dir;
     // Set (the engine): the directory one nova-* program is taken from now, "" when no place has it (the walled runner's rule).
     std::function<std::string(const std::string& program)> nova_program_dir;
@@ -203,7 +206,8 @@ struct SshCopyRoot {
     bool write = false;
     // Set on a caller's own work dir to the caller's AI name: the root's canonical last component must equal it
     // exactly (same bytes, same case), or the root is skipped. A name the filesystem would alias (Windows strips a
-    // trailing dot; a case-insensitive volume folds case) then never lands in another AI's dir.
+    // trailing dot; a case-insensitive volume folds case) then never lands in another AI's dir. For a home (ai_homes)
+    // it is the home's whole real path, which the canonical root must equal: a link put in its place is skipped.
     std::string own_name;
 };
 
