@@ -862,6 +862,22 @@ void test_egress_ports_and_deny_write_plans(const std::string& base) {
         CHECK(build_plan(s, mac).ok());
     }
 
+    // The planner validates descriptor numbers without opening them.
+    {
+        WallPolicySpec s = spec();
+        s.preserve_fds = {43, 3, 43, 18};
+        s.dial_fds = {35, 18, 35};
+        const WallPlan p = build_plan(s, lin);
+        CHECK(p.ok());
+        CHECK((p.linux_plan.keep_fds == std::vector<int>{3, 18, 35, 43}));
+    }
+    for (const int invalid_fd : {-1, 0, 1, 2}) {
+        WallPolicySpec s = spec();
+        s.preserve_fds = {18, invalid_fd};
+        CHECK(contains_code(build_plan(s, lin).refusals, "bad_preserve_fd"));
+        CHECK(contains_code(build_plan(s, mac).refusals, "bad_preserve_fd"));
+    }
+
     // 1) Linux: port 443 to any host, Landlock connect rule, seccomp admits TCP streams and UDP datagrams (DNS).
     {
         WallPolicySpec s = spec();
