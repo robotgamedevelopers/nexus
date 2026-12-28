@@ -399,9 +399,12 @@ void read_accounts(OpenRosterDecision& d, const migration::JsonValue& doc, std::
         const std::string fold = migration::canonical_vault_secret_name(acc.name, "verified-claude.json");
         const auto fit = folded.find(fold);
         if (fit != folded.end()) {
-            add_notice(d, "nexus-server: accounts.json: the account \"" + acc.name +
-                              "\" is set aside (vault name collides with \"" + fit->second +
-                              "\"); the other accounts stay");
+            // One sign-in is kept under both names, and whose it is cannot be told: neither runs on it.
+            add_notice(d, "nexus-server: accounts.json: the accounts \"" + fit->second + "\" and \"" + acc.name +
+                              "\" are set aside (their names read alike; rename one); the other accounts stay");
+            accounts.erase(std::remove_if(accounts.begin(), accounts.end(),
+                                          [&](const migration::V1Account& kept) { return kept.name == fit->second; }),
+                           accounts.end());
             continue;
         }
         exact.emplace(acc.name, acc.name);

@@ -322,13 +322,13 @@ void test_folded_account_names() {
     const Written w = write_roster(accounts, ais);
     const auto d = nexus::app::engine::decide_open_roster(w.accounts, w.ais, "");
     CHECK(d.ok);
-    CHECK(has_account(d, "Main"));
+    CHECK(!has_account(d, "Main"));
     CHECK(!has_account(d, "main"));
     const auto* ada = find_ai(d, "ada");
     CHECK(ada != nullptr && !ada->admin);
     CHECK(ada != nullptr && ada->accounts.empty());
     CHECK(ada != nullptr && ada->preferred.empty());
-    CHECK(has_line(d, "nexus-server: accounts.json: the account \"main\" is set aside (vault name collides with \"Main\"); the other accounts stay"));
+    CHECK(has_line(d, "nexus-server: accounts.json: the accounts \"Main\" and \"main\" are set aside (their names read alike; rename one); the other accounts stay"));
     CHECK(has_line(d, kNoAdmin));
     check_bytes(w);
 
@@ -338,7 +338,7 @@ void test_folded_account_names() {
     CHECK(roster.admin_name.empty());
     CHECK(roster.ais.size() == 1 && roster.ais[0] == "ada" && !roster.is_admin[0]);
     CHECK(roster.accounts.size() == 1 && roster.accounts[0].empty());
-    CHECK(roster.account_names.size() == 1 && roster.account_names[0] == "Main");
+    CHECK(roster.account_names.empty());
 
     expect_open(w, [](nexus::app::engine::UnifiedServerEngine& eng) {
         const auto* ada_seat = eng.vault().find_seat("ada");
