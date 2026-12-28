@@ -2065,12 +2065,40 @@ Status UnifiedServerEngine::open_components(
         [this](const drivers::GuardCall& c, const std::optional<std::string>& deny) {
             if (drivers_) (void)drivers_->answer_hook_call(c.session_id, c.launch, c.call.request_id, deny);
         }));
+    // A turn record can outlive its mail or hold only a timer and an older UNKNOWN notice. Check the bus's
+    // durable mail before the manager decides whether this exact opening can be replayed during startup.
+    std::optional<std::set<std::uint64_t>> replayable_openings;
+    const auto replays_opening_give = [&](std::uint64_t attempt) {
+        if (!replayable_openings) {
+            replayable_openings.emplace();
+            A2StoreBusBackend backend(*store_);
+            bus::BuiltinSecretScanner scanner;
+            bus::NullWakeSink sink;
+            bus::BusOptions opts;
+            opts.strict_quarantine = false;
+            bus::BusEngine reader(backend, *bus_clock_, scanner, sink, opts);
+            bus::BusState state;
+            if (reader.snapshot_checked(state).ok) {
+                for (const auto& message : state.messages) {
+                    if (message.from_timer || message.attempt == 0 ||
+                        (message.stage != bus::MessageStage::Delivered &&
+                         message.stage != bus::MessageStage::TakenPending)) continue;
+                    const auto* origin = bus::find_session(state, message.origin_session);
+                    const auto* recipient = bus::find_ai(state, message.to_ai);
+                    if (origin && !origin->archived && recipient && !recipient->removed) {
+                        replayable_openings->insert(message.attempt);
+                    }
+                }
+            }
+        }
+        return replayable_openings->count(attempt) != 0;
+    };
     const auto drv_st = live_drivers != nullptr
         ? drivers::DriverSessionManager::open_for_swap(
             *store_, *driver_proc_host_, server_guid_, driver_home,
-            *live_drivers, drivers_, {}, bus_clock_->now_ms(), admin_authority, guard_judge)
+            *live_drivers, drivers_, {}, bus_clock_->now_ms(), admin_authority, guard_judge, replays_opening_give)
         : drivers::DriverSessionManager::open(
-            *store_, *driver_proc_host_, server_guid_, driver_home, drivers_, {}, bus_clock_->now_ms());
+            *store_, *driver_proc_host_, server_guid_, driver_home, drivers_, {}, bus_clock_->now_ms(), replays_opening_give);
     if (!drv_st.is_ok()) {
         return Status{Code::os, 0, "A8 DriverSessionManager::open failed: " + drv_st.message()};
     }

@@ -422,9 +422,11 @@ public:
     void shutdown();
     void set_turn_redactor_factory(TurnRedactorFactory factory);
 
+    using ReplaysOpeningGive = std::function<bool(std::uint64_t)>;
     static Status open(store::Store& store, ProcessHost& host, std::string server_guid, std::string server_home,
                        std::unique_ptr<DriverSessionManager>& out,
-                       DriverFaultToggles faults = {}, std::uint64_t now_ms = 0);
+                       DriverFaultToggles faults = {}, std::uint64_t now_ms = 0,
+                       const ReplaysOpeningGive& replays_opening_give = {});
 
     // A successful swap adopts compatible held drivers and stops any remaining held drivers.
     static Status open_for_swap(store::Store& store, ProcessHost& host, std::string server_guid,
@@ -432,7 +434,8 @@ public:
                                 const std::map<std::string, HandoverProcessState>& live_handovers,
                                 std::unique_ptr<DriverSessionManager>& out,
                                 DriverFaultToggles faults = {}, std::uint64_t now_ms = 0,
-                                AdminAuthority admin_authority = {}, GuardJudge guard_judge = {});
+                                AdminAuthority admin_authority = {}, GuardJudge guard_judge = {},
+                                const ReplaysOpeningGive& replays_opening_give = {});
     Status detach_session_for_handover(const std::string& session_id, HandoverProcessState& out);
     Status reattach_held_driver(const std::string& session_id, const HandoverProcessState& state,
                                 std::uint64_t now_ms = 0);
@@ -875,8 +878,8 @@ private:
     // prompt joined) is not in it, and its evidence stays.
     std::optional<BusGive> unspent_give(const std::string& session_id) const;
     Status take_back_given(const SessionSnapshot& snap, const std::optional<BusGive>& give);
-    Status recover_from_store(const std::map<std::string, HandoverProcessState>* live_handovers = nullptr,
-                              std::uint64_t now_ms = 0);
+    Status recover_from_store(const std::map<std::string, HandoverProcessState>* live_handovers,
+                              std::uint64_t now_ms, const ReplaysOpeningGive& replays_opening_give);
     void configure_adapter_context(Runtime& rt);
     bool apply_credits_book_if_idle(SessionSnapshot& s, std::uint64_t now_ms);
     // release_account: also lift the account's hold on its siblings now (clear_account_credits); a caller that commits

@@ -1188,11 +1188,12 @@ DriverSessionManager::DriverSessionManager(store::Store& store, ProcessHost& hos
 
 Status DriverSessionManager::open(store::Store& store, ProcessHost& host, std::string server_guid,
                                   std::string server_home, std::unique_ptr<DriverSessionManager>& out,
-                                  DriverFaultToggles faults, std::uint64_t now_ms) {
+                                  DriverFaultToggles faults, std::uint64_t now_ms,
+                                  const ReplaysOpeningGive& replays_opening_give) {
     if (server_guid.empty()) return Status::refused("server_guid must not be empty");
     std::unique_ptr<DriverSessionManager> mgr(
         new DriverSessionManager(store, host, std::move(server_guid), std::move(server_home), faults));
-    Status rs = mgr->recover_from_store(nullptr, now_ms);
+    Status rs = mgr->recover_from_store(nullptr, now_ms, replays_opening_give);
     if (!rs.is_ok()) return rs;
     out = std::move(mgr);
     return Status::ok();
@@ -1203,7 +1204,8 @@ Status DriverSessionManager::open_for_swap(store::Store& store, ProcessHost& hos
                                            const std::map<std::string, HandoverProcessState>& live_handovers,
                                            std::unique_ptr<DriverSessionManager>& out,
                                            DriverFaultToggles faults, std::uint64_t now_ms,
-                                           AdminAuthority admin_authority, GuardJudge guard_judge) {
+                                           AdminAuthority admin_authority, GuardJudge guard_judge,
+                                           const ReplaysOpeningGive& replays_opening_give) {
     if (server_guid.empty()) return Status::refused("server_guid must not be empty");
     // Reject aliases before consuming handles or modifying the store.
     std::set<std::int64_t> pids;
@@ -1219,7 +1221,7 @@ Status DriverSessionManager::open_for_swap(store::Store& store, ProcessHost& hos
     // guarded, so both are set first.
     mgr->set_admin_authority(std::move(admin_authority));
     if (guard_judge) mgr->set_guard_judge(std::move(guard_judge));
-    Status rs = mgr->recover_from_store(&live_handovers, now_ms);
+    Status rs = mgr->recover_from_store(&live_handovers, now_ms, replays_opening_give);
     if (!rs.is_ok()) return rs;
     out = std::move(mgr);
     return Status::ok();
@@ -1402,7 +1404,8 @@ bool DriverSessionManager::apply_credits_book_if_idle(SessionSnapshot& s, std::u
 }
 
 Status DriverSessionManager::recover_from_store(
-    const std::map<std::string, HandoverProcessState>* live_handovers, std::uint64_t now_ms) {
+    const std::map<std::string, HandoverProcessState>* live_handovers, std::uint64_t now_ms,
+    const ReplaysOpeningGive& replays_opening_give) {
     if (now_ms > 0) last_now_ms_ = now_ms;
     (void)updater_.load_from_store(store_);
     corrupt_sessions_.clear();
@@ -1523,10 +1526,10 @@ Status DriverSessionManager::recover_from_store(
             };
             // Replaying the opening mail continues the interrupted turn. Mail that arrived later does not.
             const bool replays_opener = s.open_turn_is_peer && s.opening_give != 0 &&
-                (has_opener(s.turn_gives) || has_opener(s.unwritten_turn_gives) ||
-                 std::any_of(s.queue.begin(), s.queue.end(), [&](const auto& prompt) {
+                (std::any_of(s.queue.begin(), s.queue.end(), [&](const auto& prompt) {
                      return prompt.give == s.opening_give;
-                 }));
+                 }) || ((has_opener(s.turn_gives) || has_opener(s.unwritten_turn_gives)) &&
+                        replays_opening_give && replays_opening_give(s.opening_give)));
             const bool cut_prompt = s.open_turn != 0 && !replays_opener;
             const bool cut = cut_prompt || (s.child_count != 0 && !faults_.forget_children) ||
                              (s.go_on_owed && !faults_.forget_go_on);
