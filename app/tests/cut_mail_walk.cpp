@@ -8,6 +8,7 @@
 //
 // Usage: app_engine_cut_mail_walk SEED STEPS OUT.tla [--faulty-KIND]
 //   KIND: dropped, forgetssteers, twoplaces (DriverFaultToggles), order, stale (altered observations).
+//   --held-replay checks that fresh mail retries a replay after three failed starts.
 //   --order runs just the two cross-queue order checks.
 //   An odd seed walks Antigravity, which is written no steer while it answers, so that the session holds it; an even one
 //   the Mock harness, which is written it at once.
@@ -43,12 +44,26 @@ namespace proto = drivers::proto;
 constexpr std::size_t kMsgs = 12;
 constexpr const char* kDir = "/cut-mail-walk";
 
+struct WalkHost : drivers::MockProcessHost {
+    using drivers::MockProcessHost::MockProcessHost;
+    bool fail_spawn = false;
+    unsigned failures = 0;
+    drivers::Status spawn(const drivers::HarnessLaunchSpec& spec, const std::vector<int>& fds,
+                          std::unique_ptr<drivers::ProcessHandle>& out) override {
+        if (fail_spawn) {
+            ++failures;
+            return drivers::Status::failed("cut mail fixture: failed spawn");
+        }
+        return drivers::MockProcessHost::spawn(spec, fds, out);
+    }
+};
+
 struct World {
     store::MemFs fs;
     std::vector<std::string> prompts;  // what the driver was written: every turn's prompt and steer
     bool antigravity = false;
     std::string prompt_id;             // the call Antigravity's open turn answers
-    drivers::MockProcessHost host{[this](std::string_view line) {
+    WalkHost host{[this](std::string_view line) {
         drivers::JsonValue call;
         if (antigravity && drivers::parse_json(std::string(line), call).is_ok() && call.get("id") != nullptr) {
             const std::string method = call.get_str("method").value_or("");
@@ -269,11 +284,78 @@ std::vector<std::size_t> order_case(bool held) {
 }
 
 
+// Startup hands A to the durable queue before the driver starts. Fresh B must
+// lift the failed-start hold without steering past A or duplicating either message.
+int held_replay_case() {
+    World w;
+    const auto fail = [](const char* why) {
+        std::fprintf(stderr, "cut_mail_walk: %s\n", why);
+        return 1;
+    };
+    if (!w.first_open()) return fail("cannot open fixture");
+    w.settle();
+    const auto send = [&](const char* text) {
+        bus::SendRequest req;
+        req.from_session = w.from;
+        req.to = "wren";
+        req.subject = "retry";
+        req.body = text;
+        return w.bus->send(req).status.ok;
+    };
+    constexpr auto first = "HELD-REPLAY-A";
+    constexpr auto fresh = "FRESH-RETRY-B";
+    if (!send(first)) return fail("opener refused");
+    w.settle();
+    if (w.prompts.size() != 1 || w.prompts.front().find(first) == std::string::npos)
+        return fail("opener was not written once");
+    if (!w.restart(false)) return fail("cold restart failed");
+    w.host.fail_spawn = true;
+    w.settle();
+    const auto* held = w.mgr->session(w.sid);
+    if (!held || !held->starts_held || held->failed_starts != 3 || held->queue.size() != 1 ||
+        !held->queue.front().replay_order || held->queue.front().text.find(first) == std::string::npos ||
+        w.prompts.size() != 1)
+        return fail("expected replay A queued behind three failed starts");
+    // Another fresh message buys one retry budget, even if the driver stays down.
+    constexpr auto retry = "STILL-DOWN-RETRY";
+    if (!send(retry)) return fail("retry mail refused");
+    w.settle();
+    if (w.host.failures != 6 || !w.mgr->session(w.sid)->starts_held || w.prompts.size() != 1)
+        return fail("expected exactly three more failed starts for fresh input");
+    w.host.fail_spawn = false;
+    w.settle();
+    if (!w.mgr->session(w.sid)->starts_held || w.prompts.size() != 1)
+        return fail("held replay retried without fresh input");
+    if (!send(fresh)) return fail("fresh mail refused");
+    w.settle();
+    if (w.mgr->session(w.sid)->starts_held || w.prompts.size() == 1)
+        return fail("fresh mail did not restart the held replay");
+    // B may steer A or open after A ends.
+    for (int i = 0; i < 2; ++i) {
+        proto::Done done;
+        done.turn = w.mgr->session(w.sid)->open_turn;
+        if (!done.turn) break;
+        done.outcome = proto::Outcome::Ok;
+        w.host.enqueue_stdout_all(proto::encode_driver_message(done));
+        w.settle();
+    }
+    std::string writes;
+    for (std::size_t i = 1; i < w.prompts.size(); ++i) writes += w.prompts[i] + "\n";
+    const auto a = writes.find(first);
+    const auto r = writes.find(retry);
+    const auto b = writes.find(fresh);
+    if (b == std::string::npos || a >= r || r >= b || writes.rfind(first) != a ||
+        writes.rfind(retry) != r || writes.rfind(fresh) != b)
+        return fail("expected replay before both fresh messages exactly once each");
+    return 0;
+}
+
 const char* tb(bool b) { return b ? "TRUE" : "FALSE"; }
 
 }  // namespace
 
 int main(int argc, char** argv) {
+    if (argc == 2 && std::strcmp(argv[1], "--held-replay") == 0) return held_replay_case();
     if (argc == 2 && std::strcmp(argv[1], "--order") == 0) {
         bool ok = true;
         for (bool held : {false, true}) {
