@@ -126,6 +126,9 @@ Snapshot session(store::Store& st, std::uint64_t id) {
 }
 
 // The driver's queue: each prompt's subject, or its own words when it has none; "+" when it says it is given again.
+// What v1's own supervisor puts first for an AI that was working when it ended (supervisor.cpp:179-185).
+constexpr const char* kGoOn = "The session was interrupted. Please continue";
+
 std::string queue_of(const Snapshot& s) {
     std::string out;
     for (const auto& p : s.queue) {
@@ -246,9 +249,9 @@ void whole(const std::string& recorded, bool stopped) {
     };
     check(cut(4) && cut(6) && cut(9) && !cut(1), how + "the three are told of the cut");
     // v1 gives a message of a cut turn again after it died, and not after it was stopped (Supervisor::shutdown)
-    check(queue_of(session(*v2.st, 4)) == (stopped ? "" : "The tin+"), how + "birch's driver: " + queue_of(session(*v2.st, 4)));
-    check(queue_of(session(*v2.st, 6)) == "The spade, Then sow the carrots.", how + "cedar's: " + queue_of(session(*v2.st, 6)));
-    check(queue_of(session(*v2.st, 9)).empty(), how + "none for dogwood, which is off duty: " + queue_of(session(*v2.st, 9)));
+    check(queue_of(session(*v2.st, 4)) == std::string(kGoOn) + (stopped ? "" : ", The tin+"), how + "birch's driver: " + queue_of(session(*v2.st, 4)));
+    check(queue_of(session(*v2.st, 6)) == std::string(kGoOn) + ", The spade, Then sow the carrots.", how + "cedar's: " + queue_of(session(*v2.st, 6)));
+    check(queue_of(session(*v2.st, 9)) == kGoOn, how + "no message for dogwood, which is off duty: " + queue_of(session(*v2.st, 9)));
     for (std::uint64_t id = 1; id <= 13; ++id) {
         std::set<std::string> shown;
         for (const auto& e : session(*v2.st, id).transcript) {
@@ -289,7 +292,7 @@ void gone(const std::string& recorded) {
     (void)run.release();
     Opened v2(run.to);
     mail(*v2.st, sent, true, "birch");
-    check(queue_of(session(*v2.st, 4)).empty(), "it is given to nobody: " + queue_of(session(*v2.st, 4)));
+    check(queue_of(session(*v2.st, 4)) == kGoOn, "it is given to nobody: " + queue_of(session(*v2.st, 4)));
 }
 
 }  // namespace

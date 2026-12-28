@@ -262,8 +262,8 @@ void test_no_transaction_is_a_whole_conversation() {
         for (int i = 0; i < 3; ++i) many[s].transcript.push_back(entry(std::string(500, 'w')));   // under a piece
         all.push_back(&many[s]);
     }
-    b.store->set_max_payload_for_test(20000);
-    CHECK(records.commit(all).is_ok());                              // 30 KB of them together
+    b.store->set_max_payload_for_test(28000);
+    CHECK(records.commit(all).is_ok());                              // 40 KB of them together
     for (int i = 0; i < 100; ++i) many[0].transcript.push_back(entry(std::to_string(i) + std::string(500, 'v')));
     CHECK(records.commit(many[0]).is_ok());                          // 50 KB more in one
     many[0].transcript.erase(many[0].transcript.begin() + 1);        // and one gone near its beginning

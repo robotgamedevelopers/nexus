@@ -179,7 +179,7 @@ void quiet() {
         if (at != std::string::npos) mig::testing::fixture_put(t.path + "/v1/nexus-config/" + rel, text.replace(at, from.size(), with));
     };
     edit("accounts.json", "\"accounts\":[", "\"accounts\":[{\"name\":\"acct-south\",\"provider\":\"claude\",\"billing\":\"subscription\"},");
-    edit("ais.json", "\"accounts\":[\"acct-north\"],\"admin\":true", "\"accounts\":[\"acct-south\",\"acct-north\"],\"admin\":true");
+    edit("ais.json", "\"accounts\":[\"acct-north\"],\"admin\":true", "\"accounts\":[\"acct-south\"],\"admin\":true");
     (void)t.import();
     const std::string to = t.path + "/v2";
     std::string server, account;

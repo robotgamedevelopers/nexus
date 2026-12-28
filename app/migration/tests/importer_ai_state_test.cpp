@@ -242,7 +242,9 @@ void whole() {
     v2.open(to);
     check(v2.session("1").return_owed == 1, "and owes no notice twice");
     const auto alder = v2.session("1");
-    check(alder.queue.size() == 1 && !alder.queue.front().is_peer, "alder, off duty, has the person's prompt in its queue alone");
+    // v1 tells every AI its stop cut at work to go on, off duty or not (supervisor.cpp:179-185); messages wait for its return.
+    check(alder.queue.size() == 2 && alder.queue[0].text == kV1InterruptedPrompt && alder.queue[0].is_wake && !alder.queue[1].is_peer,
+          "alder, off duty, has the word to go on and the person's prompt in its queue, and no message");
     for (const char* id : {kDutyWaitingId, kDutyTurnMailId, kHeldMessageId}) {
         store::Record msg;
         bus::BusMessage m;

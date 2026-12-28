@@ -6,6 +6,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <system_error>
 
 #if !defined(_WIN32)
@@ -1792,6 +1793,19 @@ std::string PlatformWallEnforcer::seat_harness_home(const std::string& login_hom
     return canonical_clean(login_home) + "/.nexus/server/harness/" + hname + "/" + seat_name;
 }
 
+namespace {
+// The v1 directory this state was imported from, as its receipt has it ("from\t<inode>\t<path>"); empty: it is no import.
+std::string imported_from(const std::string& state_dir) {
+    std::ifstream in(state_dir + "/import-receipt", std::ios::binary);
+    for (std::string line; std::getline(in, line);) {
+        if (line.rfind("from\t", 0) != 0) continue;
+        const auto at = line.find('\t', 5);
+        return at == std::string::npos ? std::string() : line.substr(at + 1);
+    }
+    return {};
+}
+}  // namespace
+
 void PlatformWallEnforcer::seed_harness_login_once(const std::string& state_dir,
                                                    const std::string& login_home,
                                                    drivers::Harness harness,
@@ -2014,7 +2028,9 @@ void PlatformWallEnforcer::seed_harness_login_once(const std::string& state_dir,
 
     std::vector<std::string> candidates;
     candidates.push_back(c_state + "/accounts/" + account);
-    if (!eff_lh.empty() && eff_lh != "/") {
+    const std::string from = imported_from(c_state);
+    if (!eff_lh.empty() && eff_lh != "/" && !from.empty() &&
+        fold_wall_path(canonical_clean(eff_lh + "/.nexus/server"), true) == fold_wall_path(canonical_clean(from), true)) {
         const std::string v1_srv = canonical_clean(eff_lh + "/.nexus/server");
         if (!collides_other_ai && fold_wall_path(v1_srv, true) != fold_wall_path(c_state, true)) {
             candidates.push_back(v1_srv + "/harness/" + drv_name + "/" + account);

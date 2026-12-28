@@ -3080,6 +3080,18 @@ done
 
                     const std::vector<std::string> all_ais = {"stella", "aurora", "bob", "alice", "emma", "rowan"};
 
+                    // Not an import, or one of another v1: the logins under the person's home are v1's, and stay there.
+                    for (const char* receipt : {"", "nexus-import 1\nfrom\t1\t/made/up/other\n"}) {
+                        const fs::path fresh = root / "never_imported", dst = fresh / "harness/antigravity/emma";
+                        fs::create_directories(fresh, ec);
+                        if (*receipt != 0) write_file(fresh / "import-receipt", receipt);
+                        engine::PlatformWallEnforcer::seed_harness_login_once(
+                            fresh.string(), pat_home.string(), drv::Harness::Antigravity, "agy-shared", "emma", dst.string(), all_ais);
+                        CHECK(!fs::exists(dst / ".gemini/antigravity-cli/antigravity-oauth-token"));
+                        CHECK(!fs::exists(fresh / "migration/login-seeded/agy-shared"));
+                    }
+                    write_file(upg_state / "import-receipt", "nexus-import 1\nfrom\t1\t" + (pat_home / ".nexus/server").string() + "\n");
+
                     // F2: First AI (stella) claims codex-shared; second AI (aurora) gets NO copied login, and marker
                     // lives in <upg_state>/migration/login-seeded/codex-shared (NOT inside stella's writable home!).
                     const fs::path stella_dst = upg_state / "harness/codex/stella";

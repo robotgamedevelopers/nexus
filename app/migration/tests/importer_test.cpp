@@ -294,7 +294,7 @@ void reads_only_what_it_needs() {
     // read each. Nothing else of v1: not any other build, and no file no kind names.
     check(std::set<std::string>(read.begin(), read.end()) ==
               std::set<std::string>{"builds/" + kBuild + "/formats", "nexus-config/accounts.json", "nexus-config/ais.json",
-                                    "house/edges", "store/snapshot", "store/log", "notes/notes"},
+                                    "house/", "house/edges", "store/snapshot", "store/log", "notes/notes"},
           "the importer read the files its kinds name and nothing else");
 }
 

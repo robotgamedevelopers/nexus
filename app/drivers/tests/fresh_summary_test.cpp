@@ -205,6 +205,7 @@ void lost(Harness harness, bool is_peer) {
         if (method == "usage/refresh") return {id + ",\"result\":{\"subscriptionActive\":true,\"tierName\":\"Fixture\"}}"};
         if (method == "_x.ai/billing") return {id + ",\"result\":{\"subscription_tier\":\"SuperGrok\"}}"};
         if (method == "thread/start") return {id + ",\"result\":{\"thread\":{\"id\":\"new-one\"}}}"};
+        if (method.rfind("session/set", 0) == 0) return {id + ",\"result\":{}}"};  // Muse asks before its first prompt
         if (method == "session/new" || method == "session/start") {
             return {id + ",\"result\":{\"sessionId\":\"new-one\",\"session\":{\"sessionId\":\"new-one\"}}}"};
         }
