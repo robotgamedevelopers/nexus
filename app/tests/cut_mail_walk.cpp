@@ -159,11 +159,104 @@ struct World {
     }
 };
 
+// Cold crash after a peer opener and a later person prompt, or ordered stop with
+// one written steer and one held. Observe the bytes accepted by the driver across
+// prompt boundaries, including repeated bodies in one line.
+std::vector<std::size_t> order_case(bool held) {
+    World w;
+    w.antigravity = held;
+    if (!w.first_open()) return {};
+    w.settle();
+    const std::string a = "ORDER-PEER-A";
+    const std::string later = held ? "ORDER-PEER-B" : "ORDER-PERSON-P";
+    const auto send = [&](const std::string& body) {
+        bus::SendRequest req;
+        req.from_session = w.from;
+        req.to = "wren";
+        req.subject = "order";
+        req.body = body;
+        if (!w.bus->send(req).status.ok) return false;
+        w.settle();
+        return true;
+    };
+    if (held) {
+        if (!w.mgr->submit_prompt(w.sid, "start a turn", nullptr, false, w.clock.now_ms()).is_ok()) return {};
+        w.settle();
+        w.host.enqueue_stdout_all(
+            R"({"method":"session/update","params":{"sessionId":"walk","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"working"}}}})");
+        w.settle();
+        w.clock.advance(1000);
+        w.settle();
+    }
+    if (!send(a)) return {};
+    const auto* s = w.mgr->session(w.sid);
+    if (!s || !s->open_turn || s->open_turn_is_peer == held) return {};
+    if (held) {
+        if (!w.mgr->begin_mcp_wait(w.sid, "fixture-wait").is_ok() || !send(later)) return {};
+        s = w.mgr->session(w.sid);
+        if (!s || s->pending_steers.size() != 1 || s->pending_steers.front().text.find(later) == std::string::npos)
+            return {};
+        w.mgr->end_drivers([&] { return w.clock.now_ms(); },
+                            [&](int ms) { w.clock.advance(static_cast<std::uint64_t>(ms)); });
+    } else if (!w.mgr->submit_prompt(w.sid, later, nullptr, false, w.clock.now_ms()).is_ok()) {
+        return {};
+    }
+    const auto observe = [&](std::size_t from) {
+        std::vector<std::size_t> writes;
+        for (std::size_t i = from; i < w.prompts.size(); ++i) {
+            const auto& p = w.prompts[i];
+            for (std::size_t pos = 0; pos < p.size();) {
+                const auto first = p.find(a, pos);
+                const auto second = p.find(later, pos);
+                if (first == std::string::npos && second == std::string::npos) break;
+                writes.push_back(first < second ? 1 : 2);
+                pos = std::min(first, second) + 1;
+            }
+        }
+        return writes;
+    };
+    if (observe(0) != std::vector<std::size_t>{1} || !w.restart(false)) return {};
+    const auto from = w.prompts.size();
+    s = w.mgr->session(w.sid);
+    if (!s || std::none_of(s->queue.begin(), s->queue.end(), [&](const auto& q) {
+            return q.text.find(later) != std::string::npos;
+        })) return {};
+    for (int i = 0; i < 12; ++i) {
+        w.clock.advance(1000);
+        w.settle();
+        s = w.mgr->session(w.sid);
+        if (!s) return {};
+        if (s->open_turn == 0) continue;
+        proto::Done done;
+        done.turn = s->open_turn;
+        done.outcome = proto::Outcome::Ok;
+        if (held && w.prompt_id.empty()) return {};
+        w.host.enqueue_stdout_all(held ? R"({"jsonrpc":"2.0","id":)" + w.prompt_id +
+                                            R"(,"result":{"stopReason":"end_turn"}})"
+                                      : proto::encode_driver_message(done));
+        w.settle();
+    }
+    return observe(from);
+}
+
+
 const char* tb(bool b) { return b ? "TRUE" : "FALSE"; }
 
 }  // namespace
 
 int main(int argc, char** argv) {
+    if (argc == 2 && std::strcmp(argv[1], "--order") == 0) {
+        bool ok = true;
+        for (bool held : {false, true}) {
+            const auto seen = order_case(held);
+            if (seen == std::vector<std::size_t>{1, 2}) continue;
+            std::fprintf(stderr, "cut_mail_walk: expected replay 1 before later %s 2, got", held ? "steer" : "prompt");
+            for (auto n : seen) std::fprintf(stderr, " %zu", n);
+            std::fprintf(stderr, "\n");
+            ok = false;
+        }
+        return ok ? 0 : 1;
+    }
     if (argc < 4) {
         std::fprintf(stderr, "usage: %s SEED STEPS OUT.tla [--faulty-KIND]\n", argv[0]);
         return 2;

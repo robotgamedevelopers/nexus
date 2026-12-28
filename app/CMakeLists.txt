@@ -2153,6 +2153,8 @@ if(NEXUS_UNIFIED_ENGINE)
         add_executable(app_engine_cut_mail_walk tests/cut_mail_walk.cpp)
         target_link_libraries(app_engine_cut_mail_walk PRIVATE nexus_app_engine)
         target_compile_options(app_engine_cut_mail_walk PRIVATE ${app_warnings})
+        add_test(NAME app_engine_cut_mail_order COMMAND app_engine_cut_mail_walk --order)
+        set_tests_properties(app_engine_cut_mail_order PROPERTIES LABELS functional TIMEOUT 60)
         if(NEXUS_ENGINE_MODELS)
             function(cut_mail_tlc name)
                 add_test(NAME ${name} COMMAND ${CMAKE_COMMAND} -DWORK=${CMAKE_CURRENT_BINARY_DIR}/models/work/${name}
