@@ -776,6 +776,8 @@ private:
         std::string unsent_prompt;
         // The person's original prompt, already shown, while Claude or Muse has yet to take its first write.
         std::optional<SessionSnapshot::QueuedPrompt> deferred_person_prompt;
+        // An accepted timer whose first prompt frame still waits. It has no peer delivery attempt.
+        std::optional<SessionSnapshot::QueuedPrompt> deferred_timer_prompt;
         // That prompt's own words when another AI's: they go back to the queue if the line is never written.
         std::string unsent_peer_text;
         std::uint64_t unsent_peer_give = 0;
@@ -913,6 +915,7 @@ private:
     // The person stopped the open turn: a prompt not yet written is never sent, and Claude's own turn ends the turn.
     void drop_unsent_prompt(Runtime& rt);
     bool requeue_deferred_person_prompt(Runtime& rt);
+    bool requeue_deferred_timer_prompt(Runtime& rt);
     // Another AI's prompt that never reached the harness is the queue's first again.
     static void give_back_unsent_peer(std::string text, std::uint64_t give,
                                       std::deque<SessionSnapshot::QueuedPrompt>& queue);
