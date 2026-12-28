@@ -10,7 +10,6 @@
 #include <cstring>
 
 #if !defined(_WIN32)
-#include "core/platform/platform.h"
 #include "spawn_posix.h"
 
 #include <errno.h>
