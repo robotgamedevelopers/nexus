@@ -206,9 +206,7 @@ void verbs(const std::string& root) {
     CHECK(!fs::exists("core.plist"));
 }
 
-}  // namespace
-
-static void login_save_stop() {
+void login_save_stop() {
     constexpr std::int64_t start = 777;
     for (const auto left : {0, 1000, 8000, 17500, 50000}) {
         const auto limit = left <= 8000 ? 10000 : left + 2000;
@@ -234,10 +232,24 @@ static void login_save_stop() {
     CHECK(notice.read(parent) == 17500);  // no second allowance
     platform::Handle other, noisy;
     CHECK_OK(platform::local_pair(other, noisy));
-    CHECK_OK(platform::write_all(noisy, "SAVING_LOGIN 50000\n", 19));
+    constexpr char line[] = "SAVING_LOGIN 50000\n";
+    CHECK_OK(platform::write_all(noisy, line, sizeof line - 1));
     boot::LoginSaveNotice noise;
     CHECK(noise.read(other) == 0);
+    // A split control frame is not a notice until complete. A claimed 50,001 ms is outside the contract.
+    for (const auto low : {0x50, 0x51}) {
+        platform::Handle reader, writer;
+        CHECK_OK(platform::local_pair(reader, writer));
+        const std::uint8_t bytes[] = {0, 'N', 'X', 'L', 'S', 1, 0xc3, static_cast<std::uint8_t>(low)};
+        boot::LoginSaveNotice split;
+        CHECK_OK(platform::write_all(writer, bytes, sizeof bytes - 1));
+        CHECK(split.read(reader) == 0);
+        CHECK_OK(platform::write_all(writer, bytes + sizeof bytes - 1, 1));
+        CHECK(split.read(reader) == (low == 0x50 ? 50000u : 0u));
+    }
 }
+
+}  // namespace
 
 int main() {
     login_save_stop();

@@ -3492,18 +3492,14 @@ std::size_t UnifiedServerEngine::announce_bus_set_aside() {
 
 // Every commit is on the disk when it is made, so a job that does not hear its cancel, and is still joined by close() when
 // core's time is up, loses nothing of the store's.
-void UnifiedServerEngine::stop() {
+void UnifiedServerEngine::stop(const core::platform::Handle* parent) {
     if (open_) {
         // After this fence a worker either abandons the connection or is counted through its last write.
         // Let the parent know before ending the drivers, while the save proceeds independently.
         stop_claude_renewals();
         static_assert(kRenewalWorstMs <= core::boot::kLoginSaveMaxMs);
         const auto left = claude_renewals_left_ms();
-        if (left > kRenewalStopMs) {
-            core::platform::Handle parent(core::platform::standard_handle(1));
-            core::boot::LoginSaveNotice::send(parent, left);
-            (void)parent.release();
-        }
+        if (parent && left > kRenewalStopMs) core::boot::LoginSaveNotice::send(*parent, left);
         if (const auto jobs = shared_async_jobs()) jobs->shutdown(/*join=*/false);
         if (drivers_) drivers_->end_drivers();
     }
@@ -8031,8 +8027,14 @@ int run_unified_l6_side(
         // Core asks this side to end by closing its connection (core/boot/ordered_stop.h): its drivers get their time, and
         // then the store closes. A side that failed, its store among it, ends at once, to be started again; but for a window
         // that stopped reading, whose dropped link reads as a closed one here.
-        const auto asked_to_end = [&server_eng, &host](const Status& why) {
-            if (why.code == Code::closed || host.link_closed()) server_eng.stop();
+        const auto asked_to_end = [&server_eng, &host, &borrowed](const Status& why) {
+            if (why.code != Code::closed && !host.link_closed()) return;
+            // Both launchers give the server the application link on 0 and the status pair on 1.
+            // A host supplying a different application link owns its own standard output.
+            BorrowedHandle status(core::platform::standard_handle(1));
+            const bool child = borrowed.handle.get() == core::platform::standard_handle(0) &&
+                               core::platform::is_lifeline_handle(status.handle.get());
+            server_eng.stop(child ? &status.handle : nullptr);
         };
         L6ServerHandler handler(host, borrowed.handle, server_eng, transport);
         if (!hcfg.require_handover) {
