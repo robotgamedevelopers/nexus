@@ -151,6 +151,10 @@ struct SessionSnapshot {
     };
     std::deque<QueuedPrompt> queue;
     std::uint64_t stopped_open_turn = 0; // a durable /stop whose open turn has not ended yet
+    // An already shown person's prompt held behind Claude's own turn or Muse's model change.
+    // At the first write boundary only its turn number remains, never an exact retry.
+    std::optional<QueuedPrompt> deferred_person_prompt;
+    std::uint64_t deferred_write_turn = 0;
     // An attempt belongs to either this turn or its durable queue. Only the former is replayed by the bus.
     std::uint64_t opening_give = 0; // which of the turn's attempts opened it, if any
     std::vector<std::uint64_t> turn_gives;
@@ -784,8 +788,6 @@ private:
         std::uint64_t discard_steers_for_turn = 0;
         // The open turn's prompt line, not written yet: Claude is in a turn of its own (HarnessAdapter::prompt_waits).
         std::string unsent_prompt;
-        // The person's original prompt, already shown, while Claude or Muse has yet to take its first write.
-        std::optional<SessionSnapshot::QueuedPrompt> deferred_person_prompt;
         // An accepted timer whose first prompt frame still waits. It has no peer delivery attempt.
         std::optional<SessionSnapshot::QueuedPrompt> deferred_timer_prompt;
         // That prompt's own words when another AI's: they go back to the queue if the line is never written.
