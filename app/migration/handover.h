@@ -159,6 +159,7 @@ struct HandoverOptions {
     V1LoadPaths v1;
     std::string v2_root_dir;
     std::string v2_boot_executable = "/usr/local/bin/nexus-core";
+    std::string v2_window_executable = "/Applications/Nexus.app/Contents/MacOS/Nexus";
     std::string v1_build_id = "1039000000000001";
     std::string v2_build_id = "2000000000000002";
     std::uint64_t l3_slot_bytes = 65536;

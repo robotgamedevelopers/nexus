@@ -137,23 +137,32 @@ cp::Status resolve_desktop_state(const std::string& given, const std::filesystem
 }
 
 // One nexus on a state directory, as v1's window had one on its home (v1.0.80 src/client_home.cpp claimClientHome): two
-// would be two servers for one store. The lock is the system's, let go when this process ends, however it ends.
-cp::Status claim_state(const std::string& state_dir, cp::Lock& claim) {
+// would be two servers for one store. Held to the end; the system lets it go however this process ends.
+struct StateClaim {
+    cp::Listener opened;  // <state>/client.sock: a second open connects, and the window here is shown
+    cp::Lock lock;        // the listener's own lock, where the path is too long for a socket
+};
+
+cp::Status claim_state(const std::string& state_dir, StateClaim& claim) {
     std::error_code error;
-    const std::filesystem::path dir(state_dir);
-    if (!std::filesystem::exists(dir, error)) {
-        std::filesystem::create_directories(dir.parent_path(), error);
-        if (::mkdir(state_dir.c_str(), 0700) != 0 && errno != EEXIST)
-            return {cp::Code::os, errno, "could not make " + state_dir + ": " + std::strerror(errno)};
+    std::filesystem::create_directories(std::filesystem::path(state_dir).parent_path(), error);
+    if (::mkdir(state_dir.c_str(), 0700) != 0 && errno != EEXIST)
+        return {cp::Code::os, errno, "could not make " + state_dir + ": " + std::strerror(errno)};
+    const std::string name = state_dir + "/client.sock";
+    auto status = cp::Listener::listen(name, claim.opened);
+    if (status.code == cp::Code::too_long) status = cp::Lock::try_acquire(name + ".lock", claim.lock);
+    if (status.code == cp::Code::busy) {
+        cp::Handle shown;
+        (void)cp::connect_local(name, shown);  // to be heard is enough; one that is only starting shows itself anyway
     }
-    return cp::Lock::try_acquire((dir / "nexus.lock").string(), claim);
+    return status;
 }
 
 // launchd, and `kill`, ask with this one: nexus quits as from its menu.
 volatile std::sig_atomic_t asked_to_end = 0;
 
 int run_live_window(EngineConfig cfg, const std::string& dylib_path, bool headless, bool overlay, bool once,
-                    bool fault_once) {
+                    bool fault_once, cp::Listener& opened) {
     const auto failure = [](const cp::Status& st) {
         std::fprintf(stderr, "Nexus.app: %s\n", st.what.c_str());
         return 1;
@@ -226,7 +235,17 @@ int run_live_window(EngineConfig cfg, const std::string& dylib_path, bool headle
             if (auto st = presenter.tick_frame(tick); !st.ok()) return give_up(st);
             // The window's close button ends the window, as /quit does: the server and every AI go on.
             if (presenter.native_close_requested()) pair.quit_window();
-            if (presenter.take_reopened()) pair.open_window();
+            bool reopened = presenter.take_reopened();
+            for (bool came = true; came;) {
+                cp::Handle second;
+                came = false;
+                if (!opened.accept_ready(second, came).ok()) break;  // not listening, where the path was too long
+                reopened |= came;
+            }
+            if (reopened) {
+                pair.open_window();
+                if (!headless && !overlay) [NSApp activateIgnoringOtherApps:YES];
+            }
             if (once) {
                 saw_rescue |= presenter.snapshot().rescue_active;
                 if (!faulted && !pair.last_failure().empty()) return give_up({cp::Code::closed, 0, pair.last_failure()});
@@ -375,7 +394,7 @@ int main(int argc, char** argv) {
                 std::fprintf(stderr, "Nexus.app: --once requires --headless\n");
                 return 2;
             }
-            cp::Lock claim;  // held to the end of main
+            StateClaim claim;
             if (const auto status = claim_state(cfg.state_dir, claim); status.code == cp::Code::busy) {
                 std::fprintf(stderr, "Nexus.app: nexus is open already on %s\n", cfg.state_dir.c_str());
                 return 0;
@@ -383,7 +402,7 @@ int main(int argc, char** argv) {
                 std::fprintf(stderr, "Nexus.app: %s\n", status.what.c_str());
                 return 1;
             }
-            return run_live_window(cfg, dylib_path, headless, overlay, once, fault_once);
+            return run_live_window(cfg, dylib_path, headless, overlay, once, fault_once, claim.opened);
         }
 
         if (mode == "ssp-client") {
