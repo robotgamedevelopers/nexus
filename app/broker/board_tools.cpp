@@ -11,6 +11,8 @@
 //    directory.
 //  - If a copy fails after a won take (a file appeared under the same name in between, a full disk), the files are
 //    kept and the taker may still board save them; they are dropped once all are copied.
+//
+// As in v1 (startFileJob), no file is copied on the loop: a verb with files is a BoardFileJob.
 #include "app/broker/board_tools.h"
 
 #include <algorithm>
@@ -150,29 +152,40 @@ bool work_landing(const BrokerDirectory& dir, const CallerContext& caller, const
     return true;
 }
 
-// Copies `names` of note `id` into the work directory, every name checked free first. copied: the names written.
-bool copy_out(const BrokerDirectory& dir, const CallerContext& caller, BoardHost& host, const BoardNoteInfo& n,
-              const std::vector<std::string>& names, bool check_only, std::vector<std::string>& copied,
-              std::string& work, std::string& why) {
-    std::vector<Landing> lands;
-    for (const std::string& f : names) {
-        Landing l;
-        if (!work_landing(dir, caller, f, l, why)) return false;
-        if (confined_exists(l.root, l.rel)) {
-            why = f + " is already in your work directory; nothing was copied. Move it aside, or save the others one "
-                  "by one with board save " + n.id + " <name>.";
+struct CopyOut {
+    BoardFileInfo file;
+    Landing to;
+};
+
+// Where each file lands in the work directory, every name checked free first.
+bool plan_copy_out(const BrokerDirectory& dir, const CallerContext& caller, const BoardNoteInfo& n,
+                   const std::vector<BoardFileInfo>& files, std::vector<CopyOut>& out, std::string& why) {
+    for (const BoardFileInfo& f : files) {
+        if (!f.stuck.empty()) {
+            why = f.name + " cannot be copied: the server could not move it out of its store when it started (" + f.stuck +
+                  "). The note stays as it is; tell the person.";
             return false;
         }
-        work = l.work;
-        lands.push_back(l);
+        Landing l;
+        if (!work_landing(dir, caller, f.name, l, why)) return false;
+        if (confined_exists(l.root, l.rel)) {
+            why = f.name + " is already in your work directory; nothing was copied. Move it aside, or save the others "
+                  "one by one with board save " + n.id + " <name>.";
+            return false;
+        }
+        out.push_back(CopyOut{f, l});
     }
-    if (check_only) return true;
-    for (std::size_t i = 0; i < names.size(); ++i) {
-        std::string bytes, fwhy;
-        bool exists = false;
-        if (!host.file(n.id, names[i], bytes, fwhy) ||
-            !confined_create_new(lands[i].root, lands[i].rel, bytes, exists, fwhy)) {
-            why = names[i] + " could not be copied: " + fwhy + ".";
+    return true;
+}
+
+// Copies them (a worker thread). copied: the names written.
+bool copy_out(const BoardFiles* store, const std::vector<CopyOut>& files, const std::atomic<bool>& cancel,
+              std::vector<std::string>& copied, std::string& why) {
+    for (const CopyOut& f : files) {
+        ConfinedCopy got;
+        got.why = "this board keeps no files";
+        if (store == nullptr || !store->copy_out(f.file.place, f.file.sha256, f.to.root, f.to.rel, cancel, got)) {
+            why = f.file.name + " could not be copied: " + got.why + ".";
             if (!copied.empty()) {
                 why += " Copied before it:";
                 for (const std::string& c : copied) why += " " + c;
@@ -180,8 +193,11 @@ bool copy_out(const BrokerDirectory& dir, const CallerContext& caller, BoardHost
             }
             return false;
         }
-        copied.push_back(names[i]);
+        copied.push_back(f.file.name);
     }
+    // Their names are durable before the board lets go of its own.
+    for (const CopyOut& f : files)
+        if (!confined_sync_parent(f.to.root, f.to.rel)) return why = f.file.name + " could not be made durable.", false;
     return true;
 }
 
@@ -325,12 +341,99 @@ std::string board_read_text(const BoardNoteInfo& n) {
 
 BrokerInfraResult handle_board(const CallerContext& caller, const std::string& action, const JsonValue& args,
                                const BrokerDirectory& dir, BoardHost* host) {
+    BoardFileJob job;
+    if (std::optional<BrokerInfraResult> done = begin_board(caller, action, args, dir, host, job)) return *done;
+    const std::atomic<bool> never{false};
+    job.work(never);
+    BrokerInfraResult done = job.finish();
+    job = {};
+    if (const auto files = host->files()) files->remove_doomed();
+    return done;
+}
+
+namespace {
+
+// One file to attach: what the caller wrote, and where that is.
+struct Source {
+    std::string given, root, rel, name;
+};
+
+// v1 note_store check, for one path the caller gave: by its text, then under the fence.
+bool find_source(const std::string& given, const std::vector<SshCopyRoot>& roots, const SshCopyFence& fence, Source& out,
+                 std::string& why) {
+    const std::string outside = given + " is outside your work directory and your own temporary directory; attach only "
+                                        "files from those (nexus's file rule).";
+    // First by the text alone (v1 note_store check): nothing outside is ever opened.
+    const std::string p = plain_path(given, trimmed(roots.front().path));
+    out = Source{given, {}, {}, {}};
+    for (const SshCopyRoot& r : roots) {
+        if (!r.read || p.empty()) continue;
+        const std::string rt = trimmed(r.path);
+        if (p.size() > rt.size() + 1 && p.compare(0, rt.size(), rt) == 0 && p[rt.size()] == '/') {
+            out.root = rt;
+            out.rel = p.substr(rt.size() + 1);
+            break;
+        }
+    }
+    if (out.root.empty()) return why = outside, false;
+    // Apply the copy fence before opening, then retain the original path for the no-follow open.
+    SshCopyLocalTarget target;
+    std::string refusal;
+    if (!validate_ssh_copy_local_path(p, true, roots, target, refusal, fence)) {
+        why = refusal == "SEC REFUSED: copy_to source path does not exist or cannot be canonicalized" ?
+                  given + ": no such file." : outside;
+        return false;
+    }
+    out.name = last_part(out.rel);
+    if (!plain_name(out.name)) return why = given + " cannot be read.", false;
+    return true;
+}
+
+// v1's words for a file that cannot be attached.
+std::string attach_refusal(const Source& s, const ConfinedCopy& got) {
+    if (!got.from_source)
+        return got.exists ? "Two files are named " + s.name + "; a note's files have one name each." :
+                            "Nothing was posted: " + s.given + " could not be copied to the board (" + got.why + ").";
+    if (got.too_large)
+        return got.size > kBoardMaxFileBytes ? s.given + " is over 10 MB, the most one attached file may be." :
+                                               "The files come to over 50 MB, the most one note may carry.";
+    if (got.why == "no such file") return s.given + ": no such file.";
+    if (got.why == "goes through a symbolic link")
+        return s.given + " goes through a symbolic link; attach the file by its own path.";
+    if (got.why == "is not a regular file") return s.given + " is not a regular file.";
+    if (got.why == "has other hard links")
+        return s.given + " has other hard links, which may be outside your work directory; attach a copy.";
+    return s.given + " cannot be read.";
+}
+
+// What the worker leaves for finish.
+struct FileWork {
+    std::unique_ptr<BoardFiles::Stage> stage;
+    std::vector<BoardFileInfo> files;
+    std::vector<std::string> copied;
+    std::string why;  // empty: all went well
+};
+
+BrokerInfraResult posted_text(const CallerContext& caller, const std::string& action, const std::string& note,
+                              const std::string& to, std::size_t files) {
+    return board_ok(caller, action,
+                    "Posted " + note + (to.empty() ? " on the shared board" : to == caller.ai_name ?
+                                        " on your private board" : " on " + to + "'s part of the board") +
+                        (files == 0 ? std::string() : ", with " + std::to_string(files) + " file(s)") + ".");
+}
+
+}  // namespace
+
+std::optional<BrokerInfraResult> begin_board(const CallerContext& caller, const std::string& action,
+                                             const JsonValue& args, const BrokerDirectory& dir, BoardHost* host,
+                                             BoardFileJob& job) {
     if (host == nullptr) return board_no(caller, action, "This nexus server keeps no board.");
     std::string why;
     if (!args_fit(action, args, why)) return board_no(caller, action, why);
     const std::string& ai = caller.ai_name;
     std::string id;
     args.get_string("id", id);
+    job.not_run = [caller, action](const std::string& reason) { return board_no(caller, action, reason); };
 
     if (action == "board" || action == "board all") {
         std::vector<BoardNoteInfo> notes;
@@ -359,74 +462,66 @@ BrokerInfraResult handle_board(const CallerContext& caller, const std::string& a
         if (text.find_first_not_of(" \t\r\n") == std::string::npos)
             return board_no(caller, action, "A note needs text.");
         if (!utf8_valid(text)) return board_no(caller, action, "A note's text is UTF-8.");
-        std::vector<BoardUpload> files;
-        if (const JsonValue* av = args.find("attach")) {
-            if (av->array_val.size() > kBoardMaxFilesPerNote)
-                return board_no(caller, action, "A note carries at most " + std::to_string(kBoardMaxFilesPerNote) +
-                                                " files.");
-            const std::vector<SshCopyRoot> roots = source_roots(dir, caller, *host);
-            const SshCopyFence fence = ssh_copy_fence_for(dir, caller);
-            if (roots.empty() || !roots.front().write)
-                return board_no(caller, action, "Your work directory is not known, so no file is attached.");
-            const std::string base = trimmed(roots.front().path);
-            std::set<std::string> names;
-            for (const JsonValue& v : av->array_val) {
-                const std::string& given = v.string_val;
-                const std::string outside = given + " is outside your work directory and your own temporary directory; "
-                                                    "attach only files from those (nexus's file rule).";
-                // First by the text alone (v1 note_store check): nothing outside is ever opened.
-                const std::string p = plain_path(given, base);
-                if (p.empty()) return board_no(caller, action, outside);
-                std::string root, rel;
-                for (const SshCopyRoot& r : roots) {
-                    if (!r.read) continue;
-                    const std::string rt = trimmed(r.path);
-                    if (p.size() > rt.size() + 1 && p.compare(0, rt.size(), rt) == 0 && p[rt.size()] == '/') {
-                        root = rt;
-                        rel = p.substr(rt.size() + 1);
-                        break;
-                    }
-                }
-                if (root.empty()) return board_no(caller, action, outside);
-                // Apply the copy fence before opening, then retain the original path for the no-follow open.
-                SshCopyLocalTarget target;
-                std::string refusal;
-                if (!validate_ssh_copy_local_path(p, true, roots, target, refusal, fence)) {
-                    if (refusal == "SEC REFUSED: copy_to source path does not exist or cannot be canonicalized")
-                        return board_no(caller, action, given + ": no such file.");
-                    return board_no(caller, action, outside);
-                }
-                BoardUpload up;
-                up.name = last_part(rel);
-                bool too_large = false;
-                std::string code;
-                if (!confined_read_bytes(root, rel, kBoardMaxFileBytes, up.bytes, too_large, code)) {
-                    if (too_large)
-                        return board_no(caller, action, given + " is over 10 MB, the most one attached file may be.");
-                    if (code == "no such file") return board_no(caller, action, given + ": no such file.");
-                    if (code == "goes through a symbolic link")
-                        return board_no(caller, action, given + " goes through a symbolic link; attach the file by its "
-                                                        "own path.");
-                    if (code == "is not a regular file") return board_no(caller, action, given + " is not a regular file.");
-                    if (code == "has other hard links")
-                        return board_no(caller, action, given + " has other hard links, which may be outside your work "
-                                                        "directory; attach a copy.");
-                    return board_no(caller, action, given + " cannot be read.");
-                }
-                if (!plain_name(up.name)) return board_no(caller, action, given + " cannot be read.");
-                if (!names.insert(up.name).second)
-                    return board_no(caller, action, "Two files are named " + up.name +
-                                                    "; a note's files have one name each.");
-                files.push_back(std::move(up));
-            }
+        std::vector<std::string> paths;
+        if (const JsonValue* av = args.find("attach"))
+            for (const JsonValue& v : av->array_val) paths.push_back(v.string_val);
+        if (paths.empty()) {
+            std::string note;
+            if (!host->post(ai, to, text, {}, nullptr, note, why)) return board_no(caller, action, why);
+            return posted_text(caller, action, note, to, 0);
         }
-        std::string note;
-        if (!host->post(ai, to, text, files, note, why)) return board_no(caller, action, why);
-        return board_ok(caller, action,
-                        "Posted " + note + (to.empty() ? " on the shared board" : to == ai ? " on your private board" :
-                                            " on " + to + "'s part of the board") +
-                            (files.empty() ? std::string() : ", with " + std::to_string(files.size()) + " file(s)") +
-                            ".");
+        if (paths.size() > kBoardMaxFilesPerNote)
+            return board_no(caller, action, "A note carries at most " + std::to_string(kBoardMaxFilesPerNote) +
+                                            " files.");
+        const std::vector<SshCopyRoot> roots = source_roots(dir, caller, *host);
+        if (roots.empty() || !roots.front().write)
+            return board_no(caller, action, "Your work directory is not known, so no file is attached.");
+        const std::shared_ptr<BoardFiles> store = host->files();
+        if (store == nullptr) return board_no(caller, action, "Nothing was posted: this board cannot keep files.");
+        // Refused now, before any copying, if the note could not be posted.
+        if (!host->may_post(ai, to, text, why)) return board_no(caller, action, why);
+        auto done = std::make_shared<FileWork>();
+        job.work = [store, done, paths, roots, fence = ssh_copy_fence_for(dir, caller)](const std::atomic<bool>& cancel) {
+            std::vector<Source> sources;
+            std::set<std::string> names;
+            for (const std::string& given : paths) {
+                Source s;
+                if (!find_source(given, roots, fence, s, done->why)) return;
+                if (!names.insert(lower(s.name)).second) {  // as the bus counts names, whatever the disk does
+                    done->why = "Two files are named " + s.name + "; a note's files have one name each.";
+                    return;
+                }
+                sources.push_back(std::move(s));
+            }
+            std::unique_ptr<BoardFiles::Stage> stage = store->stage(done->why);
+            if (stage == nullptr) {
+                done->why = "Nothing was posted: " + done->why + ".";
+                return;
+            }
+            std::uint64_t left = kBoardMaxNoteBytes;
+            for (const Source& s : sources) {
+                ConfinedCopy got;
+                if (!stage->add(s.root, s.rel, s.name, std::min(left, kBoardMaxFileBytes), cancel, got)) {
+                    done->why = attach_refusal(s, got);
+                    return;
+                }
+                left -= got.size;
+                done->files.push_back(BoardFileInfo{s.name, got.size, got.sha256, stage->place(s.name), {}});
+            }
+            if (!stage->sync()) {
+                done->why = "Nothing was posted: the files could not be kept.";
+                return;
+            }
+            done->stage = std::move(stage);
+        };
+        job.finish = [caller, action, host, done, ai, to, text]() {
+            if (!done->why.empty()) return board_no(caller, action, done->why);
+            std::string note, refused;
+            if (!host->post(ai, to, text, done->files, done->stage.get(), note, refused))
+                return board_no(caller, action, refused);
+            return posted_text(caller, action, note, to, done->files.size());
+        };
+        return std::nullopt;
     }
 
     if (action == "board save") {
@@ -436,37 +531,52 @@ BrokerInfraResult handle_board(const CallerContext& caller, const std::string& a
             return board_no(caller, action, "name is one of the note's file names, with no directory.");
         BoardNoteInfo n;
         if (!note_for(*host, ai, id, n, why, /*taker_may=*/true)) return board_no(caller, action, why);
-        std::vector<std::string> names;
+        std::vector<BoardFileInfo> files;
         for (const BoardFileInfo& f : n.files)
-            if (!named || f.name == name) names.push_back(f.name);
-        if (names.empty())
+            if (!named || f.name == name) files.push_back(f);
+        if (files.empty())
             return board_no(caller, action, !named ? n.id + " carries no files." :
                                                      n.id + " carries no file named " + name + ".");
-        std::vector<std::string> copied;
-        std::string work;
-        if (!copy_out(dir, caller, *host, n, names, false, copied, work, why)) return board_no(caller, action, why);
+        std::vector<CopyOut> plan;
+        if (!plan_copy_out(dir, caller, n, files, plan, why)) return board_no(caller, action, why);
+        auto done = std::make_shared<FileWork>();
         // The files a take could not copy, now in the taker's work directory: dropped once every one is.
-        if (!n.taken_by.empty() && names.size() == n.files.size()) host->drop_files(n.id);
-        return board_ok(caller, action, "Saved" + copied_text(copied, work) + ".");
+        const bool last = !n.taken_by.empty() && files.size() == n.files.size();
+        job.work = [store = host->files(), done, plan, last](const std::atomic<bool>& cancel) {
+            if (copy_out(store.get(), plan, cancel, done->copied, done->why) && last) store->drop(plan.front().file.place);
+        };
+        job.finish = [caller, action, done, work = plan.front().to.work]() {
+            if (!done->why.empty()) return board_no(caller, action, done->why);
+            return board_ok(caller, action, "Saved" + copied_text(done->copied, work) + ".");
+        };
+        return std::nullopt;
     }
 
     // board take: every name checked free, then the take (one winner), then the winner's copies.
     BoardNoteInfo n;
     if (!note_for(*host, ai, id, n, why)) return board_no(caller, action, why);
-    std::vector<std::string> names;
-    for (const BoardFileInfo& f : n.files) names.push_back(f.name);
-    std::vector<std::string> copied;
-    std::string work;
-    if (!names.empty() && !copy_out(dir, caller, *host, n, names, true, copied, work, why))
-        return board_no(caller, action, why);
+    std::vector<CopyOut> plan;
+    if (!n.files.empty() && !plan_copy_out(dir, caller, n, n.files, plan, why)) return board_no(caller, action, why);
     if (!host->take(ai, id, why)) return board_no(caller, action, why);
-    if (!names.empty()) {
-        if (!copy_out(dir, caller, *host, n, names, false, copied, work, why))
-            return board_ok(caller, action, "Took " + id + " off the board, but " + why + " Its files are kept: board "
-                                            "save " + id + " copies them into your work directory.");
-        host->drop_files(id);
-    }
-    return board_ok(caller, action, "Took " + id + " off the board" + copied_text(copied, work) + ".");
+    if (plan.empty()) return board_ok(caller, action, "Took " + id + " off the board.");
+    auto done = std::make_shared<FileWork>();
+    job.work = [store = host->files(), done, plan](const std::atomic<bool>& cancel) {
+        if (copy_out(store.get(), plan, cancel, done->copied, done->why)) store->drop(plan.front().file.place);
+    };
+    const auto kept = [caller, action, id](const std::string& reason) {
+        return board_ok(caller, action, "Took " + id + " off the board, but " + reason + " Its files are kept: board "
+                                        "save " + id + " copies them into your work directory.");
+    };
+    job.finish = [caller, action, id, done, kept, work = plan.front().to.work]() {
+        if (!done->why.empty()) return kept(done->why);
+        return board_ok(caller, action, "Took " + id + " off the board" + copied_text(done->copied, work) + ".");
+    };
+    job.not_run = [caller, action, id](const std::string& reason) {
+        return board_ok(caller, action, "Took " + id + " off the board, but the copying of its files was cut short (" +
+                                        reason + "). Look in your work directory: what is not there the board still "
+                                        "holds, and board save " + id + " copies it.");
+    };
+    return std::nullopt;
 }
 
 }  // namespace nexus::app::broker

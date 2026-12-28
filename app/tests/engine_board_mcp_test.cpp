@@ -8,12 +8,16 @@
 #include "app/broker/bus_timer_port.h"
 #include "app/broker/mcp_server.h"
 #include "app/engine/engine.h"
+#include "app/store/schema.h"
+#include "core/crypto/pq_sign.h"
 
 #include <atomic>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <memory>
+#include <new>
 #include <sstream>
 #include <string>
 #include <thread>
@@ -26,6 +30,9 @@ namespace engine = nexus::app::engine;
 namespace store = nexus::app::store;
 
 namespace {
+
+// The largest block asked for since it was last set to 0 (operator new, below).
+std::atomic<std::size_t> g_largest{0};
 
 int g_checks = 0;
 int g_fails = 0;
@@ -88,7 +95,9 @@ struct World {
         opts.create_if_missing = true;
         CHECK(store::Store::open(*osfs, (root / "store").string(), opts, st).is_ok());
         backend = std::make_unique<engine::A2StoreBusBackend>(*st);
-        eng = std::make_unique<bus::BusEngine>(*backend, clock, scanner, sink);
+        bus::BusOptions bus_opts;
+        bus_opts.strict_quarantine = false;  // as the engine has it
+        eng = std::make_unique<bus::BusEngine>(*backend, clock, scanner, sink, bus_opts);
         if (fresh) {
             CHECK(eng->init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4").ok);
             for (const char* ai : {"emma", "rowan", "stella", "aurora", "johnny", "patrick", "fable", "muse"})
@@ -97,12 +106,21 @@ struct World {
         host = std::make_unique<broker::BusBoardHost>(*eng, *st, [r = root](const broker::CallerContext& c) {
             return (r / "tmp" / c.ai_name).string();
         });
+        std::string why;
+        CHECK(host->open_files(files_dir().string(), why));
+        CHECK(why.empty());
         broker::BrokerConfig cfg;
         cfg.directory.owner = "glenn";
         cfg.directory.enable_host_nova_bridge = false;
         cfg.directory.ai_work_root_base = (root / "work").string();
         cfg.starlark_hook = hook;
         cfg.board_host = host.get();
+        cfg.board_file_job = [this](const broker::CallerContext&, broker::BoardFileJob job,
+                                    broker::BrokerConfig::AsyncToolAnswer answer) {
+            if (!later) return false;
+            jobs.push_back({std::move(job), std::move(answer)});
+            return true;
+        };
         server = std::make_unique<broker::McpServer>(std::move(cfg));
         for (const char* ai : {"emma", "rowan", "stella", "aurora", "johnny", "patrick", "fable", "muse"}) {
             fs::create_directories(root / "work" / ai, ec);
@@ -152,6 +170,26 @@ struct World {
     }
 
     fs::path work(const std::string& ai) const { return root / "work" / ai; }
+    fs::path files_dir() const { return root / "notes" / "files"; }
+    // The directories of notes' files, and the file `name` in any of them.
+    std::size_t kept() const {
+        std::size_t n = 0;
+        for (const auto& e : fs::directory_iterator(files_dir())) n += e.is_directory() ? 1u : 0u;
+        return n;
+    }
+    std::string kept_file(const std::string& name) const {
+        for (const auto& e : fs::directory_iterator(files_dir()))
+            if (fs::exists(e.path() / name)) return read_file(e.path() / name);
+        return {};
+    }
+
+    // With `later`, a verb's file work waits here, as it does on a worker of the engine's.
+    struct Waiting {
+        broker::BoardFileJob job;
+        broker::BrokerConfig::AsyncToolAnswer answer;
+    };
+    bool later = false;
+    std::vector<Waiting> jobs;
 };
 
 std::string json_str(const std::string& s) {
@@ -232,9 +270,10 @@ void test_post_read_list_save_take() {
     CHECK_IN(shared.text, " on the shared board, with 2 file(s).");
     const std::string sid = posted_id(shared.text);
     CHECK(!sid.empty());
-    // The file is kept in the A2 store, beside the note, as the migration keeps v1's.
-    store::Record rec;
-    CHECK(w.st->get_into("bus.board_attachment", sid + "/patch.diff", rec));
+    // The files are kept beside the store, whole, and never in it.
+    CHECK(w.kept() == 1);
+    CHECK(w.kept_file("patch.diff") == read_file(w.work("emma") / "patch.diff"));
+    CHECK(w.st->list("bus.board_attachment").empty());
 
     // To an AI (with the nexus/ prefix), and to self.
     const Answer directed = w.call("emma", R"({"action":"board post","text":"For rowan only","to":"nexus/rowan"})");
@@ -316,7 +355,7 @@ void test_post_read_list_save_take() {
     CHECK(took.ok);
     CHECK_IN(took.text, "Took " + sid + " off the board (2 file(s) copied into ");
     CHECK(fs::exists(w.work("aurora") / "patch.diff"));
-    CHECK(!w.st->get_into("bus.board_attachment", sid + "/patch.diff", rec));
+    CHECK(w.kept() == 0);
     const Answer late = w.call("rowan", R"({"action":"board take","id":")" + sid + R"("})");
     CHECK(!late.ok);
     CHECK_IN(late.text, sid + " was already taken by aurora at ");
@@ -433,10 +472,21 @@ void test_files_stay_inside_and_small() {
     CHECK_IN(twice.text, "Two files are named max.bin");
     const Answer missing = w.call("emma", R"({"action":"board post","text":"x","attach":["nope.txt"]})");
     CHECK(!missing.ok);
-    // Refused posts leave nothing: only the 10 MB note is on the board, and no staged file is left in the store.
+    // Refused posts leave nothing: only the 10 MB note is on the board, and no staged file is left.
     const Answer b = w.call("emma", R"({"action":"board all"})");
     CHECK(count_of(b.text, "\nnb-") == 1);
-    CHECK(w.st->list("bus.board_attachment").size() == 1);
+    CHECK(w.kept() == 1);
+    // 50 MB in all: a sixth file of 10 MB is one too many.
+    std::string six;
+    for (int i = 0; i < 6; ++i) {
+        const std::string name = "ten" + std::to_string(i) + ".bin";
+        fs::copy_file(w.work("emma") / "max.bin", w.work("emma") / name);
+        six += (six.empty() ? "\"" : ",\"") + name + "\"";
+    }
+    const Answer sixty = w.call("emma", R"({"action":"board post","text":"x","attach":[)" + six + "]}");
+    CHECK(!sixty.ok);
+    CHECK_IN(sixty.text, "The files come to over 50 MB, the most one note may carry.");
+    CHECK(w.kept() == 1);
 }
 
 void test_identity_is_bound() {
@@ -540,38 +590,9 @@ void test_durable_across_reopen() {
     CHECK(read_file(again.work("rowan") / "keep.txt") == "kept bytes");
 }
 
-// Row 3.8 BUS-2: a note and its files are one store commit. When that commit is refused, nothing is posted, the answer
-// says so, and the board and the store hold neither the note nor any file (before, the note committed first and a
-// failed file move left it on the board with files nobody could read). The store is an A2 store on MemFs.
-void test_refused_post_leaves_nothing() {
-    store::MemFs mfs;
-    CHECK(mfs.make_dir("/board-refused").is_ok());
-    std::unique_ptr<store::Store> st;
-    CHECK(store::Store::open(mfs, "/board-refused", store::OpenOptions{}, st).is_ok() && st != nullptr);
-    if (st == nullptr) return;
-    engine::A2StoreBusBackend backend(*st);
-    bus::ManualClock clock{1796000000000ULL};
-    bus::BuiltinSecretScanner scanner;
-    bus::NullWakeSink sink;
-    bus::BusEngine b(backend, clock, scanner, sink);
-    CHECK(b.init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4").ok);
-    CHECK(b.add_ai("emma").ok);
-    broker::BusBoardHost host(b, *st);
-    mfs.fail_next_write(1000);
-    std::string id, why;
-    CHECK(!host.post("emma", "", "with a file", {broker::BoardUpload{"a.txt", "bytes"}}, id, why));
-    CHECK(id.empty());
-    CHECK_IN(why, "Nothing was posted");
-    bus::BusState state;
-    CHECK(b.snapshot_checked(state).ok);
-    CHECK(state.board.empty());
-    CHECK(st->list("bus.board_attachment").empty());
-}
-
-// An uncertain commit (the batch reached the log, its final directory sync failed) may be durable: the poster is told
-// it is not known whether the note was posted, never that nothing was posted, so it does not post it twice.
-void test_uncertain_post_is_not_told_nothing() {
-    class DirSyncFaultFs final : public store::MemFs {
+// The store a post's commit goes to, on MemFs, and the board's files in a real directory.
+struct FaultWorld {
+    class FaultFs final : public store::MemFs {
     public:
         bool fail_dir_sync = false;
         store::Status sync_dir(const std::string& dir) override {
@@ -579,52 +600,368 @@ void test_uncertain_post_is_not_told_nothing() {
             return store::MemFs::sync_dir(dir);
         }
     };
-    DirSyncFaultFs mfs;
-    CHECK(mfs.make_dir("/board-uncertain").is_ok());
+    fs::path root;
+    FaultFs mfs;
     std::unique_ptr<store::Store> st;
-    CHECK(store::Store::open(mfs, "/board-uncertain", store::OpenOptions{}, st).is_ok() && st != nullptr);
-    if (st == nullptr) return;
-    engine::A2StoreBusBackend backend(*st);
+    std::unique_ptr<engine::A2StoreBusBackend> backend;
     bus::ManualClock clock{1796000000000ULL};
     bus::BuiltinSecretScanner scanner;
     bus::NullWakeSink sink;
-    bus::BusEngine b(backend, clock, scanner, sink);
-    CHECK(b.init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4").ok);
-    CHECK(b.add_ai("emma").ok);
-    broker::BusBoardHost host(b, *st);
-    mfs.fail_dir_sync = true;
-    std::string id, why;
-    CHECK(!host.post("emma", "", "with a file", {broker::BoardUpload{"a.txt", "bytes"}}, id, why));
-    CHECK_IN(why, "It is not known whether the note was posted");
-    CHECK_OUT(why, "Nothing was posted");
+    std::unique_ptr<bus::BusEngine> b;
+    std::unique_ptr<broker::BusBoardHost> host;
+
+    explicit FaultWorld(const std::string& name) : root(fs::current_path() / name) {
+        std::error_code ec;
+        fs::remove_all(root, ec);
+        fs::create_directories(root / "work" / "emma");
+        write_file(root / "work" / "emma" / "a.txt", "bytes");
+        CHECK(mfs.make_dir("/board").is_ok());
+        open();
+        CHECK(b->init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4").ok);
+        CHECK(b->add_ai("emma").ok);
+        std::string why;
+        CHECK(host->open_files((root / "notes" / "files").string(), why));
+    }
+    void open() {
+        host.reset();
+        b.reset();
+        backend.reset();
+        st.reset();
+        CHECK(store::Store::open(mfs, "/board", store::OpenOptions{}, st).is_ok() && st != nullptr);
+        backend = std::make_unique<engine::A2StoreBusBackend>(*st);
+        b = std::make_unique<bus::BusEngine>(*backend, clock, scanner, sink);
+        host = std::make_unique<broker::BusBoardHost>(*b, *st);
+    }
+    broker::BrokerInfraResult post() {
+        broker::BrokerDirectory dir;
+        dir.owner = "glenn";
+        dir.ai_work_root_base = (root / "work").string();
+        broker::JsonValue args;
+        std::string why;
+        CHECK(broker::parse_json(R"({"action":"board post","text":"with a file","attach":["a.txt"]})", args, why));
+        return broker::handle_board(World::caller("emma"), "board post", args, dir, host.get());
+    }
+    std::size_t kept() const {
+        std::size_t n = 0;
+        for (const auto& e : fs::directory_iterator(root / "notes" / "files")) n += e.is_directory() ? 1u : 0u;
+        return n;
+    }
+};
+
+// Row 3.8 BUS-2: when the note's commit is refused, nothing is posted, the answer says so, and neither the note nor its
+// staged files are left.
+void test_refused_post_leaves_nothing() {
+    FaultWorld w("board-refused");
+    w.mfs.fail_next_write(1000);
+    const auto a = w.post();
+    CHECK(!a.ok);
+    CHECK_IN(a.text, "Nothing was posted");
+    bus::BusState state;
+    CHECK(w.b->snapshot_checked(state).ok);
+    CHECK(state.board.empty());
+    CHECK(w.kept() == 0);
 }
 
-// A host whose bus is not kept in its own store cannot put a note's files in the note's commit, so it refuses a post
-// with files rather than commit them apart (a note without files, or files without a note).
-void test_files_need_the_bus_in_the_same_store() {
-    store::MemFs mfs;
-    CHECK(mfs.make_dir("/board-apart").is_ok());
-    std::unique_ptr<store::Store> st;
-    CHECK(store::Store::open(mfs, "/board-apart", store::OpenOptions{}, st).is_ok() && st != nullptr);
-    if (st == nullptr) return;
-    bus::MemoryStoreBackend elsewhere;
+// An uncertain commit (the batch reached the log, its final directory sync failed) may be durable: the poster is told
+// it is not known whether the note was posted, never that nothing was posted, so it does not post it twice; and the
+// files stay, so that the note has them if it was.
+void test_uncertain_post_is_not_told_nothing() {
+    FaultWorld w("board-uncertain");
+    w.mfs.fail_dir_sync = true;
+    const auto a = w.post();
+    CHECK(!a.ok);
+    CHECK_IN(a.text, "It is not known whether the note was posted");
+    CHECK_OUT(a.text, "Nothing was posted");
+    CHECK(w.kept() == 1);
+    w.mfs.fail_dir_sync = false;
+    w.open();
+    std::string why;
+    CHECK(w.host->open_files((w.root / "notes" / "files").string(), why));
+    bus::BusState state;
+    CHECK(w.b->snapshot_checked(state).ok);
+    CHECK(state.board.size() == w.kept());
+}
+
+// A board that was given no directory takes notes, and refuses files rather than post a note without them.
+void test_no_directory_no_files() {
+    World w(fs::current_path() / "board-apart", true);
+    broker::BusBoardHost bare(*w.eng, *w.st);
+    broker::BrokerConfig cfg;
+    cfg.directory.owner = "glenn";
+    cfg.directory.ai_work_root_base = (w.root / "work").string();
+    cfg.directory.enable_host_nova_bridge = false;
+    cfg.board_host = &bare;
+    w.server = std::make_unique<broker::McpServer>(std::move(cfg));
+    write_file(w.work("emma") / "a.txt", "bytes");
+    const Answer a = w.call("emma", R"({"action":"board post","text":"with a file","attach":["a.txt"]})");
+    CHECK(!a.ok);
+    CHECK_IN(a.text, "Nothing was posted");
+    CHECK(w.eng->snapshot().board.empty());
+    CHECK(w.call("emma", R"({"action":"board post","text":"no files"})").ok);
+    CHECK(w.eng->snapshot().board.size() == 1);
+    w.server.reset();
+}
+
+std::uint64_t tree_bytes(const fs::path& p) {
+    std::uint64_t n = 0;
+    for (const auto& e : fs::recursive_directory_iterator(p))
+        if (e.is_regular_file()) n += e.file_size();
+    return n;
+}
+
+// One AI posts files without end: the store takes a note's own small record and none of its files, however large, and
+// no copy is ever in memory whole (the largest block asked for, while 32 MB go through, is a small part of one
+// file). Taken, the notes leave nothing on disk.
+void test_store_and_memory_stay_flat() {
+    World w(fs::current_path() / "flat", true);
+    constexpr std::size_t kFile = 2u * 1024u * 1024u;
+    constexpr int kPosts = 16;
+    write_file(w.work("emma") / "big.bin", std::string(kFile, 'b'));
+    CHECK(w.call("emma", R"({"action":"board post","text":"first, without a file"})").ok);
+    const std::uint64_t before = tree_bytes(w.root / "store");
+    std::vector<std::string> ids;
+    g_largest = 0;
+    for (int i = 0; i < kPosts; ++i) {
+        const Answer a = w.call("emma", R"({"action":"board post","text":"another","attach":["big.bin"]})");
+        CHECK(a.ok);
+        ids.push_back(posted_id(a.text));
+    }
+    CHECK(tree_bytes(w.root / "store") - before < kFile / 8);
+    CHECK(tree_bytes(w.files_dir()) == static_cast<std::uint64_t>(kPosts) * kFile);
+    for (const std::string& id : ids) {
+        CHECK(w.call("rowan", R"({"action":"board take","id":")" + id + R"("})").ok);
+        CHECK(fs::file_size(w.work("rowan") / "big.bin") == kFile);
+        fs::remove(w.work("rowan") / "big.bin");
+    }
+    CHECK(g_largest.load() < kFile / 8);
+    CHECK(w.kept() == 0);
+    CHECK(tree_bytes(w.root / "store") - before < kFile / 8);
+}
+
+// A verb with files waits for its copies off the loop: it answers nothing yet, changes nothing on the board, and other
+// calls are answered meanwhile. A call dropped before its end (its connection closed) leaves no file.
+void test_files_are_copied_off_the_loop() {
+    World w(fs::current_path() / "later", true);
+    w.later = true;
+    write_file(w.work("emma") / "a.txt", "bytes");
+    std::string answered;
+    const auto post = [&] {
+        return w.server->handle_json(
+            World::caller("emma"),
+            R"({"jsonrpc":"2.0","id":)" + std::to_string(w.next_id++) +
+                R"(,"method":"tools/call","params":{"name":"nexus_bus_status","arguments":{"action":"board post","text":"later","attach":["a.txt"]}}})",
+            [&](std::string r) { answered = std::move(r); });
+    };
+    CHECK(post().empty());
+    CHECK(w.jobs.size() == 1);
+    CHECK(w.kept() == 0);
+    CHECK_OUT(w.call("rowan", R"({"action":"board"})").text, "later");
+    if (w.jobs.size() != 1) return;
+    const std::atomic<bool> go_on{false};
+    w.jobs[0].job.work(go_on);
+    CHECK(answered.empty());
+    CHECK_OUT(w.call("rowan", R"({"action":"board"})").text, "later");
+    w.jobs[0].answer(w.jobs[0].job.finish());
+    CHECK_IN(answered, "with 1 file(s)");
+    CHECK_IN(w.call("rowan", R"({"action":"board"})").text, "later");
+    w.jobs.clear();
+    CHECK(w.kept() == 1);
+
+    CHECK(post().empty());
+    w.jobs[0].job.work(go_on);
+    CHECK(w.kept() == 2);
+    w.jobs.clear();
+    // Dropping it, which may be done on the loop or under a lock, removes nothing itself: a worker does.
+    CHECK(w.kept() == 2);
+    CHECK(w.host->files()->has_doomed());
+    w.host->files()->remove_doomed();
+    CHECK(w.kept() == 1);
+
+    // A note that could not be posted is refused before anything is copied, and a cancelled copy keeps nothing.
+    const std::string too_long(4001, 'x');
+    CHECK(!w.call("emma", R"({"action":"board post","text":")" + too_long + R"(","attach":["a.txt"]})").ok);
+    CHECK(w.jobs.empty());
+    CHECK(post().empty());
+    const std::atomic<bool> stop{true};
+    w.jobs[0].job.work(stop);
+    CHECK(!w.jobs[0].job.finish().ok);
+    w.jobs.clear();
+    w.host->files()->remove_doomed();
+    CHECK(w.kept() == 1);
+    CHECK(w.eng->snapshot().board.size() == 1);
+}
+
+// The files of a note a build before this one posted, or an import wrote, are store records "<note id>/<name>": the
+// start moves them out whole, the board gives them as any other, and what no note names is swept.
+void test_files_leave_the_store() {
+    const fs::path root = fs::current_path() / "moved";
+    const std::string bytes(200000, 'k');
+    std::string id;
+    {
+        World w(root, true);
+        bus::BoardPostRequest req{"emma", {}, "imported", {}};
+        const std::string sha = nexus::core::crypto::sha256_hex(
+            reinterpret_cast<const std::uint8_t*>(bytes.data()), bytes.size());
+        req.files.push_back(bus::NoteAttachment{"old.txt", {}, bytes.size(), sha});
+        id = w.eng->board_post(req).id;
+        CHECK(!id.empty());
+        const auto put = [&](const std::string& note, const std::string& name) {
+            store::AdditiveRecordBuilder rec(store::SchemaVersion{1, 0, 1});
+            rec.add_str(note).add_str(name).add_u64(bytes.size()).add_str(sha).add_bytes(
+                store::ByteSpan(reinterpret_cast<const std::uint8_t*>(bytes.data()), bytes.size()));
+            CHECK(w.st->transact([&](store::Transaction& tx) {
+                return tx.put("bus.board_attachment", note + "/" + name, rec.finish(), store::SchemaVersion{1, 0, 1});
+            }).is_ok());
+        };
+        put(id, "old.txt");
+        put("nb-0000000000000001-999", "of-no-note.txt");
+        write_file(w.files_dir() / id / "old.txt", bytes.substr(0, 1000));  // an earlier start was cut in the middle
+        write_file(w.files_dir() / "f-left" / "part.bin", "a post was cut in the middle");
+    }
+    World again(root, false);
+    CHECK(again.st->list("bus.board_attachment").empty());
+    CHECK(again.kept() == 1);
+    CHECK(again.kept_file("old.txt") == bytes);
+    CHECK(again.call("rowan", R"({"action":"board take","id":")" + id + R"("})").ok);
+    CHECK(read_file(again.work("rowan") / "old.txt") == bytes);
+    CHECK(again.kept() == 0);
+}
+
+// A note whose record does not read at a start (damaged, or a newer build's) is set aside and may come back: its files
+// stay, in the store or beside it, and so does every directory no note names, until no note is set aside.
+void test_files_of_a_note_set_aside_stay() {
+    const fs::path root = fs::current_path() / "aside";
+    const std::string bytes(5000, 'q');
+    std::string in_store, on_disk;
+    store::Record in_store_rec, on_disk_rec;
+    const auto put_raw = [](store::Store& st, const std::string& key, store::Bytes value) {
+        CHECK(st.transact([&](store::Transaction& tx) {
+            (void)tx.erase("bus.quarantine", "board/" + key);
+            (void)tx.erase("bus.aside_owed", "board/" + key);
+            return tx.put("bus.board", key, std::move(value));
+        }).is_ok());
+    };
+    {
+        World w(root, true);
+        write_file(w.work("emma") / "new.txt", bytes);
+        on_disk = posted_id(w.call("emma", R"({"action":"board post","text":"x","attach":["new.txt"]})").text);
+        bus::BoardPostRequest req{"emma", {}, "imported", {}};
+        const std::string sha = nexus::core::crypto::sha256_hex(
+            reinterpret_cast<const std::uint8_t*>(bytes.data()), bytes.size());
+        req.files.push_back(bus::NoteAttachment{"old.txt", {}, bytes.size(), sha});
+        in_store = w.eng->board_post(req).id;
+        store::AdditiveRecordBuilder rec(store::SchemaVersion{1, 0, 1});
+        rec.add_str(in_store).add_str("old.txt").add_u64(bytes.size()).add_str(sha).add_bytes(
+            store::ByteSpan(reinterpret_cast<const std::uint8_t*>(bytes.data()), bytes.size()));
+        CHECK(w.st->transact([&](store::Transaction& tx) {
+            return tx.put("bus.board_attachment", in_store + "/old.txt", rec.finish(), store::SchemaVersion{1, 0, 1});
+        }).is_ok());
+        CHECK(w.st->get_into("bus.board", in_store, in_store_rec) && w.st->get_into("bus.board", on_disk, on_disk_rec));
+        const std::string bad = "not a note";
+        for (const std::string& id : {in_store, on_disk}) put_raw(*w.st, id, store::Bytes(bad.begin(), bad.end()));
+    }
+    {
+        World w(root, false);
+        CHECK(w.st->list("bus.board_attachment").size() == 1);
+        CHECK(w.kept_file("new.txt") == bytes);
+        put_raw(*w.st, in_store, in_store_rec.value);
+        put_raw(*w.st, on_disk, on_disk_rec.value);
+    }
+    World w(root, false);
+    CHECK(w.st->list("bus.board_attachment").empty());
+    for (const std::string& id : {in_store, on_disk})
+        CHECK(w.call("rowan", R"({"action":"board take","id":")" + id + R"("})").ok);
+    CHECK(read_file(w.work("rowan") / "old.txt") == bytes);
+    CHECK(read_file(w.work("rowan") / "new.txt") == bytes);
+}
+
+// The notes a tick drops, however many, cost the loop no removal: their directories are named, and a worker has them.
+void test_outdated_files_are_removed_off_the_loop() {
+    World w(fs::current_path() / "outdated", true);
+    write_file(w.work("emma") / "a.txt", "bytes");
+    constexpr int kNotes = 8;
+    for (int i = 0; i < kNotes; ++i) {
+        const std::string id = posted_id(w.call("emma", R"({"action":"board post","text":"x","attach":["a.txt"]})").text);
+        w.later = true;  // the copy is never made
+        CHECK(w.server->handle_json(World::caller("rowan"),
+                                    R"({"jsonrpc":"2.0","id":)" + std::to_string(w.next_id++) +
+                                        R"(,"method":"tools/call","params":{"name":"nexus_bus_status","arguments":{"action":"board take","id":")" +
+                                        id + R"("}}})",
+                                    [](std::string) {}).empty());
+        w.jobs.clear();
+        w.later = false;
+    }
+    CHECK(w.kept() == kNotes);
+    w.clock.advance(bus::kTakenKeptMs + 1);
+    (void)w.eng->tick();
+    CHECK(w.host->doom_outdated());
+    CHECK(w.kept() == kNotes);
+    CHECK(w.eng->snapshot().board.empty());
+    w.host->files()->remove_doomed();
+    CHECK(w.kept() == 0);
+    (void)w.eng->tick();
+    CHECK(!w.host->doom_outdated());
+}
+
+// The engine's own wiring of that: a tick that drops a note submits one job, which removes its directory, and the next
+// such tick submits another.
+void test_engine_removes_outdated_files() {
+    const fs::path root = fs::current_path() / "engine-clean";
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    fs::create_directories(root);
     bus::ManualClock clock{1796000000000ULL};
-    bus::BuiltinSecretScanner scanner;
-    bus::NullWakeSink sink;
-    bus::BusEngine b(elsewhere, clock, scanner, sink);
-    CHECK(b.init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4").ok);
-    CHECK(b.add_ai("emma").ok);
-    broker::BusBoardHost host(b, *st);
-    std::string id, why;
-    CHECK(!host.post("emma", "", "with a file", {broker::BoardUpload{"a.txt", "bytes"}}, id, why));
-    CHECK_IN(why, "Nothing was posted");
-    CHECK(b.snapshot().board.empty());
-    CHECK(st->list("bus.board_attachment").empty());
-    CHECK(host.post("emma", "", "no files", {}, id, why));
-    CHECK(b.snapshot().board.size() == 1);
+    engine::EngineConfig cfg;
+    cfg.state_dir = root.string();
+    cfg.clock_override = &clock;
+    cfg.async_jobs_manual_executor = true;
+    engine::UnifiedServerEngine eng(cfg);
+    CHECK(eng.open(false).ok());
+    CHECK(eng.bus().add_ai("emma").ok);
+    for (const char* dir : {"f-one", "f-two"}) {
+        write_file(root / "notes" / "files" / dir / "a.txt", "bytes");
+        const auto rc = eng.bus().board_post(
+            bus::BoardPostRequest{"emma", {}, "x", {bus::NoteAttachment{"a.txt", std::string(dir) + "/a.txt", 5, "00"}}});
+        CHECK(rc.status.ok);
+        CHECK(eng.bus().board_take("emma", rc.id).status.ok);
+        clock.advance(bus::kTakenKeptMs + 1);
+        (void)eng.tick_bus();
+        (void)eng.tick_bus();  // while the job waits, no second one
+        CHECK(fs::exists(root / "notes" / "files" / dir));
+        CHECK(eng.async_jobs().running_job_count() == 1);
+        CHECK(eng.async_jobs().run_next_manual_work());
+        CHECK(!fs::exists(root / "notes" / "files" / dir));
+        CHECK(eng.async_jobs().drain_completions() == 1);
+    }
+    eng.close();
+}
+
+// A file whose bytes are not the ones posted is not handed on, and nothing is left of it in the work directory.
+void test_damaged_file_is_not_given() {
+    World w(fs::current_path() / "damaged", true);
+    write_file(w.work("emma") / "a.txt", "the bytes posted");
+    const std::string id = posted_id(w.call("emma", R"({"action":"board post","text":"x","attach":["a.txt"]})").text);
+    for (const auto& e : fs::directory_iterator(w.files_dir())) write_file(e.path() / "a.txt", "other bytes here");
+    const Answer a = w.call("rowan", R"({"action":"board save","id":")" + id + R"("})");
+    CHECK(!a.ok);
+    CHECK_IN(a.text, "a.txt could not be copied");
+    CHECK(!fs::exists(w.work("rowan") / "a.txt"));
 }
 
 }  // namespace
+
+// Every block this program asks for goes by here, so a file held in memory whole is seen.
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic ignored "-Wmismatched-new-delete"  // the pair below is malloc and free
+#endif
+void* operator new(std::size_t size) {
+    std::size_t was = g_largest.load();
+    while (size > was && !g_largest.compare_exchange_weak(was, size)) {}
+    if (void* p = std::malloc(size != 0 ? size : 1)) return p;
+    throw std::bad_alloc();
+}
+void operator delete(void* p) noexcept { std::free(p); }
+void operator delete(void* p, std::size_t) noexcept { std::free(p); }
 
 int main() {
     test_tool_listed();
@@ -640,7 +977,14 @@ int main() {
     test_double_take_fault_is_seen();
     test_durable_across_reopen();
     test_refused_post_leaves_nothing();
-    test_files_need_the_bus_in_the_same_store();
+    test_no_directory_no_files();
+    test_store_and_memory_stay_flat();
+    test_files_are_copied_off_the_loop();
+    test_files_leave_the_store();
+    test_damaged_file_is_not_given();
+    test_files_of_a_note_set_aside_stay();
+    test_outdated_files_are_removed_off_the_loop();
+    test_engine_removes_outdated_files();
     test_uncertain_post_is_not_told_nothing();
     std::printf("app_engine_board_mcp_test: %d checks, %d failed\n", g_checks, g_fails);
     return g_fails == 0 ? 0 : 1;

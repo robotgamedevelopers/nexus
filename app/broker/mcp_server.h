@@ -72,6 +72,9 @@ struct BrokerConfig {
     // the broker's owner thread and before the broker is destroyed, with the tool's words. Unset: the tool is not served.
     using AskSecretDone = std::function<void(const std::string& said)>;
     std::function<void(const CallerContext&, const AskSecretRequest&, AskSecretDone)> ask_secret;
+    // Runs a board verb's file work off the loop, then its finish on it (board_tools.h). True: the answer comes later,
+    // once, as async_tool_call's does. Unset, or false: the verb copies its files before it answers.
+    std::function<bool(const CallerContext&, BoardFileJob, AsyncToolAnswer)> board_file_job;
     // Runs a planned nexus_ssh or nexus_github call off the loop (the engine's walled runner, row 1.12). True: `done`
     // is called once, on the broker's owner thread, before the broker is destroyed. False: nothing ran, and `why`
     // says what refused it. Unset: those tools take the synchronous process_runner path.

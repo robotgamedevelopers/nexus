@@ -421,7 +421,8 @@ CancelScheduled(a, k) ==
     /\ UNCHANGED <<duty, turn, crashes, msgCount, msgTo, msgState, msgClean, msgTurns, boardOpen,
                  boardChecked, boardTakers, midTurnDeliveredAvail, deliveredWhileOff, asideVars>>
 
-\* BusBoardHost::post: the note and its files commit in one store transaction (a refused commit changes nothing).
+\* BusBoardHost::post: the note's files are whole on disk before its one commit names them, so that commit puts both on
+\* the board and a refused one neither (the files' own steps: engine/models/BoardFiles.tla).
 \* Mode "postbeforefiles" is the reversed witness, the code before row 3.8: the note commits first and its files
 \* are moved under its id by a later commit (MoveFiles), which may be refused and leave the note without them.
 BoardPost(n) ==

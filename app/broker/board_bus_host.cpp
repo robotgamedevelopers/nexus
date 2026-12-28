@@ -1,8 +1,9 @@
-// nexus application: BusBoardHost, the board's notes in the A9 bus and their files in the A2 store.
+// nexus application: BusBoardHost, the board's notes in the A9 bus and their files beside the store.
 #include "app/broker/board_bus_host.h"
 
 #include <algorithm>
 #include <cctype>
+#include <set>
 
 #include "app/bus/addressing.h"
 #include "app/bus/scheduler.h"
@@ -12,18 +13,25 @@
 namespace nexus::app::broker {
 namespace {
 
-// The record layout app/migration/handover.cpp writes for a v1 note's file: id, name, size, SHA-256 (hex), bytes.
-const store::SchemaVersion kAttachmentSchema{1, 0, 1};
-
-std::string sha256_hex_of(const std::string& bytes) {
-    return ::nexus::core::crypto::sha256_hex(reinterpret_cast<const std::uint8_t*>(bytes.data()), bytes.size());
+// The file's place in BoardFiles: what the note's record says, or the store record's key for a note written before it
+// said one.
+std::string place_of(const bus::BoardNote& n, const bus::NoteAttachment& f) {
+    return BoardFiles::place_ok(f.content_id) ? f.content_id : n.id + "/" + f.name;
 }
 
-store::Bytes attachment_record(const std::string& id, const std::string& name, const std::string& bytes) {
-    store::AdditiveRecordBuilder b(kAttachmentSchema);
-    b.add_str(id).add_str(name).add_u64(bytes.size()).add_str(sha256_hex_of(bytes))
-        .add_bytes(store::ByteSpan(reinterpret_cast<const std::uint8_t*>(bytes.data()), bytes.size()));
-    return b.finish();
+// A "bus.board_attachment" record (importer_board.cpp): id, name, size, SHA-256 (hex), bytes.
+bool read_attachment(const store::Record& rec, std::string& bytes, std::string& sha) {
+    store::SchemaVersion v;
+    store::AdditiveRecordView view;
+    if (!store::AdditiveRecordView::parse(store::ByteSpan(rec.value.data(), rec.value.size()), v, view).is_ok())
+        return false;
+    const auto size = view.u64(2);
+    const auto want = view.str(3);
+    const auto data = view.bytes(4);
+    if (!size || !want || !data || *size != data->size()) return false;
+    bytes.assign(reinterpret_cast<const char*>(data->data()), data->size());
+    sha = ::nexus::core::crypto::sha256_hex(data->data(), data->size());
+    return sha == *want;
 }
 
 BoardNoteInfo info_of(const bus::BoardNote& n) {
@@ -33,7 +41,8 @@ BoardNoteInfo info_of(const bus::BoardNote& n) {
     i.to = n.to_ai;
     i.posted_ms = n.posted_at_ms;
     i.text = n.text;
-    for (const bus::NoteAttachment& f : n.files) i.files.push_back(BoardFileInfo{f.name, f.size_bytes});
+    for (const bus::NoteAttachment& f : n.files) 
+        i.files.push_back(BoardFileInfo{f.name, f.size_bytes, f.sha256_hex, place_of(n, f), {}});
     i.taken_by = n.taken_by;
     i.taken_ms = n.taken_at_ms;
     return i;
@@ -57,8 +66,12 @@ bool BusBoardHost::visible(const std::string& ai, std::vector<BoardNoteInfo>& ou
         why = "The board could not be read (" + s.code + ").";
         return false;
     }
-    for (const bus::BoardNote& n : st.board)
-        if (bus::board_can_see(n, ai)) out.push_back(info_of(n));
+    for (const bus::BoardNote& n : st.board) {
+        if (!bus::board_can_see(n, ai)) continue;
+        out.push_back(info_of(n));
+        for (BoardFileInfo& f : out.back().files)
+            if (const auto s = stuck_.find(f.place); s != stuck_.end()) f.stuck = s->second;
+    }
     // Posting order. The bus orders by time, then by id as text, so of notes posted in one millisecond nb-...-10 came
     // before nb-...-2; here the id's epoch and then its number, as numbers, break the tie.
     std::stable_sort(out.begin(), out.end(), [](const BoardNoteInfo& a, const BoardNoteInfo& b) {
@@ -89,47 +102,71 @@ bool BusBoardHost::is_ai(const std::string& name, std::string& canonical) {
     return true;
 }
 
-bool BusBoardHost::post(const std::string& ai, const std::string& to, const std::string& text,
-                        const std::vector<BoardUpload>& files, std::string& id, std::string& why) {
-    // The note and its files under the note's id commit in one store transaction (row 3.8 BUS-2): a refused commit
-    // leaves neither, so "Nothing was posted" is what the board then says, and a note is never on the board without
-    // its files. Only a bus kept in this same store can carry the files in its commit.
-    bus::BusEngine::BoardCommit with_files;
-    if (!files.empty()) {
-        auto* same_store = dynamic_cast<BusStoreTransaction*>(&bus_.store_backend());
-        if (same_store == nullptr || &same_store->bus_store() != &store_) {
-            why = "Nothing was posted: this board cannot keep files.";
-            return false;
-        }
-        with_files = [same_store, &files](std::uint64_t version, const bus::KeyedDelta& delta,
-                                          const std::string& note_id) {
-            return same_store->commit_keyed(version, delta, [&](store::Transaction& tx) {
-                for (const BoardUpload& f : files)
-                    if (auto st = tx.put(kAttachmentKind, note_id + "/" + f.name,
-                                         attachment_record(note_id, f.name, f.bytes), kAttachmentSchema);
-                        !st.is_ok())
-                        return st;
-                return store::Status::ok();
-            });
-        };
+bool BusBoardHost::open_files(const std::string& root, std::string& why) {
+    files_ = BoardFiles::open(root, why);
+    if (files_ == nullptr) return false;
+    bus::BusState st;
+    if (const bus::Status s = bus_.snapshot_checked(st); !s.ok) {
+        why = "the board could not be read (" + s.code + "), so its files are left as they are";
+        return true;
     }
+    const bool aside = std::any_of(st.quarantined.begin(), st.quarantined.end(),
+                                   [](const bus::QuarantinedRecord& q) { return q.kind == "board"; });
+    // Out of the store: each written whole and synced first, so a cut between leaves it in both, and is done again.
+    stuck_.clear();
+    std::set<std::string> places;
+    const auto erase = [&](const std::string& key) {
+        (void)store_.transact([&](store::Transaction& tx) { return tx.erase(kAttachmentKind, key); });
+    };
+    for (const bus::BoardNote& n : st.board) {
+        for (const bus::NoteAttachment& f : n.files) {
+            const std::string place = place_of(n, f);
+            places.insert(place);
+            store::Record rec;
+            if (!store_.get_into(kAttachmentKind, place, rec)) continue;
+            std::string bytes, sha, reason = "its record is unreadable";
+            if (read_attachment(rec, bytes, sha) && files_->put(place, bytes, sha, reason)) {
+                erase(place);
+                continue;
+            }
+            stuck_[place] = reason;
+            why = "a file of the note " + n.id + " stays in the store: " + reason;
+        }
+    }
+    if (aside) return true;
+    for (const store::Record& rec : store_.list(kAttachmentKind))
+        if (places.count(rec.key) == 0) erase(rec.key);
+    (void)files_->sweep(places);
+    return true;
+}
+
+bool BusBoardHost::may_post(const std::string& ai, const std::string& to, const std::string& text, std::string& why) {
+    bus::BusState st;
+    bus::Status s = bus_.snapshot_checked(st);
+    if (s.ok) s = bus::post_board_note(st, bus::BoardPostRequest{ai, to, text, {}}, 0).status;
+    if (!s.ok) why = refusal_text(s);
+    return s.ok;
+}
+
+bool BusBoardHost::post(const std::string& ai, const std::string& to, const std::string& text,
+                        const std::vector<BoardFileInfo>& files, BoardFiles::Stage* stage, std::string& id,
+                        std::string& why) {
     bus::BoardPostRequest req;
     req.author_ai = ai;
     req.to_ai = to;
     req.text = text;
-    for (const BoardUpload& f : files)
-        req.files.push_back(bus::NoteAttachment{f.name, {}, f.bytes.size(), sha256_hex_of(f.bytes)});
-    const bus::BoardPostReceipt rc = bus_.board_post(req, with_files);
+    for (const BoardFileInfo& f : files) req.files.push_back(bus::NoteAttachment{f.name, f.place, f.size, f.sha256});
+    const bus::BoardPostReceipt rc = bus_.board_post(req);
+    // Its files are whole and synced already, so the note's one commit puts both on the board. A failed or refused one
+    // leaves neither. An uncertain one may be durable (bus::kStoreUncertain): its files stay, for the next start to
+    // sweep if it is not, and the poster is told so, never that nothing was posted, so it does not post it twice.
+    if (stage != nullptr && (rc.status.ok || rc.status.code == bus::kStoreUncertain)) stage->keep();
     if (!rc.status.ok) {
-        // A failed or refused store write left nothing (the note and its files were one commit). An uncertain one may
-        // be durable (bus::kStoreUncertain): the poster is told so, never that nothing was posted, so it does not post
-        // the note a second time.
         if (rc.status.code == bus::kStoreUncertain)
             why = "It is not known whether the note was posted: the store could not confirm the write (" +
                   rc.status.message + "). Look at the board before posting it again.";
         else if (rc.status.code == bus::kStoreFailed || rc.status.code == "store_io")
-            why = std::string("Nothing was posted: the store could not keep the note") +
-                  (files.empty() ? "" : " and its files") + " (" + rc.status.message + ").";
+            why = "Nothing was posted: the store could not keep the note (" + rc.status.message + ").";
         else
             why = refusal_text(rc.status);
         return false;
@@ -138,32 +175,12 @@ bool BusBoardHost::post(const std::string& ai, const std::string& to, const std:
     return true;
 }
 
-bool BusBoardHost::file(const std::string& note_id, const std::string& name, std::string& bytes, std::string& why) {
-    store::Record rec;
-    if (!store_.get_into(kAttachmentKind, note_id + "/" + name, rec)) {
-        why = "the board no longer holds it";
-        return false;
-    }
-    store::SchemaVersion v;
-    store::AdditiveRecordView view;
-    if (!store::AdditiveRecordView::parse(store::ByteSpan(rec.value.data(), rec.value.size()), v, view).is_ok()) {
-        why = "its record is unreadable";
-        return false;
-    }
-    const auto size = view.u64(2);
-    const auto sha = view.str(3);
-    const auto data = view.bytes(4);
-    if (!size || !sha || !data || *size != data->size()) {
-        why = "its record is unreadable";
-        return false;
-    }
-    bytes.assign(reinterpret_cast<const char*>(data->data()), data->size());
-    if (sha256_hex_of(bytes) != *sha) {
-        bytes.clear();
-        why = "its bytes do not match their SHA-256";
-        return false;
-    }
-    return true;
+bool BusBoardHost::doom_outdated() {
+    const std::vector<bus::BoardNote> dropped = bus_.dropped_notes();
+    if (files_ == nullptr) return false;
+    for (const bus::BoardNote& n : dropped)
+        if (!n.files.empty()) files_->doom(place_of(n, n.files.front()));
+    return files_->has_doomed();
 }
 
 bool BusBoardHost::take(const std::string& ai, const std::string& note_id, std::string& why) {
@@ -177,15 +194,6 @@ bool BusBoardHost::take(const std::string& ai, const std::string& note_id, std::
     else
         why = refusal_text(rc.status);
     return false;
-}
-
-void BusBoardHost::drop_files(const std::string& note_id) {
-    const std::vector<store::Record> recs = store_.list(kAttachmentKind, note_id + "/");
-    if (recs.empty()) return;
-    (void)store_.transact([&](store::Transaction& tx) {
-        for (const store::Record& r : recs) (void)tx.erase(kAttachmentKind, r.key);
-        return store::Status::ok();
-    });
 }
 
 }  // namespace nexus::app::broker

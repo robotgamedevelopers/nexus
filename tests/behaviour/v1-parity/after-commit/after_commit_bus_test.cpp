@@ -16,6 +16,10 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <atomic>
+#include <filesystem>
+#include <fstream>
+#include <system_error>
 #include <string>
 #include <vector>
 
@@ -140,10 +144,10 @@ void bus1_failed_finish_holds_the_tab() {
 // the file move (:138-147) failed. The flaw: the note was committed to the board (:130) before its files were under its
 // id, and the undo's result was ignored; a failed write leaves the store refusing every commit, so the undo always
 // failed and the note stayed on the board without its files after the poster was told nothing was posted.
-// The fix (row 3.8 part 2): the note and its files are one store commit (BusBoardHost::post with
-// BusEngine::board_post's BoardCommit). This check refuses that one commit.
-// Right outcome: the answer says nothing was posted, and the store holds neither an open note by the poster nor any
-// file record.
+// The fix (row 3.8 part 2, and the files beside the store since): a note's files are whole on disk before its one store
+// commit names them. This check refuses that one commit.
+// Right outcome: the answer says nothing was posted, the board holds no open note by the poster, and no file of it is
+// kept, on disk or in the store.
 // Model: AppBus.tla BoardPost(n) is one step; witness postbeforefiles (the note first, its files moved by a later step
 // that may be refused) violates OpenNoteHasFiles.
 void bus2_failed_file_move_leaves_the_note() {
@@ -160,6 +164,21 @@ void bus2_failed_file_move_leaves_the_note() {
     after_commit::require(b.init_home(kGuid).ok, "BUS-2", "init_home");
     after_commit::require(b.add_ai("ada").ok, "BUS-2", "add_ai ada");
     broker::BusBoardHost host(b, *st);
+    const std::filesystem::path root = std::filesystem::current_path() / "after-commit-board";
+    std::error_code ec;
+    std::filesystem::remove_all(root, ec);
+    std::filesystem::create_directories(root / "work", ec);
+    std::ofstream(root / "work" / "notes.txt") << "hello";
+    std::string why;
+    after_commit::require(host.open_files((root / "notes" / "files").string(), why) && why.empty(), "BUS-2",
+                          "the board's file directory: " + why);
+    std::unique_ptr<broker::BoardFiles::Stage> stage = host.files()->stage(why);
+    after_commit::require(stage != nullptr, "BUS-2", "stage: " + why);
+    const std::atomic<bool> go_on{false};
+    broker::ConfinedCopy copied;
+    after_commit::require(stage->add((root / "work").string(), "notes.txt", "notes.txt", 100, go_on, copied) &&
+                              stage->sync(),
+                          "BUS-2", "staging the file: " + copied.why);
 
     // Every write from here on fails, so the first commit inside post() is refused. post() is the only thing that runs,
     // so a failed store afterwards means the fault fired there. (A fault armed from the step observer cannot do this:
@@ -171,9 +190,12 @@ void bus2_failed_file_move_leaves_the_note() {
     fs.fail_next_write(1000);
 
     std::string id;
-    std::string why;
     const bool posted = host.post("ada", "", "plan for the week",
-                                  {broker::BoardUpload{"notes.txt", "hello"}}, id, why);
+                                  {broker::BoardFileInfo{"notes.txt", copied.size, copied.sha256,
+                                                         stage->place("notes.txt"), {}}},
+                                  stage.get(), id, why);
+    stage.reset();
+    host.files()->remove_doomed();
     fs.set_step_observer({});
     after_commit::require(st->failed() && renames == 0, "BUS-2",
                           "the injected write fault never refused post()'s commit (renames=" + std::to_string(renames) +
@@ -185,14 +207,18 @@ void bus2_failed_file_move_leaves_the_note() {
     for (const bus::BoardNote& n : state.board) {
         if (n.author_ai == "ada" && n.taken_by.empty()) open_ids.push_back(n.id);
     }
-    const std::size_t records = st->list(broker::BusBoardHost::kAttachmentKind).size();
+    std::size_t records = st->list(broker::BusBoardHost::kAttachmentKind).size();
+    for (const auto& e : std::filesystem::directory_iterator(root / "notes" / "files", ec)) {
+        (void)e;
+        ++records;
+    }
     const bool told_nothing = !posted && why.find("Nothing was posted") != std::string::npos;
     const bool ok = told_nothing && open_ids.empty() && records == 0;
     const std::string got = std::string(posted ? "post answered ok" : "post answered \"" + why + "\"") + "; " +
                             std::to_string(open_ids.size()) + " open note(s) by ada on the board; " +
-                            std::to_string(records) + " attachment record(s) in the store";
+                            std::to_string(records) + " kept file(s) of it";
     after_commit::check("BUS-2 app/broker/board_bus_host.cpp:149", ok,
-                        "told nothing was posted, no open note by ada is on the board, and no attachment record is "
+                        "told nothing was posted, no open note by ada is on the board, and no file of it is "
                         "kept",
                         got);
 }

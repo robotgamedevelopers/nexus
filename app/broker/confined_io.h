@@ -42,6 +42,26 @@ bool confined_commit_copy_from(const std::string& staged_path, const std::string
 bool confined_read_bytes(const std::string& root, const std::string& rel, std::uint64_t max_bytes, std::string& out,
                          bool& too_large, std::string& why);
 
+struct ConfinedCopy {
+    std::uint64_t size = 0;  // the bytes copied; with too_large, the size the file had
+    std::string sha256;      // theirs, in hex
+    bool too_large = false;
+    bool exists = false;     // something is at the destination
+    bool from_source = false;  // the refusal is the source's
+    std::string why;         // a short reason without a path
+};
+// Copies the regular one-link file at <from_root>/<from_rel> to a new file (0600) at <to_root>/<to_rel>, both reached as
+// above, in pieces: no more than a piece is ever in memory. Never over anything there nor through a link, never more
+// than max_bytes, and synced before it is a success. With want_sha256, bytes that hash to anything else are a refusal.
+// A refused or cancelled copy leaves no file (unless its directory can no longer be opened to remove it). The source's refusals: no such file, goes through a symbolic link, is not
+// a regular file, has other hard links, is over the limit.
+bool confined_copy_new(const std::string& from_root, const std::string& from_rel, std::uint64_t max_bytes,
+                       const std::string& to_root, const std::string& to_rel, const std::string& want_sha256,
+                       const std::atomic<bool>& cancel, ConfinedCopy& out);
+
+// Makes the name of the file at <root>/<rel> durable: its directory, reached as above, is synced.
+bool confined_sync_parent(const std::string& root, const std::string& rel);
+
 // Whether anything (a file, a directory, a link) is at <root>/<rel>, the directories on the way reached as above.
 // Advisory: confined_create_new is what refuses to write over one.
 bool confined_exists(const std::string& root, const std::string& rel);
