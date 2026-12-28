@@ -1419,10 +1419,9 @@ void run_functional_rehearsal_for_host(HostKind host) {
         const std::string cur_srv((std::istreambuf_iterator<char>(su)), std::istreambuf_iterator<char>());
         if (host == HostKind::MacOs) {
             CHECK(cur_srv.find("com.robotgamedevelopers.nexus-core") != std::string::npos);
-            std::ifstream cu(fx.opts.v1.macos_client_plist_path, std::ios::binary);
-            const std::string cur_cli((std::istreambuf_iterator<char>(cu)), std::istreambuf_iterator<char>());
-            CHECK(cur_cli.find("com.robotgamedevelopers.nexus-client") != std::string::npos);
-            CHECK(cur_cli.find(fx.opts.v2_window_executable) != std::string::npos);
+            // One starter: core starts v2's server and window, and v1's login item for the window is gone.
+            CHECK(!fs::exists(fx.opts.v1.macos_client_plist_path));
+            CHECK(fs::exists(fx.opts.v2_root_dir + "/service-backup/v1-client.plist"));
         } else {
             CHECK(cur_srv.find("ExecStart=") != std::string::npos);
             CHECK(cur_srv.find("boot") != std::string::npos);

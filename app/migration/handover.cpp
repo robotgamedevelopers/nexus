@@ -175,49 +175,6 @@ private:
     nexus::app::store::Store& store_;
 };
 
-std::string xml_escape(std::string_view s) {
-    std::string out;
-    out.reserve(s.size());
-    for (char c : s) {
-        switch (c) {
-            case '&': out += "&amp;"; break;
-            case '<': out += "&lt;"; break;
-            case '>': out += "&gt;"; break;
-            case '"': out += "&quot;"; break;
-            case '\'': out += "&apos;"; break;
-            default: out.push_back(c); break;
-        }
-    }
-    return out;
-}
-
-std::string render_v2_macos_client_plist(std::string_view v2_window_exec, std::string_view v2_root) {
-    return "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
-           "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n"
-           "<plist version=\"1.0\">\n"
-           "<dict>\n"
-           "    <key>Label</key>\n"
-           "    <string>com.robotgamedevelopers.nexus-client</string>\n"
-           "    <key>AssociatedBundleIdentifiers</key>\n"
-           "    <string>com.robotgamedevelopers.nexus</string>\n"
-           "    <key>LimitLoadToSessionType</key>\n"
-           "    <string>Aqua</string>\n"
-           "    <key>ProcessType</key>\n"
-           "    <string>Interactive</string>\n"
-           "    <key>Nice</key>\n"
-           "    <integer>-20</integer>\n"
-           "    <key>RunAtLoad</key>\n"
-           "    <true/>\n"
-           "    <key>ProgramArguments</key>\n"
-           "    <array>\n"
-           "        <string>" + xml_escape(v2_window_exec) + "</string>\n"
-           "        <string>window</string>\n"
-           "        <string>" + xml_escape(v2_root) + "</string>\n"
-           "    </array>\n"
-           "</dict>\n"
-           "</plist>\n";
-}
-
 Status verify_v2_boot_target_installed(const std::string& boot_exe, const std::string& l3_dir) {
     std::error_code ec;
     if (!fs::is_regular_file(boot_exe, ec) || ec) {
@@ -937,7 +894,8 @@ std::vector<ServiceCommand> build_service_commands(const HandoverOptions& opts,
         }
         if (!opts.v1.macos_client_plist_path.empty()) {
             cmds.push_back({{launchctl_bin, "bootout", domain + "/com.robotgamedevelopers.nexus-client"}, true});
-            cmds.push_back({{launchctl_bin, "bootstrap", domain, opts.v1.macos_client_plist_path}, false});
+            if (!activating_v2)
+                cmds.push_back({{launchctl_bin, "bootstrap", domain, opts.v1.macos_client_plist_path}, false});
         }
     } else if (!opts.v1.server_service_unit_path.empty()) {
         std::string unit = fs::path(opts.v1.server_service_unit_path).filename().string();
@@ -1574,7 +1532,7 @@ HandoverReport HandoverEngine::execute_cutover(const HandoverOptions& opts,
     if (!lst.ok()) return abort_pre(nullptr, std::move(lst));
 
     const std::string l3_dir = opts.v2_root_dir + "/core";
-    std::string staged_v2_server_unit, staged_v2_client_plist;
+    std::string staged_v2_server_unit;
     if (!opts.v1.server_service_unit_path.empty()) {
         const auto kind = (opts.v1.host == HostKind::MacOs)
             ? nexus::core::boot::Service::launchd : nexus::core::boot::Service::systemd;
@@ -1591,8 +1549,6 @@ HandoverReport HandoverEngine::execute_cutover(const HandoverOptions& opts,
             }
         }
     }
-    if (opts.v1.host == HostKind::MacOs && !opts.v1.macos_client_plist_path.empty())
-        staged_v2_client_plist = render_v2_macos_client_plist(opts.v2_window_executable, opts.v2_root_dir);
 
     captured_manifest_ = world.baseline_manifest;
     rep.v1_baseline_sha256 = captured_manifest_.combined_sha256;
@@ -1649,8 +1605,6 @@ HandoverReport HandoverEngine::execute_cutover(const HandoverOptions& opts,
     }
     if (!staged_v2_server_unit.empty())
         (void)write_durable_text(opts.v2_root_dir + "/service-staged/v2-server.unit", staged_v2_server_unit);
-    if (!staged_v2_client_plist.empty())
-        (void)write_durable_text(opts.v2_root_dir + "/service-staged/v2-client.plist", staged_v2_client_plist);
 
     phase_ = HandoverPhase::Importing;
     l3_probation_ = "v2";
@@ -1802,8 +1756,16 @@ HandoverReport HandoverEngine::execute_cutover(const HandoverOptions& opts,
     Status unit_st = Status::Ok();
     if (!opts.v1.server_service_unit_path.empty())
         unit_st = write_durable_text(opts.v1.server_service_unit_path, staged_v2_server_unit);
-    if (unit_st.ok() && opts.v1.host == HostKind::MacOs && !opts.v1.macos_client_plist_path.empty())
-        unit_st = write_durable_text(opts.v1.macos_client_plist_path, staged_v2_client_plist);
+    // One starter only: v2's core starts its server and its window both, so v1's login item for the window goes (its
+    // bytes are in service-backup, and a rollback puts them back). Left there, it would open a second nexus.
+    if (unit_st.ok() && opts.v1.host == HostKind::MacOs && !opts.v1.macos_client_plist_path.empty()) {
+        std::error_code gone_ec;
+        fs::remove(opts.v1.macos_client_plist_path, gone_ec);
+        if (gone_ec) {
+            unit_st = Status::IoError("cannot remove v1's login item " + opts.v1.macos_client_plist_path + ": " +
+                                      gone_ec.message());
+        }
+    }
     if (!unit_st.ok()) return abort_activation(std::move(unit_st), false, false);
 
     if (Status act_st = ctrl.activate_v2(opts, rep.service_actions); !act_st.ok())

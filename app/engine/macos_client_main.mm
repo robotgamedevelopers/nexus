@@ -4,6 +4,7 @@
 #include "app/engine/application_pair.h"
 #include "app/engine/engine.h"
 #include "app/engine/macos_travel.h"
+#include "app/engine/server_path.h"
 #include "app/runtime/loader.h"
 #include "core/rescue/rescue.h"
 #include "core/window/internal.h"
@@ -11,7 +12,10 @@
 #import <AppKit/AppKit.h>
 #import <Foundation/Foundation.h>
 
+#include <sys/stat.h>
+
 #include <algorithm>
+#include <cerrno>
 #include <chrono>
 #include <cmath>
 #include <csignal>
@@ -130,6 +134,19 @@ cp::Status resolve_desktop_state(const std::string& given, const std::filesystem
     }
     out = resolved.string();
     return {};
+}
+
+// One nexus on a state directory, as v1's window had one on its home (v1.0.80 src/client_home.cpp claimClientHome): two
+// would be two servers for one store. The lock is the system's, let go when this process ends, however it ends.
+cp::Status claim_state(const std::string& state_dir, cp::Lock& claim) {
+    std::error_code error;
+    const std::filesystem::path dir(state_dir);
+    if (!std::filesystem::exists(dir, error)) {
+        std::filesystem::create_directories(dir.parent_path(), error);
+        if (::mkdir(state_dir.c_str(), 0700) != 0 && errno != EEXIST)
+            return {cp::Code::os, errno, "could not make " + state_dir + ": " + std::strerror(errno)};
+    }
+    return cp::Lock::try_acquire((dir / "nexus.lock").string(), claim);
 }
 
 // launchd, and `kill`, ask with this one: nexus quits as from its menu.
@@ -257,6 +274,12 @@ int main(int argc, char** argv) {
         namespace ci = nexus::core::interface;
         namespace cp = nexus::core::platform;
 
+        {
+            const char* given = std::getenv("PATH");
+            const char* home = std::getenv("HOME");
+            // Here, once, for the window and the server: both are started from this process.
+            if (::setenv("PATH", server_path(given ? given : "", home ? home : "").c_str(), 1) != 0) return 1;
+        }
         std::string mode = "interactive";
         EngineConfig cfg;
         cfg.viewport_w = 960;
@@ -278,10 +301,13 @@ int main(int argc, char** argv) {
         bool expect_handover = false;
         bool fault_once = false;
 
+        bool value_missing = false;
         for (int i = 1; i < argc; ++i) {
             const std::string arg = argv[i];
             auto next_val = [&]() -> std::string {
-                return (i + 1 < argc) ? std::string(argv[++i]) : std::string{};
+                if (i + 1 < argc) return argv[++i];
+                value_missing = true;
+                return {};
             };
             if (arg == "--verify-client" || arg == "verify-client") mode = "verify-client";
             else if (arg == "--ssp-client" || arg == "ssp-client") mode = "ssp-client";
@@ -307,6 +333,15 @@ int main(int argc, char** argv) {
             else if (arg == "text-client" || arg == "--text-client" || arg == "--gateway-port" ||
                      arg == "--text-session" || arg == "--read-latest") {
                 std::fprintf(stderr, "Nexus.app: travel options require text-client as the first argument\n");
+                return 2;
+            } else {
+                // Never opened as if it had not been said: a login item or a supervisor with words of another program's
+                // would have a second nexus on the default state directory.
+                std::fprintf(stderr, "Nexus.app: \"%s\" is no argument of nexus, so it was not opened\n", arg.c_str());
+                return 2;
+            }
+            if (value_missing) {
+                std::fprintf(stderr, "Nexus.app: %s needs a value\n", arg.c_str());
                 return 2;
             }
         }
@@ -339,6 +374,14 @@ int main(int argc, char** argv) {
             if (once && !headless) {
                 std::fprintf(stderr, "Nexus.app: --once requires --headless\n");
                 return 2;
+            }
+            cp::Lock claim;  // held to the end of main
+            if (const auto status = claim_state(cfg.state_dir, claim); status.code == cp::Code::busy) {
+                std::fprintf(stderr, "Nexus.app: nexus is open already on %s\n", cfg.state_dir.c_str());
+                return 0;
+            } else if (!status.ok()) {
+                std::fprintf(stderr, "Nexus.app: %s\n", status.what.c_str());
+                return 1;
             }
             return run_live_window(cfg, dylib_path, headless, overlay, once, fault_once);
         }
