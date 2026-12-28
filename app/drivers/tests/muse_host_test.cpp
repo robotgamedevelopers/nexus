@@ -552,6 +552,36 @@ void a_rejected_first_write_keeps_only_proven_unwritten_person_input() {
     }
 }
 
+void a_rejected_first_write_keeps_only_a_proven_unwritten_timer() {
+    const std::string timer = "timer waiting for its first write";
+    const BusGive give{19, 71, false};
+    for (const bool known : {false, true}) {
+        Rig r("model-a", false, true);
+        idle_with_a_new_model(r);
+        CHECK(r.mgr->submit_bus_prompt("s", timer, give).is_ok());
+        CHECK(r.written.back().get_str("method") == "session/setModel");
+        const auto model_reply = muse_answers::result(r.written.back().get("id")->dump(), "{}");
+        r.host.reject_prompt = timer;
+        r.host.definitely_unwritten = known;
+        r.say(model_reply);
+        CHECK(r.host.refusals == 1);
+        if (known) {
+            CHECK(r.snap().open_turn == 0 && r.snap().queue.size() == 1);
+            const auto& pending = r.snap().queue.front();
+            CHECK(pending.text == timer && pending.timer_only && pending.give == 0);
+        }
+        complete_resumed_turns(r);
+        CHECK(r.mgr->bus_given(give.bus_session).attempt == give.attempt);
+        CHECK(r.snap().turn_gives.empty() && r.snap().unwritten_turn_gives.empty());
+        int sends = 0;
+        for (const auto& request : r.written) {
+            if (request.get_str("method") != "turn/start") continue;
+            if (request.get("params")->get_str("displayText").value_or("").find(timer) != std::string::npos) ++sends;
+        }
+        CHECK(sends == (known ? 1 : 0));
+    }
+}
+
 // A silent model call times out after 45 s. The replacement host gets the accepted prompt before later work.
 void a_model_timeout_returns_the_persons_prompt_once() {
     Rig r("model-a");
@@ -755,6 +785,7 @@ int main() {
     RUN(a_model_timeout_returns_the_persons_prompt_once());
     RUN(another_turns_end_does_not_end_the_waiting_one());
     RUN(a_rejected_first_write_keeps_only_proven_unwritten_person_input());
+    RUN(a_rejected_first_write_keeps_only_a_proven_unwritten_timer());
     RUN(a_peers_message_that_waits_for_the_model_is_kept());
     RUN(instructions_a_refused_model_kept_back_go_with_the_next_prompt());
     RUN(a_choice_put_back_during_a_start_gets_a_new_host());
