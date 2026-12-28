@@ -3460,8 +3460,12 @@ Status DriverSessionManager::push_pending_steers(Runtime& rt, std::uint64_t now_
         if (person) {
             // A refused intent leaves the frame pending. After a committed intent a crash
             // cannot distinguish a write from a cut immediately before the syscall.
+            // Claude's own output may already have appeared on this turn. It cannot
+            // acknowledge a prompt we have yet to write.
+            const bool previously_answered = std::exchange(rt.snap.turn_answered, false);
             rt.snap.deferred_write_turn = rt.snap.open_turn;
             if (Status ps = records_.commit(rt.snap); !ps.is_ok()) {
+                rt.snap.turn_answered = previously_answered;
                 rt.snap.deferred_write_turn = 0;
                 rt.snap.deferred_person_prompt = std::move(person);
                 return ps;
@@ -3968,13 +3972,15 @@ Status DriverSessionManager::stop_open_turn(const std::string& session_id) {
     auto it = sessions_.find(session_id);
     if (it == sessions_.end()) return Status::not_found("unknown session: " + session_id);
     Runtime& rt = it->second;
-    if (rt.snap.open_turn == 0 || !rt.proc || rt.closing_since_ms) return Status::ok();
+    if (rt.snap.open_turn == 0 || !rt.proc) return Status::ok();
+    // Even a closing driver still owns the prompt until its exit is observed.
     if (auto person = std::exchange(rt.snap.deferred_person_prompt, std::nullopt)) {
         if (Status ps = persist_session(rt.snap); !ps.is_ok()) {
             rt.snap.deferred_person_prompt = std::move(person);
             return ps;
         }
     }
+    if (rt.closing_since_ms) return Status::ok();
     drop_unsent_prompt(rt);
     if (rt.muse_model_req != 0) return Status::ok();
     arm_stop_deadline(rt);
