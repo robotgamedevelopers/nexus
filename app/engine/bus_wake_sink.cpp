@@ -26,21 +26,17 @@ bus::WakeDeliveryOutcome EngineBusWakeSink::deliver(const bus::WakeDeliveryReque
         return out;
     }
     const drivers::SessionSnapshot* snap = drivers_.session(sid);
-    // A waiting person goes first at the next turn boundary. A peer can still steer a
-    // running turn, unless that specific turn is unwinding after a stop (checked by the driver).
-    const bool replay = req.replay_order != 0;
-    if (snap && (snap->stopped_by_person || snap->await_person ||
-                 (!replay && snap->open_turn == 0 && !snap->queue.empty() &&
-                  !snap->queue.front().is_peer && !snap->queue.front().is_wake))) {
-        out.kind = bus::WakeDeliveryOutcome::Kind::BusyRetryLater;
-        out.detail = "waiting for the person's prompt: " + sid;
-        return out;
-    }
     if (snap == nullptr) {
         out.kind = bus::WakeDeliveryOutcome::Kind::FailedStart;
         out.detail = "driver session offline: " + sid;
         return out;
     }
+    if (snap->stopped_by_person || snap->await_person) {
+        out.kind = bus::WakeDeliveryOutcome::Kind::BusyRetryLater;
+        out.detail = "waiting for the person's prompt: " + sid;
+        return out;
+    }
+    const bool replay = req.replay_order != 0;
     // A driver that is merely not running is started for the message (row 2.6; v1 Supervisor::startDriver,
     // src/server/supervisor.cpp:2173), unless something holds it (app/drivers/peer_start.h): then not again until
     // the hold ends, at its time or on a change of state. After its failed starts it is tried again only for new
@@ -52,9 +48,14 @@ bus::WakeDeliveryOutcome EngineBusWakeSink::deliver(const bus::WakeDeliveryReque
     const bool replay_waits = !replay && std::any_of(snap->queue.begin(), snap->queue.end(),
         [](const auto& prompt) { return prompt.replay_order != 0; });
     const bool held_start = !running && (snap->starts_held || drivers_.start_is_refused(sid));
-    if (replay_waits && (!held_start || snap->open_turn != 0)) {
+    // A person who lifted a stop still goes before the replay. Starting the
+    // driver for that queue leaves both in place and cannot steer past either.
+    const bool person_waits = !replay && snap->open_turn == 0 && !snap->queue.empty() &&
+                              !snap->queue.front().is_peer && !snap->queue.front().is_wake;
+    const bool retry_queue = replay_waits && held_start && snap->open_turn == 0;
+    if ((replay_waits || person_waits) && !retry_queue) {
         out.kind = bus::WakeDeliveryOutcome::Kind::BusyRetryLater;
-        out.detail = "waiting for cut mail to be sent: " + sid;
+        out.detail = (person_waits ? "waiting for the person's prompt: " : "waiting for cut mail to be sent: ") + sid;
         return out;
     }
     // A timed message starts it as another AI's mail does (row 2.7): v1 gives both through Hub::deliverBus
@@ -82,7 +83,7 @@ bus::WakeDeliveryOutcome EngineBusWakeSink::deliver(const bus::WakeDeliveryReque
             out.retry_at_ms = bus::kRetryOnNewMail;
             return out;
         }
-        if (!replay && (replay_waits || drivers_.starts_before_prompt(sid))) {
+        if (retry_queue || (!replay && drivers_.starts_before_prompt(sid))) {
             // It opens its session first: started now, and the message given once it takes a prompt.
             const auto started = drivers_.start_for_message(sid);
             out.kind = started.is_ok() ? bus::WakeDeliveryOutcome::Kind::BusyRetryLater
