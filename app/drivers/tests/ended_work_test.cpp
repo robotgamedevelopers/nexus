@@ -518,6 +518,41 @@ void test_crash_seals_saved_reply_once() {
     check_replies(next_turn);
 }
 
+// A visible tool seals the preceding reply. Both entries must survive a crash before Done.
+void test_crash_keeps_reply_sealed_by_visible_tool() {
+    Rig r;
+    r.start();
+    const std::uint64_t turn = r.prompt("start");
+    constexpr const char* reply = "Accepted reply before the tool. ";
+    constexpr const char* tool_summary = "Inspect the fixture";
+    r.host.enqueue_stdout_all(proto::encode_driver_message(proto::Text{turn, reply}));
+    r.poll(0);
+    CHECK(r.snap().growing_text == reply);
+    r.host.enqueue_stdout_all(proto::encode_driver_message(proto::Tool{turn, "Read", tool_summary}));
+    r.poll(0);
+    CHECK(r.snap().growing_text.empty());
+
+    const auto check_entries = [&] {
+        using Kind = SessionSnapshot::TranscriptItem::Kind;
+        std::size_t seen = 0;
+        for (const auto& entry : r.snap().transcript) {
+            if (entry.kind != Kind::AiText && entry.kind != Kind::Tool) continue;
+            CHECK(entry.turn == turn);
+            if (seen == 0) CHECK(entry.kind == Kind::AiText && entry.text == reply);
+            else CHECK(seen == 1 && entry.kind == Kind::Tool && entry.text.find(tool_summary) != std::string::npos);
+            ++seen;
+        }
+        CHECK(seen == 2);
+    };
+    check_entries();
+    // Lose the session manager without running either shutdown checkpoint.
+    r.mgr.reset();
+    r.store.reset();
+    r.open();
+    CHECK(r.snap().open_turn == 0 && r.snap().growing_text.empty());
+    check_entries();
+}
+
 // nexus_own: the list names each notice and its conversation, and the release takes it off by that id, for that AI only,
 // its lines in the answer; across a restart it stays off.
 void test_list_and_release() {
@@ -882,6 +917,7 @@ int main(int argc, char** argv) {
     test_upgrade_waits_for_job_cleanup();
     test_crash_is_unknown_and_repeats();
     test_crash_seals_saved_reply_once();
+    test_crash_keeps_reply_sealed_by_visible_tool();
     test_list_and_release();
     test_swap_carries_the_jobs();
     test_reused_root_pid_is_not_the_driver();
