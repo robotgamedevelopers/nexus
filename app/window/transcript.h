@@ -435,7 +435,16 @@ public:
     void reveal_viewport_match(std::uint64_t entry_id, std::size_t offset,
                                const TranscriptViewport& viewport, float height);
 
-    void adopt_synced_content(SessionTranscript&& next);
+    void adopt_synced_content(SessionTranscript&& next) { adopt_synced_content(std::move(next), 0); }
+    // `next` is what stands after the first `base` entries, which are the ones there are (continuing()).
+    void adopt_synced_content(SessionTranscript&& next, std::size_t base);
+    // An empty transcript whose entries are numbered on from `next_id`.
+    static SessionTranscript continuing(std::uint64_t next_id) {
+        SessionTranscript out;
+        out.next_id_ = next_id;
+        return out;
+    }
+    std::uint64_t next_id() const noexcept { return next_id_; }
 
     bool begin_viewport_selection(std::size_t line, float x) noexcept;
     void extend_viewport_selection(std::size_t line, float x) noexcept;

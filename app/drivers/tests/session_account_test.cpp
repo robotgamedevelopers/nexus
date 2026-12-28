@@ -366,6 +366,7 @@ void test_the_limit_goes_with_the_account() {
     CHECK(r.mgr->set_account("1", {paid, "", "", {}, false}, ++r.now).is_ok());
     CHECK(!r.snap().config.limited && !r.snap().config.api_billed);     // the turn that runs is the old account's
     r.open();
+    r.mgr->set_admin_authority([](const std::string&) { return false; });
     CHECK(r.snap().next_account && r.snap().next_account->limited && r.snap().next_account->api_billed);
     r.send("two");
     CHECK(r.snap().config.account == "code" && r.snap().config.limited && r.snap().config.api_billed);

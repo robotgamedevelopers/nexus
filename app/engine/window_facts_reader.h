@@ -8,6 +8,7 @@
 #include "app/engine/window_terminals.h"
 #include "app/sync/session_cursor.h"
 #include "app/sync/sync.h"
+#include "app/sync/transcript_follower.h"
 #include "app/sync/transcript_log.h"
 #include "app/window/window_shell.h"
 
@@ -27,8 +28,11 @@ class WindowFactsReader final : public WindowFacts {
 public:
     // The replica to read (null: none yet), and the window whose drafts, reply images and lock these are, set before each frame and
     // each input: nothing of the painter's runs before it.
-    // For a check: how many sealed entries were decoded since the start.
-    std::uint64_t entries_decoded() const noexcept { return entries_decoded_; }
+    // For a check: how many of a session's sealed entries were decoded since it was first read.
+    std::uint64_t entries_decoded(std::uint64_t session_id) const {
+        const auto held = transcripts_.find(session_id);
+        return held == transcripts_.end() ? 0 : held->second.follower.decoded();
+    }
     void set_source(const sync::WindowSync* sync, window::WindowShell& shell);
 
     std::uint64_t version(std::string_view kind, std::string_view key) const override;
@@ -51,20 +55,13 @@ public:
 
 private:
     struct Decoded {
+        sync::TranscriptFollower follower;
         std::uint64_t revision = 0;                  // another each time it is read
-        // The record's version, the oldest entry the window held, and the snapshots it had taken: one made for another view
-        // (hide mode) has other entries at the same version.
-        std::uint64_t version = 0, first = 0, snapshots = 0;
         std::uint64_t open_turn_id = 0;
         std::vector<sync::SyncedTranscriptEntry> entries;
-        std::uint64_t sealed_revision = 0;           // another each time they are read whole
-        std::size_t sealed = 0;                      // how many of them are sealed, before the head's tail
-        std::vector<std::uint64_t> versions;         // of each sealed one's record
-        std::optional<sync::TranscriptHead> head;    // none for a transcript kept whole in one record
+        std::uint64_t sealed_revision = 0;           // another each time a sealed one came, changed or went
+        std::size_t sealed = 0;                      // how many of them are sealed, before the unsealed tail
     };
-    bool read_tail(const sync::TranscriptHead& head, Decoded& held) const;
-    bool read_changed(const sync::TranscriptHead& head, std::uint64_t first, Decoded& held) const;
-    mutable std::uint64_t entries_decoded_ = 0;
     mutable std::uint64_t reads_ = 0, whole_reads_ = 0;   // never start again: who reads outlives a lock, and compares
     const sync::WindowSync* sync_ = nullptr;            // null while locked
     window::WindowShell* shell_ = nullptr;              // null while locked

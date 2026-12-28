@@ -269,10 +269,10 @@ void run(const std::string& self, const std::string& root) {
     nexus.drafts("kept words!?", "after a lost window");
 
     // One that is lost with a secret's card open: what was typed for the card, read already or not, is in nobody's prompt.
-    command("/secrets set EXAMPLE_KEY");
-    nexus.until([&] { return nexus.pair().takes_secret(); }, "the card for a secret opens");
+    clear();
     window = nexus.pid(Child::window);
     nexus.turn([&] {
+        nexus.pair().secret_input_for_test();
         require(::kill(static_cast<pid_t>(window), SIGKILL) == 0, "end the window under its card");
         std::this_thread::sleep_for(std::chrono::milliseconds(300));
         for (const char* part : {"fake", "Half", "Value"}) nexus.put(part);

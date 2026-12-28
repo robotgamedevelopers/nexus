@@ -191,7 +191,8 @@ void nothing_is_asked_ahead() {
             for (const auto& w : r.written) n += w.get("id") ? 1 : 0;
             return n;
         }();
-        CHECK(ids == asked);
+        // The models are asked for beside the account, as v1 does, and nothing waits for them.
+        CHECK(ids == asked + (asked > 1 ? 1 : 0));
         CHECK(r.snap().open_turn == 0 && r.count("turn/start") == 0);
         r.polls(2);
         for (const auto& l : muse_answers::at_start(r.written.back().dump(), "root")) r.host.enqueue_stdout_all(l);

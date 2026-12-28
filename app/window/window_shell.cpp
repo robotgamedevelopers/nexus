@@ -1098,77 +1098,90 @@ void WindowShell::sync_from_engine(sync::WindowSync& win,
             const bool news = shown.heard + 1 == sync_pass_ && shown.mark == mark;
             if (link_phase == sync::LinkPhase::Connected && (mark & 1u) == 0) shown.heard = sync_pass_;
             shown.mark = mark;
-            if (auto tx_rec = win.get(sync::kKindSessionTranscript, sid)) {
-                // Older entries that came on request change no head: where the window starts is part of what it saw.
-                const std::uint64_t first = win.history_first(t.session_id);
-                for (unsigned shift = 0; shift < 64; shift += 8) {
-                    tx_rec->value.push_back(static_cast<std::uint8_t>(first >> shift));
-                }
-                auto prev = last_synced_transcript_raw_.find(t.session_id);
-                if (prev == last_synced_transcript_raw_.end() || prev->second != tx_rec->value) {
-                    // The head moves whenever an entry record does (transcript_log.h), so
-                    // comparing it is enough to know the transcript changed.
-                    std::uint64_t open_turn = 0;
-                    std::vector<sync::SyncedTranscriptEntry> entries;
-                    if (sync::read_replicated_session_transcript(win, t.session_id, open_turn, entries)) {
-                        SessionTranscript dst;
-                        std::size_t prompts = 0;
-                        for (const auto& e : entries) {
-                            if (e.kind == sync::SyncedTranscriptKind::Person && !e.peer) ++prompts;
-                            switch (e.kind) {
-                                case sync::SyncedTranscriptKind::Person:
-                                    dst.append_person_message(e.text);
-                                    break;
-                                case sync::SyncedTranscriptKind::Ai:
-                                    if (e.sealed) {
-                                        const std::uint64_t tid = e.turn_id != 0 ? e.turn_id : 1u;
-                                        dst.append_sealed_ai(tid, e.text, e.continues);
-                                    } else {
-                                        const std::uint64_t tid = open_turn != 0 ? open_turn : (e.turn_id != 0 ? e.turn_id : 1u);
-                                        dst.begin_ai_turn(tid);
-                                        dst.append_streaming_ai(tid, e.text);
-                                    }
-                                    break;
-                                case sync::SyncedTranscriptKind::CommandNotice:
-                                    // The plain sentence; its technical detail is one click away, not in the line.
-                                    dst.append_command_notice(
-                                        e.detail_start > 1 ? e.text.substr(0, e.text.find_last_not_of('\n', e.detail_start - 1) + 1)
-                                                           : e.text,
-                                        e.answer);
-                                    break;
-                                case sync::SyncedTranscriptKind::Tool:
-                                    dst.append_tool_line(e.text, e.peer);
-                                    break;
-                                case sync::SyncedTranscriptKind::Bus:
-                                    dst.append_bus_message(e.text, e.peer);
-                                    break;
-                            }
-                        }
-                        for (; shown.count < prompts; ++shown.count) {
-                            if (shown.own != 0) --shown.own;
-                            else if (news) (void)sounds_.raise(sound_event::kPromptShown, lock_.draws_content());
-                        }
-                        shown.count = prompts;      // fewer: the conversation was cleared
-                        if (open_turn != 0 && !dst.has_open_turn()) {
-                            dst.begin_ai_turn(open_turn);
-                        }
-                        transcripts_[t.session_id].adopt_synced_content(std::move(dst));
-                        transcripts_[t.session_id].set_session_id(t.session_id);
-                        last_synced_transcript_raw_[t.session_id] = tx_rec->value;
-                    }
-                }
-            } else if (auto prev = last_synced_transcript_raw_.find(t.session_id);
-                       prev != last_synced_transcript_raw_.end()) {
-                last_synced_transcript_raw_.erase(prev);
-                shown.count = 0;
-                if (auto it = transcripts_.find(t.session_id); it != transcripts_.end()) {
-                    it->second.clear();
-                }
-            }
+            hear_transcript(win, t.session_id, shown, news);
         }
     }
     images_.sync_with_window(win);
     ++frame_counter_;
+}
+
+// The shell's own copy of a session's transcript, brought to what the window holds now: only what changed is read, and what
+// stood stands.
+void WindowShell::hear_transcript(const sync::WindowSync& win, std::uint64_t session_id, ShownPrompts& shown, bool news) {
+    auto& synced = synced_transcripts_[session_id];
+    sync::TranscriptFollower::Change change;
+    const auto seen = synced.follower.look(win, session_id, change);
+    if (seen == sync::TranscriptFollower::Seen::None) {
+        if (synced.held) {
+            shown.count = 0;
+            if (auto it = transcripts_.find(session_id); it != transcripts_.end()) it->second.clear();
+        }
+        synced = SyncedTranscript{};
+        return;
+    }
+    if (seen != sync::TranscriptFollower::Seen::Changed) return;
+    const auto prompts_in = [](const std::vector<sync::SyncedTranscriptEntry>& entries) {
+        return static_cast<std::size_t>(std::count_if(entries.begin(), entries.end(), [](const auto& e) {
+            return e.kind == sync::SyncedTranscriptKind::Person && !e.peer;
+        }));
+    };
+    auto& own = transcripts_[session_id];
+    // Older entries come in pages: they are put in front once they are all here, the whole read once more for it.
+    synced.older = !change.whole && (synced.older || !change.older.empty());
+    if (!change.whole) synced.older_prompts += prompts_in(change.older);
+    if (!change.whole && (own.committed_entries().size() < synced.entries || (synced.older && win.history_first(session_id) == 1))) {
+        synced.follower.forget();
+        if (synced.follower.look(win, session_id, change) != sync::TranscriptFollower::Seen::Changed) return;
+    }
+    if (change.whole) {
+        shown.count += synced.older_prompts;        // no news: they were said before the window was there
+        synced = SyncedTranscript{std::move(synced.follower)};
+    }
+    const std::uint64_t open_turn = change.open_turn_id;
+    SessionTranscript next = SessionTranscript::continuing(synced.next_id);
+    const auto append = [&](const sync::SyncedTranscriptEntry& e) {
+        switch (e.kind) {
+            case sync::SyncedTranscriptKind::Person:
+                next.append_person_message(e.text);
+                break;
+            case sync::SyncedTranscriptKind::Ai:
+                if (e.sealed) {
+                    next.append_sealed_ai(e.turn_id != 0 ? e.turn_id : 1u, e.text, e.continues);
+                } else {
+                    const std::uint64_t tid = open_turn != 0 ? open_turn : (e.turn_id != 0 ? e.turn_id : 1u);
+                    next.begin_ai_turn(tid);
+                    next.append_streaming_ai(tid, e.text);
+                }
+                break;
+            case sync::SyncedTranscriptKind::CommandNotice:
+                // The plain sentence; its technical detail is one click away, not in the line.
+                next.append_command_notice(
+                    e.detail_start > 1 ? e.text.substr(0, e.text.find_last_not_of('\n', e.detail_start - 1) + 1) : e.text, e.answer);
+                break;
+            case sync::SyncedTranscriptKind::Tool:
+                next.append_tool_line(e.text, e.peer);
+                break;
+            case sync::SyncedTranscriptKind::Bus:
+                next.append_bus_message(e.text, e.peer);
+                break;
+        }
+    };
+    const std::size_t base = synced.entries;
+    for (const auto& e : change.newer) append(e);
+    synced.held = true;
+    synced.entries = base + next.committed_entries().size();
+    synced.next_id = next.next_id();
+    synced.prompts += prompts_in(change.newer);
+    for (const auto& e : change.tail) append(e);
+    const std::size_t prompts = synced.prompts + prompts_in(change.tail);
+    for (; shown.count < prompts; ++shown.count) {
+        if (shown.own != 0) --shown.own;
+        else if (news) (void)sounds_.raise(sound_event::kPromptShown, lock_.draws_content());
+    }
+    shown.count = prompts;      // fewer: the conversation was cleared
+    if (open_turn != 0 && !next.has_open_turn()) next.begin_ai_turn(open_turn);
+    own.adopt_synced_content(std::move(next), base);
+    own.set_session_id(session_id);
 }
 
 void WindowShell::press_prompt(std::uint64_t session_id, std::uint64_t id) {

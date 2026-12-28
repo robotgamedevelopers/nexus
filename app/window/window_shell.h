@@ -467,7 +467,16 @@ private:
     const SessionStatusBanner* status_banner_for_session(std::uint64_t session_id) const noexcept;
     const SessionStatusBanner* status_banner_for_tab(std::uint64_t tab_id) const noexcept;
     std::map<std::uint64_t, SessionStatusSurface> session_statuses_;
-    std::map<std::uint64_t, store::Bytes> last_synced_transcript_raw_;
+    struct SyncedTranscript {
+        sync::TranscriptFollower follower{};
+        bool held = false;
+        std::size_t entries = 0;            // the committed entries that are the sealed ones', and the number after them
+        std::uint64_t next_id = 1;
+        std::size_t prompts = 0;            // the person's among them
+        bool older = false;                 // some older ones came and are not in it yet
+        std::size_t older_prompts = 0;
+    };
+    std::map<std::uint64_t, SyncedTranscript> synced_transcripts_;
 
     UiAction request_session_archive(const TabState& tab);
     UiAction submit_session_archive(std::uint64_t tab_id, std::uint64_t session_id, const char* event);
