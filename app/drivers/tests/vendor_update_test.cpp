@@ -1076,19 +1076,19 @@ void testSteps() {
         CHECK(r.end == Result::End::RolledBack && !r.back_failed && m.files["/opt/npm/claude/cli"] == "2.1.289");
         // A stop after its install: the way back too, and no start is pinned to the file before (it was rewritten).
         const Kept k = kept_paths("/usr/local/bin/claude", "2.1.289", "/keep", p);
-        Engine e(table());
-        begin(e, "claude", "/usr/local/bin/claude", "2.1.289");
-        e.next("claude", 0, Policy{}, true);
-        e.checked("claude", 0, answer("2.1.289", "2.1.333"));
-        e.next("claude", 0, Policy{}, true);
-        e.begin_step("claude", k);
+        Engine stopped(table());
+        begin(stopped, "claude", "/usr/local/bin/claude", "2.1.289");
+        stopped.next("claude", 0, Policy{}, true);
+        stopped.checked("claude", 0, answer("2.1.289", "2.1.333"));
+        stopped.next("claude", 0, Policy{}, true);
+        stopped.begin_step("claude", k);
         m.kept.clear();                                           // the copy the step above kept: none yet for this one
-        CHECK(!e.book("claude")->before_beside && e.book("claude")->before_real == "/opt/npm/claude/cli");
-        CHECK(pin_for(*e.book("claude"), "/keep", p).empty());   // no whole copy yet, and never the file itself
+        CHECK(!stopped.book("claude")->before_beside && stopped.book("claude")->before_real == "/opt/npm/claude/cli");
+        CHECK(pin_for(*stopped.book("claude"), "/keep", p).empty());   // no whole copy yet, and never the file itself
         m.kept[k.unit] = "2.1.289";
-        CHECK(pin_for(*e.book("claude"), "/keep", p) == k.program);
+        CHECK(pin_for(*stopped.book("claude"), "/keep", p) == k.program);
         m.files["/opt/npm/claude/cli"] = "2.1.333";
-        const Book& b = *e.book("claude");
+        const Book& b = *stopped.book("claude");
         const Result back = recover("/usr/local/bin/claude", "2.1.289", b.kept_unit, "/keep", p, b.before_chain,
                                     b.before_real);
         CHECK(back.end == Result::End::RolledBack && !back.back_failed && m.files["/opt/npm/claude/cli"] == "2.1.289");

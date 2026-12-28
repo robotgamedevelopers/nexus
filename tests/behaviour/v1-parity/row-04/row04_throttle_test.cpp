@@ -9,6 +9,7 @@
 //      prompt stays queued (v1 docs/driver-protocol.md rate-limit: "does not try the turn again and owes no
 //      recovery ... the AI waits for the person's next prompt").
 // Synthetic data only: no network, sockets, timers or real time (MockProcessHost, MemFs, fixed clock values).
+#include "tests/muse_answers.h"
 #include "sessions.h"
 #include "../common/v1_check.h"
 
@@ -137,7 +138,15 @@ void session_case(Harness h, const std::string& name, const JsonValue::Array& li
     // vendor answers its open (initialize is request 1, the open 2), as v1's driver awaits it.
     if (h == Harness::Grok || h == Harness::Antigravity || h == Harness::Muse) {
         SETUP(mgr->start_driver(cfg.session_id).is_ok(), name + ": the driver did not start");
-        host.enqueue_stdout_all(R"({"jsonrpc":"2.0","id":2,"result":{"sessionId":"s-row04-vendor"}})");
+        if (h == Harness::Muse) {
+            // Muse is asked one thing after another, before its open and after it (app/drivers/muse_host.cpp).
+            for (int i = 0; i < muse_answers::kStartPolls; ++i) {
+                for (const auto& l : muse_answers::at_start(sent.back(), "s-row04-vendor")) host.enqueue_stdout_all(l);
+                SETUP(mgr->poll_session(cfg.session_id, 0, 1000).is_ok(), name + ": the start failed");
+            }
+        } else {
+            host.enqueue_stdout_all(R"({"jsonrpc":"2.0","id":2,"result":{"sessionId":"s-row04-vendor"}})");
+        }
         SETUP(mgr->poll_session(cfg.session_id, 0, 1000).is_ok() &&
                   !mgr->session(cfg.session_id)->vendor_session_id.empty(),
               name + ": the session did not open");

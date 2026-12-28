@@ -304,6 +304,38 @@ void test_the_ledgers_keep_at_most_their_capacity_oldest_first() {
     std::puts("  PASS test_the_ledgers_keep_at_most_their_capacity_oldest_first");
 }
 
+// One line can list as many approvals as it has room for. Each costs the same few looks into the ledger, however many the
+// ledger holds: counted, not timed. And only the answer to a sweep that was sent is read, once.
+void test_a_long_listing_costs_each_approval_the_same() {
+    constexpr int kRows = 20000;
+    std::vector<std::string> approvals;
+    for (int i = 0; i < kRows; ++i) approvals.push_back("ap-" + std::to_string(i));
+    JsonValue answer;
+    CHECK(parse_json(pending_answer(1, approvals), answer, std::size_t{64} << 20).is_ok());
+    ar::MuseApprovals led;
+    ar::Context ctx;
+    ctx.harness = Harness::Muse;
+    ctx.session = kRoot;
+    ctx.served = &kServed;
+    ctx.muse = &led;
+    ar::Answer out;
+    CHECK(led.on_line(answer, ctx, out));  // no sweep was sent: nobody's answer
+    CHECK(led.decisions() == 0 && out.replies.empty() && led.entries_read() == 0);
+    ctx.now_ms = 1;
+    led.tick(ctx, out);
+    ctx.now_ms = 1 + ar::MuseApprovals::kQuietMs;
+    led.tick(ctx, out);
+    CHECK(led.sweeps() == 1 && out.replies.size() == 1);
+    CHECK(led.on_line(answer, ctx, out));
+    CHECK(led.decisions() == static_cast<std::uint64_t>(kRows));
+    CHECK(led.entries_read() <= 4 * static_cast<std::uint64_t>(kRows));
+    CHECK(out.log.size() <= 20);  // the first few said, and a count
+    CHECK(led.decided().size() == ar::MuseApprovals::kMaxDecided && led.decided().back().approval == approvals.back());
+    CHECK(led.on_line(answer, ctx, out));  // the same answer again
+    CHECK(led.decisions() == static_cast<std::uint64_t>(kRows));
+    std::puts("  PASS test_a_long_listing_costs_each_approval_the_same");
+}
+
 // ---- through the session manager ----
 
 Status wrapping_wall(const SessionConfig&, const HarnessLaunchOptions&, std::vector<std::string>& argv,
@@ -412,6 +444,7 @@ int main() {
     test_a_resolved_approval_is_forgotten();
     test_a_refused_decide_is_said_and_decided_again_at_the_next_sweep();
     test_the_ledgers_keep_at_most_their_capacity_oldest_first();
+    test_a_long_listing_costs_each_approval_the_same();
     test_an_answer_goes_only_to_the_process_that_asked();
     test_a_claude_driver_taken_over_keeps_its_permission_answer();
     std::printf("PASS: %d checks\n", g_checks);

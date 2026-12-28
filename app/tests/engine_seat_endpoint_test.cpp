@@ -13,6 +13,7 @@
 //      while Seat B's async jobs continue and deliver their replies untouched.
 // Zero real time, zero real threads, zero real network/Unix sockets, and zero OS child processes.
 #include "app/drivers/json.h"
+#include "app/drivers/tests/muse_answers.h"
 #include "app/drivers/wall_spec.h"
 #include "app/engine/engine.h"
 #include "app/tests/claude_token_fixture.h"
@@ -70,11 +71,12 @@ void setup_roster_dir(const std::string& dir) {
     fs::create_directories(cfg);
     write_file(cfg / "accounts.json",
                R"({"version":3,"owner":"pat","workspace_org":"robotgamedevelopers",)"
-               R"("accounts":[{"name":"fixture","provider":"claude","billing":"subscription"}]})");
+               R"("accounts":[{"name":"fixture","provider":"claude","billing":"subscription"})"
+               R"(,{"name":"fixture-codex","provider":"codex","billing":"subscription"},{"name":"fixture-grok","provider":"grok","billing":"subscription"},{"name":"fixture-antigravity","provider":"antigravity","billing":"subscription"},{"name":"fixture-muse","provider":"muse","billing":"subscription"}]})");
     write_file(cfg / "ais.json",
                R"({"version":2,"ais":[)"
-               R"({"name":"emma","accounts":["fixture"],"admin":false},)"
-               R"({"name":"rowan","accounts":["fixture"],"admin":true}]})");
+               R"({"name":"emma","accounts":["fixture","fixture-codex","fixture-grok","fixture-antigravity","fixture-muse"],"admin":false},)"
+               R"({"name":"rowan","accounts":["fixture","fixture-codex","fixture-grok","fixture-antigravity","fixture-muse"],"admin":true}]})");
     nexus::app::test::store_claude_fixture_tokens(cfg);
 }
 
@@ -176,6 +178,7 @@ void test_all_five_harnesses_receive_per_seat_endpoints() {
         sc.session_id = "102";
         sc.ai_name = "rowan";
         sc.harness = drivers::Harness::Codex;
+        sc.account = "fixture-codex";
         sc.binary = "/bin/sh";
         sc.account_home = (acct_root / "codex-rowan").string();
         sc.project_dir = (work_root / "rowan").string();
@@ -213,6 +216,7 @@ void test_all_five_harnesses_receive_per_seat_endpoints() {
         sc.session_id = "103";
         sc.ai_name = "rowan";
         sc.harness = drivers::Harness::Grok;
+        sc.account = "fixture-grok";
         sc.binary = "/bin/sh";
         sc.account_home = (acct_root / "grok-rowan").string();
         sc.project_dir = (work_root / "rowan").string();
@@ -260,6 +264,7 @@ void test_all_five_harnesses_receive_per_seat_endpoints() {
         sc.session_id = "104";
         sc.ai_name = "rowan";
         sc.harness = drivers::Harness::Antigravity;
+        sc.account = "fixture-antigravity";
         sc.binary = "/bin/sh";
         sc.account_home = agy_home.string();
         sc.project_dir = (work_root / "rowan").string();
@@ -383,6 +388,7 @@ void test_all_five_harnesses_receive_per_seat_endpoints() {
         sc.session_id = "105";
         sc.ai_name = "rowan";
         sc.harness = drivers::Harness::Muse;
+        sc.account = "fixture-muse";
         sc.binary = "/bin/sh";
         sc.account_home = muse_home.string();
         sc.project_dir = (work_root / "rowan").string();
@@ -391,13 +397,26 @@ void test_all_five_harnesses_receive_per_seat_endpoints() {
 
         CHECK(eng.drivers().create_or_update_session(sc).is_ok());
         CHECK(eng.drivers().start_driver("105").is_ok());
+        // Its start asks one thing after another (muse_host.cpp): answered up to the open.
+        const auto up_to_open = [&](std::uint64_t now) {
+            for (int i = 0; i < drivers::muse_answers::kStartPolls; ++i) {
+                drivers::JsonValue asked;
+                CHECK(drivers::parse_json(written_stdin.back(), asked).is_ok());
+                const std::string method = asked.get_str("method").value_or("");
+                if (method == "session/start" || method == "session/resume") return;
+                for (const auto& l : drivers::muse_answers::at_start(written_stdin.back(), "")) host.enqueue_stdout_all(l);
+                CHECK(eng.drivers().poll_session("105", 0, now).is_ok());
+            }
+        };
+        const std::size_t before = written_stdin.size() - 1;
+        up_to_open(1450);
 
         const auto* muse_mcp = eng.drivers().active_seat_mcp("105");
         CHECK(muse_mcp != nullptr);
         const auto lines = written_stdin;
         CHECK(lines.size() >= 2);
         drivers::JsonValue init_doc, start_doc;
-        CHECK(drivers::parse_json(lines[lines.size() - 2], init_doc).is_ok());
+        CHECK(drivers::parse_json(lines[before], init_doc).is_ok());
         CHECK(drivers::parse_json(lines[lines.size() - 1], start_doc).is_ok());
 
         const auto* req_caps = init_doc.get("params")->get("capabilities")->get("requestedCapabilities")->as_array();
@@ -415,7 +434,7 @@ void test_all_five_harnesses_receive_per_seat_endpoints() {
         CHECK(msrv->get_str("command").value_or("") == muse_mcp->mcp_command.command);
 
         // Bind Muse sessionId, restart driver, and verify session/resume carries config.mcpServers.nexus too!
-        host.enqueue_stdout_all(R"({"jsonrpc":"2.0","id":2,"result":{"session":{"sessionId":"muse-sid-99"}}})");
+        for (const auto& l : drivers::muse_answers::at_start(lines.back(), "muse-sid-99")) host.enqueue_stdout_all(l);
         CHECK(eng.drivers().poll_session("105", 0, 1500).is_ok());
         CHECK(eng.drivers().session("105")->vendor_session_id == "muse-sid-99");
 
@@ -427,6 +446,7 @@ void test_all_five_harnesses_receive_per_seat_endpoints() {
         CHECK(eng.handle_driver_rpc(old_cred, R"({"jsonrpc":"2.0","id":1,"method":"tools/list"})")
                   .find("REFUSED: unknown driver credential") != std::string::npos);
 
+        up_to_open(1610);
         const auto lines_after = written_stdin;
         drivers::JsonValue resume_doc;
         CHECK(drivers::parse_json(lines_after.back(), resume_doc).is_ok());
@@ -895,12 +915,13 @@ void test_removed_and_demoted_ais_json_seats_across_reopen() {
     (void)cp::remove_tree(dir);
     write_file(fs::path(dir) / "nexus-config" / "accounts.json",
                R"({"version":3,"owner":"pat","workspace_org":"robotgamedevelopers",)"
-               R"("accounts":[{"name":"fixture","provider":"claude","billing":"subscription"}]})");
+               R"("accounts":[{"name":"fixture","provider":"claude","billing":"subscription"})"
+               R"(,{"name":"fixture-codex","provider":"codex","billing":"subscription"},{"name":"fixture-grok","provider":"grok","billing":"subscription"},{"name":"fixture-antigravity","provider":"antigravity","billing":"subscription"},{"name":"fixture-muse","provider":"muse","billing":"subscription"}]})");
     write_file(fs::path(dir) / "nexus-config" / "ais.json",
                R"({"version":2,"ais":[)"
-               R"({"name":"keep_admin","accounts":["fixture"],"admin":true},)"
-               R"({"name":"former_admin","accounts":["fixture"],"admin":true},)"
-               R"({"name":"removed_ai","accounts":["fixture"],"admin":false}]})");
+               R"({"name":"keep_admin","accounts":["fixture","fixture-codex","fixture-grok","fixture-antigravity","fixture-muse"],"admin":true},)"
+               R"({"name":"former_admin","accounts":["fixture","fixture-codex","fixture-grok","fixture-antigravity","fixture-muse"],"admin":true},)"
+               R"({"name":"removed_ai","accounts":["fixture","fixture-codex","fixture-grok","fixture-antigravity","fixture-muse"],"admin":false}]})");
     nexus::app::test::store_claude_fixture_tokens(fs::path(dir) / "nexus-config");
 
     FakeBusClock clock(1000);
@@ -929,8 +950,8 @@ void test_removed_and_demoted_ais_json_seats_across_reopen() {
     // Boot 2 on the SAME state_dir: remove "removed_ai" and demote "former_admin" -> admin: false!
     write_file(fs::path(dir) / "nexus-config" / "ais.json",
                R"({"version":2,"ais":[)"
-               R"({"name":"keep_admin","accounts":["fixture"],"admin":true},)"
-               R"({"name":"former_admin","accounts":["fixture"],"admin":false}]})");
+               R"({"name":"keep_admin","accounts":["fixture","fixture-codex","fixture-grok","fixture-antigravity","fixture-muse"],"admin":true},)"
+               R"({"name":"former_admin","accounts":["fixture","fixture-codex","fixture-grok","fixture-antigravity","fixture-muse"],"admin":false}]})");
 
     {
         engine::EngineConfig cfg;
@@ -1024,6 +1045,7 @@ void test_clear_session_context_releases_parent_and_child_endpoints() {
     sc.session_id = "91";
     sc.ai_name = "rowan";
     sc.harness = drivers::Harness::Antigravity;
+    sc.account = "fixture-antigravity";
     sc.binary = "/bin/sh";
     sc.account_home = agy_home.string();
     sc.project_dir = work_rowan.string();

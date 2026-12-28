@@ -278,6 +278,27 @@ app_drivers_tlc(app_drivers_tlc_usage_book_trace_faulty_restartwipe UsageBookTra
                 PROPERTY TraceMatches WALK app_drivers_usage_book_walk DATA UsageBookTraceData SEED 1 STEPS 200
                 FAULTY restartwipe)
 
+# What a server's restart leaves owed (DriverSessionManager::start_owed_work): the model, its reversed witnesses, and the
+# trace walk over the real manager, whose server is stopped and opened again; each faulty walk must be refused.
+app_drivers_tlc(app_drivers_tlc_owed_work AppOwedWork AppOwedWork.cfg pass NODEADLOCK)
+foreach(w NeverStarts:OwedStarts StartsStopped:StoppedOpensNothing ToldTwice:ToldOnce ForgetsChildren:CutIsTold
+          StartsForever:StartsBounded)
+    string(REPLACE ":" ";" parts "${w}")
+    list(GET parts 0 witness)
+    list(GET parts 1 property)
+    app_drivers_tlc(app_drivers_tlc_owed_work_${witness} AppOwedWork witnesses/WOwedWork${witness}.cfg
+                    invariant PROPERTY ${property} NODEADLOCK)
+endforeach()
+foreach(seed 1 2 3 4 5 6 7 8)
+    app_drivers_tlc(app_drivers_tlc_owed_work_trace_${seed} AppOwedWorkTrace AppOwedWorkTrace.cfg pass
+                    WALK app_drivers_owed_work_walk DATA AppOwedWorkTraceData SEED ${seed} STEPS 600)
+endforeach()
+foreach(fault neverstarts toldtwice forgetschildren startsstopped startsforever)
+    app_drivers_tlc(app_drivers_tlc_owed_work_trace_faulty_${fault} AppOwedWorkTrace AppOwedWorkTrace.cfg
+                    invariant PROPERTY TraceMatches NODEADLOCK
+                    WALK app_drivers_owed_work_walk DATA AppOwedWorkTraceData SEED 6 STEPS 600 FAULTY ${fault})
+endforeach()
+
 # Swap row 3.10: an upgrade's drain (app/drivers/upgrade_drain.h). The model, its reversed witnesses, and the trace walk
 # over the real DriverSessionManager and UpgradeDrain; each faulty walk must be refused by the un-faulted model.
 app_drivers_tlc(app_drivers_tlc_upgrade_drain AppUpgradeDrain AppUpgradeDrain.cfg pass NODEADLOCK)
@@ -304,6 +325,27 @@ app_drivers_tlc(app_drivers_tlc_upgrade_drain_trace_faulty_stopsbusy AppUpgradeD
                 invariant PROPERTY TraceMatches NODEADLOCK
                 WALK app_drivers_upgrade_drain_walk DATA AppUpgradeDrainTraceData SEED 1 STEPS 3 FAULTY stopsbusy)
 
+# A Muse host's start and the model a prompt runs on (app/drivers/muse_host.cpp): one request after another, the prompt last.
+app_drivers_tlc(app_drivers_tlc_muse_host MuseHost MuseHost.cfg pass NODEADLOCK)
+foreach(w Early:PromptInPlace NoModel:PromptInPlace Stray:WaitingTurnKept)
+    string(REPLACE ":" ";" parts "${w}")
+    list(GET parts 0 witness)
+    list(GET parts 1 property)
+    string(TOLOWER ${witness} lower)
+    app_drivers_tlc(app_drivers_tlc_muse_host_${lower} MuseHost witnesses/WMuseHost${witness}.cfg invariant
+                    PROPERTY ${property} NODEADLOCK)
+endforeach()
+foreach(seed 1 2 3 4 5 6)
+    app_drivers_tlc(app_drivers_tlc_muse_host_trace_${seed} MuseHostTrace MuseHostTrace.cfg pass
+                    WALK app_drivers_muse_host_walk DATA MuseHostTraceData SEED ${seed} STEPS 200)
+endforeach()
+# Faulty walks: the notice initialized never reaches the stand-in; session/setModel names the other model.
+foreach(fault unasked oldmodel)
+    app_drivers_tlc(app_drivers_tlc_muse_host_trace_faulty_${fault} MuseHostTrace MuseHostTrace.cfg invariant
+                    PROPERTY TraceMatches
+                    WALK app_drivers_muse_host_walk DATA MuseHostTraceData SEED 1 STEPS 200 FAULTY ${fault})
+endforeach()
+
 # The person's empty Enter with prompts queued (app/drivers/take_queue.cpp), ported with v1's models/TakeQueue.tla.
 app_drivers_tlc(app_drivers_tlc_take_queue AppTakeQueue AppTakeQueue.cfg pass NODEADLOCK)
 app_drivers_tlc(app_drivers_tlc_take_queue_drop AppTakeQueue witnesses/WAppTakeQueueDrop.cfg invariant PROPERTY OnceInOrder)
@@ -324,3 +366,19 @@ endforeach()
 app_drivers_tlc(app_drivers_tlc_take_queue_trace_faulty_stop_agents AppTakeQueueTrace AppTakeQueueTrace.cfg invariant
                 PROPERTY TraceKeepsAgents
                 WALK app_drivers_take_queue_walk DATA AppTakeQueueTraceData SEED 1 STEPS 120 FAULTY stop-agents)
+# How a session's transcript is kept (app/drivers/session_record.h): a server cut between any two writes finds the last
+# transcript committed. Five reversed witnesses; the walk over the real records and store, cut at every write; and a walk
+# whose list forgot a change.
+app_drivers_tlc(app_drivers_tlc_session_record AppSessionRecord AppSessionRecord.cfg pass NODEADLOCK)
+app_drivers_tlc(app_drivers_tlc_session_record_in_place AppSessionRecord witnesses/WAppSessionRecordInPlace.cfg invariant PROPERTY Whole NODEADLOCK)
+app_drivers_tlc(app_drivers_tlc_session_record_early AppSessionRecord witnesses/WAppSessionRecordEarly.cfg invariant PROPERTY Whole NODEADLOCK)
+app_drivers_tlc(app_drivers_tlc_session_record_tidy_first AppSessionRecord witnesses/WAppSessionRecordTidyFirst.cfg invariant PROPERTY Whole NODEADLOCK)
+app_drivers_tlc(app_drivers_tlc_session_record_reuse AppSessionRecord witnesses/WAppSessionRecordReuse.cfg invariant PROPERTY AsideKept NODEADLOCK)
+app_drivers_tlc(app_drivers_tlc_session_record_mark AppSessionRecord witnesses/WAppSessionRecordMark.cfg invariant PROPERTY SameIsStored NODEADLOCK)
+foreach(seed 1 2 3)
+    app_drivers_tlc(app_drivers_tlc_session_record_trace_${seed} AppSessionRecordTrace AppSessionRecordTrace.cfg pass
+                    WALK app_drivers_session_record_walk DATA AppSessionRecordTraceData SEED ${seed} STEPS 400)
+endforeach()
+app_drivers_tlc(app_drivers_tlc_session_record_trace_forgot AppSessionRecordTrace AppSessionRecordTrace.cfg invariant
+                PROPERTY Matches NODEADLOCK
+                WALK app_drivers_session_record_walk DATA AppSessionRecordTraceData SEED 1 STEPS 400 FAULTY forgot)

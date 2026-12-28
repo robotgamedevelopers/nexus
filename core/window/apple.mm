@@ -512,7 +512,12 @@ class AppleHost final : public BackendHost { public: BackendKind kind() const no
 #if !TARGET_OS_IPHONE
             if (@available(macOS 14.0, *)) {
                 const BOOL extended = desc.color_space == interface::color_space::extended_srgb ? YES : NO;
+                // Deprecated from macOS 26 for preferredDynamicRange, which 14 and 15 lack: a build that names no oldest macOS
+                // (the app's own legs) would take that for an error.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
                 if (layer_.wantsExtendedDynamicRangeContent != extended) layer_.wantsExtendedDynamicRangeContent = extended;
+#pragma clang diagnostic pop
             }
             if (window_) {
                 [(NexusSurfaceView*)window_.contentView setPresentationStretch:stretch];

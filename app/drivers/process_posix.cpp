@@ -203,8 +203,9 @@ public:
         const std::size_t pending = pending_input_.size() - input_offset_;
         constexpr std::size_t max_pending = 2 * (proto::kMaxWriteLineBytes + 1);
         if (line.size() + 1 > max_pending - pending) return Status::refused("driver stdin queue full");
-        if (input_offset_ != 0 &&
-            (input_offset_ >= pending || line.size() + 1 > max_pending - pending_input_.size())) {
+        // What has been written is dropped once it is at least as long as what waits: each byte is then moved at most once
+        // for each one written, however little the harness reads at a time. The buffer is under twice max_pending.
+        if (input_offset_ != 0 && input_offset_ >= pending) {
             pending_input_.erase(0, input_offset_);
             input_offset_ = 0;
         }

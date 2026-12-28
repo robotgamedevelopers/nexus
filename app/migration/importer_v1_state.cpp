@@ -131,4 +131,11 @@ std::string v2_instance(std::string_view v1_instance) {
     return v1_instance.empty() ? std::string("local") : std::string(v1_instance);
 }
 
+std::size_t v1_context_start(const std::vector<V1Entry>& entries) noexcept {
+    for (std::size_t i = entries.size(); i > 0; --i) {
+        if (entries[i - 1].kind == kV1ContextBoundary) return i;
+    }
+    return 0;
+}
+
 }  // namespace nexus::app::migration

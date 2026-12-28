@@ -245,8 +245,13 @@ void test_a_resumed_hosts_start_logs_what_the_read_saw() {
     CHECK(mgr->create_or_update_session(cfg).is_ok());
     CHECK(mgr->start_driver("m1").is_ok());
     // Muse names the session it opened; the host ends; the next start resumes it, after the read.
-    host.enqueue_stdout_all(R"({"jsonrpc":"2.0","id":2,"result":{"session":{"id":")" + kSid + R"("}}})");
-    CHECK(mgr->poll_session("m1", 0, 1000).is_ok());
+    int req = 0;
+    for (const std::string& body : std::vector<std::string>{
+             "{}", R"({"state":"accountLogin","credentialRequired":true})", R"({"subscriptionActive":true})",
+             R"({"session":{"sessionId":")" + kSid + R"(","approvalMode":{"mode":"promptUnmatched"}}})", "{}", "{}"}) {
+        host.enqueue_stdout_all(R"({"jsonrpc":"2.0","id":)" + std::to_string(++req) + R"(,"result":)" + body + "}");
+        CHECK(mgr->poll_session("m1", 0, 1000).is_ok());
+    }
     CHECK(mgr->session("m1")->vendor_session_id == kSid);
     { std::ofstream(session_file(home), std::ios::binary) << aurora().text(); }
     host.exit_all(0);

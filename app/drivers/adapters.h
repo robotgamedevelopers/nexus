@@ -108,6 +108,10 @@ public:
     // Encodes control / turn JSON lines sent to the child CLI's stdin.
     std::string encode_initialize(std::uint64_t req_id, std::string_view startup_context = {}) const;
     std::string encode_initialized() const;
+    // Muse's command ids carry the time: the manager's clock, before a line is encoded.
+    void set_command_clock(std::uint64_t now_ms) {
+        if (now_ms != 0) muse_clock_ms_ = now_ms;
+    }
 
     // The admin AI's shell guards (hook_calls.h): with set_guard_hooks, Claude's initialize registers nexus's
     // PreToolUse callback. feed_vendor_line takes each hook_callback naming it, whatever was registered, before any

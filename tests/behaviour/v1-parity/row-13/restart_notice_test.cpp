@@ -100,6 +100,8 @@ struct FakeVendor {
         }
         if (method == "initialize") {
             result("{}");
+        } else if (method == "account/read") {
+            result(R"({"account":{"type":"chatgpt","planType":"plus"}})");
         } else if (method == "session/new") {
             opens.push_back(method);
             result(R"({"sessionId":"acp-sess-0001"})");
@@ -245,7 +247,9 @@ void expect_prompt(Result& r, const FakeVendor& v, std::size_t i, const std::str
     }
 }
 
-void expect_shape(Result& r, const FakeVendor& v, std::size_t i, const JsonValue& want, const std::string& prompt) {
+// recorded: the prompt the recording ends with, where another carries the notice.
+void expect_shape(Result& r, const FakeVendor& v, std::size_t i, const JsonValue& want, const std::string& prompt,
+                  const std::string& recorded = {}) {
     if (v.prompts.size() <= i) {
         r.fail("turn " + std::to_string(i + 1) + " was never given to the harness");
         return;
@@ -259,7 +263,9 @@ void expect_shape(Result& r, const FakeVendor& v, std::size_t i, const JsonValue
     if (auto p = want.get_str("starts_with"); p && !starts_with(got, *p)) {
         r.fail("turn " + std::to_string(i + 1) + ": want it to start " + quoted(*p) + ", got " + quoted(got));
     }
-    if (auto p = want.get_str("ends_with"); p && !ends_with(got, *p)) {
+    auto end = want.get_str("ends_with");
+    if (end && !recorded.empty() && ends_with(*end, recorded)) end = end->substr(0, end->size() - recorded.size()) + prompt;
+    if (const auto& p = end; p && !ends_with(got, *p)) {
         r.fail("turn " + std::to_string(i + 1) + ": want it to end " + quoted(*p) + ", got " + quoted(got));
     }
     if (auto p = want.get_str("mentions"); p && got.find(*p) == std::string::npos) {
@@ -328,7 +334,7 @@ Result run_scenario(const JsonValue& sc, const std::string& h, const JsonValue& 
             r.fail("turn 1 refused");
             return r;
         }
-        (void)rig.poll();
+        for (int i = 0; i < 4 && rig.mgr->session(rig.sid)->open_turn == 0; ++i) (void)rig.poll();  // Codex boots first
         rig.store->abandon_lock_for_test();
         rig.mgr.reset();
         rig.host.reset();
@@ -337,10 +343,16 @@ Result run_scenario(const JsonValue& sc, const std::string& h, const JsonValue& 
         rig.vendor = FakeVendor{};
         rig.vendor.harness = harness_of(h);
         SETUP(rig.open().is_ok(), r.scenario + "[" + h + "]: could not reopen after the restart");
+        // The recording is of v1's driver alone. v1's server tells the AI to go on by itself (supervisor.cpp:171-192), as
+        // v2's does: that prompt is the next one given, and carries the notice the recording has on the next prompt.
+        const std::string go_on = "The session was interrupted. Please continue";
+        for (int i = 0; i < 8 && (rig.vendor.prompts.empty() || rig.mgr->session(rig.sid)->open_turn != 0); ++i)
+            (void)rig.poll();
         if (!rig.turn(prompts.at(1), r) || !rig.turn(prompts.at(2), r)) return r;
         const JsonValue* second = sc.get("expect_second");
-        if (second) expect_shape(r, rig.vendor, 0, *second, prompts.at(1));
-        expect_prompt(r, rig.vendor, 1, sc.get_str("expect_third").value_or(""));
+        if (second) expect_shape(r, rig.vendor, 0, *second, go_on, prompts.at(1));
+        expect_prompt(r, rig.vendor, 1, prompts.at(1));
+        expect_prompt(r, rig.vendor, 2, sc.get_str("expect_third").value_or(""));
         return r;
     }
 

@@ -143,6 +143,20 @@ void open_vendor_session(DriverSessionManager& mgr, MockProcessHost& host, const
     const auto h = mgr.session(id)->config.harness;
     if (h != Harness::Grok && h != Harness::Antigravity && h != Harness::Muse) return;
     CHECK(mgr.start_driver(id).is_ok());
+    if (h == Harness::Muse) {
+        // Its start asks one thing after another (muse_host.cpp), with the request ids 1 to 6.
+        int req = 0;
+        for (const std::string& body : std::vector<std::string>{
+                 "{}", R"({"state":"accountLogin","credentialRequired":true})", R"({"subscriptionActive":true})",
+                 R"({"session":{"sessionId":")" + vendor_sid +
+                     R"(","approvalMode":{"mode":"promptUnmatched"}},"viewCursor":"v:1"})",
+                 "{}", R"({"subagents":[]})"}) {
+            host.enqueue_stdout_all(R"({"jsonrpc":"2.0","id":)" + std::to_string(++req) + R"(,"result":)" + body + "}");
+            CHECK(mgr.poll_session(id, 0, now_ms).is_ok());
+        }
+        CHECK(mgr.session(id)->vendor_session_id == vendor_sid);
+        return;
+    }
     host.enqueue_stdout_all(R"({"jsonrpc":"2.0","id":2,"result":{"sessionId":")" + vendor_sid + R"("}})");
     CHECK(mgr.poll_session(id, 0, now_ms).is_ok());
     CHECK(mgr.session(id)->vendor_session_id == vendor_sid);
@@ -1541,6 +1555,7 @@ void test_one_turn_child_separation_and_ended_work_return() {
     CHECK(mgr2->admin_start("42", true, 1000).is_ok()); // Auto-dispatches queued "second" with RETURNED notice!
     CHECK(seen_writes.size() == 1);
     CHECK(seen_writes[0].find("RETURNED:") != std::string::npos);
+    CHECK(seen_writes[0].find("The session was interrupted. Please continue") != std::string::npos);
 
     // Second crash BEFORE Done(Ok) must keep return_owed & mark `(possibly repeated)` on next send!
     CHECK(mgr2->handle_driver_crash("42", "killed mid turn").is_ok());
@@ -1558,7 +1573,15 @@ void test_one_turn_child_separation_and_ended_work_return() {
         host2.enqueue_stdout_all(proto::encode_driver_message(dn));
     }
     CHECK(mgr2->poll_session("42", 0, 3000).is_ok());
-    CHECK(mgr2->session("42")->open_turn == 0);
+    // What waited behind the go on opens next, and ends too.
+    for (int i = 0; i < 3 && mgr2->session("42")->open_turn != 0; ++i) {
+        proto::Done dn;
+        dn.turn = mgr2->session("42")->open_turn;
+        dn.outcome = proto::Outcome::Ok;
+        host2.enqueue_stdout_all(proto::encode_driver_message(dn));
+        CHECK(mgr2->poll_session("42", 0, 3001).is_ok());
+    }
+    CHECK(mgr2->session("42")->open_turn == 0 && mgr2->session("42")->queue.empty());
     CHECK(mgr2->session("42")->child_count == 1);
     CHECK(mgr2->session("42")->return_owed == 0);
     CHECK(mgr2->all_turns_quiet(Harness::Mock)); // Background child does NOT block quiet check!
@@ -4670,13 +4693,18 @@ void test_h2_person_prompt_wakes_down_driver_and_respects_holds() {
         CHECK(open_test_mgr(*store2, host2, "g-h2", "/srv", mgr2).is_ok());
         CHECK(mgr2->session("s-restart")->driver_down);
 
-        // Person prompt MUST wake the driver, clear driver_down, and open the turn!
-        std::uint64_t turn = 0;
-        CHECK(mgr2->submit_prompt("s-restart", "person-after-restart", &turn, /*is_peer=*/false).is_ok());
-        CHECK(turn > 0);
+        // Person prompt MUST wake the driver and clear driver_down. The turn the restart cut is told to go on first, as
+        // v1's constructor has it (supervisor.cpp:171-192); the person's prompt is the next.
+        CHECK(mgr2->submit_prompt("s-restart", "person-after-restart", nullptr, /*is_peer=*/false).is_ok());
         CHECK(!mgr2->session("s-restart")->driver_down);
         CHECK(mgr2->session("s-restart")->driver_alive);
-        CHECK(mgr2->session("s-restart")->open_turn == turn);
+        CHECK(mgr2->session("s-restart")->open_turn_is_wake && mgr2->session("s-restart")->queue.size() == 1);
+        CHECK(sent.size() == 1 && sent.back().find("Please continue") != std::string::npos);
+        proto::Done done;
+        done.turn = mgr2->session("s-restart")->open_turn;
+        host2.enqueue_stdout_all(proto::encode_driver_message(done));
+        CHECK(mgr2->poll_session("s-restart", 0, 2000).is_ok());
+        CHECK(mgr2->session("s-restart")->open_turn == done.turn + 1 && mgr2->session("s-restart")->queue.empty());
         CHECK(!sent.empty() && sent.back().find("person-after-restart") != std::string::npos);
     }
     // 1b. The same restart, then another AI's message first (row 2.6; v1.0.80 Supervisor::startDriver,
@@ -4712,12 +4740,15 @@ void test_h2_person_prompt_wakes_down_driver_and_respects_holds() {
         std::unique_ptr<DriverSessionManager> mgr2;
         CHECK(open_test_mgr(*store2, host2, "g-h2", "/srv", mgr2).is_ok());
         CHECK(mgr2->session("s-restart")->driver_down);
-        std::uint64_t turn = 0;
-        CHECK(mgr2->submit_prompt("s-restart", "peer-ping", &turn, /*is_peer=*/true).is_ok());
-        CHECK(turn > 0);
+        CHECK(mgr2->submit_prompt("s-restart", "peer-ping", nullptr, /*is_peer=*/true).is_ok());
         CHECK(!mgr2->session("s-restart")->driver_down);
         CHECK(mgr2->session("s-restart")->driver_alive);
-        CHECK(mgr2->session("s-restart")->open_turn == turn && mgr2->session("s-restart")->open_turn_is_peer);
+        CHECK(mgr2->session("s-restart")->open_turn_is_wake && mgr2->session("s-restart")->queue.size() == 1);
+        proto::Done done;
+        done.turn = mgr2->session("s-restart")->open_turn;
+        host2.enqueue_stdout_all(proto::encode_driver_message(done));
+        CHECK(mgr2->poll_session("s-restart", 0, 2000).is_ok());
+        CHECK(mgr2->session("s-restart")->open_turn == done.turn + 1 && mgr2->session("s-restart")->open_turn_is_peer);
         CHECK(!sent.empty() && sent.back().find("peer-ping") != std::string::npos);
     }
 
@@ -5327,9 +5358,11 @@ void test_h10_ratelimit_drain_wake_preserve_and_peer_flag() {
         CHECK(open_test_mgr(*store2, host2, "g-h10", "/srv", mgr2).is_ok());
         const auto* snap = mgr2->session("s-atom");
         CHECK(snap != nullptr);
-        CHECK(snap->queue.size() == 1);
-        CHECK(snap->queue.front().text == "person-C");
-        CHECK(!snap->queue.front().is_peer);
+        // The turn the crash cut is told to go on, ahead of what waits; peer-B itself never comes back.
+        CHECK(snap->queue.size() == 2);
+        CHECK(snap->queue[0].is_wake && snap->queue[0].text == "The session was interrupted. Please continue");
+        CHECK(snap->queue[1].text == "person-C");
+        CHECK(!snap->queue[1].is_peer);
     }
 
     std::printf("  PASS test_h10_ratelimit_drain_wake_preserve_and_peer_flag\n");
@@ -5896,7 +5929,8 @@ struct Rig {
         CHECK(open_test_mgr(*store, reload_host, "srv-1280", "/state", reloaded).is_ok());
         CHECK(reloaded->session("s") != nullptr);
         std::deque<std::string> texts;
-        for (const auto& q : reloaded->session("s")->queue) texts.push_back(q.text);
+        // Less the reopened manager's own word to go on, for a turn the store has open.
+        for (const auto& q : reloaded->session("s")->queue) if (!q.is_wake) texts.push_back(q.text);
         return texts;
     }
 };
@@ -5980,41 +6014,30 @@ void test_terminal_projection_persists_until_next_turn() {
 void test_pr1280_record_cap_steer_escape_and_wake() {
     using pr1280::Rig;
 
-    // Record cap: each 15 MiB prompt stays in the transcript, so an open whose record would pass the store's
-    // 64 MiB is refused with nothing written, the driver up and no turn open; a small prompt still opens.
+    // A conversation of any length is kept: the store's 64 MiB is for one record, and each entry is one
+    // (session_record.h). Eight prompts of 15 MiB, each opened and stored.
     {
         Rig r("/1280-record-cap", Harness::Claude);
         const std::string big(15u << 20, 'x');
-        int opened = 0;
-        bool refused = false;
-        for (int i = 0; i < 8 && !refused; ++i) {
-            const int writes = r.host.write_attempts;
-            const std::uint64_t next_turn = r.snap().next_turn;
-            Status st = r.mgr->submit_prompt("s", big);
-            if (!st.is_ok()) {
-                refused = true;
-                CHECK(st.message().find("max value bytes") != std::string::npos);
-                CHECK(r.host.write_attempts == writes);
-                CHECK(!r.snap().driver_down && r.snap().driver_alive);
-                CHECK(r.snap().open_turn == 0 && r.snap().next_turn == next_turn);
-                break;
-            }
-            ++opened;
+        for (int i = 0; i < 8; ++i) {
+            CHECK(r.mgr->submit_prompt("s", big).is_ok());
             CHECK(r.feed(pr1280::kClaudeResult, 2000 + static_cast<std::uint64_t>(i)).is_ok());
             CHECK(r.snap().open_turn == 0);
         }
-        CHECK(refused && opened >= 3);
         CHECK(r.mgr->submit_prompt("s", "small").is_ok());
-        CHECK(r.snap().open_turn != 0);
         CHECK(r.host.last->written.back().find("small") != std::string::npos);
 
-        // Queued behind the open turn, a prompt whose record could not be stored is refused and taken back out,
-        // in memory and in the store: nothing is left to be sent later.
-        CHECK(!r.mgr->submit_prompt("s", big).is_ok());
-        CHECK(r.snap().queue.empty());
-        CHECK(r.stored_queue().empty());
+        // Queued behind the open turn the prompts are in the session's own record: the one it could not be stored with
+        // is refused and taken back out, in memory and in the store, so nothing is left to be sent later.
+        int queued = 0;
+        Status st = Status::ok();
+        while (queued < 8 && (st = r.mgr->submit_prompt("s", big)).is_ok()) ++queued;
+        std::fprintf(stderr, "  %d prompts of 15 MiB queued; then: %.200s\n", queued, st.message().c_str());
+        CHECK(queued >= 3 && queued < 5 && st.message().find("kMaxValueBytes") != std::string::npos);
+        CHECK(r.snap().queue.size() == static_cast<std::size_t>(queued));
+        CHECK(r.stored_queue().size() == static_cast<std::size_t>(queued));
         CHECK(r.mgr->submit_prompt("s", "after").is_ok());
-        CHECK(r.snap().queue.size() == 1 && r.snap().queue.front().text == "after");
+        CHECK(r.snap().queue.back().text == "after");
     }
 
     // Steer escaping: under the cap as text, over it as a line (every quote escaped): refused before it is
@@ -8479,8 +8502,11 @@ void test_mock_harness_gate(bool expect_allowed) {
         CHECK(host.spawned_specs().empty());
         CHECK(!mgr->session("mock-seat")->driver_alive);
         CHECK(!mgr->session("mock-seat")->durable_live);
-        // Every way to a start goes through the same gate: a prompt is refused too, and still nothing is spawned.
-        CHECK(!mgr->submit_prompt("mock-seat", "hello", nullptr, false).is_ok());
+        // Every way to a start goes through the same gate: another AI's prompt is refused too, the
+        // person's is kept in the queue, and still nothing is spawned.
+        CHECK(!mgr->submit_prompt("mock-seat", "hello", nullptr, true).is_ok());
+        CHECK(mgr->submit_prompt("mock-seat", "hello", nullptr, false).is_ok());
+        CHECK(mgr->session("mock-seat")->queue.size() == 1 && mgr->session("mock-seat")->open_turn == 0);
         CHECK(host.spawned_specs().empty());
         CHECK(!mgr->session("mock-seat")->durable_live);
     }
@@ -8523,8 +8549,10 @@ void test_fail_closed_without_a_wall() {
     CHECK(host.spawned_specs().empty());
     CHECK(!mgr->session("walled-seat")->driver_alive);
     CHECK(!mgr->session("walled-seat")->durable_live);
-    // The prompt path reaches the same gate.
-    CHECK(!mgr->submit_prompt("walled-seat", "hello", nullptr, false).is_ok());
+    // The prompt path reaches the same gate: another AI's is refused, the person's is kept, and neither starts one.
+    CHECK(!mgr->submit_prompt("walled-seat", "hello", nullptr, true).is_ok());
+    CHECK(mgr->submit_prompt("walled-seat", "hello", nullptr, false).is_ok());
+    CHECK(mgr->session("walled-seat")->queue.size() == 1 && mgr->session("walled-seat")->open_turn == 0);
     CHECK(host.spawned_specs().empty());
     CHECK(!mgr->session("walled-seat")->durable_live);
 
@@ -8864,6 +8892,57 @@ void test_swap_validates_session_identity_and_launch_settings() {
     }
 }
 
+// v1.0.80 tests/server/drivers_functional.cpp:2833-2843. With no person waiting
+// to send another prompt, a server restart must itself continue the cut turn.
+void test_midturn_restart() {
+    st::MemFs mem;
+    const std::string prompt = "Draft a picnic list";
+    const std::string id = "42";
+    {
+        std::unique_ptr<st::Store> store;
+        CHECK(st::Store::open(mem, "midturn", st::OpenOptions{}, store).is_ok());
+        MockProcessHost host([](std::string_view) { return std::vector<std::string>{}; });
+        std::unique_ptr<DriverSessionManager> manager;
+        CHECK(open_test_mgr(*store, host, "g", "/srv", manager).is_ok());
+        SessionConfig cfg;
+        cfg.session_id = id;
+        cfg.ai_name = "fixture";
+        cfg.harness = Harness::Mock;
+        cfg.binary = "/bin/mock";
+        CHECK(manager->create_or_update_session(cfg).is_ok());
+        CHECK(manager->submit_prompt(id, prompt).is_ok());
+        CHECK(manager->session(id)->open_turn == 1 && manager->session(id)->queue.empty());
+        store->abandon_lock_for_test();
+    }
+
+    mem.clean_reboot();
+    std::unique_ptr<st::Store> store;
+    CHECK(st::Store::open(mem, "midturn", st::OpenOptions{}, store).is_ok());
+    std::vector<proto::Send> sends;
+    MockProcessHost host([&](std::string_view line) {
+        proto::ServerMessage message;
+        if (proto::decode_server_message(line, message).is_ok()) {
+            if (const auto* send = std::get_if<proto::Send>(&message)) sends.push_back(*send);
+        }
+        return std::vector<std::string>{};
+    });
+    std::unique_ptr<DriverSessionManager> manager;
+    CHECK(open_test_mgr(*store, host, "g", "/srv", manager).is_ok());
+    CHECK(manager->session(id) != nullptr);
+    for (unsigned now = 0; now <= 10000; now += 100) {
+        CHECK(manager->poll_session(id, 0, now).is_ok());
+    }
+    std::fprintf(stderr, "automatic sends after restart: %zu\n", sends.size());
+    CHECK(sends.size() == 1);
+    CHECK(sends.front().turn == 2);
+    CHECK(sends.front().prompt.find("The session was interrupted. Please continue") != std::string::npos);
+    CHECK(sends.front().prompt.find(prompt) == std::string::npos);
+    const auto& transcript = manager->session(id)->transcript;
+    CHECK(transcript.size() == 1);
+    CHECK(transcript.front().kind == SessionSnapshot::TranscriptItem::Kind::UserPrompt);
+    CHECK(transcript.front().text == prompt);
+}
+
 void test_swap_recovers_lost_or_refused_driver() {
     for (bool adoption_refused : {false, true}) {
         st::MemFs mem;
@@ -8897,17 +8976,23 @@ void test_swap_recovers_lost_or_refused_driver() {
         const auto* snap = mgr->session(cfg.session_id);
         CHECK(snap != nullptr);
         CHECK(snap->open_turn == 0 && snap->driver_down && !snap->durable_live);
-        CHECK(snap->return_owed == 1 && snap->queue.size() == 1);
-        CHECK(snap->queue.front().text == "queued work" && writes.empty());
+        // The cut turn is told to go on, once, ahead of what waits.
+        CHECK(snap->return_owed == 1 && snap->queue.size() == 2 && snap->queue.front().is_wake);
+        CHECK(snap->queue.back().text == "queued work" && writes.empty());
 
         mgr.reset();
         CHECK(open_swap_test_mgr(*store, host, "g", "/srv", {}, mgr).is_ok());
-        CHECK(mgr->session(cfg.session_id)->return_owed == 1);
+        CHECK(mgr->session(cfg.session_id)->return_owed == 1 && mgr->session(cfg.session_id)->queue.size() == 2);
         CHECK(mgr->admin_start(cfg.session_id, true, 1000).is_ok());
         CHECK(writes.size() == 1);
         CHECK(writes.front().find("RETURNED:") != std::string::npos);
-        CHECK(writes.front().find("queued work") != std::string::npos);
-        CHECK(writes.front().find("interrupted work") == std::string::npos);
+        CHECK(writes.front().find("The session was interrupted. Please continue") != std::string::npos);
+        proto::Done done;
+        done.turn = mgr->session(cfg.session_id)->open_turn;
+        host.enqueue_stdout_all(proto::encode_driver_message(done));
+        CHECK(mgr->poll_session(cfg.session_id, 0, 2000).is_ok());
+        CHECK(writes.size() == 2 && writes.back().find("queued work") != std::string::npos);
+        for (const auto& w : writes) CHECK(w.find("interrupted work") == std::string::npos);
     }
 }
 
@@ -9692,6 +9777,10 @@ int main(int argc, char** argv) {
     bool run_unit = true;
     bool run_func = true;
     if (argc > 1) {
+        if (std::strcmp(argv[1], "--midturn-restart") == 0) {
+            test_midturn_restart();
+            return 0;
+        }
         if (std::strcmp(argv[1], "--stop") == 0) {
             test_stop_blank_slate_and_stay_stopped();
             std::printf("ALL PASSED (%d assertions)\n", g_checks.load());

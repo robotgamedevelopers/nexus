@@ -59,35 +59,6 @@ bool is_valid_rel_file(std::string_view rel) {
     return true;
 }
 
-// A string as Python's json.dumps(..., ensure_ascii=False) writes it: \" \\ \n \r \t \b \f, any other byte below
-// 0x20 as \u00XX, everything else (UTF-8 included) as it is.
-std::string python_json_string(std::string_view v) {
-    static const char* hex = "0123456789abcdef";
-    std::string out = "\"";
-    for (const char ch : v) {
-        const auto c = static_cast<unsigned char>(ch);
-        switch (c) {
-            case '"': out += "\\\""; break;
-            case '\\': out += "\\\\"; break;
-            case '\n': out += "\\n"; break;
-            case '\r': out += "\\r"; break;
-            case '\t': out += "\\t"; break;
-            case '\b': out += "\\b"; break;
-            case '\f': out += "\\f"; break;
-            default:
-                if (c < 0x20) {
-                    out += "\\u00";
-                    out += hex[c >> 4];
-                    out += hex[c & 0xf];
-                } else {
-                    out += ch;
-                }
-        }
-    }
-    out += "\"";
-    return out;
-}
-
 std::string trim_right_ws(std::string s) {
     while (!s.empty() && (s.back() == '\n' || s.back() == '\r' || s.back() == ' ' || s.back() == '\t')) {
         s.pop_back();
@@ -165,6 +136,35 @@ std::wstring quote_win_arg(const std::wstring& arg) {
 #endif
 
 } // namespace
+
+// A string as Python's json.dumps(..., ensure_ascii=False) writes it: \" \\ \n \r \t \b \f, any other byte below
+// 0x20 as \u00XX, everything else (UTF-8 included) as it is.
+std::string python_json_string(std::string_view v) {
+    static const char* hex = "0123456789abcdef";
+    std::string out = "\"";
+    for (const char ch : v) {
+        const auto c = static_cast<unsigned char>(ch);
+        switch (c) {
+            case '"': out += "\\\""; break;
+            case '\\': out += "\\\\"; break;
+            case '\n': out += "\\n"; break;
+            case '\r': out += "\\r"; break;
+            case '\t': out += "\\t"; break;
+            case '\b': out += "\\b"; break;
+            case '\f': out += "\\f"; break;
+            default:
+                if (c < 0x20) {
+                    out += "\\u00";
+                    out += hex[c >> 4];
+                    out += hex[c & 0xf];
+                } else {
+                    out += ch;
+                }
+        }
+    }
+    out += "\"";
+    return out;
+}
 
 Status posix_realpath(const std::string& path, std::string& real_out) {
 #if !defined(_WIN32)
@@ -403,7 +403,7 @@ Status read_committed_instructions(const CommittedInstructionsRequest& req, Comm
     std::vector<std::string> pieces;
     pieces.push_back(req.prefix);
     pieces.push_back(home_line);
-    pieces.push_back("nova-config friend: " + def_json);
+    pieces.push_back("nova-config friend: " + (req.definition_json.empty() ? def_json : req.definition_json));
 
     for (const auto& file : req.files) {
         if (!is_valid_rel_file(file)) {
