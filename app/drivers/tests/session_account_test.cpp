@@ -376,6 +376,28 @@ void test_the_limit_goes_with_the_account() {
     CHECK(r.snap().next_account ? !r.snap().next_account->limited : !r.snap().config.limited && !r.snap().config.api_billed);
 }
 
+// Another account of the same harness: the old one's conversation is not resumed, and the first prompt has the summary, once.
+void test_another_account_starts_afresh() {
+    Rig r;
+    r.send("one");
+    r.say(R"({"type":"system","subtype":"init","session_id":"v-1"})");
+    r.say(kResult);
+    CHECK(r.snap().vendor_session_id == "v-1");
+    r.choose("home");
+    CHECK(r.snap().config.account == "home" && r.host->spawned_specs().size() == 2);
+    for (const auto& a : r.host->spawned_specs().back().argv) CHECK(a.find("v-1") == std::string::npos);
+    const auto& line = r.lines.back();
+    const auto at = line.find("fresh harness session");
+    CHECK(at != std::string::npos && line.find("fresh harness session", at + 1) == std::string::npos);
+    CHECK(line.find("The person: one") != std::string::npos && line.find(kGoOn) != std::string::npos);
+    CHECK(r.shown().find("fresh harness session") == std::string::npos);
+    r.say(R"({"type":"system","subtype":"init","session_id":"v-2"})");
+    r.say(kResult);
+    CHECK(!r.snap().summary_owed && r.snap().vendor_session_id == "v-2");
+    r.send("two");
+    CHECK(r.lines.back().find("fresh harness session") == std::string::npos);
+}
+
 // Whether a summary is owed is true or false under its key, as the import writes it; its text has a key of its own. A record
 // that had the text under the first is read all the same.
 void test_a_summary_owed_is_true_or_false() {
@@ -411,6 +433,7 @@ int main() {
     test_mail_at_the_turns_end_asks_the_new_account();
     test_the_limit_goes_with_the_account();
     test_a_summary_owed_is_true_or_false();
+    test_another_account_starts_afresh();
     test_a_restart_takes_the_choice();
     test_a_restarted_ai_is_not_told_to_go_on();
     test_waits_for_the_turn();

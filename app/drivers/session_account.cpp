@@ -8,9 +8,9 @@
 //     agent runs, then the driver is ended and the next starts on the chosen account. A limit ends the wait for a child
 //     agent: on an account that is out, neither it nor the session can go on.
 //   - Limits, a sign-in hold and the red they left were the old account's, and go with it.
-//   - An account of the same harness goes on in the same harness session: one home holds an AI's sessions whatever
-//     account it uses. Another harness has none of them: it starts afresh, on its own default model and effort, and its
-//     first prompt is preceded by the conversation's newest entries.
+//   - A harness's conversation is the account's that began it (v1 supervisor.cpp:2183-2209): on another account the harness
+//     starts afresh, and its first prompt is preceded by the conversation's newest entries. Logged, and shown nowhere.
+//     Another harness starts on its own default model and effort besides.
 #include "sessions.h"
 
 #include "json.h"
@@ -179,6 +179,15 @@ Status DriverSessionManager::apply_next_account(Runtime& rt, std::uint64_t now_m
     auto& snap = rt.snap;
     const SessionSnapshot::NextAccount next = std::move(*snap.next_account);
     snap.next_account.reset();
+    if (snap.config.harness == next.harness && !snap.vendor_session_id.empty()) {
+        if (!snap.summary_owed) owe_summary(snap);
+        snap.vendor_session_id.clear();
+        snap.meter.reset();
+        if (snap.goal_next_ms == 0) snap.goal.clear();      // the harness held it, in the conversation that ends
+        snap.goal_clear_owed = false;
+        log_line("nexus drivers[" + snap.config.session_id + "]: the harness session belongs to a different account: it starts "
+                 "afresh, given a summary with the next prompt");
+    }
     if (snap.config.harness != next.harness) {
         // One switched again before its first turn has said nothing there: the summary owed is still the whole of it.
         if (!snap.summary_owed) owe_summary(snap);
