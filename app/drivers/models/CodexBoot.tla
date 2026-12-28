@@ -106,7 +106,7 @@ PollStart ==
 
 PollContinue ==
     /\ phase = "none" /\ ~held /\ ~open /\ cut
-    /\ (queue = <<>> \/ Head(queue) # 0)
+    /\ (IF queue = <<>> THEN TRUE ELSE Head(queue) # 0)
     /\ Started /\ down' = FALSE
     /\ queue' = <<0>> \o queue /\ cut' = FALSE
     /\ UNCHANGED <<held, open, given, taken, inOrder>>
