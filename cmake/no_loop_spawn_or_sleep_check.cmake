@@ -50,6 +50,8 @@ set(PINNED_ALLOW_ENTRIES
     # run_unified_l6_side's own idle wait, between two steps with nothing to do: ::poll on the parent's connection (Windows: a slice of
     # sleep_for). It takes the place of the blocking recv_once there, and ends at once when a message comes.
     "app/engine/server_pace.cpp=2"
+    # The thread that tells core once a second that the store is being opened (cv.wait_for x1), before the serving loop begins.
+    "app/engine/opening_notice.h=1"
     # Event-loop wakeup multiplexer ::poll on non-blocking per-seat MCP listeners/streams (wait_for_io, <=5ms).
     "app/engine/seat_endpoints.cpp=1"
     # The program with the window, parent of the server's and the window's processes (Process::spawn, ::poll of 0 ms, and

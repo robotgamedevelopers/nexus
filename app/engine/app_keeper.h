@@ -54,7 +54,7 @@ public:
     // v1.0.80 src/client_restart.h kRestartReadySeconds and kRestartStopSeconds.
     static constexpr double kWindowStartSeconds = 20, kWindowEndSeconds = 2;
     static constexpr double kHandoverSeconds = 5;
-    static constexpr double kServerEndSeconds = 10;     // under launchd's own 20 s
+    static constexpr double kServerEndSeconds = 10;     // core/boot/ordered_stop.h kServerEndMs
     static constexpr double kSettledSeconds = 60;       // up this long, a child's next loss waits the least again
     static double backoff(int losses) { return std::min(30.0, static_cast<double>(1u << std::clamp(losses - 1, 0, 5))); }
 
@@ -78,6 +78,10 @@ public:
         if (s.life != Life::starting) return;
         s.life = Life::up;
         s.up_since = now;
+    }
+    // The server says that it is still opening its store: its time runs from now.
+    void opening(Child child, double now) {
+        if (child == Child::server && server_.life == Life::starting) server_.deadline = now + kServerStartSeconds;
     }
     // The window gave what it holds, and is ending.
     void handed_over(double now) {
