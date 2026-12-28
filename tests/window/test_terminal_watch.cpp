@@ -194,6 +194,27 @@ void aGroupReadBeforeItsExecIsReadAgain() {
     CHECK(!pollNeedsArguments(shared, kSsh, kSh) && !foregroundNeedsArguments(seen, kSsh, kSh));
 }
 
+// After undo close's rekey (terminals.cpp rekey: the moved TitleWait's `waiting` cleared, `round` 0) the next frame
+// passes the live program title to waitTitle, which compares it with `taken`, not with the dropped `waiting`: a title
+// unchanged since before the rekey waits again for a new round, one past a round in flight that would have finished
+// the old ask. Without the reset, that round's commit (done 3) would take the title with the foreground from before it.
+void aTitleUnchangedAcrossRekeyWaitsAgain() {
+    std::uint64_t asked = 3;
+    const std::uint64_t done = 3;      // the round in flight skipped the moved shell yet finished ask 3
+    TitleWait w{"vim", "nova@remote: ~", 3};
+    w.waiting.clear();                 // rekey's reset
+    w.round = 0;
+    CHECK(waitTitle(w, "nova@remote: ~", done, asked));
+    CHECK(w.taken == "vim" && w.waiting == "nova@remote: ~" && w.round == 4 && asked == 4);
+    CHECK(!waitTitle(w, "nova@remote: ~", done, asked) && w.taken == "vim");   // still waits for round 4
+    CHECK(!waitTitle(w, "nova@remote: ~", 4, asked) && w.taken == "nova@remote: ~" && w.round == 0);
+    // A live title equal to the one taken needs no round: the label already observes it.
+    TitleWait same{"vim", "nova@remote: ~", 3};
+    same.waiting.clear();
+    same.round = 0;
+    CHECK(!waitTitle(same, "vim", done, asked) && same.round == 0 && same.taken == "vim");
+}
+
 } // namespace
 
 int main() {
@@ -202,6 +223,7 @@ int main() {
     overlappedFrameRequestsImmediateRecheck();
     steadyPollsAndFramesReadNoArgumentsAndDoNotWake();
     aGroupReadBeforeItsExecIsReadAgain();
+    aTitleUnchangedAcrossRekeyWaitsAgain();
     if (failures != 0) {
         std::fprintf(stderr, "%d checks failed\n", failures);
         return 1;

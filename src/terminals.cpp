@@ -122,6 +122,7 @@ void PraxTerminals::run() {
             const std::map<std::size_t, int> shells = shells_;
             const std::vector<Machine> watchedMachines = watched_;
             const std::map<std::size_t, ForegroundSeen> snapshot = watch_;
+            const std::uint64_t covers = watchAsked_;   // the titles asked for so far: this round began after them
             lock.unlock();
             struct Polled {
                 std::size_t id;
@@ -142,14 +143,17 @@ void PraxTerminals::run() {
             }
             lock.lock();
             bool changed = false;
+            bool again = false;
             for (Polled& p : polled) {
                 if (shells_.count(p.id) == 0) {
                     continue;
                 }
                 const PollCommit c = commitPollForeground(watch_[p.id], p.snap, p.group, std::move(p.remote));
                 changed = changed || c.changed;
-                recheck_ = recheck_ || c.recheck;
+                again = again || c.recheck;
             }
+            recheck_ = recheck_ || again;
+            changed = titleRoundDone(watchDone_, covers, again) || changed;
             watchAt = std::chrono::steady_clock::now() + kWatchEvery;
             if (changed && !ending_ && app_ != nullptr) {
                 lock.unlock();
@@ -264,6 +268,7 @@ void PraxTerminals::take() {
         for (const auto& [id, shared] : watch_) {
             takeForegroundWatch(shared, seen_[id]);
         }
+        titleDone_ = watchDone_;    // as of seen_: waitTitle takes a title with the round that is done
     }
     bool ends = false;
     for (const Started& s : started) {
@@ -312,24 +317,27 @@ void PraxTerminals::attach(const Started& s) {
 void PraxTerminals::observe(double time) {
     // Publish launcher results once at frame start so all UI rounds see the same terminals.
     take();
-    bool titleChanged = false;
+    // A new title waits for a poll round begun after it (waitTitle, models/TabLabelForeground.tla): observed with the
+    // foreground from before it, a title ssh's remote side set would become the label the tab returns to.
+    bool asked = false;
     for (auto& [id, terminal] : terminals_) {
-        const std::string title = programTitle(id);
-        auto last = titles_.find(id);
-        if (last == titles_.end() || last->second != title) {
-            titles_[id] = title;
-            if (pids_.count(id) != 0) titleChanged = true;
+        TitleWait& w = titles_[id];
+        if (pids_.count(id) != 0) {
+            asked = waitTitle(w, programTitle(id), titleDone_, titleAsked_) || asked;
+        } else {
+            w.taken = programTitle(id);   // no shell to watch: no foreground to wait for
         }
     }
-    if (titleChanged) {
+    if (asked) {
         {
             std::lock_guard<std::mutex> lock(mutex_);
+            watchAsked_ = titleAsked_;
             recheck_ = true;
         }
         wake_.notify_one();
     }
     for (auto& [id, terminal] : terminals_) {
-        labels_[id].observe(seen_[id].remote, titles_[id], time);
+        labels_[id].observe(seen_[id].remote, titles_[id].taken, time);
     }
     // One terminal's directory a frame, each terminal once a second.
     if (time - dirsAt_ >= kDirectoriesEvery || dirNext_ != 0) {
@@ -505,6 +513,13 @@ bool PraxTerminals::rekey(std::size_t from, std::size_t to) {
     move(pids_);
     move(seen_);
     move(titles_);
+    // A title waiting under `from` waits again: a poll round in flight skips the moved shell yet finishes its asks
+    // (titleRoundDone), so the waiting title would be taken with the foreground from before it. The next frame asks
+    // anew.
+    if (auto w = titles_.find(to); w != titles_.end()) {
+        w->second.waiting.clear();
+        w->second.round = 0;
+    }
     move(dirs_);
     move(scales_);
     move(held_);

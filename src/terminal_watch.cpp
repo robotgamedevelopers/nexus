@@ -41,4 +41,26 @@ PollCommit commitPollForeground(ForegroundSeen& shared, const ForegroundSeen& sn
     return PollCommit{true, false};
 }
 
+bool waitTitle(TitleWait& w, const std::string& title, std::uint64_t done, std::uint64_t& asked) {
+    if (w.round != 0 && w.round <= done) {
+        w.taken = std::move(w.waiting);
+        w.waiting.clear();
+        w.round = 0;
+    }
+    if (w.round != 0 || title == w.taken) {
+        return false;
+    }
+    w.waiting = title;
+    w.round = ++asked;
+    return true;
+}
+
+bool titleRoundDone(std::uint64_t& done, std::uint64_t covers, bool recheck) {
+    if (recheck || covers <= done) {
+        return false;
+    }
+    done = covers;
+    return true;
+}
+
 } // namespace nexus
