@@ -5,12 +5,14 @@
 // step's deadline pass, ends a turn, and lands the login. The person's prompts are steps too, a refused one
 // included. No real time: the clock is a number the walk keeps.
 //
-//   codex_boot_walk SEED STEPS OUT.tla [--faulty-signinlifts]
+//   codex_boot_walk SEED STEPS OUT.tla [--faulty-signinlifts|--faulty-recoveryorder]
 //
 // --faulty-signinlifts: a signed-out answer is followed at once by the login landing, recorded as the signed-out
 // answer alone (the hold lifted by something other than the login). The model must refuse that trace.
+// --faulty-recoveryorder records the recovery wake after the person prompt it should precede.
 #include "sessions.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -126,7 +128,7 @@ const char* tbool(bool b) { return b ? "TRUE" : "FALSE"; }
 
 int main(int argc, char** argv) {
     if (argc < 4) {
-        std::fprintf(stderr, "Usage: %s SEED STEPS OUT.tla [--faulty-signinlifts]\n", argv[0]);
+        std::fprintf(stderr, "Usage: %s SEED STEPS OUT.tla [--faulty-signinlifts|--faulty-recoveryorder]\n", argv[0]);
         return 2;
     }
     std::uint64_t seed = std::strtoull(argv[1], nullptr, 10);
@@ -134,7 +136,7 @@ int main(int argc, char** argv) {
     const std::string out_path = argv[3];
     std::string faulty;
     if (argc >= 5 && std::strncmp(argv[4], "--faulty-", 9) == 0) faulty = argv[4] + 9;
-    if (!faulty.empty() && faulty != "signinlifts") {
+    if (!faulty.empty() && faulty != "signinlifts" && faulty != "recoveryorder") {
         std::fprintf(stderr, "codex_boot_walk: unknown fault %s\n", faulty.c_str());
         return 2;
     }
@@ -168,7 +170,7 @@ int main(int argc, char** argv) {
     std::uint64_t clock = 1000;
     std::vector<Record> trace;
     bool bad_queue = false;
-    const auto record = [&](std::string op) {
+    const auto observe = [&](std::string op) {
         Record r;
         r.op = std::move(op);
         r.phase = std::string(mgr->codex_boot_state(sid));
@@ -177,14 +179,25 @@ int main(int argc, char** argv) {
         r.down = snap->driver_down;
         r.open = snap->open_turn != 0;
         for (const auto& q : snap->queue) {
-            if (q.text.size() < 2 || q.text[0] != 'p') bad_queue = true;
-            r.queue.push_back(static_cast<unsigned>(std::strtoul(q.text.c_str() + 1, nullptr, 10)));
+            if (q.is_wake && !q.is_peer && q.text == "The session was interrupted. Please continue") {
+                r.queue.push_back(0);
+                continue;
+            }
+            char* end = nullptr;
+            const char* number = q.text.c_str() + (q.text.empty() ? 0 : 1);
+            const auto id = std::strtoul(number, &end, 10);
+            if (q.is_wake || q.is_peer || q.text.empty() || q.text.front() != 'p' || id == 0 || *end != '\0')
+                bad_queue = true;
+            r.queue.push_back(static_cast<unsigned>(id));
         }
-        trace.push_back(std::move(r));
+        return r;
+    };
+    const auto record = [&](std::string op) {
+        trace.push_back(observe(std::move(op)));
     };
     const auto poll = [&] {
         ++clock;
-        for (int i = 0; i < 2; ++i) (void)mgr->poll_session(sid, 0, clock);
+        (void)mgr->poll_session(sid, 0, clock);
     };
     const auto answer = [&](std::string_view method, const std::string& line_of_id) -> bool {
         (void)method;
@@ -194,25 +207,85 @@ int main(int argc, char** argv) {
         return true;
     };
 
-    record("init");
     unsigned given = 0;
     unsigned turns = 0;
     bool fault_fired = false;
     std::map<std::string, std::size_t> counts;
-    for (std::uint64_t iter = 0; iter < min_steps * 50 && (trace.size() < min_steps || (!faulty.empty() && !fault_fired));
+    std::uint64_t steps = 1;  // the input records, including initial state
+    const auto submit = [&] {
+        const Status s = mgr->submit_prompt(sid, "p" + std::to_string(given + 1), nullptr, false, clock);
+        poll();
+        if (!s.is_ok()) {
+            std::fprintf(stderr, "codex_boot_walk: a prompt was refused: %s\n", s.message().c_str());
+            return false;
+        }
+        ++given;
+        return true;
+    };
+    const auto finish_step = [&](std::string op) {
+        ++steps;
+        ++counts[op];
+        record(std::move(op));
+        const Record& before = trace.back();
+        (void)mgr->poll_session(sid, 0, clock);
+        Record after = observe("");
+        const auto wakes = [](const Record& r) { return std::count(r.queue.begin(), r.queue.end(), 0u); };
+        if (after.phase == before.phase && after.held == before.held && after.down == before.down &&
+            after.open == before.open && after.queue == before.queue) {
+            after.op = "poll_idle";
+        } else if (wakes(after) > wakes(before)) {
+            after.op = "poll_continue";
+            if (faulty == "recoveryorder" && !fault_fired && after.queue.size() > 1 && after.queue.front() == 0) {
+                std::swap(after.queue[0], after.queue[1]);
+                fault_fired = true;
+            }
+        } else {
+            after.op = after.phase == "initialize" ? "poll_start" : "poll_clear";
+        }
+        trace.push_back(std::move(after));
+    };
+
+    // A cut with a person prompt still queued. The next boot times out after
+    // the recovery deadline, so its second poll must put the wake first.
+    record("init");
+    if (!submit()) return 1;
+    finish_step("submit");
+    const auto initialize = host.last_id("initialize");
+    if (!initialize || !answer("initialize", result(*initialize, R"({"userAgent":"walk"})"))) return 1;
+    finish_step("init_ok");
+    const auto account = host.last_id("account/read");
+    if (!account || !answer("account/read", result(*account, kSignedIn[0]))) return 1;
+    finish_step("account_in");
+    const auto thread = host.last_id("thread/start");
+    if (!thread || !answer("thread", result(*thread, R"({"thread":{"id":"th-walk"}})"))) return 1;
+    finish_step("thread_ok");
+    if (!submit()) return 1;
+    finish_step("submit");
+    host.exit_all(1);
+    poll();
+    finish_step("exit");
+    if (trace.back().op != "poll_start" || trace.back().queue != std::vector<unsigned>{2}) {
+        std::fprintf(stderr, "codex_boot_walk: the cut did not start the waiting prompt's driver\n");
+        return 1;
+    }
+    clock += DriverSessionManager::kCodexBootStepTimeoutMs;
+    poll();
+    finish_step("timeout");
+    const auto recovered = observe("");
+    if (trace.back().op != "poll_continue" || recovered.phase != "initialize" ||
+        recovered.queue != std::vector<unsigned>{0, 2}) {
+        std::fprintf(stderr, "codex_boot_walk: recovery did not start with a wake before the waiting prompt\n");
+        return 1;
+    }
+
+    for (std::uint64_t iter = 0; iter < min_steps * 50 && (steps < min_steps || (!faulty.empty() && !fault_fired));
          ++iter) {
         const std::string phase(mgr->codex_boot_state(sid));
         const SessionSnapshot* snap = mgr->session(sid);
         const std::uint32_t pick = next_rand() % 10;
         std::string op;
         if (pick == 0 || (pick == 1 && phase == "none")) {
-            const Status s = mgr->submit_prompt(sid, "p" + std::to_string(given + 1), nullptr, false, clock);
-            if (s.is_ok()) ++given;
-            poll();
-            if (!s.is_ok()) {
-                std::fprintf(stderr, "codex_boot_walk: a prompt was refused: %s\n", s.message().c_str());
-                return 1;
-            }
+            if (!submit()) return 1;
             op = "submit";
         } else if (pick == 8 && phase == "ready" && next_rand() % 2 == 0) {
             host.exit_all(1);  // the driver's process ends by itself
@@ -275,8 +348,7 @@ int main(int argc, char** argv) {
         } else {
             continue;
         }
-        ++counts[op];
-        record(op);
+        finish_step(std::move(op));
     }
     if (bad_queue) {
         std::fprintf(stderr, "codex_boot_walk: a queued prompt that is not the walk's\n");
@@ -289,8 +361,9 @@ int main(int argc, char** argv) {
             return 1;
         }
     }
-    if (trace.size() < min_steps) {
-        std::fprintf(stderr, "codex_boot_walk: only %zu records\n", trace.size());
+    if (steps < min_steps) {
+        std::fprintf(stderr, "codex_boot_walk: only %llu input steps\n",
+                     static_cast<unsigned long long>(steps));
         return 1;
     }
     if (!faulty.empty() && !fault_fired) {
