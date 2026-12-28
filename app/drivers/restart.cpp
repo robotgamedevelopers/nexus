@@ -109,12 +109,14 @@ void DriverSessionManager::poll_reaps(std::uint64_t now_ms) {
             (void)row.proc->read_lines(0, unread, eof);  // a full pipe can keep a driver from ending
             const bool exited = row.proc->poll_exit().exited;
             const auto act = row.ending->step(now_ms, exited);
-            if (exited) {
+            // A successful force stop can still be waiting to be reaped. Only a failed request needs
+            // to leave the live mark behind for recovery when the shutdown grace is spent.
+            if (exited || (act == DriverEnding::Act::done && row.force_stop_accepted)) {
                 const auto it = sessions_.find(row.session_id);
                 if (it != sessions_.end()) store_driver_end(it->second);
             }
             if (act == DriverEnding::Act::terminate) (void)row.proc->terminate(false);
-            if (act == DriverEnding::Act::kill) (void)row.proc->terminate(true);
+            if (act == DriverEnding::Act::kill) row.force_stop_accepted = row.proc->terminate(true).is_ok();
             if (act != DriverEnding::Act::done) keep.push_back(std::move(row));
             continue;
         }

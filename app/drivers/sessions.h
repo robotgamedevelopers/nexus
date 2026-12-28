@@ -1125,6 +1125,7 @@ private:
         Tracked known;          // those its end already dealt with
         std::uint64_t looked_ms = 0;
         std::optional<DriverEnding> ending;  // ordinary server stop only; a restart keeps its shorter grace
+        bool force_stop_accepted = false;
     };
 
     struct JobSweep {
