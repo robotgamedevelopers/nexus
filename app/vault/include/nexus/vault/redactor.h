@@ -51,6 +51,8 @@ public:
 
     void add_secret(std::string_view name, const SecretBytes& value);
     void add_secret_view(std::string_view name, std::string_view value);
+    // The value itself and none of its other forms, however short it is.
+    void add_exact(std::string_view name, const SecretBytes& value);
     void clear();
 
     std::string scrub(std::string_view input) const;
@@ -68,6 +70,7 @@ private:
     };
 
     std::shared_ptr<const NeedleTable> snapshot() const;
+    void add_rules(std::vector<Candidate> added);
     void scrub_into_with(const NeedleTable& tbl, std::string_view input, RedactScratch& scratch,
                          std::string& out, std::vector<std::size_t>* cuts = nullptr) const;
     std::size_t max_holdback_len_with(const NeedleTable& tbl, std::string_view tail) const;

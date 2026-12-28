@@ -1,5 +1,7 @@
 // v1-parity acceptance test of /merge (card merge): v1's behaviour, kept as data in
 // tests/fixtures/v1-parity/merge/cases.json (from main 01058c7a, each case citing its lines), checked against v2.
+// The nexus_bus_status action list in that fixture is v1.0.80: restart is in the list. A deliberate v2
+// difference belongs in overrides.json beside the case file, applied by the shared loader.
 //
 // The AI's side goes through v2's MCP surface (McpServer::handle_json): tools/list, and nexus_bus_status with action
 // name and show sessions, exactly as an AI's harness sends them. The person's side (/merge, /close all), the words and
@@ -10,6 +12,9 @@
 // Usage: v1_parity_merge_test [cases.json]   Exit 0 only when every case passes.
 
 #include "tests/behaviour/v1-parity/merge/merge_parity_adapter.h"
+#include "tests/behaviour/v1-parity/common/overrides.h"
+
+#include <filesystem>
 #include "../common/v1_check.h"
 
 #include <algorithm>
@@ -45,7 +50,7 @@ std::string str(const JsonValue& v, const char* key) {
 }
 bool has(const std::string& text, const std::string& part) { return text.find(part) != std::string::npos; }
 bool startsWith(const std::string& text, const std::string& head) { return text.compare(0, head.size(), head) == 0; }
-std::string quoted(const std::string& s) { return dump_json(JsonValue::make_string(s)); }
+std::string in_quotes(const std::string& s) { return dump_json(JsonValue::make_string(s)); }
 
 // ---- aliases: "one", "made", ... stand for the ids the world gives ----
 
@@ -95,23 +100,23 @@ bool same(const JsonValue& a, const JsonValue& b) { return dump_json(a) == dump_
 bool matchText(const JsonValue& expect, const std::string& text, std::string& why) {
     std::string want;
     if (expect.get_string("text", want) && text != want) {
-        why = "text: expected " + quoted(want) + ", got " + quoted(text);
+        why = "text: expected " + in_quotes(want) + ", got " + in_quotes(text);
         return false;
     }
     if (expect.get_string("starts_with", want) && !startsWith(text, want)) {
-        why = "expected to start with " + quoted(want) + ", got " + quoted(text);
+        why = "expected to start with " + in_quotes(want) + ", got " + in_quotes(text);
         return false;
     }
     if (const JsonValue* list = expect.find("contains"))
         for (const auto& p : list->array_val)
             if (!has(text, p.string_val)) {
-                why = "expected to contain " + quoted(p.string_val) + ", got " + quoted(text);
+                why = "expected to contain " + in_quotes(p.string_val) + ", got " + in_quotes(text);
                 return false;
             }
     if (const JsonValue* list = expect.find("lacks"))
         for (const auto& p : list->array_val)
             if (has(text, p.string_val)) {
-                why = "expected not to contain " + quoted(p.string_val) + ", got " + quoted(text);
+                why = "expected not to contain " + in_quotes(p.string_val) + ", got " + in_quotes(text);
                 return false;
             }
     if (const JsonValue* list = expect.find("in_order")) {
@@ -119,7 +124,7 @@ bool matchText(const JsonValue& expect, const std::string& text, std::string& wh
         for (const auto& p : list->array_val) {
             const std::size_t at = text.find(p.string_val, from);
             if (at == std::string::npos) {
-                why = "expected " + quoted(p.string_val) + " after the parts before it, got " + quoted(text);
+                why = "expected " + in_quotes(p.string_val) + " after the parts before it, got " + in_quotes(text);
                 return false;
             }
             from = at + p.string_val.size();
@@ -172,14 +177,14 @@ bool matchObserved(const JsonValue& expect, const JsonValue& got, std::string& w
         } else if (k == "no_kind") {
             for (const auto& e : list)
                 if (str(e, "kind") == v.string_val) {
-                    why = "an entry of kind " + v.string_val + ": " + quoted(str(e, "text"));
+                    why = "an entry of kind " + v.string_val + ": " + in_quotes(str(e, "text"));
                     return false;
                 }
         } else if (k == "lacks_text") {
             for (const auto& e : list)
                 for (const auto& p : v.array_val)
                     if (has(str(e, "text"), p.string_val)) {
-                        why = "an entry says " + quoted(p.string_val) + ": " + quoted(str(e, "text"));
+                        why = "an entry says " + in_quotes(p.string_val) + ": " + in_quotes(str(e, "text"));
                         return false;
                     }
         } else {
@@ -250,7 +255,7 @@ bool matchReply(const JsonValue& expect, const Reply& r, std::string& why) {
     bool wantError = false;
     if (expect.get_bool("is_error", wantError) && wantError != r.isError) {
         why = std::string("is_error: expected ") + (wantError ? "true" : "false") + ", got " + (r.isError ? "true" : "false") +
-              " (" + quoted(r.text) + ")";
+              " (" + in_quotes(r.text) + ")";
         return false;
     }
     return matchText(expect, r.text, why);
@@ -407,20 +412,20 @@ bool runMcp(Run& r, Fallback& fb, const JsonValue& c, std::string& why) {
             if (actions && actions->is_array())
                 for (const auto& a : actions->array_val) found = found || a.string_val == want.string_val;
             if (!found) {
-                why = "inputSchema action enum lacks " + quoted(want.string_val) + ": " +
+                why = "inputSchema action enum lacks " + in_quotes(want.string_val) + ": " +
                       (actions ? dump_json(*actions) : std::string("(no enum)"));
                 return false;
             }
         }
         for (const auto& want : expect.find("properties_have")->array_val)
             if (!props || !props->find(want.string_val)) {
-                why = "inputSchema has no property " + quoted(want.string_val);
+                why = "inputSchema has no property " + in_quotes(want.string_val);
                 return false;
             }
         const std::string desc = str(*tool, "description");
         for (const auto& want : expect.find("description_contains")->array_val)
             if (!has(desc, want.string_val)) {
-                why = "description lacks " + quoted(want.string_val) + ": " + quoted(desc);
+                why = "description lacks " + in_quotes(want.string_val) + ": " + in_quotes(desc);
                 return false;
             }
         return true;
@@ -438,7 +443,7 @@ bool runMcp(Run& r, Fallback& fb, const JsonValue& c, std::string& why) {
         observe.set("session", JsonValue::make_int(session));
         if (!world->step(observe, got, why)) return false;
         if (str(got, "name") != kept) {
-            why = "session name: expected " + quoted(kept) + ", got " + quoted(str(got, "name"));
+            why = "session name: expected " + in_quotes(kept) + ", got " + in_quotes(str(got, "name"));
             return false;
         }
     }
@@ -458,6 +463,12 @@ int main(int argc, char** argv) {
     std::string why;
     SETUP(f && parse_json(ss.str(), doc, why, false, 16u << 20) && doc.find("cases"),
           "cannot read the fixture " + path + ": " + why);
+    JsonValue* cases = doc.mutable_find("cases");
+    SETUP(cases != nullptr && cases->is_array(), "cannot read the fixture " + path + ": cases is not an array");
+    std::string ov_err;
+    int differ_n = 0;
+    const std::filesystem::path ov = std::filesystem::path(path).parent_path() / "overrides.json";
+    SETUP(nexus::v1_parity::apply_case_overrides(*cases, ov, "v1_parity_merge", ov_err, differ_n), ov_err);
     Run r;
 #if defined(NEXUS_V2_MERGE_PARITY_ADAPTER)
     r.adapter = make_merge_parity_adapter();
@@ -479,7 +490,7 @@ int main(int argc, char** argv) {
     }
     for (const auto& [kind, pf] : byKind)
         std::printf("  %s: %d passed, %d failed\n", kind.c_str(), pf.first, pf.second);
-    std::printf("v1-parity merge: %s\n",
+    std::printf("v1-parity merge: %d named differences (%s)\n", differ_n,
                 fb.runner.specs.empty() ? "no process asked for" : "the fallback broker asked for a process; none ran");
     }
     return v1p::finish();

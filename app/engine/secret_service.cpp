@@ -310,11 +310,11 @@ std::string SecretService::ask(std::uint64_t session, const std::string& account
     return refused;
 }
 
-std::string SecretService::ask_vault(std::uint64_t session, const std::string& name, Answered done) {
+std::string SecretService::ask_vault(std::uint64_t session, const std::string& name, Answered done, bool by_child) {
     const std::uint64_t n = ++next_ask_;
     waiting_[n] = std::move(done);
     asker_of_[n] = session;
-    std::string refused = hub_->ask_vault_secret(signin::SecretAsker{session, n, {}}, name);
+    std::string refused = hub_->ask_vault_secret(signin::SecretAsker{session, n, {}}, name, by_child);
     if (!refused.empty()) {
         waiting_.erase(n);
         asker_of_.erase(n);

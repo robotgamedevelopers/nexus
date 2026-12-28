@@ -104,6 +104,26 @@ never the path opened again, and
 every broker call's own folder is under the server login's `~/.nexus/server/broker-tmp`, never where the AI writes, so
 nothing scp sends can be swapped for a link. root, nova and the server's own login are never a deploy login.
 
+### An AI and its sub-agents
+
+A sub-agent acts as its AI, as in v1.0.80, where both share one connection to the nexus tools. It sends bus messages and
+mail and sets the AI's presence as the AI does, and to everybody else each is the AI's own act: a message or a presence
+does not say that a sub-agent sent it. It uses `nexus_ssh`, and `nexus_github` with the writes its AI is granted: the
+broker starts those programs with their credentials, in the broker's own wall. A call's audit record marks a sub-agent's
+(`is_child`).
+
+The admin AI's sub-agent is trusted as the admin is. `nexus_secrets` exec, the admin's alone among the AIs, starts a
+program outside the wall, as the server's login and with the secrets the call names (never an account's sign-in), for the
+admin's sub-agent too; so what that login can reach, it can reach. The policy also lets the admin and its sub-agents manage seats, and every AI and
+its sub-agents ask the person for a value of the AI's vault; this build does not serve either yet.
+
+The limits that follow are those of single tools, and no wall around the admin's sub-agent. nexus does not give a
+sub-agent `nexus_child_batch`, as in v1, nor `nexus_game_call`. It starts none of the tools' nova helpers for one when
+the helper needs a password of the server's, as for the fleet's registry, or is handed a secret; the one
+exception is the server's own fixed read of the fleet's machines before a `nexus_ssh` call. The admin's own helpers
+run outside the wall and its plays reach the login's ssh agent; its sub-agents' helpers are walled and get no agent. And
+where the server's policy leaves the other AIs no login on a machine, `nexus_ssh` gives the admin's sub-agents none.
+
 ### The push guard
 
 The push guard is a set of git hooks (`push-guard.yml` installs them, `tools/toolkit/assets/fleet`): its `pre-push`

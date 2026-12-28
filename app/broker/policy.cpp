@@ -11,13 +11,13 @@
 #include <array>
 #include <cctype>
 #include <cstring>
+#include <filesystem>
 
 #if defined(_WIN32)
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
 #include <windows.h>
-#include <filesystem>
 #else
 #include <errno.h>
 #include <fcntl.h>
@@ -216,9 +216,9 @@ bool is_forbidden_cwd_tree(std::string_view canon) {
     for (const char* comp : {".ssh", ".gnupg", ".aws", ".kube", ".nexus"}) {
         if (has_path_component(canon, comp)) return true;
     }
-    static constexpr std::array<const char*, 13> kBlockedTrees = {
+    static constexpr std::array<const char*, 12> kBlockedTrees = {
         "/etc", "/private/etc", "/usr", "/bin", "/sbin", "/System", "/Library",
-        "/Volumes", "/root", "/proc", "/sys", "/dev", "/boot",
+        "/root", "/proc", "/sys", "/dev", "/boot",
     };
     for (const char* t : kBlockedTrees) if (under_dir_prefix(canon, t)) return true;
     if (canon == "/Users" || canon == "/home" || canon == "/var" || canon == "/private" || canon == "/private/var") {
@@ -750,14 +750,12 @@ bool validate_ssh_copy_local_path(const std::string& raw_path, bool is_copy_to, 
 }
 
 bool validate_secrets_exec_target(const std::string& program, const std::string& cwd,
-                                  const std::vector<std::string>& allowed_roots, std::string& out_resolved_cwd,
-                                  std::string& why) {
+                                  const std::vector<std::string>& own_dirs, std::string& out_cwd, std::string& why) {
+    namespace fs = std::filesystem;
     why.clear();
-    out_resolved_cwd.clear();
-    if (program.empty() || program.find('\0') != std::string::npos) {
-        why = "SEC REFUSED: invalid program path for nexus_secrets exec";
-        return false;
-    }
+    out_cwd.clear();
+    std::error_code ec;
+    if (program.empty()) { why = "SEC REFUSED: invalid program path for nexus_secrets exec"; return false; }
     for (const unsigned char c : program) {
         if (c < 0x20u || c == 0x7Fu) { why = "SEC REFUSED: control character in program path"; return false; }
     }
@@ -765,122 +763,42 @@ bool validate_secrets_exec_target(const std::string& program, const std::string&
         why = "SEC REFUSED: path traversal '..' forbidden in nexus_secrets exec program";
         return false;
     }
-    if (is_forbidden_exec_basename(base_program_name(program))) {
+    const fs::path real_program = fs::canonical(program, ec);
+    if (is_forbidden_exec_basename(base_program_name(program)) ||
+        (!ec && is_forbidden_exec_basename(base_program_name(real_program.generic_string())))) {
         why = "SEC REFUSED: executing privilege-escalation or broker binary '" + program + "' is forbidden";
         return false;
     }
-#if !defined(_WIN32)
-    struct stat pst {};
-    if (::stat(program.c_str(), &pst) == 0) {
-        if ((pst.st_mode & (S_ISUID | S_ISGID)) != 0) {
-            why = "SEC REFUSED: setuid/setgid executable '" + program + "' is forbidden in nexus_secrets exec";
-            return false;
-        }
-        char real_prog[PATH_MAX];
-        if (::realpath(program.c_str(), real_prog) != nullptr &&
-            is_forbidden_exec_basename(base_program_name(real_prog))) {
-            why = "SEC REFUSED: symlinked privilege-escalation or broker binary '" + program + "' is forbidden";
-            return false;
-        }
+    const fs::file_status mode = fs::status(program, ec);
+    if (!ec && (mode.permissions() & (fs::perms::set_uid | fs::perms::set_gid)) != fs::perms::none) {
+        why = "SEC REFUSED: setuid/setgid executable '" + program + "' is forbidden in nexus_secrets exec";
+        return false;
     }
-#endif
 
-    const std::string target_cwd = !cwd.empty() ? cwd : (!allowed_roots.empty() ? allowed_roots.front() : std::string());
-    if (target_cwd.empty()) return true;
-    if (target_cwd.find('\0') != std::string::npos || has_path_component(target_cwd, "..")) {
-        why = "SEC REFUSED: invalid or traversal cwd '" + target_cwd + "'";
+    if (cwd.empty()) return true;
+    if (cwd.find('\0') != std::string::npos || !fs::path(cwd).is_absolute() || !fs::is_directory(cwd, ec)) {
+        why = "SECRETS EXEC REFUSED reason=other: the working directory \"" + cwd + "\" is not an absolute directory";
         return false;
     }
-#if !defined(_WIN32)
-    if (target_cwd.front() != '/') {
-        why = "SEC REFUSED: nexus_secrets exec cwd must be an absolute path";
+    const std::string real_cwd = has_path_component(cwd, "..") ? std::string() : fs::canonical(cwd, ec).generic_string();
+    if (ec || real_cwd.empty()) {
+        why = "SEC REFUSED: invalid or traversal cwd '" + cwd + "'";
         return false;
     }
-    const int dir_fd = ::open(target_cwd.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
-    if (dir_fd < 0) {
-        why = (errno == ELOOP || errno == ENOTDIR)
-                  ? "SEC REFUSED: nexus_secrets exec cwd cannot be a symlink or non-directory"
-                  : ("SEC REFUSED: nexus_secrets exec cwd inaccessible: " + target_cwd);
+    bool own = false;
+    for (const std::string& dir : own_dirs) {
+        if (dir.empty()) continue;
+        const std::string real_dir = fs::canonical(dir, ec).generic_string();
+        if (ec || real_dir == "/" || !under_dir_prefix(real_cwd, real_dir)) continue;
+        // Where it lies is no matter; a credential directory inside it still is (it may be the login's home).
+        own = own || !is_forbidden_cwd_tree("/own" + real_cwd.substr(real_dir.size()));
+    }
+    if (!own && is_forbidden_cwd_tree(real_cwd)) {
+        why = "SEC REFUSED: nexus_secrets exec cwd '" + real_cwd + "' is a system or credential directory";
         return false;
     }
-    struct stat fd_st {};
-    const bool fstat_ok = (::fstat(dir_fd, &fd_st) == 0);
-    ::close(dir_fd);
-    char real_buf[PATH_MAX];
-    if (!fstat_ok || ::realpath(target_cwd.c_str(), real_buf) == nullptr) {
-        why = "SEC REFUSED: failed to canonicalize nexus_secrets exec cwd";
-        return false;
-    }
-    struct stat real_st {};
-    if (::stat(real_buf, &real_st) != 0 || real_st.st_dev != fd_st.st_dev || real_st.st_ino != fd_st.st_ino) {
-        why = "SEC REFUSED: nexus_secrets exec cwd contains symlink traversal or changed during check";
-        return false;
-    }
-    const std::string canon_cwd(real_buf);
-    // Also refuse intermediate symlinks inside any configured allowed_root.
-    if (is_forbidden_cwd_tree(canon_cwd)) {
-        why = "SEC REFUSED: nexus_secrets exec cwd '" + canon_cwd + "' violates workspace confinement floor";
-        return false;
-    }
-    if (!allowed_roots.empty()) {
-        bool in_allowed = false;
-        for (const std::string& r : allowed_roots) {
-            if (r.empty()) continue;
-            char root_buf[PATH_MAX];
-            const std::string canon_root = (::realpath(r.c_str(), root_buf) != nullptr) ? std::string(root_buf) : r;
-            if (under_dir_prefix(canon_cwd, canon_root)) {
-                // Verify no intermediate component between canon_root and target_cwd was a symlink if prefixed by r.
-                if (under_dir_prefix(target_cwd, r) && target_cwd.size() > r.size()) {
-                    std::size_t pos = r.size();
-                    if (target_cwd[pos] == '/') ++pos;
-                    bool bad_link = false;
-                    while (pos < target_cwd.size()) {
-                        const std::size_t sl = target_cwd.find('/', pos);
-                        const std::string sub = target_cwd.substr(0, sl);
-                        struct stat lst {};
-                        if (::lstat(sub.c_str(), &lst) != 0 || S_ISLNK(lst.st_mode)) { bad_link = true; break; }
-                        if (sl == std::string::npos) break;
-                        pos = sl + 1;
-                    }
-                    if (bad_link) {
-                        why = "SEC REFUSED: symlink component inside workspace cwd is forbidden";
-                        return false;
-                    }
-                }
-                in_allowed = true;
-                break;
-            }
-        }
-        if (!in_allowed) {
-            why = "SEC REFUSED: nexus_secrets exec cwd '" + canon_cwd + "' is outside allowed workspace floor";
-            return false;
-        }
-    }
-    out_resolved_cwd = canon_cwd;
+    out_cwd = real_cwd;
     return true;
-#else
-    std::error_code ec;
-    const auto p = std::filesystem::path(target_cwd);
-    if (!p.is_absolute() || std::filesystem::is_symlink(p, ec) || !std::filesystem::is_directory(p, ec)) {
-        why = "SEC REFUSED: nexus_secrets exec cwd must be an absolute non-symlink directory";
-        return false;
-    }
-    const std::string canon_cwd = std::filesystem::canonical(p, ec).generic_string();
-    if (ec || is_forbidden_cwd_tree(canon_cwd)) {
-        why = "SEC REFUSED: nexus_secrets exec cwd violates workspace confinement floor";
-        return false;
-    }
-    if (!allowed_roots.empty()) {
-        bool ok = false;
-        for (const std::string& r : allowed_roots) {
-            const std::string cr = std::filesystem::weakly_canonical(std::filesystem::path(r), ec).generic_string();
-            if (!ec && under_dir_prefix(canon_cwd, cr)) { ok = true; break; }
-        }
-        if (!ok) { why = "SEC REFUSED: nexus_secrets exec cwd outside allowed workspace floor"; return false; }
-    }
-    out_resolved_cwd = canon_cwd;
-    return true;
-#endif
 }
 
 bool verify_pq_tls(const PqTlsSessionInfo& info, std::string& why) {
@@ -1455,13 +1373,13 @@ std::string github_security_floor(const std::vector<std::string>& args, std::str
 
 static const char* secrets_exec_scope_refusal() noexcept {
     return "SEC REFUSED (v2-secrets-exec-scope): nexus_secrets exec is allowed only for "
-           "non-child admin AIs; use brokered tools (nexus_ssh, nexus_github, nexus_bsky, "
+           "the admin AI and its children; use brokered tools (nexus_ssh, nexus_github, nexus_bsky, "
            "nexus_mail, nexus_discord) instead.";
 }
 
 bool is_nova_bridge_tool_name(std::string_view tool_name) {
-    static constexpr std::array<const char*, 12> kBridgeTools = {
-        "nexus_tools", "nexus_bus_send", "nexus_bus_status", "nexus_cairn",
+    static constexpr std::array<const char*, 11> kBridgeTools = {
+        "nexus_bus_send", "nexus_bus_status", "nexus_cairn",
         "nexus_config", "nexus_registry", "nexus_sprint", "nexus_fleet",
         "nexus_reserve", "nexus_sandbox", "nexus_roadmap", "nexus_go_cache_clean",
     };
@@ -1488,7 +1406,10 @@ PolicyDecision DefaultPolicyEvaluator::evaluate(const PolicyQuery& query) const 
     } else if (query.tool == "nexus_secrets") {
         dec.capability = "secrets." + query.action;
         if (query.action == "exec") {
-            if (!query.caller.is_admin || query.caller.is_child) {
+            // The seat's admin mark decides, for its children too, as in v1 (tools/secrets/mcp.go:242-251, by the AI and
+            // its account alone): there an AI's children share its one connection to these tools (drivers/rpc/README.md:58).
+            // The audit record says which it was.
+            if (!query.caller.is_admin) {
                 dec.allowed = false;
                 dec.reason = secrets_exec_scope_refusal();
                 return dec;
@@ -1500,31 +1421,16 @@ PolicyDecision DefaultPolicyEvaluator::evaluate(const PolicyQuery& query) const 
                     dec.reason = "SEC REFUSED: nexus_secrets exec requires non-empty only array of secret names";
                     return dec;
                 }
-                const JsonValue* cv = query.arguments.find("command");
-                if (cv != nullptr && cv->is_array() && !cv->array_val.empty() && cv->array_val[0].is_string()) {
-                    std::string cwd, resolved, why;
-                    query.arguments.get_string("cwd", cwd);
-                    if (!validate_secrets_exec_target(cv->array_val[0].string_val, cwd, dir_.allowed_workspace_roots,
-                                                      resolved, why)) {
-                        dec.allowed = false;
-                        dec.reason = why;
-                        return dec;
-                    }
-                }
             }
             dec.allowed = true;
         } else if (query.action == "set") {
-            if (query.caller.is_child) {
-                dec.allowed = false;
-                dec.reason = "refused: child subagents cannot open interactive vault secret prompt";
-                return dec;
-            }
             dec.allowed = true;
         } else if (query.action == "grant" || query.action == "seat add" || query.action == "seat remove" ||
                    query.action == "init") {
-            if (!query.caller.is_admin || query.caller.is_child) {
+            // A child as its AI: v1 asks the AI's own grant (mcp.go:219-220 and 281-282). v2 asks more: the admin mark.
+            if (!query.caller.is_admin) {
                 dec.allowed = false;
-                dec.reason = "SEC REFUSED: nexus_secrets " + query.action + " requires non-child admin AI";
+                dec.reason = "SEC REFUSED: nexus_secrets " + query.action + " requires the admin AI";
                 return dec;
             }
             dec.allowed = true;
@@ -1572,13 +1478,14 @@ PolicyDecision DefaultPolicyEvaluator::evaluate(const PolicyQuery& query) const 
             return dec;
         }
         if (query.writes) {
-            const bool admin_ok = query.caller.is_admin && !query.caller.is_child;
-            const bool ai_grant = !query.caller.is_child && (dir_.github_write_ais.count(query.caller.ai_name) > 0);
-            const bool repo_grant = !query.caller.is_child &&
-                                    has_github_repo_write_grant(dir_, query.caller.ai_name, query.target);
+            // A child as its AI: v1 serves nexus_github over the one connection and its policy knows no child
+            // (policy/rules/server/github.star); its worker sessions lack nexus_child_batch alone (driver.py:1761).
+            const bool admin_ok = query.caller.is_admin;
+            const bool ai_grant = dir_.github_write_ais.count(query.caller.ai_name) > 0;
+            const bool repo_grant = has_github_repo_write_grant(dir_, query.caller.ai_name, query.target);
             if (!admin_ok && !ai_grant && !repo_grant) {
                 dec.allowed = false;
-                dec.reason = "SEC-02 REFUSED: mutating nexus_github command requires non-child admin seat, "
+                dec.reason = "SEC-02 REFUSED: mutating nexus_github command requires the admin seat, "
                              "github.write grant, or allowed owner/repo write rule";
                 return dec;
             }
@@ -1624,29 +1531,37 @@ PolicyDecision DefaultPolicyEvaluator::evaluate(const PolicyQuery& query) const 
     } else if (query.tool == "nexus_bus_status" && is_board_action(query.action)) {
         dec.capability = "board." + query.action;
         dec.allowed = true;
-    } else if (!dir_.enable_host_nova_bridge &&
-               ((query.tool == "nexus_bus_send" && query.action == "send") ||
-                (query.tool == "nexus_bus_status" && (query.action == "who" || query.action == "delivery")))) {
+    } else if ((query.tool == "nexus_bus_send" && query.action == "send") ||
+               (query.tool == "nexus_bus_status" && (query.action == "who" || query.action == "delivery"))) {
         dec.capability = "bus.peer." + query.action;
-        dec.allowed = !query.caller.is_child;
-        if (!dec.allowed) dec.reason = "Ask from a configured nexus AI's conversation.";
+        dec.allowed = true;
+    } else if (query.tool == "nexus_bus_status" &&
+               (query.action == "pending" || query.action == "show agents" ||
+                query.action == "show codex-agents" || query.action == "show codex-wake" ||
+                query.action == "status" || query.action == "notify" ||
+                query.action == "start" || query.action == "restart" ||
+                query.action == "name" || query.action == "show sessions")) {
+        dec.capability = "bus.native." + query.action;
+        dec.allowed = true;
+    } else if (query.tool == "nexus_asked" || query.tool == "nexus_rough_edge" || query.tool == "nexus_source") {
+        dec.capability = query.tool.substr(6) + (query.action.empty() ? "" : "." + query.action);
+        dec.allowed = true;
+    } else if (query.tool == "nexus_tools") {
+        // Catalog and manuals from assets compiled into this binary. Not a host-bridge success line.
+        // plan, check and probe are refused: this build does not run a program.
+        dec.capability = "tools." + (query.action.empty() ? "call" : query.action);
+        dec.allowed = true;
     } else if (dir_.enable_host_nova_bridge && is_nova_bridge_tool_name(query.tool)) {
         dec.capability = "bridge." + query.tool + (query.action.empty() ? "" : "." + query.action);
         if (query.tool == "nexus_fleet") {
             const JsonValue* secrets = query.arguments.is_object() ? query.arguments.find("secrets") : nullptr;
             // A non-empty secrets list is nexus_secrets exec (tools.json: "as nexus_secrets exec only").
             const bool hands_secrets = secrets != nullptr && !(secrets->is_array() && secrets->array_val.empty());
-            if (hands_secrets && (!query.caller.is_admin || query.caller.is_child)) {
+            if (hands_secrets && !query.caller.is_admin) {
                 dec.allowed = false;
                 dec.reason = secrets_exec_scope_refusal();
                 return dec;
             }
-        }
-        if (query.tool == "nexus_cairn" && query.caller.is_child &&
-            (query.action == "open" || query.action == "append")) {
-            dec.allowed = false;
-            dec.reason = "SEC REFUSED: child subagents cannot open or append session cairns";
-            return dec;
         }
         dec.allowed = true;
     } else {

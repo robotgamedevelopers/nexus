@@ -202,7 +202,7 @@ std::string SignInHub::ask(SecretAsker asker, const std::string& name, const std
     return enqueue(asker, name, what, why, own, false);
 }
 
-std::string SignInHub::ask_vault_secret(const SecretAsker& asker, const std::string& name) {
+std::string SignInHub::ask_vault_secret(const SecretAsker& asker, const std::string& name, bool by_child) {
     if (keeper_ == nullptr) return refusal::kNoStore;
     if (!isVaultSecretName(name)) return refusal::kBadName;
     const std::optional<HubSession> s =
@@ -214,7 +214,8 @@ std::string SignInHub::ask_vault_secret(const SecretAsker& asker, const std::str
     if (!keeper_->takes(s->account, name, true)) return refusal::kNameTaken;
     SecretAsker known = asker;
     known.name = s->ai;     // the vault entry's AI is the session's own
-    return enqueue(known, s->account, name, std::string(), own_words::kVaultEntry, true);
+    return enqueue(known, s->account, name, std::string(),
+                   by_child ? own_words::kVaultEntryChild : own_words::kVaultEntry, true);
 }
 
 std::string SignInHub::enqueue(const SecretAsker& asker, const std::string& name, const std::string& what,
