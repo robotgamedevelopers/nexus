@@ -16,9 +16,14 @@ allVars == <<phase, held, down, open, queue, given, taken, inOrder, checked, cut
 ExpectedPoll(r, p, q, d, o) ==
     IF p # "none" \/ r.blocked \/ o THEN "idle"
     ELSE LET due == r.recoveryOwed /\ r.recoveryRun < 3 /\ r.now >= r.recoveryAt
+                      /\ ~r.accountSignedOut /\ ~r.creditsHeld
              wake == IF q = <<>> THEN TRUE ELSE Head(q) # 0
+             persons == SelectSeq(q, LAMBDA id : id # 0) # <<>>
+             start == q # <<>> /\ (~r.accountSignedOut \/ persons)
+                      /\ IF r.workOwed THEN r.polled /\ ~r.creditsHeld
+                          ELSE ~d /\ (~r.creditsHeld \/ persons)
          IN IF due /\ r.recoveryWork /\ wake THEN "continue"
-            ELSE IF q # <<>> /\ (due \/ (IF r.workOwed THEN r.polled ELSE ~d)) THEN "start"
+            ELSE IF (due /\ q # <<>>) \/ start THEN "start"
             ELSE IF due /\ d THEN "clear" ELSE "idle"
 
 Poll(r) ==

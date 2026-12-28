@@ -123,6 +123,8 @@ struct Record {
     bool down = false;
     bool open = false;
     bool blocked = false;
+    bool account_signed_out = false;
+    bool credits_held = false;
     bool recovery_owed = false;
     bool recovery_work = false;
     bool work_owed = false;
@@ -238,11 +240,16 @@ int main(int argc, char** argv) {
     };
     const auto record_poll = [&](bool reverse_recovery_order = false) {
         const auto before = DriverRecoveryWalkProbe::read(*mgr, sid);
+        const auto& snapshot = *mgr->session(sid);
+        const bool account_signed_out = mgr->account_signed_out(snapshot.config.account);
+        const bool credits_held = snapshot.credits.holds(clock);
         const auto spawns_before = host.spawn_calls;
         (void)mgr->poll_session(sid, 0, clock);
         Record after = observe("poll");
         after.poll_spawns = host.spawn_calls - spawns_before;
         after.blocked = before.held || before.reaping || before.closing;
+        after.account_signed_out = account_signed_out;
+        after.credits_held = credits_held;
         after.recovery_owed = before.recovery.owed;
         after.recovery_work = before.recovery.work;
         after.recovery_at_ms = before.recovery.at_ms;
@@ -404,7 +411,8 @@ int main(int argc, char** argv) {
         const Record& r = trace[i];
         out << "  [op |-> \"" << r.op << "\", phase |-> \"" << r.phase << "\", held |-> " << tbool(r.held)
             << ", down |-> " << tbool(r.down) << ", open |-> " << tbool(r.open)
-            << ", blocked |-> " << tbool(r.blocked) << ", recoveryOwed |-> " << tbool(r.recovery_owed)
+            << ", blocked |-> " << tbool(r.blocked) << ", accountSignedOut |-> " << tbool(r.account_signed_out)
+            << ", creditsHeld |-> " << tbool(r.credits_held) << ", recoveryOwed |-> " << tbool(r.recovery_owed)
             << ", recoveryWork |-> " << tbool(r.recovery_work) << ", workOwed |-> " << tbool(r.work_owed)
             << ", polled |-> " << tbool(r.polled) << ", recoveryAt |-> " << r.recovery_at_ms
             << ", recoveryRun |-> " << r.recovery_run << ", now |-> " << r.now_ms << ", pollSpawns |-> "
