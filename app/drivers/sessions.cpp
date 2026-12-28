@@ -3889,10 +3889,14 @@ Status DriverSessionManager::apply_driver_message_unflushed(Runtime& rt, const p
                 rt.snap.last_error_code = "usage-limit";
                 rt.snap.last_error_message = "Provider usage limit reached.";
             }
-            // Out of credits, fallback credits or not (they answer only the admin start's 0% check). With a reset time
-            // ahead the start is held (driver_down, v1 held_): what waits goes at the reset, or behind the person's
-            // next prompt, which is never refused for credits. With no reset time nothing is held: a prompt or a
-            // wake is the check (v1 Supervisor::rotationExhausted, supervisor.cpp:527-554; credits.h:15-18).
+            // Out of credits, fallback credits or not (they answer only the admin start's 0% check). The start
+            // is held (driver_down, v1 held_) whether or not a reset time is ahead: what waits goes at the reset,
+            // or behind the person's next prompt, which is never refused for credits. With no reset time no wake
+            // would ever release the queue, so a prompt or a wake left to drain it would each be spent as its own
+            // check, one by one; the person's own prompt opens directly and is the check (send path, v1
+            // Supervisor::rotationExhausted arms limitWake_ only with futureReset, supervisor.cpp:549-552), and a
+            // change of account lifts the hold (create_or_update_session, v1 setAccount). The drain's own
+            // driver_down gate (drain_queue_internal, also on the poll path) is what holds the queue.
             // The limit's own wake ("go on" at the reset) is owed only when there is a reset ahead to wake at (v1
             // rotationExhausted arms limitWake_ only with futureReset, supervisor.cpp:549-552): with none, or with
             // fallback credits as before, nothing is left pending that no reset would ever send.
@@ -3905,8 +3909,8 @@ Status DriverSessionManager::apply_driver_message_unflushed(Runtime& rt, const p
             if (er->resets_at && CreditsBook::takes(rt.snap.config.account, *er->resets_at)) {
                 book_out = *er->resets_at;
             }
+            rt.snap.driver_down = true;
             if (rt.snap.credits.held_out(now_ms != 0 ? now_ms : last_now_ms_)) {
-                rt.snap.driver_down = true;
                 // The go-on is for the work the limit cut: only a limit that came in an open turn owes it (v1
                 // limitInterrupted_, set only while Working, supervisor.cpp:1408-1414), once per reset time.
                 if (failed_turn != 0 && rt.snap.credits.reset_at() > rt.snap.credits.last_woke_reset_at()) {
@@ -4302,8 +4306,10 @@ Status DriverSessionManager::poll_session(const std::string& session_id, int tim
             rt.snap.return_owed = 0;
             rt.snap.driver_down = true;
         }
-        if (!quiet_end && !rt.snap.last_turn_errored && (had_open || had_children || ex.signal ||
-                                                           (ex.status && *ex.status != 0))) {
+        // A turn the person stopped ended by that stop: its driver's exit is the stop's end, not a failure of
+        // its own to mark (a /stop that lands while Antigravity holds a notice back must not read as a crash).
+        if (!quiet_end && !rt.snap.last_turn_errored && !rt.snap.stopped_by_person && !rt.snap.await_person &&
+            (had_open || had_children || ex.signal || (ex.status && *ex.status != 0))) {
             rt.snap.last_turn_errored = true;
             rt.snap.last_error_code = "driver_exit";
             if (ex.signal) {
