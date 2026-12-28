@@ -543,7 +543,12 @@ void test_refused_driver_transcript_commit_stays_off_sync() {
         host.enqueue_stdout_all(drivers::proto::encode_driver_message(drivers::proto::Text{turn, reply}));
         CHECK(server.drivers().poll_session(sid, 0, clock.now_ms()).is_ok());
         // Peer text is durable in the driver checkpoint but absent from the window's queue projection.
-        CHECK(server.drivers().submit_prompt(sid, std::string(16 * 1024, 'p'), nullptr, true).is_ok());
+        constexpr std::size_t max_payload = 8 * 1024;
+        std::string peer_text;
+        while (peer_text.size() < 2 * max_payload) peer_text += "queue fixture words ";
+        CHECK(server.drivers().submit_prompt(sid, peer_text, nullptr, true).is_ok());
+        const auto driver_head = server.store().get(drivers::DriverSessionManager::kSessionKind, sid);
+        CHECK(driver_head && driver_head->value.size() > max_payload);
         pump();
         CHECK(window.ready());
         const auto source_before = drivers::whole_session_record(server.store(), sid);
@@ -556,11 +561,13 @@ void test_refused_driver_transcript_commit_stays_off_sync() {
         CHECK(replica_turn == turn && !entries.empty() && !entries.back().sealed && entries.back().text == reply);
 
         // Refuse only the larger source checkpoint. The small sync transcript can still be written.
-        server.store().set_max_payload_for_test(8 * 1024);
+        server.store().set_max_payload_for_test(max_payload);
         host.enqueue_stdout_all(tool
             ? drivers::proto::encode_driver_message(drivers::proto::Tool{turn, "Read", "fixture.txt"})
             : drivers::proto::encode_driver_message(drivers::proto::TextEnd{turn}));
-        CHECK(!server.drivers().poll_session(sid, 0, clock.now_ms()).is_ok());
+        const auto boundary = server.drivers().poll_session(sid, 0, clock.now_ms());
+        CHECK(!boundary.is_ok() && boundary.message().find("journal transaction payload") != std::string::npos);
+        CHECK(server.drivers().output_checkpoint_pending(sid));
         CHECK(!server.store().failed());
         const auto source_refused = drivers::whole_session_record(server.store(), sid);
         CHECK(source_refused && source_refused->value == source_before->value);
