@@ -703,6 +703,9 @@ DriverSessionManager::~DriverSessionManager() {
 
 void DriverSessionManager::park_at_shutdown(Runtime& rt, bool graceful) {
     if (!rt.proc) return;
+    // Seal text already accepted for the open turn, including any suffix held by the redactor.
+    // The turn stays open in the record for recovery. Parking drains and discards unread stdout.
+    if (graceful && rt.snap.open_turn != 0) seal_growing_internal(rt, false);
     park_stopped_driver(rt, last_now_ms_, graceful);
     if (graceful) {
         // The driver can still be working. Store the notices now, but leave its live mark and pid for
