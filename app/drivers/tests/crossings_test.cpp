@@ -159,6 +159,63 @@ void a_prompt_that_crosses_claudes_own_turn_keeps_its_turn() {
     std::printf("  PASS a_prompt_that_crosses_claudes_own_turn_keeps_its_turn\n");
 }
 
+// A prompt accepted behind Claude's own turn is still owed if shutdown cuts the wait.
+void an_unwritten_person_prompt_survives_ordered_shutdown() {
+    constexpr auto first = "first prompt waiting for Claude";
+    constexpr auto later = "later prompt in the queue";
+    for (const bool stopped : {true, false}) {
+        Rig r(Harness::Claude);
+        claude_at_rest_with_a_result(r);
+        CHECK(r.mgr->blank_slate("s").is_ok());
+        r.out(kBgEnd, 1300);
+        r.out(says("own", "Claude's own turn"), 1400);
+        CHECK(r.snap().open_turn == 0);
+
+        std::uint64_t original_turn = 0;
+        CHECK(r.mgr->submit_prompt("s", first, &original_turn, false, 1500).is_ok());
+        CHECK(original_turn != 0 && r.snap().open_turn == original_turn && r.count(first) == 0);
+        CHECK(r.mgr->submit_prompt("s", later, nullptr, false, 1510).is_ok());
+        CHECK(r.snap().queue.size() == 1 && r.snap().queue.front().text == later);
+        if (stopped) CHECK(r.mgr->blank_slate("s").is_ok());
+
+        std::uint64_t clock = 2000;
+        r.mgr->end_drivers([&] { return clock; }, [&](int ms) { clock += static_cast<std::uint64_t>(ms); });
+        r.mgr->shutdown();
+        r.mgr.reset();
+        r.store.reset();
+        CHECK(st::Store::open(r.mem, "crossings", st::OpenOptions{}, r.store).is_ok());
+        CHECK(DriverSessionManager::open(*r.store, r.faulty, "srv1", "/srv", r.mgr).is_ok());
+        r.mgr->set_admin_authority([](const std::string&) { return true; });
+        CHECK(r.mgr->poll_session("s", 0, clock + 10).is_ok());
+        CHECK(r.mgr->poll_session("s", 0, clock + 20).is_ok());
+
+        if (stopped) {
+            CHECK(r.snap().stopped_by_person && r.snap().open_turn == 0 && r.snap().queue.empty());
+            CHECK(r.count(first) == 0 && r.count(later) == 0);
+        } else {
+            CHECK(r.snap().open_turn != 0 && r.count(first) == 1 && r.count(later) == 0);
+            JsonValue frame;
+            CHECK(parse_json(r.written.back(), frame).is_ok());
+            const auto* message = frame.get("message");
+            CHECK(message != nullptr && message->get_str("content").value_or("").ends_with(first));
+            r.out(kResult, clock + 30);
+            CHECK(r.count(first) == 1 && r.count(later) == 1);
+            r.out(kResult, clock + 40);
+            CHECK(r.snap().open_turn == 0 && r.snap().queue.empty());
+        }
+
+        std::size_t entries = 0;
+        for (const auto& entry : r.snap().transcript) {
+            if (entry.kind == SessionSnapshot::TranscriptItem::Kind::UserPrompt && entry.text == first) {
+                CHECK(entry.turn == original_turn);
+                ++entries;
+            }
+        }
+        CHECK(entries == 1);
+    }
+    std::printf("  PASS an_unwritten_person_prompt_survives_ordered_shutdown\n");
+}
+
 // A Claude whose own turn has begun while a credits hold keeps its wake.
 void claude_with_a_held_own_turn(Rig& r) {
     claude_at_rest_with_a_result(r);
@@ -578,6 +635,7 @@ void starts_that_fail_before_a_process_are_counted() {
 
 int main() {
     a_prompt_that_crosses_claudes_own_turn_keeps_its_turn();
+    an_unwritten_person_prompt_survives_ordered_shutdown();
     a_prompt_that_crosses_a_held_own_turn_shows_it_first();
     what_a_rate_limit_left_goes_after_its_wait();
     an_empty_enter_before_the_prompt_is_written_loses_nothing();
