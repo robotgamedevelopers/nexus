@@ -12,6 +12,7 @@
 #include "app/engine/engine.h"
 #include "app/engine/ui_layer_store.h"
 #include "app/starlark/json_lite.h"
+#include "app/sync/picker_info.h"
 #include "app/sync/session_action.h"
 #include "app/sync/transcript_log.h"
 
@@ -327,6 +328,8 @@ sync::Status UnifiedWindowEngine::new_session(const std::string& name) {
     std::uint64_t seq = 0;
     const auto sent = win_sync_->send_command(sync::kCmdSessionNew, sync::encode_new_session_payload(asked), &seq);
     if (!sent.is_ok()) return sent;
+    // A load still on its way for this tab does not take it from the new page.
+    if (loading_ && loading_->tab_id == tab->tab_id) loading_.reset();
     NewSession made;
     made.tab_id = tab->tab_id;
     made.asked_from = tab->session_id;
@@ -342,6 +345,26 @@ sync::Status UnifiedWindowEngine::new_session(const std::string& name) {
     }
     (void)shell_.set_tab_sessions(made.tab_id, std::move(sessions));
     new_sessions_.push_back(std::move(made));
+    return sent;
+}
+
+sync::Status UnifiedWindowEngine::close_shown_session() {
+    const auto sid = shown_session();
+    if (sid == 0) return sync::Status::make(sync::Code::Refused, "the tab shows no session");
+    const auto cue = [&] { (void)shell_.sounds().raise(window::sound_event::kSessionClosed, shell_.client_lock().draws_content()); };
+    if (auto* page = new_page(sid)) {
+        page->closed = true;
+        leave_new_page(*page, "closed");
+        cue();
+        return sync::Status::ok();
+    }
+    const auto* open = shell_.tab_sessions(shell_.tab_strip().active_tab_id());
+    if (open == nullptr || open->size() < 2) {
+        enter_command("/clear", 0.0);
+        return sync::Status::ok();
+    }
+    const auto sent = send_session_action(sync::kCmdSessionClose, sid);
+    if (sent.is_ok()) cue();
     return sent;
 }
 
@@ -372,20 +395,25 @@ void join_draft(window::DraftState& to, window::DraftState from, std::uint64_t o
 // Nothing entered on the page is lost: each entry is held, in order, and what was typed there comes after the draft.
 void UnifiedWindowEngine::give_back_page(const NewSession& made, window::DraftState& to, window::DraftState page) const {
     for (const auto& one : made.entered) {
-        if (one.files) join_draft(to, *one.files, pressed_now());
-        else if (one.act.empty()) composer::hold_again(to, pressed_now(), one.text);
+        if (one.files) {
+            auto message = *one.files;
+            (void)composer::hold(message);
+            join_draft(to, std::move(message), pressed_now());
+        } else if (one.act.empty()) {
+            composer::hold_again(to, pressed_now(), one.text);
+        }
     }
     join_draft(to, std::move(page), pressed_now());
 }
 
-void UnifiedWindowEngine::leave_new_page(NewSession& made) {
+// `end`: "left", "closed" or "refused". The tab shows the session it came from, or the one picked meanwhile, and that one
+// has what was entered, held (v1 src/sync/mirror.cpp leaveNewPage, src/frame_host.cpp sendAfterCreate).
+void UnifiedWindowEngine::leave_new_page(NewSession& made, const char* end) {
     made.on_page = false;
     if (auto waiting = after_uploads_.extract(made.page); !waiting.empty()) {
         for (auto& next : waiting.mapped()) take_back_waiting(shell_.draft_for_session(made.page), std::move(next));
     }
     auto page = std::exchange(shell_.draft_for_session(made.page), {});
-    if (made.asked_from != 0) give_back_page(made, shell_.draft_for_session(made.asked_from), std::move(page));
-    made.entered.clear();
     std::vector<std::uint64_t> sessions;
     if (const auto* open = shell_.tab_sessions(made.tab_id)) {
         std::copy_if(open->begin(), open->end(), std::back_inserter(sessions), [&](auto id) { return id != made.page; });
@@ -397,6 +425,15 @@ void UnifiedWindowEngine::leave_new_page(NewSession& made) {
         tab->unread_count = 0;
     }
     if (!sessions.empty()) (void)shell_.set_tab_sessions(made.tab_id, std::move(sessions));
+    const auto* tab = shell_.tab_strip().find_tab(made.tab_id);
+    const auto to = tab != nullptr && tab->session_id != made.page ? tab->session_id : made.asked_from;
+    const bool entered = std::any_of(made.entered.begin(), made.entered.end(), [](const auto& one) { return one.act.empty(); });
+    if (to != 0) {
+        give_back_page(made, shell_.draft_for_session(to), std::move(page));
+        if (entered) shell_.problem_lines().say_too(to, view_words("scripts/views/session_labels.star", "new_page_given_back",
+                                                                   "[" + jl::json_escape(end) + "]"));
+    }
+    made.entered.clear();
     checkpoint_composers();
 }
 
@@ -406,13 +443,24 @@ void UnifiedWindowEngine::fill_new_session(NewSession& made) {
     if (auto* tab = shell_.tab_strip().find_tab_mut(made.tab_id); tab != nullptr) tab->session_id = sid;
     auto page = std::exchange(shell_.draft_for_session(made.page), {});
     for (auto& one : std::exchange(made.entered, {})) {
-        if (!one.act.empty()) {
+        // While a message's files are on their way, what came after it waits.
+        const auto going = draft_uploads_.find(sid);
+        if (one.act == sync::kCmdSessionTakeQueue && going != draft_uploads_.end()) {
+            going->second.take_after = true;
+        } else if (!one.act.empty()) {
             if (const auto sent = send_session_action(one.act.c_str(), sid, one.text); !sent.is_ok())
                 std::fprintf(stderr, "nexus window: %s: %s\n", one.act.c_str(), sent.message.c_str());
         } else if (one.files) {
             // One message's files go at a time: a message that cannot go now stays in the prompt, held.
             join_draft(shell_.draft_for_session(sid), std::move(*one.files), pressed_now());
             if (!begin_draft_send_with_images(sid, one.interrupt)) (void)composer::hold(shell_.draft_for_session(sid));
+        } else if (going != draft_uploads_.end()) {
+            AfterUpload next;
+            next.text = std::move(one.text);
+            next.position = one.slash_position;
+            next.entered_for_him = one.for_him;
+            next.pressed = ++after_upload_presses_;
+            after_uploads_[sid].push_back(std::move(next));
         } else {
             entering_for_him_ = one.for_him;
             if (!send_prompt(sid, one.text, one.slash_position) && one.slash_position)
@@ -435,7 +483,7 @@ void UnifiedWindowEngine::apply_new_session_results() {
     for (auto it = new_sessions_.begin(); it != new_sessions_.end();) {
         std::string failed;
         // Another session was picked, or the tab went.
-        if (const auto* tab = shell_.tab_strip().find_tab(it->tab_id); it->on_page && (tab == nullptr || tab->session_id != it->page)) leave_new_page(*it);
+        if (const auto* tab = shell_.tab_strip().find_tab(it->tab_id); it->on_page && (tab == nullptr || tab->session_id != it->page)) leave_new_page(*it, "left");
         if (it->request.empty()) {
             const auto result = win_sync_->take_command_result(it->command_seq);
             if (!result) {
@@ -461,21 +509,26 @@ void UnifiedWindowEngine::apply_new_session_results() {
             // Once the tab's list has it.
             const auto* open = shell_.tab_sessions(it->tab_id);
             const bool listed = open != nullptr && std::find(open->begin(), open->end(), it->made) != open->end();
-            if (!listed && open != nullptr) {
+            const auto gone = [&] {     // closed by another window before this one heard of it
+                const auto* tab = shell_.tab_strip().find_tab(it->tab_id);
+                const auto closed = sync::read_replicated_archived_sessions(*win_sync_, tab != nullptr ? tab->title : std::string());
+                return std::any_of(closed.begin(), closed.end(), [&](const auto& s) { return s.session_id == it->made; });
+            };
+            if (!listed && open != nullptr && !gone()) {
                 ++it;
                 continue;
             }
+            if (!listed && it->on_page) leave_new_page(*it, "closed");
             if (it->on_page) {
                 fill_new_session(*it);
             } else if (it->closed) {
                 if (const auto sent = send_session_action(sync::kCmdSessionClose, it->made); !sent.is_ok())
                     std::fprintf(stderr, "nexus window: could not archive the session: %s\n", sent.message.c_str());
             }
-        } else if (it->on_page) {
-            leave_new_page(*it);
+        } else {
+            if (it->asked_from != 0) shell_.problem_lines().say(it->asked_from, new_session_failed(failed));
+            if (it->on_page) leave_new_page(*it, "refused");
         }
-        if (!failed.empty() && it->asked_from != 0)
-            shell_.problem_lines().say(it->asked_from, new_session_failed(failed));
         it = new_sessions_.erase(it);
     }
 }
@@ -503,7 +556,7 @@ void UnifiedWindowEngine::wire_session_archive() {
             // The page of a session on its way: gone at the press, nothing asked (v1 src/frame_host.cpp closeNewSession).
             if (auto* page = new_page(id)) {
                 page->closed = true;
-                leave_new_page(*page);
+                leave_new_page(*page, "closed");
                 (void)shell_.sounds().raise(window::sound_event::kSessionClosed, shell_.client_lock().draws_content());
                 return std::nullopt;
             }

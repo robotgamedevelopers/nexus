@@ -32,9 +32,9 @@ load("scripts/views/window_words.star", "ACCOUNTS_KNOWN", "ACCOUNTS_NONE", "ACT_
 
 # No __exports__: these are the window's own calls (StarlarkHost::call), not functions an AI may call by RPC.
 
-# What prompt_key may ask for that this window does itself. Its other window commands (/new, ...) go to the
+# What prompt_key may ask for that this window does itself. Its other window commands (/merge, ...) go to the
 # server as typed, which says what it can do with each, until the piece that shows them carries them out.
-_CARRIED_OUT = ["load", "hold", "release", "nudge", "take_queue", "interrupt", "send", "queue", "notice"]
+_CARRIED_OUT = ["load", "new_session", "open_terminal", "close", "hold", "release", "nudge", "take_queue", "interrupt", "send", "queue", "notice"]
 
 def prompt_chords(layer = {}, platform = "macos"):
     """Every chord that is the prompt's own, with its name."""
@@ -149,7 +149,7 @@ def prompt_actions(state, layer = {}):
     names = [op["op"] for op in ops]
     if names == ["help"] and state.get("cards", True):   # a window that draws no card has no sheet to show
         return [{"do": "show_help"}, {"do": "clear_draft"}]     # it ran, so it leaves the draft; what is held stays
-    if [n for n in names if n not in _CARRIED_OUT or (n == "load" and not pickers)] or (command and words[0] == "/account"):
+    if [n for n in names if n not in _CARRIED_OUT or (n in ["load", "open_terminal"] and not pickers)] or (command and words[0] == "/account"):
         ops = [{"op": "send" if command else "hold"}]
         names = [ops[0]["op"]]
     out = []
@@ -162,6 +162,12 @@ def prompt_actions(state, layer = {}):
             out.append(_notice(op["text"]))
         elif name == "load":
             out += [{"do": "command_ran", "remember": True}] + open_picker("load")
+        elif name == "new_session":     # Command-N typed; the words after it name the session
+            out += [{"do": "command_ran", "remember": True}, {"do": "new_session", "name": op.get("text", "")}]
+        elif name == "open_terminal":
+            out += [{"do": "command_ran", "remember": True}, {"do": "open_terminal"}]
+        elif name == "close":           # Command-W without its question; the AI's last session is cleared
+            out += [{"do": "command_ran", "remember": True}, {"do": "close_session"}]
         elif name == "take_queue":
             out.append({"do": "take_queue"})
         elif name in ["hold", "release"] and state.get("too_long", False):
@@ -186,7 +192,7 @@ def prompt_actions(state, layer = {}):
             if _is_goal(text) and state.get("not_loaded", ""):
                 out.append(_notice(attachment_not_loaded_text(state["not_loaded"])))
                 continue
-            waits = state.get("uploading", False) and " ".join(text.split()) not in _NEVER_WAIT
+            waits = state.get("uploading", False) and " ".join(text.split()) not in _NEVER_WAIT and words[:1] != ["/stop"]
             out += (_sound("prompt_sent") if _is_goal(text) or not command else []) + [{"do": "send_draft", "after_files": waits}]
     return out
 
@@ -516,11 +522,17 @@ def test_refusals_and_commands():
         ("a question while files go", _press("Enter", "/usage", uploading = True), ["send_draft"]),
         ("a setting while files go", _press("Enter", "/model opus", uploading = True), ["send_draft+after"]),
         ("a stop while files go", _press("Enter", "/stop", uploading = True), ["send_draft"]),
-        ("a stop the server does not know while files go", _press("Enter", "/stop all", uploading = True), ["send_draft+after"]),
+        ("a stop of all while files go", _press("Enter", "/stop all", uploading = True), ["send_draft"]),
         ("a goal while files go", _press("Enter", "/goal win", uploading = True), [SEND_CUE, "send_draft+after"]),
         ("a goal", _press("Enter", "/goal win"), [SEND_CUE, "send_draft"]),
         ("a goal cleared", _press("Enter", "/goal clear"), ["send_draft"]),
-        ("a window command not carried out here yet", _press("Enter", "/new"), ["send_draft"]),
+        ("a window command not carried out here yet", _press("Enter", "/merge"), ["send_draft"]),
+        ("a new session", _press("Enter", "/new"), ["command_ran", "new_session"]),
+        ("a new session with a name", _press("Command+Enter", "/new release notes"), ["command_ran", "new_session"]),
+        ("a terminal", _press("Enter", "/terminal"), ["command_ran", "open_terminal"]),
+        ("a terminal in a window that draws none", _press("Enter", "/terminal", cards = False), ["send_draft"]),
+        ("the session closed", _press("Enter", "/close"), ["command_ran", "close_session"]),
+        ("every session closed", _press("Enter", "/close all"), ["send_draft"]),
         ("a path", _press("Enter", "/usr/local"), [HOLD_CUE, "hold"]),
         ("clear", _press("clear", "hi"), [CLEAR_CUE, "clear_prompt"]),
         ("clear of nothing", _press("clear"), ["clear_prompt"]),

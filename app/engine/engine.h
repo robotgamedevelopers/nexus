@@ -891,6 +891,8 @@ public:
     // A new session of the AI in front, like the one in view, shown once it is there and opened with the game's prompt
     // (Command-N; /new with `name`) (session_life.cpp).
     [[nodiscard]] sync::Status new_session(const std::string& name = {});
+    // The session in view closed at once, nothing asked; its AI's last one is cleared (/close).
+    [[nodiscard]] sync::Status close_shown_session();
     // An archived session of an AI's, open again and shown in the tab in front (session_life.cpp).
     [[nodiscard]] sync::Status load_session(std::uint64_t session_id);
     // One of the person's acts on a session, by its command's name (app/sync/session_action.h).
@@ -995,7 +997,7 @@ private:
     NewSession* new_page(std::uint64_t session_id);     // the page in view that has this number
     const NewSession* new_page(std::uint64_t session_id) const { return const_cast<UnifiedWindowEngine*>(this)->new_page(session_id); }
     void give_back_page(const NewSession& made, window::DraftState& to, window::DraftState page) const;
-    void leave_new_page(NewSession& made);      // what was entered there is the person's again, where they came from
+    void leave_new_page(NewSession& made, const char* end);      // what was entered there is the person's again, where they came from
     void fill_new_session(NewSession& made);    // it is made and listed: all of it goes there
     void wire_session_archive();
     struct LoadingSession {

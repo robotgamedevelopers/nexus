@@ -291,10 +291,9 @@ void UnifiedWindowEngine::send_draft(bool after_files) {
         return;
     }
     std::istringstream words(text);
-    std::string command, rest;
+    std::string command;
     words >> command;
-    // Only what the server carries out: it answers any other form with its usage, and stops nothing.
-    if (command == "/stop" && !(words >> rest)) cancel_uploads();
+    if (command == "/stop") cancel_uploads();     // whatever stands after it, it is a stop (workspace.star)
     if (send_prompt(sid, text, shell_.prompt_history_position(sid))) composer::clear_text(shell_.draft_for_session(sid));
     checkpoint_composers();
 }
@@ -372,7 +371,7 @@ std::vector<std::string> UnifiedWindowEngine::sending_bubbles(std::uint64_t sess
     if (const auto up = draft_uploads_.find(session_id); up != draft_uploads_.end()) out.push_back(up->second.shown);
     if (const auto waiting = after_uploads_.find(session_id); waiting != after_uploads_.end())
         for (const auto& next : waiting->second)
-            if (!goal_set_text(next.text).empty()) out.push_back(next.upload ? next.upload->shown : next.text);
+            if (!next.position || !goal_set_text(next.text).empty()) out.push_back(next.upload ? next.upload->shown : next.text);
     if (const auto* page = new_page(session_id)) {
         for (const auto& one : page->entered) {
             auto text = one.files ? composer::body(*one.files) : one.text;

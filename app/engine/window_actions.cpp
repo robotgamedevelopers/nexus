@@ -456,6 +456,7 @@ constexpr Action kActions[] = {
     {"command_ran", command_ran},
     {"load_session", load_session},
     {"new_session", new_session},
+    {"close_session", close_session},
     {"set_account", set_account},
     {"vault_open", vault_open},
     {"vault_point", vault_point},

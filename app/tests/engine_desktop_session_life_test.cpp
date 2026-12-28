@@ -140,6 +140,12 @@ struct Rig {
         desktop->window().route_input(in);
         require(desktop->window().flush_composer_checkpoint_for_test().ok(), "composer checkpoint written");
     }
+    // Enter holds it, and Enter again sends what is held.
+    void send(const std::string& text) {
+        type(text);
+        press(kEnter);
+        press(kEnter);
+    }
     const window::DraftState& draft(std::uint64_t sid) const { return desktop->shell().draft_for_session(sid); }
     void act(const char* command, std::uint64_t sid, const std::string& text = {}) {
         require(desktop->window().send_session_action(command, sid, text).is_ok(), "send the act");
@@ -375,8 +381,7 @@ void pressed_before_it_is_made(const char* root) {
     // No server has heard of it yet.
     require(r.shown() != old, "its page is in view at once");
     require(r.draft(r.shown()).text.empty(), "with an empty prompt");
-    r.type("for the new one");
-    r.press(kEnter);
+    r.send("for the new one");
     r.type("still typed");
     require(r.draft(old).text == "kept here" && r.draft(old).held_text.empty(), "the old session's prompt is as it was");
     require(r.desktop->pump_until([&] { return r.open_sessions().size() == 2 && r.shown() == r.open_sessions().front(); }), "it is made");
@@ -391,8 +396,7 @@ void pressed_before_it_is_made(const char* root) {
     // Command-W on the page: closed at the press, nothing asked, and the session is archived when it comes.
     r.press('n', kCommand);
     require(r.shown() != made && r.shown() != old, "another page");
-    r.type("never sent");
-    r.press(kEnter);
+    r.send("never sent");
     r.press('w', kCommand);
     require(!r.desktop->shell().archive_question_open() && r.shown() == made, "the page is gone, the session before it in view");
     require(r.draft(made).held_text == "never sent" && r.draft(made).text == "still typed", "what was entered there is held");
@@ -402,6 +406,42 @@ void pressed_before_it_is_made(const char* root) {
     r.desktop->pump();
     require(r.open_sessions().size() == 2 && r.is_open(old) && r.is_open(made) && r.shown() == made, "and no other is closed");
     require(r.snap(made).queue.size() == 1 && r.snap(old).queue.empty(), "and nothing more was sent");
+
+    // Another session picked before it is made: what was entered is held in that one, and the new one stays behind.
+    r.press('n', kCommand);
+    r.send("for later");
+    require(r.desktop->shell().select_session(r.desktop->tab("alpha").tab_id, old, 0).is_ok(), "the first is picked");
+    require(r.desktop->pump_until([&] { return r.open_sessions().size() == 3; }), "it is made");
+    r.desktop->pump();
+    require(r.shown() == old && r.draft(old).held_text == "for later" && r.draft(old).text == "kept here", "held where the person is");
+    require(r.snap(r.open_sessions().front()).queue.empty(), "and not sent");
+}
+
+// /new, with a name after it, and /close, which asks nothing; on the AI's last session it is /clear.
+void typed_new_and_close(const char* root) {
+    Rig r(root);
+    const auto first = r.shown();
+    r.type("/new release notes");
+    r.press(kEnter);
+    require(r.shown() != first && r.draft(first).text.empty(), "its page is in view, and the command has left the prompt");
+    require(r.desktop->pump_until([&] { return r.open_sessions().size() == 2 && r.shown() == r.open_sessions().front(); }), "it is made");
+    r.desktop->pump();
+    const auto made = r.shown();
+    require(sync::read_replicated_session_name(*r.desktop->window_sync(), made) == "release notes", "with its name");
+    r.send("some work");
+    r.desktop->pump();
+    r.type("/close");
+    r.press(kEnter);
+    require(!r.desktop->shell().archive_question_open(), "nothing is asked, though there is work in it");
+    require(r.desktop->pump_until([&] { return !r.is_open(made); }), "it is archived");
+    require(r.shown() == first, "the other is in view");
+    r.answer = true;
+    r.send("words");
+    require(r.desktop->pump_until([&] { return r.snap(first).transcript.size() >= 2; }), "it works");
+    r.type("/close");
+    r.press(kEnter);
+    require(r.desktop->pump_until([&] { return r.snap(first).transcript.empty(); }), "the last one is cleared");
+    require(r.is_open(first) && r.open_sessions().size() == 1, "and stays");
 }
 
 // Command-N: a session like the one in view, not like the AI's first, shown in its tab, its AI sent the opening the game
@@ -492,7 +532,8 @@ int main(int argc, char** argv) {
         a_new_session(argv[1]);
         an_account_billed_by_use(argv[1]);
         pressed_before_it_is_made(argv[1]);
-        std::cout << "desktop session life: 9/9 phases passed\n";
+        typed_new_and_close(argv[1]);
+        std::cout << "desktop session life: 10/10 phases passed\n";
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;

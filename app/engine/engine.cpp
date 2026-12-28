@@ -7053,6 +7053,8 @@ void UnifiedWindowEngine::checkpoint_roster_selection() {
             std::fprintf(stderr, "nexus window: the hide mode could not be saved: %s\n", kept.what.c_str());
     }
     if (!roster_selection_ready_ || awaiting_window_handover_) return;
+    // A page whose session is on its way has no number to keep: what was kept stands until it is made.
+    if (std::any_of(new_sessions_.begin(), new_sessions_.end(), [](const auto& made) { return made.on_page; })) return;
     const auto status = roster_selection_->save(shell_);
     if (!status.ok() && !reported_roster_selection_write_error_) {
         std::fprintf(stderr, "nexus window: could not save roster selection: %s\n", status.what.c_str());
@@ -7689,7 +7691,7 @@ Status UnifiedWindowEngine::save_handover(std::vector<std::uint8_t>& out) {
     for (auto& [sid, waiting] : std::exchange(after_uploads_, {}))
         for (auto& next : waiting) take_back_waiting(shell_.draft_for_session(sid), std::move(next));
     for (auto& made : new_sessions_)
-        if (made.on_page) leave_new_page(made);
+        if (made.on_page) leave_new_page(made, "left");
     auto shell_bytes = shell_.save_handover();
     if (!win_sync_) {
         out = std::move(shell_bytes);

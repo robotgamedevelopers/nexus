@@ -16,6 +16,12 @@ def opening_prompt(layer = {}):
 def new_session_failed(why):
     return "Could not make a session: " + why
 
+def new_page_given_back(end):
+    """What was entered on a new session's page, held where the person is now: the page was left, closed or refused before
+    its session was made."""
+    how = {"left": "Left the new session before it was made", "closed": "Closed the new session before it was made"}
+    return how.get(end, "The new session was not made") + ": what you entered is held, unsent."
+
 def test_opening_prompt():
     if opening_prompt() != "Let's begin" or opening_prompt({"theme_mode": "none"}) != "Let's begin":
         fail("the stock opening")

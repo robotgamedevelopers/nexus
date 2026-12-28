@@ -69,7 +69,7 @@ window's sync.
 
 An action is `{"do": name, ...}`; the table is `app/engine/window_actions.cpp`: `select_tab` (`id`), `move_tab` (`id`,
 `to`, `strip`, `select`), `arrange_tabs` (`tabs`, every tab as `[id, group]` in order), `menu_shown`, `menu_hidden`, `select_session` (`id`), `archive_lit` (`id`), `reload_dashboard`, `open_link` (`url`, a web address, in the system's browser), `zoom` (`steps`, the text scale), `sound` (`cue`), and the prompt's: `nudge`, `hold`, `release`
-(`interrupt`), `send_draft`, `take_queue`, `clear_prompt`, `prompt_notice` (`text`); and the pickers': `picker_open` (`kind`), `picker_point` (`value`), `picker_close`, `enter_command` (`text`), `command_ran` (`remember`), `load_session` (`id`), `set_account` (`name`). One the engine does not know is refused with a line in the log, and the rest go on.
+(`interrupt`), `send_draft`, `take_queue`, `clear_prompt`, `prompt_notice` (`text`); and the pickers': `picker_open` (`kind`), `picker_point` (`value`), `picker_close`, `enter_command` (`text`), `command_ran` (`remember`), `close_session`, `load_session` (`id`), `set_account` (`name`). One the engine does not know is refused with a line in the log, and the rest go on.
 
 Each part of the window is a module of its own, `scripts/views/window_<name>.star`, with `view(state, layer)`, its nodes,
 and `event(state, event, layer)`; `window.star` puts them together.

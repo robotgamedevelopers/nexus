@@ -181,7 +181,8 @@ void UnifiedWindowEngine::take_back_upload(std::uint64_t sid, DraftUpload upload
 void UnifiedWindowEngine::take_back_waiting(window::DraftState& draft, AfterUpload next) const {
     const auto order = next.upload ? next.upload->order : pressed_now();
     if (next.upload) window::composer::hold_again(draft, order, {}, std::move(next.upload->images));
-    if (!draft.text.empty() && !goal_set_text(next.text).empty()) window::composer::hold_again(draft, order, std::move(next.text));
+    // A message (one with no place in the commands' history) is held; a command is typed again.
+    if (!next.position || (!draft.text.empty() && !goal_set_text(next.text).empty())) window::composer::hold_again(draft, order, std::move(next.text));
     else window::composer::type_again(draft, std::move(next.text));
 }
 
@@ -195,9 +196,12 @@ std::uint64_t UnifiedWindowEngine::pressed_now() const {
 // wait for that.
 void UnifiedWindowEngine::send_after_uploads() {
     while (draft_uploads_.empty() && !after_uploads_.empty()) {
-        const auto first = std::min_element(after_uploads_.begin(), after_uploads_.end(), [](const auto& a, const auto& b) {
-            return a.second.front().pressed < b.second.front().pressed;
+        // What waits on the page of a session not yet made waits for that too (session_life.cpp).
+        const auto first = std::min_element(after_uploads_.begin(), after_uploads_.end(), [&](const auto& a, const auto& b) {
+            const bool a_page = new_page(a.first) != nullptr, b_page = new_page(b.first) != nullptr;
+            return a_page != b_page ? b_page : a.second.front().pressed < b.second.front().pressed;
         });
+        if (new_page(first->first) != nullptr) return;
         const auto sid = first->first;
         auto next = std::move(first->second.front());
         first->second.pop_front();
@@ -206,7 +210,7 @@ void UnifiedWindowEngine::send_after_uploads() {
             (void)start_upload(sid, std::move(*next.upload));
         } else {
             entering_for_him_ = next.entered_for_him;
-            if (!send_prompt(sid, next.text, next.position))
+            if (!send_prompt(sid, next.text, next.position) && next.position)
                 window::composer::type_again(shell_.draft_for_session(sid), std::move(next.text));
             entering_for_him_ = false;
         }
