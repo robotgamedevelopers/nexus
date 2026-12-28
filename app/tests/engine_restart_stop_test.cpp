@@ -149,12 +149,22 @@ struct Box {
         c.ai_name = ai;
         c.harness = harness;
         c.binary = "/bin/mock";
-        if (harness == dr::Harness::Antigravity) c.include_project_tools = false;
         c.project_dir = project;
         std::error_code ec;
         std::filesystem::create_directories(c.project_dir, ec);
-        if (!eng->drivers().create_or_update_session(c).is_ok()) return {};
-        if (!eng->drivers().start_driver(c.session_id).is_ok()) return {};
+        if (harness == dr::Harness::Antigravity) {
+            c.include_project_tools = false;
+            c.account_home = (std::filesystem::path(project) / "account").string();
+            std::filesystem::create_directories(c.account_home, ec);
+        }
+        if (const auto created = eng->drivers().create_or_update_session(c); !created.is_ok()) {
+            std::fprintf(stderr, "could not create fixture session: %s\n", created.message().c_str());
+            return {};
+        }
+        if (const auto started = eng->drivers().start_driver(c.session_id); !started.is_ok()) {
+            std::fprintf(stderr, "could not start fixture driver: %s\n", started.message().c_str());
+            return {};
+        }
         sessions.push_back(c.session_id);
         return c.session_id;
     }
