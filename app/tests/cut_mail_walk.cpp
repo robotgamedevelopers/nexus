@@ -79,6 +79,7 @@ struct World {
     std::unique_ptr<bus::BusEngine> bus;
     std::uint64_t from = 0, to = 0;
     std::string sid;
+    bool startup_replay_offered = false;
 
     ~World() { drop(); }
     void drop() {
@@ -90,6 +91,7 @@ struct World {
     }
     bool open() {
         if (!store::Store::open(fs, kDir, store::OpenOptions{}, st).is_ok()) return false;
+        startup_replay_offered = false;
         backend = std::make_unique<engine::A2StoreBusBackend>(*st);
         // As in engine startup, an exact open-turn claim must still have
         // real mail in the recovered bus. A later steer cannot stand in for it.
@@ -152,14 +154,21 @@ struct World {
                 std::fprintf(stderr, "cut_mail_walk: an attempt is both unwritten and possibly read\n");
                 return false;
             }
+            if (unwritten.empty() && maybe_read.empty()) continue;
             if (!bus->give_cut_turn_again(unwritten, maybe_read).ok) return false;
+            if (life == 0) continue;  // crash after the committed replay, before acknowledgement
+            if (!mgr->session(sid)->driver_alive && !bus->on_driver_exit(to).ok) return false;
+            if (!mgr->cut_gives_requeued(sid).is_ok()) return false;
         }
         // As in the engine, reconcile other interrupted deliveries after acknowledging exact replay.
-        if (!mgr->cut_gives_requeued(sid).is_ok()) return false;
         return bus->simulate_restart_recovery().ok;
     }
     // As UnifiedServerEngine::tick_bus.
     void settle() {
+        if (!startup_replay_offered) {
+            startup_replay_offered = true;
+            (void)bus->dispatch_cut_replays();
+        }
         for (int n = 0; n < 8; ++n) {
             clock.advance(10);
             (void)mgr->poll_session(sid, 0, clock.now_ms());
