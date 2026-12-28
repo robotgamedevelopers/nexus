@@ -12,6 +12,7 @@
 #include <string_view>
 #include <vector>
 
+#include "app/broker/ask_secret_tool.h"
 #include "app/broker/duty_tool.h"
 #include "app/broker/board_tools.h"
 #include "app/broker/json.h"
@@ -67,6 +68,10 @@ struct BrokerConfig {
     // Optional off-loop tool dispatcher. Returns true when accepted for deferred completion on the broker's owner
     // thread before destroying the broker; returns false for synchronous tools.
     std::function<bool(const CallerContext&, const std::string&, const JsonValue&, AsyncToolAnswer)> async_tool_call;
+    // nexus_ask_secret: asks the person for it, for the caller's own session. `done` is called once, at once or later, on
+    // the broker's owner thread and before the broker is destroyed, with the tool's words. Unset: the tool is not served.
+    using AskSecretDone = std::function<void(const std::string& said)>;
+    std::function<void(const CallerContext&, const AskSecretRequest&, AskSecretDone)> ask_secret;
     // Runs a planned nexus_ssh or nexus_github call off the loop (the engine's walled runner, row 1.12). True: `done`
     // is called once, on the broker's owner thread, before the broker is destroyed. False: nothing ran, and `why`
     // says what refused it. Unset: those tools take the synchronous process_runner path.
