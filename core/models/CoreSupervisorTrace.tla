@@ -47,7 +47,7 @@ Step(r) ==
                                                                  swapFromRunning, connUp, heldAlive, diskFull, ballast,
                                                                  enospcBricked, recordUnreadable, clobberedUnreadable, crashes,
                                                                  daemon, marked, shell, markDropped, keyReplaced, staleManifestKept, fromRefused>>
-      [] r.op = "cand_refused"            -> CandRefused
+      [] r.op = "cand_refused"            -> CandRefused /\ phase' = r.phase
       [] r.op = "lg_refused"              -> RestartLgRefused
       [] r.op = "lg_retry"                -> RetryRefused
       [] r.op = "power_loss"              -> PowerLoss
