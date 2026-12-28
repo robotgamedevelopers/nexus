@@ -162,7 +162,7 @@ RecoveryAfter(op) ==
     /\ recoveryOwed' = CASE op \in {"stop", "restart", "clear", "reopen"} \/ sent' > sent -> FALSE
                          [] op = "ends" -> recoveryOwed \/ (turn /\ ~stoppedTurn)
                          [] OTHER -> recoveryOwed
-    /\ stoppedTurn' = turn' /\ (op = "stop" \/ (stoppedTurn /\ sent' = sent))
+    /\ stoppedTurn' = (turn' /\ (op = "stop" \/ (stoppedTurn /\ sent' = sent)))
 
 Ops == {"submit", "take", "ok", "refused", "stop", "turn", "ends", "start", "restart", "reopen", "handover", "clear"}
 Step(op) ==
