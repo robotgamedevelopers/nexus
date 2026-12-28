@@ -76,10 +76,8 @@ bool plant_damaged_log(store::MemFs& mem, const std::string& dir, std::string& s
     CHECK(mem.read_whole(dir + "/log", damaged).is_ok());
     CHECK(!whole_batch_at(damaged, 0));
     CHECK(whole_batch_at(damaged, static_cast<std::size_t>(first_end)));
-    sentence = "nexus-server: store " + dir + ": DAMAGED: the log held 1 whole batch (" +
-               std::to_string(damaged.size()) +
-               " bytes cut) past a damaged one (seq 1 to seq 2); the cut bytes are kept in " + dir +
-               "/aside-log-0, and the store goes on from the batches before the damage";
+    sentence = "nexus-server: store " + dir + ": DAMAGED: saved changes seq 1 to seq 2 could not be read and are not in use, and the store "
+               "goes on from seq 0; " + std::to_string(damaged.size()) + " bytes are kept in " + dir + "/aside-log-0";
     return true;
 }
 

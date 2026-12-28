@@ -2,7 +2,9 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <functional>
 #include <string>
+#include <vector>
 
 namespace {
 
@@ -51,7 +53,6 @@ void expect_log_notice(const RecoveryReport& rep, const std::string& path, std::
                        const char* seq_range) {
     CHECK(rep.notice.find("DAMAGED:") != std::string::npos);
     CHECK(rep.notice.find(path) != std::string::npos);
-    CHECK(rep.notice.find("1 whole batch") != std::string::npos);
     CHECK(rep.notice.find(std::to_string(cut_bytes) + " bytes") != std::string::npos);
     CHECK(rep.notice.find(seq_range) != std::string::npos);
 }
@@ -106,6 +107,12 @@ void test_damaged_batch_is_set_aside_and_open_succeeds() {
     CHECK(s->close().is_ok());
     s.reset();
     RecoveryReport again;
+    CHECK(Store::open(mem, "aside", OpenOptions{}, s, &again).is_ok());
+    CHECK(again.notice == rep.notice);      // nobody was told yet
+    CHECK(s->notice_told().is_ok());
+    CHECK(s->close().is_ok());
+    mem.clean_reboot();
+    again = {};
     CHECK(Store::open(mem, "aside", OpenOptions{}, s, &again).is_ok());
     CHECK(again.notice.empty());
     CHECK(!s->get("made", "alpha").has_value());
@@ -219,12 +226,178 @@ void test_damaged_snapshot_is_refused() {
     std::printf("  PASS test_damaged_snapshot_is_refused\n");
 }
 
+// A store that is damaged in one way, and what a person may find of each saved change afterwards.
+struct Damage {
+    const char* name;
+    std::function<void(MemFs&)> strike;
+};
+
+const std::string kDir = "all";
+
+// Four saved changes: the first `in_snapshot` of them in a snapshot, the rest in the log. ends[i]: the log's length after change i.
+MemFs four_changes(int in_snapshot, std::vector<std::uint64_t>& ends) {
+    MemFs mem;
+    OpenOptions opts;
+    opts.auto_compact_bytes = 0;
+    std::unique_ptr<Store> s;
+    CHECK(Store::open(mem, kDir, opts, s).is_ok());
+    ends.assign(1, 0);
+    for (int i = 1; i <= 4; ++i) {
+        CHECK(s->transact([&](Transaction& tx) { return tx.put("made", std::to_string(i), bytes_of("change")); }).is_ok());
+        if (i == in_snapshot) CHECK(s->compact().is_ok());
+        ends.push_back(mem.durable_size(kDir + "/log"));
+    }
+    CHECK(s->close().is_ok());
+    return mem;
+}
+
+// Every saved change is there, or the notice names it; and none that follows a missing one is applied.
+void expect_told(Store& s, const RecoveryReport& rep, const std::string& what) {
+    int missing = 0;
+    for (int i = 1; i <= 4; ++i) {
+        if (s.get("made", std::to_string(i))) {
+            if (missing != 0) std::fprintf(stderr, "%s: change %d without %d\n", what.c_str(), i, missing);
+            CHECK(missing == 0);
+        } else if (missing == 0) {
+            missing = i;
+        }
+    }
+    CHECK(s.seq() == static_cast<std::uint64_t>(missing == 0 ? 4 : missing - 1));
+    if (missing == 0) return;
+    const std::string from = "saved changes seq " + std::to_string(missing);
+    const std::string range = missing == 4 ? from + " could not" : from + " to seq 4 could not";
+    const bool said = rep.notice.find(range) != std::string::npos ||
+                      rep.notice.find("changes saved last may be missing") != std::string::npos;
+    if (!said) std::fprintf(stderr, "%s: change %d on is missing and the notice is: %s\n", what.c_str(), missing, rep.notice.c_str());
+    CHECK(said);
+}
+
+// Each damage, the open ended at each of its steps by a power cut, or a write or a sync that failed there; then opened again.
+void test_no_saved_change_is_lost_silently() {
+    int runs = 0;
+    for (const int in_snapshot : {0, 1, 2}) {
+        std::vector<std::uint64_t> ends;
+        const MemFs whole = four_changes(in_snapshot, ends);
+        std::vector<Damage> damages;
+        for (std::size_t i = 1; i < ends.size(); ++i) {
+            if (ends[i] == 0 || static_cast<int>(i) <= in_snapshot) continue;
+            const std::uint64_t at = static_cast<int>(i) == in_snapshot + 1 ? 0 : ends[i - 1];
+            damages.push_back({"a header", [at](MemFs& m) { m.corrupt_durable(kDir + "/log", at + 9, 0x5Au); }});
+            damages.push_back({"a payload", [at](MemFs& m) { m.corrupt_durable(kDir + "/log", at + 33, 0x5Au); }});
+            damages.push_back({"cut inside", [at](MemFs& m) { CHECK(m.truncate_and_sync(kDir + "/log", at + 40).is_ok()); }});
+            if (at != 0) damages.push_back({"cut before", [at](MemFs& m) { CHECK(m.truncate_and_sync(kDir + "/log", at).is_ok()); }});
+        }
+        damages.push_back({"the floor", [](MemFs& m) { m.corrupt_durable(kDir + "/log.floor", 5, 0x5Au); }});
+        damages.push_back({"the floor and the end", [&](MemFs& m) {
+            m.corrupt_durable(kDir + "/log.floor", 5, 0x5Au);
+            m.corrupt_durable(kDir + "/log", ends[4] - 1, 0x5Au);
+        }});
+        for (const Damage& d : damages) {
+            for (const int how : {0, 1, 2}) {
+                for (int step = 0;; ++step) {
+                    MemFs mem = whole;
+                    d.strike(mem);
+                    int n = 0;
+                    bool struck = false;
+                    if (how == 0) {
+                        mem.set_step_observer([&](const char*, const std::string&) {
+                            if (n++ == step) {
+                                struck = true;
+                                mem.kill();
+                            }
+                        });
+                    } else if (how == 1) {
+                        mem.fail_next_write(step + 1);
+                    } else {
+                        mem.fail_next_sync(step + 1);
+                    }
+                    OpenOptions opts;
+                    opts.auto_compact_bytes = 0;
+                    std::unique_ptr<Store> s;
+                    RecoveryReport first;
+                    const Status st = Store::open(mem, kDir, opts, s, &first);
+                    const std::string what = std::string(d.name) + ", snapshot " + std::to_string(in_snapshot) + ", how " +
+                                             std::to_string(how) + ", step " + std::to_string(step) + ", first open: " + st.message();
+                    if (how != 0) struck = !st.is_ok();
+                    if (st.is_ok()) expect_told(*s, first, what);
+                    // Nobody was told by the first: it ended. The second says it all.
+                    if (s) s->close();
+                    s.reset();
+                    mem.set_step_observer(nullptr);
+                    mem.crash(MemFs::CrashPlan{});
+                    RecoveryReport second;
+                    const Status again = Store::open(mem, kDir, opts, s, &second);
+                    if (!again.is_ok()) std::fprintf(stderr, "%s; second: %s\n", what.c_str(), again.message().c_str());
+                    CHECK(again.is_ok());
+                    expect_told(*s, second, what + ", second");
+                    // It is a store as any other: it saves, and holds it.
+                    const std::uint64_t before = s->seq();
+                    CHECK(s->transact([](Transaction& tx) { return tx.put("made", "after", bytes_of("x")); }).is_ok());
+                    CHECK(s->close().is_ok());
+                    mem.crash(MemFs::CrashPlan{});
+                    CHECK(Store::open(mem, kDir, opts, s).is_ok());
+                    CHECK(s->seq() == before + 1 && s->get("made", "after"));
+                    ++runs;
+                    if (!struck) break;
+                    CHECK(step < 200);
+                }
+            }
+        }
+    }
+    std::printf("  PASS test_no_saved_change_is_lost_silently (%d runs)\n", runs);
+}
+
+// What is kept aside is every byte that was cut.
+void test_a_retried_open_keeps_one_copy() {
+    std::vector<std::uint64_t> ends;
+    MemFs mem = four_changes(1, ends);
+    mem.corrupt_durable(kDir + "/log", ends[2] + 33, 0x5Au);
+    std::unique_ptr<Store> s;
+    for (int i = 0; i < 5; ++i) {
+        // The log cannot be cut: tried again every few seconds, as core does.
+        int seen = 0;
+        mem.set_step_observer([&](const char* what, const std::string&) {
+            if (std::string(what) == "syncdir" && ++seen == 1) mem.kill();
+        });
+        CHECK(!Store::open(mem, kDir, OpenOptions{}, s).is_ok());
+        mem.set_step_observer(nullptr);
+        mem.crash(MemFs::CrashPlan{});
+    }
+    std::vector<std::string> names;
+    CHECK(mem.list(kDir, names).is_ok());
+    int logs = 0, notes = 0;
+    for (const auto& n : names) {
+        if (n.rfind("aside-log-", 0) == 0) ++logs;
+        if (n.rfind("aside-note-", 0) == 0) ++notes;
+    }
+    CHECK(logs == 1 && notes == 1);
+    std::printf("  PASS test_a_retried_open_keeps_one_copy\n");
+}
+
+// A log that begins past 1 beside no snapshot: a full store would open empty.
+void test_a_missing_snapshot_is_refused() {
+    std::vector<std::uint64_t> ends;
+    MemFs mem = four_changes(2, ends);
+    CHECK(mem.remove(kDir + "/snapshot").is_ok());
+    CHECK(mem.sync_dir(kDir).is_ok());
+    Bytes before, after;
+    CHECK(mem.read_whole(kDir + "/log", before).is_ok());
+    std::unique_ptr<Store> s;
+    const Status st = Store::open(mem, kDir, OpenOptions{}, s);
+    CHECK(!st.is_ok() && st.message().find("snapshot") != std::string::npos && st.message().find("missing") != std::string::npos);
+    CHECK(mem.read_whole(kDir + "/log", after).is_ok() && after == before);
+    std::printf("  PASS test_a_missing_snapshot_is_refused\n");
+}
+
 } // namespace
 
 int main() {
     test_damaged_batch_is_set_aside_and_open_succeeds();
     test_good_prefix_is_applied_and_the_hole_is_not();
     test_damaged_snapshot_is_refused();
+    test_no_saved_change_is_lost_silently();
+    test_a_retried_open_keeps_one_copy();
+    test_a_missing_snapshot_is_refused();
     std::printf("store_aside: ALL PASSED (%d assertions)\n", g_checks);
     return 0;
 }

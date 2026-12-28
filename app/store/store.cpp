@@ -447,6 +447,11 @@ Status Store::open(Fs& fs, std::string dir, OpenOptions opts, std::unique_ptr<St
     return Status::ok();
 }
 
+Status Store::notice_told() {
+    std::lock_guard<std::mutex> g(mu_);
+    return closed_ || opts_.read_only ? Status::ok() : journal_.notice_told();
+}
+
 Status Store::close() {
     std::lock_guard<std::mutex> g(mu_);
     if (closed_) {

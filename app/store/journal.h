@@ -30,6 +30,9 @@ namespace nexus::app::store {
 //             snapshot that fits SNA2 is still written as SNA2, so a build that knows only SNA2 reads it.
 //   log.floor  24-byte committed byte floor: [u32 magic "JLF1"][u64 seq][u64 log_bytes][u32 crc].
 //              A snapshot at or past seq supersedes this floor. Older writers ignore this sidecar.
+//   aside-log-<offset>   the bytes from that offset on of a log that was found damaged, kept when the log was cut there.
+//   aside-note-<offset>  what was lost with them, in words, written before the log is cut. aside-told-<offset> once a
+//                        person has been told (notice_told). ".1", ".2" when the name is taken.
 //   snapshot.tmp, log.new, log.floor.tmp   temporaries cleaned on writable open.
 class Journal {
 public:
@@ -71,7 +74,7 @@ public:
         std::vector<Batch> batches;
         std::uint64_t truncated_tail_bytes = 0;
         bool recovered_from_covered_snapshot = false;
-        // Same sentence fprintf'd when a damaged log is kept aside. Empty when nothing was.
+        // What this open and earlier ones kept aside of a damaged log and nobody was told of yet, one line each.
         std::string notice;
     };
 
@@ -99,6 +102,8 @@ public:
 
     Status open(std::uint16_t reader_major, bool read_only, Recovery& out);
     // Called after Store has validated and replayed all recovered records.
+    // The notice has reached the person, and that is stored: later opens say it no more.
+    Status notice_told();
     Status protect_recovered_log();
     Status commit_batch(std::uint64_t seq, std::uint16_t min_reader_major, std::uint32_t op_count,
                         ByteSpan payload);
@@ -123,8 +128,9 @@ private:
     Status check_writable() const;
     Status check_log_size() const;
     Status publish_floor(std::uint64_t seq, std::uint64_t bytes);
-    // Copy `bytes` to `aside_name` and sync the directory before the caller truncates the log.
-    Status keep_log_aside(const std::string& aside_name, ByteSpan bytes, const std::string& sentence, Recovery& out);
+    Status keep_aside(const std::vector<std::string>& names, std::uint64_t offset, ByteSpan bytes, const std::string& what);
+    Status read_notes(Recovery& out);
+    std::vector<std::string> notes_;    // the note files behind Recovery::notice
     bool needs_floor_ = false;
     bool has_floor_ = false;
 

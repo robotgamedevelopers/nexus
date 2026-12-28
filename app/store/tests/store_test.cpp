@@ -46,9 +46,9 @@ std::string str_of(const Bytes& b) {
 std::string committed_tail_sentence(const std::string& dir, const std::string& aside, std::uint64_t cut_bytes,
                                     std::uint64_t seq) {
     return "nexus-server: store " + dir +
-           ": DAMAGED: the last change saved was damaged and is not in use (1 whole batch, " +
-           std::to_string(cut_bytes) + " bytes cut, seq " + std::to_string(seq) + " to seq " + std::to_string(seq) +
-           "); it is kept in " + dir + "/" + aside + ", and the store goes on from the batches before that change";
+           ": DAMAGED: saved changes seq " + std::to_string(seq) +
+           " could not be read and are not in use, and the store goes on from seq " + std::to_string(seq - 1) + "; " +
+           std::to_string(cut_bytes) + " bytes are kept in " + dir + "/" + aside;
 }
 
 
@@ -681,7 +681,6 @@ void test_mid_log_corruption_fails_loudly() {
         CHECK(!reopened->get("t", "k1").has_value());
         CHECK(!reopened->get("t", "k2").has_value());
         CHECK(rep.notice.find("DAMAGED:") != std::string::npos);
-        CHECK(rep.notice.find("1 whole batch") != std::string::npos);
         CHECK(rep.notice.find("seq 1 to seq 2") != std::string::npos);
         CHECK(rep.notice.find(std::to_string(cut.size()) + " bytes") != std::string::npos);
         Bytes kept;
@@ -841,8 +840,8 @@ void test_committed_log_floor_and_restore() {
     const auto check_refusal = [&] {
         Bytes damaged;
         CHECK(mem.read_whole("floor/log", damaged).is_ok());
-        for (bool read_only : {true, false}) {
-            opts.read_only = read_only;
+        {
+            opts.read_only = true;
             const Status st = Store::open(mem, "floor", opts, s);
             CHECK(st.code() == Status::Code::Failed);
             CHECK(st.message().find("committed") != std::string::npos);
@@ -857,10 +856,22 @@ void test_committed_log_floor_and_restore() {
         CHECK(mem.write_new("floor/log", ByteSpan(full).subspan(0, bytes)).is_ok());
         CHECK(mem.sync_dir("floor").is_ok());
         check_refusal();
+        opts.read_only = false;
+        // A server opens what there is, and names what is not.
+        MemFs shorter = mem;
+        RecoveryReport told;
+        CHECK(Store::open(shorter, "floor", opts, s, &told).is_ok());
+        const std::uint64_t kept = bytes == 0 ? 1 : bytes == boundary ? 2 : 3;
+        CHECK(s->seq() == kept);
+        CHECK(told.notice.find("saved changes seq " + std::to_string(kept + 1)) != std::string::npos);
+        CHECK(s->close().is_ok());
+        s.reset();
     }
     CHECK(mem.remove("floor/log").is_ok());
     CHECK(mem.sync_dir("floor").is_ok());
+    opts.read_only = true;
     CHECK(Store::open(mem, "floor", opts, s).code() == Status::Code::Failed);
+    opts.read_only = false;
     CHECK(mem.read_whole("floor/log", actual).code() == Status::Code::NotFound);
 
     CHECK(mem.write_new("floor/log", full).is_ok());
@@ -1104,7 +1115,7 @@ void test_committed_damaged_tail_aside_stops() {
         CHECK(mem.read_whole("kept/" + aside_base, kept_aside).is_ok() && kept_aside == tail);
         RecoveryReport rep;
         CHECK(Store::open(mem, "kept", opts, s, &rep).is_ok());
-        CHECK(rep.notice == committed_tail_sentence("kept", aside_base + ".1", cut_bytes, 4));
+        CHECK(rep.notice == committed_tail_sentence("kept", aside_base, cut_bytes, 4));
         CHECK(s->seq() == 3);
         CHECK(s->get("fleet_machine", "one") && s->get("fleet_machine", "three"));
         CHECK(!s->get("fleet_machine", "four") && !s->get("fleet_history", "four"));
@@ -1138,7 +1149,9 @@ void test_committed_damaged_tail_aside_stops() {
         CHECK(mem.read_whole("kept/log.floor", got).code() == Status::Code::NotFound);
         Bytes kept_aside;
         CHECK(mem.read_whole("kept/" + aside_base, kept_aside).is_ok() && kept_aside == tail);
-        CHECK(Store::open(mem, "kept", opts, s).is_ok());
+        RecoveryReport rep;
+        CHECK(Store::open(mem, "kept", opts, s, &rep).is_ok());
+        CHECK(rep.notice == committed_tail_sentence("kept", aside_base, cut_bytes, 4));
         CHECK(s->seq() == 3);
         CHECK(s->get("fleet_machine", "three") && !s->get("fleet_machine", "four"));
         CHECK(mem.read_whole("kept/log", got).is_ok() && got == src.prefix);

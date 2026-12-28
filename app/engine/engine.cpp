@@ -3498,10 +3498,11 @@ void UnifiedServerEngine::announce_store_log_damage() {
     }
     const std::string& sid = !admin_sid.empty() ? admin_sid : first_sid;
     if (sid.empty()) return;
-    // The report sentence unchanged: batches, bytes, and seq range. No clock is added.
-    if (drivers_->append_mid_turn_notice(sid, store_log_damage_notice_).is_ok()) {
-        store_log_damage_told_ = true;
-    }
+    if (!drivers_->append_mid_turn_notice(sid, store_log_damage_notice_).is_ok()) return;
+    store_log_damage_told_ = true;
+    // The line is stored now. Until here every open says it again, whatever ended the one before.
+    if (const auto told = store_->notice_told(); !told.is_ok())
+        std::fprintf(stderr, "nexus-server: the next start says this again: %s\n", told.message().c_str());
 }
 
 void UnifiedServerEngine::close() {
