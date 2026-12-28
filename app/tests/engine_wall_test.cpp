@@ -277,19 +277,24 @@ int net_probe_driver_main() {
     return 0;
 }
 
-int listen_loopback(std::uint16_t& port) {
+#endif
+
+#if !defined(_WIN32)
+int listen_loopback(std::uint16_t& port, std::uint16_t at = 0) {
     const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
     struct sockaddr_in a{};
     a.sin_family = AF_INET;
     a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    a.sin_port = 0;
+    a.sin_port = htons(at);
     if (fd < 0 || ::bind(fd, reinterpret_cast<struct sockaddr*>(&a), sizeof a) != 0 || ::listen(fd, 8) != 0) return -1;
     socklen_t len = sizeof a;
     (void)::getsockname(fd, reinterpret_cast<struct sockaddr*>(&a), &len);
     port = ntohs(a.sin_port);
     return fd;
 }
+#endif
 
+#if defined(__linux__)
 bool read_exact_timeout(int fd, char* buf, std::size_t n, int ms) {
     std::size_t got = 0;
     while (got < n) {
@@ -915,7 +920,10 @@ void test_walled_job_and_driver_enforcement() {
     {
         std::uint16_t ok_port = 0, bad_port = 0;
         const int ok_l = listen_loopback(ok_port);
-        const int bad_l = listen_loopback(bad_port);  // listening too: only the wall can refuse the connect
+        // Listening too: only the wall can refuse the connect. Below the range of ports the system gives, which Antigravity
+        // may connect to (its own language server listens there).
+        int bad_l = -1;
+        for (std::uint16_t at = 20000; bad_l < 0 && at < 20200; ++at) bad_l = listen_loopback(bad_port, at);
         CHECK(ok_l >= 0 && bad_l >= 0);
         int sp[2] = {-1, -1};
         CHECK(::socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sp) == 0);
@@ -2294,6 +2302,54 @@ done
                         "echo DRIVER_ACCOUNT_HOME_WALL_OK\n");
                     ::chmod(drv_probe_sh.c_str(), 0755);
 
+                    // Antigravity's own language server listens on the loopback, and agy connects to it (v1
+                    // antigravity_account.py:180-181, 315-321). No other harness's driver may listen at all.
+                    for (const drv::Harness h : {drv::Harness::Antigravity, drv::Harness::Claude, drv::Harness::Codex,
+                                                 drv::Harness::Grok, drv::Harness::Muse}) {
+                        const std::string harness(drv::harness_name(h));
+                        const fs::path home = prod_state / "harness" / harness / "ada";
+                        fs::create_directories(home, ec);
+                        ::chmod(home.c_str(), 0700);
+                        drv::SessionConfig lcfg;
+                        lcfg.session_id = "listens-" + harness;
+                        lcfg.ai_name = "ada";
+                        lcfg.account = "acct1";
+                        lcfg.harness = h;
+                        lcfg.binary = g_self_exe;
+                        lcfg.account_home = home.string();
+                        lcfg.project_dir = ada_work.string();
+                        lcfg.memory_dir = ada_mem.string();
+                        lcfg.read_dirs = {fs::path(g_self_exe).parent_path().string()};
+                        lcfg.include_project_tools = false;
+                        drv::HarnessLaunchOptions lo;
+                        lo.harness = h;
+                        lo.wall.read_dirs = lcfg.read_dirs;
+                        std::vector<std::string> largv = {g_self_exe, "--listen-probe"};
+                        std::map<std::string, std::string> lenv = {{"PATH", "/usr/bin:/bin"}};
+                        std::vector<int> lfds;
+                        const auto lst = custom_enf.wrap_driver(lcfg, lo, largv, lfds, &lenv);
+                        CHECK(lst.is_ok());
+                        if (!lst.is_ok()) {
+                            std::fprintf(stderr, "listen probe, %s: %s\n", harness.c_str(), lst.message().c_str());
+                            continue;
+                        }
+                        core::held::SpawnRequest lreq;
+                        lreq.directory = lcfg.project_dir;
+                        lreq.argv = largv;
+                        lreq.inherit_environment = false;
+                        for (const auto& [k, v] : lenv) lreq.environment.push_back(k + "=" + v);
+                        for (int fd : lfds) {
+                            lreq.channels.push_back(
+                                {{fd}, "plan", core::platform::Handle(::dup(fd)), core::platform::Handle(fd)});
+                        }
+                        std::string said;
+                        CHECK(run_wrapped_spawn(lreq, said) == 0);
+                        const bool may = h == drv::Harness::Antigravity;
+                        const bool right = said.find(may ? "LISTENS=1 errno=0 THROUGH=1" : "LISTENS=0") != std::string::npos;
+                        CHECK(right);
+                        if (!right) std::fprintf(stderr, "listen probe, %s said: %s\n", harness.c_str(), said.c_str());
+                    }
+
                     auto run_live_driver_case = [&](drv::Harness h, const char* sub, const std::string& acct_name,
                                                     const std::string& acct_home_path, bool empty_home) {
                         drv::SessionConfig dcfg;
@@ -3171,8 +3227,29 @@ done
 
 }  // namespace
 
+#if !defined(_WIN32)
+// A program that listens on a port the system gives it, on the loopback, and connects to itself, as Antigravity's agy does.
+int listen_probe_main() {
+    std::uint16_t port = 0;
+    const int l = listen_loopback(port);
+    const int why = errno;
+    const int c = l >= 0 ? ::socket(AF_INET, SOCK_STREAM, 0) : -1;
+    struct sockaddr_in a{};
+    a.sin_family = AF_INET;
+    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    a.sin_port = htons(port);
+    bool through = c >= 0 && ::connect(c, reinterpret_cast<struct sockaddr*>(&a), sizeof a) == 0;
+    const int s = through ? ::accept(l, nullptr, nullptr) : -1;
+    char b = 0;
+    through = s >= 0 && ::write(c, "x", 1) == 1 && ::read(s, &b, 1) == 1 && b == 'x';
+    std::printf("LISTENS=%d errno=%d THROUGH=%d\n", l >= 0 ? 1 : 0, l >= 0 ? 0 : why, through ? 1 : 0);
+    return 0;
+}
+#endif
+
 int main(int argc, char** argv) {
 #if !defined(_WIN32)
+    if (argc == 2 && std::strcmp(argv[1], "--listen-probe") == 0) return listen_probe_main();
     if (argc >= 2 && std::strcmp(argv[1], "--write-root-probe") == 0) {
         return write_root_probe_main(argc, argv);
     }
