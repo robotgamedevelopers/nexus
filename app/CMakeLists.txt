@@ -1846,6 +1846,11 @@ if(NEXUS_UNIFIED_ENGINE)
                 engine_tlc(app_engine_tlc_committed_start_trace_${start_seed} StartDefinitionTrace StartDefinitionTrace.cfg pass
                            WALK app_start_definition_walk DATA StartDefinitionTraceData SEED ${start_seed} STEPS 300)
             endforeach()
+            engine_tlc(app_engine_tlc_committed_start_trace_cancelled_reopen StartDefinitionTrace StartDefinitionTrace.cfg pass
+                       WALK app_start_definition_walk DATA StartDefinitionTraceData SEED 0 STEPS 8)
+            engine_tlc(app_engine_tlc_committed_start_trace_cancelled_reopen_wake StartDefinitionTrace StartDefinitionTrace.cfg
+                       invariant PROPERTY Matches
+                       WALK app_start_definition_walk DATA StartDefinitionTraceData SEED 0 STEPS 8 FAULTY cancelled-reopen-wake)
             engine_tlc(app_engine_tlc_committed_start_trace_bad StartDefinitionTrace StartDefinitionTrace.cfg
                        invariant PROPERTY Matches
                        WALK app_start_definition_walk DATA StartDefinitionTraceData SEED 1 STEPS 120 FAULTY extra-spawn)
