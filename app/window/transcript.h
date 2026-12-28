@@ -128,7 +128,7 @@ struct QuotedImageRef {
     ImageHeader header;
     // A clipboard or drop file. Defaults leave an existing aggregate a ready image.
     QuotedFileState file_state = QuotedFileState::Ready;
-    std::string file_error;
+    std::string file_error{};
     std::uint64_t file_load = 0;
 };
 
