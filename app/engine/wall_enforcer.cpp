@@ -2284,7 +2284,8 @@ Status place_keep_out(const std::vector<std::string>& kept_out, wall::WallPolicy
 // round the whole process, 2.1.311 keeps its files in the long directory too and only makes no socket directory there
 // (mini-m5, 2026-12-24). So, as v1: short, by /tmp's real path, private to this login, and one an AI, named by its own
 // temporary directory (FNV-1a).
-Status claude_short_tmp(const std::string& tmp, std::string& out) {
+// `look_only`: its path, and nothing made.
+Status claude_short_tmp(const std::string& tmp, bool look_only, std::string& out) {
     std::string of = tmp;
     while (of.size() > 1 && of.back() == '/') of.pop_back();
     std::uint32_t h = 2166136261u;
@@ -2292,6 +2293,10 @@ Status claude_short_tmp(const std::string& tmp, std::string& out) {
     char name[16];
     std::snprintf(name, sizeof(name), "/nx-%08x", h);
     char real[PATH_MAX];
+    if (look_only) {
+        out = std::string(::realpath("/tmp", real) != nullptr ? real : "/tmp") + name;
+        return Status{};
+    }
     // Made, or found, private (0700) and this login's, and never through a link; a mode the AI widened is put back.
     return ensure_owned_0700_subdir(::realpath("/tmp", real) != nullptr ? real : "/tmp", name + 1, false, out);
 }
@@ -2945,7 +2950,7 @@ drivers::Status PlatformWallEnforcer::wrap_driver(const drivers::SessionConfig& 
     if (driver_env != nullptr && scfg.harness == drivers::Harness::Claude) {
         const auto tmp = driver_env->find("TMPDIR");
         if (tmp != driver_env->end() && !tmp->second.empty()) {
-            if (const Status cs = claude_short_tmp(tmp->second, claude_tmp); !cs.ok()) return drivers::Status::refused(cs.what);
+            if (const Status cs = claude_short_tmp(tmp->second, lopts.look_only, claude_tmp); !cs.ok()) return drivers::Status::refused(cs.what);
             (*driver_env)["CLAUDE_CODE_TMPDIR"] = claude_tmp;
             pspec.extra_write_dirs.push_back(claude_tmp);
         }
