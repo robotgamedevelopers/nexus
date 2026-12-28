@@ -466,6 +466,58 @@ void test_crash_is_unknown_and_repeats() {
     CHECK(r.snap().ended.block().find("possibly repeated (nexus restarted before") != std::string::npos);
 }
 
+void test_crash_seals_saved_reply_once() {
+    Rig r;
+    r.start();
+    std::uint64_t cut_turn = 0;
+    CHECK(r.mgr->submit_prompt("a", "peer prompt", &cut_turn, true, r.now).is_ok());
+    CHECK(cut_turn != 0 && r.snap().open_turn_is_peer);
+    const std::string partial = "Partial reply before the crash.\n";
+    r.host.enqueue_stdout_all(proto::encode_driver_message(proto::Text{cut_turn, partial}));
+    r.poll(0);
+    // Storing a queued prompt also checkpoints the unsealed reply without ending its turn.
+    CHECK(r.prompt("next prompt") == 0);
+    st::Bytes raw;
+    SessionSnapshot stored;
+    CHECK(r.store->try_get_bytes(DriverSessionManager::kSessionKind, "a", raw));
+    CHECK(decode_session_record(st::ByteSpan(raw), stored).is_ok());
+    CHECK(stored.open_turn == cut_turn && stored.open_turn_is_peer && stored.growing_text == partial);
+
+    const std::string fresh = "A separate reply on the next turn.\n";
+    const auto check_replies = [&](std::uint64_t next_turn) {
+        CHECK(r.snap().growing_text.empty());
+        std::size_t replies = 0;
+        for (const auto& item : r.snap().transcript) {
+            if (item.kind != SessionSnapshot::TranscriptItem::Kind::AiText) continue;
+            if (replies++ == 0) {
+                CHECK(item.turn == cut_turn && item.peer && item.text == partial);
+            } else {
+                CHECK(item.turn == next_turn && !item.peer && !item.continues && item.text == fresh);
+            }
+        }
+        CHECK(replies == (next_turn == 0 ? 1u : 2u));
+    };
+    for (int i = 0; i < 2; ++i) {
+        // Lose the server without a stop checkpoint, then reopen the same store.
+        r.mgr.reset();
+        r.store.reset();
+        r.open();
+        CHECK(r.snap().open_turn == 0);
+        check_replies(0);
+    }
+
+    r.poll(1);
+    r.poll(1);
+    CHECK(r.snap().open_turn > cut_turn && r.snap().open_turn_is_wake);
+    r.done(r.snap().open_turn);
+    const std::uint64_t next_turn = r.snap().open_turn;
+    CHECK(next_turn > cut_turn && !r.snap().open_turn_is_wake && !r.snap().open_turn_is_peer);
+    CHECK(r.written.back().find("next prompt") != std::string::npos);
+    r.host.enqueue_stdout_all(proto::encode_driver_message(proto::Text{next_turn, fresh}));
+    r.done(next_turn);
+    check_replies(next_turn);
+}
+
 // nexus_own: the list names each notice and its conversation, and the release takes it off by that id, for that AI only,
 // its lines in the answer; across a restart it stays off.
 void test_list_and_release() {
@@ -829,6 +881,7 @@ int main(int argc, char** argv) {
     test_stop_waits_for_jobs(true);
     test_upgrade_waits_for_job_cleanup();
     test_crash_is_unknown_and_repeats();
+    test_crash_seals_saved_reply_once();
     test_list_and_release();
     test_swap_carries_the_jobs();
     test_reused_root_pid_is_not_the_driver();
