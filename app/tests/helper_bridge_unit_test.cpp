@@ -465,11 +465,102 @@ void test_v1_schemas_typed_fields_grants_and_ports(const fs::path& base) {
                      .immediate.refused,
                  "non-admin --brief-file outside workspace refused");
 
+        // A file still to be written is the AI's own to name; a link to nowhere, another place, or a directory for --repo is not.
+        {
+            const auto sprint_call = [&](const std::string& words) {
+                return broker::prepare_nova_bridge_call(
+                    non_admin, "nexus_sprint", parse_obj("{\"action\":\"show\",\"args\":[" + words + "]}"), policy, dir, env);
+            };
+            const auto fresh = sprint_call(R"("--out","new.txt")");
+            HB_CHECK(!fresh.has_immediate, "a new file in the AI's own directory");
+            const fs::path own = fs::path(sprint_call(R"("c1")").working_directory);
+            HB_CHECK(!fresh.has_immediate && fs::path(fresh.argv_after_bin[2]) == fs::canonical(own) / "new.txt", "by its whole path");
+            std::error_code link_ec;
+            fs::create_symlink(base / "not_there_yet", own / "dangling", link_ec);
+            HB_CHECK(!link_ec && sprint_call(R"("--out","dangling")").has_immediate, "a link to nowhere is refused");
+            HB_CHECK(sprint_call(R"("--repo",".")").has_immediate && sprint_call(R"("--repo=/tmp/x")").has_immediate, "no directory for --repo");
+            HB_CHECK(!sprint_call(R"("--repo","robotgamedevelopers/nexus")").has_immediate, "a repository by its name");
+        }
+
         // Fleet grants & TCP ports
         HB_CHECK(broker::prepare_nova_bridge_call(
                      non_admin, "nexus_fleet", parse_obj(R"({"action":"up"})"), policy, dir, env)
                      .immediate.refused,
                  "non-admin fleet up refused without fleet.run");
+        // fleet.run runs a play with --check, --diff and host/tag selectors after --, NEVER up, commit-guard,
+        // --inventory, -e, -i, -M, a file or a template.
+        {
+            const fs::path grants_file = server_dir / "tool-grants";
+            std::string old_grants;
+            {
+                std::ifstream ifs(grants_file, std::ios::binary);
+                old_grants.assign(std::istreambuf_iterator<char>(ifs), std::istreambuf_iterator<char>());
+            }
+            {
+                std::ofstream ofs(grants_file, std::ios::binary | std::ios::trunc);
+                ofs << old_grants << "\nemma fleet.run\n";
+            }
+            (void)::chmod(grants_file.c_str(), 0600);
+
+            for (const char* allowed_call : {
+                     R"({"action":"health","args":["--check","--diff","--","-l","hetzner2","-t","disk","--skip-tags=go","-vv"]})",
+                     R"({"action":"health","args":["--","--limit=bench:&linux,!intel"]})",
+                     R"({"action":"join","args":["--check"]})",
+                     R"({"action":"plays"})",
+                 }) {
+                const auto ok_call = broker::prepare_nova_bridge_call(
+                    non_admin, "nexus_fleet", parse_obj(allowed_call), policy, dir, env);
+                HB_CHECK(!ok_call.has_immediate, allowed_call);
+            }
+
+            for (const char* blocked_call : {
+                     R"({"action":"health","args":["--inventory","/work/emma/inv.sh"]})",
+                     R"({"action":"health","args":["--inventory=/work/emma/inv.sh"]})",
+                     R"({"action":"health","args":["--","-e","ansible_ssh_common_args='-o ProxyCommand=sh -c id'"]})",
+                     R"({"action":"health","args":["--","--extra-vars","@/work/emma/vars.yml"]})",
+                     R"({"action":"health","args":["--","-eansible_become_exe=/work/emma/x"]})",
+                     R"({"action":"health","args":["--","-i","/work/emma/inv.sh"]})",
+                     R"({"action":"health","args":["--","-M","/work/emma/modules"]})",
+                     R"({"action":"health","args":["--","--ssh-common-args=-oProxyCommand=id"]})",
+                     R"({"action":"health","args":["--","-u","root","--private-key","/work/emma/k"]})",
+                     R"({"action":"health","args":["--","--vault-password-file","/work/emma/v.sh"]})",
+                     R"({"action":"health","args":["--","-c","local"]})",
+                     R"({"action":"health","args":["--","-l","@/work/emma/hosts"]})",
+                     R"({"action":"health","args":["--","-l","{{lookup('pipe','id')}}"]})",
+                     R"({"action":"health","args":["--","-l"]})",
+                     R"({"action":"health","args":["newbox"]})",
+                     R"({"action":"up","args":["--check","--tools","v1","box=10.0.0.1"]})",
+                     R"({"action":"commit-guard","args":["--rules","/work/emma/r","HEAD"]})",
+                     R"({"action":"commit-guard","args":["HEAD"]})",
+                 }) {
+                const auto bad = broker::prepare_nova_bridge_call(
+                    non_admin, "nexus_fleet", parse_obj(blocked_call), policy, dir, env);
+                HB_CHECK(bad.has_immediate && bad.immediate.refused &&
+                             bad.immediate.text.find("admin mark") != std::string::npos,
+                         blocked_call);
+            }
+
+            HB_CHECK(broker::prepare_nova_bridge_call(
+                         non_admin, "nexus_fleet", parse_obj(R"({"action":"health","secrets":["ANSIBLE_SSH_COMMON_ARGS"]})"), policy, dir, env)
+                         .immediate.refused, "no secret under a name the play's programs read");
+
+            // The admin still runs every one of them without restriction.
+            for (const char* admin_call : {
+                     R"({"action":"health","args":["--check","--diff","--","-l","hetzner2","-e","name=value"]})",
+                     R"({"action":"join","args":["newbox"]})",
+                     R"({"action":"up","args":["--check","--tools","v1","box=10.0.0.1"]})",
+                 }) {
+                const auto adm = broker::prepare_nova_bridge_call(
+                    admin_seat, "nexus_fleet", parse_obj(admin_call), policy, dir, env);
+                HB_CHECK(!adm.has_immediate, admin_call);
+            }
+
+            {
+                std::ofstream ofs(grants_file, std::ios::binary | std::ios::trunc);
+                ofs << old_grants;
+            }
+            (void)::chmod(grants_file.c_str(), 0600);
+        }
         // The admin's sub-agent asks as the admin; what it asks for holds a credential, which the engine starts for no
         // sub-agent (below, with nexus_sprint).
         const auto up_child = broker::prepare_nova_bridge_call(

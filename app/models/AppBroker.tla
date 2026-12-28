@@ -4,8 +4,8 @@
 (* MCP broker security state machine: server-bound caller identity (never  *)
 (* JSON spoofable), secrets.exec for the admin seat only, its children     *)
 (* included as in v1 (v2-secrets-exec-scope), floored GitHub write gate    *)
-(* (F7: non-admin/child writes refused                                     *)
-(* unless explicitly granted), owner & access-domain scoped SSH keys,      *)
+(* (F7: an AI without the grant writes nothing, a child as its AI; the     *)
+(* engine grants every AI, as v1: github_every_ai_writes), owner & access-domain scoped SSH keys,      *)
 (* mandatory post-quantum SSH/TLS (ML-KEM / 256-bit AEAD only), mandatory  *)
 (* output secret redaction (A3, including R241 vault set prompt), and 100% *)
 (* immutable call auditing (A6). A legacy nexus_session_open call is an    *)
@@ -121,7 +121,7 @@ GithubCall(isWrite, hasRepoGrant) ==
     /\ usedCalls < MaxCalls
     /\ usedCalls' = usedCalls + 1
     /\ AuditBump
-    /\ LET writeAllowed == (~boundChild) /\ (boundAdmin \/ hasRepoGrant)
+    /\ LET writeAllowed == boundAdmin \/ hasRepoGrant   \* a child as its AI, as in v1
        IN IF isWrite /\ ~writeAllowed /\ Mode = "unflooredghwrite" THEN
              unflooredGhWriteRan' = TRUE
           ELSE

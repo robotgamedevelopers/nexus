@@ -1222,7 +1222,7 @@ void test_ssh_run_key_refusals() {
     std::string text = reply_text(
         rig.call(caller_named("bo"), 1, "nexus_ssh", R"({"action":"run","host":"bench1","command":"true"})", deferred),
         is_err);
-    CHECK(deferred && is_err && contains(text, "login key (bo-pq) could not be read"));
+    CHECK(deferred && is_err && contains(text, "nexus-ai-login/bo-pq) could not be read"));
     CHECK(rig.backend->calls == 0);
 #if !defined(_WIN32)
     // A link in its place (to another AI's key) is never followed.
@@ -1232,7 +1232,7 @@ void test_ssh_run_key_refusals() {
     text = reply_text(
         rig.call(caller_named("bo"), 2, "nexus_ssh", R"({"action":"run","host":"bench1","command":"true"})", deferred),
         is_err);
-    CHECK(deferred && is_err && contains(text, "login key (bo-pq) could not be read"));
+    CHECK(deferred && is_err && contains(text, "nexus-ai-login/bo-pq) could not be read"));
     CHECK(rig.backend->calls == 0);
 #endif
     CHECK(valid_ai_login_name("bo") && valid_ai_login_name("a-1"));

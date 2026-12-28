@@ -399,6 +399,85 @@ bool read_only_fleet(std::string_view verb, const std::vector<std::string>& args
     return false;
 }
 
+// A host pattern or tag list for ansible-playbook's -l, -t and --skip-tags (v1 81548e214 playSelector):
+// words, commas, globs and pattern operators; never "@" (a file ansible reads) or a shell/Jinja template.
+bool is_valid_play_selector(std::string_view s) noexcept {
+    if (s.empty() || s.size() > 256u) return false;
+    const unsigned char first = static_cast<unsigned char>(s.front());
+    if (!std::isalnum(first)) return false;
+    for (std::size_t i = 1; i < s.size(); ++i) {
+        const unsigned char c = static_cast<unsigned char>(s[i]);
+        if (std::isalnum(c) || c == '.' || c == '_' || c == ',' || c == ':' ||
+            c == '*' || c == '!' || c == '&' || c == '-') {
+            continue;
+        }
+        return false;
+    }
+    return true;
+}
+
+std::string quote_fleet_arg(std::string_view s) {
+    std::string out = "\"";
+    for (const char c : s) {
+        if (c == '"' || c == '\\') out.push_back('\\');
+        out.push_back(c);
+    }
+    out.push_back('"');
+    return out;
+}
+
+// Why a play's arguments are beyond what the fleet.run capability runs, or "" when within it (v1 81548e214
+// grantedPlayShape). fleet.run runs the fleet's own plays on the fleet's own hosts; it never runs up or commit-guard,
+// never names an inventory script, -e var, connection, module path or vault file, and after -- allows only host/tag
+// selectors and listing/verbosity flags.
+std::string granted_play_shape(std::string_view verb, const std::vector<std::string>& args) {
+    if (verb == "up" || verb == "commit-guard") return std::string(verb);
+    if (verb == "plays" || verb == "show" || verb == "check" || verb == "rented" || verb == "help") {
+        return std::string(verb);
+    }
+    std::size_t i = 0;
+    while (i < args.size() && args[i] != "--") {
+        if (args[i] != "--check" && args[i] != "--diff") {
+            return "the argument " + quote_fleet_arg(args[i]);
+        }
+        ++i;
+    }
+    if (i >= args.size()) return {};
+    for (++i; i < args.size(); ++i) {
+        const std::string& a = args[i];
+        if (a == "--check" || a == "--diff" || a == "--list-hosts" || a == "--list-tasks" ||
+            a == "-v" || a == "-vv" || a == "-vvv" || a == "-vvvv") {
+            continue;
+        }
+        if (a == "-l" || a == "--limit" || a == "-t" || a == "--tags" || a == "--skip-tags") {
+            if (i + 1 >= args.size() || !is_valid_play_selector(args[i + 1])) {
+                return "the argument " + quote_fleet_arg(a) + " without a plain host pattern or tag list";
+            }
+            ++i;
+            continue;
+        }
+        const std::size_t eq = a.find('=');
+        if (eq != std::string::npos) {
+            const std::string_view name = std::string_view(a).substr(0, eq);
+            const std::string_view value = std::string_view(a).substr(eq + 1);
+            if ((name == "--limit" || name == "--tags" || name == "--skip-tags") && is_valid_play_selector(value)) {
+                continue;
+            }
+        }
+        return "the ansible-playbook argument " + quote_fleet_arg(a);
+    }
+    return {};
+}
+
+// A secret's name is a variable of the play's environment: one that ansible, ssh, git, python or the loader reads would
+// choose what the run does.
+bool play_reads_name(std::string_view name) noexcept {
+    for (std::string_view p : {"ANSIBLE_", "SSH_", "GIT_", "PYTHON", "LD_", "DYLD_", "NOVA_"}) {
+        if (name.rfind(p, 0) == 0) return true;
+    }
+    return name == "PATH" || name == "HOME" || name == "SHELL" || name == "TMPDIR";
+}
+
 }  // namespace
 
 // v1.0.80 tools/nova/record.go readsRecord: rented, up and every play read the fleet's record and get the registry's
@@ -556,22 +635,28 @@ bool OwnedWorkLedger::declare(const std::string& ai_name, const std::string& wha
         ++held;
         if (job && oldest_job.empty()) oldest_job = item.id;
     }
-    if (job && held >= kMaxOwnedPerAi && release(ai_name, oldest_job, why)) --held;
+    const bool jobs_full = job && held >= kMaxOwnedPerAi;
+    if (jobs_full) held = kMaxOwnedPerAi - 1;  // the oldest goes once the new one is kept (below)
     if (held >= kMaxOwnedPerAi) {
         why = "You hold " + std::to_string(held) + " declarations, the most there may be; release one first (nexus_own "
               "list shows them).";
         return false;
     }
-    if (host_ != nullptr) return host_->declare(ai_name, what, until, how_to_stop, out_id, why);
-    std::lock_guard<std::mutex> lock(mu_);
-    out_id = "own-" + std::to_string(++next_id_);
-    items_.push_back(OwnedWorkItem{out_id, ai_name, what, until, how_to_stop});
+    if (host_ != nullptr) {
+        if (!host_->declare(ai_name, what, until, how_to_stop, out_id, why)) return false;
+    } else {
+        std::lock_guard<std::mutex> lock(mu_);
+        out_id = "own-" + std::to_string(++next_id_);
+        items_.push_back(OwnedWorkItem{out_id, ai_name, what, until, how_to_stop});
+    }
+    std::string unsaid;
+    if (jobs_full) (void)release(ai_name, oldest_job, unsaid);
     return true;
 }
 
 bool OwnedWorkLedger::release(const std::string& ai_name, const std::string& id, std::string& why) {
     why.clear();
-    if (id.rfind("own-", 0) != 0) { why = "id must match own-<n>"; return false; }
+    if (id.rfind("own-", 0) != 0) { why = "Name what to release by the id nexus_own list shows: own-<n>, or ended-work-<n>."; return false; }
     if (host_ != nullptr) return host_->release(ai_name, id, why);
     std::lock_guard<std::mutex> lock(mu_);
     for (auto it = items_.begin(); it != items_.end(); ++it) {
@@ -1883,7 +1968,8 @@ bool own_sprint_file(const std::string& project, std::string& path, std::string&
     const fs::path real = fs::weakly_canonical(fs::path(project) / path, ec);
     const std::string in = root.generic_string() + "/", at = real.generic_string();
     // What is no file yet but a link to nowhere would be made where the link says.
-    const bool dangling = !ec && fs::is_symlink(fs::symlink_status(real, ec));
+    std::error_code not_there;  // a file still to be written is no fault
+    const bool dangling = !ec && fs::is_symlink(fs::symlink_status(real, not_there));
     if (ec || dangling || at.rfind(in, 0) != 0) {
         why = path + " is outside your directory, " + project + ": nova-sprint reads and writes only files of yours";
         return false;
@@ -2756,6 +2842,19 @@ NovaBridgePreparedCall prepare_nova_bridge_call(
                     "only plays, show, check and help, with their own arguments, run without the admin mark; this call " +
                         capability_refusal(grants_path, caller.ai_name, "fleet.run")));
             }
+            if (const std::string beyond = granted_play_shape(action, fleet_args); !beyond.empty()) {
+                return immediate(make_refusal(
+                    action, bin_name, "bridge.nexus_fleet", caller.access_domain(), {},
+                    "fleet.run runs a play with --check, --diff and, after --, only -l/--limit, -t/--tags, --skip-tags, "
+                    "--list-hosts, --list-tasks and -v; " + beyond +
+                        " needs ais.json's admin mark (only the admin AI administers the fleet)"));
+            }
+            for (const std::string& sn : secret_names) {
+                if (!play_reads_name(sn)) continue;
+                return immediate(make_refusal(action, bin_name, "bridge.nexus_fleet", caller.access_domain(), {},
+                                              "secrets: a play is not handed " + sn + ": its programs read that name; it needs "
+                                              "ais.json's admin mark"));
+            }
             if (!secret_names.empty() && !tool_grants_allow(grants_path, caller.ai_name, "secrets.exec")) {
                 for (const std::string& sn : secret_names) {
                     if (!tool_grants_allow(grants_path, caller.ai_name, "secrets.exec-name." + sn)) {
@@ -2768,7 +2867,7 @@ NovaBridgePreparedCall prepare_nova_bridge_call(
             }
         }
         policy_action = action;
-        if (!caller.is_child && fleet_reads_record(action)) fleet_files_from_project(ai_project_dir, fleet_args);
+        if (is_effective_admin && fleet_reads_record(action)) fleet_files_from_project(ai_project_dir, fleet_args);
         cli_argv.push_back(action);
         cli_argv.insert(cli_argv.end(), fleet_args.begin(), fleet_args.end());
         extra_clean_env.emplace_back("GIT_NO_LAZY_FETCH=1");  // commit-guard reads the project's history, and fetches nothing

@@ -124,8 +124,9 @@ secret by name.
 A nova helper that needs a password of the server's (nova-sprint, nova-config, and the fleet's plays) is the server's own
 run, for whichever AI asks, as in v1: outside the AI's wall, as the server's login, in a directory no AI writes, so that the
 password never enters a wall. Every AI reads the fleet's registry and acts in the sprint under its own name; a change to
-the registry, or a play, needs the admin mark or the server's grant of it. A file `nova-sprint` is told to read or write must
-lie, links followed, in the AI's own directory, and a repository is named, never given as a directory. The admin's other
+the registry, or a play, needs the admin mark or the server's grant of it. For every AI
+but the admin, a file `nova-sprint` is told to read or write must lie, links followed, in the AI's own directory, and a
+repository is named, never given as a directory. The admin's other
 helpers run outside the wall too; every other AI's, and the admin's sub-agents', are walled. A play reaches the login's ssh
 agent. And
 where the server's policy leaves the other AIs no login on a machine, `nexus_ssh` gives the admin's sub-agents none.

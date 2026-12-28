@@ -1,5 +1,7 @@
 #pragma once
 
+#include "driver_ending.h"
+#include "recovery.h"
 #include "../store/store.h"
 #include "adapters.h"
 #include "bus_given.h"
@@ -51,6 +53,15 @@ struct DriverFaultToggles {
     // What was left owed opens on a stopped AI; failed starts are not counted out.
     bool owed_starts_stopped = false;
     bool starts_never_held = false;
+    // The failures (recovery.cpp): a dead driver or a failed turn is owed nothing; a recovery does not wait; a restart
+    // drops the one owed; an idle AI whose driver was alive is down after a restart; a stop has no deadline.
+    bool no_recovery = false;
+    bool recover_at_once = false;
+    bool recover_forever = false;
+    bool strand_failed_start = false;  // a start that fails for a prompt leaves it waiting for the next one
+    bool forget_go_on = false;
+    bool idle_down = false;
+    bool hung_stop = false;
 };
 
 struct SessionConfig {
@@ -107,6 +118,9 @@ struct SessionSnapshot {
     // kMaxFailedStarts of them. Any prompt, the person's or another AI's, tries again from a count of 0.
     std::uint32_t failed_starts = 0;
     bool starts_held = false;
+    // A recovery is owed for work a failure cut (recovery.h): the server after this one tells the AI to go on (v1
+    // DriverState::working, supervisor.cpp markWorking).
+    bool go_on_owed = false;
     bool wake_pending = false;
     std::string goal;               // what the harness says its goal for the session is (session_goal.cpp); empty: none
     // The driver's own wake (a Wake, or its children ending with wakeRequired) kept through a credits hold, its
@@ -132,6 +146,9 @@ struct SessionSnapshot {
     bool return_carried = false;   // RETURNED notice sent in current unconfirmed turn
     std::uint32_t return_sent_count = 0;
     std::string last_return_notice;
+    // What became of the background work of the driver before this one (ended_work.h, v1's notice ended-work-<n>), owed
+    // to the AI at the front of its next prompt. Apart from RETURNED above, which speaks of a cut turn.
+    EndedWorkNotice ended;
     std::string instructions_commit_sha;
     std::string instructions_sha256;
     // Grok and Muse: the standing instructions ride the first prompt of a conversation the driver began (row 1.16).
@@ -391,6 +408,11 @@ public:
     void set_ai_stopped(AiStopped fn) { ai_stopped_ = std::move(fn); }
 
     ~DriverSessionManager();
+    // End the drivers in parallel with their v1 grace periods (driver_ending.h), then finish all job sweeps.
+    // A job found at the end of a driver's grace can take the total to about 6.1 s, plus polling and I/O.
+    // Driver output is drained to keep them from blocking. shutdown() follows.
+    void end_drivers();
+    void end_drivers(const std::function<std::uint64_t()>& now_ms, const std::function<void(int)>& wait_ms);
     // Release owned processes while the redactor and host are still valid.
     // Late starts must remain refusals until the engine constructs a new manager.
     void shutdown();
@@ -600,6 +622,8 @@ public:
     // Whether a session is held for a login, its own refusal's or its account's: what holds another AI's message for it
     // (peer_start.h), the driver running or not. False for an unknown session.
     bool held_for_sign_in(const std::string& session_id) const;
+    // Whether its last start was refused and nothing has tried again since: another AI's message does not (start_gate.cpp).
+    bool start_is_refused(const std::string& session_id) const;
     // sign_in.cpp: where a Codex session's start is (its boot: "ready", "initialize", "account", "thread"), for the
     // walk that binds models/CodexBoot.tla to the code; "" for an unknown session.
     std::string_view codex_boot_state(const std::string& session_id) const;
@@ -639,6 +663,21 @@ public:
     SessionActivity session_activity(const std::string& session_id, std::uint64_t now_ms = 0) const;
     SessionActivity shown_activity(const std::string& session_id, std::uint64_t now_ms = 0) const;
 
+    // The notices of ended work the AI's sessions still owe it, as nexus_own list shows them, and its release of one by
+    // the id shown there (v1 Drivers::releaseEndedWork): the answer carries every line it takes off. False with why when
+    // no such notice waits, or the store did not take it.
+    std::vector<std::string> ended_work_list(const std::string& ai_name) const;
+    bool release_ended_work(const std::string& ai_name, const std::string& number, std::string& answer,
+                            std::string& why);
+
+    // What a session's manager knows of its drivers' processes, by pid, for the tests and the trace walk: those the
+    // running driver's looks follow, jobs seen to finish on their own, and jobs asked to stop or killed whose end is
+    // still to be looked for.
+    struct JobsView {
+        std::vector<std::int64_t> tracked, finished, asked, killed;
+    };
+    JobsView jobs_view(const std::string& session_id) const;
+
     // Quiet check across all sessions sharing `harness` (for safe-moment CLI updates).
     bool all_turns_quiet(Harness harness) const;
 
@@ -655,6 +694,8 @@ public:
     static inline constexpr std::uint64_t kUpgradeEndGraceMs = 2'000;  // v1.0.80 src/server/supervisor.h:81 endGrace
     std::string upgrade_work(const std::string& session_id) const;
     Status stop_idle_for_upgrade(const std::string& session_id, std::uint64_t now_ms);
+    // Advance cleanup without blocking. True while a parked driver or job sweep still needs a later poll.
+    bool poll_upgrade_cleanup(std::uint64_t now_ms);
 
     HarnessUpdaterEngine& updater() { return updater_; }
     const HarnessUpdaterEngine& updater() const { return updater_; }
@@ -690,7 +731,9 @@ private:
         // The account check a Muse or Grok driver owes an answer to, and since when (HarnessAdapter::open_account_check).
         std::uint64_t account_check = 0;
         std::uint64_t account_check_since_ms = 0;
-        bool start_refused = false;     // the last start made for a turn was refused (start_for_turn)
+        // The last start made for a turn was refused, or failed (start_gate.cpp says which); never both.
+        bool start_refused = false;
+        bool start_failed = false;
         bool codex_boot_reaping = false;
         // Muse (muse_host.cpp): the check of the account that is asked (account/read, then usage/refresh), what is left to
         // ask once the session is open, the model the host runs, and the session/setModel a prompt (unsent_prompt) waits for.
@@ -720,6 +763,10 @@ private:
         // The first poll after the server's start has been answered with no driver running.
         bool polled_since_open = false;
         std::optional<std::uint64_t> start_owed_since_ms;
+        Recovery recovery;
+        // The open turn told to stop, and when its driver is ended if it has not ended the turn.
+        std::uint64_t stop_deadline_turn = 0;
+        std::uint64_t stop_deadline_ms = 0;
         std::uint64_t next_req_id = 1;
         std::uint64_t next_steer_id = 1;
         std::uint64_t discard_steers_for_turn = 0;
@@ -763,8 +810,8 @@ private:
         // Set when the manager stopped this driver for a line over the reader's limit (handle_oversized_lines): no
         // line it wrote after is applied, as v1 reads nothing after that line. Cleared when the driver is reaped.
         bool stopped_for_oversized_line = false;
-        // Swap row 3.10: its input was closed by stop_idle_for_upgrade; the exit path gives it kUpgradeEndGraceMs and
-        // reaps it quietly. Cleared when the driver is reaped.
+        // Swap row 3.10: its input was closed by stop_idle_for_upgrade, or by run_recovery for a fresh driver; the exit
+        // path gives it kUpgradeEndGraceMs and reaps it quietly. Cleared when the driver is reaped.
         bool upgrade_ending = false;
         // The launch decision the running driver was started (or adopted) under; empty with no driver.
         std::string started_key;
@@ -796,6 +843,10 @@ private:
         // a handover waits for the hold to end, at most kStderrHoldHandoverMs (detach_session_for_handover).
         std::optional<std::uint64_t> stderr_holding_since_ms;
         std::uint64_t stderr_seen_ms = 0;
+        // What the running driver started, as far as the looks have seen (driver_jobs.cpp).
+        DriverJobs jobs;
+        // nexus killed this driver and its exit is still to be seen (an over-limit line, the version gate).
+        bool ended_by_nexus = false;
     };
 
     DriverSessionManager(store::Store& store, ProcessHost& host, std::string server_guid, std::string server_home,
@@ -869,13 +920,16 @@ private:
     Status pass_start_gate(Runtime& rt, bool& ready);
     // What a start waited for is there: the start again, which launches or waits for its next need.
     Status start_arrived(Runtime& rt, std::uint64_t now_ms);
-    // A start that waited is refused, or failed (the code says which): what waited in the queue stays, and the reason is
-    // said once.
+    // A start that waited is not ok: refused (refuse_start) or failed (start_did_fail), as start_was_refused says.
+    Status end_waited_start(Runtime& rt, const Status& why);
+    // A start that waited is refused: what waited in the queue stays, and the reason is said once.
     Status refuse_start(Runtime& rt, const Status& why);
+    // Of a start that is not ok: something it needs is missing (true), or its process did not come up or died (false).
+    static bool start_was_refused(const Runtime& rt, const Status& why);
+    void start_did_fail(Runtime& rt, const Status& why);
+    void retry_failed_start(Runtime& rt) const;
     // The reason, once: beside the person's prompt when one waits, else as the session's last error. Stores the session.
     Status say_refused_wait(Runtime& rt, const Status& why);
-    // After the last failed start in a row (restart.cpp): no more is tried by itself.
-    void say_starts_held(Runtime& rt, const Status& last);
     // Its tab was closed while it waited: the wait and its part in a restart are over.
     bool closed_meanwhile(Runtime& rt);
     // The wait is over, whatever for: launched, refused, or the person's stop. A late answer then starts nothing.
@@ -920,7 +974,8 @@ private:
     bool reap_failed_codex_boot(Runtime& rt);
     Status fail_codex_boot(Runtime& rt, std::string reason);
     // A driver that ended before it finished a turn (v1 supervisor.cpp:1893-1929; peer_start.h).
-    static void count_failed_start(Runtime& rt);
+    // The one that ends the tries is said in the session, with `why`.
+    void count_failed_start(Runtime& rt, const std::string& why) const;
     // start_driver for a prompt or a message: a start that fails before there is a process is a failed start too (v1
     // drivers.cpp:2424-2427), so what waits does not try it without end.
     // Refused (no login, a wall that says no, a program that is not there), it leaves Runtime::start_refused, and the
@@ -946,7 +1001,7 @@ private:
     Status apply_driver_message(Runtime& rt, const proto::DriverMessage& msg, std::uint64_t now_ms);
     Status apply_driver_message_unflushed(Runtime& rt, const proto::DriverMessage& msg, std::uint64_t now_ms);
     Status push_pending_steers(Runtime& rt, std::uint64_t now_ms);
-    std::string turn_prompt(const Runtime& rt, std::string_view prompt) const;
+    std::string turn_prompt(const Runtime& rt, std::string_view prompt, bool with_ended_work, bool with_return) const;
     std::string turn_line(const Runtime& rt, const std::string& full_prompt, std::uint64_t turn,
                           std::uint64_t p0_req_id, bool is_wake, bool is_peer) const;
     bool queued_prompt_fits(const Runtime& rt, std::string_view prompt, bool is_peer) const;
@@ -1020,8 +1075,34 @@ private:
     // restart.cpp. Ends the session's driver at the person's word, with its children: cut_line, when not empty, goes in
     // the transcript, and the AI is told at its next prompt what of its background work ended.
     void end_driver_by_person(Runtime& rt, std::uint64_t now_ms, const std::string& cut_line);
+    // driver_jobs.cpp (v1 Drivers::lookAtTrees, endJobs, sweep). A look at the process table, for one driver or for every
+    // one once kJobRefreshMs has passed.
+    void look_at_jobs(Runtime& rt);
+    void look_at_all_jobs(std::uint64_t now_ms);
+    // A driver ends, by nexus or by itself: called once for each, while rt still has its handle. Its background jobs get
+    // SIGTERM, the sweep that kills what stays is set, and what became of each is noted for the AI (rt.snap.ended, which
+    // the caller stores). A notice this driver was given and had not confirmed goes again.
+    void driver_ends(Runtime& rt, std::uint64_t now_ms, bool by_nexus);
+    // nexus ends a driver, one way for each caller: now, its handle left to the caller (end_driver_now); now, its end taken
+    // by the exit path of poll_session (kill_and_reap); or with a grace (park_stopped_driver, restart.cpp). No other code
+    // calls terminate on a session's running driver, so none can leave its jobs running or the AI untold.
+    void end_driver_now(Runtime& rt, std::uint64_t now_ms);
+    void kill_and_reap(Runtime& rt);
+    // The open turn's prompt never reached the harness: the notice of ended work it carried is owed again.
+    static void take_back_ended_notice(Runtime& rt);
+    std::vector<std::string> end_jobs(const std::string& session_id, ProcessHandle& proc, DriverJobs& jobs,
+                                      std::uint64_t now_ms);
+    // The same for what a driver told to end starts, or lets leave its group, in its grace.
+    struct ReapingDriver;
+    void end_late_jobs(ReapingDriver& row, const std::vector<JobRow>& table, std::uint64_t now_ms);
+    // Kills what is left of the jobs whose grace is over, by pid and start time, and keeps for the AI what a read shows
+    // gone. With `all`, now and for good: the manager goes.
+    void sweep_jobs(std::uint64_t now_ms, bool all = false);
+    void settle_jobs_at_close();
     bool session_is_live(const std::string& session_id) const;
-    void park_stopped_driver(Runtime& rt, std::uint64_t now_ms);
+    void park_stopped_driver(Runtime& rt, std::uint64_t now_ms, bool graceful = false);
+    void park_at_shutdown(Runtime& rt, bool graceful);
+    void store_driver_end(Runtime& rt);
     void poll_reaps(std::uint64_t now_ms);
     bool old_driver_ending(const std::string& session_id) const;
     // A start that cannot wait for the old driver's grace: it is KILLed now, so two never run on one conversation.
@@ -1031,6 +1112,20 @@ private:
     bool start_after_old_driver(Runtime& rt, const std::string& session_id, std::uint64_t now_ms);
     // Starts a driver for what waited when the server started (v1 Drivers::start, drivers.cpp:1099-1114).
     Status start_owed_work(Runtime& rt, const std::string& session_id, std::uint64_t now_ms);
+    // recovery.cpp. A failure's recovery: mark_go_on before the commit that records the failure (false: none is owed any
+    // more), owe_recovery once it is committed; run_recovery, each poll, runs the one that is due.
+    static constexpr std::string_view kInterruptedPrompt = "The session was interrupted. Please continue";
+    bool mark_go_on(Runtime& rt, bool work) const;
+    void owe_recovery(Runtime& rt, bool work, std::uint64_t now_ms) const;
+    bool recovery_can_run(const Runtime& rt, std::uint64_t now_ms) const;
+    Status run_recovery(Runtime& rt, std::uint64_t now_ms, bool& poll_over);
+    // The driver is seen gone: what waits starts a fresh one at a poll (start_owed_work).
+    void start_what_waits(Runtime& rt) const;
+    // The drain; a start that fails leaves the session down, and what waits owed.
+    Status drain_or_down(Runtime& rt, std::uint64_t now_ms);
+    // The open turn was told to stop: its driver has kStopTurnMs to end it, else end_hung_stop ends the driver.
+    void arm_stop_deadline(Runtime& rt) const;
+    bool end_hung_stop(Runtime& rt, std::uint64_t now_ms, Status& status);
     // Whether a line of a fresh driver shows it up: a line of its protocol, and for Claude no refused initialize.
     static bool line_says_up(Harness harness, std::string_view line);
     // A pending restart of the AI: taken back (the person did something else), failed (every session stays stopped),
@@ -1047,6 +1142,19 @@ private:
         std::string session_id;
         std::unique_ptr<ProcessHandle> proc;
         std::uint64_t term_ms = 0;
+        DriverJobs jobs;        // what it started, looked at until it is gone
+        Tracked known;          // those its end already dealt with
+        std::uint64_t looked_ms = 0;
+        std::optional<DriverEnding> ending;  // ordinary server stop only; a restart keeps its shorter grace
+        bool force_stop_accepted = false;
+    };
+
+    struct JobSweep {
+        std::string session_id;
+        EndPlan plan;
+        std::uint64_t deadline_ms = 0;
+        std::string asked;  // when they were asked to stop
+        bool killed = false;
     };
 
     store::Store& store_;
@@ -1088,6 +1196,8 @@ private:
     LiveSession live_session_;
     AiStopped ai_stopped_;
     std::vector<ReapingDriver> reaping_;
+    std::vector<JobSweep> job_sweeps_;
+    std::uint64_t jobs_looked_ms_ = 0;
     TurnRedactorFactory redactor_factory_;
     DriverLog driver_log_;
     FailureWords failure_words_;

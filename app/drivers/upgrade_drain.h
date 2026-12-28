@@ -40,8 +40,8 @@ public:
     // One ask (AppUpgradeDrain.tla Ask). The first ask starts the drain, its deadline limit_ms from now_ms; that is
     // all a drain does to running work (v1 server.cpp:1591-1598). With work held: wait, and nothing is stopped; at or
     // past the deadline, withdrawn, and the drain ends. With none, the quiet point: every idle driver is ended
-    // gently (stop_idle_for_upgrade) and the answer is wait until none is left running, then hand_over, which ends the
-    // drain too. A drain past its deadline and unasked for a whole drain is over; the next ask starts a new one.
+    // gently (stop_idle_for_upgrade) and the answer is wait until the drivers and their job sweeps settle. Then
+    // hand_over ends the drain. A drain past its deadline and unasked for a whole drain is over; the next ask starts a new one.
     Answer ask(DriverSessionManager& drivers, std::uint64_t now_ms);
 
     // A drain runs: asked, not withdrawn, and its deadline not reached.

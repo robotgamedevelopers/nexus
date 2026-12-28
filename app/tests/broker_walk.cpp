@@ -361,7 +361,7 @@ int main(int argc, char** argv) {
             ++used_calls;
             const auto snaps = audit.snapshot();
             if (snaps.size() != used_calls) return 1;
-            const bool write_allowed = (!caller.is_child) && (caller.is_admin || has_grant);
+            const bool write_allowed = caller.is_admin || has_grant;  // a child as its AI
             if (is_write && !write_allowed) {
                 if (snaps.back().outcome != "refused" || runner.run_calls != before_run) return 1;
             }
