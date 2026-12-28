@@ -83,8 +83,14 @@ public:
                 return dr::muse_answers::at_start(line, "cut-mail-muse", "model-a");
             }
             const std::string reply = R"({"jsonrpc":"2.0","id":)" + id->dump() + R"(,"result":)";
-            if (method == "session/new" || method == "session/load")
-                return std::vector<std::string>{reply + R"({"sessionId":"cut-mail-fixture"}})"};
+            if (method == "session/new" || method == "session/load") {
+                const auto answer = reply + R"({"sessionId":"cut-mail-fixture"}})";
+                if (hold_antigravity_load_ && method == "session/load") {
+                    antigravity_load_answer_ = answer;
+                    return std::vector<std::string>{};
+                }
+                return std::vector<std::string>{answer};
+            }
             if (finish_antigravity_ && method == "session/prompt")
                 return std::vector<std::string>{reply + R"({"stopReason":"end_turn"}})"};
             return std::vector<std::string>{};
@@ -107,6 +113,14 @@ public:
     }
     void finish_antigravity_prompts() {
         finish_antigravity_ = true;
+    }
+    void hold_antigravity_load() { hold_antigravity_load_ = true; }
+    bool answer_antigravity_load() {
+        if (antigravity_load_answer_.empty()) return false;
+        hold_antigravity_load_ = false;
+        inner_.enqueue_stdout_all(antigravity_load_answer_);
+        antigravity_load_answer_.clear();
+        return true;
     }
     void speak_muse() { muse_ = true; }
     void hold_muse_model(bool hold) { hold_muse_model_ = hold; }
@@ -163,6 +177,8 @@ private:
     bool fail_second_b_ = false;
     bool antigravity_ = false;
     bool finish_antigravity_ = false;
+    bool hold_antigravity_load_ = false;
+    std::string antigravity_load_answer_;
     bool muse_ = false;
     bool hold_muse_model_ = false;
     std::optional<std::string> muse_model_request_;
@@ -1149,6 +1165,76 @@ void test_a_stopped_ais_cut_mail_waits() {
     CHECK(saw_marked_replay(box, from, "MAIL-STOPPED"));
 }
 
+// A person's prompt that lifts a stop keeps its head start while ACP is still loading.
+void test_resume_prompt_precedes_cut_mail_while_antigravity_loads() {
+    constexpr auto mail = "MAIL-BEFORE-ANTIGRAVITY-STOP";
+    constexpr auto person = "PERSON-RESUMES-ANTIGRAVITY";
+    Box box("cut-stopped-acp", false);
+    box.host.speak_antigravity();
+    if (!box.open_engine() || !box.add_ai("wren") || !box.add_ai("ivy")) { CHECK(false); return; }
+    const auto sid = box.open_session("wren", "main", (box.dir / "wren").string(), dr::Harness::Antigravity);
+    if (sid.empty() || box.open_session("ivy", "main", (box.dir / "ivy").string()).empty()) {
+        CHECK(false);
+        return;
+    }
+    CHECK(box.eng->bus().set_duty("wren", bus::Duty::On).ok);
+    box.settle();
+    const auto id = mid_of(box.eng->handle_rpc(
+        "ivy", std::string(R"({"op":"bus.send","to":"wren","subject":"stop","body":")") + mail + R"("})"));
+    CHECK(!id.empty());
+    box.settle();
+    CHECK(box.count_from(0, mail) == 1);
+    CHECK(box.eng->drivers().session(sid)->open_turn != 0);
+    CHECK(submit_window_prompt(*box.eng, box.seq, sid, "/stop"));
+    box.settle();
+    CHECK(box.eng->bus().stopped("wren"));
+    CHECK(box.eng->drivers().session(sid)->stopped_by_person);
+    CHECK(box.eng->drivers().session(sid)->open_turn != 0);  // the cancelled request has not answered
+
+    box.host.hold_antigravity_load();
+    box.host.finish_antigravity_prompts();
+    if (!box.restart_server()) { CHECK(false); return; }
+    const auto replay = box.host.writes().size();
+    box.settle();
+    CHECK(box.eng->bus().stopped("wren"));
+    CHECK(box.eng->drivers().session(sid)->stopped_by_person);
+    CHECK(box.count_from(replay, mail) == 0);
+
+    CHECK(submit_window_prompt(*box.eng, box.seq, sid, person));
+    CHECK(!box.eng->bus().stopped("wren"));
+    box.settle();
+    (void)box.eng->bus().dispatch_session(std::stoull(sid));
+    CHECK(box.count_from(replay, "\"method\":\"session/load\"") == 1);
+    CHECK(box.eng->drivers().driver_not_ready(sid));
+    CHECK(box.count_from(replay, mail) == 0 && box.count_from(replay, person) == 0);
+    const auto record = box.eng->store().get(dr::DriverSessionManager::kSessionKind, sid);
+    if (!record) { CHECK(false); return; }
+    dr::SessionRecords records(box.eng->store());
+    dr::SessionSnapshot saved;
+    bool move_over = false;
+    if (!records.load(*record, saved, move_over).is_ok()) { CHECK(false); return; }
+    CHECK(saved.open_turn == 0 && !saved.queue.empty());
+    CHECK(!saved.queue.empty() && saved.queue.front().text == person && !saved.queue.front().is_peer);
+
+    if (!box.host.answer_antigravity_load()) { CHECK(false); return; }
+    for (int i = 0; i < 12; ++i) {
+        box.clock.advance(1'000);
+        box.settle();
+    }
+    CHECK(box.count_from(replay, person) == 1 && box.count_from(replay, mail) == 1);
+    CHECK(saw_marked_replay(box, replay, mail));
+    const auto& writes = box.host.writes();
+    const auto first = writes.begin() + static_cast<std::ptrdiff_t>(replay);
+    const auto person_write = std::find_if(first, writes.end(), [&](const std::string& line) {
+        return line.find(person) != std::string::npos;
+    });
+    const auto replay_write = std::find_if(first, writes.end(), [&](const std::string& line) {
+        return line.find(mail) != std::string::npos;
+    });
+    CHECK(replay_write != writes.end() && person_write < replay_write);
+    CHECK(box.eng->bus().delivery_status("ivy", id).find("DELIVERED") != std::string::npos);
+}
+
 // v1 hub.cpp:586-596, 6030-6040: "/stop all" is the blank slate of every session of the AI: both tabs stopped, their
 // queued prompts gone, another AI untouched.
 void test_stop_all_stops_every_tab() {
@@ -1303,6 +1389,7 @@ int main() {
     test_muse_timer_waiting_for_model_does_not_become_peer_mail(false);
     test_muse_timer_waiting_for_model_does_not_become_peer_mail(true);
     test_a_stopped_ais_cut_mail_waits();
+    test_resume_prompt_precedes_cut_mail_while_antigravity_loads();
     test_codex_boot_queue_is_accepted_once();
     if (g_failed != 0) {
         std::fprintf(stderr, "app_engine_restart_stop: %d checks, %d failed\n", g_checks, g_failed);
