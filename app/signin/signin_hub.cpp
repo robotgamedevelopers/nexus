@@ -1,6 +1,7 @@
 #include "signin_hub.h"
 
 #include <algorithm>
+#include <cstdio>
 #include <iterator>
 
 namespace nexus::app::signin {
@@ -112,6 +113,7 @@ std::string SignInHub::act_claim(const std::string& window, const PrivateAction&
         // its way, before a flow is made or claimed.
         const std::optional<HubSession> s = env_.session ? env_.session(action.session) : std::nullopt;
         const auto linked = [&](const std::string& ai) { return env_.linked && env_.linked(ai, action.account); };
+        if (const std::string holder = home_taken_by(action.session, action.account); !holder.empty()) return act_refusal::kHomeTaken + holder;
         const bool out = signs_in(action.account) && signedIn_.count(action.account) == 0;
         if (!action.ai.empty()) {
             // Enrolling an account of the AI's leaves every session where it is.
@@ -140,6 +142,7 @@ std::string SignInHub::act_claim(const std::string& window, const PrivateAction&
             return act_refusal::kOfferChanged;
         }
         id = flow->first;
+        pressed_[action.account] = action.session;
     }
     // A flow that ends in a pasted code goes only to a window that takes one.
     for (const SignInOffer& o : signIns_.offers()) {
@@ -276,7 +279,8 @@ void SignInHub::set_runner(Runner runner, std::string host) {
 
 bool SignInHub::signs_in(const std::string& name) const {
     const std::optional<HubAccount> a = account(name);
-    return runner_.has_value() && keeper_ != nullptr && a && hasSignIn(a->provider);
+    return runner_.has_value() && keeper_ != nullptr && a && hasSignIn(a->provider) &&
+           (!runner_->signs_in || runner_->signs_in(*a));
 }
 
 bool SignInHub::paste_instead() const {
@@ -327,6 +331,19 @@ void SignInHub::report_signed_in(const std::string& name, bool in) {
     // or its value held already.
     if (!env_.pastes_sign_in || keeper_ == nullptr || loginFile(a->provider).empty() || desk_.busy(name)) return;
     (void)ask_secret(SecretAsker{}, name, loginFile(a->provider), std::string());
+}
+
+std::string SignInHub::home_taken_by(SessionId session, const std::string& name) const {
+    const std::optional<HubAccount> a = account(name);
+    return a && env_.home_taken_by ? env_.home_taken_by(session, *a) : std::string();
+}
+
+void SignInHub::withdraw_stale_offers() {
+    if (!env_.accounts) return;
+    for (const HubAccount& a : env_.accounts()) {
+        const auto flow = signIns_.flowOf(a.name);
+        if (flow && flow->second == SignInState::Needed && !signs_in(a.name)) do_sign_ins(signIns_.signedIn(a.name));
+    }
 }
 
 void SignInHub::sign_in_url(const std::string& name, std::uint64_t id, const SecretValue& url) {
@@ -383,6 +400,44 @@ void SignInHub::sign_in_enrolled(const std::string& name, const std::string& pro
     do_sign_ins(effects);
     report_signed_in(name, true);
     if (env_.signed_in) env_.signed_in(name);
+}
+
+void SignInHub::sign_in_enrolled_as(const std::string& asked, const std::string& actual, const std::string& provider,
+                                    std::uint64_t id) {
+    const auto flow = signIns_.flowOf(asked);
+    const std::optional<HubAccount> a = account(asked);
+    if (!flow || flow->first != id || !signInRunning(flow->second) || !a || a->provider != provider) return;
+    const std::optional<HubAccount> b = account(actual);
+    if (!b || actual == asked || b->provider != provider || !env_.probe || !env_.probe(actual)) {
+        sign_in_exited(asked, id, "the login could not be kept under the account it belongs to");
+        return;
+    }
+    // Who moves: the sessions waiting on asked's sign-in to switch, and those on asked itself, which has no login.
+    std::set<SessionId> moving;
+    if (const auto it = switchOnSignIn_.find(asked); it != switchOnSignIn_.end()) {
+        moving = std::move(it->second);
+        switchOnSignIn_.erase(it);
+    }
+    if (signedIn_.count(asked) == 0 && env_.sessions_on) {
+        for (const SessionId s : env_.sessions_on(asked)) moving.insert(s);
+    }
+    if (!moving.empty()) switchOnSignIn_[actual].insert(moving.begin(), moving.end());
+    SignInEffects effects = signIns_.exited(asked, id, "its login is " + actual + "'s, kept there");
+    effects.notes.clear();      // nothing failed
+    do_sign_ins(effects);
+    report_signed_in(actual, true);
+    if (env_.signed_in) env_.signed_in(actual);
+}
+
+SessionId SignInHub::pressed_in(const std::string& name) const {
+    const auto it = pressed_.find(name);
+    return it == pressed_.end() ? 0 : it->second;
+}
+
+void SignInHub::sign_in_late(const std::string& name) {
+    log(name + ": a sign-in's login, finished after its sign-in ended: kept");
+    report_signed_in(name, true);
+    if (signedIn_.count(name) != 0 && env_.signed_in) env_.signed_in(name);
 }
 
 void SignInHub::sign_in_exited(const std::string& name, std::uint64_t id, const std::string& why) {

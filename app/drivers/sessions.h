@@ -332,6 +332,43 @@ public:
     using ClaudeTokenSource = std::function<Status(const SessionConfig&, int& fd_out)>;
     void set_claude_token_source(ClaudeTokenSource fn) { claude_token_source_ = std::move(fn); }
 
+    // The server renews some Claude logins itself (app/engine/claude_renewals.h). A start waits for a renewal in the start
+    // gate (set_login_gate, start_gate.cpp), asked with owes_go_on for a session whose own token was refused; this is the
+    // refusal's half: a driver's token was refused, and true says that a renewal answers it (login_renewed, login_answered
+    // or login_lost bring that), so nobody is asked to sign in before it does.
+    using LoginRefused = std::function<bool(const std::string& account)>;
+    void set_login_refused(LoginRefused fn) { login_refused_ = std::move(fn); }
+    // Whether a renewal of the account's login is out, or about to be: the token its drivers hold may end any moment. A turn
+    // then opens on a fresh driver, whose start waits for the answer in the gate.
+    using LoginChanging = std::function<bool(const std::string& account)>;
+    void set_login_changing(LoginChanging fn) { login_changing_ = std::move(fn); }
+    // Whether a turn of the session was cut by a refused login and goes on by itself; the person's prompt ends that.
+    bool owes_go_on(const std::string& session_id) const;
+    // Asks, off the loop, whether the provider of a harness's login can be reached (v1 reach.py cut): the harness's own log
+    // since `since_ms` (0: not looked at), then a connection to the sign-in host. Answered once by login_reach_answer with
+    // the same `check`; false when it cannot be asked. With none set, a refusal is believed as it is.
+    using LoginReach = std::function<bool(const SessionConfig&, std::uint64_t check, std::uint64_t since_ms)>;
+    void set_login_reach(LoginReach fn) { login_reach_ = std::move(fn); }
+    // `why`: the network's cause in a few words, or empty when the host answered.
+    // For the walk: "ok", "asking", "cut" or "recheck".
+    std::string_view login_reach_state(const std::string& session_id) const;
+    Status login_reach_answer(const std::string& session_id, std::uint64_t check, std::string_view why, std::uint64_t now_ms);
+    // The accounts Claude drivers run on, each with the program they run and whether work holds its token (v1
+    // Drivers::accountUse: a turn or a background agent; a driver whose token was refused holds none).
+    struct LoginUse {
+        std::string account;
+        std::string binary;
+        bool alive = false;
+        bool busy = false;
+    };
+    std::vector<LoginUse> claude_login_uses() const;
+    // The account's stored login works: what waited for it goes on. `renewed`: its token is a new one, so a driver
+    // started before is replaced at its next turn.
+    std::vector<std::string> login_renewed(const std::string& account, bool renewed, std::uint64_t now_ms);
+    // The login is lost: the account is signed out, its sessions without an open turn wait for the person, and a start
+    // that waited is refused.
+    void login_lost(const std::string& account, std::uint64_t now_ms);
+
     // The admin AI's shell guards (hook_calls.h). With a judge set, an admin Claude driver registers nexus's
     // PreToolUse hook at its start and each hook call it asks is handed to the judge, on the loop; the judge answers
     // later through answer_hook_call, which writes the answer only to the launch that asked, and at most once.
@@ -620,6 +657,8 @@ public:
     Status apply_antigravity_quota_json(const std::string& session_id, std::string_view quota_json,
                                         std::uint64_t now_ms);
     std::string usage_report(const std::string& session_id) const;
+    // A lookup read what `account` has used (v1 Hub::usageLooked): percentages, -1 for a window it did not say.
+    Status usage_looked_up(const std::string& account, int weekly, int fable, int short_window, std::uint64_t now_ms);
 
     // R243: Seals any non-empty streaming `growing` block before appending mid-turn user slash-command notices.
     Status seal_growing_text(const std::string& session_id);
@@ -812,6 +851,19 @@ private:
         // sign_in.cpp. The driver running now refused its login itself. started_seq orders its start against the
         // refusals (last_refusal_): the next turn ends one older than its account's last and starts a fresh one.
         bool refused_login = false;
+        // sign_in.cpp. A refused login that may be the network's: `check` is the question out (0: none), `refusal` what is
+        // said if the host answers. `cut`: it cannot be reached; asked again at `retry_ms`, and what is not the
+        // person's waits. Since a turn was answered: `tries` counts the cuts, for v1's recovery backoff, and `said` those the
+        // harness itself reported (kMaxCutsSaid).
+        struct Reach {
+            std::uint64_t check = 0;
+            std::string refusal;
+            bool cut = false;
+            std::uint64_t retry_ms = 0;
+            std::size_t tries = 0;
+            std::size_t said = 0;
+        } reach;
+        std::uint64_t started_ms = 0;  // the clock as this driver started, 0 when it was not known
         std::uint64_t started_seq = 0;
         // The running driver has finished a turn (v1 Supervisor::finished_): its end is no failed start.
         bool finished_since_start = false;
@@ -860,11 +912,35 @@ private:
     // account's, the person's queued prompt going ahead of held mail, and the timed "go on".
     void hold_for_sign_in(Runtime& rt, std::uint64_t failed_turn, std::uint64_t now_ms);
     bool held_for_sign_in(const Runtime& rt) const;
+    // The account's provider is being asked for, or cannot be reached: no start (start_gate.cpp), and, for a driver that
+    // runs, no turn but the person's.
+    static bool network_cut(const Runtime& rt) { return rt.reach.cut || rt.reach.check != 0; }
+    bool turn_waits_for_network(const Runtime& rt) const {
+        return network_cut(rt) && rt.proc != nullptr && rt.snap.driver_alive && !rt.refused_login;
+    }
+    // sign_in.cpp: a refusal the network may explain, the retry of one it did, and the two things a turn's error leaves.
+    bool ask_login_reach(Runtime& rt, const proto::Error& refusal, std::uint64_t failed_turn, std::uint64_t now_ms);
+    // False: the harness said so kMaxCutsSaid times and nothing was answered between; that failure stands.
+    bool login_cut(Runtime& rt, std::uint64_t failed_turn, std::uint64_t now_ms, bool said_by_harness);
+    // A driver ended because its provider could not be asked, and its login is kept: the start it was waits for that, the
+    // /restart it belongs to with it.
+    void start_waits_for_network(Runtime& rt, std::optional<Runtime::PendingRestart> restart);
+    void end_login_cut(Runtime& rt);
+    Status boot_login_refused(Runtime& rt, const proto::Error& said, std::uint64_t now_ms);
+    Status retry_login_if_due(Runtime& rt, std::uint64_t now_ms);
+    Status login_reached(Runtime& rt, std::uint64_t now_ms);
+    proto::Error refusal_as_read(const Runtime& rt, const proto::Error& said) const;
+    Status tell_turn_error(Runtime& rt, proto::ErrorCode code, std::string_view cause);
+    bool hold_for_renewal(Runtime& rt, std::uint64_t failed_turn, std::uint64_t now_ms);
     bool person_first_while_signed_out(Runtime& rt);
     void lift_hold_for_person(Runtime& rt);
     bool driver_older_than_refusal(const Runtime& rt) const;
     bool login_proved_by(const Runtime& rt, const proto::Done& done) const;
-    void end_refused_driver(Runtime& rt);
+    // Whether the next turn needs a fresh driver for the login's sake, and that driver's end.
+    bool login_wants_new_driver(const Runtime& rt) const;
+    // Whether its token may end any moment (set_login_changing): another AI's message stays the bus's for that while.
+    bool login_changes(const Runtime& rt) const;
+    void end_refused_driver(Runtime& rt, bool adopt = false);
     Status go_on_if_due(Runtime& rt, std::uint64_t now_ms);
     // sign_in.cpp: Codex's account/read answered during its boot: signed in opens the thread; NoCredential ends the
     // driver and holds the session for its login; any other failure fails the boot with the login kept.
@@ -909,6 +985,9 @@ private:
     static bool start_was_refused(const Runtime& rt, const Status& why);
     void start_did_fail(Runtime& rt, const Status& why);
     void retry_failed_start(Runtime& rt) const;
+    // No driver could start, for there is no login to start it on: held as a refused login is, so that its landing finds the
+    // session and other AIs' messages wait for it. A missing login is no failed start: before it is counted.
+    void hold_if_no_login(Runtime& rt, const Status& why);
     // The reason, once: beside the person's prompt when one waits, else as the session's last error. Stores the session.
     Status say_refused_wait(Runtime& rt, const Status& why);
     // Its tab was closed while it waited: the wait and its part in a restart are over.
@@ -992,6 +1071,10 @@ private:
     static constexpr std::string_view kSignInGoOn = "The session was interrupted. Please continue";
     // v1's first recovery backoff (drivers.h:167, recoveryBackoff{5'000, 30'000, 120'000}).
     static constexpr std::uint64_t kSignInGoOnBackoffMs = 5000;
+    static constexpr std::uint64_t kLoginRetryMs[] = {5000, 30000, 120000};
+    static constexpr std::size_t kMaxCutsSaid = 3;  // v1's three recoveries (drivers.h, recoveryBackoff)
+    static constexpr std::string_view kNetworkCut = "the account's provider cannot be reached: tried again when it can";
+    static constexpr std::string_view kLoginWake = "The login is ready; resuming pending work.";
     static constexpr std::string_view kHeldForSignIn = "held for sign-in: its sender keeps it until the account signs in";
     void sync_steer_tracking(Runtime& rt);
     std::unique_ptr<TurnStreamRedactor> make_turn_redactor() const;
@@ -1159,6 +1242,10 @@ private:
     SeatMcpProvider seat_mcp_provider_;
     WallEnvWrapper wall_env_wrapper_;
     ClaudeTokenSource claude_token_source_;
+    LoginRefused login_refused_;
+    LoginChanging login_changing_;
+    LoginReach login_reach_;
+    std::uint64_t login_check_seq_ = 0;
     GuardJudge guard_judge_;
     // Every launch's hook-call number, across all sessions and runtimes (a runtime replaced keeps none of its own).
     HookLaunchNumbers hook_launch_numbers_;

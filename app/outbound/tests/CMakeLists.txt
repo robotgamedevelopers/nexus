@@ -1,5 +1,5 @@
 # The outbound client's tests: unit tests against the in-process fake (no sockets, no real time), the freed-memory scan
-# of the credential, the trace walk, and the functional test, expected to fail until a TLS library is linked.
+# of the credential, the trace walk, and the functional test over real TLS, expected to fail only where no TLS library is linked.
 if(MSVC)
     set(outbound_test_definitions _CRT_SECURE_NO_WARNINGS)
 endif()
@@ -31,6 +31,9 @@ if(NOT NEXUS_OUTBOUND_HAS_OPENSSL)
         PASS_REGULAR_EXPRESSION "outbound_functional: EXPECTED TO FAIL: no TLS backend")
 endif()
 
+# Whether a provider's host answers at all (reach.h), over this machine's loopback.
+outbound_test(app_outbound_reach_test reach_test.cpp functional)
+
 add_executable(app_outbound_walk outbound_walk.cpp)
 target_compile_definitions(app_outbound_walk PRIVATE ${outbound_test_definitions})
 target_link_libraries(app_outbound_walk PRIVATE nexus_app_outbound)
@@ -48,6 +51,14 @@ set_tests_properties(app_outbound_walk_smoke PROPERTIES LABELS unit TIMEOUT 30)
 
 # nexus_mail's sessions, mail reading and writing (part 2), against scripted IMAP and SMTP servers in the fake.
 outbound_test(app_outbound_mail_test outbound_mail_test.cpp unit)
+
+# nexus_discord's calls, against a scripted Discord API in the fake.
+outbound_test(app_outbound_discord_test outbound_discord_test.cpp unit)
+
+# nexus_bsky's calls, against a scripted AT Protocol server in the fake.
+outbound_test(app_outbound_bsky_test outbound_bsky_test.cpp unit)
+find_package(Threads REQUIRED)
+target_link_libraries(app_outbound_bsky_test PRIVATE Threads::Threads)
 
 # The same walk over nexus_mail list sessions (a conversation: a read before the first send, sends after reads), with
 # a bound of 400 bytes (models/OutboundCallMailTrace.cfg).
