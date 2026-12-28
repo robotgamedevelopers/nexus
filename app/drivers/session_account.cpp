@@ -23,64 +23,6 @@ namespace {
 
 using Item = SessionSnapshot::TranscriptItem;
 
-constexpr std::size_t kSummaryBytes = 16 * 1024;    // v1 src/server/drivers.cpp
-
-// The last `bytes` of `text`, from a character's start.
-std::string tail_of(const std::string& text, std::size_t bytes) {
-    if (text.size() <= bytes) return text;
-    std::size_t from = text.size() - bytes;
-    while (from < text.size() && (static_cast<unsigned char>(text[from]) & 0xC0) == 0x80) ++from;
-    return text.substr(from);
-}
-
-// Every line after the first indented, whatever breaks the line, so that no text said can pass for a line of the
-// summary's own (v1 src/sync/bus_envelope.cpp summaryLines).
-std::string summary_lines(std::string_view text) {
-    std::string out;
-    out.reserve(text.size() + text.size() / 16);
-    const auto at = [&text](std::size_t i) { return i < text.size() ? static_cast<unsigned char>(text[i]) : 0u; };
-    while (!text.empty()) {
-        std::size_t n = 0;
-        if (at(0) == '\r') n = at(1) == '\n' ? 2 : 1;
-        else if (at(0) == '\n' || at(0) == '\v' || at(0) == '\f') n = 1;
-        else if (at(0) == 0xc2 && at(1) == 0x85) n = 2;
-        else if (at(0) == 0xe2 && at(1) == 0x80 && (at(2) == 0xa8 || at(2) == 0xa9)) n = 3;
-        if (n != 0) {
-            out += "\n  ";
-            text.remove_prefix(n);
-        } else {
-            out.push_back(text.front());
-            text.remove_prefix(1);
-        }
-    }
-    return out;
-}
-
-// The conversation's newest entries, oldest first, within kSummaryBytes; empty for one with nothing said in it.
-std::string summary_of(const SessionSnapshot& snap) {
-    const bool any = std::any_of(snap.transcript.begin(), snap.transcript.end(),
-                                 [](const Item& i) { return i.kind != Item::Kind::Notice; });
-    if (!any) return {};
-    std::vector<std::string> parts;
-    std::size_t left = kSummaryBytes;
-    for (auto it = snap.transcript.rbegin(); it != snap.transcript.rend(); ++it) {
-        // By its kind first: a tool's line, or another AI's message taken into the person's turn, is not the person's word.
-        const std::string who = it->kind == Item::Kind::AiText   ? "You: "
-                                : it->kind == Item::Kind::Notice ? "nexus: "
-                                : it->kind == Item::Kind::Tool   ? "Tool activity: "
-                                : it->kind == Item::Kind::Bus    ? "Message bus: "
-                                : it->peer                       ? "Message bus: "
-                                                                 : "The person: ";
-        if (left <= who.size() + 1) break;
-        parts.push_back(who + tail_of(summary_lines(it->text), left - who.size() - 1) + "\n");
-        left -= parts.back().size();
-    }
-    std::string text = "[nexus: this conversation with " + snap.config.ai_name +
-                       " continues in a fresh harness session. Its newest entries so far, oldest first:]\n";
-    for (auto it = parts.rbegin(); it != parts.rend(); ++it) text += *it;
-    return text + "[nexus: the prompt follows.]\n\n";
-}
-
 } // namespace
 
 Status DriverSessionManager::set_account(const std::string& session_id, AccountChange change, std::uint64_t now_ms) {
