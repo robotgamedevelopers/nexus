@@ -2762,6 +2762,7 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
         std::ostringstream sb;
         sb << "(version 1)\n(deny default (with no-report))\n"
            << "(allow process-fork)\n"
+           << "(allow process-info* (target self))\n"
            << "(allow signal (target self) (target children))\n"
            << "(allow sysctl-read)\n"
            // macOS has no wall between the processes of one login here: the kernel never asks the sandbox about
