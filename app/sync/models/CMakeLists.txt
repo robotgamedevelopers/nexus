@@ -176,6 +176,22 @@ app_sync_tlc(app_sync_blob_trace_faulty AppBlobResolveTrace AppBlobResolveTrace.
 app_sync_tlc(app_sync_blob_trace_faulty_keep AppBlobResolveTrace AppBlobResolveTrace.cfg invariant PROPERTY Matches NODEADLOCK
              WALK app_sync_blob_walk DATA AppBlobResolveTraceData SEED 1 STEPS 1 FAULTY keep)
 
+# The window's file of its commands, and a window that cannot write it: four commands, four lineages, two times the file
+# cannot be written; its six reversed witnesses; and the walk over the real WindowSync, ServerSync and Store.
+app_sync_tlc(app_sync_unsent_tlc_model AppUnsentFile AppUnsentFile.cfg pass NODEADLOCK)
+app_sync_tlc(app_sync_unsent_tlc_wait AppUnsentFile witnesses/WAppUnsentFileWait.cfg invariant PROPERTY NotStuck NODEADLOCK)
+app_sync_tlc(app_sync_unsent_tlc_sameline AppUnsentFile witnesses/WAppUnsentFileSameLine.cfg invariant PROPERTY Own NODEADLOCK)
+app_sync_tlc(app_sync_unsent_tlc_unheard AppUnsentFile witnesses/WAppUnsentFileUnheard.cfg invariant PROPERTY Once NODEADLOCK)
+app_sync_tlc(app_sync_unsent_tlc_infile AppUnsentFile witnesses/WAppUnsentFileInFile.cfg invariant PROPERTY Once NODEADLOCK)
+app_sync_tlc(app_sync_unsent_tlc_handsold AppUnsentFile witnesses/WAppUnsentFileHandsOld.cfg invariant PROPERTY Once NODEADLOCK)
+app_sync_tlc(app_sync_unsent_tlc_tellfile AppUnsentFile witnesses/WAppUnsentFileTellFile.cfg invariant PROPERTY Own NODEADLOCK)
+foreach(seed 1 2 3)
+    app_sync_tlc(app_sync_unsent_trace_${seed} AppUnsentFileTrace AppUnsentFileTrace.cfg pass
+                 WALK app_sync_unsent_file_walk DATA AppUnsentFileTraceData SEED ${seed} STEPS 300)
+endforeach()
+app_sync_tlc(app_sync_unsent_trace_faulty AppUnsentFileTrace AppUnsentFileTrace.cfg invariant PROPERTY Matches NODEADLOCK
+             WALK app_sync_unsent_file_walk DATA AppUnsentFileTraceData SEED 1 STEPS 1 FAULTY sameline)
+
 # A file the window sends the server (attachments), in chunks one at a time, answered now or later by the engine's
 # receiver: the model at two uploads of two chunks and one dropped link or new window, its three reversed witnesses, and the trace
 # walk over the real ServerSync and WindowSync.
@@ -279,3 +295,45 @@ endforeach()
 app_sync_tlc(app_transcript_history_trace_faulty AppTranscriptHistoryTrace AppTranscriptHistoryTrace.cfg invariant
              PROPERTY Matches NODEADLOCK WALK app_transcript_history_walk DATA AppTranscriptHistoryTraceData SEED 1
              STEPS 3 FAULTY below)
+
+# When the window's link asks its server for a session again (redial.h), carried from v1.0.80: three servers in turn,
+# its four reversed witnesses, and the trace walk over the real decision.
+app_sync_tlc(app_sync_reconnect_tlc_model Reconnect Reconnect.cfg pass)
+app_sync_tlc(app_sync_reconnect_tlc_once WReconnectOnce witnesses/WReconnectOnce.cfg liveness PROPERTY Reconnects)
+app_sync_tlc(app_sync_reconnect_tlc_only_ended WReconnectOnlyEnded witnesses/WReconnectOnlyEnded.cfg liveness PROPERTY Reconnects)
+app_sync_tlc(app_sync_reconnect_tlc_gives_up WReconnectGivesUp witnesses/WReconnectGivesUp.cfg liveness PROPERTY Reconnects)
+app_sync_tlc(app_sync_reconnect_tlc_hot_loop WReconnectHotLoop witnesses/WReconnectHotLoop.cfg action PROPERTY FirstHearingWaits)
+app_sync_tlc(app_sync_reconnect_tlc_cached WReconnectCached witnesses/WReconnectCached.cfg action PROPERTY DialsLive)
+foreach(seed 1 2 3)
+    app_sync_tlc(app_sync_reconnect_trace_${seed} ReconnectTrace ReconnectTrace.cfg pass
+                 WALK app_sync_reconnect_walk DATA ReconnectTraceData SEED ${seed} STEPS 400)
+endforeach()
+foreach(fault cached no-reset)
+    app_sync_tlc(app_sync_reconnect_trace_faulty_${fault} ReconnectTrace ReconnectTrace.cfg deadlock
+                 WALK app_sync_reconnect_walk DATA ReconnectTraceData SEED 1 STEPS 400 FAULTY ${fault})
+endforeach()
+
+# One window's id on several links, each with a ServerSync of its own (window_claims.h): its commands run once.
+app_sync_tlc(app_sync_window_claim_tlc_model WindowClaim WindowClaim.cfg pass)
+app_sync_tlc(app_sync_window_claim_tlc_no_reload WindowClaim witnesses/WWindowClaimNoReload.cfg invariant PROPERTY AtMostOnce)
+app_sync_tlc(app_sync_window_claim_tlc_no_end WindowClaim witnesses/WWindowClaimNoEnd.cfg invariant PROPERTY AtMostOnce)
+foreach(seed 1 2 3)
+    app_sync_tlc(app_sync_window_claim_trace_${seed} WindowClaimTrace WindowClaimTrace.cfg pass
+                 WALK app_sync_window_claim_walk DATA WindowClaimTraceData SEED ${seed} STEPS 200)
+endforeach()
+app_sync_tlc(app_sync_window_claim_trace_faulty WindowClaimTrace WindowClaimTrace.cfg deadlock
+             WALK app_sync_window_claim_walk DATA WindowClaimTraceData SEED 1 STEPS 200 FAULTY both)
+
+# When the window counts its server as lost by silence (app/sync/link_heard.h): a server that runs never is, a pause of
+# the window's own included, and one that stopped is found; three reversed witnesses, and the trace walk over a real
+# window and server sync, refused when the question is never sent.
+app_sync_tlc(app_sync_link_heard_tlc_model AppLinkHeard AppLinkHeard.cfg pass NODEADLOCK)
+app_sync_tlc(app_sync_link_heard_tlc_no_ask AppLinkHeard witnesses/WAppLinkHeardNoAsk.cfg invariant PROPERTY NeverFalse NODEADLOCK)
+app_sync_tlc(app_sync_link_heard_tlc_whole_gap AppLinkHeard witnesses/WAppLinkHeardWholeGap.cfg invariant PROPERTY NeverFalse NODEADLOCK)
+app_sync_tlc(app_sync_link_heard_tlc_patient AppLinkHeard witnesses/WAppLinkHeardPatient.cfg invariant PROPERTY Found NODEADLOCK)
+foreach(seed 1 2 3)
+    app_sync_tlc(app_sync_link_heard_trace_${seed} AppLinkHeardTrace AppLinkHeardTrace.cfg pass
+                 WALK app_sync_link_heard_walk DATA AppLinkHeardTraceData SEED ${seed} STEPS 600)
+endforeach()
+app_sync_tlc(app_sync_link_heard_trace_unasked AppLinkHeardTrace AppLinkHeardTrace.cfg invariant PROPERTY Matches NODEADLOCK
+             WALK app_sync_link_heard_walk DATA AppLinkHeardTraceData SEED 1 STEPS 600 FAULTY unasked)

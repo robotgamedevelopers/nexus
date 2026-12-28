@@ -1,5 +1,5 @@
 // Swap row 3.1, part 3: the bus's prune bound to its model. A seeded random walk of the real BusEngine (send,
-// dispatch_all, confirm_vendor_turn, archive_session, schedule, tick over a keyed MemoryStoreBackend), written as
+// dispatch_all, confirm_vendor_turn, archive_session, restore_session, schedule, tick over a keyed MemoryStoreBackend), written as
 // AppBusPruneTraceData.tla for TLC to check against app/bus/models/AppBusPrune.tla through AppBusPruneTrace.tla.
 //
 //   app_bus_prune_walk <seed> <steps> <out.tla> [--faulty-prunelive | --faulty-prunecurrent |
@@ -27,7 +27,7 @@
 // sets it aside; some ticks later its own bytes are put back and it is revived. A wake set aside reads as before it,
 // its record found in bus.quarantine instead (the model's `aside`).
 //
-// An unfaulted walk that never sets a fired wake aside across a tick, never prunes a message or a mark, or never gives a timer occurrence, proves nothing; it
+// An unfaulted walk that never sets a fired wake aside across a tick, never prunes a message or a mark, never gives a timer occurrence, or never loads a closed session with mail pruned, proves nothing; it
 // exits 3.
 #include "bus.h"
 #include "walk.h"
@@ -300,12 +300,28 @@ int main(int argc, char** argv) {
     std::string aside_bytes;
     int aside_ticks = 0;
     int asides_done = 0;
+    int restores = 0;
     View now = observe();
     record("op |-> \"none\"", now, 0);
     walk::Random rng(args.seed);
     for (int step = 0; step < args.steps; ++step) {
         const unsigned pick = rng.below(22);
         const View before = now;
+        // Twice, the person loads a closed session: once some of its mail has been pruned.
+        if (restores < 2 && msgs_pruned != 0 && step % 40 == 39) {
+            int s = 0;
+            for (std::size_t i = 0; i < msg_ids.size() && s == 0; ++i) {
+                const int to = before.msg_to[i];
+                if (before.stage[i] == "pruned" && to != 0 && before.arch[static_cast<std::size_t>(to - 1)]) s = to;
+            }
+            if (s != 0) {
+                if (!bus.restore_session(real[static_cast<std::size_t>(s)], owner(s)).ok) return 1;
+                ++restores;
+                now = observe();
+                record("op |-> \"restore\", sess |-> " + std::to_string(s), now, 0);
+                continue;
+            }
+        }
         std::vector<int> live;
         for (int s = 1; s <= kSessions; ++s) {
             if (!before.arch[static_cast<std::size_t>(s - 1)]) live.push_back(s);
@@ -469,8 +485,8 @@ int main(int argc, char** argv) {
     std::printf("pruned %zu messages and %zu fired marks, gave %zu timer occurrences, over %d steps\n", msgs_pruned,
                 marks_pruned, timers_given, args.steps);
     if (!walk::write(args.out, "AppBusPruneTraceData", records, "")) return 1;
-    if (args.faulty.empty() && (msgs_pruned == 0 || marks_pruned == 0 || timers_given == 0 || asides_done == 0)) {
-        std::fprintf(stderr, "the walk never pruned a message or a mark, gave a timer occurrence or set a wake aside: it binds "
+    if (args.faulty.empty() && (msgs_pruned == 0 || marks_pruned == 0 || timers_given == 0 || asides_done == 0 || restores == 0)) {
+        std::fprintf(stderr, "the walk never pruned a message or a mark, gave a timer occurrence, set a wake aside or loaded a closed session: it binds "
                              "nothing\n");
         return 3;
     }

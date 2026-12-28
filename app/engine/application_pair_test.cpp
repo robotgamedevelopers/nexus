@@ -18,6 +18,7 @@
 
 #include <csignal>
 #include <fstream>
+#include <functional>
 #include <iostream>
 #include <thread>
 #include <unistd.h>
@@ -146,9 +147,11 @@ public:
         pair_->begin();
     }
 
-    void turn() {
+    // `between`: what happens after the children were heard and before the person's input is read.
+    void turn(const std::function<void()>& between = {}) {
         pair_->display_ticked(0);
         require(pair_->receive().ok(), "the window goes on");
+        if (between) between();
         ci::FrameTick tick;
         require(presenter().tick_frame(tick).ok(), "a tick");
         require(pair_->step(tick).ok(), "the window goes on");
@@ -180,11 +183,14 @@ public:
         turn();
     }
     void type(const std::string& text) {
+        put(text);
+        turn();
+    }
+    void put(const std::string& text) {
         cw::WindowEvent e;
         e.kind = ci::InputKind::text;
         e.paste_text = text;
         require(presenter().inject_event(e).ok(), "type");
-        turn();
     }
     void move(float x, float y) {
         cw::WindowEvent e;
@@ -425,6 +431,22 @@ void run(const std::string& self, const std::string& root) {
     require(nexus.pid(Child::window) != window && nexus.pid(Child::server) == server, "a new window, the same server");
     nexus.type("?");
     nexus.drafts("kept words!?", "after a lost window");
+
+    // One that is lost with a secret's card open: what was typed for the card, read already or not, is in nobody's prompt.
+    clear();
+    window = nexus.pid(Child::window);
+    nexus.turn([&] {
+        nexus.pair().secret_input_for_test();
+        require(::kill(static_cast<pid_t>(window), SIGKILL) == 0, "end the window under its card");
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        for (const char* part : {"fake", "Half", "Value"}) nexus.put(part);
+    });
+    require(nexus.life(Child::window) != Life::up, "its loss is seen as it is given the first of them");
+    nexus.type("fakeRest");
+    nexus.settled("another window comes after the card's");
+    require(nexus.pid(Child::window) != window, "another one");
+    nexus.type("z");
+    nexus.drafts("z", "nothing of the secret is in the prompt");
 
     window = nexus.pid(Child::window);
     require(::kill(static_cast<pid_t>(server), SIGKILL) == 0, "end the server");

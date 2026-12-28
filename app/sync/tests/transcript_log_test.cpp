@@ -811,6 +811,12 @@ void test_history_on_request() {
     CHECK(sync_ns::publish_session_projection(*store, in, nullptr, &log).is_ok());
     pump(srv2, win2);
     CHECK(win2.history_first(7) == 1);
+
+    // Hide mode changed with nothing written meanwhile: other rows at the same sequence, which what draws must hear of.
+    const auto at = win2.applied_seq(), arrived = win2.uncounted_arrivals();
+    win2.set_transcript_view(sync_ns::TranscriptView::HideBus);
+    pump(srv2, win2);
+    CHECK(win2.applied_seq() == at && win2.uncounted_arrivals() > arrived);
     CHECK(sync_ns::read_session_transcript(win2, 7, open, got) && same_entries(got, whole_of(in)));
 }
 

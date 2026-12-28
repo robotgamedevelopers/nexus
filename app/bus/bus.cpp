@@ -1034,6 +1034,27 @@ Status BusEngine::mark_session_replied(std::uint64_t session_id) {
     });
 }
 
+Status BusEngine::restore_session(std::uint64_t session_id, std::string_view ai_name) {
+    const std::uint64_t now_ms = clock_.now_ms();
+    std::lock_guard<std::mutex> lock(mu_);
+    return mutate_writable([&](BusState& st) {
+        auto* sess = find_session_mut(st, session_id);
+        const auto* ai = find_ai(st, ai_name);
+        if (!sess || !ai || ai->removed || sess->ai_uid != ai->ai_uid || sess->instance != "local") {
+            return Status::Refused("unknown_session", "no archived session " + std::to_string(session_id) + " of this AI",
+                                   "choose one of its archived sessions");
+        }
+        if (!sess->archived) return Status::Ok();
+        if (const auto slug = session_short_slug_address(*sess); !slug.empty() && short_address_taken(st, slug, session_id)) {
+            sess->slug.clear();
+        }
+        sess->archived = false;
+        ensure_continuing_session(st, sess->ai_uid);
+        release_held_if_ready_locked(st, now_ms);
+        return Status::Ok();
+    });
+}
+
 Status BusEngine::archive_session(std::uint64_t session_id) {
     const std::uint64_t now_ms = clock_.now_ms();
     std::lock_guard<std::mutex> lock(mu_);

@@ -22,6 +22,32 @@ inline constexpr const char* kCmdSessionTakeQueue = "session.take_queue";
 inline constexpr const char* kCmdSessionSetModel = "session.set_model";
 inline constexpr const char* kCmdSessionSetEffort = "session.set_effort";
 
+// v1 ActionKind::SetAccount: `text`, an account linked to the session's AI, or "+next" and "+previous", from its next
+// turn on (app/drivers/session_account.cpp).
+inline constexpr const char* kCmdSessionSetAccount = "session.set_account";
+// v1 ActionKind::Close with kArchiveClose: the session leaves every window and its driver ends; a load brings it back.
+// No text.
+inline constexpr const char* kCmdSessionClose = "session.close";
+// v1 ActionKind::Load: the archived session is open again, under its own ID. No text.
+inline constexpr const char* kCmdSessionLoad = "session.load";
+
+// v1 ActionKind::Create with a source session, and the opening prompt that follows it (Action::opening): a new session of
+// `ai` on the account, model and effort of `like` (an open session of its; empty: the AI's primary). Its answer is the
+// name of the request, under which the roster says the session's ID or why there is none.
+inline constexpr const char* kCmdSessionNew = "session.new";
+
+struct NewSessionRequest {
+    std::string ai;
+    std::string like;
+    std::string name;       // its own from the start; empty for none
+    std::string opening;    // sent to the AI first, as the person's, and shown nowhere; empty for nothing
+};
+
+[[nodiscard]] store::Bytes encode_new_session_payload(const NewSessionRequest& req);
+// False for malformed bytes, a `like` that is no session ID, a name that is none, and an opening past kMaxPromptBytes.
+// The name comes back as /name would keep it.
+[[nodiscard]] bool decode_new_session_payload(store::ByteSpan data, NewSessionRequest& out);
+
 inline constexpr std::uint16_t kSessionActionFormatVersion = 1u;
 
 [[nodiscard]] bool is_session_action(std::string_view command) noexcept;

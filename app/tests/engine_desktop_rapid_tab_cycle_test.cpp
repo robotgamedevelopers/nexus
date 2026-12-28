@@ -120,6 +120,7 @@ void test_desktop_rapid_tab_cycle(const char* repo_root) {
         const auto opening = server.open();
         if (!opening.ok()) throw std::runtime_error("open server: " + opening.what);
         Desktop desktop(server, config);
+        desktop.open_board();
 
         const auto alpha = desktop.tab("alpha");
         const auto beta = desktop.tab("beta");

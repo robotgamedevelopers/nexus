@@ -17,13 +17,42 @@ Status DriverSessionManager::goal_reported(Runtime& rt, const proto::Goal& said)
         next = scrub_text(said.text);
         if (next.empty()) return Status::ok();
     } else if (said.state != "cleared") {
-        return Status::ok();
+        // Claude answers its other commands in the same way: only one it was given for a goal is an answer to it.
+        if (said.state == "said" && (rt.settings.goal_waits == 0 || rt.settings.goal_turn != rt.snap.open_turn)) return Status::ok();
+        if (rt.settings.goal_waits != 0) --rt.settings.goal_waits;
+        rt.settings.codex_asked = false;
+        // Redacted whole, then cut, between characters: a secret cut in two would pass for none.
+        std::string why = said.text.empty() ? std::string("it gave no reason") : scrub_text(said.text);
+        if (constexpr std::size_t kMost = 400; why.size() > kMost) {
+            std::size_t end = kMost;
+            while (end > 0 && (static_cast<unsigned char>(why[end]) & 0xC0) == 0x80) --end;
+            why.resize(end);
+        }
+        goal_refused(rt, why);
+        return persist_session(rt.snap);
     }
-    if (rt.snap.goal == next) return Status::ok();
+    rt.settings.codex_asked = false;
+    if (rt.settings.goal_waits != 0) --rt.settings.goal_waits;
+    if (next.empty()) {
+        rt.settings.goal_clears = false;
+        // The harness holds none: nothing is owed there any more.
+        if (std::exchange(rt.snap.goal_clear_owed, false) && rt.snap.goal.empty()) return persist_session(rt.snap);
+    } else if (rt.snap.stopped_by_person ||
+               (rt.snap.open_turn != 0 && rt.discard_steers_for_turn == rt.snap.open_turn) ||
+               (rt.snap.goal_clear_owed && (rt.settings.goal_turn == 0 || rt.settings.goal_clears))) {
+        // Ended by the person's stop: what is said of it until its clear shows nothing.
+        if (std::exchange(rt.snap.goal_clear_owed, true)) return Status::ok();
+        return persist_session(rt.snap);
+    } else {
+        rt.snap.goal_clear_owed = false;    // the goal they set since stands in the other's place
+    }
+    if (rt.snap.goal == next && rt.snap.goal_next_ms == 0) return Status::ok();
     const std::size_t length = next.empty() ? rt.snap.goal.size() : next.size();
     std::swap(rt.snap.goal, next);
+    const auto was_next = std::exchange(rt.snap.goal_next_ms, 0);      // the harness's own from here on
     if (const Status ps = persist_session(rt.snap); !ps.is_ok()) {
         std::swap(rt.snap.goal, next);
+        rt.snap.goal_next_ms = was_next;
         return ps;
     }
     log_line(head + (rt.snap.goal.empty() ? "stopped, " : "set (the harness holds it), ") + std::to_string(length) + " bytes");
