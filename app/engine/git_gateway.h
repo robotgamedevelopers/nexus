@@ -9,7 +9,7 @@
 // processes may read. Nothing else about the asker is taken from what it sends.
 //
 // This class has a thread of its own and never decides anything: it hands over connections that named an AI, with what
-// they asked for. A connection that names none in time, sends more than its line, or a line that is not one, is ended,
+// they asked for. A connection that names none in time, or sends a line that is not one, is ended,
 // and so many of one AI's may wait: no AI takes the descriptors the others and the server need.
 // Models: app/engine/models/EngineGitGateway.tla; tests/engine_git_gateway_walk.cpp walks this class and GitRuns.
 #pragma once

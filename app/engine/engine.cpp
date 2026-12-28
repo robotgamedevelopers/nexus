@@ -3443,6 +3443,7 @@ void UnifiedServerEngine::open_git_grant(const PlatformWallEnforcer* wall, const
             return {};
         }
         if (!planned) return {};
+        seconds = std::min(seconds, 15);  // a stop waits for it, and the last rows serve
         return [spec, seconds, registry_runner, password, private_dir](std::string& answer, std::string& rwhy) {
             broker::CommandOutput out = run_registry_read(*registry_runner, *spec, seconds, password.get(), private_dir);
             if (!out.spawn_error.empty() || out.timed_out || out.truncated || out.exit_code != 0) {

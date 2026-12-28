@@ -136,7 +136,7 @@ std::vector<broker::GitHost> listed_hosts(const std::string& state_dir, std::str
 
 std::size_t git_runs_at_once(std::uint64_t descriptor_limit) noexcept {
     if (descriptor_limit == 0) return 64;
-    return static_cast<std::size_t>(std::max<std::uint64_t>(4, descriptor_limit / 128));
+    return static_cast<std::size_t>(std::clamp<std::uint64_t>(descriptor_limit / 128, 4, 64));
 }
 
 namespace {
@@ -287,7 +287,8 @@ std::string GitGrant::helper_script(const std::string& connect_program) {
     // the server left waiting.
     return head +
            "exec 3<&0\n"
-           "{ /bin/cat \"$1/token\" && printf ' %s %s\\n' \"$2\" \"$3\" && exec /bin/cat <&3; } | /usr/bin/nc 127.0.0.1 \"$port\" &\n"
+           "token=$(/bin/cat \"$1/token\") || exit 1\n"  // before nc connects: a connection that says nothing yet is the first to go
+           "{ printf '%s %s %s\\n' \"$token\" \"$2\" \"$3\" && exec /bin/cat <&3; } | /usr/bin/nc 127.0.0.1 \"$port\" &\n"
            "exec 3<&- >&-\n"
            "wait $!\n";
 }

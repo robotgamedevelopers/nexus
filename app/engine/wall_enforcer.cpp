@@ -2945,7 +2945,7 @@ drivers::Status PlatformWallEnforcer::wrap_driver(const drivers::SessionConfig& 
         pspec.net_egress_tcp.push_back(port);
     }
     // Its git's way to the server (git_gateway.h), and what git's settings name. On Linux the wall knows ports, not
-    // machines, so the port is open to any; no other AI's git is reached through it, and nothing of this one's leaves.
+    // machines, so the port is open to any; no other AI's git is reached through it. (443 is open to any already.)
     pspec.extra_read_dirs.insert(pspec.extra_read_dirs.end(), lopts.wall.git.read_dirs.begin(), lopts.wall.git.read_dirs.end());
     if (lopts.wall.git.port != 0) pspec.net_allow.push_back("127.0.0.1:" + std::to_string(lopts.wall.git.port));
     if (!lopts.mcp_config_dir.empty()) {

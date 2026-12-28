@@ -320,7 +320,7 @@ void test_harness(drivers::Harness harness, const std::string& name) {
     const auto port = static_cast<std::uint16_t>(std::atoi(GitHostFixture::text(way / "port").c_str()));
     CHECK(has(say(rig, port, std::string(64, 'a') + " git-upload-pack @" + rig.host.name + "/o/tool\n"), "not an AI of this server"));
     CHECK(has(say(rig, port, token + " sh @" + rig.host.name + "/o/tool\n"), "ERR nexus"));
-    CHECK(has(say(rig, port, token + " git-upload-pack @" + rig.host.name + "/o/tool\nmore"), "ERR nexus"));
+    CHECK(has(say(rig, port, "\n" + token + " git-upload-pack @" + rig.host.name + "/o/tool\n"), "ERR nexus"));
     CHECK(say(rig, port, std::string(3000, 'a')).empty());
     CHECK(has(say(rig, port, token + " git-upload-pack @" + rig.host.name + "/o/tool';id;'\n"), "ERR nexus"));
     CHECK(has(say(rig, port, token + " git-upload-pack @" + rig.host.name + "/o/tool\n"), "refs/heads/main"));
@@ -417,6 +417,36 @@ void test_gateway_floods() {
     gateway.left("emma");
     CHECK(ask("emma").empty() && has(ask("emma"), "too many"));
 
+    // What git said behind the line, in the same breath, is the next reader's; the line may come in pieces.
+    gateway.left("wren");
+    gateway.left("emma");
+    for (const std::size_t cut : {std::size_t{0}, std::size_t{30}}) {
+        const int fd = dial(gateway.port(), false);
+        const std::string line = gateway.token_of("wren", false) + " git-upload-pack o/r\n", behind = "0032want 01\n0000", all = line + behind;
+        if (cut != 0) {
+            CHECK(::write(fd, all.data(), cut) == static_cast<ssize_t>(cut));
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        }
+        CHECK(::write(fd, all.data() + cut, all.size() - cut) == static_cast<ssize_t>(all.size() - cut));
+        std::vector<engine::GitAsk> got;
+        for (int i = 0; i < 400; ++i) {
+            for (engine::GitAsk& a : gateway.take()) {
+                if (a.ai == "wren") got.push_back(std::move(a));
+                else gateway.left(a.ai);
+            }
+            if (!got.empty()) break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        CHECK(got.size() == 1 && got[0].repository == "o/r");
+        if (!got.empty()) {
+            char buf[64];
+            const ssize_t n = ::recv(static_cast<int>(got[0].connection->get()), buf, sizeof buf, 0);
+            CHECK(n > 0 && std::string(buf, static_cast<std::size_t>(std::max<ssize_t>(n, 0))) == behind);
+            gateway.left("wren");
+        }
+        ::close(fd);
+    }
+
     std::atomic<bool> over{false};
     std::vector<std::thread> crowd;
     for (int i = 0; i < 6; ++i) {
@@ -429,7 +459,7 @@ void test_gateway_floods() {
     std::this_thread::sleep_for(std::chrono::milliseconds(300));
     gateway.left("emma");
     CHECK(ask("emma").empty());
-    CHECK(gateway.take().size() == 2);
+    CHECK(gateway.take().size() == 1);
     const auto t0 = std::chrono::steady_clock::now();
     gateway.close();
     CHECK(std::chrono::steady_clock::now() - t0 < std::chrono::seconds(2));
