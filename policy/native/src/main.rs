@@ -1,9 +1,9 @@
 use anyhow::{Context, Result, bail, ensure};
-use nexus_policy_runtime::{Bundle, LIMIT, Program, read, stamp, verdict_for};
+use nexus_policy_runtime::{Bundle, LIMIT, Program, apply_bundle, await_verdict, read, stamp, verdict_for};
 use std::{
     collections::BTreeMap,
     env,
-    io::{self, Read, Write},
+    io::{self, Read},
     path::{Path, PathBuf},
 };
 
@@ -107,20 +107,17 @@ fn run() -> Result<()> {
         );
     }
     let path = dir.join("policy.bundle.json");
-    let mut tmp = tempfile::NamedTempFile::new_in(&dir)?;
-    tmp.write_all(&bytes)?;
-    tmp.as_file().sync_all()?;
-    tmp.persist(&path)?;
-    #[cfg(unix)]
-    std::fs::File::open(&dir)?.sync_all()?;
-    if side == "client" {
+    let mine = stamp(&bytes);
+    let reply = (side == "client").then(|| await_verdict(&dir, &mine)).transpose()?;
+    apply_bundle(&dir, &bytes)?;
+    if let Some(reply) = reply {
         // The running window reads the bundle within a quarter second and says whether it took it (VERDICT_FILE): a
         // refusal is told here with the window's reason, so the edit can be fixed and applied again; the last good
         // settings stay meanwhile (the owner, 2026-12-04: "yes. if you can't update it, you fall back and try again.").
-        let mine = stamp(&bytes);
         let until = std::time::Instant::now() + std::time::Duration::from_secs(3);
         loop {
-            match verdict_for(&dir, &mine) {
+            // Older windows only write the latest verdict.
+            match verdict_for(reply.path(), &mine).or_else(|| verdict_for(&dir, &mine)) {
                 Some((true, _)) => {
                     println!("Applied client policy to {}; the window took it", path.display());
                     return Ok(());

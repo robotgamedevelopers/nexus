@@ -18,6 +18,10 @@ constexpr const char* kBundleFile = "/policy.bundle.json";
 constexpr const char* kIncomingFile = "/policy.bundle.json.server";
 
 bool readAll(const std::string& path, std::string* out) {
+    // The locked comparison in publish_bundle accepts regular files only. Never
+    // announce a stamp obtained by following a link that publication will refuse.
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(std::filesystem::symlink_status(path, ec))) return false;
     std::ifstream in(path, std::ios::binary);
     if (!in) return false;
     out->assign((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
@@ -72,17 +76,10 @@ ServerBundleOutcome takeServerBundle(const std::string& home, const sync::UiBund
         decision.checked(bundle.stamp, false);
         return out;
     }
-    // The person applied a bundle on this machine while it was checked: theirs stands (models/UiBundle.tla
-    // WritesOnlyOverBase).
-    if (localBundleStamp(home) != local) {
+    // The last stamp check and rename share the local apply's lock (UiBundle.tla WritesOnlyOverBase).
+    if (!policy::publishServerBundle(home, local, out.why)) {
         std::filesystem::remove(incoming, ec);
-        out.step = sync::UiBundleWindow::Step::Kept;
-        return out;
-    }
-    std::filesystem::rename(incoming, home + kBundleFile, ec);
-    if (ec) {
-        out.why = "could not put it in place of " + home + kBundleFile + ": " + ec.message();
-        std::filesystem::remove(incoming, ec);
+        if (out.why.empty()) out.step = sync::UiBundleWindow::Step::Kept;
         return out;
     }
     decision.checked(bundle.stamp, true);
