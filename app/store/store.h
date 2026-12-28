@@ -107,6 +107,8 @@ struct RecoveryReport {
     std::uint64_t replayed_batches = 0;
     std::uint64_t truncated_tail_bytes = 0;
     bool recovered_from_covered_snapshot = false;
+    // What was kept aside of a damaged log, one line each, until Store::notice_told. Empty when there is nothing to tell.
+    std::string notice;
 };
 
 struct OpenOptions {
@@ -185,6 +187,8 @@ public:
     Store& operator=(const Store&) = delete;
 
     Status close();
+    // RecoveryReport::notice has reached the person, and that is stored: later opens say it no more.
+    Status notice_told();
 
     std::unique_ptr<Transaction> begin();
     Status transact(const std::function<Status(Transaction&)>& fn, std::uint64_t* committed_seq = nullptr);
