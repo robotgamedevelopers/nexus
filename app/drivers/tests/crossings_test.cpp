@@ -514,20 +514,45 @@ void an_empty_enters_stop_owes_no_limit_either() {
 
 // A model put back to the default ends an idle driver at the next turn; one in a turn of its own is not idle.
 void a_setting_never_ends_claudes_own_turn() {
+    for (const bool finished : {false, true}) {
+        Rig r(Harness::Claude);
+        const bool model = !finished;
+        CHECK(r.mgr->set_model_or_effort("s", model, model ? "opus" : "high").is_ok());
+        claude_with_a_held_own_turn(r);
+        if (finished) r.out(kResult, 1410);
+        CHECK(r.mgr->set_model_or_effort("s", model, "").is_ok());
+        CHECK(!r.mgr->starts_again_first("s"));
+        const int spawns = r.faulty.spawn_tries;
+        CHECK(r.mgr->submit_prompt("s", "the person's prompt", nullptr, false, 1500).is_ok());
+        CHECK(r.faulty.spawn_tries == spawns && r.ai_text().find("HELD-OWN") != std::string::npos);
+        CHECK(r.count("the person's prompt") == (finished ? 1u : 0u));
+        if (!finished) r.out(kResult, 1600);
+        r.out(kResult, 1700);
+        CHECK(r.snap().open_turn == 0 && r.count("the person's prompt") == 1 && r.faulty.spawn_tries == spawns);
+        CHECK(r.mgr->starts_again_first("s"));
+        (void)r.mgr->submit_prompt("s", "the next", nullptr, false, 1800);
+        for (std::uint64_t t = 1801; t < 1805; ++t) (void)r.mgr->poll_session("s", 0, t);
+        CHECK(r.faulty.spawn_tries == spawns + 1);  // idle now: the default takes a fresh driver
+    }
+    std::printf("  PASS a_setting_never_ends_claudes_own_turn\n");
+}
+
+void a_setting_waits_for_claudes_background_handover() {
     Rig r(Harness::Claude);
     CHECK(r.mgr->set_model_or_effort("s", true, "opus").is_ok());
-    claude_with_a_held_own_turn(r);
+    claude_at_rest_with_a_result(r);
+    r.out(kBgEnd, 1300);
+    CHECK(r.snap().open_turn == 0 && r.snap().child_count == 0);
     CHECK(r.mgr->set_model_or_effort("s", true, "").is_ok());
-    const int spawns = r.faulty.spawn_tries;
-    CHECK(r.mgr->submit_prompt("s", "the person's prompt", nullptr, false, 1500).is_ok());
-    CHECK(r.faulty.spawn_tries == spawns && r.ai_text().find("HELD-OWN") != std::string::npos);
+    CHECK(!r.mgr->starts_again_first("s"));
+    const auto pid = r.mgr->driver_pid("s");
+    CHECK(r.mgr->submit_prompt("s", "take the result", nullptr, false, 1400).is_ok());
+    CHECK(r.mgr->driver_pid("s") == pid && r.count("take the result") == 1);
+    r.out(says("mine", "THE-RESULT"), 1500);
     r.out(kResult, 1600);
-    r.out(kResult, 1700);
-    CHECK(r.snap().open_turn == 0 && r.count("the person's prompt") == 1 && r.faulty.spawn_tries == spawns);
-    (void)r.mgr->submit_prompt("s", "the next", nullptr, false, 1800);
-    for (std::uint64_t t = 1801; t < 1805; ++t) (void)r.mgr->poll_session("s", 0, t);
-    CHECK(r.faulty.spawn_tries == spawns + 1);  // idle now: the default takes a fresh driver
-    std::printf("  PASS a_setting_never_ends_claudes_own_turn\n");
+    CHECK(r.ai_text().find("THE-RESULT") != std::string::npos);
+    CHECK(r.mgr->starts_again_first("s"));
+    std::printf("  PASS a_setting_waits_for_claudes_background_handover\n");
 }
 
 // v1 driver.ts take() and syncBusy: a result queued during Claude's own turn is work after it, and one that a request
@@ -681,6 +706,7 @@ int main() {
     an_empty_enter_keeps_another_ais_unsent_prompt();
     an_empty_enters_stop_owes_no_limit_either();
     a_setting_never_ends_claudes_own_turn();
+    a_setting_waits_for_claudes_background_handover();
     an_upgrade_waits_only_for_results_no_request_took();
     a_refused_steer_goes_back();
     a_held_wake_hides_no_exit();
