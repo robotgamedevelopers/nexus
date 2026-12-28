@@ -1,6 +1,6 @@
 // A Claude account with an email, from the record the importer leaves in the vault to a started turn, through the real
 // engine: which login a start is handed, its renewal on the job coordinator, what waits for it, and who is asked to
-// sign in. Made-up tokens, a stand-in process host, a fake provider, the coordinator's manual executor: no socket, no
+// sign in. Made-up tokens, a stand-in process host, a fake provider, the coordinator's manual executor: a local status pair, no
 // thread, no real time. POSIX only (the token's descriptor).
 #include "app/engine/async_jobs.h"
 #include "app/engine/claude_token.h"
@@ -8,6 +8,7 @@
 #include "app/engine/engine.h"
 #include "app/outbound/tests/check.h"
 #include "claude_renewal_rig.h"
+#include "core/boot/login_save_notice.h"
 
 #include <cstdio>
 #include <fstream>
@@ -676,6 +677,43 @@ void a_stop_starts_nothing_and_saves_what_left() {
     }
 }
 
+// Exercise the stop itself, with the status pair that survives the main link. The manual executor runs
+// the stop inside the fake provider's callback, so it cannot join this stack. Hold its coordinator until
+// the callback returns and the worker has finished saving, then reopen the record in another engine.
+void a_stop_tells_the_parent_only_after_commit() {
+    namespace cp = nexus::core::platform;
+    namespace boot = nexus::core::boot;
+    for (const bool committed : {false, true}) {
+        Rig r(true, record_of(1, kStart));
+        r.clock.now += 9 * kHour;
+        CHECK(r.person("first").is_ok());
+        (void)r.eng->tick_bus();
+        cp::Handle parent, child;
+        CHECK(cp::local_pair(parent, child).ok());
+        boot::LoginSaveNotice notice;
+        const auto jobs = r.eng->shared_async_jobs();
+        if (!committed) {
+            r.eng->stop(&child);
+            CHECK(notice.read(parent) == 0 && !jobs->run_next_manual_work());
+            CHECK(r.wire->provider.requests == 0 && r.grant() == 1);
+            continue;
+        }
+        bool stopped = false;
+        r.wire->on_answered = [&] {
+            r.eng->stop(&child);
+            CHECK(notice.read(parent) == engine::kRenewalWorstMs);
+            stopped = true;
+        };
+        while (jobs->run_next_manual_work()) {}
+        CHECK(stopped && r.grant() == 2 && r.stored_phase() == engine::RenewalPhase::rest);
+        r.wire->on_answered = {};
+        r.open();
+        CHECK(r.person("again").is_ok());
+        CHECK((r.host.tokens == std::vector<std::string>{access_of(2)}));
+        CHECK(r.wire->provider.requests == 1);
+    }
+}
+
 // The answer as v1's helper read it (tests/server/test_verified_claude.py): percentages rounded up, the limits list over
 // the windows, and the latest reset of the account's own windows that are used up.
 void the_usage_answer_is_read_as_v1_did() {
@@ -719,6 +757,7 @@ int main() {
     a_look_that_fails_draws_nothing();
     a_look_never_holds_back_a_refusal();
     a_stop_starts_nothing_and_saves_what_left();
+    a_stop_tells_the_parent_only_after_commit();
     from_the_imported_record_to_a_turn();
     an_account_with_an_email_never_falls_back();
     a_start_on_an_ended_token_waits_for_the_renewal();
