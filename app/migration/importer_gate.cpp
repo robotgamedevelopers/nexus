@@ -3,6 +3,7 @@
 #include "importer_gate.h"
 #include "importer_v1_state.h"
 #include "importer.h"
+#include "importer_v1_state.h"
 #include "v1_parsers.h"
 
 #include "../bus/types.h"
