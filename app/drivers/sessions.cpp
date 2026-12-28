@@ -2894,6 +2894,8 @@ Status DriverSessionManager::submit_prompt_internal(const std::string& session_i
     auto it = sessions_.find(session_id);
     if (it == sessions_.end()) return Status::not_found("unknown session: " + session_id);
     Runtime& rt = it->second;
+    // Nothing is kept for one that is closed: it would go when the session is next loaded (v1 Hub::apply, "is closed").
+    if (rt.snap.closed) return Status::refused("session " + session_id + " is closed");
     if (bus_shown) {
         for (auto& shown : *bus_shown) shown = scrub_text(shown);
     }

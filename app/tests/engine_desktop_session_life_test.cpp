@@ -121,6 +121,11 @@ struct Rig {
         const auto* ids = desktop->shell().tab_sessions(desktop->tab("alpha").tab_id);
         return ids ? *ids : std::vector<std::uint64_t>{};
     }
+    // The tab shows its AI's newest session, and the server has it: not the page of one on its way.
+    bool shows_the_newest_of(std::size_t open) const {
+        return open_sessions().size() == open && shown() == open_sessions().front() &&
+               server->drivers().session(std::to_string(shown())) != nullptr;
+    }
     bool is_open(std::uint64_t sid) const {
         const auto ids = open_sessions();
         return std::find(ids.begin(), ids.end(), sid) != ids.end();
@@ -384,7 +389,7 @@ void pressed_before_it_is_made(const char* root) {
     r.send("for the new one");
     r.type("still typed");
     require(r.draft(old).text == "kept here" && r.draft(old).held_text.empty(), "the old session's prompt is as it was");
-    require(r.desktop->pump_until([&] { return r.open_sessions().size() == 2 && r.shown() == r.open_sessions().front(); }), "it is made");
+    require(r.desktop->pump_until([&] { return r.shows_the_newest_of(2); }), "it is made");
     const auto made = r.shown();
     require(r.desktop->pump_until([&] { return r.snap(made).queue.size() == 1; }), "what was sent went to it");
     require(r.snap(made).queue.front().text == "for the new one", "as it was typed");
@@ -447,7 +452,7 @@ void typed_new_and_close(const char* root) {
     r.type("/new release notes");
     r.press(kEnter);
     require(r.shown() != first && r.draft(first).text.empty(), "its page is in view, and the command has left the prompt");
-    require(r.desktop->pump_until([&] { return r.open_sessions().size() == 2 && r.shown() == r.open_sessions().front(); }), "it is made");
+    require(r.desktop->pump_until([&] { return r.shows_the_newest_of(2); }), "it is made");
     r.desktop->pump();
     const auto made = r.shown();
     require(sync::read_replicated_session_name(*r.desktop->window_sync(), made) == "release notes", "with its name");
@@ -488,7 +493,7 @@ void a_new_session(const char* root) {
     r.server->pump_sync();
     r.desktop->link().drop_channel_queues(sync::kChannelCmd);
     r.desktop->window_sync()->on_link_reconnected();
-    require(r.desktop->pump_until([&] { return r.shown() != second && r.shown() != first; }), "the tab shows a new session");
+    require(r.desktop->pump_until([&] { return r.shows_the_newest_of(3); }), "the tab shows a new session");
     r.desktop->pump();
     const auto made = r.shown();
     require(r.open_sessions().size() == 3, "one was made");
@@ -512,7 +517,7 @@ void a_new_session(const char* root) {
     const auto before = r.shown();
     require(r.desktop->window().new_session("  release notes ").is_ok(), "ask for a named one");
     require(r.desktop->window().flush_composer_checkpoint_for_test().ok(), "composer checkpoint written");
-    require(r.desktop->pump_until([&] { return r.shown() != before; }), "it is shown");
+    require(r.desktop->pump_until([&] { return r.shown() != before && r.server->drivers().session(std::to_string(r.shown())) != nullptr; }), "it is shown");
     r.desktop->pump();
     require(sync::read_replicated_session_name(*r.desktop->window_sync(), r.shown()) == "release notes", "with its name");
     require(r.prompts.size() == 1, "and nothing was sent");

@@ -248,7 +248,7 @@ void test_set_aside() {
     CHECK(r.mgr->set_aside_session("1", "Not sent:", "2").is_ok());
     CHECK(r.shown() == after && r.mgr->session("2")->queue.size() == 1);
     const auto started = r.host->spawned_specs().size();
-    CHECK(!r.mgr->submit_prompt("1", "x", nullptr, false, ++r.now).is_ok());
+    CHECK(!r.mgr->submit_prompt("1", "x", nullptr, false, ++r.now).is_ok() && r.snap().queue.empty());
     std::string said;
     CHECK(r.mgr->restart_driver("2", ++r.now, &said).is_ok());
     CHECK(said.find("2 drivers") == std::string::npos && !r.snap().driver_alive);    // a restart is the open ones'

@@ -693,13 +693,22 @@ void test_live_edits(const char* repo_root) {
             }
             in.session_id = 4244;
             require(sync::publish_session_projection(server.store(), in, nullptr, &log).is_ok(), "a longer one is stored");
-            pump(4);
+            // To a window that comes after it was said: the one above heard each as it was.
+            sync::MemoryChannelPair later;
+            sync::ServerSync serving_later(server.store(), later.server_side());
+            require(serving_later.start().is_ok(), "a server's end for it");
+            sync::WindowSync latest(later.window_side(), options);
+            const auto pump_later = [&](int rounds) {
+                while (rounds-- > 0) require(latest.tick().is_ok() && serving_later.tick().is_ok() && latest.tick().is_ok(), "its link");
+            };
+            pump_later(4);
+            reader.set_source(&latest, desktop.shell());
             require(reader.transcript(4244).has_value(), "its newest are there");
-            arriving.want_history(4244);
+            latest.want_history(4244);
             const auto before = reader.entries_decoded(4244);
             std::size_t at_first = reader.transcript(4244)->entries->size(), pages = 0;
             for (int i = 0; i < 400 && reader.transcript(4244)->entries->size() < 3000; ++i) {
-                pump(1);
+                pump_later(1);
                 if (const auto now = reader.transcript(4244)->entries->size(); now != at_first) {
                     at_first = now;
                     ++pages;
@@ -711,7 +720,7 @@ void test_live_edits(const char* repo_root) {
             in.transcript_entries.back().text = "one more";
             require(sync::publish_session_projection(server.store(), in, nullptr, &log).is_ok(), "one more is said");
             const auto said_before = reader.entries_decoded(4244);
-            pump(4);
+            pump_later(4);
             const auto after = reader.transcript(4244);
             require(after && after->entries->size() == 3001 && after->entries->back().text == "one more" &&
                         after->entries->front().text.rfind("line 0", 0) == 0, "it is there");
