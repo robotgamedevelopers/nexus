@@ -356,7 +356,7 @@ void test_names_and_guard() {
         EXPECT(a, has(a, "refs/heads/main") && has(a, "exit 0"));
         // A guard somebody else can change: no start, in words.
         ::chmod((fs::path(rig.state) / "push-guard" / "git-hooks").c_str(), 0777);
-        CHECK(rig.eng->drivers().stop_driver(rig.sid).is_ok());
+        CHECK(rig.eng->drivers().handle_driver_crash(rig.sid, "the test ends it").is_ok());
         (void)rig.eng->drivers().start_driver(rig.sid);
         CHECK(rig.until([&] { return has(rig.eng->drivers().session(rig.sid)->last_error_message, "push guard"); }, 10));
         std::fprintf(stderr, "  %s\n", rig.eng->drivers().session(rig.sid)->last_error_message.c_str());
