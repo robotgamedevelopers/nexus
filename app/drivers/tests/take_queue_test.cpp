@@ -742,7 +742,7 @@ void test_acp_change_during_load_waits_for_options() {
         if (prompt) break;
     }
     std::size_t set_at = r.lines.size(), effort_at = r.lines.size(), prompt_at = r.lines.size();
-    for (std::size_t i = 0; i < r.lines.size(); ++i) {
+    for (std::size_t i = mark; i < r.lines.size(); ++i) {
         if (r.lines[i].find("\"session/set_config_option\"") != std::string::npos &&
             r.lines[i].find("grok-4.7-build-fast") != std::string::npos)
             set_at = std::min(set_at, i);
@@ -792,6 +792,108 @@ void test_acp_two_changes_last_wins() {
     CHECK(fast_at == r.lines.size());
     CHECK(plain_at < prompt_at);
     CHECK(r.shown() == "P:one|");
+    end_acp_turn(r);
+}
+
+// /stop during the wait: the prompt is dropped and no cancel is sent; the 45 s limit ends the turn still unbegun.
+void test_acp_stop_during_the_wait_drops_the_prompt() {
+    Rig r(Harness::Grok);
+    r.never_answer_settings = true;
+    CHECK(r.mgr->set_model_or_effort("1", true, "grok-4.7-build-fast").is_ok());
+    r.send("one");
+    for (int i = 0; i < 12 && r.snap().open_turn == 0; ++i) CHECK(r.mgr->poll_session("1", 0, ++r.now).is_ok());
+    CHECK(r.snap().open_turn == 1);
+    CHECK(r.count("\"session/prompt\"") == 0);  // held for the setting's answer
+    CHECK(r.mgr->blank_slate("1").is_ok());
+    CHECK(r.count("\"session/cancel\"") == 0);  // nothing runs to stop
+    r.now += 46'000;
+    CHECK(r.mgr->poll_session("1", 0, ++r.now).is_ok());
+    CHECK(r.snap().open_turn == 0);
+    CHECK(r.count("\"session/prompt\"") == 0);  // never written
+    CHECK(r.count("\"session/cancel\"") == 0);
+    CHECK(r.snap().queue.empty());
+    CHECK(r.shown() == "P:one|");
+}
+
+// /clear during the wait: everything about the wait goes with the old driver; the prompt never leaves.
+void test_acp_clear_during_the_wait_drops_everything() {
+    Rig r(Harness::Grok);
+    r.never_answer_settings = true;
+    CHECK(r.mgr->set_model_or_effort("1", true, "grok-4.7-build-fast").is_ok());
+    r.send("one");
+    for (int i = 0; i < 12 && r.snap().open_turn == 0; ++i) CHECK(r.mgr->poll_session("1", 0, ++r.now).is_ok());
+    CHECK(r.snap().open_turn == 1);
+    CHECK(r.count("\"session/prompt\"") == 0);  // held for the setting's answer
+    CHECK(r.mgr->clear_session_context("1").is_ok());
+    CHECK(r.snap().open_turn == 0);
+    CHECK(r.snap().queue.empty());
+    CHECK(r.count("\"session/prompt\"") == 0);  // never written
+    CHECK(r.snap().config.model == "grok-4.7-build-fast");  // the choice stays; the wait does not
+}
+
+// The driver dies during the wait: another AI's message waits again, its entry shown already. (The person's
+// prompt is still lost here; returning it to the front of the queue is the deferred decision in
+// session_settings.cpp, for Stella's shape once it is in v2.)
+void test_acp_peer_message_waits_out_driver_death() {
+    Rig r(Harness::Grok);
+    r.never_answer_settings = true;
+    CHECK(r.mgr->set_model_or_effort("1", true, "grok-4.7-build-fast").is_ok());
+    CHECK(r.mgr->submit_prompt("1", "peer-one", nullptr, true, ++r.now).is_ok());
+    for (int i = 0; i < 12 && r.snap().open_turn == 0; ++i) CHECK(r.mgr->poll_session("1", 0, ++r.now).is_ok());
+    CHECK(r.snap().open_turn == 1);
+    CHECK(r.count("\"session/prompt\"") == 0);  // held for the setting's answer
+    r.host.exit_all(1);
+    CHECK(r.mgr->poll_session("1", 0, ++r.now).is_ok());
+    CHECK(r.snap().open_turn == 0);
+    CHECK(r.count("\"session/prompt\"") == 0);  // never written
+    CHECK(r.snap().queue.size() == 1);
+    CHECK(r.snap().queue.front().text == "peer-one");
+    CHECK(r.snap().queue.front().is_peer);
+    CHECK(r.snap().queue.front().shown);
+}
+
+// A change made while the first is unanswered: the second model waits for the next turn, while the new effort is
+// picked up at the first model's answer and told before the held prompt.
+void test_acp_change_during_the_wait_waits_for_the_next_turn() {
+    Rig r(Harness::Grok);
+    CHECK(r.mgr->set_model_or_effort("1", true, "grok-4.7-build-fast").is_ok());
+    r.send("one");
+    for (int i = 0; i < 40; ++i) {
+        CHECK(r.mgr->poll_session("1", 0, ++r.now).is_ok());
+        if (r.snap().open_turn == 1 && r.count("\"session/prompt\"") == 0) break;
+    }
+    CHECK(r.snap().open_turn == 1);
+    CHECK(r.count("\"session/prompt\"") == 0);  // the first model is still unanswered
+    CHECK(r.mgr->set_model_or_effort("1", true, "grok-4.7").is_ok());
+    CHECK(r.mgr->set_model_or_effort("1", false, "medium").is_ok());
+    const auto mark = r.lines.size();
+    for (int i = 0; i < 40 && r.count("\"session/prompt\"") == 0; ++i)
+        CHECK(r.mgr->poll_session("1", 0, ++r.now).is_ok());
+    std::size_t effort_at = r.lines.size(), prompt_at = r.lines.size();
+    for (std::size_t i = mark; i < r.lines.size(); ++i) {
+        if (r.lines[i].find("\"session/set_config_option\"") != std::string::npos &&
+            r.lines[i].find("\"reasoning_effort\"") != std::string::npos &&
+            r.lines[i].find("\"medium\"") != std::string::npos)
+            effort_at = std::min(effort_at, i);
+        if (r.lines[i].find("\"session/prompt\"") != std::string::npos) prompt_at = std::min(prompt_at, i);
+        CHECK(r.lines[i].find("\"value\":\"grok-4.7\"") == std::string::npos);  // the second model waits
+    }
+    CHECK(effort_at < prompt_at);  // the new effort went at the first model's answer
+    CHECK(prompt_at < r.lines.size());
+    CHECK(r.shown() == "P:one|");
+    end_acp_turn(r);
+    const auto mark2 = r.lines.size();
+    open_acp_turn(r, "two");
+    std::size_t model_at = r.lines.size();
+    prompt_at = r.lines.size();
+    for (std::size_t i = mark2; i < r.lines.size(); ++i) {
+        if (r.lines[i].find("\"session/set_config_option\"") != std::string::npos &&
+            r.lines[i].find("\"value\":\"grok-4.7\"") != std::string::npos)
+            model_at = std::min(model_at, i);
+        if (r.lines[i].find("\"session/prompt\"") != std::string::npos) prompt_at = std::min(prompt_at, i);
+    }
+    CHECK(model_at < prompt_at);  // ... and the second model is told on the next turn
+    CHECK(r.shown() == "P:one|P:two|");
     end_acp_turn(r);
 }
 
@@ -918,6 +1020,10 @@ int main(int argc, char** argv) {
     test_acp_change_during_load_waits_for_options();
     test_acp_unanswered_setting_gives_up();
     test_acp_two_changes_last_wins();
+    test_acp_stop_during_the_wait_drops_the_prompt();
+    test_acp_clear_during_the_wait_drops_everything();
+    test_acp_peer_message_waits_out_driver_death();
+    test_acp_change_during_the_wait_waits_for_the_next_turn();
     test_acp_effort_is_resent_after_a_model_change();
     test_acp_unlisted_effort_under_the_new_model_goes_back();
     test_acp_model_fallback_set_model_is_told();
