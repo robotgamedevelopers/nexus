@@ -2352,10 +2352,10 @@ Status DriverSessionManager::advance_codex_boot(Runtime& rt, std::string_view li
 }
 
 std::string DriverSessionManager::turn_prompt(const Runtime& rt, std::string_view prompt,
-                                              bool with_ended_work) const {
+                                              bool with_ended_work, bool with_return) const {
     // What became of the last driver's background work, ahead of everything else (v1 Supervisor's send).
     std::string full_prompt = with_ended_work ? rt.snap.ended.block() : std::string();
-    if (rt.snap.return_owed > 0) {
+    if (with_return) {
         const std::string repeat = rt.snap.return_sent_count > 0 ? " (possibly repeated)" : "";
         if (!full_prompt.empty()) full_prompt.pop_back();  // one block of nexus's own words before the prompt, not two
         full_prompt += "[" + rt.snap.last_return_notice + repeat + "]\n\n";
@@ -2377,14 +2377,8 @@ std::string DriverSessionManager::turn_line(const Runtime& rt, const std::string
 }
 
 bool DriverSessionManager::queued_prompt_fits(const Runtime& rt, std::string_view prompt, bool is_peer) const {
-    // The line its queued open would write, with the widest turn and request ids and the RETURNED notice owed
-    // now (with its "possibly repeated"): only a notice owed after this, or a pasted image that changes, can
-    // make the open's own line larger.
-    // The notice of ended work is not counted: an open whose line it would make too large leaves it for a later turn.
-    std::string full_prompt;
-    if (rt.snap.return_owed > 0) full_prompt += "[" + rt.snap.last_return_notice + " (possibly repeated)]\n\n";
-    full_prompt += prompt;
-    const std::string line = turn_line(rt, full_prompt, proto::kMaxTurn, proto::kMaxInteger, false, is_peer);
+    // Recovery notices that would make the line too large can wait for a later turn.
+    const std::string line = turn_line(rt, std::string(prompt), proto::kMaxTurn, proto::kMaxInteger, false, is_peer);
     return line.size() <= max_write_line_bytes(rt.snap.config.harness);
 }
 
@@ -2441,7 +2435,8 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
     }
 
     bool with_ended_work = rt.snap.ended.owed() && !adopt;  // an own turn of the harness is written nothing
-    std::string full_prompt = turn_prompt(rt, prompt, with_ended_work);
+    bool with_return = rt.snap.return_owed > 0;
+    std::string full_prompt = turn_prompt(rt, prompt, with_ended_work, with_return);
     const std::uint64_t turn = rt.snap.next_turn;
     const std::uint64_t p0_req_id = (rt.snap.config.harness == Harness::Mock) ? 0ULL : rt.next_req_id;
     // A driver handed over by a swap still owing its instructions was composed by the process before this one.
@@ -2453,7 +2448,12 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
     std::string line = adopt ? std::string() : turn_line(rt, full_prompt, turn, p0_req_id, is_wake, is_peer);
     if (with_ended_work && line.size() > max_write_line_bytes(rt.snap.config.harness)) {
         with_ended_work = false;  // still owed: the prompt goes, the notice waits for a smaller one
-        full_prompt = turn_prompt(rt, prompt, false);
+        full_prompt = turn_prompt(rt, prompt, false, with_return);
+        line = turn_line(rt, full_prompt, turn, p0_req_id, is_wake, is_peer);
+    }
+    if (with_return && line.size() > max_write_line_bytes(rt.snap.config.harness)) {
+        with_return = false;
+        full_prompt = turn_prompt(rt, prompt, false, false);
         line = turn_line(rt, full_prompt, turn, p0_req_id, is_wake, is_peer);
     }
     if (line.size() > max_write_line_bytes(rt.snap.config.harness)) {
@@ -2527,10 +2527,8 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
         rt.snap.refused_steers = std::move(prev_refused_steers);
     };
 
-    if (rt.snap.return_owed > 0) {
-        rt.snap.return_carried = true;
-        ++rt.snap.return_sent_count;
-    }
+    rt.snap.return_carried = with_return;
+    if (with_return) ++rt.snap.return_sent_count;
     if (with_ended_work) rt.snap.ended.turn = turn;  // kept until the driver speaks of this turn
     rt.snap.instructions_carried = rt.snap.instructions_owed;  // they ride this prompt, and its record says so
     rt.snap.instructions_owed = false;

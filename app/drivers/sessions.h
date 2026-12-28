@@ -979,7 +979,7 @@ private:
     Status apply_driver_message(Runtime& rt, const proto::DriverMessage& msg, std::uint64_t now_ms);
     Status apply_driver_message_unflushed(Runtime& rt, const proto::DriverMessage& msg, std::uint64_t now_ms);
     Status push_pending_steers(Runtime& rt, std::uint64_t now_ms);
-    std::string turn_prompt(const Runtime& rt, std::string_view prompt, bool with_ended_work) const;
+    std::string turn_prompt(const Runtime& rt, std::string_view prompt, bool with_ended_work, bool with_return) const;
     std::string turn_line(const Runtime& rt, const std::string& full_prompt, std::uint64_t turn,
                           std::uint64_t p0_req_id, bool is_wake, bool is_peer) const;
     bool queued_prompt_fits(const Runtime& rt, std::string_view prompt, bool is_peer) const;

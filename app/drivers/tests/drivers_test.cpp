@@ -6165,8 +6165,8 @@ void test_pr1280_failed_open_keeps_queue_steers_and_no_phantom() {
         CHECK(r.snap().open_turn == 2);
     }
 
-    // Gap (a), open time: a prompt that fit when queued is over the cap at its open (a RETURNED notice owed
-    // since). It is not retried: it leaves the queue with a notice the person sees, and the next one opens.
+    // A recovery notice owed since a prompt was queued can push it over the cap. Send the prompt and keep
+    // the notice owed through that turn's completion, then send it with the next prompt that has room.
     {
         Rig r("/1280-open-too-large", Harness::Mock);
         CHECK(r.mgr->submit_prompt("s", "first").is_ok());
@@ -6178,11 +6178,23 @@ void test_pr1280_failed_open_keeps_queue_steers_and_no_phantom() {
         const int tries = r.host.write_attempts;
         CHECK(r.mgr->admin_start("s", true, 2000).is_ok());
         CHECK(r.snap().open_turn == 2);
+        CHECK(r.snap().queue.size() == 1 && r.stored_queue().size() == 1);
+        CHECK(r.host.write_attempts == tries + 1);
+        CHECK(r.host.last->written.back().find(near_cap) != std::string::npos);
+        CHECK(r.host.last->written.back().find("RETURNED:") == std::string::npos);
+        CHECK(r.snap().return_owed > 0 && !r.snap().return_carried && r.snap().return_sent_count == 0);
+
+        CHECK(r.feed(pr1280::mock_done(2), 2001).is_ok());
+        CHECK(r.snap().open_turn == 3);
         CHECK(r.snap().queue.empty());
-        CHECK(pr1280::has_notice(r.snap(), "was not sent"));
-        CHECK(r.host.write_attempts == tries + 1);  // only "behind it" was written
+        CHECK(!pr1280::has_notice(r.snap(), "was not sent"));
+        CHECK(r.host.write_attempts == tries + 2);
         CHECK(r.host.last->written.back().find("behind it") != std::string::npos);
+        CHECK(r.host.last->written.back().find("RETURNED:") != std::string::npos);
+        CHECK(r.snap().return_owed > 0 && r.snap().return_carried && r.snap().return_sent_count == 1);
         CHECK(r.stored_queue().empty());
+        CHECK(r.feed(pr1280::mock_done(3), 2002).is_ok());
+        CHECK(r.snap().return_owed == 0);
     }
 
     // Finding 1, queue time: a prompt over the cap is refused as it would be with no turn open, never queued.
