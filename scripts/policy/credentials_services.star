@@ -1,5 +1,7 @@
-"""Per-AI service credentials (discord, mail, bsky): v1.0.80's policy/rules/server/credentials_services.star, unchanged
-but for this docstring. Its words are v1's. v2's nexus_mail reads it through mail_credentials.star (roadmap row 1.11)."""
+"""Per-AI service credentials (discord, mail, bsky): v1.0.80's policy/rules/server/credentials_services.star, with
+its words. Changed: this docstring, and a refusal names where v2 keeps the secret, the AI's own vault seat (v1 kept them
+all in the nova-secrets seat nexus-server). v2's nexus_mail, nexus_discord and nexus_bsky read it through
+mail_credentials.star (roadmap row 1.11)."""
 
 FILE = "credentials.json"
 REFUSED = "CREDENTIALS REFUSED"
@@ -265,7 +267,7 @@ def for_discord(c, ai):
         return ans
     return no_credential("no Discord bot credential for " + ai + ": add a \"discord\" entry (secret starting " +
                          "with DISCORD_) and set ais." + ai + ".discord in nexus-config/" + FILE +
-                         ", with the token in nova-secrets seat nexus-server")
+                         ", with the token in " + ai + "'s vault seat")
 
 def for_mail(c, ai):
     """The AI's own Mox mailbox from ais.<ai>.mail: never from default, never from another AI."""
@@ -283,7 +285,7 @@ def for_mail(c, ai):
     return no_credential(
         "no Mox mailbox for " + ai + "; " +
         way_out("adding \"mail\" and ais." + ai + ".mail in nexus-config/" + FILE +
-                " and setting its MOX_ password in nova-secrets seat nexus-server",
+                " and setting its MOX_ password in " + ai + "'s vault seat",
                 "a Mox mailbox for " + ai))
 
 def for_bsky(c, ai):
@@ -299,5 +301,5 @@ def for_bsky(c, ai):
     return no_credential(
         "no Bluesky credential for " + ai + "; " +
         way_out("adding \"bsky\" and ais." + ai + ".bsky in nexus-config/" + FILE +
-                " and setting its BSKY_ app password in nova-secrets seat nexus-server",
+                " and setting its BSKY_ app password in " + ai + "'s vault seat",
                 "a Bluesky credential for " + ai))

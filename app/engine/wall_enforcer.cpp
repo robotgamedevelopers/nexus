@@ -1,6 +1,9 @@
 #include "app/engine/wall_enforcer.h"
 
 #include <algorithm>
+#include <cctype>
+#include <cstdint>
+#include <climits>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -2158,6 +2161,75 @@ void PlatformWallEnforcer::seed_harness_login_once(const std::string& state_dir,
 #endif
 }
 
+namespace {
+
+// ais.json's limit_keeps_out for one AI (v1 wall.ts limitOf: its own directory stays readable inside a kept-out place, and
+// a kept-out place inside its directory is denied). The wall reads only what it names, so a place that holds the AI's own
+// directories is not denied whole, which would refuse them: nothing else in it is granted, and a directory of the AI's
+// roster entry that is, is refused here by name.
+// `more`: another directory of its own.
+Status place_keep_out(const std::vector<std::string>& kept_out, wall::WallPolicySpec& pspec,
+                      const drivers::SessionConfig& scfg, const std::string& more = {}) {
+    std::vector<std::string> own;
+    if (!more.empty()) own.push_back(more);
+    for (const std::string& d : {pspec.ai_home, scfg.project_dir, scfg.account_home, scfg.memory_dir})
+        if (!d.empty()) own.push_back(canonical_clean(d));
+    const auto under = [](std::string p, std::string dir) {
+#if defined(__APPLE__)
+        for (std::string* s : {&p, &dir})
+            for (char& c : *s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+#endif
+        return p == dir || (p.size() > dir.size() && p.compare(0, dir.size(), dir) == 0 && p[dir.size()] == '/');
+    };
+    const auto push = [](std::vector<std::string>& to, const std::string& d) {
+        if (std::find(to.begin(), to.end(), d) == to.end()) to.push_back(d);
+    };
+    for (const std::string& raw : kept_out) {
+        if (raw.empty()) continue;
+        const std::string place = canonical_clean(raw);
+        const auto holds = [&](const std::string& d) { return under(d, place); };
+        if (std::any_of(own.begin(), own.end(), holds)) {
+            for (const std::string& d : pspec.extra_read_dirs) {
+                const std::string named = canonical_clean(d);
+                if ((holds(named) || under(place, named)) && std::none_of(own.begin(), own.end(), [&](const std::string& o) { return under(named, o); })) {
+                    return Status{Code::invalid, 0, "wall refused: grant_inside_deny: the directory " + d +
+                                                        " is inside, or holds, " + raw +
+                                                        ", which limit_keeps_out keeps out"};
+                }
+            }
+            continue;
+        }
+        if (std::any_of(own.begin(), own.end(), [&](const std::string& o) { return under(place, o); })) {
+            push(pspec.inner_deny_dirs, raw);
+        } else {
+            push(pspec.deny_dirs, raw);
+        }
+    }
+    return Status{};
+}
+
+#if !defined(_WIN32)
+// v1 env.ts claudeTmpOf and makeClaudeTmp: Claude's own temporary directory ($CLAUDE_CODE_TMPDIR), which must be short
+// for its sockets. v1 measured (2.1.322, with Claude's own sandbox on) that past 44 bytes for claude-<uid> in it Claude
+// goes to /tmp/claude-<uid> instead, which every AI of the login shares and the wall does not write. In v2, whose wall is
+// round the whole process, 2.1.311 keeps its files in the long directory too and only makes no socket directory there
+// (mini-m5, 2026-12-24). So, as v1: short, by /tmp's real path, private to this login, and one an AI, named by its own
+// temporary directory (FNV-1a).
+Status claude_short_tmp(const std::string& tmp, std::string& out) {
+    std::string of = tmp;
+    while (of.size() > 1 && of.back() == '/') of.pop_back();
+    std::uint32_t h = 2166136261u;
+    for (const char c : of) h = (h ^ static_cast<unsigned char>(c)) * 16777619u;
+    char name[16];
+    std::snprintf(name, sizeof(name), "/nx-%08x", h);
+    char real[PATH_MAX];
+    // Made, or found, private (0700) and this login's, and never through a link; a mode the AI widened is put back.
+    return ensure_owned_0700_subdir(::realpath("/tmp", real) != nullptr ? real : "/tmp", name + 1, false, out);
+}
+#endif
+
+}  // namespace
+
 Status PlatformWallEnforcer::build_driver_policy(const drivers::SessionConfig& scfg,
                                                  const drivers::WallOptions& wopts,
                                                  const std::vector<std::string>& listed_siblings,
@@ -2239,8 +2311,9 @@ Status PlatformWallEnforcer::build_driver_policy(const drivers::SessionConfig& s
             pspec.deny_dirs.push_back(d);
         }
     };
-    for (const std::string& d : scfg.keep_out) add_deny(d);
-    for (const std::string& d : wopts.keep_out) add_deny(d);
+    std::vector<std::string> kept_out = scfg.keep_out;
+    kept_out.insert(kept_out.end(), wopts.keep_out.begin(), wopts.keep_out.end());
+    if (Status ks = place_keep_out(kept_out, pspec, scfg); !ks.ok()) return ks;
 
     auto add_home_cred_and_core_denies = [&](const std::string& raw_home) {
         if (raw_home.empty()) return;
@@ -2801,11 +2874,22 @@ drivers::Status PlatformWallEnforcer::wrap_driver(const drivers::SessionConfig& 
             (*driver_env)["npm_config_cache"] = fallback_cache + "/npm";
         }
     }
-    pspec.deny_dirs = scfg.keep_out;
-    for (const std::string& d : lopts.wall.keep_out) {
-        if (!d.empty() && std::find(pspec.deny_dirs.begin(), pspec.deny_dirs.end(), d) == pspec.deny_dirs.end()) {
-            pspec.deny_dirs.push_back(d);
+    std::string claude_tmp;
+#if !defined(_WIN32)
+    // Claude's own temporary directory, short and one an AI, over the account's: see claude_short_tmp.
+    if (driver_env != nullptr && scfg.harness == drivers::Harness::Claude) {
+        const auto tmp = driver_env->find("TMPDIR");
+        if (tmp != driver_env->end() && !tmp->second.empty()) {
+            if (const Status cs = claude_short_tmp(tmp->second, claude_tmp); !cs.ok()) return drivers::Status::refused(cs.what);
+            (*driver_env)["CLAUDE_CODE_TMPDIR"] = claude_tmp;
+            pspec.extra_write_dirs.push_back(claude_tmp);
         }
+    }
+#endif
+    {
+        std::vector<std::string> kept_out = scfg.keep_out;
+        kept_out.insert(kept_out.end(), lopts.wall.keep_out.begin(), lopts.wall.keep_out.end());
+        if (const Status ks = place_keep_out(kept_out, pspec, scfg, claude_tmp); !ks.ok()) return drivers::Status::refused(ks.what);
     }
     collect_core_homes(pspec.core_root, pspec.login_home, canonical_clean(state_dir_),
                        !scfg.account_home.empty() ? canonical_clean(scfg.account_home) : std::string{},
@@ -3019,6 +3103,26 @@ drivers::Status PlatformWallEnforcer::wrap_driver(const drivers::SessionConfig& 
     }
 #endif
     pspec.deny_write = !lopts.wall.deny_write.empty() ? lopts.wall.deny_write : scfg.deny_write;
+#if defined(__APPLE__)
+    // A limited AI does not write what its git runs, or is told to run: a hook, or a config line that names a program,
+    // would run outside the wall when somebody else uses git there (v1 codex_account.py permission_settings, and
+    // Claude's own sandbox). Where .git is there at the start, so that an AI can still make its first; and .git stays in
+    // its place, or a rename would take these out from under their paths. Commits, branches, tags and gc are not touched.
+    // A .git that is no directory (a linked worktree's, a submodule's) names where the repository is: it is not written
+    // at all (v1 wall.ts). The rules hold for any case of the names, and for names not there yet.
+    if (lopts.wall.limited) {
+        const std::string git = canonical_clean(pspec.ai_home) + "/.git";
+        struct stat st{};
+        if (::lstat(git.c_str(), &st) == 0) {
+            if (S_ISDIR(st.st_mode)) {
+                for (const char* rel : {"/hooks", "/config", "/commondir"}) pspec.deny_write.push_back(git + rel);
+            } else {
+                pspec.deny_write.push_back(git);
+            }
+            pspec.keep_in_place.push_back(git);
+        }
+    }
+#endif
     pspec.preflight_command = false;
     pspec.argv = argv;
 
