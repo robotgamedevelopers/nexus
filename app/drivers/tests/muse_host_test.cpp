@@ -552,26 +552,56 @@ void a_rejected_first_write_keeps_only_proven_unwritten_person_input() {
     }
 }
 
-// v1's 45 s are for session/setModel as well (driver.py Rpc._call): the turn fails, and the next one has a new host.
-void a_model_never_answered_fails_the_turn() {
+// A silent model call times out after 45 s. The replacement host gets the accepted prompt before later work.
+void a_model_timeout_returns_the_persons_prompt_once() {
     Rig r("model-a");
     idle_with_a_new_model(r);
-    const std::size_t hosts = r.host.spawned_specs().size();
-    r.prompt("two");
-    r.prompt("three");
-    r.now += 44'960;
-    r.polls(1);
-    CHECK(r.snap().open_turn == 2);
+    const auto pid = r.mgr->driver_pid("s");
+    const auto hosts = r.host.spawned_specs().size();
+    const std::string first = "accepted before model timeout";
+    const std::string later = "queued behind model timeout";
+    r.prompt(first.c_str());
+    const auto deadline = r.now + 45'000;
+    CHECK(r.written.back().get_str("method") == "session/setModel");
+    const auto late_answer = muse_answers::result(r.written.back().get("id")->dump(), "{}");
+    r.prompt(later.c_str());
+
+    r.now = deadline - 1;
+    CHECK(r.mgr->poll_session("s", 0, r.now).is_ok());
+    CHECK(r.snap().open_turn == 2 && r.count("turn/start") == 1);
+    r.now = deadline;
+    CHECK(r.mgr->poll_session("s", 0, r.now).is_ok());
+    CHECK(r.snap().open_turn == 0 && r.snap().driver_down && r.count("turn/start") == 1);
+    CHECK(r.snap().last_error_message.find("no answer to session/setModel within 45 s") != std::string::npos);
+    const auto record = r.store->get(DriverSessionManager::kSessionKind, "s");
+    SessionSnapshot stored;
+    CHECK(record && decode_session_record(st::ByteSpan(record->value), stored).is_ok());
+    CHECK(stored.open_turn == 0 && stored.queue.size() == 2);
+    const auto& returned = stored.queue.front();
+    CHECK(returned.text == first && returned.shown && !returned.is_peer && !returned.is_wake && returned.give == 0);
+    CHECK(stored.queue.back().text == later);
+
+    // A late success of the timed-out call cannot send the prompt through the old host.
+    r.say(late_answer);
+    CHECK(r.host.spawned_specs().size() == hosts && r.count("turn/start") == 1);
     r.answers = true;
-    r.now += 40;
-    r.polls(12);
-    CHECK(r.host.spawned_specs().size() == hosts + 1);
-    CHECK(r.snap().open_turn == 3 && r.last("turn/start").get("params")->get_str("displayText") == "three");
+    r.now += 5'000;
+    r.polls(16);
+    CHECK(r.host.spawned_specs().size() == hosts + 1 && r.mgr->driver_pid("s") != pid);
     CHECK(r.count("turn/start") == 2);
-    bool said = false;
-    for (const auto& t : r.snap().transcript)
-        said = said || t.text.find("no answer to session/setModel within 45 s") != std::string::npos;
-    CHECK(said);
+    const auto sent_first = r.last("turn/start").get("params")->get_str("displayText").value_or("");
+    const std::string suffix = "\n\n" + first;
+    CHECK(sent_first == first || (sent_first.size() >= suffix.size() &&
+                                 sent_first.compare(sent_first.size() - suffix.size(), suffix.size(), suffix) == 0));
+    r.say(muse_answers::result(r.last("turn/start").get("id")->dump(), R"({"turnId":"after-timeout"})"));
+    r.say(R"({"method":"turn/completed","params":{"sessionId":"root","turnId":"after-timeout","terminal":"completed"}})");
+    CHECK(r.count("turn/start") == 3 && r.last("turn/start").get("params")->get_str("displayText") == later);
+    std::vector<std::string> shown;
+    for (const auto& item : r.snap().transcript) {
+        if (item.kind == SessionSnapshot::TranscriptItem::Kind::UserPrompt &&
+            (item.text == first || item.text == later)) shown.push_back(item.text);
+    }
+    CHECK((shown == std::vector<std::string>{first, later}));
 }
 
 // A turn Muse began itself ends while the prompt waits for the model: that end is not the open turn's, nor is an error that
@@ -722,7 +752,7 @@ int main() {
     RUN(a_refused_model_keeps_the_prompt());
     RUN(a_stop_before_the_prompt_goes_ends_the_turn());
     RUN(ordered_stop_keeps_the_prompt_waiting_for_the_model());
-    RUN(a_model_never_answered_fails_the_turn());
+    RUN(a_model_timeout_returns_the_persons_prompt_once());
     RUN(another_turns_end_does_not_end_the_waiting_one());
     RUN(a_rejected_first_write_keeps_only_proven_unwritten_person_input());
     RUN(a_peers_message_that_waits_for_the_model_is_kept());
