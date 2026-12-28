@@ -2689,5 +2689,32 @@ int main(int argc, char** argv) {
     }
 #endif
 
+    // The macOS renderer grants only self-targeted process information, as v1's driver walls did.
+    {
+        const std::string ai_home = base + "/darwin_proc_self/seat";
+        const std::string tmp_dir = base + "/darwin_proc_self/tmp";
+        fs::create_directories(ai_home);
+        fs::create_directories(tmp_dir);
+        HostCapabilities mac;
+        mac.os = TargetOS::macos;
+        mac.arch = CpuArch::arm64;
+        mac.sandbox_exec_available = true;
+        WallPolicySpec spec;
+        spec.role = SeatRole::ai;
+        spec.login_home = base + "/darwin_proc_self";
+        spec.ai_home = ai_home;
+        spec.tmp_dir = tmp_dir;
+        spec.cwd = ai_home;
+        spec.preflight_command = false;
+        const WallPlan plan = build_plan(spec, mac);
+        CHECK(plan.ok());
+        const std::string& profile = plan.darwin.profile_text;
+        const auto self_rule = profile.find("(allow process-info* (target self))\n");
+        CHECK(self_rule != std::string::npos);
+        CHECK(profile.find("process-info") == self_rule + std::strlen("(allow "));
+        CHECK(profile.rfind("process-info") == profile.find("process-info"));
+        CHECK(profile.find("(deny default (with no-report))\n") != std::string::npos);
+    }
+
     return wall_check::finish("app_wall_test");
 }
