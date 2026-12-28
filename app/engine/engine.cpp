@@ -4402,6 +4402,15 @@ void UnifiedServerEngine::look_at_import_hold(bool opening) {
     const std::filesystem::path go = std::filesystem::path(cfg_.state_dir) / kImportGoFile;
     std::error_code ec;
     if (std::filesystem::is_regular_file(std::filesystem::symlink_status(go, ec))) {
+        // What v1 still owed is held back until the release, and would stay so unseen: no word ends the hold before it.
+        for (const char* kind : {migration::kV1GatedWakeKind, migration::kV1PendingKind, migration::kV1GatedMailKind,
+                                 migration::kV1GatedEndedWorkKind}) {
+            if (store_->keys(kind).empty()) continue;
+            if (!said_unreleased_) std::fprintf(stderr, "nexus engine: the AIs may not start yet: this import is not released (import --release-v1)\n");
+            said_unreleased_ = true;
+            if (drivers_) drivers_->hold_all_starts(true);
+            return;
+        }
         const auto ended = store_->transact([](store::Transaction& tx) { return tx.erase(kImportHoldKind, kImportHoldKey); });
         if (ended.is_ok()) {
             import_held_ = false;
@@ -4413,9 +4422,9 @@ void UnifiedServerEngine::look_at_import_hold(bool opening) {
 }
 
 std::size_t UnifiedServerEngine::tick_bus() {
-    if (secrets_) secrets_->tick();
-    if (!bus_) return 0;
     if (import_held_) look_at_import_hold(false);
+    if (secrets_ && !import_held_) secrets_->tick();
+    if (!bus_) return 0;
     if (import_held_) {
         // Shown, and no more: nothing is started, given, fired or sent.
         const std::uint64_t now_ms = bus_clock_ ? bus_clock_->now_ms() : 0ULL;

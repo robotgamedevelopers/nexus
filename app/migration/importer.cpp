@@ -5,6 +5,7 @@
 
 #include "v1_parsers.h"
 
+#include "../engine/import_hold.h"
 #include "../store/fs.h"
 #include "../store/store.h"
 #include "nexus/vault/types.h"
@@ -849,6 +850,7 @@ Status V1Source::stream_file(std::string_view rel, const std::function<Status(st
         FileSeen seen;
         seen.rel = std::string(rel);
         saw(std::move(seen));
+        saw_none(rel);  // so that one made after the import is seen by the release
         return Status::Ok();
     }
     Fd fd(raw);
@@ -1826,10 +1828,17 @@ Status run_import(const ImportOptions& opts, ImportReport& report) {
         std::unique_ptr<store::Store> written;  // read back from the disk
         store::OpenOptions so;
         so.create_if_missing = false;
-        so.read_only = true;
         if (const Status st = from_store(store::Store::open(*rooted, to + "/store", so, written), "import: read the v2 store back");
             !st.ok()) {
             return st;
+        }
+        // The hold is with the sessions, in one commit with them (app/engine/import_hold.h). An import without any has it too:
+        // its timers are due as well.
+        if (!written->get(engine::kImportHoldKind, engine::kImportHoldKey)) {
+            const auto held = written->transact([](store::Transaction& tx) {
+                return tx.put(engine::kImportHoldKind, engine::kImportHoldKey, store::Bytes{'1'});
+            });
+            if (const Status st = from_store(held, "import: the hold"); !st.ok()) return st;
         }
         report.store_seq = written->seq();
         if (const Status st = v2_server_of(*written, report.server); !st.ok()) return st;

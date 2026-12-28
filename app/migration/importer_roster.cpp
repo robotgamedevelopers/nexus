@@ -162,7 +162,20 @@ public:
             // F2: single shared authority over (ai_names, primary_accounts); no winner = no seed.
             const std::string designated =
                 designated_login_seed_recipient(acc.name, roster_ai_names, roster_primary_accounts);
-            if (designated.empty()) continue;
+            if (designated.empty()) {
+                // No AI starts on it, so no home is its own. Said when it has a login: a conversation held on it asks for one.
+                for (const std::string& rel : {"harness/" + acc.provider + "/" + acc.name + "/" + lay->dir_rel + "/" + lay->file_name,
+                                               "accounts/" + acc.name + "/" + lay->dir_rel + "/" + lay->file_name}) {
+                    std::uint64_t size = 0;
+                    std::string stamp;
+                    bool exists = false;
+                    if (const Status st = v1.stamp_file(rel, size, stamp, exists); !st.ok() || !exists) continue;
+                    notices_.push_back("SIGN IN AGAIN: account " + acc.name + " (" + acc.provider + "): no AI starts on it, so its "
+                                       "sign-in is not carried; sign in on v2 when a conversation goes on it");
+                    break;
+                }
+                continue;
+            }
 
             std::vector<std::string> unseeded;
             for (std::size_t j = 0; j < reg.ais.size(); ++j) {
@@ -209,6 +222,12 @@ public:
             if (it == acct_candidates.end() || it->second.designated_ai != ai.name) continue;
             const VendorLoginLayout* lay = vendor_login_layout(it->second.provider);
             if (lay == nullptr) continue;
+            if (!it->second.unseeded_ais.empty()) {
+                std::string others;
+                for (const std::string& name : it->second.unseeded_ais) others += (others.empty() ? "" : ", ") + name;
+                notices_.push_back("SIGN IN AGAIN: account " + it->second.account_name + " (" + it->second.provider + "): its sign-in goes "
+                                   "to " + ai.name + " alone, for two that renew one login end it; " + others + " signs in on v2");
+            }
             seeded_logins_.push_back({it->second.account_name, ai.name, lay->provider, lay->dir_rel, lay->file_name,
                                       it->second.bytes, it->second.unseeded_ais});
         }

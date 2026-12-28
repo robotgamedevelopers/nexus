@@ -646,6 +646,7 @@ private:
     std::optional<std::vector<std::string>> seed_notice_tried_with_;  // the sessions there were at the last try
     bool legacy_account_homes_left_ = false;
     bool import_held_ = false;
+    bool said_unreleased_ = false;
     // Reads the hold at an open; ends it when the person's word is there.
     void look_at_import_hold(bool opening);
     void retry_failed_login_seed_notice();

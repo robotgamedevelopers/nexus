@@ -141,6 +141,11 @@ int main(int argc, char** argv) {
         else if (arg == "--macos-plist") macos_plist_path = next_val();
         else if (arg == "--service-ctl") service_ctl_bin = next_val();
         else if (arg == "--launchd-domain") launchd_domain = next_val();
+        else if (mode == "import" || mode == "self-check") {
+            // A mistyped flag is not what was asked for, and an import without it would say all is well.
+            std::fprintf(stderr, "nexus-engine %s: %s is no option of it\n", mode.c_str(), arg.c_str());
+            return 2;
+        }
     }
 
     // Row 1.16: the person's login home (each AI's memory and home root, as v1's server HOME), when --home-dir names
@@ -171,14 +176,23 @@ int main(int argc, char** argv) {
                     eng.loaded_starlark_modules(),
                     eng.passed_starlark_tests(), eng.import_held() ? " ais=held" : "");
         // An imported server, before the person's word: whether each AI's program would get its wall, with nothing started.
-        for (const std::string& sid : eng.import_held() ? eng.drivers().session_ids() : std::vector<std::string>{}) {
+        if (!eng.import_held()) return 0;
+        bool good = eng.active_wall_plan().ok();
+        if (eng.loaded_starlark_modules() == 0) {
+            good = false;
+            std::printf("scripts: REFUSED: none were loaded (--repo-root names the directory that has scripts/)\n");
+        }
+        for (const auto& s : eng.bus().snapshot().sessions) {
+            const std::string sid = std::to_string(s.id);
             const auto* snap = eng.drivers().session(sid);
-            if (snap == nullptr || snap->config.binary.empty()) continue;
-            const auto ws = eng.drivers().check_wall(sid);
+            if (s.archived || snap == nullptr) continue;
+            const auto ws = snap->config.binary.empty() ? nexus::app::drivers::Status::refused("no program is named for its harness")
+                                                        : eng.drivers().check_wall(sid);
+            good = good && ws.is_ok();
             std::printf("wall of %s, session %s: %s\n", snap->config.ai_name.c_str(), sid.c_str(),
                         ws.is_ok() ? "ok" : ("REFUSED: " + ws.message()).c_str());
         }
-        return 0;
+        return good ? 0 : 3;  // 3: it opens, and something would not start
     }
 
     if (mode == "server" || mode == "window") {

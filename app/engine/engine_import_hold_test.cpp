@@ -193,6 +193,44 @@ done
     eng->close();
 }
 
+// An import with no conversation, whose timer is due: held as well. And no word ends the hold of one that is not released.
+void without_conversations(const std::string& base) {
+    const std::string v1 = base + "/v1", to = base + "/v2";
+    mig::testing::make_v1_from(v1, mig::V1StoreState{});
+    fs::remove(v1 + "/store/log");
+    mig::testing::fixture_put(v1 + "/store/log", "");
+    mig::ImportOptions o;
+    o.from = v1;
+    o.home_dir = v1 + "-home";
+    fs::create_directories(o.home_dir);
+    o.to = to;
+    mig::ImportReport rep;
+    const auto imported = mig::run_import(o, rep);
+    check(imported.ok(), "an import with no conversation succeeds: " + imported.message);
+    nexus::app::bus::ManualClock clock(mig::testing::kT0 + 72 * mig::testing::kHourMs);
+    ae::EngineConfig cfg;
+    cfg.state_dir = to;
+    cfg.clock_override = &clock;
+    std::ofstream(to + "/" + ae::kImportGoFile).flush();
+    {
+        ae::UnifiedServerEngine eng(cfg);
+        const auto st = eng.open(false);
+        check(st.ok() && eng.import_held(), "it is held, though the word is there: it is not released: " + st.what);
+        (void)eng.tick_bus();
+        check(eng.import_held() && fs::exists(to + "/" + ae::kImportGoFile), "and stays so");
+        eng.close();
+    }
+    mig::GateOptions g;
+    g.from = v1;
+    g.to = to;
+    mig::GateReport gate;
+    const auto released = mig::release_v1_gate(g, gate);
+    check(released.ok() && gate.wakes != 0, "it is released: " + released.message);
+    ae::UnifiedServerEngine eng(cfg);
+    check(eng.open(false).ok() && !eng.import_held(), "and the word that waited ends the hold");
+    eng.close();
+}
+
 }  // namespace
 
 int main() {
@@ -204,6 +242,8 @@ int main() {
     fs::create_directories(base + "/b");
     run(base + "/a", false);
     run(base + "/b", true);
+    fs::create_directories(base + "/c");
+    without_conversations(base + "/c");
     std::error_code ec;
     fs::remove_all(base, ec);
     if (failures != 0) return 1;

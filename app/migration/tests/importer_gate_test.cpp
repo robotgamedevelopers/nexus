@@ -615,6 +615,23 @@ void store_gone() {
     check(st.ok() && rep.sessions == 2, "with it again, it releases: " + st.message);
 }
 
+// A file v1 had not at the import and has at the release was made since: v2 would go on without it.
+void made_since() {
+    TempDir t;
+    const std::string v1 = t.path + "/v1", to = t.path + "/v2";
+    make_v1_for_gate(v1);
+    check(import(v1, to).ok(), "the import succeeds");
+    GateReport rep;
+    for (const char* rel : {"tool-grants", "services.json", "ssh-identities.json", "nova-registry.json"}) {
+        fixture_put(v1 + "/" + rel, "{}\n");
+        const Status st = release(v1, to, rep);
+        check(st.code == StatusCode::Refused && st.message.find(rel) != std::string::npos, std::string(rel) + ", made since: " + st.message);
+        fs::remove(v1 + "/" + rel);
+    }
+    const Status st = release(v1, to, rep);
+    check(st.ok(), "without them it releases: " + st.message);
+}
+
 void uncertain_release() {
     bool met = false;
     // The store may publish a floor when it opens, before the release's own commit: the first one that is told as
@@ -727,6 +744,7 @@ int main() {
     said_once();
     long_sessions();
     store_gone();
+    made_since();
     wrong_directory();
     uncertain_release();
     if (failures != 0) {
