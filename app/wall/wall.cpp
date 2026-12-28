@@ -2,7 +2,6 @@
 #include "internal.h"
 
 #if !defined(_WIN32)
-#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -47,7 +46,24 @@ bool is_kept_fd(int fd, const int* sorted_keep, std::size_t keep_count) noexcept
     return false;
 }
 
-void close_inherited_fds_except(const int* sorted_keep, std::size_t keep_count) noexcept {
+int inherited_fd_limit(int known_open_fd) {
+    constexpr int minimum = 4096;
+    constexpr int default_limit = 65536;
+    struct rlimit limit{};
+    int upper = default_limit;
+    if (::getrlimit(RLIMIT_NOFILE, &limit) == 0 && limit.rlim_max < static_cast<rlim_t>(INT_MAX)) {
+        upper = std::max(minimum, static_cast<int>(limit.rlim_max));
+    }
+#if defined(F_MAXFD)
+    const int highest = ::fcntl(known_open_fd, F_MAXFD);
+    if (highest >= upper && highest < INT_MAX) upper = highest + 1;
+#else
+    (void)known_open_fd;
+#endif
+    return upper;
+}
+
+void close_inherited_fds_except(const int* sorted_keep, std::size_t keep_count, int limit) noexcept {
 #if defined(__linux__) && defined(SYS_close_range)
     {
         unsigned int cur = 3u;
@@ -71,45 +87,8 @@ void close_inherited_fds_except(const int* sorted_keep, std::size_t keep_count) 
         }
     }
 #endif
-    // Fallback 1: enumerate /proc/self/fd (Linux) or /dev/fd (macOS/POSIX) so arbitrarily high FDs are closed.
-    const char* const fd_dirs[] = {"/proc/self/fd", "/dev/fd"};
-    for (const char* dpath : fd_dirs) {
-        DIR* dp = ::opendir(dpath);
-        if (dp == nullptr) continue;
-        const int dfd = ::dirfd(dp);
-        std::vector<int> to_close;
-        while (struct dirent* de = ::readdir(dp)) {
-            if (de->d_name[0] < '0' || de->d_name[0] > '9') continue;
-            long v = 0;
-            bool digits = true;
-            for (const char* p = de->d_name; *p != '\0'; ++p) {
-                if (*p < '0' || *p > '9' || v > (INT_MAX / 10)) {
-                    digits = false;
-                    break;
-                }
-                v = v * 10 + (*p - '0');
-            }
-            if (!digits) continue;
-            const int fd = static_cast<int>(v);
-            if (fd < 3 || fd == dfd || is_kept_fd(fd, sorted_keep, keep_count)) continue;
-            to_close.push_back(fd);
-        }
-        ::closedir(dp);
-        for (int fd : to_close) {
-            (void)::close(fd);
-        }
-        return;
-    }
-
-    // Fallback 2: full RLIMIT_NOFILE sweep (never truncating at 1024).
-    long max_fd = ::sysconf(_SC_OPEN_MAX);
-    struct rlimit rl{};
-    if (::getrlimit(RLIMIT_NOFILE, &rl) == 0 && rl.rlim_cur != RLIM_INFINITY) {
-        max_fd = static_cast<long>(rl.rlim_cur);
-    }
-    if (max_fd < 4096) max_fd = 4096;
-    if (max_fd > 1048576) max_fd = 1048576;
-    for (int fd = 3; fd < static_cast<int>(max_fd); ++fd) {
+    // The fallback uses the parent's bound and only close() in the child.
+    for (int fd = 3; fd < limit; ++fd) {
         if (is_kept_fd(fd, sorted_keep, keep_count)) continue;
         (void)::close(fd);
     }
@@ -215,6 +194,7 @@ RunResult run_walled(const WallPolicySpec& spec, const SecretDetector& detector,
     keep_fds.erase(std::unique(keep_fds.begin(), keep_fds.end()), keep_fds.end());
 
     if (observer != nullptr) observer->on_step(WallStep::spawn, &res.plan);
+    const int fd_limit = inherited_fd_limit(fail_pipe[1]);
 
     const pid_t pid = ::fork();
     if (pid < 0) {
@@ -268,7 +248,7 @@ RunResult run_walled(const WallPolicySpec& spec, const SecretDetector& detector,
             }
         }
         set_cloexec(fail_pipe[1]);
-        close_inherited_fds_except(keep_fds.data(), keep_fds.size());
+        close_inherited_fds_except(keep_fds.data(), keep_fds.size(), fd_limit);
         if (!detail::apply_kernel_wall_in_child(res.plan, fail_pipe[1])) {
             ::_exit(125);
         }
