@@ -378,8 +378,9 @@ AgyReply::Said AgyReply::chunk(std::string_view piece, std::uint64_t turn, std::
     if (!holding_ && starts(ltrim(piece), kWarning)) holding_ = true;
     Said out;
     if (!holding_) {
-        if (whole_quota_notice(piece)) out.error = usage_limit_error(turn, reset_in(piece, now_ms));
-        else out.text = std::string(piece);
+        // Mid-reply words are the model's, even when they quote the notice whole: only the opening, which release()
+        // reads whole, can be none of the model's words.
+        out.text = std::string(piece);
         return out;
     }
     held_ += piece;
