@@ -1023,21 +1023,23 @@ void test_walled_job_and_driver_enforcement() {
         std::vector<std::string> bargv = {"/bin/sh"};
         std::vector<int> bfds;
         CHECK(!enf.wrap_driver(ncfg, bad, bargv, bfds).is_ok());
-        // deny_write on Linux: the driver does not start (PR #1270, third read), both at wrap_driver and through
-        // start_driver.
+        // Linux refuses a read-only hole inside the room harness's writable temporary directory.
+        const fs::path kept_tmp = private_home / "tmp" / "keep";
+        fs::create_directories(kept_tmp);
         drv::HarnessLaunchOptions dw;
         dw.wall.cwd = dl.wall.cwd;
-        dw.wall.deny_write = {(allowed_dir / "keep").string()};
+        dw.wall.deny_write = {kept_tmp.string()};
         std::vector<std::string> wargv = {"/bin/sh"};
         std::vector<int> wfds;
         const auto wst = enf.wrap_driver(ncfg, dw, wargv, wfds);
-        CHECK(!wst.is_ok() && wst.message().find("deny_write") != std::string::npos);
+        CHECK(!wst.is_ok() && wst.message().find("deny_write is not enforced") != std::string::npos);
         CHECK(wfds.empty());
         drv::SessionConfig dwcfg = ncfg;
         dwcfg.session_id = "drv-deny-write";
-        dwcfg.deny_write = {(allowed_dir / "keep").string()};
+        dwcfg.deny_write = dw.wall.deny_write;
         CHECK(eng.drivers().create_or_update_session(dwcfg).is_ok());
-        CHECK(!eng.drivers().start_driver("drv-deny-write").is_ok());
+        const auto denied = eng.drivers().start_driver("drv-deny-write");
+        CHECK(!denied.is_ok() && denied.message().find("deny_write is not enforced") != std::string::npos);
     }
 #endif
 
