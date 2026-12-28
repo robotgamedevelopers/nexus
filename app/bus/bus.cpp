@@ -43,6 +43,13 @@ std::string again_line(const BusMessage& m) {
            "again.";
 }
 
+// A restored cut group goes before ordinary waiting mail. Within that group retain the previous wire order.
+bool waiting_before(const BusMessage* a, const BusMessage* b) {
+    if (a->replay_order != b->replay_order) return a->replay_order > b->replay_order;
+    if (a->replay_position != b->replay_position) return a->replay_position < b->replay_position;
+    return a->seq < b->seq;
+}
+
 // A message its tab's driver does not have waits again: for that tab, for the AI's next live one, or held where it has
 // none; to an AI no longer of this nexus it is returned.
 void wait_again(BusState& st, BusMessage& m, const SessionEndpoint& origin, std::uint64_t now_ms, const char* removed) {
@@ -1123,8 +1130,7 @@ void BusEngine::release_held_if_ready_locked(BusState& st, std::uint64_t now_ms)
     for (auto& m : st.messages) {
         if (m.stage == MessageStage::Held && m.to_session != 0) held.push_back(&m);
     }
-    // Oldest first by the committed sequence alone: a wall clock that steps back must not put newer mail first.
-    std::sort(held.begin(), held.end(), [](const BusMessage* a, const BusMessage* b) { return a->seq < b->seq; });
+    std::sort(held.begin(), held.end(), waiting_before);
     std::set<std::uint64_t> blocked_sessions;
     for (BusMessage* m : held) {
         const auto* target = find_session(st, m->to_session);
@@ -1133,7 +1139,8 @@ void BusEngine::release_held_if_ready_locked(BusState& st, std::uint64_t now_ms)
         const auto driver = drivers_.find(m->to_session);
         const bool may_start = m->from_timer &&
             (driver == drivers_.end() || !driver->second.driver_running);
-        const std::string reason = compute_hold_reason(st, *target, avail_, now_ms, may_start, m->from_ai, older_held);
+        const std::string reason = compute_hold_reason(st, *target, avail_, now_ms, may_start, m->from_ai,
+                                                       older_held, m->replay_order != 0);
         if (reason.empty()) {
             m->stage = MessageStage::Queued;
             m->hold_reason.clear();
@@ -2072,6 +2079,7 @@ DispatchReport BusEngine::dispatch_session(std::uint64_t session_id, DispatchScr
     scratch.req.new_mail = false;
     scratch.req.peer_mail = false;
     scratch.req.includes_unknown_peer = false;
+    scratch.req.replay_order = 0;
     std::uint64_t attempt_id = 0;
     // MSVC allocates a sentinel even for an empty set. Keep idle dispatch allocation-free.
     std::optional<std::set<std::uint64_t>> included_unknown;
@@ -2204,6 +2212,7 @@ DispatchReport BusEngine::dispatch_session(std::uint64_t session_id, DispatchScr
             scratch.req.new_mail = false;
             scratch.req.peer_mail = false;
             scratch.req.includes_unknown_peer = false;
+            scratch.req.replay_order = 0;
             if (st.read_only) return Status::Refused("read_only", "read-only store refuses dispatch", "open writable store");
             release_held_if_ready_locked(st, now_ms);
             const auto* sess = find_session(st, session_id);
@@ -2240,9 +2249,8 @@ DispatchReport BusEngine::dispatch_session(std::uint64_t session_id, DispatchScr
                     return Status::Ok();
             }
 
-            // Hold checks (credits, sign-out, blocked, person queue, wake-from-others).
-            std::vector<BusMessage*> batch;
-            bool timer_in_batch = false;
+            // Order candidates before checking holds, so older ordinary mail cannot hide a cut replay.
+            std::vector<BusMessage*> candidates;
             for (auto& m : st.messages) {
                 if (m.to_session != session_id) continue;
                 if (m.stage != MessageStage::Queued && m.stage != MessageStage::WakeFailed &&
@@ -2250,9 +2258,19 @@ DispatchReport BusEngine::dispatch_session(std::uint64_t session_id, DispatchScr
                     continue;
                 }
                 if (drv.turn_open && m.from_timer) continue; // timed notes never inject into an open turn
+                candidates.push_back(&m);
+            }
+            std::sort(candidates.begin(), candidates.end(), waiting_before);
+            std::vector<BusMessage*> batch;
+            bool timer_in_batch = false;
+            for (BusMessage* candidate : candidates) {
+                auto& m = *candidate;
+                // Only restored mail can cross the ordinary driver queue boundary.
+                if (!batch.empty() && batch.front()->replay_order != 0 && m.replay_order == 0) break;
                 if (fault_ != BusFault::DeliverWhileOff) {
                     const std::string hr = compute_hold_reason(st, *sess, avail_, now_ms,
-                                                               m.from_timer && !drv.driver_running, m.from_ai, false);
+                                                               m.from_timer && !drv.driver_running, m.from_ai, false,
+                                                               m.replay_order != 0);
                     if (!hr.empty()) {
                         m.stage = MessageStage::Held;
                         m.hold_reason = hr;
@@ -2271,8 +2289,7 @@ DispatchReport BusEngine::dispatch_session(std::uint64_t session_id, DispatchScr
                 batch.push_back(&m);
             }
             if (batch.empty()) return Status::Ok();
-            // Send order is the committed sequence; sent_at_ms is a wall-clock reading and may step back.
-            std::sort(batch.begin(), batch.end(), [](const BusMessage* a, const BusMessage* b) { return a->seq < b->seq; });
+            scratch.req.replay_order = batch.front()->replay_order;
             // Overdue one-time wakes come first, together, earliest due first (at most 32; the rest the turn after).
             std::vector<std::pair<BusMessage*, const ScheduledWake*>> overdue;
             {
@@ -2726,6 +2743,7 @@ Status BusEngine::give_cut_turn_again(const std::vector<std::uint64_t>& unwritte
     const std::uint64_t now_ms = clock_.now_ms();
     std::lock_guard<std::mutex> lock(mu_);
     return mutate_writable([&](BusState& st) {
+        std::vector<BusMessage*> replay;
         for (auto& m : st.messages) {
             if (m.from_timer || m.attempt == 0 ||
                 (m.stage != MessageStage::Delivered && m.stage != MessageStage::TakenPending)) {
@@ -2739,12 +2757,23 @@ Status BusEngine::give_cut_turn_again(const std::vector<std::uint64_t>& unwritte
                 return Status::Refused("delivery_in_progress", "the wake sink is still handling this attempt",
                                        "retry after the current delivery is recorded");
             }
-            const auto* origin = find_session(st, m.origin_session);
-            if (!origin) continue;
-            m.given_again = m.given_again || warn;
-            m.delivered_at_ms = 0;
-            m.vendor_turn.clear();
-            wait_again(st, m, *origin, now_ms, "a restart cut the turn it was given in, and its AI is no longer here");
+            if (find_session(st, m.origin_session)) replay.push_back(&m);
+        }
+        if (replay.empty()) return Status::Ok();
+        std::sort(replay.begin(), replay.end(), [](const BusMessage* a, const BusMessage* b) {
+            if (a->attempt != b->attempt) return a->attempt < b->attempt;
+            return waiting_before(a, b);
+        });
+        const auto order = st.next_attempt++;
+        std::uint64_t position = 0;
+        for (BusMessage* m : replay) {
+            const auto* origin = find_session(st, m->origin_session);
+            m->given_again = m->given_again || maybe_read.count(m->attempt) != 0;
+            m->delivered_at_ms = 0;
+            m->vendor_turn.clear();
+            m->replay_order = order;
+            m->replay_position = ++position;
+            wait_again(st, *m, *origin, now_ms, "a restart cut the turn it was given in, and its AI is no longer here");
         }
         return Status::Ok();
     });

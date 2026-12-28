@@ -171,6 +171,7 @@ Status DriverSessionManager::end_unbegun_muse_turn(Runtime& rt, std::string why,
         if (!rt.unsent_peer_text.empty()) {
             unwritten = SessionSnapshot::QueuedPrompt{rt.unsent_peer_text, true, false, true};
             unwritten->give = rt.unsent_peer_give;
+            unwritten->replay_order = rt.unsent_peer_replay_order;
         } else if (rt.deferred_timer_prompt) {
             unwritten = rt.deferred_timer_prompt;
         } else {
@@ -186,6 +187,7 @@ Status DriverSessionManager::end_unbegun_muse_turn(Runtime& rt, std::string why,
     auto prompt = std::exchange(rt.unsent_prompt, {});
     auto peer_text = std::exchange(rt.unsent_peer_text, {});
     const auto peer_give = std::exchange(rt.unsent_peer_give, 0);
+    const auto replay_order = std::exchange(rt.unsent_peer_replay_order, 0);
     auto person_prompt = std::exchange(rt.deferred_person_prompt, std::nullopt);
     auto timer_prompt = std::exchange(rt.deferred_timer_prompt, std::nullopt);
     if (turn == 0) return Status::ok();
@@ -221,6 +223,7 @@ Status DriverSessionManager::end_unbegun_muse_turn(Runtime& rt, std::string why,
         rt.unsent_prompt = std::move(prompt);
         rt.unsent_peer_text = std::move(peer_text);
         rt.unsent_peer_give = peer_give;
+        rt.unsent_peer_replay_order = replay_order;
         rt.deferred_person_prompt = std::move(person_prompt);
         rt.deferred_timer_prompt = std::move(timer_prompt);
         rt.snap.ended.turn = ended_turn;

@@ -457,6 +457,16 @@ void write_meta_records(Writer& w, const BusState& s) {
 // Keep the old record shape. A marked delivery prefixes its vendor turn with a reserved value; older builds
 // read the string without putting it in prompts or status.
 constexpr std::string_view kGivenAgainMarker("\0nexus-cut-mail", sizeof("\0nexus-cut-mail") - 1);
+constexpr std::string_view kReplayOrderMarker("\0nexus-cut-order:", sizeof("\0nexus-cut-order:") - 1);
+
+bool take_replay_number(std::string_view& field, std::uint64_t& number) {
+    const auto end = field.find(':');
+    if (end == std::string_view::npos) return false;
+    const auto result = std::from_chars(field.data(), field.data() + end, number);
+    if (result.ec != std::errc{} || result.ptr != field.data() + end) return false;
+    field.remove_prefix(end + 1);
+    return true;
+}
 
 void write_msg_record(Writer& w, const BusMessage& m) {
     w.rec("MSG"); w.u(m.seq); w.s(m.id); w.s(m.upstream_id);
@@ -465,8 +475,18 @@ void write_msg_record(Writer& w, const BusMessage& m) {
     w.s(m.to_address); w.s(m.to_ai); w.u(m.to_session); w.u(m.origin_session); w.u(m.moved_to);
     w.s(m.reply_to); w.s(m.subject); w.s(m.body); w.s(m.prompt);
     w.u(m.attempt); w.u(m.turn);
-    if (m.given_again) w.s(std::string(kGivenAgainMarker) + m.vendor_turn);
-    else w.s(m.vendor_turn);
+    if (!m.given_again && m.replay_order == 0) {
+        w.s(m.vendor_turn);
+    } else {
+        std::string vendor;
+        if (m.given_again) vendor = kGivenAgainMarker;
+        if (m.replay_order != 0) {
+            vendor += kReplayOrderMarker;
+            vendor += std::to_string(m.replay_order) + ':' + std::to_string(m.replay_position) + ':';
+        }
+        vendor += m.vendor_turn;
+        w.s(vendor);
+    }
     w.u(static_cast<std::uint64_t>(m.stage));
     w.s(m.hold_reason); w.s(m.wake_error);
     w.b(m.from_timer); w.b(m.own_moved); w.b(m.stuck_told); w.b(m.unknown_told_to_ai);
@@ -493,12 +513,12 @@ bool same_message(const BusMessage& a, const BusMessage& b) {
                     a.from_server, a.from_ai, a.from_address, a.from_session, a.to_address, a.to_ai, a.to_session,
                     a.origin_session, a.moved_to, a.reply_to, a.subject, a.body, a.prompt, a.attempt, a.turn,
                     a.vendor_turn, a.stage, a.hold_reason, a.wake_error, a.from_timer, a.own_moved, a.stuck_told,
-                    a.unknown_told_to_ai, a.given_again) ==
+                    a.unknown_told_to_ai, a.given_again, a.replay_order, a.replay_position) ==
            std::tie(b.seq, b.id, b.upstream_id, b.sent_at_ms, b.given_at_ms, b.delivered_at_ms, b.moved_at_ms,
                     b.from_server, b.from_ai, b.from_address, b.from_session, b.to_address, b.to_ai, b.to_session,
                     b.origin_session, b.moved_to, b.reply_to, b.subject, b.body, b.prompt, b.attempt, b.turn,
                     b.vendor_turn, b.stage, b.hold_reason, b.wake_error, b.from_timer, b.own_moved, b.stuck_told,
-                    b.unknown_told_to_ai, b.given_again);
+                    b.unknown_told_to_ai, b.given_again, b.replay_order, b.replay_position);
 }
 
 bool same_wake(const ScheduledWake& a, const ScheduledWake& b) {
@@ -532,6 +552,13 @@ bool read_msg_fields(Reader& r, BusMessage& m) {
     m.stage = static_cast<MessageStage>(stg);
     m.given_again = std::string_view(m.vendor_turn).substr(0, kGivenAgainMarker.size()) == kGivenAgainMarker;
     if (m.given_again) m.vendor_turn.erase(0, kGivenAgainMarker.size());
+    std::string_view vendor(m.vendor_turn);
+    if (vendor.substr(0, kReplayOrderMarker.size()) == kReplayOrderMarker) {
+        vendor.remove_prefix(kReplayOrderMarker.size());
+        if (!take_replay_number(vendor, m.replay_order) ||
+            !take_replay_number(vendor, m.replay_position) || m.replay_order == 0) return false;
+        m.vendor_turn.erase(0, m.vendor_turn.size() - vendor.size());
+    }
     return true;
 }
 

@@ -4,6 +4,8 @@
 #include "app/drivers/bus_given.h"
 #include "app/drivers/peer_start.h"
 
+#include <algorithm>
+
 namespace nexus::app::engine {
 
 namespace {
@@ -26,8 +28,9 @@ bus::WakeDeliveryOutcome EngineBusWakeSink::deliver(const bus::WakeDeliveryReque
     const drivers::SessionSnapshot* snap = drivers_.session(sid);
     // A waiting person goes first at the next turn boundary. A peer can still steer a
     // running turn, unless that specific turn is unwinding after a stop (checked by the driver).
+    const bool replay = req.replay_order != 0;
     if (snap && (snap->stopped_by_person || snap->await_person ||
-                 (snap->open_turn == 0 && !snap->queue.empty() &&
+                 (!replay && snap->open_turn == 0 && !snap->queue.empty() &&
                   !snap->queue.front().is_peer && !snap->queue.front().is_wake))) {
         out.kind = bus::WakeDeliveryOutcome::Kind::BusyRetryLater;
         out.detail = "waiting for the person's prompt: " + sid;
@@ -36,6 +39,12 @@ bus::WakeDeliveryOutcome EngineBusWakeSink::deliver(const bus::WakeDeliveryReque
     if (snap == nullptr) {
         out.kind = bus::WakeDeliveryOutcome::Kind::FailedStart;
         out.detail = "driver session offline: " + sid;
+        return out;
+    }
+    if (!replay && std::any_of(snap->queue.begin(), snap->queue.end(),
+                               [](const auto& prompt) { return prompt.replay_order != 0; })) {
+        out.kind = bus::WakeDeliveryOutcome::Kind::BusyRetryLater;
+        out.detail = "waiting for cut mail to be sent: " + sid;
         return out;
     }
     // A driver that is merely not running is started for the message (row 2.6; v1 Supervisor::startDriver,
@@ -69,7 +78,7 @@ bus::WakeDeliveryOutcome EngineBusWakeSink::deliver(const bus::WakeDeliveryReque
             out.retry_at_ms = bus::kRetryOnNewMail;
             return out;
         }
-        if (drivers_.starts_before_prompt(sid)) {
+        if (!replay && drivers_.starts_before_prompt(sid)) {
             // It opens its session first: started now, and the message given once it takes a prompt.
             const auto started = drivers_.start_for_message(sid);
             out.kind = started.is_ok() ? bus::WakeDeliveryOutcome::Kind::BusyRetryLater
@@ -87,8 +96,9 @@ bus::WakeDeliveryOutcome EngineBusWakeSink::deliver(const bus::WakeDeliveryReque
         return out;
     }
     // The driver's record that first holds this prompt carries the bus attempt (bus_given.h).
-    const drivers::BusGive give{req.session_id, req.expected_attempt, req.peer_mail || req.includes_unknown_peer};
-    if (snap->open_turn != 0) {
+    const drivers::BusGive give{req.session_id, req.expected_attempt,
+                                req.peer_mail || req.includes_unknown_peer, req.replay_order};
+    if (!replay && snap->open_turn != 0) {
         if (req.is_turn_open_steer) {
             const auto st = drivers_.steer_bus_turn(sid, req.prompt, give, req.bus_shown);
             if (st.is_ok()) {
@@ -105,7 +115,7 @@ bus::WakeDeliveryOutcome EngineBusWakeSink::deliver(const bus::WakeDeliveryReque
         out.detail = "driver turn already open: " + sid;
         return out;
     }
-    if (drivers_.driver_not_ready(sid)) {
+    if (!replay && drivers_.driver_not_ready(sid)) {
         // Its driver is starting or ending: the message stays in the bus, where the person's stop finds it and its
         // receipt is true, and is given once the driver takes a prompt.
         out.kind = bus::WakeDeliveryOutcome::Kind::BusyRetryLater;

@@ -146,6 +146,7 @@ struct SessionSnapshot {
         std::uint64_t give = 0;
         // A bus delivery that carries only timed notes follows timer settlement, even when it uses the peer route.
         bool timer_only = false;
+        std::uint64_t replay_order = 0;
     };
     std::deque<QueuedPrompt> queue;
     // An attempt belongs to either this turn or its durable queue. Only the former is replayed by the bus.
@@ -785,6 +786,7 @@ private:
         // That prompt's own words when another AI's: they go back to the queue if the line is never written.
         std::string unsent_peer_text;
         std::uint64_t unsent_peer_give = 0;
+        std::uint64_t unsent_peer_replay_order = 0;
         // The person's empty Enter (take_queue.cpp). In memory only: a crash leaves the prompts queued, one a turn.
         struct TakeQueue {
             struct Steered {
@@ -922,7 +924,7 @@ private:
     bool requeue_deferred_timer_prompt(Runtime& rt);
     // Another AI's prompt that never reached the harness is the queue's first again.
     static void give_back_unsent_peer(std::string text, std::uint64_t give,
-                                      std::deque<SessionSnapshot::QueuedPrompt>& queue);
+                                      std::deque<SessionSnapshot::QueuedPrompt>& queue, std::uint64_t order);
     Status record_peer_write(Runtime& rt, std::uint64_t give);
     // Gives the open turn the lines a turn the harness began itself has said.
     Status replay_own_lines(Runtime& rt, const std::vector<std::string>& lines, std::uint64_t now_ms);
