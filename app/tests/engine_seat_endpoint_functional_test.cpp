@@ -311,7 +311,6 @@ void test_per_endpoint_memory_bounds_line_limit_and_stalled_reader() {
     fs::create_directories(root / "work" / "seat_b");
     fs::create_directories(root / "acct" / "seat_a");
     fs::create_directories(root / "acct" / "seat_b");
-    fs::create_directories(root / "acct" / "agy_a");
 
     raise_fd_limit(2048);
 
@@ -1391,8 +1390,8 @@ void test_per_endpoint_memory_bounds_line_limit_and_stalled_reader() {
     }
 
     // ---- (e) Live Antigravity room MCP configuration uses its child endpoint ----
-    {
-        const fs::path agy_home = root / "acct" / "agy_a";
+    [&] {
+        const fs::path agy_home = state_dir / "harness" / "antigravity" / "seat_a";
         const fs::path mcp_cfg_file = agy_home / "room" / "tab-53" / ".agents" / "mcp_config.json";
         drivers::SessionConfig s_agy;
         s_agy.session_id = "53";
@@ -1403,7 +1402,10 @@ void test_per_endpoint_memory_bounds_line_limit_and_stalled_reader() {
         s_agy.account_home = agy_home.string();
         s_agy.project_dir = (root / "work" / "seat_a").string();
         s_agy.include_project_tools = true;
-        CHECK(eng.drivers().create_or_update_session(s_agy).is_ok());
+        const auto configured = eng.drivers().create_or_update_session(s_agy);
+        if (!configured.is_ok()) std::fprintf(stderr, "configure Antigravity fixture: %s\n", configured.message().c_str());
+        CHECK(configured.is_ok());
+        if (!configured.is_ok()) return;
 #if defined(__linux__)
         host.capture_fds = true;
 #endif
@@ -1415,24 +1417,33 @@ void test_per_endpoint_memory_bounds_line_limit_and_stalled_reader() {
 #endif
         if (!started.is_ok()) return;
         host.enqueue_stdout_all(R"({"jsonrpc":"2.0","id":2,"result":{"sessionId":"agy-live-53"}})");
-        CHECK(eng.drivers().poll_session("53", 0, clock.now_ms()).is_ok());
-        CHECK(fs::is_regular_file(mcp_cfg_file));
+        const auto polled = eng.drivers().poll_session("53", 0, clock.now_ms());
+        if (!polled.is_ok()) std::fprintf(stderr, "poll Antigravity fixture: %s\n", polled.message().c_str());
+        CHECK(polled.is_ok());
+        if (!polled.is_ok()) return;
 
         std::ifstream in(mcp_cfg_file, std::ios::binary);
+        CHECK(in.is_open());
+        if (!in.is_open()) return;
         std::string raw((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
         drivers::JsonValue doc;
-        CHECK(drivers::parse_json(raw, doc).is_ok());
+        const auto parsed = drivers::parse_json(raw, doc);
+        CHECK(parsed.is_ok());
+        if (!parsed.is_ok()) return;
         const auto* servers = doc.get("mcpServers");
         const auto* server = servers ? servers->get("nexus_project") : nullptr;
         CHECK(server != nullptr);
         if (server == nullptr) return;
-        const auto* args = server->get("args")->as_array();
+        const auto* args_field = server->get("args");
+        const auto* args = args_field ? args_field->as_array() : nullptr;
+        CHECK(args != nullptr);
+        if (args == nullptr) return;
         std::vector<std::string> configured_args;
-        if (args != nullptr) {
-            for (const auto& arg : *args) {
-                CHECK(arg.as_string() != nullptr);
-                if (const auto* value = arg.as_string()) configured_args.push_back(*value);
-            }
+        for (const auto& arg : *args) {
+            const auto* value = arg.as_string();
+            CHECK(value != nullptr);
+            if (value == nullptr) return;
+            configured_args.push_back(*value);
         }
         const auto* parent_agy = eng.drivers().active_seat_mcp("53");
         const auto* child_agy = eng.drivers().active_child_seat_mcp("53");
@@ -1478,7 +1489,7 @@ void test_per_endpoint_memory_bounds_line_limit_and_stalled_reader() {
             CHECK(rep.find("child subagents cannot open or append session cairns") != std::string::npos);
             ::close(sub_fd);
         }
-    }
+    }();
 
     eng.close();
     fs::remove_all(root, ec);
