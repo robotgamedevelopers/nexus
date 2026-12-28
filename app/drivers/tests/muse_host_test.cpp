@@ -335,10 +335,13 @@ void idle_with_a_new_model(Rig& r) {
 void ordered_stop_keeps_the_prompt_waiting_for_the_model() {
     const std::string first = "prompt waiting for the model";
     const std::string second = "prompt queued behind it";
-    for (const bool written_before_stop : {false, true}) {
+    enum class Origin { waiting_person, already_written, waiting_peer };
+    for (const Origin origin : {Origin::waiting_person, Origin::already_written, Origin::waiting_peer}) {
+        const bool written_before_stop = origin == Origin::already_written;
+        const bool peer = origin == Origin::waiting_peer;
         Rig r("model-a");
         idle_with_a_new_model(r);
-        r.prompt(first.c_str());
+        CHECK(r.mgr->submit_prompt("s", first, nullptr, peer, r.now += 10).is_ok());
         CHECK(r.written.back().get_str("method") == "session/setModel");
         CHECK(r.snap().open_turn == 2 && r.count("turn/start") == 1);
         const std::string model_answer = muse_answers::result(r.written.back().get("id")->dump(), "{}");
@@ -396,6 +399,7 @@ void ordered_stop_keeps_the_prompt_waiting_for_the_model() {
         for (const auto& item : r.snap().transcript) {
             if (item.kind == SessionSnapshot::TranscriptItem::Kind::UserPrompt &&
                 (item.text == first || item.text == second)) {
+                CHECK(item.peer == (peer && item.text == first));
                 shown_prompts.push_back(item.text);
             }
         }
