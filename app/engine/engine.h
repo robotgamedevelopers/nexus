@@ -637,6 +637,7 @@ private:
     std::unique_ptr<jobs::JobManager> job_mgr_;
     std::unique_ptr<jobs::TimerWheel> timer_wheel_;
     std::unique_ptr<jobs::OwnedLedger> owned_ledger_;
+    std::unique_ptr<StoredOwnedWork> stored_owned_work_;  // nexus_own over owned_ledger_
     std::unique_ptr<jobs::ReservePool> reserve_pool_;
     std::unique_ptr<edges::Redactor> edges_redactor_;
     std::unique_ptr<edges::GitEngine> git_engine_;

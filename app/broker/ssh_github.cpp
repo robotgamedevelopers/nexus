@@ -538,15 +538,15 @@ bool OwnedWorkLedger::declare(const std::string& ai_name, const std::string& wha
         why = "Give how_to_stop as one line of at most 400 bytes.";
         return false;
     }
-    std::lock_guard<std::mutex> lock(mu_);
     constexpr std::size_t kMaxOwnedPerAi = 32;  // v1.0.80's (src/sync/ledger.h kMaxOwnedPerAI), and its words
-    const auto held = static_cast<std::size_t>(std::count_if(
-        items_.begin(), items_.end(), [&](const OwnedWorkItem& item) { return item.ai_name == ai_name; }));
+    const std::size_t held = list(ai_name).size();
     if (held >= kMaxOwnedPerAi) {
         why = "You hold " + std::to_string(held) + " declarations, the most there may be; release one first (nexus_own "
               "list shows them).";
         return false;
     }
+    if (host_ != nullptr) return host_->declare(ai_name, what, until, how_to_stop, out_id, why);
+    std::lock_guard<std::mutex> lock(mu_);
     out_id = "own-" + std::to_string(++next_id_);
     items_.push_back(OwnedWorkItem{out_id, ai_name, what, until, how_to_stop});
     return true;
@@ -555,6 +555,7 @@ bool OwnedWorkLedger::declare(const std::string& ai_name, const std::string& wha
 bool OwnedWorkLedger::release(const std::string& ai_name, const std::string& id, std::string& why) {
     why.clear();
     if (id.rfind("own-", 0) != 0) { why = "id must match own-<n>"; return false; }
+    if (host_ != nullptr) return host_->release(ai_name, id, why);
     std::lock_guard<std::mutex> lock(mu_);
     for (auto it = items_.begin(); it != items_.end(); ++it) {
         if (it->id == id) {
@@ -568,6 +569,7 @@ bool OwnedWorkLedger::release(const std::string& ai_name, const std::string& id,
 }
 
 std::vector<OwnedWorkItem> OwnedWorkLedger::list(const std::string& ai_name) const {
+    if (host_ != nullptr) return host_->list(ai_name);
     std::lock_guard<std::mutex> lock(mu_);
     std::vector<OwnedWorkItem> out;
     for (const auto& item : items_) if (item.ai_name == ai_name) out.push_back(item);

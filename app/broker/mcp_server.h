@@ -68,6 +68,8 @@ struct BrokerConfig {
     ProjectShellHost* project_shell = nullptr;
     // name, show sessions, start and restart. Null names the missing session manager.
     SessionToolsHost* session_tools = nullptr;
+    // What nexus_own declares, kept over a restart; null: in this broker's memory only.
+    OwnedWorkHost* owned_work = nullptr;
     // The board (nexus_bus_status board verbs); null: the server keeps no board and says so.
     BoardHost* board_host = nullptr;
     // The host must bind the caller to its own live Grok parent session. An absent result means the binding is unavailable.

@@ -2,7 +2,9 @@
 
 #include "app/starlark/json_lite.h"
 
+#include <chrono>
 #include <cstdint>
+#include <cstdio>
 #include <string>
 #include <vector>
 
@@ -425,6 +427,66 @@ Status A2ReserveStore::save(int capacity, const std::vector<jobs::ReserveLease>&
     }
     o["leases"] = jl::JsonValue(std::move(arr));
     return store_put(store_, kKindReserve, "state", jl::json_dump(jl::JsonValue(std::move(o))));
+}
+
+// ---- StoredOwnedWork ----
+
+namespace {
+
+std::string utc_of(std::int64_t unix_seconds) {
+    const std::chrono::sys_seconds at{std::chrono::seconds(unix_seconds)};
+    const auto day = std::chrono::floor<std::chrono::days>(at);
+    const std::chrono::year_month_day d(day);
+    const std::chrono::hh_mm_ss t(at - day);
+    char text[48];
+    std::snprintf(text, sizeof text, "%04d-%02u-%02uT%02d:%02d:%02dZ", static_cast<int>(d.year()),
+                  static_cast<unsigned>(d.month()), static_cast<unsigned>(d.day()), static_cast<int>(t.hours().count()),
+                  static_cast<int>(t.minutes().count()), static_cast<int>(t.seconds().count()));
+    return text;
+}
+
+}  // namespace
+
+bool StoredOwnedWork::declare(const std::string& ai_name, const std::string& what, const std::string& until,
+                              const std::string& how_to_stop, std::string& out_id, std::string& why) {
+    const std::int64_t now = clock_.now_seconds();
+    std::int64_t until_unix = 0;
+    if (!until.empty() && (!jobs::parse_until_spec(until, now, until_unix).ok() || until_unix <= now)) {
+        why = "Give until as +<n>m or +<n>h from now, or a UTC time after now such as 2026-12-01T18:00:00Z.";
+        return false;
+    }
+    jobs::OwnedEntry made;
+    if (const Status st = ledger_.declare(ai_name, what, until, how_to_stop, made); !st.ok()) {
+        why = "It was not kept: " + st.what;
+        return false;
+    }
+    out_id = made.id;
+    return true;
+}
+
+bool StoredOwnedWork::release(const std::string& ai_name, const std::string& id, std::string& why) {
+    for (const jobs::OwnedEntry& e : ledger_.list(ai_name)) {
+        if (e.id != id) continue;
+        if (!e.origin.empty()) {
+            why = id + " is a claim nexus made for you; it goes when that work ends.";
+            return false;
+        }
+        const Status st = ledger_.release(ai_name, id);
+        if (!st.ok()) why = "It was not released: " + st.what;
+        return st.ok();
+    }
+    why = "No declaration " + id + " of yours. nexus_own list shows what you hold.";
+    return false;
+}
+
+std::vector<broker::OwnedWorkItem> StoredOwnedWork::list(const std::string& ai_name) {
+    std::vector<broker::OwnedWorkItem> out;
+    for (const jobs::OwnedEntry& e : ledger_.list(ai_name)) {
+        std::string until = e.until_unix > 0 ? utc_of(e.until_unix) : std::string();
+        if (e.past_until) until += ", past";
+        out.push_back(broker::OwnedWorkItem{e.id, e.owner, e.what, std::move(until), e.how_to_stop});
+    }
+    return out;
 }
 
 }  // namespace nexus::app::engine

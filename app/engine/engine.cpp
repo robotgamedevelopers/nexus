@@ -2007,6 +2007,7 @@ Status UnifiedServerEngine::open_components(
     if (Status ts = timer_wheel_->load(); !ts.ok()) return ts;
     owned_ledger_ = std::make_unique<jobs::OwnedLedger>(*jobs_clock_, *jobs_audit_, jobs_owned_store_.get());
     if (Status os = owned_ledger_->load(); !os.ok()) return os;
+    stored_owned_work_ = std::make_unique<StoredOwnedWork>(*owned_ledger_, *jobs_clock_);
     reserve_pool_ = std::make_unique<jobs::ReservePool>(*jobs_clock_, *jobs_audit_, jobs_reserve_store_.get());
     if (Status rs = reserve_pool_->load(); !rs.ok()) return rs;
     edges_redactor_ = std::make_unique<edges::Redactor>();
@@ -2506,6 +2507,7 @@ Status UnifiedServerEngine::open_components(
     broker_redactor_ = std::make_unique<VaultBrokerRedactorAdapter>(*shared_redactor_);
     broker::BrokerConfig bcfg;
     bcfg.directory.owner = roster_owner_;
+    bcfg.owned_work = stored_owned_work_.get();
     bcfg.directory.github_every_ai_writes = true;
     bcfg.directory.github_secret_now = [path = cfg_.state_dir + "/nexus-config/credentials.json"](
                                            const std::string& ai, std::string& name, std::string& why) {
@@ -3810,6 +3812,7 @@ void UnifiedServerEngine::close() {
     job_mgr_.reset();
     wall_enforcer_.reset();
     reserve_pool_.reset();
+    stored_owned_work_.reset();
     owned_ledger_.reset();
     timer_wheel_.reset();
     ended_work_.reset();

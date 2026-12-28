@@ -43,8 +43,21 @@ struct OwnedWorkItem {
 // False: `why` (not the server's own file, not JSON, or a login that is not defined).
 bool read_github_secret_name(const std::string& path, const std::string& ai, std::string& name, std::string& why);
 
+// Where the server keeps what its AIs declared, over a restart (the engine: app/engine/jobs_store.h StoredOwnedWork). `why`
+// is a sentence for the AI.
+class OwnedWorkHost {
+public:
+    virtual ~OwnedWorkHost() = default;
+    virtual bool declare(const std::string& ai_name, const std::string& what, const std::string& until,
+                         const std::string& how_to_stop, std::string& out_id, std::string& why) = 0;
+    virtual bool release(const std::string& ai_name, const std::string& id, std::string& why) = 0;
+    virtual std::vector<OwnedWorkItem> list(const std::string& ai_name) = 0;
+};
+
+// nexus_own's ledger: the host's, or with none this object's own, in memory only (a broker with no server around it).
 class OwnedWorkLedger {
 public:
+    void set_host(OwnedWorkHost* host) { host_ = host; }
     bool declare(const std::string& ai_name, const std::string& what, const std::string& until,
                  const std::string& how_to_stop, std::string& out_id, std::string& why);
     bool release(const std::string& ai_name, const std::string& id, std::string& why);
@@ -56,6 +69,7 @@ public:
                              std::string& out_own_id);
 
 private:
+    OwnedWorkHost* host_ = nullptr;
     mutable std::mutex mu_;
     std::uint64_t next_id_ = 0;
     std::vector<OwnedWorkItem> items_;

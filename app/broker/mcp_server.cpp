@@ -321,6 +321,7 @@ McpServer::McpServer(BrokerConfig config)
       tools_(build_broker_tool_registry(config_.directory.enable_host_nova_bridge, config_.timer_port != nullptr,
                                         config_.board_host != nullptr,
                                         config_.peer_bus_host != nullptr || config_.session_tools != nullptr)) {
+    ledger_.set_host(config_.owned_work);
     if (!config_.ui_layer_host) {
         tools_.erase(std::remove_if(tools_.begin(), tools_.end(),
                                     [](const ToolSpec& t) { return t.name == "nexus_ui"; }), tools_.end());

@@ -8,6 +8,7 @@
 #include "app/tests/v1_tool_fields.h"
 #include "app/broker/house.h"
 #include "app/broker/json.h"
+#include "app/drivers/startup_text.h"
 #include "app/engine/engine.h"
 #include "core/platform/platform.h"
 #include "tests/check.h"
@@ -442,6 +443,38 @@ void test_every_field_v1_had_reaches_its_handler() {
     eng.close();
 }
 
+// What nexus_own keeps is the stored ledger, the one the import fills: seen again after a restart, each AI's own.
+void test_what_an_ai_declared_is_there_after_a_restart() {
+    Rig rig;
+    std::string first;
+    {
+        engine::UnifiedServerEngine eng(rig.cfg);
+        CHECK(eng.open().ok());
+        rig.sessions(eng);
+        nexus::app::jobs::OwnedEntry before;  // as the importer writes one from v1, with the store's own ledger
+        CHECK(eng.owned_ledger().declare("emma", "a run v1 knew of", "", "", before).ok());
+        const std::string said = rig.call(eng, rig.emma, "nexus_own", {{"action", "declare"}, {"what", "bench on another machine"},
+                                                                       {"until", "+2h"}, {"how_to_stop", "kill 77"}});
+        CHECK(has(said, "Declared own-2: bench on another machine"));
+        first = rig.call(eng, rig.emma, "nexus_own", {{"action", "list"}});
+        CHECK(has(first, "own-1: a run v1 knew of") && has(first, "own-2: bench") && has(first, "[stop: kill 77]"));
+        CHECK(!has(rig.call(eng, rig.rowan, "nexus_own", {{"action", "list"}}), "own-2"));
+        eng.close();
+    }
+    engine::UnifiedServerEngine eng(rig.cfg);
+    CHECK(eng.open().ok());
+    rig.sessions(eng);
+    const std::string again = rig.call(eng, rig.emma, "nexus_own", {{"action", "list"}});
+    CHECK(has(again, "own-1: a run v1 knew of") && has(again, "own-2: bench") && has(again, "[stop: kill 77]"));
+    CHECK(has(rig.call(eng, rig.rowan, "nexus_own", {{"action", "release"}, {"id", "own-2"}}), "No declaration own-2 of yours"));
+    CHECK(has(rig.call(eng, rig.emma, "nexus_own", {{"action", "release"}, {"id", "own-2"}}), "Released own-2"));
+    CHECK(has(rig.call(eng, rig.emma, "nexus_own", {{"action", "declare"}, {"what", "next"}}), "Declared own-3"));
+    nexus::app::jobs::OwnedEntry claim;  // nexus's own claim for the AI is seen, not the AI's to take back
+    CHECK(eng.owned_ledger().declare("emma", "a sprint card", "", "", claim, "sprint").ok());
+    CHECK(has(rig.call(eng, rig.emma, "nexus_own", {{"action", "release"}, {"id", claim.id}}), "a claim nexus made for you"));
+    eng.close();
+}
+
 // Each harness's own list against v1.0.80's (drivers/rpc/nexus_rpc/project_tools.py listed_tools, drivers/claude/src/driver.ts
 // secretMcpServer): what v1 offered it and v2 does not is named here, and nothing else is missing or new. With
 // NEXUS_TOOLS_DUMP naming a directory, each list is written there as v2's half of a comparison with v1's tree.
@@ -510,6 +543,7 @@ void test_each_harness_is_offered_v1s_tools() {
 }  // namespace
 
 int main() {
+    test_what_an_ai_declared_is_there_after_a_restart();
     test_each_harness_is_offered_v1s_tools();
     test_every_field_v1_had_reaches_its_handler();
     test_tools_from_a_session();
