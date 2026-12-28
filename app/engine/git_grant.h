@@ -83,6 +83,7 @@ public:
         // Loop: a registry read for a worker to make; empty with why when the registry's address cannot be read.
         std::function<GitRows::Read(std::string& why)> registry;
         std::function<void(const std::string&)> log;
+        std::function<bool(const std::string& file)> is_own_key;  // for a test; unset: the file's own owner and mode say
     };
 
     GitGrant(WalledProcessRunner& runner, AsyncJobCoordinator& jobs, Config config);
@@ -131,7 +132,8 @@ private:
     std::string guarded(const std::string& ai, const std::string& email) const;
     core::platform::Status write_grant(const std::string& ai, bool home_only, std::string& dir);
     static bool decide(const GitAsk& ask, const std::string& state_dir, const std::string& home, GitRows& rows,
-                       const GitRows::Read& read, Decided& out, std::string& why);
+                       const GitRows::Read& read, const std::function<bool(const std::string&)>& own_key,
+                       Decided& out, std::string& why);
 
     WalledProcessRunner& runner_;
     AsyncJobCoordinator& jobs_;

@@ -111,7 +111,7 @@ struct GitHostFixture {
     // The server profile's config.json: emma and wren have aliases there and may reach team o; nothing else is listed.
     std::string profile() const {
         return R"({"git_hosts":{")" + name + R"(":{"user":")" + me() + R"(","port":)" + port +
-               R"(,"host_key":"git-test","aliases":{"emma":"git-emma","wren":"git-wren"},"repos":{"emma":["o/*"],"wren":["o/tool"]}}}})";
+               R"(,"host_key":"git-test","aliases":{"emma":"git-emma","wren":"git-wren","rowan":"git-rowan"},"repos":{"emma":["o/*"],"wren":["o/tool"]}}}})";
     }
 };
 

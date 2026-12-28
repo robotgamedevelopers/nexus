@@ -77,6 +77,47 @@ std::string real(const std::string& p) {
     return ec ? std::string() : c.string();
 }
 
+// A key only this login reads, itself and no link to one.
+bool is_own_key(const std::string& file) {
+#if !defined(_WIN32)
+    struct stat st{};
+    return ::lstat(file.c_str(), &st) == 0 && S_ISREG(st.st_mode) && st.st_uid == ::geteuid() && (st.st_mode & 077) == 0;
+#else
+    (void)file;
+    return false;
+#endif
+}
+
+// The admin's second login in the profile's work-routes.json (v1.0.80 docs/accounts.md, "Project tools in a Claude session
+// on macOS"; drivers/claude/src/main.ts): its own gh, without which its gh is the person's, and its own alias for one
+// repository. False with why when its entry does not read, as v1 refused the start.
+bool work_routes(const std::string& state_dir, const std::string& ai, bool admin, drivers::GitSettings& out, std::string& why) {
+    std::string text;
+    bool present = false;
+    broker::JsonValue doc;
+    if (!broker::read_own_config_file(state_dir + "/profile/work-routes.json", "work-routes.json", broker::kSshLoginConfigMost, text,
+                                      present, why)) {
+        return false;
+    }
+    if (!present) return true;
+    if (!broker::parse_json(text, doc, why, true) || !doc.is_object()) {
+        why = "work-routes.json must contain a JSON object";
+        return false;
+    }
+    const broker::JsonValue* mine = doc.find(ai);
+    if (mine == nullptr || !admin) return true;
+    std::string gh, alias, repository;
+    if (!mine->is_object() || !mine->get_string("ghConfig", gh) || gh.empty() || gh.front() != '/' ||
+        !mine->get_string("githubAlias", alias) || !broker::is_git_host_name(alias) ||
+        !mine->get_string("repository", repository) || broker::git_repository(repository) != repository) {
+        why = "work-routes.json: " + ai + " needs a repository, a githubAlias and an absolute ghConfig";
+        return false;
+    }
+    out.environment["GH_CONFIG_DIR"] = gh;
+    out.config.emplace_back("url.git@" + alias + ":" + repository + ".git.insteadOf", "git@github.com:" + repository + ".git");
+    return true;
+}
+
 std::vector<broker::GitHost> listed_hosts(const std::string& state_dir, std::string& why) {
     std::string text;
     bool present = false;
@@ -411,6 +452,7 @@ Status GitGrant::settings(const std::string& ai, bool admin, bool home_only, dri
         out.config.emplace_back("core.hooksPath", hooks);
         out.read_dirs.push_back(root);
     }
+    if (!work_routes(config_.state_dir, ai, admin, out, why)) return refused(why);
     return {};
 }
 
@@ -475,7 +517,8 @@ void GitGrant::ended(const std::string& ai) {
 }
 
 bool GitGrant::decide(const GitAsk& ask, const std::string& state_dir, const std::string& home, GitRows& rows,
-                      const GitRows::Read& read, Decided& out, std::string& why) {
+                      const GitRows::Read& read, const std::function<bool(const std::string&)>& own_key, Decided& out,
+                      std::string& why) {
     const std::vector<broker::GitHost> hosts = listed_hosts(state_dir, why);
     // A list that does not read costs its own hosts; github.com still answers (docs/policy.md, "Git hosts").
     if (!why.empty() && ask.repository.front() == '@') return false;
@@ -499,14 +542,11 @@ bool GitGrant::decide(const GitAsk& ask, const std::string& state_dir, const std
     out.key_file = broker::git_key_file(hosts, home, out.route.host, ask.ai, why);
     if (out.key_file.empty()) return false;
     out.known_hosts = {home + "/.ssh/known_hosts", "/etc/ssh/ssh_known_hosts"};
-#if !defined(_WIN32)
-    struct stat st{};
-    if (::lstat(out.key_file.c_str(), &st) != 0 || !S_ISREG(st.st_mode) || st.st_uid != ::geteuid() || (st.st_mode & 077) != 0) {
+    if (!own_key(out.key_file)) {
         why = ask.ai + " has no key of its own for " + out.route.host + ": the server looks for it in ~/.ssh/nexus-" +
               out.route.host.substr(0, out.route.host.find('.')) + "/" + ask.ai + ", a file of its login's that no one else can read";
         return false;
     }
-#endif
     return true;
 }
 
@@ -524,8 +564,9 @@ void GitGrant::start(GitAsk ask) {
     // Its address and password are the loop's to read, and only when a read is due.
     GitRows::Read read;
     if (rows_->due()) read = config_.registry ? config_.registry(why) : GitRows::Read{};
-    job.work = [held, decided, read, rows = rows_, state = config_.state_dir, home = config_.login_home](const std::atomic<bool>&) {
-        decided->ok = decide(*held, state, home, *rows, read, *decided, decided->why);
+    job.work = [held, decided, read, rows = rows_, state = config_.state_dir, home = config_.login_home,
+                own_key = config_.is_own_key ? config_.is_own_key : is_own_key](const std::atomic<bool>&) {
+        decided->ok = decide(*held, state, home, *rows, read, own_key, *decided, decided->why);
         return std::string("ok");
     };
     job.on_reply = [this, held, decided, ai](std::string kind) {

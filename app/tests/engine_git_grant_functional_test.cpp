@@ -44,7 +44,7 @@ void take_codex_shell_environment(int argc, char** argv) {
             ::unsetenv(("GIT_CONFIG_KEY_" + std::to_string(n)).c_str());
             ::unsetenv(("GIT_CONFIG_VALUE_" + std::to_string(n)).c_str());
         }
-        for (const char* name : {"GIT_CONFIG_COUNT", "GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL"}) ::unsetenv(name);
+        for (const char* name : {"GIT_CONFIG_COUNT", "GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL", "GH_CONFIG_DIR"}) ::unsetenv(name);
         for (std::size_t at = head.size(); at < a.size() && a[at] != '}';) {
             const std::size_t eq = a.find("=\"", at);
             const std::string name = a.substr(at, eq - at);
@@ -143,6 +143,8 @@ struct Rig {
         GitHostFixture::put(fs::path(state) / "nexus-config" / "ais.json",
                             R"({"version":2,"ais":[{"name":"emma","accounts":["fixture"],"admin":false},{"name":"wren","accounts":["fixture"],"admin":false},{"name":"rowan","accounts":["fixture"],"admin":true}]})");
         GitHostFixture::put(fs::path(state) / "profile" / "config.json", host.profile());
+        GitHostFixture::put(fs::path(state) / "profile" / "work-routes.json",
+                            R"({"rowan":{"repository":"o/second","githubAlias":"github-rowan","ghConfig":"/made/up/gh-rowan","bench":"b"},"emma":{"ghConfig":"not for her"}})");
         nexus::app::test::store_claude_fixture_tokens(fs::path(state) / "nexus-config");
         if (guard) {
             GitHostFixture::put(fs::path(state) / "push-guard" / "git-hooks" / "pre-push",
@@ -354,11 +356,15 @@ void test_names_and_guard() {
         Rig rig(drivers::Harness::Codex, "codex", true, "rowan");
         const std::string a = rig.run(who);
         EXPECT(a, said("Rowan <rowan@robotgamedevelopers.ai>", rig.state + "/push-guard/git-hooks", false, a));
+        // Its own gh, not the person's, and its alias for the one repository.
+        const std::string b = rig.run("echo $GH_CONFIG_DIR; git ls-remote --get-url git@github.com:o/second.git; git ls-remote --get-url git@github.com:o/other.git");
+        EXPECT(b, b == "/made/up/gh-rowan\ngit@github-rowan:o/second.git\ngit@github.com:o/other.git\nexit 0\n");
     }
     {
         // The registry's list is not answered: the row its own start was given serves, for its name and its way.
         Rig rig(drivers::Harness::Codex, "codex", true, "emma", Rows::own_only);
         std::string a = rig.run(who);
+        EXPECT(a, !has(rig.run("echo gh=$GH_CONFIG_DIR."), "not for her"));
         EXPECT(a, said("Emma L <learned@example.org>", rig.state + "/push-guard/git-hooks", true, a));
         a = rig.run("git ls-remote " + rig.host.url("o/tool.git"));
         EXPECT(a, has(a, "refs/heads/main") && has(a, "exit 0"));

@@ -1,6 +1,6 @@
 // A seeded walk over the real GitGateway and GitGrant, with the real AsyncJobCoordinator, its threads and
-// WalledProcessRunner beneath them, and real connections, each watched from its far end. ssh and the ssh config's
-// reading are stand-ins that wait to be told; TLC checks what every step left against
+// WalledProcessRunner beneath them, and real connections, each watched from its far end. ssh and the look at
+// an AI's key are stand-ins that wait to be told; TLC checks what every step left against
 // app/engine/models/EngineGitGateway.tla. git itself and a real sshd are engine_git_grant_functional_test.cpp's.
 #include "app/engine/git_grant.h"
 #include "core/tests/walk.h"
@@ -60,23 +60,13 @@ struct Stage {
     }
 };
 
-struct SshConfig final : broker::ProcessRunner {
-    Stage& stage;
-    std::string home;
-    SshConfig(Stage& s, std::string h) : stage(s), home(std::move(h)) {}
-    broker::CommandOutput run(const broker::CommandSpec& spec, int, std::string_view) override {
-        broker::CommandOutput out;
-        out.exit_code = 0;
-        const std::string name = spec.argv.back();
-        out.stdout_text = "identityfile " + home + "/.ssh/person\n";
-        if (name.rfind("at-", 0) != 0) return out;
-        std::unique_lock<std::mutex> lock(stage.mu);
-        const int me = ++stage.deciding;
-        stage.wait(lock, nullptr, [&] { return stage.verdict.count(me) != 0; });
-        if (stage.verdict.count(me) != 0 && stage.verdict[me]) out.stdout_text = "identityfile " + home + "/.ssh/" + name.substr(3) + "\n";
-        return out;
-    }
-};
+// The server's look at an AI's key, which waits to be told whether it is one.
+bool look_at_key(Stage& stage) {
+    std::unique_lock<std::mutex> lock(stage.mu);
+    const int me = ++stage.deciding;
+    stage.wait(lock, nullptr, [&] { return stage.verdict.count(me) != 0; });
+    return stage.verdict.count(me) != 0 && stage.verdict[me];
+}
 
 int conn_of(const std::vector<std::string>& argv) {
     for (const std::string& a : argv) {
@@ -149,7 +139,7 @@ int main(int argc, char** argv) {
         std::ofstream(p) << text;
         (void)::chmod(p.c_str(), 0600);
     };
-    for (const char* key : {"ada", "bob", "person"}) put(base / "home" / ".ssh" / key, "a key\n");
+    for (const char* key : {"nexus-git/ada", "nexus-git/bob", "known_hosts"}) put(base / "home" / ".ssh" / key, "a key\n");
     put(base / "state" / "broker" / "x", "");
     put(base / "state" / "profile" / "config.json",
         R"({"git_hosts":{"git.test":{"user":"git","port":2222,"host_key":"git-test","aliases":{"ada":"at-ada","bob":"at-bob"},"repos":{"ada":["o/*"],"bob":["o/*"]}}}})");
@@ -181,7 +171,7 @@ int main(int argc, char** argv) {
         gc.descriptor_limit = 256;
         gc.connection = [own] { return own; };
         gc.now_ms = [] { return std::uint64_t{1000}; };
-        gc.runner = std::make_shared<SshConfig>(stage, gc.login_home);
+        gc.is_own_key = [&stage](const std::string&) { return look_at_key(stage); };
         gc.registry = [](std::string&) -> engine::GitRows::Read {
             return [](std::string& answer, std::string&) {
                 answer = R"({"result":{"status":"ok"},"items":[{"kind":"friend","fields":{"name":"ada"}},{"kind":"friend","fields":{"name":"bob"}}]})";
