@@ -3590,7 +3590,23 @@ void test_r250_antigravity_back_to_back_steer_fifo_no_midflight_cancel() {
     std::printf("  PASS test_r250_antigravity_back_to_back_steer_fifo_no_midflight_cancel\n");
 }
 
-void test_antigravity_ordered_stop_keeps_unwritten_peer_steers() {
+void test_antigravity_ordered_stop_keeps_unwritten_peer_steers(bool scrub) {
+    class TestRedactor final : public TurnStreamRedactor {
+    public:
+        std::string feed(std::string_view chunk) override {
+            constexpr std::string_view marker = "synthetic-mask";
+            std::string text(chunk);
+            if (const auto at = text.find(marker); at != std::string::npos) {
+                text.replace(at, marker.size(), "[masked]");
+            }
+            return text;
+        }
+        std::string finish() override { return {}; }
+        bool mark_cut() override { return false; }
+        std::vector<std::size_t> take_cuts() override { return {}; }
+        bool holds_input() const override { return false; }
+    };
+
     const TempDir tmp("agy-stop-steers");
     st::MemFs fs;
     std::unique_ptr<st::Store> store;
@@ -3605,13 +3621,16 @@ void test_antigravity_ordered_stop_keeps_unwritten_peer_steers() {
         return {};
     });
     constexpr const char* sid = "agy-stop-steers";
-    constexpr const char* in_flight = "peer steer already written";
-    constexpr const char* first_waiting = "first unwritten peer steer";
+    const char* in_flight = scrub ? "peer steer already written synthetic-mask" : "peer steer already written";
+    const char* first_waiting = scrub ? "first unwritten peer steer synthetic-mask" : "first unwritten peer steer";
+    const char* first_stored = scrub ? "first unwritten peer steer [masked]" : first_waiting;
     constexpr const char* second_waiting = "second unwritten peer steer";
-    constexpr const char* next_prompt = "queued person prompt";
+    const char* next_prompt = scrub ? "queued person prompt synthetic-mask" : "queued person prompt";
+    const char* next_stored = scrub ? "queued person prompt [masked]" : next_prompt;
     constexpr const char* go_on = "The session was interrupted. Please continue";
     std::unique_ptr<DriverSessionManager> mgr;
     CHECK(open_test_mgr(*store, host, sid, tmp.path.string(), mgr).is_ok());
+    if (scrub) mgr->set_turn_redactor_factory([] { return std::make_unique<TestRedactor>(); });
 
     SessionConfig cfg;
     cfg.session_id = sid;
@@ -3639,7 +3658,8 @@ void test_antigravity_ordered_stop_keeps_unwritten_peer_steers() {
     CHECK(mgr->session(sid)->pending_steers.size() == 2);
     CHECK(mgr->session(sid)->pending_steers[0].text == first_waiting);
     CHECK(mgr->session(sid)->pending_steers[1].text == second_waiting);
-    CHECK(mgr->session(sid)->queue.size() == 1 && mgr->session(sid)->queue.front().text == next_prompt);
+    // An ordinary queued prompt is already scrubbed. The pending steer keeps its transport text while it is live.
+    CHECK(mgr->session(sid)->queue.size() == 1 && mgr->session(sid)->queue.front().text == next_stored);
 
     std::uint64_t now = 1600;
     mgr->end_drivers([&] { return now; }, [&](int ms) {
@@ -3654,14 +3674,14 @@ void test_antigravity_ordered_stop_keeps_unwritten_peer_steers() {
     const auto& queue = mgr->session(sid)->queue;
     CHECK(queue.size() == 4);
     CHECK(queue[0].is_wake && queue[0].text == go_on);
-    CHECK(queue[1].is_peer && queue[1].text == first_waiting);
+    CHECK(queue[1].is_peer && queue[1].text == first_stored);
     CHECK(queue[2].is_peer && queue[2].text == second_waiting);
-    CHECK(!queue[3].is_peer && !queue[3].is_wake && queue[3].text == next_prompt);
+    CHECK(!queue[3].is_peer && !queue[3].is_wake && queue[3].text == next_stored);
 
     // Let the normal owed-work path load the saved vendor session. Finish each request using its actual wire ID.
     for (int tick = 0; tick < 5 && prompts.size() == 2; ++tick) CHECK(mgr->poll_session(sid, 0, ++now).is_ok());
     std::size_t expected_count = 3;
-    for (const char* expected : {go_on, first_waiting, second_waiting, next_prompt}) {
+    for (const char* expected : {go_on, first_stored, second_waiting, next_stored}) {
         CHECK(prompts.size() == expected_count);
         ++expected_count;
         CHECK(prompts.back().find(expected) != std::string::npos);
@@ -3675,9 +3695,15 @@ void test_antigravity_ordered_stop_keeps_unwritten_peer_steers() {
         CHECK(mgr->poll_session(sid, 0, ++now).is_ok());
     }
     CHECK(prompts.size() == 6 && mgr->session(sid)->queue.empty() && mgr->session(sid)->open_turn == 0);
-    for (const char* body : {in_flight, first_waiting, second_waiting, next_prompt}) {
+    for (const char* body : {in_flight, first_stored, second_waiting, next_stored}) {
         CHECK(std::count_if(prompts.begin(), prompts.end(), [body](const auto& line) {
             return line.find(body) != std::string::npos;
+        }) == 1);
+    }
+    if (scrub) {
+        // The only unmasked wire occurrence belongs to the live steer sent before shutdown.
+        CHECK(std::count_if(prompts.begin(), prompts.end(), [](const auto& line) {
+            return line.find("synthetic-mask") != std::string::npos;
         }) == 1);
     }
 }
@@ -9980,7 +10006,8 @@ int main(int argc, char** argv) {
         test_r243_seal_growing_text_before_mid_turn_commands();
         test_r249_antigravity_silent_empty_output_and_whitespace_reply_filter();
         test_r250_antigravity_back_to_back_steer_fifo_no_midflight_cancel();
-        test_antigravity_ordered_stop_keeps_unwritten_peer_steers();
+        test_antigravity_ordered_stop_keeps_unwritten_peer_steers(/*scrub=*/false);
+        test_antigravity_ordered_stop_keeps_unwritten_peer_steers(/*scrub=*/true);
         test_r251_antigravity_agents_manage_subagents_kill_and_kill_all();
         test_zero_alloc_steady_state_line_scanner_and_adversarial();
         test_empty_user_submit_never_opens_or_queues_a_turn();
