@@ -305,6 +305,12 @@ void a_hung_stop_ends_the_driver() {
 void a_boot_that_fails_is_tried_again() {
     for (const Harness h : {Harness::Codex, Harness::Grok, Harness::Muse}) {
         ServerRig r(h);
+        // The mock host records the launch without executing the wall helper.
+        r.mgr->set_wall_wrapper([](const SessionConfig&, const HarnessLaunchOptions&, std::vector<std::string>& argv,
+                                   std::vector<int>&) {
+            argv.insert(argv.begin(), {"/test/wall-exec", "--"});
+            return Status::ok();
+        });
         prompt(r, "queued", 10'000);
         CHECK(r.refusing.tries == 1 && r.snap().queue.size() == 1);
         r.host.exit_all(1);

@@ -83,6 +83,7 @@ jobs:
             app/store
             app/common
             app/drivers
+            drivers/rpc/fixtures
             tests/driver
             .github
       - name: Build app/drivers (${{ matrix.name }})
@@ -130,6 +131,7 @@ jobs:
             app/store
             app/common
             app/drivers
+            drivers/rpc/fixtures
             tests/driver
             .github
       - name: Build app/drivers (macos)
@@ -181,6 +183,7 @@ jobs:
             app/store
             app/common
             app/drivers
+            drivers/rpc/fixtures
             tests/driver
             .github
       - name: Build app/drivers (windows-${{ matrix.compiler }})
