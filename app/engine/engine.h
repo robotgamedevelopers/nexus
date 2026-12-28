@@ -343,8 +343,8 @@ public:
     // Close releases the store and reaps drivers still owned by this engine.
     void close();
     // As close, but every driver first has its time to end (drivers' end_drivers): for a server that stops, and waits for it.
-    // Only the application host has a parent status channel. Embedded engines have none.
-    void stop(const core::platform::Handle* parent = nullptr);
+    // Tell the host before driver teardown if an outstanding login save may need extra time.
+    void stop(const std::function<void(std::uint64_t)>& saving_login = {});
 
     [[nodiscard]] bool is_open() const noexcept { return open_; }
     [[nodiscard]] const EngineConfig& config() const noexcept { return cfg_; }

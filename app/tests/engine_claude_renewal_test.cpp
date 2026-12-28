@@ -1,6 +1,6 @@
 // A Claude account with an email, from the record the importer leaves in the vault to a started turn, through the real
 // engine: which login a start is handed, its renewal on the job coordinator, what waits for it, and who is asked to
-// sign in. Made-up tokens, a stand-in process host, a fake provider, the coordinator's manual executor: a local status pair, no
+// sign in. Made-up tokens, a stand-in process host, a fake provider, the coordinator's manual executor: no socket, no
 // thread, no real time. POSIX only (the token's descriptor).
 #include "app/engine/async_jobs.h"
 #include "app/engine/claude_token.h"
@@ -8,7 +8,6 @@
 #include "app/engine/engine.h"
 #include "app/outbound/tests/check.h"
 #include "claude_renewal_rig.h"
-#include "core/boot/login_save_notice.h"
 
 #include <cstdio>
 #include <fstream>
@@ -677,31 +676,28 @@ void a_stop_starts_nothing_and_saves_what_left() {
     }
 }
 
-// Exercise the stop itself, with the status pair that survives the main link. The manual executor runs
-// the stop inside the fake provider's callback, so it cannot join this stack. Hold its coordinator until
+// Exercise the stop itself and the time it gives the host. The manual executor runs the stop inside
+// the fake provider's callback, so it cannot join this stack. Hold its coordinator until
 // the callback returns and the worker has finished saving, then reopen the record in another engine.
 void a_stop_tells_the_parent_only_after_commit() {
-    namespace cp = nexus::core::platform;
-    namespace boot = nexus::core::boot;
     for (const bool committed : {false, true}) {
         Rig r(true, record_of(1, kStart));
         r.clock.now += 9 * kHour;
         CHECK(r.person("first").is_ok());
         (void)r.eng->tick_bus();
-        cp::Handle parent, child;
-        CHECK(cp::local_pair(parent, child).ok());
-        boot::LoginSaveNotice notice;
+        std::vector<std::uint64_t> notices;
+        const auto saving = [&](std::uint64_t left) { notices.push_back(left); };
         const auto jobs = r.eng->shared_async_jobs();
         if (!committed) {
-            r.eng->stop(&child);
-            CHECK(notice.read(parent) == 0 && !jobs->run_next_manual_work());
+            r.eng->stop(saving);
+            CHECK(notices.empty() && !jobs->run_next_manual_work());
             CHECK(r.wire->provider.requests == 0 && r.grant() == 1);
             continue;
         }
         bool stopped = false;
         r.wire->on_answered = [&] {
-            r.eng->stop(&child);
-            CHECK(notice.read(parent) == engine::kRenewalWorstMs);
+            r.eng->stop(saving);
+            CHECK(notices.size() == 1 && notices.front() == engine::kRenewalWorstMs);
             stopped = true;
         };
         while (jobs->run_next_manual_work()) {}

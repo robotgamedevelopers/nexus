@@ -3492,14 +3492,14 @@ std::size_t UnifiedServerEngine::announce_bus_set_aside() {
 
 // Every commit is on the disk when it is made, so a job that does not hear its cancel, and is still joined by close() when
 // core's time is up, loses nothing of the store's.
-void UnifiedServerEngine::stop(const core::platform::Handle* parent) {
+void UnifiedServerEngine::stop(const std::function<void(std::uint64_t)>& saving_login) {
     if (open_) {
         // After this fence a worker either abandons the connection or is counted through its last write.
         // Let the parent know before ending the drivers, while the save proceeds independently.
         stop_claude_renewals();
         static_assert(kRenewalWorstMs <= core::boot::kLoginSaveMaxMs);
         const auto left = claude_renewals_left_ms();
-        if (parent && left > kRenewalStopMs) core::boot::LoginSaveNotice::send(*parent, left);
+        if (saving_login && left > kRenewalStopMs) saving_login(left);
         if (const auto jobs = shared_async_jobs()) jobs->shutdown(/*join=*/false);
         if (drivers_) drivers_->end_drivers();
     }
@@ -8031,10 +8031,12 @@ int run_unified_l6_side(
             if (why.code != Code::closed && !host.link_closed()) return;
             // Both launchers give the server the application link on 0 and the status pair on 1.
             // A host supplying a different application link owns its own standard output.
-            BorrowedHandle status(core::platform::standard_handle(1));
-            const bool child = borrowed.handle.get() == core::platform::standard_handle(0) &&
-                               core::platform::is_lifeline_handle(status.handle.get());
-            server_eng.stop(child ? &status.handle : nullptr);
+            server_eng.stop([&borrowed](std::uint64_t left) {
+                if (borrowed.handle.get() != core::platform::standard_handle(0)) return;
+                BorrowedHandle status(core::platform::standard_handle(1));
+                if (core::platform::is_lifeline_handle(status.handle.get()))
+                    core::boot::LoginSaveNotice::send(status.handle, left);
+            });
         };
         L6ServerHandler handler(host, borrowed.handle, server_eng, transport);
         if (!hcfg.require_handover) {

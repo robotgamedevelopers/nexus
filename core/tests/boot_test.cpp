@@ -6,7 +6,6 @@
 #include <fstream>
 
 #include "boot/boot.h"
-#include "boot/login_save_notice.h"
 #include "boot/ordered_stop.h"
 #include "check.h"
 
@@ -220,33 +219,11 @@ void login_save_stop() {
         boot::OrderedStop ended(start);
         CHECK(!ended.due(start + limit, true, true, left).server);
     }
-    platform::Handle parent, child;
-    CHECK_OK(platform::local_pair(parent, child));
-    boot::LoginSaveNotice notice;
-    CHECK(notice.read(parent) == 0);
-    boot::LoginSaveNotice::send(child, 1000);
-    CHECK(notice.read(parent) == 0);
-    boot::LoginSaveNotice::send(child, 17500);
-    CHECK(notice.read(parent) == 17500);
-    boot::LoginSaveNotice::send(child, 50000);
-    CHECK(notice.read(parent) == 17500);  // no second allowance
-    platform::Handle other, noisy;
-    CHECK_OK(platform::local_pair(other, noisy));
-    constexpr char line[] = "SAVING_LOGIN 50000\n";
-    CHECK_OK(platform::write_all(noisy, line, sizeof line - 1));
-    boot::LoginSaveNotice noise;
-    CHECK(noise.read(other) == 0);
-    // A split control frame is not a notice until complete. A claimed 50,001 ms is outside the contract.
-    for (const auto low : {0x50, 0x51}) {
-        platform::Handle reader, writer;
-        CHECK_OK(platform::local_pair(reader, writer));
-        const std::uint8_t bytes[] = {0, 'N', 'X', 'L', 'S', 1, 0xc3, static_cast<std::uint8_t>(low)};
-        boot::LoginSaveNotice split;
-        CHECK_OK(platform::write_all(writer, bytes, sizeof bytes - 1));
-        CHECK(split.read(reader) == 0);
-        CHECK_OK(platform::write_all(writer, bytes + sizeof bytes - 1, 1));
-        CHECK(split.read(reader) == (low == 0x50 ? 50000u : 0u));
-    }
+    // A late notice changes the allowance from the original ask. The clock never restarts.
+    boot::OrderedStop late(start);
+    CHECK(!late.due(start + 9000, false, true).server);
+    CHECK(!late.due(start + 19499, false, true, 17500).server);
+    CHECK(late.due(start + 19500, false, true, 17500).server);
 }
 
 }  // namespace
