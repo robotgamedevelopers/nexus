@@ -78,7 +78,7 @@ TraceMatches ==
 
 traceVars == <<phase, left, told, seen, runs, asked, chosen, used, turn, queue, prompts, spent, lost, wrong, wakeHead, i>>
 
-TraceInit == M!Init /\ chosen = 0 /\ ~wakeHead /\ i = 1
+TraceInit == M!Init /\ chosen = 0 /\ wakeHead = FALSE /\ i = 1
 TraceNext ==
     /\ i <= Len(Trace)
     /\ LET r == Trace[i] IN
