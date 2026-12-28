@@ -3092,6 +3092,8 @@ Status DriverSessionManager::resend_muse_admission(Runtime& rt, std::uint64_t no
         }
         const std::string words = wait->words;
         rt.muse_start_wait_.reset();
+        // A turn Muse began itself meanwhile goes first, as with any prompt that crosses one (harness_own_turn.cpp).
+        if (Status rs = replay_own_lines(rt, rt.adapter->cross_own_turns(), now_ms); !rs.is_ok()) return rs;
         if (!patched) {
             proto::Error err;
             err.turn = rt.snap.open_turn;

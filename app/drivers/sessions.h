@@ -997,9 +997,17 @@ private:
     Status write_muse_boot_call(Runtime& rt, std::string_view method, std::uint64_t now_ms);
     std::string boot_method(const Runtime& rt) const;
     static bool muse_model_changed(const Runtime& rt);
-    // The turn the harness's lines can be about: none while the open one has not begun in Muse, which waits for the answer
-    // to session/setModel. A turn Muse runs meanwhile is its own, and its end is not the open one's.
-    static std::uint64_t begun_turn(const Runtime& rt) { return rt.muse_model_req != 0 ? 0 : rt.snap.open_turn; }
+    // The turn the harness's lines can be about: none while the open one has not begun in Muse. It has not begun
+    // while its session/setModel waits for an answer, nor while its turn/start is refused (the wait, or the refusal
+    // the manager has not absorbed yet): a refused start is NOT BEGUN, in tools-whole's notions (the turn that has
+    // not begun; Muse's own turns). A turn Muse runs meanwhile is its own, and its end is not the open one's.
+    // Merely unanswered is begun: replies that come before the start's answer are the turn's (muse_early_replies_).
+    static std::uint64_t begun_turn(const Runtime& rt) {
+        if (rt.muse_model_req != 0) return 0;
+        if (rt.muse_start_wait_) return 0;
+        if (rt.adapter && rt.adapter->muse_start_refused()) return 0;
+        return rt.snap.open_turn;
+    }
     Status send_muse_model(Runtime& rt, std::string prompt_line);
     Status take_muse_model_answer(Runtime& rt, std::string_view line, std::uint64_t now_ms, bool& taken);
     Status end_unbegun_muse_turn(Runtime& rt, std::string why, std::uint64_t now_ms);

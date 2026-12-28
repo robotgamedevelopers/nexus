@@ -43,13 +43,61 @@ bool about_agent(Harness harness, const JsonValue& params) {
 
 // The answer to a steer or a stop: true when it was one, and it is no event of any turn. Grok's own session/prompt answer
 // can end a turn on another call's id, so what it says of a steer it took is read on (feed_line).
-bool HarnessAdapter::take_call_answer(const JsonValue& doc) {
+//
+// Muse's host-command admission (muse_admission.h) is read here, before any steer is given back: a busy refusal is
+// never a steer for the next turn, and the turn's end never waits for a call that waits already. The busy steer
+// leaves steer_texts_ with it (steers_unanswered counts those entries, so the turn's end would be held 15 s and the
+// steer given back twice); its words ride the manager's wait instead. A stop's missing_run answer (-32030: the
+// interrupt named no run, the turn never began) is the stop's ack: the stop's deadline, not the swallow, ends what
+// is left (recovery.cpp keeps an unbegun stopped turn off the hung-stop's driver kill).
+bool HarnessAdapter::take_call_answer(const JsonValue& doc, std::uint64_t now_ms) {
     if (harness_ != Harness::Codex && harness_ != Harness::Muse && harness_ != Harness::Grok &&
         harness_ != Harness::Antigravity)
         return false;
     if (doc.get("method") != nullptr) return false;
     const auto id = doc.get_u64("id");
-    if (!id || *id == p0_req_id_) return false;
+    if (!id) return false;
+    if (harness_ == Harness::Muse) {
+        if (const JsonValue* error = doc.get("error"); error && !error->is_null() &&
+            muse_admission::is_muse_host_busy(*error)) {
+            // She could not admit the call now, and a later try can. Never a failure: the turn's own prompt waits
+            // and is sent again, a steer stays first in line and is offered again soon, each with a new commandId.
+            const std::string words = muse_admission::busy_words(*error);
+            // turn_active_, not active_turn: while the start is refused the
+            // turn has not begun, so its lines read as another turn's (none).
+            if (*id == p0_req_id_ && p0_req_id_ != 0 && turn_active_) {
+                const std::uint64_t wait_ms = muse_admission::admission_wait_ms(muse_start_tries_);
+                muse_start_busy_ = MuseStartBusy{words, muse_start_tries_, now_ms + wait_ms, p0_req_id_};
+                if (muse_start_tries_ == 0) {
+                    agent_request_log_.push_back(muse_admission::waits_log("muse", "turn/start", words));
+                }
+                ++muse_start_tries_;
+                if (muse_start_tries_ % 60 == 0) {
+                    agent_request_log_.push_back(
+                        muse_admission::still_waits_log("muse", "turn/start", muse_start_tries_));
+                }
+                ++muse_admission_waits_;
+                return true;
+            }
+            if (turn_active_) {
+                if (const auto call = steer_calls_.find(*id); call != steer_calls_.end()) {
+                    const std::uint64_t sid = call->second;
+                    if (const auto text = steer_texts_.find(sid); text != steer_texts_.end()) {
+                        muse_steer_busy_.push_back(
+                            MuseSteerBusy{sid, text->second.text, person_steers_.count(sid) != 0, words});
+                        steer_calls_.erase(call);
+                        steer_texts_.erase(sid);
+                        agent_request_log_.push_back(muse_admission::steer_waits_log(words));
+                        ++muse_admission_waits_;
+                        return true;
+                    }
+                    steer_calls_.erase(call);
+                    return true;
+                }
+            }
+        }
+    }
+    if (*id == p0_req_id_) return false;
     if (stop_calls_.erase(*id) != 0) return true;
     if (harness_ == Harness::Antigravity) return false;  // its steers are prompts with ids of their own kind
     const auto call = steer_calls_.find(*id);

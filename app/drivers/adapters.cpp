@@ -2851,7 +2851,7 @@ Status HarnessAdapter::read_vendor_line(std::string_view line, std::uint64_t act
     // A request the harness waits on is answered at once and is no event of the turn (swap row 2.4).
     if (answer_agent_request(doc, now_ms)) return Status::ok();
     if (take_codex_goal_answer(doc, events_out)) return Status::ok();
-    if (take_call_answer(doc)) return Status::ok();
+    if (take_call_answer(doc, now_ms)) return Status::ok();
     {
         const auto answered = doc.get("method") == nullptr ? doc.get_u64("id") : std::nullopt;
         stray_answer_ = answered && p0_req_id_ != 0 && *answered != p0_req_id_ && steer_calls_.count(*answered) == 0;
@@ -3592,40 +3592,6 @@ Status HarnessAdapter::read_vendor_line(std::string_view line, std::uint64_t act
         const auto answered = doc.get_u64("id");
         const auto steer_call = answered ? steer_calls_.find(*answered) : steer_calls_.end();
         const bool other_call = p0_req_id_ != 0 && steer_call != steer_calls_.end() && *answered != p0_req_id_;
-        if (harness_ == Harness::Muse && error_obj->is_object() &&
-            muse_admission::is_muse_host_busy(*error_obj)) {
-            // Muse's host-command admission (muse_admission.h): she could not
-            // admit the call now, and a later try can. Never a failure: the
-            // turn's own prompt waits and is sent again, a steer stays first
-            // in line and is offered again soon, each with a new commandId.
-            const std::string words = muse_admission::busy_words(*error_obj);
-            if (!other_call && answered && *answered == p0_req_id_ && p0_req_id_ != 0 && active_turn != 0) {
-                const std::uint64_t wait_ms = muse_admission::admission_wait_ms(muse_start_tries_);
-                muse_start_busy_ = MuseStartBusy{words, muse_start_tries_, now_ms + wait_ms, p0_req_id_};
-                if (muse_start_tries_ == 0) {
-                    agent_request_log_.push_back(muse_admission::waits_log("muse", "turn/start", words));
-                }
-                ++muse_start_tries_;
-                if (muse_start_tries_ % 60 == 0) {
-                    agent_request_log_.push_back(
-                        muse_admission::still_waits_log("muse", "turn/start", muse_start_tries_));
-                }
-                ++muse_admission_waits_;
-                return Status::ok();
-            }
-            if (other_call && turn_active_) {
-                const std::uint64_t sid = steer_call->second;
-                const auto text = steer_texts_.find(sid);
-                if (text != steer_texts_.end()) {
-                    muse_steer_busy_.push_back(
-                        MuseSteerBusy{sid, text->second.text, person_steers_.count(sid) != 0, words});
-                    steer_calls_.erase(steer_call);
-                    agent_request_log_.push_back(muse_admission::steer_waits_log(words));
-                    ++muse_admission_waits_;
-                    return Status::ok();
-                }
-            }
-        }
         if (other_call) {
             give_back_refused(steer_call->second);
             steer_calls_.erase(steer_call);

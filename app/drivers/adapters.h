@@ -368,6 +368,16 @@ public:
     bool muse_start_still_waiting(std::uint64_t req_id) const {
         return turn_active_ && p0_req_id_ == req_id && muse_reply_turn_id_.empty();
     }
+    // A refused turn/start the manager has not absorbed yet: the open turn has not begun in Muse.
+    bool muse_start_refused() const { return muse_start_busy_.has_value(); }
+    // Refused steers the manager has not absorbed yet: their text is held here, not in steer_texts_.
+    bool muse_steer_busy_held() const { return !muse_steer_busy_.empty(); }
+    // The open turn has begun in Muse: an answer to its start named its run.
+    bool muse_turn_begun() const { return !muse_reply_turn_id_.empty(); }
+    // The open turn's start is sent but answered by nothing yet: no run to interrupt.
+    bool muse_start_unanswered() const {
+        return turn_active_ && p0_req_id_ != 0 && muse_reply_turn_id_.empty();
+    }
     void retarget_muse_start(std::uint64_t req_id) { p0_req_id_ = req_id; }
     void note_muse_admission_wait() { ++muse_admission_waits_; }
     std::uint64_t muse_admission_waits() const { return muse_admission_waits_; }
@@ -376,7 +386,7 @@ public:
 
 private:
     // harness_own_turn.cpp
-    bool take_call_answer(const JsonValue& doc);
+    bool take_call_answer(const JsonValue& doc, std::uint64_t now_ms);
     void take_turn_start_answer(const JsonValue& doc, std::uint64_t active_turn);
     bool take_own_turn_line(std::string_view method, const JsonValue& params, std::string_view line,
                             std::uint64_t active_turn, std::vector<proto::DriverMessage>& events_out);

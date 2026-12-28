@@ -139,6 +139,14 @@ bool DriverSessionManager::end_hung_stop(Runtime& rt, std::uint64_t now_ms, Stat
     }
     rt.stop_deadline_ms = std::min(rt.stop_deadline_ms, now_ms + kStopTurnMs);  // a clock set back
     if (now_ms < rt.stop_deadline_ms) return false;
+    // The stopped turn never began in Muse (its start refused or unanswered, no run to interrupt): end it as
+    // stopped. The driver and its sub-agents are owed nothing; killing them for a run that never existed would
+    // be the missing_run swallow's 10 s limit ending the wrong lives.
+    if (rt.snap.config.harness == Harness::Muse && rt.adapter && !rt.adapter->muse_turn_begun() &&
+        !rt.adapter->own_turn_running()) {
+        status = end_unbegun_muse_turn(rt, {}, now_ms);
+        return true;
+    }
     // v1's words (supervisor.cpp:2010). Nothing is owed for it: the person stopped this turn.
     end_driver_by_person(rt, now_ms, rt.snap.config.ai_name + "'s driver did not end the stopped turn within " +
                                          std::to_string(kStopTurnMs / 1000) + " seconds, so it was ended.");
