@@ -3590,6 +3590,98 @@ void test_r250_antigravity_back_to_back_steer_fifo_no_midflight_cancel() {
     std::printf("  PASS test_r250_antigravity_back_to_back_steer_fifo_no_midflight_cancel\n");
 }
 
+void test_antigravity_ordered_stop_keeps_unwritten_peer_steers() {
+    const TempDir tmp("agy-stop-steers");
+    st::MemFs fs;
+    std::unique_ptr<st::Store> store;
+    CHECK(st::Store::open(fs, "agy-stop-steers", st::OpenOptions{}, store).is_ok());
+
+    std::vector<std::string> prompts;
+    MockProcessHost host([&](std::string_view line) -> std::vector<std::string> {
+        if (line.find("session/prompt") != std::string_view::npos) prompts.emplace_back(line);
+        if (line.find("session/load") != std::string_view::npos) {
+            return {R"({"jsonrpc":"2.0","id":2,"result":{"sessionId":"agy-session"}})"};
+        }
+        return {};
+    });
+    constexpr const char* sid = "agy-stop-steers";
+    constexpr const char* in_flight = "peer steer already written";
+    constexpr const char* first_waiting = "first unwritten peer steer";
+    constexpr const char* second_waiting = "second unwritten peer steer";
+    constexpr const char* next_prompt = "queued person prompt";
+    constexpr const char* go_on = "The session was interrupted. Please continue";
+    std::unique_ptr<DriverSessionManager> mgr;
+    CHECK(open_test_mgr(*store, host, sid, tmp.path.string(), mgr).is_ok());
+
+    SessionConfig cfg;
+    cfg.session_id = sid;
+    cfg.ai_name = "ada";
+    cfg.harness = Harness::Antigravity;
+    cfg.binary = "/bin/agy";
+    cfg.account_home = tmp.path.string();
+    cfg.project_dir = tmp.path.string();
+    cfg.include_project_tools = false;
+    CHECK(mgr->create_or_update_session(cfg).is_ok());
+    open_vendor_session(*mgr, host, sid, "agy-session", 1000);
+    CHECK(mgr->submit_prompt(sid, "original open prompt", nullptr, false, 1100).is_ok());
+    host.enqueue_stdout_all(
+        R"({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"agy-session","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Checking the result."}}}})");
+    CHECK(mgr->poll_session(sid, 0, 1200).is_ok());
+    CHECK(mgr->poll_session(sid, 0, 1500).is_ok());  // The open prompt is ready for a steer.
+
+    CHECK(mgr->steer_bus_turn(sid, in_flight, BusGive{41, 1}).is_ok());
+    CHECK(mgr->steer_bus_turn(sid, first_waiting, BusGive{41, 2}).is_ok());
+    CHECK(mgr->steer_bus_turn(sid, second_waiting, BusGive{41, 3}).is_ok());
+    CHECK(mgr->submit_prompt(sid, next_prompt, nullptr, false, 1510).is_ok());
+    CHECK(prompts.size() == 2 && prompts.back().find(in_flight) != std::string::npos);
+    CHECK(prompts.back().find("nexus-steer-1") != std::string::npos);
+    CHECK(mgr->session(sid)->in_flight_steers.size() == 1);
+    CHECK(mgr->session(sid)->pending_steers.size() == 2);
+    CHECK(mgr->session(sid)->pending_steers[0].text == first_waiting);
+    CHECK(mgr->session(sid)->pending_steers[1].text == second_waiting);
+    CHECK(mgr->session(sid)->queue.size() == 1 && mgr->session(sid)->queue.front().text == next_prompt);
+
+    std::uint64_t now = 1600;
+    mgr->end_drivers([&] { return now; }, [&](int ms) {
+        now += static_cast<std::uint64_t>(ms);
+        host.exit_all(0);
+    });
+    mgr->shutdown();
+    mgr.reset();
+    CHECK(prompts.size() == 2);
+    CHECK(open_test_mgr(*store, host, sid, tmp.path.string(), mgr, {}, ++now).is_ok());
+    CHECK(mgr->session(sid)->open_turn == 0);
+    const auto& queue = mgr->session(sid)->queue;
+    CHECK(queue.size() == 4);
+    CHECK(queue[0].is_wake && queue[0].text == go_on);
+    CHECK(queue[1].is_peer && queue[1].text == first_waiting);
+    CHECK(queue[2].is_peer && queue[2].text == second_waiting);
+    CHECK(!queue[3].is_peer && !queue[3].is_wake && queue[3].text == next_prompt);
+
+    // Let the normal owed-work path load the saved vendor session. Finish each request using its actual wire ID.
+    for (int tick = 0; tick < 5 && prompts.size() == 2; ++tick) CHECK(mgr->poll_session(sid, 0, ++now).is_ok());
+    std::size_t expected_count = 3;
+    for (const char* expected : {go_on, first_waiting, second_waiting, next_prompt}) {
+        CHECK(prompts.size() == expected_count);
+        ++expected_count;
+        CHECK(prompts.back().find(expected) != std::string::npos);
+        CHECK(mgr->session(sid)->open_turn != 0);
+        JsonValue request;
+        CHECK(parse_json(prompts.back(), request).is_ok());
+        const auto id = request.get_u64("id");
+        CHECK(id.has_value());
+        host.enqueue_stdout_all(R"({"jsonrpc":"2.0","id":)" + std::to_string(*id) +
+                                R"(,"result":{"stopReason":"end_turn"}})");
+        CHECK(mgr->poll_session(sid, 0, ++now).is_ok());
+    }
+    CHECK(prompts.size() == 6 && mgr->session(sid)->queue.empty() && mgr->session(sid)->open_turn == 0);
+    for (const char* body : {in_flight, first_waiting, second_waiting, next_prompt}) {
+        CHECK(std::count_if(prompts.begin(), prompts.end(), [body](const auto& line) {
+            return line.find(body) != std::string::npos;
+        }) == 1);
+    }
+}
+
 void test_r251_antigravity_agents_manage_subagents_kill_and_kill_all() {
     HarnessAdapter agy(Harness::Antigravity);
     std::vector<proto::DriverMessage> evs;
@@ -9888,6 +9980,7 @@ int main(int argc, char** argv) {
         test_r243_seal_growing_text_before_mid_turn_commands();
         test_r249_antigravity_silent_empty_output_and_whitespace_reply_filter();
         test_r250_antigravity_back_to_back_steer_fifo_no_midflight_cancel();
+        test_antigravity_ordered_stop_keeps_unwritten_peer_steers();
         test_r251_antigravity_agents_manage_subagents_kill_and_kill_all();
         test_zero_alloc_steady_state_line_scanner_and_adversarial();
         test_empty_user_submit_never_opens_or_queues_a_turn();
