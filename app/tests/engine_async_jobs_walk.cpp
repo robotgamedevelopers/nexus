@@ -1,6 +1,6 @@
 // Deterministic C++ trace walk binding app/engine/models/EngineAsyncJobs.tla
 // directly to nexus::app::engine::AsyncJobCoordinator (zero real time, threads, or sockets).
-// The coordinator runs with 2 workers (the model's Workers): jobs past them are queued, and the
+// The coordinator runs with 2 workers an AI (the model's Workers): jobs past them are queued, and the
 // coordinator's own queue (queued_job_ids) is recorded as the model's `waiting` after every step.
 #include "app/engine/async_jobs.h"
 #include "walk.h"
@@ -182,7 +182,7 @@ int main(int argc, char** argv) {
         return jid;
     };
 
-    // The worker a finishing job frees takes the oldest queued job: its process group starts.
+    // The worker a finishing job frees takes its AI's oldest queued job: its process group starts.
     auto mark_started = [&](const std::vector<std::uint64_t>& was_queued) {
         for (const auto q : was_queued) {
             const auto snap = coord.snapshot_job(q);
@@ -459,11 +459,16 @@ int main(int argc, char** argv) {
         return snap ? snap->state : engine::AsyncJobState::finished;
     };
 
-    // 10. Both workers busy: the next three jobs are queued in submission order, never refused.
+    // 10. Both of emma's workers busy: her next two jobs are queued in submission order, never refused. rowan's own two
+    //     run at once all the same, and only a third of his waits.
     const auto ja = do_submit("emma", 1, "project_shell", 100000, 900000);
-    const auto jb = do_submit("rowan", 2, "project_shell", 100000, 900000);
+    const auto jb = do_submit("emma", 1, "project_shell", 100000, 900000);
     const auto jc = do_submit("emma", 1, "nexus_fleet", 100000, 110000);  // 10 s, counted from its start
     const auto jd = do_submit("emma", 1, "nexus_ssh", 100000, 0);
+    const auto jr1 = do_submit("rowan", 2, "project_shell", 100000, 900000);
+    const auto jr2 = do_submit("rowan", 2, "project_shell", 100000, 900000);
+    expect(state_of(jr1) == engine::AsyncJobState::running && state_of(jr2) == engine::AsyncJobState::running,
+           "rowan's job waited behind emma's");
     const auto je = do_submit("rowan", 2, "nexus_ssh", 100000, 0);
     expect(coord.queued_job_ids() == std::vector<std::uint64_t>{jc, jd, je}, "queue is not jc, jd, je");
     expect(!coord.finish_manual_worker(jc), "a queued job had a worker to finish");
@@ -473,9 +478,10 @@ int main(int argc, char** argv) {
     // Cancel while queued: one cancel reply, and it leaves the queue.
     do_cancel_req(jd);
     do_deliver();
-    // ja's worker frees: the oldest queued job (jc) starts in the same step.
+    // ja's worker frees: emma's oldest queued job (jc) starts in the same step, and rowan's still waits for his own.
     do_worker_finish(ja);
     expect(state_of(jc) == engine::AsyncJobState::running, "the oldest queued job did not start");
+    expect(state_of(je) == engine::AsyncJobState::queued, "rowan's job took emma's worker");
     do_deliver();
     // jc's deadline counts from its start, stamped by the first check after it (600 s): 10 s later.
     expect(coord.check_deadlines(600000) == 0, "a job started from the queue timed out at its start");
@@ -483,25 +489,29 @@ int main(int argc, char** argv) {
     expect(coord.check_deadlines(609999) == 0, "deadline expired early");
     do_deadline_expire(jc, 610000);
     do_deliver();
+    do_cancel_req(jb);
+    do_deliver();
     // AI stopped with a job queued: one stop reply, and it leaves the queue.
     const auto jf = do_submit("emma", 1, "project_shell", 700000, 0);
-    expect(state_of(jf) == engine::AsyncJobState::queued, "jf should wait: jb runs and jc unwinds");
+    expect(state_of(jf) == engine::AsyncJobState::queued, "jf should wait: jb and jc unwind");
     do_stop_ai("emma");
     do_deliver();
     do_resume_ai("emma");
-    // Connection 2 closes with rowan's jb running and je queued: both end, no reply, je leaves the queue.
+    // Connection 2 closes with rowan's two running and je queued: all end, no reply, je leaves the queue.
     do_close_conn(2);
     expect(coord.drain_completions() == 0, "a closed connection's queued job queued a reply");
     expect(coord.queued_job_count() == 0, "a queued job of a closed connection stayed queued");
     do_worker_finish(jc);  // unwinds after its timeout
-    do_worker_finish(jb);  // unwinds after its connection closed
+    do_worker_finish(jb);  // unwinds after its cancel
+    do_worker_finish(jr1);  // these unwind after their connection closed
+    do_worker_finish(jr2);
     do_open_conn(2);
 
     // 11. Order: two run, two wait; whichever worker frees first takes the oldest waiting job.
     const auto jg = do_submit("emma", 1, "nexus_health", 800000, 0);
-    const auto jh = do_submit("rowan", 1, "nexus_health", 800000, 0);
+    const auto jh = do_submit("emma", 1, "nexus_health", 800000, 0);
     const auto ji = do_submit("emma", 2, "nexus_health", 800000, 0);
-    const auto jj = do_submit("rowan", 2, "nexus_health", 800000, 0);
+    const auto jj = do_submit("emma", 2, "nexus_health", 800000, 0);
     do_worker_finish(jh);
     expect(state_of(ji) == engine::AsyncJobState::running && state_of(jj) == engine::AsyncJobState::queued,
            "the second worker to free did not take the oldest");

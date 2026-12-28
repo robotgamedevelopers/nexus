@@ -3,6 +3,7 @@
 #include "app/engine/async_jobs.h"
 #include "tests/check.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -233,6 +234,75 @@ void test_each_room_counts_its_own_workers() {
     }
 }
 
+// A worker that ends may start two jobs, its own AI's next and the one its slot goes to, and can take only one itself.
+// When no thread can be made for the other, that one waits, its time not running, until one can.
+void test_job_without_a_thread_waits_for_one() {
+    engine::AsyncJobCoordinator coord(/*manual_executor=*/false);
+    CHECK(coord.open_wakeup().ok());
+    coord.set_max_workers_for_test(1);
+    coord.set_descriptor_slots(1);
+    const auto conn = coord.open_connection(3);
+    std::mutex mu;
+    std::condition_variable cv;
+    bool release_first = false, release_rest = false;
+    int entered = 0;
+    std::vector<std::string> got;
+    const auto submit = [&](const char* ai, bool slot, bool first) {
+        engine::AsyncJobSpec s;
+        s.ai_name = ai;
+        s.conn = conn;
+        s.tool_name = "t";
+        s.started_at_ms = 1000;
+        s.deadline_ms = first ? 0 : 6000;
+        s.holds_descriptor = slot;
+        s.work = [&, first](const std::atomic<bool>& cancel) -> std::string {
+            std::unique_lock<std::mutex> lk(mu);
+            ++entered;
+            cv.notify_all();
+            cv.wait_for(lk, std::chrono::seconds(30), [&] { return (first ? release_first : release_rest) || cancel.load(); });
+            return "done";
+        };
+        s.on_reply = [&got](std::string p) { got.push_back(std::move(p)); };
+        s.make_timeout_reply = [] { return std::string("timeout"); };
+        CHECK(coord.submit(std::move(s)).ok());
+    };
+    const auto entered_are = [&](int n) {
+        std::unique_lock<std::mutex> lk(mu);
+        return cv.wait_for(lk, std::chrono::seconds(30), [&] { return entered == n; });
+    };
+    submit("emma", true, true);
+    CHECK(entered_are(1));
+    submit("ada", true, false);    // waits for the slot
+    submit("emma", false, false);  // waits for emma's worker
+    coord.set_thread_spawn_fault_for_test(true);
+    {
+        std::lock_guard<std::mutex> lk(mu);
+        release_first = true;
+        cv.notify_all();
+    }
+    CHECK(entered_are(2));  // the thread that ended took one of the two; there is none for the other
+    CHECK(coord.running_job_count() == 2 && coord.worker_thread_count() == 1);
+    CHECK(coord.check_deadlines(100000) == 0);  // stamps the one that runs
+    CHECK(coord.check_deadlines(104000) == 0);
+    coord.set_thread_spawn_fault_for_test(false);
+    CHECK(coord.check_deadlines(104500) == 0);
+    CHECK(entered_are(3));
+    CHECK(coord.check_deadlines(104600) == 0);  // its five seconds count from here
+    CHECK(coord.check_deadlines(106000) == 1);  // the first one's, from 100,000
+    CHECK(coord.check_deadlines(109599) == 0);
+    {
+        std::lock_guard<std::mutex> lk(mu);
+        release_rest = true;
+        cv.notify_all();
+    }
+    for (int tries = 0; tries < 3000 && got.size() < 3; ++tries) {
+        coord.wait_for_wakeup(10);
+        (void)coord.drain_completions();
+    }
+    CHECK(got.size() == 3 && std::count(got.begin(), got.end(), "done") == 2);
+    coord.shutdown();
+}
+
 }  // namespace
 
 int main() {
@@ -240,5 +310,6 @@ int main() {
     test_real_worker_throw_and_shutdown_join_active_worker();
     test_real_threads_queue_past_busy_workers();
     test_each_room_counts_its_own_workers();
+    test_job_without_a_thread_waits_for_one();
     return check::finish("app_async_jobs_functional_test");
 }
