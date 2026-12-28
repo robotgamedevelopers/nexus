@@ -1844,6 +1844,16 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
             if (!sib.empty()) all_denies.push_back(sib);
         }
     }
+    std::vector<std::string> inner_denies;  // clean and real spellings, as they are in plan.deny_dirs
+    for (const std::string& d : spec.inner_deny_dirs) {
+        all_denies.push_back(d);
+        const std::string clean = trim_trailing_slashes(lexically_clean_posix(d));
+        push_unique(inner_denies, clean);
+        if (const std::string real = real_if_exists(clean); !real.empty()) push_unique(inner_denies, real);
+    }
+    const auto is_inner_deny = [&](const std::string& d) {
+        return host.os == TargetOS::macos && std::find(inner_denies.begin(), inner_denies.end(), d) != inner_denies.end();
+    };
     for (const std::string& d : all_denies) {
         if (!is_abs(d)) {
             plan.refusals.push_back({"bad_deny", "deny path must be absolute: " + d});
@@ -2618,7 +2628,7 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
                             {"grant_inside_deny", "granted path " + g + " lies inside denied dir " + d});
                         break;
                     }
-                    if (!is_implicit_nexus_server_deny(d) && match_os_under(d, g)) {
+                    if (!is_implicit_nexus_server_deny(d) && !is_inner_deny(d) && match_os_under(d, g)) {
                         plan.refusals.push_back(
                             {"deny_inside", "deny path " + d + " lies inside granted dir " + g +
                                                 "; narrow the grant instead of nesting a deny"});
@@ -3017,6 +3027,27 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
                 plan.darwin.params.push_back("NOWRITE" + std::to_string(i) + "=" + plan.deny_write[i]);
             }
         }
+        std::vector<std::string> pinned;
+        for (const std::string& p : spec.keep_in_place) {
+            const std::string clean = trim_trailing_slashes(lexically_clean_posix(p));
+            push_unique(pinned, clean);
+            if (const std::string real = real_if_exists(clean); !real.empty()) push_unique(pinned, real);
+        }
+        for (const std::string& d : inner_denies) {
+            for (const std::string& g : plan.write_dirs) {
+                for (std::string up = d.substr(0, d.rfind('/')); up.size() > g.size() && match_os_under(up, g);
+                     up = up.substr(0, up.rfind('/')))
+                    push_unique(pinned, up);
+            }
+        }
+        for (std::size_t i = 0; i < pinned.size(); ++i) {
+            if (!is_abs(pinned[i]) || !bad_path_chars(host.os, pinned[i]).empty()) {
+                plan.refusals.push_back({"bad_keep_in_place", "path cannot be kept in place: " + pinned[i]});
+            } else if (sbpl_path_ok(pinned[i], "keep in place")) {
+                sb << "(deny file-write-unlink (literal (param \"PIN" << i << "\")))\n";
+                plan.darwin.params.push_back("PIN" + std::to_string(i) + "=" + pinned[i]);
+            }
+        }
         for (std::size_t i = 0; i < plan.deny_sockets.size(); ++i) {
             if (sbpl_path_ok(plan.deny_sockets[i], "deny socket")) {
                 sb << "(deny network-outbound (subpath (param \"NOSOCK" << i << "\")))\n";
@@ -3050,6 +3081,10 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
             plan.refusals.push_back({"abi_too_old",
                                      "the wall needs Landlock ABI 6 (kernel 6.12) to keep a command's signals inside it; "
                                      "this kernel reports ABI " + std::to_string(host.landlock_abi)});
+        }
+        if (!spec.keep_in_place.empty()) {
+            plan.refusals.push_back({"keep_in_place_unsupported",
+                                     "keep_in_place is not enforced by the Linux wall; refusing to start without it"});
         }
         if (!plan.deny_write.empty()) {
             // Landlock only adds access, so a read-only hole in a write grant would need the grant split by

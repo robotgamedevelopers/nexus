@@ -361,6 +361,8 @@ struct WakeDeliveryRequest {
     // The batch holds a message from another AI, not only timed notes: only that starts a driver that is not running
     // (row 2.6). What a wake alone may start is row 2.7's (t-sp-wakes).
     bool peer_mail = false;
+    // An earlier message's body was included with its unknown-delivery warning.
+    bool includes_unknown_peer = false;
 };
 
 // WakeDeliveryOutcome::retry_at_ms: not again until new mail for the session, or a change of its AI's holds.

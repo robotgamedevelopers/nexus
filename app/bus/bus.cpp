@@ -31,6 +31,45 @@ void advance_delivered_timer(BusState& st, const BusMessage& message, std::uint6
     }
 }
 
+constexpr std::string_view kGivenAgainNote =
+    "\n\n(From nexus: this message is given to you again. A restart of nexus cut the turn it was first given in, so you "
+    "may already have read it and acted on it. Check what you did before you act on it again, above all before anything "
+    "that goes outside nexus.)";
+
+// What its sender reads of a message a restart puts back, while it waits (v1 Hub::busDelivery, hub.cpp:2340-2342).
+std::string again_line(const BusMessage& m) {
+    if (!m.given_again) return {};
+    return " A restart of nexus cut the turn it was written in, so " + m.to_ai + " may not have read it; nexus gives it "
+           "again.";
+}
+
+// A message its tab's driver does not have waits again: for that tab, for the AI's next live one, or held where it has
+// none; to an AI no longer of this nexus it is returned.
+void wait_again(BusState& st, BusMessage& m, const SessionEndpoint& origin, std::uint64_t now_ms, const char* removed) {
+    const auto* ai = find_ai(st, m.to_ai);
+    if (!ai || ai->removed) {
+        m.stage = MessageStage::Returned;
+        m.given_again = false;
+        m.hold_reason = removed;
+        return;
+    }
+    m.attempt = 0;
+    if (origin.archived) {
+        const auto cont = continuing_session_id(st, ai->ai_uid);
+        if (!cont) {
+            m.to_session = 0;
+            m.stage = MessageStage::Held;
+            m.hold_reason = "held, no session after reconcile";
+            return;
+        }
+        m.to_session = *cont;
+        m.moved_to = *cont;
+        m.moved_at_ms = now_ms;
+    }
+    m.stage = MessageStage::Queued;
+    m.given_at_ms = 0;
+}
+
 // Measure at dispatch, since a timely tick can still leave a wake queued for
 // hours. Use the occurrence ID's exact due millisecond, not the rounded UTC
 // display or the time tick() created the message. Do not rewrite the stored
@@ -1531,9 +1570,10 @@ std::string BusEngine::delivery_status(std::string_view caller_ai, std::string_v
                 return "DELIVERED " + utc_time(m.delivered_at_ms) + ": " + m.to_ai + " was given it in turn " +
                        std::to_string(m.turn) + ".";
             case MessageStage::Held:
-                return "QUEUED since " + utc_time(m.sent_at_ms) + ": nexus holds it. " + m.hold_reason;
+                return "QUEUED since " + utc_time(m.sent_at_ms) + ": nexus holds it. " + m.hold_reason + again_line(m);
             case MessageStage::Queued:
-                return "QUEUED " + utc_time(m.sent_at_ms) + ": waiting in inbox for " + m.to_address;
+                return "QUEUED " + utc_time(m.sent_at_ms) + ": waiting in inbox for " + m.to_address +
+                       (m.given_again ? "." : "") + again_line(m);
             case MessageStage::TakenPending: {
                 std::string line = "QUEUED " + utc_time(m.given_at_ms) + ": awaiting confirmation from " + m.to_address;
                 if (st.stopped.count(ascii_lower(m.to_ai)) != 0) {
@@ -2031,6 +2071,7 @@ DispatchReport BusEngine::dispatch_session(std::uint64_t session_id, DispatchScr
     scratch.req.expected_attempt = 0;
     scratch.req.new_mail = false;
     scratch.req.peer_mail = false;
+    scratch.req.includes_unknown_peer = false;
     std::uint64_t attempt_id = 0;
     // MSVC allocates a sentinel even for an empty set. Keep idle dispatch allocation-free.
     std::optional<std::set<std::uint64_t>> included_unknown;
@@ -2162,6 +2203,7 @@ DispatchReport BusEngine::dispatch_session(std::uint64_t session_id, DispatchScr
             scratch.req.message_ids.clear();
             scratch.req.new_mail = false;
             scratch.req.peer_mail = false;
+            scratch.req.includes_unknown_peer = false;
             if (st.read_only) return Status::Refused("read_only", "read-only store refuses dispatch", "open writable store");
             release_held_if_ready_locked(st, now_ms);
             const auto* sess = find_session(st, session_id);
@@ -2283,6 +2325,7 @@ DispatchReport BusEngine::dispatch_session(std::uint64_t session_id, DispatchScr
                     scratch.combined += um.from_ai;
                     scratch.combined += " has unknown status and may have been accepted before driver exit]\n";
                     append_delivery_prompt(scratch.combined, um, now_ms);
+                    if (!um.from_timer) scratch.req.includes_unknown_peer = true;
                     scratch.combined += "\n\n";
                 }
             }
@@ -2308,6 +2351,7 @@ DispatchReport BusEngine::dispatch_session(std::uint64_t session_id, DispatchScr
                     if (i > 0) scratch.combined += "\n\n";
                     if (m->own_moved) scratch.combined += "[nexus: your own message, moved]\n";
                     append_delivery_prompt(scratch.combined, *m, now_ms, batch.size() == 1);
+                    if (m->given_again) scratch.combined += kGivenAgainNote;
                 }
                 if (m->turn == 0) scratch.req.new_mail = true;  // never given to the sink before
                 if (!m->from_timer) scratch.req.peer_mail = true;
@@ -2609,6 +2653,7 @@ Status BusEngine::reconcile_state_locked(BusState& st, std::uint64_t session_id,
         }
         if (!authoritative) {
             m.stage = MessageStage::Unknown;
+            m.given_again = false;
             continue;
         }
         const auto probe = sink_.probe_attempt(session_id, m.attempt, m.id);
@@ -2620,32 +2665,13 @@ Status BusEngine::reconcile_state_locked(BusState& st, std::uint64_t session_id,
             m.vendor_turn = "reconciled-positive";
         } else if (probe == WakeSink::ReconcileProbe::MayHaveAccepted) {
             m.stage = MessageStage::Unknown;
+            m.given_again = false;
         } else if (probe == WakeSink::ReconcileProbe::ConfirmedNotAccepted) {
             if (cancelled_take(m)) {
                 m.stage = MessageStage::Returned;
                 continue;
             }
-            const auto* ai = find_ai(st, m.to_ai);
-            if (!ai || ai->removed) {
-                m.stage = MessageStage::Returned;
-                m.hold_reason = "reconciled negative after recipient AI removed";
-            } else if (!origin->archived) {
-                m.stage = MessageStage::Queued;
-                m.attempt = 0;
-                m.given_at_ms = 0;
-            } else if (const auto cont = continuing_session_id(st, ai->ai_uid)) {
-                m.to_session = *cont;
-                m.moved_to = *cont;
-                m.moved_at_ms = now_ms;
-                m.stage = MessageStage::Queued;
-                m.attempt = 0;
-                m.given_at_ms = 0;
-            } else {
-                m.to_session = 0;
-                m.stage = MessageStage::Held;
-                m.hold_reason = "held, no session after reconcile";
-                m.attempt = 0;
-            }
+            wait_again(st, m, *origin, now_ms, "reconciled negative after recipient AI removed");
         }
     }
     return Status::Ok();
@@ -2688,6 +2714,38 @@ Status BusEngine::simulate_restart_recovery() {
             }
         }
         release_held_if_ready_locked(st, now_ms);
+        return Status::Ok();
+    });
+}
+
+Status BusEngine::give_cut_turn_again(const std::vector<std::uint64_t>& unwritten_attempts,
+                                      const std::vector<std::uint64_t>& maybe_read_attempts) {
+    if (unwritten_attempts.empty() && maybe_read_attempts.empty()) return Status::Ok();
+    const std::unordered_set<std::uint64_t> unwritten(unwritten_attempts.begin(), unwritten_attempts.end());
+    const std::unordered_set<std::uint64_t> maybe_read(maybe_read_attempts.begin(), maybe_read_attempts.end());
+    const std::uint64_t now_ms = clock_.now_ms();
+    std::lock_guard<std::mutex> lock(mu_);
+    return mutate_writable([&](BusState& st) {
+        for (auto& m : st.messages) {
+            if (m.from_timer || m.attempt == 0 ||
+                (m.stage != MessageStage::Delivered && m.stage != MessageStage::TakenPending)) {
+                continue;
+            }
+            const bool warn = maybe_read.count(m.attempt) != 0;
+            if (!warn && unwritten.count(m.attempt) == 0) continue;
+            const auto unsettled = unrecorded_finishes_.find(m.origin_session);
+            if (active_deliveries_.count(m.attempt) ||
+                (unsettled != unrecorded_finishes_.end() && unsettled->second.attempt_id == m.attempt)) {
+                return Status::Refused("delivery_in_progress", "the wake sink is still handling this attempt",
+                                       "retry after the current delivery is recorded");
+            }
+            const auto* origin = find_session(st, m.origin_session);
+            if (!origin) continue;
+            m.given_again = m.given_again || warn;
+            m.delivered_at_ms = 0;
+            m.vendor_turn.clear();
+            wait_again(st, m, *origin, now_ms, "a restart cut the turn it was given in, and its AI is no longer here");
+        }
         return Status::Ok();
     });
 }

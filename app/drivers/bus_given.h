@@ -33,6 +33,7 @@ inline constexpr std::string_view kBusGivenKind = "driver_bus_given";
 struct BusGive {
     std::uint64_t bus_session = 0;
     std::uint64_t attempt = 0;
+    bool contains_mail = true;  // a timer-only attempt is settled by the timer ledger
 };
 
 enum class BusGivenAs { Sending, Queued };

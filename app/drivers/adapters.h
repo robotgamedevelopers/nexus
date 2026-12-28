@@ -209,6 +209,7 @@ public:
     struct UntakenSteer {
         std::string text;
         bool person = true;
+        std::uint64_t steer_id = 0;
     };
     std::vector<UntakenSteer> take_untaken_steers();
     // Every steer written into the turn and not yet taken in is untaken from now on (the turn failed or the driver is

@@ -1003,6 +1003,36 @@ void test_ack_identity_after_commit_retry() {
     }
 }
 
+void test_cut_replay_keeps_warning_while_a_later_driver_holds_it() {
+    MemoryStoreBackend store;
+    ManualClock clock(1000);
+    BuiltinSecretScanner scanner;
+    TestWakeSink sink;
+    BusEngine bus(store, clock, scanner, sink);
+    check(bus.init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4").ok, "init repeat cut fixture");
+    check(bus.add_ai("alpha").ok && bus.add_ai("beta").ok, "register repeat cut peers");
+    std::uint64_t from = 0, to = 0;
+    check(bus.open_session("alpha", from).ok && bus.open_session("beta", to).ok, "open repeat cut peers");
+    const auto sent = bus.send(SendRequest{from, {}, "beta", "cut", "mail may already have been read", {}, {}});
+    check(sent.status.ok, "queue original mail");
+    check(bus.dispatch_session(to).delivered_messages == 1, "give original mail once");
+    if (sink.delivered.size() != 1) return;
+    const auto original_attempt = sink.delivered.back().expected_attempt;
+    check(bus.give_cut_turn_again({}, {original_attempt}).ok, "replay mail that the first driver could read");
+    check(bus.dispatch_session(to).delivered_messages == 1, "the second driver accepts the replay");
+    if (sink.delivered.size() != 2) return;
+    const auto held_attempt = sink.delivered.back().expected_attempt;
+    BusEngine reopened(store, clock, scanner, sink);
+    const auto saved = reopened.messages_for_session(to);
+    check(saved.size() == 1 && saved.front().given_again &&
+          saved.front().vendor_turn == "vt-" + std::to_string(held_attempt), "persist warning and vendor turn together");
+    check(reopened.give_cut_turn_again({held_attempt}, {}).ok, "restart before the second driver writes the replay");
+    check(reopened.dispatch_session(to).delivered_messages == 1, "give mail to the third driver once");
+    check(sink.delivered.size() == 3 && sink.delivered.back().message_ids == std::vector<std::string>{sent.message_id} &&
+          sink.delivered.back().prompt.find("this message is given to you again") != std::string::npos,
+          "the warning survives because the first driver may have read it");
+}
+
 void test_archive_during_delivery() {
     struct ArchivingSink final : WakeSink {
         BusEngine* bus = nullptr;
@@ -2575,6 +2605,7 @@ void test_stop_and_stay_stopped(bool fault) {
 }
 
 int main() {
+    test_cut_replay_keeps_warning_while_a_later_driver_holds_it();
     test_failed_start_finish_commit();
     test_accepted_finish_refused_is_recorded_later();
     test_kept_finish_recorded_on_driver_exit();

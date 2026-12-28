@@ -831,6 +831,39 @@ void test_egress_ports_and_deny_write_plans(const std::string& base) {
         s.deny_write = {"relative/keep"};
         CHECK(contains_code(build_plan(s, mac).refusals, "bad_deny_write"));
     }
+    // 8) A place kept out inside the home, and a path kept in its place: macOS denies the place after the write allow and
+    //    pins the directories on the way to it; Linux, which can not, refuses to start, as it does a plain deny there.
+    {
+        WallPolicySpec s = spec();
+        s.inner_deny_dirs = {ai_home + "/a/b/kept"};
+        const WallPlan p = build_plan(s, mac);
+        CHECK(p.ok());
+        const std::string& text = p.darwin.profile_text;
+        const std::size_t allow_at = text.find("(allow file-read* file-write* (subpath (param \"WRITE0\")))");
+        const auto param_of = [&](const std::string& value) -> std::string {
+            for (const std::string& kv : p.darwin.params)
+                if (kv.size() > value.size() + 1 && kv.compare(kv.size() - value.size() - 1, std::string::npos, "=" + value) == 0)
+                    return kv.substr(0, kv.find('='));
+            return {};
+        };
+        const std::string kept = param_of(ai_home + "/a/b/kept");
+        const std::size_t deny_at = text.find("(subpath (param \"" + kept + "\"))");
+        CHECK(!kept.empty() && allow_at != std::string::npos && deny_at != std::string::npos && deny_at > allow_at);
+        for (const char* up : {"/a", "/a/b"}) {
+            const std::string pin = param_of(ai_home + up);
+            CHECK(pin.rfind("PIN", 0) == 0);
+            CHECK(text.find("(deny file-write-unlink (literal (param \"" + pin + "\")))") != std::string::npos);
+        }
+        CHECK(param_of(ai_home).rfind("PIN", 0) != 0);
+        CHECK(contains_code(build_plan(s, lin).refusals, "deny_inside"));
+        WallPolicySpec d = spec();
+        d.deny_dirs = {ai_home + "/a/b/kept"};  // any other deny inside a grant is still a mistake
+        CHECK(contains_code(build_plan(d, mac).refusals, "deny_inside"));
+        WallPolicySpec k = spec();
+        k.keep_in_place = {ai_home + "/.git"};
+        CHECK(build_plan(k, mac).ok());
+        CHECK(contains_code(build_plan(k, lin).refusals, "keep_in_place_unsupported"));
+    }
 }
 
 void test_live_kernel_wall_probes(const std::string& base) {
@@ -958,6 +991,27 @@ void test_live_kernel_wall_probes(const std::string& base) {
         CHECK(r.launched && r.exit_code == 0);
 #endif
     }
+#if defined(__APPLE__)
+    // 3b') A place kept out inside the home, live: not read, not written, and its parents not moved from over it.
+    {
+        fs::create_directories(ai_home + "/way/kept");
+        write_file_str(ai_home + "/way/kept/secret.txt", "KEPT_OUT");
+        write_file_str(ai_home + "/way/open.txt", "OPEN");
+        WallPolicySpec s = base_spec();
+        s.inner_deny_dirs = {ai_home + "/way/kept"};
+        for (const char* probe : {"try-read", "try-write"}) {
+            s.argv = {self_exe, "--probe", probe, ai_home + "/way/kept/secret.txt"};
+            const RunResult r = run_walled(s);
+            CHECK(r.launched && r.exit_code != 0);
+        }
+        s.argv = {self_exe, "--probe", "try-read", ai_home + "/way/open.txt"};
+        CHECK(run_walled(s).exit_code == 0);
+        s.argv = {"/bin/mv", ai_home + "/way", ai_home + "/gone"};
+        const RunResult r = run_walled(s);
+        CHECK(r.launched && r.exit_code != 0);
+        CHECK(fs::exists(ai_home + "/way/kept/secret.txt"));
+    }
+#endif
 
 #if defined(__linux__)
     // 3c) The helper never grants through a symlink (PR #1270, third read). A plan whose rules name a symlink to

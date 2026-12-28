@@ -1105,6 +1105,43 @@ void test_the_servers_stop_gives_each_driver_its_time() {
     }
 }
 
+void test_server_stop_records_accepted_force_stop() {
+    for (bool force_accepted : {true, false}) {
+        Rig r;
+        r.add("idle", "ada");
+        r.add("active", "ada");
+        std::uint64_t turn = 0;
+        CHECK(r.mgr->submit_prompt("idle", "finish this", &turn, false, 1).is_ok());
+        proto::Done done;
+        done.turn = turn;
+        done.outcome = proto::Outcome::Ok;
+        r.host.enqueue_stdout_all(proto::encode_driver_message(done));
+        CHECK(r.mgr->poll_session("idle", 0, 2).is_ok());
+        CHECK(r.mgr->session("idle")->open_turn == 0);
+        CHECK(r.mgr->submit_prompt("active", "still working", &turn, false, 3).is_ok());
+        r.ends.ignore_term = true;
+        r.ends.delay_force_exit = true;
+        r.ends.refuse_force = !force_accepted;
+        std::uint64_t now = 50000;
+        r.mgr->end_drivers([&] { return now; }, [&](int ms) { now += static_cast<std::uint64_t>(ms); });
+        CHECK(r.ends.terms == 2 && r.ends.kills == 2);
+
+        for (const char* id : {"idle", "active"}) {
+            st::Bytes raw;
+            SessionSnapshot saved;
+            CHECK(r.store->try_get_bytes(DriverSessionManager::kSessionKind, id, raw));
+            CHECK(decode_session_record(st::ByteSpan(raw), saved).is_ok());
+            CHECK(saved.durable_live == !force_accepted);
+            CHECK((saved.last_driver_pid == 0) == force_accepted);
+            CHECK(saved.open_turn == (std::string_view(id) == "active" ? turn : 0));
+        }
+        r.mgr.reset();
+        CHECK(DriverSessionManager::open(*r.store, r.ends, "srv1", "/srv", r.mgr).is_ok());
+        CHECK(r.mgr->session("idle")->return_owed == (force_accepted ? 0 : 1));
+        CHECK(r.mgr->session("active")->return_owed == 1);
+    }
+}
+
 void test_a_persons_stop_survives_ordered_server_stop() {
     constexpr auto result = R"({"type":"result","subtype":"success","is_error":false})";
     constexpr auto person_steer = "discard-this-person-steer";
@@ -1172,47 +1209,10 @@ void test_a_persons_stop_survives_ordered_server_stop() {
     std::printf("  PASS test_a_persons_stop_survives_ordered_server_stop\n");
 }
 
-void test_server_stop_records_accepted_force_stop() {
-    for (bool force_accepted : {true, false}) {
-        Rig r;
-        r.add("idle", "ada");
-        r.add("active", "ada");
-        std::uint64_t turn = 0;
-        CHECK(r.mgr->submit_prompt("idle", "finish this", &turn, false, 1).is_ok());
-        proto::Done done;
-        done.turn = turn;
-        done.outcome = proto::Outcome::Ok;
-        r.host.enqueue_stdout_all(proto::encode_driver_message(done));
-        CHECK(r.mgr->poll_session("idle", 0, 2).is_ok());
-        CHECK(r.mgr->session("idle")->open_turn == 0);
-        CHECK(r.mgr->submit_prompt("active", "still working", &turn, false, 3).is_ok());
-        r.ends.ignore_term = true;
-        r.ends.delay_force_exit = true;
-        r.ends.refuse_force = !force_accepted;
-        std::uint64_t now = 50000;
-        r.mgr->end_drivers([&] { return now; }, [&](int ms) { now += static_cast<std::uint64_t>(ms); });
-        CHECK(r.ends.terms == 2 && r.ends.kills == 2);
-
-        for (const char* id : {"idle", "active"}) {
-            st::Bytes raw;
-            SessionSnapshot saved;
-            CHECK(r.store->try_get_bytes(DriverSessionManager::kSessionKind, id, raw));
-            CHECK(decode_session_record(st::ByteSpan(raw), saved).is_ok());
-            CHECK(saved.durable_live == !force_accepted);
-            CHECK((saved.last_driver_pid == 0) == force_accepted);
-            CHECK(saved.open_turn == (std::string_view(id) == "active" ? turn : 0));
-        }
-        r.mgr.reset();
-        CHECK(DriverSessionManager::open(*r.store, r.ends, "srv1", "/srv", r.mgr).is_ok());
-        CHECK(r.mgr->session("idle")->return_owed == (force_accepted ? 0 : 1));
-        CHECK(r.mgr->session("active")->return_owed == 1);
-    }
-}
-
 int main() {
     test_the_servers_stop_gives_each_driver_its_time();
-    test_a_persons_stop_survives_ordered_server_stop();
     test_server_stop_records_accepted_force_stop();
+    test_a_persons_stop_survives_ordered_server_stop();
     test_an_empty_enter_ends_a_pending_restart();
     test_restart_queues_person_prompt_for_replacement();
     test_restart_stops_then_starts_only_its_ai();

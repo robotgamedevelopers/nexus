@@ -1154,26 +1154,15 @@ std::vector<std::string> codex_config_overrides(const WallOptions& wall, std::st
         "-c", "project_doc_max_bytes=0",
         "-c", "tool_timeout_seconds=" + std::to_string(kCodexToolTimeoutSeconds),
     };
-    if (wall.admin || !wall.limited) {
-        out.push_back("-c");
-        out.push_back("sandbox_mode=\"danger-full-access\"");
-        out.push_back("-c");
-        out.push_back("approval_policy=\"never\"");
-    } else {
-        out.push_back("-c");
-        out.push_back("sandbox_mode=\"workspace-write\"");
-        out.push_back("-c");
-        out.push_back("approval_policy=\"never\"");
-        // The work directory, and (row 1.16) the AI's own memory, which v1's Codex profile writes
-        // (drivers/rpc/nexus_rpc/codex_account.py:250-254).
-        JsonValue::Array roots;
-        if (!wall.cwd.empty()) roots.emplace_back(wall.cwd);
-        if (!wall.memory_dir.empty() && wall.memory_dir != wall.cwd) roots.emplace_back(wall.memory_dir);
-        if (!roots.empty()) {
-            out.push_back("-c");
-            out.push_back("sandbox_workspace_write.writable_roots=" + JsonValue(std::move(roots)).dump());
-        }
-    }
+    // Codex's own sandbox is off, limited or not: nexus's wall is round the whole process. On macOS a sandbox inside a
+    // sandbox is refused whatever the outer one allows (sandbox_apply: Operation not permitted; mini-m5, 2026-12-24), so
+    // with workspace-write no command ran at all; anywhere it would keep .git read-only and the network off, which v1's
+    // own profile did not (codex_account.py permission_settings). What v1's profile kept of .git, the wall keeps
+    // (wall_enforcer.cpp wrap_driver).
+    out.push_back("-c");
+    out.push_back("sandbox_mode=\"danger-full-access\"");
+    out.push_back("-c");
+    out.push_back("approval_policy=\"never\"");
     // Walled and admin alike, as v1: the no-keychain names again for Codex's shell (codex_shell_no_keychain_setting).
     out.push_back("-c");
     out.push_back(codex_shell_no_keychain_setting());
@@ -1567,8 +1556,8 @@ std::vector<std::string> settle_muse_session_subagents(std::string_view account_
 #if !defined(_WIN32)
     auto open_owned_sub = [](int parent_fd, const char* name) -> int {
         const int fd = (parent_fd < 0)
-                           ? ::open(name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
-                           : ::openat(parent_fd, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+                           ? ::open(name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+                           : ::openat(parent_fd, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
         if (fd < 0) return -1;
         struct stat st{};
         if (::fstat(fd, &st) != 0 || !S_ISDIR(st.st_mode) || st.st_uid != ::getuid()) {
@@ -1589,7 +1578,7 @@ std::vector<std::string> settle_muse_session_subagents(std::string_view account_
 
     auto list_matching = [&](int dfd, std::size_t digits) -> std::vector<std::string> {
         std::vector<std::string> out;
-        const int dup_fd = ::dup(dfd);
+        const int dup_fd = ::fcntl(dfd, F_DUPFD_CLOEXEC, 0);
         if (dup_fd < 0) return out;
         DIR* dp = ::fdopendir(dup_fd);
         if (!dp) { ::close(dup_fd); return out; }
@@ -1630,7 +1619,7 @@ std::vector<std::string> settle_muse_session_subagents(std::string_view account_
     if (session_fd < 0) return closed_ids;
     if (stop()) { ::close(session_fd); return closed_ids; }
 
-    const int lock_fd = ::openat(session_fd, ".session.lock", O_RDWR | O_CREAT | O_NOFOLLOW, 0600);
+    const int lock_fd = ::openat(session_fd, ".session.lock", O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0600);
     if (lock_fd < 0) { ::close(session_fd); return closed_ids; }
     struct stat lkst{};
     if (::fstat(lock_fd, &lkst) != 0 || !S_ISREG(lkst.st_mode) || lkst.st_uid != ::getuid() ||
@@ -1638,7 +1627,7 @@ std::vector<std::string> settle_muse_session_subagents(std::string_view account_
         ::close(lock_fd); ::close(session_fd); return closed_ids;
     }
 
-    const int log_fd = ::openat(session_fd, "session.jsonl", O_RDWR | O_NOFOLLOW);
+    const int log_fd = ::openat(session_fd, "session.jsonl", O_RDWR | O_NOFOLLOW | O_CLOEXEC);
     if (log_fd < 0) {
         (void)::flock(lock_fd, LOCK_UN); ::close(lock_fd); ::close(session_fd); return closed_ids;
     }
