@@ -6412,6 +6412,55 @@ void test_pr1280_failed_open_keeps_queue_steers_and_no_phantom() {
     std::printf("  PASS test_pr1280_failed_open_keeps_queue_steers_and_no_phantom\n");
 }
 
+void test_muse_waiting_steer_requires_a_recoverable_prompt_frame() {
+    const TempDir tmp("muse-steer-frame");
+    st::MemFs fs;
+    std::unique_ptr<st::Store> store;
+    CHECK(st::Store::open(fs, "muse-steer-frame", st::OpenOptions{}, store).is_ok());
+
+    std::size_t steer_writes = 0;
+    MockProcessHost host([&](std::string_view line) -> std::vector<std::string> {
+        if (line.find("turn/steer") != std::string_view::npos) ++steer_writes;
+        return {};
+    });
+    constexpr const char* sid = "muse-steer-frame";
+    constexpr const char* vendor_sid = "muse-session";
+    std::unique_ptr<DriverSessionManager> mgr;
+    CHECK(open_test_mgr(*store, host, sid, tmp.path.string(), mgr).is_ok());
+    SessionConfig cfg;
+    cfg.session_id = sid;
+    cfg.ai_name = "ada";
+    cfg.harness = Harness::Muse;
+    cfg.binary = "/bin/muse";
+    cfg.account_home = tmp.path.string();
+    cfg.project_dir = tmp.path.string();
+    cfg.include_project_tools = false;
+    CHECK(mgr->create_or_update_session(cfg).is_ok());
+    open_vendor_session(*mgr, host, sid, vendor_sid, 1000);
+
+    std::uint64_t turn = 0;
+    CHECK(mgr->submit_prompt(sid, "begin a turn", &turn, false, 1100).is_ok());
+    CHECK(turn != 0 && mgr->session(sid)->open_turn == turn);
+    // Muse has not yet supplied a turn ID for steering. A short peer steer is accepted and still unwritten.
+    CHECK(mgr->steer_bus_turn(sid, "small pending steer", BusGive{41, 1}).is_ok());
+    CHECK(steer_writes == 0 && mgr->session(sid)->pending_steers.size() == 1);
+
+    const std::size_t cap = max_write_line_bytes(Harness::Muse);
+    // Six JSON bytes per control byte, twice in turn/start because Muse also sends displayText.
+    const std::string text(cap / 12, '\x01');
+    {
+        HarnessAdapter wire(Harness::Muse);
+        CHECK(wire.encode_steer(proto::kMaxInteger, turn, 2, vendor_sid, text).size() <= cap);
+        CHECK(wire.encode_turn_start(proto::kMaxInteger, turn, vendor_sid, text).size() > cap);
+    }
+
+    // Acceptance would leave a steer the server could not recover as a queued prompt.
+    CHECK(!mgr->steer_bus_turn(sid, text, BusGive{41, 2}).is_ok());
+    CHECK(mgr->bus_given(41).attempt == 1);
+    CHECK(steer_writes == 0 && mgr->session(sid)->pending_steers.size() == 1);
+    CHECK(mgr->session(sid)->pending_steers.front().text == "small pending steer");
+}
+
 void test_sigpipe_on_exited_driver_does_not_kill_server_c3() {
 #if !defined(_WIN32)
     auto host = make_posix_process_host();
@@ -10038,6 +10087,7 @@ int main(int argc, char** argv) {
         test_h20_corrupt_session_quarantined_without_bricking_open();
         test_driver_terminal_outcomes_project_matching_turn();
         test_pr1280_failed_open_keeps_queue_steers_and_no_phantom();
+        test_muse_waiting_steer_requires_a_recoverable_prompt_frame();
         test_pr1280_record_cap_steer_escape_and_wake();
         test_terminal_projection_persists_until_next_turn();
         test_mock_harness_gate(true);
