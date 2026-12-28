@@ -28,6 +28,9 @@
 (* require each recorded step to be the action here that its operation names.   *)
 (* Every action is a function of the state before it: the code decides, the     *)
 (* outside world only chooses which event comes next.                           *)
+(* The standalone configurations explore bounded stop and restart states with  *)
+(* timed recovery disabled. The integration trace enables timed recovery.      *)
+(* AppOwedWork checks the recovery clock and retry budget separately.           *)
 (*                                                                              *)
 (* The code keeps every rule (AppRestartTrace.cfg, Defects = {}). Defects are   *)
 (* the ways it once departed from them, kept as reversed cases: with Defects =  *)
@@ -797,10 +800,17 @@ GhostNext(g, op, t, C, N) ==
                                < PersonsIn(C.s[u].q)
         RefusalChanged ==
             /\ op = "refuse" /\ ~C.s[t].pending
-            /\ LET D == DoRefuse(C, t) IN
+            /\ LET D == DoRefuse(C, t)
+                   fresh == ~((C.s[t].bh \cup C.s[t].bq) \subseteq C.s[t].tr)
+               IN
                \/ D.s[t].q # C.s[t].q
                \/ D.s[t].fs # C.s[t].fs \/ D.s[t].sh # C.s[t].sh
-               \/ D.o.spawned[t] # C.o.spawned[t]
+               \* Only mail not yet offered may try a fresh start after the refusal.
+               \/ N.o.spawned[t] > (IF fresh THEN 1 ELSE 0)
+               \/ /\ ~fresh
+                  /\ \/ N.s[t].q # C.s[t].q
+                     \/ N.s[t].fs # C.s[t].fs \/ N.s[t].sh # C.s[t].sh
+                     \/ N.s[t].need # "none" \/ ~N.s[t].refused
         Fresh(a) == Rs(a) = "ready" /\ (g.rs[a] = "starting" \/ (op = "restart" /\ a = me))
     IN [owed |-> [a |-> Owed("a"), b |-> Owed("b")], stopOwed |-> [a |-> StopOwed("a"), b |-> StopOwed("b")],
         rs |-> [a |-> Rs("a"), b |-> Rs("b")], fresh |-> [a |-> Fresh("a"), b |-> Fresh("b")],
