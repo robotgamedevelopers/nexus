@@ -4,6 +4,7 @@
 
 #include <cerrno>
 #include <cstdint>
+#include <filesystem>
 #include <iterator>
 #include <string>
 #include <utility>
@@ -14,7 +15,6 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #else
-#include <filesystem>
 #include <fstream>
 #endif
 
