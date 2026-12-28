@@ -1,6 +1,7 @@
 #include "app/engine/git_gateway.h"
 
 #include <chrono>
+#include <cstring>
 #include <deque>
 #include <utility>
 
@@ -136,7 +137,7 @@ Status GitGateway::open(std::function<void()> wake) {
     at.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     socklen_t size = sizeof at;
     const int fd = static_cast<int>(listener.get());
-    if (::bind(fd, reinterpret_cast<const sockaddr*>(&at), sizeof at) != 0 || ::listen(fd, 128) != 0 ||
+    if (::bind(fd, reinterpret_cast<const sockaddr*>(&at), sizeof at) != 0 || ::listen(fd, SOMAXCONN) != 0 ||
         ::getsockname(fd, reinterpret_cast<sockaddr*>(&at), &size) != 0) {
         return failed("cannot listen on 127.0.0.1");
     }
@@ -166,17 +167,22 @@ void GitGateway::close() {
 }
 
 bool GitGateway::hear(Unnamed& c) {
+    // Its line and no more: what comes behind it is git's, for the program that gets the connection. A line in pieces is
+    // taken piece by piece, so nothing is left to wake the poll again.
+    const int fd = static_cast<int>(c.fd.get());
     char buf[kMostLine + 1];
-    const ssize_t n = ::recv(static_cast<int>(c.fd.get()), buf, sizeof buf, 0);
-    if (n < 0) return errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK;
-    if (n == 0) return false;
-    c.held.append(buf, static_cast<std::size_t>(n));
-    const std::size_t end = c.held.find('\n');
-    if (end == std::string::npos) return c.held.size() <= kMostLine;
+    const ssize_t seen = ::recv(fd, buf, sizeof buf - c.held.size(), MSG_PEEK);
+    if (seen < 0) return errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK;
+    if (seen == 0) return false;
+    const void* const end = std::memchr(buf, '\n', static_cast<std::size_t>(seen));
+    const std::size_t take = end != nullptr ? static_cast<std::size_t>(static_cast<const char*>(end) - buf) + 1 : static_cast<std::size_t>(seen);
+    const ssize_t n = ::recv(fd, buf, take, 0);  // they are there: this thread alone reads it
+    if (n != static_cast<ssize_t>(take)) return n < 0 && errno == EINTR;
+    c.held.append(buf, take);
+    if (end == nullptr) return c.held.size() <= kMostLine;
     GitAsk ask;
     std::string token;
-    const bool whole = end + 1 == c.held.size() && read_line(c.held.substr(0, end), token, ask.service, ask.repository);
-    if (whole) name(ask, token);
+    if (read_line(c.held.substr(0, c.held.size() - 1), token, ask.service, ask.repository)) name(ask, token);
     (void)set_flags(static_cast<int>(c.fd.get()), false);
     ask.connection = std::make_shared<Handle>(std::move(c.fd));
     if (ask.ai.empty()) {
@@ -226,7 +232,11 @@ void GitGateway::run() {
         if (polled[1].revents == 0) continue;
         // So many a round, then the poll again: however fast they come, those already here are heard and the stop is seen.
         for (int round = 0; round < 64; ++round) {
+#if defined(__linux__)
+            const int fd = ::accept4(static_cast<int>(listener_.get()), nullptr, nullptr, SOCK_CLOEXEC);  // no driver started now has it
+#else
             const int fd = ::accept(static_cast<int>(listener_.get()), nullptr, nullptr);
+#endif
             if (fd < 0 && (errno == EMFILE || errno == ENFILE)) {
                 // It stays in the listener's queue and the poll returns at once: not a loop that takes a processor.
                 std::this_thread::sleep_for(std::chrono::milliseconds(50));
