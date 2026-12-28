@@ -3265,6 +3265,39 @@ void test_antigravity_canceled_statuses_end_the_mcp_call() {
 }
 
 
+void test_antigravity_canceled_parent_tool_settles_like_completed() {
+    // The Antigravity parent-tool gate ends a tool on "canceled" as on the other terminal statuses (fault 1): with
+    // the reply text in and the tool gone, the idle settle lets queued steers dispatch again.
+    const char* call =
+        R"({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"tool_call","toolCallId":"t1","kind":"read","title":"read"}}})";
+    const char* text =
+        R"({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"agent_message_chunk","content":{"text":"working"}}}})";
+    for (const char* st : {"canceled", "cancelled", "completed", "failed", "rejected"}) {
+        HarnessAdapter agy(Harness::Antigravity);
+        std::vector<proto::DriverMessage> events;
+        CHECK(agy.feed_vendor_line(call, 1, events).is_ok());
+        const std::string upd =
+            std::string(R"({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"tool_call_update","toolCallId":"t1","status":")") +
+            st + R"("}}})";
+        CHECK(agy.feed_vendor_line(upd, 1, events).is_ok());
+        CHECK(agy.feed_vendor_line(text, 1, events).is_ok());
+        CHECK(agy.can_dispatch_queued_steer(HarnessAdapter::kAntigravityIdleSettleMs + 1));
+    }
+    // A tool still running holds the gate: nothing has settled it.
+    {
+        HarnessAdapter agy(Harness::Antigravity);
+        std::vector<proto::DriverMessage> events;
+        CHECK(agy.feed_vendor_line(call, 1, events).is_ok());
+        CHECK(agy.feed_vendor_line(
+                  R"({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"tool_call_update","toolCallId":"t1","status":"running"}}})",
+                  1, events)
+                  .is_ok());
+        CHECK(!agy.can_dispatch_queued_steer(HarnessAdapter::kAntigravityIdleSettleMs + 1));
+    }
+    std::printf("  PASS test_antigravity_canceled_parent_tool_settles_like_completed\n");
+}
+
+
 void test_r244_antigravity_quota_usage_update_and_usage_report() {
     // 1. Parse Google Cloud Code / G1 retrieveUserQuota buckets JSON + ISO-8601 resetTime.
     const std::string cloud_code_json = R"({
@@ -9956,6 +9989,7 @@ int main(int argc, char** argv) {
         test_codex_generated_image_staging_and_adapter();
         test_person_steer_preempts_antigravity_mcp_without_cancel();
         test_antigravity_canceled_statuses_end_the_mcp_call();
+        test_antigravity_canceled_parent_tool_settles_like_completed();
         test_r244_antigravity_quota_usage_update_and_usage_report();
         test_r243_seal_growing_text_before_mid_turn_commands();
         test_r249_antigravity_silent_empty_output_and_whitespace_reply_filter();
