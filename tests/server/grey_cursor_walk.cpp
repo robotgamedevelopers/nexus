@@ -72,6 +72,7 @@ const char* activityName(sync::Activity a) {
 
 const char* cursorName(CursorState c) {
     switch (c) {
+        case CursorState::OutOfCredits: return "out";  // not returned by cursorFrom
         case CursorState::Idle: return "idle";
         case CursorState::Busy: return "busy";
         case CursorState::Working: return "working";
