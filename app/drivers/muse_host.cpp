@@ -169,7 +169,8 @@ Status DriverSessionManager::end_unbegun_muse_turn(Runtime& rt, std::string why,
         // The prompt never went to Muse. Preserve accepted mail with its original attempt
         // so the session queue retries it without asking the bus to give it again.
         if (!rt.unsent_peer_text.empty()) {
-            unwritten = SessionSnapshot::QueuedPrompt{rt.unsent_peer_text, true, false, true, {}, rt.unsent_peer_give};
+            unwritten = SessionSnapshot::QueuedPrompt{rt.unsent_peer_text, true, false, true};
+            unwritten->give = rt.unsent_peer_give;
         } else if (model_refused) {
             unwritten = rt.deferred_person_prompt;
         }

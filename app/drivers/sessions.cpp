@@ -3081,8 +3081,9 @@ Status DriverSessionManager::submit_prompt_internal(const std::string& session_i
         if (is_peer) {
             std::string scrubbed = scrub_text(prompt);
             if (!queued_prompt_fits(rt, scrubbed, is_peer)) return Status::refused(std::string(kPromptLineTooLarge));
-            rt.snap.queue.push_back(SessionSnapshot::QueuedPrompt{
-                std::move(scrubbed), is_peer, false, false, bus_shown, attempt, timer_only});
+            rt.snap.queue.push_back(SessionSnapshot::QueuedPrompt{std::move(scrubbed), is_peer, false, false, bus_shown});
+            rt.snap.queue.back().give = attempt;
+            rt.snap.queue.back().timer_only = timer_only;
             if (turn_out) *turn_out = 0;
             Status ps = unwritten_work_fits(rt) ? persist_session_given(rt.snap, BusGivenAs::Queued)
                                                : Status::refused(std::string(kSessionRecordTooLarge));
@@ -3118,8 +3119,9 @@ Status DriverSessionManager::submit_prompt_internal(const std::string& session_i
     if (rt.closing_since_ms || (rt.snap.open_turn != 0 && !faults_.allow_overlapping_turns)) {
         std::string scrubbed = scrub_text(prompt);
         if (!queued_prompt_fits(rt, scrubbed, is_peer)) return Status::refused(std::string(kPromptLineTooLarge));
-        rt.snap.queue.push_back(SessionSnapshot::QueuedPrompt{
-            std::move(scrubbed), is_peer, false, false, bus_shown, attempt, timer_only});
+        rt.snap.queue.push_back(SessionSnapshot::QueuedPrompt{std::move(scrubbed), is_peer, false, false, bus_shown});
+        rt.snap.queue.back().give = attempt;
+        rt.snap.queue.back().timer_only = timer_only;
         if (turn_out) *turn_out = 0;
         Status ps = unwritten_work_fits(rt) ? persist_session_given(rt.snap, BusGivenAs::Queued)
                                            : Status::refused(std::string(kSessionRecordTooLarge));
@@ -3161,8 +3163,9 @@ Status DriverSessionManager::submit_prompt_internal(const std::string& session_i
             if (cleared_down) rt.snap.driver_down = true;
             return Status::refused(std::string(kPromptLineTooLarge));
         }
-        SessionSnapshot::QueuedPrompt queued{
-            std::move(scrubbed), is_peer, false, false, bus_shown, attempt, timer_only};
+        SessionSnapshot::QueuedPrompt queued{std::move(scrubbed), is_peer, false, false, bus_shown};
+        queued.give = attempt;
+        queued.timer_only = timer_only;
         const bool was_stopped = rt.snap.stopped_by_person;
         const bool was_await = rt.snap.await_person;
         if (person_first) {
@@ -3626,7 +3629,8 @@ Status DriverSessionManager::blank_slate(const std::string& session_id, DriverBl
     }
     for (const auto& st : previous_steers) {
         if (stop_rule::keptByStop(!st.person)) {
-            kept.push_back(SessionSnapshot::QueuedPrompt{st.text, true, false, false, shown_already(st), st.give});
+            kept.push_back(SessionSnapshot::QueuedPrompt{st.text, true, false, false, shown_already(st)});
+            kept.back().give = st.give;
         } else {
             ++rep.steers_dropped;
         }
@@ -3898,7 +3902,9 @@ Status DriverSessionManager::replay_own_lines(Runtime& rt, const std::vector<std
 
 void DriverSessionManager::give_back_unsent_peer(std::string text, std::uint64_t give,
                                                  std::deque<SessionSnapshot::QueuedPrompt>& queue) {
-    if (!text.empty()) queue.push_front(SessionSnapshot::QueuedPrompt{std::move(text), true, false, true, {}, give});
+    if (text.empty()) return;
+    queue.push_front(SessionSnapshot::QueuedPrompt{std::move(text), true, false, true});
+    queue.front().give = give;
 }
 
 void DriverSessionManager::drop_unsent_prompt(Runtime& rt) {

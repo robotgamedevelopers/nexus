@@ -44,12 +44,19 @@ inline std::size_t give_back_steers(SessionSnapshot& snap, bool stopped_turn,
                 give = sent->give;
             }
         }
-        back.push_back(SessionSnapshot::QueuedPrompt{std::move(u.text), !u.person, false, false, std::move(shown), give});
+        auto& prompt = back.emplace_back();
+        prompt.text = std::move(u.text);
+        prompt.is_peer = !u.person;
+        prompt.bus_shown = std::move(shown);
+        prompt.give = give;
     }
     for (auto& p : unwritten) {
         if (stopped_turn && !stop_rule::keptByStop(!p.person)) continue;
-        auto shown = shown_already(p);
-        back.push_back(SessionSnapshot::QueuedPrompt{std::move(p.text), !p.person, false, false, std::move(shown), p.give});
+        auto& prompt = back.emplace_back();
+        prompt.text = std::move(p.text);
+        prompt.is_peer = !p.person;
+        prompt.bus_shown = shown_already(p);
+        prompt.give = p.give;
     }
     // The person who prompted after the stop, before the stopped turn closed, still goes first.
     auto at = snap.queue.begin();
