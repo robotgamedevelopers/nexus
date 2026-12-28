@@ -567,7 +567,7 @@ SshCopyFence ssh_copy_fence_for(const BrokerDirectory& dir, const CallerContext&
     if (dir.resolve_ai_kept_out) f.kept_out = dir.resolve_ai_kept_out(caller);
     // The caller's own places, by its name: the server's work dir for it, then its temporary directory.
     for (const SshCopyRoot& r : ssh_copy_roots_for(dir, caller)) {
-        if (r.own_name.empty()) continue;
+        if (r.own_name != caller.ai_name) continue;
         (f.exempt.empty() ? f.exempt : f.exempt_temp) = r.path;
     }
     return f;

@@ -2,13 +2,16 @@
 //   1. Non-capable caller MUST be refused (fail closed without spawning).
 //   2. Hanging bridged tool (stays up after stdout goes quiet) MUST be killed at deadline.
 #include "app/engine/engine.h"
+#include "app/store/fs.h"
 
 #include <algorithm>
 #include <chrono>
+#include <condition_variable>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <map>
+#include <mutex>
 #include <string>
 
 #if !defined(_WIN32)
@@ -52,6 +55,7 @@ public:
 namespace ci = nexus::core::interface;
 namespace cp = nexus::core::platform;
 namespace ae = nexus::app::engine;
+namespace store = nexus::app::store;
 
 // Use the production app entry and wire protocol. Each side opens its own
 // store, so the same exclusive lock applies as in separate processes.
@@ -61,6 +65,7 @@ struct L6Server {
     NexusAppRunOptions options{};
     std::thread worker;
     int result = -1;
+    int opening = 0;  // how often it said that it opens its store
 
     ~L6Server() { finish(); }
 
@@ -83,13 +88,18 @@ struct L6Server {
         return session.accept_hello(core_end, hello).ok() && hello.side == ci::Side::server;
     }
 
-    bool receive(ci::MessageKind kind, ci::Message& message) {
+    bool receive(ci::MessageKind kind, ci::Message& message, bool want_opening = false) {
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
         while (std::chrono::steady_clock::now() < deadline) {
             bool got = false;
             if (!session.poll_recv(core_end, message, got).ok()) return false;
             // The server's greeting on the channel for secrets and sign-ins comes when it will (app/signin/private_link.h).
             if (got && message.kind == ci::MessageKind::channel && message.channel.name == "app.pair.sync.private") continue;
+            if (got && message.kind == ci::MessageKind::channel && message.channel.name == ci::kOpeningChannel) {
+                ++opening;
+                if (want_opening) return true;
+                continue;
+            }
             if (got && message.kind != kind) {
                 std::fprintf(stderr, "engine_bridge_test.cpp: message kind %d (channel '%s') came, not %d\n",
                              static_cast<int>(message.kind), message.channel.name.c_str(), static_cast<int>(kind));
@@ -107,6 +117,61 @@ bool l6_step_failed(int line) {
     return false;
 }
 
+class OpeningStore final : public store::MemFs {
+public:
+    store::Status lock(const std::string& dir, store::LockMode mode, std::unique_ptr<store::FileLock>& out) override {
+        const auto status = MemFs::lock(dir, mode, out);
+        if (status.is_ok() && mode == store::LockMode::Exclusive) {
+            std::unique_lock<std::mutex> lock(mu_);
+            acquired_ = true;
+            changed_.notify_all();
+            changed_.wait(lock, [this] { return released_; });
+        }
+        return status;
+    }
+
+    bool wait_for_writer() {
+        std::unique_lock<std::mutex> lock(mu_);
+        return changed_.wait_for(lock, std::chrono::seconds(5), [this] { return acquired_; });
+    }
+
+    void release_open() {
+        {
+            std::lock_guard<std::mutex> lock(mu_);
+            released_ = true;
+        }
+        changed_.notify_all();
+    }
+
+private:
+    std::mutex mu_;
+    std::condition_variable changed_;
+    bool acquired_ = false;
+    bool released_ = false;
+};
+
+bool check_l6_close_while_opening(const fs::path& state) {
+    OpeningStore opening_store;
+    ae::EngineConfig cfg;
+    cfg.state_dir = state.string();
+    cfg.store_fs_override = &opening_store;
+    cfg.vault_wrap_store = std::make_shared<nexus::app::vault::FileWrapKeyStore>(state.string() + "-vault-wrap");
+    L6Server server;
+    ci::Message message{};
+    const bool opening = server.start(cfg, false) && opening_store.wait_for_writer() &&
+                         server.receive(ci::MessageKind::channel, message, /*want_opening=*/true) &&
+                         message.channel.name == ci::kOpeningChannel;
+    server.core_end.reset();
+    opening_store.release_open();
+    server.finish();
+    if (!opening || server.result != static_cast<int>(cp::Code::closed)) return l6_step_failed(__LINE__);
+
+    L6Server reopened;
+    if (!reopened.start(cfg, false) || !reopened.receive(ci::MessageKind::ready, message)) return l6_step_failed(__LINE__);
+    reopened.finish();
+    return reopened.result == 0;
+}
+
 bool check_l6_handover(const fs::path& state) {
     ae::EngineConfig cfg;
     cfg.state_dir = state.string();
@@ -122,6 +187,28 @@ bool check_l6_handover(const fs::path& state) {
     ae::UnifiedServerEngine probe(cfg);
     const auto blocked = probe.open();
     if (blocked.ok() || blocked.what.find("locked by another writer") == std::string::npos) return l6_step_failed(__LINE__);
+    if (original.opening == 0) return l6_step_failed(__LINE__);
+    {
+        // A cold start says hello first, whatever its open does; a store another holds is a refusal, not the build's fault.
+        L6Server second;
+        if (!second.start(cfg, false) || second.receive(ci::MessageKind::ready, reply) || second.opening == 0)
+            return l6_step_failed(__LINE__);
+        second.finish();
+        if (second.result != ci::kOpenRefusedExit) return l6_step_failed(__LINE__);
+        // So are a state directory that is none, and a roster that does not read: said after the hello, never a failed start.
+        ae::EngineConfig nowhere = cfg;
+        nowhere.state_dir = "not/absolute";
+        ae::EngineConfig typo = cfg;
+        typo.state_dir = state.string() + "-typo";
+        fs::create_directories(typo.state_dir + "/nexus-config");
+        std::ofstream(typo.state_dir + "/nexus-config/ais.json") << "{\"version\":2,\"ais\":[";
+        for (const ae::EngineConfig& bad : {nowhere, typo}) {
+            L6Server third;
+            if (!third.start(bad, false) || third.receive(ci::MessageKind::ready, reply)) return l6_step_failed(__LINE__);
+            third.finish();
+            if (third.result != ci::kOpenRefusedExit || third.options.error_buf[0] == '\0') return l6_step_failed(__LINE__);
+        }
+    }
 
     ci::Message drain{};
     drain.kind = ci::MessageKind::channel;
@@ -302,7 +389,9 @@ done
         return;
     }
     const auto* stopped = recovered.drivers().session(session.session_id);
-    CHECK(stopped && !stopped->driver_alive && stopped->driver_down && stopped->return_owed == 1);
+    // An ordinary stop saw its idle driver end: the session is not down, and its AI is told nothing.
+    CHECK(stopped && !stopped->driver_alive && !stopped->durable_live && !stopped->driver_down &&
+          stopped->return_owed == 0 && stopped->ended.empty());
     CHECK(recovered.drivers().driver_pid(session.session_id) == -1);
     CHECK(recovered.save_handover(cursor).ok() && !cursor.empty());
     if (stopped) {
@@ -337,6 +426,7 @@ int main() {
     }
     ::chmod(fake_tool.c_str(), 0755);
 
+    CHECK(check_l6_close_while_opening(state_dir / "l6-open-stop"));
     CHECK(check_l6_handover(state_dir / "l6-swap"));
 #if !defined(_WIN32)
     // The L6 server side turned core files off for this process (app/engine/no_core_dumps.h; t-sp-later-vault).

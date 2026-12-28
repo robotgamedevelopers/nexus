@@ -220,7 +220,9 @@ public:
 
     // Ends all running and queued jobs, drops undelivered completions, joins all worker threads, and closes wakeup
     // handles.
-    void shutdown();
+    // `join` false: every job is cancelled and none is taken any more, and the threads are left to end, for a caller that has
+    // something else to wait for meanwhile; shutdown() follows.
+    void shutdown(bool join = true);
 
 private:
     struct JobRecord {
@@ -299,6 +301,7 @@ private:
     mutable std::mutex mu_;
     std::condition_variable worker_cv_;
     bool shutting_down_ = false;
+    bool join_started_ = false;
     std::size_t max_workers_ = kMaxAsyncWorkers;
     bool force_thread_spawn_fault_ = false;
     std::size_t idle_workers_ = 0;

@@ -995,13 +995,15 @@ void AsyncJobCoordinator::set_thread_spawn_fault_for_test(bool fail) {
     force_thread_spawn_fault_ = fail;
 }
 
-void AsyncJobCoordinator::shutdown() {
+void AsyncJobCoordinator::shutdown(bool join) {
     std::vector<AsyncJobSpec::CancelFn> cancels;
     std::vector<std::thread> to_join;
     std::vector<WorkItem> dropped;
     {
         std::lock_guard<std::mutex> lock(mu_);
-        if (shutting_down_ && workers_.empty() && queued_count_locked() == 0 && ready_.empty()) return;
+        // Even a server that never started a worker owns its wakeup handles until the joining call.
+        if (join_started_ || (shutting_down_ && !join)) return;
+        join_started_ = join;
         shutting_down_ = true;
         active_connections_.clear();
         // Started jobs no thread has taken, and queued ones, never run.
@@ -1040,13 +1042,14 @@ void AsyncJobCoordinator::shutdown() {
             rec->on_reply = {};
         }
         completions_.clear();
-        to_join.swap(workers_);
+        if (join) to_join.swap(workers_);
         worker_cv_.notify_all();
     }
     for (auto& fn : cancels) {
         try { fn(); } catch (...) {}
     }
     dropped.clear();
+    if (!join) return;
     for (auto& worker : to_join) {
         if (worker.joinable()) worker.join();
     }

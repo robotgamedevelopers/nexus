@@ -17,6 +17,15 @@ namespace engine = nexus::app::engine;
 
 namespace {
 
+void test_ordered_stop_before_first_job() {
+    engine::AsyncJobCoordinator coord(false);
+    CHECK(coord.open_wakeup().ok());
+    CHECK(coord.wakeup_read_handle() != nexus::core::platform::invalid_handle);
+    coord.shutdown(false);
+    coord.shutdown();
+    CHECK(coord.wakeup_read_handle() == nexus::core::platform::invalid_handle);
+}
+
 void test_nonblocking_wakeup_drain_5000_without_wait_for_wakeup() {
     // MERGE AFTER #5: SSP loop calls drain_completions() without ever calling wait_for_wakeup().
     // Verify 5,000 wakeup-armed completions never fill the local_pair buffer or block signal_wakeup()!
@@ -274,6 +283,7 @@ void test_an_ai_fills_only_its_own_room() {
 
 int main() {
     test_an_ai_fills_only_its_own_room();
+    test_ordered_stop_before_first_job();
     test_nonblocking_wakeup_drain_5000_without_wait_for_wakeup();
     test_real_worker_throw_and_shutdown_join_active_worker();
     test_real_threads_queue_past_busy_workers();
