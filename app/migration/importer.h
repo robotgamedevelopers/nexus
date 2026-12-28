@@ -191,6 +191,9 @@ public:
     // The run's --mas-owner and --workspace-org (ImportOptions), empty when not given.
     const std::string& mas_owner() const noexcept { return mas_owner_; }
     const std::string& workspace_org() const noexcept { return workspace_org_; }
+    // The run's --profile, empty when not given.
+    const std::string& profile() const noexcept { return profile_; }
+    void set_profile(std::string dir) { profile_ = std::move(dir); }
     void set_domain(std::string mas_owner, std::string workspace_org) {
         mas_owner_ = std::move(mas_owner);
         workspace_org_ = std::move(workspace_org);
@@ -333,7 +336,7 @@ private:
     std::multimap<std::string, std::size_t, std::less<>> file_at_;  // files_seen_ by path, in the order read
     void saw(FileSeen seen);
     std::vector<DirSeen> dirs_seen_;
-    std::string mas_owner_, workspace_org_;
+    std::string mas_owner_, workspace_org_, profile_;
     bool sealed_ = false;
     bool stopped_ = false;
     std::string to_;
@@ -591,6 +594,8 @@ struct ImportOptions {
     // Who holds the mas-bandwidth domain on v2, and the workspace's organisation: v2's rule for its repositories and machines
     // (app/broker/policy.cpp holds_mas_domain), which v1 had not. Empty: read off v1 (importer_domain.h).
     std::string mas_owner, workspace_org;
+    // The profile directory v2 takes when v1's drivers name more than one and they differ (importer_identities.cpp).
+    std::string profile;
     std::string client_dir;  // v1's window directory (~/.nexus/client); empty: not given
     std::string home_dir;    // the home of the login v1 runs as; --to may be inside it; empty: not given
     // Test seam: called once --to is pinned, with the pinned file system; returns a file system that wraps it (a

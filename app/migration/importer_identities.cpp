@@ -11,7 +11,8 @@
 // directory that is no link), and nothing else there: the receipt names it as "profile:<path>".
 //
 // Every harness an AI has an account of is looked at, as each of its conversations may be on another. v2 has one file for
-// all: v1 lines with profiles whose files differ are refused. So is a file v2's reader refuses
+// all: when v1's lines name several profiles and a file of theirs differs, the run is told which one v2 takes (--profile), or
+// it refuses, and either way says both and how they differ, by the names of the keys alone. So is a file v2's reader refuses
 // (drivers::parse_identities_config). The first notice names the AIs left without a definition; the release says it again
 // (importer_gate.cpp). What a definition says is private: none is read here, and none could be.
 //
@@ -37,6 +38,7 @@ constexpr const char* kFile = "identities.json";
 constexpr const char* kV2File = "nexus-config/identities.json";
 constexpr const char* kConfig = "config.json";
 constexpr const char* kV2Config = "profile/config.json";
+constexpr const char* kNameOne = "name the one v2 takes with --profile <dir>, or make the two the same; then import again";
 constexpr std::size_t kMostBytes = 64u * 1024u;  // policy/nexus_policy.py MAX_SOURCE
 
 // The profile a driver's command names; empty: it is not the launcher that reads one.
@@ -53,6 +55,12 @@ std::string profile_of(const std::vector<std::string>& argv) {
     return argv[at + 5];
 }
 
+bool same_dir(std::string a, std::string b) {
+    while (a.size() > 1 && a.back() == '/') a.pop_back();
+    while (b.size() > 1 && b.back() == '/') b.pop_back();
+    return a == b;
+}
+
 bool has(const std::vector<std::string>& words, const char* word) {
     return std::find(words.begin(), words.end(), word) != words.end();
 }
@@ -61,6 +69,64 @@ std::string joined(const std::vector<std::string>& names) {
     std::string out;
     for (const std::string& n : names) out += (out.empty() ? "" : ", ") + n;
     return out;
+}
+
+// The top-level members of a JSON object: each name, and its value as it stands in `text`. No value is copied: the text may
+// hold a secret.
+std::map<std::string, std::string_view> members(std::string_view text) {
+    std::map<std::string, std::string_view> out;
+    int depth = 0;
+    std::string key;
+    std::size_t from = std::string_view::npos;  // where the member's value begins
+    const auto done = [&](std::size_t at) {
+        if (from == std::string_view::npos) return;
+        std::string_view v = text.substr(from, at - from);
+        while (!v.empty() && std::string_view(" \t\r\n").find(v.back()) != std::string_view::npos) v.remove_suffix(1);
+        out[key] = v;
+        from = std::string_view::npos;
+    };
+    for (std::size_t i = 0; i < text.size(); ++i) {
+        const char c = text[i];
+        if (c == '"') {
+            const std::size_t begin = i + 1;
+            for (++i; i < text.size() && text[i] != '"'; ++i) {
+                if (text[i] == '\\') ++i;
+            }
+            if (depth == 1 && from == std::string_view::npos) key = std::string(text.substr(begin, std::min(i, text.size()) - begin));
+        } else if (c == '{' || c == '[') {
+            ++depth;
+        } else if (c == '}' || c == ']') {
+            if (--depth == 0) done(i);
+        } else if (c == ':' && depth == 1 && from == std::string_view::npos) {
+            from = std::min(text.find_first_not_of(" \t\r\n", i + 1), text.size());
+            i = from == text.size() ? from : from - 1;
+        } else if (c == ',' && depth == 1) {
+            done(i);
+        }
+    }
+    return out;
+}
+
+// How two such files differ, by the names of their members: "only in the first: a; only in the second: b; not the same: c".
+std::string by_name(std::string_view first, std::string_view second) {
+    const auto a = members(first), b = members(second);
+    std::vector<std::string> one, two, both;
+    for (const auto& [name, value] : a) {
+        const auto there = b.find(name);
+        if (there == b.end()) one.push_back(name);
+        else if (there->second != value) both.push_back(name);
+    }
+    for (const auto& [name, value] : b) {
+        if (a.count(name) == 0) two.push_back(name);
+    }
+    std::string out;
+    const auto say = [&](const char* what, const std::vector<std::string>& names) {
+        if (!names.empty()) out += (out.empty() ? "" : "; ") + std::string(what) + joined(names);
+    };
+    say("only in the first: ", one);
+    say("only in the second: ", two);
+    say("not the same: ", both);
+    return out.empty() ? "in their spacing alone" : out;
 }
 
 class IdentitiesKind final : public ImportKind {
@@ -106,6 +172,7 @@ public:
         std::vector<std::string> all, asked, without, other_harness;
         std::map<std::string, std::string> of_profile;  // its file, for each profile an AI of the roster starts by
         std::string from;
+        std::vector<std::string> differences;
         for (const V1Ai& ai : roster.ais) {
             all.push_back(ai.name);
             const std::string first = provider[ai.preferred.empty() && !ai.accounts.empty() ? ai.accounts.front() : ai.preferred];
@@ -130,12 +197,16 @@ public:
                             return Status::Refused("import: identities: v1's " + dir + "/" + kFile + " does not read: " + ok.message(),
                                                    "v1 starts no AI by it either: put it right there, then import again");
                         }
+                        const bool taken = !v1.profile().empty() && same_dir(dir, v1.profile());
                         if (!from.empty() && text != text_) {
-                            return Status::Refused("import: identities: v1's " + from + "/" + kFile + " and " + dir + "/" + kFile +
-                                                       " differ, and v2 has one for every AI",
-                                                   "make the two the same, then import again");
+                            const std::string how = "v1's " + from + "/" + kFile + " and " + dir + "/" + kFile + " differ (" +
+                                                    by_name(text_, text) + ")";
+                            if (v1.profile().empty()) {
+                                return Status::Refused("import: identities: " + how + ", and v2 has one for every AI", kNameOne);
+                            }
+                            differences.push_back(how);
                         }
-                        if (from.empty()) {
+                        if (from.empty() || taken) {
                             from = dir;
                             text_ = text;
                             program_ = command.front();
@@ -189,14 +260,25 @@ public:
             if (const Status st = v1.read_profile_secret(dir, kConfig, kMostBytes, one, exists); !st.ok()) return st;
             if (!exists || one.view_utf8().empty()) continue;
             if (!config_from.empty() && one.view_utf8() != config_.view_utf8()) {
-                return Status::Refused("import: identities: v1's " + config_from + "/" + kConfig + " and " + dir + "/" + kConfig +
-                                           " differ, and v2 has one for the server",
-                                       "make the two the same, then import again");
+                const std::string how = "v1's " + config_from + "/" + kConfig + " and " + dir + "/" + kConfig + " differ (" +
+                                        by_name(config_.view_utf8(), one.view_utf8()) + ")";
+                if (v1.profile().empty()) {
+                    return Status::Refused("import: identities: " + how + ", and v2 has one for the server", kNameOne);
+                }
+                differences.push_back(how);
             }
-            if (config_from.empty()) {
+            if (config_from.empty() || (!v1.profile().empty() && same_dir(dir, v1.profile()))) {
                 config_from = dir;
                 config_ = std::move(one);
             }
+        }
+        if (!v1.profile().empty() &&
+            std::none_of(of_profile.begin(), of_profile.end(), [&](const auto& p) { return same_dir(p.first, v1.profile()); })) {
+            return Status::Refused("import: identities: --profile " + v1.profile() + " is none of the profiles v1's drivers name",
+                                   "name one of those");
+        }
+        for (const std::string& how : differences) {
+            notices_.push_back("TWO PROFILES: " + how + "; v2 takes " + v1.profile() + "'s for every AI, as --profile says");
         }
         if (config_from.empty()) {
             notices_.push_back("NO SERVER CONFIG: v1's profile has no " + std::string(kConfig) + ", which names the git servers and the "

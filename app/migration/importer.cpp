@@ -1,10 +1,12 @@
 // The side-by-side importer: the v1 reader, the v2 root guard and sink, a run, and the state a directory is in.
 // importer.h says what each part holds.
 #include "importer.h"
+#include "importer_v1_state.h"
 
 #include "v1_parsers.h"
 
 #include "../store/fs.h"
+#include "../store/store.h"
 #include "nexus/vault/types.h"
 #include "../../core/crypto/pq_sign.h"
 
@@ -1666,6 +1668,7 @@ Status run_import(const ImportOptions& opts, ImportReport& report) {
         }
         run.set_run(std::move(client), std::move(home), stopped, to);
         run.set_domain(opts.mas_owner, opts.workspace_org);
+        run.set_profile(opts.profile);
         return Status::Ok();
     };
     // v1's own store lock, tried once and kept to the end of the run (V1Source::stopped). A v1 with no store directory

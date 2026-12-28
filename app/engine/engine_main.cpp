@@ -72,7 +72,7 @@ int main(int argc, char** argv) {
     std::string import_to;
     std::string import_client;
     std::string import_home;
-    std::string import_mas_owner, import_workspace_org;
+    std::string import_mas_owner, import_workspace_org, import_profile;
     bool release_v1 = false;
     std::string server_unit_path;
     std::string macos_plist_path;
@@ -135,6 +135,7 @@ int main(int argc, char** argv) {
         else if (arg == "--home") import_home = next_val();
         else if (arg == "--mas-owner") import_mas_owner = next_val();
         else if (arg == "--workspace-org") import_workspace_org = next_val();
+        else if (arg == "--profile") import_profile = next_val();
         else if (arg == "--release-v1") release_v1 = true;
         else if (arg == "--server-unit") server_unit_path = next_val();
         else if (arg == "--macos-plist") macos_plist_path = next_val();
@@ -312,7 +313,7 @@ int main(int argc, char** argv) {
                                  "(with --release-v1: --to is the imported state dir); at the switch also --home <the home "
                                  "of v1's login>, whose secret store an import needs to be released, and --client <v1's "
                                  "window dir, ~/.nexus/client>; --mas-owner and --workspace-org when the import says it "
-                                 "found neither\n");
+                                 "found neither; --profile <dir> when v1's drivers name two that differ\n");
             return 2;
         }
         // The swap step (app/migration/importer_gate.h): once v1 is stopped, give v2 what the import held back.
@@ -347,6 +348,7 @@ int main(int argc, char** argv) {
         iopts.home_dir = import_home;
         iopts.mas_owner = import_mas_owner;
         iopts.workspace_org = import_workspace_org;
+        iopts.profile = import_profile;
         nexus::app::migration::ImportReport irep;
         if (const auto st = nexus::app::migration::run_import(iopts, irep); !st.ok()) {
             std::string fix_words = st.fix;

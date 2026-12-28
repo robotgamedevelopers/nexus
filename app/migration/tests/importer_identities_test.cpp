@@ -52,7 +52,7 @@ std::string slurp(const std::string& path) {
 bool starts(const std::string& s, const std::string& head) { return s.compare(0, head.size(), head) == 0; }
 
 struct Run {
-    std::string path, v1, profile, to;
+    std::string path, v1, profile, to, choice;
     ImportReport rep;
     Run() {
         std::string tmpl = (fs::current_path() / "identities-XXXXXX").string();
@@ -78,6 +78,7 @@ struct Run {
         o.to = to;
         o.home_dir = path + "/home";
         o.client_dir = path + "/window";
+        o.profile = choice;
         rep = ImportReport{};
         return run_import(o, rep);
     }
@@ -156,6 +157,35 @@ void server_config() {
     check(changed.code == StatusCode::Refused && changed.message.find("config.json") != std::string::npos &&
               changed.message.find("PLANTED") == std::string::npos,
           "changed since, it refuses the release: " + changed.message);
+
+    // Two profiles, as two harnesses' lines name them: never settled unsaid.
+    for (const bool named : {false, true}) {
+        Run two;
+        const std::string other = two.v1 + "-other";
+        fixture_put(two.profile + "/config.json", "{\"git_hosts\":{\"a\":\"PLANTED-1, }\"},\"ssh_logins\":[\"x\"],\"same\":1}\n");
+        fixture_put(other + "/config.json", "{\"same\": 1, \"git_hosts\":{\"a\":\"PLANTED-2\"}}\n");
+        fixture_put(other + "/identities.json", kFixtureIdentities);
+        std::ofstream(two.v1 + "/drivers", std::ios::app) << fixture_ai_driver("codex", other);
+        std::string accounts = slurp(two.v1 + "/nexus-config/accounts.json"), ais = slurp(two.v1 + "/nexus-config/ais.json");
+        accounts.insert(accounts.find("\"accounts\":[") + 12, "{\"name\":\"acct-codex\",\"provider\":\"codex\",\"billing\":\"subscription\"},");
+        ais.insert(ais.find("\"accounts\":[") + 12, "\"acct-codex\",");
+        fixture_put(two.v1 + "/nexus-config/accounts.json", accounts);
+        fixture_put(two.v1 + "/nexus-config/ais.json", ais);
+        if (named) two.choice = two.profile + "/";
+        const Status st = two.import();
+        std::string all = st.message;
+        for (const auto& line : two.said()) all += "\n" + line;
+        check(all.find("differ (only in the first: ssh_logins; not the same: git_hosts)") != std::string::npos ||
+                  all.find("differ (only in the second: ssh_logins; not the same: git_hosts)") != std::string::npos,
+              "how they differ is said, by name: " + all);
+        check(all.find("PLANTED") == std::string::npos, "and by nothing else");
+        check(named ? st.ok() : st.code == StatusCode::Refused && st.fix.find("--profile") != std::string::npos,
+              named ? "with --profile it imports" : "without it, it refuses");
+        if (named) check(slurp(two.to + "/profile/config.json").find("PLANTED-1") != std::string::npos, "the one named is taken");
+    }
+    Run none_of_them;
+    none_of_them.choice = "/made/up/elsewhere";
+    check(none_of_them.import().code == StatusCode::Refused, "a --profile v1 does not name is refused");
 
     Run big;
     fixture_put(big.profile + "/config.json", std::string(64 * 1024 + 1, ' '));
