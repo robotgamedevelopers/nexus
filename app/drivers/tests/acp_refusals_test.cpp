@@ -20,6 +20,7 @@ namespace {
 
 using namespace nexus::app::drivers;
 using namespace nexus::app::drivers::grok_rig;
+namespace store = nexus::app::store;
 
 #define CHECK(x)                                                               \
     do {                                                                       \
