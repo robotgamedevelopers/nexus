@@ -33,6 +33,7 @@ public:
     explicit FaultyHost(MockProcessHost& inner) : inner_(inner) {}
     bool refuse_writes = false;
     bool refuse_spawns = false;
+    bool eof_before_exit = false;
     int spawn_tries = 0;
     std::string reject_frame_once;
     int rejected_frames = 0;
@@ -66,7 +67,11 @@ private:
             return h_->write_line_with_evidence(line);
         }
         Status close_stdin() override { return h_->close_stdin(); }
-        Status read_lines(int t, std::vector<std::string>& l, bool& eof) override { return h_->read_lines(t, l, eof); }
+        Status read_lines(int t, std::vector<std::string>& l, bool& eof) override {
+            Status result = h_->read_lines(t, l, eof);
+            if (host_.eof_before_exit) eof = true;
+            return result;
+        }
         ProcessExit poll_exit() override { return h_->poll_exit(); }
         Status terminate(bool force) override { return h_->terminate(force); }
         std::int64_t pid() const override { return h_->pid(); }
@@ -357,6 +362,38 @@ void claude_with_a_held_own_turn(Rig& r) {
     r.out(kBgEnd, 1300);
     r.out(says("own", "HELD-OWN"), 1400);
     CHECK(r.snap().open_turn == 0 && !r.snap().held_wake.empty());
+}
+
+void cold_open_distinguishes_held_output_from_a_persons_answer() {
+    for (const bool stop_while_closing : {false, true}) {
+        Rig r(Harness::Claude);
+        claude_with_a_held_own_turn(r);
+        std::uint64_t turn = 0;
+        CHECK(r.mgr->submit_prompt("s", kFirstWaitingPrompt, &turn, false, 1500).is_ok() && turn != 0);
+        CHECK(r.ai_text().find("HELD-OWN") != std::string::npos);
+        if (stop_while_closing) {
+            r.faulty.eof_before_exit = true;
+            CHECK(r.mgr->poll_session("s", 0, 1600).is_ok());
+            CHECK(r.snap().open_turn == turn);
+            CHECK(r.mgr->stop_open_turn("s").is_ok());
+        } else {
+            r.out(kResult, 1600);  // own work ended, the person's turn has no answer yet
+        }
+        CHECK(r.count(kFirstWaitingPrompt) == (stop_while_closing ? 0u : 1u));
+        r.mem.kill();
+        r.mgr.reset();
+        r.store.reset();
+        r.mem.clean_reboot();
+        CHECK(st::Store::open(r.mem, "crossings", st::OpenOptions{}, r.store).is_ok());
+        CHECK(DriverSessionManager::open(*r.store, r.faulty, "srv1", "/srv", r.mgr).is_ok());
+        for (const auto& q : r.snap().queue) CHECK(q.text != kFirstWaitingPrompt);
+        std::size_t warnings = 0;
+        for (const auto& item : r.snap().transcript) {
+            if (item.turn == turn && item.kind == SessionSnapshot::TranscriptItem::Kind::Notice &&
+                item.text.find("could not confirm delivery") != std::string::npos) ++warnings;
+        }
+        CHECK(warnings == (stop_while_closing ? 0u : 1u));
+    }
 }
 
 // The same crossing while a credits hold keeps the wake: what the own turn said is shown in the turn that crossed it.
@@ -840,6 +877,7 @@ int main() {
     a_prompt_that_crosses_claudes_own_turn_keeps_its_turn();
     an_unwritten_person_prompt_survives_ordered_shutdown();
     an_unwritten_person_prompt_survives_driver_exit();
+    cold_open_distinguishes_held_output_from_a_persons_answer();
     a_prompt_that_crosses_a_held_own_turn_shows_it_first();
     what_a_rate_limit_left_goes_after_its_wait();
     an_empty_enter_before_the_prompt_is_written_loses_nothing();
