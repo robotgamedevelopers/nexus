@@ -68,10 +68,10 @@ private:
     };
 
     std::shared_ptr<const NeedleTable> snapshot() const;
-    // Set when a structural token match, other than a PEM block, runs to the end of the input.
+    // at_end is false only when feed still holds bytes after this slice.
     void scrub_into_with(const NeedleTable& tbl, std::string_view input, RedactScratch& scratch,
                          std::string& out, std::vector<std::size_t>* cuts = nullptr,
-                         bool* token_hit_at_end = nullptr) const;
+                         bool at_end = true) const;
     std::size_t max_holdback_len_with(const NeedleTable& tbl, std::string_view tail) const;
 
     mutable std::mutex mu_;

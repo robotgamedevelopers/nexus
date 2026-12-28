@@ -147,7 +147,9 @@ inline bool could_continue_body(std::string_view partial, bool allow_trailing_bl
 }
 
 // Scans a PEM/PGP private key span starting at `pos` in `s`. Sets `closed_out = true` iff an END marker closed it.
-inline std::size_t scan_pem_span(std::string_view s, std::size_t pos, bool& closed_out) noexcept {
+// at_end is true when the text ends here: one shot, finish, or a feed slice with nothing after it.
+// A feed slice with bytes still after it is not the end, so an unfinished line keeps a trailing blank.
+inline std::size_t scan_pem_span(std::string_view s, std::size_t pos, bool& closed_out, bool at_end = true) noexcept {
     closed_out = false;
     if (pos + 11 > s.size() || s.substr(pos, 11) != "-----BEGIN ") return 0;
     std::size_t blen = 0;
@@ -167,8 +169,8 @@ inline std::size_t scan_pem_span(std::string_view s, std::size_t pos, bool& clos
             return (p + eend) - pos;
         }
         const std::string_view raw = (brk == std::string_view::npos) ? strip_open_escape(line) : line;
-        // A finished line may carry a trailing blank. An unfinished line keeps it, so the next byte can show prose.
-        const std::string_view body = (brk == std::string_view::npos) ? lead_view(raw) : body_view(raw);
+        // At the end, a trailing blank is layout. When more bytes follow the slice, that blank stays.
+        const std::string_view body = (brk == std::string_view::npos && !at_end) ? lead_view(raw) : body_view(raw);
         if (is_armor_header(body)) {
             // Armor stays inside the block.
         } else if (body.empty()) {

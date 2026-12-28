@@ -96,13 +96,13 @@ inline constexpr std::string_view kFixedShapeLeads[] = {"-----begin", "akia", "a
 // Canonical structural secret matcher shared by vault::Redactor, edges::Redactor, and drivers::StructuralTurnRedactor.
 // Returns total length to replace at s[pos], setting `repl`; returns 0 if no structural secret starts at pos.
 inline std::size_t match_structural(std::string_view s, std::size_t pos, std::string& repl,
-                                    const StructuralOptions& opts = {}) {
+                                    const StructuralOptions& opts = {}, bool at_end = true) {
     if (pos >= s.size()) return 0;
 
     // 1. PEM / PGP Private Keys (shared pem_scan.h: handles PGP PRIVATE KEY BLOCK, lone CR, JSON \n, armor headers)
     if (s[pos] == '-') {
         bool closed = false;
-        if (const std::size_t n = pem_scan::scan_pem_span(s, pos, closed); n > 0) {
+        if (const std::size_t n = pem_scan::scan_pem_span(s, pos, closed, at_end); n > 0) {
             repl.assign(opts.pem_label);
             return n;
         }
@@ -218,14 +218,14 @@ inline std::size_t match_structural(std::string_view s, std::size_t pos, std::st
 }
 
 inline std::string scrub_structural(std::string_view input, const StructuralOptions& opts = {},
-                                    std::vector<std::size_t>* cuts = nullptr) {
+                                    std::vector<std::size_t>* cuts = nullptr, bool at_end = true) {
     RedactionCutMap map(cuts);
     std::string out;
     out.reserve(input.size());
     std::string repl;
     for (std::size_t i = 0; i < input.size();) {
         if (might_start_structural(input[i])) {
-            if (const std::size_t n = match_structural(input, i, repl, opts); n > 0) {
+            if (const std::size_t n = match_structural(input, i, repl, opts, at_end); n > 0) {
                 map.replace(i, n, out.size(), repl.size());
                 out.append(repl);
                 i += n;
