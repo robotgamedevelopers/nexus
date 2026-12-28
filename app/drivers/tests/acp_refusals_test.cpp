@@ -370,7 +370,7 @@ void agy_rpc_refusal_gives_steers_back_and_ends_the_process() {
     CHECK(r.ok && r.submit("work") && r.say(text(kSid, "Some words.")));
     CHECK(r.mgr->steer_open_turn("s", "and this too", true, nullptr, r.now).is_ok() && r.poll() && r.poll());
     CHECK(r.wrote("and this too") == 1);
-    CHECK(r.refuse(R"({"code":-32603,"message":"Agent RPC failure: prompt refused (try again)"})"));
+    CHECK(r.refuse(R"json({"code":-32603,"message":"Agent RPC failure: prompt refused (try again)"})json"));
     CHECK(r.snap().open_turn == 0 && r.snap().last_error_code == "driver_turn_failed");
     CHECK(r.snap().last_error_message.find("prompt refused") != std::string::npos);
     CHECK(r.ai_text().find("Some words.") != std::string::npos);
