@@ -1795,7 +1795,7 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
             plan.net_egress_ports.push_back(port);
         }
     }
-    if (!spec.net_listen_tcp.empty() && spec.net_egress_tcp.empty()) {
+    if (!spec.net_listen_tcp.empty() && spec.net_egress_tcp.empty() && !spec.listen_without_egress) {
         plan.refusals.push_back({"bad_net", "net_listen_tcp requires net_egress_tcp"});
     }
     for (std::uint16_t port : spec.net_listen_tcp) {
