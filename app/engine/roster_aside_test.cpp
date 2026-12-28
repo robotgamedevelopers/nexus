@@ -390,6 +390,51 @@ void write_text(const fs::path& path, const std::string& data) {
     out << data;
 }
 
+void test_incomplete_accounts_preserve_usage_until_confirmed_removal() {
+    using nexus::app::drivers::UsageBook;
+    const std::string accounts =
+        R"({"version":3,"owner":"pat","accounts":[{"name":"pat","provider":"claude","billing":"subscription"},{"name":"spare","provider":"claude","billing":"subscription"}]})";
+    const std::string ais =
+        R"({"version":2,"ais":[{"name":"ada","accounts":["pat"],"default":"pat","admin":true}]})";
+    Written w = write_roster(accounts, ais);
+    const auto put_accounts = [&](const std::string& text) {
+        w.accounts = text;
+        write_text(w.root / "nexus-config" / "accounts.json", text);
+    };
+    const std::string kind(UsageBook::kAccountKind);
+    nexus::app::store::Bytes original;
+    expect_open(w, [&](nexus::app::engine::UnifiedServerEngine& eng) {
+        UsageBook book(eng.store());
+        const auto login = UsageBook::login_key("claude", "");
+        CHECK(book.set_known_accounts({{"pat", login}, {"spare", login}}).is_ok());
+        CHECK(book.report_quota("spare", true, 10080, 42, "", 1'700'000'000'000ull).is_ok());
+        CHECK(book.flush().is_ok());
+        const auto stored = eng.store().get(kind, "spare");
+        CHECK(stored.has_value());
+        if (stored) original = stored->value;
+    });
+    const auto check_usage = [&](nexus::app::engine::UnifiedServerEngine& eng) {
+        CHECK(eng.has_configured_roster());
+        const auto stored = eng.store().get(kind, "spare");
+        CHECK(stored.has_value() && stored->value == original);
+    };
+
+    put_accounts("{");
+    expect_open(w, check_usage);
+    put_accounts(
+        R"({"version":3,"owner":"pat","accounts":[{"name":"pat","provider":"claude","billing":"subscription"},{"name":"spare","provider":false}]})");
+    expect_open(w, check_usage);
+    put_accounts(accounts);
+    expect_open(w, check_usage);
+
+    put_accounts(R"({"version":3,"owner":"pat","accounts":[{"name":"pat","provider":"claude","billing":"subscription"}]})");
+    expect_open(w, [&](nexus::app::engine::UnifiedServerEngine& eng) {
+        CHECK(eng.has_configured_roster());
+        CHECK(!eng.store().get(kind, "spare").has_value());
+    });
+    fs::remove_all(w.root);
+}
+
 // An absolute stand-in program so open provisions ada's primary driver session. Nothing is started.
 void write_launch(const fs::path& root) {
     const fs::path binary = root / "claude-bin";
@@ -895,6 +940,7 @@ void test_aside_line_is_once() {
 
 int main() {
     test_bad_account_object();
+    test_incomplete_accounts_preserve_usage_until_confirmed_removal();
     test_aside_line_is_on_the_window_session();
     test_incomplete_roster_keeps_stored_ai_and_tab();
     test_aside_line_is_once();
