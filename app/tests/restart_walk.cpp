@@ -47,6 +47,7 @@
 #include "app/drivers/hook_calls.h"
 #include "app/drivers/protocol.h"
 #include "app/drivers/sessions.h"
+#include "app/drivers/tests/recovery_walk_probe.h"
 #include "app/engine/claude_token.h"
 #include "app/engine/engine.h"
 #include "app/sync/prompt_outbox.h"
@@ -804,6 +805,19 @@ struct Walk {
         host.person_token.clear();
         host.person_tab = -1;
         host.person_written = false;
+        const auto poll_at = clock.now_ms() + 1 +
+            (op == Op::Timeout ? dr::DriverSessionManager::kCodexBootStepTimeoutMs : 0);
+        std::string recovery = "[";
+        for (int u = 0; u < kTabs; ++u) {
+            const auto rec = dr::DriverRecoveryWalkProbe::read(eng->drivers(), sid[u]).recovery;
+            const auto left = rec.at_ms > poll_at && rec.owed ? rec.at_ms - poll_at : 0;
+            const auto window = rec.forget_ms > poll_at ? rec.forget_ms - poll_at : 0;
+            recovery += std::string(u ? ", " : "") + kTabLabel[u] + " |-> [kind |-> " +
+                tla_str(!rec.owed ? "none" : rec.work ? "work" : "quiet") +
+                ", left |-> " + std::to_string(left) + ", runs |-> " + std::to_string(rec.run) +
+                ", window |-> " + std::to_string(window) + "]";
+        }
+        recovery += "]";
         clock.advance(1);
         std::string answer = "none";
         Proc* p = held(t);
@@ -979,7 +993,7 @@ struct Walk {
         step += "], again |-> [";
         for (int u = 0; u < kTabs; ++u)
             step += std::string(u ? ", " : "") + kTabLabel[u] + " |-> " + std::to_string(host.again[u]);
-        step += "]";
+        step += "], recovery |-> " + recovery;
         return step;
     }
 };

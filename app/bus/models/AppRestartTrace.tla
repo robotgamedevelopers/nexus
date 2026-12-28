@@ -27,6 +27,7 @@ traceVars == <<tab, busStop, busAwait, curStop, out, last, ghost, cursor, bad>>
 TraceCodexAIs == {CodexAI}
 \* And the AIs whose starts wait for their definition and login.
 TraceNeeds == NeedsAIs
+TraceRecovery == TRUE
 
 \* What the code shows of a tab: a stopped turn's stop line is seen by the driver's host only once written.
 ObsTab(x) ==
@@ -60,7 +61,9 @@ Late(N, r) == [N EXCEPT !.s["a1"].q = LateQ(N.s["a1"].q, r.s["a1"].q),
 
 \* Step (AppRestart.tla), with the code's count of copies as Late gives it.
 TraceStep(op, t, r) ==
-    \E N0 \in {After(Cur, op, t)} : \E N \in {Late(N0, r)} :
+    LET before == [Cur EXCEPT !.s["a1"].rec = r.recovery["a1"], !.s["a2"].rec = r.recovery["a2"],
+                              !.s["b1"].rec = r.recovery["b1"]] IN
+    \E N0 \in {After(before, op, t)} : \E N \in {Late(N0, r)} :
         /\ tab' = N.s
         /\ busStop' = N.busStop
         /\ busAwait' = N.busAwait
