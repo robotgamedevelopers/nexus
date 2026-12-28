@@ -3,6 +3,7 @@
 #include "app/engine/bus_wake_sink.h"
 #include "app/broker/bus_timer_port.h"
 #include "app/broker/bus_duty_host.h"
+#include "app/drivers/grok_batch.h"
 #include "app/drivers/startup_text.h"
 #include "app/engine/claude_token.h"
 #include "app/broker/ssh_login.h"
@@ -2912,12 +2913,16 @@ Status UnifiedServerEngine::open_components(
         spec.conn = active_async_conn_;
         spec.tool_name = "nexus_child_batch";
         spec.started_at_ms = now_ms;
+        // Every wait ends. The runner answers at its own deadline with how the batch stands (v1 grok_batch.py, 30 seconds
+        // unless the call says otherwise); this one, a little later, ends a wait whose runner never answered: an open call
+        // counts against its endpoint, and enough of them stop the reading of the calls that would end them.
+        double wait_s = drivers::grok_batch::kDefaultWaitSeconds;
         if (const auto* tv = args.find("timeoutSeconds"); tv != nullptr && tv->is_number() && tv->as_double() > 0.0) {
-            const auto t_ms = static_cast<std::uint64_t>(tv->as_double() * 1000.0);
-            if (t_ms > 0) {
-                spec.deadline_ms = (now_ms <= UINT64_MAX - t_ms) ? (now_ms + t_ms) : UINT64_MAX;
-            }
+            wait_s = tv->as_double();
         }
+        constexpr double kLongestWaitSeconds = 1e12;  // above it a number of milliseconds no longer fits
+        const std::uint64_t t_ms = static_cast<std::uint64_t>(std::min(wait_s, kLongestWaitSeconds) * 1000.0) + kBatchWaitMarginMs;
+        spec.deadline_ms = (now_ms <= UINT64_MAX - t_ms) ? (now_ms + t_ms) : UINT64_MAX;
         spec.on_cancel = [cancel_bridge, retire_batch]() {
             retire_batch();
             AsyncJobSpec::CancelFn fn_copy;

@@ -1740,7 +1740,7 @@ void test_committed_head_instructions_and_memory_md() {
                               "/System/Volumes/Data" + server_home.string() + "/.nexus/core").is_ok());
 
     const std::string full = compose_startup_context(Harness::Antigravity, res.prompt_text, mem_txt,
-                                                     "/proj", true, true);
+                                                     "/proj", true, true, false);
     CHECK(full.find("# MEMORY.md") != std::string::npos);
     CHECK(full.find("invoke_subagent") != std::string::npos);
 

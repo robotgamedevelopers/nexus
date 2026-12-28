@@ -432,6 +432,8 @@ public:
         std::function<std::optional<broker::BrokerInfraResult>(const broker::CallerContext&, const broker::JsonValue&)> tool;
         std::function<bool(const broker::CallerContext&, const broker::JsonValue&, std::uint64_t, AsyncJobSpec::CancelFn&)> wait;
     };
+    // How much longer than its own time a nexus_child_batch wait may stay open: past it the engine ends the call.
+    static constexpr std::uint64_t kBatchWaitMarginMs = 5000;
     void set_child_batch_hooks(ChildBatchHooks hooks);
     bool complete_child_batch_wait(std::uint64_t job_id, const broker::BrokerInfraResult& result);
     [[nodiscard]] std::size_t pending_batch_wait_count() const;

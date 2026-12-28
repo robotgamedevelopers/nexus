@@ -3,6 +3,7 @@
 #include "sessions.h"
 #include "login_words.h"
 #include "startup_text.h"
+#include "grok_batch.h"
 #include "muse_resume_read.h"
 #include "peer_start.h"
 #if !defined(_WIN32)
@@ -4354,7 +4355,9 @@ void DriverSessionManager::compose_startup_text(Runtime& rt, bool admin) const {
     }
     rt.standing_text = text;
     // The lines on the AI's own tools come last (driver.py:1766-1791), and are not a sub-agent's.
-    text += compose_startup_context(c.harness, {}, {}, c.project_dir, c.include_project_tools, false);
+    const bool child_batches = c.harness == Harness::Grok && c.include_project_tools && served_tools_ &&
+                               served_tools_(c).count(std::string(grok_batch::kToolName)) > 0;
+    text += compose_startup_context(c.harness, {}, {}, c.project_dir, c.include_project_tools, false, child_batches);
     text += child_choice_line(c.harness);
     if (claude && c.native_bus_sender) {
         text += "\nPeer messages arrive in chat. Use nexus_bus_send to send or reply as yourself. Keep routine sends "

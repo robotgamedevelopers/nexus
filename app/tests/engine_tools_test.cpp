@@ -17,6 +17,7 @@
 #include <iterator>
 #include <filesystem>
 #include <fstream>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -342,8 +343,8 @@ void test_every_field_v1_had_reaches_its_handler() {
             }
         }
     }
-    // Not offered yet, each a row of its own: v1's shell, the secret dialog, the Grok batch. The last two were never
-    // tools of their own (tools.json's forms for a peer and the board).
+    // Not a Claude AI's: v1's shell and the Grok batch and board (test_each_harness_is_offered_v1s_tools), the secret
+    // dialog (a row of its own), and tools.json's form for a peer, which was never a tool.
     const std::set<std::string> absent = {"project_shell", "nexus_ask_secret", "nexus_child_batch", "nexus_bus_send.peer",
                                           "nexus_board"};
     for (const auto& tool : had.object_val) {
@@ -441,9 +442,75 @@ void test_every_field_v1_had_reaches_its_handler() {
     eng.close();
 }
 
+// Each harness's own list against v1.0.80's (drivers/rpc/nexus_rpc/project_tools.py listed_tools, drivers/claude/src/driver.ts
+// secretMcpServer): what v1 offered it and v2 does not is named here, and nothing else is missing or new. With
+// NEXUS_TOOLS_DUMP naming a directory, each list is written there as v2's half of a comparison with v1's tree.
+void test_each_harness_is_offered_v1s_tools() {
+    broker::JsonValue had;
+    std::string why;
+    CHECK(broker::parse_json(read_file(std::string(NEXUS_REPO_ROOT) + "/tests/fixtures/v1-parity/tool-schemas/tools.json"), had, why));
+    std::string dump;
+    (void)cp::environment_value("NEXUS_TOOLS_DUMP", dump);
+    using H = drivers::Harness;
+    for (const H harness : {H::Claude, H::Codex, H::Grok, H::Antigravity, H::Muse}) {
+        const std::string name(drivers::harness_name(harness));
+        Rig rig;
+        rig.place("build-7", "");
+        rig.cfg.local_roster_window = true;
+        engine::UnifiedServerEngine eng(rig.cfg);
+        CHECK(eng.open().ok());
+        drivers::SessionConfig s;
+        s.session_id = "71";
+        s.ai_name = "emma";
+        s.harness = harness;
+        s.account = harness == H::Claude ? "fixture" : "";
+        s.binary = "/bin/sh";
+        s.account_home = (rig.root / "state" / "harness" / name / "emma").string();
+        s.project_dir = (rig.root / "work" / "emma").string();
+        s.include_project_tools = true;
+        fs::create_directories(s.account_home);
+        fs::create_directories(s.project_dir);
+        CHECK(eng.drivers().create_or_update_session(s).is_ok());
+        const auto started = eng.drivers().start_driver(s.session_id);
+        if (!started.is_ok()) std::fprintf(stderr, "%s did not start: %s\n", name.c_str(), started.message().c_str());
+        CHECK(started.is_ok());
+        const std::string said = eng.seat_endpoints()->send_virtual_request("71", false, R"({"jsonrpc":"2.0","id":1,"method":"tools/list"})");
+        broker::JsonValue list;
+        CHECK(broker::parse_json(said, list, why, false, 4u << 20));
+        std::set<std::string> offered;
+        if (const auto* result = list.find("result"); result != nullptr && result->find("tools") != nullptr) {
+            for (const auto& tool : result->find("tools")->array_val) {
+                std::string tool_name;
+                (void)tool.get_string("name", tool_name);
+                CHECK(offered.insert(tool_name).second);
+            }
+        }
+        std::set<std::string> v1;
+        for (const auto& tool : had.object_val) v1.insert(tool.first);
+        v1.erase("nexus_bus_send.peer");  // a form of nexus_bus_send in that file, never a tool
+        if (!drivers::uses_project_shell(harness)) v1.erase("project_shell");
+        if (harness != H::Grok) v1.erase("nexus_child_batch");
+        if (harness != H::Grok) v1.erase("nexus_board");  // v1's words for a Grok that misspells nexus_bus_status
+        for (const char* missing : {"nexus_ask_secret", "nexus_child_batch", "nexus_board"}) {
+            CHECK(offered.count(missing) == 0u);
+            v1.erase(missing);
+        }
+        for (const std::string& t : v1) {
+            if (offered.count(t) == 0u) std::fprintf(stderr, "%s is not offered %s\n", name.c_str(), t.c_str());
+        }
+        for (const std::string& t : offered) {
+            if (v1.count(t) == 0u) std::fprintf(stderr, "%s is offered %s, which v1 did not\n", name.c_str(), t.c_str());
+        }
+        CHECK(offered == v1);
+        if (!dump.empty()) write_file(fs::path(dump) / (name + ".json"), said);
+        eng.close();
+    }
+}
+
 }  // namespace
 
 int main() {
+    test_each_harness_is_offered_v1s_tools();
     test_every_field_v1_had_reaches_its_handler();
     test_tools_from_a_session();
     test_a_fixed_rough_edge_is_told_once();
