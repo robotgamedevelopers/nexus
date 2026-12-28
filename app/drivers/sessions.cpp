@@ -219,6 +219,7 @@ Bytes serialize_session(const SessionSnapshot& s, bool with_transcript,
         if (q.give != 0) qo["give"] = JsonValue(q.give);
         if (q.timer_only) qo["timer_only"] = true;
         if (q.replay_order != 0) qo["replay_order"] = JsonValue(q.replay_order);
+        if (q.resumes_stopped_session) qo["resumes_stopped_session"] = true;
         qa.emplace_back(std::move(qo));
     };
     for (const auto& q : s.queue) append_queued(q);
@@ -404,6 +405,7 @@ Status deserialize_session(ByteSpan raw, SessionSnapshot& out, bool* has_transcr
                 qp.give = item.get_u64("give").value_or(0);
                 qp.timer_only = item.get_bool("timer_only").value_or(false);
                 qp.replay_order = item.get_u64("replay_order").value_or(0);
+                qp.resumes_stopped_session = item.get_bool("resumes_stopped_session").value_or(false);
                 if (item.get("bus_shown") != nullptr) {
                     Status shown = deserialize_string_list(item.get("bus_shown"), "bus_shown", qp.bus_shown.emplace());
                     if (!shown.is_ok()) return shown;
@@ -438,7 +440,7 @@ void forget_turn_give(SessionSnapshot& snap, std::uint64_t give) {
 
 auto replay_queue_position(std::deque<SessionSnapshot::QueuedPrompt>& queue, std::uint64_t order) {
     auto at = queue.begin();
-    if (at != queue.end() && at->is_wake) ++at;
+    while (at != queue.end() && (at->is_wake || at->resumes_stopped_session)) ++at;
     while (at != queue.end() && at->replay_order >= order) ++at;
     return at;
 }
@@ -2689,11 +2691,12 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
         if (queued != nullptr) {
             waits.shown = queued->shown;
             waits.bus_shown = queued->bus_shown;
+            waits.resumes_stopped_session = queued->resumes_stopped_session;
         }
         waits.give = attempt;
         waits.timer_only = timer_only;
         waits.replay_order = replay_order;
-        auto at = is_wake ? rt.snap.queue.begin() : rt.snap.queue.end();
+        auto at = (is_wake || waits.resumes_stopped_session) ? rt.snap.queue.begin() : rt.snap.queue.end();
         if (waits.replay_order != 0) at = replay_queue_position(rt.snap.queue, waits.replay_order);
         const auto inserted = rt.snap.queue.insert(at, std::move(waits));
         if (turn_out) *turn_out = 0;
@@ -2911,6 +2914,7 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
                 rt.unsent_peer_replay_order = replay_order;
             } else if (!is_wake && !prompt.empty() && !(queued && queued->bus_shown)) {
                 rt.deferred_person_prompt = SessionSnapshot::QueuedPrompt{scrub_text(prompt), false, false, true};
+                rt.deferred_person_prompt->resumes_stopped_session = queued && queued->resumes_stopped_session;
             }
         }
     } catch (const std::exception& error) {
@@ -3070,6 +3074,7 @@ Status DriverSessionManager::keep_refused_prompt(Runtime& rt, std::string_view p
     const std::string code = rt.snap.last_error_code;
     const std::string message = rt.snap.last_error_message;
     SessionSnapshot::QueuedPrompt kept{std::move(scrubbed), false, false};
+    kept.resumes_stopped_session = stopped || await;
     if (first) rt.snap.queue.push_front(std::move(kept));
     else rt.snap.queue.push_back(std::move(kept));
     rt.snap.stopped_by_person = false;
@@ -3181,6 +3186,7 @@ Status DriverSessionManager::submit_prompt_internal(const std::string& session_i
             rt.snap.stopped_by_person = false;
             rt.snap.await_person = false;
             rt.snap.queue.push_front(SessionSnapshot::QueuedPrompt{std::move(scrubbed), false, false});
+            rt.snap.queue.front().resumes_stopped_session = true;
             if (turn_out) *turn_out = 0;
             Status ps = unwritten_work_fits(rt) ? persist_session(rt.snap)
                                                : Status::refused(std::string(kSessionRecordTooLarge));
@@ -3250,6 +3256,7 @@ Status DriverSessionManager::submit_prompt_internal(const std::string& session_i
         if (person_first) {
             rt.snap.stopped_by_person = false;
             rt.snap.await_person = false;
+            queued.resumes_stopped_session = true;
             rt.snap.queue.push_front(std::move(queued));
         } else {
             rt.snap.queue.push_back(std::move(queued));
@@ -3283,7 +3290,8 @@ Status DriverSessionManager::submit_prompt_internal(const std::string& session_i
         rt.snap.await_person = false;
     }
     const std::string kept = is_peer ? std::string() : prompt;
-    const SessionSnapshot::QueuedPrompt shown{{}, is_peer, false, false, std::move(bus_shown)};
+    SessionSnapshot::QueuedPrompt shown{{}, is_peer, false, false, std::move(bus_shown)};
+    shown.resumes_stopped_session = person_first;
     Status os = open_turn_internal(rt, std::move(prompt), false, effective_now, turn_out, is_peer, &shown);
     if (os.is_ok() && !is_peer) settle_held_wakes(rt, effective_now);
     if (!os.is_ok() && !is_peer && (rt.start_refused || rt.start_failed) && rt.snap.open_turn == 0 && rt.snap.next_turn == previous_turn) {

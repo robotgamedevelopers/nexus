@@ -147,6 +147,7 @@ struct SessionSnapshot {
         // A bus delivery that carries only timed notes follows timer settlement, even when it uses the peer route.
         bool timer_only = false;
         std::uint64_t replay_order = 0;
+        bool resumes_stopped_session = false;
     };
     std::deque<QueuedPrompt> queue;
     // An attempt belongs to either this turn or its durable queue. Only the former is replayed by the bus.

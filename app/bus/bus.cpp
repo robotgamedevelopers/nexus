@@ -2064,7 +2064,7 @@ DispatchReport BusEngine::dispatch_session(std::uint64_t session_id) {
     return dispatch_session(session_id, scratch);
 }
 
-DispatchReport BusEngine::dispatch_session(std::uint64_t session_id, DispatchScratch& scratch) {
+DispatchReport BusEngine::dispatch_session(std::uint64_t session_id, DispatchScratch& scratch, bool replay_only) {
     DispatchReport rep;
     const std::uint64_t now_ms = clock_.now_ms();
     scratch.req.session_id = 0;
@@ -2105,7 +2105,7 @@ DispatchReport BusEngine::dispatch_session(std::uint64_t session_id, DispatchScr
             rep.status = rs;
             return rep;
         }
-        if (const auto dit = drivers_.find(session_id); dit != drivers_.end() && dit->second.not_ready) {
+        if (const auto dit = drivers_.find(session_id); !replay_only && dit != drivers_.end() && dit->second.not_ready) {
             rep.status = Status::Ok();
             return rep;  // no take and no commit until the next poll says the driver takes a prompt
         }
@@ -2175,7 +2175,7 @@ DispatchReport BusEngine::dispatch_session(std::uint64_t session_id, DispatchScr
                     any_held = true;
                     break;
                 }
-                if (m.to_session == session_id &&
+                if (m.to_session == session_id && (!replay_only || m.replay_order != 0) &&
                     (m.stage == MessageStage::Queued || m.stage == MessageStage::WakeFailed) &&
                     !(fast_turn_open && m.from_timer)) {
                     any_for_sess = true;
@@ -2252,7 +2252,7 @@ DispatchReport BusEngine::dispatch_session(std::uint64_t session_id, DispatchScr
             // Order candidates before checking holds, so older ordinary mail cannot hide a cut replay.
             std::vector<BusMessage*> candidates;
             for (auto& m : st.messages) {
-                if (m.to_session != session_id) continue;
+                if (m.to_session != session_id || (replay_only && m.replay_order == 0)) continue;
                 if (m.stage != MessageStage::Queued && m.stage != MessageStage::WakeFailed &&
                     !(fault_ == BusFault::DeliverWhileOff && m.stage == MessageStage::Held)) {
                     continue;
@@ -2265,8 +2265,8 @@ DispatchReport BusEngine::dispatch_session(std::uint64_t session_id, DispatchScr
             bool timer_in_batch = false;
             for (BusMessage* candidate : candidates) {
                 auto& m = *candidate;
-                // Only restored mail can cross the ordinary driver queue boundary.
-                if (!batch.empty() && batch.front()->replay_order != 0 && m.replay_order == 0) break;
+                // One durable priority per handoff. A lower rank must not ride a higher rank past the driver queue.
+                if (!batch.empty() && batch.front()->replay_order != m.replay_order) break;
                 if (fault_ != BusFault::DeliverWhileOff) {
                     const std::string hr = compute_hold_reason(st, *sess, avail_, now_ms,
                                                                m.from_timer && !drv.driver_running, m.from_ai, false,
@@ -2541,6 +2541,21 @@ Status BusEngine::record_unrecorded_finish_locked(std::uint64_t session_id) {
     const Status st = record_finish_locked(session_id, it->second, ignored);
     if (st.ok) unrecorded_finishes_.erase(it);
     return st;
+}
+
+std::size_t BusEngine::dispatch_cut_replays() {
+    std::set<std::uint64_t> sessions;
+    for (const auto& mail : snapshot().messages) {
+        if (!mail.replay_order || !mail.to_session) continue;
+        if (mail.stage == MessageStage::Queued || mail.stage == MessageStage::Held ||
+            mail.stage == MessageStage::WakeFailed) {
+            sessions.insert(mail.to_session);
+        }
+    }
+    std::size_t total = 0;
+    DispatchScratch scratch;
+    for (const auto id : sessions) total += dispatch_session(id, scratch, /*replay_only=*/true).attempted_messages;
+    return total;
 }
 
 std::size_t BusEngine::dispatch_all() {

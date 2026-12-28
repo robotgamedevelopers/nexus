@@ -196,6 +196,7 @@ void DriverSessionManager::before_queued_open(Runtime& rt) {
         return;
     }
     if (!take.join_next || queue.front().shown) return;     // one shown already opens alone, with no second entry
+    if (std::any_of(queue.begin(), queue.end(), [](const auto& prompt) { return prompt.resumes_stopped_session; })) return;
     std::string text;
     std::size_t left = join_persons_prompts(rt, take.join, text);
     std::deque<SessionSnapshot::QueuedPrompt> rest;

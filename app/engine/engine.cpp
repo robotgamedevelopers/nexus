@@ -3553,6 +3553,7 @@ void UnifiedServerEngine::close() {
     bus_scanner_.reset();
     bus_backend_.reset();
     driver_polling_ = {};
+    startup_replay_offered_ = false;
     // Reap owned children, leaving the manager available to refuse late starts.
     // Detached drivers belong to the handover.
     if (drivers_) drivers_->shutdown();
@@ -4376,6 +4377,10 @@ bool UnifiedServerEngine::drivers_at_work() const {
 std::size_t UnifiedServerEngine::tick_bus() {
     if (secrets_) secrets_->tick();
     if (!bus_) return 0;
+    // A recovered driver can drain its durable queue on this tick. Offer the already-restored mail first,
+    // including mail from a previous restart that ended after acknowledging the recovery marker.
+    std::size_t progressed = 0;
+    if (!std::exchange(startup_replay_offered_, true)) progressed = bus_->dispatch_cut_replays();
     if (drivers_) {
         if (const auto provisioned = provision_window_sessions(); !provisioned.is_ok()) {
             std::fprintf(stderr, "nexus engine: session creation needs recovery: %s\n",
@@ -4461,7 +4466,7 @@ std::size_t UnifiedServerEngine::tick_bus() {
     retry_failed_login_seed_notice();
     if (legacy_account_homes_left_) legacy_account_homes_left_ = !move_legacy_account_homes();
     (void)announce_bus_set_aside();
-    std::size_t progressed = pump_seat_endpoints();
+    progressed += pump_seat_endpoints();
     progressed += bus_->tick();
     progressed += bus_->dispatch_all();
     return progressed;

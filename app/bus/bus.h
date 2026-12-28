@@ -146,7 +146,8 @@ public:
 
     // Dispatch & A8 vendor turn reconciliation (#1016 §3.5)
     DispatchReport dispatch_session(std::uint64_t session_id);
-    DispatchReport dispatch_session(std::uint64_t session_id, DispatchScratch& scratch);
+    DispatchReport dispatch_session(std::uint64_t session_id, DispatchScratch& scratch, bool replay_only = false);
+    std::size_t dispatch_cut_replays();
     std::size_t dispatch_all();
     Status confirm_vendor_turn(std::uint64_t session_id, std::uint64_t attempt_id, std::string vendor_turn_id);
     Status on_driver_exit(std::uint64_t session_id);
