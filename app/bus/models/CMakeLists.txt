@@ -188,6 +188,8 @@ app_bus_tlc(app_bus_tlc_restart_siblingwaits AppRestart witnesses/WAppRestartSib
             PROPERTY NothingStartsStopped)
 app_bus_tlc(app_bus_tlc_restart_promptdropped AppRestart witnesses/WAppRestartPromptDropped.cfg invariant
             PROPERTY PromptKept)
+app_bus_tlc(app_bus_tlc_restart_refusalcounts AppRestart witnesses/WAppRestartRefusalCounts.cfg invariant
+            PROPERTY RefusalKeepsWork)
 app_bus_tlc(app_bus_tlc_restart_nologin AppRestart witnesses/WAppRestartNoLogin.cfg invariant
             PROPERTY OnlyThroughGate)
 
