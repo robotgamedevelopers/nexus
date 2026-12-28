@@ -387,15 +387,18 @@ void test_darwin_executable_mapping(const fs::path& library) {
     const ScopedUniqueTempDir scratch("nexus-wall-map");
     const fs::path login = scratch.path / "login";
     const fs::path seat = login / "seat";
+    const fs::path denied_child = seat / "denied";
     const fs::path temporary = scratch.path / "tmp";
     const fs::path standins = scratch.path / "standins";
     const fs::path project = scratch.path / "project";
     const fs::path prohibited = scratch.path / "prohibited";
-    for (const auto& directory : {seat, temporary, standins, project, prohibited}) fs::create_directories(directory);
+    for (const auto& directory : {denied_child, temporary, standins, project, prohibited}) {
+        fs::create_directories(directory);
+    }
     const bool standins_ready = write_ssh_stand_ins(standins.string()).ok;
     CHECK(standins_ready);
     if (!standins_ready) return;
-    for (const auto& directory : {project, prohibited}) {
+    for (const auto& directory : {seat, project, denied_child, prohibited}) {
         fs::copy_file(library, directory / kMappingFixtureFile);
         const int baseline = load_mapping_fixture(directory);
         CHECK(baseline == 0);
@@ -411,14 +414,18 @@ void test_darwin_executable_mapping(const fs::path& library) {
     spec.tmp_dir = temporary.string();
     spec.cwd = spec.ai_home;
     spec.extra_read_dirs = {fs::path(self).parent_path().string(), project.string()};
+    spec.inner_deny_dirs = {denied_child.string()};
     spec.ssh_stand_in_dir = standins.string();
-    spec.argv = {self, "--probe", "load-mapping-fixture", project.string()};
-    const auto allowed = run_walled(spec);
-    CHECK_DETAIL(allowed.launched && allowed.exit_code == 0, allowed.stderr_text);
-
-    spec.argv.back() = prohibited.string();
-    const auto denied = run_walled(spec);
-    CHECK_DETAIL(denied.launched && denied.exit_code == kMappingDenied, denied.stderr_text);
+    const auto expect_mapping = [&](const fs::path& directory, int expected) {
+        spec.argv = {self, "--probe", "load-mapping-fixture", directory.string()};
+        const auto result = run_walled(spec);
+        CHECK_DETAIL(result.launched && result.exit_code == expected,
+                     directory.filename().string() + ": " + result.stderr_text);
+    };
+    expect_mapping(seat, 0);
+    expect_mapping(project, 0);
+    expect_mapping(denied_child, kMappingDenied);
+    expect_mapping(prohibited, kMappingDenied);
 }
 #endif
 
