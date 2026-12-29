@@ -493,6 +493,49 @@ void test_outage_catchup_and_compaction_snapshot_fallback() {
     CHECK(!win.get("cards", "evil").has_value());
 }
 
+// The store moves on each time the snapshot is read, further than its history goes back: no try holds everything, and an
+// empty one is never sent in its place.
+void test_a_snapshot_that_could_not_be_read_blanks_no_window() {
+    store_ns::MemFs fs;
+    store_ns::OpenOptions sopt;
+    sopt.max_history_entries = 2;
+    std::unique_ptr<store_ns::Store> store;
+    CHECK(store_ns::Store::open(fs, "s-moving", sopt, store).is_ok());
+    const auto put = [&](const std::string& key) {
+        CHECK(store->transact([&](store_ns::Transaction& tx) { return tx.put("cards", key, bytes_of(key)); }).is_ok());
+    };
+    for (int i = 0; i < 6; ++i) put("c" + std::to_string(i));
+
+    bool moving = false;
+    int more = 0;
+    sync_ns::ServerOptions opt;
+    opt.expose_kind = [&](std::string_view) {
+        for (int i = 0; moving && i < 4; ++i) put("more" + std::to_string(more++));
+        return true;
+    };
+    sync_ns::MemoryChannelPair channels;
+    sync_ns::ServerSync srv(*store, channels.server_side(), opt);
+    CHECK(srv.start().is_ok());
+    sync_ns::WindowSync win(channels.window_side());
+    pump(srv, win);
+    CHECK(win.ready() && win.list("cards").size() == 6 && win.snapshots_applied() == 1);
+
+    moving = true;
+    win.on_link_reconnected();
+    CHECK(win.send_hello(true).is_ok());
+    const auto asked = srv.tick();
+    CHECK(asked.code == sync_ns::Code::Failed);
+    CHECK(more >= 4 && srv.snapshots_sent() == 1);
+    CHECK(win.tick().is_ok());
+    CHECK(win.list("cards").size() == 6 && win.snapshots_applied() == 1);
+
+    // The link ended with that step (engine.cpp step_link); on the next one the window asks again.
+    moving = false;
+    win.on_link_reconnected();
+    pump(srv, win);
+    CHECK(win.ready() && win.list("cards").size() == 6u + static_cast<std::size_t>(more));
+}
+
 void test_reconnect_supersedes_refused_resync() {
     sync_ns::MemoryChannelPair link;
     FlakyTransport writer(link.window_side());
@@ -4191,6 +4234,7 @@ int main(int argc, char** argv) {
         test_peer_filter_on_wire();
         test_kind_filter_snapshot_delta_and_resume();
         test_outage_catchup_and_compaction_snapshot_fallback();
+        test_a_snapshot_that_could_not_be_read_blanks_no_window();
         test_reconnect_supersedes_refused_resync();
         test_catch_up_mark();
         test_handover_zero_resync_and_idempotent_commands();
