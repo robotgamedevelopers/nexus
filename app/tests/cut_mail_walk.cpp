@@ -425,6 +425,87 @@ int held_replay_case(bool resume) {
     return 0;
 }
 
+int bus_owned_held_replay_case() {
+    bool refuse = true;
+    unsigned start_checks = 0;
+    World w;
+    const auto fail = [](const char* why) {
+        std::fprintf(stderr, "cut_mail_walk: %s\n", why);
+        return 1;
+    };
+    if (!w.first_open()) return fail("cannot open fixture");
+    w.settle();
+    constexpr auto mail = "BUS-OWNED-REPLAY-A";
+    constexpr auto person = "PERSON-RESUMES-REFUSED-START";
+    constexpr auto fresh = "NEW-RETRY-B";
+    const auto send = [&](const char* text) {
+        bus::SendRequest req;
+        req.from_session = w.from;
+        req.to = "wren";
+        req.subject = "retry";
+        req.body = text;
+        return w.bus->send(req);
+    };
+    const auto a = send(mail);
+    if (!a.status.ok) return fail("opener refused");
+    w.settle();
+    const auto turn = w.mgr->session(w.sid)->open_turn;
+    if (turn == 0 || w.prompts.size() != 1 || w.prompts.front().find(mail) == std::string::npos)
+        return fail("opener was not written");
+    if (!w.bus->stop_by_person("wren").ok || !w.mgr->blank_slate(w.sid).is_ok() ||
+        w.mgr->session(w.sid)->open_turn != turn || !w.restart(false))
+        return fail("cannot cut the turn before its stop is answered");
+    w.settle();  // The startup offer cannot take A while /stop holds it.
+    const auto stopped = w.bus->snapshot();
+    const auto replay = std::find_if(stopped.messages.begin(), stopped.messages.end(), [&](const auto& m) {
+        return m.id == a.message_id;
+    });
+    if (!w.bus->stopped("wren") || !w.mgr->session(w.sid)->queue.empty() ||
+        replay == stopped.messages.end() || !replay->given_again || replay->replay_order == 0 || replay->attempt != 0)
+        return fail("expected warned replay on the bus and no driver queue owner");
+
+    w.mgr->set_start_refusal([&](const drivers::SessionConfig&) {
+        ++start_checks;
+        return refuse ? std::string("fixture refuses the start") : std::string();
+    });
+    if (!w.mgr->submit_prompt(w.sid, person, nullptr, false, w.clock.now_ms()).is_ok())
+        return fail("could not accept the prompt that lifts stop");
+    const auto& queue = w.mgr->session(w.sid)->queue;
+    if (!w.mgr->start_is_refused(w.sid) || queue.size() != 1 || queue.front().text != person ||
+        !queue.front().resumes_stopped_session || !w.bus->prompted_by_person("wren").ok)
+        return fail("expected only the stop-lifting prompt to be queued after refusal");
+    w.settle();
+    const auto before = start_checks;
+    const auto spawns = w.host.spawned_specs().size();
+    refuse = false;
+    w.settle();
+    if (start_checks != before || w.prompts.size() != 1 || !w.mgr->start_is_refused(w.sid))
+        return fail("old replay retried the refused start without fresh mail");
+    if (!send(fresh).status.ok) return fail("fresh mail refused");
+    w.settle();
+    if (w.host.spawned_specs().size() != spawns + 1 || w.mgr->start_is_refused(w.sid))
+        return fail("fresh mail did not retry the refused start once");
+
+    for (int i = 0; i < 3; ++i) {
+        proto::Done done;
+        done.turn = w.mgr->session(w.sid)->open_turn;
+        if (!done.turn) break;
+        done.outcome = proto::Outcome::Ok;
+        w.host.enqueue_stdout_all(proto::encode_driver_message(done));
+        w.settle();
+    }
+    std::string writes;
+    for (std::size_t i = 1; i < w.prompts.size(); ++i) writes += w.prompts[i] + "\n";
+    const auto p = writes.find(person);
+    const auto again = writes.find(mail);
+    const auto b = writes.find(fresh);
+    if (b == std::string::npos || p >= again || again >= b || writes.rfind(person) != p ||
+        writes.rfind(mail) != again || writes.rfind(fresh) != b ||
+        writes.find(a.message_id, p) >= b || writes.find("this message is given to you again", again) >= b)
+        return fail("expected one stop-lifting prompt, one warned replay, then one fresh message");
+    return 0;
+}
+
 const char* tb(bool b) { return b ? "TRUE" : "FALSE"; }
 
 }  // namespace
@@ -433,6 +514,8 @@ int main(int argc, char** argv) {
     if (argc == 2 && std::strcmp(argv[1], "--large-replay") == 0) return large_replay_case();
     if (argc == 2 && std::strcmp(argv[1], "--held-replay") == 0)
         return held_replay_case(false) || held_replay_case(true);
+    if (argc == 2 && std::strcmp(argv[1], "--bus-owned-held-replay") == 0)
+        return bus_owned_held_replay_case();
     if (argc == 2 && std::strcmp(argv[1], "--order") == 0) {
         bool ok = true;
         for (bool held : {false, true}) {
