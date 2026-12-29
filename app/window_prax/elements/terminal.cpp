@@ -180,17 +180,19 @@ public:
     }
 
     // Every key and text the game has no binding for is the program's; on a Mac, Command's are the window's but those the
-    // view has a use for (docs/ui-spec/11-toolkit.md 11.14).
+    // view has a use for (docs/ui-spec/11-toolkit.md 11.14). Command-Up and Command-Down are the session menu's, and on a terminal they do nothing.
     bool keyboard(const Frame& f, const PrAppEvent& e) const override {
         if (view_ == nullptr || node_ == kPrLayoutNodeNone || !f.has_keyboard(node_)) return false;
+        const auto held = static_cast<PrAppModifierFlags>(e.modifiers & ~PrAppModifierFlag_CapsLock);
+        if (e.kind == PrAppEventKind_KeyDown && held == PrAppModifierFlag_Super &&
+            (e.keyboard.key == PrAppKey_Up || e.keyboard.key == PrAppKey_Down)) {
+            return false;
+        }
 #if defined(__APPLE__)
         if ((e.modifiers & PrAppModifierFlag_Super) != 0 && e.kind == PrAppEventKind_KeyDown) {
             const auto k = e.keyboard.key;
-            return k == 'C' || k == 'V' || k == PrAppKey_Left || k == PrAppKey_Right || k == PrAppKey_Up ||
-                   k == PrAppKey_Down || k == PrAppKey_Backspace;
+            return k == 'C' || k == 'V' || k == PrAppKey_Left || k == PrAppKey_Right || k == PrAppKey_Backspace;
         }
-#else
-        (void)e;
 #endif
         return true;
     }
