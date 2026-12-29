@@ -886,7 +886,7 @@ private:
         std::uint64_t delivery_only_answer_turn = 0;
         // The live driver can still answer while it closes. A cold open has the durable write intent.
         std::uint64_t uncertain_person_turn = 0;
-        std::uint64_t person_write_buffered_end = 0;
+        std::uint64_t prompt_write_buffered_end = 0;
         bool read_predates_prompt() const {
             // A refused intent can leave the released frame waiting for another poll.
             return snap.deferred_person_prompt.has_value() || snap.deferred_bus_prompt.has_value() ||
