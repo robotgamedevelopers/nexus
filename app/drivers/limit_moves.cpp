@@ -35,7 +35,7 @@ void DriverSessionManager::hold_at_limit(Runtime& rt, bool of_model, std::uint64
                 if (entry.turn == turn && entry.kind == SessionSnapshot::TranscriptItem::Kind::UserPrompt && !entry.peer && !given_back(entry.text))
                     request = SessionSnapshot::QueuedPrompt{entry.text};
             }
-            if (!request) request = SessionSnapshot::QueuedPrompt{std::string(kInterruptedPrompt), false, true};
+            if (!request) request = SessionSnapshot::QueuedPrompt::go_on(std::string(kInterruptedPrompt));
         }
         request->shown = true;
         request->unfinished = true;
@@ -52,9 +52,20 @@ void DriverSessionManager::hold_at_limit(Runtime& rt, bool of_model, std::uint64
             limit.tried.push_back(snap.config.account);
         limit.waits = limit_chooser_ && !snap.account_pinned ? Waits::Account : Waits::Left;
     }
+    if (of_model && turn != 0 && !snap.config.model.empty() && rt.settings.model != snap.config.model) {
+        // The turn ran on the model its driver was last told. The person has chosen another since: that choice stands, and
+        // the request goes on with it. The default is none: a driver with child agents cannot be told to go back to it.
+        limit = {};
+        return;
+    }
     if (limit.waits != Waits::Left) return;
     limit.tried.clear();
     if (turn == 0) limit = {};     // nothing was refused that could go on
+}
+
+// Another model is what a model's limit waits for, also while the server has still to choose one.
+void DriverSessionManager::model_chosen(SessionSnapshot& snap) {
+    if (snap.limit.of_model && snap.limit.waits != Waits::No) snap.limit = {};
 }
 
 bool DriverSessionManager::release_limit(SessionSnapshot& snap) {

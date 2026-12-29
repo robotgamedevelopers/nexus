@@ -279,6 +279,7 @@ Bytes serialize_session(const SessionSnapshot& s, bool with_transcript,
         if (q.replay_order != 0) qo["replay_order"] = JsonValue(q.replay_order);
         if (q.resumes_stopped_session) qo["resumes_stopped_session"] = true;
         if (q.unfinished) qo["unfinished"] = true;
+        if (q.goes_on) qo["goes_on"] = true;
         return qo;
     };
     const auto append_queued = [&](const SessionSnapshot::QueuedPrompt& q) { qa.emplace_back(queued_json(q)); };
@@ -615,6 +616,7 @@ Status deserialize_session(ByteSpan raw, SessionSnapshot& out, bool* has_transcr
                 qp.timer_only = item.get_bool("timer_only").value_or(false);
                 qp.replay_order = item.get_u64("replay_order").value_or(0);
                 qp.resumes_stopped_session = item.get_bool("resumes_stopped_session").value_or(false);
+                qp.goes_on = item.get_bool("goes_on").value_or(false);
                 qp.restored_opener = !qp.is_wake && qp.shown && (!qp.is_peer || (qp.give == 0 && !qp.timer_only)) &&
                                      item.get_bool("opener").value_or(false);
                 if (item.get("bus_shown") != nullptr) {
@@ -1944,7 +1946,7 @@ Status DriverSessionManager::recover_from_store(
             // The request a limit cut is itself what goes on.
             const bool told = !s.queue.empty() && (s.queue.front().is_wake || s.queue.front().unfinished);
             if ((told ? faults_.go_on_twice : cut) && !s.await_person && stop_rule::opensByItself(s.stopped_by_person)) {
-                s.queue.push_front(SessionSnapshot::QueuedPrompt{std::string(kInterruptedPrompt), false, true});
+                s.queue.push_front(SessionSnapshot::QueuedPrompt::go_on(std::string(kInterruptedPrompt)));
                 mutated = true;
             }
             mutated = mutated || s.child_count != 0 || s.go_on_owed || s.sign_in_go_on_owed;
@@ -3318,6 +3320,7 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
             waits.bus_shown = queued->bus_shown;
             waits.resumes_stopped_session = queued->resumes_stopped_session;
         }
+        waits.goes_on = queued != nullptr ? queued->goes_on : is_wake;
         waits.give = attempt;
         waits.timer_only = timer_only;
         waits.replay_order = replay_order;
@@ -3744,10 +3747,8 @@ Status DriverSessionManager::drain_queue_internal(Runtime& rt, std::uint64_t now
         end_refused_driver(rt);
         // The goal the person's stop ended is cleared in the harness right before their next prompt, as its own command,
         // once to a driver before each prompt: until the harness has carried it out it is owed before the one after too.
-        // Another AI's message does not wait for it; nexus's own "go on" does, or the AI would go on with that goal.
-        const auto& front = rt.snap.queue.front();
-        const bool goes_on = front.is_wake && (front.text == kInterruptedPrompt || front.text == kSignInResumes || front.text == kCreditsResume);
-        if (rt.snap.goal_clear_owed && !rt.goal_clear_tried && (persons || goes_on) &&
+        // Another AI's message does not wait for it; a wake to go on does, or the AI would go on with that goal.
+        if (rt.snap.goal_clear_owed && !rt.goal_clear_tried && (persons || rt.snap.queue.front().goes_on) &&
             !(rt.snap.queue.front().command && rt.snap.queue.front().text == kGoalClear)) {
             SessionSnapshot::QueuedPrompt clear{std::string(kGoalClear), false, false, true};
             clear.command = true;
@@ -4944,7 +4945,7 @@ Status DriverSessionManager::send_automated_wake(const std::string& session_id, 
     const bool prev_driver_down = rt.snap.driver_down;
     rt.snap.driver_down = false;
     const std::uint64_t next_turn = rt.snap.next_turn;
-    Status os = open_turn_internal(rt, std::move(prompt), true, now_ms, turn_out);
+    Status os = open_go_on(rt, std::move(prompt), now_ms, turn_out);
     if (!os.is_ok() && rt.snap.next_turn == next_turn) {
         rt.snap.driver_down = prev_driver_down;
     }
@@ -5095,7 +5096,7 @@ Status DriverSessionManager::send_held_wake(Runtime& rt, std::uint64_t now_ms) {
         return Status::ok();
     }
     if (rt.adapter && rt.adapter->adopts_own_turn()) return adopt_own_turn(rt, rt.snap.held_wake, now_ms);
-    Status os = open_turn_internal(rt, rt.snap.held_wake, true, now_ms, nullptr);
+    Status os = open_go_on(rt, rt.snap.held_wake, now_ms);
     if (os.message() == kPromptLineTooLarge || os.message() == kSessionRecordTooLarge) {
         rt.snap.held_wake.clear();
         rt.snap.wake_pending = false;
@@ -5241,7 +5242,7 @@ Status DriverSessionManager::resume_after_sign_in(const std::string& session_id,
         // prompt behind the rest).
         if (!rt.snap.queue.empty()) return drain_queue_internal(rt, now_ms);
         if (rt.snap.wake_pending) {
-            return open_go_on(rt, kSignInResumes, now_ms);
+            return open_go_on(rt, std::string(kSignInResumes), now_ms);
         }
         return go_on_if_due(rt, now_ms);
     }
@@ -5284,8 +5285,7 @@ std::vector<std::string> DriverSessionManager::clear_account_sign_in_hold(std::s
             }
             (void)drain_queue_internal(rt, now_ms);
             if (rt.snap.open_turn == 0 && rt.snap.wake_pending && rt.snap.queue.empty()) {
-                if (rt.snap.goal_clear_owed) (void)open_go_on(rt, kSignInResumes, now_ms);
-                else (void)send_automated_wake(sid, std::string(kSignInResumes), now_ms);
+                (void)send_automated_wake(sid, std::string(kSignInResumes), now_ms);
             }
         }
         // Released: its own hold lifted (its turn may open only once the refused driver is reaped), or a turn opened.
@@ -6597,7 +6597,7 @@ Status DriverSessionManager::check_session_credit_reset(const std::string& sessi
         // tests/server/supervisor_test.cpp:3396-3410).
         if (!rt.snap.held_wake.empty()) {
             if (rt.proc && rt.adapter->adopts_own_turn()) return adopt_own_turn(rt, rt.snap.held_wake, now_ms);
-            return open_turn_internal(rt, rt.snap.held_wake, true, now_ms, nullptr);
+            return open_go_on(rt, rt.snap.held_wake, now_ms);
         }
         const auto kept = std::find_if(rt.snap.queue.begin(), rt.snap.queue.end(),
                                        [](const SessionSnapshot::QueuedPrompt& q) { return q.is_wake; });
@@ -6607,7 +6607,7 @@ Status DriverSessionManager::check_session_credit_reset(const std::string& sessi
             rt.snap.queue.push_front(std::move(wake));
             return drain_queue_internal(rt, now_ms);
         }
-        return open_go_on(rt, kCreditsResume, now_ms);
+        return open_go_on(rt, std::string(kCreditsResume), now_ms);
     }
     if (Status ps = persist_session(rt.snap); !ps.is_ok()) return ps;
     // The prompts kept while the credits were out.
@@ -6853,7 +6853,7 @@ Status DriverSessionManager::apply_model_effort_command(const std::string& sessi
     const auto previous_continuing = rt.snap.growing_continuing;
     const auto previous_transcript_size = rt.snap.transcript.size();
     const auto limit = rt.snap.limit;
-    if (limit.of_model && its_model != previous_model) (void)release_limit(rt.snap);     // as set_model_and_effort
+    if (its_model != previous_model) model_chosen(rt.snap);     // as set_model_and_effort
     const auto status = append_answer(session_id, notice);
     if (!status.is_ok()) {
         rt.snap.limit = limit;

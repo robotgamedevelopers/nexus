@@ -321,6 +321,30 @@ void test_let_loose_with_a_kept_wake() {
     CHECK(r.snap().queue.size() == 1 && r.snap().queue.front().is_wake && !r.snap().queue.front().unfinished);
 }
 
+// A model the person chose stands, whether they chose it before the refusal, before the server had chosen, or by typing it:
+// the request goes once on it, and nothing is said of a switch. Out of that one too, the usual rule holds.
+void test_a_model_chosen_meanwhile() {
+    for (const char* model : {"opus", "sonnet"}) {
+        for (const bool before : {true, false}) {
+            Rig r;
+            r.send("words-one");
+            if (before) CHECK(r.mgr->apply_model_effort_command("1", true, model, "high").is_ok());
+            r.limit(kResetS, "seven_day_fable");
+            if (!before) {
+                CHECK(r.snap().limit.waits == Waits::Model);
+                CHECK(r.mgr->set_model_or_effort("1", true, model).is_ok());
+            }
+            CHECK(r.snap().limit.idle() && r.mgr->limits_to_choose().empty() && !r.snap().credits.out());
+            (void)r.mgr->check_reset_auto_wakes(++r.now);
+            r.poll(3);
+            CHECK(r.snap().open_turn != 0 && r.sent(kUnfinished) == 1 && r.snap().queue.empty());
+            CHECK(r.snap().config.model == model && r.shown().find("Switched") == std::string::npos);
+            r.limit(kResetS, "seven_day_fable");
+            CHECK(r.snap().limit.waits == Waits::Model && r.mgr->limits_to_choose().size() == 1);
+        }
+    }
+}
+
 // A cleared conversation is on the account the person named still; a closed one waits for nothing.
 void test_cleared_and_closed() {
     Rig r;
@@ -401,6 +425,7 @@ int main() {
     test_the_persons_model(false);
     test_the_persons_model(true);
     test_let_loose_with_a_kept_wake();
+    test_a_model_chosen_meanwhile();
     test_cleared_and_closed();
     test_pinned();
     test_dies_at_every_step();
