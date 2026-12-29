@@ -48,6 +48,8 @@ struct Owed {
     std::vector<std::string> waiting;
     std::vector<std::string> queued;
     std::uint64_t working = 0;
+    std::uint64_t goal_turn = 0;                 // the continuation is a goal command
+    std::set<std::uint64_t> waiting_goals, queued_goals;  // which of them are
 };
 
 Status decode_owed(const std::string& key, const store::Bytes& raw, Owed& out) {
@@ -83,7 +85,25 @@ Status decode_owed(const std::string& key, const store::Bytes& raw, Owed& out) {
         if (!str(p)) return Status::Corrupt(where + " is short of its queued prompts");
     }
     if (!u64(out.working)) return Status::Corrupt(where + " is short");
+    if (v.minor == 0) return Status::Ok();
+    if (!u64(out.goal_turn)) return Status::Corrupt(where + " is short");
+    for (auto [of, most] : {std::pair{&out.waiting_goals, n}, std::pair{&out.queued_goals, m}}) {
+        std::uint64_t goals = 0;
+        if (!u64(goals) || goals > most) return Status::Corrupt(where + " is short of its goals");
+        for (; goals != 0; --goals) {
+            std::uint64_t place = 0;
+            if (!u64(place) || place >= most) return Status::Corrupt(where + " names a goal it does not hold");
+            of->insert(place);
+        }
+    }
     return Status::Ok();
+}
+
+// A goal command as v2's queue holds one (app/drivers/goal_command.cpp).
+Queued goal_command(const std::string& text, bool shown) {
+    Queued q{text, false, false, shown};
+    q.command = true;
+    return q;
 }
 
 std::string str_of(const store::Bytes& b) { return std::string(b.begin(), b.end()); }
@@ -482,8 +502,12 @@ private:
             const bool told = (!o.waiting.empty() && o.waiting.front() == kV1SwitchedPrompt) ||
                               std::find(o.waiting.begin(), o.waiting.end(), kV1InterruptedPrompt) != o.waiting.end();
             if (o.open_turn == 0 && !o.continuation.empty()) {
-                front.push_back(Queued{std::string(kV1ContinueNote) + o.continuation, v1_bus_prompt(o.continuation),
-                                       false, true});
+                if (o.goal_turn != 0) {
+                    front.push_back(goal_command(o.continuation, true));
+                } else {
+                    front.push_back(Queued{std::string(kV1ContinueNote) + o.continuation, v1_bus_prompt(o.continuation),
+                                           false, true});
+                }
                 ++rep_.shown_prompts;
             } else if ((o.open_turn != 0 || o.working != 0) && !told) {
                 if (o.open_turn == 0) {
@@ -494,10 +518,18 @@ private:
                 }
                 if (!snap.stopped_by_person) front.push_back(Queued{std::string(kV1InterruptedPrompt), false, true});
             }
-            for (const std::string& p : o.waiting) {
+            for (std::size_t i = 0; i < o.waiting.size(); ++i) {
+                const std::string& p = o.waiting[i];
                 if (p.compare(0, kV1PendingGoalClear.size(), kV1PendingGoalClear) == 0) {
-                    rep_.notices.push_back("session " + id + ": v1's pending goal clear was not given (goals are not "
-                                           "carried): " + p.substr(kV1PendingGoalClear.size()));
+                    // The person's stop ended the goal, and the harness is told so before their next prompt: v2's own mark for it.
+                    snap.goal_clear_owed = drivers::harness_holds_goals(snap.config.harness);
+                    snap.goal.clear();
+                    snap.goal_next_ms = 0;
+                    continue;
+                }
+                if (o.waiting_goals.count(i) != 0) {
+                    front.push_back(goal_command(p, true));
+                    ++rep_.shown_prompts;
                     continue;
                 }
                 // The server's own words are no person's prompt. An AI is not told to go on with work the person stopped
@@ -510,8 +542,9 @@ private:
                 front.push_back(Queued{p, v1_bus_prompt(p), false, true});
                 ++rep_.shown_prompts;
             }
-            for (const std::string& p : o.queued) {
-                front.push_back(Queued{p, v1_bus_prompt(p), false, false});
+            for (std::size_t i = 0; i < o.queued.size(); ++i) {
+                const std::string& p = o.queued[i];
+                front.push_back(o.queued_goals.count(i) != 0 ? goal_command(p, false) : Queued{p, v1_bus_prompt(p), false, false});
                 ++rep_.person_prompts;
             }
         }

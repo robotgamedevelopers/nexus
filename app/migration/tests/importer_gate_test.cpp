@@ -12,7 +12,7 @@
 //                     none is left gated; birch's record has v1's open turn and, in its queue, the word to go on and
 //                     the waiting prompts (alder's message as peer), shown, then the person's queued prompt, not
 //                     shown; the request that turn was continuing is not sent again, the message written in it is; the
-//                     goal clear is dropped with a notice; alder's queue is the person's queued prompt, not shown; the
+//                     goal clear is owed as v2 owes one; alder's queue is the person's queued prompt, not shown; the
 //                     held message is Queued in the bus and its v1 entry gone; no import.v1_pending record is left
 //   as_v1_starts      a request still to be continued goes with v1's words; an AI working with no turn open is owed the
 //                     word, and told to go on; an archived session is given nothing, and its held mail stays Held
@@ -272,9 +272,7 @@ void gate() {
     check(rep.person_prompts == 2, "alder's and birch's queued prompts (" + std::to_string(rep.person_prompts) + ")");
     check(rep.held_messages == 1, "the held message put into the bus");
     for (const std::string& n : rep.notices) std::printf("the release says: %s\n", n.c_str());
-    check(rep.notices.size() == 2 && rep.notices[0].find("NO DEFINITION: alder, birch") == 0 &&
-              rep.notices[1].find("goal") != std::string::npos && rep.notices[1].find(kGoalClearText) != std::string::npos,
-          "that this v1 names no profile is said first; the goal clear is dropped with a notice");
+    check(rep.notices.size() == 1 && rep.notices[0].find("NO DEFINITION: alder, birch") == 0, "that this v1 names no profile is said");
 
     auto os = store::make_os_fs();
     std::unique_ptr<store::Store> st;
@@ -307,6 +305,7 @@ void gate() {
               birch.last_return_notice.find("RETURNED: nexus-server restarted") == 0,
           "birch's open turn is cut, and the word of it owed, as v2's own restart does");
     check(birch.transcript.size() == birch_imported.transcript.size(), "birch's transcript is as imported");
+    check(birch.goal_clear_owed && birch.goal.empty(), "the goal the person's stop ended is cleared before their next prompt");
     const std::vector<std::pair<std::string, std::pair<bool, bool>>> want{
         {fixture_turn_mail_entry().bus_prompt + std::string(kV1ReplayNote), {true, true}},
         {fixture_waiting_peer_prompt(), {true, true}},
@@ -479,6 +478,63 @@ private:
     int nth_;
     bool armed_ = false;
 };
+
+// Goals: the request of a goal's turn, and the goal commands among what waits, go as the harness's own commands, as they are; what
+// nexus says of a continuation is not put before one. A goal nexus gives again goes on, and one that went with its conversation is said.
+void goals_go_on() {
+    TempDir t;
+    const std::string v1 = t.path + "/v1", to = t.path + "/v2";
+    V1StoreState from = fixture_store_for_gate();
+    V1Session& b = from.sessions[2];
+    b.driver.open_turn = 0;
+    b.driver.continuation_prompt = "/goal Mend the fence.";
+    b.driver.goal_turn = true;
+    b.driver.waiting = {fixture_waiting_peer_prompt(), "/goal Then the roof.", "And the shed roof."};
+    b.driver.waiting_goals = {1};
+    b.queue = {"Then the hedge.", "/goal Last, the gate."};
+    b.driver.queued_goals = {1};
+    b.info.goal = "Mend the fence.";     // Claude holds it, in a conversation this v1 has no files of
+    from.sessions[1].info.goal = "Paint every fence.";
+    from.sessions[1].info.goal_next_ms = kT0 + kHourMs;
+    make_v1_from(v1, from);
+    ImportOptions o;
+    o.from = v1;
+    o.to = to;
+    ImportReport irep;
+    const Status in = run_import(o, irep);
+    check(in.ok() && std::any_of(irep.notices.begin(), irep.notices.end(), [](const auto& n) {
+              return n.second.find("the goal of session 2 was held by a conversation that does not go on") == 0 &&
+                     n.second.find("fence") == std::string::npos;
+          }),
+          "the import says whose goal is to be set again, and not what it is: " + in.message);
+    GateReport rep;
+    const Status st = release(v1, to, rep);
+    check(st.ok(), "the release succeeds: " + st.message);
+    auto os = store::make_os_fs();
+    std::unique_ptr<store::Store> v2;
+    store::OpenOptions opts;
+    opts.create_if_missing = false;
+    check(store::Store::open(*os, to + "/store", opts, v2).is_ok(), "the v2 store opens");
+    if (!v2) return;
+    drivers::SessionSnapshot alder, birch;
+    for (auto [id, snap] : {std::pair{"1", &alder}, std::pair{"2", &birch}}) {
+        const auto rec = drivers::whole_session_record(*v2, id);
+        check(rec && drivers::decode_session_record(store::ByteSpan(rec->value), *snap).is_ok(), std::string("session ") + id + " decodes");
+    }
+    check(alder.goal == "Paint every fence." && alder.goal_next_ms == kT0 + kHourMs, "alder's goal is given again when v1 would have");
+    check(birch.goal.empty() && !birch.goal_clear_owed, "birch's went with its conversation, and nothing is owed there");
+    const std::vector<std::pair<std::string, std::pair<bool, bool>>> want{  // its words; a command; shown already
+        {"/goal Mend the fence.", {true, true}},    {fixture_waiting_peer_prompt(), {false, true}},
+        {"/goal Then the roof.", {true, true}},     {"And the shed roof.", {false, true}},
+        {"Then the hedge.", {false, false}},        {"/goal Last, the gate.", {true, false}},
+    };
+    check(birch.queue.size() == want.size(), "all six are in birch's queue (" + std::to_string(birch.queue.size()) + ")");
+    for (std::size_t i = 0; i < std::min(want.size(), birch.queue.size()); ++i) {
+        const auto& q = birch.queue[i];
+        check(q.text == want[i].first && q.command == want[i].second.first && q.shown == want[i].second.second && !q.is_wake,
+              "birch's queue " + std::to_string(i) + ": " + q.text.substr(0, 40));
+    }
+}
 
 void said_once() {
     for (const bool stopped : {false, true}) {
@@ -827,6 +883,7 @@ int main() {
     refused_stale();
     as_v1_starts();
     said_once();
+    goals_go_on();
     long_sessions();
     store_gone();
     made_since();

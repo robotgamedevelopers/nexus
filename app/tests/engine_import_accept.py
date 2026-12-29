@@ -789,7 +789,7 @@ def main():
     for sid, s in sessions.items():
         d, (again, rest) = s.driver, waits(sid, s)
         waiting = len(again) + len(rest) - len(kept_back(sid, s))
-        goes_on = d.goes_on and not d.goal_turn
+        goes_on = d.goes_on
         if s.info.closed or not (d.turn or d.working or goes_on or waiting or s.queue):
             continue
         owing["sessions"] += 1
