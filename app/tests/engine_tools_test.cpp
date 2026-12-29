@@ -339,7 +339,18 @@ void test_every_field_v1_had_reaches_its_handler() {
                 continue;
             }
             // nexus_ssh's vaultJob, secret and login come with their handler (row 5.4).
-            const bool same = broker::dump_json(*tool.find("inputSchema")) == broker::dump_json(*old->find("inputSchema"));
+            // {default} stands for the tool's own bound in that file, and v1 never published it (served.py).
+            std::string shape = broker::dump_json(*old->find("inputSchema"));
+            if (const auto at = shape.find("{default}"); at != std::string::npos) shape.replace(at, 9, "10800");
+            const bool same = broker::dump_json(*tool.find("inputSchema")) == shape;
+            CHECK(!has(broker::dump_json(tool), "{default}"));
+            // These say all of v1's words: how a run outlives its call, what is another's text, what list shows.
+            for (const char* whole : {"nexus_own", "nexus_ssh", "nexus_github", "nexus_bsky", "nexus_mail", "nexus_discord"}) {
+                if (name != whole) continue;
+                std::string said, was;
+                CHECK(tool.get_string("description", said) && old->get_string("description", was) && !was.empty());
+                CHECK(said == was);
+            }
             if (!same && name != "nexus_ssh") {
                 std::fprintf(stderr, "%s has another schema than v1's; missing: %s\n", name.c_str(),
                              nexus::app::test::fields_missing(*tool.find("inputSchema"), *old->find("inputSchema")).c_str());
