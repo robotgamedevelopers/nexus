@@ -9,6 +9,7 @@
 #endif
 #include "app/engine/engine.h"
 #include "app/store/fs.h"
+#include "app/sync/attention_record.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -589,8 +590,9 @@ void test_cold_window_prompt_receipt() {
     std::size_t executions = 0;
     const auto accept = [&](const sync::SyncCommand& cmd, store::Transaction& tx,
                             sync::CommandResult& answer) {
-        ++executions;
         answer.accepted = true;
+        if (cmd.name == sync::kCmdWindowView) return store::Status::ok();   // what each window says of itself as it starts
+        ++executions;
         return tx.put("turns", std::to_string(cmd.cmd_seq), cmd.payload);
     };
     std::string client_id;
