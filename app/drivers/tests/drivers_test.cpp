@@ -5481,8 +5481,8 @@ void test_h10_queue_drains_on_error_and_fifo_no_overtake() {
             CHECK(snap->driver_down);
             if (kind == 0) CHECK(snap->sign_in_held);
             if (kind == 1) CHECK(snap->credits.out());
-            CHECK(snap->queue.size() == 1);
-            CHECK(snap->queue.front().text == "prompt-B");
+            CHECK(snap->queue.size() == (kind == 0 ? 1u : 2u));    // what the limit cut waits before it
+            CHECK(snap->queue.back().text == "prompt-B");
         }
     }
 
