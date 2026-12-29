@@ -12,9 +12,9 @@
 // are hashed, and what is loaded is a private copy of them, never the path again: on Linux a sealed memfd (no write, no
 // grow, no shrink, no further seal), elsewhere a file readable by its owner alone (0600) in a directory of its own
 // (0700) that this loader makes, loads and removes. So only Linux closes the gap whole: elsewhere a program of the same
-// login could still rewrite that file between its writing and its load. macOS checks no code signature of its own here: the programs are
-// signed without the hardened runtime (core/cmake/macos_signing.cmake nexus_core_sign_program: no --options runtime),
-// so library validation is off, and the SHA-256 is the check.
+// login could still rewrite that file between its writing and its load. In a build signed by an Apple team macOS then refuses
+// it: library validation is on (core/cmake/macos_signing.cmake NEXUS_SIGN_OPTIONS), and only the team's code loads. In a
+// local or ad hoc build the SHA-256 is the only check.
 #pragma once
 
 #include "app/engine/window_painter.h"
