@@ -1554,6 +1554,8 @@ void test_session_meter_replication() {
             const auto goal = tx.put(sync_ns::kKindSessionGoal, "77",
                                      sync_ns::encode_session_goal_record({77, "ship it"}));
             if (!goal.is_ok()) return goal;
+            const auto compacting = tx.put(sync_ns::kKindSessionCompacting, "77", sync_ns::encode_session_compacting_record(77));
+            if (!compacting.is_ok()) return compacting;
             return tx.put(sync_ns::kKindSessionCredits, "77",
                           sync_ns::encode_session_credits_record({77, true, 1800000000u, "main"}));
         }).is_ok());
@@ -1574,6 +1576,7 @@ void test_session_meter_replication() {
         CHECK(!sync_ns::decode_session_goal_record(sync_ns::encode_session_goal_record({77, ""}), goal));
         CHECK(!sync_ns::decode_session_goal_record(sync_ns::encode_session_goal_record({0, "ship it"}), goal));
     }
+    CHECK(!store->get(sync_ns::kKindSessionCompacting, "77").has_value());
     CHECK(!engine.meter_for(77).has_value());
     CHECK(!store->get(sync_ns::kKindSessionMeter, "77").has_value());
     pump(srv, win);

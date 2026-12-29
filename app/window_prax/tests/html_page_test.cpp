@@ -87,7 +87,7 @@ struct Rig {
     std::string selected = "5", layer = "{}";
     bool locked = false;
     std::string modal = R"({"open":""})", ask = "null", link = R"({"ready":true})";
-    int home = 0, reload = 0;
+    int home = 0, reload = 0, steps = 0;
     double time = 100.0;
     std::vector<std::string> events;
 
@@ -101,7 +101,7 @@ struct Rig {
         const std::string whole = R"({"window":{"width":640,"height":400,"platform":"linux","version":"v9"},"link":)" + link + ",";
         if (locked) return whole + R"("lock":{"locked":true}})";
         return whole + R"("lock":{"locked":false},"modal":)" + modal + R"(,"secrets":{"ask":)" + ask + R"(},"clock":{},"dashboard":{"home":)" +
-               std::to_string(home) + ",\"reload\":" + std::to_string(reload) + R"(},"tabs":{"selected":")" + selected +
+               std::to_string(home) + ",\"reload\":" + std::to_string(reload) + "},\"text\":{\"steps\":" + std::to_string(steps) + R"(},"tabs":{"selected":")" + selected +
                R"(","tabs":[{"id":"5","kind":"dashboard","ai":"","title":"Board","url":"http://board.test/","profile":"board"},)"
                R"({"id":"6","kind":"dashboard","ai":"","title":"Other","url":"http://other.test/","profile":"other"},)"
                R"({"id":"7","kind":"ai","ai":"ada","title":"ada"}]}})";
@@ -222,6 +222,25 @@ void the_page_has_its_tab() {
     rig.locked = false;
     rig.show();
     check(rig.turns(0x204060) && rig.world.count(kUrl) == fetched, "unlocked, it is there as it was");
+}
+
+// The person's text scale is the page's zoom, live: what stood 100 px wide stands 200, and then 50.
+void as_large_as_the_text() {
+    Rig rig;
+    rig.world.pages[kUrl] = page("#101010", "<div style='width:100px;height:400px;background:#00c000'></div>");
+    rig.layer = R"({"ui_style":{"zoom_step":0.5,"zoom_min":0.5,"zoom_max":2}})";
+    rig.show();
+    const auto wide = [&](float px) {
+        return rig.until([&] { return rig.colour(px - 8.0f) == 0x00c000 && rig.colour(px + 8.0f) == 0x101010; });
+    };
+    check(wide(100.0f), "at the scale it ships with");
+    rig.steps = 2;
+    rig.show();
+    check(wide(200.0f), "twice as large");
+    rig.steps = -9;
+    rig.show();
+    check(wide(50.0f), "and no smaller than the text goes");
+    check(rig.world.count(kUrl) == 1, "without being fetched again");
 }
 
 void typed_into() {
@@ -535,6 +554,7 @@ void the_engine_trusts_no_node() {
 
 int main() {
     the_page_has_its_tab();
+    as_large_as_the_text();
     typed_into();
     a_card_over_it_has_the_keys();
     a_press_ends_where_it_began();

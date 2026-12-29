@@ -113,6 +113,8 @@ public:
         return false;
     }
     virtual bool wants_frame(double now_s) const { (void)now_s; return false; }
+    // Whether an image's menu is open.
+    virtual bool menu_open() const { return false; }
 
     // Where a session's view stands: nullopt at its end (and for one never shown). When hide mode changes, the element
     // reads it for each session, and gives back where the same entry stands in the other mode; the shown session's

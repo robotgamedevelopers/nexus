@@ -2,14 +2,23 @@
 
 #include "kit_names.h"
 
+#include "pending_dash.h"
+
+#include "pr/color_space.h"
+#include "pr/draw_list.h"
+#include "pr/hash.h"
+#include "pr/layout_frame.h"
 #include "pr/layout_query.h"
 #include "pr/layout_value.h"
 #include "pr/text_shaping.h"
 
 #include <algorithm>
+#include <charconv>
 #include <cmath>
+#include <functional>
 #include <limits>
 #include <utility>
+#include <vector>
 
 namespace nexus::app::window_prax {
 
@@ -58,7 +67,7 @@ bool BubbleLook::read(Reader& r, const JsonValue& node, const std::string& where
     *this = {};
     if (node.as_object() == nullptr) return r.fail(where + " is not an object");
     std::optional<bool> side, raise, even;
-    std::optional<float> right, corner, line, pad_x, pad_y, most, inset;
+    std::optional<float> right, corner, line, pad_x, pad_y, most, inset, between;
     std::optional<PrColor> line_ink;
     std::optional<PrKitTextRole> text_role;
     if (!r.choice(node, "side", kSides, side, where) || !r.length(node, "margin_right", right, where, -kMaxLength) ||
@@ -66,7 +75,7 @@ bool BubbleLook::read(Reader& r, const JsonValue& node, const std::string& where
         !r.length(node, "radius", corner, where) || !r.length(node, "outline_width", line, where) ||
         !r.color(node, "outline_ink", line_ink, where) || !r.length(node, "padding_x", pad_x, where) ||
         !r.length(node, "padding_y", pad_y, where) || !r.number(node, "max_width_percent", 0, 100, most, where) ||
-        !r.flag(node, "balanced", even, where) || !r.length(node, "room_inset", inset, where) ||
+        !r.flag(node, "balanced", even, where) || !r.length(node, "room_inset", inset, where) || !r.length(node, "image_gap", between, where) ||
         !r.choice(node, "role", kRoles, text_role, where) || !r.color(node, "ink", ink, where)) {
         return false;
     }
@@ -81,7 +90,22 @@ bool BubbleLook::read(Reader& r, const JsonValue& node, const std::string& where
     max_width_percent = most.value_or(100.0f);
     balanced = even.value_or(false);
     room_inset = inset.value_or(0.0f);
+    image_gap = between.value_or(0.0f);
     role = text_role.value_or(PrKitTextRole_Body);
+    if (const auto* waits = Reader::field(node, "pending")) {
+        const std::string at = where + ".pending";
+        std::optional<float> width, dash, gap, seconds, breath, period;
+        std::optional<bool> still;
+        std::optional<PrColor> line;
+        if (!r.length(*waits, "width", width, at) || !r.color(*waits, "ink", line, at) ||
+            !r.length(*waits, "dash", dash, at) || !r.length(*waits, "gap", gap, at) ||
+            !r.number(*waits, "seconds", 0, 3600, seconds, at) || !r.number(*waits, "breath", 0, 1, breath, at) ||
+            !r.number(*waits, "breath_seconds", 0.05, 3600, period, at) || !r.flag(*waits, "still", still, at)) {
+            return false;
+        }
+        pending = PendingLook{width.value_or(0.0f), line.value_or(PrColor{}), dash.value_or(0.0f), gap.value_or(0.0f),
+                              seconds.value_or(0.0f), breath.value_or(0.0f), period.value_or(1.0f), still.value_or(false)};
+    }
     const auto* drawn = Reader::field(node, "text");
     return drawn == nullptr || text.read(r, *drawn, where + ".text");
 }
@@ -123,6 +147,54 @@ PrLayoutNode declare_line(Frame& f, PrLayoutNode parent, std::string_view text, 
     const auto node = prKitLabel(f.kit, parent, PrKitLabel{.key = 0, .text = view_of(text)}, style);
     if (ink) f.set_ink(node, *ink);
     return node;
+}
+
+std::string declare_sent_pictures(Frame& f, ReplyDrawer& drawer, PrLayoutNode row, const BubbleLook& look,
+                                  std::uint64_t session, const std::string& text, float column_width) {
+    const std::string shown(f.facts().sent_message(session, text));
+    const auto split = [](const std::string& s) {
+        std::vector<std::string_view> lines;
+        for (std::size_t start = 0;;) {
+            const auto end = s.find('\n', start);
+            lines.push_back(std::string_view(s).substr(start, end == s.npos ? s.npos : end - start));
+            if (end == s.npos) return lines;
+            start = end + 1;
+        }
+    };
+    const auto named = split(text), said = split(shown);
+    if (named.size() != said.size()) return shown;
+    const float room = (column_width - look.room_inset) * look.max_width_percent / 100;
+    PrLayoutNode pictures = kPrLayoutNodeNone;
+    std::string rest;
+    bool first = true;
+    for (std::size_t i = 0; i < named.size(); ++i) {
+        const auto* sent = named[i].empty() ? nullptr : f.facts().sent_picture(session, named[i]);
+        if (sent != nullptr && f.images != nullptr && f.textures != nullptr) {
+            const auto picture = drawer.sent_picture(f, sent->bytes);
+            if (picture && !(picture->done && picture->source == nullptr)) {
+                if (pictures == kPrLayoutNodeNone) {
+                    PrKitBoxStyle column{};
+                    column.direction = PrKitDirection_Column;
+                    column.align = PrKitAlign_End;
+                    column.gap = look.image_gap;
+                    pictures = prKitBox(f.kit, row, {}, column);
+                }
+                const PrUiKey key = prHashMixKeys(key_of(named[i]), session);
+                PrLayoutNode box = kPrLayoutNodeNone;
+                if (draw_picture(f, pictures, picture.get(), sent->width_px, sent->height_px, room, look.text.image, key, &box)) {
+                    f.remember("sent_picture", box);
+                    continue;
+                }
+            }
+        }
+        if (!first) rest += '\n';
+        rest += said[i];
+        first = false;
+    }
+    if (pictures != kPrLayoutNodeNone && !rest.empty()) {
+        f.restyle_box(pictures, [&](PrLayoutBoxStyle& box) { box.margin[PrRectSide_Bottom] = prLayoutLengthPx(look.image_gap); });
+    }
+    return rest;
 }
 
 // ---- Balance --------------------------------------------------------------------------------------------------------
@@ -327,7 +399,15 @@ bool BubbleElement::read(Reader& r, const JsonValue& node, const std::string& wh
     next_ = {};
     const auto* look = Reader::field(node, "look");
     if (look == nullptr) return r.fail(where + ".look is missing");
-    if (!next_.look.read(r, *look, where + ".look") || !r.text(node, "text", next_.text, where)) return false;
+    std::string session;
+    if (!next_.look.read(r, *look, where + ".look") || !r.text(node, "text", next_.text, where) ||
+        !r.text(node, "session", session, where)) {
+        return false;
+    }
+    const auto [end, bad] = std::from_chars(session.data(), session.data() + session.size(), next_.session);
+    if (!session.empty() && (bad != std::errc{} || end != session.data() + session.size())) {
+        return r.fail(where + ".session is no session's id");
+    }
     const auto* lines = Reader::field(node, "lines");
     if (lines == nullptr) return true;
     const auto* items = lines->as_array();
@@ -358,16 +438,83 @@ void BubbleElement::declare(Frame& f, PrLayoutNode parent) {
     const BubbleLook& look = spec_.look;
     const auto row = declare_entry_row(f, parent, look, ui_key());
     f.remember(given_key(), row, spec_.text);
-    const float width = look.balanced ? host.widths->of(f, *host.drawer, look, spec_.text, host.column_width) : 0.0f;
+    const bool sent = spec_.session != 0;
+    const std::string said =
+        sent ? declare_sent_pictures(f, *host.drawer, row, look, spec_.session, spec_.text, host.column_width) : spec_.text;
+    if (sent && said.empty() && !spec_.text.empty()) return;
+    const float width = look.balanced && (!sent || said == f.facts().sent_message(spec_.session, spec_.text))
+        ? host.widths->of(f, *host.drawer, look, said, host.column_width) : 0.0f;
     const auto bubble = declare_bubble(f, row, look, width);
     for (const auto& line : spec_.lines) {
         (void)declare_line(f, bubble, line.text, line.role.value_or(look.role), line.ink ? line.ink : look.ink);
     }
     if (spec_.text.empty()) return;
     ReplyMessage message;
-    message.source = spec_.text;
+    message.source = said;
     message.column_width = host.column_width;
-    host.drawer->draw(f, bubble, look.text, message, host.sink);
+    if (look.pending && !look.pending->still && look.pending->breath > 0) {
+        // The text breathes: a raised cosine from its full light down and back.
+        const double wave = 0.5 - 0.5 * std::cos(f.time_s * 6.283185307179586 / look.pending->breath_seconds);
+        const double gain = 1 - look.pending->breath * wave;
+        ReplyLook dimmed = look.text;
+        const auto lit = [gain](float channel) {
+            return static_cast<float>(prColorTransferEncodeDouble(
+                PrColorTransfer_Srgb, gain * prColorTransferDecodeDouble(PrColorTransfer_Srgb, channel)));
+        };
+        dimmed.ink = PrColor{lit(dimmed.ink.r), lit(dimmed.ink.g), lit(dimmed.ink.b), dimmed.ink.a};
+        host.drawer->draw(f, bubble, dimmed, message, host.sink);
+    } else {
+        host.drawer->draw(f, bubble, look.text, message, host.sink);
+    }
+    if (look.pending && look.pending->width > 0) declare_outline(f, bubble);
+}
+
+// The dashes snapped to the bubble's own outline, so that no stub is left where it closes (app/window/pending_dash.h).
+void BubbleElement::paint_outline(void* context, PrVec2 size, PrDrawList* list) {
+    const Outline& o = *static_cast<const Outline*>(context);
+    const auto dash = window::pending_dash_pattern(size.x, size.y, o.look.width, o.radius, o.look.dash, o.look.gap, o.step);
+    if (!dash.draw) return;
+    const float pattern[] = {dash.dash, dash.gap};
+    auto stroke = prDrawStrokeDefault();
+    stroke.shape.width = dash.width;
+    if (dash.dashed) {
+        stroke.shape.dashes = pattern;
+        stroke.shape.dashCount = 2;
+        stroke.shape.dashOffset = dash.dash_offset;
+    }
+    PrDrawPaint paint{};
+    paint.color = prColor16FromColor(o.look.ink);
+    paint.stroke = &stroke;
+    prDrawListCornerRect(list, prCornerRectRound({dash.inset, dash.inset, size.x - dash.inset, size.y - dash.inset}, dash.radius),
+                         paint);
+}
+
+void BubbleElement::declare_outline(Frame& f, PrLayoutNode bubble) {
+    const auto& look = *spec_.look.pending;
+    outline_.look = look;
+    outline_.radius = spec_.look.radius;
+    outline_.step = look.still || !(look.seconds > 0)
+        ? 0u : static_cast<unsigned>(64 * std::fmod(f.time_s, static_cast<double>(look.seconds)) / look.seconds);
+    BoxStyles s;
+    s.box.position = PrLayoutPosition_Absolute;
+    s.box.inset[PrRectSide_Left] = s.box.inset[PrRectSide_Top] = prLayoutLengthPx(0);
+    s.box.width = s.box.height = prLayoutLengthPercent(100);
+    auto record = prLayoutStyleDefault();
+    record.groups[PrLayoutGroup_Box] = prLayoutBoxStyleIntern(f.tree, &s.box);
+    auto hit = prLayoutColorStyleDefault();
+    hit.pointerEvents = PrLayoutPointerEvents_None;
+    record.groups[PrLayoutGroup_Color] = prLayoutColorStyleIntern(f.tree, &hit);
+    const auto border = prLayoutTreeFrameReplaced(f.tree, bubble, 0, prLayoutStyleIntern(f.tree, &record));
+    PrLayoutContent content{};
+    content.kind = PrLayoutContentKind_Painter;
+    content.painter.context = &outline_;
+    content.painter.paint = &BubbleElement::paint_outline;
+    // What the drawing depends on besides the bubble's size.
+    const auto mix = [](std::uint64_t h, float v) { return prHashMixKeys(h, std::hash<float>{}(v)); };
+    std::uint64_t revision = prHashMixKeys(outline_.step + 1, std::hash<float>{}(look.width));
+    for (const float v : {outline_.radius, look.dash, look.gap, look.ink.r, look.ink.g, look.ink.b, look.ink.a}) revision = mix(revision, v);
+    content.revision = revision;
+    prLayoutTreeFrameSetContent(f.tree, border, &content);
 }
 
 std::unique_ptr<Element> make_bubble() { return std::make_unique<BubbleElement>(); }

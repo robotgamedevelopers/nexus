@@ -438,6 +438,26 @@ void images(Screen& s) {
     check(count(s.pixels(), NodeBox{"", shown.x, shown.y, 4, 4, ""}, 200, 20, 30) == 0, "its corners are round");
     check(near(s.part(1).y - (shown.y + shown.h), kPitch), "a line from what follows");
 
+    // Named by a reference, as anywhere in Markdown, its other words kept.
+    s.show("Before.\n\n![a plot][p]\n\nAfter.\n\n[p]: /w/plot.png");
+    s.settle();
+    check(near(s.box("r/image").w, 300) && s.box("r/image").text.find("[p]") == std::string::npos, "an image by its reference");
+    // On a display of two device pixels to a point it is half as large, a device pixel for each of its own.
+    s.window.set_scale(2.0f);
+    s.show(text);
+    s.settle();
+    check(near(s.box("r/image").w, 150) && near(s.box("r/image").h, 100), "never larger than its pixels, on a finer display");
+    s.window.set_scale(1.0f);
+    s.show(text);
+    s.settle();
+    // A server that never answered: how often it was asked.
+    plot.state = ReplyImageHeld::State::Refused;
+    plot.refusal = "unreachable 3";
+    s.show(text);
+    check(s.box("r/image").text == "[Image not shown: a plot (/w/plot.png): the server could not be reached for it (3 tries).]",
+          s.box("r/image").text);
+    set(red, 300, 200);
+
     // The file written again, of the same extent and, as it happens, the same number of bytes: the new picture shows.
     auto blue = png(300, 200, 20, 30, 200);
     blue.resize(std::max(red.size(), blue.size()));
@@ -451,7 +471,7 @@ void images(Screen& s) {
     s.settle();
     check(count(s.pixels(), s.box("r/image"), 20, 30, 200) > 55000, "a rewritten file shows its new picture");
 
-    // Named twice, it is there twice.
+    // Named twice, it is there twice, as in v1.0.80 (its own offscreen frame shows both).
     s.show(text + "\n\n![a plot](/w/plot.png)");
     s.settle();
     check(count(s.pixels(), NodeBox{"", 0, 0, kWidth, kHeight, ""}, 20, 30, 200) > 110000, "the same image twice");

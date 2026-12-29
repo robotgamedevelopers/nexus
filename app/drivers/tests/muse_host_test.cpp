@@ -220,7 +220,7 @@ void the_start_and_the_first_turn_are_v1s() {
     Rig r;
     r.prompt("hello");
     r.polls();
-    CHECK((r.methods() == std::vector<std::string>{"initialize", "initialized", "account/read", "usage/refresh",
+    CHECK((r.methods() == std::vector<std::string>{"initialize", "initialized", "model/list", "account/read", "usage/refresh",
                                                    "session/start", "view/subscribe", "subagent/list", "turn/start"}));
     r.say(muse_answers::result(r.last("turn/start").get("id")->dump(), R"({"status":"accepted","turnId":"t1"})"));
     CHECK(r.mgr->steer_open_turn("s", "and this", true, nullptr, r.now += 10).is_ok());
@@ -268,7 +268,8 @@ void nothing_is_asked_ahead() {
             for (const auto& w : r.written) n += w.get("id") ? 1 : 0;
             return n;
         }();
-        CHECK(ids == asked);
+        // The models are asked for beside the account, as v1 does, and nothing waits for them.
+        CHECK(ids == asked + (asked > 1 ? 1 : 0));
         CHECK(r.snap().open_turn == 0 && r.count("turn/start") == 0);
         r.polls(2);
         for (const auto& l : muse_answers::at_start(r.written.back().dump(), "root")) r.host.enqueue_stdout_all(l);
@@ -295,7 +296,7 @@ void a_resumed_conversation_is_settled() {
                R"({"subagentId":"c3","controlStatus":"recoveryPending"},{"subagentId":"c4","controlStatus":"closed"}]})";
     r.prompt("again");
     r.polls(12);
-    CHECK((r.methods() == std::vector<std::string>{"initialize", "initialized", "account/read", "usage/refresh",
+    CHECK((r.methods() == std::vector<std::string>{"initialize", "initialized", "model/list", "account/read", "usage/refresh",
                                                    "session/resume", "session/setApprovalMode", "session/setModel",
                                                    "view/subscribe", "subagent/list", "subagent/close", "subagent/close",
                                                    "turn/start"}));

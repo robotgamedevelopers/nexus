@@ -26,7 +26,7 @@ namespace nexus::app::drivers {
 
 namespace {
 
-bool is_persons(const SessionSnapshot::QueuedPrompt& p) { return !p.is_peer && !p.is_wake; }
+bool is_persons(const SessionSnapshot::QueuedPrompt& p) { return !p.is_peer && !p.is_wake && !p.command; }
 
 // Whether a steer the harness did not take in comes back at the turn's end (HarnessAdapter::take_untaken_steers). Only
 // Claude's does today; to another harness the queue goes as the next turn, so that no prompt of the person's can be
@@ -114,13 +114,25 @@ Status DriverSessionManager::take_queue(const std::string& session_id, std::stri
     return ss;
 }
 
+void DriverSessionManager::show_in_turn(Runtime& rt, const std::string& text, bool was_peer) {
+    if (!was_peer) {
+        const auto before = rt.snap.transcript.size();
+        seal_growing_internal(rt, true);
+        if (rt.turn_redactor && rt.turn_redactor->mark_cut()) {
+            rt.notice_cuts.push_back({rt.snap.transcript.size(), rt.snap.transcript.size() != before, {}, false});
+        }
+    }
+    if (text.empty()) return;       // all of it is shown already
+    rt.snap.transcript.push_back(SessionSnapshot::TranscriptItem{SessionSnapshot::TranscriptItem::Kind::UserPrompt,
+                                                                 rt.snap.open_turn, scrub_text(text), false});
+}
+
 Status DriverSessionManager::queue_into_turn(Runtime& rt, const std::string& session_id, std::string_view join,
                                              std::uint64_t now_ms, bool& written) {
     std::string text;
     std::string entry;
     const std::size_t parts = join_persons_prompts(rt, join, text, &entry);
     const std::uint64_t steer_id = rt.next_steer_id;
-    const std::uint64_t turn = rt.snap.open_turn;
     const bool was_peer = rt.snap.open_turn_is_peer;
     const Status ss = steer_open_turn(session_id, text, /*person=*/true, nullptr, now_ms);
     // A failure after the line went out (the record would not store) has still given the prompts to the harness.
@@ -130,17 +142,7 @@ Status DriverSessionManager::queue_into_turn(Runtime& rt, const std::string& ses
     // in neither place. The entry goes after every word of the reply so far; a turn another AI's message opened was cut
     // there already, as the steer went out (push_pending_steers).
     rt.snap.queue.erase(rt.snap.queue.begin(), rt.snap.queue.begin() + static_cast<std::ptrdiff_t>(parts));
-    if (!was_peer) {
-        const auto before = rt.snap.transcript.size();
-        seal_growing_internal(rt, true);
-        if (rt.turn_redactor && rt.turn_redactor->mark_cut()) {
-            rt.notice_cuts.push_back({rt.snap.transcript.size(), rt.snap.transcript.size() != before, {}, false});
-        }
-    }
-    if (!entry.empty()) {
-        rt.snap.transcript.push_back(SessionSnapshot::TranscriptItem{SessionSnapshot::TranscriptItem::Kind::UserPrompt,
-                                                                     turn, scrub_text(entry), false});
-    }
+    show_in_turn(rt, entry, was_peer);
     rt.take.steered.push_back({steer_id, std::move(text)});
     return persist_session(rt.snap);
 }
