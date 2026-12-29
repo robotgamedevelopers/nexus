@@ -2795,7 +2795,6 @@ Status DriverSessionManager::advance_codex_boot(Runtime& rt, std::string_view li
     }
     auto previous_id = std::exchange(rt.snap.vendor_session_id, id);
     rt.snap.vendor_session_dir = session_working_dir(rt.snap.config);
-    rt.snap.vendor_session_dir = rt.snap.config.project_dir;
     Status ps = persist_session(rt.snap);
     if (!ps.is_ok()) {
         rt.snap.vendor_session_id = std::move(previous_id);
@@ -4804,7 +4803,6 @@ Status DriverSessionManager::apply_driver_message_unflushed(Runtime& rt, const p
         rt.snap.vendor_session_id = ses->id;
         rt.snap.vendor_session_dir = session_working_dir(rt.snap.config);
         rt.resuming = false;
-        rt.snap.vendor_session_dir = rt.snap.config.project_dir;
         if (rt.snap.config.harness == Harness::Antigravity && rt.snap.config.include_project_tools) {
             write_antigravity_seat_mcp_config(rt);
         }
