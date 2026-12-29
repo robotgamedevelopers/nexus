@@ -2240,8 +2240,11 @@ Status DriverSessionManager::fail_codex_boot(Runtime& rt, std::string reason) {
     // A harness that would not start is tried again after the recovery's wait (v1: its driver fails the turn, and a fresh
     // one follows), at the next poll once those are spent; kMaxFailedStarts in a row end it either way.
     start_what_waits(rt);
-    // Not when the network cut it: its login is asked about again by itself, or it was given up for good (sign_in.cpp).
-    if (!rt.snap.sign_in_held && !rt.recovery.spent() && !network_cut(rt) && rt.reach.said <= kMaxCutsSaid) {
+    // Not when the network cut it: its login is asked about again by itself, or it was given up for good (sign_in.cpp): that
+    // failure stands until the next prompt.
+    const bool given_up = rt.reach.said > kMaxCutsSaid;
+    if (given_up) rt.work_owed = false;
+    if (!rt.snap.sign_in_held && !rt.recovery.spent() && !network_cut(rt) && !given_up) {
         owe_recovery(rt, false, last_now_ms_);
         if (rt.recovery.owed) rt.work_owed = false;
     }
