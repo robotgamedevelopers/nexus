@@ -264,7 +264,14 @@ ClaudeTitleResult read_claude_session_title(const ClaudeTitleRequest& request) {
     out.code = code;
     if (code != ClaudeTitleResult::Code::Ready && code != ClaudeTitleResult::Code::More) return out;
     out.state.path = path;
+    const std::string said_before = out.state.said;
     take_claude_title_bytes(out.state, bytes, out.say);
+    // Said, and said again, only when the file has been read. A later piece keeps the name it reached and does not
+    // say it, so a read that starts over does not step the stored name back through older ones.
+    if (code != ClaudeTitleResult::Code::Ready) {
+        out.say.clear();
+        out.state.said = std::move(said_before);
+    }
     return out;
 }
 

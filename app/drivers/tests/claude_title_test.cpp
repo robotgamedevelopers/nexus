@@ -206,6 +206,35 @@ void test_files() {
     CHECK(round.state.custom == renamed.state.custom);
 }
 
+void test_a_later_piece_does_not_say_an_old_title() {
+    Work work("claude-title-pieces-" + std::to_string(::getpid()));
+    const std::string folder = claude_project_folder("/work/tree");
+    const fs::path projects = fs::path(work.name) / ".claude" / "projects";
+    const std::string first = ai("old title");
+    const std::string gap(64, 'q');
+    const std::string second = ai("new title");
+    work.write(projects / folder / "session-8.jsonl", first + gap + "\n" + second);
+    auto piece = req(work, "session-8", "/work/tree");
+    piece.cap = first.size() + gap.size() + 1;
+    ClaudeTitleResult more = read_claude_session_title(piece);
+    CHECK(more.code == ClaudeTitleResult::Code::More);
+    CHECK(more.say.empty());
+    CHECK(more.state.said.empty());
+    CHECK(more.state.ai == "old title");
+    piece.state = more.state;
+    piece.cap = 0;
+    ClaudeTitleResult ready = read_claude_session_title(piece);
+    CHECK(ready.code == ClaudeTitleResult::Code::Ready);
+    CHECK(ready.say == "new title");
+    CHECK(ready.state.said == "new title");
+    auto again = req(work, "session-8", "/work/tree");
+    again.cap = first.size() + gap.size() + 1;
+    ClaudeTitleResult replay = read_claude_session_title(again);
+    CHECK(replay.code == ClaudeTitleResult::Code::More);
+    CHECK(replay.say.empty());
+    CHECK(replay.state.said.empty());
+}
+
 }  // namespace
 
 int main() {
@@ -215,6 +244,7 @@ int main() {
         test_ignored_lines();
         test_learn_keeps_what_was_said();
         test_files();
+        test_a_later_piece_does_not_say_an_old_title();
     } catch (const std::exception& ex) {
         std::fprintf(stderr, "claude title: %s\n", ex.what());
         return 1;
