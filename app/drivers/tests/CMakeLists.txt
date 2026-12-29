@@ -539,7 +539,8 @@ if(APP_DRIVERS_TESTS)
         a_refusal_of_no_turn_strands_no_prompt
         child_agents_of_a_refused_driver_are_told_of
         a_stop_while_codex_reads_its_account
-        a_restart_while_codex_reads_its_account)
+        a_restart_while_codex_reads_its_account
+        a_late_answer_is_not_the_new_accounts)
     # What v2 does not do yet, each case with why.
     set(app_drivers_sign_in_expected_fail
         # The held driver is left running: ending it waits for row 2.6 (a message starts a driver that is merely not
