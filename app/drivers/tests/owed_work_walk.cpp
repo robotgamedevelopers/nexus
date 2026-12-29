@@ -120,6 +120,57 @@ int main(int argc, char** argv) {
         ++reached["idle-restart"];
         record("shutdown");
 
+        // Give the driver exactly two polls of five seconds. TraceMatches checks
+        // both its continued life at the first and its retirement at the second.
+        const auto tick = [&] {
+            now += kUnitMs;
+            if (!r.mgr->poll_session("s", 0, now).is_ok()) return false;
+            record("poll", 1);
+            return true;
+        };
+        for (const bool child_only : {false, true}) {
+            if (!r.mgr->submit_prompt("s", "start child", nullptr, false, now).is_ok()) return refused_step("person");
+            record("person");
+            if (!r.say(proto::ChildAgents{1, {"slow"}, false, {}, {}}, now)) return refused_step("kids");
+            record("kids");
+            done.turn = r.snap().open_turn;
+            if (child_only) {
+                if (!r.say(done, now)) return refused_step("end");
+                record("end");
+            }
+            if (!r.mgr->blank_slate("s").is_ok()) return refused_step("stop");
+            record("stop");
+            if (!tick()) return refused_step("poll");
+            if (!child_only) {
+                done.outcome = proto::Outcome::Stopped;
+                if (!r.say(done, now)) return refused_step("end");
+                record("end");
+                done.outcome = proto::Outcome::Ok;
+            } else {
+                // Repeating the stop cannot buy the same group another ten seconds.
+                if (!r.mgr->blank_slate("s").is_ok()) return refused_step("stop");
+                record("stop");
+            }
+            if (!r.mgr->end_stop_by_person("s", now).is_ok()) return refused_step("stopover");
+            record("stopover");
+            if (!tick()) return refused_step("poll");
+        }
+
+        // A final zero report releases the hold even with the session stopped.
+        if (!r.mgr->submit_prompt("s", "short child", nullptr, false, now).is_ok()) return refused_step("person");
+        record("person");
+        if (!r.say(proto::ChildAgents{1, {"short"}, false, {}, {}}, now)) return refused_step("kids");
+        record("kids");
+        if (!r.mgr->blank_slate("s").is_ok()) return refused_step("stop");
+        record("stop");
+        done.turn = r.snap().open_turn;
+        done.outcome = proto::Outcome::Stopped;
+        if (!r.say(done, now)) return refused_step("end");
+        record("end");
+        if (!r.say(proto::ChildAgents{}, now)) return refused_step("kids");
+        record("kids");
+        if (!tick() || !tick()) return refused_step("poll");
+
         // A fresh turn adds a child while the cancelled group is still reported.
         if (!r.mgr->submit_prompt("s", "old", nullptr, false, now).is_ok()) return refused_step("person");
         record("person");
@@ -135,6 +186,8 @@ int main(int argc, char** argv) {
         record("person");
         if (!r.say(proto::ChildAgents{2, {"old", "fresh"}, false, {}, {}}, now)) return refused_step("freshchild");
         record("freshchild");
+        // This driver now belongs to a fresh turn. The old deadline cannot end it.
+        if (!tick() || !tick()) return refused_step("poll");
         done.turn = r.snap().open_turn;
         done.outcome = proto::Outcome::Ok;
         if (!r.say(done, now)) return refused_step("end");
