@@ -597,7 +597,11 @@ Status Journal::open(std::uint16_t reader_major, bool read_only, Recovery& out) 
         const ByteSpan cut_off(log.data() + keep, log.size() - keep);
         // The floor counts the bytes otherwise, though its change is there: a log put back by hand, say, and what was saved
         // after it was copied is gone.
-        const bool unsure = floor_unreadable || no_floor || (highest == goes_on && !verified_floor);
+        // A change in the log that the snapshot has too: the log was never emptied after that snapshot, and so nothing was saved
+        // after it. Then a floor that cannot be read leaves nothing open.
+        const auto older = [&](std::uint64_t seq) { return seq != 0 && seq <= out.snapshot_seq; };
+        const bool before_snapshot = highest <= out.snapshot_seq && (older(first_kept) || older(later_max) || older(break_seq));
+        const bool unsure = (floor_unreadable && !before_snapshot) || no_floor || (highest == goes_on && !verified_floor);
         if (highest > goes_on || unsure) {
             const std::uint64_t number = highest + (unsure ? kUnsureGap : 1);
             const std::string after = goes_on == 0 ? ", and the store begins empty, at seq " + std::to_string(number)
@@ -690,6 +694,10 @@ Status Journal::protect_recovered_log() {
         const std::uint64_t keep = *cut_to_;
         Status size = check_log_size();
         if (!size.is_ok()) return size;
+        if (floor_bad_ && keep == 0) {
+            const Status renewed = renew_floor(durable_seq_);
+            if (!renewed.is_ok()) return renewed;
+        }
         const Status cut = keep == 0 ? empty_log() : cut_log(keep);
         if (!cut.is_ok()) return cut;
         cut_to_.reset();
@@ -839,20 +847,26 @@ Status Journal::compact_streamed(std::uint64_t seq, std::uint16_t min_reader_maj
     if (!named.is_ok()) return end_saving(named);
 
     has_snapshot_ = true;
-    // One that could not be read says nothing, and would be found damaged again.
     if (floor_bad_) {
-        // On the disk before the log goes: with the bad one back beside an empty log the damage would be found, and told, again.
-        Status wf = fs_.write_new(floor_tmp_path_, encode_floor(seq, kBatchHeaderBytes));
-        if (wf.is_ok()) wf = fs_.rename(floor_tmp_path_, floor_path_);
-        if (!wf.is_ok()) (void)fs_.remove(floor_tmp_path_);
-        else wf = fs_.sync_dir(dir_);
-        if (!wf.is_ok()) return end_saving(wf);
-        has_floor_ = true;
-        floor_bad_ = false;
+        const Status renewed = renew_floor(seq);
+        if (!renewed.is_ok()) return renewed;
     }
     // The floor stays: the snapshot supersedes it, and should the snapshot ever be gone, it is what tells this store, whose
     // log is empty now, from a new one.
     return empty_log();
+}
+
+// A floor that could not be read says nothing. The new one is on the disk before the log goes: with the bad one back beside an
+// empty log the damage would be found, and told, again.
+Status Journal::renew_floor(std::uint64_t seq) {
+    Status made = fs_.write_new(floor_tmp_path_, encode_floor(seq, kBatchHeaderBytes));
+    if (made.is_ok()) made = fs_.rename(floor_tmp_path_, floor_path_);
+    if (made.is_ok()) made = fs_.sync_dir(dir_);
+    else (void)fs_.remove(floor_tmp_path_);
+    if (!made.is_ok()) return end_saving(made);
+    has_floor_ = true;
+    floor_bad_ = false;
+    return Status::ok();
 }
 
 // The snapshot that has all of the log is on the disk under its name. A new, empty one takes the log's place; or, where none can

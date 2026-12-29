@@ -153,7 +153,10 @@ Damaged == Later \/ Apart \/ (Bug # "nofloor" /\ (floor = -1 \/ Named > Kept))
 \* Of the batches past the break the whole ones count, and the broken one itself, whose header is read: a torn one further on
 \* was never acknowledged, or the floor names it.
 Highest == Max({Named, Cur} \cup {log[i].seq : i \in {j \in 1..Len(log) : log[j].ok \/ j = P + 1}})
-Unsure == floor = -1
+\* A change in the log that the snapshot has too: nothing was saved after that snapshot, for its log was never emptied.
+Before == /\ Highest <= snap.seq
+          /\ \E i \in 1..Len(log) : (log[i].ok \/ i = P + 1) /\ log[i].seq <= snap.seq
+Unsure == floor = -1 /\ ~Before
 \* What a note names. One that says that changes saved last may be missing names all past what is left.
 Lost == {n \in acked : n > Cur /\ (Unsure \/ n <= Highest)}
 CutOff == IF Apart THEN Seqs(log) ELSE {log[i].seq : i \in (P + 1)..Len(log)}
@@ -173,7 +176,8 @@ Find ==
        ELSE IF Highest <= Cur /\ ~Unsure
        THEN \* All of it is in the snapshot: copied, and nobody is told.
             /\ pc' = "open" /\ log' = (IF Apart \/ Kept <= snap.seq THEN <<>> ELSE SubSeq(log, 1, P)) /\ held' = notes
-            /\ aside' = aside \cup CutOff /\ Recovered /\ UNCHANGED next
+            /\ aside' = aside \cup CutOff /\ acked' = acked \cup Has /\ UNCHANGED next
+            /\ floor' = IF floor = -1 THEN snap.seq ELSE IF Kept > snap.seq /\ Kept > Named THEN Kept ELSE floor
        ELSE /\ pc' = IF Bug = "notelast" THEN "noted" ELSE "found"
             /\ next' = IF Bug = "sameseq" THEN Cur ELSE Highest + (IF Unsure THEN UnsureGap ELSE 1)
             /\ UNCHANGED <<log, floor, acked, held, aside>>

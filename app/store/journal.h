@@ -137,6 +137,7 @@ private:
     Status fail_unsynced(Status cause);
     Status check_writable() const;
     Status check_log_size() const;
+    Status renew_floor(std::uint64_t seq);
     Status empty_log();
     Status cut_log(std::uint64_t bytes);
     Status reopen_log(std::uint64_t bytes);
