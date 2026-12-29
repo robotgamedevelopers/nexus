@@ -255,20 +255,51 @@ void an_unwritten_steer_outlives_antigravitys_error() {
     CHECK(r.snap().open_turn == first + 1 && r.snap().open_turn_is_peer && r.count("MAIL-FROM-BO") == 1);
 }
 
-// Antigravity refuses a steer it was given: another AI's message, not the person's words.
-void a_steer_antigravity_refuses_goes_back() {
+// The previous turn's notification cannot name a pending steer for the new turn.
+void codex_waits_for_the_steered_turn() {
+    Rig r(Harness::Codex);
+    r.person("previous");
+    r.takes("t1");
+    r.ends("t1");
+    const auto turn = r.person("work");
+    CHECK(r.mgr->steer_bus_turn("s", "MAIL-FROM-BO", BusGive{17, 42}).is_ok());
+    r.poll();
+    CHECK(r.count("turn/steer") == 0 && r.snap().pending_steers.size() == 1);
+    CHECK(r.snap().unwritten_turn_gives == std::vector<std::uint64_t>{42});
+    r.begins("t1");
+    CHECK(r.snap().open_turn == turn && r.count("turn/steer") == 0);
+    r.answer("turn/start", R"({"turn":{"id":"t2"}})");
+    CHECK(r.count("turn/steer") == 1 && r.snap().pending_steers.empty());
+    CHECK(r.last("turn/steer").get("params")->get_str("expectedTurnId") == "t2");
+    CHECK(r.snap().turn_gives == std::vector<std::uint64_t>{42} && r.snap().unwritten_turn_gives.empty());
+    r.begins("t2");
+    r.answer("turn/steer", "{}");
+    r.ends("t2");
+    CHECK(r.snap().open_turn == 0 && r.snap().queue.empty() && r.count("MAIL-FROM-BO") == 1);
+}
+
+// Antigravity can answer the original prompt and the steer in either order.
+void a_steer_antigravity_refuses_goes_back(bool end_first) {
     Rig r(Harness::Antigravity);
     const std::uint64_t first = r.person("work");
-    r.peer_steer("MAIL-FROM-BO");
+    const std::string parent = r.last("session/prompt").get("id")->dump();
+    CHECK(r.mgr->steer_bus_turn("s", "MAIL-FROM-BO", BusGive{17, 42}).is_ok());
     r.out(R"({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"root","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"so far"}}}})");
     r.now += HarnessAdapter::kAntigravityIdleSettleMs;
     r.poll();
     CHECK(r.count("MAIL-FROM-BO") == 1);
     const std::string steer = r.last("session/prompt").get("id")->dump();
-    r.out(R"({"jsonrpc":"2.0","id":)" + steer + R"(,"error":{"code":-32000,"message":"no"}})");
-    CHECK(r.snap().open_turn == first);
-    r.out(R"({"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}})");
+    const std::string done = R"({"jsonrpc":"2.0","id":)" + parent + R"(,"result":{"stopReason":"end_turn"}})";
+    const std::string refused = R"({"jsonrpc":"2.0","id":)" + steer + R"(,"error":{"code":-32000,"message":"no"}})";
+    r.out(end_first ? done : refused);
+    CHECK(r.snap().open_turn == first && r.count("MAIL-FROM-BO") == 1);
+    r.out(end_first ? refused : done);
     CHECK(r.snap().open_turn == first + 1 && r.snap().open_turn_is_peer && r.count("MAIL-FROM-BO") == 2);
+    CHECK(r.snap().opening_give == 42 && r.snap().queue.empty() && r.snap().pending_steers.empty());
+    r.out(refused);  // a duplicate answer cannot refuse the new turn
+    CHECK(r.snap().open_turn == first + 1 && r.snap().refused_steers.empty());
+    r.ends("retry");
+    CHECK(r.snap().open_turn == 0 && !r.snap().last_turn_errored && r.count("MAIL-FROM-BO") == 2);
 }
 
 // v1 supervisor.cpp:1684-1728: what Claude never took in goes back as whose words it is.
@@ -718,7 +749,9 @@ int main(int argc, char** argv) {
     }
     RUN(a_failed_turn_gives_the_steer_back());
     RUN(an_unwritten_steer_outlives_antigravitys_error());
-    RUN(a_steer_antigravity_refuses_goes_back());
+    RUN(codex_waits_for_the_steered_turn());
+    RUN(a_steer_antigravity_refuses_goes_back(false));
+    RUN(a_steer_antigravity_refuses_goes_back(true));
     RUN(a_message_claude_never_took_stays_another_ais());
     RUN(a_stops_answer_is_no_event_of_the_turn());
     RUN(codex_drops_a_stopped_result());
