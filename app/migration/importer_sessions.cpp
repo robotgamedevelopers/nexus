@@ -28,8 +28,10 @@
 //                           them to the driver once v1 is confirmed stopped. As v1's own next start would have it:
 //                           the other AIs' messages written in an open turn are first among the waiting prompts, to be
 //                           given again and saying so (Hub::cutTurnMail, replayPrompt, putBack), and in no other way: the
-//                           record names no bus attempts of the cut turn, which would give them twice; the continuation of a
-//                           goal's turn is not given to it, as v2 pursues none. A closed or archived session is owed nothing
+//                           record names no bus attempts of the cut turn, which would give them twice. Then (1.1) u64 1 when the
+//                           continuation is a goal's, and u64 n and n u64 places of the goal commands among the waiting prompts,
+//                           and among the queued ones: v2 sends those as v1 does, as they are and alone
+//                           (SessionSnapshot::QueuedPrompt::command). A closed or archived session is owed nothing
 //                           (Hub::loadSession: such prompts are not sent); how many it had is a notice.
 //                           The messages among them of an AI off duty go with its held mail (importer_bus_messages.cpp).
 //   the person's stop       an AI v1's store has stopped ("nexus:stopped:<ai>", v1 Hub::stopped: an odd count) is stopped
@@ -43,7 +45,9 @@
 //   the harness's own       v1's vendor session id, when v1's own next start would resume it and its files came
 //   conversation            with this import (importer_homes.h), with the directory v2 runs it in; else the session starts
 //                           afresh and its first prompt carries a summary, as v1 owes it (supervisor.cpp:2183-2212).
-//   not carried here        goals, the names, when it was archived: importer_session_facts.cpp. Ended work:
+//   a goal                  of an open session, with when nexus gives it again (app/drivers/goal_command.cpp). One its harness
+//                           holds goes with that conversation: where it starts afresh, a notice asks for the goal again.
+//   not carried here        the names, when it was archived: importer_session_facts.cpp. Ended work:
 //                           importer_ended_work.cpp.
 #include "importer.h"
 #include "importer_gate.h"
@@ -74,7 +78,7 @@ namespace bus = nexus::app::bus;
 namespace drivers = nexus::app::drivers;
 
 constexpr std::string_view kKind = "sessions";
-const store::SchemaVersion kPendingSchema{1, 0, 1};
+const store::SchemaVersion kPendingSchema{1, 1, 1};
 
 using Item = drivers::SessionSnapshot::TranscriptItem;
 
@@ -292,6 +296,7 @@ private:
         bus::BusState& bs = bs_;
         std::map<std::string, std::uint64_t> uid_of;
         std::uint64_t last_id = 0;
+        std::string goals_lost;
         std::map<HomeResume, std::vector<std::uint64_t>> afresh;
         for (const auto& [id, s] : store_.sessions) {
             last_id = std::max(last_id, id);
@@ -354,6 +359,14 @@ private:
                 if (dropped) afresh[own.resume].push_back(id);
             }
             snap.stopped_by_person = stopped(s.info.ai_name);
+            if (!s.info.goal.empty() && !s.info.closed && !s.info.archived) {
+                if (own.resume == HomeResume::Resume || s.info.goal_next_ms != 0 || !drivers::harness_holds_goals(snap.config.harness)) {
+                    snap.goal = s.info.goal;
+                    snap.goal_next_ms = s.info.goal_next_ms;
+                } else {
+                    goals_lost += (goals_lost.empty() ? "" : ", ") + std::to_string(id);
+                }
+            }
             std::uint64_t turns = 0;
             snap.transcript = transcript_of(s.transcript, turns);
             snap.next_turn = std::max<std::uint64_t>({1, s.driver.next_turn, turns + 1});
@@ -387,11 +400,6 @@ private:
                 }
                 continue;
             }
-            if (!continuation.empty() && s.driver.goal_turn) {
-                read_notices_.push_back("session " + std::to_string(id) + ": the unfinished turn of its goal is not "
-                                        "given to it (v2 pursues no goals)");
-                continuation.clear();
-            }
             if (s.driver.open_turn != 0 || s.driver.working || !continuation.empty() || !waiting.empty() ||
                 !s.queue.empty()) {
                 store::AdditiveRecordBuilder owed(kPendingSchema);
@@ -401,10 +409,30 @@ private:
                 owed.add_u64(s.queue.size());
                 for (const std::string& p : s.queue) owed.add_str(p);
                 owed.add_u64(s.driver.working ? 1 : 0);
+                owed.add_u64(s.driver.goal_turn && !continuation.empty() ? 1 : 0);
+                // By their words: messages of a cut turn were put before them, and an AI off duty has its mail taken out.
+                std::vector<std::uint64_t> places;
+                for (const std::uint64_t at : s.driver.waiting_goals) {
+                    if (at >= s.driver.waiting.size()) continue;
+                    for (std::size_t i = 0; i < waiting.size(); ++i) {
+                        if (waiting[i] == s.driver.waiting[at] && std::find(places.begin(), places.end(), i) == places.end()) {
+                            places.push_back(i);
+                            break;
+                        }
+                    }
+                }
+                owed.add_u64(places.size());
+                for (const std::uint64_t at : places) owed.add_u64(at);
+                owed.add_u64(s.driver.queued_goals.size());
+                for (const std::uint64_t at : s.driver.queued_goals) owed.add_u64(at);
                 pending.emplace_back(snap.config.session_id, owed.finish());
             }
         }
         bs.next_session_id = std::max(store_.next_session, last_id + 1);
+        if (!goals_lost.empty()) {
+            read_notices_.push_back("the goal of session " + goals_lost + " was held by a conversation that does not go on: set it again "
+                                    "with /goal");
+        }
         for (const auto& [why, ids] : afresh) {
             std::string line = std::to_string(ids.size()) + (ids.size() == 1 ? " session starts" : " sessions start") +
                                " afresh, given a summary with the next prompt: ";
