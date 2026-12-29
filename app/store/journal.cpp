@@ -567,7 +567,10 @@ Status Journal::open(std::uint16_t reader_major, bool read_only, Recovery& out) 
     const std::uint64_t first_kept = parsed_batches.empty() ? 0 : parsed_batches.front().seq;
     // The prefix does not reach the snapshot, or begins after what follows it: it is no continuation of the snapshot.
     const bool apart = first_kept != 0 && (kept_seq < out.snapshot_seq || first_kept > out.snapshot_seq + 1);
-    const bool damaged = !verified_floor || floor_unreadable || hole || apart;
+    // A store that has saved anything has a floor. With none, and nothing to read in a log that is not empty, this is a first
+    // write that was cut short, or a store whose floor went too: what is there is kept, and that is said.
+    const bool no_floor = !has_floor_ && out.snapshot_seq == 0 && kept_seq == 0 && !log.empty();
+    const bool damaged = !verified_floor || floor_unreadable || hole || apart || no_floor;
     if (damaged && fault_ != Fault::IgnoreMidCorrupt) {
         if (read_only_) {
             return Status::failed("journal " + dir_ + ": mid-log corruption or missing committed batch at byte offset " +
@@ -579,28 +582,32 @@ Status Journal::open(std::uint16_t reader_major, bool read_only, Recovery& out) 
         const std::size_t keep = apart ? 0 : cut;
         const std::uint64_t goes_on = std::max(out.snapshot_seq, apart ? 0 : kept_seq);
         // An empty store is never made of a full one: with nothing before the damage a person decides, and nothing is written.
-        if (goes_on == 0) {
+        if (goes_on == 0 && !no_floor) {
             return Status::failed("journal " + dir_ + ": nothing in " + path("log") + " can be read from its first change on, and " +
                                   path("snapshot") + " is not there; nothing was changed (this is the data, not the build); "
-                                  "restore the store directory " + dir_ + " from a backup");
+                                  "restore the store directory " + dir_ + " from a backup, or move it away to start with an empty one");
         }
         // The highest number a saved change is known to have had. A header that was read tells of its own.
         const std::uint64_t highest = std::max({goes_on, kept_seq, later_max, break_seq, floor_seq});
-        const std::string after = ", and the store goes on from seq " + std::to_string(goes_on);
         const ByteSpan cut_off(log.data() + keep, log.size() - keep);
         // The floor counts the bytes otherwise, though its change is there: a log put back by hand, say, and what was saved
         // after it was copied is gone.
-        const bool unsure = floor_unreadable || (highest == goes_on && !verified_floor);
+        const bool unsure = floor_unreadable || no_floor || (highest == goes_on && !verified_floor);
         if (highest > goes_on || unsure) {
+            const std::uint64_t number = highest + (unsure ? kUnsureGap : 1);
+            const std::string after = goes_on == 0 ? ", and the store begins empty, at seq " + std::to_string(number)
+                                                   : ", and the store goes on from seq " + std::to_string(goes_on) +
+                                                         ", numbered from " + std::to_string(number);
             std::string what = "saved changes " + seq_range(goes_on + 1, highest) + " could not be read and are not in use" + after +
                                (cut_off.empty() ? "; the log is shorter than what was saved, so nothing is left of them" : "");
-            if (highest <= goes_on) what = "the end of the log could not be checked, so changes saved last may be missing" + after;
+            if (no_floor) what = "nothing in the log can be read, and nothing tells whether it was saved" + after;
+            else if (highest <= goes_on) what = "the end of the log could not be checked, so changes saved last may be missing" + after;
             else if (unsure) what += "; changes saved after them may be missing too";
             // Aside and noted first. Then the store takes a snapshot past every number that was lost (Recovery::restart_seq),
             // and only that lets the log go: a stop before it finds the damage again, and one after it needs none of the log.
             Status saved = keep_aside(names, keep, cut_off, what);
             if (!saved.is_ok()) return saved;
-            out.restart_seq = highest + (unsure ? kUnsureGap : 1);
+            out.restart_seq = number;
         } else {
             // All of it is in the snapshot: kept, and nobody needs to be told.
             Status saved = keep_aside(names, keep, cut_off, {});
@@ -615,6 +622,14 @@ Status Journal::open(std::uint16_t reader_major, bool read_only, Recovery& out) 
             log.resize(keep);
         }
         if (apart) parsed_batches.clear();
+    } else if (kept_seq != 0 && kept_seq <= out.snapshot_seq && !read_only_ && fault_ == Fault::None) {
+        // Whole, and all of it in the snapshot: the power went before a snapshot emptied it. Emptied now, or what is saved next
+        // would stand behind it, and damage to what nobody needs would take that along.
+        out.truncated_tail_bytes = log.size() - cut;
+        Status tr = fs_.truncate_and_sync(path("log"), 0);
+        if (!tr.is_ok()) return tr;
+        log.clear();
+        parsed_batches.clear();
     } else if (cut < log.size()) {
         // Torn tail at EOF (power loss during a write nobody was told of): truncate cleanly to `cut`.
         out.truncated_tail_bytes = log.size() - cut;

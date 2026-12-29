@@ -33,7 +33,10 @@
 (* Bug = "refuse"     a log shorter than its floor is refused.             *)
 (*                                                                         *)
 (* Not in it: a damaged snapshot and a newer build's format, which are     *)
-(* refused before anything is looked at (store_aside_test.cpp). A copy or  *)
+(* refused before anything is looked at. Nor a floor that is gone          *)
+(* altogether, which with nothing readable is told of, and beside a log    *)
+(* that reads whole cannot be told from a store that has just begun; nor a *)
+(* log put back by hand. store_aside_test.cpp has all of these. A copy or  *)
 (* a note takes its name only when it is whole, so there is no half one.   *)
 (* StoreAsideTrace.tla checks the real store's steps against this.         *)
 (***************************************************************************)
@@ -154,8 +157,8 @@ Find ==
     /\ pc = "down"
     /\ (Bug = "refuse" => Named <= Max(Seqs(log)))
     /\ IF ~Damaged
-       THEN \* A torn end that was never acknowledged is cut in place.
-            /\ pc' = "open" /\ log' = SubSeq(log, 1, P) /\ held' = notes /\ Recovered /\ UNCHANGED <<next, aside>>
+       THEN \* A torn end that was never acknowledged is cut in place. A log that the snapshot has all of is emptied.
+            /\ pc' = "open" /\ log' = (IF Kept <= snap.seq THEN <<>> ELSE SubSeq(log, 1, P)) /\ held' = notes /\ Recovered /\ UNCHANGED <<next, aside>>
        ELSE IF Cur = 0 /\ Bug # "empties"
        THEN pc' = "refused" /\ UNCHANGED <<log, floor, acked, held, next, aside>>
        ELSE IF Highest <= Cur /\ ~Unsure
@@ -208,11 +211,8 @@ NoNumberTwice == pc = "open" => /\ \A n \in Missing : n < snap.seq
                                 /\ \A n \in acked : n <= Cur
 KeptWhole == pc = "open" => \A n \in Missing : n \in aside \/ n \in gone
 NotEmptied == pc = "open" /\ acked # {} => Has # {}
-\* The open store is what the snapshot has and what follows it, without a gap. The log may begin before the snapshot: the
-\* power went before it was emptied.
-NoGap == pc = "open" /\ tail = 0 /\ log # <<>> =>
-    /\ log[1].seq <= snap.seq + 1
-    /\ \A i \in 1..Len(log) : log[i].ok /\ log[i].seq = log[1].seq + i - 1
+\* The open store is what the snapshot has and what follows it, without a gap, and nothing of what the snapshot has.
+NoGap == pc = "open" /\ tail = 0 => \A i \in 1..Len(log) : log[i].ok /\ log[i].seq = snap.seq + i
 RefusedIsWhole == pc = "refused" => snap.seq = 0 /\ Has = {}
 Settles == <>[](pc \in {"open", "refused"})
 AllTold == <>[](pc = "refused" \/ \A n \in Missing : n \in told)

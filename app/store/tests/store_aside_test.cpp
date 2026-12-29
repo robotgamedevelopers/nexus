@@ -502,6 +502,52 @@ void test_a_log_put_back_by_hand_is_told() {
     std::printf("  PASS test_a_log_put_back_by_hand_is_told\n");
 }
 
+// The power went between a snapshot and the emptying of the log. The next open empties it, so damage to a change that the
+// snapshot has costs nothing that was saved after.
+void test_a_log_the_snapshot_has_is_emptied() {
+    std::vector<std::uint64_t> ends;
+    MemFs mem = four_changes(0, ends);
+    std::unique_ptr<Store> s;
+    OpenOptions opts;
+    opts.auto_compact_bytes = 0;
+    CHECK(Store::open(mem, kDir, opts, s).is_ok());
+    int renames = 0;
+    mem.set_step_observer([&](const char* what, const std::string&) {
+        if (std::string(what) == "syncdir" && ++renames == 1) mem.kill();
+    });
+    CHECK(!s->compact().is_ok());
+    s.reset();
+    mem.set_step_observer(nullptr);
+    mem.crash(MemFs::CrashPlan{});
+    CHECK(mem.durable_size(kDir + "/log") == ends[4]);
+    RecoveryReport rep;
+    CHECK(Store::open(mem, kDir, opts, s, &rep).is_ok());
+    CHECK(rep.notice.empty() && s->seq() == 4 && s->get("made", "1") && s->get("made", "4"));
+    CHECK(mem.durable_size(kDir + "/log") == 0);
+    CHECK(s->transact([](Transaction& tx) { return tx.put("made", "5", bytes_of("change")); }).is_ok());
+    CHECK(s->close().is_ok());
+    std::printf("  PASS test_a_log_the_snapshot_has_is_emptied\n");
+}
+
+// Nothing in the log can be read, and the floor is not there either. It is no refusal, for a first write cut short looks the
+// same; it is kept and told.
+void test_a_missing_floor_is_told() {
+    std::vector<std::uint64_t> ends;
+    MemFs mem = four_changes(0, ends);
+    CHECK(mem.remove(kDir + "/log.floor").is_ok());
+    CHECK(mem.sync_dir(kDir).is_ok());
+    mem.corrupt_durable(kDir + "/log", 9, 0x5Au);
+    Bytes was, kept;
+    CHECK(mem.read_whole(kDir + "/log", was).is_ok());
+    std::unique_ptr<Store> s;
+    RecoveryReport rep;
+    CHECK(Store::open(mem, kDir, OpenOptions{}, s, &rep).is_ok());
+    CHECK(rep.notice.find("nothing in the log can be read") != std::string::npos);
+    CHECK(mem.read_whole(kDir + "/aside-log-0", kept).is_ok() && kept == was);
+    CHECK(s->seq() > 4 && !s->get("made", "1"));
+    std::printf("  PASS test_a_missing_floor_is_told\n");
+}
+
 // A log that begins past 1 beside no snapshot: a full store would open empty.
 void test_a_missing_snapshot_is_refused() {
     std::vector<std::uint64_t> ends;
@@ -513,6 +559,7 @@ void test_a_missing_snapshot_is_refused() {
     std::unique_ptr<Store> s;
     const Status st = Store::open(mem, kDir, OpenOptions{}, s);
     CHECK(!st.is_ok() && st.message().find("nothing was changed") != std::string::npos);
+    CHECK(st.message().find("restore the store directory " + kDir + " from a backup, or move it away") != std::string::npos);
     CHECK(mem.read_whole(kDir + "/log", after).is_ok() && after == before);
     std::printf("  PASS test_a_missing_snapshot_is_refused\n");
 }
@@ -558,6 +605,8 @@ int main() {
     test_a_full_disk_keeps_no_half_copy();
     test_a_newer_builds_files_are_refused();
     test_a_log_put_back_by_hand_is_told();
+    test_a_log_the_snapshot_has_is_emptied();
+    test_a_missing_floor_is_told();
     test_a_missing_snapshot_is_refused();
     test_a_list_that_leaves_the_snapshot_out();
     std::printf("store_aside: ALL PASSED (%d assertions)\n", g_checks);
