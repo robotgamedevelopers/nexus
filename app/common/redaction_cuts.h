@@ -59,6 +59,13 @@ public:
         return {pending_.begin(), std::upper_bound(pending_.begin(), pending_.end(), bytes)};
     }
 
+    // A mark past `at` sat in bytes that left the buffer. It is delivered with this output.
+    void deliver_past(std::size_t at) {
+        for (auto& cut : pending_) {
+            if (cut > at) cut = at;
+        }
+    }
+
     void consume(std::size_t bytes, const std::vector<std::size_t>& mapped,
                  std::size_t output_end = 0) {
         if (pending_.empty()) return;
