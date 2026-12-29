@@ -68,14 +68,36 @@ void UnifiedServerEngine::hide_claude_sign_in(std::string_view account, std::str
     shared_redactor_->set_secret_views(name, all);
 }
 
+namespace {
+// What a server over a test's drivers asks its providers through, unless the test brings a stand-in: nothing leaves.
+constexpr const char* kNoProvider = "this server runs a test's drivers and reaches no provider";
+struct NoTokenEndpoint final : TokenEndpoint {
+    Answer refresh(const drivers::claude_renewal::OAuthSettings&, const ClaudeSignIn&, const std::function<bool()>&,
+                   const std::atomic<bool>&) override {
+        Answer none;
+        none.why = kNoProvider;
+        return none;
+    }
+};
+struct NoCloudCodeEndpoint final : CloudCodeEndpoint {
+    Answer post(const std::string&, const vault::SecretBytes&, const std::string&, std::uint64_t, const std::atomic<bool>&) override {
+        return {0, {}, kNoProvider};
+    }
+};
+struct NoUsageEndpoint final : UsageEndpoint {
+    Answer usage(const vault::SecretBytes&, const std::atomic<bool>&) override { return {0, {}, kNoProvider}; }
+};
+}  // namespace
+
 void UnifiedServerEngine::open_claude_renewals() {
     claude_desk_ = std::make_shared<ClaudeRenewalDesk>();
-    claude_desk_->endpoint =
-        cfg_.claude_token_endpoint_override ? cfg_.claude_token_endpoint_override : make_system_token_endpoint();
-    claude_desk_->usage =
-        cfg_.claude_usage_endpoint_override ? cfg_.claude_usage_endpoint_override : make_system_usage_endpoint();
-    claude_desk_->cloud =
-        cfg_.cloud_code_endpoint_override ? cfg_.cloud_code_endpoint_override : make_system_cloud_code_endpoint();
+    const bool of_a_test = cfg_.driver_process_host_override != nullptr;
+    claude_desk_->endpoint = cfg_.claude_token_endpoint_override ? cfg_.claude_token_endpoint_override
+                             : of_a_test ? std::make_shared<NoTokenEndpoint>() : make_system_token_endpoint();
+    claude_desk_->usage = cfg_.claude_usage_endpoint_override ? cfg_.claude_usage_endpoint_override
+                          : of_a_test ? std::make_shared<NoUsageEndpoint>() : make_system_usage_endpoint();
+    claude_desk_->cloud = cfg_.cloud_code_endpoint_override ? cfg_.cloud_code_endpoint_override
+                          : of_a_test ? std::make_shared<NoCloudCodeEndpoint>() : make_system_cloud_code_endpoint();
     const auto now = [this] { return static_cast<double>(bus_clock_ ? bus_clock_->now_ms() : 0ULL); };
     // The tokens inside each stored record (the vault feeds the redactor the record whole).
     for (const auto& [account, email] : roster_account_emails_) {
@@ -286,7 +308,7 @@ void UnifiedServerEngine::claude_sign_in_stored(const std::string& account) {
 drivers::Status UnifiedServerEngine::usage_asked(const std::string& sid) {
     const auto* snap = drivers_->session(sid);
     if (snap == nullptr) return drivers::Status::not_found("unknown session: " + sid);
-    const std::string account = snap->config.account;
+    const std::string account = snap->shown_account();
     std::uint64_t card = 0;
     if (const auto shown = drivers_->show_usage(sid, card); !shown.is_ok()) return shown;
     account_chosen(sid);
@@ -298,19 +320,21 @@ drivers::Status UnifiedServerEngine::usage_asked(const std::string& sid) {
 std::function<std::string(const std::string&)> UnifiedServerEngine::session_account() const {
     return [this](const std::string& sid) {
         const auto* snap = drivers_ ? drivers_->session(sid) : nullptr;
-        return snap != nullptr ? snap->config.account : std::string();
+        return snap != nullptr ? snap->shown_account() : std::string();
     };
 }
 
 void UnifiedServerEngine::account_chosen(const std::string& sid) {
     const auto* snap = drivers_ ? drivers_->session(sid) : nullptr;
-    if (snap == nullptr || !claude_desk_ || snap->config.api_billed || snap->config.account.empty()) return;
+    if (snap == nullptr || !claude_desk_) return;
+    // Of the account shown: a turn may still run on the one before.
+    const drivers::SessionConfig shown = snap->shown_config();
+    if (shown.api_billed || shown.account.empty()) return;
     // Which have a lookup (v1 Server::usageCommand): a verified Claude subscription, a Codex one, an Antigravity one.
-    const drivers::Harness harness = snap->config.harness;
-    const bool claude = harness == drivers::Harness::Claude && roster_account_emails_.count(snap->config.account) != 0;
-    if (!claude && harness != drivers::Harness::Codex && harness != drivers::Harness::Antigravity) return;
+    const bool claude = shown.harness == drivers::Harness::Claude && roster_account_emails_.count(shown.account) != 0;
+    if (!claude && shown.harness != drivers::Harness::Codex && shown.harness != drivers::Harness::Antigravity) return;
     const std::uint64_t now_ms = bus_clock_ ? bus_clock_->now_ms() : 0ULL;
-    const std::string account = snap->config.account;
+    const std::string& account = shown.account;
     if (!claude_desk_->asks.ask(account, now_ms)) return;
     if (claude) begin_claude_usage(account, now_ms);
     else begin_vendor_usage(sid, now_ms);

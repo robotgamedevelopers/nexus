@@ -204,6 +204,7 @@ float Frame::sides(PrLayoutNode node) {
 float Frame::advance(std::string_view text, PrTextFont* font) {
     if (font == nullptr || shaper == nullptr) return 0.0f;
     if (measure_ == nullptr) measure_ = prTextLayoutCreate();
+    ++advances_;
     PrTextLayoutDesc desc{};
     desc.text = view_of(text);
     desc.font = font;

@@ -17,6 +17,7 @@
 
 #include <iostream>
 #include <sstream>
+#include <utility>
 
 namespace {
 
@@ -69,12 +70,16 @@ oc::OverlaySettings one_settings(Desktop& desktop, const char* why) {
 }
 
 void set_layer(engine::UnifiedServerEngine& server, Desktop& desktop, const std::string& settings) {
+    const auto version = [&] {
+        return desktop.window_sync()->record_version(engine::ui_layer_store::kLayerKind, engine::ui_layer_store::kLayerKey);
+    };
+    const auto before = version();
     store::AdditiveRecordBuilder record;
     record.add_str("{\"settings\":" + settings + ",\"version\":1}").add_u64(2);
     auto tx = server.store().begin();
     require(tx->put(engine::ui_layer_store::kLayerKind, engine::ui_layer_store::kLayerKey, record.finish()).is_ok() &&
                 tx->commit().is_ok(), "save the layer");
-    require(desktop.pump_until([&] { return engine::window_layer_json(desktop.window_sync()) == settings; }),
+    require(desktop.pump_until([&] { return version() != before; }),
             "the window holds the layer");
 }
 
@@ -140,6 +145,13 @@ void run(const fs::path& repo_root) {
     config.window_sound_output = wa::silentOutput(tape);
     config.window_sound_thread = false;
     config.window_painter = std::make_shared<Page>();
+    std::string opened;
+    bool no_browser = false;
+    config.open_url = [&](const std::string& url) {
+        opened = url;
+        return url.rfind("https://", 0) == 0;
+    };
+    config.url_not_opened = [&] { return std::exchange(no_browser, false); };
     Desktop desktop(server, config);
     const auto alpha = desktop.tab("alpha");
     desktop.select(alpha);
@@ -203,6 +215,14 @@ void run(const fs::path& repo_root) {
     desktop.window().overlay().hide(true);
     const auto handed = said(desktop);
     require(handed.size() == 1 && handed[0].what == oc::ToCore::hide_hand_off, "a hand-off is said as one");
+    require(!desktop.window().open_url()("file:///x") && said(desktop).empty(), "an address that is refused hides nothing");
+    require(desktop.window().open_url()("https://example.com/a") && opened == "https://example.com/a", "a link is opened");
+    const auto linked = said(desktop);
+    require(linked.size() == 1 && linked[0].what == oc::ToCore::hide_hand_off, "and the overlay gives the browser the screen");
+    no_browser = true;
+    settle(desktop);
+    const auto again = said(desktop);
+    require(again.size() == 1 && again[0].what == oc::ToCore::show, "with no browser it shows again, once");
 
     // Hidden, the window draws nothing, and an edited script still counts as new for the next frame that is drawn.
     const fs::path theme = state.path / "game" / "scripts/views/theme.star";

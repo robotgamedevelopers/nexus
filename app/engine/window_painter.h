@@ -11,6 +11,8 @@
 // gives to the game (window.star event). Every word, colour, size and choice is the game's.
 #pragma once
 
+#include "app/engine/window_comfort.h"
+#include "app/engine/key_order.h"
 #include "app/engine/window_element_facts.h"
 
 #include <cstddef>
@@ -24,6 +26,14 @@ struct Input;   // core/interface/interface.h
 
 namespace nexus::app::engine {
 
+// A surface core shows, for the GPU to draw the frame into (app/application/surface_bridge.h GpuSlot; macOS).
+struct FrameSurface {
+    std::uint32_t slot = 0;
+    void* io_surface = nullptr;
+    std::uint64_t generation = 0;
+    bool half_float = false;              // half floats, extended sRGB; else 8 bits a channel
+};
+
 struct WindowPaint {
     const WindowFacts* facts = nullptr;   // null: no facts. Both outlive the painter's use of them, until the next paint
     WindowEdits* edits = nullptr;         // null: nothing can be written
@@ -32,7 +42,11 @@ struct WindowPaint {
     std::uint32_t width_px = 0;
     std::uint32_t height_px = 0;
     float scale = 1.0f;                   // device px per logical px
+    WindowComfort comfort;                // what the system says of moving pictures
+    double last_input_s = 0.0;            // when the person last typed or pressed, on the window's clock
     std::vector<std::uint8_t>* rgba = nullptr;   // the frame out: RGBA8, width_px * 4 bytes a row, height_px rows
+    const FrameSurface* surface = nullptr;       // the frame out is this instead, and `rgba` is left alone
+    float headroom = 1.0f, potential_headroom = 1.0f;   // how much brighter than white the display shows now, and could
 };
 
 // What the window asks of the platform after a frame or an input.
@@ -58,6 +72,9 @@ public:
     // Prax failed), and the frame out is left as it was. What the elements said meanwhile is added to `events`.
     virtual bool paint(const WindowPaint& frame, Events& events, std::string& error) = 0;
 
+    // Whether paint can draw into a surface. One that could and no longer can (its device was lost) is asked for pixels.
+    virtual bool draws_on_gpu() { return false; }
+
     // An input, offered to the elements, the last drawn (the topmost) first, and then, for a pointer or a scroll, to
     // Prax's kit. Whether the window took it. A press over the `legacy` node is not taken unless an element takes it,
     // nor are its moves and release wherever they go; every other press is, with its moves and release. A key or text
@@ -67,6 +84,14 @@ public:
     // A key or text that neither an element nor the game's bindings took, for the element whose node has the keyboard
     // and that says it is for it (Element::keyboard); false when there is none, and it is the hand-drawn window's.
     virtual bool focused_input(const core::interface::Input& input, double time_s, Events& events) = 0;
+
+    // Which of the window's own parts are open now and would have the keys: its session menu, its image menu, a page, a
+    // field with the keyboard. The host puts them in the one order (key_order.h).
+    virtual KeysOpen keys_open() const { return {}; }
+    // Who has the keys from here on: a key, text or paste given to input() or focused_input() is told to the parts
+    // hears_keys() names and to no other. A part that lost them lets go of what it holds down by a key, and a field
+    // that had them has them again when they come back.
+    virtual void keys_go_to(KeyHolder holder) { (void)holder; }
 
     // Whether the key focused_input took last types nothing: the text that follows it is dropped, whatever has the
     // keyboard by then (Space on a button whose press puts the keyboard back in the prompt).

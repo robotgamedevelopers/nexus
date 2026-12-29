@@ -6,7 +6,7 @@
 (* storage/delivery, keyed scheduled timer replacement, and atomic CAS     *)
 (* single-winner board take, and one-way archiving: closing a session     *)
 (* archives it, and no close ever brings back an archived session; only   *)
-(* an explicit Restore may (BusEngine has none today).                    *)
+(* an explicit Restore, the person's load of it, may.                     *)
 (* Row 3.8 (after commit): a delivery's finish commit can be refused      *)
 (* after the driver took the turn (FinishFailsSet); the bus keeps that    *)
 (* answer and records it later (RecordFinishSet), so the tab is not held  *)
@@ -500,8 +500,7 @@ CloseTab(t) ==
     /\ UNCHANGED <<duty, turn, crashes, msgCount, msgTo, msgState, msgClean, msgTurns, schedCount, boardOpen,
                  boardChecked, boardTakers, midTurnDeliveredAvail, deliveredWhileOff, asideVars>>
 
-\* The one way back: an explicit, named restore. BusEngine has none (load_session was removed); a restore
-\* added later must be its own call, never reached from a close.
+\* The one way back: BusEngine::restore_session, the person's load, its own call that no close reaches.
 Restore(t) ==
     /\ archived[t]
     /\ archived' = [archived EXCEPT ![t] = FALSE]

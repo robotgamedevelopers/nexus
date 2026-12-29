@@ -1,7 +1,5 @@
 #include "app/engine/window_key_rules.h"
 
-#include "app/engine/ui_layer_store.h"
-#include "app/engine/window_host.h"
 #include "app/engine/window_keys.h"
 #include "app/starlark/json_lite.h"
 
@@ -66,14 +64,11 @@ bool holds(const std::vector<std::string>& list, const std::string& chord) {
 
 }  // namespace
 
-void WindowKeyRules::refresh(const starlark::StarlarkHost& game, const sync::WindowSync* win) {
-    Seen now{game.live_generation(), std::nullopt};
-    if (win != nullptr) {
-        if (const auto record = win->get(ui_layer_store::kLayerKind, ui_layer_store::kLayerKey)) now.layer = record->version;
-    }
+void WindowKeyRules::refresh(const starlark::StarlarkHost& game, const std::string& given) {
+    Seen now{game.live_generation(), given};
     if (seen_ && *seen_ == now) return;
     seen_ = now;
-    std::string layer = window_layer_json(win);
+    std::string layer = given;
     std::string why;
     known_ = read_chords(game, layer, window_, session_, why);
     if (known_) {
@@ -93,17 +88,17 @@ void WindowKeyRules::refresh(const starlark::StarlarkHost& game, const sync::Win
     }
 }
 
-bool WindowKeyRules::window_binds(const starlark::StarlarkHost& game, const sync::WindowSync* win,
+bool WindowKeyRules::window_binds(const starlark::StarlarkHost& game, const std::string& given,
                                   const std::string& chord) {
-    refresh(game, win);
+    refresh(game, given);
     return !known_ || holds(window_, chord);
 }
 
-SessionKeyAction WindowKeyRules::session_key(const starlark::StarlarkHost& game, const sync::WindowSync* win,
+SessionKeyAction WindowKeyRules::session_key(const starlark::StarlarkHost& game, const std::string& given,
                                              const std::string& chord, bool repeated, bool menu_open, bool modal_open) {
     using Do = SessionKeyAction::Do;
     if (chord.empty()) return {};
-    refresh(game, win);
+    refresh(game, given);
     if (!known_) return {};
     if (!menu_open && !holds(session_, chord)) return {};
 
