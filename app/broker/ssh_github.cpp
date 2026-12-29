@@ -2481,7 +2481,10 @@ NovaBridgePreparedCall prepare_nova_bridge_call(
         return true;
     };
 
-    const std::string resolved_bin_dir = resolve_nova_bin_dir(dir, inherited_env);
+    // The app's own helper, looked for by its name: where the runner will take it from, which may be the login's own directory.
+    const auto packaged = [&](const char* name) {
+        return is_regular_executable(resolve_nova_bin_dir(dir, inherited_env, name) + "/" + name);
+    };
     const std::string grants_path = tool_grants_path(dir.server_dir, inherited_env);
     const bool is_effective_admin = caller.is_admin && !caller.is_child;
     std::string ai_project_dir;
@@ -2536,7 +2539,7 @@ NovaBridgePreparedCall prepare_nova_bridge_call(
             }
             name_arg = nv->string_val;
         }
-        if (is_regular_executable(resolved_bin_dir + "/nexus-tools")) {
+        if (packaged("nexus-tools")) {
             bin_name = "nexus-tools";
             finish_kind = NovaBridgeFinishKind::McpSidecarStderrOnFail;
             cli_argv = {"mcp-call"};
@@ -2737,7 +2740,7 @@ NovaBridgePreparedCall prepare_nova_bridge_call(
             }
         }
 
-        if (is_regular_executable(resolved_bin_dir + "/nexus-cairn")) {
+        if (packaged("nexus-cairn")) {
             bin_name = "nexus-cairn";
             finish_kind = NovaBridgeFinishKind::McpSidecarStderrOnFail;
             cli_argv = {"mcp-call", store_dir, sess_id};
@@ -2966,7 +2969,7 @@ NovaBridgePreparedCall prepare_nova_bridge_call(
                                       "nexus_reserve: not in v2 yet"));
     } else if (tool_name == "nexus_sandbox") {
         // v1.0.80 tools/nova/args.go sandboxCommand: run, check, probe, help; NO --as.
-        bin_name = is_regular_executable(resolved_bin_dir + "/nexus-sandbox") ? "nexus-sandbox" : "nova-sandbox";
+        bin_name = packaged("nexus-sandbox") ? "nexus-sandbox" : "nova-sandbox";
         finish_kind = NovaBridgeFinishKind::NovaExitPrefix;
         std::string topic;
         if (const JsonValue* tpv = args.find("topic"); tpv != nullptr) {
@@ -3117,7 +3120,7 @@ NovaBridgePreparedCall prepare_nova_bridge_call(
             }
         }
 
-        if (is_regular_executable(resolved_bin_dir + "/nexus-roadmap")) {
+        if (packaged("nexus-roadmap")) {
             bin_name = "nexus-roadmap";
             finish_kind = NovaBridgeFinishKind::McpSidecarStderrOnFail;
             cli_argv = {"mcp-call"};
