@@ -70,7 +70,7 @@ Status commit_v2_bus(V2Bus& b, std::string_view kind, const std::vector<V2Put>& 
 
 Status put_v2_records(ImportSink& v2, std::string_view kind, const std::vector<V2Put>& puts, std::string& summed) {
     if (puts.empty()) return Status::Ok();
-    std::unique_ptr<store::Store> st;
+    std::shared_ptr<store::Store> st;
     if (const Status os = open_v2_store(v2, kind, st); !os.ok()) return os;
     const auto committed = st->transact([&](store::Transaction& tx) { return put_all(tx, puts); });
     if (!committed.is_ok()) return Status::IoError("import: " + std::string(kind) + ": " + committed.message());

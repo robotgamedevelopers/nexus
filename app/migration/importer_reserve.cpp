@@ -45,7 +45,7 @@ public:
         // Checksum: SHA-256 over "<capacity>\n". Count: 1 when there is one.
         tally_ = KindTally{0, sha256_hex_str("")};
         if (capacity_ == 0) return Status::Ok();
-        std::unique_ptr<store::Store> st;
+        std::shared_ptr<store::Store> st;
         if (const Status os = open_v2_store(v2, kKind, st); !os.ok()) return os;
         if (const auto put = engine::A2ReserveStore(*st).save(capacity_, {}); !put.ok()) {
             return Status::IoError("import: reserve: " + put.what);

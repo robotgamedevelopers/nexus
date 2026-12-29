@@ -72,6 +72,8 @@ public:
                 bool exists = false;
                 const Status st = v1.read_file(file_rel(n.id, f.name), bytes, exists, V1Growth::Replaced, file_bounds(f));
                 if (!st.ok() && st.code != StatusCode::Refused) return st;
+                // A note taken off the board has no files: v1 removes them then (src/server/drivers.cpp), and its record names them still.
+                if (st.ok() && !exists && !n.taken_by.empty()) continue;
                 if (!st.ok() || !exists || bytes.size() != f.size) {
                     // v1 has not what its note names, and cannot save it for anybody either: no reason to leave v1's data behind.
                     left_.push_back("note " + n.id + "'s file " + f.name + (st.ok() && !exists ? " is missing in v1" : " is not the file v1 was given (" +
@@ -100,7 +102,18 @@ public:
         if (const Status st = open_v2_bus(v2, kKind, notes_.epoch, b, notices_); !st.ok()) return st;
         if (!notes_.epoch.empty()) b.meta.epoch = notes_.epoch;
         b.meta.next_note_id = std::max(b.meta.next_note_id, notes_.next_id);
-        // One transaction per note, so that no more than one note's files are held at once.
+        // Some notes to a transaction, by the size of their files: no more is held at once than that and one note's.
+        constexpr std::size_t kTogether = 16u << 20;
+        std::vector<V2Put> puts;
+        std::size_t bytes_held = 0;
+        const auto commit = [&]() -> Status {
+            if (const Status st = commit_v2_bus(b, kKind, puts, summed); !st.ok()) return st;
+            b.had_meta = true;
+            b.meta_version = b.store->get("bus.meta", "state")->version;
+            puts.clear();
+            bytes_held = 0;
+            return Status::Ok();
+        };
         for (const V1BoardNote& n : notes_.board) {
             bus::BoardNote bn;
             bn.id = n.id;
@@ -110,7 +123,7 @@ public:
             bn.text = n.text;
             bn.taken_by = n.taken_by;
             bn.taken_at_ms = n.taken_at_ms;
-            std::vector<V2Put> puts;
+            const std::size_t own = puts.size();
             puts.push_back(V2Put{"bus.board", bn.id, {}, {}});
             for (const V1NoteFile& f : n.files) {
                 const std::string key = n.id + "/" + f.name;
@@ -131,16 +144,17 @@ public:
                 rec.add_str(n.id).add_str(f.name).add_u64(bytes.size()).add_str(sha).add_bytes(
                     store::ByteSpan(reinterpret_cast<const std::uint8_t*>(bytes.data()), bytes.size()));
                 const store::Bytes built = rec.finish();
+                bytes_held += built.size();
                 puts.push_back(V2Put{"bus.board_attachment", key, std::string(built.begin(), built.end()),
                                      kAttachmentSchema});
             }
-            puts.front().bytes = bus::encode_board_note(bn);
-            if (const Status st = commit_v2_bus(b, kKind, puts, summed); !st.ok()) return st;
-            b.had_meta = true;
-            b.meta_version = b.store->get("bus.meta", "state")->version;
+            puts[own].bytes = bus::encode_board_note(bn);
+            if (bytes_held >= kTogether) {
+                if (const Status st = commit(); !st.ok()) return st;
+            }
         }
-        if (notes_.board.empty()) {
-            if (const Status st = commit_v2_bus(b, kKind, {}, summed); !st.ok()) return st;
+        if (!puts.empty() || notes_.board.empty()) {
+            if (const Status st = commit(); !st.ok()) return st;
         }
         tally_.count = notes_.board.size();
         tally_.sha256 = sha256_hex_str(summed);

@@ -9,6 +9,7 @@
 #include "app/engine/server_wrap_store.h"
 #include "app/engine/no_core_dumps.h"
 
+#include <chrono>
 #include <charconv>
 #include <iostream>
 #include <cstdio>
@@ -391,6 +392,18 @@ int main(int argc, char** argv) {
         iopts.workspace_org = import_workspace_org;
         iopts.profile = import_profile;
         nexus::app::migration::ImportReport irep;
+        // What took its time, of a switch in which v1 is stopped meanwhile.
+        struct Times final : nexus::app::migration::ImportObserver {
+            std::chrono::steady_clock::time_point last = std::chrono::steady_clock::now();
+            std::vector<std::pair<std::string, double>> slow;
+            void on_step(std::string_view step, std::string_view kind) override {
+                const auto now = std::chrono::steady_clock::now();
+                const double s = std::chrono::duration<double>(now - last).count();
+                last = now;
+                if (s >= 0.5) slow.emplace_back(std::string(step) + (kind.empty() ? "" : " " + std::string(kind)), s);
+            }
+        } times;
+        iopts.observer = &times;
         if (const auto st = nexus::app::migration::run_import(iopts, irep); !st.ok()) {
             std::string fix_words = st.fix;
             if (!fix_words.empty() && !cfg.game_root().empty()) {
@@ -422,6 +435,7 @@ int main(int argc, char** argv) {
                         static_cast<unsigned long long>(tally.count), tally.sha256.c_str());
         }
         for (const auto& [name, line] : irep.notices) std::printf("notice %s: %s\n", name.c_str(), line.c_str());
+        for (const auto& [what, s] : times.slow) std::printf("time %s %.1f s\n", what.c_str(), s);
         return 0;
     }
 

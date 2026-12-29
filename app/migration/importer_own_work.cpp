@@ -82,7 +82,7 @@ public:
         // Checksum: SHA-256 over "<kind>\n<key>\n<length>\n<bytes>" for each record of the ledger. Count: those held.
         std::string summed;
         if (next_id_ != 1) {
-            std::unique_ptr<store::Store> st;
+            std::shared_ptr<store::Store> st;
             if (const Status os = open_v2_store(v2, kKind, st); !os.ok()) return os;
             engine::A2OwnedStore ledger(*st);
             auto put = ledger.save_meta(next_id_);

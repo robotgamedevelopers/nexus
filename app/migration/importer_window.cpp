@@ -121,10 +121,6 @@ public:
             summed += name + "\n" + std::to_string(bytes.size()) + "\n" + bytes;
         }
         tally_ = KindTally{count_, sha256_hex_str(summed)};
-        if (bus.store == nullptr) return Status::Ok();
-        if (const auto st = bus.store->close(); !st.is_ok()) {
-            return Status::IoError("import: window: the v2 store did not close: " + st.message());
-        }
         return Status::Ok();
     }
 

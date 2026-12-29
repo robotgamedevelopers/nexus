@@ -17,7 +17,7 @@
 namespace nexus::app::migration {
 
 struct V2Bus {
-    std::unique_ptr<store::Store> store;
+    std::shared_ptr<store::Store> store;
     bus::BusState meta;
     bool had_meta = false;
     std::uint64_t meta_version = 0;

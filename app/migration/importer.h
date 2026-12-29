@@ -44,6 +44,7 @@
 namespace nexus::app::store {
 class AppendFile;
 class Fs;
+class Store;
 }
 namespace nexus::app::vault {
 class SecretBytes;
@@ -188,6 +189,11 @@ public:
     // gate confirms it, importer_gate.h). A kind that is to be carried at the switch only (a sign-in both servers would
     // renew, a grant, a service) carries nothing when it is false, and says so in a notice.
     bool stopped() const noexcept { return stopped_; }
+
+    // v1's session store as the first kind that needed it read it (importer_v1_state.h read_v1_session_store): a large one is
+    // parsed once, and every kind has the same.
+    const std::shared_ptr<const V1StoreState>& session_store() const noexcept { return session_store_; }
+    void keep_session_store(std::shared_ptr<const V1StoreState> s) { session_store_ = std::move(s); }
 
     // The run's --mas-owner and --workspace-org (ImportOptions), empty when not given.
     const std::string& mas_owner() const noexcept { return mas_owner_; }
@@ -342,6 +348,7 @@ private:
     void saw(FileSeen seen);
     std::vector<DirSeen> dirs_seen_;
     std::string mas_owner_, workspace_org_, profile_;
+    std::shared_ptr<const V1StoreState> session_store_;
     bool sealed_ = false;
     bool stopped_ = false;
     std::string to_;
@@ -367,15 +374,18 @@ std::unique_ptr<store::Fs> make_rooted_fs(store::Fs& inner, std::string root);
 class ImportFile {
 public:
     ImportFile(std::unique_ptr<store::AppendFile> file, store::Fs& fs, std::string path, std::string dir);
+    // One that ImportSink::place made, open to write: finish() gives it to the system, and the run's one sync_all() to the disk.
+    ImportFile(int fd, store::Fs& fs, std::string path);
     ~ImportFile();
     ImportFile(const ImportFile&) = delete;
     ImportFile& operator=(const ImportFile&) = delete;
     [[nodiscard]] Status append(std::string_view bytes);
-    // Syncs the file and its directory. A file never finished is left as it is (the run then fails: marked).
+    // Syncs the file and its directory (at the run's end when it was placed). A file never finished is left as it is (the run then fails: marked).
     [[nodiscard]] Status finish();
 
 private:
     std::unique_ptr<store::AppendFile> file_;
+    int fd_ = -1;
     store::Fs& fs_;
     std::string path_;
     std::string dir_;
@@ -414,6 +424,10 @@ public:
     using Maker = std::function<Status(int dir, const std::string& name)>;
     [[nodiscard]] Status place(std::string_view rel, const Maker& make);
     [[nodiscard]] Status sync_all() const { return sync_ ? sync_() : Status::Ok(); }
+
+    // The A2 store under <to>/store, open once for every kind (importer_v1_state.h open_v2_store): null until one needs it.
+    const std::shared_ptr<store::Store>& kept_store() const noexcept { return store_; }
+    void keep_store(std::shared_ptr<store::Store> s) { store_ = std::move(s); }
     void set_placer(std::function<Status(const std::string& path, const Maker& make)> placer, std::function<Status()> sync) {
         placer_ = std::move(placer);
         sync_ = std::move(sync);
@@ -428,6 +442,7 @@ private:
     std::set<std::string> made_;
     std::function<Status(const std::string& path, const Maker& make)> placer_;
     std::function<Status()> sync_;
+    std::shared_ptr<store::Store> store_;
 };
 
 // ---- One kind of data ----
