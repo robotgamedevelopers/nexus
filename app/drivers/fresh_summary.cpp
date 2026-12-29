@@ -1,0 +1,67 @@
+#include "fresh_summary.h"
+
+namespace nexus::app::drivers {
+
+namespace {
+
+using Item = SessionSnapshot::TranscriptItem;
+
+// v1's summaryLines: every break a model may read as one is a new line indented by two spaces.
+std::string summary_lines(std::string_view text) {
+    std::string out;
+    out.reserve(text.size() + text.size() / 16);
+    const auto at = [&text](std::size_t i) { return i < text.size() ? static_cast<unsigned char>(text[i]) : 0u; };
+    while (!text.empty()) {
+        std::size_t n = 0;
+        if (at(0) == '\r') n = at(1) == '\n' ? 2 : 1;
+        else if (at(0) == '\n' || at(0) == '\v' || at(0) == '\f') n = 1;
+        else if (at(0) == 0xc2 && at(1) == 0x85) n = 2;
+        else if (at(0) == 0xe2 && at(1) == 0x80 && (at(2) == 0xa8 || at(2) == 0xa9)) n = 3;
+        if (n != 0) {
+            out += "\n  ";
+            text.remove_prefix(n);
+        } else {
+            out.push_back(text.front());
+            text.remove_prefix(1);
+        }
+    }
+    return out;
+}
+
+// The end of `text` that fits in `bytes`, cut at a UTF-8 character's start.
+std::string tail_of(const std::string& text, std::size_t bytes) {
+    if (text.size() <= bytes) return text;
+    std::size_t from = text.size() - bytes;
+    while (from < text.size() && (static_cast<unsigned char>(text[from]) & 0xC0) == 0x80) ++from;
+    return text.substr(from);
+}
+
+} // namespace
+
+std::string fresh_session_summary(std::string_view ai_name, const std::vector<Item>& transcript,
+                                  std::string_view prompt, bool prompt_is_peer, bool prompt_shown) {
+    auto it = transcript.rbegin();
+    if (prompt_shown) {
+        while (it != transcript.rend() && !(it->kind == Item::Kind::UserPrompt && it->text == prompt)) ++it;
+        it = it == transcript.rend() ? transcript.rbegin() : it + 1;
+    }
+    std::vector<std::string> parts;
+    std::size_t left = kFreshSummaryBytes;
+    for (; it != transcript.rend() && left != 0; ++it) {
+        std::string part = it->kind == Item::Kind::AiText ? "You: "
+                           : it->kind == Item::Kind::Notice ? "nexus: "
+                           : it->kind == Item::Kind::Tool   ? "Tool activity: "
+                           : it->peer || it->kind == Item::Kind::Bus ? "Message bus: "
+                                                            : "The person: ";
+        if (left <= part.size() + 1) break;
+        part += tail_of(summary_lines(it->text), left - part.size() - 1) + "\n";
+        left -= part.size();
+        parts.push_back(std::move(part));
+    }
+    std::string text = "[nexus: this conversation with " + std::string(ai_name) +
+                       " continues in a fresh harness session. Its newest entries so far, oldest first:]\n";
+    for (auto p = parts.rbegin(); p != parts.rend(); ++p) text += *p;
+    return text + (prompt_is_peer ? "[nexus: the bus message follows.]\n\n" : "[nexus: the person's prompt follows.]\n\n");
+}
+
+} // namespace nexus::app::drivers

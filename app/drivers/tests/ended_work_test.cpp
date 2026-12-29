@@ -326,6 +326,70 @@ void test_interrupted_ordered_stop() {
     CHECK(r.snap().return_owed == 1 && has(r.snap().ended.lines, "did not see that driver end"));
 }
 
+// As v1's Supervisor::shutdown does, keep the text accepted before stopping and ignore messages while ending.
+void test_ordered_stop_keeps_accepted_reply() {
+    class HoldingRedactor final : public TurnStreamRedactor {
+    public:
+        std::string feed(std::string_view chunk) override {
+            std::string ready = finish();
+            held_.assign(chunk);
+            return ready;
+        }
+        std::string finish() override {
+            std::string ready;
+            ready.swap(held_);
+            return ready;
+        }
+        bool mark_cut() override { return false; }
+        std::vector<std::size_t> take_cuts() override { return {}; }
+        bool holds_input() const override { return !held_.empty(); }
+
+    private:
+        std::string held_;
+    };
+
+    Rig r;
+    r.mgr->set_turn_redactor_factory([] { return std::make_unique<HoldingRedactor>(); });
+    r.start();
+    std::uint64_t turn = 0;
+    CHECK(r.mgr->submit_prompt("a", "peer prompt", &turn, true, r.now).is_ok());
+    CHECK(turn != 0 && r.snap().open_turn_is_peer);
+    CHECK(r.prompt("next prompt") == 0);
+    r.host.enqueue_stdout_all(proto::encode_driver_message(proto::Text{turn, "Accepted prefix "}));
+    r.host.enqueue_stdout_all(proto::encode_driver_message(proto::Text{turn, "and held suffix."}));
+    r.poll(0);
+    CHECK(r.snap().growing_text == "Accepted prefix ");
+
+    const auto writes = r.written.size();
+    bool sent_during_grace = false;
+    r.mgr->end_drivers([&] { return r.now; }, [&](int ms) {
+        r.now += ms;
+        if (sent_during_grace) return;
+        sent_during_grace = true;
+        r.host.enqueue_stdout_all(proto::encode_driver_message(proto::Text{turn, "Ignored late text."}));
+        proto::Done done;
+        done.turn = turn;
+        done.outcome = proto::Outcome::Ok;
+        r.host.enqueue_stdout_all(proto::encode_driver_message(done));
+        r.host.exit_all(0);
+    });
+    CHECK(sent_during_grace && r.written.size() == writes);
+    r.stop_and_start();
+
+    const auto& snap = r.snap();
+    CHECK(snap.open_turn == 0 && snap.return_owed == 1);
+    CHECK(snap.growing_text.empty());
+    CHECK(snap.queue.size() == 2 && snap.queue.front().is_wake && snap.queue.back().text == "next prompt");
+    std::size_t replies = 0;
+    for (const auto& item : snap.transcript) {
+        if (item.kind != SessionSnapshot::TranscriptItem::Kind::AiText) continue;
+        ++replies;
+        CHECK(item.turn == turn && item.peer);
+        CHECK(item.text == "Accepted prefix and held suffix.");
+    }
+    CHECK(replies == 1);
+}
+
 // The same stop with a job running: the server waits out its grace, so the notice of the next start says it is gone;
 // a turn the stop cut is still returned.
 void test_stop_waits_for_jobs(bool ordered) {
@@ -400,6 +464,124 @@ void test_crash_is_unknown_and_repeats() {
     CHECK(has(r.snap().ended.lines, "your previous driver, and the background programs and sub-agents it ran: unknown. "
                                     "nexus did not see that driver end"));
     CHECK(r.snap().ended.block().find("possibly repeated (nexus restarted before") != std::string::npos);
+}
+
+void test_crash_seals_saved_reply_once() {
+    Rig r;
+    r.start();
+    std::uint64_t cut_turn = 0;
+    CHECK(r.mgr->submit_prompt("a", "peer prompt", &cut_turn, true, r.now).is_ok());
+    CHECK(cut_turn != 0 && r.snap().open_turn_is_peer);
+    const std::string partial = "Partial reply before the crash.\n";
+    r.host.enqueue_stdout_all(proto::encode_driver_message(proto::Text{cut_turn, partial}));
+    r.poll(0);
+    // Storing a queued prompt also checkpoints the unsealed reply without ending its turn.
+    CHECK(r.prompt("next prompt") == 0);
+    st::Bytes raw;
+    SessionSnapshot stored;
+    CHECK(r.store->try_get_bytes(DriverSessionManager::kSessionKind, "a", raw));
+    CHECK(decode_session_record(st::ByteSpan(raw), stored).is_ok());
+    CHECK(stored.open_turn == cut_turn && stored.open_turn_is_peer && stored.growing_text == partial);
+
+    const std::string fresh = "A separate reply on the next turn.\n";
+    const auto check_replies = [&](std::uint64_t next_turn) {
+        CHECK(r.snap().growing_text.empty());
+        std::size_t replies = 0;
+        for (const auto& item : r.snap().transcript) {
+            if (item.kind != SessionSnapshot::TranscriptItem::Kind::AiText) continue;
+            if (replies++ == 0) {
+                CHECK(item.turn == cut_turn && item.peer && item.text == partial);
+            } else {
+                CHECK(item.turn == next_turn && !item.peer && !item.continues && item.text == fresh);
+            }
+        }
+        CHECK(replies == (next_turn == 0 ? 1u : 2u));
+    };
+    for (int i = 0; i < 2; ++i) {
+        // Lose the server without a stop checkpoint, then reopen the same store.
+        r.mgr.reset();
+        r.store.reset();
+        r.open();
+        CHECK(r.snap().open_turn == 0);
+        check_replies(0);
+    }
+
+    r.poll(1);
+    r.poll(1);
+    CHECK(r.snap().open_turn > cut_turn && r.snap().open_turn_is_wake);
+    r.done(r.snap().open_turn);
+    const std::uint64_t next_turn = r.snap().open_turn;
+    CHECK(next_turn > cut_turn && !r.snap().open_turn_is_wake && !r.snap().open_turn_is_peer);
+    CHECK(r.written.back().find("next prompt") != std::string::npos);
+    r.host.enqueue_stdout_all(proto::encode_driver_message(proto::Text{next_turn, fresh}));
+    r.done(next_turn);
+    check_replies(next_turn);
+}
+
+// A visible tool seals the preceding reply. Both entries must survive a crash before Done.
+void test_crash_keeps_reply_sealed_by_visible_tool() {
+    Rig r;
+    r.start();
+    const std::uint64_t turn = r.prompt("start");
+    constexpr const char* reply = "Accepted reply before the tool. ";
+    constexpr const char* tool_summary = "Inspect the fixture";
+    r.host.enqueue_stdout_all(proto::encode_driver_message(proto::Text{turn, reply}));
+    r.poll(0);
+    CHECK(r.snap().growing_text == reply);
+    r.host.enqueue_stdout_all(proto::encode_driver_message(proto::Tool{turn, "Read", tool_summary}));
+    r.poll(0);
+    CHECK(r.snap().growing_text.empty());
+
+    const auto check_entries = [&] {
+        using Kind = SessionSnapshot::TranscriptItem::Kind;
+        std::size_t seen = 0;
+        for (const auto& entry : r.snap().transcript) {
+            if (entry.kind != Kind::AiText && entry.kind != Kind::Tool) continue;
+            CHECK(entry.turn == turn);
+            if (seen == 0) CHECK(entry.kind == Kind::AiText && entry.text == reply);
+            else CHECK(seen == 1 && entry.kind == Kind::Tool && entry.text.find(tool_summary) != std::string::npos);
+            ++seen;
+        }
+        CHECK(seen == 2);
+    };
+    check_entries();
+    // Lose the session manager without running either shutdown checkpoint.
+    r.mgr.reset();
+    r.store.reset();
+    r.open();
+    CHECK(r.snap().open_turn == 0 && r.snap().growing_text.empty());
+    check_entries();
+}
+
+// Several reply boundaries from one read share a checkpoint. An idle read has nothing to store.
+void test_sealed_transcript_uses_one_commit_per_poll() {
+    Rig r;
+    r.start();
+    const std::uint64_t turn = r.prompt("start");
+    CHECK(turn != 0);
+    const auto before = r.snap().transcript.size();
+    std::size_t commits = 0;
+    const auto watch = r.store->watch({std::string(DriverSessionManager::kSessionKind), "a"},
+                                      [&](const st::WatchBatch&) { ++commits; });
+
+    r.host.enqueue_stdout_all(proto::encode_driver_message(proto::Text{turn, "First reply."}));
+    r.host.enqueue_stdout_all(proto::encode_driver_message(proto::TextEnd{turn}));
+    r.host.enqueue_stdout_all(proto::encode_driver_message(proto::Tool{turn, "Read", "First input"}));
+    r.host.enqueue_stdout_all(proto::encode_driver_message(proto::Text{turn, "Second reply."}));
+    r.host.enqueue_stdout_all(proto::encode_driver_message(proto::Tool{turn, "Read", "Second input"}));
+    r.poll(0);
+
+    CHECK(commits == 1);
+    const auto& transcript = r.snap().transcript;
+    using Kind = SessionSnapshot::TranscriptItem::Kind;
+    CHECK(r.snap().open_turn == turn && transcript.size() == before + 4);
+    CHECK(transcript[before].kind == Kind::AiText && transcript[before].text == "First reply.");
+    CHECK(transcript[before + 1].kind == Kind::Tool);
+    CHECK(transcript[before + 2].kind == Kind::AiText && transcript[before + 2].text == "Second reply.");
+    CHECK(transcript[before + 3].kind == Kind::Tool);
+    r.poll(1);
+    CHECK(commits == 1);
+    r.store->unwatch(watch);
 }
 
 // nexus_own: the list names each notice and its conversation, and the release takes it off by that id, for that AI only,
@@ -513,6 +695,29 @@ void test_job_started_in_the_grace() {
     CHECK(r.host.job_signals.size() == 2);
     r.poll(kJobTermGraceMs);
     CHECK(r.host.job_signals.size() == 4 && r.host.job_signals[2].force && r.host.job_signals[3].force);
+}
+
+void test_server_stop_sweeps_job_of_preparked_driver() {
+    Rig r;
+    const std::int64_t root = r.start();
+    r.host.ignore_term = true;
+    CHECK(r.mgr->restart_driver("a", r.now).is_ok());
+    CHECK(r.host.job_signals.empty());
+
+    r.host.table.push_back(row(5001, root, 5001, "make"));
+    r.host.on_signal = [&](const MockProcessHost::JobSignal& signal) {
+        CHECK(signal.group && signal.id == 5001);
+        if (signal.force) r.host.table = {row(root, 1, root, "harness", 5)};
+    };
+    r.mgr->end_drivers([&] { return r.now; }, [&](int ms) { r.now += ms; });
+    CHECK(r.host.job_signals.size() == 2);
+    CHECK(!r.host.job_signals.front().force && r.host.job_signals.back().force);
+
+    st::Bytes raw;
+    SessionSnapshot stored;
+    CHECK(r.store->try_get_bytes(DriverSessionManager::kSessionKind, "a", raw));
+    CHECK(decode_session_record(st::ByteSpan(raw), stored).is_ok());
+    CHECK(has(stored.ended.lines, "make (pid 5001): ended: nexus asked it to stop at "));
 }
 
 // /clear: what became of the old driver's jobs is said in the fresh context, and a notice already owed is not lost.
@@ -735,18 +940,23 @@ int main(int argc, char** argv) {
     test_no_table_no_signal();
     test_driver_exit_ends_jobs();
     test_interrupted_ordered_stop();
+    test_ordered_stop_keeps_accepted_reply();
     test_ordinary_stop_owes_nothing(false);
     test_ordinary_stop_owes_nothing(true);
     test_stop_waits_for_jobs(false);
     test_stop_waits_for_jobs(true);
     test_upgrade_waits_for_job_cleanup();
     test_crash_is_unknown_and_repeats();
+    test_crash_seals_saved_reply_once();
+    test_crash_keeps_reply_sealed_by_visible_tool();
+    test_sealed_transcript_uses_one_commit_per_poll();
     test_list_and_release();
     test_swap_carries_the_jobs();
     test_reused_root_pid_is_not_the_driver();
     test_a_look_collects_no_exit();
     test_old_finished_jobs_are_not_news();
     test_job_started_in_the_grace();
+    test_server_stop_sweeps_job_of_preparked_driver();
     test_clear_keeps_the_notice();
     test_cause_is_nexus_when_it_killed_it();
     std::printf("ended work: passed\n");

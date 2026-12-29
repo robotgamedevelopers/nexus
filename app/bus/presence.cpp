@@ -209,7 +209,7 @@ std::string stopped_hold_reason(std::string_view ai_name) {
 std::string compute_hold_reason(const BusState& state, const SessionEndpoint& sess,
                                 const std::map<std::string, RuntimeAvailability>& avail_map,
                                 std::uint64_t now_ms, bool from_timer,
-                                std::string_view timer_author, bool older_held) {
+                                std::string_view timer_author, bool older_held, bool cut_replay) {
     const std::string ai_low = ascii_lower(sess.ai_name);
     // Stopped by the person (app/common/stop_rule.h opensByItself; v1 Hub::holdReason, Glenn, 2026-12-09: "I don't
     // want other AIs to wake up that AI on messaging"): held, never lost, until the person prompts it, its sender told
@@ -234,7 +234,8 @@ std::string compute_hold_reason(const BusState& state, const SessionEndpoint& se
         if (av.blocked) return sess.ai_name + " is waiting on a person prompt; nexus gives it once unblocked.";
         if (!av.driver_down_why.empty()) return sess.ai_name + "'s driver is down (" + av.driver_down_why + "); held until ready.";
         if (av.machine_disconnected) return sess.ai_name + "'s machine is disconnected; held until connected.";
-        if (av.person_queued > 0) return sess.ai_name + " has queued person prompts ahead; delivered after them.";
+        if (!cut_replay && av.person_queued > 0)
+            return sess.ai_name + " has queued person prompts ahead; delivered after them.";
         if (from_timer && !timer_author.empty() && ascii_lower(timer_author) != ai_low &&
             (av.kinds_off & bit(NoteKind::WakeFromOthers)) != 0) {
             return sess.ai_name + " disabled wake-from-others; held until next turn.";

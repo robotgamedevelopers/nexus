@@ -60,13 +60,19 @@ set(PINNED_ALLOW_ENTRIES
     "app/engine/server_pace.cpp=2"
     # The thread that tells core once a second that the store is being opened (cv.wait_for x1), before the serving loop begins.
     "app/engine/opening_notice.h=1"
+    # A renewal's pause between tries for the vault, on its job's worker (sleep_for x1).
+    "app/engine/claude_renewer.cpp=1"
     # Event-loop wakeup multiplexer ::poll on non-blocking per-seat MCP listeners/streams (wait_for_io, <=5ms).
     "app/engine/seat_endpoints.cpp=1"
+    # The git gateway's own thread (::poll on its listener and connections, sleep_for when no descriptor is left): not the loop.
+    "app/engine/git_gateway.cpp=2"
     # The program with the window, parent of the server's and the window's processes (Process::spawn, ::poll of 0 ms, and
     # the end's sleep_for), not the server RPC loop.
     "app/engine/application_pair.cpp=3"
-    # Nexus.app's own loop (Presenter::wait, for the display, the person or a child), not the server RPC loop.
-    "app/engine/macos_client_main.mm=1"
+    # Nexus.app's own loop (Presenter::wait, for the display, the person or a child) and its one byte to a second open; and
+    # that second open, before any loop, waiting for the byte or for the first to have quit (read_some_timeout, sleep_for).
+    # Not the server RPC loop.
+    "app/engine/macos_client_main.mm=4"
 )
 
 if(DEFINED EXTRA_ALLOW_FILE AND NOT "${EXTRA_ALLOW_FILE}" STREQUAL "")

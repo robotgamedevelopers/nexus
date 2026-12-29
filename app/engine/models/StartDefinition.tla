@@ -19,14 +19,17 @@ CONSTANTS MaxPrompts, MaxStarts, Fault
 \* Two moments of it are one step here: the old driver still ending, with the start owed and no wait yet
 \* (app/drivers/tests/restart_test.cpp), and the fresh one up and not yet seen (AppRestart.tla, pending and seen).
 VARIABLES wait, alive, down, stopped, turn, q, given, sent, dropped, spawns, oks, stopEnded, conv, owed, carried, lost, untold, restarting, goOn
+VARIABLES recoveryOwed, stoppedTurn
 
 ride == <<conv, owed, carried, lost, untold>>
-vars == <<wait, alive, down, stopped, turn, q, given, sent, dropped, spawns, oks, stopEnded, ride, restarting, goOn>>
+vars == <<wait, alive, down, stopped, turn, q, given, sent, dropped, spawns, oks, stopEnded, ride, restarting, goOn,
+          recoveryOwed, stoppedTurn>>
 
 Init ==
     /\ wait = "none" /\ alive = FALSE /\ down = FALSE /\ stopped = FALSE /\ turn = FALSE
     /\ q = 0 /\ given = 0 /\ sent = 0 /\ dropped = 0 /\ spawns = 0 /\ oks = 0
     /\ stopEnded = FALSE /\ conv = FALSE /\ owed = FALSE /\ carried = FALSE /\ lost = FALSE /\ untold = FALSE /\ restarting = FALSE /\ goOn = FALSE
+    /\ recoveryOwed = FALSE /\ stoppedTurn = FALSE
 
 Asked(w) == IF w = "none" THEN "wanted" ELSE w
 
@@ -102,11 +105,15 @@ TurnEnds ==
     /\ goOn' = (goOn /\ stopped)
     /\ UNCHANGED <<wait, alive, down, stopped, given, dropped, spawns, oks, stopEnded, conv, owed, lost, untold, restarting>>
 
+\* The walk ends a running driver via handle_driver_crash. That exit is not a failed start.
+\* AppOwedWork counts consecutive start failures and checks the hold at kMaxFailedStarts.
 DriverEnds ==
+    LET asks == q > 0 /\ ~stopped IN
     /\ alive
-    /\ alive' = FALSE /\ turn' = FALSE /\ down' = TRUE
+    /\ alive' = FALSE /\ turn' = FALSE /\ down' = ~asks
+    /\ wait' = IF asks THEN "wanted" ELSE wait
     /\ Cut
-    /\ UNCHANGED <<wait, stopped, q, given, sent, dropped, spawns, oks, stopEnded, restarting, goOn>>
+    /\ UNCHANGED <<stopped, q, given, sent, dropped, spawns, oks, stopEnded, restarting, goOn>>
 
 \* An explicit start (the admin's) of a driver that is not up.
 Start ==
@@ -139,25 +146,51 @@ Clear ==
 \* what waits, unless that word waits already. A driver that ran is gone, as in DriverEnds. Fault "reopen-forgets": nothing
 \* asks.
 Reopen ==
-    LET cut == turn /\ ~stopped /\ ~goOn
+    LET cut == ((turn /\ ~stoppedTurn) \/ recoveryOwed) /\ ~stopped /\ ~goOn
         waits == q + (IF cut THEN 1 ELSE 0)
         asks == waits > 0 /\ ~stopped /\ Fault # "reopen-forgets"
     IN
     /\ given + 1 <= MaxPrompts \/ ~cut
     /\ alive' = FALSE /\ turn' = FALSE /\ restarting' = FALSE
     /\ q' = waits /\ given' = given + (waits - q) /\ goOn' = (goOn \/ cut)
-    /\ down' = IF asks THEN FALSE ELSE (down \/ alive)
+    /\ down' = FALSE
     /\ wait' = IF asks THEN "wanted" ELSE "none"
     /\ Cut
     /\ UNCHANGED <<stopped, sent, dropped, spawns, oks, stopEnded>>
 
-Next == Submit \/ Take \/ LandOk \/ LandRefused \/ Stop \/ TurnEnds \/ DriverEnds \/ Start \/ Restart \/ Handover \/ Clear \/ Reopen
+\* A failed open turn owes a continuation if no intervening turn opens before cold recovery. A person can
+\* queue another prompt after stopping the old turn without turning its interrupted work back into a debt.
+RecoveryAfter(op) ==
+    /\ recoveryOwed' = CASE op \in {"stop", "restart", "clear", "reopen"} \/ sent' > sent -> FALSE
+                         [] op = "ends" -> recoveryOwed \/ (turn /\ ~stoppedTurn)
+                         [] OTHER -> recoveryOwed
+    /\ stoppedTurn' = (turn' /\ (op = "stop" \/ (stoppedTurn /\ sent' = sent)))
+
+Ops == {"submit", "take", "ok", "refused", "stop", "turn", "ends", "start", "restart", "reopen", "handover", "clear"}
+Step(op) ==
+    /\ CASE op = "submit"   -> Submit
+         [] op = "take"     -> Take
+         [] op = "ok"       -> LandOk
+         [] op = "refused"  -> LandRefused
+         [] op = "stop"     -> Stop
+         [] op = "turn"     -> TurnEnds
+         [] op = "ends"     -> DriverEnds
+         [] op = "start"    -> Start
+         [] op = "restart"  -> Restart
+         [] op = "reopen"   -> Reopen
+         [] op = "handover" -> Handover
+         [] op = "clear"    -> Clear
+         [] OTHER           -> FALSE
+    /\ RecoveryAfter(op)
+
+Next == \E op \in Ops : Step(op)
 
 Spec == Init /\ [][Next]_vars
 
 TypeOK ==
     /\ wait \in {"none", "wanted", "loading"}
-    /\ {alive, down, stopped, turn, stopEnded, conv, owed, carried, lost, untold, restarting, goOn} \subseteq BOOLEAN
+    /\ {alive, down, stopped, turn, stopEnded, conv, owed, carried, lost, untold, restarting, goOn,
+        recoveryOwed, stoppedTurn} \subseteq BOOLEAN
     /\ {q, given, sent, dropped} \subseteq 0..MaxPrompts
     /\ {spawns, oks} \subseteq 0..MaxStarts
 

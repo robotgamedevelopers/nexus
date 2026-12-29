@@ -35,6 +35,7 @@
 #include <optional>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #if !defined(_WIN32)
@@ -200,6 +201,50 @@ struct Scratch {
         fs::remove_all(root, ec);
     }
 };
+
+#if defined(__linux__)
+void roster_warns_about_ai_directories_in_system_roots() {
+    Scratch s;
+    write_file(s.state / "nexus-config/accounts.json",
+               R"({"version":3,"owner":"pat","accounts":[{"name":"work","provider":"claude","billing":"subscription"}]})");
+    write_file(s.state / "nexus-config/ais.json", R"({"version":2,"ais":[
+        {"name":"boss","accounts":["work"],"admin":true},
+        {"name":"worker","accounts":["work"],"memory":"/etc/nexus-roster-memory-fixture",
+         "instances":[{"name":"main","machine":"fixture","dir":"/usr/local/share/nexus-roster-fixture"},
+                      {"name":"tools","machine":"fixture","dir":"/run/systemd/resolve/nexus-roster-fixture"}]},
+        {"name":"neighbor","accounts":["work"],
+         "instances":[{"name":"main","machine":"fixture","dir":"/usr-roster-fixture/neighbor"}]}
+    ]})");
+
+    const fs::path log = s.root / "roster-stderr.txt";
+    std::fflush(stderr);
+    const int saved = ::dup(STDERR_FILENO);
+    const int capture = ::open(log.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    const bool redirected = saved >= 0 && capture >= 0 && ::dup2(capture, STDERR_FILENO) >= 0;
+    if (capture >= 0) ::close(capture);
+    if (!redirected) {
+        if (saved >= 0) ::close(saved);
+        CHECK(redirected);
+        return;
+    }
+    engine::ConfiguredRoster roster;
+    const auto loaded = engine::load_configured_roster(s.state.string(), roster);
+    std::fflush(stderr);
+    const int restored = ::dup2(saved, STDERR_FILENO);
+    ::close(saved);
+    CHECK(restored >= 0);
+    CHECK(loaded.ok() && roster.ais.size() == 3);
+
+    const std::string warnings = read_file(log);
+    CHECK(warnings.find("worker's project directory /usr/local/share/nexus-roster-fixture is inside Linux system root /usr") !=
+          std::string::npos);
+    CHECK(warnings.find("worker's memory directory /etc/nexus-roster-memory-fixture is inside Linux system root /etc") !=
+          std::string::npos);
+    CHECK(warnings.find("worker's project directory /run/systemd/resolve/nexus-roster-fixture is inside Linux system root "
+                        "/run/systemd/resolve") != std::string::npos);
+    CHECK(warnings.find("/usr-roster-fixture/neighbor") == std::string::npos);
+}
+#endif
 
 // This host's name up to its first dot (engine::server_machine with no machine configured).
 std::string short_host_name() {
@@ -402,25 +447,33 @@ void every_setting_every_harness() {
                 CHECK(has_arg(argv, "agents.execution_capacity=" + std::string(seat.memory_on ? "8" : "12")));
             }
 
-            // The wall: the AI's home and memory written, its old home read, the done one and the keep-out not.
+            // Room harnesses use project tools to reach the AI's work, memory and old homes.
 #if defined(__linux__)
+            const bool room_only = drv::uses_project_shell(chosen.harness);
             CHECK(l.plan.has_value());
             if (l.plan) {
                 const auto* work = rule_for(*l.plan, snap->config.project_dir);
-                CHECK(work != nullptr && (work->access & kLandlockWriteFile) != 0);
                 const auto* old = rule_for(*l.plan, old_home(s, seat.name));
-                CHECK(old != nullptr && (old->access & kLandlockReadFile) != 0 &&
-                      (old->access & kLandlockWriteFile) == 0);
+                const auto* mem = rule_for(*l.plan, memory);
+                if (room_only) {
+                    CHECK(work == nullptr);
+                    CHECK(old == nullptr);
+                    CHECK(mem == nullptr);
+                } else {
+                    CHECK(work != nullptr && (work->access & kLandlockWriteFile) != 0);
+                    CHECK(old != nullptr && (old->access & kLandlockReadFile) != 0 &&
+                          (old->access & kLandlockWriteFile) == 0);
+                    CHECK(seat.memory_on ? (mem != nullptr && (mem->access & kLandlockWriteFile) != 0) : mem == nullptr);
+                }
                 CHECK(rule_for(*l.plan, done_home(s, seat.name)) == nullptr);
                 CHECK(!any_rule_under(*l.plan, s.kept));
-                const auto* mem = rule_for(*l.plan, memory);
-                CHECK(seat.memory_on ? (mem != nullptr && (mem->access & kLandlockWriteFile) != 0) : mem == nullptr);
             }
 #elif defined(__APPLE__)
-            CHECK(any_arg_contains(argv, old_home(s, seat.name)));
+            const bool room_only = drv::uses_project_shell(chosen.harness);
+            CHECK(any_arg_contains(argv, old_home(s, seat.name)) == !room_only);
             CHECK(!any_arg_contains(argv, done_home(s, seat.name)));
             CHECK(any_arg_contains(argv, s.kept.string()) == seat.memory_on);  // a limited AI's only
-            if (seat.memory_on) CHECK(any_arg_contains(argv, memory));
+            CHECK(any_arg_contains(argv, memory) == (seat.memory_on && !room_only));
 #endif
         }
 
@@ -605,19 +658,15 @@ void every_tab_is_settled() {
     const auto changed = eng.drivers().create_or_update_session(moved);
     CHECK(!changed.is_ok() && !eng.drivers().session(second)->driver_alive);
     CHECK(host2.launches.size() == 1);
+    moved.account = "codex-sub";
+    CHECK(eng.drivers().create_or_update_session(moved).is_ok());
     eng.close();
 
-    // The account the home was for is cx1's no more: the home goes aside whole, and cx1's tabs start on the other.
     const fs::path home = s.state / "harness" / "codex" / "cx1";
+    const fs::path aside = home.parent_path() / ".aside-cx1-codex-sub";
     fs::create_directories(home / ".codex", ec);
     write_file(home / ".codex" / "auth.json", "MADE-UP-LOGIN");
-    const fs::path ais = s.state / "nexus-config/ais.json";
-    std::string text = read_file(ais);
-    const std::string both = R"("accounts":["codex-sub","codex-spare"])";
-    CHECK(text.find(both) != std::string::npos);
-    text.replace(text.find(both), both.size(), R"("accounts":["codex-spare"])");
-    write_file(ais, text);
-    // One tab has talked: its conversation is in the home that goes aside, so its next start must not ask for it.
+    // One tab has talked: its conversation belongs to the login kept in this home.
     {
         auto files = nexus::app::store::make_os_fs();
         std::unique_ptr<nexus::app::store::Store> st;
@@ -634,10 +683,49 @@ void every_tab_is_settled() {
                           nexus::app::store::SchemaVersion{1, 1, 1});
         }).is_ok());
     }
+
+    // A malformed account is missing from the partial roster. The other account survives, but cannot use its login.
+    const fs::path accounts = s.state / "nexus-config/accounts.json";
+    const std::string good_accounts = read_file(accounts);
+    std::string broken_accounts = good_accounts;
+    const std::string codex = R"("name":"codex-sub","provider":"codex")";
+    const auto at = broken_accounts.find(codex);
+    CHECK(at != std::string::npos);
+    if (at == std::string::npos) return;
+    broken_accounts.replace(at, codex.size(), R"("name":"codex-sub","provider":false)");
+    write_file(accounts, broken_accounts);
+    {
+        RecordingHost partial_host;
+        engine::UnifiedServerEngine partial(config_for(s, clock, &partial_host, config.wall_exec_bin));
+        const auto opened_partial = partial.open();
+        CHECK(opened_partial.ok());
+        if (!opened_partial.ok()) return;
+        CHECK(read_file(home / ".codex" / "auth.json") == "MADE-UP-LOGIN");
+        CHECK(!fs::exists(aside));
+        const auto bound = partial.store().get("roster", "home:codex/cx1");
+        CHECK(bound && std::string(bound->value.begin(), bound->value.end()) == "codex-sub");
+        const auto* kept_tab = partial.drivers().session(second);
+        CHECK(kept_tab && kept_tab->config.account == "codex-sub");
+        CHECK(kept_tab && kept_tab->vendor_session_id == "made-up-thread");
+        const auto refused = partial.drivers().start_driver(main_tab);
+        CHECK(!refused.is_ok());
+        CHECK(refused.message().find("cx1's codex login is the account codex-sub's") != std::string::npos);
+        CHECK(partial_host.launches.empty());
+        partial.close();
+    }
+
+    // A complete roster explicitly unlinks the account. The home goes aside and the old conversation is detached.
+    write_file(accounts, good_accounts);
+    const fs::path ais = s.state / "nexus-config/ais.json";
+    std::string text = read_file(ais);
+    const std::string both = R"("accounts":["codex-sub","codex-spare"])";
+    CHECK(text.find(both) != std::string::npos);
+    text.replace(text.find(both), both.size(), R"("accounts":["codex-spare"])");
+    write_file(ais, text);
     RecordingHost host3;
     engine::UnifiedServerEngine later(config_for(s, clock, &host3, config.wall_exec_bin));
     CHECK(later.open().ok());
-    CHECK(read_file(s.state / "harness" / "codex" / ".aside-cx1-codex-sub" / ".codex" / "auth.json") == "MADE-UP-LOGIN");
+    CHECK(read_file(aside / ".codex" / "auth.json") == "MADE-UP-LOGIN");
     CHECK(!fs::exists(home / ".codex" / "auth.json") && fs::is_directory(home));
     CHECK(later.drivers().session(second)->vendor_session_id.empty());
     for (const std::string& id : {main_tab, second, other_account}) {
@@ -1222,27 +1310,26 @@ int probe_driver_main() {
 
 void real_wall_keep_out() {
     Scratch s;
-    // The probe runs from a copy of this binary in a directory of its own, an old home of the AI. The build
-    // directory itself cannot be one: it holds the login home made under it, and v1 refuses an old home that holds
-    // the home (src/policy/host.cpp:840).
+    // Keep the probe binary separate from both of the files the driver tries to read.
     const fs::path exe_dir = s.root / "probe-bin";
-    const fs::path visible_dir = s.home / "old-walt";
+    const fs::path old_home_dir = s.home / "old-walt";
     std::error_code ec;
     fs::create_directories(exe_dir, ec);
     fs::copy_file(g_self_exe, exe_dir / "probe", fs::copy_options::overwrite_existing, ec);
     CHECK(!ec);
     fs::permissions(exe_dir / "probe", fs::perms::owner_all, fs::perm_options::replace, ec);
     const std::string probe = (exe_dir / "probe").string();
-    fs::create_directories(visible_dir, ec);
+    fs::create_directories(old_home_dir, ec);
     fs::create_directories(s.state / "accounts" / "grok-sub", ec);
-    write_file(visible_dir / "note.txt", "OLD_HOME_NOTE\n");
+    write_file(old_home_dir / "note.txt", "OLD_HOME_NOTE\n");
+    write_file(s.kept / "inner" / "note.txt", "OLD_HOME_NOTE\n");
     write_file(s.state / "nexus-config/accounts.json",
                R"({"version":3,"owner":"pat","accounts":[{"name":"grok-sub","provider":"grok","billing":"subscription"}]})");
     write_file(s.state / "nexus-config/ais.json",
                R"({"version":2,"limit_keeps_out":[")" + s.kept.string() + R"("],"ais":[)"
                R"({"name":"boss","accounts":["grok-sub"],"admin":true},)"
-               R"({"name":"walt","accounts":["grok-sub"],"memory":false,"old_homes":[")" + exe_dir.string() + R"(",")" +
-                   visible_dir.string() + R"("]},)"
+               R"({"name":"walt","accounts":["grok-sub"],"memory":false,"old_homes":[")" +
+                   old_home_dir.string() + R"("]},)"
                R"({"name":"wanda","accounts":["grok-sub"],"memory":false,"old_homes":[")" +
                    (s.kept / "inner").string() + R"("]}]})");
     write_file(s.state / "nexus-config/driver-launch.json",
@@ -1262,33 +1349,42 @@ void real_wall_keep_out() {
         std::fprintf(stderr, "open: %s\n", opened.what.c_str());
         return;
     }
-    const std::string walt = session_of(eng, "walt");
-    CHECK(!walt.empty());
-    if (!walt.empty()) {
-        const fs::path work = eng.drivers().session(walt)->config.project_dir;
-        const fs::path result = work / "probe-result.txt";
-        write_file(work / "probe.txt", (visible_dir / "note.txt").string() + " " + (s.kept / "secret.txt").string() +
+    // A room harness can start even when its old home is inside a keep-out, because the driver does not get that grant.
+    for (const auto& [name, old_dir] : {std::pair{"walt", old_home_dir}, std::pair{"wanda", s.kept / "inner"}}) {
+        const std::string id = session_of(eng, name);
+        CHECK(!id.empty());
+        if (id.empty()) continue;
+        const auto* snap = eng.drivers().session(id);
+        CHECK(snap->config.read_dirs == std::vector<std::string>{old_dir.string()});
+        const fs::path account = snap->config.account_home;
+        CHECK(account.is_absolute());
+        if (!account.is_absolute()) continue;
+        const fs::path room = account / "room";
+        fs::create_directories(room, ec);
+        CHECK(!ec);
+        for (const auto& dir : {account, room}) {
+            fs::permissions(dir, fs::perms::owner_all, fs::perm_options::replace, ec);
+            CHECK(!ec);
+        }
+        const fs::path result = account / ".grok" / "probe-result.txt";
+        write_file(room / "probe.txt", (old_dir / "note.txt").string() + " " + (s.kept / "secret.txt").string() +
                                            " " + result.string() + "\n");
-        const auto st = eng.drivers().start_driver(walt);
+        const auto st = eng.drivers().start_driver(id);
         CHECK(st.is_ok());
-        if (!st.is_ok()) std::fprintf(stderr, "walt start: %s\n", st.message().c_str());
+        if (!st.is_ok()) std::fprintf(stderr, "%s start: %s\n", name, st.message().c_str());
         // Bounded: at most 500 polls of 20 ms plus 10 ms each.
         for (int i = 0; st.is_ok() && i < 500; ++i) {
-            (void)eng.drivers().poll_session(walt, 20, static_cast<std::uint64_t>(100000 + i * 30));
-            const auto* snap = eng.drivers().session(walt);
-            if (snap != nullptr && !snap->driver_alive) break;
+            (void)eng.drivers().poll_session(id, 20, static_cast<std::uint64_t>(100000 + i * 30));
+            const auto* running = eng.drivers().session(id);
+            if (running != nullptr && !running->driver_alive) break;
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
         }
         const std::string out = read_file(result);
-        CHECK(out.find("OLD_HOME=1") != std::string::npos);
+        CHECK(out.find("OLD_HOME=0") != std::string::npos);
         CHECK(out.find("KEEP_OUT=0") != std::string::npos);
-        if (out.find("KEEP_OUT=0") == std::string::npos) std::fprintf(stderr, "probe said:\n%s\n", out.c_str());
-    }
-    const std::string wanda = session_of(eng, "wanda");
-    CHECK(!wanda.empty());
-    if (!wanda.empty()) {
-        const auto refused = eng.drivers().start_driver(wanda);
-        CHECK(!refused.is_ok() && refused.message().find("inside") != std::string::npos);
+        if (out.find("OLD_HOME=0") == std::string::npos || out.find("KEEP_OUT=0") == std::string::npos) {
+            std::fprintf(stderr, "%s probe said:\n%s\n", name, out.c_str());
+        }
     }
     eng.close();
 }
@@ -1334,6 +1430,9 @@ int main(int argc, char** argv) {
         std::printf("app_engine_roster_settings_test real-wall: Linux only, nothing run\n");
 #endif
     } else {
+#if defined(__linux__)
+        roster_warns_about_ai_directories_in_system_roots();
+#endif
         every_setting_every_harness();
     }
     std::printf("app_engine_roster_settings_test %s: %d checks, %d failed\n", mode.c_str(), g_checks, g_fails);

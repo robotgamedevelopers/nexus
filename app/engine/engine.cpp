@@ -1,9 +1,13 @@
 #include "app/engine/engine.h"
+#include "app/engine/claude_renewer.h"
+#include "core/boot/login_save_notice.h"
 #include "app/engine/opening_notice.h"
 #include "app/engine/outbound_tools.h"
 #include "app/engine/bus_wake_sink.h"
 #include "app/broker/bus_timer_port.h"
 #include "app/broker/bus_duty_host.h"
+#include "app/drivers/grok_batch.h"
+#include "app/drivers/startup_text.h"
 #include "app/engine/claude_token.h"
 #include "app/broker/ssh_login.h"
 #include "app/engine/broker_walled_run.h"
@@ -16,10 +20,12 @@
 #include "app/engine/driver_holds_feed.h"
 #include "app/engine/dashboard_tabs.h"
 #include "app/engine/remote_link.h"
+#include "app/engine/pair_link.h"
 #include "app/engine/roster_selection.h"
 #include "app/engine/tab_layout.h"
 #include "app/sync/ai_info.h"
 #include "app/engine/terminals_file.h"
+#include "app/engine/roster_aside.h"
 #include "app/engine/tab_order.h"
 #include "app/sync/session_action.h"
 #include "app/engine/secret_service.h"
@@ -27,15 +33,18 @@
 #include "app/engine/server_dashboards.h"
 #include "app/engine/server_pace.h"
 #include "app/engine/session_facts.h"
+#include "app/engine/ssp_sync_bridge.h"
+#include "app/engine/sign_in_runner.h"
+#include "app/signin/login_run.h"
 #include "app/engine/store_health.h"
 #include "app/engine/ssp_sync_bridge.h"
 #include "app/engine/ui_layer_store.h"
 #include "app/engine/window_host.h"
 #include "app/engine/window_keys.h"
 #include "app/engine/window_sounds.h"
-#include "app/engine/window_secrets.h"
 #include "app/engine/window_facts.h"
 #include "app/engine/window_record_kinds.h"
+#include "app/engine/window_secrets.h"
 #include "app/application/surface_bridge.h"
 #include "app/bus/addressing.h"
 #include "app/engine/wall_enforcer.h"
@@ -74,6 +83,7 @@
 #include <limits>
 #include <random>
 #include <thread>
+#include <utility>
 #include <tuple>
 
 #if !defined(_WIN32)
@@ -713,25 +723,6 @@ Status read_roster_file(const std::string& path, bool& present, std::string& tex
 #endif
 }
 
-Status optional_top_string(std::string_view json, std::string_view key, bool& found, std::string& value) {
-    found = false;
-    value.clear();
-    migration::JsonValue doc;
-    const migration::Status st = migration::parse_json(json, doc, false);
-    if (!st.ok() || !doc.is_object()) {
-        return Status{Code::invalid, 0, "roster: config JSON is not an object"};
-    }
-    const migration::JsonValue* v = doc.find(key);
-    if (v == nullptr) return Status{};
-    if (!v->is_string()) {
-        return Status{Code::invalid, 0, "roster: \"" + std::string(key) + "\" must be a string"};
-    }
-    found = true;
-    value = v->s;
-    return Status{};
-}
-
-
 std::string directory_owner_name(const std::string& path) {
 #if defined(_WIN32)
     (void)path;
@@ -754,21 +745,21 @@ std::string directory_owner_name(const std::string& path) {
 #endif
 }
 
-// Row 1.14: the engine's PATH, USER, LOGNAME, SHELL and TERM, read once at open by name
-// (drivers::kDriverEngineEnvNames) and nothing else, for driver_base_env. USER and LOGNAME, when the login's
-// environment lacks one, are the effective user's name from the password database (launchd and systemd set both, as
-// v1's server had them). With `override_env` (EngineConfig::driver_env_override) the names are read from it alone.
+// Read the common launch environment and the Claude admin home names once at open for driver_base_env.
+// The effective user's name fills a missing USER or LOGNAME. When provided, driver_env_override supplies every value.
 std::map<std::string, std::string> engine_env_for_drivers(const std::map<std::string, std::string>* override_env) {
     std::map<std::string, std::string> out;
-    for (const std::string_view name : drivers::kDriverEngineEnvNames) {
+    const auto read = [&](std::string_view name) {
         const std::string key(name);
         if (override_env != nullptr) {
             const auto it = override_env->find(key);
             if (it != override_env->end()) out[key] = it->second;
-            continue;
+            return;
         }
         if (const char* v = std::getenv(key.c_str()); v != nullptr && v[0] != '\0') out[key] = v;
-    }
+    };
+    for (std::string_view name : drivers::kDriverEngineEnvNames) read(name);
+    for (std::string_view name : drivers::kClaudeAdminHomeEnvNames) read(name);
 #if !defined(_WIN32)
     if (override_env == nullptr && (out.find("USER") == out.end() || out.find("LOGNAME") == out.end())) {
         const passwd* pw = ::getpwuid(::geteuid());
@@ -891,11 +882,36 @@ bool same_launch_settings(const drivers::SessionConfig& a, const drivers::Sessio
            a.api_billed == b.api_billed;
 }
 
+// The account and harness of a stored session of the roster's AI `i`, as v1 settles them (Hub::settleOne, hub.cpp:3523-3545):
+// an account that is its AI's no more gives way to the AI's own, of whatever provider; and a session runs the harness of its
+// account's provider. Another harness takes nothing of the old one's: its program, home, model and effort go. An AI left
+// with no account keeps the name of the one it had, and is refused at its start (tab_start_refusal).
+void settle_account(const ConfiguredRoster& roster, std::size_t i, drivers::SessionConfig& config) {
+    if (config.account.empty() || i >= roster.account_lists.size()) return;
+    const auto& linked = roster.account_lists[i];
+    const bool own = std::find(linked.begin(), linked.end(), config.account) != linked.end();
+    const std::string account = own || roster.accounts[i].empty() ? config.account : roster.accounts[i];
+    if (!own && account == config.account) return;
+    const auto provider = roster.provider_of.find(account);
+    const auto harness = provider == roster.provider_of.end() ? std::nullopt : drivers::parse_harness(provider->second);
+    if (!harness || *harness == drivers::Harness::Mock) return;
+    if (account == config.account && *harness == config.harness) return;
+    std::fprintf(stderr, "nexus-server: session %s (%s): account %s (%s) -> %s (%s)\n", config.session_id.c_str(),
+                 config.ai_name.c_str(), config.account.c_str(), std::string(drivers::harness_name(config.harness)).c_str(),
+                 account.c_str(), std::string(drivers::harness_name(*harness)).c_str());
+    config.account = account;
+    if (*harness == config.harness) return;
+    config.harness = *harness;
+    config.binary.clear();
+    config.account_home.clear();
+    config.model.clear();
+    config.effort.clear();
+}
+
 // Each AI's main session is made when there is none, and every open session of every AI takes what the drivers file and
 // ais.json say now (v1 resolves each session from them, src/server/drivers.cpp:687-812): the program, the home, the
 // directory of its instance, the limit of the account it is on, sub-agents, memory, keep-outs and old homes. A session
-// keeps its own account, harness, model and effort; one on an account its AI no longer has goes to the AI's own, when
-// that is of the same provider (hub.cpp settleOne). One that may not start is refused at its start, in words
+// keeps its own account, harness, model and effort while its AI has that account (settle_account). One that may not start is refused at its start, in words
 // (tab_start_refusal): nothing of one AI keeps the server from opening for the others.
 Status provision_primary_drivers(const ConfiguredRoster& roster, const DriverBinaries& binaries,
                                  const std::string& state_dir, const std::string& login_home,
@@ -972,13 +988,17 @@ Status provision_primary_drivers(const ConfiguredRoster& roster, const DriverBin
         for (drivers::SessionConfig& config : configs) {
             if (config.harness == drivers::Harness::Mock) continue;
             const std::vector<std::string>* linked = i < roster.account_lists.size() ? &roster.account_lists[i] : nullptr;
-            if (!config.account.empty() && linked != nullptr &&
-                std::find(linked->begin(), linked->end(), config.account) == linked->end() &&
-                roster.account_providers[i] == drivers::harness_name(config.harness)) {
-                std::fprintf(stderr, "nexus-server: session %s (%s): account %s -> %s\n", config.session_id.c_str(),
-                             ai.c_str(), config.account.c_str(), roster.accounts[i].c_str());
-                config.account = roster.accounts[i];
-            }
+            const bool account_unlinked = !config.account.empty() && linked != nullptr &&
+                std::find(linked->begin(), linked->end(), config.account) == linked->end();
+            const migration::V1Instance* instance = i < roster.settings.size()
+                ? instance_of(roster.settings[i], config.instance) : nullptr;
+            const bool instance_unlisted = !config.instance.empty() &&
+                (instance == nullptr || instance->name != config.instance);
+            // Keep the complete launch settings until the old account or instance is confirmed gone.
+            if (roster.incomplete && (account_unlinked || instance_unlisted)) continue;
+            // The retired shared home of the account it had, whatever it moves to below.
+            const bool legacy_home = config.account_home == (root / "accounts" / config.account).string();
+            settle_account(roster, i, config);
             config.api_billed = !config.account.empty() &&
                                 std::find(roster.account_names.begin(), roster.account_names.end(), config.account) !=
                                     roster.account_names.end() &&
@@ -988,7 +1008,7 @@ Status provision_primary_drivers(const ConfiguredRoster& roster, const DriverBin
             const auto binary = binaries.find(std::string(drivers::harness_name(config.harness)));
             if (!binaries.empty()) config.binary = binary == binaries.end() ? std::string() : binary->second;
             // The AI's own harness home; one on the retired shared accounts/<account> default is moved to it.
-            if (config.account_home.empty() || config.account_home == (root / "accounts" / config.account).string()) {
+            if (config.account_home.empty() || legacy_home) {
                 config.account_home =
                     (root / "harness" / std::string(drivers::harness_name(config.harness)) / ai).string();
             }
@@ -998,17 +1018,16 @@ Status provision_primary_drivers(const ConfiguredRoster& roster, const DriverBin
             if (i < roster.settings.size()) {
                 apply_roster_settings(roster.settings[i], ai, roster_ctx, config, &notes);
                 config.limited = roster_limited(roster.settings[i], roster.subscriptions, config.account);
-                const migration::V1Instance* in = instance_of(roster.settings[i], config.instance);
-                if (in == nullptr || in->name != config.instance) config.instance.clear();  // gone: its AI's default
-                if (!config.instance.empty() && same_machine(in->machine, roster_ctx.machine, roster_ctx.host_name)) {
-                    config.project_dir = in->dir;
+                if (instance_unlisted) config.instance.clear();  // gone: its AI's default
+                if (!config.instance.empty() && same_machine(instance->machine, roster_ctx.machine, roster_ctx.host_name)) {
+                    config.project_dir = instance->dir;
                 }
             }
             for (const std::string& line : notes) {
                 if (said.insert(line).second) std::fprintf(stderr, "%s\n", line.c_str());
             }
             const auto home = home_account.find(home_key(config.harness, ai));
-            if (!seeded && config.account == roster.accounts[i] &&
+            if (!roster.incomplete && !seeded && config.account == roster.accounts[i] &&
                 (home == home_account.end() || home->second == config.account) &&
                 migration::designated_login_seed_recipient(config.account, roster.ais, roster.accounts) == ai) {
                 seeded = true;
@@ -1031,7 +1050,7 @@ Status provision_primary_drivers(const ConfiguredRoster& roster, const DriverBin
         }
     }
     // v1 Hub::useAccounts (hub.cpp:3775-3778): an account accounts.json no longer names keeps no usage.
-    if (roster.files_present) {
+    if (roster.files_present && !roster.incomplete) {
         std::map<std::string, std::string> known;
         for (std::size_t i = 0; i < roster.registry_accounts.size(); ++i) {
             known[roster.registry_accounts[i]] = i < roster.registry_logins.size() ? roster.registry_logins[i] : "";
@@ -1046,6 +1065,37 @@ bool roster_name_unsafe(const std::string& name) {
            name.find("..") != std::string::npos;
 }
 
+std::string last_roster_path(const std::string& state_dir) { return state_dir + "/nexus-config/roster.last"; }
+
+// The files are taken into use: a later mistake in them goes back to these, never to older ones.
+void keep_last_roster(const std::string& state_dir, const ConfiguredRoster& roster) {
+    if (roster.texts.accounts.empty() || roster.texts.ais.empty()) return;
+    const std::string path = last_roster_path(state_dir);
+    const std::string text = encode_last_roster(roster.texts);
+    bool there = false;
+    std::string was;
+    if (read_roster_file(path, there, was).ok() && there && was == text) return;
+    const Status kept = core::platform::durable_replace(path, text.data(), text.size());    // the old one stays until this is whole
+    if (kept.ok()) return;
+    // A full disk, say. The old one is still worth going back to, unless it would give back what these files take away.
+    bool gives_back = false;
+    if (const auto old = there ? decode_last_roster(was) : std::nullopt) {
+        const OpenRosterDecision before = decide_open_roster(old->accounts, old->ais, roster.owner);
+        for (const auto& ai : before.registry.ais) {
+            const auto now = std::find_if(roster.registry.ais.begin(), roster.registry.ais.end(),
+                                          [&](const auto& other) { return other.name == ai.name; });
+            gives_back = gives_back || now == roster.registry.ais.end() || (ai.admin && !now->admin) || (!ai.limit && now->limit) ||
+                         std::any_of(ai.accounts.begin(), ai.accounts.end(), [&](const std::string& account) {
+                             return std::find(now->accounts.begin(), now->accounts.end(), account) == now->accounts.end();
+                         });
+        }
+    }
+    std::error_code ec;
+    if (gives_back) std::filesystem::remove(path, ec);
+    std::fprintf(stderr, "nexus-server: %s was not written, so a mistake in ais.json goes back to %s: %s\n", path.c_str(),
+                 there && !gives_back ? "the files before these" : "no earlier ones", kept.what.c_str());
+}
+
 Status fill_roster_from_config(const std::string& state_dir, ConfiguredRoster& out) {
     out = ConfiguredRoster{};
     bool accounts_present = false;
@@ -1054,119 +1104,42 @@ Status fill_roster_from_config(const std::string& state_dir, ConfiguredRoster& o
     std::string ais_text;
     const std::string accounts_path = state_dir + "/nexus-config/accounts.json";
     const std::string ais_path = state_dir + "/nexus-config/ais.json";
-    if (Status rs = read_roster_file(accounts_path, accounts_present, accounts_text); !rs.ok()) return rs;
-    if (Status rs = read_roster_file(ais_path, ais_present, ais_text); !rs.ok()) return rs;
-    if (!accounts_present && !ais_present) return Status{};
-    if (!accounts_present || !ais_present) {
+    // A link in its place, or a file that cannot be read, is a mistake as any other: it reads as an empty one.
+    if (Status rs = read_roster_file(accounts_path, accounts_present, accounts_text); !rs.ok()) {
+        std::fprintf(stderr, "nexus-server: %s\n", rs.what.c_str());
+        accounts_present = true;
+        accounts_text.clear();
+    }
+    if (Status rs = read_roster_file(ais_path, ais_present, ais_text); !rs.ok()) {
+        std::fprintf(stderr, "nexus-server: %s\n", rs.what.c_str());
+        ais_present = true;
+        ais_text.clear();
+    }
+    std::optional<RosterTexts> last;
+    {
+        bool there = false;
+        std::string text;
+        if (read_roster_file(last_roster_path(state_dir), there, text).ok() && there) last = decode_last_roster(text);
+    }
+    if (!accounts_present && !ais_present && !last) return Status{};
+
+    OpenRosterDecision decision = choose_open_roster(accounts_text, ais_text, last, directory_owner_name(state_dir));
+    for (const std::string& line : decision.notices) std::fprintf(stderr, "%s\n", line.c_str());
+    if (decision.owner.empty()) {
         return Status{Code::invalid, 0,
-                      "roster: accounts.json and ais.json must both be present or both be absent"};
+                      "roster: owner is not in config and the state directory has no OS owner"};
     }
-
-    migration::V1Registry reg;
-    const migration::Status accounts_st = migration::parse_v1_accounts_json(accounts_text, reg);
-    if (!accounts_st.ok()) return Status{Code::invalid, 0, "roster: " + accounts_st.message};
-    const migration::Status ais_st = migration::parse_v1_ais_json(ais_text, reg);
-    if (!ais_st.ok()) return Status{Code::invalid, 0, "roster: " + ais_st.message};
-    const migration::Status valid_st = migration::validate_v1_registry(reg, "");
-    if (!valid_st.ok()) return Status{Code::invalid, 0, "roster: " + valid_st.message};
-    for (const auto& account : reg.accounts) out.account_texts[account.name] = {account.email, account.label};
-
-    bool owner_found = false;
-    std::string owner;
-    if (Status rs = optional_top_string(accounts_text, "owner", owner_found, owner); !rs.ok()) return rs;
-    if (!owner_found) {
-        if (Status rs = optional_top_string(ais_text, "owner", owner_found, owner); !rs.ok()) return rs;
-    }
-    if (!owner_found || owner.empty()) {
-        owner = directory_owner_name(state_dir);
-        if (owner.empty()) {
-            return Status{Code::invalid, 0,
-                          "roster: owner is not in config and the state directory has no OS owner"};
-        }
-    }
-    if (roster_name_unsafe(owner)) {
-        return Status{Code::invalid, 0, "roster: refused owner \"" + owner + "\""};
-    }
-    bool org_found = false;
-    std::string org;
-    if (Status rs = optional_top_string(accounts_text, "workspace_org", org_found, org); !rs.ok()) return rs;
-    if (!org_found) {
-        if (Status rs = optional_top_string(ais_text, "workspace_org", org_found, org); !rs.ok()) return rs;
-    }
-    bool mas_owner_found = false;
-    std::string mas_owner;
-    if (Status rs = optional_top_string(accounts_text, "mas_owner", mas_owner_found, mas_owner); !rs.ok()) return rs;
-    if (!mas_owner_found) {
-        if (Status rs = optional_top_string(ais_text, "mas_owner", mas_owner_found, mas_owner); !rs.ok()) return rs;
-    }
-    if (mas_owner_found && !mas_owner.empty() && roster_name_unsafe(mas_owner)) {
-        return Status{Code::invalid, 0, "roster: refused mas_owner \"" + mas_owner + "\""};
-    }
-
-    migration::JsonValue ais_doc;
-    const migration::Status ais_json = migration::parse_json(ais_text, ais_doc, true);
-    if (!ais_json.ok() || !ais_doc.is_object()) {
-        return Status{Code::invalid, 0, "roster: ais.json is not an object"};
-    }
-    const migration::JsonValue* list = ais_doc.find("ais");
-    if (list == nullptr) list = ais_doc.find("friends");
-    if (list == nullptr || !list->is_array() || list->arr.size() != reg.ais.size()) {
-        return Status{Code::invalid, 0, "roster: ais.json admin flags do not match the parsed AI list"};
-    }
-    auto is_harness_name = [](std::string_view low) {
-        return low == "claude" || low == "codex" || low == "gemini" || low == "antigravity" || low == "opencode";
-    };
-    const std::string owner_low = users::fold_seat_name(owner);
-    std::map<std::string, std::string> seen_ai_names;
-    std::vector<int> explicit_admin(reg.ais.size(), -1);
-    bool any_admin = false;
-    bool has_harness_ai = false;
-    bool has_named_ai = false;
-    for (std::size_t i = 0; i < list->arr.size(); ++i) {
-        const migration::JsonValue& item = list->arr[i];
-        if (!item.is_object()) {
-            return Status{Code::invalid, 0, "roster: AI entry must be an object"};
-        }
-        const std::string& ai = reg.ais[i].name;
-        std::string why;
-        if (roster_name_unsafe(ai) || !bus::valid_ai_name(ai, &why)) {
-            return Status{Code::invalid, 0, "roster: refused AI name \"" + ai + "\"" +
-                                              (why.empty() ? "" : ": " + why)};
-        }
-        const std::string ai_low = bus::ascii_lower(ai);
-        if (ai_low == owner_low) {
-            return Status{Code::invalid, 0,
-                          "roster: AI name \"" + ai + "\" collides with owner \"" + owner + "\""};
-        }
-        if (ai_low == "server") {
-            return Status{Code::invalid, 0, "roster: AI name \"server\" is reserved"};
-        }
-        // The live roster provisions durable identities by name. Selecting a winner here could
-        // reuse a different seat's existing bus endpoint or filesystem paths.
-        const auto [prior, inserted] = seen_ai_names.emplace(ai_low, ai);
-        if (!inserted) {
-            return Status{Code::invalid, 0, "roster: AI names \"" + prior->second + "\" and \"" + ai +
-                                              "\" collide without case; rename one seat"};
-        }
-        if (is_harness_name(ai_low)) has_harness_ai = true;
-        else has_named_ai = true;
-        const migration::JsonValue* adm = item.find("admin");
-        if (adm == nullptr) continue;
-        if (!adm->is_bool()) {
-            return Status{Code::invalid, 0, "roster: \"admin\" must be a boolean"};
-        }
-        explicit_admin[i] = adm->b ? 1 : 0;
-        if (adm->b) any_admin = true;
-    }
-    if (has_harness_ai && has_named_ai) {
-        return Status{Code::invalid, 0,
-                      "roster: mixed named and harness-named AIs are refused (harness name collision)"};
-    }
+    out.fell_back = decision.fell_back;
+    if (!decision.fell_back && decision.accounts_object && decision.ais_object) out.texts = {accounts_text, ais_text};
 
     out.files_present = true;
-    out.owner = std::move(owner);
-    if (org_found && !org.empty()) out.workspace_org = std::move(org);
-    if (mas_owner_found) out.mas_owner = std::move(mas_owner);
+    out.owner = std::move(decision.owner);
+    if (decision.workspace_org_found && !decision.workspace_org.empty()) {
+        out.workspace_org = std::move(decision.workspace_org);
+    }
+    if (decision.mas_owner_found) out.mas_owner = std::move(decision.mas_owner);
+
+    const migration::V1Registry& reg = decision.registry;
     out.ais.reserve(reg.ais.size());
     out.is_admin.reserve(reg.ais.size());
     out.accounts.reserve(reg.ais.size());
@@ -1177,7 +1150,7 @@ Status fill_roster_from_config(const std::string& state_dir, ConfiguredRoster& o
         out.registry_logins.push_back(drivers::UsageBook::login_key(account.provider, account.email));
     }
     for (std::size_t i = 0; i < reg.ais.size(); ++i) {
-        const bool admin = explicit_admin[i] == 1;
+        const bool admin = reg.ais[i].admin;
         out.ais.push_back(reg.ais[i].name);
         out.is_admin.push_back(admin);
         std::string acc = reg.ais[i].preferred;
@@ -1194,17 +1167,15 @@ Status fill_roster_from_config(const std::string& state_dir, ConfiguredRoster& o
     }
     for (const auto& entry : reg.accounts) {
         out.account_names.push_back(entry.name);
+        if (!entry.email.empty()) out.account_emails[entry.name] = entry.email;
         out.provider_of[entry.name] = entry.provider;
         if (entry.billing != migration::V1Billing::Api) out.subscriptions.push_back(entry.name);
     }
-    out.account_records = reg.accounts;
-    if (out.ais.empty()) {
-        return Status{Code::invalid, 0, "roster: empty roster"};
-    }
-    if (!any_admin || out.admin_name.empty()) {
-        return Status{Code::invalid, 0, "roster: no seat is marked admin"};
-    }
-    out.registry = std::move(reg);
+    for (const auto& account : decision.registry.accounts) out.account_texts[account.name] = {account.email, account.label};
+    out.account_records = decision.registry.accounts;
+    out.registry = std::move(decision.registry);
+    out.notices = std::move(decision.notices);
+    out.incomplete = decision.incomplete;
     return Status{};
 }
 
@@ -1224,7 +1195,31 @@ public:
 // A2StoreBusBackend
 
 core::platform::Status load_configured_roster(const std::string& state_dir, ConfiguredRoster& out) {
-    return fill_roster_from_config(state_dir, out);
+    const Status loaded = fill_roster_from_config(state_dir, out);
+#if defined(__linux__)
+    if (loaded.ok()) {
+        const auto& roots = wall::linux_system_roots();
+        const auto warn = [&](const std::string& ai, const char* field, const std::string& directory) {
+            const std::filesystem::path path(directory);
+            if (!path.is_absolute()) return;
+            const std::string clean = path.lexically_normal().generic_string();
+            const auto root = std::find_if(roots.begin(), roots.end(), [&](const std::string& candidate) {
+                return clean.compare(0, candidate.size(), candidate) == 0 &&
+                       (clean.size() == candidate.size() || clean[candidate.size()] == '/');
+            });
+            if (root == roots.end()) return;
+            std::fprintf(stderr, "nexus-server: roster: %s's %s directory %s is inside Linux system root %s and is "
+                                 "already readable through the system wall grant.\n",
+                         ai.c_str(), field, clean.c_str(), root->c_str());
+        };
+        for (std::size_t i = 0; i < out.settings.size(); ++i) {
+            const auto& settings = out.settings[i];
+            for (const auto& instance : settings.instances) warn(out.ais[i], "project", instance.dir);
+            if (settings.memory_on) warn(out.ais[i], "memory", settings.memory_dir);
+        }
+    }
+#endif
+    return loaded;
 }
 
 // ---------------------------------------------------------------------------
@@ -1777,10 +1772,14 @@ Status UnifiedServerEngine::open(
     store_.reset();
     fs_.reset();
     open_refused_ = false;
+    store_log_damage_notice_.clear();
+    store_log_damage_told_ = false;
     const Status status = open_components(is_restart_recovery, live_drivers);
     if (!status.ok()) close();
     return status;
 }
+
+static std::uint64_t numeric_session_id(std::string_view sid);
 
 Status UnifiedServerEngine::open_components(
     bool is_restart_recovery, const std::map<std::string, drivers::HandoverProcessState>* live_drivers) {
@@ -1810,10 +1809,20 @@ Status UnifiedServerEngine::open_components(
     if (const migration::Status gate = migration::check_state_dir_openable(cfg_.state_dir); !gate.ok()) {
         return refuse(Status{Code::invalid, 0, gate.message + (gate.fix.empty() ? "" : "; " + gate.fix)});
     }
+    roster_files_present_ = false;
+    roster_incomplete_ = false;
+    roster_aside_pending_.clear();
+    roster_aside_shown_.clear();
     ConfiguredRoster loaded;
     if (Status rs = load_configured_roster(cfg_.state_dir, loaded); !rs.ok()) return refuse(rs);
     DriverBinaries binaries;
-    if (Status parsed = load_driver_binaries(cfg_.state_dir, binaries); !parsed.ok()) return refuse(parsed);
+    if (Status parsed = load_driver_binaries(cfg_.state_dir, binaries); !parsed.ok()) {
+        // With no program named here every session keeps the one it has.
+        binaries.clear();
+        loaded.notices.push_back("nexus-server: " + parsed.what + ": the file is not used, and every session keeps the program it "
+                                 "has. Mend it and restart nexus.");
+        std::fprintf(stderr, "%s\n", loaded.notices.back().c_str());
+    }
     roster_owner_ = std::move(loaded.owner);
     roster_org_ = std::move(loaded.workspace_org);
     roster_mas_owner_ = std::move(loaded.mas_owner);
@@ -1826,11 +1835,16 @@ Status UnifiedServerEngine::open_components(
     roster_account_records_ = loaded.account_records;
     driver_binaries_ = binaries;
     account_texts_ = std::move(loaded.account_texts);
+    set_roster_cairns(loaded);
+    roster_files_present_ = loaded.files_present;
+    roster_incomplete_ = loaded.incomplete;
+    roster_account_emails_ = std::move(loaded.account_emails);
     std::error_code ec;
     std::filesystem::create_directories(cfg_.state_dir + "/store", ec);
     std::filesystem::create_directories(cfg_.state_dir + "/vault", ec);
     std::filesystem::create_directories(cfg_.state_dir + "/work", ec);
     std::filesystem::create_directories(cfg_.state_dir + "/tmp", ec);
+    std::filesystem::create_directories(helper_run_dir(), ec);
     for (const std::string& ai_name : roster_ais_) {
         std::filesystem::create_directories(cfg_.state_dir + "/work/" + ai_name, ec);
     }
@@ -1843,11 +1857,17 @@ Status UnifiedServerEngine::open_components(
     }
     store::OpenOptions store_opts;
     store_opts.create_if_missing = true;
-    const store::Status st_open = store::Store::open(*store_fs, cfg_.state_dir + "/store", store_opts, store_);
+    store::RecoveryReport report;
+    const store::Status st_open =
+        store::Store::open(*store_fs, cfg_.state_dir + "/store", store_opts, store_, &report);
     if (!st_open.is_ok()) {
+        // The data, the disk or a lock, which no other build opens either; or what this build cannot read, which one may.
         const Status why{Code::os, 0, "A2 Store::open failed: " + st_open.message()};
-        return st_open.code() == store::Status::Code::Busy ? refuse(why) : why;
+        return report.build_cannot_read ? why : refuse(why);
     }
+    keep_last_roster(cfg_.state_dir, loaded);   // under the store's lock: a server that is refused it changes nothing
+    // Store::open already wrote this sentence to stderr when it is set. Do not print it again.
+    store_log_damage_notice_ = std::move(report.notice);
     if (const auto gs = resolve_server_guid(*store_, cfg_, server_guid_); !gs.ok()) return refuse(gs);
     if (const auto held = store_->get(kWindowNameKeyKind, "key"); held && held->value.size() == 32) {
         window_name_key_ = bytes_to_str(held->value);
@@ -1873,11 +1893,13 @@ Status UnifiedServerEngine::open_components(
         const store::Status roster_put = store_->transact([&](store::Transaction& tx) -> store::Status {
             if (auto ps = tx.put("roster", "owner", str_to_bytes(roster_owner_)); !ps.is_ok()) return ps;
             if (auto ps = tx.put("roster", "workspace_org", str_to_bytes(roster_org_)); !ps.is_ok()) return ps;
-            for (const auto& existing : tx.list("roster", "ai:")) {
-                if (existing.key.rfind("ai:", 0) != 0) continue;
-                const std::string name = existing.key.substr(3);
-                if (std::find(roster_ais_.begin(), roster_ais_.end(), name) == roster_ais_.end()) {
-                    if (auto es = tx.erase("roster", existing.key); !es.is_ok()) return es;
+            if (!loaded.incomplete) {
+                for (const auto& existing : tx.list("roster", "ai:")) {
+                    if (existing.key.rfind("ai:", 0) != 0) continue;
+                    const std::string name = existing.key.substr(3);
+                    if (std::find(roster_ais_.begin(), roster_ais_.end(), name) == roster_ais_.end()) {
+                        if (auto es = tx.erase("roster", existing.key); !es.is_ok()) return es;
+                    }
                 }
             }
             for (std::size_t i = 0; i < roster_ais_.size(); ++i) {
@@ -1929,7 +1951,8 @@ Status UnifiedServerEngine::open_components(
             return refuse(Status{Code::os, 0, "A3 create_seat_identity failed: " + cs.message});
         }
     }
-    if (!roster_ais_.empty()) {
+    // Only a complete roster confirms that an absent seat was removed.
+    if (roster_files_present_ && !loaded.incomplete) {
         // Demote any non-server vault seat removed from the roster so it can never remain unwalled.
         for (const auto& seat_rec : vault_->list_seats()) {
             if (seat_rec.is_server || !seat_rec.is_admin) continue;
@@ -2041,6 +2064,7 @@ Status UnifiedServerEngine::open_components(
     if (Status ts = timer_wheel_->load(); !ts.ok()) return ts;
     owned_ledger_ = std::make_unique<jobs::OwnedLedger>(*jobs_clock_, *jobs_audit_, jobs_owned_store_.get());
     if (Status os = owned_ledger_->load(); !os.ok()) return os;
+    stored_owned_work_ = std::make_unique<StoredOwnedWork>(*owned_ledger_, *jobs_clock_);
     reserve_pool_ = std::make_unique<jobs::ReservePool>(*jobs_clock_, *jobs_audit_, jobs_reserve_store_.get());
     if (Status rs = reserve_pool_->load(); !rs.ok()) return rs;
     edges_redactor_ = std::make_unique<edges::Redactor>();
@@ -2068,11 +2092,11 @@ Status UnifiedServerEngine::open_components(
         owned_driver_proc_host_ = drivers::make_os_process_host();
         driver_proc_host_ = owned_driver_proc_host_.get();
     }
-    // Adoption and new launches use the current vault seat, never a session's stored admin flag.
-    // The server seat is not an AI and cannot authorize a driver as admin.
-    const auto admin_authority = [v = vault_.get()](const std::string& ai_name) {
-        if (ai_name == "server") return false;
-        const vault::SeatRecord* rec = v->find_seat(ai_name);
+    // Adoption and new launches require both the effective roster and the durable vault seat.
+    // An incomplete roster preserves an omitted seat's vault record without giving its drivers admin authority.
+    const auto admin_authority = [this](const std::string& ai_name) {
+        if (ai_name == "server" || !seat_is_admin(ai_name)) return false;
+        const vault::SeatRecord* rec = vault_->find_seat(ai_name);
         return rec != nullptr && rec->ai_name == ai_name && rec->is_admin;
     };
     // Row 1.16: the drivers' server home is the person's login home (v1's HOME: where each AI's memory lives and
@@ -2092,12 +2116,44 @@ Status UnifiedServerEngine::open_components(
         [this](const drivers::GuardCall& c, const std::optional<std::string>& deny) {
             if (drivers_) (void)drivers_->answer_hook_call(c.session_id, c.launch, c.call.request_id, deny);
         }));
+    // A turn record can outlive its mail or hold only a timer and an older UNKNOWN notice. Check the bus's
+    // durable mail before the manager decides whether this exact opening can be replayed during startup.
+    std::optional<std::set<std::uint64_t>> replayable_openings;
+    std::set<std::uint64_t> unwritten_wake_openings;
+    const auto replays_opening_give = [&](std::uint64_t attempt, bool unwritten) {
+        if (!replayable_openings) {
+            replayable_openings.emplace();
+            A2StoreBusBackend backend(*store_);
+            bus::BuiltinSecretScanner scanner;
+            bus::NullWakeSink sink;
+            bus::BusOptions opts;
+            opts.strict_quarantine = false;
+            bus::BusEngine reader(backend, *bus_clock_, scanner, sink, opts);
+            bus::BusState state;
+            if (reader.snapshot_checked(state).ok) {
+                for (const auto& message : state.messages) {
+                    if (message.attempt == 0 ||
+                        (message.stage != bus::MessageStage::Delivered &&
+                         message.stage != bus::MessageStage::TakenPending)) continue;
+                    const auto* origin = bus::find_session(state, message.origin_session);
+                    const auto* recipient = bus::find_ai(state, message.to_ai);
+                    if (origin && !origin->archived && recipient && !recipient->removed) {
+                        if (!message.from_timer) replayable_openings->insert(message.attempt);
+                        else if (bus::ascii_lower(message.from_ai) != bus::ascii_lower(message.to_ai))
+                            unwritten_wake_openings.insert(message.attempt);
+                    }
+                }
+            }
+        }
+        return replayable_openings->count(attempt) != 0 ||
+               (unwritten && unwritten_wake_openings.count(attempt) != 0);
+    };
     const auto drv_st = live_drivers != nullptr
         ? drivers::DriverSessionManager::open_for_swap(
             *store_, *driver_proc_host_, server_guid_, driver_home,
-            *live_drivers, drivers_, {}, bus_clock_->now_ms(), admin_authority, guard_judge)
+            *live_drivers, drivers_, {}, bus_clock_->now_ms(), admin_authority, guard_judge, replays_opening_give)
         : drivers::DriverSessionManager::open(
-            *store_, *driver_proc_host_, server_guid_, driver_home, drivers_, {}, bus_clock_->now_ms());
+            *store_, *driver_proc_host_, server_guid_, driver_home, drivers_, {}, bus_clock_->now_ms(), replays_opening_give);
     if (!drv_st.is_ok()) {
         return Status{Code::os, 0, "A8 DriverSessionManager::open failed: " + drv_st.message()};
     }
@@ -2190,7 +2246,7 @@ Status UnifiedServerEngine::open_components(
     platform_wall_ptr->set_login_seed_policy(
         [this](std::string_view acct, std::string_view ai_name, std::vector<std::string>& out_all_ais) -> bool {
             out_all_ais = roster_ais_;
-            if (acct.empty() || ai_name.empty()) return false;
+            if (roster_incomplete_ || acct.empty() || ai_name.empty()) return false;
             const std::string winner =
                 migration::designated_login_seed_recipient(acct, roster_ais_, roster_accounts_);
             return !winner.empty() && winner == ai_name;
@@ -2205,25 +2261,10 @@ Status UnifiedServerEngine::open_components(
                             std::map<std::string, std::string>& env) {
             return platform_wall_ptr->wrap_driver(scfg, lopts, argv, preserve_fds, &env);
         });
-    // Claude's sign-in on a descriptor, from the vault (claude_token.h). The manager's shutdown clears it before
-    // close drops the vault.
-    drivers_->set_claude_token_source(make_claude_token_source(
-        *vault_,
-        [this](std::string_view account) {
-            ClaudeAccountRoster known;
-            known.accounts = roster_account_names_;
-            for (std::size_t i = 0; i < roster_ais_.size(); ++i) {
-                const bool runs_on = i < roster_accounts_.size() && roster_accounts_[i] == account;
-                const bool lists = i < roster_account_lists_.size() &&
-                                   std::find(roster_account_lists_[i].begin(), roster_account_lists_[i].end(),
-                                             account) != roster_account_lists_[i].end();
-                if (runs_on || lists) known.holders.push_back(roster_ais_[i]);
-            }
-            return known;
-        },
-        [this](std::string_view name, std::string_view token) {
-            if (shared_redactor_) shared_redactor_->add_secret_view(name, token);
-        }));
+    // Claude's sign-in on a descriptor, from the vault (claude_token.h), and its renewal. The manager's shutdown clears
+    // both before close drops the vault.
+    open_claude_renewals();
+    open_login_reach();
     drivers_->set_start_refused_words([this](const std::string& reason) -> std::string {
         if (!starlark_) return {};
         const auto words = starlark_->call("scripts/views/driver_notices.star", "prompt_kept_notice",
@@ -2242,13 +2283,22 @@ Status UnifiedServerEngine::open_components(
         [se = seat_endpoints_.get()](const std::string& sid, bool is_child) {
             se->release(sid, is_child);
         }});
+    // What a harness that asks before a tool call may be allowed: the tools its own endpoint serves, by the same list.
+    drivers_->set_served_tools([this](const drivers::SessionConfig& scfg) -> std::set<std::string> {
+        if (!broker_) return {};
+        broker::CallerContext caller;
+        caller.ai_name = scfg.ai_name;
+        caller.session_id = scfg.session_id;
+        caller.is_admin = seat_is_admin(scfg.ai_name);
+        return broker_->served_names(caller);
+    });
     drivers_->set_engine_env(
         [env = engine_env_for_drivers(cfg_.driver_env_override)](std::string_view name) -> std::optional<std::string> {
             const auto it = env.find(std::string(name));
             if (it == env.end()) return std::nullopt;
             return it->second;
         },
-        walled_driver_system_reach());
+        walled_driver_system_reach(), host_caps.darwin_opt_roots);
     drivers_->set_failure_words([this](const drivers::DriverSessionManager::FailureFacts& f) -> std::string {
         if (!starlark_) return {};
         namespace jl = starlark::detail;
@@ -2337,11 +2387,42 @@ Status UnifiedServerEngine::open_components(
     // resolve_server_guid has already persisted the id, so a meta record always exists
     // by here and this fresh-home branch is unreachable; kept so a future resolver
     // change cannot leave a fresh home without a stored id.
-    if (!existing_bus.has_meta && !existing_bus.has_legacy) {
+    const bool had_bus = existing_bus.has_meta || existing_bus.has_legacy;
+    if (!had_bus) {
         if (const auto bs = bus_->init_home(server_guid_); !bs.ok) {
             return Status{Code::os, 0, "A9 BusEngine::init_home failed: " + bs.message};
         }
-    } else if (is_restart_recovery) {
+    }
+    // Driver recovery knows which attempts a cut turn held. Use that evidence before
+    // a generic reconciliation can mark a pending delivery unknown. The driver and
+    // bus session can differ, so finish every exact replay first.
+    std::vector<std::string> cut_sessions;
+    for (const auto& sid : drivers_->session_ids()) {
+        const auto maybe_read = drivers_->cut_gives(sid);
+        const auto unwritten = drivers_->unwritten_cut_gives(sid);
+        if (maybe_read.empty() && unwritten.empty()) continue;
+        if (const auto replayed = bus_->give_cut_turn_again(unwritten, maybe_read); !replayed.ok) {
+            return Status{Code::os, 0, "A9 BusEngine::give_cut_turn_again failed: " + replayed.message};
+        }
+        cut_sessions.push_back(sid);
+    }
+    for (const auto& sid : cut_sessions) {
+        // Settle unrelated pending attempts on a cold open, too. A live driver
+        // adopted during a swap keeps its delivery state.
+        const auto bus_sid = numeric_session_id(sid);
+        const auto* session = drivers_->session(sid);
+        if (bus_sid != 0 && session != nullptr && !session->driver_alive) {
+            if (const auto settled = bus_->on_driver_exit(bus_sid); !settled.ok) {
+                return Status{Code::os, 0, "A9 BusEngine::on_driver_exit failed: " + settled.message};
+            }
+        }
+        // A refused driver write leaves the list owed. Repeating the committed
+        // bus operation on the next open is safe.
+        if (const auto acknowledged = drivers_->cut_gives_requeued(sid); !acknowledged.is_ok()) {
+            return Status{Code::os, 0, "DriverSessionManager::cut_gives_requeued failed: " + acknowledged.message()};
+        }
+    }
+    if (had_bus && is_restart_recovery) {
         if (const auto recovery = bus_->simulate_restart_recovery(); !recovery.ok) {
             return Status{Code::os, 0, "A9 BusEngine::simulate_restart_recovery failed: " + recovery.message};
         }
@@ -2512,6 +2593,7 @@ Status UnifiedServerEngine::open_components(
     (void)announce_failed_login_seeds();
 
     (void)announce_bus_set_aside();
+    announce_store_log_damage();
     secrets_ = std::make_unique<SecretService>(
         SecretService::Env{store_.get(), vault_.get(), drivers_.get(),
                            [this](const std::string& fn, const std::string& args) -> std::optional<std::string> {
@@ -2525,7 +2607,23 @@ Status UnifiedServerEngine::open_components(
                                return *value.as_string();
                            },
                            [this] { return bus_clock_ ? bus_clock_->now_ms() : std::uint64_t{0}; },
-                           {}, {}, cfg_.login_reaches_drivers},
+                           [this](const std::string& session_id, const std::string& account) {
+                               return switch_session_account(session_id, account);
+                           },
+                           [this](const std::string& account) { return sign_ins_ && sign_ins_->confirms(account); },
+                           cfg_.login_reaches_drivers,
+                           [this](const std::string& account, bool claude) {
+                               if (ai_facts_) ai_facts_->signed_in(account);
+                               if (!claude || !claude_desk_) return false;
+                               claude_sign_in_stored(account);
+                               return true;
+                           },
+                           [this](const drivers::SessionConfig& tab, const std::string& account, const std::string& provider) {
+                               const auto harness = drivers::parse_harness(provider);
+                               const bool own = harness && *harness == tab.harness && account == tab.account;
+                               return harness ? login_home_taken(tab.ai_name, *harness, own ? tab.account_home : std::string(), account)
+                                              : std::string();
+                           }},
         cfg_.state_dir);
 
     // What the last process committed for a script and had not sent yet.
@@ -2535,11 +2633,60 @@ Status UnifiedServerEngine::open_components(
     broker_redactor_ = std::make_unique<VaultBrokerRedactorAdapter>(*shared_redactor_);
     broker::BrokerConfig bcfg;
     bcfg.directory.owner = roster_owner_;
+    bcfg.owned_work = stored_owned_work_.get();
+    bcfg.directory.github_every_ai_writes = true;
+    bcfg.directory.github_secret_now = [path = cfg_.state_dir + "/nexus-config/credentials.json"](
+                                           const std::string& ai, std::string& name, std::string& why) {
+        return broker::read_github_secret_name(path, ai, name, why);
+    };
     bcfg.directory.mas_owner = roster_mas_owner_;
+    bcfg.directory.server_dir = cfg_.state_dir;
+    for (const char* env_key : {"PATH", "LANG", "NOVA_SPRINT_ADDR", "NOVA_CONFIG_DB",
+                                "NOVA_BUS_REDIS", "NOVA_BUS_USER"}) {
+        std::string env_val;
+        if (core::platform::environment_value(env_key, env_val) && !env_val.empty()) {
+            bcfg.inherited_env.push_back(std::string(env_key) + "=" + env_val);
+        }
+    }
+    // A helper's own credentials, taken for one call and wiped with it, never kept in the broker: from the server
+    // seat's vault, as v1 took them from the server login's store (nova-secrets exec --only).
+    bcfg.service_secret = [this](std::string_view name) -> std::string {
+        std::string out;
+        if (name == "NOVA_PG_DSN") {
+            // v1's default (tools/capabilities/registry.go): the fleet's control node on this machine.
+            if (!core::platform::environment_value("NOVA_PG_DSN", out) || out.empty()) {
+                out = "postgres://nova_config@127.0.0.1:5432/nova?sslmode=disable";
+            }
+            return out;
+        }
+        vault::SecretBytes value;
+        if (vault_ != nullptr && vault_->unwrap_secret("server", "server", name, server_pq_id_, value).ok()) {
+            out = std::string(value.view_utf8());
+        }
+        return out;
+    };
+    // A secret a call names for a play (nexus_fleet secrets): where nexus_secrets exec finds it, the server's seat and then
+    // the calling AI's own, and never an account's sign-in.
+    bcfg.directory.handed_secret = [this](const broker::CallerContext& caller, std::string_view name, std::string& out) {
+        if (!vault_ || vault::reserved_secret_name(name)) return false;
+        vault::SecretBytes value;
+        auto st = vault_->unwrap_secret("server", "server", name, server_pq_id_, value);
+        if (st.code == vault::ErrorCode::secret_not_found) {
+            vault::PqIdentity own;
+            st = vault_->load_local_identity(caller.ai_name, own);
+            if (st.ok()) st = vault_->unwrap_secret(caller.ai_name, caller.ai_name, name, own, value);
+        }
+        if (!st.ok()) return false;
+        out = std::string(value.view_utf8());
+        return true;
+    };
     // nexus_ssh copy: each AI's only root is its own <state_dir>/work/<ai> (the broker appends the caller's name),
     // never the shared work/ that holds every AI's dir. repo_root is no root at all: it holds scripts/*.star, which the
     // engine reloads and runs before every script call, and the human's checkout.
     bcfg.directory.ai_work_root_base = cfg_.state_dir + "/work";
+    bcfg.directory.resolve_ai_temp_dir = [tmp = cfg_.state_dir + "/tmp/"](const broker::CallerContext& caller) {
+        return caller.ai_name.empty() ? std::string() : tmp + caller.ai_name;  // project_shell.cpp's TMPDIR for it
+    };
     // And no copy root may overlap the engine's live Starlark tree or its state dir (outside the caller's own work dir),
     // whatever a root is named: checked by canonical path in the broker.
     if (!cfg_.repo_root.empty()) {
@@ -2558,6 +2705,7 @@ Status UnifiedServerEngine::open_components(
             // Scratch directories a server that died left behind (copies of AIs' files): no run of this one exists yet.
             std::error_code swept;
             std::filesystem::remove_all(broker_dir + "/runs", swept);
+            std::filesystem::remove_all(broker_dir + "/registry", swept);
         }
         std::error_code ec;
         std::filesystem::create_directories(gh_empty, ec);
@@ -2584,6 +2732,7 @@ Status UnifiedServerEngine::open_components(
             bcfg.directory.fleet_known_hosts_source = ssh_home + "/.ssh/nova-fleet.known_hosts";
             // Part 5: v1's per-AI login keys (policy/ai_login.py pq_key_path), given to a run as its key file.
             bcfg.directory.ai_login_key_dir = ssh_home + "/.ssh/nexus-ai-login";
+            bcfg.directory.admin_login_key_dir = ssh_home + "/.ssh";
             // Row 1.19: action login's keys and known_hosts. The real home is ssh_login.cpp's own to find (no link in it).
             bcfg.directory.ssh_login_home = cfg_.ssh_home_override;
         }
@@ -2643,7 +2792,6 @@ Status UnifiedServerEngine::open_components(
     bcfg.redactor_override = broker_redactor_.get();
     broker_timer_port_ = std::make_unique<broker::BusTimerPort>(*bus_);
     bcfg.timer_port = broker_timer_port_.get();
-    duty_host_ = std::make_unique<broker::BusDutyHost>(*bus_, *bus_clock_);
     bcfg.ended_work_list = [this](const broker::CallerContext& caller) {
         return drivers_ ? drivers_->ended_work_list(caller.ai_name) : std::vector<std::string>{};
     };
@@ -2653,8 +2801,6 @@ Status UnifiedServerEngine::open_components(
         why = "the server is stopping";
         return false;
     };
-    bcfg.duty_host = duty_host_.get();
-
     auto created_jobs = std::make_shared<AsyncJobCoordinator>(cfg_.async_jobs_manual_executor);
     if (!cfg_.async_jobs_manual_executor) {
         if (Status ws = created_jobs->open_wakeup(); !ws.ok()) return ws;
@@ -2666,11 +2812,14 @@ Status UnifiedServerEngine::open_components(
     }
     default_async_conn_ = created_jobs->open_connection(0);
     active_async_conn_ = default_async_conn_;
+    open_sign_ins(binaries, platform_wall_ptr, engine_env_for_drivers(cfg_.driver_env_override));
 
     {
         WalledRunnerConfig wrcfg;
         wrcfg.state_dir = cfg_.state_dir;
         wrcfg.pinned_helper_dir = cfg_.nova_bin_dir;
+        // v1's second place (tools/nova/main.go resolve), when no directory was named: the login's own nova-tools.
+        if (cfg_.nova_bin_dir.empty() && !cfg_.login_home.empty()) wrcfg.login_helper_dir = cfg_.login_home + "/.local/bin";
         wrcfg.wall_builder =
             cfg_.seat_wall_builder_override != nullptr ? cfg_.seat_wall_builder_override : platform_wall_ptr;
         wrcfg.shared_redactor = shared_redactor_.get();
@@ -2678,8 +2827,8 @@ Status UnifiedServerEngine::open_components(
         wrcfg.backend = cfg_.walled_process_backend_override;
         // BrokerOwned runs (the broker's own gh and ssh): grants lie inside <state>/broker, scratch in its runs/.
         if (!cfg_.state_dir.empty()) wrcfg.broker_root = cfg_.state_dir + "/broker";
-        wrcfg.seat_lookup = [this](std::string_view caller_ai_sv,
-                                   AsyncConnectionTag conn) -> std::optional<WalledSeatConfig> {
+        auto seat_lookup_fn = [this](std::string_view caller_ai_sv,
+                                     AsyncConnectionTag conn) -> std::optional<WalledSeatConfig> {
             const std::string caller_ai(caller_ai_sv);
             if (caller_ai.empty() || caller_ai == "server") return std::nullopt;
 
@@ -2721,7 +2870,8 @@ Status UnifiedServerEngine::open_components(
                 std::vector<const drivers::SessionConfig*> ai_sessions;
                 for (const std::string& sid : drivers_->session_ids()) {
                     const auto* snap = drivers_->session(sid);
-                    if (snap != nullptr && snap->config.ai_name == caller_ai) {
+                    // An open tab: one that was closed is no choice between two.
+                    if (snap != nullptr && snap->config.ai_name == caller_ai && drivers_->tab_is_open(sid)) {
                         ai_sessions.push_back(&snap->config);
                     }
                 }
@@ -2740,7 +2890,9 @@ Status UnifiedServerEngine::open_components(
             WalledSeatConfig out;
             out.seat_name = caller_ai;
             out.session_id = resolved_session_id;
-            out.is_admin = seat_is_admin(caller_ai);
+            // The admin's sub-agents are walled as any other AI's: the mark is the seat's own, not its children's.
+            out.is_admin = seat_is_admin(caller_ai) && !async_connection_is_child(conn.connection_id);
+            out.of_admin = seat_is_admin(caller_ai);
             if (matched_scfg != nullptr) {
                 out.account_home = matched_scfg->account_home;
                 if (!matched_scfg->project_dir.empty()) {
@@ -2766,6 +2918,18 @@ Status UnifiedServerEngine::open_components(
                     }
                 }
             }
+            // The store the person's ais.json gives the AI for its cairns, when it is outside the roots above. One inside
+            // them needs no root of its own, and must not be one: the AI could put a link there to anywhere.
+            if (const auto own = roster_cairns_.find(bus::ascii_lower(caller_ai)); own != roster_cairns_.end() && !out.rw_roots.empty()) {
+                const std::string dir = std::filesystem::path(own->second).lexically_normal().generic_string();
+                const bool inside = std::any_of(out.rw_roots.begin(), out.rw_roots.end(), [&dir](const std::string& root) {
+                    return PlatformWallEnforcer::directory_holds(root, dir);
+                });
+                std::error_code link_ec;
+                if (!inside && std::filesystem::symlink_status(dir, link_ec).type() == std::filesystem::file_type::directory) {
+                    out.rw_roots.push_back(dir);
+                }
+            }
             if (out.rw_roots.empty()) {
                 const std::filesystem::path work_dir = std::filesystem::path(cfg_.state_dir) / "work" / caller_ai;
                 std::error_code ec;
@@ -2774,6 +2938,7 @@ Status UnifiedServerEngine::open_components(
             }
             return out;
         };
+        wrcfg.seat_lookup = seat_lookup_fn;
         // A broker run is given nothing of the seat, so it needs only who asks: an AI this server knows, on a connection
         // that is not another AI's. How many tabs that AI has does not matter.
         wrcfg.broker_caller_lookup = [this](std::string_view caller_ai_sv,
@@ -2799,11 +2964,89 @@ Status UnifiedServerEngine::open_components(
             return out;
         };
         walled_runner_ = std::make_unique<WalledProcessRunner>(*created_jobs, std::move(wrcfg));
+        if (!walled_runner_->pinned_helper_dir().empty()) {
+            bcfg.directory.nova_bin_dir = walled_runner_->pinned_helper_dir();
+        }
+        bcfg.directory.nova_program_dir = [runner = walled_runner_.get()](const std::string& program) {
+            return runner->helper_dir_of(program);
+        };
+        if (bcfg.directory.enable_host_nova_bridge) {
+            // Said once, by name: each of these tools says the same when it is called.
+            for (const auto& [helper, or_else] : std::initializer_list<std::pair<const char*, const char*>>{
+                     {"nova-cairn", "nexus-cairn"}, {"nova-config", ""}, {"nova-fleet", ""}, {"nova-go-cache-clean", ""},
+                     {"nova-roadmap", ""}, {"nova-sandbox", "nexus-sandbox"}, {"nova-sprint", ""}}) {
+                if (!walled_runner_->helper_dir_of(helper).empty() || (*or_else != '\0' && !walled_runner_->helper_dir_of(or_else).empty())) {
+                    continue;
+                }
+                std::fprintf(stderr, "nexus-server: %s: its tool answers so until it is there\n", walled_runner_->missing_helper(helper).c_str());
+            }
+        }
+        bcfg.directory.resolve_ai_cairns_dir = [seat_lookup_fn, this](const broker::CallerContext& caller) -> std::string {
+            // The store its ais.json entry names (v1's aiCairnsDir), else a folder in its memory (the seat's second
+            // root), so its notes are its own and never in a repository. With memory off the broker uses the project.
+            const auto own = roster_cairns_.find(bus::ascii_lower(caller.ai_name));
+            if (own != roster_cairns_.end()) return own->second;
+            const auto seat = seat_lookup_fn(caller.ai_name, active_async_conn_);
+            return seat.has_value() && seat->rw_roots.size() > 1u ? seat->rw_roots[1] + "/cairns" : std::string();
+        };
+        bcfg.directory.resolve_ai_kept_out = [seat_lookup_fn, this](const broker::CallerContext& caller) {
+            std::vector<std::string> kept;
+            if (const auto seat = seat_lookup_fn(caller.ai_name, active_async_conn_); seat.has_value()) {
+                kept = seat->keep_out;
+                kept.insert(kept.end(), seat->deny_write.begin(), seat->deny_write.end());
+            }
+            return kept;
+        };
+        bcfg.directory.resolve_ai_project_dir = [seat_lookup_fn, this](const broker::CallerContext& caller) -> std::string {
+            if (auto seat = seat_lookup_fn(caller.ai_name, active_async_conn_);
+                seat.has_value() && !seat->rw_roots.empty()) {
+                return seat->rw_roots.front();
+            }
+            if (!cfg_.state_dir.empty() && !caller.ai_name.empty()) {
+                return cfg_.state_dir + "/work/" + caller.ai_name;
+            }
+            return {};
+        };
     }
     if (std::error_code ec; !cfg_.committed_definition_source &&
         std::filesystem::symlink_status(identities_path(cfg_.state_dir), ec).type() == std::filesystem::file_type::not_found) {
         std::fprintf(stderr, "nexus-server: no %s: every AI starts without its definition in nova-config\n",
                      identities_path(cfg_.state_dir).c_str());
+    }
+#if !defined(_WIN32)
+    if (!cfg_.state_dir.empty() && drivers_ != nullptr && !cfg_.async_jobs_manual_executor) {
+        std::string home = cfg_.ssh_home_override;
+        if (const passwd* pw = home.empty() ? ::getpwuid(::geteuid()) : nullptr; pw != nullptr && pw->pw_dir != nullptr) {
+            home = pw->pw_dir;
+        }
+        open_git_grant(platform_wall_ptr, bcfg.directory, home);
+    }
+#endif
+    // project_shell: the shell of the AIs whose harness has none in nexus (project_shell.h).
+    {
+        ProjectShell::Config scfg;
+        scfg.state_dir = cfg_.state_dir;
+        scfg.login_home = cfg_.login_home.empty() ? cfg_.state_dir : cfg_.login_home;
+        scfg.fixed_path = cfg_.project_shell_path;
+        scfg.connection = [this]() { return active_async_conn_; };
+        scfg.session = [this](const std::string& ai, const std::string& id) -> std::optional<ProjectShell::Session> {
+            const auto* snap = drivers_ != nullptr ? drivers_->session(id) : nullptr;
+            if (snap == nullptr || snap->config.ai_name != ai || !drivers::uses_project_shell(snap->config.harness) ||
+                !snap->config.include_project_tools) {
+                return std::nullopt;
+            }
+            ProjectShell::Session s;
+            s.id = id;
+            s.conversation = snap->vendor_session_id;
+            if (snap->config.harness == drivers::Harness::Antigravity) s.antigravity_home = snap->config.account_home;
+            s.message_waits = drivers_->person_waits_behind_turn(id);
+            return s;
+        };
+        scfg.git = [this](const std::string& ai, bool admin, drivers::GitSettings& out) {
+            return git_grant_ != nullptr ? git_grant_->settings(ai, admin, false, out) : Status{};
+        };
+        project_shell_ = std::make_unique<ProjectShell>(*walled_runner_, *created_jobs, std::move(scfg));
+        bcfg.project_shell = project_shell_.get();
     }
 
     bcfg.child_batch_visible = [this](const broker::CallerContext& caller) {
@@ -2849,12 +3092,16 @@ Status UnifiedServerEngine::open_components(
         spec.conn = active_async_conn_;
         spec.tool_name = "nexus_child_batch";
         spec.started_at_ms = now_ms;
+        // Every wait ends. The runner answers at its own deadline with how the batch stands (v1 grok_batch.py, 30 seconds
+        // unless the call says otherwise); this one, a little later, ends a wait whose runner never answered: an open call
+        // counts against its endpoint, and enough of them stop the reading of the calls that would end them.
+        double wait_s = drivers::grok_batch::kDefaultWaitSeconds;
         if (const auto* tv = args.find("timeoutSeconds"); tv != nullptr && tv->is_number() && tv->as_double() > 0.0) {
-            const auto t_ms = static_cast<std::uint64_t>(tv->as_double() * 1000.0);
-            if (t_ms > 0) {
-                spec.deadline_ms = (now_ms <= UINT64_MAX - t_ms) ? (now_ms + t_ms) : UINT64_MAX;
-            }
+            wait_s = tv->as_double();
         }
+        constexpr double kLongestWaitSeconds = 1e12;  // above it a number of milliseconds no longer fits
+        const std::uint64_t t_ms = static_cast<std::uint64_t>(std::min(wait_s, kLongestWaitSeconds) * 1000.0) + kBatchWaitMarginMs;
+        spec.deadline_ms = (now_ms <= UINT64_MAX - t_ms) ? (now_ms + t_ms) : UINT64_MAX;
         spec.on_cancel = [cancel_bridge, retire_batch]() {
             retire_batch();
             AsyncJobSpec::CancelFn fn_copy;
@@ -2936,9 +3183,23 @@ Status UnifiedServerEngine::open_components(
             why = "walled runner not open";
             return false;
         }
-        const BrokerSecretLookup lookup = [this](std::string_view name, vault::SecretBytes& out, std::string& lwhy) {
+        // nexus_secrets exec, as v1's (tools/secrets/store_exec.go): the login's store, which is the server's seat here, then
+        // the calling AI's own vault, never another's.
+        const bool exec = plan.tool == "nexus_secrets";
+        const BrokerSecretLookup lookup = [this, exec, ai = caller.ai_name](std::string_view name, vault::SecretBytes& out,
+                                                                            std::string& lwhy) {
             if (!vault_) return false;
-            const auto st = vault_->unwrap_secret("server", "server", name, server_pq_id_, out);
+            // Whichever seat holds one: v1's cutover left them with the AI that has the account (handover.cpp).
+            if (exec && vault::reserved_secret_name(name)) {
+                lwhy = "a name beginning ACCT_ is an account's sign-in and one beginning ID_ an AI's own key, which no command is given";
+                return false;
+            }
+            auto st = vault_->unwrap_secret("server", "server", name, server_pq_id_, out);
+            if (exec && st.code == vault::ErrorCode::secret_not_found) {
+                vault::PqIdentity own;
+                st = vault_->load_local_identity(ai, own);
+                if (st.ok()) st = vault_->unwrap_secret(ai, ai, name, own, out);
+            }
             if (!st.ok()) lwhy = st.message;
             return st.ok();
         };
@@ -2963,17 +3224,9 @@ Status UnifiedServerEngine::open_components(
                 why = "async jobs not open";
                 return false;
             }
-            // v1 (tools/capabilities/registry.go): the registry's address from the server's nova-registry.json, else
-            // the control node on this machine, and its password from the server's own secrets by the name given there.
-            broker::FleetRegistryAddress reg;
-            if (!broker::read_fleet_registry_address(cfg_.state_dir + "/nexus-config/nova-registry.json", reg, why)) {
-                return false;
-            }
-            std::vector<std::string> env{"NOVA_PG_DSN=" + reg.dsn};
-            vault::SecretBytes password;
-            if (vault_ && vault_->unwrap_secret("server", "server", reg.password_secret, server_pq_id_, password).ok()) {
-                env.push_back("NOVA_PG_PASSWORD=" + std::string(password.view_utf8()));
-            }
+            std::vector<std::string> env;
+            BrokerFleetRead read = with;
+            if (!registry_access(env, read.password, read.private_dir, why)) return false;
             // The read ends on the loop, after the call that asked for it: what is submitted then is still that call's,
             // on its own connection, so closing it ends the run too.
             const AsyncConnectionTag conn = active_async_conn_;
@@ -2986,21 +3239,17 @@ Status UnifiedServerEngine::open_components(
                 active_async_conn_ = conn;
                 done(std::move(snap));
             };
-            const bool sent = submit_fleet_read(*jobs, conn, caller, host, dir, env, with, std::move(on_its_connection), why);
+            const bool sent = submit_fleet_read(*jobs, conn, caller, host, dir, env, read, std::move(on_its_connection), why);
             for (std::string& kv : env) vault::wipe_memory(kv.data(), kv.size());
             return sent;
         };
     }
-    bcfg.async_tool_call = [this](const broker::CallerContext& caller,
-                                  const std::string& tool_name,
-                                  const broker::JsonValue& args,
+    // One tool call as an async job: `plan` runs off the loop, and `answer` is given its result on it.
+    auto submit_tool_job = [this](const broker::CallerContext& caller, const std::string& tool_name,
+                                  std::optional<AsyncMcpToolPlan> plan,
                                   broker::BrokerConfig::AsyncToolAnswer answer) -> bool {
         const auto jobs = shared_async_jobs();
-        if (!jobs) return false;
-        std::optional<AsyncMcpToolPlan> plan;
-        if (async_mcp_planner_) plan = async_mcp_planner_(caller, tool_name, args);
-        if (!plan && outbound_tools_) plan = plan_outbound_tool(outbound_tools_, caller, tool_name, args);
-        if (!plan || !plan->work) return false;
+        if (!jobs || !plan || !plan->work) return false;
         if (bus_ && bus_->stopped(bus::ascii_lower(caller.ai_name))) {
             jobs->on_ai_stopped(caller.ai_name);
         }
@@ -3021,6 +3270,7 @@ Status UnifiedServerEngine::open_components(
             return "ok";
         };
         spec.holds_descriptor = plan->holds_descriptor;
+        spec.few_at_once = plan->few_at_once;
         spec.on_cancel = std::move(plan->on_cancel);
         spec.on_reply = [answer, slot, tool_name, domain](std::string kind) {
             if (kind == "ok") {
@@ -3035,8 +3285,8 @@ Status UnifiedServerEngine::open_components(
             err.domain = domain;
             answer(err);
         };
-        spec.make_timeout_reply = [tool_name]() {
-            return "TIMEOUT: async tool '" + tool_name + "' exceeded deadline";
+        spec.make_timeout_reply = [tool_name, said = std::move(plan->timed_out)]() {
+            return said.empty() ? "TIMEOUT: async tool '" + tool_name + "' exceeded deadline" : said;
         };
         spec.make_cancel_reply = [tool_name]() {
             return "CANCELLED: async tool '" + tool_name + "' was cancelled";
@@ -3066,10 +3316,278 @@ Status UnifiedServerEngine::open_components(
         return true;
     };
 
+    bcfg.async_tool_call = [this, submit_tool_job](const broker::CallerContext& caller, const std::string& tool_name,
+                                                   const broker::JsonValue& args,
+                                                   broker::BrokerConfig::AsyncToolAnswer answer) -> bool {
+        std::optional<AsyncMcpToolPlan> plan;
+        if (async_mcp_planner_) plan = async_mcp_planner_(caller, tool_name, args);
+        if (!plan && outbound_tools_) plan = plan_outbound_tool(outbound_tools_, caller, tool_name, args);
+        return submit_tool_job(caller, tool_name, std::move(plan), std::move(answer));
+    };
+    bcfg.run_off_loop = [submit_tool_job](const broker::CallerContext& caller, const std::string& tool_name,
+                                          broker::BrokerConfig::ToolWork work,
+                                          broker::BrokerConfig::AsyncToolAnswer answer) -> bool {
+        AsyncMcpToolPlan plan;
+        plan.work = std::move(work.run);
+        plan.timeout_ms = work.limit_ms;
+        plan.timed_out = std::move(work.timed_out);
+        plan.few_at_once = true;
+        return submit_tool_job(caller, tool_name, std::move(plan), std::move(answer));
+    };
+    configure_house(bcfg);
+
+    const auto tab_settings = [this](std::uint64_t id) -> std::optional<std::pair<std::string, std::string>> {
+        const auto* snap = drivers_ ? drivers_->session(std::to_string(id)) : nullptr;
+        if (snap == nullptr) return std::nullopt;
+        return std::make_pair(snap->config.model, snap->config.effort);
+    };
+    auto duty = std::make_unique<broker::BusDutyHost>(*bus_, *bus_clock_, tab_settings);
+    bcfg.duty_host = duty.get();
+    bcfg.peer_bus_host = duty.get();
+    duty_host_ = std::move(duty);
+    // start and restart are not served yet: with no callback the tool says so, and never calls admin_start or
+    // restart_driver, which do not keep the person's stop as v1's adminRestart does.
+    session_tools_ = std::make_unique<broker::BusSessionTools>(
+        *bus_, tab_settings, broker::BusSessionTools::AnswerFn{}, broker::BusSessionTools::AnswerFn{});
+    bcfg.session_tools = session_tools_.get();
+    bcfg.async_nova_bridge = [this](const broker::CallerContext& caller,
+                                    const std::string& tool_name,
+                                    broker::NovaBridgePreparedCall prep,
+                                    broker::BrokerConfig::AsyncToolAnswer answer) -> bool {
+        if (!walled_runner_) return false;
+        if (bus_ && bus_->stopped(bus::ascii_lower(caller.ai_name))) {
+            if (const auto jobs = shared_async_jobs()) jobs->on_ai_stopped(caller.ai_name);
+        }
+
+        // No credential of the server's enters a seat's wall: a helper there runs with the seat's own HOME and files, and
+        // those can choose what it starts. So a helper that needs one is the server's own run, as every one was in v1: outside
+        // the seat's wall, with the login's HOME, in a directory no seat writes. Who may ask for what was decided before
+        // (ssh_github.cpp, registry_tool.cpp: v1's rules, reading for all and writing by the grant). A sub-agent asks as its
+        // AI, but starts no play: a play runs files of the directory it is told, and those are any sub-agent's to write.
+        const bool credentialed = !prep.secret_env.empty();
+        if (credentialed && caller.is_child && tool_name == "nexus_fleet" && prep.action != "rented") {
+            for (auto& [k, v] : prep.secret_env) vault::wipe_memory(v.data(), v.size());
+            broker::BrokerInfraResult no;
+            no.refused = true;
+            no.text = "nexus_fleet: a play is the AI's own to run, not a sub-agent's: ask the AI that started you";
+            no.capability = prep.capability;
+            no.target = prep.target;
+            no.action = prep.action;
+            no.domain = prep.domain;
+            answer(no);
+            return true;
+        }
+
+        WalledRunRequest wreq;
+        wreq.caller_ai = caller.ai_name;
+        wreq.conn = active_async_conn_;
+        wreq.tool_name = tool_name;
+        wreq.mode = WalledRunMode::PinnedHelper;
+        wreq.helper_name = prep.helper_name;
+        wreq.argv = prep.argv_after_bin;
+        if (!prep.working_directory.empty()) {
+            wreq.working_directory = prep.working_directory;
+        }
+        if (credentialed) {
+            // Where no seat writes: git takes programs to run from the .git/config it finds. v1's was the sprint service's own.
+            wreq.working_directory = helper_run_dir();
+            wreq.server_helper = true;
+        }
+        wreq.pinned_helper_net_tcp = prep.net_tcp_ports;
+        wreq.stdin_data = std::move(prep.stdin_data);
+        wreq.check_before_start = std::move(prep.check_before_start);
+        if (tool_name == "nexus_fleet" && credentialed && !caller.is_child && broker::fleet_reads_record(prep.action)) {
+            // A play reaches its hosts with the login's agent (v1's commandEnv). The verbs that reach none do not get it:
+            // they run in the project, where a sub-agent writes.
+            wreq.admin_login_env = {"SSH_AUTH_SOCK"};
+        }
+        for (const std::string& kv : prep.clean_env) {
+            // Each run has its own: the wall's for a seat, the login's for the admin (the broker knows neither).
+            if (kv.rfind("HOME=", 0) == 0 || kv.rfind("TMPDIR=", 0) == 0) {
+                continue;
+            }
+            wreq.server_env.push_back(kv);
+        }
+        if (!prep.secret_env.empty()) {
+            // Handed to the run at its start (walled_runner.h): kept in wiped memory while it waits for a worker.
+            auto held = std::make_shared<std::vector<std::pair<std::string, vault::SecretBytes>>>();
+            for (auto& [k, v] : prep.secret_env) {
+                wreq.secret_names.push_back(k);
+                held->emplace_back(k, vault::SecretBytes(v));
+                if (!v.empty()) vault::wipe_memory(v.data(), v.size());
+                v.clear();
+            }
+            wreq.fetch_secrets = [held](std::vector<std::pair<std::string, vault::SecretBytes>>& out) -> Status {
+                out = std::move(*held);
+                held->clear();
+                return Status{};
+            };
+        }
+        prep.secret_env.clear();
+        // The runner redacts the output by the secrets it was handed, so the plan's own copies go now.
+        for (std::string& kv : prep.registry_plan.env) {
+            if (kv.rfind("NOVA_PG_PASSWORD=", 0) == 0 || kv.rfind("NOVA_PG_DSN=", 0) == 0) {
+                vault::wipe_memory(kv.data(), kv.size());
+                kv.clear();
+            }
+        }
+        wreq.timeout_ms = prep.timeout_seconds == 0ULL
+                              ? 0ULL
+                              : (prep.timeout_seconds <= UINT64_MAX / 1000ULL
+                                     ? (prep.timeout_seconds * 1000ULL)
+                                     : UINT64_MAX);
+
+        auto shared_prep = std::make_shared<broker::NovaBridgePreparedCall>(std::move(prep));
+        const auto run = [this, shared_prep, answer](WalledRunRequest call) {
+            const Status st = walled_runner_->submit(
+                std::move(call),
+                [shared_prep, answer](WalledRunResult wres) mutable {
+                    if (wres.stopped || wres.cancelled) {
+                        broker::BrokerInfraResult cancelled_res;
+                        cancelled_res.ok = false;
+                        cancelled_res.refused = false;
+                        cancelled_res.text = wres.error.empty()
+                                                 ? (wres.stopped ? "STOPPED: AI seat was stopped" : "CANCELLED")
+                                                 : wres.error;
+                        cancelled_res.capability = shared_prep->capability;
+                        cancelled_res.target = shared_prep->target;
+                        cancelled_res.action = shared_prep->action;
+                        cancelled_res.domain = shared_prep->domain;
+                        cancelled_res.key_names = shared_prep->key_names;
+                        answer(cancelled_res);
+                        return;
+                    }
+                    broker::CommandOutput out;
+                    if (!wres.launched && !wres.timed_out) {
+                        out.spawn_error = wres.error.empty() ? "failed to launch helper" : wres.error;
+                    }
+                    out.timed_out = wres.timed_out;
+                    out.exit_code = wres.timed_out ? -1 : (wres.signaled ? (128 + wres.exit_code) : wres.exit_code);
+                    out.stdout_text = std::move(wres.stdout_text);
+                    out.stderr_text = std::move(wres.stderr_text);
+                    answer(broker::finish_nova_bridge_call(*shared_prep, out));
+                });
+            if (!st.ok()) {
+                broker::CommandOutput fail_out;
+                fail_out.spawn_error = st.what;
+                answer(broker::finish_nova_bridge_call(*shared_prep, fail_out));
+            }
+        };
+        if (shared_prep->first_argv.empty()) {
+            run(std::move(wreq));
+            return true;
+        }
+        WalledRunRequest first;
+        first.caller_ai = wreq.caller_ai;
+        first.conn = wreq.conn;
+        first.tool_name = wreq.tool_name;
+        first.mode = wreq.mode;
+        first.helper_name = wreq.helper_name;
+        first.argv = shared_prep->first_argv;
+        first.working_directory = wreq.working_directory;
+        first.server_env = wreq.server_env;
+        first.timeout_ms = 60'000;
+        const auto then = std::make_shared<WalledRunRequest>(std::move(wreq));
+        const Status opened = walled_runner_->submit(std::move(first), [this, run, then, shared_prep, answer](WalledRunResult r) {
+            // An AI stopped, or a call given up, starts nothing more. Any other failure is the second run's to say.
+            if (r.stopped || r.cancelled || !walled_runner_) {
+                broker::BrokerInfraResult ended;
+                ended.text = r.stopped ? "STOPPED: AI seat was stopped" : "CANCELLED";
+                ended.capability = shared_prep->capability;
+                ended.target = shared_prep->target;
+                ended.action = shared_prep->action;
+                ended.domain = shared_prep->domain;
+                answer(ended);
+                return;
+            }
+            run(std::move(*then));
+        });
+        if (!opened.ok()) run(std::move(*then));
+        return true;
+    };
+
     broker_ = std::make_unique<broker::McpServer>(std::move(bcfg));
 
+    if (const auto first = store_->first_snapshot(); !first.is_ok())
+        std::fprintf(stderr, "nexus-server: the store's first snapshot was not taken: %s\n", first.message().c_str());
+    note_roster_aside(loaded.notices);
+    announce_roster_aside();
     open_ = true;
     return Status{};
+}
+
+// v1 (tools/capabilities/registry.go): the registry's address from the server's nova-registry.json, else the control node
+// on this machine, and its password from the server's own secrets by the name given there.
+bool UnifiedServerEngine::registry_access(std::vector<std::string>& env, std::shared_ptr<vault::SecretBytes>& password,
+                                          std::string& private_dir, std::string& why) {
+    broker::FleetRegistryAddress reg;
+    if (!broker::read_fleet_registry_address(cfg_.state_dir + "/nexus-config/nova-registry.json", reg, why)) return false;
+    env = {"NOVA_PG_DSN=" + reg.dsn};
+    auto secret = std::make_shared<vault::SecretBytes>();
+    if (vault_ && vault_->unwrap_secret("server", "server", reg.password_secret, server_pq_id_, *secret).ok()) {
+        password = std::move(secret);
+        private_dir = cfg_.state_dir + "/broker/registry";
+    }
+    return true;
+}
+
+// git for every AI (git_grant.h): what each start's git is given, and the way a walled one reaches the git hosts.
+void UnifiedServerEngine::open_git_grant(const PlatformWallEnforcer* wall, const broker::BrokerDirectory& dir,
+                                         const std::string& login_home) {
+    GitGrant::Config c;
+    c.state_dir = cfg_.state_dir;
+    c.login_home = login_home;
+#if defined(__linux__)
+    if (wall != nullptr) c.connect_program = wall->resolve_wall_exec_bin(nullptr);
+#else
+    (void)wall;
+#endif
+    c.descriptor_limit = open_file_soft_limit();
+    c.connection = [this] { return default_async_conn_; };
+    c.now_ms = [clk = bus_clock_]() -> std::uint64_t { return clk != nullptr ? clk->now_ms() : 0ULL; };
+    c.log = [](const std::string& line) { std::fprintf(stderr, "%s\n", line.c_str()); };
+    std::shared_ptr<broker::ProcessRunner> registry_runner = cfg_.fleet_registry_runner_override;
+    if (!registry_runner) registry_runner = std::make_shared<broker::HostProcessRunner>();
+    broker::BrokerDirectory where = dir;
+    if (!cfg_.nova_bin_dir.empty()) where.nova_bin_dir = cfg_.nova_bin_dir;
+    c.registry = [this, registry_runner, where](std::string& why) -> GitRows::Read {
+        std::vector<std::string> env;
+        std::shared_ptr<vault::SecretBytes> password;
+        std::string private_dir;
+        if (!registry_access(env, password, private_dir, why)) return {};
+        const auto spec = std::make_shared<broker::CommandSpec>();
+        broker::CallerContext server;
+        server.ai_name = "server";
+        int seconds = 0;
+        const bool planned = broker::fleet_registry_read_spec(server, where, env, *spec, seconds, why, "friend");
+        std::error_code ec;
+        if (planned && !cfg_.fleet_registry_runner_override && !std::filesystem::exists(spec->program, ec)) {
+            why = "there is no " + spec->program;
+            return {};
+        }
+        if (!planned) return {};
+        seconds = std::min(seconds, 5);  // a stop waits for it, and core gives one 10 s; the last rows serve
+        return [spec, seconds, registry_runner, password, private_dir](std::string& answer, std::string& rwhy) {
+            broker::CommandOutput out = run_registry_read(*registry_runner, *spec, seconds, password.get(), private_dir);
+            if (!out.spawn_error.empty() || out.timed_out || out.truncated || out.exit_code != 0) {
+                rwhy = !out.spawn_error.empty() ? out.spawn_error : out.timed_out ? "nova-config did not answer in time"
+                       : out.truncated          ? "nova-config's answer was too long"
+                                                : "nova-config ended with " + std::to_string(out.exit_code);
+                return false;
+            }
+            answer = std::move(out.stdout_text);
+            return true;
+        };
+    };
+    git_grant_ = std::make_unique<GitGrant>(*walled_runner_, *async_jobs_, std::move(c));
+    if (const Status st = git_grant_->open(); !st.ok()) {
+        std::fprintf(stderr, "nexus engine: no walled AI's git reaches a git host: %s\n", st.what.c_str());
+    }
+    drivers_->set_git_settings_source([this](const drivers::SessionConfig& scfg, bool admin, drivers::GitSettings& out) {
+        const Status st = git_grant_ != nullptr ? git_grant_->settings(scfg.ai_name, admin, scfg.harness == drivers::Harness::Claude, out)
+                                                    : Status{};
+        return st.ok() ? drivers::Status::ok() : drivers::Status::refused(st.what);
+    });
 }
 
 std::size_t UnifiedServerEngine::deliver_pending_ended_work_notices() {
@@ -3157,6 +3675,7 @@ Status UnifiedServerEngine::fill_launch_roster(const ConfiguredRoster& loaded, c
     next.subscriptions = loaded.subscriptions;
     next.programs = programs;
     next.host_name = local_host_name();
+    next.incomplete = loaded.incomplete;
     next.machine = server_machine(cfg_.machine_name, next.host_name);
     const bus::BusState state = bus_->snapshot();
     const std::set<std::string> running = drivers_->seats_with_live_processes();
@@ -3186,8 +3705,29 @@ Status UnifiedServerEngine::fill_launch_roster(const ConfiguredRoster& loaded, c
             };
             const std::string key = home_key(harness, ai);
             const auto kept = store_->get("roster", "home:" + key);
-            const std::string was = kept ? std::string(kept->value.begin(), kept->value.end()) : std::string();
-            if (!was.empty() && (is_own(was) || own.empty())) {
+            std::string was = kept ? std::string(kept->value.begin(), kept->value.end()) : std::string();
+            // A sign-in the server's end cut short, that left no login: the home is given back to whom it was kept for.
+            if (const auto before = store_->get("roster", "home-was:" + key)) {
+                const std::string home = (std::filesystem::path(cfg_.state_dir) / "harness" / name / ai).string();
+                const bool landed = login_there(home, harness);
+                if (landed || !signin::login_pending(home)) {
+                    if (!landed) was.assign(before->value.begin() + 1, before->value.end());
+                    const auto settled = store_->transact([&](store::Transaction& tx) {
+                        if (auto st = tx.erase("roster", "home-was:" + key); landed || !st.is_ok()) return st;
+                        return was.empty() ? tx.erase("roster", "home:" + key) : tx.put("roster", "home:" + key, str_to_bytes(was));
+                    });
+                    if (!settled.is_ok()) return Status{Code::os, 0, "could not give a home back after a sign-in: " + settled.message()};
+                }
+            }
+            if (loaded.incomplete && was.empty()) {
+                const auto path = std::filesystem::path(cfg_.state_dir) / "harness" / name / ai;
+                std::error_code error;
+                if (std::filesystem::symlink_status(path, error).type() != std::filesystem::file_type::not_found) {
+                    next.unconfirmed_homes.insert(key);
+                    continue;
+                }
+            }
+            if (!was.empty() && (is_own(was) || own.empty() || loaded.incomplete)) {
                 next.home_account[key] = was;
                 continue;
             }
@@ -3445,6 +3985,120 @@ std::size_t UnifiedServerEngine::announce_failed_login_seeds() {
     return told;
 }
 
+
+void UnifiedServerEngine::note_roster_aside(const std::vector<std::string>& notices) {
+    // A line already shown this open is not shown again. A reload that finds the same damage
+    // adds nothing, and a tab that opens later is not a new occasion.
+    std::vector<std::string> fresh;
+    fresh.reserve(notices.size());
+    for (const std::string& line : notices) {
+        if (std::find(roster_aside_shown_.begin(), roster_aside_shown_.end(), line) != roster_aside_shown_.end()) {
+            continue;
+        }
+        if (std::find(fresh.begin(), fresh.end(), line) != fresh.end()) continue;
+        fresh.push_back(line);
+    }
+    roster_aside_pending_ = std::move(fresh);
+}
+
+std::string UnifiedServerEngine::roster_aside_target() const {
+    if (!drivers_) return {};
+    const auto kept = [&](const std::string& ai) {
+        return std::find(roster_ais_.begin(), roster_ais_.end(), ai) != roster_ais_.end();
+    };
+    // A closed tab is nobody's to read.
+    const auto session_of = [&](const std::string& sid, const std::string& ai) {
+        const auto* snap = drivers_->session(sid);
+        return snap != nullptr && snap->config.ai_name == ai && drivers_->tab_is_open(sid);
+    };
+    const auto primary_sid = [&](const std::string& ai) -> std::string {
+        if (!store_) return {};
+        const auto rec = store_->get("roster", "primary:" + ai);
+        if (!rec) return {};
+        const std::string sid = bytes_to_str(rec->value);
+        return session_of(sid, ai) ? sid : std::string{};
+    };
+
+    // The window restores l6-roster-selection.bin onto the tab it shows. Dashboard
+    // (no AI) is not a conversation. A session that is gone still leaves that AI's
+    // tab on its primary session.
+    std::string sel_path = cfg_.roster_selection_path;
+    if (sel_path.empty() && !cfg_.state_dir.empty()) sel_path = cfg_.state_dir + "/l6-roster-selection.bin";
+    if (!sel_path.empty()) {
+        RosterSelection sel(sel_path);
+        if (sel.load().ok() && !sel.shown_ai().empty() && kept(sel.shown_ai())) {
+            const std::string sid = std::to_string(sel.shown_session());
+            if (session_of(sid, sel.shown_ai())) return sid;
+            if (const std::string primary = primary_sid(sel.shown_ai()); !primary.empty()) return primary;
+        }
+    }
+
+    // No saved conversation: the primary session of the first AI tab. The strip is the
+    // primary: records, in the order tab-order.txt keeps, otherwise the store's order.
+    if (store_) {
+        std::vector<std::string> names;
+        for (const auto& rec : store_->list("roster", "primary:")) {
+            constexpr std::string_view prefix = "primary:";
+            if (rec.key.size() <= prefix.size() || rec.key.compare(0, prefix.size(), prefix) != 0) continue;
+            const std::string ai = rec.key.substr(prefix.size());
+            if (kept(ai)) names.push_back(ai);
+        }
+        if (!names.empty()) {
+            std::string order_path;
+            if (!cfg_.roster_selection_path.empty()) {
+                order_path = (std::filesystem::path(cfg_.roster_selection_path).parent_path() / "tab-order.txt").string();
+            } else if (!cfg_.state_dir.empty()) {
+                order_path = cfg_.state_dir + "/tab-order.txt";
+            }
+            if (!order_path.empty()) {
+                TabOrder order(order_path);
+                (void)order.load();
+                std::vector<window::TabState> tabs;
+                tabs.reserve(names.size());
+                for (const auto& name : names) {
+                    window::TabState tab;
+                    tab.title = name;
+                    tabs.push_back(std::move(tab));
+                }
+                order.arrange(tabs);
+                names.clear();
+                for (const auto& tab : tabs) names.push_back(tab.title);
+            }
+            for (const auto& ai : names) {
+                if (const std::string sid = primary_sid(ai); !sid.empty()) return sid;
+            }
+        }
+    }
+
+    // Nothing published for the window yet: an admin's tab, or else the first AI's, or else any that is open.
+    const std::string first = roster_ais_.empty() ? std::string() : roster_ais_.front();
+    std::string of_first, of_any;
+    for (const std::string& sid : drivers_->session_ids()) {
+        const auto* snap = drivers_->session(sid);
+        if (snap == nullptr || !kept(snap->config.ai_name) || !drivers_->tab_is_open(sid)) continue;
+        if (seat_is_admin(snap->config.ai_name)) return sid;
+        if (of_first.empty() && snap->config.ai_name == first) of_first = sid;
+        if (of_any.empty()) of_any = sid;
+    }
+    return of_first.empty() ? of_any : of_first;
+}
+
+void UnifiedServerEngine::announce_roster_aside() {
+    if (!drivers_ || roster_aside_pending_.empty()) return;
+    const std::string sid = roster_aside_target();
+    if (sid.empty()) return;
+    while (!roster_aside_pending_.empty()) {
+        const std::string line = roster_aside_pending_.front();
+        if (std::find(roster_aside_shown_.begin(), roster_aside_shown_.end(), line) != roster_aside_shown_.end()) {
+            roster_aside_pending_.erase(roster_aside_pending_.begin());
+            continue;
+        }
+        if (!drivers_->append_mid_turn_notice(sid, line).is_ok()) return;
+        roster_aside_shown_.push_back(line);
+        roster_aside_pending_.erase(roster_aside_pending_.begin());
+    }
+}
+
 std::size_t UnifiedServerEngine::announce_bus_set_aside() {
     // No conversation yet: nothing to tell into, and no store read on this tick.
     if (!bus_ || !starlark_ || !drivers_ || drivers_->session_ids().empty()) return 0;
@@ -3481,10 +4135,27 @@ std::size_t UnifiedServerEngine::announce_bus_set_aside() {
     return told;
 }
 
+void UnifiedServerEngine::announce_store_log_damage() {
+    if (store_log_damage_told_ || store_log_damage_notice_.empty() || !drivers_) return;
+    const std::string sid = roster_aside_target();     // an open tab, the one the window shows first
+    if (sid.empty()) return;
+    if (!drivers_->append_mid_turn_notice(sid, store_log_damage_notice_).is_ok()) return;
+    store_log_damage_told_ = true;
+    // The line is stored now. Until here every open says it again, whatever ended the one before.
+    if (const auto told = store_->notice_told(); !told.is_ok())
+        std::fprintf(stderr, "nexus-server: the next start says this again: %s\n", told.message().c_str());
+}
+
 // Every commit is on the disk when it is made, so a job that does not hear its cancel, and is still joined by close() when
 // core's time is up, loses nothing of the store's.
-void UnifiedServerEngine::stop() {
+void UnifiedServerEngine::stop(const std::function<void(std::uint64_t)>& saving_login) {
     if (open_) {
+        // After this fence a worker either abandons the connection or is counted through its last write.
+        // Let the parent know before ending the drivers, while the save proceeds independently.
+        stop_claude_renewals();
+        static_assert(kRenewalWorstMs <= core::boot::kLoginSaveMaxMs);
+        const auto left = claude_renewals_left_ms();
+        if (saving_login && left > kRenewalStopMs) saving_login(left);
         if (const auto jobs = shared_async_jobs()) jobs->shutdown(/*join=*/false);
         if (drivers_) drivers_->end_drivers();
     }
@@ -3492,12 +4163,19 @@ void UnifiedServerEngine::stop() {
 }
 
 void UnifiedServerEngine::close() {
+    roster_files_present_ = false;
+    roster_incomplete_ = false;
+    roster_aside_pending_.clear();
+    roster_aside_shown_.clear();
     server_guid_.clear();
     open_ = false;
+    stop_claude_renewals();
     if (seat_endpoints_) seat_endpoints_->shutdown();
     if (const auto jobs = shared_async_jobs()) jobs->shutdown();
     committed_loader_.reset();
     committed_conns_.clear();
+    project_shell_.reset();
+    git_grant_.reset();
     walled_runner_.reset();
     {
         std::lock_guard<std::mutex> lock(pending_batch_mu_);
@@ -3511,8 +4189,10 @@ void UnifiedServerEngine::close() {
     stop_sync_channel();
     secrets_.reset();
     terminals_.reset();     // ends every shell
+    sign_ins_.reset();
     broker_.reset();
     ui_layer_host_.reset();
+    session_tools_.reset();
     duty_host_.reset();
     broker_timer_port_.reset();
     broker_redactor_.reset();
@@ -3528,9 +4208,11 @@ void UnifiedServerEngine::close() {
     bus_scanner_.reset();
     bus_backend_.reset();
     driver_polling_ = {};
+    startup_replay_offered_ = false;
     // Reap owned children, leaving the manager available to refuse late starts.
     // Detached drivers belong to the handover.
     if (drivers_) drivers_->shutdown();
+    claude_desk_.reset();
     seat_endpoints_.reset();
     {
         std::lock_guard<std::mutex> lock(driver_cred_mu_);
@@ -3550,6 +4232,7 @@ void UnifiedServerEngine::close() {
     job_mgr_.reset();
     wall_enforcer_.reset();
     reserve_pool_.reset();
+    stored_owned_work_.reset();
     owned_ledger_.reset();
     timer_wheel_.reset();
     ended_work_.reset();
@@ -3654,6 +4337,11 @@ drivers::Status apply_slash_command(drivers::DriverSessionManager& drivers, bus:
 }
 
 }  // namespace
+
+bool asks_for_sign_in(starlark::StarlarkHost* host, const std::string& text) {
+    const auto route = route_slash_command(host, text);
+    return route && route->op == "sign_in";
+}
 
 bool UnifiedWindowEngine::active_draft_is_slash_command() {
     const auto* tab = shell_.tab_strip().active_tab();
@@ -3863,6 +4551,7 @@ store::Status UnifiedServerEngine::provision_window_sessions() {
         if (!decode_session_create(record.value, row)) return store::Status::failed("invalid session creation record");
         const auto* source = roster_session_template(row.ai, std::to_string(row.template_id));
         if (!source) {
+            if (roster_incomplete_) continue;  // Keep the accepted request until its template can be checked again.
             if (row.allocated_id) {
                 const auto archived = bus_->archive_session(row.allocated_id);
                 if (!archived.ok) return store::Status::failed(archived.message);
@@ -3944,6 +4633,7 @@ store::Status UnifiedServerEngine::provision_window_sessions() {
         if (!finished.is_ok()) return finished;
     }
     retry_failed_login_seed_notice();
+    announce_roster_aside();
     return store::Status::ok();
 }
 
@@ -3966,8 +4656,13 @@ store::Status UnifiedServerEngine::publish_roster_sessions() {
         if (row.allocated_id) incomplete.insert(row.allocated_id);
     }
     std::map<std::string, store::Bytes> rows;
+    std::set<std::string> archived;
     for (const auto& session : state.sessions) {
-        if (session.archived || session.instance != "local" || incomplete.count(session.id) ||
+        if (session.archived) {
+            if (roster_incomplete_) archived.insert(std::to_string(session.id));
+            continue;
+        }
+        if (session.instance != "local" || incomplete.count(session.id) ||
             std::find(roster_ais_.begin(), roster_ais_.end(), session.ai_name) == roster_ais_.end()) continue;
         const auto primary = state.continuing_sessions.find(session.ai_uid);
         const bool is_primary = primary != state.continuing_sessions.end() && primary->second == session.id;
@@ -3987,9 +4682,13 @@ store::Status UnifiedServerEngine::publish_roster_sessions() {
                 if (!status.is_ok()) return status;
             }
         }
-        for (const char* prefix : {"session:", "primary:"}) {
-            for (const auto& record : tx.list("roster", prefix)) {
+        for (const std::string_view prefix : {"session:", "primary:"}) {
+            for (const auto& record : tx.list("roster", std::string(prefix))) {
                 if (rows.count(record.key)) continue;
+                if (roster_incomplete_) {
+                    const auto sid = prefix == "primary:" ? bytes_to_str(record.value) : record.key.substr(prefix.size());
+                    if (!archived.count(sid)) continue;
+                }
                 const auto removed = tx.erase("roster", record.key);
                 if (!removed.is_ok()) return removed;
             }
@@ -4038,7 +4737,8 @@ store::Status UnifiedServerEngine::record_prompt_result(const sync::PromptOutbox
     // before pump_sync returns. A later poll writes another version only when
     // the snapshot changed. The projection is the live driver, not the dispatch
     // result: a queued prompt's returned turn id is zero.
-    if (window_session_allowed(row.session_id, window_prompt_routes())) {
+    if (window_session_allowed(row.session_id, window_prompt_routes()) &&
+        !drivers_->output_checkpoint_pending(row.session_id)) {
         const auto* snap = drivers_->session(row.session_id);
         if (snap == nullptr) return store::Status::failed("session missing after prompt dispatch");
         auto input = driver_projection(*snap, numeric_session_id(row.session_id));
@@ -4132,6 +4832,8 @@ store::Status UnifiedServerEngine::dispatch_window_prompts(std::uint64_t now_ms)
             if (!is_action) drivers_->person_gives(row.session_id, row.request_id);
             const auto submitted = is_prompt
                 ? drivers_->submit_prompt(row.session_id, row.prompt, &result.turn_id, false, now_ms)
+                : route && route->op == "sign_in" && secrets_
+                ? (secrets_->sign_in_asked(row.session_id), drivers::Status::ok())
                 : is_action && !is_stop
                 ? carry_out_session_action(row, now_ms)
                 : typed
@@ -4140,6 +4842,8 @@ store::Status UnifiedServerEngine::dispatch_window_prompts(std::uint64_t now_ms)
                 ? goal_command(row.session_id, route->args[0], now_ms, goal_set)
                 : refusal
                 ? drivers_->append_answer(row.session_id, *refusal)
+                : route && route->op == "usage" && route->args.empty() && usage_waits(row.session_id, now_ms)
+                ? drivers::Status::ok()
                 : route && route->op == "name"
                 ? drivers_->append_answer(row.session_id, session_name_answer(row.session_id))
                 : route && answers_command(route->op)
@@ -4176,6 +4880,13 @@ store::Status UnifiedServerEngine::dispatch_window_prompts(std::uint64_t now_ms)
         return result;
     }, [this](const auto& row, const auto& result) {
         return row.action.empty() ? record_prompt_result(row, &result) : record_action_result(row, result);
+    }, nullptr, [this](const auto& row) {
+        // Its AI is set aside, which is unknown and not removed: what the person sent it waits for the entry to be mended.
+        if (!roster_incomplete_) return false;
+        const auto* session = drivers_->session(row.session_id);
+        // An act on a session that is not here (one to be loaded) says itself whether it can be done.
+        if (session == nullptr) return row.action.empty();
+        return std::find(roster_ais_.begin(), roster_ais_.end(), session->config.ai_name) == roster_ais_.end();
     });
     if (!drained.is_ok()) recover_prompts_ = true;
     return drained;
@@ -4326,6 +5037,8 @@ static std::string projection_stamp(const drivers::SessionSnapshot& snap) {
 }
 
 store::Status UnifiedServerEngine::project_driver(const drivers::SessionSnapshot& snap, std::uint64_t sid) {
+    // A failed driver checkpoint must not publish a sealed reply the next server cannot recover.
+    if (drivers_->output_checkpoint_pending(snap.config.session_id)) return store::Status::ok();
     // This runs for every session many times a second: a transcript that did not change is not copied and compared.
     std::string stamp = projection_stamp(snap);
     const auto last = published_stamp_.find(sid);
@@ -4512,8 +5225,13 @@ bool UnifiedServerEngine::drivers_at_work() const {
 }
 
 std::size_t UnifiedServerEngine::tick_bus() {
+    if (sign_ins_) sign_ins_->tick();
     if (secrets_) secrets_->tick();
     if (!bus_) return 0;
+    // A recovered driver can drain its durable queue on this tick. Offer the already-restored mail first,
+    // including mail from a previous restart that ended after acknowledging the recovery marker.
+    std::size_t progressed = 0;
+    if (!std::exchange(startup_replay_offered_, true)) progressed = bus_->dispatch_cut_replays();
     if (drivers_) {
         if (const auto provisioned = provision_window_sessions(); !provisioned.is_ok()) {
             std::fprintf(stderr, "nexus engine: session creation needs recovery: %s\n",
@@ -4572,6 +5290,7 @@ std::size_t UnifiedServerEngine::tick_bus() {
                 if (prior_open_turn != snap->open_turn || prior_next_turn != snap->next_turn) {
                     dstate.last_turn_at_ms = now_ms;
                 }
+                if (prior_open_turn != 0 && snap->open_turn == 0) tell_house_turn_ended(*snap);
                 dstate.is_human_turn = snap->open_turn != 0 && !snap->open_turn_is_peer && !snap->open_turn_is_wake;
                 // A restart that has become ready: the bus's stop becomes its hold for the person (AppRestart.tla TickHold).
                 if (snap->await_person && !snap->stopped_by_person && !snap->closed &&
@@ -4602,10 +5321,13 @@ std::size_t UnifiedServerEngine::tick_bus() {
         }
         feed_driver_holds(*bus_, *drivers_, now_ms);
     }
+    if (drivers_) tick_claude_renewals(bus_clock_ ? bus_clock_->now_ms() : 0ULL);
     retry_failed_login_seed_notice();
     if (legacy_account_homes_left_) legacy_account_homes_left_ = !move_legacy_account_homes();
     (void)announce_bus_set_aside();
-    std::size_t progressed = pump_seat_endpoints();
+    announce_store_log_damage();
+    progressed += pump_seat_endpoints();
+    progressed += pass_house(bus_clock_ ? bus_clock_->now_ms() : 0ULL);
     progressed += bus_->tick();
     progressed += bus_->dispatch_all();
     return progressed;
@@ -4613,7 +5335,7 @@ std::size_t UnifiedServerEngine::tick_bus() {
 
 void UnifiedServerEngine::pump_sync() {
     if (server_sync_) {
-        (void)server_sync_->tick();
+        if (const auto st = server_sync_->tick(); !st.is_ok()) sync_error_ = st.message;
     }
     tick_terminals();
     if (bus_) {
@@ -4649,6 +5371,14 @@ std::uint64_t UnifiedServerEngine::engine_now_ms() const noexcept {
     return bus_clock_ ? bus_clock_->now_ms() : 0ULL;
 }
 
+void UnifiedServerEngine::set_roster_cairns(const ConfiguredRoster& roster) {
+    roster_cairns_.clear();
+    for (std::size_t i = 0; i < roster.ais.size() && i < roster.settings.size(); ++i) {
+        const std::string& dir = roster.settings[i].cairns_dir;
+        if (!dir.empty()) roster_cairns_[bus::ascii_lower(roster.ais[i])] = dir;
+    }
+}
+
 Status UnifiedServerEngine::reload_configured_roster() {
     if (!open_ || !store_) return Status{Code::closed, 0, "reload_configured_roster: engine not open"};
     ConfiguredRoster loaded;
@@ -4656,12 +5386,26 @@ Status UnifiedServerEngine::reload_configured_roster() {
     if (!loaded.files_present) {
         return Status{Code::invalid, 0, "reload_configured_roster: accounts.json and ais.json not present"};
     }
+    if (loaded.fell_back) {
+        // As v1's reload: refused with what is wrong, and nothing is applied.
+        std::string why = "reload_configured_roster: refused";
+        for (const std::string& line : loaded.notices) why += "\n" + line;
+        return Status{Code::invalid, 0, why};
+    }
+    keep_last_roster(cfg_.state_dir, loaded);
+    roster_files_present_ = true;
+    roster_incomplete_ = loaded.incomplete;
+    launch_roster_.incomplete = loaded.incomplete;
     roster_owner_ = std::move(loaded.owner);
     roster_org_ = std::move(loaded.workspace_org);
     roster_admin_ = std::move(loaded.admin_name);
+    set_roster_cairns(loaded);
     roster_ais_ = std::move(loaded.ais);
     roster_is_admin_ = std::move(loaded.is_admin);
     roster_accounts_ = std::move(loaded.accounts);
+    roster_account_lists_ = std::move(loaded.account_lists);
+    roster_account_names_ = std::move(loaded.account_names);
+    roster_account_emails_ = std::move(loaded.account_emails);
 
     std::error_code ec;
     for (const std::string& ai_name : roster_ais_) {
@@ -4671,11 +5415,13 @@ Status UnifiedServerEngine::reload_configured_roster() {
     const store::Status roster_put = store_->transact([&](store::Transaction& tx) -> store::Status {
         if (auto ps = tx.put("roster", "owner", str_to_bytes(roster_owner_)); !ps.is_ok()) return ps;
         if (auto ps = tx.put("roster", "workspace_org", str_to_bytes(roster_org_)); !ps.is_ok()) return ps;
-        for (const auto& existing : tx.list("roster", "ai:")) {
-            if (existing.key.rfind("ai:", 0) != 0) continue;
-            const std::string name = existing.key.substr(3);
-            if (std::find(roster_ais_.begin(), roster_ais_.end(), name) == roster_ais_.end()) {
-                if (auto es = tx.erase("roster", existing.key); !es.is_ok()) return es;
+        if (!loaded.incomplete) {
+            for (const auto& existing : tx.list("roster", "ai:")) {
+                if (existing.key.rfind("ai:", 0) != 0) continue;
+                const std::string name = existing.key.substr(3);
+                if (std::find(roster_ais_.begin(), roster_ais_.end(), name) == roster_ais_.end()) {
+                    if (auto es = tx.erase("roster", existing.key); !es.is_ok()) return es;
+                }
             }
         }
         for (std::size_t i = 0; i < roster_ais_.size(); ++i) {
@@ -4707,19 +5453,21 @@ Status UnifiedServerEngine::reload_configured_roster() {
                 return Status{Code::os, 0, "reload_configured_roster: create_seat_identity failed: " + cs.message};
             }
         }
-        for (const auto& seat_rec : vault_->list_seats()) {
-            if (seat_rec.is_server || !seat_rec.is_admin) continue;
-            const bool in_roster =
-                std::find(roster_ais_.begin(), roster_ais_.end(), seat_rec.seat) != roster_ais_.end();
-            if (!in_roster) {
-                if (const auto sa = vault_->set_seat_admin(seat_rec.seat, false); !sa.ok()) {
-                    return Status{Code::os, 0, "reload_configured_roster: demote removed seat failed: " + sa.message};
+        if (!loaded.incomplete) {
+            for (const auto& seat_rec : vault_->list_seats()) {
+                if (seat_rec.is_server || !seat_rec.is_admin) continue;
+                const bool in_roster =
+                    std::find(roster_ais_.begin(), roster_ais_.end(), seat_rec.seat) != roster_ais_.end();
+                if (!in_roster) {
+                    if (const auto sa = vault_->set_seat_admin(seat_rec.seat, false); !sa.ok()) {
+                        return Status{Code::os, 0, "reload_configured_roster: demote removed seat failed: " + sa.message};
+                    }
                 }
             }
         }
     }
 
-    {
+    if (!loaded.incomplete) {
         std::lock_guard<std::mutex> lock(driver_cred_mu_);
         for (auto it = driver_credentials_.begin(); it != driver_credentials_.end();) {
             if (std::find(roster_ais_.begin(), roster_ais_.end(), it->second.ai_name) == roster_ais_.end()) {
@@ -4729,6 +5477,8 @@ Status UnifiedServerEngine::reload_configured_roster() {
             }
         }
     }
+    note_roster_aside(loaded.notices);
+    announce_roster_aside();
     return Status{};
 }
 
@@ -4740,6 +5490,8 @@ bool UnifiedServerEngine::seat_is_admin(const std::string& ai_name) const {
         }
         return false;
     }
+    // Files present and nobody kept: do not trust a vault admin bit left from an earlier roster.
+    if (roster_files_present_) return false;
     if (vault_) {
         const auto* rec = vault_->find_seat(ai_name);
         if (rec != nullptr && !rec->is_server) return rec->is_admin;
@@ -5260,8 +6012,9 @@ core::platform::Status UnifiedServerEngine::ask_registry(const std::string& sess
         if (out.exit_code != 0) return "-it exited " + std::to_string(out.exit_code);
         return "+" + out.stdout_text;
     };
-    spec.on_reply = [landed = std::move(landed)](std::string reply) {
+    spec.on_reply = [this, landed = std::move(landed)](std::string reply) {
         const bool ok = !reply.empty() && reply.front() == '+';
+        if (ok && git_grant_ != nullptr) git_grant_->learn(reply.substr(1));
         landed(ok, reply.empty() ? std::string("no answer") : reply.substr(1));
     };
     spec.make_timeout_reply = [] { return std::string("-it did not answer in time"); };
@@ -5354,6 +6107,8 @@ std::size_t UnifiedServerEngine::check_async_deadlines() {
 
 std::size_t UnifiedServerEngine::drain_async_completions() {
     std::size_t count = 0;
+    if (project_shell_) project_shell_->look_for_waiting_messages();
+    if (git_grant_) git_grant_->look();
     if (walled_runner_) count += walled_runner_->drain_stream_chunks();
     const auto jobs = shared_async_jobs();
     if (jobs) count += jobs->drain_completions();
@@ -6113,7 +6868,7 @@ std::string UnifiedServerEngine::handle_rpc_inner(
         return R"seat({"ok":false,"error":"REFUSED: seat ')seat" + caller_ai +
                R"seat(' is unusable (failed vault load at startup)"})seat";
     }
-    if (!roster_ais_.empty()) {
+    if (roster_incomplete_ || !roster_ais_.empty()) {
         const bool owner_caller = !roster_owner_.empty() && caller_ai == roster_owner_;
         bool member = owner_caller;
         if (!member) {
@@ -6154,9 +6909,11 @@ std::string UnifiedServerEngine::handle_rpc_inner(
     // Standard JSON-RPC 2.0 ("jsonrpc": "2.0") -> route to A7 McpServer unless it's a Game Starlark tool!
     if (obj.count("jsonrpc")) {
         const std::string method = (obj.count("method") && obj.at("method").as_string()) ? *obj.at("method").as_string() : "";
+        std::string rpc_tool;
         if (method == "tools/call" && obj.count("params") && obj.at("params").is_object()) {
             const auto& params = *obj.at("params").as_object();
             const std::string tool_name = (params.count("name") && params.at("name").as_string()) ? *params.at("name").as_string() : "";
+            rpc_tool = tool_name;
             const std::string args_str = params.count("arguments") ? dump_jv(params.at("arguments")) : "{}";
             if (tool_name == "nexus_game_call" && params.count("arguments") && params.at("arguments").is_object()) {
                 const std::string rpc_id = [&]() -> std::string {
@@ -6208,6 +6965,10 @@ std::string UnifiedServerEngine::handle_rpc_inner(
         if (conn.connection_id != 0) {
             caller.connection = std::to_string(conn.connection_id) + "." + std::to_string(conn.generation);
         }
+        if (const auto* tab = drivers_ ? drivers_->session(caller.session_id) : nullptr;
+            tab != nullptr && tab->config.ai_name == caller_ai) {
+            caller.harness = std::string(drivers::harness_name(tab->config.harness));
+        }
         if (!caller.is_valid()) {
             return R"({"jsonrpc":"2.0","error":{"code":-32001,"message":"REFUSED: missing or invalid server-authenticated caller"}})";
         }
@@ -6217,7 +6978,20 @@ std::string UnifiedServerEngine::handle_rpc_inner(
             ~RestoreConn() { slot = prev; }
         } restore_conn{active_async_conn_, active_async_conn_};
         active_async_conn_ = conn;
-        return broker_->handle_json(caller, request_json, std::move(on_reply));
+        if (rpc_tool == "nexus_health" || rpc_tool == "nexus_version") fill_caller_from_server(caller);
+        // The AI is told once that its connection to these tools dropped and came back (app/drivers/tool_link.h). A call
+        // that came before the drop has no note: its answer reaches nobody.
+        const auto note = method == "tools/call" && !caller.is_child && drivers_ ? drivers_->tool_note(caller.session_id)
+                                                                                 : nullptr;
+        if (!note) return broker_->handle_json(caller, request_json, std::move(on_reply));
+        const auto told = [note](std::string said) {
+            if (!note->given && !said.empty()) note->given = drivers::join_tool_note(said, note->text);
+            return said;
+        };
+        if (on_reply) {
+            on_reply = [reply = std::move(on_reply), told](std::string late) { reply(told(std::move(late))); };
+        }
+        return told(broker_->handle_json(caller, request_json, std::move(on_reply)));
     }
 
     // Direct Engine / Game RPC (`{"op": "..."}`)
@@ -6733,6 +7507,8 @@ Status UnifiedWindowEngine::open(sync::ChannelTransport* sync_transport, bool aw
         wopts.history_on_request = true;
         wopts.durable_commands = !cfg_.composer_checkpoint_path.empty();
         pending = std::make_unique<sync::WindowSync>(*sync_transport, wopts);
+        sync_transport_ = sync_transport;
+        sync_link_id_ = sync_transport->connection_id();
         terminal_link_ = std::make_unique<terminals::TerminalWindowLink>(*sync_transport);
         terminal_tabs_ = std::make_unique<WindowTerminals>(*terminal_link_);
     }
@@ -7368,6 +8144,13 @@ Status UnifiedWindowEngine::flush_composer_checkpoint() {
     return {};
 }
 
+void UnifiedWindowEngine::link_again() {
+    link_error_.reset();
+    if (win_sync_) win_sync_->on_link_reconnected();
+    if (secrets_) secrets_->link_lost();    // half a frame of the old link is never joined to the new one's
+    if (terminal_link_) terminal_link_->link_up();
+}
+
 // A command goes once the file has it, so that the next window knows its number and whether it was answered. Where the
 // file cannot be written, or there is none, a command does not wait for it (v1.0.80 sends whatever its store says,
 // src/frame_host.cpp:101): from then on commands are in no file, under a lineage of their own, until a write succeeds.
@@ -7444,6 +8227,10 @@ sync::Status UnifiedWindowEngine::tick_window_sync() {
         // Half a frame of the old link is never joined to the new one's, here as there.
         if (secrets_) secrets_->link_lost();
     }
+    if (const auto link = sync_transport_->connection_id(); link != sync_link_id_) {
+        sync_link_id_ = link;       // a new connection: what the old one had not answered is asked again
+        link_again();
+    }
     win_sync_->set_transcript_view(transcript_view(shell_));
     // Every session a tab shows is held whole, its newest entries first (v1 src/frame_host.cpp:898).
     for (const auto& tab : shell_.tab_strip().tabs()) {
@@ -7451,9 +8238,13 @@ sync::Status UnifiedWindowEngine::tick_window_sync() {
     }
     const auto status = win_sync_->tick();
     link_status_ = status;
+    if (!status.is_ok() && !link_refused()) link_failed(status.message);     // one it cannot read stays, and is said
     // This window and the server cannot read each other: the link says so, and asks as v1's did (remote_link.h).
     if (status.code == sync::Code::VersionMismatch) sync_transport_->refused(status.message, win_sync_->too_old());
     if (secrets_) {
+        // A link that drops ends what the window was doing over it, and one that is back begins its sealed exchange anew.
+        const bool lost = link_heard_ && (!status.is_ok() || !win_sync_->ready());
+        if (lost != std::exchange(link_was_lost_, lost)) secrets_->link_lost();
         secrets_->tick();
         show_secret_ask();
     }
@@ -7493,6 +8284,20 @@ void UnifiedWindowEngine::follow_link(double now_sec) {
     if (shell_.disconnected_holds()) shell_.end_held_tab_input();
 }
 
+namespace {
+// Shift, Control, Caps Lock, Meta, Alt, Super and Hyper, left and right, as key_sym names them: X11's names, and on
+// Windows its own key codes.
+bool modifier_key(std::uint32_t key_sym) {
+#if defined(_WIN32)
+    if ((key_sym >= 0x10 && key_sym <= 0x12) || key_sym == 0x14 || key_sym == 0x5B || key_sym == 0x5C ||
+        (key_sym >= 0xA0 && key_sym <= 0xA5)) {
+        return true;
+    }
+#endif
+    return key_sym >= 0xFFE1 && key_sym <= 0xFFEE;
+}
+}  // namespace
+
 void UnifiedWindowEngine::route_input(const core::interface::Input& input) {
     using core::interface::InputKind;
     // Input is stamped with the clock frames are drawn on: the test's held time where one is injected
@@ -7510,6 +8315,11 @@ void UnifiedWindowEngine::route_input(const core::interface::Input& input) {
     // Before the window host: a drawn lock card takes every key there is. Never one that may be of a password.
     if (input.kind == InputKind::key_down && !key_may_type(input) && !shell_.client_lock().draws_content() && starlark_ && !input.composing &&
         !input.repeated && overlay_.lock_key(*starlark_, window_layer(), key_chord(input))) return;
+    // What the person does in a tab, a card over it included, ends its sign-in's notice; one that answers the same press comes
+    // after. A modifier alone is no act: the code to type on a page stays while its browser is brought up.
+    const bool acts = (input.kind == InputKind::key_down && !input.repeated && !modifier_key(input.key_sym)) ||
+                      input.kind == InputKind::text || input.kind == InputKind::paste;
+    if (secrets_ && acts && shown_session() != 0) secrets_->person_acted(shown_session());
     if (input.kind == InputKind::key_down && prompt_edit_key(input)) {
         checkpoint_composers();
         return;
@@ -7855,12 +8665,15 @@ class L6SyncTransport final : public sync::ChannelTransport {
 public:
     L6SyncTransport(runtime::AppHost& host, const Handle& conn) : host_(host), conn_(conn) {}
 
+    static bool from_the_window(const core::interface::Channel& ch) { return ch.name.rfind("app.pair.", 0) == 0; }
     static bool handles(const core::interface::Channel& ch) {
         return ch.name == wire_name(sync::kChannelState) || ch.name == wire_name(sync::kChannelCmd) ||
                ch.name == wire_name(sync::kChannelBlob) || ch.name == wire_name(signin::kPrivateChannel) ||
                ch.name == wire_name(terminals::kChannelTerminals);
     }
 
+    // Bytes of the sync the other child sent. An error is the other child's doing, and ends the link between the two and
+    // nothing else (app/engine/pair_link.h).
     Status accept(const core::interface::Channel& ch) {
         if (ch.op != core::interface::ChannelOp::data || ch.payload.empty()) return Status{};
         if (ch.id != wire_id(ch.name)) return Status{Code::invalid, 0, "L6 sync: wrong channel id"};
@@ -7870,6 +8683,11 @@ public:
         queue.chunks.push_back(ch.payload);
         queue.bytes += ch.payload.size();
         return Status{};
+    }
+    std::size_t bytes_waiting() const {
+        std::size_t n = 0;
+        for (const auto& [name, queue] : incoming_) n += queue.bytes;
+        return n;
     }
 
     // Forgets what came on the sync's own channels and nobody will read.
@@ -7881,6 +8699,11 @@ public:
         const auto name = wire_name(channel);
         const auto id = wire_id(name);
         if (id == 0) return sync::Status::make(sync::Code::Failed, "L6 sync: unknown channel " + channel);
+        if (!up_) return sync::Status::make(sync::Code::Busy, "L6 sync: the link is down");
+        if (!has_room()) return sync::Status::make(sync::Code::Busy, "L6 sync: the window has much to read already");
+        // A server that takes over is not ready yet, and core is there: the sync keeps its frames, and the window opens the
+        // exchange for secrets itself (app/signin/private_link.h).
+        if (host_.phase() == runtime::AppPhase::adopting) return sync::Status::make(sync::Code::Busy, "L6 sync: not ready yet");
         const auto* bytes = static_cast<const std::uint8_t*>(data);
         while (size != 0) {
             const auto n = std::min(size, kChunkBytes);
@@ -7889,6 +8712,7 @@ public:
                 // WindowSync prepares its hello during open(), before AppHost may write channels.
                 before_ready_.push_back(std::move(ch));
             } else if (const Status st = host_.send_channel(conn_, ch); !st.ok()) {
+                core_lost_ = st;
                 return sync::Status::make(sync::Code::Closed, st.what);
             }
             bytes += n;
@@ -7897,8 +8721,34 @@ public:
         return sync::Status::ok();
     }
 
-    // The window at the other end is gone: what was half read from it goes with it.
-    void forget_link() { incoming_.clear(); }
+    // The link is down: nothing is sent, what had come is forgotten, and what comes is dropped by the handler.
+    void down() {
+        up_ = false;
+        incoming_.clear();
+    }
+    void again() {
+        incoming_.clear();
+        dropped_.reset();
+        up_ = true;
+    }
+    // Says that the link ended, or that there is one again: its own words to the other child, on sync.state's channel.
+    Status say(core::interface::ChannelOp op, const std::string& why = {}) {
+        const auto name = wire_name(sync::kChannelState);
+        return host_.send_channel(conn_, core::interface::Channel{op, wire_id(name), name, why, {}});
+    }
+    static bool about_the_link(const core::interface::Channel& ch) {
+        return ch.name == wire_name(sync::kChannelState) && ch.op != core::interface::ChannelOp::data;
+    }
+    // The server's end: with this much on its way to core, which passes it on to the window, a frame is refused, and the
+    // sync keeps it, up to its own bound (ServerOptions::max_outbox_bytes); past that the window's link ends. So no write
+    // of this server's waits for a window, or for a core that does.
+    void keep_unsent_below(std::size_t bytes) { most_unsent_ = bytes; }
+    bool has_room() const { return most_unsent_ == 0 || host_.session().unsent() < most_unsent_; }
+    // The sync gave up on the link, in a step or between two.
+    void drop_link(const std::string& why) override { dropped_ = why; }
+    std::optional<std::string> take_dropped() { return std::exchange(dropped_, std::nullopt); }
+    // Core did not take what was sent: it is core that is gone, not the other child, and this one ends.
+    const Status& core_lost() const noexcept { return core_lost_; }
 
     Status flush_startup() {
         for (const auto& ch : before_ready_) {
@@ -7951,18 +8801,31 @@ private:
     const Handle& conn_;
     std::vector<core::interface::Channel> before_ready_;
     std::map<std::string, ReceiveQueue> incoming_;
+    bool up_ = true;
+    std::size_t most_unsent_ = 0;
+    std::optional<std::string> dropped_;
+    Status core_lost_;
 };
 
-Status l6_sync_status(const sync::Status& status) {
-    if (status.is_ok()) return Status{};
-    return Status{status.code == sync::Code::Closed ? Code::closed : Code::invalid, 0,
-                  "L6 sync: " + status.message};
+// Why a link ended, for the log and the other child: one short line, whatever the other end had a hand in.
+std::string link_words(const std::string& why) {
+    std::string line = why.substr(0, 200);
+    for (char& c : line) {
+        if (static_cast<unsigned char>(c) < 0x20 || static_cast<unsigned char>(c) > 0x7e) c = '?';
+    }
+    return line;
+}
+
+std::int64_t link_now_ms() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 
 class L6ServerHandler final : public runtime::AppHandler {
 public:
     L6ServerHandler(runtime::AppHost& host, const Handle& conn, UnifiedServerEngine& eng, L6SyncTransport& transport)
-        : host_(host), conn_(conn), eng_(eng), transport_(transport), door_(eng) {}
+        : host_(host), conn_(conn), eng_(eng), transport_(transport), door_(eng) {
+        transport_.keep_unsent_below(kMostUnsent);
+    }
 
     // Windows on other machines (app/engine/window_door.h).
     WindowDoor& door() noexcept { return door_; }
@@ -7972,13 +8835,110 @@ public:
             const OpeningNotice opening([this] { return host_.say_opening(conn_).ok(); });
             if (Status st = eng_.open(recovery); !st.ok()) return st;
         }
+        opened_ = true;
         // Without its door the server still serves its own window: it says why, and no window elsewhere reaches it.
         if (Status ds = door_.open(eng_.state_dir()); !ds.ok()) {
             std::fprintf(stderr, "nexus engine: no window on another machine can link: %s\n", ds.what.c_str());
         }
+        return start_link();
+    }
+
+    Status start_link() {
         sync::ServerOptions sync_options;
         sync_options.expose_kind = local_window_record_kind;
+        sync_options.now_ms = link_now_ms;
+        transport_.again();
+        link_.started(link_now_ms());
         return eng_.start_sync_channel(transport_, std::move(sync_options));
+    }
+
+    // One step of the window's sync. Whatever it cannot take of the window's ends the window's link: never this server,
+    // whose other windows and AIs go on. An error comes back only when the store failed or core is gone.
+    Status step_link() {
+        if (host_.phase() == runtime::AppPhase::ready && link_.due(link_now_ms())) {
+            if (Status st = start_link(); !st.ok()) return end_link(st.what);
+            if (Status st = transport_.say(core::interface::ChannelOp::open); !st.ok()) return st;
+        }
+        if (!link_.up() || !eng_.server_sync()) return Status{};
+        if (const auto why = transport_.take_dropped()) return end_link(*why);
+        heard_ = false;
+        const sync::Status synced = eng_.server_sync()->tick();
+        stepped_ms_ = link_now_ms();
+        if (Status stop = eng_.fail_stop(); !stop.ok()) return stop;
+        if (!transport_.core_lost().ok()) return transport_.core_lost();
+        return synced.is_ok() ? Status{} : end_link(synced.message);
+    }
+
+    // The window sent something no step has taken yet, or has room again for what the sync kept: the loop goes round
+    // without a wait.
+    bool step_waits() const {
+        return link_.up() && eng_.server_sync() &&
+               (heard_ || eng_.server_sync()->more_to_read() || (transport_.has_room() && eng_.server_sync()->outbox_bytes() != 0));
+    }
+
+    // The step for it, in its turn. Core's beat and the AIs' calls come behind the window's messages, so these are only
+    // taken in as they come, and a step is made when nothing else waits, when as long as a step takes has gone by since
+    // the last, or when a step's worth of bytes is in.
+    Status step_in_turn(bool idle) {
+        if (!step_waits()) return Status{};
+        if (!idle && link_now_ms() - stepped_ms_ < sync::kMsPerTick && transport_.bytes_waiting() < sync::kBytesPerTick) {
+            return Status{};
+        }
+        if (Status st = step_link(); !st.ok()) return st;
+        // The command first, then what it did: a prompt's bubble goes back in the step that took it.
+        return push_drivers();
+    }
+
+    // Before an update takes this server's state: what the window sent is taken first, and a window that sends without end
+    // loses its link for it rather than hold the update.
+    Status settle_link_for_drain() {
+        const auto until = link_now_ms() + kDrainSettlesMs;
+        while (step_waits()) {
+            if (link_now_ms() >= until) return end_link("it sent more than an update waits for");
+            if (Status st = step_link(); !st.ok()) return st;
+        }
+        return Status{};
+    }
+
+    Status end_link(const std::string& why) {
+        return link_.end(link_now_ms()) ? link_is_down(why) : Status{};
+    }
+
+    Status link_is_down(const std::string& why) {
+        const std::string words = link_words(why);
+        std::fprintf(stderr, "nexus engine: the window's link ended: %s\n", words.c_str());
+        eng_.stop_sync_channel();
+        transport_.down();
+        return transport_.say(core::interface::ChannelOp::close, words);
+    }
+
+    // Another window on this connection: its link is there from the start. The one before may have lost its own just now,
+    // and its rest is not the next one's.
+    Status next_window() {
+        transport_.again();
+        heard_ = false;
+        if (link_.up()) {
+            eng_.sync_link_ended(transport_);
+            link_.started(link_now_ms());
+            return Status{};
+        }
+        if (Status st = start_link(); !st.ok()) return end_link(st.what);
+        return Status{};
+    }
+
+    // What the window says of the link, or of its sync.
+    Status hear_window(const core::interface::Channel& ch) {
+        if (L6SyncTransport::about_the_link(ch)) {
+            if (ch.op == core::interface::ChannelOp::close) return end_link("the window ended it: " + ch.reason);
+            if (link_.open_heard(link_now_ms())) {
+                if (Status st = link_is_down("the window asked for another"); !st.ok()) return st;
+            }
+            return step_link();
+        }
+        if (!link_.up()) return Status{};       // of the link that ended
+        if (Status st = transport_.accept(ch); !st.ok()) return end_link(st.what);
+        heard_ = true;
+        return Status{};
     }
 
     Status on_handover(std::uint64_t generation, const std::vector<std::uint8_t>& payload) override {
@@ -8007,14 +8967,12 @@ public:
 
     // What the drivers have said, published and sent in this step: the publish first, then the push.
     Status push_drivers() {
-        if (!eng_.server_sync()) return Status{};
+        if (!opened_) return Status{};      // the AIs go on while the window's link is down
         (void)eng_.tick_bus();
         eng_.tick_terminals();
         if (Status stop = eng_.fail_stop(); !stop.ok()) return stop;
         door_.pump();
-        const Status synced = l6_sync_status(eng_.server_sync()->tick());
-        if (Status stop = eng_.fail_stop(); !stop.ok()) return stop;
-        return synced;
+        return step_link();
     }
 
     bool has_deferred_replies() const noexcept {
@@ -8037,19 +8995,19 @@ public:
 
     Status on_channel(const core::interface::Channel& ch) override {
         if (Status stop = eng_.fail_stop(); !stop.ok()) return stop;
-        if (L6SyncTransport::handles(ch)) {
-            if (Status st = transport_.accept(ch); !st.ok()) return st;
-            // The command first, then what it did: a prompt's bubble goes back in the step that took it.
-            const Status synced = l6_sync_status(eng_.server_sync()->tick());
-            if (Status stop = eng_.fail_stop(); !stop.ok()) return stop;
-            if (!synced.ok()) return synced;
-            eng_.tick_terminals();
-            return push_drivers();
-        }
         if (client_channel::is_link(ch, core::interface::ChannelOp::close)) {
-            transport_.forget_link();
-            eng_.sync_link_ended(transport_);
-            return host_.send_channel(conn_, client_channel::link_open());
+            // The window is gone, and the next one comes on this connection with its hello. Core is answered first: until
+            // then it drops what is said to the window, and a link that could not be made says so.
+            if (Status st = host_.send_channel(conn_, client_channel::link_open()); !st.ok()) return st;
+            return next_window();
+        }
+        if (L6SyncTransport::from_the_window(ch) && !L6SyncTransport::handles(ch)) {
+            // Core passes on what the window calls app.pair.*. Under any other name than the sync's it means nothing here,
+            // and its number is the window's own choice: it must not close or feed a connection of an AI's.
+            return end_link("a channel that is not the sync's");
+        }
+        if (L6SyncTransport::handles(ch)) {
+            return hear_window(ch);
         }
         if (ch.op == core::interface::ChannelOp::open) {
             if (ch.name == "nexus.mcp" || ch.name == "nexus.engine.rpc") {
@@ -8102,6 +9060,7 @@ public:
             return host_.send_channel(conn_, reply);
         }
         if (ch.name == "nexus.runtime.drain") {
+            if (Status ls = settle_link_for_drain(); !ls.ok()) return ls;
             if (Status fs = flush_deferred_replies(); !fs.ok()) return fs;
             // Refuse before entering the terminal drain path. Core leaves both
             // sides running and returns Code::busy to its swap caller.
@@ -8139,6 +9098,12 @@ private:
     const Handle& conn_;
     UnifiedServerEngine& eng_;
     L6SyncTransport& transport_;
+    static constexpr std::int64_t kDrainSettlesMs = 500;
+    static constexpr std::size_t kMostUnsent = 1024u * 1024u;
+    PairServerEnd link_;
+    bool heard_ = false;            // bytes of the window's came since the last step
+    std::int64_t stepped_ms_ = 0;
+    bool opened_ = false;
     WindowDoor door_;
     std::uint64_t last_gen_ = 0;
     std::shared_ptr<std::deque<core::interface::Channel>> deferred_replies_ =
@@ -8167,7 +9132,42 @@ public:
         win_.refresh_overlay(/*reload=*/true);
         if (Status os = say_overlay(); !os.ok()) return os;
         if (Status st = host_.send_heartbeat(conn_, beat.round); !st.ok()) return st;
-        return tick_link();
+        (void)win_.tick_window_sync();
+        return settle_link();
+    }
+
+    // The window's sync could not take something of the server's, at whichever tick: the link ends, and this window goes
+    // on, showing what it had, until the server makes another. Were this child to exit, core would restart the server.
+    Status settle_link() {
+        if (win_.link_refused()) transport_.drop_sync_incoming();   // read no more, and must not fill
+        const auto why = win_.take_link_error();
+        if (link_elsewhere_) return Status{};   // on another machine nothing of the link ends the window: it asks again
+        if (!transport_.core_lost().ok()) return transport_.core_lost();
+        if (!why || !link_.end()) return Status{};
+        const std::string words = link_words(*why);
+        std::fprintf(stderr, "nexus window: the link to the server ended: %s\n", words.c_str());
+        transport_.down();
+        if (Status st = transport_.say(core::interface::ChannelOp::close, words); !st.ok()) return st;
+        return transport_.say(core::interface::ChannelOp::open);
+    }
+
+    Status hear_server(const core::interface::Channel& ch) {
+        if (L6SyncTransport::about_the_link(ch)) {
+            if (ch.op == core::interface::ChannelOp::close) {
+                if (!link_.close_heard()) return Status{};
+                transport_.down();
+                if (win_.link_refused()) return Status{};
+                return transport_.say(core::interface::ChannelOp::open);
+            }
+            if (!link_.open_heard()) return Status{};
+            transport_.again();
+            win_.link_again();
+        } else {
+            if (!link_.up()) return Status{};   // of the link that ended
+            if (Status st = transport_.accept(ch); !st.ok()) win_.link_failed(st.what);
+        }
+        (void)win_.tick_window_sync();
+        return settle_link();
     }
 
     Status on_frame_tick(const core::interface::FrameTick& tick) override {
@@ -8208,6 +9208,7 @@ public:
                                                    caret, /*follow_active_tab=*/true);
         win_.set_frame_target(nullptr);
         if (!rs.ok()) return rs;
+        if (Status ls = settle_link(); !ls.ok()) return ls;
         // What the frame changed of the overlay is said though the frame shows nothing new.
         win_.refresh_overlay(/*reload=*/false);
         if (Status os = say_overlay(); !os.ok()) return os;
@@ -8265,10 +9266,7 @@ public:
     }
 
     Status on_channel(const core::interface::Channel& ch) override {
-        if (L6SyncTransport::handles(ch)) {
-            if (Status st = transport_.accept(ch); !st.ok()) return st;
-            return tick_link();
-        }
+        if (L6SyncTransport::handles(ch)) return hear_server(ch);
         if (std::string why; client_channel::decode_restart_failed(ch, why)) {
             win_.window_restart_failed(why);
             return Status{};
@@ -8323,20 +9321,12 @@ public:
     }
 
 private:
-    // A server whose wire this window cannot read does not end the window: it stays, and says which end to update
-    // (v1.0.80 View::refusal). Any other fault of the link ends it, and core starts another.
-    Status tick_link() {
-        const auto status = win_.tick_window_sync();
-        if (link_elsewhere_) return Status{};   // on another machine nothing of the link ends the window: it asks again
-        if (status.code != sync::Code::VersionMismatch) return l6_sync_status(status);
-        transport_.drop_sync_incoming();   // the refused link is read no more, and must not fill
-        return Status{};
-    }
     runtime::AppHost& host_;
     const Handle& conn_;
     UnifiedWindowEngine& win_;
     L6SyncTransport& transport_;
     bool link_elsewhere_ = false;
+    PairWindowEnd link_;
     std::unique_ptr<application::SurfaceBridge> surface_;
 #if defined(__APPLE__)
     core::window::TextCaret last_sent_caret_{};
@@ -8453,6 +9443,9 @@ int run_unified_l6_side(
         const char* env_nova = std::getenv("NEXUS_NOVA_BIN_DIR");
         if (env_nova && env_nova[0] != '\0') cfg.nova_bin_dir = env_nova;
     }
+    // The core names the running build's folder and id (core/supervisor/cli_main.cpp run_app_host).
+    if (const char* dir = std::getenv("NEXUS_APP_DIR"); cfg.app_dir.empty() && dir != nullptr) cfg.app_dir = dir;
+    if (const char* id = std::getenv("NEXUS_APP_BUILD_ID"); cfg.build_id.empty() && id != nullptr) cfg.build_id = id;
     if (cfg.login_home.empty()) {
         // Row 1.16: the person's login home, as v1's server took it (its HOME), for each AI's memory and home root.
         const char* env_home = std::getenv("HOME");
@@ -8485,16 +9478,20 @@ int run_unified_l6_side(
             write_opt_error(options, s.what);
             return static_cast<int>(s.code);
         }
+        // Said to whoever keeps this server (Nexus.app shows it), and in the exit and the line core reads.
+        const auto refused = [&](const std::string& why) {
+            (void)host.say_refused(borrowed.handle, why);
+            write_opt_error(options, why);
+            return core::interface::kOpenRefusedExit;
+        };
         if (Status rs = resolve_state_dir(cfg.state_dir, std::getenv("NEXUS_ENGINE_STATE_DIR"),
                                           std::getenv("NEXUS_APP_ROOT"), cfg.state_dir);
             !rs.ok()) {
-            write_opt_error(options, "nexus_app_run_server: " + rs.what);
-            return core::interface::kOpenRefusedExit;
+            return refused("nexus_app_run_server: " + rs.what);
         }
         {
             if (const vault::Status ws = give_server_wrap_store(cfg); !ws.ok()) {
-                write_opt_error(options, "nexus_app_run_server: " + ws.format());
-                return core::interface::kOpenRefusedExit;
+                return refused("nexus_app_run_server: " + ws.format());
             }
         }
         // The L6 application host provides a local IPC connection. SSP constructs
@@ -8504,22 +9501,32 @@ int run_unified_l6_side(
         // Core asks this side to end by closing its connection (core/boot/ordered_stop.h): its drivers get their time, and
         // then the store closes. A side that failed, its store among it, ends at once, to be started again; but for a window
         // that stopped reading, whose dropped link reads as a closed one here.
-        const auto asked_to_end = [&server_eng, &host](const Status& why) {
-            if (why.code == Code::closed || host.link_closed()) server_eng.stop();
+        const auto asked_to_end = [&server_eng, &host, &borrowed](const Status& why) {
+            if (why.code != Code::closed && !host.link_closed()) return;
+            // Both launchers give the server the application link on 0 and the status pair on 1.
+            // A host supplying a different application link owns its own standard output.
+            server_eng.stop([&borrowed](std::uint64_t left) {
+                if (borrowed.handle.get() != core::platform::standard_handle(0)) return;
+                BorrowedHandle status(core::platform::standard_handle(1));
+                if (core::platform::is_lifeline_handle(status.handle.get()))
+                    core::boot::LoginSaveNotice::send(status.handle, left);
+            });
         };
         L6ServerHandler handler(host, borrowed.handle, server_eng, transport);
         if (!hcfg.require_handover) {
             if (Status st = handler.start_server(false); !st.ok()) {
                 asked_to_end(st);
+                if (server_eng.open_refused()) return refused(st.what);
                 write_opt_error(options, st.what);
-                return server_eng.open_refused() ? core::interface::kOpenRefusedExit : static_cast<int>(st.code);
+                return static_cast<int>(st.code);
             }
         }
         while (!host.can_mark_ready()) {
             if (Status s = host.recv_once(borrowed.handle, handler); !s.ok()) {
                 asked_to_end(s);
+                if (server_eng.open_refused()) return refused(s.what);
                 write_opt_error(options, s.what);
-                return server_eng.open_refused() ? core::interface::kOpenRefusedExit : static_cast<int>(s.code);
+                return static_cast<int>(s.code);
             }
         }
         if (Status s = host.mark_ready(borrowed.handle, "nexus-engine-server-ready"); !s.ok()) {
@@ -8533,12 +9540,19 @@ int run_unified_l6_side(
             if (const int shells = server_eng.terminals_ready_fd(); shells >= 0) fds.push_back(shells);
             return fds;
         };
+        bool idle = true;       // nothing of core's waited at the last look
         while (host.phase() == runtime::AppPhase::ready || host.phase() == runtime::AppPhase::draining) {
             if (Status fs = handler.flush_deferred_replies(); !fs.ok()) {
                 asked_to_end(fs);
                 if (fs.code == Code::closed && host.phase() == runtime::AppPhase::closed) return 0;
                 write_opt_error(options, fs.what);
                 return static_cast<int>(fs.code);
+            }
+            if (Status ls = handler.step_in_turn(idle); !ls.ok()) {
+                asked_to_end(ls);
+                if (ls.code == Code::closed && host.phase() == runtime::AppPhase::closed) return 0;
+                write_opt_error(options, ls.what);
+                return static_cast<int>(ls.code);
             }
             bool got_msg = false;
             Status s = host.poll_recv_once(borrowed.handle, handler, got_msg);
@@ -8548,6 +9562,7 @@ int run_unified_l6_side(
                 write_opt_error(options, s.what);
                 return static_cast<int>(s.code);
             }
+            idle = !got_msg;
             if (Status fs = handler.flush_deferred_replies(); !fs.ok()) {
                 asked_to_end(fs);
                 if (fs.code == Code::closed && host.phase() == runtime::AppPhase::closed) return 0;
@@ -8555,12 +9570,13 @@ int run_unified_l6_side(
                 return static_cast<int>(fs.code);
             }
             if (!got_msg) server_eng.tick_terminals();
-            if (!got_msg &&
+            if (!got_msg && !handler.step_waits() &&
                 (server_eng.has_active_async_work() || server_eng.has_open_seat_endpoints()) &&
                 !server_eng.has_pending_async_completions() &&
                 !handler.has_deferred_replies()) {
-                const int slice_ms = server_eng.has_active_async_work()
-                                         ? 2 : handler.door().wait_ms(server_wait_ms(server_eng.drivers_at_work()));
+                // With something still to be sent, soon again: this wait does not see that core has read more.
+                const int slice_ms = server_eng.has_active_async_work() ? 2
+                    : handler.door().wait_ms(server_wait_ms(server_eng.drivers_at_work() || host.session().unsent() != 0));
                 if (server_eng.wait_for_seat_or_async_wakeup(slice_ms, borrowed.handle.get(), others())) {
                     if (Status wfs = handler.flush_deferred_replies(); !wfs.ok()) {
                         asked_to_end(wfs);
@@ -8574,16 +9590,20 @@ int run_unified_l6_side(
                 // Nothing from the parent: look at the drivers, on this loop's own pace and not the heartbeat's.
                 if (Status ps = handler.push_drivers(); !ps.ok()) {
                     asked_to_end(ps);
+                    if (ps.code == Code::closed && host.phase() == runtime::AppPhase::closed) return 0;
                     write_opt_error(options, ps.what);
                     return static_cast<int>(ps.code);
                 }
                 if (!server_eng.has_active_async_work() && !server_eng.has_open_seat_endpoints() &&
-                    !handler.has_deferred_replies()) {
-                    wait_for_message(borrowed.handle, handler.door().wait_ms(server_wait_ms(server_eng.drivers_at_work())),
+                    !handler.has_deferred_replies() && !handler.step_waits()) {
+                    // For core to say something, a window elsewhere or a shell; with something still to be sent to core
+                    // soon again, since this wait does not see that core has read more.
+                    wait_for_message(borrowed.handle, handler.door().wait_ms(server_wait_ms(server_eng.drivers_at_work() ||
+                                                                                           host.session().unsent() != 0)),
                                      others());
                 }
             } else if (!got_msg) {
-                wait_for_message(borrowed.handle, kDriversQuietWaitMs);
+                core::platform::wait_ready(borrowed.handle, host.session().unsent() != 0, kDriversQuietWaitMs);
             }
         }
         // Sync can queue a failed send for retry and return success. The host already saw the close.
@@ -8651,11 +9671,25 @@ int run_unified_l6_side(
         write_opt_error(options, st.what);
         return static_cast<int>(st.code);
     }
+    std::size_t stuck_at = 0;       // what was unsent at the last turn that waited
     while (host.phase() == runtime::AppPhase::ready || host.phase() == runtime::AppPhase::draining) {
         // The parent may have nothing to say for as long as it likes (a menu held open, the Mac asleep): only a message
         // that has begun is timed.
-        while (!wait_for_message(borrowed.handle, 1000)) {}
-        Status s = host.recv_once(borrowed.handle, handler);
+        Status s;
+        if (const auto waits = host.session().unsent(); waits != 0) {
+            // And while it has not read all that this window said, that is sent as it reads.
+            bool got = false;
+            s = host.poll_recv_once(borrowed.handle, handler, got);
+            if (s.ok() && !got) {
+                // Room for a byte may be too little for what is next (a descriptor, on macOS). So room is watched for only
+                // after a turn in which something went: never a tight loop.
+                core::platform::wait_ready(borrowed.handle, waits != stuck_at, 5);
+                stuck_at = waits;
+            }
+        } else {
+            if (!wait_for_message(borrowed.handle, 1000)) continue;
+            s = host.recv_once(borrowed.handle, handler);
+        }
         if (!s.ok()) {
             if (s.code == Code::closed && host.phase() == runtime::AppPhase::closed) return 0;
             write_opt_error(options, s.what);
@@ -8847,6 +9881,9 @@ int run_ssp_server_loop(
     core::link::Session session(sopts, cipher, udp, core::link::system_clock());
     SspSyncBridge sync_bridge(session);
     bool sync_started = false;
+    PairServerEnd window_link;      // a link that ended is made again after a rest (pair_link.h)
+    bool resting = false;
+    const auto now_ms = [] { return core::link::system_clock().now_ms(); };
     std::uint64_t restarts = 0;
 
     // A channel's line so far, never more than kMaxChannelLineBytes of it (channel_lines.h, line_buffer.h).
@@ -8869,13 +9906,23 @@ int run_ssp_server_loop(
             rx_lines.clear();
             sync_bridge.reset();
         }
-        if (session.connected() && !sync_started) {
+        const auto link_ended = [&] {
+            engine.stop_sync_channel();
+            sync_started = false;
+            (void)window_link.open_heard(now_ms());
+            resting = true;
+        };
+        if (sync_bridge.relink() && sync_started) link_ended();
+        if (session.connected() && !sync_started && (!resting || window_link.due(now_ms()))) {
             // Never replicate raw driver or bus records alongside the projected view.
             sync::ServerOptions remote;
             remote.text_session = text_session;
             remote.expose_kind = remote_window_record_kind;
+            remote.now_ms = link_now_ms;
             if (engine.start_sync_channel(sync_bridge, std::move(remote)).ok()) {
                 sync_started = true;
+                window_link.started(now_ms());
+                resting = false;
             }
         } else if (!session.connected() && sync_started) {
             engine.stop_sync_channel();
@@ -8884,6 +9931,10 @@ int run_ssp_server_loop(
         }
         if (sync_started) {
             engine.pump_sync();
+            // The server gave up on the window's link, or could not take what came on it: the window loses that link and
+            // nothing else, and is taken in again on the next.
+            if (const auto why = engine.take_sync_error()) sync_bridge.drop_link(*why);
+            if (sync_bridge.take_dropped() && engine.fail_stop().ok()) link_ended();
         } else {
             (void)engine.tick_bus();
         }
@@ -8999,6 +10050,7 @@ static Status text_roundtrip(core::link::Session& session, core::link::Clock& cl
     while (clock.now_ms() - start < options.timeout_ms) {
         if (auto st = session.tick(); !st.ok()) return {Code::os, 0, st.what};
         if (session.peer_restarts()) return {Code::busy, 0, "server restarted, check --read-latest before resending"};
+        (void)bridge.relink();
         if (auto st = window.tick_window_sync(); !st.is_ok()) return {Code::os, 0, st.message};
         if (syncer.ready()) {
             std::uint64_t open = 0;
@@ -9107,14 +10159,20 @@ Status run_ssp_client(
     UnifiedWindowEngine win_eng(client_cfg);
     if (Status ws = win_eng.open(&sync_bridge); !ws.ok()) return ws;
 
+    // One turn of the window's end of the link: whichever end lets go of it, there is another.
+    const auto turn = [&] {
+        (void)sync_bridge.tick_link();
+        (void)sync_bridge.relink();
+        (void)win_eng.tick_window_sync();
+        if (win_eng.take_link_error()) sync_bridge.let_go();
+    };
     auto rpc_roundtrip = [&](const std::string& json_line, std::string& reply_out) -> bool {
         const std::string payload = json_line + "\n";
         if (!session.write_channel(mcp_cid, payload.data(), payload.size()).ok()) return false;
         const std::int64_t dl = core::link::system_clock().now_ms() + (options.gateway_port ? 30000 : 5000);
         std::string accum;
         while (core::link::system_clock().now_ms() < dl) {
-            (void)sync_bridge.tick_link();
-            (void)win_eng.tick_window_sync();
+            turn();
             std::string chunk;
             if (session.read_channel_string(mcp_cid, 262144, chunk).ok() && !chunk.empty()) {
                 accum.append(chunk);
@@ -9180,9 +10238,8 @@ Status run_ssp_client(
     // 4. Pump A10 WindowSync until A2 Store records replicate over SSP
     const std::int64_t sync_dl = core::link::system_clock().now_ms() + (options.gateway_port ? 30000 : 5000);
     while (core::link::system_clock().now_ms() < sync_dl) {
-        (void)sync_bridge.tick_link();
+        turn();
         if (win_eng.window_sync()) {
-            (void)win_eng.tick_window_sync();
             if (win_eng.window_sync()->ready() &&
                 !win_eng.window_sync()->list("sprint").empty() &&
                 win_eng.window_sync()->get("fleet_machine", "vision").has_value()) {
@@ -9371,6 +10428,10 @@ core::platform::Status give_handover_owner(migration::HandoverOptions& opts) {
     if (!opts.owner.empty() && !opts.mas_owner.empty()) return core::platform::Status{};
     ConfiguredRoster roster;
     if (core::platform::Status rs = load_configured_roster(opts.v1.v1_server_dir, roster); !rs.ok()) return rs;
+    // An install is moved from files that are right; what is wrong in them is mended first.
+    if (roster.incomplete && !roster.notices.empty()) {
+        return core::platform::Status{core::platform::Code::invalid, 0, roster.notices.front()};
+    }
     if (opts.owner.empty()) opts.owner = std::move(roster.owner);
     if (opts.mas_owner.empty()) opts.mas_owner = std::move(roster.mas_owner);
     return core::platform::Status{};

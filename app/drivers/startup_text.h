@@ -81,6 +81,11 @@ inline bool uses_project_shell(Harness harness) {
     return harness == Harness::Grok || harness == Harness::Antigravity || harness == Harness::Muse;
 }
 
+// Room harnesses use the seat's tools for project work even when their caller is the admin.
+inline bool requires_engine_wall(Harness harness, bool admin) {
+    return harness != Harness::Mock && (!admin || uses_project_shell(harness));
+}
+
 // Whether the AI's memory text says a tool of its own writes the memory (driver.py:1652): the admin's, Codex's (its
 // profile grants it), and any harness with the project shell.
 inline bool memory_reachable(Harness harness, bool admin, bool include_project_tools) {

@@ -109,6 +109,31 @@ void a_stopped_ai_stays_stopped() {
     CHECK(r.count("ANOTHER-AIS-MAIL") == 1);
 }
 
+// Seed 16: the new prompt lifts the stop while the cancelled turn still reports children.
+// A prompt in another tab lifts the same stop without queuing anything here.
+void a_cancelled_turn_stays_cancelled(bool other_tab, bool shutdown) {
+    ServerRig r(Harness::Mock);
+    CHECK(r.ok);
+    CHECK(r.mgr->submit_prompt("s", "cancel this turn", nullptr, false, 2000).is_ok());
+    CHECK(r.mgr->blank_slate("s").is_ok());
+    if (other_tab) CHECK(r.mgr->end_stop_by_person("s", 2001).is_ok());
+    else CHECK(r.mgr->submit_prompt("s", "replacement prompt", nullptr, false, 2001).is_ok());
+    proto::ChildAgents ca;
+    ca.count = 1;
+    ca.labels.push_back("audit");
+    CHECK(r.say(ca, 2002));
+    CHECK(!r.snap().stopped_by_person && r.snap().child_count == 1);
+    CHECK(r.snap().open_turn != 0 && r.snap().stopped_open_turn == r.snap().open_turn);
+    if (shutdown) r.mgr->shutdown();
+    CHECK(r.start_server(3000));
+    CHECK(r.snap().queue.size() == (other_tab ? 0u : 1u));
+    if (!other_tab) CHECK(r.snap().queue.front().text == "replacement prompt");
+    first_poll(r, 3000);
+    CHECK(r.mgr->poll_session("s", 0, 3001).is_ok());
+    CHECK(r.count(kGoOn) == 0 && r.count("replacement prompt") == (other_tab ? 0u : 1u));
+    CHECK(r.snap().queue.empty());
+}
+
 // v1 supervisor.cpp:201-215: out of credits, the word waits for the reset; then it goes once.
 void a_credits_hold_is_waited_out() {
     ServerRig r(Harness::Mock);
@@ -326,6 +351,10 @@ int main() {
     background_work_is_told_to_go_on();
     told_once_over_two_restarts();
     a_stopped_ai_stays_stopped();
+    for (bool shutdown : {false, true}) {
+        a_cancelled_turn_stays_cancelled(false, shutdown);
+        a_cancelled_turn_stays_cancelled(true, shutdown);
+    }
     a_credits_hold_is_waited_out();
     a_credits_hold_keeps_the_persons_queue();
     a_stop_of_the_whole_ai_holds_every_tab();

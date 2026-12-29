@@ -86,8 +86,8 @@ Status DriverSessionManager::apply_settings(Runtime& rt) {
     const std::string wanted = cfg.harness == Harness::Claude ? model_given(rt) : std::string();
     const bool learned = used.model.empty() && cfg.model.empty() && !wanted.empty() && wanted != used.given;
     if (used.model == cfg.model && used.effort == cfg.effort && !learned) return Status::ok();
-    // Idle, and Claude in no turn of its own: nothing is cut, and none is owed a notice (start_gate.cpp asks the same).
-    if (setting_needs_new_driver(rt) && rt.snap.child_count == 0 && !rt.adapter->own_turn_running()) {
+    // Retire only when Claude has finished handing over its output (start_gate.cpp asks the same).
+    if (setting_needs_new_driver(rt) && rt.snap.child_count == 0 && !rt.adapter->settings_restart_waits(last_now_ms_)) {
         stop_for_wall_change(rt);
         return Status::ok();
     }

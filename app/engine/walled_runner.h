@@ -20,7 +20,9 @@
 //  4. Bounded Head+Tail Capture: Stdout and stderr are truncated incrementally in O(head + tail) RAM
 //     matching v1's per-tool byte limits (`project_shell` 12288+4096, `nexus_fleet`/`nexus_sandbox`/
 //     `nexus_go_cache_clean` 0+131072, default/helper tools 131072+0).
-//  5. Worker Thread Bound: `WalledProcessRunner` spawns zero threads of its own. Every job executes
+//     A helper runs only while its file has the SHA-256 it had when the server started (engine/helper_pins.h).
+//  5. Worker Thread Bound: `WalledProcessRunner` starts one short-lived thread, which takes the
+//     helpers' pins at start, and no other. Every job executes
 //     inside `AsyncJobCoordinator`'s shared worker pool of at most 1,024 threads (`kMaxAsyncWorkers`, a
 //     bound on threads, never a refusal): a run submitted while every worker is busy is queued in
 //     submission order and starts when one frees (row 3.9). A queued run holds no wall plan, no
@@ -32,6 +34,7 @@
 #pragma once
 
 #include "app/engine/async_jobs.h"
+#include "app/engine/helper_pins.h"
 #include "app/wall/wall.h"
 #include "core/platform/platform.h"
 #include "nexus/vault/redactor.h"
@@ -113,6 +116,11 @@ struct SeatWallRequest {
     std::vector<std::string> net_tcp;
     // Other AIs' directories, as WalledSeatConfig::sibling_homes: the builder keeps them out, and asks no one else.
     std::vector<std::string> sibling_homes;
+    // An AI's own shell command (WalledRunRequest::own_command).
+    bool own_command = false;
+    std::string stand_in_dir;
+    std::vector<std::string> own_harness_reads;
+    std::string* wall_line = nullptr;  // filled with the wall's own line of what it grants
 };
 
 // The wall of a `BrokerOwned` run: its scratch directory (read-write), the read-only directories of its grant, and
@@ -149,6 +157,7 @@ struct WalledSeatConfig {
     std::string seat_name;
     std::string session_id = "0";
     bool is_admin = false;
+    bool of_admin = false;  // the AI is admin, whether it asks itself or a sub-agent of it does
     std::string account_home;
     std::vector<std::string> rw_roots;
     std::vector<std::string> ro_roots;
@@ -175,6 +184,10 @@ struct WalledPreparedSpawn {
     std::vector<std::string> base_environment;
     std::string working_directory;
     std::vector<int> preserve_fds;
+    // A pinned helper's own path: checked against its pin (engine/helper_pins.h) on the worker, just before the spawn.
+    std::string pinned_helper_path;
+    std::string stdin_data;
+    std::vector<std::string> net_tcp;
     // BrokerOwned: the run's scratch directory, made by the plan and removed once the program has ended.
     std::string scratch_dir;
     // BrokerOwned with a key (WalledRunRequest::broker_key_secret, row 1.12 part 5). Linux: key_fd is the child's
@@ -184,6 +197,12 @@ struct WalledPreparedSpawn {
     int key_fd = -1;
     int key_parent_fd = -1;
     std::string key_file;
+    // WalledRunRequest::broker_stdio: the program's standard input and output, still the request's; -1: none.
+    int stdio_fd = -1;
+    // WalledRunRequest::own_command: one stream, in the order written, and an end that takes the whole process tree.
+    bool one_stream = false;
+    bool whole_tree = false;
+    std::string wall_line;
 };
 
 struct WalledBackendCallbacks {
@@ -257,6 +276,23 @@ struct WalledRunRequest {
     // Default false denies all outbound TCP (`net_tcp = {}`); true inherits at most the session's
     // configured `net_tcp` egress ports and never opens unrestricted network access.
     bool inherit_session_net_tcp = false;
+    // Server-derived TCP egress ports (`"5432"`, `"6379"`, `"443"`) for non-admin walled PinnedHelper runs ONLY;
+    // refused if non-empty on SeatWorkspace or AdminUnwalled.
+    std::vector<std::string> pinned_helper_net_tcp;
+
+    // Asked on the worker just before the program starts; a non-empty answer is why it does not.
+    std::function<std::string()> check_before_start;
+
+    // PinnedHelper only: the server's own run of the helper for this AI, as v1's were: outside the seat's wall, with the
+    // login's HOME, since it is handed a credential of the server's, which never enters a seat's wall. The caller chooses the
+    // program, checks every argument against v1's rule for that AI, and names a directory no seat writes.
+    bool server_helper = false;
+
+    // Names copied from the server's own environment for an unwalled helper; refused for a walled run.
+    std::vector<std::string> admin_login_env;
+
+    // Optional stdin bytes fed non-blockingly to the child's stdin pipe (empty binds stdin to /dev/null).
+    std::string stdin_data;
 
     // Untrusted/caller environment (`NAME=VALUE`), scanned by `wall::EnvArgvGuard` before plan build.
     std::vector<std::string> untrusted_env;
@@ -305,6 +341,46 @@ struct WalledRunRequest {
     // Never in argv or the environment; redacted from what the program prints. Not ok: nothing is spawned, the run
     // fails with its words.
     std::function<core::platform::Status(vault::SecretBytes& out)> broker_key_secret;
+    // BrokerOwned only (refused in every other mode): a connection that is the program's standard input and output
+    // (git's own protocol, git_grant.h). What passes there is neither kept nor redacted; standard error is as ever. It
+    // is given up once a program that was started has ended, and left to the caller when none was.
+    std::shared_ptr<core::platform::Handle> broker_stdio;
+    // Worker: called with that connection once a program that was started has ended, before it is given up.
+    std::function<void(core::platform::Handle& connection, const WalledBackendOutcome& outcome)> broker_stdio_end;
+    // BrokerOwned only: the run is in the AI's own room of workers (AsyncJobSpec::own_room).
+    bool own_room = false;
+
+    // An AI's own shell command (project_shell), for SeatWorkspace runs only. Its words are the AI's, in its own wall:
+    // neither the secret patterns nor the wall's reading of a command line refuse them (project_shell asks v1's root
+    // rule itself); the environment is checked as ever. stderr is stdout's stream, as v1 gives it. HOME is the AI's own
+    // tmp. A timeout, a cancel, a stop and a closed connection end every process it started, not its group alone.
+    bool own_command = false;
+    // own_command only: what the run's start adds, on the worker, once and before the wall is planned; not ok: nothing
+    // is spawned and the run fails with its words. It may fill server_env and the fields below, never the command.
+    // `seat` is the run's own copy: it may take a grant away (deny_write).
+    std::function<core::platform::Status(WalledRunRequest& run, WalledSeatConfig& seat, const std::atomic<bool>& cancel)>
+        at_start;
+    std::vector<std::string> server_read_dirs;  // server-chosen, read only, beside the seat's roots
+    std::string stand_in_dir;                   // the ssh stand-ins, first on PATH
+    std::vector<std::string> own_harness_reads;  // server-chosen folders of the AI's own harness home, read only
+    // own_command only: the result, on the worker, once every process of the run has ended, or none was started after an
+    // at_start that was ok. `cancel` may be set while it works: a stop, or the engine's close, then waits for it.
+    std::function<void(struct WalledRunResult& result, const std::atomic<bool>& cancel)> at_end;
+    // How much longer the coordinator waits than the run may take, so that the run's own end answers, with all it had
+    // printed (v1's margin over a helper's own deadline).
+    std::uint64_t reply_margin_ms = 0;
+    // BrokerOwned only (refused in every other mode): files the program reads its secrets from (gh's hosts.yml), written on
+    // the worker before broker_before into the run's scratch directory, 0600, and removed with it. A secret stands in no
+    // process's arguments or environment then, both of which another program of this login can read on macOS, wall or
+    // none (app/wall/policy.cpp, at sysctl-read); the walls of the AIs' seats deny the server's directory. `value` is
+    // redacted from what the program prints, as `name`; an empty one is a file of `before` and `after` alone.
+    struct BrokerSecretFile {
+        std::string file;  // its name in the scratch directory, one part
+        std::string name;
+        std::string before, after;
+        vault::SecretBytes value;
+    };
+    std::vector<BrokerSecretFile> broker_secret_files;
 
     // Optional streaming callback delivered strictly on the engine loop thread while `conn` stays open.
     std::function<void(WalledStreamKind stream, std::string_view redacted_chunk)> on_output;
@@ -325,6 +401,7 @@ struct WalledRunResult {
     bool stdout_truncated = false;
     bool stderr_truncated = false;
     std::string error;
+    std::string wall_line;  // own_command: what its wall grants
 };
 
 using WalledRunCallback = std::function<void(WalledRunResult)>;
@@ -332,8 +409,12 @@ using WalledRunCallback = std::function<void(WalledRunResult)>;
 struct WalledRunnerConfig {
     std::string state_dir;
     // Explicit pinned helper directory; if empty, derived strictly from `core::platform::self_path`
-    // with zero fallback to `PATH`, `~/.local/bin`, or runtime environment variables.
+    // with zero fallback to `PATH` or runtime environment variables.
     std::string pinned_helper_dir;
+    // Where the login's own nova-tools are installed (~/.local/bin; nova-fleet install puts and updates them): a helper that
+    // is not in the pinned directory is taken from here, and nova-fleet always, as v1 did (tools/nova/main.go resolve). What
+    // is here is read anew at each run, never held to the bytes it had when the server started. Empty: nowhere else.
+    std::string login_helper_dir;
     const SeatWallBuilder* wall_builder = nullptr;
     SeatConfigLookup seat_lookup;
     // Who a BrokerOwned run is for: its seat's name, session and admin mark only, since it is given none of the seat's
@@ -351,6 +432,10 @@ struct WalledRunnerConfig {
 
 [[nodiscard]] core::platform::Status resolve_pinned_helper_dir(const std::string& configured_dir,
                                                                std::string& out_dir);
+
+// The helper directory of a program at `program_path`: in an app bundle the first of Contents/Resources/bin, Contents/bin and
+// bin beside the bundle that holds a helper; else the program's own.
+[[nodiscard]] core::platform::Status helper_dir_beside(const std::string& program_path, std::string& out_dir);
 
 [[nodiscard]] core::platform::Status validate_pinned_helper_binary(const std::string& pinned_dir,
                                                                    std::string_view helper_name,
@@ -376,6 +461,9 @@ public:
     std::size_t drain_stream_chunks();
 
     [[nodiscard]] const std::string& pinned_helper_dir() const noexcept { return resolved_helper_dir_; }
+    // The directory this run of a helper is taken from; "" when neither place has it (missing_helper says so by name).
+    [[nodiscard]] std::string helper_dir_of(const std::string& helper_name) const;
+    [[nodiscard]] std::string missing_helper(const std::string& helper_name) const;
 
 private:
     struct StreamHub;
@@ -394,6 +482,7 @@ private:
     WalledRunnerConfig cfg_;
     std::string resolved_helper_dir_;
     core::platform::Status helper_dir_status_;
+    std::shared_ptr<const HelperPins> helper_pins_;
     std::shared_ptr<WalledProcessBackend> backend_;
     std::shared_ptr<StreamHub> stream_hub_;
     std::shared_ptr<Link> link_;

@@ -25,16 +25,19 @@
 #include "app/engine/walled_runner.h"
 #include "app/engine/driver_polling.h"
 #include "app/engine/jobs_store.h"
+#include "app/engine/git_grant.h"
+#include "app/engine/project_shell.h"
 #include "app/engine/roster_settings.h"
 #include "app/engine/window_comfort.h"
 #include "app/engine/hide_mode_file.h"
 #include "app/engine/window_host.h"
 #include "app/engine/window_key_rules.h"
 #include "app/engine/window_layer.h"
-#include "app/engine/window_overlay.h"
 #include "app/engine/window_door.h"
 #include "app/engine/window_terminals.h"
+#include "app/engine/roster_aside.h"
 #include "app/engine/tab_start.h"
+#include "app/engine/window_overlay.h"
 #include "app/engine/window_painter.h"
 #include "app/window_audio/ui_audio_output.h"
 #include "app/jobs/jobs.h"
@@ -79,10 +82,13 @@
 namespace nexus::core::window { struct TextCaret; }
 
 namespace nexus::app::store { class Reader; }
+namespace nexus::app::signin { struct LoginEnd; struct LoginJob; }
 
 namespace nexus::app::engine {
 
+class PlatformWallEnforcer;
 class SecretService;
+class SignInRunner;
 class WindowSecrets;
 
 // The server GUID every install shipped with before per-install server ids existed (row 3.2).
@@ -97,6 +103,8 @@ struct AsyncMcpToolPlan {
     AsyncJobSpec::CancelFn on_cancel;
     std::function<void(std::uint64_t job_id)> on_submitted;
     bool holds_descriptor = false;  // AsyncJobSpec::holds_descriptor: the work has a socket open while it runs
+    bool few_at_once = false;       // AsyncJobSpec::few_at_once: the work keeps a processor busy
+    std::string timed_out{};  // the answer at timeout_ms; empty: the engine's own words
 };
 using AsyncMcpToolPlanner = std::function<std::optional<AsyncMcpToolPlan>(
     const broker::CallerContext& caller, const std::string& tool_name, const broker::JsonValue& arguments)>;
@@ -114,6 +122,10 @@ struct EngineConfig {
     // means "no id configured": the engine mints a random one at first start instead.
     std::string server_guid = std::string(kBuiltinDefaultServerGuid);
     std::string build_tag = "v2.0.0";
+    // The placed build this engine runs from: its folder, whose drivers/source holds its source when it was staged
+    // (nexus_source), and its id (nexus_version). Empty: run from a build tree, and those tools say so.
+    std::string app_dir;
+    std::string build_id;
     // Day-1 Cutover Bridge: keep nova-tools & nova-sprint bridged to host CLIs/services
     // without forcing a live Postgres/Redis store migration, keeping 1.0.x rollback instant & lossless.
     bool day1_bridge_nova_clis = true;
@@ -152,6 +164,12 @@ struct EngineConfig {
     std::uint32_t viewport_h = 720;
     // Optional deterministic clock for tests; nullptr uses real wall-clock bus::SystemClock.
     bus::Clock* clock_override = nullptr;
+    // Claude's token endpoint for tests; null: Anthropic's, over post-quantum TLS (claude_renewer.h).
+    std::shared_ptr<class TokenEndpoint> claude_token_endpoint_override;
+    // Its usage endpoint for tests; null: Anthropic's (claude_usage.h).
+    std::shared_ptr<class UsageEndpoint> claude_usage_endpoint_override;
+    // Whether a provider's sign-in host answers, for tests: empty, or the network's cause (app/outbound/reach.h).
+    std::function<std::string(const std::string& host)> login_reach_override;
     // Deterministic frame time for pixel comparisons across independent renderers.
     AnimationClock::Clock::time_point (*frame_time_override)(std::uint64_t) = nullptr;
     // The date the window's clock shows; with the frames' time held and no date given, the window has no clock.
@@ -180,9 +198,9 @@ struct EngineConfig {
     std::function<bool(const std::string&, const std::string&)> allow_window_prompt;
     // The local L6 host enables roster-backed prompt routing for its paired window.
     bool local_roster_window = false;
-    // A Claude driver is started with the login the vault holds for its account. False until that is built (roadmap
-    // t-sp-sign-in): app/engine/secret_service.h.
-    bool login_reaches_drivers = false;
+    // A Claude driver is started with the login the vault holds for its account (app/engine/claude_token.h). A test sets
+    // it false to see what is asked where it is not: app/engine/secret_service.h.
+    bool login_reaches_drivers = true;
     std::string roster_selection_path;
     // Opens a web address in the system's browser, off this thread: a page's link and a sign-in's page
     // (app/engine/window_secrets.h); false when it could not. Empty: none is opened, and the log or the card says so.
@@ -193,6 +211,8 @@ struct EngineConfig {
     // The window's painter (app/engine/window_painter.h): the Prax window, given by the application module's window
     // side when the build has it (engine/engine_entry.cpp). Null: the hand-drawn window alone.
     std::shared_ptr<WindowPainter> window_painter;
+    // A test's sign-in run in place of a provider's own program (app/engine/sign_in_runner.h).
+    std::function<signin::LoginEnd(const signin::LoginJob& job)> sign_in_run_override;
     // What opens the audio output of the window's sounds (app/engine/window_sounds.h): the system's, given by the window
     // role alone (engine/engine_entry.cpp). Empty, as in the server and in every test that gives
     // none: the window plays nothing. window_sound_thread false: a test takes the voice's turns itself.
@@ -219,6 +239,8 @@ struct EngineConfig {
     // everything as it is there, as the end of the process would.
     std::function<bool(const char* step)> script_outbox_stop;
 #endif
+    // The PATH project_shell gives, with no login shell run for it (tests); empty: the login shell's own.
+    std::string project_shell_path;
     // Deterministic manual off-loop executor for unit tests (zero real threads or sleeps).
     bool async_jobs_manual_executor = false;
     AsyncMcpToolPlanner async_mcp_planner;
@@ -247,8 +269,9 @@ struct EngineConfig {
 
 // AI roster and owner loaded from <state_dir>/nexus-config/{accounts,ais}.json.
 // Both files absent: files_present is false and the roster is empty.
-// One file missing, corrupt JSON, or a registry the v1 validators refuse: load fails closed.
-// A present roster with no seat marked "admin": true fails closed. The first seat is not admin.
+// A mistake in either file, or one missing: the last files that were in use are used, whole (choose_open_roster). With
+// none, each bad account or AI is set aside and the other entries load.
+// No kept AI has admin true: the roster still loads, admin_name stays empty, and nobody is made admin.
 // workspace_org stays empty unless accounts.json or ais.json names one. No org is hard-coded.
 struct ConfiguredRoster {
     bool files_present = false;
@@ -273,10 +296,20 @@ struct ConfiguredRoster {
     std::vector<std::vector<std::string>> account_lists;
     std::vector<std::string> account_names;
     std::vector<migration::V1Account> account_records;     // accounts.json, whole
+    // The configured email of each account that has one: a Claude account with an email signs in with the renewed
+    // login (claude_token.h), one without with its long-lived token.
+    std::map<std::string, std::string> account_emails;
     // The two files as parsed, for the AIs' facts (app/engine/ai_facts.h).
     migration::V1Registry registry;
     std::map<std::string, std::string> provider_of;  // each account's provider
     std::vector<std::string> subscriptions;  // those of account_names that are not API-billed (roster_limited)
+    // What is wrong in the files, a line each: written to stderr, and told in a conversation.
+    std::vector<std::string> notices;
+    // Something of the files was set aside, so an AI or account that is not here is UNKNOWN, never removed: nothing that
+    // prunes by the roster may prune while this is true.
+    bool incomplete = false;
+    bool fell_back = false;     // these are the last files that were right, not the ones there are
+    RosterTexts texts;          // the files, when they are to be the last ones from now on; empty otherwise
 };
 
 [[nodiscard]] core::platform::Status load_configured_roster(const std::string& state_dir, ConfiguredRoster& out);
@@ -356,7 +389,8 @@ public:
     // Close releases the store and reaps drivers still owned by this engine.
     void close();
     // As close, but every driver first has its time to end (drivers' end_drivers): for a server that stops, and waits for it.
-    void stop();
+    // Tell the host before driver teardown if an outstanding login save may need extra time.
+    void stop(const std::function<void(std::uint64_t)>& saving_login = {});
 
     [[nodiscard]] bool is_open() const noexcept { return open_; }
     [[nodiscard]] const EngineConfig& config() const noexcept { return cfg_; }
@@ -386,6 +420,10 @@ public:
     const vault::Redactor* shared_redactor() const noexcept { return shared_redactor_.get(); }
     [[nodiscard]] bool is_seat_unusable(std::string_view seat) const noexcept {
         return vault_ && vault_->is_seat_unusable(seat);
+    }
+    // The tool calls the broker answered, oldest first (the newest 4,096).
+    [[nodiscard]] std::vector<broker::AuditRecord> tool_audit() const {
+        return broker_ ? broker_->default_audit().snapshot() : std::vector<broker::AuditRecord>{};
     }
     [[nodiscard]] const jobs::AuditSink* jobs_audit_sink() const noexcept { return jobs_audit_sink_.get(); }
     const edges::Redactor& edges_redactor() const noexcept { return *edges_redactor_; }
@@ -419,6 +457,21 @@ public:
     // and on every bus tick; what it cannot tell yet (no session, no words) waits, durably (bus.aside_owed), across
     // restarts. Returns the sessions told.
     std::size_t announce_bus_set_aside();
+    // The server's ordered stop, for Claude's renewals (claude_renewals_engine.cpp). Both on the engine's loop.
+    // Starts no renewal and no usage lookup from now on, and tells the ones that are out: one that is still connecting ends
+    // and sends nothing, one whose request has left goes on to its answer and saves it. Returns at once; again: nothing.
+    // close() calls it too, and then waits for them.
+    void stop_claude_renewals();
+    // How long until every renewal that is out, and every finished sign-in still being saved, is surely over, at worst, in
+    // ms: 0 when none is. An exchange is counted from its request, on the monotonic clock. Killed before that, a login
+    // whose request had left may have to be signed in again; before the request, or after its answer is saved, never.
+    [[nodiscard]] std::uint64_t claude_renewals_left_ms() const;
+    // The person switched session `sid` to its account now: their switch asks what is left of it (v1 CreditChecks::switched).
+    // Never for the server's own switch at a limit.
+    void account_chosen(const std::string& sid);
+    // A Claude sign-in was stored for `account` (claude_renewer.h store_claude_sign_in, or its oauth-token): its tokens
+    // join the redactor and every session on it goes on, on a fresh driver. On the engine's loop.
+    void claude_sign_in_stored(const std::string& account);
     drivers::DriverSessionManager& drivers() noexcept { return *drivers_; }
     drivers::ProcessHost& driver_proc_host() noexcept { return *driver_proc_host_; }
 
@@ -432,6 +485,8 @@ public:
     void sync_link_ended(sync::ChannelTransport& transport);
     void clear_window_views();
     void pump_sync();
+    // Why the window's sync could not go on at the last pump: its link ends, and this server goes on.
+    std::optional<std::string> take_sync_error() { return std::exchange(sync_error_, std::nullopt); }
     sync::ServerSync* server_sync() noexcept { return server_sync_.get(); }
     // A window on another machine, over a link of its own (app/engine/window_door.h), beside core's own window: the same
     // records, commands, images, files, secrets and terminals. `window` names it from here on; the transport outlives detach_window.
@@ -465,6 +520,8 @@ public:
         std::function<std::optional<broker::BrokerInfraResult>(const broker::CallerContext&, const broker::JsonValue&)> tool;
         std::function<bool(const broker::CallerContext&, const broker::JsonValue&, std::uint64_t, AsyncJobSpec::CancelFn&)> wait;
     };
+    // How much longer than its own time a nexus_child_batch wait may stay open: past it the engine ends the call.
+    static constexpr std::uint64_t kBatchWaitMarginMs = 5000;
     void set_child_batch_hooks(ChildBatchHooks hooks);
     bool complete_child_batch_wait(std::uint64_t job_id, const broker::BrokerInfraResult& result);
     [[nodiscard]] std::size_t pending_batch_wait_count() const;
@@ -564,6 +621,21 @@ public:
 
 private:
     std::unique_ptr<SecretService> secrets_;
+    std::unique_ptr<SignInRunner> sign_ins_;    // outlives secrets_, which stops its runs through it
+    // sign_in_engine.cpp: the providers' own sign-ins, run by `binaries` (a provider's name to its program).
+    void open_sign_ins(const std::map<std::string, std::string>& binaries, const PlatformWallEnforcer* wall,
+                       const std::map<std::string, std::string>& driver_env);
+    bool switch_session_account(const std::string& session_id, const std::string& account);
+    // The account whose login the AI's home for `harness` holds or is kept for (launch_roster_); empty for nobody's.
+    std::string login_home_holder(drivers::Harness harness, const std::string& ai) const;
+    // Another account whose login a sign-in of `account` into the AI's `home` (empty: the AI's own) would replace, or whose
+    // sign-in is going there now; empty: none. A home with no login in it is nobody's, whatever the record says.
+    std::string login_home_taken(const std::string& ai, drivers::Harness harness, const std::string& home,
+                                 const std::string& account) const;
+    // Makes the home `account`'s before its sign-in starts: a server that ends in the middle knows whose login may be there.
+    // False: it is another's. settle: a sign-in that left no login gives the home back.
+    bool claim_login_home(const std::string& account, drivers::Harness harness, const std::string& ai, const std::string& home);
+    void settle_login_home(const std::string& account);
     // A blob the window asks for that the server does not hold: a reply image, judged and read off the loop
     // (app/engine/reply_image_engine.cpp).
     sync::ServerSync::BlobResolution resolve_window_blob(std::uint64_t window, const std::string& blob_id);
@@ -613,6 +685,13 @@ private:
     store::Status queue_session_create(const sync::SyncCommand& cmd, store::Transaction& tx, sync::CommandResult& res);
     store::Status provision_window_sessions();
     bool person_starts_ai(const std::string& sid, std::uint64_t now_ms);
+    // Aside lines that name the file and the entry, told once into an admin session (or the first kept AI).
+    void note_roster_aside(const std::vector<std::string>& notices);
+    void announce_roster_aside();
+    // One session: the one the window shows first. A saved selection names it when that
+    // session still belongs to a kept AI. Otherwise it is the primary session of the first
+    // AI tab. Empty when none exists yet.
+    [[nodiscard]] std::string roster_aside_target() const;
     store::Status publish_roster_sessions();
     const drivers::SessionConfig* roster_session_template(const std::string& ai, const std::string& sid) const;
     store::Status finish_session_create(const store::Record& request, std::uint64_t sid,
@@ -666,6 +745,13 @@ private:
     [[nodiscard]] bool grant_actor_on_roster(const std::string& actor) const;
     // An EngineConfig::initial_grants entry, written at open only where its row is missing (never over a revoke).
     [[nodiscard]] core::platform::Status seed_initial_grant(const std::string& actor, const std::string& grant);
+    // engine_status.cpp: what the running server tells its own tools of itself.
+    void fill_caller_from_server(broker::CallerContext& caller) const;
+    void configure_house(broker::BrokerConfig& config) const;
+    std::size_t pass_house(std::uint64_t now_ms);
+    void tell_house_turn_ended(const drivers::SessionSnapshot& snap);
+    std::uint64_t next_house_pass_ms_ = 0;
+    std::set<std::string> house_refused_;  // the messages whose wait was logged, once each
 
     mutable std::mutex starlark_state_mu_;
     std::size_t starlark_modules_ = 0;
@@ -694,6 +780,7 @@ private:
     std::unique_ptr<jobs::JobManager> job_mgr_;
     std::unique_ptr<jobs::TimerWheel> timer_wheel_;
     std::unique_ptr<jobs::OwnedLedger> owned_ledger_;
+    std::unique_ptr<StoredOwnedWork> stored_owned_work_;  // nexus_own over owned_ledger_
     std::unique_ptr<jobs::ReservePool> reserve_pool_;
     std::unique_ptr<edges::Redactor> edges_redactor_;
     std::unique_ptr<edges::GitEngine> git_engine_;
@@ -704,6 +791,7 @@ private:
     std::unique_ptr<SeatEndpointManager> seat_endpoints_;
     std::unique_ptr<drivers::DriverSessionManager> drivers_;
     DriverPolling driver_polling_;
+    bool startup_replay_offered_ = false;
     // Swap row 3.10: the upgrade's drain (app/drivers/upgrade_drain.h), asked by save_handover.
     drivers::UpgradeDrain upgrade_drain_;
 
@@ -714,6 +802,10 @@ private:
     std::unique_ptr<bus::WakeSink> bus_wake_sink_;
     std::unique_ptr<bus::BusEngine> bus_;
     bool set_aside_words_missing_ = false;
+    // Damaged-log sentence from this open's Store::open. Empty when the log was whole. Told once.
+    std::string store_log_damage_notice_;
+    bool store_log_damage_told_ = false;
+    void announce_store_log_damage();
     bool pending_failed_login_seeds_ = true;
     std::optional<std::vector<std::string>> seed_notice_tried_with_;  // the sessions there were at the last try
     bool legacy_account_homes_left_ = false;
@@ -744,6 +836,7 @@ private:
     std::unique_ptr<terminals::TerminalServerLink> open_terminals(sync::ChannelTransport& transport);
     std::unique_ptr<terminals::TerminalCentre> terminals_;
     std::unique_ptr<terminals::TerminalServerLink> terminal_link_;
+    std::optional<std::string> sync_error_;
     std::uint64_t next_sync_conn_id_ = 1;
     std::uint64_t active_sync_conn_id_ = 0;
 
@@ -753,11 +846,18 @@ private:
     std::unique_ptr<broker::SecretRedactor> broker_redactor_;
     std::unique_ptr<broker::TimerPort> broker_timer_port_;
     std::unique_ptr<broker::DutyHost> duty_host_;
+    std::unique_ptr<broker::SessionToolsHost> session_tools_;
     std::unique_ptr<broker::ThemeStarUiLayer> ui_layer_host_;
     std::unique_ptr<broker::McpServer> broker_;
     mutable std::mutex async_jobs_ptr_mu_;
     std::shared_ptr<AsyncJobCoordinator> async_jobs_;
     std::unique_ptr<WalledProcessRunner> walled_runner_;
+    // The registry's address and password, for a program that reads it (v1 capabilities.Registry). Loop only.
+    bool registry_access(std::vector<std::string>& env, std::shared_ptr<vault::SecretBytes>& password, std::string& private_dir,
+                         std::string& why);
+    void open_git_grant(const PlatformWallEnforcer* wall, const broker::BrokerDirectory& dir, const std::string& login_home);
+    std::unique_ptr<GitGrant> git_grant_;  // its runs are walled_runner_'s too
+    std::unique_ptr<ProjectShell> project_shell_;  // its runs are walled_runner_'s, so it goes first
     // Row 1.16 part 2b; after walled_runner_, so it goes first. Its runs' connections: one per session, bound to it.
     std::unique_ptr<CommittedDefinitionLoader> committed_loader_;
     std::map<std::string, AsyncConnectionTag> committed_conns_;
@@ -799,6 +899,13 @@ private:
     std::vector<bool> roster_is_admin_;
     std::vector<std::string> roster_accounts_;
     std::vector<std::vector<std::string>> roster_account_lists_;
+    struct ClaimedHome {
+        std::string key;
+        std::string was;        // whose it was before
+        std::string home;
+        drivers::Harness harness{};
+    };
+    std::map<std::string, ClaimedHome> claimed_login_homes_;    // by account, while its sign-in runs
     LaunchRoster launch_roster_;  // what tab_start_refusal judges each start by; filled at open
     core::platform::Status fill_launch_roster(const ConfiguredRoster& loaded, const std::map<std::string, std::string>& programs,
                                               bool cold_start);
@@ -806,6 +913,33 @@ private:
     std::vector<migration::V1Account> roster_account_records_;
     std::map<std::string, std::string> driver_binaries_;    // driver-launch.json: a provider's program
     AccountTexts account_texts_;
+    std::map<std::string, std::string> roster_cairns_;  // by the AI's name in lower case: the "cairns" ais.json gives it
+    void set_roster_cairns(const ConfiguredRoster& roster);
+    // Where a helper that holds a credential of the server's runs: a directory no seat writes.
+    [[nodiscard]] std::string helper_run_dir() const { return cfg_.state_dir + "/helper-run"; }
+    // Both roster files were present. False when both are absent: that is not an empty kept roster.
+    bool roster_files_present_ = false;
+    bool roster_incomplete_ = false;
+    std::vector<std::string> roster_aside_pending_;
+    // Lines already put in one session this open. A reload of the same damage, and a later tab, do not add them.
+    std::vector<std::string> roster_aside_shown_;
+    std::map<std::string, std::string> roster_account_emails_;
+    // Claude's renewed sign-ins (claude_renewals_engine.cpp).
+    std::shared_ptr<struct ClaudeRenewalDesk> claude_desk_;
+    [[nodiscard]] struct ClaudeAccountRoster claude_account_roster(std::string_view account) const;
+    void open_claude_renewals();
+    [[nodiscard]] std::shared_ptr<std::atomic<int>> claude_sign_ins_saving() const;
+    void open_login_reach();
+    // A person's look at a Claude account's usage (claude_usage.h). usage_waits: /usage in `sid`; true when it is answered
+    // once the lookup ends.
+    bool usage_waits(const std::string& sid, std::uint64_t now_ms);
+    void begin_claude_usage(const std::string& account, std::uint64_t now_ms);
+    void usage_after_renewal(const std::string& account);
+    void answer_usage(const std::vector<std::string>& sessions);
+    void tick_claude_renewals(std::uint64_t now_ms);
+    void tell_claude_account(const std::string& account, const std::string& what, bool only_waiting = false);
+    void finish_claude_renewal(const std::string& account, struct RenewalResult& result);
+    void hide_claude_sign_in(std::string_view account, std::string_view access, std::string_view refresh);
     [[nodiscard]] bool is_sprint_verb_export(const std::string& mod, const std::string& fn) const;
     [[nodiscard]] bool authorize_starlark_rpc(const std::string& caller_ai, const std::string& mod,
                                               const std::string& fn, std::string& args_json,
@@ -818,6 +952,10 @@ class WindowSounds;
 
 // v1.0.80 View::goalSetText: the goal of a `/goal <text>` line, else empty (app/engine/attachment_send.cpp).
 [[nodiscard]] std::string goal_set_text(const std::string& text);
+// Whether `text` is the command that signs the conversation's account in (scripts/views/workspace.star's /signin).
+[[nodiscard]] bool asks_for_sign_in(starlark::StarlarkHost* host, const std::string& text);
+// Whether a login file of `harness` lies in `home` (sign_in_engine.cpp).
+[[nodiscard]] bool login_there(const std::string& home, drivers::Harness harness);
 class TabOrder;
 class TextScale;
 class TabLayoutFile;
@@ -848,6 +986,10 @@ public:
     // name for it; the rest are the actions the game answers with (app/engine/window_actions.cpp).
     bool prompt_key(const std::string& key, double now_sec);
     void nudge_shown();
+    // The account of the shown session has lost its login: a send signs it in, and what is typed stays (window_secret_card.cpp).
+    std::optional<sync::LinkedAccount> shown_account() const;
+    bool sign_in_takes_send() const;
+    void sign_in_shown();
     void hold_draft();
     void submit_active_draft(bool interrupt = false);
     void send_draft(bool after_files = false);
@@ -921,6 +1063,12 @@ public:
 
     sync::Status tick_window_sync();
     void follow_link(double now_sec);   // whether the server is lost, for the window's "Disconnected" card
+    // Whoever runs the link asks after a tick, its own or a frame's, whether the sync could go on with it: why not, once.
+    std::optional<std::string> take_link_error() { return std::exchange(link_error_, std::nullopt); }
+    void link_failed(const std::string& why) { if (!link_error_) link_error_ = why; }
+    // The server's wire and this window's cannot be read by each other: the window says which end to update, and asks no more.
+    bool link_refused() const { return link_status_.code == sync::Code::VersionMismatch; }
+    void link_again();      // there is a new link: the window's sync says hello on it
     void route_input(const core::interface::Input& input);
 
     // Where the next frames of render_surface_rgba go, when not only into its pixels (window_host.h Target); null: only
@@ -1113,10 +1261,13 @@ private:
     std::string view_words(const char* module, const char* fn, const std::string& args_json) const;
     std::unique_ptr<sync::WindowSync> win_sync_;
     bool link_heard_ = false;     // this window has had its server's state
+    bool link_was_lost_ = false;  // what tick_window_sync last told secrets_
     sync::LinkHeard last_heard_;  // and when it last said anything
     sync::LinkHeard::Reading link_now_;   // as this frame found it: what the pips and follow_link read
-    sync::ChannelTransport* sync_transport_ = nullptr;   // the one win_sync_ borrows
     sync::Status link_status_;    // the last tick's
+    std::optional<std::string> link_error_;
+    sync::ChannelTransport* sync_transport_ = nullptr;
+    std::uint64_t sync_link_id_ = 0;    // the connection the window's sync is on
     std::unique_ptr<WindowSecrets> secrets_;
     // window_secret_card.cpp: what secrets_ asks for, in the shell's own secret dialog.
     void open_window_secrets(sync::ChannelTransport& transport);

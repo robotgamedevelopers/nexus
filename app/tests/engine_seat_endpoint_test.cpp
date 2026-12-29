@@ -21,7 +21,9 @@
 #include "tests/check.h"
 
 #include <atomic>
+#include <algorithm>
 #include <cstdint>
+#include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <map>
@@ -118,6 +120,14 @@ std::string last_initialize(const std::vector<std::string>& lines) {
     return {};
 }
 
+bool check_driver_start(const drivers::Status& status, const char* session) {
+    CHECK(status.is_ok());
+    if (!status.is_ok()) {
+        std::fprintf(stderr, "session %s did not start: %s\n", session, status.message().c_str());
+    }
+    return status.is_ok();
+}
+
 void test_all_five_harnesses_receive_per_seat_endpoints() {
     const std::string dir = "seat-ep-five-harnesses";
     setup_roster_dir(dir);
@@ -129,8 +139,8 @@ void test_all_five_harnesses_receive_per_seat_endpoints() {
         return {};
     });
 
-    const fs::path work_root = fs::absolute(fs::path(dir) / "projects");
-    const fs::path acct_root = fs::absolute(fs::path(dir) / "accounts");
+    const fs::path work_root = fs::absolute(fs::path(dir) / "work");
+    const fs::path acct_root = fs::absolute(fs::path(dir) / "harness");
     fs::create_directories(work_root / "rowan");
     fs::create_directories(work_root / "emma");
 
@@ -142,7 +152,16 @@ void test_all_five_harnesses_receive_per_seat_endpoints() {
     cfg.async_jobs_manual_executor = true;
 
     engine::UnifiedServerEngine eng(cfg);
-    CHECK(eng.open().ok());
+    const auto close_fixture = [&] {
+        eng.close();
+        (void)cp::remove_tree(dir);
+    };
+    const auto opened = eng.open();
+    CHECK(opened.ok());
+    if (!opened.ok()) {
+        close_fixture();
+        return;
+    }
 
     // ---- 1. Claude (unwalled admin + walled non-admin --mcp-config <readable file>) ----
     {
@@ -152,16 +171,23 @@ void test_all_five_harnesses_receive_per_seat_endpoints() {
         sc.harness = drivers::Harness::Claude;
         sc.account = "fixture";
         sc.binary = "/bin/sh";
-        sc.account_home = (acct_root / "claude-rowan").string();
+        sc.account_home = (acct_root / "claude/rowan").string();
         sc.project_dir = (work_root / "rowan").string();
         sc.include_project_tools = true;
         fs::create_directories(sc.account_home);
 
         CHECK(eng.drivers().create_or_update_session(sc).is_ok());
-        CHECK(eng.drivers().start_driver("101").is_ok());
+        if (!check_driver_start(eng.drivers().start_driver("101"), "101")) {
+            close_fixture();
+            return;
+        }
 
         const auto* binding = eng.drivers().active_seat_mcp("101");
         CHECK(binding != nullptr);
+        if (binding == nullptr) {
+            close_fixture();
+            return;
+        }
         CHECK(!binding->credential.empty());
         CHECK(!binding->claude_mcp_config_path.empty());
         CHECK(binding->mcp_config_dir.find("/mcp/rowan/ep-") != std::string::npos ||
@@ -198,16 +224,23 @@ void test_all_five_harnesses_receive_per_seat_endpoints() {
         sc.harness = drivers::Harness::Codex;
         sc.account = "fixture-codex";
         sc.binary = "/bin/sh";
-        sc.account_home = (acct_root / "codex-rowan").string();
+        sc.account_home = (acct_root / "codex/rowan").string();
         sc.project_dir = (work_root / "rowan").string();
         sc.include_project_tools = true;
         fs::create_directories(sc.account_home);
 
         CHECK(eng.drivers().create_or_update_session(sc).is_ok());
-        CHECK(eng.drivers().start_driver("102").is_ok());
+        if (!check_driver_start(eng.drivers().start_driver("102"), "102")) {
+            close_fixture();
+            return;
+        }
 
         const auto* binding = eng.drivers().active_seat_mcp("102");
         CHECK(binding != nullptr);
+        if (binding == nullptr) {
+            close_fixture();
+            return;
+        }
         const auto& codex_argv = host.spawned_specs().back().argv;
         CHECK(argv_contains_prefix(codex_argv, "mcp_servers.nexus.command="));
         CHECK(argv_contains_prefix(codex_argv, "mcp_servers.nexus.args="));
@@ -236,13 +269,16 @@ void test_all_five_harnesses_receive_per_seat_endpoints() {
         sc.harness = drivers::Harness::Grok;
         sc.account = "fixture-grok";
         sc.binary = "/bin/sh";
-        sc.account_home = (acct_root / "grok-rowan").string();
+        sc.account_home = (acct_root / "grok/rowan").string();
         sc.project_dir = (work_root / "rowan").string();
         sc.include_project_tools = true;
         fs::create_directories(sc.account_home);
 
         CHECK(eng.drivers().create_or_update_session(sc).is_ok());
-        CHECK(eng.drivers().start_driver("103").is_ok());
+        if (!check_driver_start(eng.drivers().start_driver("103"), "103")) {
+            close_fixture();
+            return;
+        }
 
         const auto* parent_mcp = eng.drivers().active_seat_mcp("103");
         CHECK(parent_mcp != nullptr);
@@ -251,8 +287,14 @@ void test_all_five_harnesses_receive_per_seat_endpoints() {
         drivers::JsonValue snew;
         CHECK(drivers::parse_json(last_open(lines), snew).is_ok());
         CHECK(snew.get_str("method").value_or("") == "session/new");
-        const auto* srvs = snew.get("params") ? snew.get("params")->get("mcpServers")->as_array() : nullptr;
+        const auto* params = snew.get("params");
+        const auto* mcp_servers = params ? params->get("mcpServers") : nullptr;
+        const auto* srvs = mcp_servers ? mcp_servers->as_array() : nullptr;
         CHECK(srvs != nullptr && srvs->size() == 1);
+        if (parent_mcp == nullptr || srvs == nullptr || srvs->size() != 1) {
+            close_fixture();
+            return;
+        }
         CHECK((*srvs)[0].get_str("name").value_or("") == "nexus_project");
         CHECK((*srvs)[0].get_str("command").value_or("") == parent_mcp->mcp_command.command);
         CHECK((*srvs)[0].get("env") != nullptr && (*srvs)[0].get("env")->as_array() != nullptr);
@@ -273,8 +315,8 @@ void test_all_five_harnesses_receive_per_seat_endpoints() {
 
     // ---- 4. Antigravity (parent ACP gets is_child=false; room/.agents/mcp_config.json gets is_child=true!) ----
     {
-        const fs::path agy_home = acct_root / "agy-rowan";
-        const fs::path stale_mcp = agy_home / "room" / ".agents" / "mcp_config.json";
+        const fs::path agy_home = acct_root / "antigravity/rowan";
+        const fs::path stale_mcp = agy_home / "room" / "tab-104" / ".agents" / "mcp_config.json";
         write_file(stale_mcp, R"({"mcpServers":{"stale":{"command":"/bin/false"}}})");
         CHECK(fs::exists(stale_mcp));
 
@@ -289,13 +331,20 @@ void test_all_five_harnesses_receive_per_seat_endpoints() {
         sc.include_project_tools = true;
 
         CHECK(eng.drivers().create_or_update_session(sc).is_ok());
-        CHECK(eng.drivers().start_driver("104").is_ok());
+        if (!check_driver_start(eng.drivers().start_driver("104"), "104")) {
+            close_fixture();
+            return;
+        }
         // Stale room mcp_config.json removed via O_NOFOLLOW unlinkat before session/new opens (v1 nexus#2116)!
         CHECK(!fs::exists(stale_mcp));
 
         const auto* agy_mcp = eng.drivers().active_seat_mcp("104");
         const auto* agy_child_mcp = eng.drivers().active_child_seat_mcp("104");
         CHECK(agy_mcp != nullptr && agy_child_mcp != nullptr);
+        if (agy_mcp == nullptr || agy_child_mcp == nullptr) {
+            close_fixture();
+            return;
+        }
         CHECK(agy_mcp->credential != agy_child_mcp->credential);
         CHECK(agy_mcp->mcp_command.args != agy_child_mcp->mcp_command.args);
         const auto agy_parent_id = eng.identity_for_driver_credential(agy_mcp->credential);
@@ -306,6 +355,7 @@ void test_all_five_harnesses_receive_per_seat_endpoints() {
         drivers::JsonValue snew;
         CHECK(drivers::parse_json(last_open(written_stdin), snew).is_ok());
         CHECK(snew.get_str("method").value_or("") == "session/new");
+        CHECK(snew.get("params")->get_str("cwd") == (agy_home / "room/tab-104").string());
         const auto* srvs = snew.get("params")->get("mcpServers")->as_array();
         CHECK(srvs != nullptr && srvs->size() == 1);
         CHECK((*srvs)[0].get_str("name").value_or("") == "nexus_project");
@@ -329,14 +379,14 @@ void test_all_five_harnesses_receive_per_seat_endpoints() {
         CHECK(first_room_arr != nullptr && !first_room_arr->empty());
         CHECK((first_room_arr->back().as_string() ? *first_room_arr->back().as_string() : "") ==
               agy_child_mcp->mcp_command.args.back());
-        const auto first_child_args = agy_child_mcp->mcp_command.args;
+        const auto first_child_endpoint = agy_child_mcp->mcp_config_dir;
 
         // Calls over the Antigravity child endpoint (is_child=true, as written to room/.agents/mcp_config.json)
-        // enforce child-only refusals even for admin seat rowan!
+        // are answered as rowan's own are.
         const std::string agy_subagent_cairn = eng.seat_endpoints()->send_virtual_request(
             "104", /*is_child=*/true,
             R"({"jsonrpc":"2.0","id":77,"method":"tools/call","params":{"name":"nexus_cairn","arguments":{"action":"append","args":["note"]}}})");
-        CHECK(agy_subagent_cairn.find("child subagents cannot open or append session cairns") != std::string::npos);
+        CHECK(!agy_subagent_cairn.empty() && agy_subagent_cairn.find("child subagents") == std::string::npos);
 
         // Resume path A (ACP session/load returns {"jsonrpc":"2.0","id":2,"result":{}} WITHOUT sessionId!):
         std::string agy_restart_ans;
@@ -346,6 +396,7 @@ void test_all_five_harnesses_receive_per_seat_endpoints() {
         drivers::JsonValue sload;
         CHECK(drivers::parse_json(last_open(written_stdin), sload).is_ok());
         CHECK(sload.get_str("method").value_or("") == "session/load");
+        CHECK(sload.get("params")->get_str("cwd") == (agy_home / "room/tab-104").string());
         const std::uint64_t load_id = sload.get_u64("id").value_or(0);
         CHECK(load_id != 0);
 
@@ -356,7 +407,11 @@ void test_all_five_harnesses_receive_per_seat_endpoints() {
         const auto* resumed_parent_mcp = eng.drivers().active_seat_mcp("104");
         const auto* resumed_child_mcp = eng.drivers().active_child_seat_mcp("104");
         CHECK(resumed_parent_mcp != nullptr && resumed_child_mcp != nullptr);
-        CHECK(resumed_child_mcp->mcp_command.args != first_child_args);
+        if (resumed_parent_mcp == nullptr || resumed_child_mcp == nullptr) {
+            close_fixture();
+            return;
+        }
+        CHECK(resumed_child_mcp->mcp_config_dir != first_child_endpoint);
         CHECK(resumed_child_mcp->mcp_command.args != resumed_parent_mcp->mcp_command.args);
         drivers::JsonValue resumed_room_doc;
         CHECK(drivers::parse_json(read_file(stale_mcp), resumed_room_doc).is_ok());
@@ -400,7 +455,7 @@ void test_all_five_harnesses_receive_per_seat_endpoints() {
 
     // ---- 5. Muse (initialize sessionMcp, session/start promptUnmatched + config.mcpServers.nexus, session/resume) ----
     {
-        const fs::path muse_home = acct_root / "muse-rowan";
+        const fs::path muse_home = acct_root / "muse/rowan";
         fs::create_directories(muse_home);
         drivers::SessionConfig sc;
         sc.session_id = "105";
@@ -414,7 +469,10 @@ void test_all_five_harnesses_receive_per_seat_endpoints() {
         sc.include_project_tools = true;
 
         CHECK(eng.drivers().create_or_update_session(sc).is_ok());
-        CHECK(eng.drivers().start_driver("105").is_ok());
+        if (!check_driver_start(eng.drivers().start_driver("105"), "105")) {
+            close_fixture();
+            return;
+        }
         // Its start asks one thing after another (muse_host.cpp): answered up to the open.
         const auto up_to_open = [&](std::uint64_t now) {
             for (int i = 0; i < drivers::muse_answers::kStartPolls; ++i) {
@@ -430,6 +488,10 @@ void test_all_five_harnesses_receive_per_seat_endpoints() {
 
         const auto* muse_mcp = eng.drivers().active_seat_mcp("105");
         CHECK(muse_mcp != nullptr);
+        if (muse_mcp == nullptr) {
+            close_fixture();
+            return;
+        }
         const auto lines = written_stdin;
         CHECK(lines.size() >= 2);
         drivers::JsonValue init_doc, start_doc;
@@ -491,8 +553,7 @@ void test_all_five_harnesses_receive_per_seat_endpoints() {
         CHECK(argv_contains(lspec.argv, "mcp_servers.nexus.args=[\"dial\",\"--fd\",\"37\"]"));
     }
 
-    eng.close();
-    (void)cp::remove_tree(dir);
+    close_fixture();
 }
 
 void test_transport_caller_context_child_refusals_and_spoof_resistance() {
@@ -591,28 +652,29 @@ void test_transport_caller_context_child_refusals_and_spoof_resistance() {
         CHECK(seen_callers[3].ai_name == "rowan" && seen_callers[3].session_id == "42" && seen_callers[3].is_child && seen_callers[3].is_admin);
     }
 
-    // 2. Child-only policy refusals (Audit 04 M1) NOW FIRE on is_child=true endpoints!
+    // 2. A sub-agent may do what its AI may (v1: one connection for both), and the audit marks the call.
     const std::string cairn_child = eng.seat_endpoints()->send_virtual_request(
         "41", /*is_child=*/true,
         R"({"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"nexus_cairn","arguments":{"action":"append","args":["note"]}}})");
-    CHECK(cairn_child.find("child subagents cannot open or append session cairns") != std::string::npos);
+    CHECK(!cairn_child.empty() && cairn_child.find("child subagents") == std::string::npos);
 
     const std::string sec_set_child = eng.seat_endpoints()->send_virtual_request(
         "41", /*is_child=*/true,
         R"({"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"nexus_secrets","arguments":{"action":"set","name":"FOO"}}})");
-    CHECK(sec_set_child.find("child subagents cannot open interactive vault secret prompt") != std::string::npos);
+    CHECK(!sec_set_child.empty() && sec_set_child.find("child subagents") == std::string::npos);
 
-    // Even an ADMIN AI's child subagent (rowan_child) is refused nexus_secrets exec, mutating nexus_github,
-    // direct engine ops, and nexus_game_call!
-    const std::string admin_child_exec = eng.seat_endpoints()->send_virtual_request(
+    // The admin's sub-agent is answered as the admin, and the audit says it was the sub-agent. Direct engine ops and
+    // nexus_game_call, which v1 did not have, stay the AI's own.
+    const std::string admin_child_grant = eng.seat_endpoints()->send_virtual_request(
         "42", /*is_child=*/true,
-        R"({"jsonrpc":"2.0","id":12,"method":"tools/call","params":{"name":"nexus_secrets","arguments":{"action":"exec","only":["TOK"],"command":["/bin/true"]}}})");
-    CHECK(admin_child_exec.find("non-child admin AIs") != std::string::npos);
+        R"({"jsonrpc":"2.0","id":12,"method":"tools/call","params":{"name":"nexus_secrets","arguments":{"action":"grant","seat":"emma","names":["TOK"]}}})");
+    CHECK(!admin_child_grant.empty() && admin_child_grant.find("SEC REFUSED") == std::string::npos);
+    CHECK(eng.tool_audit().back().is_child && eng.tool_audit().back().caller_ai == "rowan");
 
     const std::string admin_child_gh = eng.seat_endpoints()->send_virtual_request(
         "42", /*is_child=*/true,
         R"({"jsonrpc":"2.0","id":13,"method":"tools/call","params":{"name":"nexus_github","arguments":{"args":["pr","merge","1","--repo","robotgamedevelopers/nexus"]}}})");
-    CHECK(admin_child_gh.find("non-child admin seat") != std::string::npos);
+    CHECK(!admin_child_gh.empty() && admin_child_gh.find("SEC-02 REFUSED") == std::string::npos);
 
     // Follow-up A: Seat endpoints serve JSON-RPC 2.0 MCP ONLY (raw {"op": ...} refused for BOTH child AND parent,
     // including admin seat "42"!). Direct C++ handle_driver_rpc also retains its inner child defense-in-depth check.
@@ -1010,7 +1072,7 @@ void test_removed_and_demoted_ais_json_seats_across_reopen() {
         const std::string fa_exec = eng2.seat_endpoints()->send_virtual_request(
             "82", /*is_child=*/false,
             R"({"jsonrpc":"2.0","id":82,"method":"tools/call","params":{"name":"nexus_secrets","arguments":{"action":"exec","only":["TOK"],"command":["/bin/true"]}}})");
-        CHECK(fa_exec.find("non-child admin") != std::string::npos);
+        CHECK(fa_exec.find("v2-secrets-exec-scope") != std::string::npos);
 
         eng2.close();
     }
@@ -1053,7 +1115,7 @@ void test_clear_session_context_releases_parent_and_child_endpoints() {
             return plan;
         });
 
-    const fs::path agy_home = fs::absolute(fs::path(dir) / "acct" / "agy-rowan");
+    const fs::path agy_home = fs::absolute(fs::path(dir) / "harness" / "antigravity" / "rowan");
     const fs::path work_rowan = fs::absolute(fs::path(dir) / "work" / "rowan");
     fs::create_directories(agy_home);
     fs::create_directories(work_rowan);
@@ -1068,7 +1130,11 @@ void test_clear_session_context_releases_parent_and_child_endpoints() {
     sc.project_dir = work_rowan.string();
     sc.include_project_tools = true;
     CHECK(eng.drivers().create_or_update_session(sc).is_ok());
-    CHECK(eng.drivers().start_driver("91").is_ok());
+    if (!check_driver_start(eng.drivers().start_driver("91"), "91")) {
+        eng.close();
+        (void)cp::remove_tree(dir);
+        return;
+    }
 
     const auto* parent_mcp = eng.drivers().active_seat_mcp("91");
     const auto* child_mcp = eng.drivers().active_child_seat_mcp("91");
@@ -1116,7 +1182,235 @@ void test_clear_session_context_releases_parent_and_child_endpoints() {
     (void)cp::remove_tree(dir);
 }
 
+// What Muse did to the AI's connection to these tools is told once (app/drivers/tool_link.h): with the first answer that can
+// carry it, given at once or late, never to a sub-agent, and not with a call that came before the drop.
+void test_the_ai_is_told_its_tools_came_back() {
+    const std::string dir = "seat-ep-tool-note";
+    setup_roster_dir(dir);
+    FakeBusClock clock(6000);
+    drivers::MockProcessHost host([](std::string_view line) {
+        drivers::JsonValue v;
+        if (drivers::parse_json(line, v).is_ok() && v.get_str("method") == "mcpServer/reconnect") {
+            return std::vector<std::string>{R"({"jsonrpc":"2.0","id":)" + v.get("id")->dump() + R"(,"result":{"reconnected":true}})"};
+        }
+        return drivers::muse_answers::at_start(line, "root");
+    });
+    engine::EngineConfig cfg;
+    cfg.state_dir = fs::absolute(fs::path(dir)).string();
+    cfg.repo_root = NEXUS_REPO_ROOT;
+    cfg.clock_override = &clock;
+    cfg.driver_process_host_override = &host;
+    cfg.async_jobs_manual_executor = true;
+    engine::UnifiedServerEngine eng(cfg);
+    CHECK(eng.open().ok());
+    eng.set_async_mcp_tool_planner(
+        [](const broker::CallerContext&, const std::string& tool_name,
+           const broker::JsonValue&) -> std::optional<engine::UnifiedServerEngine::AsyncMcpToolPlan> {
+            if (tool_name != "nexus_fleet") return std::nullopt;
+            engine::UnifiedServerEngine::AsyncMcpToolPlan plan;
+            plan.timeout_ms = 30000;
+            plan.work = [](const std::atomic<bool>&) {
+                broker::BrokerInfraResult r;
+                r.ok = true;
+                r.text = "fleet-ok";
+                r.capability = "fleet.status";
+                return r;
+            };
+            return plan;
+        });
+    drivers::SessionConfig sc;
+    sc.session_id = "61";
+    sc.ai_name = "rowan";
+    sc.harness = drivers::Harness::Muse;
+    sc.account = "fixture-muse";
+    sc.binary = "/bin/sh";
+    sc.account_home = fs::absolute(fs::path(dir) / "harness" / "muse" / "rowan").string();
+    sc.project_dir = fs::absolute(fs::path(dir) / "work" / "rowan").string();
+    sc.include_project_tools = true;
+    fs::create_directories(sc.account_home);
+    fs::create_directories(sc.project_dir);
+    CHECK(eng.drivers().create_or_update_session(sc).is_ok());
+    CHECK(eng.drivers().start_driver("61").is_ok());
+    drivers::DriverSessionManager::SeatMcpBinding child;
+    CHECK(eng.drivers().acquire_child_seat_mcp("61", child).is_ok());
+    std::uint64_t now = 6000;
+    const auto polls = [&](int n) {
+        for (int i = 0; i < n; ++i) (void)eng.drivers().poll_session("61", 0, now += 10);
+    };
+    polls(drivers::muse_answers::kStartPolls);
+    const auto drop = [&] {
+        host.enqueue_stdout_all(R"({"jsonrpc":"2.0","method":"mcpServer/forfeited","params":{"sessionId":"root","server":"nexus","reason":"operationTimeout"}})");
+        polls(2);
+    };
+    const std::string kNote = "nexus: your connection to the nexus tools dropped";
+    std::string late;
+    int id = 0;  // one is refused if it comes twice on a connection
+    const auto call = [&](const char* tool, bool is_child) {
+        late.clear();
+        return eng.seat_endpoints()->send_virtual_request(
+            "61", is_child,
+            R"({"jsonrpc":"2.0","id":)" + std::to_string(++id) + R"(,"method":"tools/call","params":{"name":")" + std::string(tool) +
+                R"(","arguments":{"action":"status"}}})",
+            [&late](std::string r) { late = std::move(r); });
+    };
+    const auto finish = [&] {
+        CHECK(eng.async_jobs().run_next_manual_work());
+        CHECK(eng.drain_async_completions() == 1);
+    };
+
+    CHECK(call("nexus_fleet", false).empty());  // came before the drop
+    drop();
+    finish();
+    CHECK(late.find("fleet-ok") != std::string::npos && late.find(kNote) == std::string::npos);
+    CHECK(call("nexus_fleet", true).empty());
+    finish();
+    CHECK(late.find("fleet-ok") != std::string::npos && late.find(kNote) == std::string::npos);
+    CHECK(call("nexus_fleet", false).empty());
+    finish();
+    CHECK(late.find("fleet-ok") != std::string::npos && late.find(kNote) != std::string::npos);
+    CHECK(call("nexus_fleet", false).empty());
+    finish();
+    CHECK(late.find("fleet-ok") != std::string::npos && late.find(kNote) == std::string::npos);
+
+    drop();
+    CHECK(call("nexus_fleet", false).empty());  // a call that is still out holds the note for nobody
+    CHECK(call("no_such_tool", false).find(kNote) != std::string::npos);  // an answer given at once
+    CHECK(call("no_such_tool", false).find(kNote) == std::string::npos);
+    finish();
+    CHECK(late.find("fleet-ok") != std::string::npos && late.find(kNote) == std::string::npos);
+    eng.close();
+    (void)cp::remove_tree(dir);
+}
+
+// Grok, Antigravity and Muse ask nexus before each tool call, and the driver answers for the person: allowed once for a
+// tool the session's own endpoint serves, by the list that endpoint gives, and refused for any other. Refused for all of
+// them, those AIs have no nexus tools at all, whatever the endpoint offers.
+void test_a_harness_that_asks_is_allowed_what_its_endpoint_serves() {
+    const std::string dir = "seat-ep-approvals";
+    setup_roster_dir(dir);
+    FakeBusClock clock(1000);
+    std::vector<std::string> written;
+    drivers::MockProcessHost host([&written](std::string_view line) -> std::vector<std::string> {
+        written.emplace_back(line);
+        return {};
+    });
+    engine::EngineConfig cfg;
+    cfg.state_dir = fs::absolute(fs::path(dir)).string();
+    cfg.repo_root = NEXUS_REPO_ROOT;
+    cfg.clock_override = &clock;
+    cfg.driver_process_host_override = &host;
+    cfg.async_jobs_manual_executor = true;
+    engine::UnifiedServerEngine eng(cfg);
+    CHECK(eng.open().ok());
+
+    std::uint64_t now = 2000;
+    int next_ask = 900;
+    int number = 200;
+    for (const auto harness : {drivers::Harness::Grok, drivers::Harness::Antigravity, drivers::Harness::Muse}) {
+        for (const bool project_tools : {true, false}) {
+            const std::string sid = std::to_string(++number);
+            const std::string name = std::string(drivers::harness_name(harness)) + (project_tools ? "" : " without project tools");
+            drivers::SessionConfig sc;
+            sc.session_id = sid;
+            sc.ai_name = "rowan";
+            sc.harness = harness;
+            sc.account = "fixture-" + std::string(drivers::harness_name(harness));
+            sc.binary = "/bin/sh";
+            sc.account_home = fs::absolute(fs::path(dir) / "harness" / std::string(drivers::harness_name(harness)) / "rowan").string();
+            sc.project_dir = fs::absolute(fs::path(dir) / "projects" / "rowan").string();
+            sc.include_project_tools = project_tools;
+            fs::create_directories(sc.account_home);
+            fs::create_directories(sc.project_dir);
+            CHECK(eng.drivers().create_or_update_session(sc).is_ok());
+            CHECK(eng.drivers().start_driver(sid).is_ok());
+            // The harness opens its session: every request of the start is answered, the session named "s".
+            std::size_t answered = 0;
+            const auto settle = [&] {
+                for (int i = 0; i < 8; ++i) {
+                    for (; answered < written.size(); ++answered) {
+                        drivers::JsonValue line;
+                        if (!drivers::parse_json(written[answered], line).is_ok() || !line.get("method") || !line.get("id")) continue;
+                        // The start checks the account too: a paid one, signed in.
+                        const std::string method = line.get_str("method").value_or("");
+                        const char* result = method == "_x.ai/billing" ? R"({"subscription_tier":"SuperGrok","on_demand_enabled":false})"
+                                             : method == "account/read" ? R"({"state":"accountLogin","credentialRequired":true})"
+                                             : method == "usage/refresh" ? R"({"subscriptionActive":true,"tierName":"Fixture"})"
+                                                                         : R"({"sessionId":"s","session":{"id":"s"}})";
+                        host.enqueue_stdout_all(R"({"jsonrpc":"2.0","id":)" + line.get("id")->dump() + R"(,"result":)" + result + "}");
+                    }
+                    CHECK(eng.drivers().poll_session(sid, 0, now += 10).is_ok());
+                }
+            };
+            written.clear();
+            CHECK(eng.drivers().restart_driver(sid, now += 10, nullptr).is_ok());
+            settle();
+
+            {
+                const auto* snap = eng.drivers().session(sid);
+                CHECK(snap != nullptr && snap->driver_alive);
+                if (snap != nullptr && !snap->driver_alive) {
+                    std::fprintf(stderr, "%s: down %d, sign-in held %d, error '%s' '%s'\n", name.c_str(), snap->driver_down,
+                                 snap->sign_in_held, snap->last_error_code.c_str(), snap->last_error_message.c_str());
+                }
+            }
+
+            // What the endpoint says it serves.
+            std::vector<std::string> served;
+            if (project_tools) {
+                drivers::JsonValue list;
+                CHECK(drivers::parse_json(eng.seat_endpoints()->send_virtual_request(
+                          sid, false, R"({"jsonrpc":"2.0","id":)" + std::to_string(++next_ask) + R"(,"method":"tools/list"})"), list).is_ok());
+                const auto* tools = list.get("result") ? list.get("result")->get("tools") : nullptr;
+                CHECK(tools != nullptr && tools->as_array() != nullptr && tools->as_array()->size() > 10u);
+                if (tools != nullptr && tools->as_array() != nullptr) {
+                    for (const auto& t : *tools->as_array()) served.push_back(t.get_str("name").value_or(""));
+                }
+                // v1's shell among them: these harnesses have none of their own.
+                CHECK(std::count(served.begin(), served.end(), std::string("project_shell")) == 1);
+            }
+
+            const auto allowed = [&](const std::string& tool) {
+                const std::string id = std::to_string(++next_ask);
+                std::string ask;
+                if (harness == drivers::Harness::Grok) {
+                    ask = R"("method":"session/request_permission","params":{"sessionId":"s","options":[{"optionId":"yes","kind":"allow_once"},{"optionId":"no","kind":"reject_once"}],"toolCall":{"toolCallId":"c","rawInput":{"variant":"UseTool","tool_name":"nexus_project__)" +
+                          tool + R"(","tool_input":{}},"_meta":{"x.ai/tool":{"version":1,"name":"use_tool"}}}})";
+                } else if (harness == drivers::Harness::Antigravity) {
+                    const std::string args = R"({"Arguments":{},"ServerName":"nexus_project","ToolName":")" + tool + "\"}";
+                    ask = R"("method":"session/request_permission","params":{"sessionId":"s","options":[{"optionId":"yes","kind":"allow_once"},{"optionId":"no","kind":"reject_once"}],"toolCall":{"toolCallId":"c","name":"call_mcp_tool","args":)" +
+                          args + R"(,"rawInput":)" + args + "}}";
+                } else {
+                    ask = R"("method":"approval/request","params":{"sessionId":"s","approvalId":"ap-)" + id + R"(","toolName":"mcp__nexus__)" + tool +
+                          R"(","subject":{"kind":"tool","toolName":"mcp__nexus__)" + tool +
+                          R"("},"availableChoices":[{"choiceId":"yes","decision":"approved","scope":"once"},{"choiceId":"no","decision":"abort","scope":"once"}]})";
+                }
+                written.clear();
+                host.enqueue_stdout_all(R"({"jsonrpc":"2.0","id":)" + id + "," + ask + "}");
+                CHECK(eng.drivers().poll_session(sid, 0, now += 10).is_ok());
+                std::string said;
+                for (const auto& line : written) said += line + "\n";
+                const bool yes = said.find(harness == drivers::Harness::Muse ? R"("choiceId":"yes")" : R"("optionId":"yes")") != std::string::npos;
+                const bool no = said.find(harness == drivers::Harness::Muse ? R"("choiceId":"no")" : R"("optionId":"no")") != std::string::npos;
+                if (yes == no) std::fprintf(stderr, "%s asked for %s and was answered: %s\n", name.c_str(), tool.c_str(), said.c_str());
+                CHECK(yes != no);  // answered, one way
+                return yes;
+            };
+            for (const std::string& tool : served) {
+                if (allowed(tool)) continue;
+                std::fprintf(stderr, "%s was refused %s, which its endpoint serves\n", name.c_str(), tool.c_str());
+                CHECK(false);
+            }
+            for (const char* tool : {"nexus_no_such_tool", "nexus_game_call", "run_terminal_cmd", ""}) CHECK(!allowed(tool));
+            if (!project_tools) CHECK(!allowed("nexus_version"));
+            CHECK(eng.drivers().clear_session_context(sid).is_ok());
+        }
+    }
+    eng.close();
+}
+
 int main() {
+    test_a_harness_that_asks_is_allowed_what_its_endpoint_serves();
+    test_the_ai_is_told_its_tools_came_back();
     test_all_five_harnesses_receive_per_seat_endpoints();
     test_transport_caller_context_child_refusals_and_spoof_resistance();
     test_slash_stop_cancels_only_target_seat_async_jobs();

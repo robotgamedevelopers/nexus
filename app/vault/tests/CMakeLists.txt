@@ -15,6 +15,25 @@ function(vault_test name source label)
 endfunction()
 
 vault_test(vault_unit_test vault_test.cpp unit)
+vault_test(redactor_stream_swallow_test redactor_stream_swallow_test.cpp unit)
+vault_test(redactor_pem_indent_test redactor_pem_indent_test.cpp unit)
+vault_test(redactor_bearer_whitespace_test redactor_bearer_whitespace_test.cpp unit)
+vault_test(redactor_stream_cuts_test redactor_stream_cuts_test.cpp unit)
+vault_test(redactor_encoded_forms_test redactor_encoded_forms_test.cpp unit)
+# One binary, one test per form, so the long reads run side by side.
+add_executable(redactor_stream_forms_test redactor_stream_forms_test.cpp)
+target_compile_definitions(redactor_stream_forms_test PRIVATE ${test_definitions})
+target_link_libraries(redactor_stream_forms_test PRIVATE nexus_app_vault)
+target_include_directories(redactor_stream_forms_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_options(redactor_stream_forms_test PRIVATE ${vault_warnings})
+set(forms_dir ${CMAKE_CURRENT_BINARY_DIR}/run/redactor_stream_forms_test)
+file(MAKE_DIRECTORY ${forms_dir})
+foreach(form token token_run password url encoded pem certificate)
+    add_test(NAME redactor_stream_forms_${form}
+             COMMAND redactor_stream_forms_test ${form}
+             WORKING_DIRECTORY ${forms_dir})
+    set_tests_properties(redactor_stream_forms_${form} PROPERTIES LABELS unit TIMEOUT 60)
+endforeach()
 vault_test(vault_wrap_test vault_wrap_test.cpp unit)
 target_link_libraries(vault_wrap_test PRIVATE nexus_app_vault_platform)
 # Reaches the real login keychain (a test service of its own, removed after): functional, never a unit test, and

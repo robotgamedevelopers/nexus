@@ -96,13 +96,13 @@ inline constexpr std::string_view kFixedShapeLeads[] = {"-----begin", "akia", "a
 // Canonical structural secret matcher shared by vault::Redactor, edges::Redactor, and drivers::StructuralTurnRedactor.
 // Returns total length to replace at s[pos], setting `repl`; returns 0 if no structural secret starts at pos.
 inline std::size_t match_structural(std::string_view s, std::size_t pos, std::string& repl,
-                                    const StructuralOptions& opts = {}) {
+                                    const StructuralOptions& opts = {}, bool at_end = true) {
     if (pos >= s.size()) return 0;
 
     // 1. PEM / PGP Private Keys (shared pem_scan.h: handles PGP PRIVATE KEY BLOCK, lone CR, JSON \n, armor headers)
     if (s[pos] == '-') {
         bool closed = false;
-        if (const std::size_t n = pem_scan::scan_pem_span(s, pos, closed); n > 0) {
+        if (const std::size_t n = pem_scan::scan_pem_span(s, pos, closed, at_end); n > 0) {
             repl.assign(opts.pem_label);
             return n;
         }
@@ -176,9 +176,12 @@ inline std::size_t match_structural(std::string_view s, std::size_t pos, std::st
 
     // 7. HTTP Bearer / Basic credential headers
     for (std::string_view scheme : kAuthSchemes) {
-        if (at_boundary(s, pos) && ci_match(s, pos, scheme)) {
-            std::size_t tok_start = pos + scheme.size();
-            while (tok_start < s.size() && s[tok_start] == ' ') ++tok_start;
+        // The scheme word, then one or more blanks (space or tab), then the credential.
+        const std::string_view word = scheme.substr(0, scheme.size() - 1);
+        if (at_boundary(s, pos) && ci_match(s, pos, word) && pos + word.size() < s.size() &&
+            (s[pos + word.size()] == ' ' || s[pos + word.size()] == '\t')) {
+            std::size_t tok_start = pos + word.size();
+            while (tok_start < s.size() && (s[tok_start] == ' ' || s[tok_start] == '\t')) ++tok_start;
             std::size_t tok_end = tok_start;
             while (tok_end < s.size() && is_token_char(static_cast<unsigned char>(s[tok_end]))) ++tok_end;
             if (tok_end - tok_start >= 6u) {
@@ -215,14 +218,14 @@ inline std::size_t match_structural(std::string_view s, std::size_t pos, std::st
 }
 
 inline std::string scrub_structural(std::string_view input, const StructuralOptions& opts = {},
-                                    std::vector<std::size_t>* cuts = nullptr) {
+                                    std::vector<std::size_t>* cuts = nullptr, bool at_end = true) {
     RedactionCutMap map(cuts);
     std::string out;
     out.reserve(input.size());
     std::string repl;
     for (std::size_t i = 0; i < input.size();) {
         if (might_start_structural(input[i])) {
-            if (const std::size_t n = match_structural(input, i, repl, opts); n > 0) {
+            if (const std::size_t n = match_structural(input, i, repl, opts, at_end); n > 0) {
                 map.replace(i, n, out.size(), repl.size());
                 out.append(repl);
                 i += n;

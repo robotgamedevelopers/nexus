@@ -6,6 +6,7 @@
 // The model is models/MuseHost.tla, bound to this code by tests/muse_host_walk.cpp.
 #include "sessions.h"
 
+#include "rooms.h"
 #include "startup_text.h"
 
 #include <cstdio>
@@ -54,7 +55,11 @@ Status DriverSessionManager::write_muse_boot_call(Runtime& rt, std::string_view 
         const grok_batch::McpCommand* mcp_cmd = rt.seat_mcp.has_value() ? &rt.seat_mcp->mcp_command : nullptr;
         line = with_session_open_instructions(
             Harness::Muse,
-            rt.adapter->encode_session_open(rt.codex_boot_req_id, rt.snap.config.project_dir, rt.snap.vendor_session_id,
+            rt.adapter->encode_session_open(rt.codex_boot_req_id,
+                                            driver_working_dir(Harness::Muse, rt.snap.config.account_home,
+                                                               rt.snap.config.project_dir, rt.snap.config.session_id,
+                                                               rt.snap.config.include_project_tools),
+                                            rt.snap.vendor_session_id,
                                             rt.snap.config.include_project_tools, rt.snap.config.model,
                                             rt.snap.config.effort, mcp_cmd),
             rt.startup_context);
@@ -112,7 +117,8 @@ Status DriverSessionManager::advance_muse_boot(Runtime& rt, const JsonValue& doc
 Status DriverSessionManager::settle_muse_boot(Runtime& rt, const JsonValue& open, std::uint64_t now_ms) {
     // Why the children of the last host have ended, where nexus saw it end (v1 Turn.host_ended; driver.py ENDED_EXITED).
     rt.muse_settle = MuseBoot(open, rt.snap.vendor_session_id, rt.snap.config.model,
-                              rt.snap.last_exit_status ? "its process had ended by itself" : "");
+                              rt.host_exited ? "its process had ended by itself" : "");
+    rt.host_exited = false;
     rt.muse_model = rt.snap.config.model;
     if (!rt.muse_model.empty()) rt.settings.model = rt.muse_model;  // none: what the open named is still there to be seen
     rt.codex_boot = Runtime::CodexBoot::Settle;
@@ -145,38 +151,98 @@ Status DriverSessionManager::take_muse_model_answer(Runtime& rt, std::string_vie
         return Status::ok();
     }
     taken = true;
+    // A timeout whose terminal write was refused still owns this request ID.
+    // A late answer cannot send the prompt on the host we already marked unusable.
+    if (rt.refused_login && now_ms >= rt.muse_model_since_ms + kCodexBootStepTimeoutMs) {
+        return check_muse_model_deadline(rt, now_ms);
+    }
     const JsonValue* error = doc.get("error");
     if (error && !error->is_null()) {
-        rt.muse_model.clear();  // whatever it runs, not the one chosen: the next prompt asks again
-        return end_unbegun_muse_turn(rt, refused_words("session/setModel", error), now_ms);
+        return end_unbegun_muse_turn(rt, refused_words("session/setModel", error), now_ms, true);
     }
     if (rt.unsent_prompt.empty()) return end_unbegun_muse_turn(rt, {}, now_ms);
     rt.muse_model_req = 0;
+    // A turn Muse began itself meanwhile goes first, as with any prompt that crosses one (harness_own_turn.cpp).
+    if (Status rs = replay_own_lines(rt, rt.adapter->cross_own_turns(), now_ms); !rs.is_ok()) return rs;
     return push_pending_steers(rt, now_ms);
 }
 
 // The open turn ends and Muse has had nothing of it: it failed (why), or the person stopped it before its prompt went.
-Status DriverSessionManager::end_unbegun_muse_turn(Runtime& rt, std::string why, std::uint64_t now_ms) {
-    rt.muse_model_req = 0;
+Status DriverSessionManager::end_unbegun_muse_turn(Runtime& rt, std::string why, std::uint64_t now_ms,
+                                                   bool model_refused) {
+    const auto model_req = std::exchange(rt.muse_model_req, 0);
     const bool stopped = rt.unsent_prompt.empty();
-    rt.unsent_prompt.clear();
-    rt.unsent_peer_text.clear();
     const std::uint64_t turn = rt.snap.open_turn;
+    std::optional<SessionSnapshot::QueuedPrompt> unwritten;
+    if (!stopped && turn != 0) {
+        // The prompt never went to Muse. Keep it in the session queue, and preserve
+        // a mail prompt's original attempt so the bus does not give it again.
+        if (!rt.unsent_peer_text.empty()) {
+            unwritten = SessionSnapshot::QueuedPrompt{rt.unsent_peer_text, true, false, true};
+            unwritten->give = rt.unsent_peer_give;
+            unwritten->replay_order = rt.unsent_peer_replay_order;
+        } else if (rt.deferred_timer_prompt) {
+            unwritten = rt.deferred_timer_prompt;
+        } else {
+            unwritten = rt.deferred_person_prompt;
+        }
+    }
+    std::string model;
+    std::string refused_model;
+    if (model_refused) {
+        model = std::exchange(rt.muse_model, {});
+        if (unwritten) refused_model = std::exchange(rt.muse_refused_model, model);
+    }
+    auto prompt = std::exchange(rt.unsent_prompt, {});
+    auto peer_text = std::exchange(rt.unsent_peer_text, {});
+    const auto peer_give = std::exchange(rt.unsent_peer_give, 0);
+    const auto replay_order = std::exchange(rt.unsent_peer_replay_order, 0);
+    auto person_prompt = std::exchange(rt.deferred_person_prompt, std::nullopt);
+    auto timer_prompt = std::exchange(rt.deferred_timer_prompt, std::nullopt);
     if (turn == 0) return Status::ok();
     // The instructions the prompt carried go with the next one, and the notice of ended work.
+    const auto ended_turn = rt.snap.ended.turn;
+    const bool instructions_owed = rt.snap.instructions_owed;
+    const bool instructions_carried = rt.snap.instructions_carried;
     take_back_ended_notice(rt);
     rt.snap.owe_cut_instructions();
+    const bool retry_after_timeout = unwritten.has_value() && !model_refused;
+    const bool was_down = rt.snap.driver_down;
+    if (retry_after_timeout) rt.snap.driver_down = true;  // keep the queue from draining before recovery is due
+    Status result;
     if (stopped) {
         proto::Done done;
         done.turn = turn;
         done.outcome = proto::Outcome::Stopped;
-        return apply_driver_message(rt, done, now_ms);
+        result = apply_driver_message(rt, done, now_ms);
+    } else {
+        proto::Error failed;
+        failed.turn = turn;
+        failed.code = proto::ErrorCode::Harness;
+        failed.cause = std::move(why);
+        result = apply_driver_message(rt, failed, now_ms, unwritten ? &*unwritten : nullptr);
     }
-    proto::Error failed;
-    failed.turn = turn;
-    failed.code = proto::ErrorCode::Harness;
-    failed.cause = std::move(why);
-    return apply_driver_message(rt, failed, now_ms);
+    if (!result.is_ok() && rt.snap.open_turn == turn) {
+        // The terminal write did not take. Restore what was changed before its undo snapshot.
+        rt.muse_model_req = model_req;
+        if (model_refused) {
+            rt.muse_model = std::move(model);
+            if (unwritten) rt.muse_refused_model = std::move(refused_model);
+        }
+        rt.unsent_prompt = std::move(prompt);
+        rt.unsent_peer_text = std::move(peer_text);
+        rt.unsent_peer_give = peer_give;
+        rt.unsent_peer_replay_order = replay_order;
+        rt.deferred_person_prompt = std::move(person_prompt);
+        rt.deferred_timer_prompt = std::move(timer_prompt);
+        rt.snap.ended.turn = ended_turn;
+        rt.snap.instructions_owed = instructions_owed;
+        rt.snap.instructions_carried = instructions_carried;
+        rt.snap.driver_down = was_down;
+    } else if (result.is_ok() && retry_after_timeout && mark_go_on(rt, false)) {
+        owe_recovery(rt, false, now_ms);
+    }
+    return result;
 }
 
 // v1's 45 s for a call (driver.py Rpc._call): the turn fails, and a host that answers nothing is not asked again: the next

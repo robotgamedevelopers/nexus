@@ -85,12 +85,14 @@ namespace fs = std::filesystem;
 // start_driver fails closed: a non-admin driver with no wall wrapper is refused. Every manager these tests open gets
 // the stand-in wall below; the engine sets the real one. test_fail_closed_without_a_wall opens one without it,
 // through DriverSessionManager::open itself.
-// A stand-in for the engine's wall. A Claude command is put after "/usr/bin/env --", a real program that runs it as
-// it was, so start_driver sees a wrapped command (Claude's permission bypass is given only then, row 1.13) and the
-// tests that run real processes still can; every other command is left as built (the tests read the bare argv).
-Status test_pass_through_wall(const SessionConfig&, const HarnessLaunchOptions& lo, std::vector<std::string>& argv,
+// The Windows fixture uses the native ACP responder as the launcher. POSIX also exercises exec of the child.
+Status test_pass_through_wall(const SessionConfig&, const HarnessLaunchOptions&, std::vector<std::string>& argv,
                               std::vector<int>&) {
-    if (lo.harness == Harness::Claude) argv.insert(argv.begin(), {"/usr/bin/env", "--"});
+#if defined(_WIN32)
+    argv.insert(argv.begin(), {FAKE_VENDOR_CLI_PATH, "--"});
+#else
+    argv.insert(argv.begin(), {"/usr/bin/env", "--"});
+#endif
     return Status::ok();
 }
 
@@ -1028,6 +1030,14 @@ void test_all_five_harness_wall_and_launch_specs() {
     CHECK(non_admin_env.at("CLAUDE_CONFIG_DIR") == "/srv/acct/.claude");
     CHECK(non_admin_env.at("CLAUDE_CODE_TMPDIR") == "/srv/acct/tmp");
     {
+        const auto admin_claude = build_process_env(Harness::Claude, "/srv/acct", {{"HOME", "/fixture/login"}}, true);
+        CHECK(admin_claude.at("HOME") == "/fixture/login");
+        CHECK(admin_claude.at("CLAUDE_CONFIG_DIR") == "/srv/acct/.claude");
+        for (const char* name : {"XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME"}) {
+            CHECK(admin_claude.count(name) == 0);
+        }
+    }
+    {
         const auto empty_home_claude =
             build_process_env(Harness::Claude, "", {{"CLAUDE_CODE_TMPDIR", "/tmp/planted"}}, false, std::nullopt, "/wall/tmp/ada");
         CHECK(empty_home_claude.at("CLAUDE_CODE_TMPDIR") == "/wall/tmp/ada");
@@ -1777,7 +1787,7 @@ void test_committed_head_instructions_and_memory_md() {
                               "/System/Volumes/Data" + server_home.string() + "/.nexus/core").is_ok());
 
     const std::string full = compose_startup_context(Harness::Antigravity, res.prompt_text, mem_txt,
-                                                     "/proj", true, true);
+                                                     "/proj", true, true, false);
     CHECK(full.find("# MEMORY.md") != std::string::npos);
     CHECK(full.find("invoke_subagent") != std::string::npos);
 
@@ -1805,7 +1815,12 @@ void test_real_os_subprocess_cli() {
     cfg.session_id = "1";
     cfg.ai_name = "emma";
     cfg.harness = Harness::Antigravity;
+#if defined(_WIN32)
+    // The responder itself handles ACP and ignores the wrapped vendor name.
+    cfg.binary = (tmp.path / "antigravity.exe").string();
+#else
     cfg.binary = FAKE_VENDOR_CLI_PATH;
+#endif
     cfg.account_home = acp_home.string();
     cfg.project_dir = tmp.path.string();
     cfg.include_project_tools = false;
@@ -2259,6 +2274,79 @@ void test_killed_child_is_reaped_at_close() {
     CHECK(::kill(pid, 0) == -1 && errno == ESRCH);
 }
 
+void test_posix_spawn_does_not_keep_other_driver_stdin_open() {
+    auto host = make_posix_process_host();
+    HarnessLaunchSpec spec;
+    spec.argv = {"/bin/cat"};
+    std::unique_ptr<ProcessHandle> first, second;
+    CHECK(host->spawn(spec, {}, first).is_ok());
+
+    HandoverProcessState held;
+    CHECK(first->detach_for_handover(held).is_ok());
+    CHECK(host->adopt(held, first).is_ok());
+    // Model an ambient descriptor that a launcher must not pass to any new driver.
+    // dup deliberately makes a copy without FD_CLOEXEC.
+    const int ambient_writer = ::dup(held.stdin_fd);
+    CHECK(ambient_writer >= 0);
+    const Status spawned = host->spawn(spec, {}, second);
+    const int closed = ::close(ambient_writer);
+    CHECK(spawned.is_ok());
+    CHECK(closed == 0);
+
+    CHECK(first->close_stdin().is_ok());
+    std::vector<std::string> lines;
+    bool first_eof = false;
+    for (int i = 0; i < 50 && !first_eof; ++i) {
+        CHECK(first->read_lines(100, lines, first_eof).is_ok());
+    }
+
+    const bool second_running = !second->poll_exit().exited;
+    CHECK(second->write_line("second driver still answers").is_ok());
+    std::vector<std::string> echoed;
+    bool second_eof = false;
+    for (int i = 0; i < 50 && echoed.empty() && !second_eof; ++i) {
+        CHECK(second->read_lines(100, lines, second_eof).is_ok());
+        echoed.insert(echoed.end(), lines.begin(), lines.end());
+    }
+
+    second.reset();
+    first.reset();
+    host->reap_at_close();
+    CHECK(second_running && !second_eof && echoed == std::vector<std::string>{"second driver still answers"});
+    CHECK(first_eof);
+}
+
+void test_posix_spawn_preserves_named_descriptor() {
+    int source[2];
+    CHECK(::pipe(source) == 0);
+    const int named_read = ::fcntl(source[0], F_DUPFD_CLOEXEC, 32);
+    CHECK(named_read >= 32);
+    CHECK(::close(source[0]) == 0);
+    constexpr char marker[] = "named descriptor marker\n";
+    const auto written = ::write(source[1], marker, sizeof(marker) - 1);
+    CHECK(::close(source[1]) == 0);
+    CHECK(written == static_cast<ssize_t>(sizeof(marker) - 1));
+
+    auto host = make_posix_process_host();
+    HarnessLaunchSpec spec;
+    spec.argv = {"/bin/cat", "/dev/fd/" + std::to_string(named_read)};
+    std::unique_ptr<ProcessHandle> proc;
+    const Status spawned = host->spawn(spec, {named_read}, proc);
+    const int parent_flags = ::fcntl(named_read, F_GETFD);
+    CHECK(::close(named_read) == 0);
+    CHECK(spawned.is_ok());
+
+    std::vector<std::string> lines, output;
+    bool eof = false;
+    for (int i = 0; i < 50 && !eof; ++i) {
+        CHECK(proc->read_lines(100, lines, eof).is_ok());
+        output.insert(output.end(), lines.begin(), lines.end());
+    }
+    proc.reset();
+    host->reap_at_close();
+    CHECK(parent_flags >= 0 && (parent_flags & FD_CLOEXEC) != 0);
+    CHECK(eof && output == std::vector<std::string>{"named descriptor marker"});
+}
 
 void test_posix_handover_preserves_partial_stdout() {
     TempDir tmp("handover-stdout");
@@ -2298,7 +2386,8 @@ void test_posix_handover_preserves_partial_stdout() {
     std::unique_ptr<ProcessHandle> duplicate;
     CHECK(host->adopt(repeated_claim, duplicate).code() == Status::Code::Refused);
     CHECK(!duplicate);
-    CHECK(proc->write_line("continue").is_ok());
+    const ProcessWriteResult written = proc->write_line_with_evidence("continue");
+    CHECK(written.status.is_ok() && !written.definitely_unwritten);
 
     std::vector<std::string> output;
     for (int i = 0; i < 50 && !eof; ++i) {
@@ -2564,13 +2653,15 @@ void test_codex_failed_turn_keeps_driver_and_child() {
         R"({"method":"turn/completed","params":{"threadId":"root","turn":{"id":"second","status":"completed"}}})");
     poll(1005);
     const auto* recovered = mgr->session(cfg.session_id);
-    CHECK(recovered->open_turn == 0 && recovered->child_count == 0);
+    // The agent ended in the turn and the AI did not wait for it: its result opens the wake after it (own_turn_test).
+    CHECK(recovered->open_turn == 3 && recovered->open_turn_is_wake && recovered->child_count == 0);
     CHECK(!recovered->last_turn_errored && recovered->last_error_message.empty());
     CHECK(recovered->transcript.back().text == "Recovered");
     CHECK(mgr->driver_pid(cfg.session_id) == pid);
     CHECK(host.spawned_specs().size() == 1);
     CHECK(methods == (std::vector<std::string>{"initialize", "initialized", "account/read", "thread/start",
-                                                "thread/goal/get", "model/list", "turn/start", "turn/start"}));
+                                                "thread/goal/get", "model/list", "turn/start", "turn/start",
+                                                "turn/start"}));
 }
 
 void test_codex_boot_waits_for_thread_before_first_prompt() {
@@ -3627,6 +3718,124 @@ void test_r250_antigravity_back_to_back_steer_fifo_no_midflight_cancel() {
     std::printf("  PASS test_r250_antigravity_back_to_back_steer_fifo_no_midflight_cancel\n");
 }
 
+void test_antigravity_ordered_stop_keeps_unwritten_peer_steers(bool scrub) {
+    class TestRedactor final : public TurnStreamRedactor {
+    public:
+        std::string feed(std::string_view chunk) override {
+            constexpr std::string_view marker = "synthetic-mask";
+            std::string text(chunk);
+            if (const auto at = text.find(marker); at != std::string::npos) {
+                text.replace(at, marker.size(), "[masked]");
+            }
+            return text;
+        }
+        std::string finish() override { return {}; }
+        bool mark_cut() override { return false; }
+        std::vector<std::size_t> take_cuts() override { return {}; }
+        bool holds_input() const override { return false; }
+    };
+
+    const TempDir tmp("agy-stop-steers");
+    st::MemFs fs;
+    std::unique_ptr<st::Store> store;
+    CHECK(st::Store::open(fs, "agy-stop-steers", st::OpenOptions{}, store).is_ok());
+
+    std::vector<std::string> prompts;
+    MockProcessHost host([&](std::string_view line) -> std::vector<std::string> {
+        if (line.find("session/prompt") != std::string_view::npos) prompts.emplace_back(line);
+        if (line.find("session/load") != std::string_view::npos) {
+            return {R"({"jsonrpc":"2.0","id":2,"result":{"sessionId":"agy-session"}})"};
+        }
+        return {};
+    });
+    constexpr const char* sid = "agy-stop-steers";
+    const char* in_flight = scrub ? "peer steer already written synthetic-mask" : "peer steer already written";
+    const char* first_waiting = scrub ? "first unwritten peer steer synthetic-mask" : "first unwritten peer steer";
+    const char* first_stored = scrub ? "first unwritten peer steer [masked]" : first_waiting;
+    constexpr const char* second_waiting = "second unwritten peer steer";
+    const char* next_prompt = scrub ? "queued person prompt synthetic-mask" : "queued person prompt";
+    const char* next_stored = scrub ? "queued person prompt [masked]" : next_prompt;
+    constexpr const char* go_on = "The session was interrupted. Please continue";
+    std::unique_ptr<DriverSessionManager> mgr;
+    CHECK(open_test_mgr(*store, host, sid, tmp.path.string(), mgr).is_ok());
+    if (scrub) mgr->set_turn_redactor_factory([] { return std::make_unique<TestRedactor>(); });
+
+    SessionConfig cfg;
+    cfg.session_id = sid;
+    cfg.ai_name = "ada";
+    cfg.harness = Harness::Antigravity;
+    cfg.binary = "/bin/agy";
+    cfg.account_home = tmp.path.string();
+    cfg.project_dir = tmp.path.string();
+    cfg.include_project_tools = false;
+    CHECK(mgr->create_or_update_session(cfg).is_ok());
+    open_vendor_session(*mgr, host, sid, "agy-session", 1000);
+    CHECK(mgr->submit_prompt(sid, "original open prompt", nullptr, false, 1100).is_ok());
+    host.enqueue_stdout_all(
+        R"({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"agy-session","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Checking the result."}}}})");
+    CHECK(mgr->poll_session(sid, 0, 1200).is_ok());
+    CHECK(mgr->poll_session(sid, 0, 1500).is_ok());  // The open prompt is ready for a steer.
+
+    CHECK(mgr->steer_bus_turn(sid, in_flight, BusGive{41, 1}).is_ok());
+    CHECK(mgr->steer_bus_turn(sid, first_waiting, BusGive{41, 2}).is_ok());
+    CHECK(mgr->steer_bus_turn(sid, second_waiting, BusGive{41, 3}).is_ok());
+    CHECK(mgr->submit_prompt(sid, next_prompt, nullptr, false, 1510).is_ok());
+    CHECK(prompts.size() == 2 && prompts.back().find(in_flight) != std::string::npos);
+    CHECK(prompts.back().find("nexus-steer-1") != std::string::npos);
+    CHECK(mgr->session(sid)->in_flight_steers.size() == 1);
+    CHECK(mgr->session(sid)->pending_steers.size() == 2);
+    CHECK(mgr->session(sid)->pending_steers[0].text == first_waiting);
+    CHECK(mgr->session(sid)->pending_steers[1].text == second_waiting);
+    // An ordinary queued prompt is already scrubbed. The pending steer keeps its transport text while it is live.
+    CHECK(mgr->session(sid)->queue.size() == 1 && mgr->session(sid)->queue.front().text == next_stored);
+
+    std::uint64_t now = 1600;
+    mgr->end_drivers([&] { return now; }, [&](int ms) {
+        now += static_cast<std::uint64_t>(ms);
+        host.exit_all(0);
+    });
+    mgr->shutdown();
+    mgr.reset();
+    CHECK(prompts.size() == 2);
+    CHECK(open_test_mgr(*store, host, sid, tmp.path.string(), mgr, {}, ++now).is_ok());
+    CHECK(mgr->session(sid)->open_turn == 0);
+    const auto& queue = mgr->session(sid)->queue;
+    CHECK(queue.size() == 4);
+    CHECK(queue[0].is_wake && queue[0].text == go_on);
+    CHECK(queue[1].is_peer && queue[1].text == first_stored);
+    CHECK(queue[2].is_peer && queue[2].text == second_waiting);
+    CHECK(!queue[3].is_peer && !queue[3].is_wake && queue[3].text == next_stored);
+
+    // Let the normal owed-work path load the saved vendor session. Finish each request using its actual wire ID.
+    for (int tick = 0; tick < 5 && prompts.size() == 2; ++tick) CHECK(mgr->poll_session(sid, 0, ++now).is_ok());
+    std::size_t expected_count = 3;
+    for (const char* expected : {go_on, first_stored, second_waiting, next_stored}) {
+        CHECK(prompts.size() == expected_count);
+        ++expected_count;
+        CHECK(prompts.back().find(expected) != std::string::npos);
+        CHECK(mgr->session(sid)->open_turn != 0);
+        JsonValue request;
+        CHECK(parse_json(prompts.back(), request).is_ok());
+        const auto id = request.get_u64("id");
+        CHECK(id.has_value());
+        host.enqueue_stdout_all(R"({"jsonrpc":"2.0","id":)" + std::to_string(*id) +
+                                R"(,"result":{"stopReason":"end_turn"}})");
+        CHECK(mgr->poll_session(sid, 0, ++now).is_ok());
+    }
+    CHECK(prompts.size() == 6 && mgr->session(sid)->queue.empty() && mgr->session(sid)->open_turn == 0);
+    for (const char* body : {in_flight, first_stored, second_waiting, next_stored}) {
+        CHECK(std::count_if(prompts.begin(), prompts.end(), [body](const auto& line) {
+            return line.find(body) != std::string::npos;
+        }) == 1);
+    }
+    if (scrub) {
+        // The only unmasked wire occurrence belongs to the live steer sent before shutdown.
+        CHECK(std::count_if(prompts.begin(), prompts.end(), [](const auto& line) {
+            return line.find("synthetic-mask") != std::string::npos;
+        }) == 1);
+    }
+}
+
 void test_r251_antigravity_agents_manage_subagents_kill_and_kill_all() {
     HarnessAdapter agy(Harness::Antigravity);
     std::vector<proto::DriverMessage> evs;
@@ -3876,7 +4085,8 @@ void test_v1_0_38_to_42_ports_and_slice2_inline_fixes() {
         CHECK(mgr->create_or_update_session(cfg_closed).is_ok());
         CHECK(mgr->load_instructions_and_room("s-closed", ireq).is_ok());
         CHECK(mgr->start_driver("s-closed").is_ok());  // the start writes the room, from the text it composes
-        const std::string worker_closed = read_text_file(room_default / "room/.agents/agents/nexus-worker/agent.md");
+        const std::string worker_closed = read_text_file(room_default / "room/tab-s-closed/.agents/agents/nexus-worker/agent.md");
+        CHECK(!worker_closed.empty());
         CHECK(worker_closed.find("Use nexus_bus_send") == std::string::npos);
 
         SessionConfig cfg_open;
@@ -3890,7 +4100,8 @@ void test_v1_0_38_to_42_ports_and_slice2_inline_fixes() {
         CHECK(mgr->create_or_update_session(cfg_open).is_ok());
         CHECK(mgr->load_instructions_and_room("s-open", ireq).is_ok());
         CHECK(mgr->start_driver("s-open").is_ok());
-        const std::string worker_open = read_text_file(room_enabled / "room/.agents/agents/nexus-worker/agent.md");
+        const std::string worker_open = read_text_file(room_enabled / "room/tab-s-open/.agents/agents/nexus-worker/agent.md");
+        CHECK(!worker_open.empty());
         CHECK(worker_open.find("Use nexus_bus_send") != std::string::npos);
         // The committed definition and its home line reach the worker; the AI's own sub-agent line does not.
         CHECK(worker_open.find("Committed README.") != std::string::npos);
@@ -4110,7 +4321,7 @@ void test_v1_0_38_to_42_ports_and_slice2_inline_fixes() {
         // Chat-only mode removes staged agent files:
         CHECK(write_muse_room(mtmp.path.string(), false).is_ok());
         CHECK(write_grok_room((mtmp.path / "grok_home").string(), true).is_ok());
-        CHECK(std::filesystem::exists(mtmp.path / "grok_home" / "nexus-bus-agent.md"));
+        CHECK(std::filesystem::exists(mtmp.path / "grok_home" / "room" / "nexus-bus-agent.md"));
         CHECK(std::filesystem::exists(mtmp.path / "grok_home" / ".grok" / "agents" / "nexus-worker.md"));
         CHECK(!fs::exists(mtmp.path / "room" / ".agents" / "agents" / "general-purpose.md"));
     }
@@ -5532,13 +5743,17 @@ void test_h3_large_prompt_and_write_failure_rollback() {
     }
 #endif
 
-    // 2b. Failing write_line (broken pipe / OS error) MUST roll back open_turn to 0 and not wedge!
+    // 2b. A write rejected before any bytes are accepted rolls back open_turn to 0.
     {
         class FailingWriteHandle final : public ProcessHandle {
         public:
             bool fail_write = true;
-            Status write_line(std::string_view) override {
-                return fail_write ? Status::failed("simulated EPIPE") : Status::ok();
+            Status write_line(std::string_view line) override {
+                return write_line_with_evidence(line).status;
+            }
+            ProcessWriteResult write_line_with_evidence(std::string_view) override {
+                if (fail_write) return {Status::failed("simulated EPIPE"), true};
+                return {Status::ok()};
             }
             Status close_stdin() override { return Status::ok(); }
             Status read_lines(int, std::vector<std::string>& lines_out, bool& eof_out) override {
@@ -5693,11 +5908,14 @@ void test_h3_large_prompt_and_write_failure_rollback() {
             std::vector<std::string> written;
             std::vector<std::string> stdout_lines;  // what the harness says next (the session open's answer)
             Status write_line(std::string_view line) override {
+                return write_line_with_evidence(line).status;
+            }
+            ProcessWriteResult write_line_with_evidence(std::string_view line) override {
                 if (fail_turn && line.find("session/prompt") != std::string_view::npos) {
-                    return Status::failed("simulated turn EPIPE");
+                    return {Status::failed("simulated turn EPIPE"), true};
                 }
                 written.emplace_back(line);
-                return Status::ok();
+                return {Status::ok()};
             }
             Status close_stdin() override { return Status::ok(); }
             Status read_lines(int, std::vector<std::string>& lines_out, bool& eof_out) override {
@@ -5803,11 +6021,14 @@ void test_h3_large_prompt_and_write_failure_rollback() {
         class FailAfterOpenHandle final : public ProcessHandle {
         public:
             st::MemFs* mem_fs = nullptr;
-            Status write_line(std::string_view) override {
+            Status write_line(std::string_view line) override {
+                return write_line_with_evidence(line).status;
+            }
+            ProcessWriteResult write_line_with_evidence(std::string_view) override {
                 // Arms MemFs write failures as write_line fails: the open's own commit has already landed, and the
                 // put-back of the record before it is the write these armed failures refuse.
                 if (mem_fs) mem_fs->fail_next_write(4);
-                return Status::failed("simulated EPIPE");
+                return {Status::failed("simulated EPIPE"), true};
             }
             Status close_stdin() override { return Status::ok(); }
             Status read_lines(int, std::vector<std::string>& lines_out, bool& eof_out) override {
@@ -5914,12 +6135,16 @@ namespace pr1280 {
 
 class ScriptedHandle final : public ProcessHandle {
 public:
-    ScriptedHandle(const bool* fail, int* attempts) : fail_(fail), attempts_(attempts) {}
+    ScriptedHandle(const bool* fail, int* attempts, const bool* definitely_unwritten)
+        : fail_(fail), attempts_(attempts), definitely_unwritten_(definitely_unwritten) {}
     Status write_line(std::string_view line) override {
+        return write_line_with_evidence(line).status;
+    }
+    ProcessWriteResult write_line_with_evidence(std::string_view line) override {
         ++*attempts_;
-        if (*fail_) return Status::failed("simulated EPIPE");
+        if (*fail_) return {Status::failed("simulated EPIPE"), *definitely_unwritten_};
         written.emplace_back(line);
-        return Status::ok();
+        return {Status::ok()};
     }
     Status close_stdin() override { return Status::ok(); }
     Status read_lines(int, std::vector<std::string>& lines_out, bool& eof_out) override {
@@ -5935,15 +6160,17 @@ public:
 private:
     const bool* fail_;
     int* attempts_;
+    const bool* definitely_unwritten_;
 };
 
 class ScriptedHost final : public ProcessHost {
 public:
     bool fail_writes = false;
+    bool writes_definitely_unwritten = true;
     int write_attempts = 0;  // every write_line, failed or not: one try per event, never a hot loop
     ScriptedHandle* last = nullptr;
     Status spawn(const HarnessLaunchSpec&, const std::vector<int>&, std::unique_ptr<ProcessHandle>& out) override {
-        auto h = std::make_unique<ScriptedHandle>(&fail_writes, &write_attempts);
+        auto h = std::make_unique<ScriptedHandle>(&fail_writes, &write_attempts, &writes_definitely_unwritten);
         last = h.get();
         out = std::move(h);
         return Status::ok();
@@ -6364,6 +6591,111 @@ void test_pr1280_failed_open_keeps_queue_steers_and_no_phantom() {
     std::printf("  PASS test_pr1280_failed_open_keeps_queue_steers_and_no_phantom\n");
 }
 
+void test_direct_queued_write_requires_evidence_to_retry() {
+    constexpr const char* first = "first waiting prompt";
+    constexpr const char* later = "second waiting prompt";
+    for (const bool definitely_unwritten : {true, false}) {
+        pr1280::Rig r("/direct-queued-write", Harness::Mock);
+        CHECK(r.mgr->submit_prompt("s", "open a turn").is_ok());
+        CHECK(r.mgr->submit_prompt("s", first).is_ok());
+        CHECK(r.mgr->submit_prompt("s", later).is_ok());
+        CHECK(r.snap().open_turn == 1 && r.snap().queue.size() == 2);
+        const auto pid = r.mgr->driver_pid("s");
+        CHECK(pid > 0);
+        const int attempts = r.host.write_attempts;
+
+        r.host.fail_writes = true;
+        r.host.writes_definitely_unwritten = definitely_unwritten;
+        const Status result = r.feed(pr1280::mock_done(1), 2000);
+        CHECK(r.host.write_attempts == attempts + 1);
+        CHECK(r.snap().open_turn == 0);
+        const auto check_queue = [&](const SessionSnapshot& snap) {
+            CHECK(snap.queue.size() == (definitely_unwritten ? 2u : 1u));
+            CHECK(!snap.queue.empty() && snap.queue.front().text == (definitely_unwritten ? first : later));
+            CHECK(!snap.queue.empty() && snap.queue.back().text == later);
+        };
+        check_queue(r.snap());
+        st::Bytes raw;
+        SessionSnapshot saved;
+        CHECK(r.store->try_get_bytes(DriverSessionManager::kSessionKind, "s", raw));
+        CHECK(decode_session_record(st::ByteSpan(raw), saved).is_ok());
+        CHECK(saved.open_turn == 0);
+        check_queue(saved);
+
+        constexpr const char* uncertain = "Delivery could not be confirmed.";
+        if (definitely_unwritten) {
+            CHECK(!result.is_ok());
+            CHECK(r.mgr->driver_pid("s") == pid && r.snap().driver_alive);
+            CHECK(r.snap().last_error_message.find(uncertain) == std::string::npos);
+        } else {
+            CHECK(r.mgr->driver_pid("s") == -1 && !r.snap().driver_alive);
+            CHECK(r.snap().last_error_message.find(uncertain) != std::string::npos);
+            CHECK(saved.last_error_message.find(uncertain) != std::string::npos);
+        }
+
+        r.host.fail_writes = false;
+        CHECK(r.mgr->admin_start("s", true, 2100).is_ok());
+        CHECK(r.snap().open_turn != 0 && r.host.write_attempts == attempts + 2);
+        CHECK(r.host.last->written.back().find(definitely_unwritten ? first : later) != std::string::npos);
+        CHECK(r.host.last->written.back().find(definitely_unwritten ? later : first) == std::string::npos);
+        if (definitely_unwritten) {
+            CHECK(r.feed(pr1280::mock_done(r.snap().open_turn), 2200).is_ok());
+            CHECK(r.host.write_attempts == attempts + 3);
+            CHECK(r.host.last->written.back().find(later) != std::string::npos);
+        }
+        CHECK(r.snap().queue.empty());
+    }
+}
+
+void test_muse_waiting_steer_requires_a_recoverable_prompt_frame() {
+    const TempDir tmp("muse-steer-frame");
+    st::MemFs fs;
+    std::unique_ptr<st::Store> store;
+    CHECK(st::Store::open(fs, "muse-steer-frame", st::OpenOptions{}, store).is_ok());
+
+    std::size_t steer_writes = 0;
+    MockProcessHost host([&](std::string_view line) -> std::vector<std::string> {
+        if (line.find("turn/steer") != std::string_view::npos) ++steer_writes;
+        return {};
+    });
+    constexpr const char* sid = "muse-steer-frame";
+    constexpr const char* vendor_sid = "muse-session";
+    std::unique_ptr<DriverSessionManager> mgr;
+    CHECK(open_test_mgr(*store, host, sid, tmp.path.string(), mgr).is_ok());
+    SessionConfig cfg;
+    cfg.session_id = sid;
+    cfg.ai_name = "ada";
+    cfg.harness = Harness::Muse;
+    cfg.binary = "/bin/muse";
+    cfg.account_home = tmp.path.string();
+    cfg.project_dir = tmp.path.string();
+    cfg.include_project_tools = false;
+    CHECK(mgr->create_or_update_session(cfg).is_ok());
+    open_vendor_session(*mgr, host, sid, vendor_sid, 1000);
+
+    std::uint64_t turn = 0;
+    CHECK(mgr->submit_prompt(sid, "begin a turn", &turn, false, 1100).is_ok());
+    CHECK(turn != 0 && mgr->session(sid)->open_turn == turn);
+    // Muse has not yet supplied a turn ID for steering. A short peer steer is accepted and still unwritten.
+    CHECK(mgr->steer_bus_turn(sid, "small pending steer", BusGive{41, 1}).is_ok());
+    CHECK(steer_writes == 0 && mgr->session(sid)->pending_steers.size() == 1);
+
+    const std::size_t cap = max_write_line_bytes(Harness::Muse);
+    // Six JSON bytes per control byte, twice in turn/start because Muse also sends displayText.
+    const std::string text(cap / 12, '\x01');
+    {
+        HarnessAdapter wire(Harness::Muse);
+        CHECK(wire.encode_steer(proto::kMaxInteger, turn, 2, vendor_sid, text).size() <= cap);
+        CHECK(wire.encode_turn_start(proto::kMaxInteger, turn, vendor_sid, text).size() > cap);
+    }
+
+    // Acceptance would leave a steer the server could not recover as a queued prompt.
+    CHECK(!mgr->steer_bus_turn(sid, text, BusGive{41, 2}).is_ok());
+    CHECK(mgr->bus_given(41).attempt == 1);
+    CHECK(steer_writes == 0 && mgr->session(sid)->pending_steers.size() == 1);
+    CHECK(mgr->session(sid)->pending_steers.front().text == "small pending steer");
+}
+
 void test_sigpipe_on_exited_driver_does_not_kill_server_c3() {
 #if !defined(_WIN32)
     auto host = make_posix_process_host();
@@ -6389,11 +6721,13 @@ void test_sigpipe_on_exited_driver_does_not_kill_server_c3() {
     CHECK(observed == 0);
     CHECK(info.si_pid != 0);
     CHECK(proc->poll_exit().exited);
-    // Writing to the dead child's stdin MUST return Failed (EPIPE), never kill the process with SIGPIPE (141)!
-    const Status ws = proc->write_line(R"({"kind":"prompt","text":"after-exit"})");
-    CHECK(!ws.is_ok());
-    CHECK(ws.code() == Status::Code::Failed);
-    CHECK(ws.message().find("EPIPE") != std::string::npos);
+    // The first write to the dead child's stdin fails before a byte can cross the pipe.
+    // The failed write also closes the parent descriptor, so a second line is known unwritten too.
+    const ProcessWriteResult broken = proc->write_line_with_evidence(R"({"kind":"prompt","text":"after-exit"})");
+    CHECK(broken.status.code() == Status::Code::Failed && broken.definitely_unwritten);
+    CHECK(broken.status.message().find("EPIPE") != std::string::npos);
+    const ProcessWriteResult closed = proc->write_line_with_evidence(R"({"kind":"prompt","text":"after-close"})");
+    CHECK(closed.status.code() == Status::Code::Failed && closed.definitely_unwritten);
     std::printf("  PASS test_sigpipe_on_exited_driver_does_not_kill_server_c3\n");
 #endif
 }
@@ -7975,8 +8309,7 @@ void test_h20_corrupt_session_quarantined_without_bricking_open() {
 }
 
 // Row 1.14: driver_base_env's rules, value by value. The engine's environment is a map read only through the lookup,
-// which records every name it is asked for: never one outside PATH, USER, LOGNAME, SHELL and TERM, and for the rpc
-// harnesses none at all.
+// which records every name it is asked for. Codex asks for PATH alone on POSIX.
 void test_driver_base_env_rules() {
     std::vector<std::string> asked;
     auto lookup_over = [&asked](std::map<std::string, std::string> engine) {
@@ -8006,8 +8339,8 @@ void test_driver_base_env_rules() {
         CHECK((asked_set == std::set<std::string>{"LOGNAME", "PATH", "SHELL", "TERM", "USER"}));
         CHECK(asked.size() == 5);
     }
-    // Codex, Grok, Antigravity and Muse, admin or walled: v1's fixed PATH, nothing else, and the engine not asked.
-    for (const Harness h : {Harness::Codex, Harness::Grok, Harness::Antigravity, Harness::Muse}) {
+    // Grok, Antigravity and Muse keep v1's fixed PATH and ask the engine for nothing.
+    for (const Harness h : {Harness::Grok, Harness::Antigravity, Harness::Muse}) {
         for (const bool admin : {true, false}) {
             asked.clear();
             const auto env = driver_base_env(h, lookup_over(full), admin, reach);
@@ -8021,7 +8354,16 @@ void test_driver_base_env_rules() {
 #endif
         }
     }
-#if !defined(_WIN32)
+    // Codex asks for PATH alone, and keeps its system fallback when no approved entry is present.
+    asked.clear();
+    const auto codex = driver_base_env(Harness::Codex, lookup_over(full), false, reach);
+#if defined(_WIN32)
+    CHECK(asked.empty() && codex.empty());
+#else
+    CHECK(asked == std::vector<std::string>{"PATH"});
+    CHECK((codex == std::map<std::string, std::string>{{"PATH", "/usr/bin:/bin"}}));
+    CHECK(driver_base_env(Harness::Codex, lookup_over({{"PATH", "/outside/bin"}}), false, reach).at("PATH") ==
+          kRpcHarnessPath);
     // No lookup at all: the PATH fallback alone; no USER, LOGNAME, SHELL or TERM made up.
     {
         const auto env = driver_base_env(Harness::Claude, EngineEnvLookup{}, false, reach);
@@ -8115,8 +8457,12 @@ void test_driver_env_allow_list_per_harness_and_seat() {
     const std::string proj = (td.path / "proj").string();
     fs::create_directories(proj);
     const std::string planted_token = "ghp_plantedDriverToken0123456789abcdef";
-    const std::string engine_path = "/opt/homebrew/bin:/Users/person/.cargo/bin:/usr/local/bin:" + proj +
-                                    "/node_modules/.bin:relative/bin:/usr/bin:/bin";
+    const std::string developer = "/Applications/Fixture.app/Contents/Developer";
+    const std::string sdk = (td.path / "sdk").string();
+    fs::create_directories(sdk);
+    const std::string standard_path = "/opt/homebrew/bin:/usr/local/bin:" + proj + "/node_modules/.bin:/usr/bin:/bin";
+    const std::string engine_path = developer + "/usr/bin:" + sdk + "/bin:/Users/person/.cargo/bin:relative/bin:" +
+                                    standard_path;
     const std::map<std::string, std::string> engine = {
         {"PATH", engine_path},
         {"USER", "person"},
@@ -8131,6 +8477,11 @@ void test_driver_env_allow_list_per_harness_and_seat() {
         {"SSH_AUTH_SOCK", "/private/tmp/planted-agent.sock"},
         {"NEXUS_ENGINE_STATE_DIR", "/planted/engine/state"},
         {"HOME", "/Users/person"},
+        {"XDG_CONFIG_HOME", "/fixture/config"},
+        {"XDG_DATA_HOME", "/fixture/data"},
+        {"XDG_CACHE_HOME", "/fixture/cache"},
+        {"XDG_STATE_HOME", "/fixture/state"},
+        {"CLAUDE_CONFIG_DIR", "/fixture/foreign-claude"},
         {"TMPDIR", "/var/folders/planted/T"},
     };
     std::vector<std::string> asked;
@@ -8148,10 +8499,9 @@ void test_driver_env_allow_list_per_harness_and_seat() {
             if (it == engine.end()) return std::nullopt;
             return it->second;
         },
-        {"/usr", "/bin", "/sbin", "/opt/homebrew"});
+        {"/usr", "/bin", "/sbin", "/opt/homebrew"}, {developer});
 
-    // What every driver with an account home gets, whatever its harness: PATH, then HOME and XDG under the account
-    // home, LANG, BROWSER, the temporary and cache directories, and git's and ssh's no-prompt names (row 1.20).
+    // The fixture supplies HOME and XDG for admin Claude. The other launches derive both from the account home.
     const std::set<std::string> common = {
         "BROWSER", "CARGO_HOME", "GOCACHE", "GOENV", "GOMODCACHE", "GOPATH", "HOME", "LANG", "PATH",
         "PIP_CACHE_DIR", "PYTHONPYCACHEPREFIX", "TMPDIR", "TMPPREFIX",
@@ -8183,6 +8533,7 @@ void test_driver_env_allow_list_per_harness_and_seat() {
             cfg.binary = std::string("/opt/vendor/bin/") + c.name;
             cfg.account_home = account_home;
             cfg.project_dir = proj;
+            if (c.harness == Harness::Codex) cfg.read_dirs = {sdk};
             CHECK(mgr->create_or_update_session(cfg).is_ok());
             const std::size_t before = host.spawned_specs().size();
             asked.clear();
@@ -8216,21 +8567,35 @@ void test_driver_env_allow_list_per_harness_and_seat() {
             CHECK(names == expected);
             const std::set<std::string> asked_set(asked.begin(), asked.end());
             if (c.harness == Harness::Claude) {
-                // The engine was asked for these five names, one time each, and no other.
-                CHECK((asked_set == std::set<std::string>{"LOGNAME", "PATH", "SHELL", "TERM", "USER"}));
-                CHECK(asked.size() == 5);
+                std::set<std::string> allowed{"LOGNAME", "PATH", "SHELL", "TERM", "USER"};
+                if (admin) {
+                    allowed.insert({"HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME"});
+                }
+                CHECK(asked_set == allowed && asked.size() == allowed.size());
                 // The admin seat gets the engine's PATH as it is; a walled seat only the entries its wall reads (the
                 // system roots it was given and its own project directory).
-                CHECK(env.at("PATH") ==
-                      (admin ? engine_path
-                             : "/opt/homebrew/bin:/usr/local/bin:" + proj + "/node_modules/.bin:/usr/bin:/bin"));
+                CHECK(env.at("PATH") == (admin ? engine_path : standard_path));
                 CHECK(env.at("USER") == "person");
                 CHECK(env.at("LOGNAME") == "person");
                 CHECK(env.at("SHELL") == "/bin/zsh");
                 CHECK(env.at("TERM") == "xterm-256color");
                 CHECK(env.at("CLAUDE_CODE_TMPDIR") == account_home + "/tmp");
+                CHECK(env.at("CLAUDE_CONFIG_DIR") == account_home + "/.claude");
+            } else if (c.harness == Harness::Codex) {
+                CHECK(asked == std::vector<std::string>{"PATH"});
+                const std::string expected_path =
+                    admin ? engine_path : developer + "/usr/bin:" + sdk + "/bin:" + standard_path;
+                CHECK(env.at("PATH") == expected_path);
+                const auto& argv = host.spawned_specs().back().argv;
+                const auto is_shell_env = [](const std::string& arg) {
+                    return arg.rfind("shell_environment_policy.set=", 0) == 0;
+                };
+                const auto setting = std::find_if(argv.begin(), argv.end(), is_shell_env);
+                CHECK(std::count_if(argv.begin(), argv.end(), is_shell_env) == 1);
+                CHECK(setting != argv.end() && setting->find("PATH=" + JsonValue(expected_path).dump()) !=
+                                                   std::string::npos);
             } else {
-                // v1's rpc harnesses: a fixed PATH, and the engine not asked at all.
+                // The other RPC harnesses keep the fixed PATH.
                 CHECK(asked.empty());
                 CHECK(env.at("PATH") == "/bin:/usr/bin");
             }
@@ -8245,8 +8610,12 @@ void test_driver_env_allow_list_per_harness_and_seat() {
                 CHECK(env.at("GROK_MAX_MCP_OUTPUT_BYTES") == "131072");
                 CHECK(env.at("GROK_AGENT") == "nexus-conversation");
             }
-            // HOME and TMPDIR stay the account's, never the engine's.
-            CHECK(env.at("HOME") == account_home);
+            const bool uses_login_home = c.harness == Harness::Claude && admin;
+            CHECK(env.at("HOME") == (uses_login_home ? engine.at("HOME") : account_home));
+            CHECK(env.at("XDG_CONFIG_HOME") == (uses_login_home ? engine.at("XDG_CONFIG_HOME") : account_home + "/.config"));
+            CHECK(env.at("XDG_DATA_HOME") == (uses_login_home ? engine.at("XDG_DATA_HOME") : account_home + "/.local/share"));
+            CHECK(env.at("XDG_CACHE_HOME") == (uses_login_home ? engine.at("XDG_CACHE_HOME") : account_home + "/.cache"));
+            CHECK(env.at("XDG_STATE_HOME") == (uses_login_home ? engine.at("XDG_STATE_HOME") : account_home + "/.local/state"));
             CHECK(env.at("TMPDIR").rfind(account_home + "/", 0) == 0);
         }
     }
@@ -8309,7 +8678,7 @@ void test_codex_shell_gets_no_keychain_names() {
         "shell_environment_policy.set={GIT_ASKPASS=\"/usr/bin/false\", GIT_CONFIG_COUNT=\"1\", "
         "GIT_CONFIG_KEY_0=\"credential.helper\", GIT_CONFIG_VALUE_0=\"\", GIT_TERMINAL_PROMPT=\"0\", "
         "SSH_ASKPASS=\"/usr/bin/false\"}";
-    CHECK(codex_shell_no_keychain_setting() == want);
+    CHECK(codex_shell_git_setting({}) == want);
     auto given_once = [&](const std::vector<std::string>& argv) {
         std::size_t n = 0;
         for (std::size_t i = 0; i < argv.size(); ++i) {
@@ -8696,6 +9065,73 @@ void test_fail_closed_without_a_wall() {
     CHECK(mgr->start_driver("admin-seat").is_ok());
     CHECK(host.spawned_specs().size() == 2);
 
+#if !defined(_WIN32)
+    // All five harnesses need a wall for ordinary seats. The three room harnesses also need one for admins.
+    TempDir vendor_fixture("vendor-wall");
+    struct WallCase {
+        Harness harness;
+        bool admin;
+    };
+    const WallCase cases[] = {
+        {Harness::Claude, false}, {Harness::Codex, false}, {Harness::Antigravity, false},
+        {Harness::Grok, false},   {Harness::Muse, false},  {Harness::Antigravity, true},
+        {Harness::Grok, true},    {Harness::Muse, true},
+    };
+    for (const auto& seat : cases) {
+        const Harness harness = seat.harness;
+        const std::string vendor(harness_name(harness));
+        SessionConfig vendor_cfg = seat.admin ? admin_cfg : cfg;
+        vendor_cfg.harness = harness;
+        vendor_cfg.session_id = (seat.admin ? "admin-" : "walled-") + vendor;
+        vendor_cfg.binary = "/test/bin/" + vendor;
+        vendor_cfg.account_home = (vendor_fixture.path / vendor_cfg.session_id / "seat").string();
+        vendor_cfg.project_dir = (vendor_fixture.path / "checkout").string();
+        vendor_cfg.include_project_tools = false;
+        fs::create_directories(vendor_cfg.account_home);
+        fs::create_directories(vendor_cfg.project_dir);
+        CHECK(mgr->create_or_update_session(vendor_cfg).is_ok());
+        CHECK(mgr->seat_is_admin(vendor_cfg.ai_name) == seat.admin);
+        const auto spawns_before = host.spawned_specs().size();
+        const Status without_wall = mgr->start_driver(vendor_cfg.session_id);
+        CHECK(without_wall.code() == st::Status::Code::Refused);
+        CHECK(host.spawned_specs().size() == spawns_before);
+        CHECK(!mgr->session(vendor_cfg.session_id)->durable_live);
+
+        // An installed wrapper that reports success without changing argv must fail before spawn or persistence.
+        int noop_calls = 0;
+        mgr->set_wall_wrapper([&](const SessionConfig&, const HarnessLaunchOptions& options,
+                                  std::vector<std::string>&, std::vector<int>&) {
+            CHECK(options.harness == harness && options.walled_by_engine);
+            ++noop_calls;
+            return Status::ok();
+        });
+        const Status noop = mgr->start_driver(vendor_cfg.session_id);
+        CHECK(noop_calls == 1);
+        CHECK(noop.code() == st::Status::Code::Refused);
+        CHECK(noop.message().find("returned without wrapping") != std::string::npos);
+        CHECK(host.spawned_specs().size() == spawns_before);
+        CHECK(!mgr->session(vendor_cfg.session_id)->driver_alive);
+        CHECK(!mgr->session(vendor_cfg.session_id)->durable_live);
+
+        int vendor_wall_calls = 0;
+        mgr->set_wall_wrapper([&](const SessionConfig& session, const HarnessLaunchOptions& options,
+                                  std::vector<std::string>& argv, std::vector<int>&) {
+            CHECK(session.session_id == vendor_cfg.session_id);
+            CHECK(options.harness == harness && options.walled_by_engine);
+            ++vendor_wall_calls;
+            argv.insert(argv.begin(), {"/test/wall-exec", "--"});
+            return Status::ok();
+        });
+        CHECK(mgr->start_driver(vendor_cfg.session_id).is_ok());
+        mgr->set_wall_wrapper(nullptr);
+        CHECK(vendor_wall_calls == 1);
+        CHECK(host.spawned_specs().size() == spawns_before + 1);
+        const auto& argv = host.spawned_specs().back().argv;
+        CHECK(argv.size() >= 3 && argv[0] == "/test/wall-exec" && argv[1] == "--");
+        CHECK(std::find(argv.begin(), argv.end(), vendor_cfg.binary) != argv.end());
+    }
+#endif
+
     std::printf("  PASS test_fail_closed_without_a_wall\n");
 }
 
@@ -8840,6 +9276,67 @@ void test_live_driver_restarts_when_its_wall_changes() {
     CHECK(mgr->create_or_update_session(remodel).is_ok());
     CHECK(host.spawned_specs().size() == 6);
     std::printf("  PASS test_live_driver_restarts_when_its_wall_changes\n");
+}
+
+// A swap across the wall revision must refresh even an otherwise identical launch. A room harness
+// runs behind the wall even for an admin, whereas an admin's own Claude remains outside it.
+void test_handover_refreshes_previous_wall_version() {
+    for (const auto harness : {Harness::Claude, Harness::Antigravity}) {
+        TempDir home("wall-refresh");
+        st::MemFs mem;
+        std::unique_ptr<st::Store> store;
+        CHECK(st::Store::open(mem, "wall-refresh", st::OpenOptions{}, store).is_ok());
+        MockProcessHost host;
+        const auto authority = [harness](const std::string&) { return harness == Harness::Antigravity; };
+        std::unique_ptr<DriverSessionManager> mgr;
+        CHECK(open_test_mgr(*store, host, "g", home.path.string(), mgr).is_ok());
+        mgr->set_admin_authority(authority);
+        SessionConfig cfg;
+        cfg.session_id = "refresh";
+        cfg.ai_name = "seat";
+        cfg.harness = harness;
+        cfg.binary = "/bin/fixture";
+        cfg.account_home = (home.path / "account").string();
+        cfg.include_project_tools = false;
+        CHECK(mgr->create_or_update_session(cfg).is_ok());
+        // A process still waiting for its ACP session cannot be handed over.
+        const auto start_ready = [&] {
+            if (harness == Harness::Antigravity) {
+                open_vendor_session(*mgr, host, cfg.session_id, "refresh-acp");
+            } else {
+                CHECK(mgr->start_driver(cfg.session_id).is_ok());
+            }
+        };
+        start_ready();
+        std::map<std::string, HandoverProcessState> held;
+        auto& state = held[cfg.session_id];
+        CHECK(mgr->detach_session_for_handover(cfg.session_id, state).is_ok());
+        mgr.reset();
+
+        // The old manager wrote exactly the same fields except for this final length-prefixed field.
+        constexpr std::string_view version = "7:wall-v2";
+        CHECK(state.launch_key.size() > version.size());
+        const auto offset = state.launch_key.size() - version.size();
+        CHECK(state.launch_key.compare(offset, version.size(), version) == 0);
+        state.launch_key.resize(offset);
+        CHECK(open_swap_test_mgr(*store, host, "g", home.path.string(), held, mgr, {}, 0, authority).is_ok());
+        CHECK(mgr->driver_pid(cfg.session_id) == -1);
+        start_ready();
+        CHECK(mgr->driver_pid(cfg.session_id) != state.pid);
+        CHECK(host.spawned_specs().size() == 2);
+        for (const auto& spec : host.spawned_specs()) {
+            CHECK(!spec.argv.empty() && spec.argv.front() != cfg.binary);
+        }
+
+        // With the new decision intact, a second swap must retain the replacement.
+        std::map<std::string, HandoverProcessState> refreshed;
+        auto& current = refreshed[cfg.session_id];
+        CHECK(mgr->detach_session_for_handover(cfg.session_id, current).is_ok());
+        CHECK(current.launch_key == state.launch_key + std::string(version));
+        mgr.reset();
+        CHECK(open_swap_test_mgr(*store, host, "g", home.path.string(), refreshed, mgr, {}, 0, authority).is_ok());
+        CHECK(mgr->driver_pid(cfg.session_id) == current.pid);
+    }
 }
 
 // #1334 cold read, finding 2, handover: a held driver is adopted only under the decision it was started under, carried
@@ -9954,6 +10451,7 @@ int main(int argc, char** argv) {
             test_fail_closed_without_a_wall();
             test_admin_from_authority_not_record();
             test_live_driver_restarts_when_its_wall_changes();
+            test_handover_refreshes_previous_wall_version();
             test_handover_keeps_only_a_matching_decision();
             test_swap_validates_session_identity_and_launch_settings();
             CHECK(g_checks.load() > 0);
@@ -10009,6 +10507,8 @@ int main(int argc, char** argv) {
         test_r243_seal_growing_text_before_mid_turn_commands();
         test_r249_antigravity_silent_empty_output_and_whitespace_reply_filter();
         test_r250_antigravity_back_to_back_steer_fifo_no_midflight_cancel();
+        test_antigravity_ordered_stop_keeps_unwritten_peer_steers(/*scrub=*/false);
+        test_antigravity_ordered_stop_keeps_unwritten_peer_steers(/*scrub=*/true);
         test_r251_antigravity_agents_manage_subagents_kill_and_kill_all();
         test_zero_alloc_steady_state_line_scanner_and_adversarial();
         test_empty_user_submit_never_opens_or_queues_a_turn();
@@ -10039,12 +10539,15 @@ int main(int argc, char** argv) {
         test_h20_corrupt_session_quarantined_without_bricking_open();
         test_driver_terminal_outcomes_project_matching_turn();
         test_pr1280_failed_open_keeps_queue_steers_and_no_phantom();
+        test_direct_queued_write_requires_evidence_to_retry();
+        test_muse_waiting_steer_requires_a_recoverable_prompt_frame();
         test_pr1280_record_cap_steer_escape_and_wake();
         test_terminal_projection_persists_until_next_turn();
         test_mock_harness_gate(true);
         test_fail_closed_without_a_wall();
         test_admin_from_authority_not_record();
         test_live_driver_restarts_when_its_wall_changes();
+        test_handover_refreshes_previous_wall_version();
         test_handover_keeps_only_a_matching_decision();
         test_swap_validates_session_identity_and_launch_settings();
         test_swap_recovers_lost_or_refused_driver();
@@ -10105,6 +10608,8 @@ int main(int argc, char** argv) {
         test_posix_host_final_stderr_drain();
 #if !defined(_WIN32)
         test_swap_reaps_orphaned_posix_driver();
+        test_posix_spawn_does_not_keep_other_driver_stdin_open();
+        test_posix_spawn_preserves_named_descriptor();
         test_posix_handover_preserves_partial_stdout();
         test_posix_handover_checks_child_ownership();
         test_posix_spawn_no_execvp_env_leak();

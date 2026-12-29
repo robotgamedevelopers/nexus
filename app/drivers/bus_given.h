@@ -33,6 +33,11 @@ inline constexpr std::string_view kBusGivenKind = "driver_bus_given";
 struct BusGive {
     std::uint64_t bus_session = 0;
     std::uint64_t attempt = 0;
+    bool contains_mail = true;  // a self-wake-only attempt is settled by the timer ledger
+    std::uint64_t replay_order = 0;
+    bool stage_replay = false;
+    // A person's stop cancels self-wakes but keeps other mail. Never park both as one opaque prompt.
+    bool must_write_now = false;
 };
 
 enum class BusGivenAs { Sending, Queued };

@@ -209,6 +209,14 @@ void pump_until_lines(engine::UnifiedServerEngine& eng, int fd, std::string& rx,
     }
 }
 
+// The server's side is closed and nothing more was sent. The seat's lane closes it, a moment after the pass that let it
+// go: waited for, 5 s at most.
+bool at_its_end(int fd, int wait_ms = 5000) {
+    struct pollfd p{fd, POLLIN, 0};
+    char c = 0;
+    return ::poll(&p, 1, wait_ms) == 1 && ::recv(fd, &c, 1, MSG_DONTWAIT) == 0;
+}
+
 const std::string* line_with(const std::vector<std::string>& lines, const std::string& needle) {
     for (const auto& l : lines) {
         if (l.find(needle) != std::string::npos) return &l;
@@ -239,9 +247,10 @@ int connect_small_rcvbuf(const std::string& path) {
     return fd;
 }
 
-// A TCP connection (loopback) with unsent data and an hour of SO_LINGER, its peer never reading: whoever closes the
-// last copy of it waits that hour, unless the linger is taken off first. `peer` is the other end, kept open.
-int lingering_tcp(int& listener, int& peer) {
+// A TCP connection (loopback) with unsent data and minutes of SO_LINGER, its peer never reading: whoever closes the
+// last copy of it waits them out, unless the linger is taken off first. `peer` is the other end, kept open.
+// Five minutes: macOS keeps a linger in ticks, 100 a second, in 15 bits, and refuses one that does not fit.
+int lingering_tcp(int& listener, int& peer, int seconds = 300) {
     listener = ::socket(AF_INET, SOCK_STREAM, 0);
     struct sockaddr_in at{};
     at.sin_family = AF_INET;
@@ -262,9 +271,27 @@ int lingering_tcp(int& listener, int& peer) {
     for (int i = 0; i < 4096 && ::write(fd, fill.data(), fill.size()) > 0; ++i) {
     }
     (void)::fcntl(fd, F_SETFL, fl);  // a close waits out the linger only on a blocking socket on some systems
-    struct linger hour{1, 3600};
-    CHECK(::setsockopt(fd, SOL_SOCKET, SO_LINGER, &hour, sizeof(hour)) == 0);
+    struct linger minutes{1, seconds};
+#if defined(SO_LINGER_SEC)
+    const int option = SO_LINGER_SEC;  // macOS counts SO_LINGER itself in ticks, 100 a second
+#else
+    const int option = SO_LINGER;
+#endif
+    CHECK(::setsockopt(fd, SOL_SOCKET, option, &minutes, sizeof(minutes)) == 0);
     return fd;
+}
+
+// The other end was closed with its linger taken off: reset, whatever was still unsent.
+bool reset_within(int peer, int wait_ms) {
+    const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(wait_ms);
+    for (;;) {
+        // Asked for by name: macOS says nothing of a socket it was asked nothing about. It also wakes for the bytes that
+        // wait there unread, with nothing to say, so the wait is in short steps.
+        struct pollfd p{peer, POLLHUP, 0};
+        if (::poll(&p, 1, 0) == 1 && (p.revents & (POLLHUP | POLLERR)) != 0) return true;
+        if (std::chrono::steady_clock::now() >= until) return false;
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
 }
 
 // Sends `bytes` with one descriptor attached, and closes the sender's copy of it.
@@ -300,7 +327,7 @@ void test_per_endpoint_memory_bounds_line_limit_and_stalled_reader() {
                R"({"version":3,"owner":"pat","workspace_org":"robotgamedevelopers",)"
                R"("accounts":[{"name":"fixture","provider":"claude","billing":"subscription"})"
                R"(,{"name":"fixture-codex","provider":"codex","billing":"subscription"},{"name":"fixture-grok","provider":"grok","billing":"subscription"},{"name":"fixture-antigravity","provider":"antigravity","billing":"subscription"},{"name":"fixture-muse","provider":"muse","billing":"subscription"}]})");
-    // Both seats admin=true so both receive live AF_UNIX listening sockets on Linux and macOS.
+    // The admin Claude sessions below use live AF_UNIX listening sockets on Linux and macOS.
     write_file(state_dir / "nexus-config" / "ais.json",
                R"({"version":2,"ais":[)"
                R"({"name":"seat_a","accounts":["fixture","fixture-codex","fixture-grok","fixture-antigravity","fixture-muse"],"admin":true},)"
@@ -311,12 +338,29 @@ void test_per_endpoint_memory_bounds_line_limit_and_stalled_reader() {
     fs::create_directories(root / "work" / "seat_b");
     fs::create_directories(root / "acct" / "seat_a");
     fs::create_directories(root / "acct" / "seat_b");
-    fs::create_directories(root / "acct" / "agy_a");
 
     raise_fd_limit(2048);
 
     ManualTestClock clock(1000);
-    drivers::MockProcessHost host;
+    class TestProcessHost : public drivers::MockProcessHost {
+    public:
+#if defined(__linux__)
+        drivers::Status spawn(const drivers::HarnessLaunchSpec& spec, const std::vector<int>& preserve_fds,
+                              std::unique_ptr<drivers::ProcessHandle>& out) override {
+            if (capture_fds) {
+                for (int fd : preserve_fds) {
+                    const int copy = ::fcntl(fd, F_DUPFD_CLOEXEC, 3);
+                    CHECK(copy >= 0);
+                    inherited.emplace_back(fd, nexus::core::platform::Handle(copy));
+                }
+            }
+            return MockProcessHost::spawn(spec, preserve_fds, out);
+        }
+
+        bool capture_fds = false;
+        std::vector<std::pair<int, nexus::core::platform::Handle>> inherited;
+#endif
+    } host;
     engine::EngineConfig cfg;
     cfg.state_dir = state_dir.string();
     cfg.repo_root = NEXUS_REPO_ROOT;
@@ -1010,8 +1054,7 @@ void test_per_endpoint_memory_bounds_line_limit_and_stalled_reader() {
         CHECK(clients_a() == 3u);
         std::size_t ended = 0;
         for (int fd : fds) {
-            char c = 0;
-            if (fd >= 0 && ::recv(fd, &c, 1, MSG_DONTWAIT) == 0) ++ended;
+            if (fd >= 0 && at_its_end(fd, 1000)) ++ended;
         }
         CHECK(ended == 5u);  // closed at once, never left queued
         CHECK(!seps->wait_for_io(5));  // and nothing is left for the loop to spin on
@@ -1132,8 +1175,7 @@ void test_per_endpoint_memory_bounds_line_limit_and_stalled_reader() {
         for (int p = 0; p < 8 && clients_a() > 0u; ++p) eng.pump_seat_endpoints();
         CHECK(clients_a() == 0u);
         {
-            char c = 0;
-            CHECK(::recv(n_fd, &c, 1, MSG_DONTWAIT) == 0);  // closed, and nothing was sent
+            CHECK(at_its_end(n_fd));  // closed, and nothing was sent
         }
         ::close(n_fd);
 
@@ -1142,7 +1184,10 @@ void test_per_endpoint_memory_bounds_line_limit_and_stalled_reader() {
         CHECK(w_fd >= 0);
         eng.pump_seat_endpoints();
         wait_job = 0;
-        CHECK(write_line_fd(w_fd, R"({"jsonrpc":"2.0","id":1201,"method":"tools/call","params":{"name":"nexus_child_batch","arguments":{"action":"wait"}}})"));
+        constexpr std::size_t kOpenRequestBytes = 3000;
+        std::string w_call = R"({"jsonrpc":"2.0","id":1201,"method":"tools/call","params":{"name":"nexus_child_batch","arguments":{"action":"wait"}}})";
+        w_call.resize(kOpenRequestBytes, ' ');
+        CHECK(write_line_fd(w_fd, w_call));
         for (int p = 0; p < 8 && wait_job == 0; ++p) eng.pump_seat_endpoints();
         CHECK(wait_job != 0);
         (void)::shutdown(w_fd, SHUT_WR);
@@ -1151,6 +1196,8 @@ void test_per_endpoint_memory_bounds_line_limit_and_stalled_reader() {
             eng.pump_seat_endpoints();
         }
         CHECK(clients_a() == 1u);  // the call is open
+        // It is counted with its request until it is answered, however large that was.
+        CHECK(seps->endpoint_held_bytes("51", false) >= kOpenRequestBytes + SEM::kAlwaysQueuedAnswerBytes);
         broker::BrokerInfraResult done;
         done.ok = true;
         done.text = "waited-1201";
@@ -1335,8 +1382,9 @@ void test_per_endpoint_memory_bounds_line_limit_and_stalled_reader() {
             struct pollfd gone{fd, POLLIN, 0};
             CHECK(::poll(&gone, 1, 1000) == 1);
             ssize_t n = 1;
-            while (n > 0) n = ::recv(fd, &byte, 1, MSG_DONTWAIT);
-            CHECK(n == 0 || errno == ECONNRESET);  // closed by the server
+            struct pollfd until_closed{fd, POLLIN, 0};  // the seat's lane closes it, a moment after the pass
+            while (n > 0 && ::poll(&until_closed, 1, 5000) == 1) n = ::recv(fd, &byte, 1, MSG_DONTWAIT);
+            CHECK(n == 0 || (n < 0 && errno == ECONNRESET));  // closed by the server
             ::close(fd);
         }
         CHECK(!new_ep.mcp_socket.empty() && new_ep.mcp_socket != old_ep.mcp_socket);
@@ -1350,7 +1398,7 @@ void test_per_endpoint_memory_bounds_line_limit_and_stalled_reader() {
         seps->release("61", false);
     }
 
-    // ---- (q) A descriptor sent with a request, a socket whose close waits an hour: taken and closed at once, whether
+    // ---- (q) A descriptor sent with a request, a socket whose close waits minutes: taken and closed at once, whether
     //          it was read with the request or still queued when the connection closed ----
     {
         const int cfd = connect_unix_stream(mcp_a->mcp_socket);
@@ -1364,18 +1412,82 @@ void test_per_endpoint_memory_bounds_line_limit_and_stalled_reader() {
         std::vector<std::string> lines;
         pump_until_lines(eng, cfd, rx, lines, 1, 200);
         CHECK(lines.size() == 1u && lines[0].find("\"id\":8") != std::string::npos);
-        const int second = lingering_tcp(l2, p2);
+        CHECK(reset_within(p1, 5000));
+        const int second = lingering_tcp(l2, p2, 20);  // longer than the bound below, and over by itself where a close waits it out
         CHECK(send_with_fd(cfd, "x", second));
         seps->release("51", false);  // the last section that uses this endpoint
         CHECK(std::chrono::steady_clock::now() - t0 < std::chrono::seconds(10));
-        for (const int fd : {cfd, l1, p1, l2, p2}) ::close(fd);
+        // The peers first: with them the linger ends, for macOS has the close of cfd wait for what is queued in it.
+        for (const int fd : {p1, p2, l1, l2, cfd}) ::close(fd);
         for (int p = 0; p < 4; ++p) eng.pump_seat_endpoints();
     }
 
-    // ---- (e) Live Antigravity room/.agents/mcp_config.json points to is_child=true Unix socket ----
+    // ---- (r) The same socket inside the one that is passed, where no option can be set on it: the close
+    //          waits out the linger, and only this AI's own closes and reads wait with it ----
     {
-        const fs::path agy_home = root / "acct" / "agy_a";
-        const fs::path mcp_cfg_file = agy_home / "room" / ".agents" / "mcp_config.json";
+        drivers::SessionConfig sa;
+        sa.session_id = "51";
+        sa.ai_name = "seat_a";
+        sa.harness = drivers::Harness::Claude;
+        drivers::DriverSessionManager::SeatMcpBinding a2, b2;
+        CHECK(seps->acquire(sa, /*admin=*/true, /*is_child=*/false, a2).is_ok());
+        drivers::SessionConfig sb = sa;
+        sb.session_id = "62";
+        sb.ai_name = "seat_b";
+        CHECK(seps->acquire(sb, /*admin=*/true, /*is_child=*/false, b2).is_ok());
+        const int cfd = connect_unix_stream(a2.mcp_socket);
+        const int other = connect_unix_stream(b2.mcp_socket);
+        CHECK(cfd >= 0 && other >= 0);
+        eng.pump_seat_endpoints();
+        int l = -1, p = -1, out[2] = {-1, -1};
+        // One deep: a Unix socket that is itself in flight may be closed by Linux's own collector, not by who closes last.
+        CHECK(::socketpair(AF_UNIX, SOCK_STREAM, 0, out) == 0);
+        CHECK(send_with_fd(out[1], "x", lingering_tcp(l, p, 20)));
+        CHECK(send_with_fd(cfd, "{\"jsonrpc\":\"2.0\",\"id\":81,\"method\":\"tools/list\"}\n", out[0]));
+        ::close(out[1]);
+        const auto t0 = std::chrono::steady_clock::now();
+        // The close is on a thread of its own, which a full machine may not have started yet.
+        const auto closing_by = t0 + std::chrono::seconds(5);
+        while (seps->passed_closing("51", false) == 0u && std::chrono::steady_clock::now() < closing_by) eng.pump_seat_endpoints();
+        CHECK(!reset_within(p, 1000));
+        if (seps->passed_closing("51", false) != 1u) {
+            std::fprintf(stderr, "closing %zu, reset %d\n", seps->passed_closing("51", false), reset_within(p, 0) ? 1 : 0);
+        }
+        CHECK(seps->passed_closing("51", false) == 1u);  // its close is waiting, and the loop is not
+        CHECK(write_line_fd(other, batch_call(82)));
+        std::string rx, rx_other;
+        std::vector<std::string> lines, lines_other;
+        pump_until_lines(eng, other, rx_other, lines_other, 1, 200);
+        CHECK(lines_other.size() == 1u && lines_other[0].find("\"id\":82") != std::string::npos);
+        // The connection that passed it goes away too, and its endpoint with it.
+        ::close(cfd);
+        eng.pump_seat_endpoints();
+        seps->release("51", false);
+        const double took = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+        if (took >= 10.0) std::fprintf(stderr, "the loop waited %.1f s for a nested lingering socket\n", took);
+        CHECK(took < 10.0);
+        // The peer gone, the linger ends: the AI's next endpoint is read as before.
+        ::close(p);
+        ::close(l);
+        drivers::DriverSessionManager::SeatMcpBinding a3;
+        CHECK(seps->acquire(sa, /*admin=*/true, /*is_child=*/false, a3).is_ok());
+        const int again = connect_unix_stream(a3.mcp_socket);
+        CHECK(again >= 0 && write_line_fd(again, batch_call(83)));
+        for (int i = 0; i < 5000 && lines.empty(); ++i) {  // bounded: 5 s for the close to end
+            pump_until_lines(eng, again, rx, lines, 1, 1);
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        CHECK(lines.size() == 1u && lines[0].find("\"id\":83") != std::string::npos);
+        ::close(again);
+        ::close(other);
+        seps->release("51", false);
+        seps->release("62", false);
+    }
+
+    // ---- (e) Live Antigravity room MCP configuration uses its child endpoint ----
+    [&] {
+        const fs::path agy_home = state_dir / "harness" / "antigravity" / "seat_a";
+        const fs::path mcp_cfg_file = agy_home / "room" / "tab-53" / ".agents" / "mcp_config.json";
         drivers::SessionConfig s_agy;
         s_agy.session_id = "53";
         s_agy.ai_name = "seat_a";
@@ -1385,25 +1497,80 @@ void test_per_endpoint_memory_bounds_line_limit_and_stalled_reader() {
         s_agy.account_home = agy_home.string();
         s_agy.project_dir = (root / "work" / "seat_a").string();
         s_agy.include_project_tools = true;
-        CHECK(eng.drivers().create_or_update_session(s_agy).is_ok());
-        CHECK(eng.drivers().start_driver("53").is_ok());
+        const auto configured = eng.drivers().create_or_update_session(s_agy);
+        if (!configured.is_ok()) std::fprintf(stderr, "configure Antigravity fixture: %s\n", configured.message().c_str());
+        CHECK(configured.is_ok());
+        if (!configured.is_ok()) return;
+#if defined(__linux__)
+        host.capture_fds = true;
+#endif
+        const auto started = eng.drivers().start_driver("53");
+        if (!started.is_ok()) std::fprintf(stderr, "start Antigravity fixture: %s\n", started.message().c_str());
+        CHECK(started.is_ok());
+#if defined(__linux__)
+        host.capture_fds = false;
+#endif
+        if (!started.is_ok()) return;
         host.enqueue_stdout_all(R"({"jsonrpc":"2.0","id":2,"result":{"sessionId":"agy-live-53"}})");
-        CHECK(eng.drivers().poll_session("53", 0, clock.now_ms()).is_ok());
-        CHECK(fs::is_regular_file(mcp_cfg_file));
+        const auto polled = eng.drivers().poll_session("53", 0, clock.now_ms());
+        if (!polled.is_ok()) std::fprintf(stderr, "poll Antigravity fixture: %s\n", polled.message().c_str());
+        CHECK(polled.is_ok());
+        if (!polled.is_ok()) return;
 
         std::ifstream in(mcp_cfg_file, std::ios::binary);
+        CHECK(in.is_open());
+        if (!in.is_open()) return;
         std::string raw((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
         drivers::JsonValue doc;
-        CHECK(drivers::parse_json(raw, doc).is_ok());
-        const auto* args = doc.get("mcpServers")->get("nexus_project")->get("args")->as_array();
-        CHECK(args != nullptr && !args->empty());
-        const std::string subagent_sock = (args && !args->empty() && args->back().as_string())
-                                              ? *args->back().as_string()
-                                              : "";
+        const auto parsed = drivers::parse_json(raw, doc);
+        CHECK(parsed.is_ok());
+        if (!parsed.is_ok()) return;
+        const auto* servers = doc.get("mcpServers");
+        const auto* server = servers ? servers->get("nexus_project") : nullptr;
+        CHECK(server != nullptr);
+        if (server == nullptr) return;
+        const auto* args_field = server->get("args");
+        const auto* args = args_field ? args_field->as_array() : nullptr;
+        CHECK(args != nullptr);
+        if (args == nullptr) return;
+        std::vector<std::string> configured_args;
+        for (const auto& arg : *args) {
+            const auto* value = arg.as_string();
+            CHECK(value != nullptr);
+            if (value == nullptr) return;
+            configured_args.push_back(*value);
+        }
         const auto* parent_agy = eng.drivers().active_seat_mcp("53");
-        CHECK(parent_agy != nullptr && !subagent_sock.empty() && subagent_sock != parent_agy->mcp_socket);
+        const auto* child_agy = eng.drivers().active_child_seat_mcp("53");
+        CHECK(parent_agy != nullptr && child_agy != nullptr);
+        int sub_fd = -1;
+        if (parent_agy != nullptr && child_agy != nullptr) {
+            CHECK(server->get_str("command").value_or("") == child_agy->mcp_command.command);
+            CHECK(configured_args == child_agy->mcp_command.args);
+            CHECK(configured_args != parent_agy->mcp_command.args);
+#if defined(__linux__)
+            CHECK(parent_agy->mcp_socket.empty() && child_agy->mcp_socket.empty());
+            CHECK(parent_agy->dial_fd.has_value() && child_agy->dial_fd.has_value());
+            if (child_agy->dial_fd.has_value()) {
+                const std::vector<std::string> dial_args{"dial", "--fd", std::to_string(*child_agy->dial_fd)};
+                CHECK(configured_args == dial_args);
+                const auto dial = std::find_if(host.inherited.begin(), host.inherited.end(),
+                                               [&](const auto& fd) { return fd.first == *child_agy->dial_fd; });
+                CHECK(dial != host.inherited.end());
+                if (dial != host.inherited.end() && dial->second.valid()) {
+                    int streams[2] = {-1, -1};
+                    if (::socketpair(AF_UNIX, SOCK_STREAM, 0, streams) == 0) {
+                        CHECK(send_with_fd(dial->second.get(), "d", streams[1]));
+                        sub_fd = streams[0];
+                    }
+                }
+            }
+#else
+            CHECK(!child_agy->mcp_socket.empty() && child_agy->mcp_socket != parent_agy->mcp_socket);
+            sub_fd = connect_unix_stream(child_agy->mcp_socket);
+#endif
+        }
 
-        const int sub_fd = connect_unix_stream(subagent_sock);
         CHECK(sub_fd >= 0);
         if (sub_fd >= 0) {
             CHECK(write_line_fd(
@@ -1414,10 +1581,10 @@ void test_per_endpoint_memory_bounds_line_limit_and_stalled_reader() {
                 eng.pump_seat_endpoints();
                 (void)try_read_line_nonblocking(sub_fd, rx, rep);
             }
-            CHECK(rep.find("child subagents cannot open or append session cairns") != std::string::npos);
+            CHECK(!rep.empty() && rep.find("child subagents") == std::string::npos);  // answered as its AI is
             ::close(sub_fd);
         }
-    }
+    }();
 
     eng.close();
     fs::remove_all(root, ec);
@@ -1541,6 +1708,23 @@ void test_live_unix_socket_roundtrip_and_eof_cancels_async_job() {
     CHECK(got_p1 && pline1.find("\"tools\"") != std::string::npos);
     CHECK(got_p2 && pline2.find("live-rowan-sid-71-child-0") != std::string::npos);
     CHECK(got_c1 && cline1.find("live-rowan-sid-71-child-1") != std::string::npos);
+    // A line that is not UTF-8 is not JSON, answered as v1 answers one, with its id; the connection stays up. So one
+    // seat's broken byte never reaches another AI's answer.
+    CHECK(write_line_fd(cfd, "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":"
+                             "\"nexus_bus_status\",\"arguments\":{\"action\":\"status\",\"text\":\"half \xC3\"}}}"));
+    CHECK(write_line_fd(cfd, R"({"jsonrpc":"2.0","id":5,"method":"ping"})"));
+    std::string refused, pong;
+    bool got_refused = false, got_pong = false;
+    for (int i = 0; i < 400 && !got_pong; ++i) {
+        eng.pump_seat_endpoints();
+        if (!got_refused) got_refused = try_read_line_nonblocking(cfd, crx, refused);
+        if (got_refused) got_pong = try_read_line_nonblocking(cfd, crx, pong);
+        if (!got_pong) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    CHECK(got_refused && refused.find("\"id\":4") != std::string::npos && refused.find("-32700") != std::string::npos);
+    CHECK(refused.find("The request is not JSON ('utf-8' codec can't decode byte 0xc3 in position 126: invalid "
+                       "continuation byte), so it was not run.") != std::string::npos);
+    CHECK(got_pong && pong.find("\"id\":5") != std::string::npos);
     ::close(cfd);
 
     // 2. As v1 (answer_each): the end of the client's stream does not cancel a call still running. It finishes and
@@ -1583,8 +1767,7 @@ void test_live_unix_socket_roundtrip_and_eof_cancels_async_job() {
     {
         struct pollfd ended{pfd, POLLIN, 0};
         CHECK(::poll(&ended, 1, 1000) == 1);
-        char c = 0;
-        CHECK(::recv(pfd, &c, 1, MSG_DONTWAIT) == 0);
+        CHECK(at_its_end(pfd));
     }
     ::close(pfd);
 
@@ -1948,9 +2131,13 @@ void test_walled_driver_end_to_end_linux_and_macos() {
             eng.pump_seat_endpoints();
             CHECK(std::chrono::steady_clock::now() - t0 < std::chrono::seconds(10));
             CHECK(eng.seat_endpoints()->active_client_count("73", false) == 0u);
+            CHECK(reset_within(p, 5000));
             ::close(*dial.owned_child_fd);
-            eng.pump_seat_endpoints();
-            eng.pump_seat_endpoints();
+            for (int i = 0; i < 200; ++i) {  // the passed one is closed on the seat's lane, and then the end is read
+                eng.pump_seat_endpoints();
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            CHECK(eng.seat_endpoints()->passed_closing("73", false) == 0u);
             CHECK(!eng.seat_endpoints()->wait_for_io(20));
             ::close(l);
             ::close(p);

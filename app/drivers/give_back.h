@@ -34,27 +34,32 @@ inline std::size_t give_back_steers(SessionSnapshot& snap, bool stopped_turn,
                                     std::deque<SessionSnapshot::PendingSteer> unwritten, bool goals = false,
                                     std::size_t* goals_back = nullptr) {
     std::deque<SessionSnapshot::QueuedPrompt> back;
-    const auto give = [&](std::string text, bool person, std::optional<std::vector<std::string>> shown) {
+    const auto give = [&](std::string text, bool person, std::optional<std::vector<std::string>> shown, std::uint64_t bus_give) {
         const bool command = person && goals && text.rfind("/goal ", 0) == 0;
         if (command && goals_back != nullptr) ++*goals_back;
         SessionSnapshot::QueuedPrompt again{std::move(text), !person, false, command, std::move(shown)};
         again.command = command;
+        again.give = bus_give;
         back.push_back(std::move(again));
     };
     for (auto& u : untaken) {
         if (stopped_turn && !stop_rule::keptByStop(!u.person)) continue;
         std::optional<std::vector<std::string>> shown;
+        std::uint64_t bus_give = 0;
         if (!u.person) {
             const auto sent = std::find_if(snap.peer_steers_sent.begin(), snap.peer_steers_sent.end(),
-                                           [&](const auto& s) { return s.text == u.text; });
-            if (sent != snap.peer_steers_sent.end()) shown = shown_already(*sent);
+                                           [&](const auto& s) { return s.steer_id == u.steer_id; });
+            if (sent != snap.peer_steers_sent.end()) {
+                shown = shown_already(*sent);
+                bus_give = sent->give;
+            }
         }
-        give(std::move(u.text), u.person, std::move(shown));
+        give(std::move(u.text), u.person, std::move(shown), bus_give);
     }
     for (auto& p : unwritten) {
         if (stopped_turn && !stop_rule::keptByStop(!p.person)) continue;
         auto shown = shown_already(p);
-        give(std::move(p.text), p.person, std::move(shown));
+        give(std::move(p.text), p.person, std::move(shown), p.give);
     }
     // The person who prompted after the stop, before the stopped turn closed, still goes first.
     auto at = snap.queue.begin();

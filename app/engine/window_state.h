@@ -77,7 +77,7 @@ std::string dashboard(const WindowStateInput& in);  // {"home", "reload"}: how o
 std::string text(const WindowStateInput& in);       // {"steps"}: the text scale the person chose, {} for none
 std::string session(const WindowStateInput& in);    // the selected tab's session: {"id", "ai", "hide", "problem", "goal", "credits":
                                                     // {"account", "email", "label", "resets"} while it is out of them, "compacting": true while its
-                                                    // context is compacted}, {} for none
+                                                    // context is compacted, "device_code": what the person types on its sign-in's page}, {} for none
 // What the state cursor shows: the selected tab's session, {"session", "look": "none"|"grey"|"pulse"|"red"|"outline",
 // "agents", "nudges"}, and "others", every other session of the window's tabs, {"session", "look", "agents"}.
 std::string cursor(const WindowStateInput& in);

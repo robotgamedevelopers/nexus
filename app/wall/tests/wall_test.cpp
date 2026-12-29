@@ -73,6 +73,7 @@ struct ScopedUniqueTempDir {
 #include <sys/wait.h>
 #include <unistd.h>
 #if defined(__APPLE__)
+#include <dlfcn.h>
 #include <mach-o/dyld.h>
 #include <mach/mach.h>
 #include <servers/bootstrap.h>
@@ -123,6 +124,25 @@ bool any_detail_contains(const std::vector<Refusal>& refusals, const std::string
     }
     return false;
 }
+
+#if defined(__APPLE__)
+constexpr char kMappingFixtureFile[] = "nexus-wall-mapping-fixture.dylib";
+constexpr int kMappingDenied = 31;
+
+int load_mapping_fixture(const fs::path& directory) {
+    const auto file = directory / kMappingFixtureFile;
+    void* const library = ::dlopen(file.c_str(), RTLD_NOW | RTLD_LOCAL);
+    if (library == nullptr) {
+        const char* const reason = ::dlerror();
+        std::fprintf(stderr, "loading mapping fixture: %s\n", reason ? reason : "no detail");
+        return kMappingDenied;
+    }
+    const auto fixture = reinterpret_cast<int (*)()>(::dlsym(library, "nexus_wall_mapping_fixture"));
+    const bool loaded = fixture != nullptr && fixture() == 42;
+    const int closed = ::dlclose(library);
+    return loaded && closed == 0 ? 0 : 32;
+}
+#endif
 
 int probe_child_main(int argc, char** argv) {
     if (argc < 3 || std::strcmp(argv[1], "--probe") != 0) return -1;
@@ -286,6 +306,7 @@ int probe_child_main(int argc, char** argv) {
     }
 #endif
 #if defined(__APPLE__)
+    if (mode == "load-mapping-fixture" && argc == 4) return load_mapping_fixture(argv[3]);
     if (mode == "mach-lookup" && argc == 4) {
         mach_port_t port = MACH_PORT_NULL;
         const kern_return_t kr = ::bootstrap_look_up(bootstrap_port, argv[3], &port);
@@ -361,6 +382,53 @@ int probe_child_main(int argc, char** argv) {
     return 99;
 }
 
+#if defined(__APPLE__)
+void test_darwin_executable_mapping(const fs::path& library) {
+    const ScopedUniqueTempDir scratch("nexus-wall-map");
+    const fs::path login = scratch.path / "login";
+    const fs::path seat = login / "seat";
+    const fs::path denied_child = seat / "denied";
+    const fs::path temporary = scratch.path / "tmp";
+    const fs::path standins = scratch.path / "standins";
+    const fs::path project = scratch.path / "project";
+    const fs::path prohibited = scratch.path / "prohibited";
+    for (const auto& directory : {denied_child, temporary, standins, project, prohibited}) {
+        fs::create_directories(directory);
+    }
+    const bool standins_ready = write_ssh_stand_ins(standins.string()).ok;
+    CHECK(standins_ready);
+    if (!standins_ready) return;
+    for (const auto& directory : {seat, project, denied_child, prohibited}) {
+        fs::copy_file(library, directory / kMappingFixtureFile);
+        const int baseline = load_mapping_fixture(directory);
+        CHECK(baseline == 0);
+        if (baseline != 0) return;
+    }
+
+    const std::string self = self_executable_path();
+    CHECK(!self.empty());
+    if (self.empty()) return;
+    WallPolicySpec spec;
+    spec.login_home = login.string();
+    spec.ai_home = seat.string();
+    spec.tmp_dir = temporary.string();
+    spec.cwd = spec.ai_home;
+    spec.extra_read_dirs = {fs::path(self).parent_path().string(), project.string()};
+    spec.inner_deny_dirs = {denied_child.string()};
+    spec.ssh_stand_in_dir = standins.string();
+    const auto expect_mapping = [&](const fs::path& directory, int expected) {
+        spec.argv = {self, "--probe", "load-mapping-fixture", directory.string()};
+        const auto result = run_walled(spec);
+        CHECK_DETAIL(result.launched && result.exit_code == expected,
+                     directory.filename().string() + ": " + result.stderr_text);
+    };
+    expect_mapping(seat, 0);
+    expect_mapping(project, 0);
+    expect_mapping(denied_child, kMappingDenied);
+    expect_mapping(prohibited, kMappingDenied);
+}
+#endif
+
 void write_file_str(const std::string& path, const std::string& data, int mode = 0600) {
 #if !defined(_WIN32)
     int fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, static_cast<mode_t>(mode));
@@ -427,6 +495,15 @@ void test_wall_floor_and_command_preflight(const std::string& base) {
     CHECK(std::find(kept.begin(), kept.end(), login_home + "/.nexus-vault-wrap/0123.key") == kept.end());
     CHECK(dropped.size() == 14);
 
+    // The push guard's hooks, which every walled git reads (app/engine/git_grant.h).
+    for (const char* in : {"/.nexus/push-guard", "/.nexus/server/push-guard/git-hooks", "/.nexus/studio-recovery/push-guard"}) {
+        CHECK(wall_floor({login_home + in}, ai_home, login_home, {}, nullptr).size() == 1);
+    }
+    for (const char* in : {"/.nexus/push-guard2", "/.nexus/studio-recovery", "/.nexus/studio-recovery/profile", "/.nexus/a/b/push-guard",
+                           "/.nexus/vault/push-guard", "/.nexus/mcp/push-guard", "/.nexus/accounts/push-guard", "/.nexus/ais/push-guard"}) {
+        CHECK(wall_floor({login_home + in}, ai_home, login_home, {}, nullptr).empty());
+    }
+
     // The seats' MCP endpoints, ~/.nexus/mcp/<seat>/ep-*: the floor has no seat to narrow by, so an exception for the
     // directory would open every seat's endpoints to any grant. No place in it passes, this seat's own included, nor
     // the server's copy of it, in any case.
@@ -473,6 +550,42 @@ void test_wall_floor_and_command_preflight(const std::string& base) {
         RefusalStatus st = check_command_line(good, ai_home, ai_home, login_home, tmp_dir);
         CHECK_DETAIL(st.ok, std::string("unexpected refuse: ") + good + " -> " + st.message);
     }
+}
+
+void test_darwin_ioctl_is_limited_to_null(const std::string& base) {
+    const std::string login_home = base + "/ioctl-home";
+    const std::string ai_home = login_home + "/seat";
+    const std::string tmp_dir = base + "/ioctl-tmp";
+    fs::create_directories(ai_home);
+    fs::create_directories(tmp_dir);
+
+    HostCapabilities mac;
+    mac.os = TargetOS::macos;
+    mac.arch = CpuArch::arm64;
+    mac.sandbox_exec_available = true;
+
+    WallPolicySpec spec;
+    spec.role = SeatRole::ai;
+    spec.login_home = login_home;
+    spec.ai_home = ai_home;
+    spec.tmp_dir = tmp_dir;
+    spec.cwd = ai_home;
+    spec.net_deny = true;
+    spec.preflight_command = false;
+    spec.argv = {"/bin/sh"};
+
+    const WallPlan plan = build_plan(spec, mac);
+    CHECK(plan.ok());
+    const std::string& profile = plan.darwin.profile_text;
+    const std::string grant = "(allow file-ioctl (literal \"/dev/null\"))\n";
+    const auto at = profile.find(grant);
+    CHECK(at != std::string::npos);
+    if (at != std::string::npos) {
+        // This is the only ioctl rule. Other device paths and writable directories get no ioctl grant.
+        CHECK(profile.find("file-ioctl") == at + std::string("(allow ").size());
+        CHECK(profile.find("file-ioctl", at + grant.size()) == std::string::npos);
+    }
+    CHECK(profile.find("(allow file-write* (literal \"/dev/null\") (literal \"/dev/tty\"))\n") != std::string::npos);
 }
 
 void test_secret_guard_and_policy_refusals(const std::string& base) {
@@ -740,6 +853,66 @@ void test_egress_ports_and_deny_write_plans(const std::string& base) {
         return false;
     };
 
+    // Linux cannot carve a deny out of an implicit system read grant. Use the planner only.
+    {
+        WallPolicySpec s = spec();
+        for (const char* denied : {"/usr", "/usr/nexus-wall-plan-fixture", "/run/systemd/resolve/nexus-wall-plan-fixture"}) {
+            s.deny_dirs = {denied};
+            const WallPlan p = build_plan(s, lin);
+            CHECK(!p.ok());
+            CHECK(contains_code(p.refusals, "deny_inside"));
+        }
+        s.deny_dirs = {"/usr-nexus-wall-plan-fixture"};
+        const WallPlan sibling = build_plan(s, lin);
+        CHECK(sibling.ok());
+        CHECK(rule_for(sibling, "/usr") != nullptr);
+
+        s.deny_dirs = {"/usr/nexus-wall-plan-fixture"};
+        CHECK(build_plan(s, mac).ok());
+    }
+
+    // A resolver outside the fixed system roots also has an implicit Linux read grant.
+    {
+        HostCapabilities resolver_host = lin;
+        const std::string resolver_parent = "/run/nexus-wall-resolver-fixture";
+        const std::string resolver = resolver_parent + "/resolve";
+        resolver_host.resolver_dir = resolver;
+        for (const std::string& denied : {resolver_parent, resolver, resolver + "/private"}) {
+            for (const bool inner : {false, true}) {
+                WallPolicySpec s = spec();
+                (inner ? s.inner_deny_dirs : s.deny_dirs) = {denied};
+                const WallPlan p = build_plan(s, resolver_host);
+                CHECK(!p.ok());
+                CHECK(contains_code(p.refusals, "deny_inside"));
+                CHECK(build_plan(s, lin).ok());
+            }
+        }
+
+        WallPolicySpec s = spec();
+        s.deny_dirs = {resolver + "-sibling"};
+        const WallPlan p = build_plan(s, resolver_host);
+        CHECK(p.ok());
+        const auto* rule = rule_for(p, resolver);
+        const auto* system_rule = rule_for(p, "/usr");
+        CHECK(rule != nullptr && system_rule != nullptr && rule->access == system_rule->access);
+    }
+
+    // The planner validates descriptor numbers without opening them.
+    {
+        WallPolicySpec s = spec();
+        s.preserve_fds = {43, 3, 43, 18};
+        s.dial_fds = {35, 18, 35};
+        const WallPlan p = build_plan(s, lin);
+        CHECK(p.ok());
+        CHECK((p.linux_plan.keep_fds == std::vector<int>{3, 18, 35, 43}));
+    }
+    for (const int invalid_fd : {-1, 0, 1, 2}) {
+        WallPolicySpec s = spec();
+        s.preserve_fds = {18, invalid_fd};
+        CHECK(contains_code(build_plan(s, lin).refusals, "bad_preserve_fd"));
+        CHECK(contains_code(build_plan(s, mac).refusals, "bad_preserve_fd"));
+    }
+
     // 1) Linux: port 443 to any host, Landlock connect rule, seccomp admits TCP streams and UDP datagrams (DNS).
     {
         WallPolicySpec s = spec();
@@ -788,6 +961,76 @@ void test_egress_ports_and_deny_write_plans(const std::string& base) {
         CHECK(p.darwin.profile_text.find("(remote tcp \"*:80\")") == std::string::npos);
         const WallPlan closed = build_plan(spec(), mac);
         CHECK(closed.ok() && closed.darwin.profile_text.find("(remote tcp \"*:") == std::string::npos);
+    }
+    // 4b) A listener of the program's own (net_listen_tcp, v1's --net-tcp ephemeral): the named port alone on both, and
+    //     for port 0 the system's range to connect to. Without it no plan binds, listens or accepts.
+    {
+        HostCapabilities ranged = lin;
+        ranged.ephemeral_low = 40000;
+        ranged.ephemeral_high = 40002;
+        WallPolicySpec s = spec();
+        s.net_egress_tcp = {443, 40001};
+        s.net_listen_tcp = {1455};
+        const WallPlan one = build_plan(s, ranged);
+        CHECK(one.ok() && one.linux_plan.bind_ports == std::vector<std::uint16_t>{1455});
+        CHECK(one.linux_plan.connect_ports == (std::vector<std::uint16_t>{443, 40001}));
+        CHECK(has_desc(one, "eperm: MSG_FASTOPEN") && !has_desc(one, "listen, accept"));
+        CHECK(one.wall_line.find("listen=tcp:1455") != std::string::npos);
+        s.net_listen_tcp = {0};
+        const WallPlan any = build_plan(s, ranged);
+        CHECK(any.ok() && any.linux_plan.bind_ports == std::vector<std::uint16_t>{0});
+        CHECK(any.linux_plan.connect_ports == (std::vector<std::uint16_t>{443, 40001, 40000, 40002}));
+        CHECK(contains_code(build_plan(s, lin).refusals, "net_unenforceable"));  // the range was not read
+        for (const WallPlan* p : {&one, &any}) {
+            std::string enc;
+            LinuxWallPlan back;
+            CHECK(serialize_linux_plan(p->linux_plan, enc) && deserialize_linux_plan(enc, back));
+            CHECK(back.bind_ports == p->linux_plan.bind_ports && back.connect_ports == p->linux_plan.connect_ports);
+            const std::string line = "L\t" + std::to_string(p->linux_plan.bind_ports[0]) + "\n";
+            std::string cut = enc;
+            cut.erase(cut.find(line), line.size());
+            CHECK(!deserialize_linux_plan(cut, back));   // a listener lost on the way is no plan
+        }
+        const WallPlan mac_any = build_plan(s, mac);
+        CHECK(mac_any.ok() && mac_any.darwin.profile_text.find(
+                                  "(allow network-bind network-inbound (local tcp \"localhost:*\"))") != std::string::npos);
+        CHECK(mac_any.darwin.profile_text.find("(allow network-outbound (remote tcp \"localhost:*\"))") != std::string::npos);
+        s.net_listen_tcp = {1455};
+        const std::string profile = build_plan(s, mac).darwin.profile_text;
+        CHECK(profile.find("(local tcp \"localhost:1455\")") != std::string::npos &&
+              profile.find("localhost:*") == std::string::npos);
+        // No outbound port named: refused, unless the network is open and the listener is wanted all the same.
+        WallPolicySpec open = s;
+        open.net_egress_tcp.clear();
+        open.net_listen_tcp = {0};
+        CHECK(contains_code(build_plan(open, mac).refusals, "bad_net"));
+        open.net_deny = false;
+        open.listen_without_egress = true;
+        CHECK(build_plan(open, mac).ok() && build_plan(open, ranged).ok());
+        CHECK(build_plan(open, mac).darwin.profile_text.find(
+                  "(allow network-bind network-inbound (local tcp \"localhost:*\"))") != std::string::npos);
+        s.net_listen_tcp.clear();
+        CHECK(has_desc(build_plan(s, ranged), "listen, accept, accept4"));
+        CHECK(build_plan(s, mac).darwin.profile_text.find("network-bind") == std::string::npos);
+        s.net_listen_tcp = {22};
+        CHECK(contains_code(build_plan(s, lin).refusals, "bad_net"));
+        s = spec();
+        s.net_listen_tcp = {0};
+        CHECK(contains_code(build_plan(s, ranged).refusals, "bad_net"));  // never without the egress it is for
+        // The terminal it runs under, macOS alone, and nothing but a terminal.
+        s = spec();
+        s.terminal = "/dev/ttys012";
+        {
+            // Closed to every seat, and the program's own given back after: Seatbelt takes the last rule that matches.
+            const std::string text = build_plan(s, mac).darwin.profile_text;
+            const std::size_t closed = text.find("(deny file-read-data (regex #\"^/dev/(ttys|pty)[0-9a-z]+$\"))");
+            const std::size_t own = text.find("(literal \"/dev/ttys012\")");
+            CHECK(closed != std::string::npos && own != std::string::npos && own > closed);
+            CHECK(closed > text.find("(subpath \"/dev\")"));
+            CHECK(build_plan(spec(), mac).darwin.profile_text.find("(deny file-read-data (regex") != std::string::npos);
+        }
+        s.terminal = "/dev/disk0";
+        CHECK(contains_code(build_plan(s, mac).refusals, "bad_terminal"));
     }
     // 5) deny_write on Linux is refused (PR #1270, third read): the split grant it needed put entry names the AI
     //    chose into the plan. The reviewer's own repro, names "z\nEND" and "y\nP\t5432" in the grant, now fails to
@@ -864,6 +1107,94 @@ void test_egress_ports_and_deny_write_plans(const std::string& base) {
         CHECK(build_plan(k, mac).ok());
         CHECK(contains_code(build_plan(k, lin).refusals, "keep_in_place_unsupported"));
     }
+    // Executable mappings follow the workspace grant and its explicit exclusion.
+    {
+        WallPolicySpec s = spec();
+        const auto kept_out_path = real_if_exists_for_test(ai_home + "/keep");
+        s.inner_deny_dirs = {kept_out_path};
+        s.allow_unix_sockets = {ai + "/fixture.sock"};
+        const WallPlan p = build_plan(s, mac);
+        CHECK(p.ok());
+        const auto param_for = [&](const char* prefix, const std::string& path) {
+            for (const std::string& kv : p.darwin.params) {
+                const auto equals = kv.find('=');
+                if (kv.rfind(prefix, 0) == 0 && equals != std::string::npos && kv.substr(equals + 1) == path) {
+                    return kv.substr(0, equals);
+                }
+            }
+            return std::string{};
+        };
+        const auto project = param_for("WRITE", ai);
+        const auto read = param_for("READ", ai);
+        const auto kept_out = param_for("DENY", kept_out_path);
+        const auto& text = p.darwin.profile_text;
+        const auto allow = text.find("(allow file-map-executable (subpath (param \"" + project + "\")))");
+        const auto allow_read = text.find("(allow file-map-executable (subpath (param \"" + read + "\")))");
+        const auto deny = text.find("(deny file-map-executable (subpath (param \"" + kept_out + "\")))");
+        CHECK(!project.empty() && !read.empty() && !kept_out.empty());
+        CHECK(deny != std::string::npos && allow < deny && allow_read < deny);
+        CHECK(text.find("(allow file-map-executable)") == std::string::npos);
+        CHECK(text.find("(allow file-map-executable (subpath \"/\"))") == std::string::npos);
+        CHECK(text.find("(allow file-map-executable (subpath \"/System/Library\"))") != std::string::npos);
+        for (const auto* path : {"/dev", "/private/etc", "/private/var/db/timezone", "/private/var/select",
+                                 "/Library/Preferences/com.apple.dt.Xcode.plist"}) {
+            CHECK(text.find(std::string("(allow file-map-executable (subpath \"") + path + "\"))") == std::string::npos);
+        }
+        CHECK(text.find("(deny file-map-executable (regex #\"/ID_[^/.]*$\"))") != std::string::npos);
+        CHECK(text.find("(allow process-exec file-read* (literal \"/usr/bin/nc\"))") != std::string::npos);
+        CHECK(text.find("(allow file-map-executable (literal \"/usr/bin/nc\"))") == std::string::npos);
+    }
+}
+
+// v1 891ecba74 (tests/policy/wall.cpp, models/MCProcessWall.tla): xcrun metal runs the Metal Toolchain, a cryptex
+// cryptexd mounts under /private/var/run/com.apple.security.cryptexd/mnt, and Prax's shader step failed walled. The
+// mount is read whole; /private/var/run and cryptexd's directory only by their own metadata, so sudo's and cryptexd's
+// other directories (codex.system) stay unlisted.
+void test_darwin_metal_toolchain_cryptex_reads(const std::string& base) {
+    std::printf("-- macOS: the Metal Toolchain cryptex is a system root, its parents metadata only\n");
+    const std::string login_home = base + "/mt_alice";
+    const std::string ai_home = login_home + "/emma";
+    const std::string tmp_dir = base + "/mt_tmp";
+    fs::create_directories(ai_home);
+    fs::create_directories(tmp_dir);
+    HostCapabilities mac;
+    mac.os = TargetOS::macos;
+    mac.arch = CpuArch::arm64;
+    mac.sandbox_exec_available = true;
+    WallPolicySpec s;
+    s.role = SeatRole::ai;
+    s.login_home = login_home;
+    s.ai_home = ai_home;
+    s.tmp_dir = tmp_dir;
+    s.cwd = ai_home;
+    s.net_deny = true;
+    s.preflight_command = false;
+    s.argv = {"/bin/sh"};
+    const WallPlan p = build_plan(s, mac);
+    CHECK(p.ok());
+    const std::string& t = p.darwin.profile_text;
+    const std::string mnt = "/private/var/run/com.apple.security.cryptexd/mnt";
+    const auto& roots = darwin_system_roots();
+    CHECK(std::find(roots.begin(), roots.end(), mnt) != roots.end());
+    const std::string grant = "(allow file-read* process-exec* (subpath \"" + mnt + "\"))";
+    CHECK(t.find(grant) != std::string::npos);
+    const std::string mapped = "(allow file-map-executable (subpath \"" + mnt + "\"))";
+    CHECK(t.find(mapped) != std::string::npos);
+    // The mount is named by those two alone (it is code, as every program root), and no place the wall lets be written is it, holds it or is in it. (A
+    // place to write is a parameter of the profile, not in its text.)
+    for (const std::string& kv : p.darwin.params) {
+        const std::string at = kv.substr(kv.find('=') + 1) + "/";
+        CHECK((mnt + "/").rfind(at, 0) != 0 && at.rfind(mnt + "/", 0) != 0);
+    }
+    std::size_t named = 0;
+    for (std::size_t at = t.find(mnt); at != std::string::npos; at = t.find(mnt, at + 1)) ++named;
+    CHECK(named == 2);
+    CHECK(t.find("(literal \"/private/var/run\")") != std::string::npos);
+    CHECK(t.find("(literal \"/private/var/run/com.apple.security.cryptexd\")") != std::string::npos);
+    CHECK(t.find("(subpath \"/private/var/run\")") == std::string::npos);
+    CHECK(t.find("(subpath \"/private/var/run/com.apple.security.cryptexd\")") == std::string::npos);
+    CHECK(t.find("codex.system") == std::string::npos);
+    CHECK(t.find("/private/var/run/sudo") == std::string::npos);
 }
 
 void test_live_kernel_wall_probes(const std::string& base) {
@@ -1056,6 +1387,39 @@ void test_live_kernel_wall_probes(const std::string& base) {
         CHECK(!fs::exists(tmp_dir + "/never.txt"));
         CHECK(child({}, tmp_dir + "/ok.txt") == 0);  // the same plan with nothing added writes its own tmp dir
         fs::remove_all(links);
+    }
+#endif
+
+#if defined(__APPLE__)
+    // 3d) The Metal Toolchain's own metal runs walled where cryptexd has mounted one (v1 891ecba74,
+    //     TestFunctionalMetalToolchainCryptexReads); /private/var/run is not listed.
+    {
+        const std::string mnt = "/private/var/run/com.apple.security.cryptexd/mnt";
+        std::string metal;
+        std::error_code mec;
+        for (fs::directory_iterator it(mnt, mec), end; !mec && it != end; it.increment(mec)) {
+            const std::string at = it->path().string() + "/Metal.xctoolchain/usr/bin/metal";
+            std::error_code none;
+            if (it->path().filename().string().rfind("com.apple.MobileAsset.MetalToolchain-", 0) == 0 &&
+                fs::exists(at, none)) metal = at;
+        }
+        WallPolicySpec s = base_spec();
+        if (metal.empty()) {
+            std::printf("   no Metal Toolchain cryptex is found here: its metal was not run\n");
+        } else {
+            s.argv = {metal, "--version"};
+            const RunResult r = run_walled(s);
+            CHECK_DETAIL(r.launched && r.exit_code == 0 &&
+                             (r.stdout_text + r.stderr_text).find("Apple metal") != std::string::npos,
+                         r.stdout_text + r.stderr_text);
+            std::printf("   the Metal Toolchain's metal ran walled\n");
+        }
+        s.argv = {"/bin/ls", "/private/var/run"};
+        s.preflight_command = false;
+        const RunResult listed = run_walled(s);
+        CHECK_DETAIL(listed.launched && listed.exit_code != 0 &&
+                         listed.stderr_text.find("Operation not permitted") != std::string::npos,
+                     listed.stdout_text + listed.stderr_text);
     }
 #endif
 
@@ -1302,14 +1666,22 @@ void test_darwin_mach_lookup_is_v1s(const std::string& base) {
 int main(int argc, char** argv) {
     int probe = probe_child_main(argc, argv);
     if (probe >= 0) return probe;
+#if defined(__APPLE__)
+    if (argc == 3 && std::strcmp(argv[1], "--darwin-executable-mapping") == 0) {
+        test_darwin_executable_mapping(argv[2]);
+        return wall_check::finish("app_wall_darwin_executable_mapping_test");
+    }
+#endif
 
     const std::string base = fs::absolute("wall_test_root").generic_string();
     fs::remove_all(base);
     fs::create_directories(base);
 
     test_wall_floor_and_command_preflight(base);
+    test_darwin_ioctl_is_limited_to_null(base);
     test_secret_guard_and_policy_refusals(base);
     test_egress_ports_and_deny_write_plans(base);
+    test_darwin_metal_toolchain_cryptex_reads(base);
     const std::string live_base = "/tmp/nexus-wall-live-" + std::to_string(
 #if !defined(_WIN32)
         static_cast<long>(::getpid())
@@ -2657,6 +3029,33 @@ int main(int argc, char** argv) {
         fs::remove_all(mroot);
     }
 #endif
+
+    // The macOS renderer grants only self-targeted process information, as v1's driver walls did.
+    {
+        const std::string ai_home = base + "/darwin_proc_self/seat";
+        const std::string tmp_dir = base + "/darwin_proc_self/tmp";
+        fs::create_directories(ai_home);
+        fs::create_directories(tmp_dir);
+        HostCapabilities mac;
+        mac.os = TargetOS::macos;
+        mac.arch = CpuArch::arm64;
+        mac.sandbox_exec_available = true;
+        WallPolicySpec spec;
+        spec.role = SeatRole::ai;
+        spec.login_home = base + "/darwin_proc_self";
+        spec.ai_home = ai_home;
+        spec.tmp_dir = tmp_dir;
+        spec.cwd = ai_home;
+        spec.preflight_command = false;
+        const WallPlan plan = build_plan(spec, mac);
+        CHECK(plan.ok());
+        const std::string& profile = plan.darwin.profile_text;
+        const auto self_rule = profile.find("(allow process-info* (target self))\n");
+        CHECK(self_rule != std::string::npos);
+        CHECK(profile.find("process-info") == self_rule + std::strlen("(allow "));
+        CHECK(profile.rfind("process-info") == profile.find("process-info"));
+        CHECK(profile.find("(deny default (with no-report))\n") != std::string::npos);
+    }
 
     return wall_check::finish("app_wall_test");
 }

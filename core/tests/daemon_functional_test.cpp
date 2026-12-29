@@ -304,7 +304,7 @@ int waiting_side(const std::string& role, const std::string& root) {
     ready.ready = {hello.side, "waiting"};
     if (!session.send(conn, ready).ok()) return 1;
     for (int i = 1; !server && i <= 3; ++i) {
-        if (!say("app.pair.test", std::to_string(i))) return 1;
+        if (!say("app.pair.sync.test", std::to_string(i))) return 1;
     }
     std::string heard;
     std::uint64_t round = 0;

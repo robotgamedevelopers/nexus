@@ -274,13 +274,37 @@ void test_child_batch_wait_lifecycle_and_single_reply_refusals() {
         conn3,
         [&replies](std::string r) { replies.push_back(std::move(r)); }).empty());
     CHECK(captured_job_id > 0 && eng.pending_batch_wait_count() == 1);
-    clock.advance_ms(5000);
+    clock.advance_ms(5000 + engine::UnifiedServerEngine::kBatchWaitMarginMs - 1);
+    CHECK(eng.check_async_deadlines() == 0);  // the runner's own answer, at 5 seconds, comes first
+    clock.advance_ms(1);
     CHECK(eng.check_async_deadlines() == 1);
     CHECK(eng.pending_batch_wait_count() == 0);
     CHECK(batch_cancels == 2);
     CHECK(eng.drain_async_completions() == 1);
     CHECK(replies.size() == 2);
     CHECK(replies[1].find("TIMEOUT: child batch wait exceeded deadline") != std::string::npos);
+
+    // 3b. A wait that names no time, or one no clock reaches: the first ends after the default, the second is taken as it is.
+    captured_job_id = 0;
+    std::string untimed;
+    CHECK(eng.handle_rpc_async(
+        "emma",
+        R"({"jsonrpc":"2.0","id":231,"method":"tools/call","params":{"name":"nexus_child_batch","arguments":{"action":"wait"}}})",
+        conn3, [&untimed](std::string r) { untimed = std::move(r); }).empty());
+    const auto conn_long = eng.open_async_connection(204);
+    CHECK(eng.handle_rpc_async(
+        "emma",
+        R"({"jsonrpc":"2.0","id":232,"method":"tools/call","params":{"name":"nexus_child_batch","arguments":{"action":"wait","timeoutSeconds":1e300}}})",
+        conn_long, [](std::string) {}).empty());
+    CHECK(eng.pending_batch_wait_count() == 2);
+    clock.advance_ms(30000 + engine::UnifiedServerEngine::kBatchWaitMarginMs);
+    CHECK(eng.check_async_deadlines() == 1);
+    CHECK(eng.drain_async_completions() == 1);
+    CHECK(untimed.find("TIMEOUT: child batch wait exceeded deadline") != std::string::npos);
+    CHECK(eng.pending_batch_wait_count() == 1);
+    eng.on_async_connection_closed(204);
+    CHECK(eng.pending_batch_wait_count() == 0);
+    batch_cancels = 2;
 
     // 4. AI seat stop -> erases pending slot AND subsequent submit while stopped gives 1 named REFUSED reply
     //    (MERGE AFTER #1: never "unknown tool: nexus_child_batch"!)

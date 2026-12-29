@@ -140,7 +140,9 @@ struct Server {
 class FailingWritesHost final : public drivers::ProcessHost {
 public:
     bool fail_writes = false;
+    bool lose_write_confirmation = false;
     int failed_writes = 0;
+    std::string rejected;
     std::vector<std::string> writes;
     std::vector<std::string> says;
 
@@ -155,12 +157,19 @@ private:
     public:
         explicit Handle(FailingWritesHost& host) : host_(host) {}
         drivers::Status write_line(std::string_view line) override {
+            return write_line_with_evidence(line).status;
+        }
+        drivers::ProcessWriteResult write_line_with_evidence(std::string_view line) override {
             if (host_.fail_writes) {
                 ++host_.failed_writes;
-                return drivers::Status::failed("made-up EPIPE");
+                host_.rejected = line;
+                return {drivers::Status::failed("made-up EPIPE"), true};
             }
             host_.writes.emplace_back(line);
-            return drivers::Status::ok();
+            if (host_.lose_write_confirmation) {
+                return {drivers::Status::failed("made-up loss of write confirmation"), false};
+            }
+            return {drivers::Status::ok()};
         }
         drivers::Status close_stdin() override { return drivers::Status::ok(); }
         drivers::Status read_lines(int, std::vector<std::string>& lines_out, bool& eof_out) override {
@@ -497,6 +506,119 @@ void write_failed_then_finish_refused() {
     CHECK_D(delivered(*s.bus, "quill", m1_id), s.bus->delivery_status("quill", m1_id));
 }
 
+void ambiguous_direct_write_leaves_mail_pending_until_reconciliation() {
+    store::MemFs fs;
+    CHECK(fs.make_dir(kDir).is_ok());
+    FailingWritesHost host;
+    Server s;
+    Home h;
+    if (!s.open(fs, host, engine::EngineBusWakeSink::Fault::None) || !make_home(s, h)) {
+        CHECK(!"setup: the server did not open");
+        return;
+    }
+    CHECK(s.mgr->start_driver(std::to_string(h.to)).is_ok());
+    constexpr auto body = "direct-mail-without-write-confirmation";
+    const auto sent = s.bus->send(bus::SendRequest{h.from, {}, "wren", "hello", body, {}, {}});
+    CHECK(sent.status.ok);
+    host.lose_write_confirmation = true;
+    (void)s.bus->dispatch_session(h.to);
+    host.lose_write_confirmation = false;
+    CHECK(count_in(host.writes, body) == 1);
+    CHECK(s.faulty->answers.size() == 1 && s.faulty->answers.front() != bus::WakeDeliveryOutcome::Kind::AcceptedInTurn);
+    const auto given = s.mgr->bus_given(h.to);
+    CHECK(given.attempt != 0 && given.as == drivers::BusGivenAs::Sending);
+    const auto has_stage = [&](bus::MessageStage stage) {
+        for (const auto& message : s.bus->snapshot().messages) {
+            if (message.id == sent.message_id) return message.stage == stage && message.attempt == given.attempt;
+        }
+        return false;
+    };
+    CHECK(has_stage(bus::MessageStage::TakenPending));
+    CHECK(s.bus->on_driver_exit(h.to).ok);
+    CHECK(has_stage(bus::MessageStage::Unknown));
+    CHECK(count_in(host.writes, body) == 1);
+}
+
+// After a queued delivery the driver owns the only copy left to send. Lose power at
+// the first durable transaction after a zero-byte rejection of its queued write.
+void queued_write_rejected_then_power_lost() {
+    store::MemFs fs;
+    CHECK(fs.make_dir(kDir).is_ok());
+    FailingWritesHost host;
+    Home h;
+    std::string sid, id;
+    std::uint64_t attempt = 0;
+    const std::string body = "queued-mail-after-rejected-write";
+    {
+        Server s;
+        if (!s.open(fs, host, engine::EngineBusWakeSink::Fault::None) || !make_home(s, h)) {
+            CHECK(!"setup: the first server did not open");
+            return;
+        }
+        sid = std::to_string(h.to);
+        CHECK(s.mgr->start_driver(sid).is_ok());
+        drivers::proto::Done done;
+        CHECK(s.mgr->submit_prompt(sid, "first", &done.turn).is_ok() && done.turn != 0);
+        CHECK(s.mgr->submit_prompt(sid, "made-up-older-queue-entry", nullptr, /*is_peer=*/true).is_ok());
+        // Leave an idle queue. The real bus delivery joins it and starts the earlier prompt.
+        host.fail_writes = true;
+        host.says.push_back(drivers::proto::encode_driver_message(done));
+        CHECK(!s.mgr->poll_session(sid, 0, s.clock.now_ms()).is_ok());
+        host.fail_writes = false;
+        const auto sent = s.bus->send(bus::SendRequest{h.from, {}, "wren", "queued", body, {}, {}});
+        CHECK(sent.status.ok);
+        id = sent.message_id;
+        CHECK(s.bus->dispatch_session(h.to).status.ok);
+        CHECK(delivered(*s.bus, "quill", id));
+        const auto accepted = s.mgr->bus_given(h.to);
+        attempt = accepted.attempt;
+        CHECK(attempt != 0 && accepted.as == drivers::BusGivenAs::Queued);
+        CHECK(s.mgr->has_queued_bus_attempt(attempt));
+        done.turn = s.mgr->session(sid)->open_turn;
+        CHECK(done.turn != 0 && count_in(host.writes, "made-up-older-queue-entry") == 1);
+
+        // This fake rejects before recording any bytes. A native failure after a partial
+        // Windows pipe write cannot establish that. Do not classify it by error text.
+        const int before = host.failed_writes;
+        bool cut = false;
+        fs.set_step_observer([&](const char* op, const std::string& path) {
+            if (host.failed_writes == before || std::string_view(op) != "syncdir" || path != kDir) return;
+            // MemFs finishes the directory sync already in progress, publishing the
+            // journal floor. Every later operation, including shutdown writes, fails.
+            cut = true;
+            fs.kill();
+        });
+        host.fail_writes = true;
+        host.says.push_back(drivers::proto::encode_driver_message(done));
+        CHECK(!s.mgr->poll_session(sid, 0, s.clock.now_ms()).is_ok());
+        fs.set_step_observer({});
+        CHECK(cut && host.failed_writes == before + 1);
+        CHECK(host.rejected.find(body) != std::string::npos);
+        CHECK(count_in(host.writes, body) == 0);
+    }
+    host.fail_writes = false;
+    fs.clean_reboot();
+    Server s;
+    if (!s.open(fs, host, engine::EngineBusWakeSink::Fault::None)) {
+        CHECK(!"setup: the restarted server did not open");
+        return;
+    }
+    CHECK(delivered(*s.bus, "quill", id));
+    CHECK(s.mgr->has_queued_bus_attempt(attempt));
+    CHECK(s.mgr->cut_gives(sid).empty() && s.mgr->unwritten_cut_gives(sid).empty());
+    CHECK(s.bus->simulate_restart_recovery().ok);
+    for (int i = 0; i < 4; ++i) {
+        CHECK(s.mgr->poll_session(sid, 0, s.clock.now_ms()).is_ok());
+        CHECK(s.bus->dispatch_session(h.to).status.ok);
+    }
+    const auto* snap = s.mgr->session(sid);
+    CHECK(snap && snap->open_turn_is_peer && snap->open_turn != 0 && snap->queue.empty());
+    CHECK(snap && snap->turn_gives == std::vector<std::uint64_t>{attempt});
+    CHECK(count_in(host.writes, body) == 1);
+    CHECK(count_in(host.writes, "this message is given to you again") == 0);
+    CHECK(delivered(*s.bus, "quill", id));
+}
+
 // Evidence follows the prompt: a steer whose write failed takes it back; a prompt that joined the driver's queue keeps
 // it when the drain's open of an earlier prompt fails and puts the stored record back.
 void evidence_taken_back_only_with_its_prompt() {
@@ -556,7 +678,9 @@ int main() {
     evidence_only_with_a_bus_give();
     uncertain_give_never_written();
     write_failed_then_finish_refused();
+    ambiguous_direct_write_leaves_mail_pending_until_reconciliation();
     evidence_taken_back_only_with_its_prompt();
+    queued_write_rejected_then_power_lost();
     std::printf("app_engine_bus_deliver_restart_test: %d checks, %d failed\n", g_checks, g_fails);
     return g_fails == 0 ? 0 : 1;
 }

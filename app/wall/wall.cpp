@@ -2,7 +2,6 @@
 #include "internal.h"
 
 #if !defined(_WIN32)
-#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -47,7 +46,24 @@ bool is_kept_fd(int fd, const int* sorted_keep, std::size_t keep_count) noexcept
     return false;
 }
 
-void close_inherited_fds_except(const int* sorted_keep, std::size_t keep_count) noexcept {
+int inherited_fd_limit(int known_open_fd) {
+    constexpr int minimum = 4096;
+    constexpr int default_limit = 65536;
+    struct rlimit limit{};
+    int upper = default_limit;
+    if (::getrlimit(RLIMIT_NOFILE, &limit) == 0 && limit.rlim_max < static_cast<rlim_t>(INT_MAX)) {
+        upper = std::max(minimum, static_cast<int>(limit.rlim_max));
+    }
+#if defined(F_MAXFD)
+    const int highest = ::fcntl(known_open_fd, F_MAXFD);
+    if (highest >= upper && highest < INT_MAX) upper = highest + 1;
+#else
+    (void)known_open_fd;
+#endif
+    return upper;
+}
+
+void close_inherited_fds_except(const int* sorted_keep, std::size_t keep_count, int limit) noexcept {
 #if defined(__linux__) && defined(SYS_close_range)
     {
         unsigned int cur = 3u;
@@ -71,45 +87,8 @@ void close_inherited_fds_except(const int* sorted_keep, std::size_t keep_count) 
         }
     }
 #endif
-    // Fallback 1: enumerate /proc/self/fd (Linux) or /dev/fd (macOS/POSIX) so arbitrarily high FDs are closed.
-    const char* const fd_dirs[] = {"/proc/self/fd", "/dev/fd"};
-    for (const char* dpath : fd_dirs) {
-        DIR* dp = ::opendir(dpath);
-        if (dp == nullptr) continue;
-        const int dfd = ::dirfd(dp);
-        std::vector<int> to_close;
-        while (struct dirent* de = ::readdir(dp)) {
-            if (de->d_name[0] < '0' || de->d_name[0] > '9') continue;
-            long v = 0;
-            bool digits = true;
-            for (const char* p = de->d_name; *p != '\0'; ++p) {
-                if (*p < '0' || *p > '9' || v > (INT_MAX / 10)) {
-                    digits = false;
-                    break;
-                }
-                v = v * 10 + (*p - '0');
-            }
-            if (!digits) continue;
-            const int fd = static_cast<int>(v);
-            if (fd < 3 || fd == dfd || is_kept_fd(fd, sorted_keep, keep_count)) continue;
-            to_close.push_back(fd);
-        }
-        ::closedir(dp);
-        for (int fd : to_close) {
-            (void)::close(fd);
-        }
-        return;
-    }
-
-    // Fallback 2: full RLIMIT_NOFILE sweep (never truncating at 1024).
-    long max_fd = ::sysconf(_SC_OPEN_MAX);
-    struct rlimit rl{};
-    if (::getrlimit(RLIMIT_NOFILE, &rl) == 0 && rl.rlim_cur != RLIM_INFINITY) {
-        max_fd = static_cast<long>(rl.rlim_cur);
-    }
-    if (max_fd < 4096) max_fd = 4096;
-    if (max_fd > 1048576) max_fd = 1048576;
-    for (int fd = 3; fd < static_cast<int>(max_fd); ++fd) {
+    // The fallback uses the parent's bound and only close() in the child.
+    for (int fd = 3; fd < limit; ++fd) {
         if (is_kept_fd(fd, sorted_keep, keep_count)) continue;
         (void)::close(fd);
     }
@@ -215,6 +194,7 @@ RunResult run_walled(const WallPolicySpec& spec, const SecretDetector& detector,
     keep_fds.erase(std::unique(keep_fds.begin(), keep_fds.end()), keep_fds.end());
 
     if (observer != nullptr) observer->on_step(WallStep::spawn, &res.plan);
+    const int fd_limit = inherited_fd_limit(fail_pipe[1]);
 
     const pid_t pid = ::fork();
     if (pid < 0) {
@@ -268,7 +248,7 @@ RunResult run_walled(const WallPolicySpec& spec, const SecretDetector& detector,
             }
         }
         set_cloexec(fail_pipe[1]);
-        close_inherited_fds_except(keep_fds.data(), keep_fds.size());
+        close_inherited_fds_except(keep_fds.data(), keep_fds.size(), fd_limit);
         if (!detail::apply_kernel_wall_in_child(res.plan, fail_pipe[1])) {
             ::_exit(125);
         }
@@ -370,12 +350,18 @@ bool serialize_linux_plan(const LinuxWallPlan& plan, std::string& out, std::stri
     oss << "scp=" << plan.scoped << "\n";
     oss << "sec=" << (plan.seccomp_required ? 1 : 0) << "\n";
     oss << "n=" << plan.rules.size() << "," << plan.connect_ports.size() << "," << plan.seccomp_program.size() << ","
-        << kept << "\n";
+        << kept;
+    // The own listener's ports, counted and listed only in a plan that has any (wall.h net_listen_tcp).
+    if (!plan.bind_ports.empty()) oss << "," << plan.bind_ports.size();
+    oss << "\n";
     for (const auto& r : plan.rules) {
         oss << "R\t" << r.access << "\t" << (r.must ? 1 : 0) << "\t" << r.path << "\n";
     }
     for (std::uint16_t p : plan.connect_ports) {
         oss << "P\t" << p << "\n";
+    }
+    for (std::uint16_t p : plan.bind_ports) {
+        oss << "L\t" << p << "\n";
     }
     for (const auto& b : plan.seccomp_program) {
         oss << "B\t" << b.code << "\t" << static_cast<unsigned>(b.jt) << "\t"
@@ -420,7 +406,7 @@ bool deserialize_linux_plan(std::string_view encoded, LinuxWallPlan& out, std::s
         seen = true;
         return true;
     };
-    std::uint64_t want_r = 0, want_p = 0, want_b = 0, want_f = 0;
+    std::uint64_t want_r = 0, want_p = 0, want_b = 0, want_f = 0, want_l = 0;
     while (std::getline(iss, line)) {
         if (line == "END") {
             saw_end = true;
@@ -439,9 +425,11 @@ bool deserialize_linux_plan(std::string_view encoded, LinuxWallPlan& out, std::s
             const std::size_t c1 = v.find(',');
             const std::size_t c2 = c1 == std::string::npos ? c1 : v.find(',', c1 + 1);
             const std::size_t c3 = c2 == std::string::npos ? c2 : v.find(',', c2 + 1);
+            const std::size_t c4 = c3 == std::string::npos ? c3 : v.find(',', c3 + 1);
             if (c3 == std::string::npos || !parse_u64(v.substr(0, c1), want_r) ||
                 !parse_u64(v.substr(c1 + 1, c2 - c1 - 1), want_p) || !parse_u64(v.substr(c2 + 1, c3 - c2 - 1), want_b) ||
-                !parse_u64(v.substr(c3 + 1), want_f)) {
+                !parse_u64(v.substr(c3 + 1, c4 == std::string::npos ? c4 : c4 - c3 - 1), want_f) ||
+                (c4 != std::string::npos && !parse_u64(v.substr(c4 + 1), want_l))) {
                 return fail("invalid section counts");
             }
             saw_counts = true;
@@ -488,6 +476,10 @@ bool deserialize_linux_plan(std::string_view encoded, LinuxWallPlan& out, std::s
             std::uint64_t p = 0;
             if (!parse_u64(line.substr(2), p) || p == 0 || p > 65535) return fail("invalid P port");
             out.connect_ports.push_back(static_cast<std::uint16_t>(p));
+        } else if (line.rfind("L\t", 0) == 0) {
+            std::uint64_t p = 0;
+            if (!parse_u64(line.substr(2), p) || p > 65535 || (p != 0 && p < 1024)) return fail("invalid L port");
+            out.bind_ports.push_back(static_cast<std::uint16_t>(p));
         } else if (line.rfind("B\t", 0) == 0) {
             const std::size_t t1 = line.find('\t', 2);
             const std::size_t t2 = (t1 != std::string::npos) ? line.find('\t', t1 + 1) : std::string::npos;
@@ -517,7 +509,7 @@ bool deserialize_linux_plan(std::string_view encoded, LinuxWallPlan& out, std::s
     if (!saw_sec) return fail("missing sec line");
     if (!saw_counts) return fail("missing section counts");
     if (out.rules.size() != want_r || out.connect_ports.size() != want_p || out.seccomp_program.size() != want_b ||
-        out.keep_fds.size() != want_f) {
+        out.keep_fds.size() != want_f || out.bind_ports.size() != want_l) {
         return fail("plan sections do not match their counts (truncated or rewritten plan)");
     }
     if (out.seccomp_required && out.seccomp_program.empty()) return fail("plan requires seccomp but carries no program");

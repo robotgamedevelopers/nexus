@@ -279,6 +279,12 @@ bool nudge(const WindowActionContext& c, const jl::JsonValue&, std::string& why)
     c.engine->nudge_shown();
     return true;
 }
+// {"do": "sign_in"}: the shown session's account is signed in: its page opens, or the notice under the conversation says why not.
+bool sign_in(const WindowActionContext& c, const jl::JsonValue&, std::string& why) {
+    if (!with_engine(c, why)) return false;
+    c.engine->sign_in_shown();
+    return true;
+}
 bool hold(const WindowActionContext& c, const jl::JsonValue&, std::string& why) {
     if (!with_engine(c, why)) return false;
     c.engine->hold_draft();
@@ -471,6 +477,7 @@ constexpr Action kActions[] = {
     {"sound", sound},
     {"prompt_key", prompt_key},
     {"nudge", nudge},
+    {"sign_in", sign_in},
     {"hold", hold},
     {"release", release},
     {"send_draft", send_draft},
