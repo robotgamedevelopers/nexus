@@ -500,6 +500,10 @@ void goals_go_on() {
     ImportOptions o;
     o.from = v1;
     o.to = to;
+    o.home_dir = v1 + "-home";
+    o.client_dir = v1 + "-home-window";
+    fs::create_directories(o.home_dir);
+    fs::create_directories(o.client_dir);
     ImportReport irep;
     const Status in = run_import(o, irep);
     check(in.ok() && std::any_of(irep.notices.begin(), irep.notices.end(), [](const auto& n) {
