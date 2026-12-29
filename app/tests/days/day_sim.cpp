@@ -58,6 +58,9 @@ static int driver(const S &seat) {
     S carry;
     std::ofstream log(flag(seat, "io"), std::ios::app);
     log << "SPAWN " << getpid() << std::endl;
+    // Hold only the replacement's first line until the update has asked.
+    for (unsigned n = 0; n < 5000 && fs::exists(flag(seat, "booting")); ++n)
+        usleep(1000);
     for (;;) {
         if (fs::remove(flag(seat, "kill"))) {
             log << "KILLED " << getpid() << std::endl;
@@ -901,6 +904,75 @@ static int simulate(const S &repo, unsigned seed, bool after) {
     });
 
 #endif
+    // Two app updates at the end of the day. The first asks while /restart
+    // waits for its new driver. No other seat is working at that point.
+    std::map<S, std::uint64_t> ids;
+    std::map<S, S> drafts;
+    for (const auto &seat : order) {
+        ids[seat] = id(seat);
+        drafts[seat] = "NOTYET_" + seat + suffix;
+    }
+    touch(c, "booting");
+    send(c, "/restart");
+    advance(200);
+    std::vector<std::uint8_t> payload;
+    const auto why = server.drivers().upgrade_work(std::to_string(id(c)));
+    const auto restarting = server.drain_for_upgrade(payload);
+    fs::remove(flag(c, "booting"));
+    std::cerr << "UPDATING " << c << " work=" << why << " drain=" << restarting.what << std::endl;
+    require(why == "a driver restarting" && restarting.code == nexus::core::platform::Code::busy && payload.empty(),
+            "upgrade waits for /restart");
+    check(c, "restart_before_swap", [&] {
+        return snap(c)->await_person && server.drivers().upgrade_work(std::to_string(id(c))).empty();
+    });
+    const S busy = "STILLWORKING" + suffix;
+    hold(a, busy);
+    require(server.drain_for_upgrade(payload).code == nexus::core::platform::Code::busy && payload.empty(),
+            "upgrade waits for the reply");
+    finish(a);
+    for (const auto &seat : order) {
+        win->select(win->tab("ai-" + seat));
+        input(keys::InputKind::text, drafts[seat]);
+        require(win->shell().draft_for_session(id(seat)).text == drafts[seat], "different words in each tab");
+    }
+    for (int update = 1; update <= 2; ++update) {
+        std::vector<std::uint8_t> window;
+        auto drain = server.drain_for_upgrade(payload);
+        for (unsigned n = 0; !drain.ok() && n < 12; ++n) {
+            require(drain.code == nexus::core::platform::Code::busy, "unexpected drain error");
+            advance(1000);
+            usleep(10000);
+            drain = server.drain_for_upgrade(payload);
+        }
+        require(drain.ok() && !payload.empty(), "server ready for update");
+        require(win->window().save_handover(window).ok(), "hand over all five drafts");
+        win.reset();
+        server.close();
+        require(server.open(true).ok() && server.restore_handover(payload).ok(), "server accepts the handover");
+        cfg.window_painter = window_prax::make_prax_painter();
+        win = std::make_unique<Desktop>(server, cfg, &window);
+        advance(1000);
+        for (const auto &seat : order) {
+            check(seat, "update_" + std::to_string(update), [&] {
+                return id(seat) == ids[seat] && win->shell().draft_for_session(id(seat)).text == drafts[seat] &&
+                       !writes(seat, drafts[seat]) && idle(seat);
+            });
+        }
+        check(c, "restart_waits_for_person", [&] { return snap(c)->await_person; });
+        check(a, "active_once", [&] { return writes(a, busy) == 1 && copies(view(a), busy) == 1; });
+    }
+    for (const auto &seat : order) {
+        win->select(win->tab("ai-" + seat));
+        deliver();
+        check(seat, "after_updates", [&] {
+            return idle(seat) && copies(view(seat), drafts[seat]) == 1 && writes(seat, drafts[seat]) == 1;
+        });
+    }
+    reopen();
+    advance(5000);
+    for (const auto &seat : order)
+        check(seat, "still_once", [&] { return writes(seat, drafts[seat]) == 1 &&
+            win->shell().draft_for_session(id(seat)).text.empty() && copies(view(seat), drafts[seat]) == 1; });
     std::cerr << "DAY " << seed << " seconds=" << (clock.now_ms() - base) / 1000 << " errors=" << errors << std::endl;
     return errors ? 1 : 0;
 }
