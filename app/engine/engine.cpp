@@ -5452,6 +5452,7 @@ std::size_t UnifiedServerEngine::tick_bus() {
             spec.session_id = sid_str;
             spec.conn = default_async_conn_;
             spec.tool_name = "claude_session_title";
+            spec.passes_drain = true;
             spec.started_at_ms = title_now_ms;
             spec.deadline_ms = title_now_ms == 0 ? 0 : title_now_ms + 30000;
             spec.work = [req = std::move(job->request)](const std::atomic<bool>& cancel) -> std::string {
