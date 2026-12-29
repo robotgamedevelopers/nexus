@@ -1238,6 +1238,42 @@ void test_refused_force_preserves_live_driver_on_both_shutdown_paths() {
     }
 }
 
+// Grok's compatibility notifications deliver a separate Wake after the last child count.
+void test_grok_wakes_only_for_the_fresh_child_after_stop() {
+    Rig r;
+    r.add("g", "g", Harness::Grok);
+    CHECK(r.mgr->start_driver("g").is_ok());
+    const auto out = [&](std::string_view line, std::uint64_t now) {
+        r.host.enqueue_stdout_all(line);
+        CHECK(r.mgr->poll_session("g", 0, now).is_ok());
+    };
+    const auto snap = [&]() -> const SessionSnapshot& { return *r.mgr->session("g"); };
+    out(R"({"jsonrpc":"2.0","id":)" + open_id(r, "session/new") + R"(,"result":{"sessionId":"root"}})", 900);
+    const auto done = [&](std::uint64_t now) {
+        out(R"({"jsonrpc":"2.0","id":)" + open_id(r, "session/prompt") + R"(,"result":{"stopReason":"end_turn"}})", now);
+    };
+    CHECK(r.mgr->submit_prompt("g", "first task", nullptr, false, 1000).is_ok());
+    out(R"({"jsonrpc":"2.0","method":"_x.ai/session_notification","params":{"type":"subagent_started","subagentSessionId":"old"}})", 1100);
+    done(1200);
+    CHECK(snap().open_turn == 0 && snap().child_count == 1);
+    CHECK(r.mgr->blank_slate("g").is_ok());
+    CHECK(r.mgr->end_stop_by_person("g", 1250).is_ok());
+    CHECK(!snap().stopped_by_person && snap().stopped_children);
+    const auto first = open_id(r, "session/prompt");
+    out(R"({"jsonrpc":"2.0","method":"_x.ai/session_notification","params":{"type":"subagent_finished","subagentSessionId":"old","summary":"old result"}})", 1300);
+    CHECK(snap().child_count == 0 && snap().open_turn == 0 && !snap().wake_pending && snap().queue.empty());
+    CHECK(open_id(r, "session/prompt") == first);
+
+    CHECK(r.mgr->submit_prompt("g", "second task", nullptr, false, 1400).is_ok());
+    out(R"({"jsonrpc":"2.0","method":"_x.ai/session_notification","params":{"type":"subagent_started","subagentSessionId":"fresh"}})", 1500);
+    done(1600);
+    CHECK(snap().open_turn == 0 && snap().child_count == 1 && !snap().stopped_children);
+    out(R"({"jsonrpc":"2.0","method":"_x.ai/session_notification","params":{"type":"subagent_finished","subagentSessionId":"fresh","summary":"fresh result"}})", 1700);
+    CHECK(snap().child_count == 0 && snap().open_turn != 0 && snap().open_turn_is_wake);
+    CHECK(r.written.back().line.find("fresh result") != std::string::npos);
+    done(1800);
+}
+
 // Claude reports the last child and starts a turn to hand over its result in separate reads.
 // A sibling lifting the stop does not authorize that turn. The next independent turn still starts.
 void test_a_cancelled_child_cannot_start_claudes_own_turn() {
@@ -1345,6 +1381,7 @@ int main() {
     test_the_servers_stop_gives_each_driver_its_time();
     test_server_stop_records_accepted_force_stop();
     test_refused_force_preserves_live_driver_on_both_shutdown_paths();
+    test_grok_wakes_only_for_the_fresh_child_after_stop();
     test_a_cancelled_child_cannot_start_claudes_own_turn();
     test_a_persons_stop_survives_ordered_server_stop();
     test_an_empty_enter_ends_a_pending_restart();
