@@ -167,6 +167,7 @@ static int simulate(const S &repo, unsigned seed, bool after, bool limit_trial) 
     cfg.driver_process_host_override = &host;
     cfg.local_roster_window = true;
     day_options(cfg);
+    if (limit_trial) cfg.window_painter = window_prax::make_prax_painter();
     engine::UnifiedServerEngine server(cfg);
     auto status = server.open(after);
     if (!status.ok())
