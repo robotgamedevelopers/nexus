@@ -904,6 +904,25 @@ void test_acp_unanswered_setting_gives_up() {
     CHECK(r.snap().config.model.empty());         // nothing unconfirmed is left shown
     CHECK(r.shown().find("Grok did not take the model grok-4.7-build-fast: no answer within 45 s") !=
           std::string::npos);
+    // The prompt the setting held waits again instead of being lost: the failed turn gives it back with its
+    // owner, shown already, and recovery is owed on the driver the timeout marked down.
+    CHECK(r.snap().queue.size() == 1);
+    CHECK(r.snap().queue.front().text == "one" && r.snap().queue.front().shown);
+    CHECK(!r.snap().queue.front().is_peer && !r.snap().queue.front().is_wake);
+    CHECK(r.snap().driver_down);
+    // Recovery runs it on a fresh driver, with nothing left to tell.
+    r.now += 5'000;
+    const auto prompts = r.count("\"session/prompt\"");
+    for (int i = 0; i < 40 && r.count("\"session/prompt\"") == prompts; ++i)
+        CHECK(r.mgr->poll_session("1", 0, ++r.now).is_ok());
+    bool one_left = false;
+    for (const auto& l : r.lines) {
+        if (l.find("\"session/prompt\"") != std::string::npos && l.find("one") != std::string::npos)
+            one_left = true;
+    }
+    CHECK(one_left);
+    end_acp_turn(r);
+    CHECK(r.shown() == "P:one|");
 }
 
 // The billing answer never comes either: the account check, not the setting, fails the unbegun turn, and the
@@ -970,10 +989,26 @@ void test_acp_late_answer_after_give_up_is_ignored() {
           acp_config_options(Harness::Grok, "grok-4.7-build-fast", r.acp_effort) + R"(}})");
     CHECK(r.snap().config.model.empty());  // the choice stays back: the late answer matches nothing
     CHECK(r.snap().open_turn == 0);
+    // The timed-out prompt waits again ahead, so "two" joins behind it and "one" runs first.
+    CHECK(r.snap().queue.size() == 1 && r.snap().queue.front().text == "one");
     open_acp_turn(r, "two");
-    CHECK(r.shown().find("P:two|") != std::string::npos);
+    std::string first_prompt;
+    for (const auto& l : r.lines) {
+        if (l.find("\"session/prompt\"") == std::string::npos) continue;
+        first_prompt = l;
+        break;
+    }
+    CHECK(first_prompt.find("one") != std::string::npos);
+    CHECK(r.snap().queue.size() == 1 && r.snap().queue.front().text == "two");
     end_acp_turn(r);
-    CHECK(r.host.spawned_specs().size() == 2);  // the give-up ended the first driver; "two" runs on the second
+    const auto second_at = r.count("\"session/prompt\"");
+    for (int i = 0; i < 40 && r.count("\"session/prompt\"") == second_at; ++i)
+        CHECK(r.mgr->poll_session("1", 0, ++r.now).is_ok());
+    CHECK(r.count("\"session/prompt\"") == second_at + 1);
+    CHECK(r.snap().open_turn == 1);
+    CHECK(r.shown() == "P:one|P:two|");
+    end_acp_turn(r);
+    CHECK(r.host.spawned_specs().size() == 2);  // the give-up ended the first driver; the rest runs on the second
 }
 
 // Changed twice, the last wins: one set carries the last choice, judged once, ahead of the prompt.
@@ -1039,9 +1074,8 @@ void test_acp_clear_during_the_wait_drops_everything() {
     CHECK(r.snap().config.model == "grok-4.7-build-fast");  // the choice stays still
 }
 
-// The driver dies during the wait: another AI's message waits again, its entry shown already. (The person's
-// prompt is still lost here; returning it to the front of the queue is the deferred decision in
-// session_settings.cpp, for Stella's shape once it is in v2.)
+// The driver dies during the wait: another AI's message waits again, its entry shown already, exactly once:
+// the deferred prompt keeps it, and the in-memory text is not kept beside it.
 void test_acp_peer_message_waits_out_driver_death() {
     Rig r(Harness::Grok);
     r.never_answer_settings = true;
@@ -1195,6 +1229,138 @@ void test_acp_back_to_the_default_is_a_fresh_driver() {
     CHECK(r.shown() == "P:one|P:two|");
 }
 
+
+// The ACP wait stores the person's prompt as deferred, like Stella's deferred prompts: a cut loses nothing,
+// and the write is not marked done before the driver takes a byte.
+void test_acp_waiting_person_prompt_is_deferred_and_survives_a_cut() {
+    Rig r(Harness::Grok);
+    r.never_answer_settings = true;
+    CHECK(r.mgr->set_model_or_effort("1", true, "grok-4.7-build-fast").is_ok());
+    r.send("one");
+    for (int i = 0; i < 12 && r.snap().open_turn == 0; ++i) CHECK(r.mgr->poll_session("1", 0, ++r.now).is_ok());
+    CHECK(r.snap().open_turn == 1);
+    CHECK(r.count("\"session/prompt\"") == 0);  // held for the setting's answer
+    CHECK(r.snap().deferred_write_turn == 0);    // not marked written: a crash must not lose it
+    CHECK(r.snap().deferred_person_prompt && r.snap().deferred_person_prompt->text == "one");
+    r.mem.kill();
+    r.mgr.reset();
+    r.store.reset();
+    r.mem.clean_reboot();
+    CHECK(st::Store::open(r.mem, "take", st::OpenOptions{}, r.store).is_ok());
+    r.reopen();
+    CHECK(!r.snap().stopped_by_person && r.snap().open_turn == 0);
+    CHECK(r.snap().queue.size() == 1);
+    CHECK(r.snap().queue.front().text == "one" && r.snap().queue.front().shown);
+    CHECK(!r.snap().queue.front().is_peer && !r.snap().queue.front().is_wake);
+    CHECK(r.shown() == "P:one|");
+    // It runs once on the next driver. The resumed session is told again, so let the answer through.
+    r.never_answer_settings = false;
+    const auto prompts = r.count("\"session/prompt\"");
+    for (int i = 0; i < 40 && r.count("\"session/prompt\"") == prompts; ++i)
+        CHECK(r.mgr->poll_session("1", 0, ++r.now).is_ok());
+    CHECK(r.count("\"session/prompt\"") == prompts + 1);
+    CHECK(r.shown() == "P:one|");
+    end_acp_turn(r);
+}
+
+// A peer's words waiting on the setting survive a cut or a driver death exactly once.
+void test_acp_waiting_peer_mail_is_kept_once() {
+    for (const bool power_cut : {true, false}) {
+        Rig r(Harness::Grok);
+        r.never_answer_settings = true;
+        CHECK(r.mgr->set_model_or_effort("1", true, "grok-4.7-build-fast").is_ok());
+        CHECK(r.mgr->submit_prompt("1", "peer-one", nullptr, true, ++r.now).is_ok());
+        for (int i = 0; i < 12 && r.snap().open_turn == 0; ++i)
+            CHECK(r.mgr->poll_session("1", 0, ++r.now).is_ok());
+        CHECK(r.snap().open_turn == 1);
+        CHECK(r.count("\"session/prompt\"") == 0);  // held for the setting's answer
+        if (power_cut) {
+            r.mem.kill();
+            r.mgr.reset();
+            r.store.reset();
+            r.mem.clean_reboot();
+            CHECK(st::Store::open(r.mem, "take", st::OpenOptions{}, r.store).is_ok());
+            r.reopen();
+        } else {
+            r.host.exit_all(1);
+            CHECK(r.mgr->poll_session("1", 0, ++r.now).is_ok());
+        }
+        CHECK(r.snap().open_turn == 0);
+        CHECK(r.snap().queue.size() == 1);
+        CHECK(r.snap().queue.front().text == "peer-one" && r.snap().queue.front().shown);
+        CHECK(r.snap().queue.front().is_peer);
+    }
+}
+
+// The setting's last answer releases the waiting prompt at once, as the Muse model's does: on the other read
+// path a consumed line returns before the end-of-poll push, so without this the prompt sits until a later line.
+void test_acp_answer_releases_the_waiting_prompt_at_once() {
+    Rig r(Harness::Grok);
+    r.never_answer_settings = true;
+    CHECK(r.mgr->set_model_or_effort("1", true, "grok-4.7-build-fast").is_ok());
+    r.send("one");
+    for (int i = 0; i < 12 && r.snap().open_turn == 0; ++i) CHECK(r.mgr->poll_session("1", 0, ++r.now).is_ok());
+    CHECK(r.snap().open_turn == 1);
+    CHECK(r.count("\"session/prompt\"") == 0);  // held for the setting's answer
+    std::uint64_t set_id = 0;
+    for (const auto& l : r.lines) {
+        JsonValue d;
+        if (!parse_json(l, d).is_ok()) continue;
+        if (d.get_str("method").value_or("") == "session/set_config_option" && d.get_u64("id"))
+            set_id = *d.get_u64("id");
+    }
+    CHECK(set_id != 0);
+    proto::LineReader lr(proto::kMaxLineBytes);
+    CHECK(r.mgr
+              ->feed_raw_chunk("1", lr,
+                               R"({"jsonrpc":"2.0","id":)" + std::to_string(set_id) + R"(,"result":{}})" + "\n",
+                               ++r.now)
+              .is_ok());
+    CHECK(r.count("\"session/prompt\"") == 1);  // released at once, not at a later line
+    end_acp_turn(r);
+    CHECK(r.shown() == "P:one|");
+}
+
+// A handover cannot take the driver while the opener waits: the prompt it holds would be lost.
+void test_acp_handover_waits_for_the_setting_answer() {
+    Rig r(Harness::Grok);
+    r.never_answer_settings = true;
+    CHECK(r.mgr->set_model_or_effort("1", true, "grok-4.7-build-fast").is_ok());
+    r.send("one");
+    for (int i = 0; i < 12 && r.snap().open_turn == 0; ++i) CHECK(r.mgr->poll_session("1", 0, ++r.now).is_ok());
+    CHECK(r.snap().open_turn == 1);
+    CHECK(r.count("\"session/prompt\"") == 0);  // held for the setting's answer
+    HandoverProcessState held;
+    CHECK(r.mgr->detach_session_for_handover("1", held).code() == st::Status::Code::Refused);
+}
+
+// A steer cannot pass the waiting prompt: it stays pending while the setting is unanswered.
+void test_acp_steer_waits_for_the_setting_answer() {
+    Rig r(Harness::Grok);
+    r.never_answer_settings = true;
+    CHECK(r.mgr->set_model_or_effort("1", true, "grok-4.7-build-fast").is_ok());
+    r.send("one");
+    for (int i = 0; i < 12 && r.snap().open_turn == 0; ++i) CHECK(r.mgr->poll_session("1", 0, ++r.now).is_ok());
+    CHECK(r.snap().open_turn == 1);
+    CHECK(r.count("\"session/prompt\"") == 0);  // held for the setting's answer
+    CHECK(r.mgr->steer_open_turn("1", "later", true, nullptr, ++r.now).is_ok());
+    CHECK(r.count("\"session/prompt\"") == 0);  // still held: the steer queues behind it
+    CHECK(r.count("interject") == 0);             // and nothing of the steer reached the driver
+    CHECK(r.snap().pending_steers.size() == 1);
+}
+
+// The driver is not ready while the opener waits: its session/setModel or set_config_option is still owed.
+void test_acp_driver_not_ready_during_the_wait() {
+    Rig r(Harness::Grok);
+    r.never_answer_settings = true;
+    CHECK(r.mgr->set_model_or_effort("1", true, "grok-4.7-build-fast").is_ok());
+    r.send("one");
+    for (int i = 0; i < 12 && r.snap().open_turn == 0; ++i) CHECK(r.mgr->poll_session("1", 0, ++r.now).is_ok());
+    CHECK(r.snap().open_turn == 1);
+    CHECK(r.count("\"session/prompt\"") == 0);  // held for the setting's answer
+    CHECK(r.mgr->driver_not_ready("1"));
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -1243,6 +1409,12 @@ int main(int argc, char** argv) {
     test_acp_effort_is_resent_after_a_model_change();
     test_acp_unlisted_effort_under_the_new_model_goes_back();
     test_acp_model_fallback_set_model_is_told();
+    test_acp_waiting_person_prompt_is_deferred_and_survives_a_cut();
+    test_acp_waiting_peer_mail_is_kept_once();
+    test_acp_answer_releases_the_waiting_prompt_at_once();
+    test_acp_handover_waits_for_the_setting_answer();
+    test_acp_steer_waits_for_the_setting_answer();
+    test_acp_driver_not_ready_during_the_wait();
     std::printf("app_drivers_take_queue: %d checks passed\n", g_checks);
     return 0;
 }

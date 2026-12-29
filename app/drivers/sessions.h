@@ -1133,6 +1133,10 @@ private:
     void model_of_turn_is_none(Runtime& rt);
     // A Grok or Antigravity setting told but not answered yet: the open turn's prompt waits for it.
     static bool acp_settings_wait(const Runtime& rt);
+    // The opener waits: the prompt is held for an answer — Muse's session/setModel or a Grok/Antigravity
+    // session/set_config_option (or set_model fallback) — and the open turn has not begun. One predicate for
+    // both waits, used at every site that waits on the opener, so the next wait cannot miss a place.
+    static bool opener_waits(const Runtime& rt);
     // One of the unanswered asks the model's: the effort is judged only once the model answers.
     static bool acp_model_waiting(const Runtime& rt);
     // The effort, judged by the session's reported options, after the model is told (or alone when it is not).
@@ -1185,7 +1189,7 @@ private:
     // The turn the harness's lines can be about: none while the open one has not begun in Muse, which waits for the answer
     // to session/setModel. A turn Muse runs meanwhile is its own, and its end is not the open one's.
     static std::uint64_t begun_turn(const Runtime& rt) {
-        return (rt.muse_model_req != 0 || acp_settings_wait(rt)) ? 0 : rt.snap.open_turn;
+        return opener_waits(rt) ? 0 : rt.snap.open_turn;
     }
     Status recover_muse_model_write(Runtime& rt);
     Status send_muse_model(Runtime& rt, std::string prompt_line);
