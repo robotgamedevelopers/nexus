@@ -648,6 +648,40 @@ exec(compile(open(script).read(), script, "exec"), {"__name__": "__main__", "__f
             back_on_v1()
             print(f"ok   back --restore cut at each of {cuts} steps, and finished by back", flush=True)
 
+        def rename_refused():
+            """The system refuses one of the two renames that put v1's app back: no copy is made instead, and back again goes on."""
+            refuse = root / "refuse.py"
+            refuse.write_text("""import errno, os, sys
+script, which = sys.argv[1], sys.argv[2]
+sys.argv = [script] + sys.argv[3:]
+real = os.rename
+def rename(a, b, **k):
+    if str((a, b)[which == "second"]).endswith("/Applications/nexus.app"):
+        raise OSError(errno.EPERM, "Operation not permitted")
+    return real(a, b, **k)
+os.rename = rename
+exec(compile(open(script).read(), script, "exec"), {"__name__": "__main__", "__file__": script})
+""")
+
+            def tree(app):
+                return {str(p.relative_to(app)): p.read_bytes() for p in app.rglob("*") if p.is_file()}
+            for which in ("first", "second"):
+                right(switch("go"), "SWITCHED")
+                kept = Path(json.loads((root / "work/state.json").read_text())["kept"])
+                v1s, v2s, before = tree(kept), tree(installed), set((root / "work").glob("app-*.app"))
+                r = subprocess.run([sys.executable, "-I", refuse, source / "tools/nexus-switch", which, "back", "--work", root / "work", *ways],
+                                   stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+                stops((r.returncode, r.stdout), "could not be renamed to", "Operation not permitted", f"v1's is whole in {kept}",
+                      "NO NEXUS RUNS NOW")
+                new = set((root / "work").glob("app-*.app")) - before
+                assert len(new) == (which == "second") and installed.exists() == (which == "first"), new
+                assert tree(kept) == v1s and tree(new.pop() if new else installed) == v2s, "an app is not whole"
+                assert not held(root / "v1/store")
+                right(switch("back"), "BACK on v1")
+                back_on_v1()
+                assert tree(installed) == v1s
+            print("ok   a rename of the apps that is refused: both are whole, and back again goes on", flush=True)
+
         def stop_fails():
             (root / "nostop").touch()
             result = switch("go", "--way=patience=2")
@@ -660,7 +694,7 @@ exec(compile(open(script).read(), script, "exec"), {"__name__": "__main__", "__f
             print("ok   v1's server does not stop: it is there, and that is said", flush=True)
 
         every = {case.__name__: case for case in (there_and_back, left_over, hangs, lingers, no_app, lifted, late, full, opened, one_at_a_time, old_copy,
-                                                     again, known, broken, stuck, drive_away, stop_fails, rehearsal, updated, restore_cut)}
+                                                     again, known, broken, stuck, drive_away, stop_fails, rehearsal, updated, restore_cut, rename_refused)}
         cases = [every[name] for name in names or every]
         way(root, "start", [])
         way(root, "open", [str(installed)])
