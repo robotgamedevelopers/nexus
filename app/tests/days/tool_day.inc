@@ -37,17 +37,28 @@
         answers << (now.empty() ? "null" : now) << std::endl;
     }
     settle();
-    day_timer(server, id(a), "DAY_TIMER " + day_words());
+    // Refusal of a perfectly ordinary sentence must not mask the independent
+    // notice checks. Use another message with a separate ID as a control.
+    const S prose = R"day(I checked the report. Source: "if (ready) report(42);" Done.)day";
+    try {
+        day_timer(server, id(a), "DAY_NOTE " + day_words());
+    } catch (const std::exception &e) {
+        std::cerr << "BAD " << a << " timer/prose " << e.what() << std::endl;
+        ++errors;
+    }
+    settle(2000);
+    record("note");
+    day_timer(server, id(a), "DAY_TIMER " + prose);
     settle(2000);
     check(a, "timer", [&] { return idle(a) && writes(a, "DAY_TIMER"); });
     record("timer");
     const auto target = "nexus-ai-" + a + "-" + std::to_string(id(a));
-    day_mail(server, "ai-" + b, target, "DAY_PEER " + day_words());
+    day_mail(server, "ai-" + b, target, "DAY_PEER " + prose);
     settle();
     check(a, "peer", [&] { return idle(a) && writes(a, "DAY_PEER"); });
     record("peer");
     for (int i = 1; i <= 3; ++i)
-        day_mail(server, "ai-" + b, "ai-" + a, "DAY_BATCH_" + std::to_string(i) + " " + day_words());
+        day_mail(server, "ai-" + b, "ai-" + a, "DAY_BATCH_" + std::to_string(i) + " " + prose);
     settle();
     check(a, "batch", [&] { return idle(a) && writes(a, "DAY_BATCH_3"); });
     record("batch");
