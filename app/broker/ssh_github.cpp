@@ -1457,8 +1457,9 @@ BrokerInfraResult finish_github(const BrokerRunPlan& plan, const CommandOutput& 
     }
     std::string text = joined_output(out);
     cut_as_v1(text, out.truncated);
-    return BrokerInfraResult{out.exit_code == 0, false,
-                             text.empty() ? ("Exit " + std::to_string(out.exit_code)) : text,
+    // v1's first line, whatever gh printed (v1.0.80 broker_tools.py:155-157): gh's own codes tell things apart that its
+    // words do not (pr checks: 8, still running; 1, failed).
+    return BrokerInfraResult{out.exit_code == 0, false, "Exit " + std::to_string(out.exit_code) + "\n" + text,
                              plan.capability, plan.target, plan.action, plan.domain, plan.key_names};
 }
 
