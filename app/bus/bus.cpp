@@ -3161,9 +3161,11 @@ std::size_t BusEngine::tick() {
 
     {
         std::lock_guard<std::mutex> lock(mu_);
+        std::set<std::uint64_t> new_mail_sids;
         const Status mst = mutate([&](BusState& st) {
             // Count only the committed attempt when a conflict retries this mutation.
             fired_count = 0;
+            new_mail_sids.clear();
             if (st.read_only) return Status::Ok();
             drop_old_taken_notes(st, now_ms);
             prune_retired_bridges(st, now_ms);
@@ -3266,12 +3268,15 @@ std::size_t BusEngine::tick() {
                         msg.stage = MessageStage::Queued;
                     }
                 }
+                if (dest_sid != 0) new_mail_sids.insert(dest_sid);
                 st.messages.push_back(std::move(msg));
                 ++fired_count;
             }
             return Status::Ok();
         });
         if (!mst.ok) return 0;
+        // A timed message is new mail as any other (send): v1 gives both the same way (Hub::deliverNote, deliverBus).
+        for (const std::uint64_t sid : new_mail_sids) retry_at_.erase(sid);
     }
 
     if (opts_.auto_dispatch) dispatch_all();
