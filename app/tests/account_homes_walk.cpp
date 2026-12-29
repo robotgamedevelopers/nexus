@@ -18,6 +18,7 @@
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iterator>
 #include <map>
 #include <memory>
@@ -65,6 +66,7 @@ struct Process {
     std::string home;
     std::string renewed;    // held in memory, not stored yet
     bool asked = false;     // its input was closed
+    std::uint64_t asked_ms = 0;
     bool gone = false;
     std::vector<std::string> says;
     void store() {
@@ -77,6 +79,7 @@ public:
     std::map<std::int64_t, std::shared_ptr<Process>> all;
     bool ends_when_asked = false;   // the server ends: nobody plays "ended" for it
     int threads = 0;
+    std::function<std::uint64_t()> now_ms;
 
     drv::Status spawn(const drv::HarnessLaunchSpec& spec, const std::vector<int>&, std::unique_ptr<drv::ProcessHandle>& out) override {
         auto p = std::make_shared<Process>();
@@ -111,6 +114,7 @@ private:
         }
         drv::Status close_stdin() override {
             p_->asked = true;
+            p_->asked_ms = host_.now_ms ? host_.now_ms() : 0;
             if (host_.ends_when_asked) {
                 p_->store();
                 p_->gone = true;
@@ -168,8 +172,12 @@ int main(int argc, char** argv) {
     Provider provider;
     bus::ManualClock clock(1'800'000'000'000ULL);
     std::unique_ptr<engine::UnifiedServerEngine> eng;
+    host.now_ms = [&] { return clock.now_ms(); };
     const auto tick = [&](int n) {
-        for (int i = 0; i < n; ++i) (void)eng->tick_bus();
+        for (int i = 0; i < n; ++i) {
+            clock.advance(1);
+            (void)eng->tick_bus();
+        }
     };
     const auto start = [&] {
         engine::EngineConfig cfg;
@@ -259,6 +267,13 @@ int main(int argc, char** argv) {
         a.ai = ai;
         return eng->secrets()->hub().act("window", a);
     };
+    const auto end_one = [&](const std::string& t) {
+        const auto p = ending(t);
+        p->store();
+        p->gone = true;
+        tick(2);
+        record("ended", t, "");
+    };
     bool faulted = false;
     for (int tries = 0; static_cast<int>(records.size()) - 1 < args.steps && tries < args.steps * 200; ++tries) {
         const std::string t = rnd.below(2) == 0 ? "t1" : "t2";
@@ -266,6 +281,15 @@ int main(int argc, char** argv) {
         const std::string mine = snap(t).config.account;
         const auto live = running(t);
         const bool turn = snap(t).open_turn != 0;
+        // One asked to end is given its seconds (driver_ending.h) and is over well within them.
+        std::string late;
+        for (const auto& [name, sid] : tabs) {
+            if (const auto p = ending(name); p != nullptr && clock.now_ms() - p->asked_ms > 1000) late = name;
+        }
+        if (!late.empty()) {
+            end_one(late);
+            continue;
+        }
         switch (rnd.below(10)) {
             case 0: {   // the person signs `account` in
                 if (held(account)) break;
@@ -297,7 +321,7 @@ int main(int argc, char** argv) {
                 live->says.push_back(R"({"jsonrpc":"2.0","method":"turn/completed","params":{"threadId":")" + snap(t).vendor_session_id +
                                      R"(","turn":{"id":"t","status":"completed"}}})");
                 for (int i = 0; i < 40 && snap(t).open_turn != 0; ++i) tick(1);
-                if (snap(t).open_turn != 0) fail("the turn did not end");
+                if (snap(t).open_turn != 0) fail("the turn did not end: record " + std::to_string(records.size()) + ", last " + records.back());
                 record("answer", t, "");
                 break;
             }
@@ -325,11 +349,8 @@ int main(int argc, char** argv) {
                 break;
             }
             default:
-                if (const auto p = ending(t); p != nullptr && rnd.below(4) != 0) {
-                    p->store();
-                    p->gone = true;
-                    tick(2);
-                    record("ended", t, "");
+                if (ending(t) != nullptr && rnd.below(4) != 0) {
+                    end_one(t);
                 } else if (rnd.below(8) == 0) {
                     host.ends_when_asked = true;
                     for (const auto& [pid, old] : host.all) {       // those asked already end with the server
