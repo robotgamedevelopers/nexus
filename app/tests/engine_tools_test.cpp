@@ -279,7 +279,8 @@ void test_a_build_that_stops_an_ai_is_asked_about() {
         (void)rig.call(eng, rig.emma, "nexus_bus_send", {{"to", "rowan"}, {"subject", "plan"}, {"body", "ready?"}});
         CHECK(eng.drivers().session(std::to_string(rig.rowan))->open_turn != 0);
         rig.host.enqueue_stdout_all(result);
-        (void)eng.tick_bus();
+        // A pass over the AIs ends when its time is up, so on a busy machine rowan may be read in a later one.
+        for (int pass = 0; pass < 100 && eng.drivers().session(std::to_string(rig.rowan))->open_turn != 0; ++pass) (void)eng.tick_bus();
         CHECK(eng.drivers().session(std::to_string(rig.rowan))->open_turn == 0);
     };
     rig.place("build-2", "");
