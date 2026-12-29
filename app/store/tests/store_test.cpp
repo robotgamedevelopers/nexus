@@ -1404,6 +1404,96 @@ void test_bounded_history_and_point_in_time() {
     std::printf("  PASS test_bounded_history_and_point_in_time\n");
 }
 
+void test_auto_compaction_waits_for_the_snapshot_size() {
+    MemFs mem;
+    OpenOptions opts;
+    opts.auto_compact_bytes = 128;
+    opts.max_history_entries = 0;
+    std::unique_ptr<Store> store;
+    CHECK(Store::open(mem, "adaptive", opts, store).is_ok());
+    const Bytes original(1024, 'a');
+    CHECK(store->transact([&](Transaction& tx) { return tx.put("k", "a", original); }).is_ok());
+    const auto snapshot_bytes = mem.durable_size("adaptive/snapshot");
+    CHECK(snapshot_bytes > opts.auto_compact_bytes && store->log_bytes() == 0);
+
+    const auto append = [&] {
+        const Bytes value(11, static_cast<std::uint8_t>(store->seq()));
+        CHECK(store->transact([&](Transaction& tx) { return tx.put("k", "b", value); }).is_ok());
+    };
+    append();
+    const auto batch_bytes = store->log_bytes();
+    CHECK(batch_bytes > 0 && batch_bytes < opts.auto_compact_bytes &&
+          batch_bytes * 2 >= opts.auto_compact_bytes && batch_bytes * 2 < snapshot_bytes);
+    append();
+    CHECK(store->log_bytes() == batch_bytes * 2);
+    CHECK(mem.durable_size("adaptive/snapshot") == snapshot_bytes);
+
+    CHECK(store->close().is_ok());
+    store.reset();
+    CHECK(Store::open(mem, "adaptive", opts, store).is_ok());
+    const auto latest = store->get("k", "b");
+    CHECK(store->seq() == 3 && latest && latest->value == Bytes(11, 2));
+    CHECK(store->log_bytes() == batch_bytes * 2);
+
+    for (auto bytes = store->log_bytes(); bytes + batch_bytes < snapshot_bytes; bytes += batch_bytes) {
+        append();
+        CHECK(store->log_bytes() == bytes + batch_bytes);
+    }
+    const auto last_seq = store->seq();
+    append();
+    CHECK(store->log_bytes() == 0);
+    CHECK(store->close().is_ok());
+    store.reset();
+    CHECK(Store::open(mem, "adaptive", opts, store).is_ok());
+    const auto kept = store->get("k", "a");
+    const auto last = store->get("k", "b");
+    CHECK(store->seq() == last_seq + 1 && kept && kept->value == original);
+    CHECK(last && last->value == Bytes(11, static_cast<std::uint8_t>(last_seq)));
+}
+
+void test_auto_compaction_default_and_disabled() {
+    MemFs mem;
+    OpenOptions opts;
+    opts.max_history_entries = 0;
+    const Bytes value(4u * 1024u * 1024u, 'a');
+    const auto put = [&](Store& store) {
+        CHECK(store.transact([&](Transaction& tx) { return tx.put("k", "a", value); }).is_ok());
+    };
+    std::unique_ptr<Store> store;
+    CHECK(Store::open(mem, "default", opts, store).is_ok());
+    put(*store);
+    const auto snapshot_bytes = mem.durable_size("default/snapshot");
+    CHECK(snapshot_bytes > opts.auto_compact_bytes && store->log_bytes() == 0);
+    put(*store);
+    CHECK(store->log_bytes() >= opts.auto_compact_bytes && store->log_bytes() < snapshot_bytes);
+    CHECK(store->close().is_ok());
+    store.reset();
+
+    opts.auto_compact_bytes = 0;
+    CHECK(Store::open(mem, "manual", opts, store).is_ok());
+    put(*store);
+    CHECK(store->log_bytes() > value.size());
+    CHECK(mem.durable_size("manual/snapshot") == 0);
+    CHECK(store->compact().is_ok() && store->log_bytes() == 0);
+    CHECK(mem.durable_size("manual/snapshot") > 0);
+}
+
+void test_auto_compaction_rechecks_after_watch() {
+    MemFs mem;
+    OpenOptions opts;
+    opts.auto_compact_bytes = 1;
+    std::unique_ptr<Store> store;
+    CHECK(Store::open(mem, "watched", opts, store).is_ok());
+    int snapshots = 0;
+    mem.set_step_observer([&](const char* step, const std::string& path) {
+        if (std::strcmp(step, "rename") == 0 && path == "watched/snapshot.tmp -> watched/snapshot") ++snapshots;
+    });
+    store->watch({}, [&](const WatchBatch&) { CHECK(store->compact().is_ok()); });
+    CHECK(store->transact([](Transaction& tx) { return tx.put("k", "a", bytes_of("value")); }).is_ok());
+    CHECK(snapshots == 1 && store->log_bytes() == 0);
+    mem.set_step_observer({});
+}
+
 void test_snapshot_compaction_and_crashes() {
     MemFs mem;
     OpenOptions opts;
@@ -2482,6 +2572,9 @@ int main(int argc, char** argv) {
         test_sync_and_write_io_failures();
         test_history_pages_keep_matching_transactions_whole();
         test_bounded_history_and_point_in_time();
+        test_auto_compaction_waits_for_the_snapshot_size();
+        test_auto_compaction_default_and_disabled();
+        test_auto_compaction_rechecks_after_watch();
         test_snapshot_compaction_and_crashes();
         test_watches_only_after_durability();
         test_filtered_watch_after_history_refills();
