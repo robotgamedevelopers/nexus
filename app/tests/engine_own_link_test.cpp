@@ -395,9 +395,9 @@ void busy_with_commands(const char* repo_root) {
     // How long each takes is the machine's and the disk's. That they come between the commands is the loop's: after five of them
     // there is most often more of the work still to be done. Where there is none, for the disk was fast or the machine gave this
     // side no time, one command more has its answer: the server is through them all, and none is stuck.
-    // The first answer waits for every command sent ahead of it, and on a machine with no time to spare that is long (37 s, once,
-    // on CI's Mac at a load over 200): the loop reads one message, takes a step of the window's work, and reads the next. It
-    // should read more of them between two steps; until it does, the limit here is only the one `lives` has.
+    // The first answer stands behind the commands sent ahead of it. That is a third of a second of a machine's time, and as many
+    // times longer as others share its processors: with 24 busy programs on the one this ran on it was 25 times that and more.
+    // So the limit is only the one `lives` has.
     answers_in_time(server, "the server answers between a window's commands", 60000);
     const std::size_t done = server.command_bytes;
     if (!server.until([&] { return server.command_bytes > done; }, 1000)) {
