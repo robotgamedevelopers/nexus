@@ -1,6 +1,7 @@
 // The engine's half of the providers' sign-ins (app/engine/sign_in_runner.h): whose home a login goes to, the words of
 // its page, the vault it may go to, and the move of a session to the account that was signed in.
 #include "app/engine/engine.h"
+#include "app/wall/kept_out.h"
 
 #include "app/drivers/rooms.h"
 #include "app/engine/claude_renewer.h"
@@ -82,9 +83,41 @@ void UnifiedServerEngine::open_sign_ins(const std::map<std::string, std::string>
                                         : session_home;
         };
         const bool claude = *harness == drivers::Harness::Claude;
+        // As for a start of the AI's (tab_start_refusal): what ais.json says now, about the directories of its open tabs. A
+        // closed tab keeps the settings it had, and says nothing here.
+        const auto contradicts = [&](const std::string& ai, const std::string& home) -> std::string {
+            const auto it = launch_roster_.ais.find(ai);
+            if (it == launch_roster_.ais.end() || it->second.settings.keeps_out.empty()) return {};
+            std::vector<wall::OwnDirectory> own;
+            const auto has = [&own](std::string_view what, const std::string& dir) {
+                const bool there = std::any_of(own.begin(), own.end(), [&](const wall::OwnDirectory& o) { return o.second == dir; });
+                if (!dir.empty() && !there) own.emplace_back(what, dir);
+            };
+            has("account's home", home);
+            has("memory directory", it->second.settings.memory_dir);
+            has("cairns directory", it->second.settings.cairns_dir);
+            for (const std::string& sid : drivers_->session_ids()) {
+                const auto* s = drivers_->session(sid);
+                if (s == nullptr || s->config.ai_name != ai || !drivers_->tab_is_open(sid)) continue;
+                const drivers::SessionConfig tab = s->shown_config();
+                has("project directory", tab.project_dir);
+                has("memory directory", tab.memory_dir);
+                has("account's home", tab.account_home);
+            }
+            return wall::kept_out_refusal(it->second.settings.keeps_out, own);
+        };
         // Each tab as it is shown: one that goes to this account when its turn ends is on it, in the home it will have there.
         std::optional<drivers::SessionConfig> found;
         bool held = false;
+        // With no tab pressed, an AI that ais.json contradicts is passed over for the next; its own answer only when no other
+        // can have the login. A Claude login is the account's, not an AI's.
+        std::optional<SignInRunner::Target> contradicted;
+        const auto passed_over = [&](const std::string& ai, const std::string& home, const std::string& binary) {
+            std::string why = claude ? std::string() : contradicts(ai, home);
+            if (why.empty()) return false;
+            if (!contradicted) contradicted = SignInRunner::Target{home, ai, binary, std::move(why)};
+            return true;
+        };
         // A session whose home holds another account's login is no place for this one's (login_home_taken).
         const auto may = [&](const drivers::SessionConfig& tab) {
             return tab.account == account.name && tab.harness == *harness &&
@@ -101,12 +134,14 @@ void UnifiedServerEngine::open_sign_ins(const std::map<std::string, std::string>
             const std::string& ai = pressed->config.ai_name;
             const std::string home = home_of(ai);
             if (!login_home_taken(ai, *harness, home, account.name).empty()) return std::nullopt;
-            return SignInRunner::Target{home, ai, known != binaries.end() ? known->second : std::string()};
+            return SignInRunner::Target{home, ai, known != binaries.end() ? known->second : std::string(), contradicts(ai, home)};
         }
         for (const std::string& sid : drivers_->session_ids()) {
             const auto* s = drivers_->session(sid);
             if (s == nullptr || (found && (held || !s->sign_in_held)) || !may(s->shown_config()) || !drivers_->tab_is_open(sid)) continue;
-            found = s->shown_config();
+            const drivers::SessionConfig tab = s->shown_config();
+            if (passed_over(tab.ai_name, home_of(tab.ai_name, tab.account_home), tab.binary)) continue;
+            found = tab;
             held = s->sign_in_held;
         }
         SignInRunner::Target out;
@@ -118,16 +153,24 @@ void UnifiedServerEngine::open_sign_ins(const std::map<std::string, std::string>
             // No session is on it: the first AI it is given to whose home holds no other account's login.
             for (const std::string& ai : secrets_->given_to(account.name)) {
                 const std::string home = home_of(ai);
-                if (login_home_taken(ai, *harness, home, account.name).empty()) {
+                if (login_home_taken(ai, *harness, home, account.name).empty() && !passed_over(ai, home, {})) {
                     out.home = home;
                     out.ai = ai;
                     break;
                 }
             }
-            if (out.home.empty()) return std::nullopt;
+            if (out.home.empty() && !contradicted) return std::nullopt;
+            if (out.home.empty()) out = *contradicted;
         }
         if (out.binary.empty() && known != binaries.end()) out.binary = known->second;
+        // The pressed tab's AI is judged whatever the login is; for a Claude login it alone is.
+        if (claude) out.refused = pressed != nullptr ? contradicts(pressed->config.ai_name, {}) : std::string();
+        else if (out.refused.empty()) out.refused = contradicts(out.ai, out.home);
         return out;
+    };
+    env.say = [this](const std::string& account, const std::string& line) {
+        const auto tab = secrets_ && drivers_ ? secrets_->hub().pressed_in(account) : 0;
+        if (tab != 0) (void)drivers_->append_mid_turn_notice(std::to_string(tab), line);
     };
     env.words = [this](const std::string& part, const std::string& provider, const std::string& account) {
         const auto said = starlark_->call("scripts/views/secret_words.star", "sign_in_page",
@@ -221,7 +264,10 @@ bool UnifiedServerEngine::switch_session_account(const std::string& session_id, 
     next.account_home = launch->account_home;
     std::string why = tab_start_refusal(launch_roster_, next);
     if (why.empty()) {
-        const auto moved = drivers_->set_account(session_id, {std::move(*launch), {}, {}, {}}, bus_clock_ ? bus_clock_->now_ms() : 0);
+        drivers::DriverSessionManager::AccountChange change;
+        change.next = std::move(*launch);
+        change.pinned = true;   // named by the person
+        const auto moved = drivers_->set_account(session_id, std::move(change), bus_clock_ ? bus_clock_->now_ms() : 0);
         if (!moved.is_ok()) why = moved.message();
     }
     if (!why.empty()) {

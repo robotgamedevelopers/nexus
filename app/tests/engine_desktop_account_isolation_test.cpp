@@ -64,24 +64,26 @@ void test_two_account_credit_isolation_and_reopen(const char* repo_root) {
     unsigned beta_t1_sends = 0;
 
     PerSessionMockHost host([&](const std::string& seat, std::string_view line) -> std::vector<std::string> {
+        // What a limit cut comes back as itself (app/drivers/limit_moves.cpp), here where v1 said to go on.
+        const bool goes_on = line.find("Continue the unfinished request below") != std::string_view::npos;
         if (seat == "alpha") {
-            if (line.find(kAlphaTurn1Prompt) != std::string_view::npos) {
+            if (!goes_on && line.find(kAlphaTurn1Prompt) != std::string_view::npos) {
                 ++alpha_t1_sends;
                 return {make_mock_text(1, kAlphaTurn1Partial)};
             }
-            if (line.find("account credits restored") != std::string_view::npos) {
+            if (goes_on) {
                 ++alpha_wake_sends;
                 return {
                     make_mock_text(2, kAlphaWakeReply),
                     make_mock_done(2),
                 };
             }
-            if (line.find(kAlphaTurn2Prompt) != std::string_view::npos) {
+            if (!goes_on && line.find(kAlphaTurn2Prompt) != std::string_view::npos) {
                 ++alpha_t2_sends;
                 return {make_mock_text(3, kAlphaTurn2Partial)};
             }
         }
-        if (seat == "beta" && line.find(kBetaTurn1Prompt) != std::string_view::npos) {
+        if (seat == "beta" && !goes_on && line.find(kBetaTurn1Prompt) != std::string_view::npos) {
             ++beta_t1_sends;
             return {make_mock_text(1, kBetaTurn1Partial)};
         }
@@ -200,7 +202,7 @@ void test_two_account_credit_isolation_and_reopen(const char* repo_root) {
         desktop.pump();
         const auto* held = server.drivers().session(alpha_sid);
         const auto* held_status = desktop.shell().session_status_for(alpha_id);
-        require(held && held->credits.out() && held->driver_down && held->wake_pending &&
+        require(held && held->credits.out() && held->driver_down && held->queue.size() == 1u &&
                     held_status && held_status->credits_out && alpha_wake_sends == 0u,
                 "alpha remained held after clearing beta's credits");
 

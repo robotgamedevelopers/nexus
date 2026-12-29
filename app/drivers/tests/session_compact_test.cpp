@@ -175,7 +175,7 @@ void test_out_of_credits() {
     r.send("blue");
     r.say(kOut);
     r.say(kFailed);
-    CHECK(r.snap().credits.out() && r.snap().open_turn == 0 && r.snap().queue.empty());
+    CHECK(r.snap().credits.out() && r.snap().open_turn == 0 && r.snap().queue.size() == 1);     // what it cut waits
     const bool down = r.snap().driver_down;
     CHECK(r.compact() == Compacted::Done);
     CHECK(r.snap().credits.out() && r.snap().driver_down == down && !r.snap().driver_alive);

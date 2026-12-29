@@ -572,6 +572,23 @@ endforeach()
 app_drivers_tlc(app_drivers_tlc_session_account_trace_faulty_relabel AppSessionAccountTrace AppSessionAccountTrace.cfg deadlock
                 WALK app_drivers_session_account_walk DATA AppSessionAccountTraceData SEED 1 STEPS 120 FAULTY relabel)
 
+# A request that a usage limit refuses (app/drivers/limit_moves.cpp).
+app_drivers_tlc(app_drivers_tlc_limit_moves AppLimitMoves AppLimitMoves.cfg pass)
+app_drivers_tlc(app_drivers_tlc_limit_moves_split AppLimitMoves witnesses/WAppLimitMovesSplit.cfg invariant PROPERTY NotLost)
+app_drivers_tlc(app_drivers_tlc_limit_moves_keep AppLimitMoves witnesses/WAppLimitMovesKeep.cfg invariant PROPERTY NotDoubled)
+app_drivers_tlc(app_drivers_tlc_limit_moves_early AppLimitMoves witnesses/WAppLimitMovesEarly.cfg invariant PROPERTY WaitsIdle)
+app_drivers_tlc(app_drivers_tlc_limit_moves_forget AppLimitMoves witnesses/WAppLimitMovesForget.cfg invariant PROPERTY NoEndlessLoop)
+app_drivers_tlc(app_drivers_tlc_limit_moves_again AppLimitMoves witnesses/WAppLimitMovesAgain.cfg invariant PROPERTY OncePerChange)
+app_drivers_tlc(app_drivers_tlc_limit_moves_repin AppLimitMoves witnesses/WAppLimitMovesRepin.cfg invariant PROPERTY PinnedStays)
+app_drivers_tlc(app_drivers_tlc_limit_moves_stop_keeps AppLimitMoves witnesses/WAppLimitMovesStopKeeps.cfg invariant PROPERTY StopEndsIt)
+foreach(seed 1 2 5 6 7 9)   # these meet every step
+    app_drivers_tlc(app_drivers_tlc_limit_moves_trace_${seed} AppLimitMovesTrace AppLimitMovesTrace.cfg pass
+                    WALK app_drivers_limit_moves_walk DATA AppLimitMovesTraceData SEED ${seed} STEPS 400)
+endforeach()
+# A faulty walk: a restart that forgets which accounts refused.
+app_drivers_tlc(app_drivers_tlc_limit_moves_trace_faulty_forget AppLimitMovesTrace AppLimitMovesTrace.cfg deadlock
+                WALK app_drivers_limit_moves_walk DATA AppLimitMovesTraceData SEED 1 STEPS 400 FAULTY forget)
+
 # The models Codex offers, asked for page by page (app/drivers/model_catalog.cpp): one driver's whole list or none.
 app_drivers_tlc(app_drivers_tlc_catalog_ask AppCatalogAsk AppCatalogAsk.cfg pass NODEADLOCK)
 app_drivers_tlc(app_drivers_tlc_catalog_ask_any_id AppCatalogAsk witnesses/WAppCatalogAskAnyId.cfg

@@ -203,7 +203,7 @@ void refused_account_release() {
     limit.resets_at = 9999;
     host.enqueue_stdout_all(proto::encode_driver_message(limit));
     CHECK(mgr->poll_session("sib2", 0, 1000).is_ok());
-    CHECK(mgr->session("sib2")->credits.out() && mgr->session("sib2")->wake_pending);
+    CHECK(mgr->session("sib2")->credits.out() && mgr->session("sib2")->queue.size() == 1);
     CHECK(store->get(CreditsBook::kKind, account).has_value());
 
     std::uint64_t t1 = 0;
@@ -240,9 +240,11 @@ void refused_account_release() {
     CHECK(mgr->poll_session("sib1", 0, 3000).is_ok());
     CHECK(!mgr->session("sib2")->credits.out());
     CHECK(!store->get(CreditsBook::kKind, account).has_value());
-    std::size_t wakes = 0;
-    for (const auto& w : writes) wakes += w.find("account credits restored") != std::string::npos ? 1u : 0u;
-    CHECK(wakes == 1);
+    // What its limit cut goes on, once, at its next poll.
+    for (std::uint64_t at = 3001; at < 3004; ++at) CHECK(mgr->poll_session("sib2", 0, at).is_ok());
+    std::size_t again = 0;
+    for (const auto& w : writes) again += w.find("Continue the unfinished request below") != std::string::npos ? 1u : 0u;
+    CHECK(again == 1);
     CHECK(stored_record(*store, "sib2", doc) && !doc.get_bool("credits_out").value_or(true));
 }
 

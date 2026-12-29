@@ -169,16 +169,17 @@ void test_two_windows_account_isolation(const char* repo_root) {
     unsigned beta_t1_sends = 0;
 
     test::PerSessionMockHost host([&](const std::string& seat, std::string_view line) -> std::vector<std::string> {
+        // What a limit cut comes back as itself (app/drivers/limit_moves.cpp), here where v1 said to go on.
+        const bool goes_on = line.find("Continue the unfinished request below") != std::string_view::npos;
         if (seat == "alpha") {
-            if (line.find(kAlphaTurn1Prompt) != std::string_view::npos) {
+            if (!goes_on && line.find(kAlphaTurn1Prompt) != std::string_view::npos) {
                 ++alpha_t1_sends;
                 return {
                     R"({"type":"stream_event","parent_tool_use_id":null,"event":{"type":"message_start","message":{"id":"2wa-a1"}}})",
                     test::make_text_delta(kAlphaTurn1Partial),
                 };
             }
-            if (line.find("Credits have reset") != std::string_view::npos ||
-                line.find("account credits restored") != std::string_view::npos) {
+            if (goes_on) {
                 ++alpha_wake_sends;
                 return {
                     R"({"type":"stream_event","parent_tool_use_id":null,"event":{"type":"message_start","message":{"id":"2wa-wake"}}})",
@@ -191,7 +192,7 @@ void test_two_windows_account_isolation(const char* repo_root) {
             }
         }
         if (seat == "beta") {
-            if (line.find(kBetaTurn1Prompt) != std::string_view::npos) {
+            if (!goes_on && line.find(kBetaTurn1Prompt) != std::string_view::npos) {
                 ++beta_t1_sends;
                 return {
                     R"({"type":"stream_event","parent_tool_use_id":null,"event":{"type":"message_start","message":{"id":"2wa-b1"}}})",

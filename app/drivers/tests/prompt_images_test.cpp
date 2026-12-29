@@ -329,6 +329,30 @@ void a_goal_goes_after_the_picture_before_it() {
     std::printf("  PASS a_goal_goes_after_the_picture_before_it\n");
 }
 
+// A request a usage limit cut goes on first with the next prompt (limit_moves.cpp), and with its picture again.
+void a_request_a_limit_cut_has_its_picture_again() {
+    Room room;
+    Rig r(Harness::Claude, room.path.string());
+    Waiting w;
+    w.on(r);
+    const std::string with = room.put("a.png", picture("image/png", 10, 10)) + "ONE";
+    PromptImages got;
+    got.images.push_back(image("image/png", 10, 10));
+    CHECK(r.ok && r.submit(with) && w.jobs.size() == 1);
+    w.read(0, got);
+    CHECK(r.poll() && r.wrote("ONE") == 1 && r.wrote("media_type") == 1);
+    CHECK(r.say(R"({"type":"rate_limit_event","rate_limit_info":{"status":"rejected","rateLimitType":"five_hour"}})"));
+    r.prompts.clear();
+    CHECK(r.say(R"({"type":"result","subtype":"error_during_execution","is_error":true})"));
+    CHECK(r.snap().open_turn == 0 && r.snap().queue.size() == 1 && r.snap().queue[0].unfinished && w.jobs.size() == 1);
+    CHECK(r.submit("NEXT") && r.poll() && w.jobs.size() == 2 && r.wrote("ONE") == 1 && r.wrote("NEXT") == 0);
+    CHECK(r.snap().queue.size() == 2 && r.snap().queue[0].unfinished);
+    w.read(1, got);
+    CHECK(r.poll() && r.wrote("ONE") == 2 && r.wrote("media_type") == 2 && r.wrote("NEXT") == 0);
+    CHECK(r.answer(kEnd) && r.wrote("NEXT") == 1 && r.wrote("ONE") == 2 && r.snap().queue.empty());
+    std::printf("  PASS a_request_a_limit_cut_has_its_picture_again\n");
+}
+
 void a_steer_that_waits_outlives_the_server() {
     Room room;
     Rig r(Harness::Claude, room.path.string());
@@ -394,6 +418,7 @@ int main() {
     a_steer_waits_too_and_a_dropped_ones_answer_goes_nowhere();
     the_queue_is_taken_once_its_pictures_are_read();
     a_goal_goes_after_the_picture_before_it();
+    a_request_a_limit_cut_has_its_picture_again();
     a_steer_that_waits_outlives_the_server();
 #if !defined(_WIN32)
     any_number_of_folders_takes_one_descriptor();

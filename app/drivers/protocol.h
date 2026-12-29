@@ -200,6 +200,7 @@ struct Error {
     std::optional<std::uint64_t> status;
     // NoCredential in words a harness also uses when its provider could not be reached (v1 Failure.ambiguous): believed
     // only once the provider's sign-in host answers (sign_in.cpp).
+    // Of a UsageLimit: Claude's words alone name it, no window it rejected (only_fable_is_out).
     bool ambiguous = false;
 };
 

@@ -66,6 +66,7 @@ std::size_t DriverSessionManager::join_persons_prompts(const Runtime& rt, std::s
         if (p.replay_order != 0) break;
         // What was sent after a goal stays behind it, when the goal waits for what goes into the turn.
         if (p.command && rt.take.reads_pictures) break;
+        if (p.unfinished) continue;     // it opens by itself, first
         if (!is_persons(p)) continue;
         if (entry == nullptr && p.shown) break;
         std::string next = out;

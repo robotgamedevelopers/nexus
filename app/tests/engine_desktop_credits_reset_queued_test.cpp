@@ -46,22 +46,24 @@ void test_credits_reset_auto_wake_with_queued_prompt_and_reopen(const char* repo
     unsigned turn2_sends = 0;
 
     PerSessionMockHost host([&](const std::string& seat, std::string_view line) -> std::vector<std::string> {
+        // What a limit cut comes back as itself (app/drivers/limit_moves.cpp), here where v1 said to go on.
+        const bool goes_on = line.find("Continue the unfinished request below") != std::string_view::npos;
         if (seat != "alpha") return {};
-        if (line.find(kTurn1Prompt) != std::string_view::npos) {
+        if (!goes_on && line.find(kTurn1Prompt) != std::string_view::npos) {
             ++turn1_sends;
             return {
                 R"({"type":"stream_event","parent_tool_use_id":null,"event":{"type":"message_start","message":{"id":"cr-t1"}}})",
                 make_text_delta(kTurn1Partial),
             };
         }
-        if (line.find("Credits have reset") != std::string_view::npos) {
+        if (goes_on) {
             ++wake_sends;
             return {
                 R"({"type":"stream_event","parent_tool_use_id":null,"event":{"type":"message_start","message":{"id":"cr-wake"}}})",
                 make_text_delta(kWakePartial),
             };
         }
-        if (line.find(kTurn2Prompt) != std::string_view::npos) {
+        if (!goes_on && line.find(kTurn2Prompt) != std::string_view::npos) {
             ++turn2_sends;
             return {
                 R"({"type":"stream_event","parent_tool_use_id":null,"event":{"type":"message_start","message":{"id":"cr-t2"}}})",
@@ -128,7 +130,7 @@ void test_credits_reset_auto_wake_with_queued_prompt_and_reopen(const char* repo
                     const auto* status = desktop.shell().session_status_for(alpha_id);
                     const auto banner = desktop.shell().session_status_banner_for(alpha_id);
                     return drv && drv->open_turn == 0 && drv->credits.out() && drv->driver_down &&
-                           drv->credits.reset_at() == kResetSec && drv->queue.size() == 1u &&
+                           drv->credits.reset_at() == kResetSec && drv->queue.size() == 2u &&
                            status && status->credits_out && status->driver_down && status->has_terminal_error &&
                            banner.has_value() && banner->active && !banner->summary.empty();
                 }),
@@ -144,8 +146,8 @@ void test_credits_reset_auto_wake_with_queued_prompt_and_reopen(const char* repo
         const auto* mid_drv = server.drivers().session(alpha_sid);
         const auto* mid_status = desktop.shell().session_status_for(alpha_id);
         require(mid_drv && mid_drv->open_turn == 0 &&
-                    mid_drv->credits.out() && mid_drv->driver_down && mid_drv->queue.size() == 1u &&
-                    mid_drv->queue.front().text == kTurn2Prompt &&
+                    mid_drv->credits.out() && mid_drv->driver_down && mid_drv->queue.size() == 2u &&
+                    mid_drv->queue.back().text == kTurn2Prompt &&
                     mid_status && mid_status->credits_out && mid_status->driver_down &&
                     turn1_sends == 1u && wake_sends == 0u && turn2_sends == 0u &&
                     count_pending_outbox_rows(server.store()) == 0u,

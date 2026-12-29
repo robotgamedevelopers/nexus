@@ -2819,6 +2819,7 @@ Status HarnessAdapter::read_vendor_line(std::string_view line, std::uint64_t act
             // The own turn ended inside the turn that crossed it: after the last, Claude runs that turn's prompt.
             if (--claude_own_ends_ == 0) claude_prompt_waits_ = false;
             claude_rejected_.reset();
+            claude_limit_said_.reset();
             (void)seal_text_block(active_turn, events_out);
             return Status::ok();
         }
@@ -2826,6 +2827,7 @@ Status HarnessAdapter::read_vendor_line(std::string_view line, std::uint64_t act
         // result already in the same batch cannot finish it or acknowledge its steers.
         if (predates_prompt && type == "result") {
             claude_rejected_.reset();
+            claude_limit_said_.reset();
             (void)seal_text_block(active_turn, events_out);
             return Status::ok();
         }
@@ -3166,6 +3168,7 @@ Status HarnessAdapter::read_vendor_line(std::string_view line, std::uint64_t act
                     events_out.push_back(std::move(*login));
                     return Status::ok();
                 }
+                if (*code == "rate_limit") claude_limit_said_ = ClaudeRejected{active_turn, claude_limit_named(said), std::nullopt};
             }
             if (const JsonValue* msg = doc.get("message")) {
                 // What the conversation holds, by the AI's own last message (v1 driver.ts meterContextUsed): Claude's
@@ -3378,11 +3381,17 @@ Status HarnessAdapter::read_vendor_line(std::string_view line, std::uint64_t act
             done.outcome = is_err ? proto::Outcome::Error : proto::Outcome::Ok;
             // The turn failed after Claude rejected a window of it: that is the turn's limit (v1 driver.ts:2508-2529),
             // with the window's reset time for a usage or a rate limit.
-            if (const auto rejected = std::exchange(claude_rejected_, std::nullopt);
-                rejected && is_err && rejected->turn == active_turn) {
+            // With no window rejected, or beside one, Claude's error message may name the limit in words alone.
+            auto rejected = std::exchange(claude_rejected_, std::nullopt);
+            if (rejected && rejected->turn != active_turn) rejected.reset();
+            const bool window = rejected.has_value();
+            const auto named = std::exchange(claude_limit_said_, std::nullopt);
+            if (named && named->turn == active_turn && (!rejected || named->code == proto::ErrorCode::ModelLimit)) rejected = named;
+            if (rejected && is_err) {
                 proto::Error err;
                 err.turn = active_turn;
                 err.code = rejected->code;
+                err.ambiguous = !window;
                 // The cause is Claude's own words for the failed turn, as v1 takes them (driver.ts:2484: the result
                 // when the subtype is success, else its errors joined); nexus adds none of its own.
                 std::string said;
@@ -3396,8 +3405,10 @@ Status HarnessAdapter::read_vendor_line(std::string_view line, std::uint64_t act
                         said += *text;
                     }
                 }
+                // Whichever window was rejected, the words can say that another model goes on.
+                if (names_a_models_limit(said)) err.code = proto::ErrorCode::ModelLimit;
                 err.cause = std::move(said);
-                if (rejected->code != proto::ErrorCode::ModelLimit) err.resets_at = rejected->resets_at;
+                if (err.code != proto::ErrorCode::ModelLimit) err.resets_at = rejected->resets_at;
                 events_out.push_back(std::move(err));
             }
             done.session_cost_usd = doc.get_double("total_cost_usd");

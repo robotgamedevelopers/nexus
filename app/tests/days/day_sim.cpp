@@ -59,6 +59,14 @@ static int driver(const S &seat) {
     std::ofstream log(flag(seat, "io"), std::ios::app);
     log << "SPAWN " << getpid() << std::endl;
     for (;;) {
+        auto refuse = flag(seat, "limit-" + std::to_string(getpid()));
+        if (fs::exists(refuse)) {
+            auto packet = contents(refuse);
+            if (!packet.empty() && packet.back() == '\n' && fs::remove(refuse)) {
+                (void)mock.finish();
+                std::cout << packet << std::flush;
+            }
+        }
         if (fs::remove(flag(seat, "kill"))) {
             log << "KILLED " << getpid() << std::endl;
             std::raise(SIGKILL);
@@ -88,6 +96,11 @@ static int driver(const S &seat) {
             mock.hold = fs::exists(flag(seat, "hold"));
             mock.login_needed = fs::exists(flag(seat, "signin"));
             auto replies = mock.write(line);
+            if (seat == "claude" && mock.turns && line.find("FIRST_LIMIT") != S::npos &&
+                fs::remove(flag(seat, "immediate"))) {
+                (void)mock.finish();
+                replies = {contents(flag(seat, "packet"))};
+            }
             if (seat == "grok" && replies.size() == 4 && line.find("_x.ai/interject") != S::npos)
                 touch(seat, "late");
             log << "TURN " << mock.turns << " STEER " << mock.steers << " RESP " << replies.size() << " " << line << std::endl;
@@ -134,7 +147,7 @@ static size_t copies(const S &hay, const S &val) {
         ++n;
     return n;
 }
-static int simulate(const S &repo, unsigned seed, bool after) {
+static int simulate(const S &repo, unsigned seed, bool after, bool limit_trial) {
     if (after) {
         for (const auto &seat : seats)
             fs::remove(flag(seat, "hold"));
@@ -154,6 +167,7 @@ static int simulate(const S &repo, unsigned seed, bool after) {
     cfg.driver_process_host_override = &host;
     cfg.local_roster_window = true;
     day_options(cfg);
+    if (limit_trial) cfg.window_painter = window_prax::make_prax_painter();
     engine::UnifiedServerEngine server(cfg);
     auto status = server.open(after);
     if (!status.ok())
@@ -258,6 +272,9 @@ static int simulate(const S &repo, unsigned seed, bool after) {
 #include "pictures.inc"
     }
     const S cut = "CUT" + suffix;
+    if (limit_trial) {
+#include "limits.inc"
+    }
     // Roles rotate independently of the protocol used by each seat.
     if (!after) {
         for (auto &seat : order) {
@@ -916,9 +933,11 @@ int main(int argc, char **argv) {
             return driver(argv[3]);
         require(argc == 5, "server args");
         unsigned seed = static_cast<unsigned>(std::stoul(argv[3]));
-        if (S(argv[4]) == "first")
-            day_config(state);
-        return simulate(argv[1], seed, S(argv[4]) == "after");
+        const S phase = argv[4];
+        const bool trial = phase == "limit" || phase == "limit-after";
+        if (phase == "first" || phase == "limit")
+            day_config(state, !trial || (seed != 103 && seed != 104 && seed != 111));
+        return simulate(argv[1], seed, phase == "after" || phase == "limit-after", trial);
     } catch (const std::exception &ex) {
         std::cerr << "EXCEPTION " << ex.what() << std::endl;
         return 2;

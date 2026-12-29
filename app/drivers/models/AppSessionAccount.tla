@@ -121,11 +121,13 @@ Done ==
     /\ Set(Settle([Now EXCEPT !.turn = FALSE, !.out = 0, !.book = @ \ {acct}]))
     /\ UNCHANGED <<want, hit, cuts>>
 
-\* The harness reports that its account's limit is reached: the turn fails and nothing more is sent on that account.
+\* The harness reports that its account's limit is reached: the turn fails, its request waits first (limit_moves.cpp), and
+\* nothing more is sent on that account.
 Limit ==
     /\ turn
     /\ hit' = hit \cup {real}
-    /\ Set(Settle([Now EXCEPT !.turn = FALSE, !.out = acct, !.down = TRUE, !.book = @ \cup {acct}]))
+    /\ Set(Settle([Now EXCEPT !.turn = FALSE, !.out = acct, !.down = TRUE, !.book = @ \cup {acct},
+                              !.q = @ + 1, !.own = FALSE]))
     /\ UNCHANGED <<want, cuts>>
 
 \* Work of a child agent in a turn is an answer: its account is not out (mark_turn_answered).
@@ -150,11 +152,11 @@ Restart ==
                               !.next = IF Fault = "forget" THEN 0 ELSE @]))
     /\ UNCHANGED <<want, hit, cuts>>
 
-\* The person's /compact (compact_session): with no turn open and nothing queued, the driver ends with its child agents,
-\* by the person's own word; a choice that waited for them is taken. At work it is refused and changes nothing.
+\* The person's /compact (compact_session): with no turn open and nothing queued but what a limit refused
+\* (a session down by its own limit has that one first), the driver ends with its child agents, by the person's own word; a choice that waited for them is taken. At work it is refused and changes nothing.
 Compact ==
     /\ ~turn \/ Fault = "compact"
-    /\ q = 0
+    /\ q = 0 \/ (down /\ q = 1)
     /\ Set(Settle([Now EXCEPT !.turn = FALSE, !.kids = 0, !.real = acct, !.live = FALSE]))
     /\ cuts' = (cuts \/ turn)
     /\ UNCHANGED <<want, hit>>
@@ -174,7 +176,7 @@ FairSpec == Spec /\ \A a \in Accounts : WF_vars(Gone(a))
 TypeOK ==
     /\ acct \in Accounts /\ next \in Accounts \cup {0} /\ next # acct
     /\ turn \in BOOLEAN /\ had \in BOOLEAN /\ cuts \in BOOLEAN
-    /\ kids \in 0..MaxKids /\ q \in 0..MaxQueue
+    /\ kids \in 0..MaxKids /\ q \in 0..MaxQueue + 1
     /\ out \in Accounts \cup {0} /\ hit \subseteq Accounts
     /\ book \subseteq Accounts /\ down \in BOOLEAN /\ own \in BOOLEAN /\ (own => q > 0)
     /\ live \in BOOLEAN /\ left \subseteq Accounts /\ (turn \/ kids > 0 => live)

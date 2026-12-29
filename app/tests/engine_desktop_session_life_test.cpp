@@ -375,6 +375,12 @@ void another_account(const char* root) {
     const auto back = std::find_if(lines.rbegin(), lines.rend(), [](const auto& l) { return l.text == "Switched to fixture"; });
     require(back != lines.rend() && back->account_email_end == std::string_view("Switched to ").size(),
             "with no email, marked where the label starts");
+    require(r.snap(sid).account_pinned && info() == "fixture", "one that was named is stayed on");
+    r.act(sync::kCmdSessionSetAccount, sid, "home");
+    r.act(sync::kCmdSessionSetAccount, sid, "!auto");
+    require(!r.snap(sid).account_pinned && r.snap(sid).config.account == "fixture", "auto: the first subscription, and the server chooses from there");
+    r.act(sync::kCmdSessionSetAccount, sid, "!auto");
+    require(!r.snap(sid).account_pinned && r.snap(sid).config.account == "fixture", "said again it changes nothing");
 }
 
 // What an account is billed by, and the limit that goes with it, are the session's as soon as it is on it.
