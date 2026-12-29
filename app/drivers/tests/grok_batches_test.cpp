@@ -119,7 +119,7 @@ struct Rig {
         JsonValue args;
         CHECK(parse_json(R"({"action":"submit","tasks":[)" + tasks + "]}", args).is_ok());
         const std::string said = batch().handle_tool(args)->text;
-        if (said.find("0 refused") == std::string::npos) std::fprintf(stderr, "%s\n", said.c_str());  // read when a check fails
+        if (said.find(std::to_string(n) + " accepted, 0 refused") == std::string::npos) std::fprintf(stderr, "%s\n", said.c_str());  // read when a check fails
         return said;
     }
     TaskState state(const std::string& id) { return batch().state().task(id)->state; }
