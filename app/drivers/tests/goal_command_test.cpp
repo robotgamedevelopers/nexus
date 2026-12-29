@@ -589,7 +589,33 @@ void test_the_credits_go_on_waits_for_the_clear() {
     CHECK(r.count("Credits have reset") == 1);
 }
 
+// A server that died between a /goal's record and its write: it comes back a command, not shown yet; nexus's own clear comes
+// back as itself, which nothing shows.
+void test_an_unwritten_command_comes_back_as_one() {
+    for (const char* text : {"/goal win", "/goal clear"}) {
+        Rig r(Harness::Claude);
+        r.send("one");
+        SessionSnapshot died = r.snap();
+        SessionSnapshot::PendingSteer steer;
+        steer.steer_id = 7;
+        steer.text = text;
+        steer.person = true;
+        died.pending_steers.push_back(steer);
+        r.mgr->shutdown();
+        r.mgr.reset();
+        const st::Bytes record = encode_session_record(died);
+        CHECK(r.store->transact([&](st::Transaction& tx) {
+            return tx.put(std::string(DriverSessionManager::kSessionKind), "1", record);
+        }).is_ok());
+        CHECK(DriverSessionManager::open(*r.store, r.host, "srv1", "/srv", r.mgr).is_ok());
+        const auto& queue = r.snap().queue;
+        const auto back = std::find_if(queue.begin(), queue.end(), [&](const auto& q) { return q.text == text; });
+        CHECK(back != queue.end() && back->command && back->shown == (std::string(text) == kGoalClear));
+    }
+}
+
 int main() {
+    test_an_unwritten_command_comes_back_as_one();
     test_the_credits_go_on_waits_for_the_clear();
     test_a_go_on_waits_for_the_clear();
     test_a_login_that_lands_clears_first();

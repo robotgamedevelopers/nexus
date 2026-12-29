@@ -1235,6 +1235,7 @@ private:
     bool login_changes(const Runtime& rt) const;
     void end_refused_driver(Runtime& rt, bool adopt = false);
     Status go_on_if_due(Runtime& rt, std::uint64_t now_ms);
+    Status wait_if_out(Runtime& rt, std::uint64_t now_ms);
     Status open_go_on(Runtime& rt, std::string_view words, std::uint64_t now_ms);
     // sign_in.cpp: Codex's account/read answered during its boot: signed in opens the thread; NoCredential ends the
     // driver and holds the session for its login; any other failure fails the boot with the login kept.

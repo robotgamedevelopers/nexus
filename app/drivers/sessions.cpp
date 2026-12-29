@@ -1068,7 +1068,7 @@ Status DriverSessionManager::persist_shutdown_session(Runtime& rt) {
     auto pending = std::exchange(rt.snap.pending_steers, {});
     for (auto& steer : pending) steer.text = scrub_text(steer.text);
     const bool stopped_turn = rt.snap.open_turn != 0 && rt.discard_steers_for_turn == rt.snap.open_turn;
-    (void)give_back_steers(rt.snap, stopped_turn, {}, std::move(pending));
+    (void)give_back_steers(rt.snap, stopped_turn, {}, std::move(pending), harness_holds_goals(rt.snap.config.harness));
     bool prompt_staged = stage_prompt();
     transfer_gives(prompt_staged);
     const bool all_fit = encode_session_head(rt.snap).size() <= store::kMaxValueBytes;
@@ -1876,7 +1876,7 @@ Status DriverSessionManager::recover_from_store(
             // Moving the give with its body keeps an already accepted peer steer out of bus replay.
             auto steers = std::move(s.pending_steers);
             s.pending_steers.clear();
-            (void)give_back_steers(s, stopped_turn || s.stopped_by_person, {}, std::move(steers));
+            (void)give_back_steers(s, stopped_turn || s.stopped_by_person, {}, std::move(steers), harness_holds_goals(s.config.harness));
             forget_queued_gives(s);
             // Only the cold path takes the prompt from its turn. A live handover still
             // owns the pending frame. The recovery commit moves it into the queue once.
@@ -3730,6 +3730,7 @@ Status DriverSessionManager::drain_queue_internal(Runtime& rt, std::uint64_t now
             !(rt.snap.queue.front().command && rt.snap.queue.front().text == kGoalClear)) {
             SessionSnapshot::QueuedPrompt clear{std::string(kGoalClear), false, false, true};
             clear.command = true;
+            clear.resumes_stopped_session = true;   // and nothing replayed at a start goes before it
             rt.snap.queue.push_front(std::move(clear));
         }
         // The driver starts before the prompt leaves the queue: a start stores the session, and what it stores must

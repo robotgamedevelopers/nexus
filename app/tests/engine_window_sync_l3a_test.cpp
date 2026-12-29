@@ -464,7 +464,7 @@ void test_lost_acks_with_queued_prompts_driver_error_and_roster_change() {
     CHECK(replica->list("roster", "created:").size() == 1u);
     // The failure is logged and shows as the errored state, not as an entry (v1 src/server/driver_messages.cpp).
     CHECK((history() == std::vector<std::string>{"first turn", "queued"}));
-    CHECK(shell.prompt_history_position(session) == 3u);
+    CHECK(shell.prompts_before(session, shell.prompt_history_position(session)) == 3u);
     const auto second_turn = committed_turn();
     CHECK(second_turn > first_turn);
 
@@ -486,7 +486,7 @@ void test_lost_acks_with_queued_prompts_driver_error_and_roster_change() {
     }
     CHECK(committed_turn() == 0u);
     CHECK((history() == std::vector<std::string>{"first turn", "queued", "queued"}));
-    CHECK(shell.prompt_history_position(session) == 3u);
+    CHECK(shell.prompts_before(session, shell.prompt_history_position(session)) == 3u);
     CHECK(!replica->get(sync::kKindSessionPromptQueue, sid));
     CHECK(replica->take_command_results().empty());
 }
