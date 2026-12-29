@@ -162,7 +162,13 @@ private:
             if (!turning_ || now - last_ < std::chrono::milliseconds(20)) return nexus::app::drivers::Status::ok();
             last_ = now;
             out.push_back(nexus::app::test::make_text_delta("word " + std::to_string(++words_) + " "));
-            std::ofstream(dir_ / "words", std::ios::trunc) << words_;
+            // Replaced whole, so a reader never sees the file emptied between the old count and the new one.
+            const auto next = dir_ / "words.next";
+            {
+                std::ofstream file(next, std::ios::trunc);
+                file << words_;
+            }
+            std::filesystem::rename(next, dir_ / "words");
             return nexus::app::drivers::Status::ok();
         }
         nexus::app::drivers::ProcessExit poll_exit() override { return {}; }
@@ -405,13 +411,16 @@ void hurt(const std::string& self, const std::string& root) {
     };
 
     const int pace_from = words();
+    int pace_high = pace_from;
     const auto pace_began = std::chrono::steady_clock::now();
     // Long enough that a short lucky burst is not the pace the hang is judged against.
     nexus.until([&] {
-        return words() >= pace_from + 8 &&
+        const int n = words();
+        if (n > pace_high) pace_high = n;
+        return pace_high >= pace_from + 8 &&
                std::chrono::steady_clock::now() - pace_began >= std::chrono::seconds(2);
     }, "the AI's pace before a window hangs");
-    const int pace_words = words() - pace_from;
+    const int pace_words = pace_high - pace_from;
     const auto pace_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
                              std::chrono::steady_clock::now() - pace_began)
                              .count();
@@ -424,7 +433,9 @@ void hurt(const std::string& self, const std::string& root) {
         const auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
                             std::chrono::steady_clock::now() - hang_began)
                             .count();
-        said.push_back(WordAt{words(), ns});
+        int n = words();
+        if (!said.empty() && n < said.back().words) n = said.back().words;
+        said.push_back(WordAt{n, ns});
     };
     mark();
     // Much is said to it meanwhile, and nobody waits for it to read that.
