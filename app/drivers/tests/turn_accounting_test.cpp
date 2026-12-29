@@ -35,7 +35,12 @@ void acp_ends(Harness h, const std::string& reason) {
     f.line(R"({"jsonrpc":"2.0","id":1,"result":{"sessionId":"s"}})", 0);
     f.adapter.begin_turn_context(2, "a story", false, false, 1000);
     f.line(R"({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Once upon"}}}})", 7);
-    f.line(R"({"jsonrpc":"2.0","id":2,"result":{"stopReason":")" + reason + R"(","usage":{"inputTokens":10,"outputTokens":3}}})", 7);
+    // Grok's result.usage is deliberately unread (adapters.cpp: Grok with no _meta keeps its live counts, v1
+    // finalize_live_tokens, 21701d9f1): its turn summary is _meta.usage, so the meter path is exercised that way.
+    const std::string usage = (h == Harness::Grok)
+        ? R"(","_meta":{"usage":{"inputTokens":10,"outputTokens":3}})"
+        : R"(","usage":{"inputTokens":10,"outputTokens":3}})";
+    f.line(R"({"jsonrpc":"2.0","id":2,"result":{"stopReason":")" + reason + usage + "})", 7);
     std::string said;
     for (const auto& t : f.all<proto::Text>()) said += t.delta;
     CHECK(said == "Once upon");
