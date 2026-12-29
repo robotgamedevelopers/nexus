@@ -303,10 +303,7 @@ void UnifiedServerEngine::claude_sign_in_stored(const std::string& account) {
 bool UnifiedServerEngine::usage_waits(const std::string& sid, std::uint64_t now_ms) {
     account_chosen(sid);
     const auto* snap = drivers_->session(sid);
-    if (snap == nullptr || !claude_desk_ || !claude_desk_->asks.on_its_way(snap->config.account) ||
-        !drivers_->usage_report(sid).empty()) {
-        return false;
-    }
+    if (snap == nullptr || !claude_desk_ || !claude_desk_->asks.on_its_way(snap->config.account)) return false;
     claude_desk_->asks.waits(snap->config.account, sid, now_ms);
     return true;
 }

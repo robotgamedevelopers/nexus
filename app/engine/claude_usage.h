@@ -4,8 +4,10 @@
 //
 // The rules (AGENTS.md, "nexus puts no load on a provider's paid account that no person asked for"): one lookup at a time
 // for an account, at most one in kEveryMs, and one more once its reset time has come; never on a timer, at a start or at the
-// server's own switch. A /usage with a reading is answered at once; one with none when the lookup ends, or after
-// kAnswerMs with nothing drawn. Its end is one line in the log, and never shown.
+// server's own switch. A /usage that starts a lookup, or asks while one is on its way, is answered once, when it ends or
+// after kAnswerMs, with what is known then; an older reading never answers first (Glenn, 2026-12-28: "first one was 0%
+// (stale) and i had to do it again to get the real values."). With none on its way the last reading answers at once. A
+// lookup's end is one line in the log, and never shown.
 //
 // Unlike v1, an access token that has ended is renewed first, by the one renewer (claude_renewals.h look): an account that
 // nobody used for a day has one, and v1 then showed nothing until an AI started on the account. The lookup itself renews
@@ -81,7 +83,7 @@ public:
     bool waits_for_renewal(const std::string& account) const;
     bool in_flight(const std::string& account) const;             // the provider is being asked
     bool on_its_way(const std::string& account) const;
-    // `session`'s /usage has nothing to show until the lookup ends.
+    // `session`'s /usage is answered when the lookup ends.
     void waits(const std::string& account, const std::string& session, std::uint64_t now_ms);
     // The lookup ended, however: the sessions to answer. `reset_s` is the reading's, nothing when there is none.
     std::vector<std::string> over(const std::string& account, std::optional<std::uint64_t> reset_s);
