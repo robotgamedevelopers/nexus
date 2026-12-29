@@ -511,6 +511,12 @@ public:
     [[nodiscard]] static std::vector<std::pair<std::string, std::string>> rpc_exported_functions();
 
     [[nodiscard]] bool has_configured_roster() const noexcept { return !roster_ais_.empty(); }
+    [[nodiscard]] bool on_roster(std::string_view ai) const noexcept {
+        for (const std::string& a : roster_ais_) {
+            if (a == ai) return true;
+        }
+        return false;
+    }
     [[nodiscard]] core::platform::Status reload_configured_roster();
     [[nodiscard]] std::uint64_t engine_now_ms() const noexcept;
     [[nodiscard]] core::platform::Status issue_driver_credential(const std::string& seat, std::string& out_credential);

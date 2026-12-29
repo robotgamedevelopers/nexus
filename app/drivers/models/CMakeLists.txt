@@ -171,6 +171,14 @@ endforeach()
 app_drivers_tlc(app_drivers_tlc_codex_boot_trace_faulty_signin CodexBootTrace CodexBootTrace.cfg invariant
                 PROPERTY Matches NODEADLOCK
                 WALK app_drivers_codex_boot_walk DATA CodexBootTraceData SEED 1 STEPS 200 FAULTY signinlifts)
+app_drivers_tlc(app_drivers_tlc_codex_boot_trace_recovery CodexBootTrace CodexBootTrace.cfg pass
+                WALK app_drivers_codex_boot_walk DATA CodexBootTraceData SEED 0 STEPS 1)
+app_drivers_tlc(app_drivers_tlc_codex_boot_trace_faulty_recoveryorder CodexBootTrace CodexBootTrace.cfg invariant
+                PROPERTY Matches NODEADLOCK
+                WALK app_drivers_codex_boot_walk DATA CodexBootTraceData SEED 0 STEPS 1 FAULTY recoveryorder)
+app_drivers_tlc(app_drivers_tlc_codex_boot_trace_faulty_forgetcut CodexBootTrace CodexBootTrace.cfg invariant
+                PROPERTY Matches NODEADLOCK
+                WALK app_drivers_codex_boot_walk DATA CodexBootTraceData SEED 0 STEPS 1 FAULTY forgetcut)
 
 # The Grok child batch (nexus_child_batch, app/drivers/grok_batch.h), ported with v1's model (main 1.0.73, #2054).
 app_drivers_tlc(app_drivers_tlc_grok_batch GrokChildBatch GrokChildBatch.cfg pass)
@@ -371,6 +379,11 @@ app_drivers_tlc(app_drivers_tlc_upgrade_drain_trace_faulty_stopsbusy AppUpgradeD
 
 # A Muse host's start and the model a prompt runs on (app/drivers/muse_host.cpp): one request after another, the prompt last.
 app_drivers_tlc(app_drivers_tlc_muse_host MuseHost MuseHost.cfg pass NODEADLOCK)
+app_drivers_tlc(app_drivers_tlc_muse_host_dedup MuseHost MuseHostDedup.cfg pass NODEADLOCK)
+app_drivers_tlc(app_drivers_tlc_muse_host_duplicatewake MuseHost witnesses/WMuseHostDuplicateWake.cfg invariant
+                PROPERTY DedupQueueKept NODEADLOCK)
+app_drivers_tlc(app_drivers_tlc_muse_host_stuck_close MuseHost witnesses/WMuseHostStuckClose.cfg temporal
+                PROPERTY ClosingProgress NODEADLOCK)
 foreach(w Early:PromptInPlace NoModel:PromptInPlace Stray:WaitingTurnKept)
     string(REPLACE ":" ";" parts "${w}")
     list(GET parts 0 witness)
@@ -383,6 +396,16 @@ foreach(seed 1 2 3 4 5 6)
     app_drivers_tlc(app_drivers_tlc_muse_host_trace_${seed} MuseHostTrace MuseHostTrace.cfg pass
                     WALK app_drivers_muse_host_walk DATA MuseHostTraceData SEED ${seed} STEPS 200)
 endforeach()
+# Seed 1 crosses an exit during model selection with prompts queued. The old trace model missed the host that starts.
+app_drivers_tlc(app_drivers_tlc_muse_host_trace_no_exit_polls MuseHostTrace
+                witnesses/WMuseHostNoExitPolls.cfg invariant PROPERTY TraceMatches
+                WALK app_drivers_muse_host_walk DATA MuseHostTraceData SEED 1 STEPS 200)
+app_drivers_tlc(app_drivers_tlc_muse_host_trace_no_exit_go_on MuseHostTrace
+                witnesses/WMuseHostNoExitGoOn.cfg invariant PROPERTY TraceMatches
+                WALK app_drivers_muse_host_walk DATA MuseHostTraceData SEED 2 STEPS 200)
+app_drivers_tlc(app_drivers_tlc_muse_host_trace_forget_cut MuseHostTrace
+                witnesses/WMuseHostForgetCut.cfg invariant PROPERTY TraceMatches
+                WALK app_drivers_muse_host_walk DATA MuseHostTraceData SEED 1 STEPS 200)
 # Faulty walks: the notice initialized never reaches the stand-in; session/setModel names the other model.
 foreach(fault unasked oldmodel)
     app_drivers_tlc(app_drivers_tlc_muse_host_trace_faulty_${fault} MuseHostTrace MuseHostTrace.cfg invariant

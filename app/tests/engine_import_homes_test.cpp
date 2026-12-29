@@ -3,7 +3,8 @@
 // released, the engine opens it, and each AI is prompted. Its harness is a stub, this binary under the wall: it takes the
 // conversation's id by that harness's own means (Claude --resume; Codex thread/resume; Grok and Antigravity session/load;
 // Muse session/resume, or session/start with the id), finds the conversation where that harness files it in the home it
-// was given, and writes both, and the prompt, in its working directory. An id with no file there is answered as the
+// was given, and writes both, and the prompt, where its wall lets it: Claude and Codex in the AI's directory, which they
+// work in; Grok, Antigravity and Muse, which work in a room they only read, in their home. An id with no file there is answered as the
 // harness does, with an error, and fails the test, as does a summary before the prompt.
 #include "app/engine/import_hold.h"
 #include "claude_token_fixture.h"
@@ -51,15 +52,20 @@ std::string slurp(const fs::path& p) {
     return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
 }
 
-constexpr const char* kLog = "stub.log";
+// Where the stub writes, under its working directory (Claude, Codex) or its home (the others).
+fs::path log_of(const std::string& provider, const fs::path& works_in, const fs::path& home) {
+    return provider == "claude" || provider == "codex" ? works_in / "stub.log"
+           : provider == "grok"                        ? home / ".grok/stub.log"
+                                                       : home / "tmp/stub.log";
+}
 
 // ---- The stub harness ----
 
 int stub(const std::string& provider, const std::string& resume) {
     const std::string cwd = fs::current_path().string();
-    std::ofstream log(kLog, std::ios::app);
     const char* base = std::getenv(provider == "claude" ? "CLAUDE_CONFIG_DIR" : "HOME");
     const fs::path home = base != nullptr ? base : "";
+    std::ofstream log(log_of(provider, cwd, home), std::ios::app);
     // The harness's own lookup: by the id it was given, under this directory's name where it files by directory.
     const auto held = [&](const std::string& id) {
         const fixture::HomeSeat asked{"", provider.c_str(), 0, id.c_str(), ""};
@@ -231,7 +237,7 @@ void first_turns(const std::string& self, bool live) {
         std::string log;
         for (int i = 0; i < 1000 && log.find(prompt) == std::string::npos; ++i) {  // bounded: at most 30 s
             (void)eng.drivers().poll_session(sid, 20, now += 20);
-            log = slurp(home / kLog);
+            log = slurp(log_of(s.provider, home, fs::path(to) / "harness" / s.provider / s.ai));
             const auto* at = eng.drivers().session(sid);
             if (at != nullptr && !at->driver_alive && i > 50) break;
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
