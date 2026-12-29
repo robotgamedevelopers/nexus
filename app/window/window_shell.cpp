@@ -921,6 +921,7 @@ Status WindowShell::set_tab_sessions(std::uint64_t tab_id, std::vector<std::uint
         tab->unread_count = 0;
     }
     tab_sessions_[tab_id] = std::move(session_ids);
+    prompt_recall_.observe(prompt_place());     // with another session in front, what was recalled is that prompt's draft
     return Status::ok();
 }
 
@@ -943,6 +944,7 @@ Status WindowShell::select_session(std::uint64_t tab_id, std::uint64_t session_i
         tab->session_id = session_id;
         tab->working_agents = 0;
         tab->unread_count = 0;
+        prompt_recall_.observe(prompt_place());
     }
     return Status::ok();
 }

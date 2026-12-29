@@ -1767,6 +1767,42 @@ void test_a_picker_goes_with_its_session() {
     CHECK(shell.picker() != nullptr);
 }
 
+// A prompt recalled in one session is its draft once another was shown: Down there leaves it.
+void test_a_recalled_prompt_is_kept_over_a_session_switch() {
+    WindowShell shell(ChromeConfig{}, PlatformAuthKind::AppleLocalAuthentication, 600.0, false);
+    shell.set_viewport(FormFactor::Desktop, 700.0f, 440.0f);
+    TabState ai;
+    ai.tab_id = 10;
+    ai.session_id = 100;
+    ai.group = TabGroup::Ai;
+    ai.title = "Ada";
+    CHECK(shell.open_tab(ai).is_ok());
+    CHECK(shell.select_tab(10, 0.0).is_ok());
+    CHECK(shell.set_tab_sessions(10, {100, 300}).is_ok());
+    WidgetTree ui;
+    WidgetNode root;
+    root.kind = WidgetKind::Column;
+    const std::uint32_t root_id = ui.add_node(std::move(root));
+    WidgetNode composer;
+    composer.kind = WidgetKind::Composer;
+    composer.label = "Active prompt";
+    composer.focusable = composer.interactive = true;
+    const std::uint32_t composer_id = ui.add_node(std::move(composer), root_id);
+    shell.set_panel_tree(0, std::move(ui));
+    shell.renderer().set_prompt_widget_id(composer_id);
+    shell.renderer().set_focused_widget_id(composer_id);
+    (void)shell.render_active_frame();
+    shell.remember_slash_submission(100, shell.prompt_history_position(100), "/model opus");
+    CHECK(shell.recall_prompt(true));
+    CHECK(shell.draft_for_session(100).text == "/model opus" && shell.browsing_prompts());
+    CHECK(shell.set_tab_sessions(10, {100, 300, 400}).is_ok());
+    CHECK(shell.browsing_prompts());                        // another session opened: nothing changed here
+    CHECK(shell.select_session(10, 300, 0.0).is_ok());
+    CHECK(shell.select_session(10, 100, 0.0).is_ok());
+    (void)shell.recall_prompt(false);
+    CHECK(shell.draft_for_session(100).text == "/model opus");
+}
+
 void test_transcript_follows_and_jumps_per_session() {
     WindowShell shell(ChromeConfig{}, PlatformAuthKind::AppleLocalAuthentication, 600.0, false);
     shell.set_viewport(FormFactor::Desktop, 700.0f, 440.0f);
@@ -4085,6 +4121,7 @@ int main() {
     test_r242_ai_opened_named_session();
     test_r243_streaming_command_ordering();
     test_a_picker_goes_with_its_session();
+    test_a_recalled_prompt_is_kept_over_a_session_switch();
     test_transcript_follows_and_jumps_per_session();
     test_transcript_sync_tail_distinguishes_sealing_from_growth();
     test_transcript_slot_virtualizes_a_long_reply();
