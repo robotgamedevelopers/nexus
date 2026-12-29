@@ -47,13 +47,19 @@ if (!after) {
                sets == writes(seat, "SET ");
     };
     send(seat, "/model " + base_model);
-    check(seat, "mid_model", [&] { return uninterrupted() && chosen(base_model, "low"); });
+    // v1.0.80 src/sync/hub.cpp:3132 clears the effort when the model changes.
+    check(seat, "mid_model", [&] { return uninterrupted() && chosen(base_model, ""); });
     send(seat, "/effort medium");
     advance(1500);
     check(seat, "mid_effort", [&] { return uninterrupted() && chosen(base_model, "medium"); });
     finish(seat);
     turn_on("ACP_NEXT", base_model, "medium");
     send(seat, "/model " + alternate);
+    check(seat, "different_model_clears_effort", [&] { return chosen(alternate, ""); });
+    turn_on("ACP_DEFAULT_EFFORT", alternate, "high");
+    send(seat, "/effort medium");
+    send(seat, "/model " + alternate);
+    check(seat, "same_model_keeps_effort", [&] { return chosen(alternate, "medium"); });
     turn_on("ACP_KEEP_EFFORT", alternate, "medium");
     const auto old = pid();
     send(seat, "/restart");
@@ -74,7 +80,7 @@ if (!after) {
     reopen();
     advance(3000);
     check(seat, "no_replay", [&] {
-        return chosen(alternate, "low") && idle(seat) && writes(seat, "EFFECTIVE ") == 8 &&
+        return chosen(alternate, "low") && idle(seat) && writes(seat, "EFFECTIVE ") == 9 &&
                writes(seat, "ACP_HELD") == 1 && writes(seat, "ACP_REOPENED") == 1;
     });
 }
