@@ -57,9 +57,8 @@ bool mixed_muse(World& w, bool deferred) {
     if (!peer.status.ok || !self.status.ok || peer.id.empty() || self.id.empty() || peer.id == self.id ||
         peer.due_at_ms >= self.due_at_ms || peer.every_ms || self.every_ms) return failed(__LINE__);
     w.clock.advance(8 * 60 * 1000);
-    // tick auto-dispatches. Poll the driver before dispatching again so the
-    // bus sees the open turn while the self-wake waits for its own turn.
-    (void)w.bus->tick();
+    // Poll the driver at the new time before tick dispatches. Otherwise a
+    // setModel begun here appears eight minutes old at its first poll.
     w.settle();
     const auto staged = w.bus->snapshot();
     const auto occurrence = [&](const auto& receipt) {
