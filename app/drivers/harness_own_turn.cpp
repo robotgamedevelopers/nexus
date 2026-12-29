@@ -222,6 +222,12 @@ bool HarnessAdapter::take_codex_agent_line(std::string_view method, const JsonVa
     return change.taken;
 }
 
+const std::string& HarnessAdapter::muse_interrupt_turn_id() const {
+    if (own_turn_running()) return own_turn_id_;
+    if (!muse_reply_turn_id_.empty()) return muse_reply_turn_id_;
+    return muse_turn_id_;
+}
+
 // Child count, result and wake may arrive in three separate reads. Remember which
 // results the person stopped even after a sibling lifts the session-wide stop.
 void HarnessAdapter::stop_child_results(std::uint64_t open_turn) {
@@ -230,6 +236,10 @@ void HarnessAdapter::stop_child_results(std::uint64_t open_turn) {
         codex_agents_.stop_results();
     }
     if (harness_ != Harness::Muse && harness_ != Harness::Grok) return;
+    if (harness_ == Harness::Muse) {
+        const auto& parent = muse_interrupt_turn_id();
+        if (!parent.empty()) stopped_muse_parent_ids_.insert(parent);
+    }
     for (const auto& child : active_children_) stopped_result_ids_.insert(child.first);
     for (const auto& result : muse_results_) stopped_result_ids_.insert(result.first);
     // One summary can cover several results. Each still has its own prompt id.

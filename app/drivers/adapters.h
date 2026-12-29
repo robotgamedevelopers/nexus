@@ -352,6 +352,7 @@ private:
                             std::uint64_t active_turn, std::vector<proto::DriverMessage>& events_out);
     bool take_codex_agent_line(std::string_view method, const JsonValue& params, std::uint64_t active_turn,
                                std::vector<proto::DriverMessage>& events_out);
+    const std::string& muse_interrupt_turn_id() const;
     void note_muse_result(std::uint64_t active_turn, const JsonValue& item);
     void close_harness_turn(const std::string& id);
     std::size_t steers_unanswered() const { return steer_texts_.size() + (codex_joining_ ? 1u : 0u); }
@@ -451,6 +452,7 @@ private:
     std::vector<std::string> child_order_;
     std::map<std::string, std::string> grok_child_parents_; // active child -> reporting session
     std::set<std::string> stopped_result_ids_; // Muse item ids or Grok child ids from a committed stop
+    std::set<std::string> stopped_muse_parent_ids_;
     std::set<std::string> grok_pending_results_; // completed children whose own prompts have not begun
     std::set<std::string> grok_woken_children_;              // children whose result a wake has told, once a host
     std::vector<std::string> grok_wake_results_;             // "<child>: <result>" for the wake to come, kWakeMaxLines

@@ -2625,9 +2625,7 @@ std::string HarnessAdapter::encode_stop(std::uint64_t req_id, std::uint64_t turn
             if (harness_ == Harness::Muse) {
                 // v1 backends.py:2996-3000 and 3022-3026: an id of its own, and the turn it stops.
                 p["commandId"] = new_muse_command_id(muse_clock_ms_);
-                const std::string& runs = own_turn_running()              ? own_turn_id_
-                                          : !muse_reply_turn_id_.empty() ? muse_reply_turn_id_
-                                                                         : muse_turn_id_;
+                const auto& runs = muse_interrupt_turn_id();
                 if (!runs.empty()) p["turnId"] = runs;
             }
             stop_calls_.insert(req_id);
@@ -4431,6 +4429,10 @@ Status HarnessAdapter::read_vendor_line(std::string_view line, std::uint64_t act
             } else if (ikind == "subagent" || ikind == "reminderChild") {
                 if (const auto key_opt = item->get_str("itemId"); key_opt && !key_opt->empty()) {
                     const std::string& key = *key_opt;
+                    if (const auto parent = item->get_str("turnId"); parent && session && *session == vendor_sid_ &&
+                        stopped_muse_parent_ids_.count(*parent) != 0) {
+                        stopped_result_ids_.insert(key);
+                    }
                     bool live = (method != "item/completed") &&
                                 (item->get_str("status").value_or("inProgress") == "inProgress");
                     if (live && ikind == "subagent" && item->get("controlStatus") != nullptr) {
