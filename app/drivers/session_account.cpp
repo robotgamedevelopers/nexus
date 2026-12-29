@@ -191,7 +191,8 @@ Status DriverSessionManager::apply_next_account(Runtime& rt, std::uint64_t now_m
     auto& snap = rt.snap;
     const SessionSnapshot::NextAccount next = std::move(*snap.next_account);
     snap.next_account.reset();
-    if (snap.config.harness == next.harness && !snap.vendor_session_id.empty()) {
+    // A request that a limit cut goes along, refused perhaps before the harness had named its conversation.
+    if (snap.config.harness == next.harness && (!snap.vendor_session_id.empty() || snap.limit.request)) {
         if (!snap.summary_owed) owe_summary(snap);
         snap.vendor_session_id.clear();
         snap.vendor_session_dir.clear();
