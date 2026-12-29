@@ -11,6 +11,10 @@ import sys
 import tempfile
 import time
 
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from ends_with_test import watch
+
 PROGRAM = sys.argv[1]
 BARE = "/usr/bin:/bin:/usr/sbin:/sbin"
 
@@ -48,6 +52,7 @@ def main():
 
     with tempfile.TemporaryDirectory(dir=sys.argv[2]) as scratch:
         scratch = Path(scratch).resolve()
+        _end = watch(scratch)
         home = scratch / "home"
         home.mkdir()
         env = {"HOME": str(home), "PATH": BARE, "TMPDIR": os.environ.get("TMPDIR", "/tmp"),
