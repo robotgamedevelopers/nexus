@@ -103,6 +103,7 @@ void account_is_now(SessionSnapshot& snap, const SessionSnapshot::NextAccount& n
     snap.sign_in_held = false;
     snap.sign_in_go_on_owed = false;
     snap.driver_down = false;
+    snap.limit.waits = SessionSnapshot::Limit::Waits::No;       // the request goes on here
     if (!was_out) return;
     snap.turn_errored = false;
     snap.last_turn_errored = false;
@@ -128,6 +129,8 @@ Status DriverSessionManager::set_account(const std::string& session_id, AccountC
     const auto was = rt.snap.next_account;
     const auto was_request = std::exchange(rt.snap.account_request, change.request);
     const auto entries = rt.snap.transcript.size();
+    const auto was_tried = rt.snap.limit.tried;
+    if (!change.after_limit) rt.snap.limit.tried.clear();
     // Back to the account the driver runs on before the change was made: nothing changes for it.
     if (change.next.account == cfg.account) {
         rt.snap.next_account.reset();
@@ -138,6 +141,7 @@ Status DriverSessionManager::set_account(const std::string& session_id, AccountC
     if (Status ps = persist_session(rt.snap); !ps.is_ok()) {
         rt.snap.next_account = was;
         rt.snap.account_request = was_request;
+        rt.snap.limit.tried = was_tried;
         rt.snap.transcript.resize(entries);
         return ps;
     }
