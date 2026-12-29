@@ -1,4 +1,5 @@
 #include <fcntl.h>
+#include <cstdlib>
 #include "app/sync/prompt_outbox.h"
 #include "app/window_prax/prax_painter.h"
 #include "app/tests/desktop_test_harness.h"
@@ -55,6 +56,10 @@ static int driver(const S &seat) {
     DayMock mock;
     mock.seat = seat;
     mock.turns = fs::exists(flag(seat, "io")) ? static_cast<unsigned>(getpid()) : 0U;
+    const bool winter = fs::exists(state / "archive-scene");
+    const auto proc = std::to_string(getpid());
+    std::ofstream wire;
+    if (winter) wire.open(flag(seat, "wire-" + proc), std::ios::app);
     S carry;
     std::ofstream log(flag(seat, "io"), std::ios::app);
     log << "SPAWN " << getpid() << std::endl;
@@ -75,7 +80,7 @@ static int driver(const S &seat) {
             emit(day_child(seat, false));
         if (fs::remove(flag(seat, "endchild")))
             emit(day_child(seat, true));
-        if (fs::remove(flag(seat, "finish"))) {
+        if (fs::remove(flag(seat, "finish")) || (winter && fs::remove(flag(seat, "finish-" + proc)))) {
             mock.hold = false;
             emit(mock.finish());
         }
@@ -93,7 +98,8 @@ static int driver(const S &seat) {
                 break;
             auto line = carry.substr(0, pos);
             carry.erase(0, pos + 1);
-            mock.hold = fs::exists(flag(seat, "hold"));
+            if (winter) wire << line << std::endl;
+            mock.hold = fs::exists(flag(seat, "hold")) || (winter && line.find("FIELD_RUNNING_") != S::npos);
             mock.login_needed = fs::exists(flag(seat, "signin"));
             auto replies = mock.write(line);
             if (seat == "claude" && mock.turns && line.find("FIRST_LIMIT") != S::npos &&
