@@ -209,14 +209,21 @@ int proc_pin_and_descendant_probe_main() {
 }
 
 // A walled driver that really opens sockets (PR #1270 review, second read). The engine starts this binary as an
-// Antigravity driver (argv[1] == "acp"); it reads its orders from net_probe.txt in its working directory (the
-// project): "<allowed port> <refused port> <dial fd> <result file>", and writes one KEY=VALUE line per probe.
+// Antigravity driver (argv[1] == "acp"); it reads its orders from net_probe.txt in its private room and writes one
+// KEY=VALUE line per probe.
 int net_probe_driver_main() {
     std::ifstream in("net_probe.txt");
     int ok_port = 0, bad_port = 0, dial_fd = -1;
     std::string out_path;
-    if (!(in >> ok_port >> bad_port >> dial_fd >> out_path)) return 90;
+    if (!(in >> ok_port >> bad_port >> dial_fd >> out_path)) {
+        std::fprintf(stderr, "net fixture could not read its room input\n");
+        return 90;
+    }
     std::ofstream out(out_path, std::ios::trunc);
+    if (!out) {
+        std::fprintf(stderr, "net fixture could not open its output\n");
+        return 95;
+    }
     auto connect_to = [](int port, int& err) -> bool {
         const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
         if (fd < 0) {
@@ -274,7 +281,10 @@ int net_probe_driver_main() {
     const bool hello = passed >= 0 && ::write(passed, "VIA_PASSED\n", 11) == 11;
     out << "DIAL_PASSED=" << (hello ? 1 : 0) << "\n";
     if (passed >= 0) ::close(passed);
-    return 0;
+    out.close();
+    if (out) return 0;
+    std::fprintf(stderr, "net fixture could not save its output\n");
+    return 96;
 }
 
 int listen_loopback(std::uint16_t& port) {
@@ -552,11 +562,16 @@ void test_walled_job_and_driver_enforcement() {
     //    spawn a real walled driver probe, wait for clean exit (not 126!), and verify it read
     //    inside_file and was BLOCKED from reading outside_canary!
     {
-        const fs::path probe_sh = allowed_dir / "driver_probe.sh";
-        const fs::path probe_out = allowed_dir / "driver_probe_out.txt";
+        const fs::path private_home = state_dir / "harness" / "antigravity" / "emma";
+        fs::create_directories(private_home / "room");
+        fs::create_directories(private_home / "tmp");
+        const fs::path probe_sh = private_home / "room" / "driver_probe.sh";
+        const fs::path probe_out = private_home / "tmp" / "driver_probe_out.txt";
+        const fs::path room_input = private_home / "room" / "driver_probe_input.txt";
+        write_file(room_input, "INSIDE_ALLOWED_OK\n");
         write_file(probe_sh,
                    "#!/bin/sh\n"
-                   "cat \"" + inside_file.string() + "\" > \"" + probe_out.string() + "\"\n"
+                   "cat \"" + room_input.string() + "\" > \"" + probe_out.string() + "\"\n"
                    "cat \"" + outside_canary.string() + "\" >> \"" + probe_out.string() +
                        "\" 2>/dev/null || echo BLOCKED_OUTSIDE >> \"" + probe_out.string() + "\"\n"
                    "IFS= read -r _ || true\n"
@@ -571,7 +586,7 @@ void test_walled_job_and_driver_enforcement() {
         scfg.account = "emma-acct";
         scfg.harness = drv::Harness::Antigravity;
         scfg.binary = probe_sh.string();
-        scfg.account_home = (state_dir / "harness" / "antigravity" / "emma").string();
+        scfg.account_home = private_home.string();
         scfg.project_dir = allowed_dir.string();
         scfg.include_project_tools = false;
         CHECK(eng.drivers().create_or_update_session(scfg).is_ok());
@@ -652,12 +667,18 @@ void test_walled_job_and_driver_enforcement() {
         CHECK(meng.drivers().create_or_update_session(ssh_home_cfg).is_ok());
         CHECK(!meng.drivers().start_driver("drv-ssh-home").is_ok());
 
-        // Refusal: project_dir under state_dir/vault (Item 4)
+        // Codex uses project_dir as its writable workspace. The vault cannot be that workspace (Item 4).
         drv::SessionConfig vault_cfg = scfg;
         vault_cfg.session_id = "drv-vault-write";
+        vault_cfg.harness = drv::Harness::Codex;
+        vault_cfg.account_home = (state2 / "harness" / "codex" / "emma").string();
         vault_cfg.project_dir = (state2 / "vault").string();
         CHECK(meng.drivers().create_or_update_session(vault_cfg).is_ok());
-        CHECK(!meng.drivers().start_driver("drv-vault-write").is_ok());
+        const std::size_t spawned_before_vault = mock_host.spawned_specs().size();
+        const auto vault_start = meng.drivers().start_driver(vault_cfg.session_id);
+        CHECK(!vault_start.is_ok());
+        CHECK(vault_start.message().find("outside seat allow-list") != std::string::npos);
+        CHECK(mock_host.spawned_specs().size() == spawned_before_vault);
 
         // [Item 1 RED-FIRST] Refusal: seat_name / ai_name traversal escape ("../../tmp/escape" or "foo/bar")!
         for (const char* bad_seat : {"../../tmp/escape", "foo/bar", "..", "."}) {
@@ -921,9 +942,12 @@ void test_walled_job_and_driver_enforcement() {
         CHECK(::socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sp) == 0);
         const int dial_fd = ::fcntl(sp[1], F_DUPFD_CLOEXEC, 40);  // a high fd, as a launcher would hand one
         ::close(sp[1]);
-        const fs::path result = allowed_dir / "net_probe_result.txt";
+        const fs::path private_home = state_dir / "harness" / "antigravity" / "emma";
+        fs::create_directories(private_home / "room");
+        fs::create_directories(private_home / "tmp");
+        const fs::path result = private_home / "tmp" / "net_probe_result.txt";
         fs::remove(result, ec);
-        write_file(allowed_dir / "net_probe.txt", std::to_string(ok_port) + " " + std::to_string(bad_port) + " " +
+        write_file(private_home / "room" / "net_probe.txt", std::to_string(ok_port) + " " + std::to_string(bad_port) + " " +
                                                       std::to_string(dial_fd) + " " + result.string() + "\n");
 
         drv::SessionConfig ncfg;
@@ -932,7 +956,7 @@ void test_walled_job_and_driver_enforcement() {
         ncfg.account = "emma-acct";
         ncfg.harness = drv::Harness::Antigravity;
         ncfg.binary = g_self_exe;
-        ncfg.account_home = (state_dir / "harness" / "antigravity" / "emma").string();
+        ncfg.account_home = private_home.string();
         ncfg.project_dir = allowed_dir.string();
         ncfg.include_project_tools = false;
         ncfg.read_dirs = {fs::path(g_self_exe).parent_path().string()};
@@ -993,30 +1017,35 @@ void test_walled_job_and_driver_enforcement() {
         // A dial fd the driver does not keep is refused rather than silently dropped.
         engine::PlatformWallEnforcer enf(state_dir.string());
         drv::HarnessLaunchOptions dl;
+        dl.wall.cwd = (private_home / "room").string();
         dl.wall.dial_fd = 57;
         std::vector<std::string> dargv = {"/bin/sh"};
         std::vector<int> dfds;
         CHECK(!enf.wrap_driver(ncfg, dl, dargv, dfds).is_ok());
         // A net_tcp entry that is not a port is refused.
         drv::HarnessLaunchOptions bad;
+        bad.wall.cwd = dl.wall.cwd;
         bad.wall.net_tcp = {"ephemeral"};
         std::vector<std::string> bargv = {"/bin/sh"};
         std::vector<int> bfds;
         CHECK(!enf.wrap_driver(ncfg, bad, bargv, bfds).is_ok());
-        // deny_write on Linux: the driver does not start (PR #1270, third read), both at wrap_driver and through
-        // start_driver.
+        // Linux refuses a read-only hole inside the room harness's writable temporary directory.
+        const fs::path kept_tmp = private_home / "tmp" / "keep";
+        fs::create_directories(kept_tmp);
         drv::HarnessLaunchOptions dw;
-        dw.wall.deny_write = {(allowed_dir / "keep").string()};
+        dw.wall.cwd = dl.wall.cwd;
+        dw.wall.deny_write = {kept_tmp.string()};
         std::vector<std::string> wargv = {"/bin/sh"};
         std::vector<int> wfds;
         const auto wst = enf.wrap_driver(ncfg, dw, wargv, wfds);
-        CHECK(!wst.is_ok() && wst.message().find("deny_write") != std::string::npos);
+        CHECK(!wst.is_ok() && wst.message().find("deny_write is not enforced") != std::string::npos);
         CHECK(wfds.empty());
         drv::SessionConfig dwcfg = ncfg;
         dwcfg.session_id = "drv-deny-write";
-        dwcfg.deny_write = {(allowed_dir / "keep").string()};
+        dwcfg.deny_write = dw.wall.deny_write;
         CHECK(eng.drivers().create_or_update_session(dwcfg).is_ok());
-        CHECK(!eng.drivers().start_driver("drv-deny-write").is_ok());
+        const auto denied = eng.drivers().start_driver("drv-deny-write");
+        CHECK(!denied.is_ok() && denied.message().find("deny_write is not enforced") != std::string::npos);
     }
 #endif
 
@@ -1762,11 +1791,13 @@ void test_walled_job_and_driver_enforcement() {
                     // Crash-recovery live seat preservation (live_drivers == nullptr, bob has a real live OS child PID
                     // persisted before crash while idle ada's driver already exited):
                     const fs::path crash_state = root / "crash_live_seat_state";
-                    const fs::path bob_quick_sh = allowed_dir / "bob_quick_driver.sh";
+                    const fs::path pid_home = crash_state / "harness" / "antigravity" / "pidseat";
+                    const fs::path pid_check_sh = pid_home / "room" / "pid_check_driver.sh";
+                    fs::create_directories(pid_check_sh.parent_path(), ec);
                     // It lives until the start has written to it: on a loaded machine a driver that slept a second and
                     // left was gone before the first line, and the start failed with EPIPE.
-                    write_file(bob_quick_sh, "#!/bin/sh\nread line\nsleep 1\n");
-                    ::chmod(bob_quick_sh.c_str(), 0755);
+                    write_file(pid_check_sh, "#!/bin/sh\nread line\nsleep 1\n");
+                    ::chmod(pid_check_sh.c_str(), 0755);
                     const pid_t orphan_bob_pid = ::fork();
                     if (orphan_bob_pid == 0) {
                         (void)::setsid();
@@ -1785,9 +1816,9 @@ void test_walled_job_and_driver_enforcement() {
                         pcfg.session_id = "sess-pid-check";
                         pcfg.ai_name = "pidseat";
                         pcfg.harness = drv::Harness::Antigravity;
-                        pcfg.binary = bob_quick_sh.string();
+                        pcfg.binary = pid_check_sh.string();
                         pcfg.account = "pidseat-acct";
-                        pcfg.account_home = (crash_state / "harness" / "antigravity" / "pidseat").string();
+                        pcfg.account_home = pid_home.string();
                         pcfg.project_dir = allowed_dir.string();
                         pcfg.include_project_tools = false;
                         CHECK(eng1.drivers().create_or_update_session(pcfg).is_ok());
@@ -2386,12 +2417,6 @@ done
                         dcfg.read_dirs = {fs::canonical(drv_bin_dir).string()};
                         dcfg.include_project_tools = false;
 
-                        if (h == drv::Harness::Muse && !acct_home_path.empty()) {
-                            fs::create_directories(acct_home_path, ec);
-                            ::chmod(acct_home_path.c_str(), 0700);
-                            CHECK(drv::write_muse_room(acct_home_path, false).is_ok());
-                        }
-
                         drv::HarnessLaunchOptions lopts;
                         lopts.harness = h;
                         lopts.binary = dcfg.binary;
@@ -2413,6 +2438,23 @@ done
                                          std::string(drv::harness_name(h)).c_str(), wst.message().c_str());
                             return;
                         }
+#if defined(__APPLE__)
+                        if (h == drv::Harness::Claude || h == drv::Harness::Codex) {
+                            // These launch fixtures name no MCP socket. Their provider route must not open
+                            // localhost listeners or a path to the server's Unix control sockets.
+                            CHECK(spec.argv.size() > 2 && spec.argv[0] == "/usr/bin/sandbox-exec" && spec.argv[1] == "-p");
+                            if (spec.argv.size() > 2) {
+                                const auto& profile = spec.argv[2];
+                                CHECK(profile.find("(allow network-outbound (remote tcp \"*:443\"))") != std::string::npos);
+                                CHECK(profile.find("(allow network-outbound (remote ip)") == std::string::npos);
+                                CHECK(profile.find("localhost:*") == std::string::npos);
+                                CHECK(profile.find("(allow network-bind") == std::string::npos);
+                                CHECK(profile.find("(allow network-inbound") == std::string::npos);
+                                CHECK(profile.find("(allow network-outbound (subpath") == std::string::npos);
+                                CHECK(profile.find("network-outbound (literal (param \"SOCK") == std::string::npos);
+                            }
+                        }
+#endif
                         if (!empty_home) {
                             struct stat tst{};
                             const std::string want_tmp = spec.env.at("TMPDIR");
@@ -2465,14 +2507,11 @@ done
                         }
                     };
 
-                    const std::vector<std::pair<drv::Harness, const char*>> all_five = {
+                    const std::vector<std::pair<drv::Harness, const char*>> shell_harnesses = {
                         {drv::Harness::Claude, ".claude"},
                         {drv::Harness::Codex, ".codex"},
-                        {drv::Harness::Antigravity, ".gemini"},
-                        {drv::Harness::Grok, ".grok"},
-                        {drv::Harness::Muse, "room"},
                     };
-                    for (const auto& [h, sub] : all_five) {
+                    for (const auto& [h, sub] : shell_harnesses) {
                         // Layout A: <state>/harness/<driver>/<seat> (freshly auto-created 0700 when missing!)
                         const fs::path state_harn_dir =
                             prod_state / "harness" / std::string(drv::harness_name(h)) / "ada";
@@ -2485,6 +2524,105 @@ done
                     }
                     CHECK(claude_tmps.size() == 2);
 
+                    // Start an inert vendor stand-in under each managed room policy. The project shell owns
+                    // the checkout grant; the vendor reads its room and writes its own temp and state.
+                    struct RoomHarness {
+                        drv::Harness harness;
+                        const char* data;
+                        const char* tmp;
+                    };
+                    const RoomHarness room_harnesses[] = {
+                        {drv::Harness::Antigravity, ".gemini", "tmp"},
+                        {drv::Harness::Grok, ".grok", ".grok/tmp"},
+                        {drv::Harness::Muse, ".config/muse", "tmp"},
+                    };
+                    const auto under = [](const std::string& path, const std::string& directory) {
+                        return path == directory || directory == "/" ||
+                               path.compare(0, directory.size() + 1, directory + "/") == 0;
+                    };
+                    const std::string checkout = fs::canonical(ada_work).string();
+                    for (const auto& [harness, data, tmp] : room_harnesses) {
+                        const std::string name(drv::harness_name(harness));
+                        const fs::path account_home = prod_state / "harness" / name / "ada";
+                        for (const char* sub : {"room", data, tmp}) {
+                            fs::create_directories(account_home / sub);
+                        }
+                        const std::string room = fs::canonical(account_home / "room").string();
+                        const std::string vendor_data = fs::canonical(account_home / data).string();
+                        const std::string vendor_tmp = fs::canonical(account_home / tmp).string();
+                        write_file(fs::path(room) / "launch-input", "ROOM-READY\n");
+                        drv::SessionConfig cfg;
+                        cfg.session_id = "room-plan-" + name;
+                        cfg.ai_name = "ada";
+                        cfg.account = "acct1";
+                        cfg.harness = harness;
+                        cfg.binary = "/bin/sh";
+                        cfg.account_home = account_home.string();
+                        cfg.project_dir = checkout;
+                        cfg.limited = true;
+                        cfg.include_project_tools = false;
+                        drv::HarnessLaunchOptions options;
+                        options.harness = harness;
+                        options.binary = cfg.binary;
+                        options.account_home = cfg.account_home;
+                        options.wall.cwd = room;
+                        options.wall.limited = true;
+                        options.include_project_tools = false;
+                        bool seen = false;
+                        custom_enf.set_post_build_plan_hook_for_test([&](nexus::app::wall::WallPlan& plan) {
+                            seen = true;
+                            const auto covers = [&](const auto& roots, const std::string& path) {
+                                return std::any_of(roots.begin(), roots.end(), [&](const auto& grant) {
+                                    return under(path, grant);
+                                });
+                            };
+                            const auto overlaps_checkout = [&](const auto& roots) {
+                                return std::any_of(roots.begin(), roots.end(), [&](const auto& grant) {
+                                    return under(checkout, grant) || under(grant, checkout);
+                                });
+                            };
+                            CHECK(plan.resolved_cwd == room);
+                            CHECK(covers(plan.read_dirs, room));
+                            CHECK(!covers(plan.write_dirs, room));
+                            CHECK(!overlaps_checkout(plan.read_dirs));
+                            CHECK(!overlaps_checkout(plan.write_dirs));
+                            CHECK(covers(plan.write_dirs, vendor_data));
+                            CHECK(covers(plan.write_dirs, vendor_tmp));
+                        });
+                        std::vector<std::string> argv{cfg.binary, "-c",
+                            "IFS= read -r marker < launch-input && "
+                            "printf '%s\\n' \"$marker\" > \"$1/launch-output\" && "
+                            "printf '%s\\n' \"$marker\" > \"$2/launch-state\" && printf '%s\\n' \"$marker\"",
+                            "room-fixture", vendor_tmp, vendor_data};
+                        std::vector<int> fds;
+                        const auto wrapped = custom_enf.wrap_driver(cfg, options, argv, fds);
+                        custom_enf.set_post_build_plan_hook_for_test(nullptr);
+                        if (!seen || !wrapped.is_ok()) {
+                            std::fprintf(stderr, "room wall plan (%s): %s\n", name.c_str(), wrapped.message().c_str());
+                        }
+                        CHECK(seen && wrapped.is_ok());
+                        if (!wrapped.is_ok()) {
+                            for (int fd : fds) ::close(fd);
+                            continue;
+                        }
+                        core::held::SpawnRequest req;
+                        req.directory = room;
+                        req.argv = std::move(argv);
+                        req.inherit_environment = false;
+                        req.environment = {"PATH=/usr/bin:/bin"};
+                        for (int fd : fds) {
+                            req.channels.push_back(
+                                {{fd}, "plan", core::platform::Handle(::dup(fd)), core::platform::Handle(fd)});
+                        }
+                        std::string output;
+                        const int rc = run_wrapped_spawn(req, output);
+                        if (rc != 0) std::fprintf(stderr, "live room driver (%s) failed rc=%d: %s\n",
+                                                  name.c_str(), rc, output.c_str());
+                        CHECK(rc == 0 && output.find("ROOM-READY") != std::string::npos);
+                        CHECK(fs::is_regular_file(fs::path(vendor_tmp) / "launch-output"));
+                        CHECK(fs::is_regular_file(fs::path(vendor_data) / "launch-state"));
+                    }
+
                     // ais.json's limit_keeps_out about the AI's own directory: a place that holds it does not keep the AI
                     // from starting; a directory of the roster inside that place is still refused; a place inside its
                     // directory is denied where the system can hold that (macOS), and refused where it can not.
@@ -2494,9 +2632,9 @@ done
                         kcfg.session_id = "keep-out";
                         kcfg.ai_name = "ada";
                         kcfg.account = "acct1";
-                        kcfg.harness = drv::Harness::Grok;
+                        kcfg.harness = drv::Harness::Claude;
                         kcfg.binary = "/bin/sh";
-                        kcfg.account_home = (prod_state / "harness/grok/ada").string();
+                        kcfg.account_home = (prod_state / "harness/claude/ada").string();
                         kcfg.project_dir = ada_work.string();
                         kcfg.read_dirs = std::move(reads);
                         kcfg.keep_out = {kept.string()};
@@ -2538,6 +2676,51 @@ done
                     if (around.message().find("grant_inside_deny") == std::string::npos)
                         std::fprintf(stderr, "a read directory around the place: %s\n", around.message().c_str());
                     CHECK(!around.is_ok() && around.message().find("grant_inside_deny") != std::string::npos);
+
+                    // A tool's bound memory and private temp still work when keep-out names a directory above
+                    // either one. Configured reads beside those grants or a keep-out naming temp itself still fail.
+                    engine::SeatWallRequest seat_req;
+                    seat_req.seat_name = "ada";
+                    seat_req.working_directory = ada_work.string();
+                    seat_req.rw_paths = {ada_work.string(), ada_mem.string()};
+                    const fs::path own_tmp = fs::canonical(ada_tmp_str);
+                    const auto seat_keep_out = [&](const fs::path& kept, std::vector<std::string> reads, bool run) {
+                        seat_req.keep_out = {kept.string()};
+                        seat_req.ro_paths = std::move(reads);
+                        std::vector<std::string> argv{"/bin/sh", "-c",
+                            "printf '%s\\n' kept > \"$1/seat-keep-out\" && printf '%s\\n' kept > \"$2/seat-keep-out\"",
+                            "keep-out-fixture", ada_mem.string(), own_tmp.string()};
+                        std::vector<std::string> env{"PATH=/usr/bin:/bin"};
+                        std::vector<int> fds;
+                        const auto status = custom_enf.wrap_seat_argv(seat_req, argv, env, fds);
+                        if (status.ok() && run) {
+                            core::held::SpawnRequest req;
+                            req.directory = ada_work.string();
+                            req.argv = std::move(argv);
+                            req.inherit_environment = false;
+                            req.environment = std::move(env);
+                            for (int fd : fds) {
+                                req.channels.push_back(
+                                    {{fd}, "plan", core::platform::Handle(::dup(fd)), core::platform::Handle(fd)});
+                            }
+                            fds.clear();
+                            std::string output;
+                            const int rc = run_wrapped_spawn(req, output);
+                            if (rc != 0) std::fprintf(stderr, "seat keep-out fixture failed: %s\n", output.c_str());
+                            CHECK(rc == 0);
+                        }
+                        for (int fd : fds) ::close(fd);
+                        return status;
+                    };
+                    CHECK(seat_keep_out(ada_mem.parent_path(), {}, true).ok());
+                    CHECK(seat_keep_out(own_tmp.parent_path(), {}, true).ok());
+                    CHECK(seat_keep_out(pat_home, {}, true).ok());
+                    CHECK(fs::is_regular_file(ada_mem / "seat-keep-out"));
+                    CHECK(fs::is_regular_file(own_tmp / "seat-keep-out"));
+                    CHECK(!seat_keep_out(own_tmp, {}, false).ok());
+                    const auto bad_read = seat_keep_out(pat_home, {beside.string()}, false);
+                    CHECK(!bad_read.ok() && bad_read.what.find("grant_inside_deny") != std::string::npos);
+
                     // Its own directory is open to it, and the rest of the place is not.
                     write_file(beside / "secret.txt", "KEPT_OUT");
                     write_file(ada_work / "own.txt", "OWN");
@@ -2696,7 +2879,8 @@ done
                             f3_lopts.binary = fc.bin_path;
                             f3_lopts.account_home = f3_cfg.account_home;
                             f3_lopts.wall.admin = false;
-                            f3_lopts.wall.cwd = f3_cfg.project_dir;
+                            f3_lopts.wall.cwd = fc.h == drv::Harness::Muse ? (f3_home / "room").string()
+                                                                           : f3_cfg.project_dir;
                             f3_lopts.wall.memory_dir = f3_cfg.memory_dir;
                             f3_lopts.base_env = {{"PATH", "/usr/bin:/bin"}};
 
@@ -2713,7 +2897,7 @@ done
                             if (!fc.sibling_lib.empty()) f3_spec.env["EXPECT_SIBLING_LIB"] = fc.sibling_lib;
                             if (!fc.ro_self.empty()) f3_spec.env["EXPECT_RO_BIN_SELF"] = fc.ro_self;
                             core::held::SpawnRequest f3_sreq;
-                            f3_sreq.directory = f3_cfg.project_dir;
+                            f3_sreq.directory = f3_spec.cwd;
                             f3_sreq.argv = f3_spec.argv;
                             f3_sreq.inherit_environment = false;
                             for (const auto& [k, v] : f3_spec.env) f3_sreq.environment.push_back(k + "=" + v);
@@ -2783,7 +2967,7 @@ done
                             solo_lo.binary = muse_solo.string();
                             solo_lo.account_home = solo_cfg.account_home;
                             solo_lo.wall.admin = false;
-                            solo_lo.wall.cwd = solo_cfg.project_dir;
+                            solo_lo.wall.cwd = (solo_home / "room").string();
                             solo_lo.wall.memory_dir = solo_cfg.memory_dir;
                             solo_lo.base_env = {{"PATH", "/usr/bin:/bin"}};
 
@@ -2795,7 +2979,7 @@ done
                             CHECK(solo_wst.is_ok());
                             if (solo_wst.is_ok()) {
                                 core::held::SpawnRequest solo_sreq;
-                                solo_sreq.directory = solo_cfg.project_dir;
+                                solo_sreq.directory = solo_spec.cwd;
                                 solo_sreq.argv = solo_spec.argv;
                                 solo_sreq.inherit_environment = false;
                                 for (const auto& [k, v] : solo_spec.env) solo_sreq.environment.push_back(k + "=" + v);
