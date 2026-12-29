@@ -1,5 +1,7 @@
 #include "prompt_quotes.h"
 
+#include "prompt_notes.h"
+
 #include <algorithm>
 
 namespace nexus::app::window {
@@ -105,7 +107,8 @@ bool PromptShown::holdsQuote(std::size_t from, std::size_t to) const {
     });
 }
 
-PromptEdit editPrompt(std::string_view draft, const PromptShown& shown, std::string_view edited, std::size_t caret) {
+PromptEdit editPrompt(std::string_view draft, const PromptShown& shown, std::string_view edited, std::size_t caret,
+                      std::size_t limit) {
     const std::string_view before = shown.text;
     caret = std::min(caret, edited.size());
     // The replaced range [x, y) of what showed, and what went in: the caret ends what went in, and what follows the
@@ -138,18 +141,25 @@ PromptEdit editPrompt(std::string_view draft, const PromptShown& shown, std::str
     }
     const std::size_t dx = shown.toDraft(x);
     const std::size_t dy = std::max(dx, shown.toDraft(y));
-    std::string text(put);
-    std::string out(draft.substr(0, dx));
-    out += text;
     // Text put in right before a quote that starts the draft or follows another keeps it on a line of its own.
-    if (!text.empty() && std::any_of(shown.quotes.begin(), shown.quotes.end(),
-                                     [&](const PromptQuote& q) { return q.from == dy && q.cut == dy; })) {
-        const auto n = out.size();
-        out += n >= 2 && out.compare(n - 2, 2, "\n\n") == 0 ? "" : n >= 1 && out.back() == '\n' ? "\n" : "\n\n";
-    }
+    const bool before_quote = std::any_of(shown.quotes.begin(), shown.quotes.end(),
+                                          [&](const PromptQuote& q) { return q.from == dy && q.cut == dy; });
     PromptEdit result;
+    std::string_view text = put;
+    std::string out;
+    for (;;) {
+        out.assign(draft.substr(0, dx));
+        out += text;
+        if (!text.empty() && before_quote) {
+            const auto n = out.size();
+            out += n >= 2 && out.compare(n - 2, 2, "\n\n") == 0 ? "" : n >= 1 && out.back() == '\n' ? "\n" : "\n\n";
+        }
+        out.append(draft.substr(dy));
+        if (out.size() <= limit || text.empty()) break;
+        text = cut_to_room(text, text.size() - std::min(text.size(), out.size() - limit));
+    }
     result.caret = dx + text.size();
-    out.append(draft.substr(dy));
+    result.omitted = put.size() - text.size();
     // A text left empty before a quote takes the blank line before the quote with it.
     const auto again = showPrompt(out);
     for (std::size_t k = again.quotes.size(); k-- > 0;) {

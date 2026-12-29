@@ -113,6 +113,24 @@ void typingKeepsTheQuotes() {
     CHECK(showPrompt(edit("", 0, 0, "> pasted\n\n").draft).quotes.size() == 1);
 }
 
+// A full draft takes only what fits: what is after the caret stays, and so does a quote.
+void whatWasThereIsNeverCut() {
+    const auto put = [](const std::string& draft, std::size_t at, const std::string& text, std::size_t limit) {
+        const auto shown = showPrompt(draft);
+        std::string edited = shown.text;
+        edited.insert(at, text);
+        return editPrompt(draft, shown, edited, at + text.size(), limit);
+    };
+    const auto full = put("abcZ", 3, "\n", 4);
+    CHECK(full.draft == "abcZ" && full.caret == 3 && full.omitted == 1);
+    const auto some = put("abZ", 2, "x\xC3\xA9", 5);
+    CHECK(some.draft == "abxZ" && some.caret == 3 && some.omitted == 2);
+    // The blank line that keeps a quote a quote is counted too.
+    CHECK(put("> q\n\n", 0, "x", 7).draft == "> q\n\n");
+    CHECK(put("> q\n\n", 0, "xy", 8).draft == "x\n\n> q\n\n");
+    CHECK(put("abcZ", 3, "\n", 5).draft == "abc\nZ");
+}
+
 // The caret and a selection's ends step over a quote: to its far side in the way they moved.
 void arrowsStepOverAQuote() {
     const auto shown = showPrompt("> q\n\nab");    // "q\nab", the quote [0, 2)
@@ -154,6 +172,7 @@ int main() {
     anEditTouchingAQuoteRemovesItWhole();
     theCaretPlacesADeletion();
     typingKeepsTheQuotes();
+    whatWasThereIsNeverCut();
     arrowsStepOverAQuote();
     quotesKeepTheirOrder();
     copyIsTheMarkdown();
