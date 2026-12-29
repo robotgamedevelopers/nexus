@@ -634,7 +634,8 @@ private:
     const drivers::SessionConfig* roster_session_template(const std::string& ai, const std::string& sid) const;
     store::Status finish_session_create(const store::Record& request, std::uint64_t sid,
                                        const std::string& ai, const std::string& failure);
-    store::Status project_driver(const drivers::SessionSnapshot& snap, std::uint64_t sid);
+    store::Status project_driver(const drivers::SessionSnapshot& snap, std::uint64_t sid,
+                                 const std::vector<sync::PromptOutboxRecord>* waiting = nullptr);
     bool recover_prompts_ = true;
     std::map<std::uint64_t, sync::SessionActivityInputs> published_activity_;
     // One script call for an AI: what it writes, sends and claims is committed when it has returned, or not at all
