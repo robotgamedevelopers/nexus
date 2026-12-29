@@ -141,8 +141,10 @@ int main() {
     ada.say(Item::Kind::Notice, "Switched to home");
     ada.poll(drivers::SessionActivity::Idle);
     CHECK(!mark(*st, 1));
-    ada.say(Item::Kind::Notice, "Ada has no such model.\n\nada's driver reports: no.");
-    ada.snap.transcript.back().detail_start = 24;
+    Item told;
+    told.text = "Ada has no such model.\n\nada's driver reports: no.";
+    told.detail_start = 24;
+    ada.snap.transcript.push_back(std::move(told));
     ada.poll(drivers::SessionActivity::Idle);
     m = mark(*st, 1);
     CHECK(m && m->mark.reason == AttentionReason::Failed && m->mark.text == "Ada has no such model." && m->code.empty());

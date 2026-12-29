@@ -105,16 +105,17 @@ void test_attention(const char* repo_root) {
             return said.size() == many;
         };
         require(desktop.pump_until([&] { return heard(1); }), "a notification is asked for");
+        std::cout << said[0].title << ": " << said[0].body << '\n';
         require(said[0].session == id && !said[0].withdraw && said[0].title == "Alpha has a question" && said[0].body == kQuestion &&
                     said[0].sound && said[0].when_active,
-                "with the AI's name and its own last line: " + said[0].title + " / " + said[0].body);
+                "with the AI's name and its own last line");
         desktop.pump(16);
         require(heard(1), "once");
 
         // The window gets the keyboard, on that tab.
         const auto keyboard = [&](bool has) {
-            core::interface::Input input;
-            input.kind = core::interface::InputKind::focus;
+            nexus::core::interface::Input input;
+            input.kind = nexus::core::interface::InputKind::focus;
             input.focused = has;
             desktop.window().route_input(input);
         };

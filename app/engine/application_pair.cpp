@@ -744,7 +744,7 @@ void ApplicationPair::notice_clicked(std::uint64_t session) {
 // For the window that is up: one that starts, or is being replaced, is given it once it can show it.
 void ApplicationPair::pass_click() {
     if (clicked_ == 0 || keeper_.life(Child::window) != Life::up || keeper_.asked()) return;
-    to_window(channel(notice_channel::clicked(std::exchange(clicked_, 0))));
+    to_window(notice_channel::clicked(std::exchange(clicked_, 0)));
 }
 
 void ApplicationPair::quit_and_wait() {
