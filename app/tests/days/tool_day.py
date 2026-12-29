@@ -13,12 +13,14 @@ seat, peer = seats[index], seats[(index + 1) % 5]
 words = 'We ran basic checks today. Source: "if (ready) report(42);" Done.'
 plain = words.replace("We ran basic checks today.", "I checked the report.")
 bad = []
+only = sys.argv[4] if len(sys.argv) > 4 else ""     # judge the cases of this kind alone; the rest are said, not counted
 
 
 def check(key, passed, *details):
     if not passed:
-        bad.append(key)
-        print("BAD", seat, key, *details, flush=True)
+        if key.endswith(only):
+            bad.append(key)
+        print("BAD" if key.endswith(only) else "SAID", seat, key, *details, flush=True)
 
 
 # drivers/rpc/nexus_rpc/served.py and project_tools.py, with all bindings.

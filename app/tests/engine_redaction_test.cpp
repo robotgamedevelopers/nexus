@@ -1233,7 +1233,7 @@ void test_plain_words_stay_and_secrets_go() {
     {
         vault::VaultStore pre((base / "vault").string());
         CHECK(pre.load().ok());
-        CHECK(pre.create_seat_identity("emma", "emma", vault::Owner{"made-up-owner"}, emma_id, true, true).ok());
+        CHECK(pre.create_seat_identity("emma", "emma", vault::Owner{"made-up-owner"}, emma_id, true, false).ok());
         CHECK(pre.accept_secret("emma", "NAMED", to_secret(named), emma_id).ok());
     }
     engine::EngineConfig cfg;
