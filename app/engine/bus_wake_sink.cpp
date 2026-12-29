@@ -37,6 +37,9 @@ bus::WakeDeliveryOutcome EngineBusWakeSink::deliver(const bus::WakeDeliveryReque
         return out;
     }
     const bool replay = req.replay_order != 0;
+    // Startup restores work the driver already owned. Its queue commit does not
+    // start a driver or write a prompt. Credit checks still gate the later drain.
+    const bool stage_at_startup = replay && req.startup_replay && req.peer_talk;
     // A driver that is merely not running is started for the message (row 2.6; v1 Supervisor::startDriver,
     // src/server/supervisor.cpp:2173), unless something holds it (app/drivers/peer_start.h): then not again until
     // the hold ends, at its time or on a change of state. After its failed starts it is tried again only for new
@@ -52,7 +55,11 @@ bus::WakeDeliveryOutcome EngineBusWakeSink::deliver(const bus::WakeDeliveryReque
     // driver for that queue leaves both in place and cannot steer past either.
     const bool person_waits = !replay && snap->open_turn == 0 && !snap->queue.empty() &&
                               !snap->queue.front().is_peer && !snap->queue.front().is_wake;
-    const bool retry_queue = replay_waits && held_start && snap->open_turn == 0;
+    // A person's prompt can also lead an unranked peer delivery already owned by the queue.
+    // Fresh mail may retry a start for that delivery without retrying an ordinary person-only queue.
+    const bool retry_queue = held_start && snap->open_turn == 0 &&
+        (replay_waits || (person_waits && std::any_of(snap->queue.begin(), snap->queue.end(),
+            [](const auto& prompt) { return prompt.is_peer && prompt.give != 0 && !prompt.timer_only; })));
     if ((replay_waits || person_waits) && !retry_queue) {
         out.kind = bus::WakeDeliveryOutcome::Kind::BusyRetryLater;
         out.detail = (person_waits ? "waiting for the person's prompt: " : "waiting for cut mail to be sent: ") + sid;
@@ -71,7 +78,8 @@ bus::WakeDeliveryOutcome EngineBusWakeSink::deliver(const bus::WakeDeliveryReque
     }
     if (!running) {
         const auto hold = drivers::peer_start(*snap, signed_out, clock_.now_ms());
-        if (hold.hold != drivers::PeerHold::None) {
+        if (hold.hold != drivers::PeerHold::None &&
+            !(stage_at_startup && hold.hold == drivers::PeerHold::Credits)) {
             out.kind = bus::WakeDeliveryOutcome::Kind::BusyRetryLater;
             out.detail = "held: " + sid;
             out.retry_at_ms = hold.until_ms != 0 ? hold.until_ms : bus::kRetryOnNewMail;
@@ -100,7 +108,8 @@ bus::WakeDeliveryOutcome EngineBusWakeSink::deliver(const bus::WakeDeliveryReque
     }
     // Held for credits: nothing but the person's own prompt goes, a steer into the person's open turn included
     // (v1 Drivers::preparePrompt refuses every send not the person's before it steers, drivers.cpp:1268-1277).
-    if (!snap->credits.can_auto_send(clock_.now_ms(), snap->config.harness, snap->config.account_has_fallback)) {
+    if (!stage_at_startup &&
+        !snap->credits.can_auto_send(clock_.now_ms(), snap->config.harness, snap->config.account_has_fallback)) {
         out.kind = bus::WakeDeliveryOutcome::Kind::BusyRetryLater;
         out.detail = "driver session held for credits: " + sid;
         out.retry_at_ms = drivers::credits_hold_until_ms(*snap, clock_.now_ms());
@@ -114,7 +123,24 @@ bus::WakeDeliveryOutcome EngineBusWakeSink::deliver(const bus::WakeDeliveryReque
                                 req.includes_self_wake && req.peer_mail};
     if (!replay && snap->open_turn != 0) {
         if (req.is_turn_open_steer) {
-            const auto st = drivers_.steer_bus_turn(sid, req.prompt, give, req.bus_shown);
+            // A cut can return an unwritten steer directly to the driver's queue.
+            // It keeps its original give, without a bus replay rank. Fresh mail
+            // must not steer past it into the restored opener.
+            if (std::any_of(snap->queue.begin(), snap->queue.end(), [](const auto& prompt) {
+                    return prompt.is_peer && prompt.give != 0 && !prompt.timer_only;
+                })) {
+                out.kind = bus::WakeDeliveryOutcome::Kind::BusyRetryLater;
+                out.detail = "waiting for queued mail to be sent: " + sid;
+                return out;
+            }
+            using Failure = drivers::DriverSessionManager::SteerFailure;
+            Failure failure = Failure::Other;
+            const auto st = drivers_.steer_bus_turn(sid, req.prompt, give, req.bus_shown, &failure);
+            if (failure == Failure::Uncertain) {
+                out.kind = bus::WakeDeliveryOutcome::Kind::DispatchedPendingConfirm;
+                out.detail = "steer delivery could not be confirmed for driver session " + sid;
+                return out;
+            }
             if (st.is_ok()) {
                 out.kind = bus::WakeDeliveryOutcome::Kind::AcceptedInTurn;
                 out.vendor_turn_id = "turn-" + sid + "-" + std::to_string(snap->open_turn);
@@ -123,6 +149,8 @@ bus::WakeDeliveryOutcome EngineBusWakeSink::deliver(const bus::WakeDeliveryReque
             }
             out.kind = bus::WakeDeliveryOutcome::Kind::BusyRetryLater;
             out.detail = st.message();
+            if (failure == Failure::TooLarge && req.message_ids.size() > 1)
+                out.split = bus::WakeDeliveryOutcome::Split::Oldest;
             return out;
         }
         out.kind = bus::WakeDeliveryOutcome::Kind::BusyRetryLater;

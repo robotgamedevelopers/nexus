@@ -36,13 +36,22 @@ public:
     MemoryStoreBackend* conflict_on_finish = nullptr;
     bool defer_prompt = false;
     int split_requests = 0;
+    bool split_oversize = false;
+    std::vector<WakeDeliveryRequest> split_attempts;
 
     WakeDeliveryOutcome deliver(const WakeDeliveryRequest& req) override {
+        if (split_oversize) split_attempts.push_back(req);
         if (defer_prompt && req.includes_self_wake && req.peer_mail) {
             ++split_requests;
             WakeDeliveryOutcome out;
             out.kind = WakeDeliveryOutcome::Kind::BusyRetryLater;
             out.split = WakeDeliveryOutcome::Split::BeforeOwnerChange;
+            return out;
+        }
+        if (split_oversize && req.message_ids.size() > 1) {
+            WakeDeliveryOutcome out;
+            out.kind = WakeDeliveryOutcome::Kind::BusyRetryLater;
+            out.split = WakeDeliveryOutcome::Split::Oldest;
             return out;
         }
         delivered.push_back(req);
@@ -441,6 +450,66 @@ void test_stop_separates_self_wakes_from_external_work() {
     check(bus.dispatch_session(beta).delivered_messages == 1 && sink.delivered.size() == 3 &&
           sink.delivered.back().message_ids == std::vector<std::string>{mail.message_id},
           "a timed occurrence is not replayed without proof that it was unwritten");
+}
+
+void test_split_owner_then_size_in_one_dispatch() {
+    for (const bool uncertain : {false, true}) {
+        MemoryStoreBackend store;
+        ManualClock clock(1'796'000'000'000ull);
+        BuiltinSecretScanner scanner;
+        TestWakeSink sink;
+        BusEngine bus(store, clock, scanner, sink);
+        check(bus.init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4").ok, "split home");
+        check(bus.add_ai("alpha").ok && bus.add_ai("beta").ok, "split add peers");
+        std::uint64_t alpha = 0, beta = 0;
+        check(bus.open_session("alpha", alpha).ok && bus.open_session("beta", beta).ok, "split open peers");
+        DriverSessionState running;
+        running.driver_running = true;
+        bus.on_driver_state(beta, running);
+
+        const auto external = bus.schedule(ScheduleRequest{
+            alpha, {}, "beta", "External wake", "external payload", "", "1m", "", ""});
+        const auto self = bus.schedule(ScheduleRequest{
+            beta, {}, "beta", "Self wake", "self payload", "", "2m", "", ""});
+        clock.advance(60'000);
+        check(bus.tick() == 1, "split materialize external");
+        const auto mail = bus.send(SendRequest{alpha, {}, "beta", "Peer mail", "peer payload", {}, {}});
+        check(external.status.ok && self.status.ok && mail.status.ok, "split stage three messages");
+        const std::string external_id = external.id + "@" + std::to_string(external.due_at_ms);
+        const std::string self_id = self.id + "@" + std::to_string(self.due_at_ms);
+        clock.advance(60'000);
+        check(bus.tick() == 1, "split materialize self");
+
+        sink.defer_prompt = true;
+        sink.split_oversize = true;
+        if (uncertain) sink.next_kind = WakeDeliveryOutcome::Kind::DispatchedPendingConfirm;
+        const auto report = bus.dispatch_session(beta);
+        const auto& attempts = sink.split_attempts;
+        check(report.status.ok && report.attempted_messages == 6 &&
+              report.delivered_messages == (uncertain ? 0u : 1u), "split reports all three bounded takes");
+        check(attempts.size() == 3, "split calls sink at most three times");
+        if (attempts.size() != 3) continue;
+        check(attempts[0].message_ids == std::vector<std::string>{external_id, mail.message_id, self_id} &&
+              attempts[1].message_ids == std::vector<std::string>{external_id, mail.message_id} &&
+              attempts[2].message_ids == std::vector<std::string>{external_id}, "split preserves rendered prefix order");
+        check(attempts[0].expected_attempt < attempts[1].expected_attempt &&
+              attempts[1].expected_attempt < attempts[2].expected_attempt, "split assigns each take a new attempt");
+        const auto state = bus.snapshot();
+        for (const auto& item : state.messages) {
+            if (item.id == external_id) {
+                const auto expected = uncertain ? MessageStage::TakenPending : MessageStage::Delivered;
+                check(item.stage == expected && item.attempt == attempts[2].expected_attempt,
+                      "split final take owns only the first item");
+            }
+            if (item.id == mail.message_id || item.id == self_id) {
+                check(item.stage == MessageStage::Queued && item.attempt == 0, "split leaves both later items waiting");
+            }
+        }
+        if (uncertain) {
+            check(bus.dispatch_session(beta).attempted_messages == 0 && attempts.size() == 3,
+                  "split does not retake an unconfirmed write");
+        }
+    }
 }
 
 void test_idle_dispatch_loads() {
@@ -1501,7 +1570,20 @@ void test_reconcile_and_wake_failures() {
     check(bus.delivery_status("emma", m1.message_id).rfind("UNKNOWN:", 0) == 0,
           "non-authoritative driver exit marks TakenPending as Unknown (never retried)");
 
-    // Next dispatch on unauth_s includes one-time Unknown explanation
+    // A self-wake can wait for a model change. Attaching a peer's body to it would
+    // turn it into peer mail, so that a stop kept it and cold recovery lost it.
+    const auto own = bus.schedule(ScheduleRequest{unauth_s, {}, "rowan", "own", "wake alone", "", "1m", "", ""});
+    check(own.status.ok, "schedule a self-wake with an unknown peer notice pending");
+    clock.advance(60'000);
+    check(bus.tick() == 1, "self-wake becomes due");
+    sink.next_kind = WakeDeliveryOutcome::Kind::AcceptedInTurn;
+    check(bus.dispatch_session(unauth_s).delivered_messages == 1 &&
+          sink.delivered.back().includes_self_wake && !sink.delivered.back().peer_mail &&
+          !sink.delivered.back().includes_unknown_peer &&
+          sink.delivered.back().prompt.find(m1.message_id) == std::string::npos,
+          "a self-wake cannot take the outstanding peer notice");
+
+    // The next ordinary dispatch on unauth_s still includes the one-time Unknown explanation.
     const SendReceipt m2 = bus.send(SendRequest{e1, {}, "rowan", "next", "after unknown", {}, {}});
     bus.on_driver_state(unauth_s, DriverSessionState{true, true, 0, clock.now_ms(), false, true});
     sink.next_kind = WakeDeliveryOutcome::Kind::BusyRetryLater;
@@ -2832,6 +2914,7 @@ int main() {
     test_peer_mail_passes_held_peer_timer();
     test_due_batch_preserves_order();
     test_stop_separates_self_wakes_from_external_work();
+    test_split_owner_then_size_in_one_dispatch();
     test_idle_dispatch_loads();
     test_who_pip_and_child_labels();
     test_session_page_after_id();
