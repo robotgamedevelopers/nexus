@@ -2089,10 +2089,11 @@ std::string BusEngine::return_summary_locked(const BusState& st, std::uint64_t s
 }
 
 void BusEngine::return_said_locked(std::uint64_t session_id, const std::string& ai, const ReturnSaid& said) {
-    if (const auto dit = drivers_.find(session_id); dit != drivers_.end()) {
-        dit->second.restarted_since_last_turn = false;
-        dit->second.server_started = false;
-    }
+    // Its turn is now (v1 src/sync/hub.cpp:6254), whenever the driver is next polled: what waited behind it says no gap again.
+    DriverSessionState& drv = drivers_[session_id];
+    drv.restarted_since_last_turn = false;
+    drv.server_started = false;
+    drv.last_turn_at_ms = clock_.now_ms();
     last_account_[session_id] = said.account;
     if (due_told_fn_ && !said.due.empty()) due_told_fn_(ai, said.due);
     if (said.lines.empty()) return;
@@ -2128,7 +2129,9 @@ Status BusEngine::return_summary_given(std::uint64_t session_id, std::string_vie
         // What it said then: a line that came since, while the prompt's own line waited, is still to be told. What an
         // earlier summary named stays named.
         const auto told = told_running_.find(session_id);
-        const auto unsaid = [&](const std::string& line) { return given.find(line) == std::string_view::npos; };
+        const auto unsaid = [&](const std::string& line) {  // the prompt had it with its secrets out
+            return given.find(redactor_ ? redactor_(line) : line) == std::string_view::npos;
+        };
         said.lines.erase(std::remove_if(said.lines.begin(), said.lines.end(), [&](const std::string& line) {
             return unsaid(line) && (told == told_running_.end() || told->second.count(line) == 0);
         }), said.lines.end());
@@ -2343,7 +2346,15 @@ DispatchReport BusEngine::dispatch_batch(std::uint64_t session_id, DispatchScrat
             !(drivers_.count(session_id) != 0 && drivers_.at(session_id).turn_open)) {
             ReturnSaid said;
             const auto* sess = find_session(scratch.st, session_id);
-            if (sess != nullptr && !return_summary_locked(scratch.st, session_id, now_ms, said).empty() &&
+            // Built only for a turn that is about to open: held mail of anybody brings every session here at each pass.
+            const bool running = drivers_.count(session_id) != 0 && drivers_.at(session_id).driver_running;
+            const bool gives = sess != nullptr && std::any_of(scratch.st.messages.begin(), scratch.st.messages.end(), [&](const BusMessage& m) {
+                return m.to_session == session_id && (!replay_only || m.replay_order != 0) &&
+                       (m.stage == MessageStage::Queued || m.stage == MessageStage::WakeFailed || m.stage == MessageStage::Held) &&
+                       compute_hold_reason(scratch.st, *sess, avail_, now_ms, m.from_timer && !running, m.from_ai, false,
+                                           m.replay_order != 0).empty();
+            });
+            if (gives && !return_summary_locked(scratch.st, session_id, now_ms, said).empty() &&
                 summary_waits_fn_(sess->ai_name, session_id)) {
                 rep.status = Status::Ok();
                 return rep;

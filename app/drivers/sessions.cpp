@@ -3406,8 +3406,11 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
     const bool alone = adopt || command;
     TurnWords with{rt.snap.ended.owed() && !alone, rt.snap.return_owed > 0 && !alone, rt.snap.summary_owed && !alone,
                    queued != nullptr && queued->unfinished && !queued->is_wake && !queued->command, {}};
-    const bool persons = !is_peer && !is_wake && !alone && !give && !(queued != nullptr && queued->bus_shown) && !prompt.empty();
-    if (persons && return_summary_) with.away = scrub_text(return_summary_(rt.snap.config.session_id));
+    // The person's prompt, and nexus's own word to go on, has the return summary; a wake of the harness's own keeps it for the
+    // next (v1 src/server/supervisor.cpp:2403), and a message's turn has it from the bus.
+    const bool summed = !is_peer && (!is_wake || (queued != nullptr && queued->goes_on)) && !alone && !give &&
+                        !(queued != nullptr && queued->bus_shown) && !prompt.empty();
+    if (summed && return_summary_) with.away = scrub_text(return_summary_(rt.snap.config.session_id));
     const bool none_away = with.away.empty();
     std::string full_prompt = command ? prompt : turn_prompt(rt, prompt, is_peer, entered, with);
     // A command is read as one only when it is the whole of the prompt: the instructions wait for the next.
@@ -3684,7 +3687,7 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
     }
 
     rt.return_unwritten.reset();
-    if (persons && (none_away || !with.away.empty())) rt.return_unwritten = with.away;
+    if (summed && (none_away || !with.away.empty())) rt.return_unwritten = with.away;
 
     if (rt.snap.config.harness == Harness::Antigravity &&
         rt.snap.config.include_project_tools &&

@@ -115,7 +115,7 @@ Status DriverSessionManager::remind_goal(const std::string& session_id, std::uin
     const auto was_next = std::exchange(snap.goal_next_ms, now_ms + remind_ms);
     const bool waits = std::any_of(snap.queue.begin(), snap.queue.end(), [&](const auto& p) { return p.text == snap.goal; });
     const bool sends = !waits && !snap.stopped_by_person && !snap.driver_down && !snap.sign_in_held && !snap.credits.out();
-    if (sends) snap.queue.push_back(SessionSnapshot::QueuedPrompt{snap.goal, false, true});
+    if (sends) snap.queue.push_back(SessionSnapshot::QueuedPrompt::go_on(snap.goal));
     if (const Status ps = persist_session(snap); !ps.is_ok()) {
         if (sends) snap.queue.pop_back();
         snap.goal_next_ms = was_next;
