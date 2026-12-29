@@ -643,8 +643,6 @@ private:
     void open_sign_ins(const std::map<std::string, std::string>& binaries, const PlatformWallEnforcer* wall,
                        const std::map<std::string, std::string>& driver_env);
     bool switch_session_account(const std::string& session_id, const std::string& account);
-    // The session's settings on another of its AI's accounts; none when it may not start there.
-    [[nodiscard]] std::optional<drivers::SessionConfig> on_account(const drivers::SessionConfig& cfg, const std::string& account) const;
     // The account whose login the AI's home for `harness` holds or is kept for (launch_roster_); empty for nobody's.
     std::string login_home_holder(drivers::Harness harness, const std::string& ai) const;
     // Another account whose login a sign-in of `account` into the AI's `home` (empty: the AI's own) would replace, or whose
