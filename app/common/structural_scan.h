@@ -49,6 +49,8 @@ inline bool might_start_structural(char c) noexcept {
 
 struct StructuralOptions {
     std::string_view pem_label = "[REDACTED:PRIVATE_KEY]";
+    // What came just before the text, for a stream that gave it on already: a header's name may be in it.
+    std::string_view before = {};
 };
 
 enum class TailChars { token, word, alnum };
@@ -89,6 +91,113 @@ inline constexpr PrefixRule kPrefixRules[] = {
     {"xoxr-", 10u, false, TailChars::word, "[REDACTED:SLACK_TOKEN]"},
     {"xoxs-", 10u, false, TailChars::word, "[REDACTED:SLACK_TOKEN]"},
 };
+
+// ---- Whether a word is a credential, or a word -----------------------------------------------------------------------
+//
+// "Bearer" and "basic" are English, and `password = config.database_password` is code. What follows them counts as a
+// credential when it looks like one: made by a machine, not of words, names, dates or a path.
+
+// One run with nothing between its characters. `min_run`: how long one of letters and digits mixed must be.
+inline bool credential_run(std::string_view run, std::size_t min_run) noexcept {
+    std::size_t upper = 0, lower = 0, digits = 0, turns = 0;
+    int last = 0;
+    for (const char ch : run) {
+        const int kind = ch >= '0' && ch <= '9' ? 1 : ch >= 'A' && ch <= 'Z' ? 2 : 3;
+        ++(kind == 1 ? digits : kind == 2 ? upper : lower);
+        turns += last != 0 && kind != last ? 1u : 0u;
+        last = kind;
+    }
+    if (run.size() >= 40u) return true;     // no word is
+    if (run.size() >= min_run && digits >= 2u && upper + lower > 0u) return true;
+    // Letters alone: a name in camel case turns from one case to the other twice a word, a made one every second letter.
+    return run.size() >= 16u && digits == 0u && upper > 0u && lower > 0u && turns * 5u >= run.size() * 2u;
+}
+
+inline bool is_uuid(std::string_view t) noexcept {
+    if (t.size() != 36u) return false;
+    for (std::size_t i = 0; i < t.size(); ++i) {
+        const char c = t[i];
+        const bool dash = i == 8u || i == 13u || i == 18u || i == 23u;
+        const bool hex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+        if (dash ? c != '-' : !hex) return false;
+    }
+    return true;
+}
+
+// Whether `tok`, of token characters, is a credential by its look.
+inline bool looks_like_credential(std::string_view tok, std::size_t min_run = 16u) noexcept {
+    if (is_uuid(tok)) return true;
+    // Base64 has '/' and '+' in it; without a '+' or a '=' at its end, '/' is a path's.
+    const bool base64 = tok.find('+') != std::string_view::npos || (!tok.empty() && tok.back() == '=');
+    const auto apart = [&](char c) { return !is_alnum(static_cast<unsigned char>(c)) && !(base64 && (c == '/' || c == '+')); };
+    std::size_t chars = 0, digits = 0, turns = 0, from = 0;
+    int last = 0;
+    bool letters = false, long_number = false;
+    for (std::size_t i = 0; i <= tok.size(); ++i) {
+        if (i < tok.size() && !apart(tok[i])) {
+            const char ch = tok[i];
+            const int kind = ch >= '0' && ch <= '9' ? 1 : ch >= 'A' && ch <= 'Z' ? 2 : 3;
+            ++chars;
+            digits += kind == 1 ? 1u : 0u;
+            letters = letters || kind != 1;
+            turns += last != 0 && kind != last ? 1u : 0u;
+            last = kind;
+            continue;
+        }
+        const std::string_view run = tok.substr(from, i - from);
+        if (credential_run(run, min_run)) return true;
+        long_number = long_number || (run.size() >= 16u && std::all_of(run.begin(), run.end(), [](char c) { return c >= '0' && c <= '9'; }));
+        from = i + 1u;
+    }
+    if (long_number && letters) return true;
+    // Cut up by '-' and '_', as base64url is: letters, digits and cases still turn far more often than in names and dates.
+    return chars >= 20u && digits > 0u && turns * 5u >= chars * 2u;
+}
+
+// Basic's credential is base64 of "name:password": whether `tok` is that, in plain characters.
+inline bool is_basic_credential(std::string_view tok) noexcept {
+    std::size_t end = tok.size();
+    while (end > 0 && tok[end - 1] == '=' && tok.size() - end < 2u) --end;
+    if (end < 8u || end % 4u == 1u) return false;
+    unsigned int bits = 0, have = 0;
+    bool colon = false;
+    for (const char c : tok.substr(0, end)) {
+        unsigned int v = 0;
+        if (c >= 'A' && c <= 'Z') v = static_cast<unsigned int>(c - 'A');
+        else if (c >= 'a' && c <= 'z') v = static_cast<unsigned int>(c - 'a') + 26u;
+        else if (c >= '0' && c <= '9') v = static_cast<unsigned int>(c - '0') + 52u;
+        else if (c == '+' || c == '-') v = 62u;
+        else if (c == '/' || c == '_') v = 63u;
+        else return false;
+        bits = ((bits << 6u) | v) & 0xFFFFu;
+        have += 6u;
+        if (have < 8u) continue;
+        have -= 8u;
+        const unsigned int byte = (bits >> have) & 0xFFu;
+        if (byte < 0x20u || byte > 0x7Eu) return false;
+        colon = colon || byte == ':';
+    }
+    return colon;
+}
+
+// Whether the text up to `pos` ends with the name of an authorization header and what stands between it and its value, as in
+// a request, in JSON, in a command line or in code.
+inline bool after_authorization(std::string_view s, std::size_t pos, std::string_view before) {
+    constexpr std::size_t kFar = 48u;
+    constexpr std::string_view kName = "authorization";
+    std::string held;
+    if (pos < kFar && !before.empty()) held.assign(before.substr(before.size() - std::min(before.size(), kFar - pos)));
+    held.append(s.substr(pos - std::min(pos, kFar), std::min(pos, kFar)));
+    std::size_t e = held.size();
+    const auto skip = [&](std::string_view these) {
+        while (e > 0 && these.find(held[e - 1]) != std::string_view::npos) --e;
+    };
+    skip(" \t\"'`\\([{>");
+    if (e == 0 || (held[e - 1] != ':' && held[e - 1] != '=' && held[e - 1] != ',')) return false;
+    --e;
+    skip(" \t\"'`\\)]");
+    return e >= kName.size() && ci_match(held, e - kName.size(), kName);
+}
 
 inline constexpr std::string_view kAuthSchemes[] = {"bearer ", "basic "};
 inline constexpr std::string_view kFixedShapeLeads[] = {"-----begin", "akia", "asia", "aiza", "eyj"};
@@ -174,7 +283,7 @@ inline std::size_t match_structural(std::string_view s, std::size_t pos, std::st
         }
     }
 
-    // 7. HTTP Bearer / Basic credential headers
+    // 7. HTTP Bearer / Basic credentials: whatever an authorization header holds; elsewhere what looks like one
     for (std::string_view scheme : kAuthSchemes) {
         // The scheme word, then one or more blanks (space or tab), then the credential.
         const std::string_view word = scheme.substr(0, scheme.size() - 1);
@@ -184,7 +293,9 @@ inline std::size_t match_structural(std::string_view s, std::size_t pos, std::st
             while (tok_start < s.size() && (s[tok_start] == ' ' || s[tok_start] == '\t')) ++tok_start;
             std::size_t tok_end = tok_start;
             while (tok_end < s.size() && is_token_char(static_cast<unsigned char>(s[tok_end]))) ++tok_end;
-            if (tok_end - tok_start >= 6u) {
+            const std::string_view tok = s.substr(tok_start, tok_end - tok_start);
+            if (tok.size() >= 6u && (looks_like_credential(tok) || (word == "basic" && is_basic_credential(tok)) ||
+                                     after_authorization(s, pos, opts.before))) {
                 repl.assign(s.data() + pos, tok_start - pos);
                 repl.append("[REDACTED:AUTH_TOKEN]");
                 return tok_end - pos;
