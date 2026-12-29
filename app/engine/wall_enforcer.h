@@ -173,7 +173,8 @@ private:
     [[nodiscard]] core::platform::Status build_driver_policy(const drivers::SessionConfig& scfg,
                                                              const drivers::WallOptions& wopts,
                                                              const std::vector<std::string>& listed_siblings,
-                                                             wall::WallPolicySpec& out_pspec) const;
+                                                             wall::WallPolicySpec& out_pspec,
+                                                             const std::vector<std::string>& server_reads = {}) const;
     // Grants the harness's own binary, read only, when it lies outside the system's directories.
     void add_binary_grant(wall::WallPolicySpec& pspec, const std::string& account,
                           const std::vector<std::string>& argv,
