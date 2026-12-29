@@ -9,6 +9,7 @@
 #include "app/engine/secret_service.h"
 #include "app/engine/window_secrets.h"
 #include "app/migration/handover.h"
+#include "app/signin/login_run.h"
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -23,6 +24,7 @@
 #include <exception>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iterator>
 #include <string>
 #include <thread>
