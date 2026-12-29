@@ -1126,6 +1126,26 @@ void a_fifo_does_not_hold_the_reader(const char* repo_root, ae::AnimationClock::
 }
 #endif
 
+
+// While locked, a draft with nothing loading is not opened, so the revision stays still.
+void a_locked_frame_leaves_the_revision_still(const char* repo_root, ae::AnimationClock::Clock::time_point at) {
+    ae::EngineConfig config;
+    arm(config, repo_root, at);
+    ae::UnifiedWindowEngine engine(config);
+    if (!open_prompt(engine)) return;
+    auto& shell = engine.shell();
+    auto& draft = shell.draft_for_session(101);
+    draft.text = "keep";
+    draft.caret = draft.selection_anchor = draft.text.size();
+    const auto revision = shell.composer_revision();
+    shell.client_lock() = nexus::app::window::ClientLock(60.0, true);
+    CHECK(!shell.client_lock().draws_content());
+    engine.finish_prompt_files(at);
+    CHECK(shell.composer_revision() == revision);
+    const auto& kept = shell.composer_drafts().find(101);
+    CHECK(kept != shell.composer_drafts().end() && kept->second.text == "keep");
+}
+
 int main(int argc, char** argv) {
     files_then_image_then_text();
     if (argc != 2) {
@@ -1155,6 +1175,7 @@ int main(int argc, char** argv) {
 #if !defined(_WIN32)
     a_fifo_does_not_hold_the_reader(argv[1], t0 + std::chrono::seconds(180));
 #endif
+    a_locked_frame_leaves_the_revision_still(argv[1], t0 + std::chrono::seconds(190));
     if (failures == 0) {
         std::printf("app_engine_prompt_file_test: all passed\n");
         return 0;

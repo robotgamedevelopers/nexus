@@ -486,7 +486,13 @@ void UnifiedWindowEngine::admit_prompt_file(PromptFileNote note, bool read_now) 
 void UnifiedWindowEngine::drop_loading_prompt_files() {
     if (shell_.client_lock().draws_content()) return;
     std::vector<std::uint64_t> sessions;
-    for (const auto& draft : shell_.composer_drafts()) sessions.push_back(draft.first);
+    for (const auto& draft : shell_.composer_drafts()) {
+        const bool loading = std::any_of(draft.second.quoted_images.begin(), draft.second.quoted_images.end(),
+                                          [](const window::QuotedImageRef& image) {
+                                              return image.file_state == window::QuotedFileState::Loading;
+                                          });
+        if (loading) sessions.push_back(draft.first);
+    }
     for (const auto sid : sessions) {
         auto& draft = shell_.draft_for_session(sid);
         std::vector<window::QuotedImageRef> kept;
