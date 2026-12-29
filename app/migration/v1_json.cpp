@@ -1,5 +1,5 @@
 #include "v1_json.h"
-#include "app/wall/nexus_dirs.h"
+#include "wall/nexus_dirs.h"
 
 #include "common/ai_name.h"
 
