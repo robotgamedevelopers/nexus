@@ -4,6 +4,7 @@ import argparse
 import ctypes
 import os
 from pathlib import Path
+import plistlib
 import subprocess
 import tempfile
 
@@ -44,6 +45,11 @@ def same_signer(installed, staged, allow_resign=False):
     return inst_adhoc, inst_req, staged_adhoc, staged_req
 
 
+def major(app):
+    info = plistlib.loads((app / "Contents/Info.plist").read_bytes())
+    return int(str(info.get("CFBundleShortVersionString", "0")).partition(".")[0])
+
+
 def reset_folder_tcc():
     tccutil = os.environ.get("NEXUS_TCCUTIL") or "/usr/bin/tccutil"
     for service in TCC_FOLDER_SERVICES:
@@ -63,6 +69,8 @@ def install(source, destination, allow_resign=False, reset_tcc=True):
             staged.rename(destination)
             return
         verify(destination)
+        if major(destination) > major(staged):
+            raise ValueError(f"{destination} is nexus {major(destination)}: this older one does not replace it")
         inst_adhoc, inst_req, staged_adhoc, staged_req = same_signer(destination, staged, allow_resign=allow_resign)
         # Both directory entries live on the same volume. A failed swap leaves the old client in place.
         libc = ctypes.CDLL(None, use_errno=True)

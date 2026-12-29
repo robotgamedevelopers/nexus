@@ -46,7 +46,7 @@ def make_local_signer(base: Path, name: str):
     return cert_hash, kc, req
 
 
-def make_app(app: Path, marker_text: str, signer=None):
+def make_app(app: Path, marker_text: str, signer=None, version="1.0.82"):
     macos = app / "Contents" / "MacOS"
     res = app / "Contents" / "Resources"
     macos.mkdir(parents=True)
@@ -58,6 +58,7 @@ def make_app(app: Path, marker_text: str, signer=None):
         '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n'
         '<plist version="1.0"><dict>\n'
         f'<key>CFBundleIdentifier</key><string>{IDENTIFIER}</string>\n'
+        f'<key>CFBundleShortVersionString</key><string>{version}</string>\n'
         '<key>CFBundleExecutable</key><string>Nexus</string>\n'
         '<key>LSUIElement</key><true/>\n'
         '</dict></plist>\n'
@@ -129,7 +130,14 @@ def main():
         calls2 = tcc_log.read_text().splitlines()
         assert calls2 == [f"reset {svc} {IDENTIFIER}" for svc in EXPECTED_TCC_SERVICES], calls2
 
-    print("update_client_test: all 5 macOS upgrade/TCC cases passed")
+        # 6. nexus 2 in place: this older one never replaces it.
+        v2 = tmp / "v2.app"
+        make_app(v2, "v2\n", signer1, version="2.0.0")
+        fail = run(str(updater), str(s1_v1), str(v2), env=env, check=False)
+        assert fail.returncode != 0 and "does not replace it" in fail.stderr, fail
+        assert (v2 / "Contents/Resources/client-module.txt").read_text() == "v2\n"
+
+    print("update_client_test: all 6 macOS upgrade/TCC cases passed")
 
 
 if __name__ == "__main__":
