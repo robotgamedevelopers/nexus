@@ -2335,16 +2335,22 @@ void test_failed_close_keeps_memory_and_disk_agreeing() {
 
 // The same of everything else that changes a session: a write that fails changes neither, and one done again is done.
 void test_failed_session_writes_keep_memory_and_disk_agreeing() {
-    store_ns::MemFs fs;
+    // Refused before a byte is written, as when the descriptors for it cannot be had: the store goes on.
+    struct Refusing final : store_ns::MemFs {
+        bool refuses = false;
+        store_ns::Status ready_to_commit() override {
+            return refuses ? store_ns::Status::refused("no descriptor left") : store_ns::Status::ok();
+        }
+    } fs;
     std::unique_ptr<store_ns::Store> store;
     CHECK(store_ns::Store::open(fs, "s-failed-writes", store_ns::OpenOptions{}, store).is_ok());
     sync_ns::SessionCursorEngine engine(*store);
     CHECK(engine.open(false).is_ok());
     CHECK(engine.register_session("alpha", 1, true).is_ok());
     const auto fails = [&](auto&& write) {
-        fs.fail_next_write(16);
+        fs.refuses = true;
         const bool ok = write().is_ok();
-        fs.clear_faults();
+        fs.refuses = false;
         return !ok;
     };
 
