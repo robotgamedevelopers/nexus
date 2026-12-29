@@ -1023,6 +1023,7 @@ private:
     PromptFileSlot& prompt_file_slot();
     bool prompt_files_loading() const;
     void apply_prompt_file_inbox();
+    void drop_loading_prompt_files();
     void prompt_file_note(std::uint64_t session, const std::string& text);
     std::uint64_t staged_attachment_bytes() const;
     std::uint64_t bytes_staged_without_reserve() const;

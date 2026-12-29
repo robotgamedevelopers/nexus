@@ -826,10 +826,113 @@ void drop_on_another_tab_attaches_nothing(const char* repo_root, ae::AnimationCl
     CHECK(shell.draft_for_session(202).quoted_images.empty());
     CHECK(shell.draft_for_session(202).text.empty());
     CHECK(file_bytes(notes) == "pebble");
+    CHECK(shell.problem_lines().of(101) == "A file was dropped on another tab.");
 }
 
 
 // Real readers: several files, a chip removed, another drop, then the engine ends.
+
+// An empty file is ready, with no bytes, and it counts as held.
+void empty_file_is_ready(const char* repo_root, ae::AnimationClock::Clock::time_point at) {
+    TempDir tmp("nexus-pf-empty");
+    CHECK(!tmp.path.empty());
+    if (tmp.path.empty()) return;
+    const fs::path empty = tmp.path / "nexus-pf-empty.txt";
+    CHECK(write_file(empty, ""));
+
+    ae::EngineConfig config;
+    arm(config, repo_root, at);
+    ae::UnifiedWindowEngine engine(config);
+    if (!open_prompt(engine)) return;
+    auto& draft = engine.shell().draft_for_session(101);
+    engine.route_input(file_drop({empty.string()}));
+    engine.finish_prompt_files(at);
+    const auto* chip = find_chip(draft.quoted_images, "nexus-pf-empty.txt");
+    CHECK(chip != nullptr && chip->file_state == nexus::app::window::QuotedFileState::Ready);
+    CHECK(chip != nullptr && chip->original_bytes.empty());
+    CHECK(nexus::app::window::composer::holds(draft));
+}
+
+// A symlink is read as the file it names.
+void symlink_is_read(const char* repo_root, ae::AnimationClock::Clock::time_point at) {
+#if defined(_WIN32)
+    (void)repo_root;
+    (void)at;
+#else
+    TempDir tmp("nexus-pf-link");
+    CHECK(!tmp.path.empty());
+    if (tmp.path.empty()) return;
+    const fs::path real = tmp.path / "nexus-pf-real.txt";
+    const fs::path link = tmp.path / "nexus-pf-link.txt";
+    CHECK(write_file(real, "link-bytes"));
+    std::error_code ec;
+    fs::create_symlink(real, link, ec);
+    CHECK(!ec);
+
+    ae::EngineConfig config;
+    arm(config, repo_root, at);
+    ae::UnifiedWindowEngine engine(config);
+    if (!open_prompt(engine)) return;
+    auto& draft = engine.shell().draft_for_session(101);
+    engine.route_input(file_drop({link.string()}));
+    engine.finish_prompt_files(at);
+    const auto* chip = find_chip(draft.quoted_images, "nexus-pf-link.txt");
+    CHECK(chip != nullptr && chip->file_state == nexus::app::window::QuotedFileState::Ready);
+    CHECK(chip != nullptr && bytes_of(chip->original_bytes) == "link-bytes");
+#endif
+}
+
+// A failed chip, with no held text, is not held.
+void a_failed_chip_is_not_held(const char* repo_root, ae::AnimationClock::Clock::time_point at) {
+    TempDir tmp("nexus-pf-not-held");
+    CHECK(!tmp.path.empty());
+    if (tmp.path.empty()) return;
+    const fs::path dir = tmp.path / "nexus-pf-not-held-dir";
+    std::error_code ec;
+    fs::create_directory(dir, ec);
+    CHECK(!ec);
+
+    ae::EngineConfig config;
+    arm(config, repo_root, at);
+    ae::UnifiedWindowEngine engine(config);
+    if (!open_prompt(engine)) return;
+    auto& draft = engine.shell().draft_for_session(101);
+    engine.route_input(file_drop({dir.string()}));
+    engine.finish_prompt_files(at);
+    const auto* chip = find_chip(draft.quoted_images, "nexus-pf-not-held-dir");
+    CHECK(chip != nullptr && chip->file_state == nexus::app::window::QuotedFileState::Failed);
+    CHECK(chip != nullptr && !chip->file_error.empty());
+    CHECK(!nexus::app::window::composer::holds(draft));
+}
+
+// A lock while a chip is still loading drops it, and the read does not bring it back.
+void lock_during_a_load_drops_the_chip(const char* repo_root, ae::AnimationClock::Clock::time_point at) {
+    TempDir tmp("nexus-pf-lock-load");
+    CHECK(!tmp.path.empty());
+    if (tmp.path.empty()) return;
+    const fs::path loading = tmp.path / "nexus-pf-lock-load.txt";
+    CHECK(write_file(loading, "still-loading"));
+
+    ae::EngineConfig config;
+    arm(config, repo_root, at);
+    ae::UnifiedWindowEngine engine(config);
+    if (!open_prompt(engine)) return;
+    auto& shell = engine.shell();
+    auto& draft = shell.draft_for_session(101);
+    engine.route_input(file_drop({loading.string()}));
+    const auto* chip = find_chip(draft.quoted_images, "nexus-pf-lock-load.txt");
+    CHECK(chip != nullptr && chip->file_state == nexus::app::window::QuotedFileState::Loading);
+
+    shell.client_lock() = nexus::app::window::ClientLock(60.0, true);
+    CHECK(!shell.client_lock().draws_content());
+    ci::Input again{};
+    again.kind = ci::InputKind::drop;
+    engine.route_input(again);
+    CHECK(draft.quoted_images.empty());
+    engine.finish_prompt_files(at);
+    CHECK(draft.quoted_images.empty());
+    CHECK(file_bytes(loading) == "still-loading");
+}
 
 // A paste that also holds a picture goes to the prompt only while the prompt has the keyboard.
 void paste_into_a_terminal_leaves_the_prompt(const char* repo_root, ae::AnimationClock::Clock::time_point at) {
@@ -942,6 +1045,10 @@ int main(int argc, char** argv) {
     drop_on_another_tab_attaches_nothing(argv[1], t0 + std::chrono::seconds(100));
     readers_run_while_chips_change(argv[1], t0 + std::chrono::seconds(110));
     paste_into_a_terminal_leaves_the_prompt(argv[1], t0 + std::chrono::seconds(120));
+    empty_file_is_ready(argv[1], t0 + std::chrono::seconds(130));
+    symlink_is_read(argv[1], t0 + std::chrono::seconds(140));
+    a_failed_chip_is_not_held(argv[1], t0 + std::chrono::seconds(150));
+    lock_during_a_load_drops_the_chip(argv[1], t0 + std::chrono::seconds(160));
     if (failures == 0) {
         std::printf("app_engine_prompt_file_test: all passed\n");
         return 0;

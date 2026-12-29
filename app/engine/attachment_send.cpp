@@ -81,7 +81,9 @@ std::string UnifiedWindowEngine::image_not_loaded(const window::DraftState& draf
         if (image.file_state == window::QuotedFileState::Failed ||
             image.file_state == window::QuotedFileState::Loading)
             continue;
-        if (const auto bytes = image_bytes(image); bytes.empty()) return image_file_name(image, bytes);
+        // An empty file is ready. A picture whose bytes are still a blob is not.
+        const auto bytes = image_bytes(image);
+        if (bytes.empty() && !image.blob_id.empty()) return image_file_name(image, bytes);
     }
     return {};
 }
@@ -127,7 +129,8 @@ std::optional<UnifiedWindowEngine::DraftUpload> UnifiedWindowEngine::take_draft_
     std::size_t seen = 0;
     auto consider = [&](window::QuotedImageRef& image) {
         const bool ready = image.file_state != window::QuotedFileState::Failed &&
-                           image.file_state != window::QuotedFileState::Loading && !image_bytes(image).empty();
+                           image.file_state != window::QuotedFileState::Loading &&
+                           (image.blob_id.empty() || !image_bytes(image).empty());
         if (ready) going.push_back(std::move(image));
         else staying.push_back(std::move(image));
         return ready;
@@ -145,6 +148,15 @@ std::optional<UnifiedWindowEngine::DraftUpload> UnifiedWindowEngine::take_draft_
 
     DraftUpload upload;
     if (going.empty()) {
+        // A goal with only a loading or a failed chip stays a goal. What is held waits.
+        const std::string goal = goal_set_text(draft.text);
+        if (!goal.empty()) {
+            upload.typed = draft.text;
+            upload.text = upload.shown = upload.typed;
+            upload.order = pressed_now();
+            window::composer::clear_text(draft);
+            return upload;
+        }
         if (window::composer::blank(window::composer::body(draft)) && draft.held_text.empty()) return std::nullopt;
         upload.typed = window::composer::take(draft);
         upload.text = upload.typed;

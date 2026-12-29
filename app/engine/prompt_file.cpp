@@ -57,9 +57,13 @@ bool read_source(const PromptDropBody& body, const std::string& name, std::strin
         error = kSizeSentence;
         return false;
     }
-    if (body.fd < 0 || !body.known_size || body.size == 0 || body.size > kMaxAttachmentBytes) {
+    if (body.fd < 0 || !body.known_size || body.size > kMaxAttachmentBytes) {
         error = could_not_read(name);
         return false;
+    }
+    if (body.size == 0) {
+        out.clear();
+        return true;
     }
     const auto n = static_cast<std::size_t>(body.size);
     std::string bytes(n, '\0');
@@ -149,6 +153,72 @@ PromptFileNote stat_prompt_file(const PromptFileJob& job) {
     return note;
 }
 
+bool read_followed_file(const std::string& path, const std::string& name, std::uint64_t admitted, std::string& bytes,
+                        std::string& error) {
+    bytes.clear();
+#if defined(_WIN32)
+    const auto read = core::platform::read_file(path, kMaxAttachmentBytes, bytes);
+    if (!read.ok() || bytes.size() > kMaxAttachmentBytes) {
+        error = read.code == core::platform::Code::too_long ? std::string(kSizeSentence) : could_not_read(name);
+        bytes.clear();
+        return false;
+    }
+#else
+    if (path.empty() || path.find('\0') != std::string::npos) {
+        error = could_not_read(name);
+        return false;
+    }
+    const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+    if (fd < 0) {
+        error = could_not_read(name);
+        return false;
+    }
+    struct stat st {};
+    if (::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < 0) {
+        ::close(fd);
+        error = could_not_read(name);
+        return false;
+    }
+    if (static_cast<std::uint64_t>(st.st_size) > kMaxAttachmentBytes) {
+        ::close(fd);
+        error = kSizeSentence;
+        return false;
+    }
+    const auto n = static_cast<std::size_t>(st.st_size);
+    bytes.assign(n, '\0');
+    std::size_t filled = 0;
+    while (filled < n) {
+        const ssize_t got = ::read(fd, bytes.data() + filled, n - filled);
+        if (got < 0) {
+            if (errno == EINTR) continue;
+            ::close(fd);
+            error = could_not_read(name);
+            bytes.clear();
+            return false;
+        }
+        if (got == 0) break;
+        filled += static_cast<std::size_t>(got);
+    }
+    char extra = 0;
+    ssize_t more = 0;
+    do {
+        more = ::read(fd, &extra, 1);
+    } while (more < 0 && errno == EINTR);
+    ::close(fd);
+    if (filled != n || more != 0) {
+        error = could_not_read(name);
+        bytes.clear();
+        return false;
+    }
+#endif
+    if (admitted != 0 && bytes.size() != static_cast<std::size_t>(admitted)) {
+        error = could_not_read(name);
+        bytes.clear();
+        return false;
+    }
+    return true;
+}
+
 PromptFileNote read_prompt_file(PromptFileJob job) {
     PromptFileNote note;
     note.work = PromptFileWork::Read;
@@ -208,14 +278,9 @@ PromptFileNote read_prompt_file(PromptFileJob job) {
         return note;
     }
     std::string bytes;
-    const auto read = core::platform::read_file(job.path, kMaxAttachmentBytes, bytes);
-    if (!read.ok() || bytes.empty() || bytes.size() > kMaxAttachmentBytes) {
-        note.error = read.code == core::platform::Code::too_long ? std::string(kSizeSentence)
-                                                                : could_not_read(job.name);
-        return note;
-    }
-    if (job.admitted_size != 0 && bytes.size() != job.admitted_size) {
-        note.error = could_not_read(job.name);
+    std::string error;
+    if (!read_followed_file(job.path, job.name, job.admitted_size, bytes, error)) {
+        note.error = std::move(error);
         return note;
     }
     note.bytes.assign(bytes.begin(), bytes.end());
@@ -402,7 +467,30 @@ void UnifiedWindowEngine::admit_prompt_file(PromptFileNote note, bool read_now) 
     prompt_file_readers()->enqueue(std::move(note.job));
 }
 
+void UnifiedWindowEngine::drop_loading_prompt_files() {
+    if (shell_.client_lock().draws_content()) return;
+    std::vector<std::uint64_t> sessions;
+    for (const auto& draft : shell_.composer_drafts()) sessions.push_back(draft.first);
+    for (const auto sid : sessions) {
+        auto& draft = shell_.draft_for_session(sid);
+        std::vector<window::QuotedImageRef> kept;
+        kept.reserve(draft.quoted_images.size());
+        for (auto& image : draft.quoted_images) {
+            if (image.file_state != window::QuotedFileState::Loading) {
+                kept.push_back(std::move(image));
+                continue;
+            }
+            if (image.file_load != 0) {
+                if (prompt_files_) prompt_files_->reserved.erase(image.file_load);
+                if (prompt_file_pool_) prompt_file_pool_->skip(image.file_load);
+            }
+        }
+        draft.quoted_images = std::move(kept);
+    }
+}
+
 void UnifiedWindowEngine::apply_prompt_file_inbox() {
+    drop_loading_prompt_files();
     std::vector<PromptFileNote> notes;
     if (prompt_file_pool_) notes = prompt_file_pool_->drain();
     std::vector<PromptFileResult> done;
@@ -433,6 +521,7 @@ void UnifiedWindowEngine::apply_prompt_file_inbox() {
 
 void UnifiedWindowEngine::finish_prompt_files(AnimationClock::Clock::time_point now) {
     (void)now;
+    drop_loading_prompt_files();
     if (prompt_files_are_manual()) {
         if (!prompt_files_) return;
         std::vector<PromptFileJob> queued;
@@ -497,7 +586,10 @@ void UnifiedWindowEngine::take_clipboard(const core::interface::Input& input, co
                                 input.y < rect.y + rect.h;
             if (!inside) continue;
             const auto* tab = shell_.tab_strip().find_tab(rect.tab_id);
-            if (tab != nullptr && tab->session_id != 0 && tab->session_id != shown) return;
+            if (tab != nullptr && tab->session_id != 0 && tab->session_id != shown) {
+                prompt_file_note(shown != 0 ? shown : tab->session_id, "A file was dropped on another tab.");
+                return;
+            }
         }
     }
     apply_prompt_file_inbox();
