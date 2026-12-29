@@ -113,7 +113,10 @@ bus::WakeDeliveryOutcome EngineBusWakeSink::deliver(const bus::WakeDeliveryReque
         return out;
     }
     std::uint64_t turn_id = 0;
-    const auto st = drivers_.submit_bus_prompt(sid, req.prompt, give, &turn_id, /*is_peer=*/req.peer_talk, req.bus_shown);
+    // A fresh arrival is the no-reset wait's single check (drivers peer_start.h): it releases the head, old or
+    // new, while a replayed attempt arms nothing and old mail alone keeps waiting.
+    const auto st = drivers_.submit_bus_prompt(sid, req.prompt, give, &turn_id, /*is_peer=*/req.peer_talk,
+                                               req.bus_shown, req.new_mail);
     if (st.is_ok()) {
         // Turn 0: it joined the session's queue (an earlier prompt still waiting), which is stored and which the driver
         // sends itself. The driver has it, so the bus must not give it again (AppRestart.tla QueuedIsBusy).

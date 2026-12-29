@@ -1170,9 +1170,9 @@ struct BusGiveScope {
 
 Status DriverSessionManager::submit_bus_prompt(const std::string& session_id, std::string prompt, const BusGive& give,
                                                std::uint64_t* turn_out, bool is_peer,
-                                               std::optional<std::vector<std::string>> bus_shown) {
+                                               std::optional<std::vector<std::string>> bus_shown, bool new_mail) {
     BusGiveScope scope(bus_give_, bus_give_session_, give, session_id);
-    return submit_prompt(session_id, std::move(prompt), turn_out, is_peer, 0, std::move(bus_shown));
+    return submit_prompt(session_id, std::move(prompt), turn_out, is_peer, 0, std::move(bus_shown), new_mail);
 }
 
 Status DriverSessionManager::steer_bus_turn(const std::string& session_id, std::string text, const BusGive& give,
@@ -2829,8 +2829,9 @@ Status DriverSessionManager::keep_refused_prompt(Runtime& rt, std::string_view p
 
 Status DriverSessionManager::submit_prompt(const std::string& session_id, std::string prompt,
                                            std::uint64_t* turn_out, bool is_peer, std::uint64_t now_ms,
-                                           std::optional<std::vector<std::string>> bus_shown) {
-    Status st = submit_prompt_internal(session_id, std::move(prompt), turn_out, is_peer, now_ms, std::move(bus_shown));
+                                           std::optional<std::vector<std::string>> bus_shown, bool new_mail) {
+    Status st = submit_prompt_internal(session_id, std::move(prompt), turn_out, is_peer, now_ms, std::move(bus_shown),
+                                       new_mail);
     // The person's prompt is the end of a restart that was still starting (AppRestart.tla DoPrompt).
     if (st.is_ok() && !is_peer) clear_pending_restart(sessions_.find(session_id)->second.snap.config.ai_name);
     return st;
@@ -2838,7 +2839,7 @@ Status DriverSessionManager::submit_prompt(const std::string& session_id, std::s
 
 Status DriverSessionManager::submit_prompt_internal(const std::string& session_id, std::string prompt,
                                                     std::uint64_t* turn_out, bool is_peer, std::uint64_t now_ms,
-                                                    std::optional<std::vector<std::string>> bus_shown) {
+                                                    std::optional<std::vector<std::string>> bus_shown, bool new_mail) {
     if (!is_peer && prompt.empty()) return Status::refused("prompt is empty");
     if (now_ms > 0) last_now_ms_ = now_ms;
     const std::uint64_t effective_now = (now_ms > 0) ? now_ms : last_now_ms_;
@@ -2908,7 +2909,7 @@ Status DriverSessionManager::submit_prompt_internal(const std::string& session_i
         Status ps = persist_session_given(rt.snap, BusGivenAs::Queued);
         if (!ps.is_ok()) {
             rt.snap.queue.pop_back();
-        } else if (!is_peer && rt.snap.credits.out_without_reset()) {
+        } else if ((!is_peer || new_mail) && rt.snap.credits.out_without_reset()) {
             rt.no_reset_pass = true;  // accepted while out: this prompt is the check
         }
         return ps;
@@ -2973,9 +2974,9 @@ Status DriverSessionManager::submit_prompt_internal(const std::string& session_i
         }
         // Queued, so accepted: the drain is this event's one try, and its failure leaves the prompts queued for
         // the next event, not refused. A newly accepted explicit person prompt is the check the no-reset wait was
-        // for: it carries the one pass (spent when a turn opens). An old queued prompt, or a peer message queued
-        // behind other work, carries none.
-        if (!is_peer && rt.snap.credits.out_without_reset()) rt.no_reset_pass = true;
+        // for: it carries the one pass (spent when a turn opens), as does a fresh bus arrival. An old queued prompt,
+        // or a replayed bus message queued behind other work, carries none.
+        if ((!is_peer || new_mail) && rt.snap.credits.out_without_reset()) rt.no_reset_pass = true;
         Status ds = drain_queue_internal(rt, effective_now);
         if (!ds.is_ok() && cleared_down) {
             rt.snap.driver_down = true;
@@ -3003,7 +3004,7 @@ Status DriverSessionManager::submit_prompt_internal(const std::string& session_i
         Status ks = keep_refused_prompt(rt, kept, true, os);
         // Refused after all (too large): the start may have stored the session with the stop lifted.
         if (!ks.is_ok() && !store_.failed()) (void)persist_session(rt.snap);
-        if (ks.is_ok() && rt.snap.credits.out_without_reset()) {
+        if (ks.is_ok() && (!is_peer || new_mail) && rt.snap.credits.out_without_reset()) {
             rt.no_reset_pass = true;  // accepted while out: this prompt is the check
         }
         if (turn_out) *turn_out = 0;
