@@ -911,6 +911,7 @@ Status DriverSessionManager::persist_shutdown_session(Runtime& rt) {
 
     // The parked driver cannot take any more lines. The prompt awaiting its first write goes before its steers.
     const auto previous_queue = rt.snap.queue;
+    const auto previous_pending = rt.snap.pending_steers;
     const auto previous_turn = rt.snap.open_turn;
     const auto previous_opening_give = rt.snap.opening_give;
     const auto previous_person = rt.snap.deferred_person_prompt;
@@ -922,6 +923,7 @@ Status DriverSessionManager::persist_shutdown_session(Runtime& rt) {
     const bool previous_return_carried = rt.snap.return_carried;
     const auto restore = [&] {
         rt.snap.queue = previous_queue;
+        rt.snap.pending_steers = previous_pending;
         rt.snap.open_turn = previous_turn;
         rt.snap.opening_give = previous_opening_give;
         rt.snap.deferred_person_prompt = previous_person;
@@ -950,13 +952,16 @@ Status DriverSessionManager::persist_shutdown_session(Runtime& rt) {
         // Remove only attempts whose queued copies this same checkpoint will store. If some cannot fit,
         // leave the turn open so the bus still has their recovery evidence.
         forget_queued_gives(rt.snap);
-        if (prompt_staged && rt.snap.turn_gives.empty() && rt.snap.unwritten_turn_gives.empty() &&
+        if (prompt_staged && rt.snap.pending_steers.empty() &&
+            rt.snap.turn_gives.empty() && rt.snap.unwritten_turn_gives.empty() &&
             rt.snap.child_count == 0 && !rt.adapter->own_turn_running()) {
             rt.snap.open_turn = 0;
             rt.snap.opening_give = 0;
         }
     };
-    auto pending = rt.snap.pending_steers;
+    // Transfer ownership before sizing and committing. A crash before the reap
+    // must not restore both the queued copy and an unwritten steer for it.
+    auto pending = std::exchange(rt.snap.pending_steers, {});
     for (auto& steer : pending) steer.text = scrub_text(steer.text);
     const bool stopped_turn = rt.snap.open_turn != 0 && rt.discard_steers_for_turn == rt.snap.open_turn;
     (void)give_back_steers(rt.snap, stopped_turn, {}, std::move(pending));
@@ -966,7 +971,9 @@ Status DriverSessionManager::persist_shutdown_session(Runtime& rt) {
     if (!all_fit) {
         // If possible, keep the earlier prompt as well as the existing queue, reply, and exit evidence.
         restore();
-        prompt_staged = stage_prompt();
+        // Keep a durable opener with its pending steers. Cold recovery puts it
+        // ahead of them. A peer opener without a durable body still needs staging.
+        prompt_staged = (rt.snap.pending_steers.empty() || !rt.unsent_peer_text.empty()) && stage_prompt();
         transfer_gives(prompt_staged);
         if (prompt_staged && encode_session_head(rt.snap).size() > store::kMaxValueBytes) {
             restore();
@@ -988,7 +995,6 @@ Status DriverSessionManager::persist_shutdown_session(Runtime& rt) {
         rt.unsent_peer_give = 0;
         rt.unsent_peer_replay_order = 0;
     }
-    if (all_fit) rt.snap.pending_steers.clear();
     return ps;
 }
 
