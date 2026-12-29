@@ -133,6 +133,17 @@ def write_json(path, value):
 
 # ---- the run ----
 
+def others():
+    """The machine's processes, "<pid> <command>" a line, but for this one and what started it, whatever this file is called."""
+    lines = subprocess.run(["ps", "-axo", "pid=,ppid=,command="], stdout=subprocess.PIPE, text=True).stdout.splitlines()
+    rows = {int(l.split()[0]): l.split(None, 2) for l in lines if len(l.split(None, 2)) == 3}
+    mine, at = set(), os.getpid()
+    while at > 1 and at not in mine:
+        mine.add(at)
+        at = int(rows[at][1]) if at in rows else 0
+    return "\n".join("%s %s" % (r[0], r[2]) for p, r in rows.items() if p not in mine)
+
+
 class Run:
     def __init__(self, work, given=None):
         os.makedirs(work, mode=0o700, exist_ok=True)
@@ -227,10 +238,8 @@ class Run:
             os.close(fd)
         if self.rehearsal:
             return None  # a copy: nothing runs from it, and the wall lets no other program be asked
-        ps = subprocess.run(["ps", "-axo", "pid=,command="], stdout=subprocess.PIPE, text=True).stdout
-        mine = {os.getpid(), os.getppid()}
-        left = [l.strip() for l in ps.splitlines() if self.v1 + "/" in l and int(l.split()[0]) not in mine
-                and "nexus-switch" not in l]
+        ps = others()
+        left = [l.strip() for l in ps.splitlines() if self.v1 + "/" in l and "nexus-switch" not in l]
         if left:
             return "%d processes of v1 are left (they can still write): pids %s" % (len(left), " ".join(l.split()[0] for l in left[:12]))
         return None
@@ -547,7 +556,7 @@ class Run:
 
     def v2_processes(self):
         """The pids of what runs on v2's directory: by its name on their command line, and by the app's own lock."""
-        ps = subprocess.run(["ps", "-axo", "pid=,command="], stdout=subprocess.PIPE, text=True).stdout
+        ps = others()
         left = {l.split()[0] for l in ps.splitlines() if re.search(re.escape(self.to) + r"(/|\s|$)", l) and "nexus-switch" not in l}
         try:
             pid = re.search(r"\d+", open(os.path.join(self.to, "client.sock.lock")).read())

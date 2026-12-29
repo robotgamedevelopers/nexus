@@ -291,7 +291,9 @@ Status window_since(store::Fs& os, const GateOptions& opts, std::vector<std::str
         const Status st = window->read_file(rel, bytes, exists);
         if (st.ok() && exists) now = std::to_string(bytes.size()) + "\t" + window->reads().back().sha256;
         const auto was = then.find(rel);
-        if (st.ok() && now == (was == then.end() ? std::string() : was->second)) continue;
+        // One that was looked for and not there has a line that says so.
+        const bool had = was != then.end() && was->second.find(kV1Absent) == std::string::npos;
+        if (st.ok() && now == (had ? was->second : std::string())) continue;
         std::string& changed = std::string_view(rel) == "tab-layout.json" ? tabs : typed;
         changed += (changed.empty() ? "" : ", ") + std::string(rel);
     }
