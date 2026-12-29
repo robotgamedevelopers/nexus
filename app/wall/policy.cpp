@@ -1872,7 +1872,29 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
         }
         push_unique(plan.deny_dirs, clean);
         const std::string real = real_if_exists(clean);
-        if (!real.empty() && bad_path_chars(host.os, real).empty()) push_unique(plan.deny_dirs, real);
+        const bool valid_real = !real.empty() && bad_path_chars(host.os, real).empty();
+        if (valid_real) push_unique(plan.deny_dirs, real);
+        if (!plan.unwalled && host.os == TargetOS::linux_os &&
+            (std::find(spec.deny_dirs.begin(), spec.deny_dirs.end(), d) != spec.deny_dirs.end() ||
+             std::find(spec.inner_deny_dirs.begin(), spec.inner_deny_dirs.end(), d) != spec.inner_deny_dirs.end())) {
+            // Linux grants these roots implicitly. As in v1, refuse a configured deny the grant cannot honor.
+            const auto deny_inside = [&](const std::string& system_root) {
+                return under_path(clean, system_root) || (valid_real && under_path(real, system_root));
+            };
+            const auto& roots = linux_system_roots();
+            const auto root = std::find_if(roots.begin(), roots.end(), deny_inside);
+            if (root != roots.end()) {
+                plan.refusals.push_back(
+                    {"deny_inside", "deny path " + clean + " lies inside system root " + *root +
+                                        "; Linux cannot exclude it from the system read grant"});
+            } else if (deny_inside(host.resolver_dir) || under_path(host.resolver_dir, clean) ||
+                       (valid_real && under_path(host.resolver_dir, real))) {
+                // The resolver probe reports the canonical parent directory of resolv.conf.
+                plan.refusals.push_back(
+                    {"deny_inside", "deny path " + clean + " overlaps resolver root " + host.resolver_dir +
+                                        "; Linux cannot exclude it from the system read grant"});
+            }
+        }
     }
 
     for (const std::string& dw : spec.deny_write) {
@@ -1922,6 +1944,17 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
             plan.dial_fds.push_back(dfd);
         }
     }
+
+    std::vector<int> preserve_fds = plan.dial_fds;
+    for (const int fd : spec.preserve_fds) {
+        if (fd < 3) {
+            plan.refusals.push_back({"bad_preserve_fd", "preserve_fd must be >= 3: " + std::to_string(fd)});
+        } else {
+            preserve_fds.push_back(fd);
+        }
+    }
+    std::sort(preserve_fds.begin(), preserve_fds.end());
+    preserve_fds.erase(std::unique(preserve_fds.begin(), preserve_fds.end()), preserve_fds.end());
 
     auto match_os_under = [&](const std::string& p, const std::string& r) -> bool {
         if (host.os == TargetOS::macos) {
@@ -3203,6 +3236,7 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
         for (const std::string& hf : plan.helper_exec_files) {
             plan.linux_plan.rules.push_back({hf, kFsExecute | kFsReadFile, true});
         }
+        plan.linux_plan.keep_fds = std::move(preserve_fds);
         build_seccomp(host.arch, plan.net_deny, !plan.net_ports.empty() || !plan.net_egress_ports.empty(),
                       !plan.net_egress_ports.empty(), plan.no_ssh, plan.linux_plan);
     }

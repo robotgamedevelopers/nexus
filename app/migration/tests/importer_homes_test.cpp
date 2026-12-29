@@ -211,7 +211,7 @@ void carried() {
     const KindTally* t = r.tally("vendor_homes");
     check(t != nullptr && t->count == want.size() && t->sha256.size() == 64, "the count is the files'");
     const std::string said = r.notices("vendor_homes");
-    check(said.find("2 files of conversations no session names") != std::string::npos, "what was left: " + said);
+    check(said.find("2 conversations no session names") != std::string::npos, "what was left: " + said);
     check(said.find("1 links") != std::string::npos, "the link is named: " + said);
 
     const std::string first = t != nullptr ? t->sha256 : "";

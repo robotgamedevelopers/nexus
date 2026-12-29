@@ -16,6 +16,7 @@
 #include <mutex>
 #include <sys/stat.h>
 #include <thread>
+#include <tuple>
 #include <unistd.h>
 #include <utility>
 #include <vector>
@@ -37,7 +38,9 @@ struct Entry {
     std::int64_t seconds = 0;
     std::int64_t nanos = 0;
     std::string target;
-    bool operator==(const Entry&) const = default;
+    bool operator==(const Entry& o) const {
+        return std::tie(kind, size, seconds, nanos, target) == std::tie(o.kind, o.size, o.seconds, o.nanos, o.target);
+    }
 };
 
 // What a directory has. A socket or a pipe is a program's, and is not carried.

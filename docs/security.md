@@ -166,3 +166,5 @@ sandbox, which would be a second one round each command, is off: macOS refuses a
   can run what the AI wrote: look first, or work on a clone.
 - **`limit_keeps_out` inside an AI's own directory** is held on macOS and refused on Linux, for the same reason: the AI does
   not start, and says why.
+- On Linux, keep Grok, Antigravity and Muse checkouts outside system and resolver read grants such as `/usr`
+  and `/etc`, since Landlock cannot hide those checkouts from the driver and Nexus refuses to start it there.
