@@ -119,7 +119,8 @@ public:
     // CRC-32C is payload_crc to the sink (a first pass measured both), else nothing is published. SNA3 when `wide`
     // (the caller chose 64-bit counts) or past max_payload(); SNA2 otherwise.
     Status compact_streamed(std::uint64_t seq, std::uint16_t min_reader_major, std::uint64_t payload_bytes,
-                            std::uint32_t payload_crc, bool wide, const PieceProducer& produce);
+                            std::uint32_t payload_crc, bool wide, bool automatic,
+                            const PieceProducer& produce);
     std::uint64_t max_payload() const { return max_payload_; }
     void close() { log_.reset(); open_ = false; }
 

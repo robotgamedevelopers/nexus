@@ -773,12 +773,13 @@ Status Journal::compact(std::uint64_t seq, std::uint16_t min_reader_major,
         return Status::refused("snapshot payload (" + std::to_string(payload.size()) +
                                " bytes) exceeds limit (" + std::to_string(max_payload_) + ")");
     }
-    return compact_streamed(seq, min_reader_major, payload.size(), crc32c(payload), false,
+    return compact_streamed(seq, min_reader_major, payload.size(), crc32c(payload), false, /*automatic=*/false,
                             [payload](const PieceSink& sink) { return payload.empty() ? Status::ok() : sink(payload); });
 }
 
 Status Journal::compact_streamed(std::uint64_t seq, std::uint16_t min_reader_major, std::uint64_t payload_bytes,
-                                 std::uint32_t payload_crc, bool wide, const PieceProducer& produce) {
+                                 std::uint32_t payload_crc, bool wide, bool automatic,
+                                 const PieceProducer& produce) {
     Status cw = check_writable();
     if (!cw.is_ok()) {
         return cw;
@@ -796,10 +797,13 @@ Status Journal::compact_streamed(std::uint64_t seq, std::uint16_t min_reader_maj
     if (payload_bytes > std::numeric_limits<std::uint64_t>::max() - header.size()) {
         return Status::refused("snapshot size exceeds the journal's byte range");
     }
-    // The old snapshot and log still occupy space while the replacement is written.
-    // Reserve scratch for the empty replacement log and any floor repair.
-    Status room = log_->check_disk_headroom(header.size() + payload_bytes, floor_bad_ ? kFloorBytes : 1);
-    if (!room.is_ok()) return room;
+    // Free blocks can understate usable space (for example, purgeable APFS data).
+    // Only an optional rotation may be skipped on that estimate. Recovery and
+    // explicit snapshots must try the write and report its actual result.
+    if (automatic) {
+        Status room = log_->check_disk_headroom(header.size() + payload_bytes, floor_bad_ ? kFloorBytes : 1);
+        if (!room.is_ok()) return room;
+    }
     Status wn = fs_.write_new_streamed(path("snapshot.tmp"), [&](const PieceSink& sink) {
         Status wh = sink(header);
         if (!wh.is_ok()) return wh;

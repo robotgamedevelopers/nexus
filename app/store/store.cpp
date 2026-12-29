@@ -697,7 +697,7 @@ Status Store::compact_internal(bool automatic) {
         wide = true;
         measure();
     }
-    Status cs = journal_.compact_streamed(seq_, min_reader, payload_bytes, payload_crc, wide,
+    Status cs = journal_.compact_streamed(seq_, min_reader, payload_bytes, payload_crc, wide, automatic,
                                           [this, wide](const PieceSink& sink) {
                                               StreamWriter w(sink);
                                               write_snapshot_payload(w, wide);
