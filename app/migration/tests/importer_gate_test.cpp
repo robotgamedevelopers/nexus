@@ -46,6 +46,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <map>
 #include <sstream>
 #include <string>
@@ -800,6 +801,52 @@ void made_since() {
     check(st.ok(), "without them it releases: " + st.message);
 }
 
+// The person used v1's window after the import: each file the import takes something from is looked at again, and what changed is
+// said, whether it changed, came or went. One the import had no use for is not.
+void window_used_since() {
+    TempDir t;
+    const std::string v1 = t.path + "/v1", window = v1 + "-client";
+    make_v1_for_gate(v1);
+    make_v1_window(window);
+    fixture_put(window + "/config", "server localhost\n");
+    int n = 0;
+    const auto said = [&](const std::function<void()>& used) {
+        const std::string to = t.path + "/v2-" + std::to_string(++n);
+        ImportOptions o;
+        o.from = v1;
+        o.home_dir = v1 + "-home";
+        fs::create_directories(o.home_dir);
+        o.client_dir = window;
+        o.to = to;
+        ImportReport irep;
+        const Status in = run_import(o, irep);
+        check(in.ok(), "a v1 with its window imports: " + in.message);
+        used();
+        GateReport rep;
+        const Status st = release(v1, to, rep);
+        check(st.ok(), "it is said and not refused: " + st.message);
+        std::string all;
+        for (const std::string& line : rep.notices) {
+            if (line.find("v1's window went on after the import") == 0) all += line;
+        }
+        return all;
+    };
+    check(said([] {}).empty(), "a window nobody used says nothing");
+    for (const char* rel : {"composers.txt", "kept-drafts.txt", "ui-layer.json", "session-quiet.txt", "quiet.txt", "text-scale.txt", "config",
+                            "tab-layout.json"}) {
+        const std::string path = window + "/" + rel, was = fs::exists(path) ? slurp(path) : std::string();
+        check(said([&] { fixture_put(path, was + "\n"); }).find(rel) != std::string::npos, std::string(rel) + ", changed since, is named");
+        if (was.empty()) fs::remove(path);
+        else fixture_put(path, was);
+    }
+    check(said([&] { fixture_put(window + "/tab-order.txt", "nexus tab order 1\nbirch\n"); }).empty(), "a layout stands before the order");
+    fs::remove(window + "/tab-layout.json");
+    check(said([&] { fixture_put(window + "/tab-order.txt", "nexus tab order 1\nalder\n"); }).find("tab-order.txt") != std::string::npos,
+          "without one the order is named");
+    check(said([&] { fixture_put(window + "/selected-tab.txt", "nexus selected tab 1\nai birch\n"); }).find("selected-tab.txt") != std::string::npos,
+          "and the selected tab");
+}
+
 void uncertain_release() {
     bool met = false;
     // The store may publish a floor when it opens, before the release's own commit: the first one that is told as
@@ -975,6 +1022,7 @@ int main() {
     long_sessions();
     store_gone();
     made_since();
+    window_used_since();
     wrong_directory();
     uncertain_release();
     damaged_log_aside();

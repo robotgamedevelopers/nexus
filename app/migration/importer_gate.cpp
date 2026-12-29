@@ -305,7 +305,12 @@ Status window_since(store::Fs& os, const GateOptions& opts, std::vector<std::str
         notices.push_back("v1's window directory " + dir + " does not open, so what was typed there since the import is not known");
         return Status::Ok();
     }
-    for (const char* rel : {"composers.txt", "kept-drafts.txt", "ui-layer.json", "session-quiet.txt", "tab-layout.json"}) {
+    // Every file the import takes something from (importer_window.cpp).
+    for (const char* rel : {"composers.txt", "kept-drafts.txt", "ui-layer.json", "session-quiet.txt", "quiet.txt", "text-scale.txt", "config",
+                            "tab-layout.json", "tab-order.txt", "selected-tab.txt"}) {
+        const bool of_tabs = std::string_view(rel).substr(0, 4) == "tab-" || std::string_view(rel) == "selected-tab.txt";
+        // The last two stand for a layout that is not there or does not read: with one, the import did not look at them.
+        if (of_tabs && std::string_view(rel) != "tab-layout.json" && then.count(rel) == 0) continue;
         std::string bytes, now;
         bool exists = false;
         const Status st = window->read_file(rel, bytes, exists);
@@ -314,7 +319,7 @@ Status window_since(store::Fs& os, const GateOptions& opts, std::vector<std::str
         // One that was looked for and not there has a line that says so.
         const bool had = was != then.end() && was->second.find(kV1Absent) == std::string::npos;
         if (st.ok() && now == (had ? was->second : std::string())) continue;
-        std::string& changed = std::string_view(rel) == "tab-layout.json" ? tabs : typed;
+        std::string& changed = of_tabs ? tabs : typed;
         changed += (changed.empty() ? "" : ", ") + std::string(rel);
     }
     if (!typed.empty()) {
