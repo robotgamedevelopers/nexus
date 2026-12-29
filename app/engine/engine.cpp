@@ -8468,6 +8468,8 @@ std::string UnifiedWindowEngine::open_secret() const {
 // The session it is for, 0 when that is not known.
 std::uint64_t UnifiedWindowEngine::early_target() const {
     if (awaiting_window_handover_) return 0;        // the drafts are the other window's still
+    // A terminal is coming to the front, on a channel of its own, maybe after the tabs: what is typed is no AI's.
+    if (terminal_tabs_ && terminal_tabs_->brings_selected()) return 0;
     const auto* tab = shell_.tab_strip().active_tab();
     if (tab != nullptr && tab->group == window::TabGroup::Ai && tab->session_id != 0) return tab->session_id;
     return !roster_came_ && roster_selection_ ? roster_selection_->session() : 0;
@@ -8516,7 +8518,8 @@ bool UnifiedWindowEngine::take_early(const core::interface::Input& input, double
     secret_went_.reset();
     if (!prompt_is_coming() || !shell_.record_user_input(now_sec)) return false;     // the lock may be due
     const auto known = early_target();
-    if (known == 0 && (roster_came_ || awaiting_window_handover_ || shell_.secret_dialog_covers())) return true;
+    if (known == 0 && (roster_came_ || awaiting_window_handover_ || shell_.secret_dialog_covers() ||
+                       (terminal_tabs_ && terminal_tabs_->brings_selected()))) return true;
     if (key && writes) return true;
     const auto session = known != 0 ? known : kNoTabYet;
     if (known == 0) {
