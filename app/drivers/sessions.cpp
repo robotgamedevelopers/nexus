@@ -5029,6 +5029,7 @@ Status DriverSessionManager::apply_driver_message_unflushed(Runtime& rt, const p
         // Read before the turn's flags are reset below: an errored turn's Ok done answers nothing and confirms no
         // RETURNED notice.
         const bool turn_errored = rt.snap.turn_errored;
+        const bool went_on = !turn_stopping(rt);
         record_usage(rt, msg, now_ms);
         seal_growing_internal(rt, false);
         sync_steer_tracking(rt);
@@ -5070,7 +5071,6 @@ Status DriverSessionManager::apply_driver_message_unflushed(Runtime& rt, const p
         rt.snap.unwritten_turn_gives.clear();
         settle_ended_turn(rt);
         // Failed with no Error before it (Claude's is_error result): owed a recovery as an Error is.
-        const bool went_on = rt.discard_steers_for_turn != dn->turn;
         const bool recovers = dn->outcome == proto::Outcome::Error && mark_go_on(rt, went_on);
         Status ps = persist_session(rt.snap);
         if (!ps.is_ok()) {
@@ -5314,7 +5314,7 @@ Status DriverSessionManager::poll_driver(Runtime& rt, const std::string& session
         driver_ends(rt, now_ms, !ex.exited);  // one that only closed its output is killed here
         const bool quiet_end = rt.upgrade_ending && !had_open && !had_children;
         // The turn was the person's to end: they had stopped it, so the AI is not told to go on with it.
-        const bool at_work = had_open && rt.discard_steers_for_turn != rt.snap.open_turn &&
+        const bool at_work = had_open && !turn_stopping(rt) &&
                              ((!rt.snap.deferred_person_prompt && !rt.snap.deferred_bus_prompt && rt.unsent_peer_text.empty()) ||
                               had_children || rt.adapter->own_turn_running());
         rt.proc.reset();
@@ -5624,7 +5624,7 @@ Status DriverSessionManager::handle_driver_crash(const std::string& session_id, 
     }
     const bool had_open = (rt.snap.open_turn != 0);
     const bool had_work = had_open || rt.snap.child_count > 0 || rt.snap.durable_live;
-    const bool at_work = had_open && rt.discard_steers_for_turn != rt.snap.open_turn &&
+    const bool at_work = had_open && !turn_stopping(rt) &&
                          ((!rt.snap.deferred_person_prompt && !rt.snap.deferred_bus_prompt && rt.unsent_peer_text.empty()) ||
                           rt.snap.child_count > 0 || rt.adapter->own_turn_running());
     reset_dead_driver(rt);
