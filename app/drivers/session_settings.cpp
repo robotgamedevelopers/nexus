@@ -451,6 +451,7 @@ void DriverSessionManager::refuse_unanswered_acp_settings(Runtime& rt, const std
     if (!acp_settings_wait(rt)) return;
     const auto pending = rt.settings.asked;
     rt.settings.asked.clear();
+    rt.settings.since_ms.reset();  // an old start must not end a later wait at once
     for (const auto& kv : pending) refuse_acp_setting(rt, kv.second, message);
 }
 

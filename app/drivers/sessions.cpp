@@ -4243,7 +4243,12 @@ Status DriverSessionManager::push_pending_steers(Runtime& rt, std::uint64_t now_
     // the prompt that waits for its answer (session_settings.cpp).
     if (!rt.unsent_prompt.empty()) {
         if (Status as = apply_settings(rt); !as.is_ok()) return as;
-        if (opener_waits(rt)) return Status::ok();  // sent above: the prompt waits for its answer
+        if (opener_waits(rt)) {
+            // A setting first sent after the harness's own turn starts its 45 s wait now: with no start
+            // time the deadline never fires (session_settings.cpp).
+            if (acp_settings_wait(rt)) rt.settings.since_ms = now_ms != 0 ? now_ms : last_now_ms_;
+            return Status::ok();  // sent above: the prompt waits for its answer
+        }
     }
     if (!rt.unsent_prompt.empty()) {
         // The turn's own prompt first, once Claude's own turn has ended.

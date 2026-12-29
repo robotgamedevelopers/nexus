@@ -1021,6 +1021,60 @@ void test_acp_refused_billing_during_the_wait_with_a_bus_attempt_queues_once() {
     CHECK(r.snap().queue.back().text == "mail-two");
 }
 
+// A setting first sent after Grok's own turn ends starts its 45 s wait then: with no answer the deadline
+// still fires, the held prompt goes back, and /stop frees the stuck turn instead of hanging it.
+void test_acp_never_answered_setting_sent_after_groks_own_turn_gives_up() {
+    for (const bool stop_first : {false, true}) {
+        Rig r(Harness::Grok);
+        r.never_answer_settings = true;
+        open_acp_turn(r, "one");
+        // Grok begins a turn of its own inside the open one: its lines are held, with no wake of their own.
+        r.say(R"({"jsonrpc":"2.0","method":"_x.ai/queue/changed","params":{"entries":[],"runningKind":"prompt","runningPromptId":"subagent-completed-c","sessionId":"s-1"}})");
+        r.say(R"({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"OWN."}}}})");
+        CHECK(r.snap().open_turn == 1);
+        CHECK(r.mgr->set_model_or_effort("1", true, "grok-4.7-build-fast").is_ok());
+        r.send("two");  // queued behind the open turn, held for the setting the own turn holds back
+        std::uint64_t one_pid = 0;
+        for (const auto& l : r.lines) {
+            JsonValue d;
+            if (!parse_json(l, d).is_ok()) continue;
+            if (d.get_str("method").value_or("") == "session/prompt" && d.get_u64("id")) {
+                one_pid = *d.get_u64("id");
+                break;
+            }
+        }
+        CHECK(one_pid != 0);
+        // Answer the open turn: the queued prompt opens, still holding its prompt for the setting.
+        r.say(R"({"jsonrpc":"2.0","id":)" + std::to_string(one_pid) + R"(,"result":{"stopReason":"end_turn"}})");
+        for (int i = 0; i < 12 && r.snap().open_turn != 2; ++i) CHECK(r.mgr->poll_session("1", 0, ++r.now).is_ok());
+        CHECK(r.snap().open_turn == 2);
+        CHECK(r.count("session/prompt") == 1);  // only "one" has left: "two" is held
+        // The own turn ends: the wait lifts and the setting goes, unanswered, starting its 45 s wait now.
+        r.say(R"({"jsonrpc":"2.0","method":"_x.ai/session_notification","params":{"sessionId":"s-1","update":{"sessionUpdate":"turn_completed","prompt_id":"subagent-completed-c","stop_reason":"end_turn"}}})");
+        for (int i = 0; i < 40 && r.count("session/set_config_option") == 0; ++i)
+            CHECK(r.mgr->poll_session("1", 0, ++r.now).is_ok());
+        CHECK(r.count("session/set_config_option") == 1);  // sent after the own turn ended
+        CHECK(r.count("session/prompt") == 1);              // ... and "two" never leaves
+        if (stop_first) {
+            CHECK(r.mgr->blank_slate("1").is_ok());
+            CHECK(r.count("\"session/cancel\"") == 0);  // nothing runs to stop
+        }
+        r.now += 46'000;
+        for (int i = 0; i < 12 && r.snap().open_turn != 0; ++i) CHECK(r.mgr->poll_session("1", 0, ++r.now).is_ok());
+        CHECK(r.snap().open_turn == 0);
+        CHECK(r.count("\"session/prompt\"") == 1);  // "two" never written
+        CHECK(r.snap().config.model.empty());         // nothing unconfirmed is left shown
+        CHECK(r.shown().find("Grok did not take the model grok-4.7-build-fast: no answer within 45 s") !=
+              std::string::npos);
+        if (stop_first) {
+            CHECK(r.snap().queue.empty());  // the stopped prompt is dropped, not queued again
+        } else {
+            CHECK(r.snap().queue.size() == 1);
+            CHECK(r.snap().queue.front().text == "two" && r.snap().queue.front().shown);
+        }
+    }
+}
+
 // A setting that arrives while Grok runs a turn of its own waits for that turn: nothing is told into it,
 // and the prompt the setting holds goes once the turn has ended and the setting has answered.
 void test_acp_setting_waits_out_groks_own_turn() {
@@ -1510,6 +1564,7 @@ int main(int argc, char** argv) {
     test_acp_unanswered_setting_goes_back_when_the_account_check_fails();
     test_acp_refused_billing_during_the_wait_ends_the_driver();
     test_acp_refused_billing_during_the_wait_with_a_bus_attempt_queues_once();
+    test_acp_never_answered_setting_sent_after_groks_own_turn_gives_up();
     test_acp_setting_waits_out_groks_own_turn();
     test_acp_late_answer_after_give_up_is_ignored();
     test_acp_two_changes_last_wins();
