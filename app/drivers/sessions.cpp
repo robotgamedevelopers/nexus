@@ -3654,6 +3654,7 @@ Status DriverSessionManager::push_pending_steers(Runtime& rt, std::uint64_t now_
         }
         if (!written.status.is_ok()) {
             if (!written.definitely_unwritten || (!person && !bus_prompt && peer.empty())) {
+                if (person) rt.uncertain_person_turn = rt.snap.open_turn;
                 // Do not send younger steers while the old host is being reaped, even in this read.
                 rt.closing_since_ms = now_ms > 0 ? now_ms : last_now_ms_;
                 kill_and_reap(rt);
@@ -5551,6 +5552,16 @@ void DriverSessionManager::reset_dead_driver(Runtime& rt) {
     seal_growing_internal(rt, false);
     clear_compaction(rt, "its driver ended");
     say_cut_with_turn(rt);
+    // Store the warning with the closed turn. A crash before this checkpoint leaves the
+    // original write intent for cold recovery, so the two paths never warn twice.
+    const auto uncertain = std::exchange(rt.uncertain_person_turn, 0);
+    if (uncertain != 0 && uncertain == rt.snap.open_turn && !rt.snap.turn_answered &&
+        rt.snap.stopped_open_turn != uncertain) {
+        rt.snap.transcript.push_back(SessionSnapshot::TranscriptItem{
+            SessionSnapshot::TranscriptItem::Kind::Notice, uncertain,
+            "Nexus could not confirm delivery of your prompt. It may have reached the AI. "
+            "Check its work before sending it again."});
+    }
     rt.snap.driver_alive = false;
     rt.snap.durable_live = false;
     rt.snap.last_driver_pid = 0;

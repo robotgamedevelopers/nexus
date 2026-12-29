@@ -805,6 +805,8 @@ private:
         std::string unsent_prompt;
         // Only a later batch can answer a deferred prompt written while processing this batch.
         std::uint64_t deferred_write_at_read = 0;
+        // The live driver can still answer while it closes. A cold open has the durable write intent.
+        std::uint64_t uncertain_person_turn = 0;
         bool read_predates_prompt() const {
             // A refused intent can leave the released frame waiting for another poll.
             return snap.deferred_person_prompt.has_value() || snap.deferred_bus_prompt.has_value() ||

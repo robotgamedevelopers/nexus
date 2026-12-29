@@ -40,6 +40,7 @@ public:
     std::string reject_prompt;
     std::string reject_model;
     bool definitely_unwritten = false;
+    bool throw_before_accept = false;
     bool throw_after_accept = false;
     unsigned refusals = 0;
 
@@ -77,6 +78,8 @@ private:
                 CHECK(params && params->get_str("displayText") == host_.reject_prompt);
                 host_.reject_prompt.clear();
                 ++host_.refusals;
+                if (std::exchange(host_.throw_before_accept, false))
+                    throw std::runtime_error("the transport threw before accepting the prompt");
                 if (std::exchange(host_.throw_after_accept, false)) {
                     CHECK(child_->write_line_with_evidence(line).status.is_ok());
                     throw std::runtime_error("the transport threw after accepting the prompt");
@@ -646,6 +649,16 @@ void check_person_prompts(Rig& r, const std::string& first, const std::string& l
     CHECK((shown == std::vector<std::string>{first, later}));
 }
 
+unsigned delivery_warnings(Rig& r, std::uint64_t turn) {
+    unsigned warnings = 0;
+    for (const auto& entry : r.snap().transcript) {
+        if (entry.turn == turn && entry.kind == SessionSnapshot::TranscriptItem::Kind::Notice &&
+            entry.text.find("could not confirm delivery") != std::string::npos)
+            ++warnings;
+    }
+    return warnings;
+}
+
 void a_rejected_first_write_keeps_only_proven_unwritten_person_input() {
     const std::string first = "acknowledged before the rejected write";
     const std::string later = "later prompt after rejected write";
@@ -688,6 +701,7 @@ void a_rejected_first_write_keeps_only_proven_unwritten_person_input() {
         complete_resumed_turns(r);
         CHECK(r.mgr->driver_pid("s") != pid);
         check_person_prompts(r, first, later, known);
+        CHECK(delivery_warnings(r, 2) == (known ? 0u : 1u));
     }
 }
 
@@ -720,6 +734,28 @@ void a_throw_after_the_deferred_prompt_write_retires_the_host() {
         CHECK(r.snap().open_turn == 0 && r.snap().queue.empty());
         check_person_prompts(r, first, later, true);
     }
+}
+
+void a_deferred_prompt_throw_warns_the_person_without_a_server_restart() {
+    Rig r("model-a", false, true);
+    idle_with_a_new_model(r);
+    const std::string first = "prompt whose delivery is uncertain";
+    const std::string later = "next prompt after the lost connection";
+    r.prompt(first.c_str());
+    const auto turn = r.snap().open_turn;
+    CHECK(r.written.back().get_str("method") == "session/setModel");
+    const auto reply = muse_answers::result(r.written.back().get("id")->dump(), "{}");
+    const auto pid = r.mgr->driver_pid("s");
+    r.prompt(later.c_str());
+    r.host.reject_prompt = first;
+    // Only the fixture knows the write never reached the child. The manager sees an exception.
+    r.host.throw_before_accept = true;
+    r.say(reply);
+    CHECK(r.host.refusals == 1 && r.count("turn/start") == 1);
+    complete_resumed_turns(r);
+    CHECK(r.mgr->driver_pid("s") != pid);
+    check_person_prompts(r, first, later, false);
+    CHECK(delivery_warnings(r, turn) == 1);
 }
 
 void a_throw_during_model_selection_keeps_the_timer() {
@@ -1027,6 +1063,7 @@ int main() {
     RUN(another_turns_end_does_not_end_the_waiting_one());
     RUN(a_rejected_first_write_keeps_only_proven_unwritten_person_input());
     RUN(a_throw_after_the_deferred_prompt_write_retires_the_host());
+    RUN(a_deferred_prompt_throw_warns_the_person_without_a_server_restart());
     RUN(a_throw_during_model_selection_keeps_the_timer());
     RUN(a_rejected_first_write_keeps_only_a_proven_unwritten_timer());
     RUN(a_peers_message_that_waits_for_the_model_is_kept());
