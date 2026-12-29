@@ -49,8 +49,9 @@ public:
         const auto& specs = spawned_specs();
         if (specs.size() <= back) return {};
         const auto& env = specs[specs.size() - 1 - back].env;
-        const auto at = env.find("HOME");
-        return at == env.end() ? std::string() : at->second;
+        const bool claude = specs[specs.size() - 1 - back].harness == drv::Harness::Claude;     // named by its own place in it
+        const auto at = env.find(claude ? "CLAUDE_CONFIG_DIR" : "HOME");
+        return at == env.end() ? std::string() : claude ? fs::path(at->second).parent_path().string() : at->second;
     }
     std::string line_with(const std::string& words) const {
         for (auto it = lines.rbegin(); it != lines.rend(); ++it) if (it->find(words) != std::string::npos) return *it;
@@ -84,9 +85,7 @@ struct Server {
         put("nexus-config/accounts.json", "{\"version\":3,\"owner\":\"pat\",\"accounts\":[" + account("one", "codex") + "," +
                                               account("two", "codex") + "," + account("sun", "claude") + "," +
                                               account("moon", "claude") + "," + account("others", "codex") + "]}");
-        put("nexus-config/ais.json",
-            R"({"version":2,"ais":[{"name":"bo","accounts":["one","two","sun","moon"],"admin":true},)"
-            R"({"name":"cy","accounts":["others"],"admin":true}]})");
+        accounts_of_bo(R"(["one","two","sun","moon"])");
         test::store_claude_fixture_tokens(base / "nexus-config");
         put(login("one"), "of-one");
         put(login("two"), "of-two");
@@ -111,11 +110,19 @@ struct Server {
         std::ofstream(base / rel) << text;
         fs::permissions(base / rel, fs::perms::owner_read | fs::perms::owner_write);
     }
+    void accounts_of_bo(const std::string& list) {
+        put("nexus-config/ais.json", "{\"version\":2,\"ais\":[{\"name\":\"bo\",\"accounts\":" + list + ",\"admin\":true}," +
+                                         R"({"name":"cy","accounts":["others"],"admin":true}]})");
+    }
+    std::size_t set_aside() const {
+        std::size_t n = 0;
+        for (const auto& e : fs::directory_iterator(base / "harness/codex")) n += e.path().filename().string().rfind(".aside-", 0) == 0 ? 1u : 0u;
+        return n;
+    }
     void start() {
         if (eng) eng->close();
         engine::EngineConfig cfg;
         cfg.state_dir = base.string();
-        cfg.game_dir = NEXUS_TEST_REPO_ROOT;
         cfg.driver_process_host_override = &host;
         cfg.clock_override = &clock;
         cfg.login_reaches_drivers = true;
@@ -249,6 +256,31 @@ void between_kinds() {
     s.logins_stay();
 }
 
+// The first account is taken from the AI: its home is set aside once, with its login, and the conversation the AI has on its
+// second account, in the home beside it, goes on. Given back, it signs in again.
+void the_first_account_leaves() {
+    Server s("leaves");
+    const std::string id = s.tab_of("bo");
+    CHECK(s.choose(id, "two").empty());
+    s.prompt(id, "first-words");
+    const std::string thread = s.snap(id).vendor_session_id;
+    CHECK(!thread.empty());
+    s.answer(id);
+    s.accounts_of_bo(R"(["two","sun"])");
+    for (int i = 0; i < 3; ++i) {
+        s.start();
+        CHECK_MSG(s.snap(id).vendor_session_id == thread, "the second account's conversation is let go");
+        CHECK(s.snap(id).config.account == "two" && s.snap(id).config.account_home == s.home("two"));
+        CHECK_MSG(s.set_aside() == 1, std::to_string(s.set_aside()) + " set aside");
+        CHECK(read(s.base / Server::login("two")) == "of-two" && !fs::exists(s.base / Server::login("one")));
+    }
+    s.accounts_of_bo(R"(["one","two","sun"])");
+    s.start();
+    CHECK(s.snap(id).config.account_home == s.home("two") && s.set_aside() == 1);
+    CHECK(s.choose(id, "one").empty());
+    CHECK(s.snap(id).config.account == "one" && s.snap(id).config.account_home != s.home("two"));
+}
+
 // A stopped AI goes to the account and stays stopped, with another AI's message kept for it.
 void a_stopped_ai_stays_stopped() {
     Server s("stopped");
@@ -272,5 +304,6 @@ int main() {
     two_tabs_beside_each_other();
     between_kinds();
     a_stopped_ai_stays_stopped();
+    the_first_account_leaves();
     return check::finish("engine_account_switch_test");
 }
