@@ -858,6 +858,20 @@ public:
     // Admin restart gate: checks 0% quota refusal unless fallback credits (`useG1Credits`), then lifts down state.
     Status admin_start(const std::string& session_id, bool requester_is_admin, std::uint64_t now_ms);
 
+    // nexus_bus_status start and restart, asked by an AI with fleet admin (admin_mend.cpp).
+    // Why the session shows down, in a few words a friend can act on; empty when it does not.
+    std::string down_why(const std::string& session_id) const;
+    // What a start of it now would do, in words; `starts`: whether it would do anything. Never past a hold for a sign-in.
+    std::string admin_start_says(const std::string& session_id, bool& starts) const;
+    // The start itself, when admin_start_says still has one: the hold after failed starts and the failure go, what waits
+    // goes on, and its next prompt begins with who asked and why it was down.
+    Status start_by_admin(const std::string& session_id, const std::string& by, std::uint64_t now_ms);
+    // What a restart of it now would end, in words.
+    std::string admin_restart_ends(const std::string& session_id) const;
+    // Every live session of the AI: the person's stop, its driver ended, `told` the first line of its notice of ended work.
+    // The stop ends with it unless `stays_stopped`, and a fresh driver starts for what waits. A hold for a sign-in stays.
+    Status restart_by_admin(const std::string& ai_name, const std::string& told, bool stays_stopped, std::uint64_t now_ms);
+
     Status check_session_credit_reset(const std::string& session_id, std::uint64_t now_ms, bool& woke);
 
     // /restart of the AI whose session this is (app/drivers/restart.cpp): every live session of that AI, never
@@ -867,7 +881,7 @@ public:
     // Mail from other AIs stays held until the person's next prompt; /restart does not give it to the fresh driver.
     // The stop ends only once every fresh driver has been seen alive, and the session then says it is ready. A start
     // that fails, or a fresh driver that exits or says nothing first, leaves every session stopped, and the session
-    // names that failure. There is no admin restart verb yet. answer_out gets the one line of the moment.
+    // names that failure. An admin AI's restart is restart_by_admin. answer_out gets the one line of the moment.
     Status restart_driver(const std::string& session_id, std::uint64_t now_ms = 0,
                           std::string* answer_out = nullptr);
 

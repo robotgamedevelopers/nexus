@@ -668,8 +668,16 @@ void test_sync_path_and_plan() {
     runner.next.exit_code = 0;
     runner.next.stdout_text = "ok";
     const BrokerInfraResult r = handle_github(ada, args, policy, dir, runner, {"PATH=/usr/bin"});
-    CHECK(r.ok && r.text == "ok");
+    CHECK(r.ok && r.text == "Exit 0\nok");
     CHECK(runner.seconds.size() == 1 && runner.seconds[0] == 86400);
+    // v1's first line whatever gh says: gh pr checks ends 8 while checks run and 1 when one failed, in like words.
+    runner.next.exit_code = 8;
+    runner.next.stdout_text = "build\tpending\n";
+    const BrokerInfraResult pending = handle_github(ada, args, policy, dir, runner, {"PATH=/usr/bin"});
+    CHECK(!pending.ok && !pending.refused && pending.text == "Exit 8\nbuild\tpending\n");
+    runner.next.exit_code = 0;
+    runner.next.stdout_text.clear();
+    CHECK(handle_github(ada, args, policy, dir, runner, {"PATH=/usr/bin"}).text == "Exit 0\n");
 
     CHECK(parse_json(R"({"args":["issue","list"],"timeoutSeconds":-1})", args, why));
     const BrokerRunPlan bad = plan_github(ada, args, policy, dir, {});

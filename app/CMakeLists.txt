@@ -438,6 +438,7 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/secret_service.cpp
         engine/session_life.cpp
         engine/limit_moves.cpp
+        engine/admin_mend.cpp
         engine/session_goal_person.cpp
         engine/server_commands.cpp
         engine/sign_in_runner.h
@@ -2060,6 +2061,30 @@ if(NEXUS_UNIFIED_ENGINE)
         add_test(NAME app_engine_shell_large_test COMMAND app_engine_shell_large_test
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_shell_large_test)
         set_tests_properties(app_engine_shell_large_test PROPERTIES LABELS functional TIMEOUT 120)
+        # nexus tools as a session of v1.0.80 had them, through the whole engine.
+        foreach(name
+                parity_item07_tmpdir_copy
+                parity_item08a_github_exit_code
+                parity_item14b_bus_start_restart)
+            add_executable(app_${name}_test tests/${name}_test.cpp)
+            target_link_libraries(app_${name}_test PRIVATE nexus_app_engine)
+            target_include_directories(app_${name}_test PRIVATE
+                                       ${CMAKE_CURRENT_SOURCE_DIR}/..
+                                       ${CMAKE_CURRENT_SOURCE_DIR}/../core)
+            target_compile_definitions(app_${name}_test PRIVATE NEXUS_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/..")
+            target_compile_options(app_${name}_test PRIVATE ${app_warnings})
+            if(MSVC)
+                target_compile_definitions(app_${name}_test PRIVATE _CRT_SECURE_NO_WARNINGS)
+            endif()
+            if(TARGET nexus-wall-exec)
+                add_dependencies(app_${name}_test nexus-wall-exec)
+            endif()
+            file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_${name}_test)
+            add_test(NAME app_${name}_test COMMAND app_${name}_test
+                     WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_${name}_test)
+            set_tests_properties(app_${name}_test PROPERTIES LABELS functional TIMEOUT 120)
+        endforeach()
+
         add_executable(app_engine_shell_wide_test tests/engine_shell_wide_test.cpp)
         target_link_libraries(app_engine_shell_wide_test PRIVATE nexus_app_engine)
         target_include_directories(app_engine_shell_wide_test PRIVATE
@@ -3534,8 +3559,11 @@ if(NEXUS_UNIFIED_ENGINE)
         target_compile_definitions(app_engine_restart_stop_test PRIVATE
             NEXUS_TEST_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/..")
         target_compile_options(app_engine_restart_stop_test PRIVATE ${app_warnings})
-        add_test(NAME app_engine_restart_stop_test COMMAND app_engine_restart_stop_test)
-        set_tests_properties(app_engine_restart_stop_test PROPERTIES LABELS unit TIMEOUT 60)
+        test_in_parts(app_engine_restart_stop_test LABEL unit TIMEOUT 60 PARTS
+            admin=an_admin_restarts_a_friend,a_message_given_again_by_a_restart_survives_a_cut,an_admins_restart_keeps_the_persons_stop,an_admin_starts_a_friend
+            cut=resolved_notice_cut_survives_cold_reopen,a_cut_turns_mail_is_given_again,cut_mail_precedes_the_person_prompt_queued_behind_it,cut_mail_waits_in_the_queue_during_a_credit_hold_kept,cut_mail_waits_in_the_queue_during_a_credit_hold_then_cleared,cut_mail_distinguishes_a_held_steer,unknown_notice_survives_a_cut_before_its_first_write,mail_steered_behind_an_unwritten_person_prompt_survives_two_cuts,a_cut_turns_wake_is_not_given_again_alone,a_cut_turns_wake_is_not_given_again_behind_a_person_prompt,a_stopped_ais_cut_mail_waits,what_was_caught_and_the_cut_mail,resume_prompt_precedes_cut_mail_while_antigravity_loads
+            muse=muse_model_failure_keeps_accepted_mail,muse_deferred_peer_write_recovers_only_when_unwritten,idle_muse_exit_before_model_answer_keeps_the_peer_opener,muse_timer_waiting_for_model_person_stop,muse_timer_waiting_for_model_driver_exit,muse_timer_waiting_for_model_server_power_cuts,unwritten_external_wake_survives_stop_while_waiting,unwritten_external_wake_survives_exit_before_stop,unwritten_external_wake_survives_server_power_cut,unwritten_external_wake_survives_mixed_immediate,unwritten_external_wake_survives_mixed_parked
+            stopped=compaction_checkpoint_refusal_then_cold_reopen,sealed_projection_survives_cold_reopen,own_wake_during_a_boot_goes_with_the_stop,partial_start_keeps_the_bus_stopped,restart_delivers_held_mail_once,stop_all_stops_every_tab,reopening_after_stop_does_not_resume_the_cancelled_turn,codex_boot_queue_is_accepted_once)
 
         if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND TARGET nexus_app_window_prax)
             include(tests/days/tests.cmake)

@@ -31,8 +31,10 @@ bool confined_stage_copy_to(const std::string& root, const std::string& rel, con
                             std::string& why, const std::atomic<bool>* cancel = nullptr, bool keep_mode = false,
                             std::uint64_t most = UINT64_MAX, bool* too_large = nullptr);
 
-// Writes the bytes of staged_path into <root>/<rel>, creating it (0600) or truncating a regular one-link file.
-// `cancel`, when given and set before the destination is opened, leaves it untouched; later, it ends the copy (false).
+// Puts the bytes of staged_path at <root>/<rel>: a new file (0600), or in place of a regular one-link file, whose mode it
+// keeps. On POSIX the folders on the way that are not there are made, and the bytes are written beside the file and take its
+// name when they are all there: a copy that fails, or that `cancel` ends, leaves what was there whole. (On Windows the
+// folders must be there and the file is written in place.)
 bool confined_commit_copy_from(const std::string& staged_path, const std::string& root, const std::string& rel,
                                std::string& why, const std::atomic<bool>* cancel = nullptr);
 

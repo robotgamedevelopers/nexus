@@ -1335,9 +1335,10 @@ bool antigravity_use_g1_credits_enabled(std::string_view account_home) {
 }
 
 namespace {
+// v1's also sends them to nexus_reserve (drivers/rpc/nexus_rpc/muse_account.py); left out while v2 refuses every call of it.
 constexpr std::string_view kMuseChildToolsNote =
     "Your tools: your shell is the nexus MCP tool mcp__nexus__project_shell, which runs in your parent's project; "
-    "reach fleet machines with mcp__nexus__nexus_ssh and run work on a bench with mcp__nexus__nexus_reserve. "
+    "reach fleet machines with mcp__nexus__nexus_ssh. "
     "Muse's line that shell execution or file writes are disabled is about Muse's own tools only and does not "
     "apply to these: use them.";
 

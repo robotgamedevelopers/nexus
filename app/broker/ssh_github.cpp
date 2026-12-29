@@ -1029,7 +1029,7 @@ BrokerRunPlan plan_ssh(const CallerContext& caller, const JsonValue& args, const
             return refused_plan(make_refusal(action, host, "ssh." + action, caller.access_domain(), {}, "nexus_ssh: valid local path and remote path required (outside .git)"));
         }
         if (!validate_ssh_copy_local_path(path, action == "copy_to", ssh_copy_roots_for(dir, caller), stage->target, why,
-                                          ssh_copy_fence_for(dir, caller))) {
+                                          ssh_copy_fence_for(dir, caller), action == "copy_from" ? remote : "")) {
             return refused_plan(make_refusal(action, host, "ssh." + action, caller.access_domain(), {}, why));
         }
         path = stage->target.resolved;
@@ -1492,8 +1492,9 @@ BrokerInfraResult finish_github(const BrokerRunPlan& plan, const CommandOutput& 
     }
     std::string text = joined_output(out);
     cut_as_v1(text, out.truncated);
-    return BrokerInfraResult{out.exit_code == 0, false,
-                             text.empty() ? ("Exit " + std::to_string(out.exit_code)) : text,
+    // v1's first line, whatever gh printed (v1.0.80 broker_tools.py:155-157): gh's own codes tell things apart that its
+    // words do not (pr checks: 8, still running; 1, failed).
+    return BrokerInfraResult{out.exit_code == 0, false, "Exit " + std::to_string(out.exit_code) + "\n" + text,
                              plan.capability, plan.target, plan.action, plan.domain, plan.key_names};
 }
 
@@ -2476,15 +2477,13 @@ NovaBridgePreparedCall prepare_nova_bridge_call(
     std::vector<std::string> action_words;
     split_ws_words(action, action_words);
 
-    // Default helper timeout is 10800 s (3 hours) with no upper cap; 0 means unbounded.
-    std::uint64_t timeout_s = 10800ULL;
-    if (const JsonValue* tv = args.find("timeoutSeconds")) {
-        if (!tv->is_int() || tv->int_val < 0) {
-            return immediate(make_refusal(action, "", "bridge." + std::string(tool_name), caller.access_domain(), {},
-                                          "timeoutSeconds is a whole number of seconds, 1 or more (or 0 for unbounded; there is no upper limit)"));
-        }
-        timeout_s = static_cast<std::uint64_t>(tv->int_val);
+    // A helper's own limit: three hours when the call names none, else any length from one second up (v1.0.80
+    // drivers/rpc/nexus_rpc/nova_tool.py:84, served.seconds). 0 is a look only for nexus_ssh run and wait.
+    std::int64_t asked_s = 0;
+    if (std::string why; !call_seconds(args, 10800, 1, asked_s, why)) {
+        return immediate(make_refusal(action, "", "bridge." + std::string(tool_name), caller.access_domain(), {}, why));
     }
+    const auto timeout_s = static_cast<std::uint64_t>(asked_s);
 
     auto parse_checked_string_array = [&](const char* key_name,
                                           std::vector<std::string>& out_vec,

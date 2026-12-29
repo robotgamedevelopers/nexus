@@ -700,7 +700,7 @@ bool says_and_takes_v1s(const broker::JsonValue& tool, const broker::JsonValue* 
         {"nexus_tools", " The catalog and manuals are v1's; in v2 nexus_reserve and nexus_config are not served yet."},
         {"nexus_secrets", " In v2 exec is for the admin AI and its children alone."},
         {"nexus_bus_send", " In v2 an AI outside nexus, and all of an AI's tabs at once, are not reached yet."},
-        {"nexus_bus_status", " In v2 start and restart are not served yet, and no AI outside nexus is listed."},
+        {"nexus_bus_status", " In v2 no AI outside nexus is listed."},
     };
     std::string name, said, was;
     if (v1 == nullptr || !tool.get_string("name", name) || !tool.get_string("description", said) ||
