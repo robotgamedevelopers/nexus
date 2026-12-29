@@ -99,7 +99,7 @@ public:
 
 // A snapshot, then two batches, and the first payload CRC is flipped. The second frame stays whole.
 // Open keeps the snapshot and the unapplied bytes, and does not apply the hole.
-void test_damaged_batch_is_set_aside_and_open_succeeds(bool real_write_failure) {
+void check_damaged_batch_recovery(bool real_write_failure) {
     EstimateFs mem;
     std::unique_ptr<Store> s;
     CHECK(Store::open(mem, "aside", OpenOptions{}, s).is_ok());
@@ -184,6 +184,11 @@ void test_damaged_batch_is_set_aside_and_open_succeeds(bool real_write_failure) 
     CHECK(mem.read_whole("aside/aside-log-0", still_aside).is_ok());
     CHECK(still_aside == damaged);
     CHECK(s->close().is_ok());
+}
+
+void test_damaged_batch_is_set_aside_and_open_succeeds() {
+    check_damaged_batch_recovery(false);
+    check_damaged_batch_recovery(true);
     std::printf("  PASS test_damaged_batch_is_set_aside_and_open_succeeds\n");
 }
 
@@ -609,8 +614,7 @@ void test_a_list_that_leaves_the_snapshot_out() {
 } // namespace
 
 int main() {
-    test_damaged_batch_is_set_aside_and_open_succeeds(false);
-    test_damaged_batch_is_set_aside_and_open_succeeds(true);
+    test_damaged_batch_is_set_aside_and_open_succeeds();
     test_good_prefix_is_applied_and_the_hole_is_not();
     test_damaged_snapshot_is_refused();
     test_no_saved_change_is_lost_silently();
