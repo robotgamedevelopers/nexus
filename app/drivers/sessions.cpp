@@ -3,6 +3,7 @@
 #include "sessions.h"
 #include "login_words.h"
 #include "startup_text.h"
+#include "grok_batch.h"
 #include "muse_resume_read.h"
 #include "peer_start.h"
 #if !defined(_WIN32)
@@ -602,6 +603,8 @@ struct DriverContinuation {
     std::uint64_t stop_deadline_ms;
     std::string unsent_prompt;
     std::string unsent_peer_text;
+    std::shared_ptr<ToolNote> tool_note;
+    bool finished_since_start = false;
     DriverSessionManager::Runtime::TakeQueue take;
     DriverSessionManager::Runtime::Settings settings;
     std::unique_ptr<HarnessAdapter> adapter;
@@ -638,7 +641,8 @@ struct DriverContinuation {
           pid(process_id), next_req_id(rt.next_req_id), next_steer_id(rt.next_steer_id),
           discard_steers_for_turn(rt.discard_steers_for_turn), recovery(rt.recovery),
           stop_deadline_turn(rt.stop_deadline_turn), stop_deadline_ms(rt.stop_deadline_ms),
-          unsent_prompt(rt.unsent_prompt), unsent_peer_text(rt.unsent_peer_text),
+          unsent_prompt(rt.unsent_prompt), unsent_peer_text(rt.unsent_peer_text), tool_note(rt.tool_note),
+          finished_since_start(rt.finished_since_start),
           take(std::move(rt.take)),
           settings(std::move(rt.settings)),
           adapter(std::make_unique<HarnessAdapter>(*rt.adapter)),
@@ -673,6 +677,8 @@ struct DriverContinuation {
         rt.next_steer_id = next_steer_id;
         rt.unsent_prompt = std::move(unsent_prompt);
         rt.unsent_peer_text = std::move(unsent_peer_text);
+        rt.tool_note = std::move(tool_note);
+        rt.finished_since_start = finished_since_start;
         rt.discard_steers_for_turn = discard_steers_for_turn;
         rt.take = std::move(take);
         rt.settings = std::move(settings);
@@ -752,6 +758,7 @@ void DriverSessionManager::shutdown() {
     set_start_refusal(nullptr);
     set_definition_required(nullptr);
     set_login_gate(nullptr);
+    set_served_tools(nullptr);
     set_turn_redactor_factory(nullptr);
     live_session_ = nullptr;
     ai_stopped_ = nullptr;
@@ -1178,6 +1185,11 @@ BusGiven DriverSessionManager::bus_given(std::uint64_t bus_session) const {
 
 void DriverSessionManager::configure_adapter_context(Runtime& rt) {
     if (!rt.adapter) return;
+    rt.adapter->set_served_tools_lookup([this, session_id = rt.snap.config.session_id]() -> std::set<std::string> {
+        const auto it = sessions_.find(session_id);
+        if (!served_tools_ || it == sessions_.end() || !it->second.snap.config.include_project_tools) return {};
+        return served_tools_(it->second.snap.config);
+    });
     if (rt.snap.config.harness == Harness::Codex && !rt.snap.vendor_session_id.empty())
         rt.adapter->bind_codex_thread(rt.snap.vendor_session_id);
     if (!rt.snap.vendor_session_id.empty()) rt.adapter->bind_loaded_session(rt.snap.vendor_session_id);
@@ -1803,6 +1815,9 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
     lopts.wall.keep_out = rt.snap.config.keep_out;
     lopts.wall.deny_write = rt.snap.config.deny_write;
     if (rt.snap.config.net_tcp.has_value()) lopts.wall.net_tcp = *rt.snap.config.net_tcp;
+    if (git_settings_source_) {
+        if (Status gs = git_settings_source_(rt.snap.config, admin, lopts.wall.git); !gs.is_ok()) return gs;
+    }
     // Take only the named environment values the harness uses. A walled PATH and SHELL name directories its wall reads.
     {
         std::vector<std::string> reach = walled_system_reach_;
@@ -2249,7 +2264,8 @@ Status DriverSessionManager::advance_codex_boot(Runtime& rt, std::string_view li
         const bool replays = rt.snap.config.harness != Harness::Muse ||
                              (loading && rt.codex_boot == Runtime::CodexBoot::OpenThread);
         if (!asked.empty() && !doc.get("id") && replays &&
-            !(rt.snap.config.harness == Harness::Grok && asked == "_x.ai/models/update")) {
+            !(rt.snap.config.harness == Harness::Grok && asked == "_x.ai/models/update") &&
+            !(rt.snap.config.harness == Harness::Muse && asked == "mcpServer/forfeited")) {  // no replay (tool_link.h)
             return Status::ok();
         }
         const std::string method = open_method(rt.snap.config.harness, loading);
@@ -2406,6 +2422,7 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
         return Status::refused("cannot open turn while driver is down or held for sign-in");
     }
     end_refused_driver(rt);  // sign_in.cpp: a turn never opens on a driver that holds a refused login
+    if (!adopt) replace_host_without_tools(rt);
     // The harness's own turn runs already: a setting waits for the next turn, never ending the driver under it.
     if (!adopt) {
         if (Status as = apply_settings(rt); !as.is_ok()) return as;
@@ -2704,6 +2721,7 @@ Status DriverSessionManager::drain_queue_internal(Runtime& rt, std::uint64_t now
         // still have the prompt, so that neither a refused start nor a server that dies here can lose it. The prompt also
         // stays at the front while a start waits for what it needs (start_gate.cpp).
         end_refused_driver(rt);
+        replace_host_without_tools(rt);
         if (Status as = apply_settings(rt); !as.is_ok()) return as;
         if (boots_before_prompt(rt.snap.config.harness) || !rt.snap.driver_alive || rt.proc == nullptr ||
             launch_key(rt.snap.config) != rt.started_key || start_refused(rt.snap.config) || owes_unread_definition(rt)) {
@@ -3012,6 +3030,7 @@ void DriverSessionManager::sync_steer_tracking(Runtime& rt) {
 Status DriverSessionManager::push_pending_steers(Runtime& rt, std::uint64_t now_ms) {
     if (rt.snap.open_turn == 0 || !rt.proc || rt.closing_since_ms) return Status::ok();
     if (rt.muse_model_req != 0) return Status::ok();  // the turn has not begun in Muse (muse_host.cpp)
+    if (rt.adapter->end_waits()) return Status::ok();  // it is over in the harness: what comes now is the next turn's
     if (!rt.unsent_prompt.empty()) {
         // The turn's own prompt first, once Claude's own turn has ended.
         if (rt.adapter->prompt_waits()) return Status::ok();
@@ -3269,6 +3288,19 @@ Status DriverSessionManager::steer_open_turn(const std::string& session_id, std:
     return persist_session(rt.snap);
 }
 
+bool DriverSessionManager::person_waits_behind_turn(const std::string& session_id) const {
+    const auto it = sessions_.find(session_id);
+    if (it == sessions_.end()) return false;
+    const Runtime& rt = it->second;
+    if (!harness_queues(rt.snap.config.harness) || rt.snap.open_turn == 0) return false;
+    const auto& queue = rt.snap.queue;
+    if (std::any_of(queue.begin(), queue.end(), [](const auto& q) { return !q.is_peer && !q.is_wake; })) return true;
+    const auto& steers = rt.snap.pending_steers;
+    return std::any_of(steers.begin(), steers.end(), [&rt](const auto& s) {
+        return s.person && (!rt.adapter || rt.adapter->refused_steers().count(s.steer_id) == 0);
+    });
+}
+
 Status DriverSessionManager::stop_and_clear_queue(const std::string& session_id) {
     auto it = sessions_.find(session_id);
     if (it == sessions_.end()) return Status::not_found("unknown session: " + session_id);
@@ -3362,7 +3394,9 @@ Status DriverSessionManager::blank_slate(const std::string& session_id, DriverBl
     const bool own_turn = rt.adapter && rt.adapter->own_turn_running();
     if (rt.adapter && rt.snap.open_turn == 0) rt.adapter->quell_own_turn();
     drop_unsent_prompt(rt);
-    if (rt.muse_model_req != 0 && rt.snap.child_count == 0) {
+    // The open turn has not begun in Muse: a turn that runs there is Muse's own, dropped and stopped as on any stopped AI.
+    if (rt.muse_model_req != 0) rt.adapter->quell_own_turn();
+    if (rt.muse_model_req != 0 && rt.snap.child_count == 0 && !own_turn) {
         rep.turn_stopped = true;  // nothing runs in Muse yet (drop_unsent_prompt)
     } else if ((rt.snap.open_turn != 0 || rt.snap.child_count > 0 || own_turn) && rt.proc && rt.adapter && !rt.closing_since_ms &&
         !rt.proc->poll_exit().exited) {
@@ -3469,7 +3503,11 @@ Status DriverSessionManager::stop_open_turn(const std::string& session_id) {
     Runtime& rt = it->second;
     if (rt.snap.open_turn == 0 || !rt.proc || rt.closing_since_ms) return Status::ok();
     drop_unsent_prompt(rt);
-    if (rt.muse_model_req != 0) return Status::ok();
+    if (rt.muse_model_req != 0) {
+        const bool own_turn = rt.adapter->own_turn_running();
+        rt.adapter->quell_own_turn();
+        if (!own_turn) return Status::ok();  // nothing runs in Muse yet
+    }
     arm_stop_deadline(rt);
     const std::string line = rt.adapter->encode_stop(rt.next_req_id++, rt.snap.open_turn, rt.snap.vendor_session_id);
     return rt.proc->write_line(line);
@@ -3523,7 +3561,7 @@ Status DriverSessionManager::take_driver_wake(Runtime& rt, std::string prompt, s
     const bool adopts = rt.adapter && rt.adapter->adopts_own_turn();
     const bool stopped = !stop_rule::opensByItself(rt.snap.stopped_by_person) || rt.snap.await_person;
     if (stopped || held_for_sign_in(rt) || rt.closing_since_ms || rt.snap.open_turn != 0 || !rt.snap.queue.empty()) {
-        if (adopts) rt.adapter->quell_own_turn();
+        if (adopts && (stopped || !rt.adapter->keeps_own_turn_untaken())) rt.adapter->quell_own_turn();
         // The person stopped the AI: a turn its harness begins itself is stopped too (v1 driver.ts stopOwn).
         if (adopts && stopped && rt.proc && !rt.closing_since_ms && rt.adapter->own_turn_running())
             (void)rt.proc->write_line(rt.adapter->encode_stop(rt.next_req_id++, 0, rt.snap.vendor_session_id));
@@ -4469,6 +4507,7 @@ Status DriverSessionManager::poll_session(const std::string& session_id, int tim
             if (!grace_spent) return Status::ok();
         }
         if (ex.exited) rt.snap.last_exit_status = ex.status;
+        rt.host_exited = !rt.upgrade_ending;
         // The driver is gone: its stderr's last lines are read and redacted to the end, for the cause (row 2.12).
         drain_stderr(rt, session_id, true);
         const std::string said = stderr_ends(rt);
@@ -4565,7 +4604,9 @@ void DriverSessionManager::compose_startup_text(Runtime& rt, bool admin) const {
     }
     rt.standing_text = text;
     // The lines on the AI's own tools come last (driver.py:1766-1791), and are not a sub-agent's.
-    text += compose_startup_context(c.harness, {}, {}, c.project_dir, c.include_project_tools, false);
+    const bool child_batches = c.harness == Harness::Grok && c.include_project_tools && served_tools_ &&
+                               served_tools_(c).count(std::string(grok_batch::kToolName)) > 0;
+    text += compose_startup_context(c.harness, {}, {}, c.project_dir, c.include_project_tools, false, child_batches);
     text += child_choice_line(c.harness);
     if (claude && c.native_bus_sender) {
         text += "\nPeer messages arrive in chat. Use nexus_bus_send to send or reply as yourself. Keep routine sends "
@@ -4643,6 +4684,37 @@ void DriverSessionManager::stop_for_wall_change(Runtime& rt) {
         rt.snap.last_return_notice = "RETURNED: your driver was restarted because what its wall depends on changed.";
     }
     (void)persist_session(rt.snap);
+}
+
+void DriverSessionManager::replace_host_without_tools(Runtime& rt) {
+    if (!rt.proc || !rt.adapter || rt.snap.open_turn != 0 || rt.closing_since_ms ||
+        rt.codex_boot != Runtime::CodexBoot::Ready || !rt.adapter->tool_link().lost(last_now_ms_))
+        return;
+    // Only a host kept from an earlier turn (v1 Turn.run, `if kept`): one that lost its tools as it started runs its turn, or
+    // the next would be replaced for the same cause, and the prompt never sent.
+    if (!rt.finished_since_start) return;
+    // What the harness said in a turn of its own is shown first, in the turn that opens now: the next one replaces it.
+    if (rt.adapter->own_turn_running() || !rt.adapter->held_own_turn_lines().empty()) return;
+    const std::string cause = rt.adapter->tool_link().cause();
+    log_line("nexus drivers[" + rt.snap.config.session_id + "]: starting a new host for this turn: the last one's nexus "
+             "tools were down (" + cause + ")");
+    const bool had_work = rt.snap.child_count > 0;
+    stop_for_wall_change(rt);
+    rt.tool_note = std::make_shared<ToolNote>(ToolNote{ToolLink::new_host_note(cause)});
+    if (had_work && rt.snap.return_owed > 0) {
+        rt.snap.last_return_notice = "RETURNED: your driver was restarted because its connection to the nexus tools could not "
+                                     "be brought back.";
+        (void)persist_session(rt.snap);
+    }
+}
+
+std::shared_ptr<ToolNote> DriverSessionManager::tool_note(const std::string& session_id) const {
+    const auto it = sessions_.find(session_id);
+    if (it == sessions_.end() || !it->second.adapter) return nullptr;
+    // One of this host's own is the later one.
+    const auto& own = it->second.adapter->tool_link().note();
+    const auto& note = own ? own : it->second.tool_note;
+    return note && !note->given ? note : nullptr;
 }
 
 void DriverSessionManager::begin_hook_launch(Runtime& rt) {

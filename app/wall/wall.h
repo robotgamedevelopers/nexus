@@ -67,6 +67,11 @@ public:
 };
 
 // Pre-flight wall floor for directory grants (`src/policy/host.cpp` `wallFloor` semantics).
+// Whether `path` is, or is in, a push guard's folder of `nexus_dir` (~/.nexus): <nexus_dir>/push-guard or
+// <nexus_dir>/<a folder>/push-guard, where a link to one may lead; not in a folder of the AIs' own or of secrets. Every
+// walled git reads it (app/engine/git_grant.h) and none writes it. Without case.
+[[nodiscard]] bool push_guard_place(const std::string& path, const std::string& nexus_dir);
+
 [[nodiscard]] std::vector<std::string> wall_floor(const std::vector<std::string>& paths, const std::string& ai_home,
                                     const std::string& login_home, const std::vector<std::string>& extra_protected = {},
                                     std::vector<std::string>* dropped = nullptr);
