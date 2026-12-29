@@ -113,9 +113,10 @@ bus::WakeDeliveryOutcome EngineBusWakeSink::deliver(const bus::WakeDeliveryReque
                                 req.includes_self_wake && req.peer_mail};
     if (!replay && snap->open_turn != 0) {
         if (req.is_turn_open_steer) {
-            bool delivery_uncertain = false;
-            const auto st = drivers_.steer_bus_turn(sid, req.prompt, give, req.bus_shown, &delivery_uncertain);
-            if (delivery_uncertain) {
+            using Failure = drivers::DriverSessionManager::SteerFailure;
+            Failure failure = Failure::Other;
+            const auto st = drivers_.steer_bus_turn(sid, req.prompt, give, req.bus_shown, &failure);
+            if (failure == Failure::Uncertain) {
                 out.kind = bus::WakeDeliveryOutcome::Kind::DispatchedPendingConfirm;
                 out.detail = "steer delivery could not be confirmed for driver session " + sid;
                 return out;
@@ -128,6 +129,8 @@ bus::WakeDeliveryOutcome EngineBusWakeSink::deliver(const bus::WakeDeliveryReque
             }
             out.kind = bus::WakeDeliveryOutcome::Kind::BusyRetryLater;
             out.detail = st.message();
+            if (failure == Failure::TooLarge && req.message_ids.size() > 1)
+                out.split = bus::WakeDeliveryOutcome::Split::Oldest;
             return out;
         }
         out.kind = bus::WakeDeliveryOutcome::Kind::BusyRetryLater;

@@ -2071,12 +2071,18 @@ DispatchReport BusEngine::dispatch_session(std::uint64_t session_id) {
 DispatchReport BusEngine::dispatch_session(std::uint64_t session_id, DispatchScratch& scratch, bool replay_only) {
     ReplayRetry fallback;
     auto report = dispatch_batch(session_id, scratch, replay_only, fallback);
-    if (!fallback.order) return report;
-    // The driver rejected the combined line before taking it. Retry a prefix
-    // once, with a fresh attempt and all gates.
-    auto retry = dispatch_batch(session_id, scratch, replay_only, fallback);
-    retry.attempted_messages += report.attempted_messages;
-    return retry;
+    std::size_t attempted = report.attempted_messages;
+    using Split = WakeDeliveryOutcome::Split;
+    auto applied = Split::None;
+    // A committed refusal can first select an ownership prefix, then its oldest item.
+    // Never repeat a split that made no further progress.
+    while (fallback.order && applied != Split::Oldest && fallback.split != applied) {
+        applied = fallback.split;
+        report = dispatch_batch(session_id, scratch, replay_only, fallback);
+        attempted += report.attempted_messages;
+    }
+    report.attempted_messages = attempted;
+    return report;
 }
 
 DispatchReport BusEngine::dispatch_batch(std::uint64_t session_id, DispatchScratch& scratch, bool replay_only,

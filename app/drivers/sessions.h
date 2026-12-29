@@ -531,12 +531,14 @@ public:
     Status begin_mcp_wait(const std::string& session_id, std::string call_id, std::string tool_name = "mcp");
     Status finish_mcp_wait(const std::string& session_id, std::string_view call_id);
 
+    enum class SteerFailure { Other, Uncertain, TooLarge };
+
     // Sends mid-turn steer (`steer` feature); when `person == true` on a prompt-queuing harness blocked in MCP,
     // immediately preempts the MCP wait with a fast yield notice without sending `session/cancel`.
     Status steer_open_turn(const std::string& session_id, std::string text, bool person = true,
                            std::string* yield_notice_out = nullptr, std::uint64_t now_ms = 0,
                            std::optional<std::vector<std::string>> bus_shown = std::nullopt,
-                           bool* delivery_uncertain = nullptr, std::size_t queued_person_parts = 0);
+                           SteerFailure* failure = nullptr, std::size_t queued_person_parts = 0);
 
     static constexpr std::string_view kSplitBeforeQueue = "mixed wake needs separate queue entries";
     static constexpr std::string_view kPromptLineTooLarge = "prompt line exceeds harness max write line bytes";
@@ -550,7 +552,7 @@ public:
                              bool* delivery_uncertain = nullptr);
     Status steer_bus_turn(const std::string& session_id, std::string text, const BusGive& give,
                           std::optional<std::vector<std::string>> bus_shown = std::nullopt,
-                          bool* delivery_uncertain = nullptr);
+                          SteerFailure* failure = nullptr);
     BusGiven bus_given(std::uint64_t bus_session) const;
     bool has_queued_bus_attempt(std::uint64_t attempt) const;
     std::vector<std::uint64_t> cut_gives(const std::string& session_id) const;

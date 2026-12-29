@@ -123,9 +123,10 @@ Status DriverSessionManager::queue_into_turn(Runtime& rt, const std::string& ses
     const std::uint64_t turn = rt.snap.open_turn;
     const bool was_peer = rt.snap.open_turn_is_peer;
     if (parts == 0) return Status::refused(std::string(kSteerLineTooLarge));
-    bool uncertain = false;
+    SteerFailure failure = SteerFailure::Other;
     const Status ss = steer_open_turn(session_id, text, /*person=*/true, nullptr, now_ms, std::nullopt,
-                                      &uncertain, parts);
+                                      &failure, parts);
+    const bool uncertain = failure == SteerFailure::Uncertain;
     // Ownership leaves the queue with write intent. An ambiguous write cannot restore the originals.
     written = uncertain || rt.adapter->in_flight_steers().count(steer_id) != 0;
     if (!written) return ss;

@@ -6307,12 +6307,19 @@ void test_pr1280_record_cap_steer_escape_and_wake() {
         CHECK(r.mgr->submit_prompt("s", "first").is_ok());
         const std::size_t writes = r.host.last->written.size();
         const std::string quotes((proto::kMaxLineBytes / 2) + 1024, '"');
-        Status st = r.mgr->steer_open_turn("s", quotes, true, nullptr, 1500);
-        CHECK(!st.is_ok() && st.code() == st::Status::Code::Refused);
+        using Failure = DriverSessionManager::SteerFailure;
+        Failure failure = Failure::Other;
+        Status st = r.mgr->steer_bus_turn("s", quotes, BusGive{1, 1, true}, std::nullopt, &failure);
+        CHECK(!st.is_ok() && st.code() == st::Status::Code::Refused && failure == Failure::TooLarge);
         CHECK(r.snap().pending_steers.empty());
         CHECK(r.host.last->written.size() == writes);
         CHECK(r.mgr->steer_open_turn("s", "small steer", true, nullptr, 1600).is_ok());
         CHECK(r.host.last->written.size() == writes + 1);
+
+        r.host.fail_writes = true;
+        st = r.mgr->steer_bus_turn("s", "a write can fail for another reason", BusGive{1, 2, true}, std::nullopt,
+                                   &failure);
+        CHECK(!st.is_ok() && failure != Failure::TooLarge);
     }
 
     // Wake whose write fails: one try this event, then it is kept as the held wake; the next poll sends it.

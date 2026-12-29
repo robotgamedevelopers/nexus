@@ -1461,10 +1461,9 @@ Status DriverSessionManager::submit_bus_prompt(const std::string& session_id, st
 }
 
 Status DriverSessionManager::steer_bus_turn(const std::string& session_id, std::string text, const BusGive& give,
-                                            std::optional<std::vector<std::string>> bus_shown, bool* delivery_uncertain) {
+                                            std::optional<std::vector<std::string>> bus_shown, SteerFailure* failure) {
     BusGiveScope scope(bus_give_, bus_give_session_, give, session_id);
-    return steer_open_turn(session_id, std::move(text), /*person=*/false, nullptr, 0, std::move(bus_shown),
-                           delivery_uncertain);
+    return steer_open_turn(session_id, std::move(text), /*person=*/false, nullptr, 0, std::move(bus_shown), failure);
 }
 
 BusGiven DriverSessionManager::bus_given(std::uint64_t bus_session) const {
@@ -3760,8 +3759,12 @@ Status DriverSessionManager::push_pending_steers(Runtime& rt, std::uint64_t now_
 Status DriverSessionManager::steer_open_turn(const std::string& session_id, std::string text, bool person,
                                              std::string* yield_notice_out, std::uint64_t now_ms,
                                              std::optional<std::vector<std::string>> bus_shown,
-                                             bool* delivery_uncertain, std::size_t queued_person_parts) {
-    if (delivery_uncertain) *delivery_uncertain = false;
+                                             SteerFailure* failure, std::size_t queued_person_parts) {
+    if (failure) *failure = SteerFailure::Other;
+    const auto refuse_size = [&] {
+        if (failure) *failure = SteerFailure::TooLarge;
+        return Status::refused(std::string(kSteerLineTooLarge));
+    };
     auto it = sessions_.find(session_id);
     if (it == sessions_.end()) return Status::not_found("unknown session: " + session_id);
     Runtime& rt = it->second;
@@ -3788,7 +3791,7 @@ Status DriverSessionManager::steer_open_turn(const std::string& session_id, std:
         return Status::refused("held for credits: another AI's message waits for the reset");
     }
     if (text.size() > max_write_line_bytes(rt.snap.config.harness)) {
-        return Status::refused(std::string(kSteerLineTooLarge));
+        return refuse_size();
     }
     {
         // The line this steer would be written as (escaping can make it several times the text), with the widest
@@ -3803,7 +3806,7 @@ Status DriverSessionManager::steer_open_turn(const std::string& session_id, std:
             rt.adapter->forget_unsent_steer(probe_id);
         }
         if (probe.size() > max_write_line_bytes(rt.snap.config.harness)) {
-            return Status::refused(std::string(kSteerLineTooLarge));
+            return refuse_size();
         }
     }
     if (bus_shown) {
@@ -3818,7 +3821,7 @@ Status DriverSessionManager::steer_open_turn(const std::string& session_id, std:
         return Status::refused("the queued prompts are not ready to steer");
     }
     if (waits && !queued_prompt_fits(rt, scrub_text(text), !person)) {
-        return Status::refused(std::string(kSteerLineTooLarge));
+        return refuse_size();
     }
 
     rt.snap.last_steer_sent_cancel = false;
@@ -3924,7 +3927,7 @@ Status DriverSessionManager::steer_open_turn(const std::string& session_id, std:
     const bool peer_before_dispatch = rt.snap.open_turn_is_peer;
     std::uint64_t uncertain_steer = 0;
     Status ds = push_pending_steers(rt, now_ms, &uncertain_steer);
-    if (delivery_uncertain && uncertain_steer == sid) *delivery_uncertain = true;
+    if (failure && uncertain_steer == sid) *failure = SteerFailure::Uncertain;
     if (!ds.is_ok()) {
         // The caller is told this steer failed, so it must not stay pending for a later push to deliver.
         const bool never_sent = drop_this_steer();
@@ -3940,7 +3943,7 @@ Status DriverSessionManager::steer_open_turn(const std::string& session_id, std:
     if (rt.adapter->refused_steers().count(sid) != 0) {
         // Its line was over the cap when written (a pasted image grew since the check above): never sent.
         if (Status ps = take_back_given(rt.snap, give); !ps.is_ok()) return ps;
-        return Status::refused(std::string(kSteerLineTooLarge));
+        return refuse_size();
     }
     // The steer is in the driver (or waits behind the one in flight, as before). Its dispatch changes the record only
     // when a person's steer ends a peer's part of the turn (the reply sealed before it), or when it is another AI's
