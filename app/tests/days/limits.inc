@@ -111,12 +111,12 @@ auto watch = server.store().watch({"driver_session", sid}, [&](const store::Watc
         if (ev.key != sid || !drivers::decode_session_record(ev.value, s).is_ok()) continue;
         ++step;
         std::cerr << "MOVE " << step << " " << s.config.account << " wait=" << static_cast<int>(s.limit.waits)
-                  << " next=" << bool(s.next_account) << " turn=" << s.open_turn << " q=" << s.queue.size() << std::endl;
+                  << " pinned=" << s.account_pinned << " next=" << bool(s.next_account) << " turn=" << s.open_turn << " q=" << s.queue.size() << std::endl;
         if (!after && probe && seed == 200 + step) std::raise(SIGKILL);
     }
 });
 if (!after && seed != 101) {
-    if (seed >= 118 && seed <= 125) {
+    if (seed >= 118 && seed <= 127) {
 #include "timing.inc"
     }
     auto refuse = [&](const S &target) {
