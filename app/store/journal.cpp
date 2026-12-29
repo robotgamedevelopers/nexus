@@ -726,7 +726,14 @@ Status Journal::commit_batch(std::uint64_t seq, std::uint16_t min_reader_major, 
     Status ready = fs_.ready_to_commit();
     if (!ready.is_ok()) return ready;
     Status room = log_->check_disk_headroom(kBatchHeaderBytes + payload.size(), kFloorBytes);
-    if (!room.is_ok()) return room;
+    if (!room.is_ok()) {
+        // Some store callers stage changes in memory before asking us to commit.
+        // Stop serving so they cannot act on a change that never reached the journal.
+        failed_ = true;
+        const auto why = room.message() + " Reopen the store before accepting more writes.";
+        std::fprintf(stderr, "nexus-server: %s\n", why.c_str());
+        return Status::failed(why);
+    }
 
     encode_batch_into(seq, min_reader_major, op_count, payload, batch_scratch_);
     if (fault_ == Fault::SplitWrite) {
