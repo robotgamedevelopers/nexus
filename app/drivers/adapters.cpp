@@ -2027,6 +2027,8 @@ std::vector<HarnessAdapter::UntakenSteer> HarnessAdapter::take_untaken_steers() 
     claude_untaken_steers_.clear();
     for (auto& r : refused_untaken_) out.push_back(std::move(r));
     refused_untaken_.clear();
+    // In the order they were sent, whichever was refused first (v1's queue keeps it, supervisor.cpp:1684-1730).
+    std::stable_sort(out.begin(), out.end(), [](const auto& a, const auto& b) { return a.steer_id < b.steer_id; });
     return out;
 }
 

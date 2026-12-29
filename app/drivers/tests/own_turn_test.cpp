@@ -282,6 +282,23 @@ void a_failed_turn_gives_back_what_grok_never_answered() {
     CHECK(r.snap().open_turn == 0 && r.count("MAIL-FROM-BO") == 2);
 }
 
+// Of two messages written into the turn the second is refused, and the first never answered: both come back as they were sent.
+void untaken_messages_keep_their_order() {
+    Rig r(Harness::Grok);
+    const std::uint64_t first = r.person("work");
+    CHECK(r.mgr->steer_bus_turn("s", "MAIL-ONE", BusGive{17, 42}).is_ok());
+    r.poll();
+    CHECK(r.mgr->steer_bus_turn("s", "MAIL-TWO", BusGive{17, 43}).is_ok());
+    r.poll();
+    CHECK(r.count("MAIL-ONE") == 1 && r.count("MAIL-TWO") == 1);
+    r.refuse("_x.ai/interject", R"({"code":-32603,"message":"No."})");
+    r.refuse("session/prompt", R"({"code":-32603,"message":"Internal error"})");
+    r.now += 6000;
+    for (int i = 0; i < 3; ++i) r.poll();
+    CHECK(r.snap().open_turn == first + 1 && r.snap().opening_give == 42);
+    CHECK(r.snap().queue.size() == 1 && r.snap().queue.front().give == 43);
+}
+
 // The previous turn's notification cannot name a pending steer for the new turn.
 void codex_waits_for_the_steered_turn() {
     Rig r(Harness::Codex);
@@ -1081,6 +1098,7 @@ int main(int argc, char** argv) {
     RUN(a_steer_antigravity_refuses_goes_back(true));
     RUN(a_steer_antigravity_refuses_goes_back(true, "The driver failed the turn: late"));
     RUN(a_failed_turn_gives_back_what_grok_never_answered());
+    RUN(untaken_messages_keep_their_order());
     RUN(antigravitys_cut_prompt_fails_the_turn_after_its_steer());
     RUN(antigravity_ignores_an_old_steer_success());
     RUN(antigravity_ignores_an_old_prompt_end());
