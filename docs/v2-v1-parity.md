@@ -222,3 +222,14 @@ account's home, its cairns, its temporary directory, or another directory it is 
 |---|---|---|
 | Such an entry | the AI starts. Its own directory stays readable inside the kept-out place (Claude's driver); for the harnesses that work in `project_shell`, the shell is refused | the AI does not start, on every system, and neither does its sign-in or a look at its usage. Its tab says in one line which entry and which directory contradict each other. Glenn, 2026-12-29: "this is not a real condition. in this circumstance, the AI should fail to load." and "it's a misconfiguration." (`app/wall/kept_out.h`) |
 | An entry inside a directory of the AI's own | denied there | the same on macOS. The Linux wall cannot hold a hole in a grant, so the start is refused there |
+
+## `nexus_bus_status` start and restart in v2
+
+As v1.0.80 (`src/server/drivers.cpp` `adminStart`, `adminRestart`), in `app/engine/admin_mend.cpp` and `app/drivers/admin_mend.cpp`, but:
+
+| What | v1 | v2 |
+|---|---|---|
+| The driver of an AI that is restarted | ended at its first idle point, or at the stop's deadline | ended at once, as the person's `/restart` ends it |
+| A message in the turn that ends, not known to be taken in | given to the fresh driver, whatever the harness | the same for Claude and Antigravity. The others say nothing of what they took in, so a message written to them is taken for read |
+| `(stalled: no output since ... min)` in the answer | said | not said |
+| Muse's sub-agents are told of `nexus_reserve` | yes | not while v2 refuses every call of it |

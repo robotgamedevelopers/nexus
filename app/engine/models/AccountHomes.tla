@@ -74,6 +74,16 @@ Switch(t, b) ==
     /\ files' = IF Fault = "copy" THEN [files EXCEPT ![Home(b)] = files[Home(acct[t])]] ELSE files
     /\ UNCHANGED seen
 
+\* The same for an AI that had a turn: it is told to go on, so its next driver starts in the same step, where none that left
+\* `b` still ends (else that start is Prompt's, later).
+SwitchGoesOn(t, b) ==
+    /\ Fault = "none" /\ b # acct[t] /\ run[t] # "turn"
+    /\ run[t] = "idle" => old[t] = "no"
+    /\ files[Home(b)] # None /\ \A u \in Tabs : old[u] # b
+    /\ acct' = [acct EXCEPT ![t] = b] /\ run' = [run EXCEPT ![t] = "turn"]
+    /\ old' = IF run[t] = "idle" THEN [old EXCEPT ![t] = acct[t]] ELSE old
+    /\ UNCHANGED <<files, seen, mem>>
+
 \* The driver that was asked to end has: it stored what it held.
 Ended(t) ==
     /\ old[t] # "no" /\ old' = [old EXCEPT ![t] = "no"]
@@ -92,7 +102,7 @@ Restart ==
 
 Next ==
     \/ \E a \in Accounts : SignIn(a)
-    \/ \E t \in Tabs : Prompt(t) \/ Answer(t) \/ Renew(t) \/ Store(t) \/ Ended(t) \/ \E b \in Accounts : Switch(t, b)
+    \/ \E t \in Tabs : Prompt(t) \/ Answer(t) \/ Renew(t) \/ Store(t) \/ Ended(t) \/ \E b \in Accounts : Switch(t, b) \/ SwitchGoesOn(t, b)
     \/ Restart
 Spec == Init /\ [][Next]_vars
 

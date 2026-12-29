@@ -80,6 +80,9 @@ private:
 
 class SecretService {
 public:
+    // The names of an AI's own secrets (VaultSecretKeeper::entries), none for one that never had a seat. False when its
+    // vault could not be read.
+    bool own_names(const std::string& ai, const std::string& account, std::vector<std::string>& names) const;
     struct Env {
         store::Store* store = nullptr;
         vault::VaultStore* vault = nullptr;

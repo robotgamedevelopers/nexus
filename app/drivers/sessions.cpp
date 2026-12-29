@@ -1741,6 +1741,7 @@ void DriverSessionManager::configure_adapter_context(Runtime& rt) {
     if (!rt.snap.vendor_session_id.empty()) rt.adapter->bind_loaded_session(rt.snap.vendor_session_id);
     rt.adapter->set_image_scope(
         CodexImageScope{rt.snap.config.project_dir, rt.snap.config.account_home, rt.snap.config.keep_out});
+    rt.adapter->set_images_first(static_cast<bool>(image_fitter_));
     rt.adapter->set_ignore_manage_subagents_kill(faults_.ignore_manage_subagents_kill);
     rt.adapter->set_unbounded_queue_steers(faults_.unbounded_queue_steers);
     AgentParentContext ctx;
@@ -3280,7 +3281,7 @@ bool DriverSessionManager::queued_prompt_fits(const Runtime& rt, std::string_vie
     // its conversation goes with this one.
     const std::string line = turn_line(rt, rt.snap.note_owed + rt.snap.summary_text + std::string(prompt), proto::kMaxTurn,
                                        proto::kMaxInteger, false, is_peer);
-    return line.size() <= max_write_line_bytes(rt.snap.config.harness);
+    return line.size() + pictures_to_come(rt, prompt) <= max_write_line_bytes(rt.snap.config.harness);
 }
 
 bool DriverSessionManager::unwritten_work_fits(const Runtime& rt) const {
@@ -3346,7 +3347,15 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
     const auto replay_order = give ? give->replay_order : (queued ? queued->replay_order : 0);
     const bool shown = queued != nullptr && queued->shown;
     const bool command = queued != nullptr && queued->command;
-    if (rt.start_owed || rt.codex_boot != Runtime::CodexBoot::Ready || waits_to_start(rt)) {
+    const bool boots = rt.start_owed || rt.codex_boot != Runtime::CodexBoot::Ready || waits_to_start(rt);
+    // The pictures it names are read and fitted first (prompt_images.cpp): until then it is the queue's first, and what
+    // waits stays behind it (v1 driver.ts and backends.py with_images, before the prompt is written).
+    bool pictures = false;
+    if (!boots && !adopt && !is_wake && !command && names_incoming(prompt)) {
+        prompt = scrub_text(prompt);
+        pictures = !images_ready(rt, prompt);
+    }
+    if (boots || pictures) {
         if (give && give->must_write_now) return Status::refused(std::string(kSplitBeforeQueue));
         std::string scrubbed = scrub_text(prompt);
         if (!queued_prompt_fits(rt, scrubbed, is_peer)) return Status::refused(std::string(kPromptLineTooLarge));
@@ -3365,7 +3374,9 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
         waits.timer_only = timer_only;
         waits.replay_order = replay_order;
         auto at = (is_wake || waits.resumes_stopped_session) ? rt.snap.queue.begin() : rt.snap.queue.end();
-        if (waits.restored_opener) {
+        if (pictures && queued != nullptr) {
+            at = rt.snap.queue.begin();     // where it was
+        } else if (waits.restored_opener) {
             at = rt.snap.queue.begin();
             if (at != rt.snap.queue.end() && at->is_wake) ++at;
         } else if (waits.replay_order != 0) {
@@ -3561,6 +3572,7 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
         rt.snap.transcript.push_back(
             SessionSnapshot::TranscriptItem{SessionSnapshot::TranscriptItem::Kind::UserPrompt, turn, scrub_text(prompt), is_peer});
     }
+    if (!adopt) images_given(rt, full_prompt, turn);
     rt.snap.go_on_owed = false;  // a turn opens: what was owed is settled (v1 writeNext)
     rt.snap.sign_in_go_on_owed = false;
     if (is_wake) rt.snap.wake_pending = false;
@@ -3755,6 +3767,8 @@ Status DriverSessionManager::drain_queue_internal(Runtime& rt, std::uint64_t now
     // with a notice the person sees, and the next one is tried, so it never holds up the prompts behind it.
     while (true) {
         settle_take(rt);
+        // Its pictures are being read: it goes when they are, and what waits stays behind it (prompt_images.cpp).
+        if (rt.images_job != 0 && !rt.snap.queue.empty() && rt.snap.queue.front().text == rt.images_prompt) return Status::ok();
         // What waits goes first; then a held wake, when nothing holds it any more (v1 Supervisor::tick).
         // With nothing waiting the account they chose is taken here too: a message another AI sends in this same tick asks
         // the holds of the account it goes to.
@@ -3832,9 +3846,11 @@ Status DriverSessionManager::drain_queue_internal(Runtime& rt, std::uint64_t now
         bool queue_restored = false;
         Status os = open_turn_internal(rt, next_p.text, next_p.is_wake, effective_now, turn_out, next_p.is_peer,
                                        &next_p, /*adopt=*/false, &queue_restored);
-        after_queued_open(rt, os.is_ok());
+        // One that waits for its pictures is the queue's first again: it has not opened.
+        const bool opened = os.is_ok() && (rt.snap.open_turn != 0 || next_p.command);
+        after_queued_open(rt, opened);
         if (os.is_ok() && next_p.command && rt.snap.open_turn == 0) continue;     // Codex takes it outside any turn
-        if (os.is_ok() && persons) settle_held_wakes(rt, effective_now);
+        if (opened && persons) settle_held_wakes(rt, effective_now);
         // An uncertain write consumes the turn even if its error cannot be stored. A
         // proven zero-byte write has already restored the prompt as part of its rollback.
         if (os.is_ok() || rt.snap.next_turn != next_turn || queue_restored) return os;
@@ -4331,6 +4347,8 @@ Status DriverSessionManager::push_pending_steers(Runtime& rt, std::uint64_t now_
     bool refused_any = false;
     while (!rt.snap.pending_steers.empty() && rt.adapter->can_dispatch_queued_steer(now_ms, rt.snap.open_turn)) {
         SessionSnapshot::PendingSteer& ps = rt.snap.pending_steers.front();
+        // Read and fitted first: those behind it wait, so the order holds (v1 driver.ts pushSteers).
+        if (!steer_images_ready(rt, ps.text)) break;
         const std::uint64_t steer_req_id = rt.next_req_id;
         std::string line;
         if (rt.snap.config.harness == Harness::Mock) {
@@ -4420,6 +4438,11 @@ Status DriverSessionManager::push_pending_steers(Runtime& rt, std::uint64_t now_
         const std::uint64_t dispatched_id = ps.steer_id;
         const bool dispatched_person = ps.person;
         if (!dispatched_person) rt.snap.peer_steers_sent.push_back(ps);
+        if (names_incoming(ps.text)) {
+            const std::size_t before = rt.snap.transcript.size();
+            images_given(rt, ps.text, rt.snap.open_turn);
+            refused_any = refused_any || rt.snap.transcript.size() != before;
+        }
         rt.snap.pending_steers.pop_front();
         if (rt.snap.config.harness != Harness::Mock) ++rt.next_req_id;
         rt.adapter->set_has_pending_steers(!rt.snap.pending_steers.empty());
@@ -4493,7 +4516,7 @@ Status DriverSessionManager::steer_open_turn(const std::string& session_id, std:
                                              rt.snap.vendor_session_id, text);
             rt.adapter->forget_unsent_steer(probe_id);
         }
-        if (probe.size() > max_write_line_bytes(rt.snap.config.harness)) {
+        if (probe.size() + pictures_to_come(rt, text) > max_write_line_bytes(rt.snap.config.harness)) {
             return refuse_size();
         }
     }
@@ -4706,6 +4729,7 @@ Status DriverSessionManager::stop_and_clear_queue(const std::string& session_id)
     rt.snap.pending_steers.clear();
     if (rt.adapter) rt.adapter->set_has_pending_steers(false);
     rt.take = {};
+    forget_images(rt);
     rt.discard_steers_for_turn = rt.snap.open_turn;
     return stop_open_turn(session_id);
 }
@@ -4809,6 +4833,7 @@ Status DriverSessionManager::blank_slate_internal(const std::string& session_id,
         rt.adapter->stop_child_results(rt.snap.open_turn);
     }
     rt.take = {};
+    forget_images(rt);
     rt.discard_steers_for_turn = rt.snap.open_turn;
     // What runs: the open turn, and the sub-agents it started, are stopped at the harness (its interrupt). The
     // harness reports the turn's end and its children's count, as for any stop.
@@ -6300,7 +6325,11 @@ void DriverSessionManager::compose_startup_text(Runtime& rt, bool admin) const {
     }
     const bool claude = c.harness == Harness::Claude;
     std::string text = launcher_startup_text(rt.committed_prompt, c.project_dir);
-    if (c.native_bus_sender && !claude) {
+    // The tools its own endpoint serves, in this conversation: what it is told of them is true of any, stored or new.
+    const std::set<std::string> served = served_tools_ ? served_tools_(c) : std::set<std::string>{};
+    const bool sends = c.native_bus_sender || served.count("nexus_bus_send") != 0;
+    if (const std::string table = tool_table(served); !table.empty()) text += (text.empty() ? "" : "\n\n") + table;
+    if (sends && !claude) {
         text += "\nUse nexus_bus_send to send or reply as yourself. Keep routine sends and their receipts out of the "
                 "conversation unless the person asks.";
     }
@@ -6328,12 +6357,12 @@ void DriverSessionManager::compose_startup_text(Runtime& rt, bool admin) const {
     }
     rt.standing_text = text;
     // The lines on the AI's own tools come last (driver.py:1766-1791), and are not a sub-agent's.
-    const bool child_batches = c.harness == Harness::Grok && c.include_project_tools && served_tools_ &&
-                               served_tools_(c).count(std::string(grok_batch::kToolName)) > 0;
+    const bool child_batches = c.harness == Harness::Grok && c.include_project_tools &&
+                               served.count(std::string(grok_batch::kToolName)) > 0;
     text += compose_startup_context(c.harness, {}, {}, c.project_dir, c.include_project_tools, false, child_batches,
                                     grok_efforts(c).value_or(std::vector<std::string>{}));
     text += child_choice_line(c.harness);
-    if (claude && c.native_bus_sender) {
+    if (claude && sends) {
         text += "\nPeer messages arrive in chat. Use nexus_bus_send to send or reply as yourself. Keep routine sends "
                 "and their receipts out of the conversation unless the person asks.";
     }
@@ -6380,17 +6409,20 @@ std::string DriverSessionManager::launch_key(const SessionConfig& c, bool admin)
     if (c.net_tcp.has_value()) add_list(*c.net_tcp);
     // Whether the launch registers the shell guards' hook: a held driver started without it is stopped on adoption,
     // never adopted as if it asked nexus before each tool call.
-    add(guarded_launch(c, admin) ? "guarded" : "unguarded");
+    const GuardHooks hooks = guarded_launch(c, admin);
+    add(hooks == GuardHooks::All ? "guarded" : hooks == GuardHooks::LaterWork ? "later-work" : "unguarded");
     // A running driver keeps its launch profile. Bump this version when a wall change requires a fresh process.
     if (requires_engine_wall(c.harness, admin)) add("wall-v2");
     return k;
 }
 
-bool DriverSessionManager::guarded_launch(const SessionConfig& c, bool admin) const {
-    // The admin's Claude alone, which no wall holds. A walled seat's wall keeps it from ~/.ssh and from signalling any
+GuardHooks DriverSessionManager::guarded_launch(const SessionConfig& c, bool admin) const {
+    if (c.harness != Harness::Claude || !guard_judge_) return GuardHooks::None;
+    // All of them for the admin's Claude alone, which no wall holds. A walled seat's wall keeps it from ~/.ssh and from signalling any
     // process but its own (Seatbelt; Landlock from ABI 6, without which no seat starts); v1 judged its kills too, in that seat's own driver, but here the judgement runs in the
     // server every AI shares, and its input would be the seat's to craft.
-    return admin && c.harness == Harness::Claude && static_cast<bool>(guard_judge_);
+    // It is asked of the two tools whose work would outlive the person's stop, which no wall keeps, and which are known by name.
+    return admin ? GuardHooks::All : GuardHooks::LaterWork;
 }
 
 void DriverSessionManager::stop_for_wall_change(Runtime& rt) {
@@ -6470,7 +6502,7 @@ void DriverSessionManager::dispatch_hook_calls(const std::string& session_id, Ru
     if (!rt.adapter) return;
     // The version gate: a guarded Claude whose init says it cannot hold the hook closed (onFailure) is stopped before
     // it runs a tool. Its first tool call comes after its init, and waits on nexus's answer, refused below.
-    if (rt.adapter->guard_hooks() && !rt.guard_version_refused) {
+    if (rt.adapter->guard_hooks() == GuardHooks::All && !rt.guard_version_refused) {
         if (const auto& v = rt.adapter->claude_init_version(); v && !claude_holds_guard_hooks(*v)) {
             rt.guard_version_refused = true;
             rt.snap.last_turn_errored = true;
@@ -6486,7 +6518,11 @@ void DriverSessionManager::dispatch_hook_calls(const std::string& session_id, Ru
     for (auto& call : rt.adapter->take_hook_calls()) {
         // A launch nexus registered no hook with has none to ask about, and an id longer than any Claude gives is none
         // of its: refused on the spot, never judged, and nothing of the line is kept or logged.
-        if (!rt.adapter->guard_hooks() || call.request_id.size() > kMaxHookRequestIdBytes) {
+        // So is one a walled seat makes up, of a tool its hook does not name.
+        const GuardHooks hooks = rt.adapter->guard_hooks();
+        const bool asks = hooks == GuardHooks::All ||
+                          (hooks == GuardHooks::LaterWork && (call.foreign || std::find(std::begin(kLaterWorkTools), std::end(kLaterWorkTools), call.tool_name) != std::end(kLaterWorkTools)));
+        if (!asks || call.request_id.size() > kMaxHookRequestIdBytes) {
             if (rt.proc && call.request_id.size() <= kMaxHookRequestIdBytes) {
                 (void)rt.proc->write_line(claude_hook_answer_line(call.request_id, std::string("unjudged")));
             }
@@ -6509,6 +6545,7 @@ void DriverSessionManager::dispatch_hook_calls(const std::string& session_id, Ru
         g.launch = rt.hook_calls.launch();
         g.harness_pid = rt.proc ? rt.proc->pid() : 0;
         g.fallback_cwd = rt.snap.config.project_dir;
+        g.later_work_only = hooks == GuardHooks::LaterWork;
         g.call = std::move(call);
         if (guard_judge_) {
             guard_judge_(std::move(g));

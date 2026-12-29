@@ -218,6 +218,8 @@ void test_all_five_harnesses_receive_per_seat_endpoints() {
         CHECK(nexus_srv->get_str("type").value_or("") == "stdio");
         CHECK(nexus_srv->get_str("command").value_or("") == binding->mcp_command.command);
         CHECK(nexus_srv->get("args") != nullptr && nexus_srv->get("args")->as_array() != nullptr);
+        // Its tools are loaded from the start, and a call that is long silent is not ended (v1 driver.ts:553-555).
+        CHECK(nexus_srv->get_bool("alwaysLoad") == true && nexus_srv->get_i64("timeout") == 2147483647);
     }
 
     // ---- 2. Codex (initialize sessionMcp + -c mcp_servers.nexus.* + 27 approved tools + thread/start) ----

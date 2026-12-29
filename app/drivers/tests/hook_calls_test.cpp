@@ -6,6 +6,7 @@
 #include "agent_requests.h"
 #include "sessions.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <memory>
@@ -40,6 +41,8 @@ void test_wire() {
     // Fail closed: onFailure "block" (no answer, or one that does not read, refuses the call), above nexus's deadline.
     CHECK(claude_guard_hooks().dump() ==
           R"({"PreToolUse":[{"hookCallbackIds":["nexus_admin_guards"],"onFailure":"block","timeout":30}]})");
+    CHECK(claude_guard_hooks(GuardHooks::LaterWork).dump() ==
+          R"({"PreToolUse":[{"hookCallbackIds":["nexus_admin_guards"],"matcher":"CronCreate|RemoteTrigger","onFailure":"block","timeout":30}]})");
     CHECK(claude_holds_guard_hooks("2.1.322") && claude_holds_guard_hooks("2.1.400") && claude_holds_guard_hooks("2.2.0") &&
           claude_holds_guard_hooks("3.0.0"));
     CHECK(!claude_holds_guard_hooks("2.1.321") && !claude_holds_guard_hooks("1.9.999") && !claude_holds_guard_hooks("") &&
@@ -63,6 +66,9 @@ void test_wire() {
     // A tool whose input has no command (Read, Write): taken, with none.
     CHECK(parse_json(R"({"type":"control_request","request_id":"r9","request":{"subtype":"hook_callback","callback_id":"nexus_admin_guards","input":{"tool_name":"Read","tool_input":{"file_path":"/x"}}}})", doc).is_ok());
     CHECK(take_claude_hook_callback(doc, call) && call.request_id == "r9" && !call.command.has_value());
+    CHECK(call.paths.size() == 1 && call.paths[0].first == "file_path" && call.paths[0].second == "/x" && !call.durable);
+    CHECK(parse_json(R"({"type":"control_request","request_id":"r10","request":{"subtype":"hook_callback","callback_id":"nexus_admin_guards","input":{"tool_name":"CronCreate","tool_input":{"cron":"0 8 * * *","durable":true}}}})", doc).is_ok());
+    CHECK(take_claude_hook_callback(doc, call) && call.tool_name == "CronCreate" && call.durable && call.paths.empty());
 
     CHECK(claude_hook_answer_line("req-7", std::nullopt) ==
           R"({"response":{"request_id":"req-7","response":{},"subtype":"success"},"type":"control_response"})");
@@ -96,7 +102,7 @@ void test_ledger() {
 void test_adapter() {
     HarnessAdapter a(Harness::Claude);
     CHECK(a.encode_initialize(1).find("hooks") == std::string::npos);
-    a.set_guard_hooks(true);
+    a.set_guard_hooks(GuardHooks::All);
     const std::string init = a.encode_initialize(2);
     CHECK(init.find(R"("hooks":{"PreToolUse":[{"hookCallbackIds":["nexus_admin_guards"],"onFailure":"block","timeout":30}]})") !=
           std::string::npos);
@@ -173,7 +179,7 @@ struct Rig {
  */
 void test_hook_callback_beside_agent_requests() {
     HarnessAdapter a(Harness::Claude);
-    a.set_guard_hooks(true);
+    a.set_guard_hooks(GuardHooks::All);
     a.set_claude_permission_bypass(true);  // #2291's handler answers Claude's control requests for this launch
     a.set_served_tools({"nexus_project"});
     std::vector<proto::DriverMessage> evs;
@@ -256,21 +262,30 @@ void test_session_admin() {
 }
 
 void test_session_walled_and_unguarded() {
-    // A walled Claude is not guarded: its wall holds it, and its calls are the seat's to forge. One that names nexus's
-    // callback anyway is refused each time, never judged, and nothing of it is kept.
+    // A walled Claude's wall holds it, and its calls are the seat's to forge: it is asked of the two tools whose work would
+    // outlive the person's stop, and of no other. One of another tool that names nexus's callback anyway is refused each
+    // time, never judged, and nothing of it is kept.
     Rig r(true);
     r.mgr->set_wall_env_wrapper([](const SessionConfig& c, const HarnessLaunchOptions& lo, std::vector<std::string>& argv,
                                    std::vector<int>& fds, std::map<std::string, std::string>&) {
         return pass_through_wall(c, lo, argv, fds);
     });
     r.open("w", "walled");
-    CHECK(!r.registered());
+    CHECK(r.registered());
+    CHECK(std::any_of(r.written.begin(), r.written.end(), [](const auto& w) { return w.find(R"("matcher":"CronCreate|RemoteTrigger")") != std::string::npos; }));
     r.written.clear();
     r.host.enqueue_stdout_all(hook_line("req-1", "pkill -f x"));
     r.host.enqueue_stdout_all(hook_line("req-1", "pkill -f x", "hook_0"));
     CHECK(r.mgr->poll_session("w", 0, 1).is_ok());
     CHECK(r.judged.empty());
     CHECK(r.written.size() == 2 && r.written[0] == claude_hook_answer_line("req-1", std::string("unjudged")));
+    r.host.enqueue_stdout_all(R"({"type":"control_request","request_id":"req-2","request":{"subtype":"hook_callback","callback_id":"nexus_admin_guards","input":{"tool_name":"RemoteTrigger","tool_input":{}}}})");
+    CHECK(r.mgr->poll_session("w", 0, 2).is_ok());
+    CHECK(r.judged.size() == 1 && r.judged[0].later_work_only && r.judged[0].call.tool_name == "RemoteTrigger");
+    // One too old to hold the hook closed is no reason to stop a seat its wall holds.
+    r.host.enqueue_stdout_all(R"({"type":"system","subtype":"init","session_id":"vs-1","claude_code_version":"2.1.1"})");
+    CHECK(r.mgr->poll_session("w", 0, 3).is_ok());
+    CHECK(r.mgr->session("w")->last_error_code != "guard_claude_version");
 
     // The admin's harness pid is the spawned process's own, so its shells are below it; an id no Claude gives is not
     // kept.

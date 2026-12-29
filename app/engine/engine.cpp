@@ -9,6 +9,7 @@
 #include "app/engine/opening_notice.h"
 #include "app/window/draft_edit.h"
 #include "app/engine/outbound_tools.h"
+#include "app/engine/image_fitter.h"
 #include "app/engine/bus_wake_sink.h"
 #include "app/broker/json.h"
 #include "app/broker/project_shell.h"
@@ -2762,18 +2763,27 @@ Status UnifiedServerEngine::open_components(
         }
         return out;
     };
-    // A secret a call names for a play (nexus_fleet secrets): where nexus_secrets exec finds it, the server's seat and then
-    // the calling AI's own, and never an account's sign-in.
-    bcfg.directory.handed_secret = [this](const broker::CallerContext& caller, std::string_view name, std::string& out) {
+    // Where nexus_secrets exec and a play find a secret: the calling AI's own seat, then the server's. For the admin that is
+    // v1's order (tools/secrets/store_exec.go): its store's values are in the admin's seat, where the import puts them
+    // (app/migration/importer_secrets.cpp). An own seat that cannot be read is an error, not a seat without the name.
+    const auto own_then_server = [this](const std::string& ai, std::string_view name, vault::SecretBytes& out) {
+        vault::PqIdentity own;
+        auto st = vault_->load_local_identity(ai, own);
+        if (st.ok()) st = vault_->unwrap_secret(ai, ai, name, own, out);
+        if (st.code == vault::ErrorCode::secret_not_found || st.code == vault::ErrorCode::unknown_seat) {
+            st = vault_->unwrap_secret("server", "server", name, server_pq_id_, out);
+        }
+        return st;
+    };
+    bcfg.directory.own_secret_names = [this](const broker::CallerContext& caller, std::vector<std::string>& names) {
+        return secrets_ && secrets_->own_names(caller.ai_name, caller.account, names);
+    };
+    // A secret a call names for a play (nexus_fleet secrets), and never an account's sign-in.
+    bcfg.directory.handed_secret = [this, own_then_server](const broker::CallerContext& caller, std::string_view name,
+                                                           std::string& out) {
         if (!vault_ || vault::reserved_secret_name(name)) return false;
         vault::SecretBytes value;
-        auto st = vault_->unwrap_secret("server", "server", name, server_pq_id_, value);
-        if (st.code == vault::ErrorCode::secret_not_found) {
-            vault::PqIdentity own;
-            st = vault_->load_local_identity(caller.ai_name, own);
-            if (st.ok()) st = vault_->unwrap_secret(caller.ai_name, caller.ai_name, name, own, value);
-        }
-        if (!st.ok()) return false;
+        if (!own_then_server(caller.ai_name, name, value).ok()) return false;
         out = std::string(value.view_utf8());
         return true;
     };
@@ -2908,6 +2918,8 @@ Status UnifiedServerEngine::open_components(
         async_jobs_ = created_jobs;
     }
     default_async_conn_ = created_jobs->open_connection(0);
+    drivers_->set_image_fitter(make_image_fitter(created_jobs, host_image_fitter_config(*platform_wall_ptr, cfg_.state_dir),
+                                                 [this] { return bus_clock_ ? bus_clock_->now_ms() : 0ULL; }));
     active_async_conn_ = default_async_conn_;
     open_sign_ins(binaries, platform_wall_ptr, engine_env_for_drivers(cfg_.driver_env_override));
 
@@ -3085,6 +3097,11 @@ Status UnifiedServerEngine::open_components(
             if (own != roster_cairns_.end()) return own->second;
             const auto seat = seat_lookup_fn(caller.ai_name, active_async_conn_);
             return seat.has_value() && seat->rw_roots.size() > 1u ? seat->rw_roots[1] + "/cairns" : std::string();
+        };
+        bcfg.directory.resolve_harness_temp_dirs = [seat_lookup_fn, this](const broker::CallerContext& caller) {
+            const auto seat = seat_lookup_fn(caller.ai_name, active_async_conn_);
+            const auto* snap = seat.has_value() && drivers_ != nullptr ? drivers_->session(seat->session_id) : nullptr;
+            return snap == nullptr ? std::vector<std::string>{} : harness_shell_temp_dirs(snap->config.harness, seat->account_home);
         };
         bcfg.directory.resolve_ai_kept_out = [seat_lookup_fn, this](const broker::CallerContext& caller) {
             std::vector<std::string> kept;
@@ -3275,29 +3292,23 @@ Status UnifiedServerEngine::open_components(
 
     // Row 1.12: nexus_ssh and nexus_github run through the walled runner, as the caller's seat, off the loop. The
     // GitHub token comes from the server seat's vault and reaches gh only through the runner (broker_walled_run.h).
-    bcfg.broker_run = [this](const broker::CallerContext& caller, const broker::BrokerRunPlan& plan,
-                             broker::BrokerRunDone done, std::string& why) -> bool {
+    bcfg.broker_run = [this, own_then_server](const broker::CallerContext& caller, const broker::BrokerRunPlan& plan,
+                                              broker::BrokerRunDone done, std::string& why) -> bool {
         if (!walled_runner_) {
             why = "walled runner not open";
             return false;
         }
-        // nexus_secrets exec, as v1's (tools/secrets/store_exec.go): the login's store, which is the server's seat here, then
-        // the calling AI's own vault, never another's.
+        // nexus_secrets exec: the calling AI's own seat, then the server's, never another AI's.
         const bool exec = plan.tool == "nexus_secrets";
-        const BrokerSecretLookup lookup = [this, exec, ai = caller.ai_name](std::string_view name, vault::SecretBytes& out,
-                                                                            std::string& lwhy) {
+        const BrokerSecretLookup lookup = [this, exec, own_then_server, ai = caller.ai_name](
+                                              std::string_view name, vault::SecretBytes& out, std::string& lwhy) {
             if (!vault_) return false;
             // Whichever seat holds one: v1's cutover left them with the AI that has the account (handover.cpp).
             if (exec && vault::reserved_secret_name(name)) {
                 lwhy = "a name beginning ACCT_ is an account's sign-in and one beginning ID_ an AI's own key, which no command is given";
                 return false;
             }
-            auto st = vault_->unwrap_secret("server", "server", name, server_pq_id_, out);
-            if (exec && st.code == vault::ErrorCode::secret_not_found) {
-                vault::PqIdentity own;
-                st = vault_->load_local_identity(ai, own);
-                if (st.ok()) st = vault_->unwrap_secret(ai, ai, name, own, out);
-            }
+            const auto st = exec ? own_then_server(ai, name, out) : vault_->unwrap_secret("server", "server", name, server_pq_id_, out);
             if (!st.ok()) lwhy = st.message;
             return st.ok();
         };
@@ -3456,8 +3467,6 @@ Status UnifiedServerEngine::open_components(
     bcfg.duty_host = duty.get();
     bcfg.peer_bus_host = duty.get();
     duty_host_ = std::move(duty);
-    // start and restart are not served yet: with no callback the tool says so, and never calls admin_start or
-    // restart_driver, which do not keep the person's stop as v1's adminRestart does.
     session_tools_ = std::make_unique<broker::BusSessionTools>(
         *bus_, tab_settings,
         broker::BusSessionTools::Names{
@@ -3468,7 +3477,8 @@ Status UnifiedServerEngine::open_components(
                 return kept.is_ok() ? std::string() : kept.message();
             },
             [this](std::uint64_t session) { return sync::read_session_name(*store_, std::to_string(session)); }},
-        broker::BusSessionTools::AnswerFn{}, broker::BusSessionTools::AnswerFn{});
+        [this](const broker::CallerContext& caller, const std::string& name) { return ask_admin_start(caller.ai_name, name); },
+        [this](const broker::CallerContext& caller, const std::string& name) { return ask_admin_restart(caller.ai_name, name); });
     bcfg.session_tools = session_tools_.get();
     bcfg.async_nova_bridge = [this](const broker::CallerContext& caller,
                                     const std::string& tool_name,
@@ -5456,6 +5466,7 @@ std::size_t UnifiedServerEngine::tick_bus() {
         if (cfg_.allow_window_prompt && !dispatch_window_prompts(now_ms).is_ok()) {
             std::fprintf(stderr, "nexus engine: prompt delivery needs recovery\n");
         }
+        serve_admin_asks(now_ms);
         const auto local_routes = window_prompt_routes();
         // How long a turn ran and when an AI is checked again are told by a clock that is never set back (v1
         // server.cpp:124); a test's clock is both.

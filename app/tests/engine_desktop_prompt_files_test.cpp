@@ -85,7 +85,7 @@ void run(const char* root) {
         require(desktop.pump_until([&] { return server.running_async_job_count() == 1; }), "the server places the file");
         require(server.async_jobs().run_next_manual_work(), "placed");
         require(server.drain_async_completions() == 1, "and answered");
-        require(desktop.pump_until([&] { return given.size() > before; }), "the AI is given the message");
+        require(desktop.pump_reading([&] { return given.size() > before; }), "the AI is given the message");
     };
 
     // A paste, by its length and its words.

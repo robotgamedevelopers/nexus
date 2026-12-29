@@ -599,6 +599,18 @@ public:
     // Release owned processes while the redactor and host are still valid.
     // Late starts must remain refusals until the engine constructs a new manager.
     void shutdown();
+    // Reads and fits a prompt's pictures off the loop, then calls `done` on it (app/engine/image_fitter.h). A prompt or a
+    // steer that names pasted files is not sent before they are read; what waits behind it waits with it. With none set
+    // they are read as the line is encoded, and only a PNG can be made smaller. False: it could not be started.
+    struct PromptImagesJob {
+        std::string prompt;
+        std::string cwd;
+    };
+    using ImageFitter = std::function<bool(PromptImagesJob job, std::function<void(PromptImages)> done)>;
+    void set_image_fitter(ImageFitter fitter);
+    // The prompt whose pictures are being read, "" when none are (a trace walk's).
+    std::string images_awaited(const std::string& session_id) const;
+
     void set_turn_redactor_factory(TurnRedactorFactory factory);
 
     using ReplaysOpeningGive = std::function<bool(std::uint64_t attempt, bool unwritten)>;
@@ -858,6 +870,20 @@ public:
     // Admin restart gate: checks 0% quota refusal unless fallback credits (`useG1Credits`), then lifts down state.
     Status admin_start(const std::string& session_id, bool requester_is_admin, std::uint64_t now_ms);
 
+    // nexus_bus_status start and restart, asked by an AI with fleet admin (admin_mend.cpp).
+    // Why the session shows down, in a few words a friend can act on; empty when it does not.
+    std::string down_why(const std::string& session_id) const;
+    // What a start of it now would do, in words; `starts`: whether it would do anything. Never past a hold for a sign-in.
+    std::string admin_start_says(const std::string& session_id, bool& starts) const;
+    // The start itself, when admin_start_says still has one: the hold after failed starts and the failure go, what waits
+    // goes on, and its next prompt begins with who asked and why it was down.
+    Status start_by_admin(const std::string& session_id, const std::string& by, std::uint64_t now_ms);
+    // What a restart of it now would end, in words.
+    std::string admin_restart_ends(const std::string& session_id) const;
+    // Every live session of the AI: the person's stop, its driver ended, `told` the first line of its notice of ended work.
+    // The stop ends with it unless `stays_stopped`, and a fresh driver starts for what waits. A hold for a sign-in stays.
+    Status restart_by_admin(const std::string& ai_name, const std::string& told, bool stays_stopped, std::uint64_t now_ms);
+
     Status check_session_credit_reset(const std::string& session_id, std::uint64_t now_ms, bool& woke);
 
     // /restart of the AI whose session this is (app/drivers/restart.cpp): every live session of that AI, never
@@ -867,7 +893,7 @@ public:
     // Mail from other AIs stays held until the person's next prompt; /restart does not give it to the fresh driver.
     // The stop ends only once every fresh driver has been seen alive, and the session then says it is ready. A start
     // that fails, or a fresh driver that exits or says nothing first, leaves every session stopped, and the session
-    // names that failure. There is no admin restart verb yet. answer_out gets the one line of the moment.
+    // names that failure. An admin AI's restart is restart_by_admin. answer_out gets the one line of the moment.
     Status restart_driver(const std::string& session_id, std::uint64_t now_ms = 0,
                           std::string* answer_out = nullptr);
 
@@ -1101,6 +1127,7 @@ private:
             };
             bool join_next = false;             // the person's next queued open takes every one of theirs, joined
             std::string join;
+            bool reads_pictures = false;        // it is taken once the pictures of what is queued are read
             std::uint64_t stopped_turn = 0;     // the turn it stopped: once
             std::vector<Steered> steered;       // written into the open turn, each with its entry; none once it ends
             std::deque<std::string> returned;   // not taken in: queued again, first, their entries shown already
@@ -1150,6 +1177,10 @@ private:
         // Set when the manager stopped this driver for a line over the reader's limit (handle_oversized_lines): no
         // line it wrote after is applied, as v1 reads nothing after that line. Cleared when the driver is reaped.
         bool stopped_for_oversized_line = false;
+        // prompt_images.cpp: the prompt or steer whose pictures were read last (images) or are being read now.
+        std::string images_prompt;
+        std::shared_ptr<const PromptImages> images;
+        std::uint64_t images_job = 0;  // the job that reads them, 0 when none does
         // Swap row 3.10: its input was closed by stop_idle_for_upgrade, or by run_recovery for a fresh driver; the exit
         // path gives it kUpgradeEndGraceMs and reaps it quietly. Cleared when the driver is reaped.
         bool upgrade_ending = false;
@@ -1263,6 +1294,11 @@ private:
     void goal_refused(Runtime& rt, const std::string& why) const;
     // One command into Claude's running turn; `written` says whether it has it.
     Status goal_into_turn(Runtime& rt, const std::string& command, std::uint64_t now_ms, bool& written);
+    // The same for Claude, with the clear that is owed before it.
+    Status claude_goal_into_turn(Runtime& rt, const std::string& command, std::uint64_t now_ms, bool& written);
+    // The goals that waited behind a message whose pictures were being read, in their order; with only_first, those
+    // nothing in the queue stands before.
+    Status goals_into_turn(Runtime& rt, bool only_first, std::uint64_t now_ms);
     Status write_codex_goal(Runtime& rt, const std::string& command, bool shown);
     // sign_in.cpp: the refusal of a login (ErrorCode::NoCredential), whether a session is held for its login or its
     // account's, the person's queued prompt going ahead of held mail, and the timed "go on".
@@ -1483,6 +1519,15 @@ private:
     static constexpr std::string_view kLoginWake = "The login is ready; resuming pending work.";
     static constexpr std::string_view kHeldForSignIn = "held for sign-in: its sender keeps it until the account signs in";
     void sync_steer_tracking(Runtime& rt);
+    // prompt_images.cpp. False: the pictures `text` names are being read, and it waits for them.
+    bool images_ready(Runtime& rt, const std::string& text);
+    // The same for a message into the open turn; Grok's carries text alone.
+    bool steer_images_ready(Runtime& rt, const std::string& text);
+    // The most a line may grow by the pictures `text` names, while they are still to be read.
+    std::size_t pictures_to_come(const Runtime& rt, std::string_view text) const;
+    void images_read(const std::string& session_id, std::uint64_t job, PromptImages images);
+    static void forget_images(Runtime& rt);
+    void images_given(Runtime& rt, std::string_view text, std::uint64_t turn);
     std::unique_ptr<TurnStreamRedactor> make_turn_redactor() const;
     std::string scrub_text(std::string_view in) const;
     // Entries put into the transcript now, below what the AI has said so far; its reply goes on under them.
@@ -1534,7 +1579,7 @@ private:
     // A spawn records the same authority decision it used to build the launch.
     std::string launch_key(const SessionConfig& cfg, bool admin) const;
     // The shell guards' hook is registered for this launch (hook_calls.h): an admin Claude, or a walled one, with a judge.
-    bool guarded_launch(const SessionConfig& cfg, bool admin) const;
+    GuardHooks guarded_launch(const SessionConfig& cfg, bool admin) const;
     // A live driver whose launch key no longer matches is stopped (a cut turn owes a RETURNED notice), not marked
     // down, so the next start decides again through the gates.
     void stop_for_wall_change(Runtime& rt);
@@ -1690,6 +1735,9 @@ private:
     std::vector<JobSweep> job_sweeps_;
     std::uint64_t jobs_looked_ms_ = 0;
     TurnRedactorFactory redactor_factory_;
+    ImageFitter image_fitter_;
+    std::uint64_t image_jobs_ = 0;
+    std::shared_ptr<int> alive_ = std::make_shared<int>(0);  // what a picture job's answer checks first
     DriverLog driver_log_;
     FailureWords failure_words_;
     HarnessUpdaterEngine updater_;
