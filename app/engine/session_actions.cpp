@@ -145,7 +145,7 @@ sync::Status UnifiedWindowEngine::send_session_action(const char* command, std::
     std::uint64_t seq = 0;
     const auto sent = win_sync_->send_command(
         command, sync::encode_session_action_payload({std::to_string(session_id), text}), &seq);
-    if (sent.is_ok()) session_action_commands_.emplace(seq, SentAction{session_id, command, std::string_view(command) == sync::kCmdSessionLoad ? shown_session() : session_id});
+    if (sent.is_ok()) session_action_commands_.emplace(seq, SentAction{session_id, command});
     return sent;
 }
 
@@ -165,9 +165,7 @@ void UnifiedWindowEngine::apply_session_action_results() {
             if (it->second.command == sync::kCmdSessionStop)
                 shell_.problem_lines().say(it->second.session_id, view_words("scripts/views/window_prompt.star", "stop_refused_text",
                                                                         "[" + nexus::starlark::detail::json_escape(why) + "]"));
-            else act_refused(it->second.asked_in != 0 ? it->second.asked_in : it->second.session_id, it->second.command, why);
-            if (it->second.command == sync::kCmdSessionLoad && loading_ && loading_->session_id == it->second.session_id)
-                loading_.reset();
+            else act_refused(it->second.session_id, it->second.command, why);
         }
         it = session_action_commands_.erase(it);
     }

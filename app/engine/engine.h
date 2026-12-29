@@ -739,7 +739,8 @@ private:
     store::Status publish_roster_sessions();
     const drivers::SessionConfig* roster_session_template(const std::string& ai, const std::string& sid) const;
     store::Status finish_session_create(const store::Record& request, std::uint64_t sid,
-                                       const std::string& ai, const std::string& failure);
+                                       const std::string& ai, const std::string& failure,
+                                       bool opening_owed = false);
     store::Status project_driver(const drivers::SessionSnapshot& snap, std::uint64_t sid,
                                  const std::vector<sync::PromptOutboxRecord>* waiting = nullptr);
     bool recover_prompts_ = true;
@@ -1226,13 +1227,17 @@ private:
     std::set<std::uint64_t> entered_for_him_;   // commands on their way that a pick entered (enter_command)
     bool entering_for_him_ = false;             // while one is entered
     // session_life.cpp
-    void show_loaded_session(std::uint64_t tab_id);
     void apply_new_session_results();
     std::string opening_prompt();
     struct NewSession {
-        std::uint64_t tab_id;
-        std::uint64_t asked_from;   // the session this one was asked from
-        std::uint64_t command_seq;
+        std::uint64_t tab_id = 0;
+        std::uint64_t asked_from = 0;   // the session this one was asked from
+        std::uint64_t command_seq = 0;
+        bool answered = false;
+        // An archived session on its way back, `made` from the start (v1 Mirror::awaitLoadShown); `place`: its load's in the
+        // server's outbox.
+        bool loads = false;
+        std::uint64_t place = 0;
         std::string request;        // the server's name for it, once it has answered
         // Its page is in view from the press, as a session with a number of the window's own, and what the person enters
         // there waits for the session (v1 src/sync/mirror.h awaitNewShown, src/frame_host.cpp sendAfterCreate).
@@ -1256,19 +1261,14 @@ private:
     const NewSession* new_page(std::uint64_t session_id) const { return const_cast<UnifiedWindowEngine*>(this)->new_page(session_id); }
     void give_back_page(const NewSession& made, window::DraftState& to, window::DraftState page) const;
     void leave_new_page(NewSession& made, const char* end);      // what was entered there is the person's again, where they came from
+    void show_new_page(NewSession made);
     void fill_new_session(NewSession& made);    // it is made and listed: all of it goes there
     void wire_session_archive();
-    struct LoadingSession {
-        std::uint64_t tab_id;
-        std::uint64_t session_id;
-    };
-    std::optional<LoadingSession> loading_;     // asked for, shown once the server has opened it
     // session_actions.cpp
     void apply_session_action_results();
     struct SentAction {
         std::uint64_t session_id;
         std::string command;
-        std::uint64_t asked_in = 0;   // where a refusal is said: the session itself, but for a load the one then shown
     };
     std::map<std::uint64_t, SentAction> session_action_commands_;   // by sequence: sent, their results not read yet
     void sync_roster_tabs();

@@ -4674,7 +4674,8 @@ store::Status UnifiedServerEngine::queue_session_create(
 }
 
 store::Status UnifiedServerEngine::finish_session_create(const store::Record& request, std::uint64_t sid,
-                                                         const std::string& ai, const std::string& failure) {
+                                                         const std::string& ai, const std::string& failure,
+                                                         bool opening_owed) {
     return store_->transact([&](store::Transaction& tx) {
         // Keep a bounded completion history across reconnects, including failures.
         std::vector<store::Record> receipts = tx.list("roster", "created:");
@@ -4693,7 +4694,7 @@ store::Status UnifiedServerEngine::finish_session_create(const store::Record& re
         }
         const auto result = tx.put("roster", (failure.empty() ? "created:" : "failed:") + request.key,
                                    str_to_bytes(failure.empty() ? std::to_string(sid) : failure));
-        if (!result.is_ok()) return result;
+        if (!result.is_ok() || opening_owed) return result;
         return tx.erase(kKindSessionCreate, request.key);
     });
 }
@@ -4704,6 +4705,8 @@ store::Status UnifiedServerEngine::provision_window_sessions() {
     for (const auto& record : pending) {
         SessionCreate row;
         if (!decode_session_create(record.value, row)) return store::Status::failed("invalid session creation record");
+        // Made while an import holds the AIs: its opening goes with the person's word (import_hold.h).
+        if (import_held_ && store_->get("roster", "created:" + record.key)) continue;
         const auto* source = roster_session_template(row.ai, std::to_string(row.template_id));
         if (!source) {
             if (roster_incomplete_) continue;  // Keep the accepted request until its template can be checked again.
@@ -4779,7 +4782,7 @@ store::Status UnifiedServerEngine::provision_window_sessions() {
                 std::fprintf(stderr, "nexus engine: could not keep the session opening\n");
             }
         }
-        if (!row.opening.empty() && made != nullptr && made->next_turn == 1 && made->queue.empty()) {
+        if (!import_held_ && !row.opening.empty() && made != nullptr && made->next_turn == 1 && made->queue.empty()) {
             const std::uint64_t now_ms = bus_clock_ ? bus_clock_->now_ms() : 0ULL;
             const auto opened = drivers_->submit_opening(config.session_id, row.opening, now_ms);
             if (!opened.is_ok() || !person_starts_ai(config.session_id, now_ms)) {
@@ -4789,9 +4792,10 @@ store::Status UnifiedServerEngine::provision_window_sessions() {
             if (store_->failed()) return store::Status::failed("the store failed");
         }
 
-        const auto finished = finish_session_create(record, row.allocated_id, row.ai, {});
+        const auto finished = finish_session_create(record, row.allocated_id, row.ai, {}, import_held_ && !row.opening.empty());
         if (!finished.is_ok()) return finished;
     }
+    if (import_held_) return store::Status::ok();
     retry_failed_login_seed_notice();
     announce_roster_aside();
     return store::Status::ok();
@@ -4813,7 +4817,7 @@ store::Status UnifiedServerEngine::publish_roster_sessions() {
     for (const auto& record : pending) {
         SessionCreate row;
         if (!decode_session_create(record.value, row)) return store::Status::failed("invalid session creation record");
-        if (row.allocated_id) incomplete.insert(row.allocated_id);
+        if (row.allocated_id && !store_->get("roster", "created:" + record.key)) incomplete.insert(row.allocated_id);
     }
     std::map<std::string, store::Bytes> rows;
     std::set<std::string> archived;
@@ -4942,13 +4946,16 @@ static bool has_answer(const drivers::SessionSnapshot& snap) {
 
 store::Status UnifiedServerEngine::dispatch_window_prompts(std::uint64_t now_ms) {
     if (recover_prompts_) {
-        if (const auto settled = settle_closed_sessions(); !settled.is_ok()) return store::Status::failed(settled.message());
+        // While an import holds the AIs only a load is done, and the rest of this is done with the person's word.
+        if (!import_held_) {
+            if (const auto settled = settle_closed_sessions(); !settled.is_ok()) return store::Status::failed(settled.message());
+        }
         auto recovered = sync::recover_prompt_outbox(*store_, [this](const auto& row) {
             return record_prompt_result(row, nullptr);
         }, nullptr, [this, now_ms](const auto& row) { return prompt_fate(row, now_ms); });
         if (!recovered.is_ok()) return recovered;
-        recover_prompts_ = false;
-        prompts_from_before_ = false;
+        recover_prompts_ = import_held_;
+        if (!import_held_) prompts_from_before_ = false;
     }
     std::set<std::string> wait_for_jobs;
     // The claim commits before any driver I/O. A failed completion must be
@@ -5056,6 +5063,8 @@ store::Status UnifiedServerEngine::dispatch_window_prompts(std::uint64_t now_ms)
     }, [this](const auto& row, const auto& result) {
         return row.action.empty() ? record_prompt_result(row, &result) : record_action_result(row, result);
     }, nullptr, [this, &wait_for_jobs](const auto& row) {
+        // A load starts nothing, and what is typed there next must find its session. All else waits for the person's word.
+        if (import_held_ && row.action != sync::kCmdSessionLoad) return true;
         // Its AI is set aside, which is unknown and not removed: what the person sent it waits for the entry to be mended.
         if (!roster_incomplete_) return prompt_waits_for_jobs(row, wait_for_jobs);
         const auto* session = drivers_->session(row.session_id);
@@ -5310,6 +5319,9 @@ std::unique_ptr<sync::ServerSync> UnifiedServerEngine::make_window_sync(
                 return sync::Status::make(sync::Code::NotFound, "unknown session");
             if (!window_session_allowed(req.session_id, window_prompt_routes(&tx)))
                 return sync::Status::make(sync::Code::Refused, "window cannot submit to this session");
+            // Its close waits for the person's word: what came behind it would be given to a session that is gone.
+            if (import_held_ && sync::action_waits_in_tx(tx, req.session_id, sync::kCmdSessionClose))
+                return sync::Status::make(sync::Code::Refused, "window cannot submit to this session");
             return sync::Status::ok();
         };
     made->set_command_handler(sync::make_submit_prompt_command_handler(
@@ -5482,8 +5494,15 @@ std::size_t UnifiedServerEngine::tick_bus() {
     if (secrets_ && !import_held_) secrets_->tick();
     if (!bus_) return 0;
     if (import_held_) {
-        // Shown, and no more: nothing is started, given, fired or sent.
+        // Shown, and no more: nothing is started, given, fired or sent. The session the person asks for, an archived one
+        // or a new one, opens all the same, so that what they type next waits in it.
         const std::uint64_t now_ms = bus_clock_ ? bus_clock_->now_ms() : 0ULL;
+        if (drivers_) {
+            if (const auto made = provision_window_sessions(); !made.is_ok())
+                std::fprintf(stderr, "nexus engine: session creation needs recovery: %s\n", made.message().c_str());
+            if (cfg_.allow_window_prompt && !dispatch_window_prompts(now_ms).is_ok())
+                std::fprintf(stderr, "nexus engine: a load needs recovery\n");
+        }
         const auto shown = window_prompt_routes();
         // What the person sends meanwhile waits in the outbox, and is shown as a prompt that waits, to a window opened anew too.
         std::vector<sync::PromptOutboxRecord> waiting;
@@ -8355,7 +8374,6 @@ void UnifiedWindowEngine::sync_roster_tabs() {
             std::fprintf(stderr, "nexus window: cannot assign tab sessions: %s\n",
                          assigned.message().c_str());
         }
-        show_loaded_session(tab.tab_id);
     }
     shell_.keep_problem_lines();
     shell_.drop_files_of_no_tab();

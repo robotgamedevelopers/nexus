@@ -440,6 +440,60 @@ void pressed_before_it_is_made(const char* root) {
     require(r.snap(r.open_sessions().front()).queue.empty(), "and not sent");
 }
 
+// The same from the pick of an archived session on, until it is open again (v1.0.80 src/sync/mirror.h awaitLoadShown).
+void pressed_while_it_loads(const char* root) {
+    Rig r(root);
+    const auto first = r.shown();
+    const auto second = r.another();
+    r.desktop->type_and_submit(r.desktop->tab("alpha"), "one");
+    require(r.desktop->pump_until([&] { return r.snap(second).open_turn != 0; }), "the AI works");
+    r.act(sync::kCmdSessionClose, second);
+    const auto archived = [&] { return sync::read_replicated_archived_sessions(*r.desktop->window_sync(), "alpha").size(); };
+    require(r.desktop->pump_until([&] { return r.shown() == first && archived() == 1; }), "archived");
+    r.answer = true;
+    const auto prompts = r.prompts.size();
+    r.type("kept here");
+    require(r.desktop->window().load_session(second).is_ok(), "picked");
+    require(r.shown() != first && r.draft(r.shown()).text.empty(), "its page is in view at once, its prompt empty");
+    r.send("for the loaded one");
+    r.type("still typed");
+    require(r.draft(first).text == "kept here" && r.draft(first).held_text.empty(), "the old prompt is as it was");
+    require(r.desktop->pump_until([&] { return r.shown() == second && r.prompts.size() == prompts + 1; }), "it is open, and has what was sent");
+    r.desktop->pump();
+    const auto& said = r.snap(second).transcript;
+    require(std::count_if(said.begin(), said.end(), [](const auto& e) { return e.text == "for the loaded one"; }) == 1, "once");
+    require(r.draft(second).text == "still typed" && r.draft(first).text == "kept here", "each prompt has its own words");
+    require(r.snap(first).transcript.empty() && r.snap(first).queue.empty(), "nothing reached the old one");
+
+    // Closed on its page: back at the press, and archived again when it comes.
+    r.act(sync::kCmdSessionClose, second);
+    require(r.desktop->pump_until([&] { return r.shown() == first && archived() == 1; }), "archived again");
+    require(r.desktop->window().load_session(second).is_ok(), "picked again");
+    r.press('w', kCommand);
+    require(r.shown() == first && !r.desktop->shell().archive_question_open(), "its page is gone");
+    require(r.desktop->pump_until([&] {
+                return r.desktop->window_sync()->pending_command_count() == 0 && !r.is_open(second) && archived() == 1 && r.snap(second).closed;
+            }), "and it is archived");
+
+    // A new session asked for on its page: the load's page is left, and one is made.
+    require(r.desktop->window().load_session(second).is_ok(), "and again");
+    r.press('n', kCommand);
+    require(r.desktop->pump_until([&] { return r.shows_the_newest_of(3); }), "the new one is shown, the loaded one open behind it");
+    require(r.is_open(second) && r.shown() != second, "each is its own");
+
+    // One that is refused: what was entered is the person's again, unsent, and the window says so.
+    require(r.desktop->shell().select_session(r.desktop->tab("alpha").tab_id, first, 0).is_ok(), "the first");
+    r.desktop->pump();
+    const auto given = r.prompts.size();
+    require(r.desktop->window().load_session(second + 1000).is_ok(), "one the server does not have");
+    r.send("for nobody");
+    require(r.desktop->pump_until([&] { return r.shown() == first; }), "the page is gone");
+    r.desktop->pump();
+    require(r.draft(first).text == "kept here" && r.draft(first).held_text == "for nobody", "its words are held");
+    require(r.desktop->shell().problem_lines().of(first).find("The session was not loaded") != std::string::npos, "and it is said");
+    require(r.prompts.size() == given, "nothing is sent");
+}
+
 // On that page too a message takes the files that are ready; one that still loads stays, and goes with the prompt to the
 // session once it is made.
 void a_file_on_its_page(const char* root) {
@@ -640,6 +694,7 @@ int main(int argc, char** argv) {
         a_new_session(argv[1]);
         an_account_billed_by_use(argv[1]);
         pressed_before_it_is_made(argv[1]);
+        pressed_while_it_loads(argv[1]);
         a_file_on_its_page(argv[1]);
         files_of_a_closed_session(argv[1]);
         typed_new_and_close(argv[1]);

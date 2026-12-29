@@ -427,9 +427,18 @@ store::Status enqueue_action_in_tx(store::Transaction& tx,
                                    const SyncCommand& cmd,
                                    const std::string& session_id,
                                    const std::string& text,
-                                   std::string& out_request_id) {
+                                   std::string& out_request_id,
+                                   std::uint64_t* out_enqueue_seq) {
     if (cmd.name.empty()) return store::Status::refused("enqueue_action_in_tx: no action");
-    return enqueue_row_in_tx(tx, cmd, SubmitPromptRequest{session_id, text}, cmd.name, out_request_id);
+    return enqueue_row_in_tx(tx, cmd, SubmitPromptRequest{session_id, text}, cmd.name, out_request_id, out_enqueue_seq);
+}
+
+bool action_waits_in_tx(const store::Transaction& tx, const std::string& session_id, std::string_view action) {
+    const auto rows = tx.list(kKindPromptOutbox, kOutboxEntryPrefix);
+    return std::any_of(rows.begin(), rows.end(), [&](const auto& row) {
+        PromptOutboxRecord rec;
+        return decode_prompt_outbox_record(row.value, rec) && rec.action == action && rec.session_id == session_id;
+    });
 }
 
 ServerSync::CommandHandler make_submit_prompt_command_handler(PromptSessionValidator validator,
