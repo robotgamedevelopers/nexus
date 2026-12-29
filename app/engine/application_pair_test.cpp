@@ -17,11 +17,13 @@
 #include "core/window/internal.h"
 
 #include <csignal>
+#include <cstdint>
 #include <functional>
 #include <fstream>
 #include <iostream>
 #include <thread>
 #include <unistd.h>
+#include <vector>
 
 namespace {
 
@@ -36,6 +38,97 @@ using Life = ae::AppKeeper::Life;
 
 void must(bool ok, const std::string& what) {
     if (!ok) throw std::runtime_error(what);
+}
+
+// One reading of how many words the AI had said, at a time in nanoseconds. The origin of the time does not matter.
+struct WordAt {
+    int words;
+    std::int64_t at_ns;
+};
+
+struct PaceVerdict {
+    bool kept = false;
+    int pace_words = 0;   // measured just before the hang
+    int hang_words = 0;   // said while the window hung
+    int slice_words = 0;  // the two seconds that fell short, when it did not keep up
+};
+
+// The pace is the words just before the hang, on this machine. Two adjacent seconds of the hang are compared with
+// that pace, not the five seconds as one sum: a server that stands still for two of them is short even when the
+// other seconds run hot enough that the total still matches.
+PaceVerdict words_kept_pace(int pace_words, std::int64_t pace_ns, const WordAt* samples, int n) {
+    PaceVerdict v;
+    v.pace_words = pace_words;
+    v.hang_words = n >= 2 ? samples[n - 1].words - samples[0].words : 0;
+    if (pace_words < 1 || pace_ns < 1 || n < 2) return v;
+    const std::int64_t t0 = samples[0].at_ns;
+    const std::int64_t end = samples[n - 1].at_ns;
+    const auto count_at = [&](std::int64_t t) {
+        int words = samples[0].words;
+        for (int i = 0; i < n; ++i) {
+            if (samples[i].at_ns > t) break;
+            words = samples[i].words;
+        }
+        return words;
+    };
+    constexpr std::int64_t kSliceNs = 1000000000LL;
+    // Under half the pace across `span_ns`. Zero words across two seconds is under it; one quiet second beside a
+    // second at the pace is not.
+    const auto under_half = [&](std::int64_t got, std::int64_t span_ns) {
+        return got * 2 * pace_ns < static_cast<std::int64_t>(pace_words) * span_ns;
+    };
+    if (end - t0 < kSliceNs * 2) {
+        v.kept = end > t0 && !under_half(samples[n - 1].words - samples[0].words, end - t0);
+        v.slice_words = v.hang_words;
+        return v;
+    }
+    const int slices = static_cast<int>((end - t0) / kSliceNs);
+    for (int i = 0; i + 1 < slices; ++i) {
+        const std::int64_t a = t0 + static_cast<std::int64_t>(i) * kSliceNs;
+        const std::int64_t b = a + 2 * kSliceNs;
+        const int got = count_at(b) - count_at(a);
+        if (under_half(got, b - a)) {
+            v.slice_words = got;
+            return v;
+        }
+    }
+    v.kept = true;
+    return v;
+}
+
+std::string pace_failure(const PaceVerdict& v) {
+    return "the AI spoke all the while: " + std::to_string(v.hang_words) +
+           " words while the window hung, against " + std::to_string(v.pace_words) +
+           " in the pace before it (" + std::to_string(v.slice_words) + " of them across two seconds)";
+}
+
+// The counts are arguments. A trace where the server says nothing for two of the five seconds is red, including when
+// the other seconds are fast enough that the total still matches the pace.
+void show_a_wait_is_red() {
+    const WordAt waited[] = {
+        {0, 0}, {20, 1000000000LL}, {20, 2000000000LL}, {20, 3000000000LL}, {40, 4000000000LL}, {50, 5000000000LL},
+    };
+    const PaceVerdict stalled = words_kept_pace(10, 1000000000LL, waited, 6);
+    must(!stalled.kept, "a server that waits on the window for two seconds is red");
+    const std::string said = pace_failure(stalled);
+    must(said.find("50 words while the window hung") != std::string::npos &&
+             said.find("against 10 in the pace") != std::string::npos,
+         "both counts are named: " + said);
+
+    const WordAt steady[] = {
+        {0, 0}, {10, 1000000000LL}, {20, 2000000000LL}, {30, 3000000000LL}, {40, 4000000000LL}, {50, 5000000000LL},
+    };
+    must(words_kept_pace(10, 1000000000LL, steady, 6).kept, "the pace kept through the hang");
+
+    const WordAt dip[] = {
+        {0, 0}, {10, 1000000000LL}, {10, 2000000000LL}, {20, 3000000000LL}, {30, 4000000000LL}, {40, 5000000000LL},
+    };
+    must(words_kept_pace(10, 1000000000LL, dip, 6).kept, "one second still is not two");
+
+    const WordAt slow[] = {
+        {0, 0}, {4, 1000000000LL}, {8, 2000000000LL}, {12, 3000000000LL}, {16, 4000000000LL}, {20, 5000000000LL},
+    };
+    must(words_kept_pace(4, 1000000000LL, slow, 6).kept, "a slow pace, kept on that machine");
 }
 
 // The AI of a server child: a turn that says a word every 20 ms until it is told to end, and leaves each in a file, so
@@ -311,9 +404,29 @@ void hurt(const std::string& self, const std::string& root) {
         nexus.until([&] { return words() > said + 5; }, what + ": the AI's turn goes on");
     };
 
+    const int pace_from = words();
+    const auto pace_began = std::chrono::steady_clock::now();
+    // Long enough that a short lucky burst is not the pace the hang is judged against.
+    nexus.until([&] {
+        return words() >= pace_from + 8 &&
+               std::chrono::steady_clock::now() - pace_began >= std::chrono::seconds(2);
+    }, "the AI's pace before a window hangs");
+    const int pace_words = words() - pace_from;
+    const auto pace_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                             std::chrono::steady_clock::now() - pace_began)
+                             .count();
+
     auto window = nexus.pid(Child::window);
     require(::kill(static_cast<pid_t>(window), SIGSTOP) == 0, "the window hangs");
-    const int before = words();
+    const auto hang_began = std::chrono::steady_clock::now();
+    std::vector<WordAt> said;
+    const auto mark = [&] {
+        const auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                            std::chrono::steady_clock::now() - hang_began)
+                            .count();
+        said.push_back(WordAt{words(), ns});
+    };
+    mark();
     // Much is said to it meanwhile, and nobody waits for it to read that.
     const auto began = std::chrono::steady_clock::now();
     for (int i = 0; i < 256; ++i) {
@@ -323,8 +436,13 @@ void hurt(const std::string& self, const std::string& root) {
         nexus.pair().from_server_for_test(std::move(piece));
     }
     require(std::chrono::steady_clock::now() - began < std::chrono::milliseconds(500), "what a window does not read holds nobody up");
-    nexus.until([&] { return nexus.pid(Child::window) != window; }, "a window that hangs is given up", 12);
-    require(words() > before + 20, "the AI spoke all the while");
+    mark();
+    nexus.until([&] {
+        mark();
+        return nexus.pid(Child::window) != window;
+    }, "a window that hangs is given up", 12);
+    const PaceVerdict pace = words_kept_pace(pace_words, pace_ns, said.data(), static_cast<int>(said.size()));
+    require(pace.kept, pace_failure(pace));
     must(nexus.pair().last_failure().find("window") != std::string::npos, "it is the window that failed: " + nexus.pair().last_failure());
     goes_on("after a window that hung");
 
@@ -562,6 +680,7 @@ int main(int argc, char** argv) {
         std::string self;
         require(cp::self_path(self).ok(), "find this program");
         const std::string root = std::filesystem::absolute(argv[1]).lexically_normal().string();
+        show_a_wait_is_red();
         run(self, root);
         hurt(self, root);
         std::cout << "application pair passed\n";
