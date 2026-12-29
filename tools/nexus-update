@@ -1,0 +1,352 @@
+#!/usr/bin/env python3
+"""One update of the installed nexus (v2's Nexus.app), and the way back.
+
+  nexus-update go NEW.app      nexus ends in order, NEW.app takes its place, and it is opened again
+  nexus-update back            the same with the app that was there before; again, and the newer one is back
+
+Everything that can be looked at is looked at first, with nexus up: a fault there changes nothing. The rest runs apart from
+whoever asked, for an AI's own command ends with the server: this answers at once with the log's name, and what follows is in
+that log. NEW.app itself is copied, never moved. The app that was there is kept beside the log.
+
+If the new app does not come up, or its server or its window does not stay, the one before is put back and opened, and the log
+says WENT BACK and why. Once nexus was asked to end, it is opened again whatever happens. It is asked (SIGTERM, as its menu's
+Quit), never killed, and waited for however long that takes. What it had: an open turn is cut and its AI is told to go on at the next start; prompts that wait and half-typed
+text are there again; the programs in terminal tabs end.
+"""
+import argparse
+import fcntl
+import importlib.machinery
+import importlib.util
+import json
+import os
+from pathlib import Path
+import re
+import shlex
+import shutil
+import signal
+import subprocess
+import sys
+import time
+
+STARTS = 15     # until its process is there, for each try to open it
+TRIES = 4
+COMES = 90      # until its server has the store open, which may take a minute, and its window is there
+MISSING = 15    # without the two of them at once
+STAYS = 10      # and stay
+LOSSES = 6      # processes of the two seen in that time: more, and they come and go
+
+
+class Stop(Exception):
+    pass
+
+
+def client():
+    path = str(Path(__file__).resolve().parent / "nexus-update-client")
+    loader = importlib.machinery.SourceFileLoader("nexus_update_client", path)
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader("nexus_update_client", loader))
+    sys.dont_write_bytecode = True
+    loader.exec_module(module)
+    return module
+
+
+def say(*words):
+    print(time.strftime("%H:%M:%S"), *words, flush=True)
+
+
+def held(path):
+    """Whether a process holds the lock on this file or directory. Asked for a shared one: a nexus that is just starting takes
+    that for a reader and waits, where another's exclusive lock would end its start."""
+    try:
+        at = os.open(path, os.O_RDONLY)
+    except FileNotFoundError:
+        return False
+    try:
+        fcntl.flock(at, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        return False
+    except BlockingIOError:
+        return True
+    finally:
+        os.close(at)
+
+
+def holder(state):
+    """The process that runs nexus on this state; 0 when none does, -1 when one does and its lock does not say which: it writes
+    its number just after it has the lock, and takes it out just before it lets go."""
+    path = state / "client.sock.lock"
+    if not held(path):
+        return 0
+    number = re.match(r"[1-9]\d*", path.read_text())
+    return int(number[0]) if number else -1
+
+
+def any_there(pids):
+    """Whether one of them runs still. One that has ended and that nobody has collected (state Z) does not."""
+    out = subprocess.run(["/bin/ps", "-o", "stat=", *[f"-p{pid}" for pid in pids]], capture_output=True, text=True).stdout
+    return any(not state.startswith("Z") for state in out.split())
+
+
+def children(pid):
+    out = subprocess.run(["/bin/ps", "-axww", "-o", "pid=,ppid=,command="], capture_output=True, text=True, errors="replace").stdout
+    found = {}
+    for line in out.splitlines():
+        child, parent, command = (line.split(None, 2) + ["", ""])[:3]
+        if parent == str(pid):
+            found.update({side: int(child) for side in ("--app-server", "--app-window") if f" {side} " in command})
+    return found
+
+
+def clean_environment():
+    """What Finder would give it. `open` hands on the caller's own, and the caller may be an AI's tool with names of its own in
+    it. The bare PATH: with that one nexus asks the person's shell for his."""
+    keep = {name: os.environ[name] for name in ("HOME", "USER", "LOGNAME", "SHELL", "TMPDIR") if name in os.environ}
+    return {**keep, "PATH": "/usr/bin:/bin:/usr/sbin:/sbin"}
+
+
+class Update:
+    def __init__(self, a):
+        self.installed, self.state, self.dir = a.installed, a.state, a.dir
+        self.open_with = shlex.split(a.open_with) if a.open_with else None
+        self.tool = client()
+        self.record = self.dir / "before.json"
+
+    def before(self):
+        """The app from before the last update. The record is written before the two change places: until they have, what is
+        kept is the new one still, and that is no way back."""
+        try:
+            said = json.loads(self.record.read_text())
+            kept, build = Path(said["app"]), said["build"]
+        except (OSError, ValueError, KeyError):
+            raise Stop("no app from before an update is kept here") from None
+        if not kept.is_dir() or self.tool.content_hash(kept) != build:
+            raise Stop(f"{kept} is not the app from before the last update")
+        return kept
+
+    def look(self, new):
+        t = self.tool
+        for app in (new, self.installed):
+            if app.is_symlink() or not app.is_dir():
+                raise Stop(f"{app} is not there as an app of its own")
+        if not (self.state / "store").is_dir():
+            raise Stop(f"{self.state} is no state of nexus v2")
+        t.verify(new)
+        t.verify(self.installed)
+        for app in (new, self.installed):
+            if t.major(app) != "2":     # v1 has the same name, identifier and signer
+                raise Stop(f"{app} is version {t.major(app) or 'unknown'}, not 2: this updates nexus v2 alone")
+        t.same_signer(self.installed, new)
+        if t.content_hash(new) == t.content_hash(self.installed):
+            raise Stop("that build is installed already")
+        if self.dir.stat().st_dev != self.installed.parent.stat().st_dev:
+            raise Stop(f"{self.dir} is on another disk than {self.installed}")
+
+    def running(self):
+        """nexus's process, waited for a moment where its lock has no number yet."""
+        for _ in range(50):
+            pid = holder(self.state)
+            if pid >= 0:
+                return pid
+            time.sleep(0.2)
+        raise Stop("nexus runs, and its lock does not say as which process")
+
+    def end(self, pid):
+        """Asked once, and waited for however long it takes: it will end, and nobody else would open it again."""
+        family = [pid, *children(pid).values()]
+        os.kill(pid, signal.SIGTERM)
+        began, told = time.monotonic(), 60
+        # The lock is free a moment before the process is gone, and until then `open` would only bring that one to the front.
+        while holder(self.state) or any_there(family):
+            if time.monotonic() - began > told:
+                say(f"nexus (process {pid}) has not ended after {told} s; it was asked to, and is waited for")
+                told += 60
+            time.sleep(0.1)
+        say(f"nexus has ended (process {pid})")
+
+    def start(self, log):
+        """One try to open it; what went wrong, if that is known."""
+        if self.open_with:
+            with open(log, "ab") as out:
+                subprocess.Popen(self.open_with, env=clean_environment(), stdin=subprocess.DEVNULL, stdout=out, stderr=out,
+                                 start_new_session=True)
+            return ""
+        r = subprocess.run(["/usr/bin/open", "-g", "--stdout", str(log), "--stderr", str(log), str(self.installed)],
+                           env=clean_environment(), capture_output=True, text=True)
+        return "" if r.returncode == 0 else r.stderr.strip() or f"open says {r.returncode}"
+
+    def open(self):
+        """Opens what is installed, and says why it is not up; empty: its server has the store open and its window is there, and
+        both stayed."""
+        log = self.dir / "nexus.log"
+        why = ""
+        for _ in range(TRIES):
+            try:
+                log.touch(0o600)
+                why = self.start(log)
+            except OSError as e:
+                why = str(e)
+            until = time.monotonic() + (1 if why else STARTS)
+            while not holder(self.state) and time.monotonic() < until:
+                time.sleep(0.1)
+            if holder(self.state):
+                break
+        else:
+            return f"it did not start{': ' + why if why else ''}; what it said is in {log}"
+        began = both = since = time.monotonic()
+        seen, ever = None, set()
+        why = "its server did not open the store, or its window is not there"
+        while time.monotonic() - began < COMES:
+            pid = holder(self.state)
+            if not pid:
+                why = "it ended again"
+                break
+            now = children(pid)
+            ever |= set(now.values())
+            if len(ever) > LOSSES:
+                why = "its server or its window did not stay"
+                break
+            if len(now) == 2:
+                both = time.monotonic()
+            elif time.monotonic() - both > MISSING:
+                why = "its server or its window did not start"
+                break
+            if len(now) != 2 or not held(self.state / "store"):
+                seen = None
+            elif now != seen:
+                seen, since = now, time.monotonic()
+            elif time.monotonic() - since >= STAYS:
+                return ""
+            time.sleep(0.1)
+        return f"{why}; what it said is in {log}"
+
+    def write(self, record):
+        temporary = self.record.with_suffix(".new")
+        temporary.write_text(record)
+        os.replace(temporary, self.record)
+
+    def exchange(self, kept):
+        """The two change places. Either both have, or neither."""
+        self.tool.exchange(kept, self.installed)
+
+    def run(self, new, copy):
+        kept, last = new, self.record.read_text() if self.record.exists() else None
+        build = self.tool.content_hash(self.installed)
+        try:
+            if copy:
+                kept = self.dir / f"nexus-{time.strftime('%Y%m%d-%H%M%S')}.app"
+                self.tool.lay(new, kept)
+                say(f"the new app is copied and whole: {new}")
+            pid = self.running()
+            self.write(json.dumps({"app": str(kept), "build": build}))
+        except Exception:
+            self.forget(last, kept if copy else None)
+            raise
+        why = ""
+        try:
+            if pid:
+                self.end(pid)
+            self.exchange(kept)
+            say(f"{self.installed} is that app now; the one before is {kept}")
+        except Exception as e:      # whatever it is, nexus was asked to end: it is opened again
+            why = f"the two apps did not change places: {e}"
+            say(why)
+            self.forget(last, kept if copy else None)
+            again = self.open()
+            say(f"NOT UPDATED, and nexus is up as before: {why}" if not again else f"NEXUS IS NOT UP, and is as before: {why}. {again}")
+            return 1
+        why = self.open()
+        if not why:
+            say("UP: nexus runs that app; its server has the store open, and its window is there")
+            for old in self.dir.glob("nexus-*.app"):
+                if old != kept:
+                    shutil.rmtree(old, ignore_errors=True)
+            return 0
+        say(f"it is not up: {why}")
+        again = ""
+        try:
+            pid = self.running()
+            if pid:
+                self.end(pid)
+            self.exchange(kept)
+            self.forget(last, kept if copy else None)
+        except Exception as e:
+            again = f"the app before was not put back: {e}. "
+        again += self.open()
+        say(f"WENT BACK to the app before, since this one was not up: {why}" if not again else
+            f"NEXUS IS NOT UP. This app was not: {why}. And then: {again}")
+        return 1
+
+    def forget(self, last, copied):
+        """This update never was: the way back is the one there was before it, and the copy goes."""
+        try:
+            if last is None:
+                self.record.unlink(missing_ok=True)
+            else:
+                self.write(last)
+            if copied:
+                shutil.rmtree(copied, ignore_errors=True)
+        except OSError as e:
+            say(f"(the note of the app from before was not put back: {e})")
+
+
+def apart(log):
+    """This goes on in a process of its own, which no end of the caller's reaches, with its words in `log`. True there."""
+    sys.stdout.flush()
+    if os.fork():
+        return False
+    os.setsid()
+    if os.fork():
+        os._exit(0)
+    out = os.open(log, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+    nothing = os.open(os.devnull, os.O_RDONLY)
+    for given, at in ((nothing, 0), (out, 1), (out, 2)):
+        os.dup2(given, at)
+    os.chdir("/")
+    return True
+
+
+def main():
+    home = Path.home()
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("verb", choices=["go", "back"])
+    p.add_argument("app", nargs="?", type=Path, help="go: the new app")
+    p.add_argument("--installed", type=Path, default=home / "Applications/nexus.app")
+    p.add_argument("--state", type=Path, default=home / ".nexus-v2")
+    p.add_argument("--dir", type=Path, default=home / ".nexus/updates", help="where the log and the app from before are")
+    p.add_argument("--after", type=float, default=5, help="seconds from the answer to the end of nexus (5)")
+    p.add_argument("--open-with", help=argparse.SUPPRESS)
+    a = p.parse_args()
+    if (a.verb == "go") != (a.app is not None):
+        p.error("go takes the new app, and back takes none")
+    os.umask(0o077)
+    if not (a.state / "store").is_dir():
+        sys.exit(f"NOT UPDATED: {a.state} is no state of nexus v2")
+    a.dir.mkdir(parents=True, exist_ok=True)
+    a.installed, a.state, a.dir = a.installed.absolute(), a.state.absolute(), a.dir.absolute()
+    one = open(a.dir / "update.lock", "w")
+    try:
+        try:
+            fcntl.flock(one, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise Stop("an update runs already") from None
+        u = Update(a)
+        new = a.app.absolute() if a.app else u.before()
+        u.look(new)
+    except subprocess.CalledProcessError as e:
+        sys.exit("NOT UPDATED: " + (e.stderr or str(e)).strip())
+    except (OSError, ValueError, Stop) as e:
+        sys.exit(f"NOT UPDATED: {e}")
+    log = a.dir / "update.log"
+    print(f"nexus ends in {a.after:g} s and comes back by itself. What happens is in {log}")
+    if not apart(log):
+        return 0
+    say(f"=== {a.verb} {new}")
+    time.sleep(a.after)
+    try:
+        code = u.run(new, a.verb == "go")
+    except Exception as e:      # before nexus was asked to end: it runs on
+        say("STOPPED, and nothing was changed: " + (getattr(e, "stderr", None) or str(e)).strip())
+        code = 1
+    os._exit(code)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

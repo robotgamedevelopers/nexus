@@ -868,6 +868,12 @@ if(NEXUS_UNIFIED_ENGINE)
                     "$<TARGET_FILE:nexus_unified_client_app>" /tmp)
             set_tests_properties(macos_nexus_app_launch PROPERTIES LABELS "functional" TIMEOUT 400)
 
+            # tools/nexus-update: one update of an installed nexus and the ways back, with states and copies of its own.
+            add_test(NAME macos_nexus_update
+                COMMAND "${NEXUS_DESKTOP_FIXTURE_PYTHON}" -I "${CMAKE_CURRENT_SOURCE_DIR}/../tests/build/nexus_update_test.py"
+                    "$<TARGET_BUNDLE_DIR:nexus_unified_client_app>" "${CMAKE_CURRENT_SOURCE_DIR}/.." /tmp)
+            set_tests_properties(macos_nexus_update PROPERTIES LABELS "functional" TIMEOUT 600)
+
             # tools/nexus-update-client, on made-up apps and signers of its own (none in the person's keychains).
             add_test(NAME macos_update_client_test
                 COMMAND "${NEXUS_DESKTOP_FIXTURE_PYTHON}" -I
