@@ -186,6 +186,10 @@ int main(int argc, char** argv) {
             const std::string sid = std::to_string(s.id);
             const auto* snap = eng.drivers().session(sid);
             if (s.archived || snap == nullptr) continue;
+            if (eng.has_configured_roster() && !eng.on_roster(snap->config.ai_name)) {
+                std::printf("wall of %s, session %s: none: ais.json does not name it, so nothing starts it\n", snap->config.ai_name.c_str(), sid.c_str());
+                continue;
+            }
             const auto ws = snap->config.binary.empty() ? nexus::app::drivers::Status::refused("no program is named for its harness")
                                                         : eng.drivers().check_wall(sid);
             good = good && ws.is_ok();

@@ -200,7 +200,10 @@ class Run:
         r = subprocess.run([sys.executable, "-I", os.path.join(self.bin, "engine_import_accept.py"), self.v1, self.home, self.client],
                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=self.env())
         if r.returncode:
-            raise Stop("v1's state does not read: " + r.stderr.strip()[-600:])
+            lines = r.stderr.strip().splitlines() or ["(it said nothing)"]
+            if self.quiet:  # an error may quote the file it is about
+                lines = [l.strip() for l in lines if l.startswith("  File ")][-1:] + [lines[-1].split(":")[0]]
+            raise Stop("v1's state does not read: " + "\n".join(lines)[-600:])
         return r.stdout
 
     def put_aside(self, path, why):
@@ -424,7 +427,7 @@ class Run:
     def release(self):
         text = self.tool("nexus-engine", "import", "--release-v1", "--from", self.v1, "--to", self.to, out="release.txt").strip()
         lines = text.splitlines()
-        shown = [l for l in lines if not (self.quiet and l.startswith("notice ")) or any(w in l for w in STOPS.values())]
+        shown = [l for l in lines if not (self.quiet and l.startswith("notice ")) or (any(w in l for w in STOPS.values()) and " goal" not in l)]
         say("  " + "\n  ".join(shown) + ("" if len(shown) == len(lines) else "\n  notices, not shown (--notices): %d" % (len(lines) - len(shown))))
         if "window went on after the import" in text and "window" not in self.accept:
             for later in STEPS[STEPS.index("import"):]:
@@ -598,14 +601,14 @@ class Run:
                 say("  v1 will do it again: " + re.sub(r" sha256 \S+", "", l))
 
     def go(self, start_v2=None):
-        if self.s.get("v2_ran"):
+        if self.s.get("v2_ran") or self.s.get("lifted"):
             if self.v2_processes():
                 say("v2 has been started on %s: nothing to do. Next: `lift`, or `back`." % self.to)
                 return
             if self.s.get("lifted"):
                 raise Stop("v2 has worked on %s since `lift`, and does not run now: start it as you would any day. This script does "
                            "nothing more to its state but by `back`" % self.to)
-            self.s.pop("v2_ran")  # it was started and has ended: what is done is done, and it is started again
+            self.s.pop("v2_ran", None)  # it was started and has ended: what is done is done, and it is started again
         self.s.pop("back", None)
         choice = [self.profile, self.push_guard]
         if self.s.get("choice", choice) != choice:
@@ -622,8 +625,8 @@ class Run:
         self.s["made"] = True
         self.save()
         for name in STEPS:
-            if name == "import" and "receipt" not in self.s["done"]:
-                self.s["done"].pop("import", None)  # it stopped at what the import said: what was mended since is read anew
+            if name == "import" and "release" not in self.s["done"]:
+                self.s["done"].pop("import", None)  # it stopped before the release: what was mended since is read anew
             done = name in self.s["done"] and name not in ("before", "backup", "start")
             if done and self.still(name):
                 say("%s: done already" % name)
@@ -780,7 +783,7 @@ def probe(work, live, outside, port, person):
 def own_profiles(work, choice):
     """The directories v1's `drivers` names, in the copy: identities.json (it holds no secret) copied, config.json, which may,
     made up. Nothing outside the copy is then read by anything in the rehearsal."""
-    at = work + "/v1/drivers"
+    at = own_file(work, work + "/v1/drivers")
     if not os.path.isfile(at):
         return
     text = open(at).read()
@@ -806,7 +809,7 @@ def own_rooms(work, root):
     root = os.path.abspath(root)
     if not root.startswith(work + "/"):
         raise Stop("--work-root is to be inside --work (%s)" % work)
-    at = work + "/v1/nexus-config/ais.json"
+    at = own_file(work, work + "/v1/nexus-config/ais.json")
     ais = json.load(open(at))
     for a in ais.get("ais", []):
         for i in a.get("instances", []):
@@ -837,7 +840,9 @@ def marks(v1):
 
 
 SECRET_NAME = re.compile(r"auth\.json|oauth|credential|token|secret|passw|cookie|keyring|jwt|login|verified-claude|^\.nexus-enroll"
-                         r"|\.(pem|key|p12|pfx|age)$|^id_|\.env$|^\.claude\.json|^settings(\.local)?\.json$|^config\.toml$", re.I)
+                         r"|\.(pem|key|p12|pfx|age)$|^id_|\.env$|^\.claude\.json|settings(\.local)?\.json$|^config\.toml$|^hosts\.ya?ml$", re.I)
+# What may hold a secret in its text, and has no made-up one that means anything: the rehearsal does without.
+NOT_REHEARSED = ("fleet-config", "nova-registry.json", "services.json")
 
 
 WINDOW_FILES = ("ui-layer.json", "ui-layer-history.jsonl", "tab-layout.json", "tab-order.txt", "selected-tab.txt", "text-scale.txt", "config",
@@ -849,9 +854,20 @@ def is_secret(rel):
     top, name = rel.split("/")[0], os.path.basename(rel)
     if rel == "nexus-config/credentials.json":
         return False  # names only
-    if top in ("vault", "vault-jobs", "accounts", "ssh", "keys"):
+    if top in ("vault", "vault-jobs", "accounts", "ssh", "keys", *NOT_REHEARSED):
         return True
     return bool(SECRET_NAME.search(name)) and not name.endswith((".md", ".jsonl", ".star", ".py", ".js", ".ts", ".mjs", ".cjs", ".html"))
+
+
+def own_file(work, at):
+    """`at`, a file of the copy that is about to be written: refused when it, or a directory on the way to it, is a link, which may
+    lead to the live one."""
+    p = at
+    while p != work:
+        if os.path.islink(p):
+            raise Stop("v1's %s is a link: it is not written through, so this v1 is not rehearsed as it is" % os.path.relpath(p, work + "/v1"))
+        p = os.path.dirname(p)
+    return at
 
 
 def copy_without_secrets(src, dst):
@@ -893,7 +909,7 @@ def make_up_secrets(work, bin_dir, left):
     wrote, slots = {}, set()
 
     def put(rel, text):
-        p = os.path.join(v1, rel)
+        p = own_file(work, os.path.join(v1, rel))
         os.makedirs(os.path.dirname(p), mode=0o700, exist_ok=True)
         with open(p, "w") as f:
             f.write(text)
@@ -932,7 +948,10 @@ def make_up_secrets(work, bin_dir, left):
             seen += 1
             if wrote.get(rel) != hashlib.sha256(open(p, "rb").read()).hexdigest():
                 raise Stop("a file that may be a secret is in the copy: " + rel)
-    say("no secret and no login is in the copy: %d were left where they are, unopened; %d made-up ones stand for them" % (len(left), seen))
+    say("no file that is a secret or a login by its place or its name is in the copy: %d were left where they are, unopened; %d made-up ones stand for them" % (len(left), seen))
+    without = sorted({r.split("/")[0] for r in left} & set(NOT_REHEARSED))
+    if without:
+        say("  not rehearsed, since they may hold secrets: " + ", ".join(without))
 
 
 def rehearse(a):
@@ -944,6 +963,11 @@ def rehearse(a):
         raise Stop("%s is there already: a rehearsal starts clean" % work)
     if (work + "/").startswith(live + "/"):
         raise Stop("--work cannot be inside v1's directory")
+    def ended(sig, _frame):
+        raise Stop("ended by signal %d" % sig)
+    for sig in (signal.SIGHUP, signal.SIGTERM, signal.SIGINT):
+        signal.signal(sig, ended)  # the copy is removed then too
+    child = None
     os.makedirs(work, mode=0o700)
     work = os.path.realpath(work)
     t = time.time()
@@ -983,16 +1007,26 @@ def rehearse(a):
             say("NO WALL (--no-wall): for made-up data only")
         else:
             raise Stop("no wall on this system: --no-wall, for made-up data only")
-        code = subprocess.run(cmd, stdin=subprocess.DEVNULL, env=env).returncode
+        child = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, env=env, start_new_session=True)
+        code = child.wait()
         if os.path.exists(os.path.join(outside, "written")):
             raise Stop("THE WALL DID NOT HOLD: a file was written outside")
         if code:
             raise Stop("the rehearsal stopped, exit %d" % code)
     finally:
+        for sig in (signal.SIGHUP, signal.SIGTERM, signal.SIGINT):
+            signal.signal(sig, signal.SIG_IGN)
+        if child is not None and child.poll() is None:
+            os.killpg(child.pid, signal.SIGKILL)  # it and what it runs
+            child.wait()
         if a.keep or a.work_root:
             say("kept: %s (it holds sign-ins and private text: remove it)" % work)
         else:
-            shutil.rmtree(work, ignore_errors=True)
+            for _ in range(50):  # a program that was cut short may write a moment longer
+                shutil.rmtree(work, ignore_errors=True)
+                if not os.path.exists(work):
+                    break
+                time.sleep(0.1)
             say("the copy is removed" if not os.path.exists(work) else "NOT removed whole, remove it: " + work)
 
 
