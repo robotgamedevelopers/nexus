@@ -148,6 +148,7 @@ static size_t copies(const S &hay, const S &val) {
     return n;
 }
 #ifdef MORNING
+#include "app/vault/include/nexus/vault/wrap.h"
 #include "morning.h"
 #endif
 
@@ -176,6 +177,7 @@ static int simulate(const S &repo, unsigned seed, bool after, bool limit_trial) 
     clock.set(base + (after ? 3600000ULL : 0ULL));
     cfg.server_guid = engine::kBuiltinDefaultServerGuid;
     cfg.repo_root = repo;
+    require(vault::make_file_server_wrap_key_store(cfg.state_dir, cfg.vault_wrap_store).ok(), "fixture server wrap store");
     cfg.composer_checkpoint_path = (state / "l6-composers.bin").string();
     cfg.roster_selection_path = (state / "l6-roster-selection.bin").string();
     cfg.window_painter = window_prax::make_prax_painter();
