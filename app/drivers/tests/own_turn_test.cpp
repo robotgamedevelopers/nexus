@@ -252,6 +252,11 @@ void an_unwritten_steer_outlives_antigravitys_error() {
     r.peer_steer("MAIL-FROM-BO");
     CHECK(r.count("MAIL-FROM-BO") == 0);
     r.refuse("session/prompt", R"({"code":-32000,"message":"the model failed"})");
+    // Antigravity's process ends with its failed prompt, as in v1: the message goes to a fresh one, once.
+    CHECK(r.snap().open_turn == 0 && r.count("MAIL-FROM-BO") == 0 && r.snap().queue.size() == 1);
+    for (int i = 0; i < 3; ++i) r.poll();
+    CHECK(r.last("session/load").get("params")->get_str("sessionId") == "root");     // in the same conversation
+    r.answer("session/load", "{}");
     CHECK(r.snap().open_turn == first + 1 && r.snap().open_turn_is_peer && r.count("MAIL-FROM-BO") == 1);
 }
 
@@ -626,7 +631,7 @@ void groks_own_turn_is_kept_while_mail_waits() {
     r.ends("t1");
     r.person("more");
     CHECK(r.mgr->submit_prompt("s", "MAIL-FROM-BO", nullptr, true, ++r.now).is_ok());
-    r.refuse("session/prompt", R"({"message":"rate limit","data":{"resetsAt":9000}})");
+    r.refuse("session/prompt", R"({"code":-32603,"message":"Too many requests","data":{"kind":"rate_limited","resetsAt":9000}})");
     CHECK(r.snap().open_turn == 0 && r.snap().credits.holds(r.now) && r.snap().queue.size() == 1);
     r.out(R"({"jsonrpc":"2.0","method":"_x.ai/queue/changed","params":{"entries":[],"runningKind":"prompt","runningPromptId":"subagent-completed-c","sessionId":"root"}})");
     r.out(R"({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"root","update":{"content":{"text":"OWN","type":"text"},"sessionUpdate":"agent_message_chunk"}}})");
