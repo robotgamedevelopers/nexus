@@ -20,7 +20,7 @@ def test(seed):
             lines = result.stdout.splitlines()
             for line in lines:
                 if line.startswith(('REPORT ', 'TIMING ', 'RESUMED ', 'END ', 'FAIL ', 'EXCEPTION')) or (
-                        seed == 200 and line.startswith('MOVE ')):
+                        seed in (128, 129, 130, 200) and line.startswith('MOVE ')):
                     print(line, flush=True)
             if result.returncode not in (0, -signal.SIGKILL):
                 print('\n'.join(line for line in lines if line.startswith(('STATE ', 'SEND ', 'MOVE ')))[-1800:])
