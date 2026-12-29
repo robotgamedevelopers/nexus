@@ -58,7 +58,10 @@ private:
         Handle(WriteEvidenceHost& host, std::unique_ptr<ProcessHandle> child) : host_(host), child_(std::move(child)) {}
         Status write_line(std::string_view line) override {
             // Count attempts before the closed mock pipe can reject them.
-            if (line.find("approval/decide") != std::string_view::npos) ++host_.approval_writes;
+            JsonValue frame;
+            CHECK(parse_json(line, frame).is_ok());
+            if ((frame.get_u64("id") == 44 && frame.get("result")) || frame.get_str("method") == "approval/decide")
+                ++host_.approval_writes;
             if (!host_.reject_model.empty()) {
                 JsonValue request;
                 CHECK(parse_json(line, request).is_ok());
@@ -770,7 +773,7 @@ void a_retiring_host_gets_no_approval_reply() {
                 r.say(kApprovalRequest);
             }
             CHECK(r.host.refusals == (retire ? 1u : 0u));
-            CHECK(r.host.approval_writes == (retire ? 0u : 1u));
+            CHECK(r.host.approval_writes == (retire ? 0u : 2u));
         }
     }
 }
