@@ -1,7 +1,7 @@
 // The marks of app/sync/attention.h on the wire (v1.0.80 SessionView::attention, Sessions::viewing and
 // Sessions::terminalEpoch; src/sync/sessions.h). Three kinds, written by the server alone (app/engine/attention_facts.h):
 //   session_attention  a session's mark, under its id; no record is no mark
-//   window_view        the session the server holds a window to view, under that window's client id; no record is none
+//   window_view        the session the server holds a window to view, under that window's public name; no record is none
 //   server_run         the run of the server, under "run": drawn anew each time it opens, so that a window's notifier
 //                      forgets the seqs of the run before (AttentionNotifier::serverRun)
 // None outlives a run: the server erases them all when it opens.
@@ -19,6 +19,10 @@ inline constexpr const char* kKindAttention = "session_attention";
 inline constexpr const char* kKindWindowView = "window_view";
 inline constexpr const char* kKindServerRun = "server_run";
 inline constexpr const char* kServerRunKey = "run";
+
+// The window's word of what it views (v1 ActionKind::View), a sync command: encode_attention_number of a session id, 0 for
+// none. Its answer is the name under which the server keeps it, the key of its window_view record.
+inline constexpr const char* kCmdWindowView = "window.view";
 
 struct AttentionRecord {
     std::uint64_t session_id = 0;

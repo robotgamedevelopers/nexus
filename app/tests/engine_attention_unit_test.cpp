@@ -108,6 +108,12 @@ int main() {
     bo.turn("Shall I?", 1'000);
     CHECK(!mark(*st, 2));
     CHECK(view("studio", 0) && viewed(*st, "studio") == 0);
+    // The question was read. A turn of another AI's message, or of a timer, in which the AI writes nothing asks nothing anew.
+    ++bo.snap.next_turn;
+    bo.say(Item::Kind::Bus, "nexus/ada\nLanded.");
+    bo.poll(drivers::SessionActivity::Busy);
+    bo.poll(drivers::SessionActivity::Idle);
+    CHECK(!mark(*st, 2));
 
     // A long turn without a question.
     bo.turn("Done: all green.", 121'000);
@@ -134,6 +140,26 @@ int main() {
     const auto version = st->get(sync::kKindAttention, "1")->version;
     ada.poll(drivers::SessionActivity::Idle);
     CHECK(st->get(sync::kKindAttention, "1")->version == version);
+
+    // One that is told in the conversation, with its technical text under it, marks with its plain sentence; a plain notice
+    // marks nothing.
+    CHECK(view("laptop", 1) && view("laptop", 0) && !mark(*st, 1));
+    ada.say(Item::Kind::Notice, "Switched to home");
+    ada.poll(drivers::SessionActivity::Idle);
+    CHECK(!mark(*st, 1));
+    Item told;
+    told.text = "Ada has no such model.\n\nada's driver reports: no.";
+    told.detail_start = 24;
+    ada.snap.transcript.push_back(std::move(told));
+    ada.poll(drivers::SessionActivity::Idle);
+    m = mark(*st, 1);
+    CHECK(m && m->mark.reason == AttentionReason::Failed && m->mark.text == "Ada has no such model." && m->code.empty());
+
+    // A session that is closed wants nobody.
+    facts.closed(1);
+    CHECK(facts.flush().is_ok() && !mark(*st, 1));
+    ada.poll(drivers::SessionActivity::Idle);
+    CHECK(!mark(*st, 1));
 
     // A turn that opened and ended between two polls is still a turn.
     CHECK(view("laptop", 1) && view("laptop", 0) && !mark(*st, 1));

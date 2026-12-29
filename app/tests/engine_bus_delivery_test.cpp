@@ -9,6 +9,7 @@
 #endif
 #include "app/engine/engine.h"
 #include "app/store/fs.h"
+#include "app/sync/attention_record.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -589,8 +590,9 @@ void test_cold_window_prompt_receipt() {
     std::size_t executions = 0;
     const auto accept = [&](const sync::SyncCommand& cmd, store::Transaction& tx,
                             sync::CommandResult& answer) {
-        ++executions;
         answer.accepted = true;
+        if (cmd.name == sync::kCmdWindowView) return store::Status::ok();   // what each window says of itself as it starts
+        ++executions;
         return tx.put("turns", std::to_string(cmd.cmd_seq), cmd.payload);
     };
     std::string client_id;
@@ -660,9 +662,13 @@ void test_cold_window_prompt_receipt() {
         CHECK(pictured.held_text == "with an image" && pictured.quoted_images.size() == 1);
         CHECK(recovered.sending_bubbles(44).empty());
         CHECK(recovered.tick_window_sync().is_ok());
-        CHECK(server.tick().is_ok());
-        CHECK(recovered.tick_window_sync().is_ok());
-        CHECK(executions == 1 && server.deduped_cmds() == 1);
+        // Its own first view goes with what the window before it had sent: round until the file and the server have all.
+        for (int round = 0; round < 8 && recovered.window_sync()->pending_command_count() != 0; ++round) {
+            CHECK(recovered.flush_composer_checkpoint_for_test().ok());
+            CHECK(server.tick().is_ok());
+            CHECK(recovered.tick_window_sync().is_ok());
+        }
+        CHECK(executions == 1 && server.deduped_cmds() == 2);     // the message, and the view of the window before
         CHECK(quoted_since() && recovered.sent_prompts().unanswered().empty());
         CHECK(recovered.shell().draft_for_session(43).text == "retain me");
         std::vector<std::uint8_t> transfer;

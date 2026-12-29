@@ -2172,7 +2172,8 @@ Status UnifiedServerEngine::open_components(
     if (Status ts = timer_wheel_->load(); !ts.ok()) return ts;
     owned_ledger_ = std::make_unique<jobs::OwnedLedger>(*jobs_clock_, *jobs_audit_, jobs_owned_store_.get());
     if (Status os = owned_ledger_->load(); !os.ok()) return os;
-    stored_owned_work_ = std::make_unique<StoredOwnedWork>(*owned_ledger_, *jobs_clock_);
+    stored_owned_work_ = std::make_unique<StoredOwnedWork>(
+        *owned_ledger_, *jobs_clock_, [this](const std::string& ai) { return bus_ && bus_->stopped(bus::ascii_lower(ai)); });
     reserve_pool_ = std::make_unique<jobs::ReservePool>(*jobs_clock_, *jobs_audit_, jobs_reserve_store_.get());
     if (Status rs = reserve_pool_->load(); !rs.ok()) return rs;
     edges_redactor_ = std::make_unique<edges::Redactor>();
@@ -2532,6 +2533,14 @@ Status UnifiedServerEngine::open_components(
             }
             return false;
         };
+        // An AI this home's bus does not know yet: its friends are told of it (v1 adds an AI to a running server).
+        std::set<std::string> added;
+        for (const std::string& ai_name : roster_ais_) {
+            const bus::AiEndpoint* known = bus::find_ai(before_roster, ai_name);
+            if (!before_roster.ais.empty() && (known == nullptr || known->removed)) added.insert(ai_name);
+        }
+        bus_->new_at_start(std::move(added));
+        open_muted();
         for (const std::string& ai_name : roster_ais_) {
             { auto _s = bus_->add_ai(ai_name); (void)_s; }
             if (!has_live(ai_name)) {
@@ -2590,6 +2599,7 @@ Status UnifiedServerEngine::open_components(
         }
     }
     {
+        open_friend_facts(loaded.registry, loaded.settings);
         AiFactsConfig facts;
         facts.registry = std::move(loaded.registry);
         facts.binaries = binaries;
@@ -3460,7 +3470,8 @@ Status UnifiedServerEngine::open_components(
         if (snap == nullptr) return std::nullopt;
         return std::make_pair(snap->config.model, snap->config.effort);
     };
-    auto duty = std::make_unique<broker::BusDutyHost>(*bus_, *bus_clock_, tab_settings);
+    auto duty = std::make_unique<broker::BusDutyHost>(*bus_, *bus_clock_, tab_settings,
+        [this](const std::string& caller, const std::string& asked) { return who(caller, asked); });
     duty->set_ledger_fill([this](const std::string& ai, std::uint64_t session, broker::LedgerView& view) {
         fill_ledger(ai, session, view);
     });
@@ -4334,6 +4345,10 @@ void UnifiedServerEngine::close() {
     board_host_.reset();
     starlark_.reset();
     starlark_caps_.reset();
+    if (drivers_) drivers_->set_turn_rider({});
+    friend_turns_.reset();
+    friend_facts_.reset();
+    friends_seeded_ = false;
     ai_facts_.reset();
     attention_.reset();
     picker_facts_.reset();
@@ -4434,7 +4449,7 @@ std::optional<SlashRoute> route_slash_command(starlark::StarlarkHost* host, std:
 
 drivers::Status apply_slash_command(drivers::DriverSessionManager& drivers, bus::BusEngine& message_bus,
                                    const std::string& sid, const std::optional<SlashRoute>& route,
-                                   std::uint64_t now_ms) {
+                                   std::uint64_t now_ms, std::uint64_t next_declaration) {
     if (route) {
         const auto& [op, args] = *route;
         if (op == "usage" && args.empty()) return drivers.submit_user_command(sid, "/usage");
@@ -4458,7 +4473,7 @@ drivers::Status apply_slash_command(drivers::DriverSessionManager& drivers, bus:
             }
             return result;
         }
-        if (op == "clear" && args.empty()) return drivers.clear_session_context(sid);
+        if (op == "clear" && args.empty()) return drivers.clear_session_context(sid, next_declaration);
         if (op == "model") {
             return drivers.apply_model_effort_command(sid, true,
                 args.empty() ? "" : args[0], args.size() == 2 ? args[1] : "");
@@ -4990,10 +5005,10 @@ store::Status UnifiedServerEngine::dispatch_window_prompts(std::uint64_t now_ms)
                 ? drivers_->append_answer(row.session_id, session_name_answer(row.session_id))
                 : route && answers_command(route->op)
                 ? answer_command(row.session_id, route->op, now_ms)
-                : apply_slash_command(*drivers_, *bus_, row.session_id, route, now_ms);
+                : apply_slash_command(*drivers_, *bus_, row.session_id, route, now_ms, owned_ledger_->next_id());
             drivers_->person_gives({}, {});
             if ((is_prompt || goal_set) && secrets_) secrets_->prompted(row.session_id);
-            // Before the calls under way end: a nexus_ssh job one of them had started is on the ledger after it, as v1.
+            // Drop what the AI declared; while the bus has it stopped, no late declare or ssh job puts one back.
             if (stop_or_restart && !seat_name.empty()) drop_declarations(seat_name);
             if (!is_prompt) {
                 if (submitted.is_ok()) {
@@ -5245,13 +5260,14 @@ store::Status UnifiedServerEngine::project_driver(const drivers::SessionSnapshot
         ai_facts_ && ai_facts_->not_ready(snap.config.ai_name)) {
         activity.crashed = true;
     }
+    activity.waiting = waits_on_own_work(snap, sid);
     activity.turn_errored = input.last_turn_errored;
     activity.credits_out = input.credits_out;
     activity.account = snap.config.account;
     // Child and queue activity can change without a transcript or status update.
     const auto fields = [](const sync::SessionActivityInputs& a) {
         return std::tie(a.ai, a.open_turn, a.child_agents, a.queued_prompts, a.queued_wakeable_bus, a.held,
-                        a.crashed, a.turn_errored, a.credits_out, a.account, a.stopped);
+                        a.crashed, a.turn_errored, a.credits_out, a.account, a.stopped, a.waiting);
     };
     const auto prev = published_activity_.find(sid);
     if (prev != published_activity_.end() && fields(prev->second) == fields(activity)) return store::Status::ok();
@@ -5287,7 +5303,8 @@ std::unique_ptr<sync::ServerSync> UnifiedServerEngine::make_window_sync(
             return sync::Status::ok();
         };
     made->set_command_handler(sync::make_submit_prompt_command_handler(
-        may_act, {}, sync::make_session_action_command_handler(may_act, [this](const auto& cmd, auto& tx, auto& res) {
+        may_act, {}, sync::make_session_action_command_handler(may_act, [this, window](const auto& cmd, auto& tx, auto& res) {
+            if (cmd.name == sync::kCmdWindowView) return take_window_view(window, cmd, res);
             return queue_session_create(cmd, tx, res);
         })));
     return made;
@@ -5311,9 +5328,30 @@ Status UnifiedServerEngine::start_sync_channel(sync::ChannelTransport& transport
     return Status{};
 }
 
-void UnifiedServerEngine::clear_window_views() {
-    if (!attention_) return;
-    attention_->link_ended();
+// Kept in memory, and written at the next tick (AttentionFacts::flush): done again, it changes nothing.
+store::Status UnifiedServerEngine::take_window_view(std::uint64_t window, const sync::SyncCommand& cmd, sync::CommandResult& result) {
+    // By its public name: every window reads the record's key, and a window's own id is its secret.
+    const std::string& name = cmd.public_name;
+    std::uint64_t sid = 0;
+    auto viewed = store::Status::refused("a view that cannot be read");
+    if (attention_ && !name.empty() && sync::decode_attention_number(cmd.payload, sid)) {
+        // A link is one window's: under a new name it is still the one it was.
+        if (auto& before = window_views_[window]; before != name) {
+            if (!before.empty()) attention_->gone(before);
+            before = name;
+        }
+        viewed = attention_->view(name, sid);
+    }
+    result.accepted = viewed.is_ok();
+    const std::string& said = viewed.is_ok() ? name : viewed.message();
+    result.payload.assign(said.begin(), said.end());
+    return store::Status::ok();
+}
+
+void UnifiedServerEngine::clear_window_views(std::uint64_t window) {
+    const auto view = window_views_.extract(window);
+    if (!attention_ || view.empty()) return;
+    attention_->gone(view.mapped());
     if (const auto gone = attention_->flush(); !gone.is_ok()) {
         std::fprintf(stderr, "nexus engine: a window's view was not cleared: %s\n", gone.message().c_str());
     }
@@ -5328,7 +5366,7 @@ void UnifiedServerEngine::sync_link_ended(sync::ChannelTransport& transport) {
     claims_.forget(sync::WindowClaims::kOwnWindow);
     if (secrets_) secrets_->attach(0, transport);
     terminal_link_ = open_terminals(transport);
-    clear_window_views();
+    clear_window_views(sync::WindowClaims::kOwnWindow);
 }
 
 void UnifiedServerEngine::stop_sync_channel() {
@@ -5342,7 +5380,7 @@ void UnifiedServerEngine::stop_sync_channel() {
         }
         server_sync_->stop();
         server_sync_.reset();  // The caller may now destroy the borrowed transport.
-        clear_window_views();
+        clear_window_views(sync::WindowClaims::kOwnWindow);
     }
 }
 
@@ -5373,6 +5411,7 @@ void UnifiedServerEngine::detach_window(std::uint64_t window) {
     it->second.sync->unbind_connection(it->second.connection);
     it->second.sync->stop();
     windows_.erase(it);
+    clear_window_views(window);
 }
 
 sync::ServerSync* UnifiedServerEngine::window_sync(std::uint64_t window) noexcept {
@@ -5449,6 +5488,12 @@ std::size_t UnifiedServerEngine::tick_bus() {
             (void)project_driver(*snap, bus_sid, &waiting);
         }
         if (attention_) (void)attention_->flush();
+        // /load lists the archived sessions, as v1 did before any AI was started.
+        if (picker_facts_) {
+            if (const auto pickers = picker_facts_->tick(); !pickers.is_ok()) {
+                std::fprintf(stderr, "nexus engine: what the pickers choose from was not written: %s\n", pickers.message().c_str());
+            }
+        }
         announce_store_log_damage();
         return pump_seat_endpoints();
     }
@@ -5502,6 +5547,7 @@ std::size_t UnifiedServerEngine::tick_bus() {
                 if (bus_sid == 0) return;
                 const bool shown = window_session_allowed(sid_str, local_routes);
                 if (ai_facts_) ai_facts_->session_seen(*snap, bus_sid, shown);
+                see_friend(*snap, bus_sid, now_ms);
                 if (shown && attention_) {
                     attention_->session_polled(*snap, bus_sid, drivers_->session_activity(sid_str, now_ms), steady_ms);
                 }
@@ -5513,6 +5559,8 @@ std::size_t UnifiedServerEngine::tick_bus() {
                 dstate.turn_open = snap->open_turn != 0;
                 dstate.not_ready = drivers_->driver_not_ready(sid_str);
                 dstate.active_children = snap->child_count;
+                dstate.person_queued = static_cast<std::size_t>(std::count_if(
+                    snap->queue.begin(), snap->queue.end(), [](const auto& q) { return !q.is_peer && !q.is_wake; }));
                 dstate.replied = has_answer(*snap);
                 if (prior_open_turn != snap->open_turn || prior_next_turn != snap->next_turn) {
                     dstate.last_turn_at_ms = now_ms;
@@ -5558,8 +5606,11 @@ std::size_t UnifiedServerEngine::tick_bus() {
     announce_store_log_damage();
     progressed += pump_seat_endpoints();
     progressed += pass_house(bus_clock_ ? bus_clock_->now_ms() : 0ULL);
+    const bool friends_read = read_friends(engine_now_ms());
     progressed += bus_->tick();
     progressed += bus_->dispatch_all();
+    // After the mail: what waits for an AI anyway opens its turn, and its friends' news rides on that one.
+    if (friends_read) progressed += friend_turns_->wake(roster_ais_.size() + drivers_->session_ids().size());
     return progressed;
 }
 
@@ -6403,10 +6454,14 @@ bool UnifiedServerEngine::prompt_waits_for_jobs(const sync::PromptOutboxRecord& 
 }
 
 void UnifiedServerEngine::drop_declarations(const std::string& ai) {
-    for (const jobs::OwnedEntry& e : owned_ledger_->list(ai)) {
-        if (!e.origin.empty()) continue;
-        if (const Status st = owned_ledger_->release(ai, e.id); !st.ok()) {
-            std::fprintf(stderr, "nexus engine: %s of %s was not dropped with the stop: %s\n", e.id.c_str(), ai.c_str(), st.what.c_str());
+    const std::string low = bus::ascii_lower(ai);
+    std::vector<std::pair<std::string, std::string>> held;
+    for (const jobs::OwnedEntry& own : owned_ledger_->entries()) {
+        if (own.origin.empty() && bus::ascii_lower(own.owner) == low) held.emplace_back(own.owner, own.id);
+    }
+    for (const auto& [owner, id] : held) {
+        if (const Status st = owned_ledger_->release(owner, id); !st.ok()) {
+            std::fprintf(stderr, "nexus engine: %s of %s was not dropped with the stop: %s\n", id.c_str(), owner.c_str(), st.what.c_str());
         }
     }
     if (job_sweeps_) job_sweeps_->forget(ai);
@@ -8662,8 +8717,39 @@ sync::Status UnifiedWindowEngine::tick_window_sync() {
     advance_draft_uploads();
     apply_draft_submission_results();
     apply_session_action_results();
+    step_notices(status.is_ok() && win_sync_->ready());
     checkpoint_composers();
     return status;
+}
+
+void UnifiedWindowEngine::step_notices(bool connected) {
+    if (wanted_session_ != 0 && connected) show_wanted_session();
+    if (!starlark_) return;
+    const auto* tab = shell_.tab_strip().active_tab();
+    const bool looks = has_keyboard_ && shell_.client_lock().draws_content() && tab != nullptr && tab->group == window::TabGroup::Ai;
+    notices_.step(*win_sync_, *starlark_, window_layer(), looks ? tab->session_id : 0, connected,
+                  static_cast<std::uint64_t>(std::max(0.0, input_now()) * 1000.0));
+}
+
+// A click on a notification: the tab that shows that session, else its AI's, made to show it (v1 FrameHost::showSession).
+void UnifiedWindowEngine::show_wanted_session() {
+    const auto& tabs = shell_.tab_strip().tabs();
+    if (std::none_of(tabs.begin(), tabs.end(), [](const auto& tab) { return tab.group == window::TabGroup::Ai; })) return;  // not here yet
+    const auto session = std::exchange(wanted_session_, 0);
+    const auto info = win_sync_ ? sync::read_replicated_session_info(*win_sync_, session) : std::nullopt;
+    const window::TabState* its = nullptr;
+    for (const auto& tab : tabs) {
+        if (tab.group != window::TabGroup::Ai) continue;
+        if (tab.session_id == session) {
+            its = &tab;
+            break;
+        }
+        if (its == nullptr && info && tab.title == info->ai) its = &tab;
+    }
+    if (its == nullptr) return;
+    const auto tab = its->tab_id;
+    if (its->session_id != session && !shell_.select_session(tab, session, input_now()).is_ok()) return;
+    (void)shell_.select_tab(tab, input_now());
 }
 
 bool UnifiedWindowEngine::overlay_heard(const core::interface::Channel& channel) {
@@ -8810,6 +8896,7 @@ bool modifier_key(std::uint32_t key_sym) {
 }  // namespace
 
 void UnifiedWindowEngine::route_input(const core::interface::Input& input) {
+    if (input.kind == core::interface::InputKind::focus || input.kind == core::interface::InputKind::resize) has_keyboard_ = input.focused;
     const double now_sec = input_now();
     if (take_early(input, now_sec)) return;
     // The key's own release, or a Shift, is not what he did next.
@@ -9820,6 +9907,10 @@ public:
             win_.window_restart_failed(why);
             return Status{};
         }
+        if (std::uint64_t session = 0; notice_channel::decode_clicked(ch, session)) {
+            win_.show_session(session);
+            return Status{};
+        }
         if (win_.overlay_heard(ch)) {
             win_.refresh_overlay(/*reload=*/false);
             return say_overlay();
@@ -9909,6 +10000,9 @@ private:
         }
         for (const auto request : win_.take_client_requests()) {
             if (Status st = host_.send_channel(conn_, client_channel::encode(request)); !st.ok()) return st;
+        }
+        for (const auto& said : win_.notices().take()) {
+            if (Status st = host_.send_channel(conn_, said); !st.ok()) return st;
         }
         if (const auto hold = win_.take_update_hold()) {
             if (Status st = host_.send_channel(conn_, *hold); !st.ok()) return st;

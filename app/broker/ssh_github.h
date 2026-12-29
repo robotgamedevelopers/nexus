@@ -50,11 +50,14 @@ bool read_github_secret_name(const std::string& path, const std::string& ai, std
 class OwnedWorkHost {
 public:
     virtual ~OwnedWorkHost() = default;
+    // `session`: the conversation that declares it, 0 when the call names none.
     virtual bool declare(const std::string& ai_name, const std::string& what, const std::string& until,
-                         const std::string& how_to_stop, std::string& out_id, std::string& why) = 0;
+                         const std::string& how_to_stop, std::string& out_id, std::string& why,
+                         std::uint64_t session) = 0;
     // The same for a nexus_ssh job: `what` and `how_to_stop` are its words, `host` and `job` what the sweep asks by.
     virtual bool declare_ssh_job(const std::string& ai_name, const std::string& what, const std::string& how_to_stop,
-                                 const std::string& host, const std::string& job, std::string& out_id, std::string& why) = 0;
+                                 const std::string& host, const std::string& job, std::string& out_id,
+                                 std::string& why, std::uint64_t session) = 0;
     virtual bool release(const std::string& ai_name, const std::string& id, std::string& why) = 0;
     virtual std::vector<OwnedWorkItem> list(const std::string& ai_name) = 0;
 };
@@ -66,7 +69,7 @@ public:
     // `job`: the machine and the id of the nexus_ssh job this is, null for what the AI declares itself.
     bool declare(const std::string& ai_name, const std::string& what, const std::string& until,
                  const std::string& how_to_stop, std::string& out_id, std::string& why,
-                 const std::pair<std::string, std::string>* job = nullptr);
+                 std::uint64_t session = 0, const std::pair<std::string, std::string>* job = nullptr);
     bool release(const std::string& ai_name, const std::string& id, std::string& why);
     std::vector<OwnedWorkItem> list(const std::string& ai_name) const;
 

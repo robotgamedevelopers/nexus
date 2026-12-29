@@ -67,6 +67,7 @@ public:
             e.declared_unix = static_cast<std::int64_t>(own.since_ms / 1000);
             e.until_unix = static_cast<std::int64_t>(own.until_ms / 1000);
             e.how_to_stop = own.how_to_stop;
+            e.session = own.session;
             ssh_job_of(own.what, e);
             held_.push_back(std::move(e));
         }

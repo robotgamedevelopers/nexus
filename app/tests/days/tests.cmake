@@ -9,6 +9,8 @@ if(TARGET app_engine_account_switch_test)
     target_compile_definitions(app_engine_days_test PRIVATE DAY_ACCOUNT_HOMES=1)
 endif()
 
+include(tests/days/friends.cmake)
+
 function(nexus_desktop_day name)
     add_test(NAME app_engine_days_${name} COMMAND "${NEXUS_DESKTOP_FIXTURE_PYTHON}" -I
              "${CMAKE_CURRENT_SOURCE_DIR}/tests/days/run.py" "$<TARGET_FILE:app_engine_days_test>"
@@ -59,3 +61,18 @@ foreach(mode IN ITEMS control basic)
         set_tests_properties(app_tool_day_${mode}_${seed} PROPERTIES LABELS "functional;e2e" TIMEOUT 120)
     endforeach()
 endforeach()
+# Opt-in rehearsal. Both engine launches and the CLI run under a temporary HOME.
+add_executable(app_morning EXCLUDE_FROM_ALL tests/days/morning2624/day_sim.cpp)
+target_link_libraries(app_morning PRIVATE nexus_app_engine nexus_app_window_prax)
+target_compile_options(app_morning PRIVATE ${app_warnings})
+target_compile_definitions(app_morning PRIVATE MORNING=1 DAY_ACCOUNT_HOMES=1)
+add_dependencies(app_morning nexus-engine)
+if(TRUE)
+    foreach(seed RANGE 1 5)
+        add_test(NAME app_morning_${seed} COMMAND "${NEXUS_DESKTOP_FIXTURE_PYTHON}" -I
+                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/days/morning2624/morning.py" "$<TARGET_FILE:app_morning>"
+                 "${CMAKE_CURRENT_SOURCE_DIR}/.." "$<TARGET_FILE:nexus-engine>" ${seed})
+        set_tests_properties(app_morning_${seed} PROPERTIES LABELS "functional;e2e" TIMEOUT 180)
+    endforeach()
+endif()
+target_include_directories(app_morning PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/tests/days")

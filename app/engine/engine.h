@@ -15,6 +15,8 @@
 #include "app/engine/prompt_file.h"
 #include "app/engine/ai_facts.h"
 #include "app/engine/session_facts.h"
+#include "app/engine/friend_facts.h"
+#include "app/engine/friend_turns.h"
 #include "app/engine/animation_clock.h"
 #include "app/engine/async_jobs.h"
 #include "app/engine/committed_definition.h"
@@ -40,6 +42,7 @@
 #include "app/engine/roster_aside.h"
 #include "app/engine/tab_start.h"
 #include "app/engine/window_overlay.h"
+#include "app/engine/window_notices.h"
 #include "app/engine/window_painter.h"
 #include "app/window_audio/ui_audio_output.h"
 #include "app/jobs/jobs.h"
@@ -447,6 +450,8 @@ public:
     // The person's /update: `ask` marks every harness due, for the next driver of each to check (v1 Hub::
     // onHarnessUpdate). With none set, /update says that this server updates no harness.
     void on_harness_update(std::function<store::Status()> ask) { harness_update_ = std::move(ask); }
+    // nexus_bus_status who, as `caller` reads it: asked is "", "live", "offline" or an AI's name (engine_friends.cpp).
+    [[nodiscard]] std::string who(const std::string& caller, const std::string& asked);
     starlark::CapabilityHost& starlark_caps() noexcept { return *starlark_caps_; }
     starlark::StarlarkHost& starlark() noexcept { return *starlark_; }
     broker::McpServer& broker() noexcept { return *broker_; }
@@ -493,7 +498,7 @@ public:
     // The window at the other end of the channel is gone and another follows on the same one: what was half said to or
     // by it is dropped, and the next one's hello begins anew.
     void sync_link_ended(sync::ChannelTransport& transport);
-    void clear_window_views();
+    void clear_window_views(std::uint64_t window);
     void pump_sync();
     // Why the window's sync could not go on at the last pump: its link ends, and this server goes on.
     std::optional<std::string> take_sync_error() { return std::exchange(sync_error_, std::nullopt); }
@@ -685,6 +690,9 @@ private:
     sync::Status may_load_session(const std::string& sid, const store::Transaction& tx) const;
     drivers::Status load_session(const std::string& sid);
     drivers::Status close_session(const std::string& sid);
+    // v1 Drivers::waitingInSession: the session waits on a one-shot wake its AI set for itself, or on a declaration of
+    // its AI's that is not released, made in it or in one that is closed now.
+    bool waits_on_own_work(const drivers::SessionSnapshot& snap, std::uint64_t sid) const;
     drivers::Status choose_account(const std::string& sid, const std::string& choice, const std::string& request,
                                    std::uint64_t now_ms);
     // admin_mend.cpp: nexus_bus_status start and restart. The answer is said at once, the act done by the next pass.
@@ -870,7 +878,16 @@ private:
     std::unique_ptr<AiFacts> ai_facts_;
     std::function<store::Status()> harness_update_;
     std::map<std::string, std::string> pronouns_;      // by AI, from its startup definition; for /info
+    std::unique_ptr<FriendFacts> friend_facts_;
+    bool friends_seeded_ = false;  // every session was looked at once: the poll takes a few at a tick
+    std::unique_ptr<FriendTurns> friend_turns_;
+    void open_muted();
+    void open_friend_facts(const migration::V1Registry& registry, const std::vector<RosterAiSettings>& settings);
+    void see_friend(const drivers::SessionSnapshot& snap, std::uint64_t sid, std::uint64_t now_ms);
+    bool read_friends(std::uint64_t now_ms);  // true when a reading was due
     std::unique_ptr<AttentionFacts> attention_;
+    std::map<std::uint64_t, std::string> window_views_;    // by link, the name that said what it views
+    store::Status take_window_view(std::uint64_t window, const sync::SyncCommand& cmd, sync::CommandResult& result);
     std::unique_ptr<PickerFacts> picker_facts_;
     std::unique_ptr<sync::ServerSync> server_sync_;
     // What every window's sync is given: the kinds it may see, and who answers its commands, blobs and files.
@@ -1066,6 +1083,9 @@ public:
     WindowSounds& sounds() noexcept { return *sounds_; }
     // The desktop overlay this window is in, if it is in one (app/engine/window_overlay.h).
     WindowOverlay& overlay() noexcept { return overlay_; }
+    WindowNotices& notices() noexcept { return notices_; }
+    // A click on a notification: that session's tab is chosen, once the server's tabs are here.
+    void show_session(std::uint64_t session) { wanted_session_ = session; }
     // What opens a web address for this window; the overlay gives the browser the screen.
     const OpenUrl& open_url() const noexcept { return cfg_.open_url; }
     // Core's word of the overlay: its sound plays. False for a channel that is something else.
@@ -1266,6 +1286,11 @@ private:
     std::unique_ptr<WindowSounds> sounds_;
     std::vector<client_channel::Request> client_requests_;
     WindowOverlay overlay_;
+    WindowNotices notices_;
+    bool has_keyboard_ = false;     // the window's own word, with each focus and size
+    std::uint64_t wanted_session_ = 0;
+    void step_notices(bool connected);
+    void show_wanted_session();
     AnimationClock::Clock::time_point next_script_look_{};
     std::uint64_t drawn_scripts_ = 0;     // script_changes_ as of the last frame
     AnimationClock animation_clock_;

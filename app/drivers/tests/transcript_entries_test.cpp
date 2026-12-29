@@ -215,6 +215,24 @@ void test_untaken_bus_steer_is_not_shown_twice() {
     CHECK(b.items().size() == 2);
 }
 
+// Mail given again after a cut turn: an entry the transcript has is left out, one that was never made stays, and of two
+// messages with the same words each needs its own.
+void test_mail_given_again_is_not_shown_twice() {
+    Bench b(Harness::Mock);
+    const std::string hi = "nexus/rowan\nhello\n\nhi", other = "nexus/rowan\nhello\n\nthe other";
+    CHECK(b.mgr->submit_prompt("7", "ENVELOPE", nullptr, true, 0, std::vector<std::string>{hi, "nexus/stella\nx\n\ny"}).is_ok());
+    b.open();
+    std::vector<std::string> shown{hi, other, hi};
+    b.mgr->leave_out_shown("7", {0, 1, 2}, shown);
+    CHECK(shown == (std::vector<std::string>{hi, other}));
+    shown = {hi, hi};
+    b.mgr->leave_out_shown("7", {0}, shown);    // the second is new, not given before
+    CHECK(shown == std::vector<std::string>{hi});
+    shown = {hi};
+    b.mgr->leave_out_shown("7", {}, shown);
+    CHECK(shown == std::vector<std::string>{hi});
+}
+
 // Nothing to show (an outside AI's own broadcast come back): the envelope is not shown in its place.
 void test_nothing_to_show_shows_nothing() {
     Bench b(Harness::Mock);
@@ -399,6 +417,7 @@ int main() {
     test_queued_bus_message_is_shown_when_its_turn_opens();
     test_bus_message_steered_into_a_turn();
     test_untaken_bus_steer_is_not_shown_twice();
+    test_mail_given_again_is_not_shown_twice();
     test_nothing_to_show_shows_nothing();
     test_answers_and_the_account_switch_are_marked_and_kept();
     test_compaction();

@@ -64,7 +64,8 @@ def only_one(beside, name):
         fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
         f.seek(0)
-        raise Stop(f"{f.read().decode(errors='replace').strip() or 'nexus-switch or another nexus-update'} works, and one of the two at a time may") from None
+        raise Stop(f"{f.read().decode(errors='replace').strip() or 'nexus-switch or another nexus-update'} works, and one of the two at a time may. "
+                   "Was it suspended (Control-Z)? Type `fg` in its terminal") from None
     name_it(f, name)
     return f
 
