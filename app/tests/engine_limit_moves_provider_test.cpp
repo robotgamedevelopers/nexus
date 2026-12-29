@@ -11,6 +11,7 @@
 
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iterator>
 #include <memory>
 #include <thread>
@@ -31,6 +32,7 @@ class Host final : public drv::MockProcessHost {
 public:
     std::vector<std::string> lines;
     std::string agy_prompt;     // the id of the prompt Antigravity was given last
+    std::string grok_billing = R"({"subscription_tier":"SuperGrok"})";    // what Grok says of the account, asked at a start and after a refusal
     int conversations = 0;
     int turns = 0;
     const std::thread::id loop = std::this_thread::get_id();
@@ -48,6 +50,7 @@ public:
             else if (method == "thread/start") result = "{\"thread\":{\"id\":\"thread-" + std::to_string(++conversations) + "\"}}";
             else if (method == "turn/start") result = "{\"turn\":{\"id\":\"t-" + std::to_string(++turns) + "\"}}";
             else if (method == "session/new") result = "{\"sessionId\":\"agy-" + std::to_string(++conversations) + "\"}";
+            else if (method == "_x.ai/billing") result = grok_billing;
             else if (method == "session/prompt") {
                 agy_prompt = id;
                 return {};      // answered when the turn ends
@@ -102,7 +105,7 @@ struct Server {
         const auto at = [&](const char* p) { return std::string("\"") + p + "\":\"" + (base / "bin" / p).generic_string() + "\""; };
         put("nexus-config/driver-launch.json",
             "{\"version\":1,\"binaries\":{" + at("claude") + "," + at("codex") +
-                ",\"antigravity\":\"/bin/sh\"}}");     // walled, the admin's too: a program its wall can read
+                ",\"antigravity\":\"/bin/sh\",\"grok\":\"/bin/sh\"}}");     // walled, the admin's too: a program its wall can read
         std::string known, linked;
         for (const auto& a : accounts) {
             known += (known.empty() ? "" : ",") + std::string("{\"name\":\"") + a.name + "\",\"provider\":\"" + a.provider +
@@ -133,7 +136,8 @@ struct Server {
     }
     std::string home(const std::string& account) const { return (base / home_below(account)).string(); }
     std::string login(const std::string& account) const {
-        return home_below(account) + (known(account).provider == "codex" ? "/.codex/auth.json" : "/.gemini/antigravity-cli/antigravity-oauth-token");
+        const std::string provider = known(account).provider;
+        return home_below(account) + (provider == "codex" ? "/.codex/auth.json" : provider == "grok" ? "/.grok/auth.json" : "/.gemini/antigravity-cli/antigravity-oauth-token");
     }
     void put(const std::string& rel, const std::string& text) {
         fs::create_directories((base / rel).parent_path());
@@ -291,6 +295,42 @@ void two_of_one_provider(const std::string& provider) {
     s.logins_stay();
 }
 
+// The limits Grok and Antigravity tell in ways of their own, each of which moves the request as an error does: the quota
+// notice that Antigravity gives as its answer, a limit in Grok's completion, and Grok's bare "Internal error" when its
+// billing says that the credits are used up.
+void limits_told_in_their_own_ways() {
+    const auto moves = [](const std::string& where, const std::string& provider, const std::function<void(Server&)>& refused) {
+        Server s("own-" + where, {{"one", provider}, {"two", provider}});
+        s.send("words-one");
+        s.works_on("one", where);
+        refused(s);
+        s.tick();
+        s.works_on("two", where);
+        CHECK_MSG(s.host->sent(kUnfinished) == 1, where + ": " + std::to_string(s.host->sent(kUnfinished)));
+        for (const auto& t : s.snap().transcript) {
+            CHECK_MSG(t.kind != drv::SessionSnapshot::TranscriptItem::Kind::AiText, where + ": the refusal is shown as the AI's words: " + t.text);
+        }
+        s.logins_stay();
+    };
+    const auto answers = [](Server& s, const std::string& what) {
+        s.host->enqueue_stdout_all(R"({"jsonrpc":"2.0","id":)" + s.host->agy_prompt + "," + what + "}");
+    };
+    moves("notice", "antigravity", [&](Server& s) {
+        s.host->enqueue_stdout_all(R"({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":")" + s.snap().vendor_session_id +
+                                   R"(","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Individual quota reached. )"
+                                   R"(Please upgrade your subscription to increase your limits. Resets in 1h29m53s."}}}})");
+        answers(s, R"("result":{"stopReason":"end_turn"})");
+    });
+    moves("completion", "grok", [&](Server& s) {
+        answers(s, R"("result":{"stopReason":"cancelled","_meta":{"errorKind":"usage_limit_reached"}})");
+    });
+    moves("billing", "grok", [&](Server& s) {
+        s.host->grok_billing = R"({"on_demand_enabled":false,"subscription_tier":"SuperGrok","config":{"creditUsagePercent":100,)"
+                               R"("currentPeriod":{"start":"2027-01-15T00:00:00Z","end":"2027-01-22T00:00:00Z"}}})";
+        answers(s, R"("error":{"code":-32603,"message":"Internal error"})");
+    });
+}
+
 // An account with no login in its home is passed over; with no other there is nothing to go to, and its home stays empty.
 void no_login_no_move() {
     {
@@ -365,6 +405,7 @@ int main(int argc, char** argv) {
     claude_to_codex_and_back();
     two_of_one_provider("codex");
     two_of_one_provider("antigravity");
+    limits_told_in_their_own_ways();
     no_login_no_move();
     back_while_the_old_driver_ends();
     return check::finish("engine_limit_moves_provider_test");
