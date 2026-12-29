@@ -1774,6 +1774,23 @@ void test_committed_head_instructions_and_memory_md() {
     CHECK(res.prompt_text.find("DIRTY_UNCOMMITTED_RULE_OVERRIDE") == std::string::npos);
     CHECK(res.prompt_text.find("nova-config friend:") != std::string::npos);
 
+    // A name in any script is one, as in v1 (policy/ai_identity.py:395, on characters): no dash, space or hidden mark is,
+    // nor bytes that are no UTF-8.
+    const std::string japanese = "\xE6\x97\xA5\xE6\x9C\xAC\xE8\xAA\x9E.md";
+    write_text_file(repo / fs::path(std::u8string(japanese.begin(), japanese.end())), "NIHONGO_RULE\n");
+    run_git_cmd({"add", "-A"});
+    run_git_cmd({"commit", "-m", "a name in another script"});
+    CommittedInstructionsRequest wide = req;
+    wide.files = {"README.md", japanese};
+    CommittedInstructionsResult wide_res;
+    CHECK(read_committed_instructions(wide, wide_res).is_ok());
+    CHECK(wide_res.prompt_text.find("# " + japanese + "\n\nNIHONGO_RULE") != std::string::npos);
+    for (const char* bad : {"a\xE2\x80\x94" "b.md", "a\xE2\x80\xAE" "b.md", "a\xC2\xA0" "b.md", "a\xFF.md", "\xC0\xAE\xC0\xAE/x", "\xE6\x97"}) {
+        wide.files = {bad};
+        const Status refused = read_committed_instructions(wide, wide_res);
+        CHECK(!refused.is_ok() && refused.message().find("invalid relative startup file path") != std::string::npos);
+    }
+
     // Test MEMORY.md safe read + path validation refusals.
     write_text_file(mem_dir / "MEMORY.md", "Remember A2 store uses TXB2.");
     std::string mem_txt;
