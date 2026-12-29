@@ -54,13 +54,14 @@ struct World {
     std::unique_ptr<st::Store> store;
     std::unique_ptr<SessionRecords> records;
     SessionSnapshot snap;
+    bool small = true;      // every entry a piece of its own, so that a change of one is more than goes in one transaction
 
     void open(bool sweep) {
         records.reset();
         store.reset();
         disk.clean_reboot();
         ok(st::Store::open(disk, "walk", st::OpenOptions{}, store), "store");
-        records = std::make_unique<SessionRecords>(*store, 1);      // every entry a piece of its own
+        records = std::make_unique<SessionRecords>(*store, small ? 1 : SessionRecords::kPieceBytes);
         const auto rec = store->get(DriverSessionManager::kSessionKind, "7");
         snap = SessionSnapshot{};
         snap.config.session_id = "7";
@@ -170,12 +171,12 @@ int main(int argc, char** argv) {
             // The last transaction is refused: whatever went before it, the server goes on with what it holds.
             const auto refuse = [](st::Transaction&) { return Status::refused("not now"); };
             // What was seen in between is what is seen after: the pieces are nobody's.
-            const bool is_whole = list.stored_as() == 0;
+            const bool is_whole = list.stored_as() == 0 || (w.small && list.same() < len);
             if (w.records->commit(w.snap, refuse).is_ok()) fail("a refused commit is not kept");
             now = look(w.disk);
             if (is_whole) {
                 record("begin");
-                for (std::size_t i = 0; i < len; ++i) record("piece");
+                for (std::size_t i = 0; w.small && i < len; ++i) record("piece");
                 ++refused_whole;
             }
             record("refused");
@@ -232,6 +233,7 @@ int main(int argc, char** argv) {
                 record("open");
             }
         } else if (pick == 17) {
+            w.small = rng() % 2 == 0;
             w.open(true);
             now = look(w.disk);
             record("open");

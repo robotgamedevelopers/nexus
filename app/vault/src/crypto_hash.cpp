@@ -153,6 +153,14 @@ void SecretBytes::assign_utf8(std::string_view utf8) {
 
 void SecretBytes::resize(std::size_t new_size) {
     if (new_size < data_.size()) wipe_memory(data_.data() + new_size, data_.size() - new_size);
+    if (new_size > data_.capacity() && !data_.empty()) {
+        // Grown into a buffer of its own, and the old one wiped before it is freed.
+        std::vector<std::uint8_t> grown(new_size, 0);
+        std::memcpy(grown.data(), data_.data(), data_.size());
+        clear();
+        data_ = std::move(grown);
+        return;
+    }
     data_.resize(new_size, 0);
 }
 
@@ -300,11 +308,13 @@ bool base64_decode(std::string_view b64, std::vector<std::uint8_t>& out) {
     if (b64.empty()) return true;
     while (!b64.empty() && b64.back() == '=') b64.remove_suffix(1);
     if (b64.size() % 4 == 1) return false;
+    out.reserve(b64.size() / 4 * 3 + 3);  // it may be a key: a vector that grew would leave copies in freed memory
     std::uint32_t acc = 0;
     int bits = 0;
     for (unsigned char c : b64) {
         const int v = val(c);
         if (v < 0) {
+            wipe_memory(out.data(), out.size());
             out.clear();
             return false;
         }
@@ -316,6 +326,7 @@ bool base64_decode(std::string_view b64, std::vector<std::uint8_t>& out) {
         }
     }
     if (bits > 0 && ((acc & ((1u << bits) - 1u)) != 0)) {
+        wipe_memory(out.data(), out.size());
         out.clear();
         return false;
     }
@@ -408,7 +419,13 @@ bool bech32_decode(std::string_view encoded, Bech32Decoded& out) {
     for (char& ch : out.hrp) {
         if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
     }
-    std::vector<std::uint8_t> vals;
+    // What is decoded may be a private key: every copy of its digits is wiped, however this returns, and no vector that
+    // holds them grows.
+    struct Wiped {
+        std::vector<std::uint8_t> v;
+        ~Wiped() { wipe_memory(v.data(), v.size()); }
+    } digits, checked;
+    std::vector<std::uint8_t>& vals = digits.v;
     vals.reserve(encoded.size() - sep - 1);
     for (std::size_t i = sep + 1; i < encoded.size(); ++i) {
         char c = encoded[i];
@@ -417,12 +434,16 @@ bool bech32_decode(std::string_view encoded, Bech32Decoded& out) {
         if (!p) return false;
         vals.push_back(static_cast<std::uint8_t>(p - kBech32Charset));
     }
-    std::vector<std::uint8_t> chk_in = bech32_hrp_expand(out.hrp);
+    const std::vector<std::uint8_t> hrp_part = bech32_hrp_expand(out.hrp);
+    std::vector<std::uint8_t>& chk_in = checked.v;
+    chk_in.reserve(hrp_part.size() + vals.size());
+    chk_in.insert(chk_in.end(), hrp_part.begin(), hrp_part.end());
     chk_in.insert(chk_in.end(), vals.begin(), vals.end());
     const std::uint32_t res = bech32_polymod(chk_in);
     if (res != kBech32Const && res != kBech32mConst) return false;
     out.is_bech32m = (res == kBech32mConst);
     out.data.clear();
+    out.data.reserve(vals.size());
     return convert_bits(vals.data(), vals.size() - 6, 5, 8, false, out.data);
 }
 

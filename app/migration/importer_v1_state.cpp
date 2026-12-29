@@ -9,6 +9,12 @@
 #include <random>
 #include <vector>
 
+#if !defined(_WIN32)
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
+
 namespace nexus::app::migration {
 
 namespace {
@@ -28,6 +34,10 @@ Status refused(std::string_view kind, const std::string& what, const Status& st)
 }  // namespace
 
 Status read_v1_session_store(V1Source& v1, std::string_view kind, V1StoreState& out) {
+    if (const auto had = v1.session_store()) {
+        out = *had;
+        return Status::Ok();
+    }
     out = V1StoreState{};
     std::string snap, log;
     bool has_snap = false, has_log = false;
@@ -37,9 +47,25 @@ Status read_v1_session_store(V1Source& v1, std::string_view kind, V1StoreState& 
     snap_bounds.max_bytes = kV1SnapshotHeaderBytes + std::uint64_t{0xffffffffu};
     if (const Status st = v1.read_file("store/snapshot", snap, has_snap, V1Growth::Replaced, snap_bounds); !st.ok()) return st;
     if (const Status st = v1.read_file("store/log", log, has_log, V1Growth::Appends); !st.ok()) return st;
+    // v1 makes the log before its first snapshot and never removes it; without it, it does not start (v1.0.80
+    // src/store/journal.cpp:168). What was written since the snapshot is in it: this is half a copy.
+    if (has_snap && !has_log) {
+        return Status::Refused("import: " + std::string(kind) + ": v1's store/snapshot is there and its store/log is not: v1 "
+                               "itself does not open such a store",
+                               "restore v1's store directory whole, from v1's own or a backup");
+    }
     if (const Status st = parse_v1_store_bytes(bytes_of(snap), has_snap, bytes_of(log), has_log, out); !st.ok()) {
         return refused(kind, "v1's session store", st);
     }
+    for (auto it = out.sessions.begin(); it != out.sessions.end();) {
+        if (it->first != 0 && !it->second.info.ai_name.empty()) {
+            ++it;
+            continue;
+        }
+        out.of_no_ai[it->first] = it->second.transcript.size();
+        it = out.sessions.erase(it);
+    }
+    v1.keep_session_store(std::make_shared<const V1StoreState>(out));
     return Status::Ok();
 }
 
@@ -85,17 +111,38 @@ std::string v1_server_id(std::string_view epoch) {
            hex.substr(20, 12);
 }
 
-Status open_v2_store(ImportSink& v2, std::string_view kind, std::unique_ptr<store::Store>& out) {
-    out.reset();
+Status v2_server_of(const store::Store& st, std::string& out) {
+    out.clear();
+    const auto rec = st.get("bus.meta", "state");
+    if (!rec) return Status::Ok();
+    bus::BusState meta;
+    if (const auto ds = bus::decode_meta(std::string(rec->value.begin(), rec->value.end()), meta); !ds.ok) {
+        return Status::Corrupt("the v2 store's bus registry does not decode: " + ds.message);
+    }
+    out = meta.server_guid;
+    return Status::Ok();
+}
+
+Status open_v2_store(ImportSink& v2, std::string_view kind, std::shared_ptr<store::Store>& out) {
+    out = v2.kept_store();
+    if (out) return Status::Ok();
     std::vector<std::string> names;
     if (const auto ls = v2.fs().list(v2.root(), names); !ls.is_ok()) {
         return Status::IoError("import: " + std::string(kind) + ": " + v2.root() + " did not list: " + ls.message());
     }
     store::OpenOptions opts;
     opts.create_if_missing = std::find(names.begin(), names.end(), "store") == names.end();
-    if (const auto os = store::Store::open(v2.fs(), v2.root() + "/store", opts, out); !os.is_ok()) {
+    opts.auto_compact_bytes = 0;  // run_import ends with one snapshot; one for every few MiB would write the store anew each time
+    std::unique_ptr<store::Store> made;
+    store::RecoveryReport found;
+    if (const auto os = store::Store::open(v2.fs(), v2.root() + "/store", opts, made, &found); !os.is_ok()) {
         return Status::IoError("import: " + std::string(kind) + ": the v2 store did not open: " + os.message());
     }
+    if (!found.notice.empty()) {
+        return Status::IoError("import: " + std::string(kind) + ": the v2 store lost saved changes (" + found.notice + ")");
+    }
+    out = std::move(made);
+    v2.keep_store(out);
     return Status::Ok();
 }
 
@@ -122,9 +169,27 @@ std::string v1_native_id(std::string_view prompt) {
     return std::string(line.substr(open + 5, line.size() - open - 6));
 }
 
+bool v1_off_duty(const V1StoreState& store, const std::string& ai) {
+    const auto it = store.latest_presence.find(ai);
+    return it != store.latest_presence.end() && it->second.duty == 2;
+}
+
 std::uint64_t v1_applied(const V1StoreState& store, const std::string& key) {
     const auto it = store.raw_applied.find(key);
     return it == store.raw_applied.end() ? 0 : it->second;
+}
+
+std::string v1_others_can_write(const V1Source& v1, const std::string& rel) {
+#if !defined(_WIN32)
+    struct stat st {};
+    if (::fstatat(v1.root_fd(), rel.c_str(), &st, AT_SYMLINK_NOFOLLOW) == 0 && !S_ISLNK(st.st_mode) &&
+        ((st.st_mode & 0022) != 0 || st.st_uid != ::geteuid())) {
+        return "another login could write it, so v1 does not read it";
+    }
+#else
+    (void)v1, (void)rel;
+#endif
+    return {};
 }
 
 std::string v2_instance(std::string_view v1_instance) {

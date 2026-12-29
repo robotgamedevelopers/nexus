@@ -87,6 +87,7 @@ app_migration_tlc(app_migration_tlc_import_gate_no_lock V1Gate witnesses/WGateNo
 app_migration_tlc(app_migration_tlc_import_gate_unlock_first V1Gate witnesses/WGateUnlockFirst.cfg invariant
                   PROPERTY ReleaseUnderLock)
 app_migration_tlc(app_migration_tlc_import_gate_stale V1Gate witnesses/WGateStale.cfg invariant PROPERTY NoStaleRelease)
+app_migration_tlc(app_migration_tlc_import_gate_part V1Gate witnesses/WGatePart.cfg invariant PROPERTY NoPartRelease)
 foreach(seed 1 2 3)
     app_migration_tlc(app_migration_tlc_import_gate_trace_${seed} V1GateTrace V1GateTrace.cfg pass
                       WALK app_migration_importer_gate_walk DATA V1GateTraceData SEED ${seed} STEPS 120)

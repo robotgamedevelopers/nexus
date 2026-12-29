@@ -9,7 +9,7 @@
 //   board                both notes are bus.board records with every field, the taken one with its taker; the file is
 //                        a bus.board_attachment record in the board's layout, its bytes and SHA-256 whole; the
 //                        registry takes v1's epoch and next id
-//   board_bad_file       a note whose file is missing, or not the size the note gives, refuses before --to exists
+//   board_bad_file       a note whose file is missing, or not the size the note gives, comes without it, and that is said
 //   read_bounds          v1's files are read only within what v1 writes: a board file hard-linked to one outside
 //                        v1, a store log with a second link, and a snapshot longer than v1's header can name all
 //                        refuse before --to exists (the last without being read)
@@ -31,6 +31,7 @@
 #include "../../store/schema.h"
 #include "../../store/store.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -152,7 +153,7 @@ void messages() {
         if (given) held.raw_applied[std::string("nexus:mail:1:") + kBirchMessageId] = 1;
         const auto hs = encode_v1_snapshot_file(1, encode_v1_snapshot_payload(held));
         fixture_put(v1 + "/store/snapshot", std::string(hs.begin(), hs.end()));
-        fs::remove(v1 + "/store/log");
+        fixture_put(v1 + "/store/log", "");
         const std::string dir = t.path + (given ? "/v2-held-given" : "/v2-held");
         ImportReport hrep;
         check(import(v1, dir, hrep).ok(), "the import with a held message succeeds");
@@ -174,7 +175,7 @@ void messages() {
     returned.raw_applied[std::string("nexus:mail-returned:") + kBirchMessageId + ":1:birch"] = 1;
     const auto snap = encode_v1_snapshot_file(1, encode_v1_snapshot_payload(returned));
     fixture_put(v1 + "/store/snapshot", std::string(snap.begin(), snap.end()));
-    fs::remove(v1 + "/store/log");
+    fixture_put(v1 + "/store/log", "");
     check(import(v1, t.path + "/v2r", rep).ok(), "the import with a returned message succeeds");
     V2 r(t.path + "/v2r");
     bus::BusMessage back;
@@ -247,7 +248,7 @@ void header() {
     st.sessions[1].transcript.push_back(old);
     const auto snap = encode_v1_snapshot_file(1, encode_v1_snapshot_payload(st));
     fixture_put(v1 + "/store/snapshot", std::string(snap.begin(), snap.end()));
-    fs::remove(v1 + "/store/log");
+    fixture_put(v1 + "/store/log", "");
     ImportReport rep;
     check(import(v1, t.path + "/v2", rep).ok(), "the import succeeds");
     const KindTally* tally = tally_of(rep, "bus_messages");
@@ -319,15 +320,37 @@ void board_bad_file() {
     const std::string file = v1 + "/notes/files/" + std::string(kSharedNoteId) + "/seeds.txt";
     fixture_put(file, "beans\n");
     ImportReport rep;
+    const auto said = [&] {
+        std::string out;
+        for (const auto& [kind, line] : rep.notices) {
+            if (kind == "board") out += line + "\n";
+        }
+        return out;
+    };
     Status st = import(v1, t.path + "/v2a", rep);
-    check(st.code == StatusCode::Refused && st.message.find("seeds.txt") != std::string::npos,
-          "a file not the size its note gives refuses: " + st.message);
-    check(!fs::exists(t.path + "/v2a"), "and --to is never made");
+    check(st.ok() && said().find("seeds.txt is not the file v1 was given") != std::string::npos,
+          "a file not the size its note gives is named, and the rest comes: " + st.message + said());
     fs::remove(file);
     st = import(v1, t.path + "/v2b", rep);
-    check(st.code == StatusCode::Refused && st.message.find("missing") != std::string::npos,
-          "a missing file refuses: " + st.message);
-    check(!fs::exists(t.path + "/v2b"), "and --to is never made");
+    check(st.ok() && said().find("seeds.txt is missing in v1: the note comes without it") != std::string::npos,
+          "and so is a missing one: " + st.message + said());
+    V1NotesState notes = fixture_notes();
+    for (V1BoardNote& n : notes.board) n.taken_by = "alder";
+    fixture_put(v1 + "/notes/notes", encode_v1_notes(notes));
+    st = import(v1, t.path + "/v2c", rep);
+    check(st.ok() && said().find("seeds.txt") == std::string::npos,
+          "but not that of a taken note: v1 removed it then: " + st.message + said());
+    const auto os = store::make_os_fs();
+    std::unique_ptr<store::Store> db;
+    store::OpenOptions ro;
+    ro.create_if_missing = false;
+    ro.read_only = true;
+    check(store::Store::open(*os, t.path + "/v2b/store", ro, db).is_ok(), "the v2 store opens");
+    bus::BoardNote note;
+    const auto rec = db ? db->get("bus.board", std::string(kSharedNoteId)) : std::nullopt;
+    check(rec && bus::decode_board_note(std::string(rec->value.begin(), rec->value.end()), note).ok && !note.text.empty() &&
+              std::none_of(note.files.begin(), note.files.end(), [](const auto& f) { return f.name == "seeds.txt"; }),
+          "the note is there with its words and without the file");
 }
 
 void read_bounds() {
@@ -342,10 +365,10 @@ void read_bounds() {
     check(::link(outside.c_str(), file.c_str()) == 0, "the planted link is made");
     ImportReport rep;
     Status st = import(v1, t.path + "/v2a", rep);
-    check(st.code == StatusCode::Refused && st.message.find("seeds.txt") != std::string::npos &&
-              st.message.find("links") != std::string::npos,
-          "a board file with a second link refuses: " + st.message);
-    check(!fs::exists(t.path + "/v2a"), "and --to is never made");
+    check(st.ok() && std::any_of(rep.notices.begin(), rep.notices.end(), [](const auto& n) {
+              return n.second.find(kCameWithout) == 0 && n.second.find("seeds.txt") != std::string::npos && n.second.find("links") != std::string::npos;
+          }),
+          "a board file with a second link is not read, and that is said: " + st.message);
     fs::remove(file);
     fixture_put(file, kSeedsFile);
     check(import(v1, t.path + "/v2b", rep).ok(), "with the file back as v1 wrote it, the import succeeds");
@@ -419,7 +442,7 @@ void notes_without_store() {
     const std::string v1 = t.path + "/v1", to = t.path + "/v2";
     make_v1_with_sessions(v1);
     fs::remove(v1 + "/store/snapshot");
-    fs::remove(v1 + "/store/log");
+    fixture_put(v1 + "/store/log", "");
     ImportReport rep;
     const Status st = import(v1, to, rep);
     check(st.ok(), "a v1 with notes and no session store imports: " + st.message);

@@ -47,6 +47,7 @@
 #include <map>
 #include <optional>
 #include <sstream>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -134,6 +135,7 @@ void make_v1(const std::string& v1, bool roster = true) {
     put(v1 + "/house/edges", kEdges);
     const auto snap = encode_v1_snapshot_file(1, encode_v1_snapshot_payload(V1StoreState{}));
     put(v1 + "/store/snapshot", std::string(snap.begin(), snap.end()));
+    put(v1 + "/store/log", "");
     // With the epoch v1 draws when it begins its notes file: v1's server id comes from it, the same on every import.
     V1NotesState notes;
     notes.epoch = nexus::app::migration::testing::kFixtureEpoch;
@@ -285,15 +287,14 @@ void reads_only_what_it_needs() {
     ImportReport rep;
     check(import(v1, to, rep).ok(), "import for the read list succeeds");
     std::vector<std::string> read;
-    for (const auto& r : rep.v1_reads) read.push_back(r.rel_path);
-    // The build's formats (through `current`); the roster; the house; for the sessions kind (row 5.3) v1's session
-    // store, the notes (for the epoch v1's server id is made from) and the roster again; the store and the notes for the
-    // bus messages kind; the notes for the board and timers kinds (this v1's board has no files); and the house file once
-    // more, to carry it. Nothing else of v1: not any other build.
-    check(read == std::vector<std::string>{"builds/" + kBuild + "/formats", "nexus-config/accounts.json",
-                                           "nexus-config/ais.json", "house/edges", "store/snapshot", "notes/notes",
-                                           "nexus-config/accounts.json", "nexus-config/ais.json", "store/snapshot",
-                                           "notes/notes", "notes/notes", "notes/notes", "house/edges"},
+    for (const auto& r : rep.v1_reads) {
+        if (r.sha256 != kV1Absent) read.push_back(r.rel_path);  // looked for and not there: not read
+    }
+    // The build's formats (through `current`), the roster, the house, v1's session store and its notes, however many kinds
+    // read each. Nothing else of v1: not any other build, and no file no kind names.
+    check(std::set<std::string>(read.begin(), read.end()) ==
+              std::set<std::string>{"builds/" + kBuild + "/formats", "nexus-config/accounts.json", "nexus-config/ais.json",
+                                    "house/", "house/edges", "store/snapshot", "store/log", "notes/notes"},
           "the importer read the files its kinds name and nothing else");
 }
 
@@ -740,8 +741,10 @@ void vendor_logins_seeded_per_ai() {
     struct stat fst{};
     check(::lstat(stella_cx.c_str(), &fst) == 0 && S_ISREG(fst.st_mode) && (fst.st_mode & 0777) == 0600,
           "stella codex auth.json is regular 0600");
-    check(!fs::exists(to + "/harness/codex/stella/.codex/config.toml"),
-          "stella did not receive non-login config.toml");
+    // The person's settings of the account go to each AI on it (importer_homes.cpp); a login to one.
+    check(fs::exists(to + "/harness/codex/stella/.codex/config.toml") &&
+              fs::exists(to + "/harness/codex/skye/.codex/config.toml"),
+          "both AIs on codex-main received its config.toml");
     check(!fs::exists(to + "/harness/codex/skye/.codex/auth.json"),
           "F2: second AI skye on shared codex-main starts with no copied codex login");
     check(!fs::exists(to + "/harness/codex/stella/.local"),
@@ -765,15 +768,17 @@ void vendor_logins_seeded_per_ai() {
           "server-held marker records alice for account johnny");
 
     // Item 2 (primary vs secondary): alice lists ["johnny","sec-shared","orphan-sec"] while bob has primary "sec-shared":
-    // bob (primary) wins "sec-shared", NOT alice; and "orphan-sec" (no AI's primary) has no winner -> no seed!
+    // bob (primary) wins "sec-shared", NOT alice; and "orphan-sec" (no AI's primary) goes to alice, who lists it.
     check(slurp(to + "/harness/grok/bob/.grok/auth.json") == R"({"oidc":"sec-for-bob"})",
           "F2: bob (primary sec-shared) received grok auth.json instead of earlier secondary-holder alice");
     check(!fs::exists(to + "/harness/grok/alice/.grok/auth.json"),
           "F2: alice did not receive secondary account sec-shared or orphan-sec");
     check(slurp(to + "/migration/login-seeded/sec-shared") == "bob\n",
           "server-held marker records bob for sec-shared");
-    check(!fs::exists(to + "/migration/login-seeded/orphan-sec"),
-          "F2: account with no primary AI holder has no winner and writes no seed");
+    check(slurp(to + "/harness-accounts/grok/alice/orphan-sec/.grok/auth.json") == R"({"oidc":"orphan-no-primary"})" &&
+              slurp(to + "/migration/login-seeded/orphan-sec") == "alice\n",
+          "an account no AI starts on goes to the one that lists it, in a home of its own");
+    check(!fs::exists(to + "/harness-accounts/grok/alice/sec-shared/.grok/auth.json"), "and one that is another AI's does not");
 
     // Nit 2: missing login grok-missing writes no marker!
     check(!fs::exists(to + "/migration/login-seeded/grok-missing"),
@@ -801,7 +806,7 @@ void vendor_logins_seeded_per_ai() {
               std::string::npos,
           "import-receipt notes sec-shared seeded to bob with secondary holder alice requiring sign-in");
 
-    // Symlinked vendor login file in v1 is refused by O_NOFOLLOW before writing --to.
+    // A vendor login file in v1 that is a symlink is never followed: that login is not carried, a notice says so.
     const std::string v1_sym = t.path + "/v1-sym", to_sym = t.path + "/v2-sym";
     make_v1(v1_sym, false);
     put(v1_sym + "/nexus-config/accounts.json", acc_json);
@@ -812,10 +817,16 @@ void vendor_logins_seeded_per_ai() {
                        v1_sym + "/harness/codex/codex-main/.codex/auth.json");
     ImportReport sym_rep;
     const Status sym_st = import(v1_sym, to_sym, sym_rep);
-    check(sym_st.code == StatusCode::Refused, "symlinked vendor login file in v1 is refused");
-    check(!fs::exists(to_sym), "refused symlinked login leaves --to absent");
+    const auto left_out = [](const ImportReport& r) {
+        return std::any_of(r.notices.begin(), r.notices.end(), [](const auto& n) {
+            return n.second.rfind("account codex-main: its sign-in is not carried", 0) == 0;
+        });
+    };
+    check(sym_st.ok() && left_out(sym_rep), "a symlinked vendor login file in v1 is a notice: " + sym_st.message);
+    check(!fs::exists(to_sym + "/harness/codex/stella") && !fs::exists(to_sym + "/migration/login-seeded/codex-main"),
+          "and nothing of it is carried");
 
-    // Nit 3: >1 MiB vendor login file in v1 is refused by stat bound before reading into memory!
+    // Nit 3: a vendor login file over 1 MiB is left out by the stat bound, before reading into memory.
     const std::string v1_big = t.path + "/v1-big", to_big = t.path + "/v2-big";
     make_v1(v1_big, false);
     put(v1_big + "/nexus-config/accounts.json", acc_json);
@@ -823,9 +834,8 @@ void vendor_logins_seeded_per_ai() {
     put(v1_big + "/harness/codex/codex-main/.codex/auth.json", std::string(1048577, 'x'));
     ImportReport big_rep;
     const Status big_st = import(v1_big, to_big, big_rep);
-    check(big_st.code == StatusCode::Refused && big_st.message.find("exceeds") != std::string::npos,
-          "Nit 3: >1 MiB vendor login file in v1 is refused before reading");
-    check(!fs::exists(to_big), "refused >1 MiB login leaves --to absent");
+    check(big_st.ok() && left_out(big_rep) && !fs::exists(to_big + "/harness/codex/stella"),
+          "Nit 3: a >1 MiB vendor login file in v1 is a notice: " + big_st.message);
 }
 void no_roster() {
     TempDir t;

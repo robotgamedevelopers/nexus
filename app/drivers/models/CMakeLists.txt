@@ -50,6 +50,27 @@ app_drivers_tlc(app_drivers_tlc_queue_wake AppDrivers witnesses/WAppDriversQueue
 app_drivers_tlc(app_drivers_tlc_wake_on_stopped AppDrivers witnesses/WAppDriversWakeOnStopped.cfg invariant PROPERTY StoppedOpensNothing)
 app_drivers_tlc(app_drivers_tlc_wake_signed_out AppDrivers witnesses/WAppDriversWakeSignedOut.cfg invariant PROPERTY SignedOutOpensNothing)
 
+# Which conversation of its harness a session goes on in, and when a prompt carries a summary (v1's rules).
+app_drivers_tlc(app_drivers_tlc_conversation VendorConversation VendorConversation.cfg pass NODEADLOCK)
+app_drivers_tlc(app_drivers_tlc_conversation_silent VendorConversation witnesses/WVendorConversationSilent.cfg
+                invariant PROPERTY NothingLost NODEADLOCK)
+app_drivers_tlc(app_drivers_tlc_conversation_drops VendorConversation witnesses/WVendorConversationDrops.cfg
+                invariant PROPERTY Answered NODEADLOCK)
+app_drivers_tlc(app_drivers_tlc_conversation_keep VendorConversation witnesses/WVendorConversationKeep.cfg
+                invariant PROPERTY NoDeadEnd NODEADLOCK)
+foreach(defect Resume Unrecorded)
+    string(TOLOWER ${defect} defect_name)
+    app_drivers_tlc(app_drivers_tlc_conversation_${defect_name} VendorConversation
+                    witnesses/WVendorConversation${defect}.cfg invariant PROPERTY NeverRefused NODEADLOCK)
+endforeach()
+foreach(seed 1 2 3 4 5 6 7 8)
+    app_drivers_tlc(app_drivers_tlc_conversation_trace_${seed} VendorConversationTrace VendorConversationTrace.cfg pass
+                    WALK app_drivers_conversation_walk DATA VendorConversationTraceData SEED ${seed} STEPS 60)
+endforeach()
+app_drivers_tlc(app_drivers_tlc_conversation_trace_bad VendorConversationTrace VendorConversationTrace.cfg
+                invariant PROPERTY Matches
+                WALK app_drivers_conversation_walk DATA VendorConversationTraceData SEED 4 STEPS 60 FAULTY forgotten)
+
 # Row 3.8 (after-commit): commit first, and a failed commit is a fail-stop. Each reversed witness sends, wakes or tells
 # after the failure, as the code did before; the walks below end at a failed commit (MemFs fail_next_write).
 app_drivers_tlc(app_drivers_tlc_commit_failures AppDrivers AppDriversCommitFailures.cfg pass NODEADLOCK)

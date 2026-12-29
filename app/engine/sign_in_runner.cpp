@@ -189,7 +189,9 @@ void SignInRunner::sweep() {
 signin::SignInHub::Runner SignInRunner::hooks() {
     signin::SignInHub::Runner r;
     r.start = [this](std::uint64_t id, const std::string& name, bool device) { start(id, name, device); };
+    r.held = [this] { return env_.held && env_.held(); };
     r.signs_in = [this](const HubAccount& a) {
+        if (env_.held && env_.held()) return false;
         return env_.providers.count(a.provider) != 0 && (a.provider == "claude" || (env_.target && env_.target(a)));
     };
     r.stop = [this](const std::string& name) {
@@ -263,6 +265,7 @@ void SignInRunner::start(std::uint64_t id, const std::string& name, bool device)
         heard->end = LoginEnd{LoginEnd::Kind::Ended, {}, {}, why};
         runs_[name] = std::move(run);
     };
+    if (env_.held && env_.held()) return refuse("the AIs are held until the person's word");
     const std::optional<HubAccount> a = account(name);
     if (!a) return refuse("this account was removed");
     run.provider = a->provider;

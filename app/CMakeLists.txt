@@ -406,6 +406,7 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/url_opener.h
         engine/url_opener.cpp
         engine/roster_settings.h
+        engine/imported_memory.cpp
         engine/roster_settings.cpp
         engine/tab_start.cpp
         engine/roster_aside.h
@@ -504,8 +505,6 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/window_link.h
         engine/wall_enforcer.h
         engine/wall_enforcer.cpp
-        engine/jobs_store.h
-        engine/jobs_store.cpp
         engine/admin_guard_jobs.h
         engine/admin_guard_jobs.cpp
         engine/bus_set_aside_notice.h
@@ -568,6 +567,7 @@ if(NEXUS_UNIFIED_ENGINE)
         nexus_ui_kit
         nexus_app_migration
         nexus_app_importer
+        nexus_app_jobs_store
         nexus_core_held
         nexus_core_link
         nexus_core_window
@@ -1026,6 +1026,53 @@ if(NEXUS_UNIFIED_ENGINE)
         add_test(NAME app_engine_import_tabs_test COMMAND app_engine_import_tabs_test
                  WORKING_DIRECTORY "${import_tabs_dir}")
         set_tests_properties(app_engine_import_tabs_test PROPERTIES LABELS "functional" TIMEOUT 60)
+        # Row 5.3: an AI off duty in v1 is off duty in the engine, and is given what v1 held for it only once it is back.
+        add_executable(app_engine_import_duty_test engine/engine_import_duty_test.cpp)
+        target_link_libraries(app_engine_import_duty_test PRIVATE nexus_app_engine)
+        target_compile_options(app_engine_import_duty_test PRIVATE ${app_warnings})
+        set(import_duty_dir "${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_import_duty_test")
+        file(MAKE_DIRECTORY "${import_duty_dir}")
+        add_test(NAME app_engine_import_duty_test COMMAND app_engine_import_duty_test
+                 WORKING_DIRECTORY "${import_duty_dir}")
+        set_tests_properties(app_engine_import_duty_test PROPERTIES LABELS "functional" TIMEOUT 60)
+        # Row 5.3: what an import takes of v1's window, read with the v2 window's own readers.
+        add_executable(app_engine_import_window_test tests/engine_import_window_test.cpp)
+        target_link_libraries(app_engine_import_window_test PRIVATE nexus_app_engine)
+        target_compile_options(app_engine_import_window_test PRIVATE ${app_warnings})
+        set(import_window_dir "${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_import_window_test")
+        file(MAKE_DIRECTORY "${import_window_dir}")
+        add_test(NAME app_engine_import_window_test COMMAND app_engine_import_window_test
+                         ${CMAKE_CURRENT_SOURCE_DIR}/migration/tests/v1_recorded/hub_stopped/v1
+                 WORKING_DIRECTORY "${import_window_dir}")
+        set_tests_properties(app_engine_import_window_test PROPERTIES LABELS unit TIMEOUT 60)
+        # An imported server starts nothing, gives nothing and fires nothing before the person's word (engine/import_hold.h).
+        add_executable(app_engine_import_hold_test engine/engine_import_hold_test.cpp)
+        target_link_libraries(app_engine_import_hold_test PRIVATE nexus_app_engine)
+        target_compile_options(app_engine_import_hold_test PRIVATE ${app_warnings})
+        set(import_hold_dir "${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_import_hold_test")
+        file(MAKE_DIRECTORY "${import_hold_dir}")
+        add_test(NAME app_engine_import_hold_test COMMAND app_engine_import_hold_test
+                 WORKING_DIRECTORY "${import_hold_dir}")
+        set_tests_properties(app_engine_import_hold_test PROPERTIES LABELS "functional" TIMEOUT 60)
+        # Row 5.3: an imported server works where v1's did: a nexus_github call on a mas-bandwidth repository goes through.
+        add_executable(app_engine_import_domain_test engine/engine_import_domain_test.cpp)
+        target_link_libraries(app_engine_import_domain_test PRIVATE nexus_app_engine)
+        target_compile_definitions(app_engine_import_domain_test PRIVATE NEXUS_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/..")
+        target_compile_options(app_engine_import_domain_test PRIVATE ${app_warnings})
+        set(import_domain_dir "${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_import_domain_test")
+        file(MAKE_DIRECTORY "${import_domain_dir}")
+        add_test(NAME app_engine_import_domain_test COMMAND app_engine_import_domain_test
+                 WORKING_DIRECTORY "${import_domain_dir}")
+        set_tests_properties(app_engine_import_domain_test PROPERTIES LABELS "functional" TIMEOUT 60)
+        # Row 5.4: a Claude sign-in as v1's own helper leaves it, imported, is the one v2's start takes its token from.
+        add_executable(app_engine_import_sign_in_test engine/engine_import_sign_in_test.cpp)
+        target_link_libraries(app_engine_import_sign_in_test PRIVATE nexus_app_engine)
+        target_compile_options(app_engine_import_sign_in_test PRIVATE ${app_warnings})
+        set(import_sign_in_dir "${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_import_sign_in_test")
+        file(MAKE_DIRECTORY "${import_sign_in_dir}")
+        add_test(NAME app_engine_import_sign_in_test COMMAND app_engine_import_sign_in_test
+                 WORKING_DIRECTORY "${import_sign_in_dir}")
+        set_tests_properties(app_engine_import_sign_in_test PROPERTIES LABELS "functional" TIMEOUT 60)
         # Row 5.1: `nexus-engine import` end to end: a made-up v1 directory, a run, a refused second run.
         add_test(NAME nexus_engine_import_cli
                  COMMAND ${CMAKE_COMMAND} "-DENGINE=$<TARGET_FILE:nexus-engine>"
@@ -1308,7 +1355,7 @@ if(NEXUS_UNIFIED_ENGINE)
                 two_windows_steer_queued_prompt two_windows_queued_crash two_windows_queued_stop_clear two_windows_queued_reopen
                 two_windows_account_isolation two_windows_shared_account_credits two_windows_shared_account_sign_in two_windows_multi_ai_config
                 two_windows_tool_call_redaction two_windows_peer_during_tool_call two_windows_wake_during_open_turn two_windows_mid_tool_reconnect
-                pressed_look sounds overlay)
+                pressed_look sounds overlay import_held_prompt)
             set(target app_engine_desktop_${scenario}_test)
             add_executable(${target} tests/engine_desktop_${scenario}_test.cpp)
             target_link_libraries(${target} PRIVATE nexus_app_engine)
@@ -1584,6 +1631,16 @@ if(NEXUS_UNIFIED_ENGINE)
                                        ${CMAKE_CURRENT_SOURCE_DIR}/../core/tests)
             target_compile_definitions(app_engine_login_seed_walk PRIVATE NEXUS_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/..")
             target_compile_options(app_engine_login_seed_walk PRIVATE ${app_warnings})
+            add_executable(app_engine_imported_memory_walk tests/engine_imported_memory_walk.cpp)
+            target_link_libraries(app_engine_imported_memory_walk PRIVATE nexus_app_engine)
+            target_include_directories(app_engine_imported_memory_walk PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../core
+                                       ${CMAKE_CURRENT_SOURCE_DIR}/../core/tests)
+            target_compile_options(app_engine_imported_memory_walk PRIVATE ${app_warnings})
+            add_executable(app_engine_import_hold_walk tests/engine_import_hold_walk.cpp)
+            target_link_libraries(app_engine_import_hold_walk PRIVATE nexus_app_engine)
+            target_include_directories(app_engine_import_hold_walk PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../core
+                                       ${CMAKE_CURRENT_SOURCE_DIR}/../core/tests)
+            target_compile_options(app_engine_import_hold_walk PRIVATE ${app_warnings})
         endif()
 
         # The link's line channels: the limit a line may reach, a longer line answered with -32600 and passed over, and
@@ -2270,6 +2327,53 @@ if(NEXUS_UNIFIED_ENGINE)
                            WALK app_engine_login_seed_walk DATA LoginSeedTraceData SEED 2 STEPS 40 FAULTY heard)
             endif()
 
+            # Where an imported memory is, across a stop, a changed home and a removal (ImportedMemory.tla).
+            engine_tlc(app_engine_tlc_imported_memory ImportedMemory ImportedMemory.cfg pass NODEADLOCK)
+            engine_tlc(app_engine_tlc_imported_memory_follow ImportedMemory witnesses/WImportedMemoryFollow.cfg
+                       invariant PROPERTY NotesFound NODEADLOCK)
+            engine_tlc(app_engine_tlc_imported_memory_exists ImportedMemory witnesses/WImportedMemoryExists.cfg
+                       invariant PROPERTY NotesFound NODEADLOCK)
+            engine_tlc(app_engine_tlc_imported_memory_stay ImportedMemory witnesses/WImportedMemoryStay.cfg
+                       invariant PROPERTY NotesFound NODEADLOCK)
+            engine_tlc(app_engine_tlc_imported_memory_forget ImportedMemory witnesses/WImportedMemoryForget.cfg
+                       invariant PROPERTY NotesFound NODEADLOCK)
+            engine_tlc(app_engine_tlc_imported_memory_share ImportedMemory witnesses/WImportedMemoryShare.cfg
+                       invariant PROPERTY NotTheirs NODEADLOCK)
+            engine_tlc(app_engine_tlc_imported_memory_silent ImportedMemory witnesses/WImportedMemorySilent.cfg
+                       invariant PROPERTY NotesFound NODEADLOCK)
+            engine_tlc(app_engine_tlc_imported_memory_over ImportedMemory witnesses/WImportedMemoryOver.cfg
+                       action PROPERTY OthersKept NODEADLOCK)
+            engine_tlc(app_engine_tlc_imported_memory_jump ImportedMemory witnesses/WImportedMemoryJump.cfg
+                       action PROPERTY Stays NODEADLOCK)
+            if(NOT WIN32)
+                foreach(seed 1 2 3 4 5 6 7 8 9 10 11 12 13 14)
+                    engine_tlc(app_engine_tlc_imported_memory_trace_${seed} ImportedMemoryTrace ImportedMemoryTrace.cfg pass
+                               WALK app_engine_imported_memory_walk DATA ImportedMemoryTraceData SEED ${seed} STEPS 40)
+                endforeach()
+                engine_tlc(app_engine_tlc_imported_memory_trace_bad ImportedMemoryTrace ImportedMemoryTrace.cfg
+                           invariant PROPERTY Matches
+                           WALK app_engine_imported_memory_walk DATA ImportedMemoryTraceData SEED 3 STEPS 40 FAULTY lost)
+            endif()
+
+            # What an import holds back until the person's word, and the way back, each step cut once (ImportHold.tla).
+            engine_tlc(app_engine_tlc_import_hold ImportHold ImportHold.cfg pass NODEADLOCK)
+            engine_tlc(app_engine_tlc_import_hold_no_hold ImportHold witnesses/WImportHoldNoHold.cfg invariant PROPERTY Asked NODEADLOCK)
+            engine_tlc(app_engine_tlc_import_hold_eager ImportHold witnesses/WImportHoldEager.cfg invariant PROPERTY Asked NODEADLOCK)
+            engine_tlc(app_engine_tlc_import_hold_early ImportHold witnesses/WImportHoldEarly.cfg invariant PROPERTY NothingOwed NODEADLOCK)
+            engine_tlc(app_engine_tlc_import_hold_unmark ImportHold witnesses/WImportHoldUnmark.cfg invariant PROPERTY WordKept NODEADLOCK)
+            engine_tlc(app_engine_tlc_import_hold_twice ImportHold witnesses/WImportHoldTwice.cfg invariant PROPERTY Once NODEADLOCK)
+            engine_tlc(app_engine_tlc_import_hold_unseen ImportHold witnesses/WImportHoldUnseen.cfg invariant PROPERTY Whole NODEADLOCK)
+            engine_tlc(app_engine_tlc_import_hold_unsaved ImportHold witnesses/WImportHoldUnsaved.cfg invariant PROPERTY Kept NODEADLOCK)
+            engine_tlc(app_engine_tlc_import_hold_live ImportHold witnesses/WImportHoldLive.cfg invariant PROPERTY OneRuns NODEADLOCK)
+            if(NOT WIN32)
+                foreach(seed 1 2 3 4 5 6 7 8 9 10)
+                    engine_tlc(app_engine_tlc_import_hold_trace_${seed} ImportHoldTrace ImportHoldTrace.cfg pass
+                               WALK app_engine_import_hold_walk DATA ImportHoldTraceData SEED ${seed} STEPS 24)
+                endforeach()
+                engine_tlc(app_engine_tlc_import_hold_trace_bad ImportHoldTrace ImportHoldTrace.cfg invariant PROPERTY Matches
+                           WALK app_engine_import_hold_walk DATA ImportHoldTraceData SEED 5 STEPS 24 FAULTY eager)
+            endif()
+
             # Row 5.9: the grant and revoke path (EngineGrantPath.tla), its reversed witnesses, and its trace walk.
             engine_tlc(app_engine_tlc_grant_path EngineGrantPath EngineGrantPath.cfg pass NODEADLOCK)
             engine_tlc(app_engine_tlc_grant_path_aiself EngineGrantPath witnesses/WEngineGrantPathAISelf.cfg
@@ -2912,6 +3016,11 @@ if(NEXUS_UNIFIED_ENGINE)
         add_test(NAME app_engine_roster_acp_model_test COMMAND app_engine_roster_settings_test acp-model
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_roster_acp_model_test)
         set_tests_properties(app_engine_roster_acp_model_test PROPERTIES LABELS functional TIMEOUT 60)
+        # An imported memory, the same one for every session of its AI (engine/imported_memory.h).
+        file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_roster_one_memory_test)
+        add_test(NAME app_engine_roster_one_memory_test COMMAND app_engine_roster_settings_test one-memory
+                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_roster_one_memory_test)
+        set_tests_properties(app_engine_roster_one_memory_test PROPERTIES LABELS functional TIMEOUT 60)
         # Row 1.16 part 2: the standing instructions and memory index handed to each harness as v1 does.
         add_test(NAME app_engine_roster_startup_text_test COMMAND app_engine_roster_settings_test startup-text
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_roster_startup_text_test)
@@ -2934,6 +3043,30 @@ if(NEXUS_UNIFIED_ENGINE)
             add_test(NAME app_engine_roster_keep_out_wall_test COMMAND app_engine_roster_settings_test real-wall
                      WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_roster_keep_out_wall_test)
             set_tests_properties(app_engine_roster_keep_out_wall_test PROPERTIES LABELS functional TIMEOUT 60)
+        endif()
+        if(NOT WIN32)
+            # Mail of a turn v1 had open: given once in v2, by the release alone.
+            add_executable(app_engine_import_cut_mail_test tests/engine_import_cut_mail_test.cpp)
+            target_link_libraries(app_engine_import_cut_mail_test PRIVATE nexus_app_engine nexus_app_importer)
+            target_compile_definitions(app_engine_import_cut_mail_test PRIVATE
+                NEXUS_TEST_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/..")
+            target_compile_options(app_engine_import_cut_mail_test PRIVATE ${app_warnings})
+            file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_import_cut_mail_test)
+            add_test(NAME app_engine_import_cut_mail_test COMMAND app_engine_import_cut_mail_test
+                     WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_import_cut_mail_test)
+            set_tests_properties(app_engine_import_cut_mail_test PROPERTIES LABELS functional TIMEOUT 60)
+        endif()
+        if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+            # Kinds 5 and 6, whole: imported, released and opened, each harness's first turn goes on in v1's conversation.
+            add_executable(app_engine_import_homes_test tests/engine_import_homes_test.cpp)
+            target_link_libraries(app_engine_import_homes_test PRIVATE nexus_app_engine nexus_app_importer)
+            target_compile_definitions(app_engine_import_homes_test PRIVATE
+                NEXUS_TEST_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/..")
+            target_compile_options(app_engine_import_homes_test PRIVATE ${app_warnings})
+            file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_import_homes_test)
+            add_test(NAME app_engine_import_homes_test COMMAND app_engine_import_homes_test
+                     WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_import_homes_test)
+            set_tests_properties(app_engine_import_homes_test PROPERTIES LABELS functional TIMEOUT 120)
         endif()
         add_executable(app_engine_bus_per_record_test tests/engine_bus_per_record_test.cpp)
         target_link_libraries(app_engine_bus_per_record_test PRIVATE nexus_app_engine)
