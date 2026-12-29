@@ -3,6 +3,7 @@
 //
 // One cut is tried at every byte of every input here, and finish() runs on every prefix.
 // A pair of cuts is tried only when the whole input is under 40 bytes. On a longer input that second cut is left out.
+// One short CRLF key and one short escaped key are under 40 bytes, so pairs run on those. Longer key blocks stay a single cut.
 // The million-dash read is one feed of the dashes, then the rest. A cut at every dash is left out.
 // A secret after a 16 KiB run of token characters is two feeds, not a cut at every byte of that run.
 #include "check.h"
@@ -123,6 +124,20 @@ void check_token_run(const std::string& token, const std::string& mark) {
     Redactor plain(cfg);
     plain.add_secret_view("M", "mzzzzzm");
     check_forms(plain, "keep-me mzzzzzm\n" + mark, {"mzzzzzm"});
+    {
+        Redactor cuts_red;
+        cuts_red.add_secret_view("TOK", "SYNTH-SECRET-0001");
+        StreamRedactor stream(cuts_red);
+        const std::string secret_head = "keep-me SYNTH-SECRET-00";
+        (void)stream.feed(secret_head);
+        (void)stream.take_cuts();
+        CHECK(stream.mark_cut());
+        const std::string cut_out = stream.finish();
+        const auto cuts = stream.take_cuts();
+        CHECK(!cuts.empty());
+        for (const auto cut : cuts) CHECK(cut <= cut_out.size());
+        hides_window(cut_out, "SYNTH-SECRET-00");
+    }
 }
 
 void check_password(const std::string& mark) {
@@ -152,6 +167,16 @@ void check_password(const std::string& mark) {
         out += glued.feed(rest);
         out += glued.finish();
         expect(out, rest, {pw});
+    }
+    {
+        Redactor red;
+        red.add_secret_view("PW", "p@ss:word1");
+        StreamRedactor stream(red);
+        std::string out = stream.feed(std::string(16400, 'F'));
+        out += stream.feed("pCCCCCC");
+        out += stream.finish();
+        CHECK(!has(out, "pCCCCC"));
+        CHECK(!has(out, "CCCCCC"));
     }
 }
 
@@ -209,6 +234,14 @@ void check_encoded(const std::string& mark) {
 }
 
 void check_pem(const std::string& mark) {
+    {
+        Redactor red;
+        check_forms(red, "-----BEGIN RSA PRIVATE KEY-----\r\nABCD", {"ABCD"});
+    }
+    {
+        Redactor red;
+        check_forms(red, "-----BEGIN PRIVATE KEY-----\\nABCDEF", {"ABCDEF"});
+    }
     const std::string body = "MIIEowIBAAKCAQEASYNTHPEMBODYAAAAAAAAAAAAAAAAAAAAAAAA";
     const std::string line_b = "QUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQQ==";
     const std::string pgp = "lQdGSYNTHPGPBODYAAAAAAAAAAAAAAAAAAAAAAAAAAAA";

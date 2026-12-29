@@ -272,7 +272,7 @@ std::size_t Redactor::max_holdback_len_with(const NeedleTable& tbl, std::string_
 
 StreamRedactor::StreamRedactor(const Redactor& redactor) : redactor_(redactor) {}
 
-StreamRedactor::~StreamRedactor() { wipe_str(buffer_); }
+StreamRedactor::~StreamRedactor() { wipe_str(buffer_); wipe_str(swallow_hold_); }
 
 std::string StreamRedactor::feed(std::string_view chunk) {
     if (pem_.active) {
@@ -289,7 +289,7 @@ std::string StreamRedactor::feed(std::string_view chunk) {
         if (rest.empty()) return false;
         for (const auto& rule : tbl->rules) {
             const std::string& needle = rule.needle;
-            if (needle.size() < 2) continue;
+            if (needle.size() < 2 || needle[0] != rest[0]) continue;
             const std::size_t k = std::min(needle.size(), rest.size());
             if (rest.substr(0, k) != std::string_view(needle).substr(0, k)) continue;
             if (k == needle.size()) return true;
@@ -299,12 +299,46 @@ std::string StreamRedactor::feed(std::string_view chunk) {
         }
         return false;
     };
-    if (swallowing_secret_token_) {
-        while (!chunk.empty() && is_token_char(static_cast<unsigned char>(chunk.front())) && !blocks_swallow(chunk)) {
-            chunk.remove_prefix(1);
+    // A partial needle stays swallowed until the next byte can decide. A whole needle, or a
+    // non-token character, leaves the swallow. Anything still held is dropped in finish().
+    std::string carried;
+    auto walk_swallow = [&](std::string raw) -> bool {
+        std::string kept;
+        for (std::size_t i = 0; i < raw.size(); ++i) {
+            const auto ch = static_cast<unsigned char>(raw[i]);
+            if (!is_token_char(ch)) {
+                carried.assign(kept);
+                carried.append(raw.data() + i, raw.size() - i);
+                wipe_str(swallow_hold_);
+                return false;
+            }
+            kept.push_back(raw[i]);
+            bool exact = false, longer = false;
+            for (const auto& rule : tbl->rules) {
+                const std::string& needle = rule.needle;
+                if (needle.size() < 2 || needle[0] != kept[0] || kept.size() > needle.size()) continue;
+                if (std::string_view(needle).substr(0, kept.size()) != std::string_view(kept)) continue;
+                if (kept.size() == needle.size()) exact = true;
+                else longer = true;
+            }
+            if (exact && !longer) {
+                carried.assign(kept);
+                carried.append(raw.data() + i + 1, raw.size() - (i + 1));
+                wipe_str(swallow_hold_);
+                return false;
+            }
+            if (!exact && !longer) wipe_str(kept);
         }
-        if (chunk.empty()) return {};
+        swallow_hold_ = std::move(kept);
+        return true;
+    };
+    if (swallowing_secret_token_) {
+        std::string raw;
+        raw.swap(swallow_hold_);
+        raw.append(chunk.data(), chunk.size());
+        if (walk_swallow(std::move(raw))) return {};
         swallowing_secret_token_ = false;
+        chunk = carried;
     }
     buffer_.append(chunk.data(), chunk.size());
     const std::size_t max_lit = tbl->rules.empty() ? 0 : tbl->rules.front().needle.size();
@@ -347,6 +381,7 @@ std::string StreamRedactor::feed(std::string_view chunk) {
             if (needle.size() < 2) continue;
             const std::size_t maxk = std::min(needle.size() - 1, buf.size());
             for (std::size_t k = maxk; k > best; --k) {
+                if (buf[buf.size() - k] != needle[0]) continue;
                 if (buf.substr(buf.size() - k) == std::string_view(needle).substr(0, k)) {
                     best = k;
                     break;
@@ -388,7 +423,25 @@ std::string StreamRedactor::feed(std::string_view chunk) {
                !blocked_token(emit_len)) {
             ++emit_len;
         }
-        swallowing_secret_token_ = (emit_len == buffer_.size());
+        if (emit_len < buffer_.size() && is_token_char(static_cast<unsigned char>(buffer_[emit_len]))) {
+            const std::string_view rest(buffer_.data() + emit_len, buffer_.size() - emit_len);
+            bool whole = false;
+            for (const auto& rule : tbl->rules) {
+                const std::string& needle = rule.needle;
+                if (needle.size() < 2 || rest.size() < needle.size() || needle[0] != rest[0]) continue;
+                if (rest.substr(0, needle.size()) == needle) {
+                    whole = true;
+                    break;
+                }
+            }
+            if (!whole && blocks_swallow(rest)) {
+                std::string suffix(rest);
+                wipe_memory(buffer_.data() + emit_len, suffix.size());
+                buffer_.resize(emit_len);
+                if (!walk_swallow(std::move(suffix))) buffer_.append(carried);
+            }
+        }
+        swallowing_secret_token_ = !swallow_hold_.empty() || emit_len == buffer_.size();
     };
     if (opens_pem) {
         pem_.enter();
@@ -412,6 +465,7 @@ std::string StreamRedactor::feed(std::string_view chunk) {
 }
 
 std::string StreamRedactor::finish() {
+    wipe_str(swallow_hold_);
     swallowing_secret_token_ = false;
     if (pem_.active) {
         std::size_t drop = 0;
@@ -434,6 +488,7 @@ std::string StreamRedactor::finish() {
         if (needle.size() < 2) continue;
         const std::size_t maxk = std::min(needle.size() - 1, outv.size());
         for (std::size_t k = maxk; k >= 6 && k > best; --k) {
+            if (outv[outv.size() - k] != needle[0]) continue;
             if (outv.substr(outv.size() - k) == std::string_view(needle).substr(0, k)) {
                 best = k;
                 label = &rule.replacement;
@@ -442,9 +497,13 @@ std::string StreamRedactor::finish() {
         }
     }
     if (label != nullptr) {
-        wipe_memory(out.data() + (out.size() - best), best);
-        out.erase(out.size() - best);
+        const std::size_t tail_at = out.size() - best;
+        wipe_memory(out.data() + tail_at, best);
+        out.erase(tail_at);
         out.append(label->data(), label->size());
+        for (std::size_t& cut : mapped) {
+            if (cut > tail_at) cut = out.size();
+        }
     }
     cuts_.consume(buffer_.size(), mapped, out.size());
     wipe_str(buffer_);
