@@ -748,6 +748,7 @@ void case_title(const char* repo_root) {
     PerSessionMockHost host1(before.fn());
     auto cfg1 = base;
     cfg1.driver_process_host_override = &host1;
+    cfg1.async_jobs_manual_executor = true;
     std::vector<std::uint8_t> payload;
     engine::UnifiedServerEngine server(cfg1);
     const auto opened = server.open();
@@ -757,20 +758,37 @@ void case_title(const char* repo_root) {
     const std::string alpha_sid = sid_of(alpha);
     desktop.type_and_submit(alpha, "Title turn.");
     enqueue_completion(host1, "alpha", "answer.", "Title answer.");
-    // The read is submitted on the tick the turn ends. The next pump takes its completion in, so the hold is this tick:
-    // the job, or its completion, is still there, and the drain is asked before that pump.
-    auto title_read_open = [&] {
+    // Jobs run by hand. Every job but the title read is run; the title read stays in the queue, so the drain is
+    // asked while it is held open.
+    auto title_held = [&] {
         for (const auto& job : server.async_jobs().snapshot_jobs()) {
-            if (job.session_id == alpha_sid && job.tool_name == "claude_session_title" && job.replies_delivered == 0)
+            if (job.session_id == alpha_sid && job.tool_name == "claude_session_title" && job.replies_delivered == 0 &&
+                (job.state == engine::AsyncJobState::running || job.state == engine::AsyncJobState::queued))
                 return true;
         }
         return false;
     };
+    auto run_other_jobs = [&] {
+        for (;;) {
+            const engine::AsyncJobSnapshot* next = nullptr;
+            const auto jobs = server.async_jobs().snapshot_jobs();
+            for (const auto& job : jobs) {
+                const bool waiting = job.replies_delivered == 0 &&
+                                     (job.state == engine::AsyncJobState::running || job.state == engine::AsyncJobState::queued);
+                if (!waiting) continue;
+                if (next == nullptr || job.job_id < next->job_id) next = &job;
+            }
+            if (next == nullptr || next->tool_name == "claude_session_title") return;
+            if (!server.async_jobs().run_next_manual_work()) return;
+            (void)server.drain_async_completions();
+        }
+    };
     require(settle(desktop, server, [&] {
-                return snap(server, alpha_sid).open_turn == 0 && title_read_open();
+                run_other_jobs();
+                return snap(server, alpha_sid).open_turn == 0 && title_held();
             }),
             "a title read is held open");
-    require(server.has_active_async_work(), "a title read is held open");
+    require(server.has_active_async_work() && title_held(), "a title read is held open");
     const auto done = drain_at_quiet_point(desktop, server, clock, payload);
     require(done.ok() && !payload.empty(), "the drain ends the idle drivers at the first ask");
     require(!host1.seat_alive("alpha") && server.drivers().driver_pid(alpha_sid) <= 0,
