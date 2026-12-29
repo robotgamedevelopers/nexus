@@ -136,7 +136,7 @@ void a_cancelled_turn_stays_cancelled(bool other_tab, bool shutdown) {
 
 // A stopped turn can finish before its last child reports count zero. A prompt
 // in another tab lifts the stop without asking this tab to resume that child.
-enum class LaterWork { None, Foreground, NewChild, CancelledWake };
+enum class LaterWork { None, Foreground, NewChild, Overlap, CancelledWake };
 void a_cancelled_child_outlives_its_turn(bool shutdown, LaterWork later) {
     ServerRig r(Harness::Mock);
     CHECK(r.ok);
@@ -162,6 +162,13 @@ void a_cancelled_child_outlives_its_turn(bool shutdown, LaterWork later) {
     } else if (later == LaterWork::Foreground) {
         CHECK(r.mgr->submit_prompt("s", "new foreground work", &turn, false, 2004).is_ok());
         CHECK(r.snap().open_turn != 0 && r.snap().child_count == 1);
+    } else if (later == LaterWork::Overlap) {
+        // The new turn starts a child before the cancelled one has retired.
+        CHECK(r.mgr->submit_prompt("s", "new work", &turn, false, 2004).is_ok());
+        CHECK(r.say(proto::ChildAgents{2, {"audit", "review"}, false, {}, {}}, 2005));
+        CHECK(r.say(proto::ChildAgents{1, {"review"}, false, {}, {}}, 2006));
+        CHECK(r.say(done(turn), 2007));
+        CHECK(r.snap().open_turn == 0 && r.snap().child_count == 1);
     } else if (later == LaterWork::NewChild) {
         CHECK(r.say(proto::ChildAgents{}, 2004));
         CHECK(r.mgr->submit_prompt("s", "different work", &turn, false, 2005).is_ok());
@@ -170,7 +177,7 @@ void a_cancelled_child_outlives_its_turn(bool shutdown, LaterWork later) {
     }
     if (shutdown) r.mgr->shutdown();
     CHECK(r.start_server(3000));
-    const bool resume = later == LaterWork::Foreground || later == LaterWork::NewChild;
+    const bool resume = later != LaterWork::None && later != LaterWork::CancelledWake;
     CHECK(r.snap().queue.size() == (resume ? 1u : 0u));
     first_poll(r, 3000);
     CHECK(r.mgr->poll_session("s", 0, 3001).is_ok());
@@ -398,7 +405,8 @@ int main() {
     for (bool shutdown : {false, true}) {
         a_cancelled_turn_stays_cancelled(false, shutdown);
         a_cancelled_turn_stays_cancelled(true, shutdown);
-        for (auto later : {LaterWork::None, LaterWork::Foreground, LaterWork::NewChild, LaterWork::CancelledWake})
+        for (auto later : {LaterWork::None, LaterWork::Foreground, LaterWork::NewChild,
+                           LaterWork::Overlap, LaterWork::CancelledWake})
             a_cancelled_child_outlives_its_turn(shutdown, later);
     }
     a_credits_hold_is_waited_out();
