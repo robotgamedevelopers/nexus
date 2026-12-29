@@ -340,6 +340,12 @@ app/bus/**
 app/drivers/**
 app/migration/**
 app/wall/**
+# The jobs layer and the engine's records of it (app/engine/jobs_store.cpp, built here), and v1's rules, which a test reads.
+app/jobs/**
+app/broker/**
+app/starlark/**
+app/engine/**
+policy/rules/**
 
 area app-security
 use github
