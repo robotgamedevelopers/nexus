@@ -55,7 +55,9 @@ bus::WakeDeliveryOutcome EngineBusWakeSink::deliver(const bus::WakeDeliveryReque
     // driver for that queue leaves both in place and cannot steer past either.
     const bool person_waits = !replay && snap->open_turn == 0 && !snap->queue.empty() &&
                               !snap->queue.front().is_peer && !snap->queue.front().is_wake;
-    const bool retry_queue = replay_waits && held_start && snap->open_turn == 0;
+    // A restored person prompt can also lead an unranked, queue-owned steer.
+    // The new_mail gate below allows just the first offer to retry that start.
+    const bool retry_queue = (replay_waits || person_waits) && held_start && snap->open_turn == 0;
     if ((replay_waits || person_waits) && !retry_queue) {
         out.kind = bus::WakeDeliveryOutcome::Kind::BusyRetryLater;
         out.detail = (person_waits ? "waiting for the person's prompt: " : "waiting for cut mail to be sent: ") + sid;

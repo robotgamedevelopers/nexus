@@ -517,7 +517,7 @@ int large_replay_case(bool cut_timer) {
 
 // Startup hands A to the durable queue before the driver starts. Fresh B must
 // lift the failed-start hold without steering past A or duplicating either message.
-int held_replay_case(bool resume) {
+int held_replay_case(bool resume, bool unranked = false) {
     World w;
     const auto fail = [](const char* why) {
         std::fprintf(stderr, "cut_mail_walk: %s\n", why);
@@ -535,10 +535,19 @@ int held_replay_case(bool resume) {
     };
     constexpr auto first = "HELD-REPLAY-A";
     constexpr auto fresh = "FRESH-RETRY-B";
-    if (!send(first)) return fail("opener refused");
-    w.settle();
-    if (w.prompts.size() != 1 || w.prompts.front().find(first) == std::string::npos)
-        return fail("opener was not written once");
+    if (unranked) {
+        // A stopped turn can leave an unwritten peer delivery in the driver's
+        // queue with its original give, without any ranked bus replay.
+        if (!w.mgr->submit_prompt(w.sid, "BEFORE-STOP", nullptr, false, w.clock.now_ms()).is_ok() ||
+            !w.mgr->submit_bus_prompt(w.sid, first, drivers::BusGive{w.to, 42}).is_ok() ||
+            !w.mgr->blank_slate(w.sid).is_ok() || w.prompts.size() != 1)
+            return fail("could not park the unranked peer delivery");
+    } else {
+        if (!send(first)) return fail("opener refused");
+        w.settle();
+        if (w.prompts.size() != 1 || w.prompts.front().find(first) == std::string::npos)
+            return fail("opener was not written once");
+    }
     if (!w.restart(false)) return fail("cold restart failed");
     w.host.fail_spawn = true;
     constexpr auto person = "PERSON-LIFTS-STOP";
@@ -554,7 +563,9 @@ int held_replay_case(bool resume) {
     const auto* held = w.mgr->session(w.sid);
     if (!held || !held->starts_held || held->failed_starts != 3 || held->queue.size() != (resume ? 2u : 1u) ||
         (resume && held->queue.front().text != person) ||
-        !held->queue.back().replay_order || held->queue.back().text.find(first) == std::string::npos ||
+        (unranked ? (held->queue.back().replay_order != 0 || held->queue.back().give != 42)
+                  : held->queue.back().replay_order == 0) ||
+        held->queue.back().text.find(first) == std::string::npos ||
         w.prompts.size() != 1)
         return fail("expected replay A queued behind three failed starts");
     // Another fresh message buys one retry budget, even if the driver stays down.
@@ -565,7 +576,8 @@ int held_replay_case(bool resume) {
         return fail("expected exactly three more failed starts for fresh input");
     w.host.fail_spawn = false;
     w.settle();
-    if (!w.mgr->session(w.sid)->starts_held || w.prompts.size() != 1)
+    if (!w.mgr->session(w.sid)->starts_held || w.mgr->session(w.sid)->failed_starts != 3 ||
+        w.host.failures != 6 || w.prompts.size() != 1)
         return fail("held replay retried without fresh input");
     if (!send(fresh)) return fail("fresh mail refused");
     w.settle();
@@ -736,7 +748,7 @@ int main(int argc, char** argv) {
     if (argc == 2 && std::strcmp(argv[1], "--large-replay") == 0) return large_replay_case(false);
     if (argc == 2 && std::strcmp(argv[1], "--timer-stage-failure") == 0) return large_replay_case(true);
     if (argc == 2 && std::strcmp(argv[1], "--held-replay") == 0)
-        return held_replay_case(false) || held_replay_case(true);
+        return held_replay_case(false) || held_replay_case(true) || held_replay_case(true, true);
     if (argc == 2 && std::strcmp(argv[1], "--bus-owned-held-replay") == 0)
         return bus_owned_held_replay_case(false);
     if (argc == 2 && std::strcmp(argv[1], "--refused-large-replay") == 0)
